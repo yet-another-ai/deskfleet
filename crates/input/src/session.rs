@@ -136,9 +136,9 @@ impl<B: Backend> Controller<B> {
         // A failed rebind leaves the previous desktop selected. Still attempt
         // every release there, including during disconnect and Drop cleanup.
         let released = self.release_held();
-        if released.is_ok() {
-            self.desktop_reset_pending = false;
-        }
+        // A rejected event can leave releases pending without a desktop switch.
+        // Retry them on idle refresh or before allowing subsequent input.
+        self.desktop_reset_pending = released.is_err();
         prepared.and(released)
     }
 

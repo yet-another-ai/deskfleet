@@ -17,6 +17,7 @@ export interface ViewerUiState {
   secureAttention: boolean
   error?: string
   settingsError?: string
+  inputError?: string
   locale?: string
   theme?: "light" | "dark"
 }
@@ -41,6 +42,7 @@ export type ViewerEvent =
   | { type: "selectDisplay"; displayId: number }
   | { type: "setControl"; control: boolean }
   | { type: "controlConfigured"; control: boolean; error?: string }
+  | { type: "inputError"; error: string }
   | { type: "clipboard"; text: string }
   | { type: "codecUpgrade"; codec: "pyrowave"; bandwidthBps: number }
   | { type: "codecDowngrade"; reason: string }
@@ -149,6 +151,7 @@ export function openNativeDesktopSession(
       displayId: options.displayId, control: options.control, inputReady: false,
       error: failure?.message,
       settingsError: undefined,
+      inputError: undefined,
       ...(connect ? { codec: undefined, secureAttention: false } : {}),
     })
     if (failure) report(failure)

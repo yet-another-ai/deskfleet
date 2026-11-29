@@ -87,6 +87,7 @@ pub(crate) struct UiState {
     pub(crate) secure_attention: bool,
     pub(crate) error: Option<String>,
     pub(crate) settings_error: Option<String>,
+    pub(crate) input_error: Option<String>,
     pub(crate) locale: Option<String>,
     pub(crate) theme: Option<String>,
     pub(crate) platform: Option<String>,

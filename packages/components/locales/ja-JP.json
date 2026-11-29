@@ -1599,6 +1599,8 @@
     "retry": "ディスプレイを更新",
     "settings": "ストリーム設定",
     "settingsFailed": "デスクトップ設定を適用できませんでした",
+    "inputFailed": "入力操作に失敗しました",
+    "inputRecovery": "デスクトップは接続されたままです。他の操作は引き続き使用できます。",
     "absoluteMouse": "絶対マウス",
     "relativeMouse": "相対マウス（トラックパッド）",
     "systemKeyboard": "システムキーボード",

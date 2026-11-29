@@ -106,6 +106,7 @@ export interface DesktopConnectOptions extends Omit<DesktopStart, "sessionId"> {
 export function useDesktopConnection(api: DesktopMediaApi) {
   const state = ref<DesktopConnectionState>("idle")
   const failure = shallowRef<DesktopFailure | null>(null)
+  const inputFailure = shallowRef<DesktopFailure | null>(null)
   const selectionFailure = shallowRef<DesktopFailure | null>(null)
   const sessionSettingsFailure = shallowRef<DesktopFailure | null>(null)
   // Replies for the running stream cannot dismiss a rejected display selection.
@@ -333,6 +334,7 @@ export function useDesktopConnection(api: DesktopMediaApi) {
     codec.value = selected
     state.value = "connecting"
     failure.value = null
+    inputFailure.value = null
     sessionSettingsFailure.value = null
     let session: Session | null = null
     try {
@@ -403,6 +405,8 @@ export function useDesktopConnection(api: DesktopMediaApi) {
               if (active.inputReady) {
                 remoteClipboard.value = { id: ++clipboardSequence, text: (message as { text: string }).text }
               }
+            } else if (message.type === "inputError" && typeof message.error === "string") {
+              inputFailure.value = { kind: "operation", detail: message.error }
             } else if (message.type === "error" && typeof message.error === "string") {
               operationFailed(active, message.error)
             } else {
@@ -570,6 +574,7 @@ export function useDesktopConnection(api: DesktopMediaApi) {
     if (session) release(session)
     state.value = "idle"
     failure.value = null
+    inputFailure.value = null
     selectionFailure.value = null
     sessionSettingsFailure.value = null
     if (session) {
@@ -598,7 +603,7 @@ export function useDesktopConnection(api: DesktopMediaApi) {
   }
 
   onScopeDispose(() => { void disconnect() })
-  return { state, failure, settingsFailure, stream, codec, inputReady, remoteClipboard, connect, reconfigure, disconnect, sendInput }
+  return { state, failure, inputFailure, settingsFailure, stream, codec, inputReady, remoteClipboard, connect, reconfigure, disconnect, sendInput }
 }
 
 function sameTransportOptions(current: DesktopConnectOptions | null, next: DesktopConnectOptions): boolean {

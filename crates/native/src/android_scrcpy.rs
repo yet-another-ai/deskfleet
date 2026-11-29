@@ -949,6 +949,7 @@ mod tests {
 
     #[test]
     fn input_encodes_packets_and_releases_held_state_on_drop() {
+        let _control = crate::input::INPUT_TEST_LOCK.blocking_lock();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let client = TcpStream::connect(addr).unwrap();

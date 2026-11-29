@@ -1122,8 +1122,14 @@ positions. Buttons follow DOM numbering (left, middle, right, back, forward).
 `wheel` carries CSS pixel deltas (positive right/down), and `key` carries physical
 `KeyboardEvent.code`, pressed state, and repeat. The remote keyboard layout
 determines characters. Physical keys that the target cannot map are ignored without
-releasing held input or disconnecting the stream. Malformed messages and OS injection
-failures still fail the connection. `clipboard` carries plain-text UTF-8 payloads
+releasing held input or disconnecting the stream. Rejected input operations,
+including unsupported actions, native validation errors, and OS injection failures,
+return an `inputError` reply. Both viewers display the error without stopping
+video or closing the controller; later events use the same ordered channel.
+The native controller attempts held-input cleanup after failed injection, and
+the Windows helper continues serving subsequent input requests. Invalid channel
+framing, expired or revoked grants, and WebRTC transport failures still close the peer.
+`clipboard` carries plain-text UTF-8 payloads
 from 1 through 32,768 bytes (`MAX_CLIPBOARD_BYTES`) in both directions on
 `deskfleet-input` while control is active, deduplicating echoes so remote writes
 do not loop back. Both the embedded browser viewer and the native GPUI desktop

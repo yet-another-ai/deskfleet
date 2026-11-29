@@ -252,6 +252,35 @@ test("desktop control binds the capture display and expires before further input
   assert.equal(f.input.length, 1)
 })
 
+test("a rejected desktop input reports its error and accepts the next click on the same peer", async context => {
+  const f = fixture(); context.after(() => f.peers.closeAll())
+  await f.peers.offer({ peerId: "peer", sdp, authorization: { ...grant(), purpose: "desktop", actions: ["desktop:stream", "desktop:control"] }, iceServers: [] })
+  f.push({ kind: "dataChannelOpen", label: "deskfleet-input" })
+  await f.peers.start("peer", { displayId: 7, control: true })
+  const inject = f.native.sendDesktopInput.bind(f.native)
+  f.native.sendDesktopInput = async text => {
+    if (JSON.parse(text).type === "secureAttention") throw new Error("desktop input is unsupported: secure attention requires the Windows desktop service")
+    await inject(text)
+  }
+  const click = JSON.stringify({ type: "pointerButton", button: 2, pressed: true, x: 0.5, y: 0.5 })
+  for (const text of ['{"type":"secureAttention"}', click]) {
+    f.push({ kind: "data", label: "deskfleet-input", isString: true, data: Buffer.from(text) })
+  }
+  for (let tries = 0; tries < 100 && !f.input.length; tries++) await delay(1)
+  assert.deepEqual(f.input, [click])
+  assert.deepEqual(f.sent.map(text => JSON.parse(text)), [
+    { type: "ready" },
+    { type: "inputError", error: "desktop input is unsupported: secure attention requires the Windows desktop service" },
+  ])
+  assert.equal(f.closeCalls(), 0)
+  assert.deepEqual(f.signals, [])
+  // Recovery does not weaken the grant checks for subsequent input.
+  f.expired()
+  f.push({ kind: "data", label: "deskfleet-input", isString: true, data: Buffer.from(click) })
+  await f.closeStarted
+  assert.deepEqual(f.input, [click])
+})
+
 for (const phase of ["before native startup", "during input readiness"] as const) {
   test(`desktop starts reject duplicates ${phase} and after startup without closing the peer`, { timeout: 5_000 }, async context => {
     const f = fixture()

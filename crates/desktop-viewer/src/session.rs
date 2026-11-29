@@ -176,7 +176,7 @@ pub(crate) async fn run_peer(
                                 input.clear()?;
                                 // Always release before changing authorization on the ordered channel.
                                 if input_open {
-                                    peer.send_text("deskfleet-input", &serde_json::to_string(&InputEvent::ReleaseAll)?).await?;
+                                    crate::input_wire::send(&peer, &InputEvent::ReleaseAll).await?;
                                 }
                                 control = false;
                                 let message = configuration.request(enabled)?;
@@ -189,12 +189,12 @@ pub(crate) async fn run_peer(
                             Some(Command::Ui { state }) => crate::session_manager::ui(&proxy, state),
                             Some(Command::Clipboard { text }) => {
                                 if control && input_open && input_ready && !input_paused && !text.is_empty() && text.len() <= deskfleet_input::MAX_CLIPBOARD_BYTES {
-                                    peer.send_text("deskfleet-input", &serde_json::to_string(&InputEvent::Clipboard { text })?).await?;
+                                    crate::input_wire::send(&peer, &InputEvent::Clipboard { text }).await?;
                                 }
                             },
                             Some(Command::Input { event }) => {
                                 if control && input_open && input_ready && (!input_paused || matches!(event, InputEvent::ReleaseAll)) {
-                                    peer.send_text("deskfleet-input", &serde_json::to_string(&event)?).await?;
+                                    crate::input_wire::send(&peer, &event).await?;
                                 }
                             },
                             Some(Command::Text { text, paste_code, paste_shift }) => {
@@ -203,14 +203,17 @@ pub(crate) async fn run_peer(
                                 {
                                     input.clear()?;
                                     for event in events {
-                                        peer.send_text("deskfleet-input", &serde_json::to_string(&event)?).await?;
+                                        if !crate::input_wire::send(&peer, &event).await? {
+                                            // Never paste stale remote clipboard contents after rejection.
+                                            break;
+                                        }
                                     }
                                 }
                             },
                             Some(Command::PauseInput { paused }) => {
                                 input.clear()?;
                                 if control && input_open && input_ready {
-                                    peer.send_text("deskfleet-input", &serde_json::to_string(&InputEvent::ReleaseAll)?).await?;
+                                    crate::input_wire::send(&peer, &InputEvent::ReleaseAll).await?;
                                 }
                                 input_paused = paused;
                             },
@@ -219,7 +222,7 @@ pub(crate) async fn run_peer(
                         event = input.recv() => {
                             if let Some(event) = event? {
                                 if control && input_open && input_ready && (!input_paused || matches!(event, InputEvent::ReleaseAll)) {
-                                    peer.send_text("deskfleet-input", &serde_json::to_string(&event)?).await?;
+                                    crate::input_wire::send(&peer, &event).await?;
                                 }
                             } else { break; }
                         },
@@ -269,6 +272,9 @@ pub(crate) async fn run_peer(
                                         let _ = proxy.send_event(WindowEvent::InputReady);
                                     }
                                     Reply::Error { error } => return Err(error.into()),
+                                    Reply::InputError { error } => {
+                                        protocol::emit(json!({"type":"inputError", "error":error}))?;
+                                    }
                                     Reply::Configured { request_id, control: enabled } => {
                                         if configuration.reply(request_id, enabled, None)? {
                                             input.clear()?;
@@ -320,7 +326,7 @@ pub(crate) async fn run_peer(
             #[cfg(any(target_os = "android", target_os = "ios"))]
             let _ = proxy.send_event(WindowEvent::InputEnabled(false));
             if input_open {
-                let _ = peer.send_text("deskfleet-input", &serde_json::to_string(&InputEvent::ReleaseAll)?).await;
+                let _ = crate::input_wire::send(&peer, &InputEvent::ReleaseAll).await;
             }
             decode_stop.send_replace(true);
             if let Some(monitor) = lan_monitor {

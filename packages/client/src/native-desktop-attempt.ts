@@ -190,6 +190,7 @@ export function openNativeDesktopAttempt(
           if (control !== requested) sendSettings()
           break
         }
+        case "inputError": update({ inputError: event.error }); break
         case "videoReady": videoReady = true; finishStartup(); break
         case "connected":
           connected = true; localDisconnects.update("connected")

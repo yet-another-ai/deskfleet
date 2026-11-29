@@ -8,6 +8,7 @@ use crate::InputError;
 struct Fake {
     events: Rc<RefCell<Vec<String>>>,
     fail_release: Rc<RefCell<bool>>,
+    fail_button_release: Rc<Cell<bool>>,
     key_error: Rc<RefCell<Option<InputError>>>,
     desktop_changed: Rc<Cell<bool>>,
     fail_prepare: Rc<Cell<bool>>,
@@ -31,6 +32,9 @@ impl Backend for Fake {
         self.events
             .borrow_mut()
             .push(format!("button {button} {pressed}"));
+        if !pressed && self.fail_button_release.get() {
+            return Err(InputError::Platform("button release failed".into()));
+        }
         Ok(())
     }
     fn wheel(&mut self, dx: f64, dy: f64) -> Result<()> {
@@ -348,6 +352,61 @@ fn cleanup_attempts_all_keys_and_buttons_and_retries_failed_releases() {
             "key ControlLeft false false",
         ]
     );
+}
+
+#[test]
+fn rejected_input_retries_failed_cleanup_before_new_input_or_during_idle_refresh() {
+    for idle_refresh in [false, true] {
+        let fake = Fake::default();
+        let mut controller = Controller::new(fake.clone());
+        controller.handle(key("ShiftLeft", true, false)).unwrap();
+        controller
+            .handle(InputEvent::PointerButton {
+                button: 2,
+                pressed: true,
+                x: 0.5,
+                y: 0.5,
+            })
+            .unwrap();
+        fake.events.borrow_mut().clear();
+        *fake.fail_release.borrow_mut() = true;
+        fake.fail_button_release.set(true);
+        *fake.key_error.borrow_mut() = Some(InputError::Unsupported("key injection"));
+        assert!(matches!(
+            controller.handle(key("KeyA", true, false)),
+            Err(InputError::Unsupported("key injection"))
+        ));
+        assert_eq!(controller.keys, ["ShiftLeft"]);
+        assert_eq!(controller.buttons, [2]);
+        let movement = InputEvent::PointerMove { x: 0.25, y: 0.75 };
+        assert!(controller.handle(movement.clone()).is_err());
+        assert!(
+            fake.events
+                .borrow()
+                .iter()
+                .all(|event| !event.starts_with("move "))
+        );
+
+        *fake.fail_release.borrow_mut() = false;
+        fake.fail_button_release.set(false);
+        fake.events.borrow_mut().clear();
+        if idle_refresh {
+            controller.refresh_desktop().unwrap();
+            assert!(controller.keys.is_empty());
+            assert!(controller.buttons.is_empty());
+        }
+        controller.handle(movement).unwrap();
+        assert!(controller.keys.is_empty());
+        assert!(controller.buttons.is_empty());
+        assert_eq!(
+            *fake.events.borrow(),
+            [
+                "key ShiftLeft false false",
+                "button 2 false",
+                "move 0.25 0.75",
+            ]
+        );
+    }
 }
 
 fn held_inputs(fake: &Fake) -> Controller<Fake> {

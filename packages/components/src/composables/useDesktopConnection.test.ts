@@ -545,7 +545,7 @@ test("a startup channel error does not mask the remote Accessibility failure", a
   expect(connection.failure.value?.detail).not.toContain("input channel")
 })
 
-test("input errors and send backpressure close the peer so held input cannot remain active", async () => {
+test("fatal input replies and send backpressure close the peer so held input cannot remain active", async () => {
   const { connection } = setup()
   await connection.connect({ ...options, control: true })
   let peer = TestPeer.instances.at(-1)!
@@ -561,6 +561,37 @@ test("input errors and send backpressure close the peer so held input cannot rem
   peer.input.onmessage?.({ data: JSON.stringify({ type: "error", error: "Accessibility permission is required" }) })
   expect(peer.close).toHaveBeenCalled()
   expect(connection.failure.value?.detail).toBe("Accessibility permission is required")
+})
+
+test("a rejected input preserves media and accepts the next mouse action", async () => {
+  const { connection, api } = setup()
+  await connection.connect({ ...options, control: true })
+  const peer = TestPeer.instances[0]!
+  const track = { stop: vi.fn() } as unknown as MediaStreamTrack
+  peer.ontrack?.({ track })
+  peer.changeState("connected")
+  peer.input.ready()
+  await flushPromises()
+  const stream = connection.stream.value
+
+  expect(connection.sendInput({ type: "secureAttention" })).toBe(true)
+  peer.input.onmessage?.({ data: JSON.stringify({ type: "inputError", error: "Secure attention is unsupported" }) })
+
+  expect(connection.inputFailure.value).toEqual({ kind: "operation", detail: "Secure attention is unsupported" })
+  expect(connection.failure.value).toBeNull()
+  expect(connection.settingsFailure.value).toBeNull()
+  expect(connection.state.value).toBe("connected")
+  expect(connection.inputReady.value).toBe(true)
+  expect(connection.stream.value).toBe(stream)
+  expect(track.stop).not.toHaveBeenCalled()
+  expect(peer.close).not.toHaveBeenCalled()
+  expect(api.close).not.toHaveBeenCalled()
+  const button = { type: "pointerButton", button: 2, pressed: true, x: 0.5, y: 0.5 } as const
+  expect(connection.sendInput(button)).toBe(true)
+  expect(peer.input.send).toHaveBeenLastCalledWith(JSON.stringify(button))
+
+  await connection.disconnect()
+  expect(connection.inputFailure.value).toBeNull()
 })
 
 test("control startup times out when the native side never acknowledges input readiness", async () => {

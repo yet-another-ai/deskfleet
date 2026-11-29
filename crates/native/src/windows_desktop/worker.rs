@@ -6,23 +6,13 @@ use deskfleet_input::InputSession;
 use deskfleet_windows_desktop::Pipe;
 
 use super::protocol::{self, Reply, Request};
+use super::request_loop::{Failure, serve_requests};
 use crate::media::{MediaError, pipeline::CapturePipeline};
 
 enum Activity {
     Idle,
     Capture(Box<CapturePipeline>),
     Input(InputSession),
-}
-
-enum Failure {
-    Desktop(MediaError),
-    Transport(io::Error),
-}
-
-impl From<MediaError> for Failure {
-    fn from(error: MediaError) -> Self {
-        Self::Desktop(error)
-    }
 }
 
 impl Activity {
@@ -54,46 +44,9 @@ impl Activity {
 /// or cannot receive a response. Desktop failures are returned to the caller first.
 pub fn serve(mut pipe: Pipe) -> io::Result<()> {
     let mut activity = Activity::Idle;
-    let result = (|| loop {
-        let request: Request = match protocol::read_json(&mut pipe) {
-            Ok(request) => request,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe
-                ) =>
-            {
-                return Ok(());
-            }
-            Err(error) => return Err(error),
-        };
-        pipe.check_session()?;
-        let stop = matches!(request, Request::Stop);
-        let refresh = matches!(request, Request::RefreshInput);
-        match execute(request, &mut activity, &mut pipe) {
-            Ok(()) => {}
-            Err(Failure::Desktop(error)) => {
-                protocol::write_json(
-                    &mut pipe,
-                    &Reply::Error {
-                        message: error.to_string(),
-                        encoder: error.fallback_reason() == Some("encoder"),
-                    },
-                )?;
-                // The secure desktop can be briefly unavailable while Windows switches.
-                // Idle input refresh may retry; a failed actual input ends this controller.
-                if !refresh {
-                    return Ok(());
-                }
-            }
-            // A failed write may have already emitted metadata or packet bytes.
-            // Appending an Error response would corrupt that unfinished frame.
-            Err(Failure::Transport(error)) => return Err(error),
-        }
-        if stop {
-            return Ok(());
-        }
-    })();
+    let result = serve_requests(&mut pipe, Pipe::check_session, |request, pipe| {
+        execute(request, &mut activity, pipe)
+    });
     let cleanup = activity.stop().map_err(io::Error::other);
     result.and(cleanup)
 }

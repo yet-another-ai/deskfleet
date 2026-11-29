@@ -258,6 +258,9 @@ fn clipboard(state: &ToolbarState, p: Palette) -> impl IntoElement + use<> {
 pub(super) fn panel(state: &ToolbarState, live: Live, p: Palette) -> impl IntoElement + use<> {
     let locale = state.ui.locale.as_deref();
     let mut body = view().gap(px(14.)).child(send_input(state, p));
+    if let Some(error) = &state.ui.input_error {
+        body = body.child(note(error.clone(), p.warning));
+    }
     if state.ui.control {
         body = body
             .child(pointer(state, live, p))

@@ -99,6 +99,31 @@ test("shutdown during grant creation closes the window and releases the late gra
   await expect(session.ready).rejects.toThrow("closed")
 })
 
+test("input rejection preserves connected video and subsequent control settings on the same peer", async () => {
+  const f = fixture()
+  const session = f.open()
+  await vi.waitFor(() => expect(f.spawn).toHaveBeenCalled())
+  f.receive({ type: "offer", sdp: "offer" })
+  f.receive({ type: "connected" })
+  await session.ready
+  f.receive({ type: "inputError", error: "unsupported input" })
+  expect(f.child.send).toHaveBeenLastCalledWith(expect.objectContaining({
+    type: "ui", state: expect.objectContaining({ status: "connected", control: true, inputReady: true, inputError: "unsupported input" }),
+  }))
+  f.receive({ type: "setControl", control: false })
+  await vi.waitFor(() => expect(f.child.send).toHaveBeenLastCalledWith(expect.objectContaining({
+    type: "ui", state: expect.objectContaining({ status: "connected", control: false, inputReady: false }),
+  })))
+  f.receive({ type: "setControl", control: true })
+  await vi.waitFor(() => expect(f.child.send).toHaveBeenLastCalledWith(expect.objectContaining({
+    type: "ui", state: expect.objectContaining({ status: "connected", control: true, inputReady: true }),
+  })))
+  expect(f.failed).not.toHaveBeenCalled()
+  expect(f.central.createPeer).toHaveBeenCalledOnce()
+  expect(f.central.closePeer).not.toHaveBeenCalled()
+  expect(f.child.close).not.toHaveBeenCalled()
+})
+
 test("candidate send failure after connection preserves the viewer and remaining trickle candidates", async () => {
   const warning = vi.spyOn(console, "warn").mockImplementation(() => {})
   const f = fixture()

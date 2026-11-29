@@ -55,8 +55,8 @@ export class DesktopInputChannel {
       throw error
     }
     const kind = typeof message === "object" && message !== null && "type" in message ? message.type : undefined
-    if (kind !== "clipboard" && event.data.length > 4096) throw new Error("Invalid desktop input message")
     if (kind === "configure") {
+      if (event.data.length > 4096) throw new Error("Invalid desktop input message")
       await this.#configure(message as Record<string, unknown>)
       return
     }
@@ -66,7 +66,16 @@ export class DesktopInputChannel {
     this.#authorizeControl()
     if (!this.#enabled) throw new Error("Desktop control is not enabled")
     // Native deserialization and validation precede injection; awaiting preserves key order.
-    await this.#peer.sendDesktopInput(text)
+    try {
+      if (kind !== "clipboard" && event.data.length > 4096) throw new Error("Invalid desktop input message")
+      await this.#peer.sendDesktopInput(text)
+    } catch (error) {
+      // A rejected input is an operation failure, not a failed desktop stream.
+      // Authorization remains outside this catch so revoked peers still close.
+      if (!this.#closed) await this.#peer.sendText(DESKTOP_INPUT_CHANNEL, JSON.stringify({
+        type: "inputError", error: error instanceof Error ? error.message : String(error),
+      }))
+    }
   }
 
   async #configure(message: Record<string, unknown>): Promise<void> {

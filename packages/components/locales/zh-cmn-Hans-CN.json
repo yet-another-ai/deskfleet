@@ -1599,6 +1599,8 @@
     "retry": "刷新显示器",
     "settings": "串流设置",
     "settingsFailed": "无法应用桌面设置",
+    "inputFailed": "输入操作失败",
+    "inputRecovery": "远程桌面仍保持连接，你可以继续使用其他控制操作。",
     "absoluteMouse": "绝对鼠标",
     "relativeMouse": "相对鼠标（触控板）",
     "systemKeyboard": "系统键盘",
