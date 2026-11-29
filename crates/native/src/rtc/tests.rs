@@ -774,8 +774,12 @@ async fn lan_probe_detects_direct_loopback_and_measures_bandwidth() {
         video: Some(VideoCodec::H264),
         ..Default::default()
     };
-    let viewer = Peer::new_video_receiver(config.clone()).await.unwrap();
-    let sender = Peer::new(config).await.unwrap();
+    // Bind explicitly to loopback so CI runners with virtual container bridges
+    // (such as `docker0`) do not race and win ICE nomination over loopback.
+    let viewer = Peer::new_loopback_for_test(config.clone(), true)
+        .await
+        .unwrap();
+    let sender = Peer::new_loopback_for_test(config, false).await.unwrap();
     viewer.create_lan_probe_channel().await.unwrap();
     connect(&viewer, &sender).await;
 

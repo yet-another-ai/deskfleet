@@ -40,7 +40,7 @@ pub fn supported_codecs(display_id: u32) -> Result<Vec<Codec>, EncoderError> {
 }
 
 enum EncoderImpl {
-    Platform(backend::PlatformEncoder),
+    Platform(Box<backend::PlatformEncoder>),
     PyroWave(Box<pyrowave_enc::PyroWaveVideoEncoder>),
 }
 
@@ -58,7 +58,7 @@ impl Encoder {
         let inner = if config.codec == Codec::PyroWave {
             EncoderImpl::PyroWave(Box::new(pyrowave_enc::PyroWaveVideoEncoder::new(config)?))
         } else {
-            EncoderImpl::Platform(backend::PlatformEncoder::new(config)?)
+            EncoderImpl::Platform(Box::new(backend::PlatformEncoder::new(config)?))
         };
         Ok(Self {
             inner,

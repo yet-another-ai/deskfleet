@@ -120,8 +120,24 @@ impl Peer {
 
     async fn build(
         config: PeerConfig,
+        media: webrtc::peer_connection::MediaEngine,
+        receiving_video: bool,
+    ) -> Result<Self> {
+        Self::build_with_udp_addrs(config, media, receiving_video, vec!["0.0.0.0:0", "[::]:0"])
+            .await
+    }
+
+    #[cfg(test)]
+    async fn new_loopback_for_test(config: PeerConfig, receiving_video: bool) -> Result<Self> {
+        let media = codecs::media_engine(&config)?;
+        Self::build_with_udp_addrs(config, media, receiving_video, vec!["127.0.0.1:0"]).await
+    }
+
+    async fn build_with_udp_addrs(
+        config: PeerConfig,
         mut media: webrtc::peer_connection::MediaEngine,
         receiving_video: bool,
+        udp_addrs: Vec<&'static str>,
     ) -> Result<Self> {
         let sending_video = config.video.is_some() && !receiving_video;
         // Send-side GCC + TWCC + pacer only when this peer emits video. The
@@ -202,7 +218,7 @@ impl Peer {
                     closed: closed.subscribe(),
                 }))
                 .with_data_channel_send_buffer_limit(channels::MAX_BUFFERED_AMOUNT)
-                .with_udp_addrs(vec!["0.0.0.0:0", "[::]:0"])
+                .with_udp_addrs(udp_addrs)
                 .build()
                 .await?,
         );
