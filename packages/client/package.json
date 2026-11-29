@@ -8,7 +8,7 @@
   },
   "devDependencies": {
     "typescript": "npm:@typescript/typescript6@6.0.2",
-    "vitest": "5.1.1"
+    "vitest": "5.1.2"
   },
   "dependencies": {
     "@catppuccin/palette": "1.8.0",
