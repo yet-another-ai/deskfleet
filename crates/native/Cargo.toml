@@ -12,6 +12,7 @@ publish.workspace = true
 deskfleet-capture.workspace = true
 deskfleet-encoder.workspace = true
 deskfleet-input.workspace = true
+pyrowave.workspace = true
 async-trait.workspace = true
 bytes.workspace = true
 thiserror.workspace = true
@@ -32,7 +33,21 @@ nix = { workspace = true, features = ["net"] }
 
 [target.'cfg(windows)'.dependencies]
 deskfleet-windows-desktop.workspace = true
-windows = { workspace = true, features = ["Win32_System_Threading", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_Media_Speech", "Win32_Media_Audio", "Win32_Globalization", "Networking_Connectivity", "Win32_System_WinRT"] }
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+    "Win32_Media_Speech",
+    "Win32_Media_Audio",
+    "Win32_Globalization",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+    "Networking_Connectivity",
+    "Win32_System_WinRT",
+] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
 starship-battery.workspace = true

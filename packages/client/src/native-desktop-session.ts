@@ -22,7 +22,7 @@ export interface ViewerUiState {
 }
 
 export type ViewerCommand =
-  | { type: "start"; title: string; codec: VideoCodec; width: number; height: number; iceServers: { urls: string[]; username?: string; credential?: string }[]; relayOnly: boolean; control: boolean }
+  | { type: "start"; title: string; codec: VideoCodec; width: number; height: number; iceServers: { urls: string[]; username?: string; credential?: string }[]; relayOnly: boolean; control: boolean; pyrowaveEligible?: boolean }
   | { type: "answer"; sdp: string }
   | { type: "candidate"; candidate: IceCandidate }
   | { type: "ui"; state: ViewerUiState }
@@ -42,6 +42,8 @@ export type ViewerEvent =
   | { type: "setControl"; control: boolean }
   | { type: "controlConfigured"; control: boolean; error?: string }
   | { type: "clipboard"; text: string }
+  | { type: "codecUpgrade"; codec: "pyrowave"; bandwidthBps: number }
+  | { type: "codecDowngrade"; reason: string }
   | { type: "error"; error: string; reason?: "decoder" }
   | { type: "stats"; decodedFrames: number; submittedFrames: number; droppedFrames: number; width: number; height: number }
 
@@ -64,7 +66,10 @@ export function openNativeDesktopSession(
   let transitions = Promise.resolve()
   let closing: Promise<void> | undefined
   let stopWaiter: { resolve(): void; reject(error: Error): void } | undefined
+  const PYROWAVE_COOLDOWN_MS = 30_000
   const excluded = new Set<VideoCodec>()
+  let preferredCodec: VideoCodec | undefined
+  let pyrowaveCooldownUntil = 0
   let selectionError: string | undefined
   let controlError: string | undefined
   let options = { ...request }
@@ -164,9 +169,17 @@ export function openNativeDesktopSession(
         error => {
           if (version !== generation || closed) return
           if (error.codec && ["encoder", "decoder"].includes(error.reason ?? "")) {
+            if (error.codec === "pyrowave") {
+              preferredCodec = undefined
+              pyrowaveCooldownUntil = Date.now() + PYROWAVE_COOLDOWN_MS
+            }
             excluded.add(error.codec)
             transition(true)
           } else transition(false, error)
+        },
+        {
+          preferredCodec,
+          allowPyroWaveProbe: !excluded.has("pyrowave") && Date.now() >= pyrowaveCooldownUntil,
         })
       current = attempt
       void attempt.ready.then(() => {
@@ -176,6 +189,8 @@ export function openNativeDesktopSession(
   }
   function reconnect(): void {
     excluded.clear()
+    preferredCodec = undefined
+    pyrowaveCooldownUntil = 0
     transition(true)
   }
   function receive(event: ViewerEvent): void {
@@ -211,6 +226,19 @@ export function openNativeDesktopSession(
           break
         case "reconnect": reconnect(); break
         case "disconnect": transition(false); break
+        case "codecUpgrade":
+          if (event.codec === "pyrowave" && !excluded.has("pyrowave") && Date.now() >= pyrowaveCooldownUntil && preferredCodec !== "pyrowave") {
+            preferredCodec = "pyrowave"
+            transition(true)
+          }
+          break
+        case "codecDowngrade":
+          if (preferredCodec === "pyrowave") {
+            preferredCodec = undefined
+            pyrowaveCooldownUntil = Date.now() + PYROWAVE_COOLDOWN_MS
+            transition(true)
+          }
+          break
         case "error":
           if (!viewerCodecs) fatal(new Error(event.error))
           else current?.receive(event)

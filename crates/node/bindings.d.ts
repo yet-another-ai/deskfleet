@@ -424,7 +424,7 @@ export interface TerminalEvent {
 /** Discover IPv4 NAT behavior using a configured RFC 5780 STUN host:port. */
 export declare function testNat(server: string): Promise<NatTestResult>
 
-export type VideoCodec = 'h264' | 'h265' | 'av1'
+export type VideoCodec = 'h264' | 'h265' | 'av1' | 'pyrowave'
 
 /** Wait for Linux authorization changes; X11 has no retained Portal grant. */
 export declare function waitLinuxDesktopAccessChange(seen: number): Promise<number | null>

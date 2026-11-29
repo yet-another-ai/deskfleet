@@ -47,7 +47,21 @@ export function spawnDesktopViewer(executable: string, receive: (event: ViewerEv
       const value = event as Record<string, unknown>
       switch (value.type) {
         case "capabilities":
-          if (!Array.isArray(value.codecs) || !value.codecs.every(codec => ["h264", "h265", "av1"].includes(codec))) throw new Error("Invalid native desktop capabilities")
+          if (!Array.isArray(value.codecs) || !value.codecs.every(codec => ["h264", "h265", "av1", "pyrowave"].includes(codec))) throw new Error("Invalid native desktop capabilities")
+          break
+        case "codecUpgrade":
+          if (value.codec !== "pyrowave") throw new Error("Invalid native desktop codec upgrade")
+          if (value.bandwidthBps !== undefined && (typeof value.bandwidthBps !== "number" || !Number.isFinite(value.bandwidthBps))) {
+            throw new Error("Invalid native desktop codec upgrade bandwidth")
+          }
+          break
+        case "codecDowngrade":
+          if (value.codec !== undefined && !["h264", "h265", "av1", "pyrowave"].includes(String(value.codec))) {
+            throw new Error("Invalid native desktop codec downgrade")
+          }
+          if (value.reason !== undefined && typeof value.reason !== "string") {
+            throw new Error("Invalid native desktop codec downgrade reason")
+          }
           break
         case "offer":
           if (typeof value.sdp !== "string") throw new Error("Invalid native desktop offer")

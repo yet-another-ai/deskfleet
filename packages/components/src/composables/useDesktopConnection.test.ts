@@ -24,7 +24,7 @@ afterEach(() => {
 })
 
 test("matches native profiles in AV1, HEVC, H264 preference order", () => {
-  expect(commonDesktopCodecs(["h264", "h265", "av1"], browserCodecs)).toEqual(["av1", "h265", "h264"])
+  expect(commonDesktopCodecs(["h264", "h265", "av1", "pyrowave"], browserCodecs)).toEqual(["av1", "h265", "h264"])
   expect(commonDesktopCodecs(["h264", "h265"], browserCodecs)).toEqual(["h265", "h264"])
   expect(commonDesktopCodecs(["h264", "h265", "av1"], browserCodecs.filter(codec => codec.mimeType === "video/H264"))).toEqual(["h264"])
   expect(browserCodecPreferences("h264", browserCodecs)).toEqual([browserCodecs[0]])

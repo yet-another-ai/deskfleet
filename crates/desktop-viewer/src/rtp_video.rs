@@ -243,6 +243,7 @@ impl Assembler {
         match self.codec {
             VideoCodec::H265 => return self.hevc(payload),
             VideoCodec::Av1 => return self.av1(payload),
+            VideoCodec::PyroWave => return Err(()),
             VideoCodec::H264 => {}
         }
         if payload[0] & 128 != 0 {

@@ -6,7 +6,7 @@ import type { CentralStatus, EnrollmentTarget, HostCentralStatus, MachineEnrollm
 import type { SystemMethods } from "./system.ts"
 
 /** Provisional local IPC contract. Media remains on WebRTC. */
-export type VideoCodec = "h264" | "h265" | "av1"
+export type VideoCodec = "h264" | "h265" | "av1" | "pyrowave"
 
 export interface IceCandidate {
   candidate: string

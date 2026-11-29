@@ -56,6 +56,7 @@ pub(super) fn subtype(codec: Codec) -> GUID {
         Codec::H264 => MFVideoFormat_H264,
         Codec::H265 => MFVideoFormat_HEVC,
         Codec::AV1 => MFVideoFormat_AV1,
+        Codec::PyroWave => unreachable!("PyroWave uses its own Vulkan encoder"),
     }
 }
 
@@ -259,6 +260,7 @@ impl Session {
                         .SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncAV1VProfile_Main_420_8.0 as u32)?;
                     transform.SetOutputType(outputs[0], &output, 0)?;
                 }
+                Codec::PyroWave => unreachable!("PyroWave uses its own Vulkan encoder"),
             }
             let input = video_type(config, MFVideoFormat_NV12)?;
             input.SetUINT32(&MF_MT_ALL_SAMPLES_INDEPENDENT, 1)?;

@@ -9,10 +9,13 @@ pub enum Codec {
 
     /// AV1 (`AOMedia` Video 1).
     AV1,
+
+    /// PyroWave ultra-low-latency intra-only GPU wavelet codec (high-bandwidth LAN only).
+    PyroWave,
 }
 
 impl Codec {
-    /// All known codec variants.
+    /// All standard inter-frame video codec variants.
     pub const ALL: [Self; 3] = [Self::H264, Self::H265, Self::AV1];
 
     /// Machine-readable string identifier (e.g. `"h264"`).
@@ -22,6 +25,7 @@ impl Codec {
             Self::H264 => "h264",
             Self::H265 => "h265",
             Self::AV1 => "av1",
+            Self::PyroWave => "pyrowave",
         }
     }
 
@@ -32,6 +36,7 @@ impl Codec {
             Self::H264 => "H.264",
             Self::H265 => "H.265",
             Self::AV1 => "AV1",
+            Self::PyroWave => "PyroWave",
         }
     }
 }
@@ -44,6 +49,7 @@ impl std::str::FromStr for Codec {
             "h264" | "avc" => Ok(Self::H264),
             "h265" | "hevc" => Ok(Self::H265),
             "av1" => Ok(Self::AV1),
+            "pyrowave" => Ok(Self::PyroWave),
             _ => Err(format!("unknown codec: {s}")),
         }
     }

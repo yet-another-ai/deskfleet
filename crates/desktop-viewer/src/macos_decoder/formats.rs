@@ -10,6 +10,7 @@ pub(super) fn codec_type(codec: VideoCodec) -> u32 {
         VideoCodec::H264 => cm::kCMVideoCodecType_H264,
         VideoCodec::H265 => cm::kCMVideoCodecType_HEVC,
         VideoCodec::Av1 => cm::kCMVideoCodecType_AV1,
+        VideoCodec::PyroWave => unreachable!("PyroWave uses its own Metal decoder"),
     }
 }
 

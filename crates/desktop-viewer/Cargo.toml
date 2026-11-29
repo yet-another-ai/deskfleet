@@ -19,6 +19,7 @@ path = "src/main.rs"
 deskfleet-viewer-controls.workspace = true
 deskfleet-native.workspace = true
 deskfleet-input.workspace = true
+pyrowave.workspace = true
 bytes.workspace = true
 rtc.workspace = true
 serde.workspace = true

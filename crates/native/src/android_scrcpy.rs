@@ -456,6 +456,11 @@ impl ScrcpyCapture {
             Codec::H264 => 0x6832_3634,
             Codec::H265 => 0x6832_3635,
             Codec::AV1 => 0x0061_7631,
+            Codec::PyroWave => {
+                return Err(MediaError::VideoEncoder(EncoderError::Unsupported(
+                    "Android scrcpy does not encode PyroWave",
+                )));
+            }
         };
         let [id, w, h] = [0, 4, 8].map(|i| u32::from_be_bytes(meta[i..i + 4].try_into().unwrap()));
         if id != expected || w == 0 || h == 0 {

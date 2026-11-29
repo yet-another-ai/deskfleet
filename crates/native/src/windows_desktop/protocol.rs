@@ -50,6 +50,7 @@ pub(super) enum VideoCodec {
     H264,
     H265,
     Av1,
+    PyroWave,
 }
 
 impl From<Codec> for VideoCodec {
@@ -58,6 +59,7 @@ impl From<Codec> for VideoCodec {
             Codec::H264 => Self::H264,
             Codec::H265 => Self::H265,
             Codec::AV1 => Self::Av1,
+            Codec::PyroWave => Self::PyroWave,
         }
     }
 }
@@ -68,6 +70,7 @@ impl From<VideoCodec> for Codec {
             VideoCodec::H264 => Self::H264,
             VideoCodec::H265 => Self::H265,
             VideoCodec::Av1 => Self::AV1,
+            VideoCodec::PyroWave => Self::PyroWave,
         }
     }
 }

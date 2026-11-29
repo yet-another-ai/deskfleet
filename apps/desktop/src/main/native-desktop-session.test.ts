@@ -743,3 +743,45 @@ test("an incompatible display keeps the current stream and settings error surviv
   expect(f.child.send).not.toHaveBeenCalledWith({ type: "stop" })
   expect(f.failed).not.toHaveBeenCalled()
 })
+
+test("native viewer starts on standard codec with pyrowaveEligible and upgrades/downgrades cleanly", async () => {
+  const f = fixture({ viewerCodecs: ["av1", "h264", "pyrowave"] })
+  f.central.rpc.mockResolvedValue({
+    displays: [{ id: 7, width: 1920, height: 1080, codecs: ["h264", "av1", "pyrowave"] }],
+    audio: false,
+  })
+  const session = f.open()
+  await vi.waitFor(() => expect(f.child.send).toHaveBeenCalledWith(expect.objectContaining({
+    type: "start",
+    codec: "av1",
+    pyrowaveEligible: true,
+  })))
+  f.receive({ type: "offer", sdp: "offer-1" })
+  f.receive({ type: "connected" })
+  await session.ready
+  expect(f.central.offerPeer).toHaveBeenCalledWith("peer", "offer-1", { codec: "av1", audio: false })
+
+  // High-bandwidth direct LAN confirmed -> upgrade to PyroWave.
+  f.receive({ type: "codecUpgrade", codec: "pyrowave", bandwidthBps: 450_000_000 })
+  await vi.waitFor(() => expect(f.child.send).toHaveBeenCalledWith(expect.objectContaining({
+    type: "start",
+    codec: "pyrowave",
+  })))
+  const startCommands = () => f.child.send.mock.calls
+    .map(([cmd]) => cmd)
+    .filter((cmd): cmd is Extract<ViewerCommand, { type: "start" }> => cmd.type === "start")
+  expect(startCommands().at(-1)?.pyrowaveEligible).toBeUndefined()
+  f.receive({ type: "offer", sdp: "offer-2" })
+  f.receive({ type: "connected" })
+  await vi.waitFor(() => expect(f.central.offerPeer).toHaveBeenCalledWith("peer-2", "offer-2", { codec: "pyrowave", audio: false }))
+
+  // Congestion / path leaves LAN -> downgrade back to AV1 with cooldown.
+  f.receive({ type: "codecDowngrade", reason: "low_bandwidth" })
+  await vi.waitFor(() => expect(startCommands().length).toBe(3))
+  expect(startCommands().at(-1)).toMatchObject({ type: "start", codec: "av1" })
+  expect(startCommands().at(-1)?.pyrowaveEligible).toBeUndefined()
+  // Upgrade event during cooldown is ignored.
+  f.receive({ type: "codecUpgrade", codec: "pyrowave", bandwidthBps: 500_000_000 })
+  expect(startCommands().length).toBe(3)
+  expect(f.failed).not.toHaveBeenCalled()
+})

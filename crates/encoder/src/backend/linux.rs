@@ -15,6 +15,7 @@ fn media_codec(codec: Codec) -> MediaCodec {
         Codec::H264 => MediaCodec::H264,
         Codec::H265 => MediaCodec::H265,
         Codec::AV1 => MediaCodec::Av1,
+        Codec::PyroWave => unreachable!("PyroWave uses its own Vulkan encoder"),
     }
 }
 
@@ -45,7 +46,7 @@ impl PlatformEncoder {
                         H264Profile::Main => "main",
                         H264Profile::High => "high",
                     },
-                    Codec::H265 | Codec::AV1 => "main",
+                    Codec::H265 | Codec::AV1 | Codec::PyroWave => "main",
                 },
             },
             active: None,
