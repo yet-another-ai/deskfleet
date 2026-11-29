@@ -7,6 +7,8 @@ mod maintenance;
 mod oauth;
 mod sessions;
 
+pub use sessions::{LOGIN_SESSION_LIFETIME_DAYS, LOGIN_SESSION_LIFETIME_MS};
+
 use crate::entities::{
     cp_auth_limits, cp_passkeys, cp_registration_policy, cp_site_admins, cp_site_audit, cp_users,
 };

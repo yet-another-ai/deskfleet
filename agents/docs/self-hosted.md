@@ -319,7 +319,8 @@ generated checkouts no longer provide live branch information.
 ### Login and mail delivery
 
 The server owns verified email accounts, Argon2id passwords, Passkeys and opaque
-30-day login sessions. Optional GitHub and Google OAuth login use the same account and
+sliding 30-day login sessions (active clients automatically extend their expiry).
+Optional GitHub and Google OAuth login use the same account and
 session authority. Registration emails a one-hour verification link; the
 mailbox owner chooses the first password after opening it. Recovery uses a
 separate one-hour, one-use proof. User IDs remain stable when email changes.

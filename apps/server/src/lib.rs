@@ -127,6 +127,9 @@ pub fn configure(config: &mut ServiceConfig) {
     config.service(
         web::scope("/api")
             .wrap(actix_web::middleware::from_fn(request_id::middleware))
+            .wrap(actix_web::middleware::from_fn(
+                auth::session_renewal_middleware,
+            ))
             .configure(auth::configure)
             .configure(billing::configure)
             .configure(cloud_agent::configure)
