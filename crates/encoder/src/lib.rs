@@ -10,6 +10,7 @@ mod error;
 mod macos;
 mod opus_enc;
 mod packet;
+mod pyrowave_enc;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod software;
 mod types;
@@ -31,12 +32,21 @@ use deskfleet_capture::Frame;
 /// Results are queried afresh so changing displays or GPUs cannot reuse another
 /// adapter's capabilities. This does not start screen capture.
 pub fn supported_codecs(display_id: u32) -> Result<Vec<Codec>, EncoderError> {
-    backend::platform_supported_codecs(display_id)
+    let mut codecs = backend::platform_supported_codecs(display_id)?;
+    if !codecs.is_empty() && pyrowave::is_available() && !codecs.contains(&Codec::PyroWave) {
+        codecs.push(Codec::PyroWave);
+    }
+    Ok(codecs)
+}
+
+enum EncoderImpl {
+    Platform(backend::PlatformEncoder),
+    PyroWave(Box<pyrowave_enc::PyroWaveVideoEncoder>),
 }
 
 /// A video encoder with hardware priority and an optional software H.264 fallback.
 pub struct Encoder {
-    inner: backend::PlatformEncoder,
+    inner: EncoderImpl,
     width: u32,
     height: u32,
 }
@@ -45,7 +55,11 @@ impl Encoder {
     /// Create a new encoder with the given configuration.
     pub fn new(config: &EncoderConfig) -> Result<Self, EncoderError> {
         config.validate()?;
-        let inner = backend::PlatformEncoder::new(config)?;
+        let inner = if config.codec == Codec::PyroWave {
+            EncoderImpl::PyroWave(Box::new(pyrowave_enc::PyroWaveVideoEncoder::new(config)?))
+        } else {
+            EncoderImpl::Platform(backend::PlatformEncoder::new(config)?)
+        };
         Ok(Self {
             inner,
             width: config.width,
@@ -63,24 +77,36 @@ impl Encoder {
                 "frame dimensions differ from encoder configuration".into(),
             ));
         }
-        self.inner.encode(frame)
+        match &mut self.inner {
+            EncoderImpl::Platform(encoder) => encoder.encode(frame),
+            EncoderImpl::PyroWave(encoder) => encoder.encode(frame),
+        }
     }
 
     /// Collect asynchronous output even when the desktop has not produced a new frame.
     pub fn poll_output(&mut self) -> Result<Vec<EncodedPacket>, EncoderError> {
-        self.inner.poll_output()
+        match &mut self.inner {
+            EncoderImpl::Platform(encoder) => encoder.poll_output(),
+            EncoderImpl::PyroWave(_) => Ok(Vec::new()),
+        }
     }
 
     /// Flush any pending frames from the encoder.
     pub fn flush(&mut self) -> Result<Vec<EncodedPacket>, EncoderError> {
-        self.inner.flush()
+        match &mut self.inner {
+            EncoderImpl::Platform(encoder) => encoder.flush(),
+            EncoderImpl::PyroWave(_) => Ok(Vec::new()),
+        }
     }
 
     /// Request that the next encoded frame be a keyframe.
     ///
     /// Typically called in response to a WebRTC PLI or FIR signal.
     pub fn request_keyframe(&mut self) {
-        self.inner.request_keyframe();
+        match &mut self.inner {
+            EncoderImpl::Platform(encoder) => encoder.request_keyframe(),
+            EncoderImpl::PyroWave(_) => {}
+        }
     }
 
     /// Change the target and/or maximum bitrate on the live encoder session.
@@ -90,13 +116,25 @@ impl Encoder {
         max_bitrate_bps: u32,
     ) -> Result<(), EncoderError> {
         types::validate_bitrate(avg_bitrate_bps, max_bitrate_bps)?;
-        self.inner.set_bitrate(avg_bitrate_bps, max_bitrate_bps)
+        match &mut self.inner {
+            EncoderImpl::Platform(encoder) => encoder.set_bitrate(avg_bitrate_bps, max_bitrate_bps),
+            EncoderImpl::PyroWave(encoder) => {
+                encoder.set_bitrate(avg_bitrate_bps, max_bitrate_bps);
+                Ok(())
+            }
+        }
     }
 
     /// Change the target frame rate on the live encoder session.
     pub fn set_fps(&mut self, fps: f64) -> Result<(), EncoderError> {
         types::validate_fps(fps)?;
-        self.inner.set_fps(fps)
+        match &mut self.inner {
+            EncoderImpl::Platform(encoder) => encoder.set_fps(fps),
+            EncoderImpl::PyroWave(encoder) => {
+                encoder.set_fps(fps);
+                Ok(())
+            }
+        }
     }
 }
 

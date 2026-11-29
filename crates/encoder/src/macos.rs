@@ -73,6 +73,11 @@ impl MacOSEncoder {
             Codec::H264 => kCMVideoCodecType_H264,
             Codec::H265 => kCMVideoCodecType_HEVC,
             Codec::AV1 => kCMVideoCodecType_AV1,
+            Codec::PyroWave => {
+                return Err(EncoderError::Unsupported(
+                    "PyroWave uses its own Metal encoder",
+                ));
+            }
         };
 
         let state = Arc::new(Mutex::new(CallbackState {
@@ -188,7 +193,7 @@ impl MacOSEncoder {
                     Some(profile.as_ref()),
                 )?;
             }
-            Codec::AV1 => {
+            Codec::AV1 | Codec::PyroWave => {
                 // No profile level constants available for AV1 in the current bindings.
                 // VideoToolbox will use its default AV1 profile (Main).
             }
@@ -474,6 +479,7 @@ fn probe_single_codec(codec: Codec) -> bool {
         Codec::H264 => kCMVideoCodecType_H264,
         Codec::H265 => kCMVideoCodecType_HEVC,
         Codec::AV1 => kCMVideoCodecType_AV1,
+        Codec::PyroWave => return false,
     };
 
     let mut session: *mut VTCompressionSession = ptr::null_mut();

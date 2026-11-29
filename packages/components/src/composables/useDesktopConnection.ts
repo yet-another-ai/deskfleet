@@ -88,6 +88,7 @@ const INPUT_READY_TIMEOUT_MS = 10_000
 export function desktopCodecLabel(codec: VideoCodec): string {
   if (codec === "h264") return "H.264"
   if (codec === "h265") return "HEVC"
+  if (codec === "pyrowave") return "PyroWave"
   return "AV1"
 }
 

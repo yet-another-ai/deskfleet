@@ -18,6 +18,18 @@ pub enum VideoCodec {
     H264,
     H265,
     Av1,
+    PyroWave,
+}
+
+/// Classification of the active WebRTC ICE transport path for LAN eligibility.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LanPathStatus {
+    /// True only when the nominated/active candidate pair is direct `host` ↔ `host`
+    /// between private/link-local/loopback addresses with LAN-grade RTT.
+    pub is_direct_lan: bool,
+    pub local_address: Option<String>,
+    pub remote_address: Option<String>,
+    pub rtt_ms: Option<f64>,
 }
 
 /// Transport configuration. Media tracks are created only when requested.

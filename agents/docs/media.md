@@ -37,7 +37,28 @@ The H.265 RTP payloader is carried over from the old project to support mixed
 three- and four-byte Annex B start codes. The sample track uses the negotiated
 payload type and validates the encoded codec profile with the new sender API.
 Video uses H.264 constrained baseline, H.265 Main, or AV1 Main, selected before
-negotiation. H.264/H.265 input is Annex B; AV1 is an OBU stream. Encoders select
+negotiation. Native viewers additionally support PyroWave (`video/PYROWAVE`),
+bound statically from a minimal vendored subset of `Themaister/pyrowave` via
+`pyrowave-sys` and `pyrowave` (Vulkan compute on Windows, Linux, and Android;
+Apple7+ Metal on macOS and iOS, with Metal texture readback implemented in pure
+Rust via `objc2-metal`). PyroWave is enabled **if and only if** the
+session is running on an unmetered, direct `host` ↔ `host` intranet path (private
+RFC 1918, ULA, same-`/64` IPv6 LAN, link-local, or loopback addresses with
+RTT ≤ 10 ms; excluding public WAN IPs, CGNAT `100.64.0.0/10`, and relays), both
+endpoints independently verify that their local ICE address belongs to a real
+physical Ethernet/Wi-Fi NIC (or loopback) rather than an overlay VPN or virtual
+TUN/TAP/ZeroTier/Tailscale/WireGuard adapter and has link speed ≥ 200 Mbps when
+reported, and a short native LAN bandwidth probe over the reserved
+`deskfleet-bw-probe` DataChannel confirms at least 200 Mbps (configurable via
+`DESKFLEET_PYROWAVE_MIN_BANDWIDTH_BPS`). Sessions always start on the best
+standard codec (AV1 → HEVC → H.264) and upgrade automatically once LAN
+eligibility and bandwidth are verified; if the active path leaves LAN, becomes
+metered, or experiences sustained congestion below 120 Mbps
+(`DESKFLEET_PYROWAVE_DOWNGRADE_BANDWIDTH_BPS`), DeskFleet automatically
+downgrades back to the standard codec with a 30-second anti-flap cooldown.
+Browser viewers and preview thumbnails never select PyroWave.
+H.264/H.265 input is Annex B; AV1 is an OBU stream; PyroWave carries its own
+intra-only packetized wavelet blocks inside a 6-byte self-describing RTP header. Encoders select
 levels automatically. Resolution and frame-rate adaptation to the remote
 decoder's level are not implemented; callers must choose settings the receiving
 device can decode. Sending video peers enable webrtc-rs send-side congestion

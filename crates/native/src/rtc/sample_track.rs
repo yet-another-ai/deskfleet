@@ -14,7 +14,10 @@ use webrtc::media_stream::track_local::static_rtp::TrackLocalStaticRTP;
 use webrtc::peer_connection::PeerConnection;
 use webrtc::rtp_transceiver::RtpSender;
 
-use super::{PeerError, Result, codecs, h265_payloader::H265Payloader, pacing::PacingHandle};
+use super::{
+    PeerError, Result, codecs, h265_payloader::H265Payloader, pacing::PacingHandle,
+    pyrowave_payloader::PyroWavePayloader,
+};
 
 /// Owns packetization so H.265 accepts mixed Annex B start-code lengths and
 /// every sample uses the negotiated payload type and compatible codec profile.
@@ -37,6 +40,8 @@ impl SampleTrack {
         let ssrc = rand::random::<u32>();
         let payloader: Box<dyn Payloader> = if codec.mime_type.eq_ignore_ascii_case("video/H265") {
             Box::new(H265Payloader)
+        } else if codec.mime_type.eq_ignore_ascii_case("video/PYROWAVE") {
+            Box::new(PyroWavePayloader)
         } else {
             codec.payloader()?
         };

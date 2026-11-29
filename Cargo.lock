@@ -8363,7 +8363,7 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
 name = "pyrowave"
-version = "0.22.0"
+version = "0.25.0"
 dependencies = [
  "objc2 0.6.5",
  "objc2-metal 0.3.2",
@@ -8374,7 +8374,7 @@ dependencies = [
 
 [[package]]
 name = "pyrowave-sys"
-version = "0.22.0"
+version = "0.25.0"
 dependencies = [
  "cc",
 ]

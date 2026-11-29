@@ -107,6 +107,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         VideoCodec::H264 => include_bytes!("fixtures/red-64x64.h264"),
         VideoCodec::H265 => include_bytes!("fixtures/red-64x64.h265"),
         VideoCodec::Av1 => include_bytes!("fixtures/red-64x64.av1"),
+        VideoCodec::PyroWave => &[],
     });
     let mut ticks = tokio::time::interval(Duration::from_millis(100));
     let mut connected = false;

@@ -115,7 +115,7 @@ fn extract_packet(sample_buffer: &CMSampleBuffer, codec: Codec) -> Option<Encode
 
             annex_b_data
         }
-        Codec::AV1 => {
+        Codec::AV1 | Codec::PyroWave => {
             // AV1: VideoToolbox outputs raw OBU data. Pass it through
             // without format conversion. The sequence header OBU is
             // included by VideoToolbox in keyframe samples.
@@ -218,7 +218,7 @@ fn extract_parameter_sets(format_desc: &CMFormatDescription, codec: Codec) -> Op
                 ptr::null_mut(),
             )
         },
-        Codec::AV1 => return None, // Sequence header is in the OBU data.
+        Codec::AV1 | Codec::PyroWave => return None, // Sequence header is in the OBU data.
     };
 
     if status != 0 {
@@ -252,7 +252,7 @@ fn extract_parameter_sets(format_desc: &CMFormatDescription, codec: Codec) -> Op
                     ptr::null_mut(),
                 )
             },
-            Codec::AV1 => unreachable!(),
+            Codec::AV1 | Codec::PyroWave => unreachable!(),
         };
 
         if status != 0 || param_ptr.is_null() || param_size == 0 {
@@ -302,7 +302,7 @@ fn get_nalu_header_length(format_desc: &CMFormatDescription, codec: Codec) -> us
                 &raw mut header_len,
             )
         },
-        Codec::AV1 => return 0, // AV1 does not use NALU length prefixes.
+        Codec::AV1 | Codec::PyroWave => return 0, // AV1 does not use NALU length prefixes.
     };
 
     if status == 0 && header_len > 0 {

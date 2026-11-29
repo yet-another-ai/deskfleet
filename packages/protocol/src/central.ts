@@ -1,6 +1,6 @@
 import type { ControlMessage, IceServer, PeerAuthorization as WirePeerAuthorization } from "./generated/central-control.ts"
 import type { AgentActor } from "./agent.ts"
-import type { DesktopErrorReason, IceCandidate } from "./control.ts"
+import type { DesktopErrorReason, IceCandidate, VideoCodec } from "./control.ts"
 
 /** Wire names are owned by crates/protocol/src/control.rs (protocol version 1). */
 export interface PeerAuthorization extends Omit<WirePeerAuthorization, "actor" | "purpose"> {
@@ -37,7 +37,7 @@ export interface PeerOffer {
   sdp: string
   authorization: PeerAuthorization
   iceServers: IceServer[]
-  options?: { codec?: "h264" | "h265" | "av1"; audio?: boolean }
+  options?: { codec?: VideoCodec; audio?: boolean }
 }
 
 export interface LocalPeerGrant {

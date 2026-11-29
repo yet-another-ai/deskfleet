@@ -226,5 +226,6 @@ fn map_codec_and_profile(
             deskfleet_nvenc_sys::NV_ENC_CODEC_AV1_GUID,
             deskfleet_nvenc_sys::NV_ENC_AV1_PROFILE_MAIN_GUID,
         ),
+        Codec::PyroWave => unreachable!("PyroWave uses its own Vulkan encoder"),
     }
 }

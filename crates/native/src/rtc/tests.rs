@@ -712,3 +712,88 @@ async fn paced_video_completes_fragmented_idr_and_close_cancels_pending_sample()
     .expect("close should cancel a pending paced sample");
     viewer.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn pyrowave_video_rtp_roundtrip_over_two_peers() {
+    use pyrowave::ChromaSubsampling;
+    use pyrowave::framing::{decode_rtp_payload, pack_frame_packets};
+    use rtc::shared::marshal::Unmarshal;
+
+    let config = PeerConfig {
+        video: Some(VideoCodec::PyroWave),
+        ..Default::default()
+    };
+    let viewer = Peer::new_video_receiver(config.clone()).await.unwrap();
+    let sender = Peer::new(config).await.unwrap();
+    let mut receiver = viewer.take_video_receiver().unwrap();
+    connect(&viewer, &sender).await;
+
+    let p1 = b"pyrowave-block-0".as_slice();
+    let p2 = b"pyrowave-block-1".as_slice();
+    let mut frame = Vec::new();
+    pack_frame_packets(
+        1920,
+        1080,
+        ChromaSubsampling::Yuv420,
+        [p1, p2].into_iter(),
+        &mut frame,
+    );
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let send = sender.write_video(frame.into(), Duration::from_millis(16));
+        let receive = async {
+            let mut received_payloads = Vec::new();
+            loop {
+                let pkt = receiver.next_packet().await.unwrap().unwrap();
+                let mut raw = pkt.data;
+                let rtp = rtc::rtp::Packet::unmarshal(&mut raw).unwrap();
+                let (hdr, body) = decode_rtp_payload(&rtp.payload).expect("valid pyrowave RTP");
+                assert!(hdr.start && hdr.end);
+                assert_eq!((hdr.width, hdr.height), (1920, 1080));
+                assert_eq!(hdr.chroma, ChromaSubsampling::Yuv420);
+                received_payloads.push(body.to_vec());
+                if rtp.header.marker {
+                    break;
+                }
+            }
+            assert_eq!(received_payloads, vec![p1.to_vec(), p2.to_vec()]);
+        };
+        let (sent, ()) = tokio::join!(send, receive);
+        sent.unwrap();
+    })
+    .await
+    .expect("pyrowave RTP frame should deliver end-to-end");
+
+    sender.close().await.unwrap();
+    viewer.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn lan_probe_detects_direct_loopback_and_measures_bandwidth() {
+    let config = PeerConfig {
+        video: Some(VideoCodec::H264),
+        ..Default::default()
+    };
+    let viewer = Peer::new_video_receiver(config.clone()).await.unwrap();
+    let sender = Peer::new(config).await.unwrap();
+    viewer.create_lan_probe_channel().await.unwrap();
+    connect(&viewer, &sender).await;
+
+    let status = viewer.lan_path_status().await;
+    assert!(
+        status.is_direct_lan,
+        "local loopback host-to-host ICE must classify as direct LAN: {status:?}"
+    );
+    let measured = viewer
+        .probe_lan_bandwidth()
+        .await
+        .expect("probe should not error");
+    if !crate::network_cost::is_network_metered().await {
+        let bps = measured.expect("unmetered loopback probe should return bandwidth");
+        assert!(bps > 0, "measured bandwidth should be positive");
+        eprintln!("loopback LAN probe measured {:.1} Mbps", bps as f64 / 1e6);
+    }
+
+    sender.close().await.unwrap();
+    viewer.close().await.unwrap();
+}

@@ -10,15 +10,25 @@ mod congestion;
 mod events;
 mod feedback;
 mod h265_payloader;
+mod lan;
+mod lan_nic;
 pub mod mobile_ports;
 mod pacing;
 mod ports;
+mod pyrowave_payloader;
 mod receive;
 mod runtime;
 mod sample_track;
 mod types;
 
-pub use congestion::{BitrateController, INITIAL_BITRATE_BPS, MIN_BITRATE_BPS, bitrate_ceiling};
+pub use congestion::{
+    BitrateController, INITIAL_BITRATE_BPS, MIN_BITRATE_BPS, PYROWAVE_DEFAULT_CEILING_BPS,
+    PYROWAVE_DOWNGRADE_BANDWIDTH_BPS, PYROWAVE_INITIAL_BITRATE_BPS, PYROWAVE_MIN_BANDWIDTH_BPS,
+    bitrate_ceiling,
+};
+pub use lan::{
+    BW_PROBE_CHANNEL, is_intranet_ip, pyrowave_downgrade_bandwidth_bps, pyrowave_min_bandwidth_bps,
+};
 
 #[cfg(test)]
 mod tests;
@@ -39,7 +49,8 @@ use sample_track::SampleTrack;
 use tokio::sync::{Mutex, broadcast, watch};
 use tokio::task::JoinHandle;
 pub use types::{
-    IceCandidate, IceServer, PeerConfig, PeerError, PeerEvent, PeerState, Result, VideoCodec,
+    IceCandidate, IceServer, LanPathStatus, PeerConfig, PeerError, PeerEvent, PeerState, Result,
+    VideoCodec,
 };
 use webrtc::media_stream::track_local::{TrackLocal, TrackLocalEvent};
 use webrtc::peer_connection::{
@@ -62,6 +73,7 @@ pub struct Peer {
     video_receiver: StdMutex<Option<VideoReceiver>>,
     channels: channels::Channels,
     ports: ports::Forwarding,
+    probe_channel: lan::ProbeChannelSlot,
     events: broadcast::Sender<PeerEvent>,
     receiver: Mutex<broadcast::Receiver<PeerEvent>>,
     keyframe_requested: Arc<AtomicBool>,
@@ -118,14 +130,19 @@ impl Peer {
         // RTCP reports, and a TWCC receiver (replacing the one congestion
         // control installed at the same slot).
         let (registry, target_bitrate, pacing) = if sending_video {
-            let (estimator, target_rx) = congestion::reporting_gcc();
+            let (estimator, target_rx) = congestion::reporting_gcc_for(config.video);
             let registry = configure_congestion_control(
                 Registry::new(),
                 estimator,
                 CongestionFeedback::Twcc,
                 &mut media,
             )?;
-            let (pacer, handle) = pacing::DesktopPacer::new(f64::from(INITIAL_BITRATE_BPS));
+            let initial_bps = if config.video == Some(VideoCodec::PyroWave) {
+                f64::from(PYROWAVE_INITIAL_BITRATE_BPS)
+            } else {
+                f64::from(INITIAL_BITRATE_BPS)
+            };
+            let (pacer, handle) = pacing::DesktopPacer::new(initial_bps);
             (
                 registry.with(Slot::Pacer, pacer),
                 Some(target_rx),
@@ -166,7 +183,9 @@ impl Peer {
         let keyframe_requested = Arc::new(AtomicBool::new(sending_video));
         let channels = Arc::new(Mutex::new(HashMap::new()));
         let ports = ports::Forwarding::default();
-        let pc = Arc::new(
+        let pc_slot = lan::PeerConnectionSlot::default();
+        let probe_channel = lan::ProbeChannelSlot::default();
+        let pc: Arc<dyn PeerConnection> = Arc::new(
             PeerConnectionBuilder::new()
                 .with_runtime(Arc::new(runtime::BufferedRuntime::default()))
                 .with_configuration(rtc_config)
@@ -179,12 +198,15 @@ impl Peer {
                     has_video: sending_video,
                     incoming_video,
                     ports: ports.clone(),
+                    pc_slot: pc_slot.clone(),
+                    closed: closed.subscribe(),
                 }))
                 .with_data_channel_send_buffer_limit(channels::MAX_BUFFERED_AMOUNT)
                 .with_udp_addrs(vec!["0.0.0.0:0", "[::]:0"])
                 .build()
                 .await?,
         );
+        pc_slot.set(&pc);
         let mut peer = Self {
             pc,
             video: None,
@@ -195,6 +217,7 @@ impl Peer {
             video_receiver: StdMutex::new(video_receiver),
             channels,
             ports,
+            probe_channel,
             events,
             receiver: Mutex::new(receiver),
             keyframe_requested,
@@ -389,9 +412,9 @@ impl Peer {
     /// Create an ordered, reliable DataChannel before making the initial offer.
     pub async fn create_data_channel(&self, label: String) -> Result<()> {
         self.ensure_open()?;
-        if label == ports::CHANNEL {
+        if label == ports::CHANNEL || label == lan::BW_PROBE_CHANNEL {
             return Err(PeerError::PortForwarding(
-                "use the dedicated forwarding API",
+                "use the dedicated reserved channel API",
             ));
         }
         if label.is_empty() || label.len() > 65_535 {
@@ -405,6 +428,49 @@ impl Peer {
             return Err(error);
         }
         Ok(())
+    }
+
+    /// Pre-create the reserved LAN bandwidth probe DataChannel before making
+    /// an SDP offer. Probe traffic is only ever sent if both endpoints confirm
+    /// a direct unmetered intranet path after ICE connects.
+    pub async fn create_lan_probe_channel(&self) -> Result<()> {
+        self.ensure_open()?;
+        let channel = self
+            .pc
+            .create_data_channel(lan::BW_PROBE_CHANNEL, None)
+            .await?;
+        self.probe_channel.set(channel).await;
+        Ok(())
+    }
+
+    /// Inspect live ICE stats to check whether the active candidate pair is a
+    /// direct `host` ↔ `host` intranet path with LAN-grade RTT.
+    pub async fn lan_path_status(&self) -> LanPathStatus {
+        let report = self
+            .pc
+            .get_stats(
+                std::time::Instant::now(),
+                rtc::statistics::StatsSelector::None,
+            )
+            .await;
+        lan::classify_stats(&report)
+    }
+
+    /// Measure available throughput over the reserved LAN probe channel if and
+    /// only if this peer is connected over a direct, unmetered intranet link.
+    ///
+    /// Returns `Ok(None)` without sending any probe bytes on non-LAN or metered
+    /// connections, or if the remote daemon denies the probe.
+    pub async fn probe_lan_bandwidth(&self) -> Result<Option<u64>> {
+        self.ensure_open()?;
+        let status = self.lan_path_status().await;
+        if !status.is_direct_lan || crate::network_cost::is_network_metered().await {
+            return Ok(None);
+        }
+        let Some(channel) = self.probe_channel.get().await else {
+            return Ok(None);
+        };
+        lan::run_probe_client(channel, self.closed.subscribe()).await
     }
 
     /// Authorize the responder before applying its offer. The daemon supplies
@@ -567,6 +633,7 @@ impl Peer {
         }
         self.closing.store(true, Ordering::Release);
         self.ports.close().await;
+        self.probe_channel.clear().await;
         let result = self.pc.close().await;
         let readers = std::mem::take(&mut *self.readers.lock().await);
         for task in readers {

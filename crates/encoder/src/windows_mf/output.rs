@@ -138,7 +138,7 @@ impl Output {
                 &[32u8, 33, 34][..],
                 &self.params[..],
             ),
-            Codec::AV1 => unreachable!(),
+            Codec::AV1 | Codec::PyroWave => unreachable!(),
         };
         if is_keyframe {
             if params.iter().any(Option::is_none) {
@@ -271,7 +271,7 @@ fn nal_type(codec: Codec, nalu: &[u8]) -> u8 {
     match codec {
         Codec::H264 => nalu[0] & 0x1f,
         Codec::H265 => (nalu[0] >> 1) & 0x3f,
-        Codec::AV1 => unreachable!(),
+        Codec::AV1 | Codec::PyroWave => unreachable!(),
     }
 }
 

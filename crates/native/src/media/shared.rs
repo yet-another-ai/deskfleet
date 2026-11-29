@@ -56,8 +56,22 @@ impl DesktopStreamPool {
             Some(VideoCodec::H264) => Codec::H264,
             Some(VideoCodec::H265) => Codec::H265,
             Some(VideoCodec::Av1) => Codec::AV1,
+            Some(VideoCodec::PyroWave) => Codec::PyroWave,
             None => return Err(MediaError::InvalidConfig("peer has no video track")),
         };
+        let mut config = config;
+        if codec == Codec::PyroWave
+            && config.max_width.is_none()
+            && config.max_height.is_none()
+            && config.bitrate_bps <= crate::rtc::INITIAL_BITRATE_BPS
+        {
+            // Default PyroWave LAN streams to a high-bandwidth ceiling when
+            // callers omit an explicit high bitrate.
+            config.bitrate_bps = crate::rtc::PYROWAVE_DEFAULT_CEILING_BPS;
+            if config.max_bitrate_bps != 0 && config.max_bitrate_bps < config.bitrate_bps {
+                config.max_bitrate_bps = config.bitrate_bps;
+            }
+        }
         let audio = peer.has_audio();
         let source_config = config.clone();
         self.start_with(peer, config, codec, audio, move || {
@@ -92,7 +106,7 @@ impl DesktopStreamPool {
             if let Some(subscription) = source.attach(Arc::clone(&viewer)) {
                 // Only the first subscriber starts the worker. Attach and start are
                 // synchronous, so cancellation cannot leave an unstarted source behind.
-                source.start(&mut open);
+                source.start(codec, &mut open);
                 break subscription;
             }
             // Last-detach has committed to shutdown. Wait for hardware release before
@@ -336,6 +350,7 @@ impl Source {
 
     fn start(
         self: &Arc<Self>,
+        codec: Codec,
         open: &mut Option<impl FnOnce() -> Result<Box<dyn Capture>, MediaError> + Send + 'static>,
     ) {
         if self.started.swap(true, Ordering::Relaxed) {
@@ -343,7 +358,7 @@ impl Source {
         }
         let open = open.take().expect("new capture source requires a factory");
         let source = Arc::clone(self);
-        let capture = tokio::task::spawn_blocking(move || source.capture(open));
+        let capture = tokio::task::spawn_blocking(move || source.capture(codec, open));
         let source = Arc::clone(self);
         tokio::spawn(async move {
             let outcome = match capture.await {
@@ -386,6 +401,7 @@ impl Source {
 
     fn capture(
         &self,
+        codec: Codec,
         open: impl FnOnce() -> Result<Box<dyn Capture>, MediaError>,
     ) -> CaptureOutcome {
         let mut capture = match open() {
@@ -393,6 +409,8 @@ impl Source {
             Err(error) => return CaptureOutcome::new(Err(error), Ok(())),
         };
         let deadline = Instant::now() + FIRST_FRAME_TIMEOUT;
+        let downgrade_bps = crate::rtc::pyrowave_downgrade_bandwidth_bps() as f64;
+        let mut low_bw_since: Option<Instant> = None;
         let mut has_video = false;
         let result = (|| {
             while !self.stopping.load(Ordering::Relaxed) {
@@ -400,6 +418,27 @@ impl Source {
                     return Err(self.startup_error());
                 }
                 let (keyframe, bitrate, video_paused) = self.feedback();
+                if codec == Codec::PyroWave && has_video {
+                    if let Some(estimate) = bitrate
+                        && estimate < downgrade_bps
+                    {
+                        let since = *low_bw_since.get_or_insert_with(Instant::now);
+                        if since.elapsed() >= std::time::Duration::from_secs(3) {
+                            tracing::info!(
+                                estimate_mbps = estimate / 1e6,
+                                threshold_mbps = downgrade_bps / 1e6,
+                                "PyroWave send-side GCC bandwidth fell below LAN threshold; triggering fallback"
+                            );
+                            return Err(MediaError::VideoEncoder(
+                                deskfleet_encoder::EncoderError::Platform(
+                                    "PyroWave LAN bandwidth fell below threshold".into(),
+                                ),
+                            ));
+                        }
+                    } else {
+                        low_bw_since = None;
+                    }
+                }
                 let batch = capture.poll(keyframe, bitrate, video_paused)?;
                 self.encoder_started
                     .store(batch.encoder_started, Ordering::Relaxed);

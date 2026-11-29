@@ -26,6 +26,7 @@ pub enum VideoCodec {
     H264,
     H265,
     Av1,
+    PyroWave,
 }
 
 #[napi(object)]
@@ -184,6 +185,7 @@ pub async fn create_peer(config: PeerConfig) -> Result<NativePeer> {
             VideoCodec::H264 => rtc::VideoCodec::H264,
             VideoCodec::H265 => rtc::VideoCodec::H265,
             VideoCodec::Av1 => rtc::VideoCodec::Av1,
+            VideoCodec::PyroWave => rtc::VideoCodec::PyroWave,
         }),
         audio: config.audio.unwrap_or(false),
     };
