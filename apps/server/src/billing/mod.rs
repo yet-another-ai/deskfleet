@@ -222,11 +222,42 @@ impl BillingService {
                 .update_checkout_attempt(team, lease, &old.request_id, session_id, "expired", &[])
                 .await?;
         }
+        let configured_trial_days = store.subscription_trial_days().await?;
+        let trial_days = if configured_trial_days > 0
+            && profile.is_trial_eligible()
+            && !self
+                .customer_has_any_subscription(profile.customer_id.as_deref())
+                .await?
+        {
+            configured_trial_days
+        } else {
+            0
+        };
         let attempt = store
-            .create_checkout_attempt(team, lease, request_id, plan, interval, actor)
+            .create_checkout_attempt(team, lease, request_id, plan, interval, actor, trial_days)
             .await?;
         self.complete_checkout(store, team, lease, &attempt, &price)
             .await
+    }
+    async fn customer_has_any_subscription(&self, customer: Option<&str>) -> Result<bool> {
+        let Some(customer) = customer else {
+            return Ok(false);
+        };
+        let list = self
+            .stripe(
+                Method::GET,
+                "subscriptions",
+                vec![
+                    ("customer".into(), customer.into()),
+                    ("status".into(), "all".into()),
+                    ("limit".into(), "1".into()),
+                ],
+                None,
+            )
+            .await?;
+        Ok(list["data"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty()))
     }
     async fn complete_checkout(
         &self,
@@ -276,7 +307,7 @@ impl BillingService {
                 id
             }
         };
-        let params = vec![
+        let mut params = vec![
             ("mode".into(), "subscription".into()),
             ("customer".into(), customer),
             (
@@ -311,6 +342,12 @@ impl BillingService {
                 attempt.request_id.clone(),
             ),
         ];
+        if attempt.trial_days > 0 {
+            params.push((
+                "subscription_data[trial_period_days]".into(),
+                attempt.trial_days.to_string(),
+            ));
+        }
         let session = self
             .stripe(
                 Method::POST,

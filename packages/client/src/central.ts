@@ -1,7 +1,7 @@
 import type { RelayDeniedReason } from "./relay.ts"
 import type { PeerTelemetryEvent } from "./peer-telemetry.ts"
 import type { ProviderDisplaySnapshot } from "./providers.ts"
-import type { BillingInterval, BillingPlan, CreditRates, HostedPlan, PlanQuota, TeamBilling, AdminTeamBillingPage, AdminTeamBillingQuery } from "./billing.ts"
+import type { BillingInterval, BillingPlan, CreditRates, HostedPlan, PlanQuota, TeamBilling, TrialSettings, AdminTeamBillingPage, AdminTeamBillingQuery } from "./billing.ts"
 import type { AccountDeletionRequestPage, AccountDeletionRequestQuery } from "./account-deletion.ts"
 import type { AiUsageQuery, TeamAiUsage, TeamAiUsageSessions } from "./ai-usage.ts"
 import type { RegisterSuperAgentMachineSessionInput, SuperAgentConfig, SuperAgentConfigUpdate, SuperAgentHistory, SuperAgentMessageContent, SuperAgentSession, SuperAgentUsage } from "./super-agent.ts"
@@ -84,6 +84,8 @@ export type AdminPlanQuota = PlanQuota & { plan: BillingPlan }
 export interface SiteAdministrationApi {
   creditRates(): Promise<CreditRates>
   updateCreditRates(rates: CreditRates): Promise<CreditRates>
+  trialSettings(): Promise<TrialSettings>
+  updateTrialSettings(settings: TrialSettings): Promise<TrialSettings>
   planQuotas(): Promise<AdminPlanQuota[]>
   updatePlanQuota(plan: HostedPlan, limits: PlanQuota): Promise<AdminPlanQuota>
   usageTrends(period: SiteUsagePeriod): Promise<SiteUsageTrends>

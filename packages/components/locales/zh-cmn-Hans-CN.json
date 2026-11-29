@@ -674,6 +674,14 @@
     "save": "保存倍率",
     "saved": "积分倍率已保存。"
   },
+  "trialSettings": {
+    "title": "订阅免费试用",
+    "description": "所有符合条件的付费订阅统一使用的免费试用天数。填 0 表示关闭免费试用，最多 730 天。",
+    "trialDays": "试用时长（天）",
+    "invalid": "请输入 0 到 730 之间的整数。",
+    "save": "保存试用设置",
+    "saved": "试用设置已保存。"
+  },
   "planQuotas": {
     "title": "套餐额度",
     "description": "套餐额度适用于使用所选套餐的所有团队。",
@@ -2639,11 +2647,15 @@
     "chooseInterval": "计费周期",
     "contactEnterprise": "联系我们",
     "upgradeTo": "升级到 {plan}",
+    "startTrial": "开始 {days} 天免费试用",
+    "trialBadge": "含 {days} 天免费试用 · 需先绑定付款方式",
     "askOwner": "Team 所有者可以为此 Team 升级套餐。",
     "checkoutOpened": "请在新打开的页面完成付款。付款确认后，套餐会自动更新。",
     "manage": "管理账单",
     "renews": "{date} 续费",
     "ends": "{date} 结束",
+    "trialBills": "试用中 · {date} 开始扣费",
+    "trialEnds": "试用于 {date} 结束",
     "paymentIssue": "付款异常",
     "paymentIssueDescription": "最近一次付款未成功。请更新付款方式以保留付费额度。",
     "fixPayment": "更新付款方式",

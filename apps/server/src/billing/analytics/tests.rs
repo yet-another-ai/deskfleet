@@ -22,6 +22,7 @@ fn paid_fact_requires_payment_evidence_and_preserves_money_timestamp_identity() 
         "go",
         "year",
         None,
+        false,
     )
     .unwrap();
     assert_eq!(fact.name, "billing_invoice_paid");
@@ -32,10 +33,10 @@ fn paid_fact_requires_payment_evidence_and_preserves_money_timestamp_identity() 
     assert_eq!(fact.metadata["billing_reason"], "subscription_create");
     value["status"] = json!("open");
     value["amount_paid"] = json!(2000);
-    assert!(invoice_fact(&value, "in_123", None, "go", "year", None).is_none());
+    assert!(invoice_fact(&value, "in_123", None, "go", "year", None, false).is_none());
     value["status"] = json!("paid");
     value["status_transitions"]["paid_at"] = Value::Null;
-    assert!(invoice_fact(&value, "in_123", None, "go", "year", None).is_none());
+    assert!(invoice_fact(&value, "in_123", None, "go", "year", None, false).is_none());
 }
 
 #[test]
@@ -44,16 +45,16 @@ fn paid_invoice_with_no_cash_payment_remains_a_verified_payment_fact() {
     value["amount_paid"] = json!(0);
     value["amount_due"] = json!(0);
     value["billing_reason"] = json!("subscription_update");
-    let fact = invoice_fact(&value, "in_credit", None, "go", "month", None).unwrap();
+    let fact = invoice_fact(&value, "in_credit", None, "go", "month", None, false).unwrap();
     assert_eq!(fact.name, "billing_invoice_paid");
     assert_eq!(fact.value, Some(0));
     assert_eq!(fact.metadata["billing_reason"], "subscription_update");
     assert_eq!(fact.metadata["attribution"], "team_only");
 
     value["amount_paid"] = json!(-1);
-    assert!(invoice_fact(&value, "in_credit", None, "go", "month", None).is_none());
+    assert!(invoice_fact(&value, "in_credit", None, "go", "month", None, false).is_none());
     value["amount_paid"] = Value::Null;
-    assert!(invoice_fact(&value, "in_credit", None, "go", "month", None).is_none());
+    assert!(invoice_fact(&value, "in_credit", None, "go", "month", None, false).is_none());
 }
 
 #[test]
@@ -73,6 +74,7 @@ fn failed_attempt_survives_later_payment_and_replays_have_the_same_identity() {
         "pro",
         "month",
         Some(&webhook),
+        false,
     )
     .unwrap();
     assert_eq!(fact.name, "billing_invoice_payment_failed");
@@ -86,6 +88,7 @@ fn failed_attempt_survives_later_payment_and_replays_have_the_same_identity() {
         "pro",
         "month",
         None,
+        false,
     )
     .unwrap();
     assert_ne!(fact.id, paid.id);
@@ -101,6 +104,7 @@ fn delivery_joins_exact_account_and_team_and_only_serializes_selected_fields() {
             "go",
             "year",
             None,
+            false,
         )
         .unwrap(),
         team_id: "7".into(),
@@ -176,6 +180,7 @@ async fn failed_http_delivery_retries_identical_event_payload_without_exposing_r
             "go",
             "year",
             None,
+            false,
         )
         .unwrap(),
         team_id: "7".into(),
@@ -203,6 +208,7 @@ fn ga_conversion_body_formats_first_subscription_paid_invoice_with_attribution()
             "go",
             "year",
             None,
+            false,
         )
         .unwrap(),
         team_id: "7".into(),
@@ -252,10 +258,53 @@ fn ga_conversion_body_formats_first_subscription_paid_invoice_with_attribution()
             "go",
             "year",
             None,
+            false,
         )
         .unwrap(),
         team_id: "7".into(),
         claim_token: "claim".into(),
     };
     assert!(ga_conversion_body(&renewal_delivery, &attribution).is_none());
+
+    // Zero-dollar trial start invoices do not report a purchase to GA4; the
+    // first paid post-trial cycle invoice reports the purchase conversion.
+    let mut trial_start = invoice();
+    trial_start["amount_paid"] = json!(0);
+    trial_start["amount_due"] = json!(0);
+    let trial_start_delivery = BillingAnalyticsDelivery {
+        event: invoice_fact(
+            &trial_start,
+            "in_trial_0",
+            Some("account-uuid".into()),
+            "go",
+            "month",
+            None,
+            false,
+        )
+        .unwrap(),
+        team_id: "7".into(),
+        claim_token: "claim".into(),
+    };
+    assert!(ga_conversion_body(&trial_start_delivery, &attribution).is_none());
+
+    let conversion_delivery = BillingAnalyticsDelivery {
+        event: invoice_fact(
+            &renewal,
+            "in_trial_paid",
+            Some("account-uuid".into()),
+            "go",
+            "year",
+            None,
+            true,
+        )
+        .unwrap(),
+        team_id: "7".into(),
+        claim_token: "claim".into(),
+    };
+    let conversion = ga_conversion_body(&conversion_delivery, &attribution).unwrap();
+    assert_eq!(
+        conversion["events"][0]["params"]["transaction_id"],
+        "in_trial_paid"
+    );
+    assert_eq!(conversion["events"][0]["params"]["value"], 45.0);
 }

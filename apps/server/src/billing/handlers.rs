@@ -1,6 +1,6 @@
 use crate::{AppState, auth, error::Result};
 use actix_web::{HttpRequest, HttpResponse, http::header, web};
-use deskfleet_control_store::billing::{CreditRates, Limits, Plan, PlanLimits};
+use deskfleet_control_store::billing::{CreditRates, Limits, Plan, PlanLimits, TrialSettings};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -21,6 +21,11 @@ pub fn configure(config: &mut web::ServiceConfig) {
             web::resource("/admin/credit-rates")
                 .route(web::get().to(credit_rates))
                 .route(web::put().to(update_credit_rates)),
+        )
+        .service(
+            web::resource("/admin/trial-settings")
+                .route(web::get().to(trial_settings))
+                .route(web::put().to(update_trial_settings)),
         )
         .route(
             "/admin/plan-quotas/{plan}",
@@ -60,6 +65,11 @@ async fn public_pricing(s: web::Data<AppState>) -> Result<HttpResponse> {
         Plan::SelfHosted => false,
     });
     let prices = s.billing.catalog_prices().await;
+    let trial_days = if hosted && s.billing.enabled() {
+        s.store.subscription_trial_days().await?
+    } else {
+        0
+    };
     let cache_control = if prices.is_some() {
         "public, max-age=30"
     } else {
@@ -72,6 +82,7 @@ async fn public_pricing(s: web::Data<AppState>) -> Result<HttpResponse> {
             "planCatalog": plans,
             "prices": prices,
             "paymentsAvailable": s.billing.enabled(),
+            "trialDays": trial_days,
             "enterpriseContactEmail": contact
         })))
 }
@@ -84,8 +95,16 @@ async fn summary(
     let user = auth::user(&req, &s).await?;
     let role = s.store.team_role(&user.user.id, &team).await?;
     let mut summary = s.store.billing_summary(&team).await?;
+    let trial_days = if s.billing.enabled() {
+        s.store.subscription_trial_days().await?
+    } else {
+        0
+    };
+    let eligible = trial_days > 0 && summary["trialEligible"].as_bool().unwrap_or(false);
     summary["paymentsAvailable"] = json!(s.billing.enabled());
     summary["canManageBilling"] = json!(role == "owner");
+    summary["trialDays"] = json!(trial_days);
+    summary["trialEligible"] = json!(eligible);
     summary["enterpriseContactEmail"] = json!(s.billing.enterprise_contact_email());
     summary["prices"] = json!(s.billing.catalog_prices().await);
     Ok(web::Json(summary))
@@ -181,6 +200,29 @@ async fn update_credit_rates(
     Ok(web::Json(
         s.store
             .update_credit_rates(&user.user.id, body.into_inner())
+            .await?,
+    ))
+}
+
+async fn trial_settings(
+    req: HttpRequest,
+    s: web::Data<AppState>,
+) -> Result<web::Json<TrialSettings>> {
+    let user = auth::user(&req, &s).await?;
+    Ok(web::Json(
+        s.store.admin_trial_settings(&user.user.id).await?,
+    ))
+}
+
+async fn update_trial_settings(
+    req: HttpRequest,
+    s: web::Data<AppState>,
+    body: web::Json<TrialSettings>,
+) -> Result<web::Json<TrialSettings>> {
+    let user = auth::recent(&req, &s).await?;
+    Ok(web::Json(
+        s.store
+            .update_trial_settings(&user.user.id, body.into_inner())
             .await?,
     ))
 }

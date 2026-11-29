@@ -17,6 +17,7 @@ struct Provider {
     price_reads: Vec<String>,
     price_reads_remaining: Option<usize>,
     portal_configurations: Vec<String>,
+    checkout_trials: Vec<Option<String>>,
     created: usize,
     expired: usize,
 }
@@ -100,6 +101,13 @@ async fn provider(
             state.sessions[id].clone()
         } else {
             state.created += 1;
+            assert!(
+                !fields.contains_key("payment_method_collection"),
+                "checkout trials must require an upfront payment method"
+            );
+            state
+                .checkout_trials
+                .push(fields.get("subscription_data[trial_period_days]").cloned());
             let id = format!("cs_{}_{}", state.team, state.created);
             let value = json!({"id":id,"url":format!("https://checkout.stripe.com/c/pay/{id}"),"status":"open","customer":state.customer,"metadata":{"deskfleet_team_id":state.team,"deskfleet_request_id":fields["metadata[deskfleet_request_id]"]}});
             state.requests.insert(key, (id.clone(), raw));
@@ -811,4 +819,293 @@ async fn slow_failed_catalog_refresh_does_not_queue_other_teams_or_repeat_reques
     assert!(requests.load(Ordering::SeqCst) > 4);
     handle.stop(true).await;
     server_task.await.unwrap().unwrap();
+}
+
+#[actix_web::test]
+#[ignore = "requires PostgreSQL TEST_DATABASE_URL; Stripe is replaced by a local HTTP fixture"]
+async fn free_trial_lifecycle_usage_conversion_and_single_trial_eligibility() {
+    let store =
+        ControlStore::connect(&std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL"))
+            .await
+            .unwrap()
+            .with_hosted_mode(true);
+    let admin = store
+        .verified_user(
+            &format!("trial-admin-{}@example.test", uuid::Uuid::new_v4()),
+            "Admin",
+        )
+        .await
+        .unwrap();
+    store.grant_site_admin(&admin.id).await.unwrap();
+    let user = store
+        .verified_user(
+            &format!("trial-owner-{}@example.test", uuid::Uuid::new_v4()),
+            "Owner",
+        )
+        .await
+        .unwrap();
+    let team = store.create_team(&user.id, "Trial Team").await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let provider_state = web::Data::new(Mutex::new(Provider::default()));
+    let server_state = provider_state.clone();
+    let server = HttpServer::new(move || {
+        App::new()
+            .app_data(server_state.clone())
+            .default_service(web::route().to(provider))
+    })
+    .listen(listener)
+    .unwrap()
+    .run();
+    let handle = server.handle();
+    let task = actix_web::rt::spawn(server);
+    let mut service =
+        BillingService::new(fixture_config(), "https://web.example.test".into()).unwrap();
+    service.api_base = format!("http://{address}/v1");
+
+    // Configure a 7-day trial, start checkout, then change the site setting to 14 days
+    // and verify retrying the same requestId keeps the original 7-day trial parameters.
+    store
+        .update_trial_settings(
+            &admin.id,
+            deskfleet_control_store::billing::TrialSettings { trial_days: 7 },
+        )
+        .await
+        .unwrap();
+    let req_id = uuid::Uuid::new_v4().to_string();
+    let url = service
+        .checkout(&store, &team.id, &user.id, "go", "month", &req_id)
+        .await
+        .unwrap();
+    store
+        .update_trial_settings(
+            &admin.id,
+            deskfleet_control_store::billing::TrialSettings { trial_days: 14 },
+        )
+        .await
+        .unwrap();
+    // Simulate lost DB write after Stripe created the session, forcing an idempotent retry.
+    store
+        .database()
+        .execute_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "UPDATE cp_checkout_attempts SET session_id=NULL,status='pending' WHERE request_id=$1",
+            vec![req_id.clone().into()],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        service
+            .checkout(&store, &team.id, &user.id, "go", "month", &req_id)
+            .await
+            .unwrap(),
+        url
+    );
+    assert_eq!(
+        provider_state.lock().unwrap().checkout_trials,
+        vec![Some("7".to_owned())]
+    );
+    // Restore default 7-day trial setting for other tests sharing the database.
+    store
+        .update_trial_settings(
+            &admin.id,
+            deskfleet_control_store::billing::TrialSettings { trial_days: 7 },
+        )
+        .await
+        .unwrap();
+
+    // Complete checkout with a 7-day trialing subscription and $0 paid invoice.
+    let now = deskfleet_control_store::now_ms() / 1000;
+    let trial_start = now - 3600;
+    let trial_end = now + 6 * 86_400;
+    let sub = format!("sub_trial_{}", uuid::Uuid::new_v4());
+    {
+        let mut state = provider_state.lock().unwrap();
+        let customer = state.customer.clone();
+        state
+            .sessions
+            .get_mut(&format!("cs_{}_1", team.id))
+            .unwrap()["status"] = json!("complete");
+        state
+            .sessions
+            .get_mut(&format!("cs_{}_1", team.id))
+            .unwrap()["subscription"] = json!(sub);
+        state.subscription = Some(json!({
+            "id": sub,
+            "customer": customer,
+            "metadata": {"deskfleet_team_id": team.id, "deskfleet_request_id": req_id},
+            "items": {"data": [{"price": {"id": "price_go"}, "quantity": 1, "current_period_end": trial_end}]},
+            "status": "trialing",
+            "billing_mode": {"type": "flexible"},
+            "trial_start": trial_start,
+            "trial_end": trial_end,
+            "billing_cycle_anchor": trial_end,
+            "cancel_at_period_end": false,
+            "cancel_at": null,
+            "latest_invoice": {
+                "id": format!("in_{}_trial", team.id),
+                "parent": {"type": "subscription_details", "subscription_details": {"subscription": sub}},
+                "customer": customer,
+                "status": "paid",
+                "currency": "usd",
+                "billing_reason": "subscription_create",
+                "amount_due": 0,
+                "amount_paid": 0,
+                "status_transitions": {"paid_at": trial_start},
+                "lines": {"data": [{
+                    "pricing": {"type": "price_details", "price_details": {"price": "price_go"}},
+                    "period": {"start": trial_start, "end": trial_end},
+                    "amount": 0
+                }]}
+            }
+        }));
+    }
+    service.reconcile_team(&store, &team.id).await.unwrap();
+    let profile = store.billing_profile(&team.id).await.unwrap();
+    assert_eq!(
+        store.team_entitlements(&team.id).await.unwrap()["plan"],
+        "go"
+    );
+    assert_eq!(profile.subscription_status.as_deref(), Some("trialing"));
+    assert_eq!(profile.paid_through, Some(trial_end * 1000));
+    assert_eq!(profile.trial_end, Some(trial_end * 1000));
+    assert_eq!(profile.trial_used_at, Some(trial_start * 1000));
+    assert_eq!(profile.period_anchor, trial_start * 1000);
+    assert!(!profile.is_trial_eligible());
+
+    // Usage during the trial is counted inside the trial's full monthly allowance window.
+    store
+        .database()
+        .execute_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "INSERT INTO cp_turn_usage_minutes(team_id,minute_at,sent_bytes) VALUES($1,$2,4096)",
+            vec![
+                team.id.parse::<i64>().unwrap().into(),
+                ((now - 300) / 60 * 60_000).into(),
+            ],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        store.billing_summary(&team.id).await.unwrap()["usage"]["relayedBytes"],
+        "4096"
+    );
+
+    // Process customer.subscription.trial_will_end webhook (including replay dedupe).
+    let will_end = deskfleet_control_store::billing::PaymentEvent {
+        id: format!("evt_{}_will_end", team.id),
+        event_type: "customer.subscription.trial_will_end".into(),
+        object_id: sub.clone(),
+        claim_token: "claim".into(),
+        occurred_at: Some(now * 1000),
+        payment_attempt: None,
+    };
+    service.process_event(&store, &will_end).await.unwrap();
+    service.process_event(&store, &will_end).await.unwrap();
+
+    // Trial converts to paid active subscription with a real paid cycle invoice.
+    let first_paid_start = now - 60;
+    let first_paid_end = first_paid_start + 30 * 86_400;
+    {
+        let mut state = provider_state.lock().unwrap();
+        let customer = state.customer.clone();
+        let subscription = state.subscription.as_mut().unwrap();
+        subscription["status"] = json!("active");
+        subscription["trial_end"] = json!(first_paid_start);
+        subscription["billing_cycle_anchor"] = json!(first_paid_start);
+        subscription["items"]["data"][0]["current_period_end"] = json!(first_paid_end);
+        subscription["latest_invoice"] = json!({
+            "id": format!("in_{}_first_paid", team.id),
+            "parent": {"type": "subscription_details", "subscription_details": {"subscription": sub}},
+            "customer": customer,
+            "status": "paid",
+            "currency": "usd",
+            "billing_reason": "subscription_cycle",
+            "amount_due": 500,
+            "amount_paid": 500,
+            "status_transitions": {"paid_at": first_paid_start},
+            "lines": {"data": [{
+                "pricing": {"type": "price_details", "price_details": {"price": "price_go"}},
+                "period": {"start": first_paid_start, "end": first_paid_end},
+                "amount": 500
+            }]}
+        });
+    }
+    service.reconcile_team(&store, &team.id).await.unwrap();
+    let converted = store.billing_profile(&team.id).await.unwrap();
+    assert_eq!(converted.subscription_status.as_deref(), Some("active"));
+    assert_eq!(converted.paid_through, Some(first_paid_end * 1000));
+    assert_eq!(converted.trial_end, None);
+    assert_eq!(converted.trial_used_at, Some(trial_start * 1000));
+    assert_eq!(converted.period_anchor, first_paid_start * 1000);
+    // Converting to the first paid period re-anchors monthly usage for a fresh allowance.
+    assert_eq!(
+        store.billing_summary(&team.id).await.unwrap()["usage"]["relayedBytes"],
+        "0"
+    );
+
+    // Check analytics facts: trial started, trial_will_end (once), and paid trial_conversion.
+    let events: Vec<Value> = store
+        .database()
+        .query_all_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT event FROM cp_billing_analytics WHERE team_id=$1",
+            vec![team.id.parse::<i64>().unwrap().into()],
+        ))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.try_get("", "event").unwrap())
+        .collect();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e["name"] == "billing_trial_started")
+            .count(),
+        1
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e["name"] == "billing_trial_will_end")
+            .count(),
+        1
+    );
+    assert!(events.iter().any(|e| {
+        e["name"] == "billing_invoice_paid"
+            && e["value"] == 500
+            && e["metadata"]["trial_conversion"] == "true"
+    }));
+
+    // After cancellation and expiry, a new checkout on this Team receives no trial.
+    {
+        let mut state = provider_state.lock().unwrap();
+        let subscription = state.subscription.as_mut().unwrap();
+        subscription["status"] = json!("canceled");
+        subscription["items"]["data"][0]["current_period_end"] = json!(now - 10);
+    }
+    service.reconcile_team(&store, &team.id).await.unwrap();
+    store
+        .database()
+        .execute_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "UPDATE cp_billing_profiles SET paid_through=$2 WHERE team_id=$1",
+            vec![
+                team.id.parse::<i64>().unwrap().into(),
+                ((now - 10) * 1000).into(),
+            ],
+        ))
+        .await
+        .unwrap();
+    let second_req = uuid::Uuid::new_v4().to_string();
+    service
+        .checkout(&store, &team.id, &user.id, "pro", "year", &second_req)
+        .await
+        .unwrap();
+    assert_eq!(
+        provider_state.lock().unwrap().checkout_trials,
+        vec![Some("7".to_owned()), None]
+    );
+    handle.stop(true).await;
+    task.await.unwrap().unwrap();
 }

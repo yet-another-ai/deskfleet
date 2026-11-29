@@ -7,6 +7,7 @@ mod credit_rates;
 mod limits;
 mod payments;
 mod period;
+mod trial_settings;
 
 pub use admin::AdminBillingPage;
 pub use analytics::{BillingAnalyticsDelivery, BillingAnalyticsEvent};
@@ -16,6 +17,7 @@ pub(crate) use limits::plan_limits;
 pub use limits::{Limits, PlanLimits};
 pub use payments::{CheckoutAttempt, PaymentEvent, SubscriptionProjection};
 pub use period::period_at;
+pub use trial_settings::{MAX_TRIAL_DAYS, TrialSettings};
 
 use crate::entities::{
     cp_billing_profiles as profiles, cp_machine_registrations as registrations,
@@ -75,6 +77,8 @@ pub struct BillingProfile {
     pub plan: Option<String>,
     pub subscription_status: Option<String>,
     pub paid_through: Option<i64>,
+    pub trial_end: Option<i64>,
+    pub trial_used_at: Option<i64>,
     pub period_anchor: i64,
     pub cancel_at_period_end: bool,
     pub enterprise: bool,
@@ -83,6 +87,11 @@ pub struct BillingProfile {
 }
 
 impl BillingProfile {
+    /// A Team is eligible for a free trial only before its first subscription or trial.
+    pub fn is_trial_eligible(&self) -> bool {
+        self.trial_used_at.is_none() && self.subscription_id.is_none()
+    }
+
     pub fn effective_plan(&self, hosted: bool, now: i64) -> Plan {
         if !hosted {
             return Plan::SelfHosted;
@@ -115,6 +124,8 @@ fn profile(row: QueryResult) -> Result<BillingProfile> {
         plan: row.try_get("", "plan")?,
         subscription_status: row.try_get("", "subscription_status")?,
         paid_through: row.try_get("", "paid_through")?,
+        trial_end: row.try_get("", "trial_end")?,
+        trial_used_at: row.try_get("", "trial_used_at")?,
         period_anchor: row.try_get("", "period_anchor")?,
         cancel_at_period_end: row.try_get("", "cancel_at_period_end")?,
         enterprise: row.try_get("", "enterprise")?,
@@ -154,6 +165,7 @@ fn summary_value(
         "usage":{"activeSessionCount":usage.try_get::<i64>("","sessions")?,"memberCount":usage.try_get::<i64>("","members")?,"relayedBytes":usage.try_get::<String>("","bytes")?},
         "period":{"start":timestamp(start),"end":timestamp(end)},"nextResetAt":timestamp(end),
         "metering":{"lastSeenAt":last_seen.map(timestamp),"gapSince":meter.try_get::<Option<i64>>("","gap_since")?.map(timestamp),"fresh":meter.try_get::<bool>("","fresh")?},
+        "trialEligible": p.is_trial_eligible(),
         "subscription":p.subscription_id.map(|_|json!({"plan":p.plan,"status":p.subscription_status,"paidThrough":p.paid_through.map(timestamp),"cancelAtPeriodEnd":p.cancel_at_period_end}))
     }))
 }
@@ -527,6 +539,8 @@ mod tests {
             plan: Some("go".into()),
             subscription_status: Some("past_due".into()),
             paid_through: Some(100),
+            trial_end: None,
+            trial_used_at: None,
             period_anchor: 0,
             cancel_at_period_end: false,
             enterprise: false,

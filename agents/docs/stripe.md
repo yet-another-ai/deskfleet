@@ -26,9 +26,13 @@ yearly recurring Price. The four Price IDs must be distinct, share the same
 currency, use quantity one, and have a positive fixed amount. Go must be cheaper
 than Pro for each interval. The site's [plan quotas](identity-billing.md#plan-matrix) supply
 monthly allowances for both billing intervals. Checkout accepts `interval` of `month` or `year` and selects
-the matching Price. No trials, quantity-based seat charges, or metered overage
-are exposed. Create and validate these objects separately in test mode before
-providing live configuration.
+the matching Price. When the site-wide free-trial duration (`trialDays`, configurable in
+**Site administration → Plan quotas**, default `7`, `0` disables trials, maximum `730`) is
+positive and a Team has never previously subscribed or used a trial, Checkout passes
+`subscription_data[trial_period_days]` with upfront payment-method collection required.
+Each checkout attempt snapshots its `trialDays` so retries preserve exact Stripe
+idempotency parameters. No quantity-based seat charges or metered overage are exposed.
+Create and validate these objects separately in test mode before providing live configuration.
 
 Checkout explicitly sets `subscription_data[billing_mode][type]=flexible`.
 This integration targets Stripe API `2026-09-30.endive` and flexible subscriptions.
@@ -66,7 +70,8 @@ UGX charge conventions.
 The public website reads `GET /api/pricing` from the application origin with
 credentials omitted. The endpoint returns the current hosted allowances in
 `planCatalog`, the same cached `prices` as Plans & Usage, a `paymentsAvailable`
-flag, and `enterpriseContactEmail`. Hosted deployments include the Enterprise
+flag, `trialDays` (the site-wide free-trial duration when payments are enabled, or `0`),
+and `enterpriseContactEmail`. Hosted deployments include the Enterprise
 row when the operator configures a contact address. Self-hosted deployments
 return empty offers. Visitors can read this endpoint across origins without
 adding the website to the authenticated API origin list. Successful catalogs
@@ -109,7 +114,8 @@ and [prorations](https://docs.stripe.com/billing/subscriptions/prorations).
 ## Webhooks and reconciliation
 
 Register `POST /api/billing/stripe/webhook` for Checkout completion, subscription
-changes/deletion, and invoice payment success/failure. The supported event list is
+changes/deletion/trial-ending notifications (`customer.subscription.trial_will_end`),
+and invoice payment success/failure. The supported event list is
 in `apps/server/src/billing/webhook.rs`. The gateway pins Stripe API version
 `2026-09-30.endive` for all requests; configure the webhook endpoint to the same
 version using snapshot events. Event payloads supply object identifiers, then
@@ -140,20 +146,28 @@ An existing subscription is managed through the Portal. The worker can recover a
 completed purchase whose Checkout response was lost using server-owned metadata.
 
 A valid subscription must belong to the saved customer and Team and contain one
-configured Price at quantity one. Only a matching paid invoice and covered period
-can extend `paidThrough`. Receipt order and a browser redirect cannot extend it.
-At that deadline, unrenewed paid access becomes Free with no grace period.
-Existing data and accepted work remain, while subsequent work uses Free limits.
+configured Price at quantity one. Paid coverage requires a matching `status=paid`
+invoice for the current Price and period. For a `status=trialing` subscription on a
+trial-eligible Team, Stripe's settled `$0` initial invoice plus matching `trial_start`
+and `trial_end` establish trial coverage through `trial_end` and record single-trial
+consumption (`trial_used_at`). A `$0` trial-start invoice cannot grant post-trial
+coverage once the subscription leaves `trialing`. Receipt order and a browser redirect
+cannot extend `paidThrough`. At that deadline, unrenewed access becomes Free with no
+grace period. Existing data and accepted work remain, while subsequent work uses Free
+limits.
 
 ## Usage and administration
 
 DeskFleet stores a monthly TURN usage anchor when it first adopts a subscription.
-Its UTC boundaries clamp a missing day to month end without losing the original
-day. Flexible billing retains Stripe's numeric `billing_cycle_anchor` when the
+During a free trial, the Team receives a full monthly allowance anchored at `trial_start`;
+when the first non-trial paid invoice settles, DeskFleet re-anchors monthly usage to
+Stripe's post-trial `billing_cycle_anchor` so the first paid month begins with a fresh
+monthly allowance. Its UTC boundaries clamp a missing day to month end without losing
+the original day. Flexible billing retains Stripe's numeric `billing_cycle_anchor` when the
 billing interval changes; the subscription item's `current_period_end` determines
 the period that its matching paid invoice must cover. DeskFleet retains its own
-stored usage anchor for the same subscription. Plan and interval changes preserve
-the current usage period and its accumulated bytes; they do not grant a fresh
+stored usage anchor across plan and interval changes on the same paid subscription,
+preserving the current usage period and its accumulated bytes without granting a fresh
 monthly allowance. See
 [flexible billing behavior](https://docs.stripe.com/billing/subscriptions/billing-mode/compare).
 

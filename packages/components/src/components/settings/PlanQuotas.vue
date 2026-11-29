@@ -10,9 +10,10 @@ import UiButton from "../common/UiButton.vue"
 import UiSwitch from "../common/UiSwitch.vue"
 import CreditRatesSettings from "./CreditRatesSettings.vue"
 import SettingsRow from "./SettingsRow.vue"
+import TrialSettings from "./TrialSettings.vue"
 
 const props = defineProps<{
-  api: Pick<SiteAdministrationApi, "planQuotas" | "updatePlanQuota" | "creditRates" | "updateCreditRates">
+  api: Pick<SiteAdministrationApi, "planQuotas" | "updatePlanQuota" | "trialSettings" | "updateTrialSettings" | "creditRates" | "updateCreditRates">
   confirmed: RecentAuthentication["confirmed"]
 }>()
 const { t } = useI18n()
@@ -102,5 +103,6 @@ async function save(): Promise<void> {
     <p v-else-if="current.saved && !changed" role="status" class="m-0 text-sm text-ui-text-muted">{{ t("planQuotas.saved") }}</p>
     <UiButton v-if="selected !== 'selfHosted'" type="submit" variant="primary" class="self-start" :disabled="!changed || saving">{{ t(saving ? "catalog.saving" : "catalog.save") }}</UiButton>
   </form>
+  <TrialSettings :api="api" :confirmed="confirmed" />
   <CreditRatesSettings v-if="account?.superAgentEnabled.value" :api="api" :confirmed="confirmed" />
 </template>

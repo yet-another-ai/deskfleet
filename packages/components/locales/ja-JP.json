@@ -674,6 +674,14 @@
     "save": "換算率を保存",
     "saved": "クレジット換算率を保存しました。"
   },
+  "trialSettings": {
+    "title": "サブスクリプション無料トライアル",
+    "description": "対象となるすべての有料サブスクリプションに適用する無料トライアル日数です。0 を入力すると無効になります（最大 730 日）。",
+    "trialDays": "トライアル日数",
+    "invalid": "0 から 730 までの整数を入力してください。",
+    "save": "トライアル設定を保存",
+    "saved": "トライアル設定を保存しました。"
+  },
   "planQuotas": {
     "title": "プランの利用上限",
     "description": "プランの上限は、選択したプランのすべてのチームに適用されます。",
@@ -2614,11 +2622,15 @@
     "chooseInterval": "請求期間",
     "contactEnterprise": "お問い合わせ",
     "upgradeTo": "{plan} にアップグレード",
+    "startTrial": "{days} 日間の無料トライアルを開始",
+    "trialBadge": "{days} 日間の無料トライアル · 支払い方法の登録が必要",
     "askOwner": "チームオーナーがこのチームをアップグレードできます。",
     "checkoutOpened": "開いたページで購入手続きを完了してください。支払いが確認されるとプランが更新されます。",
     "manage": "請求を管理",
     "renews": "更新日：{date}",
     "ends": "終了日：{date}",
+    "trialBills": "トライアル中 · {date} に課金開始",
+    "trialEnds": "トライアル終了日：{date}",
     "paymentIssue": "支払いに問題があります",
     "paymentIssueDescription": "前回の支払いが完了しませんでした。有料プランの利用枠を維持するには、支払い方法を更新してください。",
     "fixPayment": "支払い方法を更新",

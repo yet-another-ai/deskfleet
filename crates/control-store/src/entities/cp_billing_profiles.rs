@@ -11,6 +11,8 @@ pub struct Model {
     pub plan: Option<String>,
     pub subscription_status: Option<String>,
     pub paid_through: Option<i64>,
+    pub trial_end: Option<i64>,
+    pub trial_used_at: Option<i64>,
     pub period_anchor: i64,
     pub cancel_at_period_end: bool,
     pub enterprise: bool,
