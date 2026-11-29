@@ -16,6 +16,8 @@ members = [
     "crates/native",
     "crates/nvenc",
     "crates/nvenc-sys",
+    "crates/pyrowave",
+    "crates/pyrowave-sys",
     "crates/node",
     "crates/protocol",
     "crates/store",
@@ -54,6 +56,8 @@ deskfleet-windows-desktop = { path = "crates/windows-desktop" }
 deskfleet-x11 = { path = "crates/x11" }
 deskfleet-nvenc = { path = "crates/nvenc" }
 deskfleet-nvenc-sys = { path = "crates/nvenc-sys" }
+pyrowave = { path = "crates/pyrowave" }
+pyrowave-sys = { path = "crates/pyrowave-sys" }
 deskfleet-model = { path = "crates/model" }
 deskfleet-migration = { path = "crates/migration" }
 deskfleet-store = { path = "crates/store" }
