@@ -510,3 +510,68 @@ test("initial desktop focus preserves startup machine admission", async () => {
   expect(f.fetch).toHaveBeenCalledOnce()
   expect(sentRequest(f.fetch)).toMatchObject({ method: "POST", url: `${serverUrl}/api/teams/team/machines/machine/rpc` })
 })
+
+test("desktop session renewal skips tray and blurred states and runs when a window regains focus", async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date("2026-11-10T12:00:00Z"))
+  const dayMs = 24 * 60 * 60 * 1000
+  const agedExpiry = new Date(Date.now() + 25 * dayMs).toISOString()
+  const renewedExpiry = new Date(Date.now() + 30 * dayMs).toISOString()
+
+  const f = await setup({ encryptedToken: Buffer.from("saved-token").toString("base64"), user })
+  const sockets: { onopen?: () => void; onmessage?: (event: { data: string }) => void; readyState: number; send: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> }[] = []
+  vi.mocked(net.WebSocket).mockImplementation(function () {
+    const socket = { readyState: 1, send: vi.fn(), close: vi.fn() }
+    sockets.push(socket)
+    return socket as unknown as WebSocket
+  } as unknown as typeof net.WebSocket)
+  f.fetch.mockImplementation(async input => {
+    const url = (input as Request).url
+    if (url.endsWith("/api/me")) return Response.json({ user, siteAdmin: false, expiresAt: agedExpiry })
+    if (url.endsWith("/api/auth/sessions/renew")) return Response.json({ sessionId: "s1", expiresAt: renewedExpiry })
+    return Response.json({})
+  })
+
+  try {
+    const client = await f.install()
+    const focused = vi.mocked(app.on).mock.calls.find(([event]) => String(event) === "browser-window-focus")![1]
+    const blurred = vi.mocked(app.on).mock.calls.find(([event]) => String(event) === "browser-window-blur")![1]
+
+    // Tray-only state (no active windows): status and heartbeat do not renew.
+    await client.status()
+    sockets[0]!.onopen?.()
+    sockets[0]!.onmessage?.({ data: JSON.stringify({ type: "ready" }) })
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(f.fetch.mock.calls.filter(([input]) => (input as Request).url.endsWith("/api/auth/sessions/renew"))).toHaveLength(0)
+
+    // Window exists but blurred: heartbeat still skips renewal.
+    let mainFocused = false
+    let sessionFocused = false
+    vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([
+      { isDestroyed: () => false, isFocused: () => mainFocused, webContents: { send: vi.fn() } },
+      { isDestroyed: () => false, isFocused: () => sessionFocused, webContents: { send: vi.fn() } },
+    ] as unknown as Electron.BrowserWindow[])
+    blurred()
+    sockets[0]!.onmessage?.({ data: JSON.stringify({ type: "pong" }) })
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(f.fetch.mock.calls.filter(([input]) => (input as Request).url.endsWith("/api/auth/sessions/renew"))).toHaveLength(0)
+
+    // Regaining focus wakes the client and renews the aged session once.
+    mainFocused = true
+    focused()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(f.fetch.mock.calls.filter(([input]) => (input as Request).url.endsWith("/api/auth/sessions/renew"))).toHaveLength(1)
+
+    // Switching from main window to session window when focus arrives before blur keeps foreground true.
+    vi.setSystemTime(Date.now() + 25 * 60 * 60 * 1000)
+    mainFocused = false
+    sessionFocused = true
+    focused()
+    blurred()
+    sockets[0]!.onmessage?.({ data: JSON.stringify({ type: "pong" }) })
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(f.fetch.mock.calls.filter(([input]) => (input as Request).url.endsWith("/api/auth/sessions/renew"))).toHaveLength(2)
+  } finally {
+    vi.useRealTimers()
+  }
+})

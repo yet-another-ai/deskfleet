@@ -201,7 +201,13 @@ export async function installCentralAccount(options: { openAuthorization?: (url:
   const path = join(app.getPath("userData"), "account.json")
   const authCallback = options.authCallback ?? (process.platform === "darwin" && app.isPackaged ? "scheme" : "loopback")
   let suspendEpoch = 0
-  const client = new HttpCentralClient({ ...desktopCentralTransport, suspendEpoch: () => suspendEpoch, account: await readAccount(path), persist: account => saveAccount(path, account), authorize: client => authorize(client, options.openAuthorization ?? shell.openExternal, authCallback), openExternal: shell.openExternal })
+  let suspended = false
+  // Initial window creation and duplicate focus notifications are not a resume.
+  let blurred = false
+  const hasFocusedWindow = () => BrowserWindow.getAllWindows().some(
+    window => !window.isDestroyed() && (typeof window.isFocused === "function" ? window.isFocused() : !blurred),
+  )
+  const client = new HttpCentralClient({ ...desktopCentralTransport, suspendEpoch: () => suspendEpoch, isForeground: () => !suspended && hasFocusedWindow(), account: await readAccount(path), persist: account => saveAccount(path, account), authorize: client => authorize(client, options.openAuthorization ?? shell.openExternal, authCallback), openExternal: shell.openExternal })
   const localEnrollment = () => daemonCall("centralStatus", {})
   const enrollLocal = (teamId: string, name?: string) => enrollLocalMachine(client, {
     status: localEnrollment,
@@ -227,11 +233,9 @@ export async function installCentralAccount(options: { openAuthorization?: (url:
   // File and port peers live in main; the renderer owns the analytics SDK.
   const stopTelemetry = setPeerTelemetrySink(event => broadcast({ type: "peerTelemetry", event }))
   const wake = () => client.wake()
-  const onSuspend = () => { suspendEpoch++ }
-  const onResume = () => { suspendEpoch++; wake() }
-  // Initial window creation and duplicate focus notifications are not a resume.
-  let blurred = false
-  const blur = () => { blurred = true }
+  const onSuspend = () => { suspendEpoch++; suspended = true }
+  const onResume = () => { suspendEpoch++; suspended = false; wake() }
+  const blur = () => { if (!hasFocusedWindow()) blurred = true }
   const focus = () => {
     if (!blurred) return
     blurred = false
