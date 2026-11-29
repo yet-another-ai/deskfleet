@@ -691,7 +691,7 @@ async fn mailbox_proof_cookies_csrf_recovery_desktop_and_disable() {
 
 #[actix_web::test]
 #[ignore = "requires real PostgreSQL TEST_DATABASE_URL"]
-async fn active_sessions_renew_on_sliding_window() {
+async fn active_sessions_renew_only_through_explicit_endpoint() {
     let database_url = std::env::var("TEST_DATABASE_URL").unwrap();
     let directory =
         std::env::temp_dir().join(format!("deskfleet-auth-renew-{}", uuid::Uuid::new_v4()));
@@ -777,48 +777,75 @@ async fn active_sessions_renew_on_sliding_window() {
         }
     };
 
-    let (initial_expires, _) = read_expiry(session_id.clone()).await;
-
-    // A fresh session does not trigger redundant writes or Set-Cookie headers on normal routes.
-    let fresh = test::call_service(
-        &app,
-        request(Method::GET, "/api/teams", &csrf, Some(&token)).to_request(),
-    )
-    .await;
-    assert_eq!(fresh.status(), StatusCode::OK);
-    assert!(
-        fresh
-            .response()
-            .cookies()
-            .all(|c| c.name() != "deskfleet_session")
-    );
-    assert_eq!(read_expiry(session_id.clone()).await.0, initial_expires);
-
-    // Aging the session past the 24-hour HTTP renewal interval extends expires_at and refreshes
-    // the browser cookies without refreshing authenticated_at (recent authentication).
+    // Age the session past 24h and clear authenticated_at to verify read paths remain read-only.
     let day_ms = 24 * 60 * 60 * 1000_i64;
     let aged_expires = deskfleet_control_store::now_ms() + 28 * day_ms;
     set_session_times(session_id.clone(), aged_expires, Some(0)).await;
 
-    let renewed = test::call_service(
+    // Ordinary API requests, /api/me, delegated_login, and session_is_active must not mutate
+    // expires_at or emit deskfleet_session cookies.
+    let teams_resp = test::call_service(
         &app,
         request(Method::GET, "/api/teams", &csrf, Some(&token)).to_request(),
     )
     .await;
-    assert_eq!(renewed.status(), StatusCode::OK);
-    let renewed_cookie = renewed
-        .response()
-        .cookies()
-        .find(|c| c.name() == "deskfleet_session")
-        .expect("renewed session must refresh HttpOnly session cookie");
-    assert_eq!(renewed_cookie.value(), token);
-    assert_eq!(
-        renewed_cookie.max_age(),
-        Some(actix_web::cookie::time::Duration::days(
-            deskfleet_control_store::LOGIN_SESSION_LIFETIME_DAYS
-        ))
+    assert_eq!(teams_resp.status(), StatusCode::OK);
+    assert!(
+        teams_resp
+            .response()
+            .cookies()
+            .all(|c| c.name() != "deskfleet_session")
     );
-    assert_eq!(renewed_cookie.http_only(), Some(true));
+    assert_eq!(read_expiry(session_id.clone()).await.0, aged_expires);
+
+    let me_resp = test::call_service(
+        &app,
+        request(Method::GET, "/api/me", &csrf, Some(&token)).to_request(),
+    )
+    .await;
+    assert_eq!(me_resp.status(), StatusCode::OK);
+    assert!(
+        me_resp
+            .response()
+            .cookies()
+            .all(|c| c.name() != "deskfleet_session")
+    );
+    let me_body: Value = test::read_body_json(me_resp).await;
+    assert_eq!(
+        me_body["expiresAt"].as_str(),
+        Some(deskfleet_control_store::timestamp(aged_expires).as_str())
+    );
+    assert_eq!(read_expiry(session_id.clone()).await.0, aged_expires);
+
+    assert!(state.store.session_is_active(&session_id).await.unwrap());
+    let _ = state.store.delegated_login(&session_id).await.unwrap();
+    assert_eq!(read_expiry(session_id.clone()).await.0, aged_expires);
+
+    // Browser renewal requires CSRF and Origin validation.
+    let missing_csrf = test::call_service(
+        &app,
+        test::TestRequest::post()
+            .uri("/api/auth/sessions/renew")
+            .cookie(Cookie::new("deskfleet_session", token.clone()))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(missing_csrf.status(), StatusCode::FORBIDDEN);
+    assert_eq!(read_expiry(session_id.clone()).await.0, aged_expires);
+
+    // Explicit browser renewal extends expires_at, refreshes cookies, and preserves authenticated_at.
+    let renewed = test::call_service(
+        &app,
+        request(
+            Method::POST,
+            "/api/auth/sessions/renew",
+            &csrf,
+            Some(&token),
+        )
+        .to_request(),
+    )
+    .await;
+    assert_eq!(renewed.status(), StatusCode::OK);
     assert_eq!(
         renewed
             .headers()
@@ -826,13 +853,33 @@ async fn active_sessions_renew_on_sliding_window() {
             .and_then(|v| v.to_str().ok()),
         Some("no-store")
     );
-    let (after_http_renew, after_http_auth) = read_expiry(session_id.clone()).await;
+    let renewed_cookie = renewed
+        .response()
+        .cookies()
+        .find(|c| c.name() == "deskfleet_session")
+        .expect("explicit browser renewal must refresh HttpOnly session cookie");
+    assert_eq!(renewed_cookie.value(), token);
+    assert_eq!(renewed_cookie.http_only(), Some(true));
+    assert!(renewed_cookie.max_age().unwrap().whole_days() >= 29);
+    let renewed_csrf = renewed
+        .response()
+        .cookies()
+        .find(|c| c.name() == "deskfleet_csrf")
+        .expect("explicit browser renewal must refresh CSRF cookie");
+    assert_eq!(renewed_csrf.value(), csrf);
+    let renewed_body: Value = test::read_body_json(renewed).await;
+
+    let (after_renew, after_auth) = read_expiry(session_id.clone()).await;
     assert!(
-        after_http_renew > aged_expires + day_ms,
-        "HTTP activity extends expires_at toward a fresh 30-day window"
+        after_renew > aged_expires + day_ms,
+        "explicit renewal extends expires_at toward a fresh 30-day window"
     );
     assert_eq!(
-        after_http_auth, 0,
+        renewed_body["expiresAt"].as_str(),
+        Some(deskfleet_control_store::timestamp(after_renew).as_str())
+    );
+    assert_eq!(
+        after_auth, 0,
         "sliding renewal must not extend recent-authentication timestamp"
     );
     assert!(
@@ -843,115 +890,83 @@ async fn active_sessions_renew_on_sliding_window() {
             .unwrap()
     );
 
-    // Immediately following requests are throttled and do not re-emit the cookie.
-    let throttled = test::call_service(
+    // Repeating renewal within the 24-hour throttle interval does not rewrite expires_at.
+    let repeated = test::call_service(
         &app,
-        request(Method::GET, "/api/teams", &csrf, Some(&token)).to_request(),
+        request(
+            Method::POST,
+            "/api/auth/sessions/renew",
+            &csrf,
+            Some(&token),
+        )
+        .to_request(),
     )
     .await;
-    assert_eq!(throttled.status(), StatusCode::OK);
-    assert!(
-        throttled
-            .response()
-            .cookies()
-            .all(|c| c.name() != "deskfleet_session")
-    );
+    assert_eq!(repeated.status(), StatusCode::OK);
+    assert_eq!(read_expiry(session_id.clone()).await.0, after_renew);
 
-    // Delegated lookups do not renew interactive user sessions.
-    let delegated_expires = deskfleet_control_store::now_ms() + 20 * day_ms;
-    set_session_times(session_id.clone(), delegated_expires, None).await;
-    let delegated = state.store.delegated_login(&session_id).await.unwrap();
-    assert!(!delegated.renewed);
-    assert_eq!(read_expiry(session_id.clone()).await.0, delegated_expires);
-
-    // Long-lived client sockets wait 48 hours so HTTP requests refresh browser cookies first,
-    // then extend expiry to keep idle sockets signed in.
-    let socket_early = deskfleet_control_store::now_ms() + 28 * day_ms + (day_ms / 2);
-    set_session_times(session_id.clone(), socket_early, None).await;
-    assert!(state.store.keep_session_active(&session_id).await.unwrap());
-    assert_eq!(read_expiry(session_id.clone()).await.0, socket_early);
-
-    let socket_due = deskfleet_control_store::now_ms() + 27 * day_ms;
-    set_session_times(session_id.clone(), socket_due, None).await;
-    assert!(state.store.keep_session_active(&session_id).await.unwrap());
-    let (after_socket_renew, _) = read_expiry(session_id.clone()).await;
-    assert!(
-        after_socket_renew > socket_due + 2 * day_ms,
-        "active client sockets extend expiry once past the 48-hour threshold"
-    );
-
-    // /api/me always synchronizes browser cookies with the extended server deadline, even when
-    // the DB was already renewed by a WebSocket heartbeat.
-    let me_cookie_resp = test::call_service(
+    // Bearer-authenticated renewal (Electron/mobile) extends expires_at without emitting cookies.
+    let bearer_aged = deskfleet_control_store::now_ms() + 25 * day_ms;
+    set_session_times(session_id.clone(), bearer_aged, None).await;
+    let bearer_renew = test::call_service(
         &app,
-        request(Method::GET, "/api/me", &csrf, Some(&token)).to_request(),
-    )
-    .await;
-    assert_eq!(me_cookie_resp.status(), StatusCode::OK);
-    let synced_cookies: Vec<_> = me_cookie_resp
-        .response()
-        .cookies()
-        .filter(|c| c.name() == "deskfleet_session")
-        .collect();
-    assert_eq!(synced_cookies.len(), 1);
-    assert_eq!(synced_cookies[0].value(), token);
-    assert!(
-        synced_cookies[0].max_age().unwrap().whole_days() >= 29,
-        "browser cookie max-age reflects the socket-extended expiry"
-    );
-
-    // Bearer-authenticated /api/me never emits a browser session cookie.
-    let me_bearer_resp = test::call_service(
-        &app,
-        test::TestRequest::get()
-            .uri("/api/me")
+        test::TestRequest::post()
+            .uri("/api/auth/sessions/renew")
             .insert_header(("Authorization", format!("Bearer {token}")))
             .to_request(),
     )
     .await;
-    assert_eq!(me_bearer_resp.status(), StatusCode::OK);
+    assert_eq!(bearer_renew.status(), StatusCode::OK);
     assert!(
-        me_bearer_resp
+        bearer_renew
             .response()
             .cookies()
             .all(|c| c.name() != "deskfleet_session")
     );
+    let (after_bearer_renew, _) = read_expiry(session_id.clone()).await;
+    assert!(after_bearer_renew > bearer_aged + 4 * day_ms);
 
-    // Logout on an aged session still clears the browser cookie and revokes the session.
-    set_session_times(
-        session_id.clone(),
-        deskfleet_control_store::now_ms() + 10 * day_ms,
-        None,
-    )
-    .await;
+    // Revoked sessions are rejected by renewal and never re-issued cookies.
     let logout_resp = test::call_service(
         &app,
         request(Method::POST, "/api/auth/logout", &csrf, Some(&token)).to_request(),
     )
     .await;
     assert_eq!(logout_resp.status(), StatusCode::NO_CONTENT);
-    let cleared_cookies: Vec<_> = logout_resp
-        .response()
-        .cookies()
-        .filter(|c| c.name() == "deskfleet_session")
-        .collect();
-    assert_eq!(cleared_cookies.len(), 1);
-    assert_eq!(cleared_cookies[0].value(), "");
-    assert_eq!(
-        cleared_cookies[0].max_age(),
-        Some(actix_web::cookie::time::Duration::ZERO)
+    let revoked_renew = test::call_service(
+        &app,
+        request(
+            Method::POST,
+            "/api/auth/sessions/renew",
+            &csrf,
+            Some(&token),
+        )
+        .to_request(),
+    )
+    .await;
+    assert_eq!(revoked_renew.status(), StatusCode::UNAUTHORIZED);
+    assert!(
+        revoked_renew
+            .response()
+            .cookies()
+            .all(|c| c.name() != "deskfleet_session")
     );
-    assert!(state.store.authenticate(&token).await.is_err());
-    assert!(!state.store.keep_session_active(&session_id).await.unwrap());
 
-    // An already-expired session is never revived by HTTP or socket checks.
+    // Expired sessions are rejected and never revived.
     let expired_session = state.store.new_session(&user.id).await.unwrap();
     let expired_id = expired_session["sessionId"].as_str().unwrap().to_owned();
     let expired_token = expired_session["token"].as_str().unwrap().to_owned();
     let past = deskfleet_control_store::now_ms() - 1_000;
     set_session_times(expired_id.clone(), past, None).await;
-    assert!(state.store.authenticate(&expired_token).await.is_err());
-    assert!(!state.store.keep_session_active(&expired_id).await.unwrap());
+    let expired_renew = test::call_service(
+        &app,
+        test::TestRequest::post()
+            .uri("/api/auth/sessions/renew")
+            .insert_header(("Authorization", format!("Bearer {expired_token}")))
+            .to_request(),
+    )
+    .await;
+    assert_eq!(expired_renew.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(read_expiry(expired_id).await.0, past);
 
     let _ = std::fs::remove_dir_all(directory);

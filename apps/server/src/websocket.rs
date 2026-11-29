@@ -240,11 +240,7 @@ async fn connect(
                 _=heartbeat.tick()=>{
                     if last_pong.elapsed()>Duration::from_secs(60){close_cause="heartbeat_timeout";break}
                     if is_daemon && !state.hub.is_current(&id,&connection_id).await {close_code=1012;close_cause="route_replaced";break;}
-                    let active = if is_daemon {
-                        state.store.machine(&id).await.map(|_| true)
-                    } else {
-                        state.store.keep_session_active(&id).await
-                    };
+                    let active=if is_daemon{state.store.machine(&id).await.map(|_|true)}else{state.store.session_is_active(&id).await};
                     match active {
                         Ok(true)=>{},
                         Ok(false)=>{close_code=4401;close_cause="session_inactive";break;},

@@ -18,19 +18,15 @@ use serde_json::{Value, json};
 pub const LOGIN_SESSION_LIFETIME_DAYS: i64 = 30;
 /// Idle lifetime of an interactive login session before expiry, in milliseconds.
 pub const LOGIN_SESSION_LIFETIME_MS: i64 = LOGIN_SESSION_LIFETIME_DAYS * 24 * 60 * 60 * 1000;
-/// Minimum elapsed time before HTTP authentication extends `expires_at` in PostgreSQL.
-const HTTP_RENEWAL_INTERVAL_MS: i64 = 24 * 60 * 60 * 1000;
-/// Minimum elapsed time before a long-lived client WebSocket heartbeat extends `expires_at`.
-/// Longer than `HTTP_RENEWAL_INTERVAL_MS` so browser HTTP requests renew first and refresh
-/// the HttpOnly session cookie instead of losing the race to a silent WebSocket tick.
-const SOCKET_RENEWAL_INTERVAL_MS: i64 = 2 * 24 * 60 * 60 * 1000;
+/// Minimum elapsed time before explicit session renewal writes a new `expires_at` to PostgreSQL.
+const SESSION_RENEWAL_INTERVAL_MS: i64 = 24 * 60 * 60 * 1000;
 
-fn renewal_cutoff(now: i64, interval_ms: i64) -> i64 {
-    now.saturating_add(LOGIN_SESSION_LIFETIME_MS.saturating_sub(interval_ms))
+fn renewal_cutoff(now: i64) -> i64 {
+    now.saturating_add(LOGIN_SESSION_LIFETIME_MS.saturating_sub(SESSION_RENEWAL_INTERVAL_MS))
 }
 
-fn next_renewal_expiry(expires_at: i64, now: i64, interval_ms: i64) -> Option<i64> {
-    if expires_at <= now || expires_at > renewal_cutoff(now, interval_ms) {
+fn next_renewal_expiry(expires_at: i64, now: i64) -> Option<i64> {
+    if expires_at <= now || expires_at > renewal_cutoff(now) {
         return None;
     }
     Some(now.saturating_add(LOGIN_SESSION_LIFETIME_MS))
@@ -106,33 +102,20 @@ impl ControlStore {
         tx.commit().await?;
         Ok(json!({"token":token,"user":user,"sessionId":id,"expiresAt":timestamp(expires)}))
     }
-    /// Authenticate an active login token and extend its sliding expiry once per renewal interval.
     pub async fn authenticate(&self, token: &str) -> Result<AuthSession> {
-        self.active_login(
-            sessions::Column::TokenHash.eq(secret_hash(token)),
-            Some(HTTP_RENEWAL_INTERVAL_MS),
-        )
-        .await
+        self.active_login(sessions::Column::TokenHash.eq(secret_hash(token)))
+            .await
     }
-    /// Resolve a trusted service delegation against the current login and account state
-    /// without extending the user's interactive session expiry.
+    /// Resolve a trusted service delegation against the current login and account state.
     pub async fn delegated_login(&self, login_id: &str) -> Result<AuthSession> {
-        self.active_login(
-            Expr::col((sessions::Entity, sessions::Column::Id)).eq(login_id),
-            None,
-        )
-        .await
+        self.active_login(Expr::col((sessions::Entity, sessions::Column::Id)).eq(login_id))
+            .await
     }
-    async fn active_login(
-        &self,
-        predicate: Expr,
-        renew_interval_ms: Option<i64>,
-    ) -> Result<AuthSession> {
-        let now = now_ms();
+    async fn active_login(&self, predicate: Expr) -> Result<AuthSession> {
         let row = self
             .db
             .query_one(
-                active_session_query(now)
+                active_session_query(now_ms())
                     .columns([
                         (sessions::Entity, sessions::Column::Id),
                         (sessions::Entity, sessions::Column::DeviceId),
@@ -150,25 +133,15 @@ impl ControlStore {
             )
             .await?
             .ok_or(Error::Unauthorized)?;
-        let id: String = row.try_get("", "id")?;
-        let stored_expires_at: i64 = row.try_get("", "expires_at")?;
-        let (expires_at, renewed) = match renew_interval_ms {
-            Some(interval_ms) => {
-                self.maybe_extend_session(&id, stored_expires_at, now, interval_ms)
-                    .await?
-            }
-            None => (stored_expires_at, false),
-        };
         Ok(AuthSession {
-            id,
+            id: row.try_get("", "id")?,
             device_id: row.try_get("", "device_id")?,
             user: User {
                 id: row.try_get("", "user_id")?,
                 name: row.try_get("", "name")?,
                 email: row.try_get("", "email")?,
             },
-            expires_at,
-            renewed,
+            expires_at: row.try_get("", "expires_at")?,
         })
     }
     pub async fn session_is_active(&self, id: &str) -> Result<bool> {
@@ -182,10 +155,35 @@ impl ControlStore {
             .await?
             .is_some())
     }
-    /// Verify a live client socket's login session and extend its sliding expiry when due.
-    pub async fn keep_session_active(&self, id: &str) -> Result<bool> {
+    /// Explicitly extend an active login session's sliding expiry without modifying `authenticated_at`.
+    /// Throttles database writes to once per renewal interval and rejects revoked or expired sessions.
+    pub async fn renew_session(&self, id: &str) -> Result<i64> {
         let now = now_ms();
-        let Some(row) = self
+        let expires_at = self.active_session_expiry(id, now).await?;
+        let Some(new_expires) = next_renewal_expiry(expires_at, now) else {
+            return Ok(expires_at);
+        };
+        let renew_before = renewal_cutoff(now);
+        let result = self
+            .db
+            .execute(
+                Query::update()
+                    .table(sessions::Entity)
+                    .value(sessions::Column::ExpiresAt, new_expires)
+                    .and_where(sessions::Column::Id.eq(id))
+                    .and_where(sessions::Column::Revoked.eq(false))
+                    .and_where(sessions::Column::ExpiresAt.gt(now))
+                    .and_where(sessions::Column::ExpiresAt.lte(renew_before)),
+            )
+            .await?;
+        if result.rows_affected() == 1 {
+            return Ok(new_expires);
+        }
+        // Re-check after a lost race: return the winning renewal or fail if concurrently revoked.
+        self.active_session_expiry(id, now_ms()).await
+    }
+    async fn active_session_expiry(&self, id: &str, now: i64) -> Result<i64> {
+        let row = self
             .db
             .query_one(
                 active_session_query(now)
@@ -193,43 +191,8 @@ impl ControlStore {
                     .and_where(Expr::col((sessions::Entity, sessions::Column::Id)).eq(id)),
             )
             .await?
-        else {
-            return Ok(false);
-        };
-        let expires_at: i64 = row.try_get("", "expires_at")?;
-        let _ = self
-            .maybe_extend_session(id, expires_at, now, SOCKET_RENEWAL_INTERVAL_MS)
-            .await?;
-        Ok(true)
-    }
-    async fn maybe_extend_session(
-        &self,
-        session_id: &str,
-        expires_at: i64,
-        now: i64,
-        interval_ms: i64,
-    ) -> Result<(i64, bool)> {
-        let Some(new_expires) = next_renewal_expiry(expires_at, now, interval_ms) else {
-            return Ok((expires_at, false));
-        };
-        let renew_before = renewal_cutoff(now, interval_ms);
-        let result = self
-            .db
-            .execute(
-                Query::update()
-                    .table(sessions::Entity)
-                    .value(sessions::Column::ExpiresAt, new_expires)
-                    .and_where(sessions::Column::Id.eq(session_id))
-                    .and_where(sessions::Column::Revoked.eq(false))
-                    .and_where(sessions::Column::ExpiresAt.gt(now))
-                    .and_where(sessions::Column::ExpiresAt.lte(renew_before)),
-            )
-            .await?;
-        if result.rows_affected() == 1 {
-            Ok((new_expires, true))
-        } else {
-            Ok((expires_at, false))
-        }
+            .ok_or(Error::Unauthorized)?;
+        Ok(row.try_get("", "expires_at")?)
     }
     pub async fn recent_authentication(&self, id: &str) -> Result<bool> {
         Ok(sessions::Entity::find_by_id(id)
@@ -486,41 +449,18 @@ mod tests {
     fn renewal_triggers_only_after_elapsed_interval_for_unexpired_sessions() {
         let now = 1_700_000_000_000_i64;
         let fresh_expiry = now + LOGIN_SESSION_LIFETIME_MS;
-        assert_eq!(
-            next_renewal_expiry(fresh_expiry, now, HTTP_RENEWAL_INTERVAL_MS),
-            None
-        );
+        assert_eq!(next_renewal_expiry(fresh_expiry, now), None);
 
-        let before_http_cutoff = now + LOGIN_SESSION_LIFETIME_MS - HTTP_RENEWAL_INTERVAL_MS + 1;
-        assert_eq!(
-            next_renewal_expiry(before_http_cutoff, now, HTTP_RENEWAL_INTERVAL_MS),
-            None
-        );
+        let before_cutoff = now + LOGIN_SESSION_LIFETIME_MS - SESSION_RENEWAL_INTERVAL_MS + 1;
+        assert_eq!(next_renewal_expiry(before_cutoff, now), None);
 
-        let at_http_cutoff = now + LOGIN_SESSION_LIFETIME_MS - HTTP_RENEWAL_INTERVAL_MS;
+        let at_cutoff = now + LOGIN_SESSION_LIFETIME_MS - SESSION_RENEWAL_INTERVAL_MS;
         assert_eq!(
-            next_renewal_expiry(at_http_cutoff, now, HTTP_RENEWAL_INTERVAL_MS),
-            Some(now + LOGIN_SESSION_LIFETIME_MS)
-        );
-        // Socket renewal waits longer so browser HTTP traffic refreshes cookies first.
-        assert_eq!(
-            next_renewal_expiry(at_http_cutoff, now, SOCKET_RENEWAL_INTERVAL_MS),
-            None
-        );
-
-        let at_socket_cutoff = now + LOGIN_SESSION_LIFETIME_MS - SOCKET_RENEWAL_INTERVAL_MS;
-        assert_eq!(
-            next_renewal_expiry(at_socket_cutoff, now, SOCKET_RENEWAL_INTERVAL_MS),
+            next_renewal_expiry(at_cutoff, now),
             Some(now + LOGIN_SESSION_LIFETIME_MS)
         );
 
-        assert_eq!(
-            next_renewal_expiry(now, now, HTTP_RENEWAL_INTERVAL_MS),
-            None
-        );
-        assert_eq!(
-            next_renewal_expiry(now - 1, now, HTTP_RENEWAL_INTERVAL_MS),
-            None
-        );
+        assert_eq!(next_renewal_expiry(now, now), None);
+        assert_eq!(next_renewal_expiry(now - 1, now), None);
     }
 }

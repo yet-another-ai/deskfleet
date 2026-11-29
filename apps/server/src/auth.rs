@@ -17,16 +17,13 @@ use crate::{
     error::{ApiError, Result},
 };
 use actix_web::{
-    HttpMessage, HttpRequest, HttpResponse,
-    body::MessageBody,
+    HttpRequest, HttpResponse,
     cookie::{Cookie, SameSite, time::Duration},
-    dev::{ServiceRequest, ServiceResponse},
-    http::{StatusCode, header},
-    middleware::Next,
+    http::StatusCode,
     web,
 };
 use deskfleet_control_store::{
-    AuthSession, LOGIN_SESSION_LIFETIME_DAYS, MachineAuth, now_ms, secret,
+    AuthSession, LOGIN_SESSION_LIFETIME_DAYS, MachineAuth, now_ms, secret, timestamp,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -35,12 +32,6 @@ use webauthn_rs::prelude::*;
 
 const SESSION_COOKIE: &str = "deskfleet_session";
 const CSRF_COOKIE: &str = "deskfleet_csrf";
-
-struct RenewedBrowserSession {
-    session_token: String,
-    csrf_token: Option<String>,
-    secure_cookies: bool,
-}
 pub struct AuthService {
     pub config: config::AuthConfig,
     webauthn: Webauthn,
@@ -102,6 +93,7 @@ pub fn configure(config: &mut web::ServiceConfig) {
         .route("/auth/email", web::post().to(account::email))
         .route("/auth/email/verify", web::post().to(account::verify_email))
         .route("/auth/sessions", web::get().to(account::sessions))
+        .route("/auth/sessions/renew", web::post().to(renew_session))
         .route(
             "/auth/sessions/revoke-all",
             web::post().to(account::revoke_all),
@@ -190,19 +182,7 @@ pub async fn user(req: &HttpRequest, state: &AppState) -> Result<AuthSession> {
     let token = req
         .cookie(SESSION_COOKIE)
         .ok_or_else(ApiError::unauthorized)?;
-    let auth = state.store.authenticate(token.value()).await?;
-    if auth.renewed {
-        let csrf_token = req
-            .cookie(CSRF_COOKIE)
-            .filter(|c| c.value().len() >= 32)
-            .map(|c| c.value().to_owned());
-        req.extensions_mut().insert(RenewedBrowserSession {
-            session_token: token.value().to_owned(),
-            csrf_token,
-            secure_cookies: state.auth.config.secure_cookies,
-        });
-    }
-    Ok(auth)
+    Ok(state.store.authenticate(token.value()).await?)
 }
 pub async fn machine(req: &HttpRequest, state: &AppState) -> Result<MachineAuth> {
     state
@@ -341,48 +321,6 @@ fn remaining_cookie_duration(expires_at: i64, now: i64) -> Duration {
         .clamp(1, max_seconds);
     Duration::seconds(seconds)
 }
-fn response_sets_cookie<B>(response: &HttpResponse<B>, name: &str) -> bool {
-    response.cookies().any(|cookie| cookie.name() == name)
-}
-pub async fn session_renewal_middleware(
-    req: ServiceRequest,
-    next: Next<impl MessageBody>,
-) -> std::result::Result<ServiceResponse<impl MessageBody>, actix_web::Error> {
-    let mut response = next.call(req).await?;
-    let renewed = response
-        .request()
-        .extensions_mut()
-        .remove::<RenewedBrowserSession>();
-    if let Some(renewed) = renewed
-        && (response.status().is_success() || response.status().is_redirection())
-        && !response_sets_cookie(response.response(), SESSION_COOKIE)
-    {
-        let max_age = Duration::days(LOGIN_SESSION_LIFETIME_DAYS);
-        let _ = response.response_mut().add_cookie(&cookie_with_max_age(
-            SESSION_COOKIE,
-            renewed.session_token,
-            renewed.secure_cookies,
-            true,
-            max_age,
-        ));
-        if let Some(csrf) = renewed.csrf_token
-            && !response_sets_cookie(response.response(), CSRF_COOKIE)
-        {
-            let _ = response.response_mut().add_cookie(&cookie_with_max_age(
-                CSRF_COOKIE,
-                csrf,
-                renewed.secure_cookies,
-                false,
-                max_age,
-            ));
-        }
-        response.headers_mut().insert(
-            header::CACHE_CONTROL,
-            header::HeaderValue::from_static("no-store"),
-        );
-    }
-    Ok(response)
-}
 pub(crate) fn cookie(
     name: &str,
     value: String,
@@ -450,27 +388,53 @@ pub async fn me(req: HttpRequest, state: web::Data<AppState>) -> Result<HttpResp
         .cookie(CSRF_COOKIE)
         .map(|c| c.value().to_owned())
         .unwrap_or_else(secret);
-    let mut response = HttpResponse::Ok();
-    response
+    Ok(HttpResponse::Ok()
         .insert_header(("Cache-Control", "no-store"))
-        .cookie(cookie(CSRF_COOKIE, csrf.clone(), &state, false));
+        .cookie(cookie(CSRF_COOKIE, csrf.clone(), &state, false))
+        .json(json!({
+            "user": auth.user,
+            "sessionId": auth.id,
+            "expiresAt": timestamp(auth.expires_at),
+            "siteAdmin": state.store.is_site_admin(&auth.user.id).await?,
+            "csrfToken": csrf,
+        })))
+}
+async fn renew_session(req: HttpRequest, state: web::Data<AppState>) -> Result<HttpResponse> {
+    let auth = user(&req, &state).await?;
+    let expires_at = state.store.renew_session(&auth.id).await?;
+    let mut response = HttpResponse::Ok();
+    response.insert_header(("Cache-Control", "no-store"));
+    let mut body = json!({
+        "sessionId": auth.id,
+        "expiresAt": timestamp(expires_at),
+    });
     if bearer(&req).is_err()
         && let Some(token) = cookie_token(&req)
     {
-        response.cookie(cookie_with_max_age(
-            SESSION_COOKIE,
-            token,
-            state.auth.config.secure_cookies,
-            true,
-            remaining_cookie_duration(auth.expires_at, now_ms()),
-        ));
+        let csrf = req
+            .cookie(CSRF_COOKIE)
+            .filter(|c| c.value().len() >= 32)
+            .map(|c| c.value().to_owned())
+            .unwrap_or_else(secret);
+        let max_age = remaining_cookie_duration(expires_at, now_ms());
+        response
+            .cookie(cookie_with_max_age(
+                SESSION_COOKIE,
+                token,
+                state.auth.config.secure_cookies,
+                true,
+                max_age,
+            ))
+            .cookie(cookie_with_max_age(
+                CSRF_COOKIE,
+                csrf.clone(),
+                state.auth.config.secure_cookies,
+                false,
+                max_age,
+            ));
+        body["csrfToken"] = json!(csrf);
     }
-    Ok(response.json(json!({
-        "user": auth.user,
-        "sessionId": auth.id,
-        "siteAdmin": state.store.is_site_admin(&auth.user.id).await?,
-        "csrfToken": csrf,
-    })))
+    Ok(response.json(body))
 }
 async fn update_telemetry_consent(
     req: HttpRequest,
@@ -535,111 +499,6 @@ mod proxy_tests {
         assert_eq!(
             remaining_cookie_duration(now + (LOGIN_SESSION_LIFETIME_DAYS + 5) * 86_400_000, now),
             Duration::days(LOGIN_SESSION_LIFETIME_DAYS)
-        );
-    }
-
-    #[actix_web::test]
-    async fn renewal_middleware_attaches_cookies_unless_handler_sets_session_cookie_or_fails() {
-        use actix_web::{App, middleware::from_fn, test};
-
-        async fn renewed_ok(req: HttpRequest) -> HttpResponse {
-            req.extensions_mut().insert(RenewedBrowserSession {
-                session_token: "fresh-session-token".into(),
-                csrf_token: Some("0123456789abcdef0123456789abcdef".into()),
-                secure_cookies: true,
-            });
-            HttpResponse::Ok().finish()
-        }
-        async fn renewed_cleared(req: HttpRequest) -> HttpResponse {
-            req.extensions_mut().insert(RenewedBrowserSession {
-                session_token: "revoked-session-token".into(),
-                csrf_token: Some("0123456789abcdef0123456789abcdef".into()),
-                secure_cookies: true,
-            });
-            let mut expired = cookie_with_max_age(
-                SESSION_COOKIE,
-                String::new(),
-                true,
-                true,
-                Duration::days(LOGIN_SESSION_LIFETIME_DAYS),
-            );
-            expired.make_removal();
-            HttpResponse::NoContent().cookie(expired).finish()
-        }
-        async fn renewed_forbidden(req: HttpRequest) -> HttpResponse {
-            req.extensions_mut().insert(RenewedBrowserSession {
-                session_token: "fresh-session-token".into(),
-                csrf_token: None,
-                secure_cookies: false,
-            });
-            HttpResponse::Forbidden().finish()
-        }
-
-        let app = test::init_service(
-            App::new().service(
-                web::scope("/api")
-                    .wrap(from_fn(session_renewal_middleware))
-                    .route("/ok", web::get().to(renewed_ok))
-                    .route("/cleared", web::post().to(renewed_cleared))
-                    .route("/forbidden", web::get().to(renewed_forbidden)),
-            ),
-        )
-        .await;
-
-        let ok =
-            test::call_service(&app, test::TestRequest::get().uri("/api/ok").to_request()).await;
-        assert_eq!(ok.status(), StatusCode::OK);
-        assert_eq!(
-            ok.headers()
-                .get(header::CACHE_CONTROL)
-                .and_then(|v| v.to_str().ok()),
-            Some("no-store")
-        );
-        let session_cookie = ok
-            .response()
-            .cookies()
-            .find(|c| c.name() == SESSION_COOKIE)
-            .expect("renewed session cookie must be attached");
-        assert_eq!(session_cookie.value(), "fresh-session-token");
-        assert_eq!(
-            session_cookie.max_age(),
-            Some(Duration::days(LOGIN_SESSION_LIFETIME_DAYS))
-        );
-        assert_eq!(session_cookie.http_only(), Some(true));
-        assert_eq!(session_cookie.secure(), Some(true));
-        let csrf_cookie = ok
-            .response()
-            .cookies()
-            .find(|c| c.name() == CSRF_COOKIE)
-            .expect("csrf cookie should be refreshed alongside session cookie");
-        assert_eq!(csrf_cookie.value(), "0123456789abcdef0123456789abcdef");
-
-        let cleared = test::call_service(
-            &app,
-            test::TestRequest::post().uri("/api/cleared").to_request(),
-        )
-        .await;
-        assert_eq!(cleared.status(), StatusCode::NO_CONTENT);
-        let session_cookies: Vec<_> = cleared
-            .response()
-            .cookies()
-            .filter(|c| c.name() == SESSION_COOKIE)
-            .collect();
-        assert_eq!(session_cookies.len(), 1);
-        assert_eq!(session_cookies[0].value(), "");
-        assert_eq!(session_cookies[0].max_age(), Some(Duration::ZERO));
-
-        let forbidden = test::call_service(
-            &app,
-            test::TestRequest::get().uri("/api/forbidden").to_request(),
-        )
-        .await;
-        assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
-        assert!(
-            forbidden
-                .response()
-                .cookies()
-                .all(|c| c.name() != SESSION_COOKIE)
         );
     }
 }

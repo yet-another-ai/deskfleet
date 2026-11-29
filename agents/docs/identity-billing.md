@@ -192,10 +192,11 @@ open decisions, not an implicit cascading deletion.
 - Use a maintained Argon2id implementation for passwords. Bound hashing
   concurrency and run it outside the async request executor. Passwords contain
   15–128 characters, with a small local denylist and repeated-character rejection.
-  Login sessions have a 30-day sliding idle lifetime: active HTTP requests extend
-  expiry once per 24 hours and refresh browser cookies, while active client
-  WebSockets extend expiry once per 48 hours without updating `authenticated_at`.
-  Recent authentication lasts 10 minutes. Mail links
+  Login sessions have a 30-day sliding idle lifetime: active foreground clients
+  explicitly renew via `POST /api/auth/sessions/renew` once 24 hours have
+  elapsed, extending `expires_at` (and refreshing browser cookies on that
+  endpoint only) without updating `authenticated_at`. Ordinary API requests and
+  WebSocket heartbeats remain read-only. Recent authentication lasts 10 minutes. Mail links
   expire after one hour and Passkey ceremonies after five minutes. Recovery
   retains Passkeys and revokes all login sessions and peer grants.
 - Passkey ceremonies use server-side, expiring, single-use challenge state.

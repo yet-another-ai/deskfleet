@@ -91,7 +91,6 @@ pub struct AuthSession {
     pub device_id: String,
     pub user: User,
     pub expires_at: i64,
-    pub renewed: bool,
 }
 
 #[derive(Clone, Debug)]
