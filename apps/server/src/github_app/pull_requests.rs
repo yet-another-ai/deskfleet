@@ -1,5 +1,7 @@
 //! Read branch pull-request state using the account's explicitly enabled App grant.
-use super::repository::{RepositoryClient, upstream_error, valid_owner, valid_repository};
+use super::repository::{
+    RepositoryClient, classify_response_error, upstream_error, valid_owner, valid_repository,
+};
 use crate::{
     AppState, auth,
     error::{ApiError, Result},
@@ -147,7 +149,7 @@ async fn lookup_for_user(state: &AppState, user_id: &str, query: &Lookup) -> Res
     for state in ["open", "closed"] {
         let response = client.get(query.url(&client, state)?).await?;
         if !response.status().is_success() {
-            return Err(upstream_error());
+            return Err(classify_response_error("pull_request_lookup", &response));
         }
         let pulls: Vec<PullRequest> = response.json().await.map_err(|_| upstream_error())?;
         if let Some(pull) = pulls.into_iter().next() {
