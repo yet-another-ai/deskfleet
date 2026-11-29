@@ -545,16 +545,32 @@ test("desktop session renewal skips tray and blurred states and runs when a wind
     expect(f.fetch.mock.calls.filter(([input]) => (input as Request).url.endsWith("/api/auth/sessions/renew"))).toHaveLength(0)
 
     // Window exists but blurred: heartbeat still skips renewal.
-    vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([{ isDestroyed: () => false, isFocused: () => false, webContents: { send: vi.fn() } }] as unknown as Electron.BrowserWindow[])
+    let mainFocused = false
+    let sessionFocused = false
+    vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([
+      { isDestroyed: () => false, isFocused: () => mainFocused, webContents: { send: vi.fn() } },
+      { isDestroyed: () => false, isFocused: () => sessionFocused, webContents: { send: vi.fn() } },
+    ] as unknown as Electron.BrowserWindow[])
     blurred()
     sockets[0]!.onmessage?.({ data: JSON.stringify({ type: "pong" }) })
     await vi.advanceTimersByTimeAsync(20_000)
     expect(f.fetch.mock.calls.filter(([input]) => (input as Request).url.endsWith("/api/auth/sessions/renew"))).toHaveLength(0)
 
     // Regaining focus wakes the client and renews the aged session once.
+    mainFocused = true
     focused()
     await vi.advanceTimersByTimeAsync(0)
     expect(f.fetch.mock.calls.filter(([input]) => (input as Request).url.endsWith("/api/auth/sessions/renew"))).toHaveLength(1)
+
+    // Switching from main window to session window when focus arrives before blur keeps foreground true.
+    vi.setSystemTime(Date.now() + 25 * 60 * 60 * 1000)
+    mainFocused = false
+    sessionFocused = true
+    focused()
+    blurred()
+    sockets[0]!.onmessage?.({ data: JSON.stringify({ type: "pong" }) })
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(f.fetch.mock.calls.filter(([input]) => (input as Request).url.endsWith("/api/auth/sessions/renew"))).toHaveLength(2)
   } finally {
     vi.useRealTimers()
   }

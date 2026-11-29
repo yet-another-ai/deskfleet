@@ -201,9 +201,13 @@ export async function installCentralAccount(options: { openAuthorization?: (url:
   const path = join(app.getPath("userData"), "account.json")
   const authCallback = options.authCallback ?? (process.platform === "darwin" && app.isPackaged ? "scheme" : "loopback")
   let suspendEpoch = 0
-  let foreground = true
-  const hasActiveWindow = () => BrowserWindow.getAllWindows().some(window => !window.isDestroyed())
-  const client = new HttpCentralClient({ ...desktopCentralTransport, suspendEpoch: () => suspendEpoch, isForeground: () => foreground && hasActiveWindow(), account: await readAccount(path), persist: account => saveAccount(path, account), authorize: client => authorize(client, options.openAuthorization ?? shell.openExternal, authCallback), openExternal: shell.openExternal })
+  let suspended = false
+  // Initial window creation and duplicate focus notifications are not a resume.
+  let blurred = false
+  const hasFocusedWindow = () => BrowserWindow.getAllWindows().some(
+    window => !window.isDestroyed() && (typeof window.isFocused === "function" ? window.isFocused() : !blurred),
+  )
+  const client = new HttpCentralClient({ ...desktopCentralTransport, suspendEpoch: () => suspendEpoch, isForeground: () => !suspended && hasFocusedWindow(), account: await readAccount(path), persist: account => saveAccount(path, account), authorize: client => authorize(client, options.openAuthorization ?? shell.openExternal, authCallback), openExternal: shell.openExternal })
   const localEnrollment = () => daemonCall("centralStatus", {})
   const enrollLocal = (teamId: string, name?: string) => enrollLocalMachine(client, {
     status: localEnrollment,
@@ -229,21 +233,11 @@ export async function installCentralAccount(options: { openAuthorization?: (url:
   // File and port peers live in main; the renderer owns the analytics SDK.
   const stopTelemetry = setPeerTelemetrySink(event => broadcast({ type: "peerTelemetry", event }))
   const wake = () => client.wake()
-  const onSuspend = () => { suspendEpoch++; foreground = false }
-  const onResume = () => {
-    suspendEpoch++
-    foreground = BrowserWindow.getAllWindows().some(
-      window => !window.isDestroyed() && (typeof window.isFocused !== "function" || window.isFocused()),
-    )
-    wake()
-  }
-  // Initial window creation and duplicate focus notifications are not a resume.
-  let blurred = false
-  const blur = () => { blurred = true; foreground = false }
+  const onSuspend = () => { suspendEpoch++; suspended = true }
+  const onResume = () => { suspendEpoch++; suspended = false; wake() }
+  const blur = () => { if (!hasFocusedWindow()) blurred = true }
   const focus = () => {
-    const wasForeground = foreground
-    foreground = true
-    if (!blurred && wasForeground) return
+    if (!blurred) return
     blurred = false
     wake()
   }
