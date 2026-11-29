@@ -113,6 +113,8 @@ impl Fixture {
 
     async fn finish(self) {
         self.mock.stop(true).await;
+        // Drain background queries before schema teardown takes exclusive locks.
+        self.state.store.close().await.unwrap();
         self.database
             .execute_unprepared(&format!("DROP SCHEMA {} CASCADE", self.schema))
             .await
