@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi, type Mock } from "vitest"
-import { APP_FOREGROUND_EVENT } from "./app-foreground.ts"
+import { APP_BACKGROUND_EVENT, APP_FOREGROUND_EVENT } from "./app-foreground.ts"
 import { HttpCentralClient, HttpError } from "./http-central.ts"
 import { CentralRequestError, serializeCentralRequestError } from "./request-diagnostics.ts"
 import type { DeskfleetDesktopApi } from "./desktop-api.ts"
@@ -1082,4 +1082,80 @@ test("a visible connected socket renews an aged session on its heartbeat without
   socket.onmessage!({ data: JSON.stringify({ type: "pong" }) })
   await vi.advanceTimersByTimeAsync(20_000)
   expect(fetch.mock.calls.filter(([input]) => (input as Request).url.endsWith("/api/auth/sessions/renew"))).toHaveLength(1)
+})
+
+test("backgrounded native WebViews and non-foreground hosts skip heartbeat session renewal", async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date("2026-11-10T12:00:00Z"))
+  const dayMs = 24 * 60 * 60 * 1000
+  const initialExpiry = new Date(Date.now() + 30 * dayMs).toISOString()
+
+  // Native WebView: document stays visible after process switch, but APP_BACKGROUND_EVENT suppresses renewal.
+  const page = pageGlobals()
+  page.documentTarget.visibilityState = "visible"
+  const webViewFetch = vi.fn<typeof globalThis.fetch>(async input => {
+    const req = captureBody(input)
+    if (req.url.endsWith("/api/me")) {
+      return new Response(JSON.stringify({ user: { id: "u1", name: "Ada" }, siteAdmin: false, expiresAt: initialExpiry }), { status: 200 })
+    }
+    return new Response(JSON.stringify({ sessionId: "s1", expiresAt: new Date(Date.now() + 30 * dayMs).toISOString() }), { status: 200 })
+  })
+  const webViewSockets: Socket[] = []
+  const webViewClient = new HttpCentralClient({
+    account: { serverUrl: "https://fleet.example", token: "mobile-token" },
+    persist: async () => {},
+    authorize: async () => {},
+    fetch: webViewFetch,
+    socket: () => { const s = new Socket(); webViewSockets.push(s); return s as unknown as WebSocket },
+  })
+  clients.push(webViewClient)
+
+  await webViewClient.status()
+  webViewSockets[0]!.onopen!()
+  webViewSockets[0]!.onmessage!({ data: JSON.stringify({ type: "ready" }) })
+  page.windowTarget.dispatchEvent(new Event(APP_BACKGROUND_EVENT))
+
+  vi.setSystemTime(Date.now() + 25 * 60 * 60 * 1000)
+  webViewSockets[0]!.onmessage!({ data: JSON.stringify({ type: "pong" }) })
+  await vi.advanceTimersByTimeAsync(20_000)
+  expect(webViewFetch.mock.calls.filter(([input]) => (input as Request).url.endsWith("/api/auth/sessions/renew"))).toHaveLength(0)
+
+  page.windowTarget.dispatchEvent(new Event(APP_FOREGROUND_EVENT))
+  await vi.advanceTimersByTimeAsync(0)
+  expect(webViewFetch.mock.calls.filter(([input]) => (input as Request).url.endsWith("/api/auth/sessions/renew"))).toHaveLength(1)
+
+  // Host without document (Electron main process): isForeground gates heartbeat renewal.
+  vi.unstubAllGlobals()
+  let foreground = false
+  const hostFetch = vi.fn<typeof globalThis.fetch>(async input => {
+    const req = captureBody(input)
+    if (req.url.endsWith("/api/me")) {
+      return new Response(JSON.stringify({ user: { id: "u1", name: "Ada" }, siteAdmin: false, expiresAt: new Date(Date.now() + 30 * dayMs).toISOString() }), { status: 200 })
+    }
+    return new Response(JSON.stringify({ sessionId: "s1", expiresAt: new Date(Date.now() + 30 * dayMs).toISOString() }), { status: 200 })
+  })
+  const hostSockets: Socket[] = []
+  const hostClient = new HttpCentralClient({
+    account: { serverUrl: "https://fleet.example", token: "desktop-token" },
+    isForeground: () => foreground,
+    persist: async () => {},
+    authorize: async () => {},
+    fetch: hostFetch,
+    socket: () => { const s = new Socket(); hostSockets.push(s); return s as unknown as WebSocket },
+  })
+  clients.push(hostClient)
+
+  await hostClient.status()
+  hostSockets[0]!.onopen!()
+  hostSockets[0]!.onmessage!({ data: JSON.stringify({ type: "ready" }) })
+
+  vi.setSystemTime(Date.now() + 25 * 60 * 60 * 1000)
+  hostSockets[0]!.onmessage!({ data: JSON.stringify({ type: "pong" }) })
+  await vi.advanceTimersByTimeAsync(20_000)
+  expect(hostFetch.mock.calls.filter(([input]) => (input as Request).url.endsWith("/api/auth/sessions/renew"))).toHaveLength(0)
+
+  foreground = true
+  hostSockets[0]!.onmessage!({ data: JSON.stringify({ type: "pong" }) })
+  await vi.advanceTimersByTimeAsync(20_000)
+  expect(hostFetch.mock.calls.filter(([input]) => (input as Request).url.endsWith("/api/auth/sessions/renew"))).toHaveLength(1)
 })

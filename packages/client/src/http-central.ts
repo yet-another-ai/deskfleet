@@ -13,7 +13,7 @@ import type { ScheduleSnapshot, SearchPage, SearchQuery } from "./search.ts"
 import { authenticatePasskey } from "./passkeys.ts"
 import { apiRequest, API_RETRY_STATUS_CODES, type ApiRequestOptions } from "./api-request.ts"
 import { HttpError } from "./request-diagnostics.ts"
-import { APP_FOREGROUND_EVENT } from "./app-foreground.ts"
+import { APP_BACKGROUND_EVENT, APP_FOREGROUND_EVENT } from "./app-foreground.ts"
 import type { CentralSocket, CentralTransport } from "./central-transport.ts"
 import type { Machine as WireMachine, NetworkConfiguration } from "@deskfleet/protocol/generated/central-control"
 
@@ -56,6 +56,8 @@ export interface HttpCentralOptions extends CentralTransport {
   authorize(client: HttpCentralClient): Promise<void>
   cookieAuth?: boolean
   openExternal?: (url: string) => Promise<unknown>
+  /** Host-supplied foreground check for runtimes without a browser `document` (e.g. Electron main). */
+  isForeground?: () => boolean
 }
 
 export function serverAddress(input: string): string {
@@ -86,6 +88,7 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
   #sessionGeneration = 0
   #renewing: Promise<void> | undefined
   #renewRetryAt = 0
+  #backgrounded = false
   #recoveryEpoch = 0
   #recoveryPending = false
   readonly #recoveryRosters = new Map<string, RecoveryRoster>()
@@ -115,6 +118,13 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
   readonly #visibility = (): void => {
     if (document.visibilityState === "visible") this.wake()
   }
+  readonly #foreground = (): void => {
+    this.#backgrounded = false
+    this.wake()
+  }
+  readonly #background = (): void => {
+    this.#backgrounded = true
+  }
   readonly #pageShow = (event: PageTransitionEvent): void => {
     // Initial page load is not recovery; only a restored document needs a probe.
     if (event.persisted) this.wake()
@@ -143,7 +153,8 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
     if (typeof window !== "undefined" && typeof document !== "undefined") {
       window.addEventListener("online", this.wake)
       window.addEventListener("pageshow", this.#pageShow)
-      window.addEventListener(APP_FOREGROUND_EVENT, this.wake)
+      window.addEventListener(APP_FOREGROUND_EVENT, this.#foreground)
+      window.addEventListener(APP_BACKGROUND_EVENT, this.#background)
       document.addEventListener("visibilitychange", this.#visibility)
     }
   }
@@ -211,9 +222,14 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
     this.#sessionExpiresAt = undefined
     this.#renewRetryAt = 0
   }
+  #isForeground(): boolean {
+    if (this.#options.isForeground && !this.#options.isForeground()) return false
+    if (this.#backgrounded) return false
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return false
+    return true
+  }
   #maybeRenewSession(): void {
-    if (this.#disposed || this.#renewing || !this.#isSignedIn()) return
-    if (typeof document !== "undefined" && document.visibilityState === "hidden") return
+    if (this.#disposed || this.#renewing || !this.#isSignedIn() || !this.#isForeground()) return
     const expiresAt = this.#sessionExpiresAt
     const now = Date.now()
     if (expiresAt === undefined || expiresAt <= now || expiresAt - now > SESSION_RENEW_BEFORE_EXPIRY_MS) return
@@ -538,7 +554,7 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
       // Sending while CONNECTING or CLOSING throws; an unfinished upgrade only ages out.
       else if (socket.readyState === WebSocket.OPEN) {
         socket.send(JSON.stringify({ type: "ping" }))
-        if (authenticated) this.#maybeRenewSession()
+        if (authenticated && this.#isForeground()) this.#maybeRenewSession()
       }
     }, HEARTBEAT_MS)
   }
@@ -581,7 +597,8 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
     if (typeof window !== "undefined" && typeof document !== "undefined") {
       window.removeEventListener("online", this.wake)
       window.removeEventListener("pageshow", this.#pageShow)
-      window.removeEventListener(APP_FOREGROUND_EVENT, this.wake)
+      window.removeEventListener(APP_FOREGROUND_EVENT, this.#foreground)
+      window.removeEventListener(APP_BACKGROUND_EVENT, this.#background)
       document.removeEventListener("visibilitychange", this.#visibility)
     }
     this.#disconnect()

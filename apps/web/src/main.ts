@@ -21,7 +21,7 @@ import { captureCentralRequestError, initializeErrorReporting } from "@deskfleet
 import { installVitePreloadRecovery } from "@deskfleet/components/services/module-recovery.ts"
 import { watch } from "vue"
 import { capacitorClientOptions } from "./capacitor-auth.ts"
-import { listenForNativeResume } from "./native-resume.ts"
+import { listenForNativeBackground, listenForNativeResume } from "./native-resume.ts"
 import "virtual:uno.css"
 
 initializeErrorReporting("web")
@@ -33,6 +33,7 @@ const adapter = await browserClient(configuredServerUrl, captureCentralRequestEr
 })
 if (Capacitor.isNativePlatform()) {
   void listenForNativeResume((event, listener) => CapApp.addListener(event, listener))
+  void listenForNativeBackground((event, listener) => CapApp.addListener(event, listener))
   setNativeTelemetrySink(createCapacitorTelemetrySink())
   adapter.speech = createCapacitorSpeechApi()
   adapter.haptic = kind => { void DeskFleetBridge.haptic({ kind }) }
