@@ -59,6 +59,9 @@ export function spawnDesktopViewer(executable: string, receive: (event: ViewerEv
           if (typeof value.error !== "string") throw new Error("Invalid native desktop error")
           if (value.reason !== undefined && value.reason !== "decoder") throw new Error("Invalid native desktop error reason")
           break
+        case "inputError":
+          if (typeof value.error !== "string") throw new Error("Invalid native desktop input error")
+          break
         case "selectDisplay":
           if (typeof value.displayId !== "number" || !Number.isSafeInteger(value.displayId) || value.displayId < 0) throw new Error("Invalid native desktop display")
           break

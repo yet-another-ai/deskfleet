@@ -1599,6 +1599,8 @@
     "retry": "Refresh displays",
     "settings": "Stream settings",
     "settingsFailed": "Could not apply desktop settings",
+    "inputFailed": "Input action failed",
+    "inputRecovery": "The desktop is still connected. You can continue using other controls.",
     "absoluteMouse": "Absolute mouse",
     "relativeMouse": "Relative mouse (trackpad)",
     "systemKeyboard": "System keyboard",

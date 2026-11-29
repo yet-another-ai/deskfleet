@@ -55,3 +55,12 @@ test("GUI launch preserves private command, event, and diagnostic pipes", () => 
     type: "error", error: "Native desktop exited (3221226505): accessibility tree update failed",
   })
 })
+
+test("an input rejection is forwarded separately from fatal viewer errors", () => {
+  const { child, receive, viewer } = fixture("win32")
+  child.stdout.write('{"type":"inputError","error":"unsupported input"}\n')
+  expect(receive).toHaveBeenCalledExactlyOnceWith({ type: "inputError", error: "unsupported input" })
+  viewer.send({ type: "input", event: { type: "pointerMove", x: 0.5, y: 0.5 } })
+  expect(JSON.parse(child.stdin.read().toString())).toEqual({ type: "input", event: { type: "pointerMove", x: 0.5, y: 0.5 } })
+  expect(child.kill).not.toHaveBeenCalled()
+})

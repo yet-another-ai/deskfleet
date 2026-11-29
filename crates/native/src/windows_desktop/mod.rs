@@ -4,6 +4,7 @@
 mod client;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod protocol;
+mod request_loop;
 #[cfg(windows)]
 mod worker;
 
