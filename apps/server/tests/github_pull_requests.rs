@@ -121,7 +121,14 @@ async fn reads_branch_prs_with_opt_in_and_serializes_token_refresh() {
                     assert_eq!(body.get("client_id").unwrap(), "app-client");
                     assert_eq!(body.get("client_secret").unwrap(), "app-secret");
                     assert_eq!(body.get("grant_type").unwrap(), "refresh_token");
-                    assert_eq!(body.get("refresh_token").unwrap(), "ghr_fixture");
+                    let refresh = body.get("refresh_token").unwrap().as_str();
+                    if refresh == "ghr_revoked" {
+                        return HttpResponse::Ok().json(json!({
+                            "error": "bad_refresh_token",
+                            "error_description": "ghr_revoked must stay private"
+                        }));
+                    }
+                    assert_eq!(refresh, "ghr_fixture");
                     assert_eq!(calls.fetch_add(1, Ordering::SeqCst), 0, "refresh tokens are single use");
                     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                     HttpResponse::Ok().json(json!({"access_token":"ghu_rotated", "token_type":"bearer",
@@ -138,8 +145,34 @@ async fn reads_branch_prs_with_opt_in_and_serializes_token_refresh() {
                     assert_eq!(query.get("direction").unwrap(), "desc");
                     assert_eq!(query.get("per_page").unwrap(), "1");
                     let head = query.get("head").unwrap().strip_prefix("octocat:").unwrap();
-                    if head == "failure" {
-                        return HttpResponse::Forbidden().json(json!({"message":"ghu_fixture must stay private"}));
+                    match head {
+                        "inaccessible" => {
+                            return HttpResponse::Forbidden()
+                                .json(json!({"message":"ghu_fixture must stay private"}));
+                        }
+                        "missing" => {
+                            return HttpResponse::NotFound()
+                                .json(json!({"message":"ghu_fixture must stay private"}));
+                        }
+                        "moved" => {
+                            return HttpResponse::MovedPermanently()
+                                .insert_header(("Location", "https://api.github.com/repositories/1/pulls"))
+                                .finish();
+                        }
+                        "unauthorized" => {
+                            return HttpResponse::Unauthorized()
+                                .json(json!({"message":"ghu_fixture must stay private"}));
+                        }
+                        "rate-limited" => {
+                            return HttpResponse::Forbidden()
+                                .insert_header(("X-RateLimit-Remaining", "0"))
+                                .json(json!({"message":"ghu_fixture must stay private"}));
+                        }
+                        "failure" => {
+                            return HttpResponse::ServiceUnavailable()
+                                .json(json!({"message":"ghu_fixture must stay private"}));
+                        }
+                        _ => {}
                     }
                     let state = query.get("state").unwrap();
                     let closed = head == "merged" || head == "closed";
@@ -349,10 +382,36 @@ async fn reads_branch_prs_with_opt_in_and_serializes_token_refresh() {
     let response = test::call_service(&app, request(token, "none").to_request()).await;
     let body: Value = test::read_body_json(response).await;
     assert_eq!(body, json!({"pullRequest":null}));
-    let response = test::call_service(&app, request(token, "failure").to_request()).await;
-    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
-    let body: Value = test::read_body_json(response).await;
-    assert!(!body.to_string().contains("ghu_"));
+    for (branch, expected_status, expected_code) in [
+        (
+            "inaccessible",
+            StatusCode::FORBIDDEN,
+            "github_repository_inaccessible",
+        ),
+        (
+            "missing",
+            StatusCode::FORBIDDEN,
+            "github_repository_inaccessible",
+        ),
+        (
+            "moved",
+            StatusCode::FORBIDDEN,
+            "github_repository_inaccessible",
+        ),
+        ("unauthorized", StatusCode::FORBIDDEN, "forbidden"),
+        (
+            "rate-limited",
+            StatusCode::BAD_GATEWAY,
+            "github_unavailable",
+        ),
+        ("failure", StatusCode::BAD_GATEWAY, "github_unavailable"),
+    ] {
+        let response = test::call_service(&app, request(token, branch).to_request()).await;
+        assert_eq!(response.status(), expected_status, "branch {branch}");
+        let body: Value = test::read_body_json(response).await;
+        assert_eq!(body["error"]["code"], expected_code, "branch {branch}");
+        assert!(!body.to_string().contains("ghu_"));
+    }
     assert_eq!(
         refresh_calls.load(Ordering::SeqCst),
         0,
@@ -411,6 +470,24 @@ async fn reads_branch_prs_with_opt_in_and_serializes_token_refresh() {
             .unwrap()
             .act_as_you
     );
+
+    let mut revoked = grant(true);
+    revoked.refresh_token = Some("ghr_revoked".into());
+    state
+        .store
+        .save_github_app_grant(&user.id, session_id, "app-client", revoked)
+        .await
+        .unwrap();
+    state
+        .store
+        .set_github_act_as_you(&user.id, "app-client", true)
+        .await
+        .unwrap();
+    let response = test::call_service(&app, request(token, "open").to_request()).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let body: Value = test::read_body_json(response).await;
+    assert_eq!(body["error"]["code"], "forbidden");
+    assert!(!body.to_string().contains("ghr_"));
 
     state
         .store
