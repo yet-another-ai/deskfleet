@@ -536,7 +536,10 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return
       if (Date.now() - this.#lastReceived > IDLE_TIMEOUT_MS) this.#stale(socket)
       // Sending while CONNECTING or CLOSING throws; an unfinished upgrade only ages out.
-      else if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "ping" }))
+      else if (socket.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({ type: "ping" }))
+        if (authenticated) this.#maybeRenewSession()
+      }
     }, HEARTBEAT_MS)
   }
   /**

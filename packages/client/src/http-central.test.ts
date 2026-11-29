@@ -1025,3 +1025,61 @@ test("backs off transient renewal failures and signs out when renewal returns 40
   expect(persist).toHaveBeenCalledWith({ serverUrl: "https://fleet.example" })
   expect(events).toHaveBeenCalledWith({ type: "accountChanged" })
 })
+
+test("a visible connected socket renews an aged session on its heartbeat without HTTP activity", async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date("2026-11-10T12:00:00Z"))
+  const page = pageGlobals()
+  const dayMs = 24 * 60 * 60 * 1000
+  const initialExpiry = new Date(Date.now() + 30 * dayMs).toISOString()
+
+  const fetch = vi.fn<typeof globalThis.fetch>(async input => {
+    const req = captureBody(input)
+    if (req.url.endsWith("/api/me")) {
+      return new Response(JSON.stringify({ user: { id: "u1", name: "Ada" }, siteAdmin: false, csrfToken: "csrf-token", expiresAt: initialExpiry }), { status: 200 })
+    }
+    if (req.url.endsWith("/api/auth/sessions/renew")) {
+      return new Response(JSON.stringify({ sessionId: "s1", expiresAt: new Date(Date.now() + 30 * dayMs).toISOString(), csrfToken: "csrf-next" }), { status: 200 })
+    }
+    return new Response(JSON.stringify({}), { status: 200 })
+  })
+  const sockets: Socket[] = []
+  const client = new HttpCentralClient({
+    account: { serverUrl: "https://fleet.example" },
+    cookieAuth: true,
+    persist: async () => {},
+    authorize: async () => {},
+    fetch,
+    socket: () => { const socket = new Socket(); sockets.push(socket); return socket as unknown as WebSocket },
+  })
+  clients.push(client)
+
+  await client.status()
+  const socket = sockets[0]!
+  socket.onopen!()
+  socket.onmessage!({ data: JSON.stringify({ type: "ready" }) })
+  expect(fetch.mock.calls.filter(([input]) => (input as Request).url.endsWith("/api/auth/sessions/renew"))).toHaveLength(0)
+
+  // Move wall clock past 24 hours while keeping the socket alive via pong traffic.
+  vi.setSystemTime(Date.now() + 25 * 60 * 60 * 1000)
+  socket.onmessage!({ data: JSON.stringify({ type: "pong" }) })
+
+  // A hidden tab does not renew on the heartbeat interval.
+  page.documentTarget.visibilityState = "hidden"
+  await vi.advanceTimersByTimeAsync(20_000)
+  expect(fetch.mock.calls.filter(([input]) => (input as Request).url.endsWith("/api/auth/sessions/renew"))).toHaveLength(0)
+
+  // Once visible, the next heartbeat renews the session via POST /api/auth/sessions/renew.
+  page.documentTarget.visibilityState = "visible"
+  socket.onmessage!({ data: JSON.stringify({ type: "pong" }) })
+  await vi.advanceTimersByTimeAsync(20_000)
+  const renewCalls = fetch.mock.calls.filter(([input]) => (input as Request).url.endsWith("/api/auth/sessions/renew"))
+  expect(renewCalls).toHaveLength(1)
+  expect((renewCalls[0]![0] as Request).method).toBe("POST")
+  expect((renewCalls[0]![0] as Request).headers.get("X-CSRF-Token")).toBe("csrf-token")
+
+  // Subsequent heartbeats do not repeat renewal within the next 24 hours.
+  socket.onmessage!({ data: JSON.stringify({ type: "pong" }) })
+  await vi.advanceTimersByTimeAsync(20_000)
+  expect(fetch.mock.calls.filter(([input]) => (input as Request).url.endsWith("/api/auth/sessions/renew"))).toHaveLength(1)
+})
