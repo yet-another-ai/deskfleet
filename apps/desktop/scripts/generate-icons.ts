@@ -54,9 +54,9 @@ await Promise.all(publicDirectories.map(directory => mkdir(directory, { recursiv
 
 // Full-bleed master for Windows .ico, Linux packaging, and in-app About/window icons.
 await resize(resolve(desktopBuild, "icon.png"), 1024)
-// macOS Dock/Finder .icns uses Apple's optically inset grid; see mac-app-icon.ts.
+// macOS Dock/Finder .icns and the native viewer's macOS Dock icon use Apple's optically inset grid; see mac-app-icon.ts.
 await writeFile(resolve(desktopBuild, "icon-mac.png"), await composeMacAppIcon(artwork))
-// The native viewer embeds this size for window/task-switcher icons on every OS.
+// The native viewer embeds this full-bleed size for Windows and Linux window/task-switcher icons.
 await resize(resolve(desktopBuild, "viewer-icon.png"), 256)
 for (const [suffix, size] of [["", 16], ["@2x", 32]] as const) {
   await resize(resolve(desktopBuild, `tray${suffix}.png`), size)

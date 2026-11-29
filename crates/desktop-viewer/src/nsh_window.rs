@@ -65,7 +65,7 @@ pub(crate) fn run() -> Result<(), Error> {
                 }),
                 window_decorations: Some(gpui::WindowDecorations::Server),
                 app_id: Some(window_branding::APP_ID.into()),
-                icon: Some(icon),
+                icon,
                 window_min_size: Some(size(px(460.), px(200.))),
                 inactive_frame_interval: None,
                 ..Default::default()
