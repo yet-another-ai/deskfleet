@@ -79,7 +79,7 @@ objc2-video-toolbox = { workspace = true, features = [
 objc2.workspace = true
 block2.workspace = true
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSImage", "NSEvent", "NSView", "NSWindow", "NSResponder", "block2"] }
-objc2-foundation = { workspace = true, features = ["NSData"] }
+objc2-foundation = { workspace = true, features = ["NSData", "NSGeometry"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2-video-toolbox = { workspace = true, features = [
