@@ -213,11 +213,11 @@ const rowHeight = computed(() => viewportHeight.value * cardScale.value + 52)
 const gridHeight = computed(() => Math.ceil(views.value.length / 3) * rowHeight.value + 16)
 let overviewRevision = 0
 
-watch([overviewOpen, zooming], ([open, isZooming]) => {
-  if (!open && !isZooming && settlingOverview.value) {
+watch(zooming, (isZooming, wasZooming) => {
+  if (wasZooming && !isZooming && !overviewOpen.value && settlingOverview.value) {
     settlingOverview.value = false
   }
-}, { flush: "post" })
+})
 
 // Every live surface owns its spring. Reversing this transition only changes
 // the target, including while the overview has been scrolled.
