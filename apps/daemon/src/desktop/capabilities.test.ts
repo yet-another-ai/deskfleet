@@ -108,3 +108,13 @@ test("secure attention probe failure hides the action without hiding usable desk
   assert.deepEqual(result.displays[0]?.codecs, ["h264"])
   assert.equal(diagnostics.mock.callCount(), 1)
 })
+
+test("audio capability follows the native probe", async () => {
+  const result = await desktopCapabilities({
+    captureDisplays: async () => [],
+    supportedVideoCodecs: async () => [],
+    secureAttentionSupported: async () => false,
+    desktopAudioSupported: async () => false,
+  })
+  assert.equal(result.audio, false)
+})

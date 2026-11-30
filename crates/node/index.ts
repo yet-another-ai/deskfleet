@@ -93,6 +93,11 @@ export function captureDisplays(): Promise<DisplayInfo[]> {
   return (bindings ??= loadBindings()).captureDisplays()
 }
 
+/** Report whether the active `self` desktop backend carries system audio. */
+export function desktopAudioSupported(): Promise<boolean> {
+  return (bindings ??= loadBindings()).desktopAudioSupported()
+}
+
 /** Check the daemon's Full Disk Access without opening macOS settings; null elsewhere. */
 export function checkFullDiskAccess(): Promise<boolean | null> {
   return (bindings ??= loadBindings()).checkFullDiskAccess()
