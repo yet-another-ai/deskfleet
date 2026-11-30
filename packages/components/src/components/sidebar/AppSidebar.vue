@@ -4,19 +4,23 @@ import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import type { Machine } from "@deskfleet/client/central"
 import type { MachineSummary } from "../../stores/fleet-types.ts"
 
-import { Plus, RefreshCw, SquarePen } from "@lucide/vue"
+import { Crosshair, Plus, RefreshCw, SquarePen } from "@lucide/vue"
 import { useEventListener } from "@vueuse/core"
 import { storeToRefs } from "pinia"
 import { ToggleGroupItem, ToggleGroupRoot } from "reka-ui"
-import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef } from "vue"
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef } from "vue"
 import { useI18n } from "vue-i18n"
+import { useRoute } from "vue-router"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
 import { useMachineRuntimes } from "../../composables/useMachineRuntimes.ts"
 import { useSidebarFilter, type SidebarSessionFilter } from "../../composables/useSidebarFilter.ts"
 import { machineOrderGroup, useSidebarOrder } from "../../composables/useSidebarOrder.ts"
 import { useSidebarPanel } from "../../composables/useSidebarPanel.ts"
+import { getSharedSuperAgentSessions, superAgentSessionKey } from "../../composables/useSuperAgentSessionsList.ts"
+import { scrollSpring } from "../../services/spring-scroll.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
+import { usePinnedSessionsStore } from "../../stores/pinned-sessions.ts"
 import WindowToolbar from "../chrome/WindowToolbar.vue"
 import UiButton from "../common/UiButton.vue"
 import UiScrollArea from "../common/UiScrollArea.vue"
@@ -32,16 +36,50 @@ import SidebarLink from "./SidebarLink.vue"
 import SidebarNavigation from "./SidebarNavigation.vue"
 import SidebarSchedulesPanel from "./SidebarSchedulesPanel.vue"
 import SidebarSearchPanel from "./SidebarSearchPanel.vue"
+import { provideSidebarLocate, type SidebarLocateTarget } from "./sidebar-locate.ts"
 import SuperAgentSection from "./SuperAgentSection.vue"
 
 const { t } = useI18n()
+const route = useRoute()
 const platformClient = usePlatformClient()
 const fleet = useFleetStore()
+const pins = usePinnedSessionsStore()
 const account = useAccountSession()
 const runtimes = useMachineRuntimes()
 const sidebarFilter = useSidebarFilter()
 const sidebarPanel = useSidebarPanel()
+const sidebarLocate = provideSidebarLocate()
+const superAgentScope = computed(() => JSON.stringify([
+  account?.account.value.serverUrl,
+  account?.account.value.user?.id,
+  account?.teamId.value,
+]))
 const activePanel = computed(() => sidebarPanel.panel.value)
+const activeLocateTarget = computed<SidebarLocateTarget | null>(() => {
+  if (route.name === "session" && typeof route.params.sessionId === "string") {
+    const sessionId = route.params.sessionId
+    const isPinned = pins.items.some(item =>
+      item.sessionId === sessionId
+      && item.archiveState !== "archived"
+      && (!account || item.machineId === account.machineId.value),
+    )
+    if (isPinned) return { kind: "session", sessionId }
+    const found = fleet.findSession(sessionId)
+    if (found && (found.session.archiveState === "active" || found.session.archiveState === "archiving")) {
+      return { kind: "session", sessionId }
+    }
+    return null
+  }
+  if (route.name === "super-agent" && account?.superAgentEnabled.value && typeof route.query.session === "string") {
+    const sessionKey = route.query.session
+    const list = getSharedSuperAgentSessions(superAgentScope.value)?.filter(item => !item.archived) ?? []
+    if (list.some(item => superAgentSessionKey(item) === sessionKey)) {
+      return { kind: "super-agent", sessionKey }
+    }
+  }
+  return null
+})
+const hasActiveSession = computed(() => activeLocateTarget.value !== null)
 const filterOptions = computed<{ id: SidebarSessionFilter; label: string; count?: number }[]>(() => [
   { id: "all", label: t("sidebar.filterAll") },
   { id: "unread", label: t("sidebar.filterUnread"), count: sidebarFilter.totalUnread.value },
@@ -58,7 +96,23 @@ onMounted(() => {
   const el = scrollArea.value?.viewportElement
   if (runtimes?.sidebarScrollTop && el) el.scrollTop = runtimes.sidebarScrollTop
 })
+let locateSequence = 0
+let locateHighlightTimer: ReturnType<typeof setTimeout> | undefined
+let locatedElement: HTMLElement | null = null
+
+function clearLocateHighlight(): void {
+  if (locateHighlightTimer !== undefined) {
+    clearTimeout(locateHighlightTimer)
+    locateHighlightTimer = undefined
+  }
+  if (locatedElement) {
+    delete locatedElement.dataset.sidebarLocated
+    locatedElement = null
+  }
+}
+
 onBeforeUnmount(() => {
+  clearLocateHighlight()
   const el = scrollArea.value?.viewportElement
   if (runtimes && el) runtimes.sidebarScrollTop = el.scrollTop
 })
@@ -106,6 +160,75 @@ function keyResize(event: KeyboardEvent): void {
 const manualRefreshing = ref(false)
 let refreshToken = 0
 const catalogRefreshing = computed(() => projectHome.value ? (catalogLoading.value || manualRefreshing.value) : catalogLoading.value)
+
+function stickyTopInset(target: HTMLElement): number {
+  const parsed = Number.parseFloat(getComputedStyle(target).scrollMarginTop)
+  if (Number.isFinite(parsed) && parsed > 0) return parsed
+  if (target.classList.contains("sidebar-session-row")) return 100
+  if (target.classList.contains("sidebar-super-agent-row")) return 40
+  if (target.classList.contains("sidebar-pinned-row")) return 36
+  return 8
+}
+
+function stickyBottomInset(target: HTMLElement): number {
+  const parsed = Number.parseFloat(getComputedStyle(target).scrollMarginBottom)
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 12
+}
+
+async function waitForActiveSessionElement(viewport: HTMLElement, sequence: number): Promise<HTMLElement | null> {
+  // Nested Reka CollapsibleContent nodes (machine -> folder) can mount across consecutive ticks.
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const found = viewport.querySelector<HTMLElement>('[data-sidebar-session-active="true"]')
+    if (found) return found
+    await nextTick()
+    if (sequence !== locateSequence) return null
+  }
+  return viewport.querySelector<HTMLElement>('[data-sidebar-session-active="true"]')
+}
+
+async function locateActiveSession(event?: MouseEvent): Promise<void> {
+  const locateTarget = activeLocateTarget.value
+  const viewport = scrollArea.value?.viewportElement
+  if (!locateTarget || !viewport) return
+  const sequence = ++locateSequence
+  clearLocateHighlight()
+
+  sidebarLocate.reveal(locateTarget)
+  let targetEl = await waitForActiveSessionElement(viewport, sequence)
+  if (sequence !== locateSequence) return
+
+  if (!targetEl && sidebarFilter.filter.value !== "all") {
+    sidebarFilter.filter.value = "all"
+    await nextTick()
+    if (sequence !== locateSequence) return
+    sidebarLocate.reveal(locateTarget)
+    targetEl = await waitForActiveSessionElement(viewport, sequence)
+    if (sequence !== locateSequence) return
+  }
+  if (!targetEl) return
+
+  const scroll = scrollSpring(viewport, () => {
+    if (!viewport.contains(targetEl)) return undefined
+    const viewportRect = viewport.getBoundingClientRect()
+    const targetRect = targetEl.getBoundingClientRect()
+    const targetTop = viewport.scrollTop + targetRect.top - viewportRect.top - viewport.clientTop
+    const topInset = stickyTopInset(targetEl)
+    const bottomInset = stickyBottomInset(targetEl)
+    const usableHeight = Math.max(targetRect.height, viewport.clientHeight - topInset - bottomInset)
+    const desiredOffset = topInset + Math.max(0, (usableHeight - targetRect.height) / 2)
+    return targetTop - desiredOffset
+  })
+  const completed = await scroll.finished
+  if (!completed || sequence !== locateSequence || !viewport.contains(targetEl)) return
+
+  targetEl.dataset.sidebarLocated = "true"
+  locatedElement = targetEl
+  locateHighlightTimer = setTimeout(clearLocateHighlight, 1200)
+  if (event?.detail === 0) {
+    const focusable = targetEl.querySelector<HTMLElement>("a, button") ?? targetEl
+    focusable.focus({ preventScroll: true })
+  }
+}
 
 function refresh(): void {
   if (catalogRefreshing.value) return
@@ -174,6 +297,7 @@ function refresh(): void {
       <UiScrollArea
         ref="scrollArea"
         class="min-h-0 min-w-0 flex-1"
+        fade="bottom"
         viewport-class="overscroll-contain"
         content-class="px-2 pt-3 pb-3"
         data-sidebar-scroll-area
@@ -181,45 +305,61 @@ function refresh(): void {
       >
         <PinnedSessions :collapsible="projectHome" />
         <SuperAgentSection />
-        <div class="mb-1 flex items-center justify-between gap-2 pl-2.5 pr-1 text-xs text-ui-text-faint">
-          <span>{{ catalogRefreshing ? t("catalog.loading") : t(projectHome ? "superAgent.machineNav.machines" : "catalog.machines") }}</span>
-          <div class="flex shrink-0 items-center gap-0.5">
-            <UiButton
-              variant="ghost"
-              size="icon"
-              class="!h-6 !w-6 rounded-md text-ui-text-faint [&:not(:disabled,[aria-disabled=true])]:hover:bg-ui-text/8 [&:not(:disabled,[aria-disabled=true])]:hover:text-ui-text"
-              :label="t('catalog.refresh')"
-              :disabled="catalogRefreshing"
-              :data-catalog-refreshing="catalogRefreshing ? 'true' : undefined"
-              @click="refresh"
-            >
-              <RefreshCw :size="14" :stroke-width="1.75" :class="catalogRefreshing && 'animate-spin'" aria-hidden="true" />
-            </UiButton>
-            <UiButton
-              v-if="account"
-              variant="ghost"
-              size="icon"
-              class="!h-6 !w-6 rounded-md text-ui-text-faint [&:not(:disabled,[aria-disabled=true])]:hover:bg-ui-text/8 [&:not(:disabled,[aria-disabled=true])]:hover:text-ui-text"
-              :label="t('account.addMachine')"
-              @click="account.dialog.value = 'add-machine'"
-            >
-              <Plus :size="14" :stroke-width="1.75" aria-hidden="true" />
-            </UiButton>
+        <div class="sidebar-machines-section">
+          <div class="sidebar-sticky-header sidebar-sticky-machines mb-1" data-sidebar-sticky="machines">
+            <div class="flex h-7 items-center justify-between gap-2 pl-2.5 pr-1 text-xs text-ui-text-faint">
+              <span>{{ catalogRefreshing ? t("catalog.loading") : t(projectHome ? "superAgent.machineNav.machines" : "catalog.machines") }}</span>
+              <div class="flex shrink-0 items-center gap-0.5">
+                <UiButton
+                  variant="ghost"
+                  size="icon"
+                  class="!h-6 !w-6 rounded-md text-ui-text-faint [&:not(:disabled,[aria-disabled=true])]:hover:bg-ui-text/8 [&:not(:disabled,[aria-disabled=true])]:hover:text-ui-text"
+                  :label="t('sidebar.locateActiveSession')"
+                  :disabled="!hasActiveSession"
+                  data-sidebar-locate-active
+                  @click="locateActiveSession"
+                >
+                  <Crosshair :size="14" :stroke-width="1.75" aria-hidden="true" />
+                </UiButton>
+                <UiButton
+                  variant="ghost"
+                  size="icon"
+                  class="!h-6 !w-6 rounded-md text-ui-text-faint [&:not(:disabled,[aria-disabled=true])]:hover:bg-ui-text/8 [&:not(:disabled,[aria-disabled=true])]:hover:text-ui-text"
+                  :label="t('catalog.refresh')"
+                  :disabled="catalogRefreshing"
+                  :data-catalog-refreshing="catalogRefreshing ? 'true' : undefined"
+                  @click="refresh"
+                >
+                  <RefreshCw :size="14" :stroke-width="1.75" :class="catalogRefreshing && 'animate-spin'" aria-hidden="true" />
+                </UiButton>
+                <UiButton
+                  v-if="account"
+                  variant="ghost"
+                  size="icon"
+                  class="!h-6 !w-6 rounded-md text-ui-text-faint [&:not(:disabled,[aria-disabled=true])]:hover:bg-ui-text/8 [&:not(:disabled,[aria-disabled=true])]:hover:text-ui-text"
+                  :label="t('account.addMachine')"
+                  @click="account.dialog.value = 'add-machine'"
+                >
+                  <Plus :size="14" :stroke-width="1.75" aria-hidden="true" />
+                </UiButton>
+              </div>
+            </div>
           </div>
-        </div>
-        <p v-if="catalogError" role="alert" class="mx-2.5 mb-3 break-words text-xs text-ui-danger">
-          {{ catalogError }}
-          <button v-if="projectHome" type="button" data-catalog-retry class="ml-1 cursor-pointer text-ui-accent hover:underline" :disabled="catalogRefreshing" @click="refresh">{{ t("errors.retry") }}</button>
-        </p>
-        <div>
-          <template v-if="account">
-            <template v-for="machine in accountMachines" :key="machine.id">
-              <MachineSection v-if="loaded(machine.id)" :machine="loaded(machine.id)!" />
-              <MachineSidebarSurface v-else-if="runtimes?.opened.has(machine.id)" :runtime="runtimes.opened.get(machine.id)!" />
-              <MachineSection v-else :machine="unopened(machine)" />
+          <div class="sidebar-sticky-fade sidebar-sticky-fade-machines" aria-hidden="true" />
+          <p v-if="catalogError" role="alert" class="mx-2.5 mb-3 break-words text-xs text-ui-danger">
+            {{ catalogError }}
+            <button v-if="projectHome" type="button" data-catalog-retry class="ml-1 cursor-pointer text-ui-accent hover:underline" :disabled="catalogRefreshing" @click="refresh">{{ t("errors.retry") }}</button>
+          </p>
+          <div>
+            <template v-if="account">
+              <template v-for="machine in accountMachines" :key="machine.id">
+                <MachineSection v-if="loaded(machine.id)" :machine="loaded(machine.id)!" />
+                <MachineSidebarSurface v-else-if="runtimes?.opened.has(machine.id)" :runtime="runtimes.opened.get(machine.id)!" />
+                <MachineSection v-else :machine="unopened(machine)" />
+              </template>
             </template>
-          </template>
-          <MachineSection v-for="machine in localMachines" v-else :key="machine.id" :machine="machine" />
+            <MachineSection v-for="machine in localMachines" v-else :key="machine.id" :machine="machine" />
+          </div>
         </div>
         <div v-if="filterEmpty" class="mx-2.5 mt-4 flex flex-col items-start gap-1.5 text-xs text-ui-text-faint">
           <p class="m-0">{{ t(sidebarFilter.filter.value === 'unread' ? 'sidebar.filterEmptyUnread' : 'sidebar.filterEmptyWorking') }}</p>

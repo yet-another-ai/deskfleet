@@ -16,6 +16,7 @@ import SessionHoverTooltip from "./SessionHoverTooltip.vue"
 import SessionWorkingIndicator from "./SessionWorkingIndicator.vue"
 import SessionUnreadIndicator from "./SessionUnreadIndicator.vue"
 import SessionPullRequestIndicators from "./SessionPullRequestIndicators.vue"
+import { useSidebarReveal } from "./sidebar-locate.ts"
 import SidebarReorderRow from "./SidebarReorderRow.vue"
 
 const props = defineProps<{ collapsible?: boolean }>()
@@ -61,18 +62,28 @@ function open(machineId: string, sessionId: string): void {
   if (account) account.openSession(machineId, sessionId)
   else void router.push({ name: "session", params: { sessionId } })
 }
+
+useSidebarReveal(target => {
+  if (target.kind !== "session" || !props.collapsible) return
+  if (visiblePins.value.some(item => item.sessionId === target.sessionId && (!account || item.machineId === account.machineId.value))) {
+    expanded.value = true
+  }
+})
 </script>
 
 <template>
-  <section v-if="orderedPins.length" :aria-labelledby="id" data-pinned-sessions class="mb-5">
-    <h2 :id="id" class="m-0 mb-2 px-2.5 text-xs font-normal text-ui-text-faint">
-      <button v-if="collapsible" type="button" :aria-expanded="expanded" class="inline-flex items-center gap-1" @click="expanded = !expanded">
-        <ChevronRight :size="13" :class="expanded && 'rotate-90'" aria-hidden="true" />{{ t('pinnedSessions.title') }}
-      </button>
-      <template v-else>{{ t('pinnedSessions.title') }}</template>
-    </h2>
+  <section v-if="orderedPins.length" :aria-labelledby="id" data-pinned-sessions class="sidebar-pinned-section mb-5">
+    <div class="sidebar-sticky-header sidebar-sticky-section mb-1" data-sidebar-sticky="pinned">
+      <h2 :id="id" class="m-0 flex h-7 items-center px-2.5 text-xs font-normal text-ui-text-faint">
+        <button v-if="collapsible" type="button" :aria-expanded="expanded" class="inline-flex items-center gap-1" @click="expanded = !expanded">
+          <ChevronRight :size="13" :class="expanded && 'rotate-90'" aria-hidden="true" />{{ t('pinnedSessions.title') }}
+        </button>
+        <template v-else>{{ t('pinnedSessions.title') }}</template>
+      </h2>
+    </div>
+    <div class="sidebar-sticky-fade sidebar-sticky-fade-pinned" aria-hidden="true" />
     <ul v-if="!collapsible || expanded" class="m-0 flex list-none flex-col gap-1 p-0">
-      <SidebarReorderRow v-for="item in orderedPins" :key="item.id" v-slot="{ source }" as="li" :group="pinnedSessionOrderGroup" :id="item.id" :items="orderedPins" :data-pinned-machine="item.machineId" :data-pinned-session="item.sessionId">
+      <SidebarReorderRow v-for="item in orderedPins" :key="item.id" v-slot="{ source }" as="li" :group="pinnedSessionOrderGroup" :id="item.id" :items="orderedPins" class="sidebar-pinned-row" :data-pinned-machine="item.machineId" :data-pinned-session="item.sessionId" :data-sidebar-session="item.sessionId" :data-sidebar-session-active="active(item.machineId, item.sessionId) ? 'true' : undefined">
         <SessionContextMenu :machine-id="item.machineId" :session-id="item.sessionId" :title="item.title" :context="item.context" :archive-state="item.archiveState" :disabled="!item.online || !item.loaded">
           <SessionHoverTooltip :machine-id="item.machineId" :session-id="item.sessionId" :title="pinLabel(item)" :machine-name="item.machineName" :online="item.online" :context="item.context">
             <button

@@ -2751,7 +2751,8 @@
     "filterEmptyWorking": "没有工作中的会话",
     "showAllSessions": "显示全部",
     "showMoreSessions": "展开其余 {count} 个会话",
-    "showFewerSessions": "收起"
+    "showFewerSessions": "收起",
+    "locateActiveSession": "定位当前会话"
   },
   "webPreview": {
     "title": "网页预览",

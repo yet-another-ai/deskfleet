@@ -2726,7 +2726,8 @@
     "filterEmptyWorking": "実行中のセッションはありません",
     "showAllSessions": "すべて表示",
     "showMoreSessions": "さらに {count} 件を表示",
-    "showFewerSessions": "折りたたむ"
+    "showFewerSessions": "折りたたむ",
+    "locateActiveSession": "アクティブなセッションを表示"
   },
   "webPreview": {
     "title": "Web プレビュー",
