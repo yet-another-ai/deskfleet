@@ -50,13 +50,31 @@ body,
 #root {
   position: relative;
   top: var(--app-viewport-top, 0px);
-  height: var(--app-viewport-height, 100%);
+  height: calc(var(--app-viewport-height, 100%) - var(--app-keyboard-inset, 0px));
   --safe-area-top: var(--safe-area-inset-top, env(safe-area-inset-top, 0px));
   --safe-area-bottom: var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px));
   /* Reserve the status bar once for every route, including welcome and announcements. */
   padding-top: var(--safe-area-top);
   padding-right: var(--safe-area-inset-right, env(safe-area-inset-right, 0px));
   padding-left: var(--safe-area-inset-left, env(safe-area-inset-left, 0px));
+}
+
+html[data-keyboard-open="true"] #root {
+  --safe-area-bottom: 0px;
+}
+
+html[data-keyboard-animating="true"] #root {
+  transition: height 250ms cubic-bezier(0.38, 0.7, 0.125, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-keyboard-animating="true"] #root {
+    transition: none;
+  }
+}
+
+html {
+  background: var(--ui-color-canvas);
 }
 
 body {
