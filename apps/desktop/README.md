@@ -565,9 +565,10 @@ discovery, SQLite data, provider settings, and terminal history live under
 including a `--user-data-dir` override, and ignores `DESKFLEET_DAEMON_DIRECTORY`.
 Headless daemons still default to `~/.deskfleet` and support that environment
 override. The desktop app does not import data from the headless directory.
-On Linux and Windows default profiles, Session attachments and default Session
-worktrees live under `$XDG_DATA_HOME/deskfleet/daemon` (or
-`~/.local/share/deskfleet/daemon`) and `%LOCALAPPDATA%\deskfleet\daemon`.
+On macOS, Linux, and Windows default profiles, Session attachments and default
+Session worktrees live under `$XDG_DATA_HOME/deskfleet/daemon` (or
+`~/.local/share/deskfleet/daemon`) on macOS and Linux, and
+`%LOCALAPPDATA%\deskfleet\daemon` on Windows.
 Profiles started with `--user-data-dir` keep all files inside `<userData>/daemon`.
 
 ## Localization
@@ -778,8 +779,9 @@ Web, and website icons from it. The website and modern favicons use SVG. Native
 icons, touch icons, fallback favicons, and social previews use generated raster
 assets. `build/icon.png` is the full-bleed source for the Windows `.ico`, Linux
 packages, and in-app About/window icons. `build/icon-mac.png` follows Apple's
-824-on-1024 grid so the packaged macOS `.icns` matches neighboring Dock and
-Finder icons. The tray uses `build/trayTemplate*.png` on macOS,
+824-on-1024 grid so the packaged macOS `.icns` and the standalone native
+viewer's macOS Dock icon match neighboring Dock and Finder icons. The tray uses
+`build/trayTemplate*.png` on macOS,
 with the artwork's luminance adapted to an alpha mask for system tinting, and
 full-color `build/tray*.png` elsewhere. Commit generated assets with the source.
 

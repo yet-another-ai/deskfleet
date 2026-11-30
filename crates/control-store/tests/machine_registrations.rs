@@ -1,6 +1,7 @@
 //! Public machine identity and Team registration boundaries against PostgreSQL.
 use deskfleet_control_store::{
-    ControlStore, Error, MachineRegistration, now_ms, secret, timestamp,
+    ControlStore, Error, MachineRegistration, RegisterSuperAgentMachineSession, now_ms, secret,
+    timestamp,
 };
 use deskfleet_protocol::control::{PeerActor, PeerAuthorization, PeerTarget, PeerTransport};
 use sea_orm::{ConnectionTrait, Database, DatabaseConnection, DbBackend, Statement};
@@ -126,6 +127,73 @@ async fn peer(
         .await
         .unwrap();
     grant
+}
+
+#[tokio::test]
+#[ignore = "requires a real PostgreSQL TEST_DATABASE_URL"]
+async fn super_agent_history_follows_each_machine_session_lifecycle() {
+    let fixture = Fixture::new().await;
+    let store = &fixture.store;
+    let owner = store
+        .verified_user("owner@test.invalid", "Owner")
+        .await
+        .unwrap();
+    let team = store.create_team(&owner.id, "Development").await.unwrap();
+    let (first, _) = register(store, &owner.id, &team.id, &secret()).await;
+    let (second, _) = register(store, &owner.id, &team.id, &secret()).await;
+    for reg in [&first, &second] {
+        let input = RegisterSuperAgentMachineSession {
+            machine_id: reg.machine_id.clone(),
+            session_id: "1".into(),
+            provider_id: "codex".into(),
+            provider_name: None,
+            title: Some("Release".into()),
+            last_active_at: None,
+        };
+        store
+            .register_super_agent_machine_session(&owner.id, &team.id, &input)
+            .await
+            .unwrap();
+    }
+    // Both newly registered conversations appear before their first inventory.
+    let listed = store.super_agent_sessions(&team.id).await.unwrap();
+    assert_eq!(listed.len(), 2);
+    assert!(listed.iter().all(|entry| !entry.archived));
+
+    history(store, &first.id, "Release").await;
+    let mut snapshot = store.session_snapshot(&first.id, "1").await.unwrap()["snapshot"].clone();
+    for state in ["archived", "active"] {
+        snapshot["session"]["archiveState"] = json!(state);
+        store
+            .sync_history(&first.id, "1", snapshot.clone(), vec![], vec![])
+            .await
+            .unwrap();
+        let listed = store.super_agent_sessions(&team.id).await.unwrap();
+        assert_eq!(listed.len(), 2);
+        for entry in listed {
+            assert_eq!(
+                entry.archived,
+                state == "archived" && entry.machine_id.as_ref() == Some(&first.machine_id)
+            );
+        }
+    }
+    // Deleting the second Session before any history upload still removes it.
+    for (reg, revision, remaining) in [(&second, "1", 1), (&first, "2", 0)] {
+        store
+            .save_catalog(
+                &reg.id,
+                revision,
+                json!({"sessionIds": []}),
+                json!({"providers": []}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            store.super_agent_sessions(&team.id).await.unwrap().len(),
+            remaining
+        );
+    }
+    fixture.close().await;
 }
 
 #[tokio::test]
@@ -483,6 +551,115 @@ async fn migration_preserves_legacy_machine_history_and_bootstraps_identity_proo
     assert_eq!(count, 2);
     let providers: Value = store.catalog(&migrated.id).await.unwrap()["providers"].clone();
     assert_eq!(providers, json!({"providers":[]}));
+    fixture.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires a real PostgreSQL TEST_DATABASE_URL"]
+async fn deleting_a_team_clears_its_removed_machines_records() {
+    let fixture = Fixture::new().await;
+    let store = &fixture.store;
+    let owner = store
+        .verified_user("delete-team@test.invalid", "Owner")
+        .await
+        .unwrap();
+    let team = store.create_team(&owner.id, "Team").await.unwrap();
+    let (registration, _) = register(store, &owner.id, &team.id, &secret()).await;
+    history(store, &registration.id, "removed with team").await;
+    store
+        .sync_history(
+            &registration.id,
+            "1",
+            json!({
+                "session":{"id":"1","title":"removed with team","archiveState":"active","lastEventSeq":"1"},
+                "entries":[],"inputs":[],"turns":[],"permissions":[],"elicitations":[]
+            }),
+            vec![json!({"sessionId":"1","seq":"1","kind":"acp","payload":{"text":"event 1"}})],
+            vec![],
+        )
+        .await
+        .unwrap();
+    store
+        .reserve_session(
+            &registration.id,
+            &uuid::Uuid::new_v4().to_string(),
+            "create",
+            None,
+        )
+        .await
+        .unwrap();
+    peer(store, &registration, &owner.id).await;
+    let node = uuid::Uuid::new_v4().to_string();
+    store.register_node(&node).await.unwrap();
+    store
+        .claim_machine_route(&registration.id, &node, "connection")
+        .await
+        .unwrap();
+
+    // An active registration still requires an explicit machine removal.
+    assert!(matches!(
+        store.delete_team(&owner.id, &team.id).await,
+        Err(Error::Conflict("team still owns machine records"))
+    ));
+
+    store
+        .revoke_machine(&owner.id, &registration.id)
+        .await
+        .unwrap();
+    store.delete_team(&owner.id, &team.id).await.unwrap();
+
+    assert!(store.teams(&owner.id).await.unwrap().is_empty());
+    let remaining = store
+        .database()
+        .query_one_raw(Statement::from_string(
+            DbBackend::Postgres,
+            "SELECT
+             (SELECT COUNT(*) FROM cp_machine_registrations) AS registrations,
+             (SELECT COUNT(*) FROM cp_catalogs) AS catalogs,
+             (SELECT COUNT(*) FROM cp_sessions) AS sessions,
+             (SELECT COUNT(*) FROM cp_events) AS events,
+             (SELECT COUNT(*) FROM cp_commands) AS commands,
+             (SELECT COUNT(*) FROM cp_peers) AS peers,
+             (SELECT COUNT(*) FROM cp_peer_negotiations) AS negotiations,
+             (SELECT COUNT(*) FROM cp_session_admissions) AS admissions,
+             (SELECT COUNT(*) FROM cp_realtime_routes) AS routes,
+             (SELECT COUNT(*) FROM cp_ai_turns) AS turns,
+             (SELECT COUNT(*) FROM cp_search_documents) AS documents,
+             (SELECT COUNT(*) FROM cp_search_entries) AS entries,
+             (SELECT COUNT(*) FROM cp_search_progress) AS progress,
+             (SELECT COUNT(*) FROM cp_schedule_snapshots) AS snapshots,
+             (SELECT COUNT(*) FROM cp_schedules) AS schedules,
+             (SELECT COUNT(*) FROM cp_machines) AS identities"
+                .to_owned(),
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    for table in [
+        "registrations",
+        "catalogs",
+        "sessions",
+        "events",
+        "commands",
+        "peers",
+        "negotiations",
+        "admissions",
+        "routes",
+        "turns",
+        "documents",
+        "entries",
+        "progress",
+        "snapshots",
+        "schedules",
+    ] {
+        assert_eq!(
+            remaining.try_get::<i64>("", table).unwrap(),
+            0,
+            "{table} must not survive Team deletion"
+        );
+    }
+    // A public machine identity may be enrolled in another Team.
+    assert_eq!(remaining.try_get::<i64>("", "identities").unwrap(), 1);
     fixture.close().await;
 }
 

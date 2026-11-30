@@ -1,3 +1,4 @@
+import { CentralRequestError } from "@deskfleet/client/request-diagnostics"
 import { withCentralRequestTrigger } from "@deskfleet/client/reporting-central"
 import { useDocumentVisibility, useEventBus, useIntervalFn, useWindowFocus } from "@vueuse/core"
 import { defineStore } from "pinia"
@@ -10,9 +11,19 @@ import { useFleetStore } from "./fleet.ts"
 
 type Branch = NonNullable<CatalogSnapshot["githubBranches"]>[number]["repositories"][number]
 type Session = { machineId: string; sessionId: string; count: number }
+type FailureBackoff = { failures: number; retryAt: number }
 const sessionKey = (machineId: string, sessionId: string) => JSON.stringify([machineId, sessionId])
 const branchKey = (branch: Branch) => JSON.stringify([branch.repository, branch.headRepository, branch.branch])
 const refreshInterval = 60_000
+const inaccessibleBackoff = 15 * 60_000
+const maxFailureBackoff = 30 * 60_000
+
+function failureBackoffMs(error: unknown, failures: number): number {
+  const status = error instanceof CentralRequestError ? error.diagnostics.status : undefined
+  const exponent = Math.min(failures, 10)
+  if (status === 403) return Math.min(maxFailureBackoff, inaccessibleBackoff * 2 ** (exponent - 1))
+  return Math.min(maxFailureBackoff, refreshInterval * 2 ** exponent)
+}
 
 /** Git identity comes from the machine catalog; only GitHub status is polled. */
 export const usePullRequestsStore = defineStore("pull-requests", () => {
@@ -37,6 +48,7 @@ export const usePullRequestsStore = defineStore("pull-requests", () => {
   const catalogPending = new Map<string, Promise<void>>()
   const catalogDirty = new Set<string>()
   const pullRequestPending = new Map<string, Promise<void>>()
+  const failureBackoff = new Map<string, FailureBackoff>()
 
   function branches(machineId: string, sessionId: string): Branch[] {
     if (!account?.machines.value.some(machine => machine.id === machineId)) return []
@@ -119,14 +131,25 @@ export const usePullRequestsStore = defineStore("pull-requests", () => {
   function readPullRequest(key: string, branch: Branch, force: boolean): Promise<void> {
     const pending = pullRequestPending.get(key)
     if (pending) return pending
-    if (!account || !active.value || !authorized.value || !force && Date.now() - (results.value[key]?.checkedAt ?? 0) < refreshInterval) return Promise.resolve()
+    const now = Date.now()
+    const backoff = failureBackoff.get(key)
+    if (backoff && now < backoff.retryAt) return Promise.resolve()
+    if (!account || !active.value || !authorized.value || !force && now - (results.value[key]?.checkedAt ?? 0) < refreshInterval) return Promise.resolve()
     const current = generation
     const [owner, repo] = branch.repository.split("/") as [string, string]
     const headOwner = branch.headRepository.split("/")[0]!
     const request = automatic!.githubPullRequest({ owner, repo, branch: branch.branch, headOwner }).then(({ pullRequest }) => {
-      if (current === generation && !disposed && authorized.value) results.value = { ...results.value, [key]: { pullRequest, checkedAt: Date.now() } }
-    }).catch(() => {
-      if (current === generation && !disposed) results.value = { ...results.value, [key]: { pullRequest: null, checkedAt: Date.now() } }
+      if (current === generation && !disposed && authorized.value) {
+        failureBackoff.delete(key)
+        results.value = { ...results.value, [key]: { pullRequest, checkedAt: Date.now() } }
+      }
+    }).catch(error => {
+      if (current === generation && !disposed) {
+        const failures = (failureBackoff.get(key)?.failures ?? 0) + 1
+        const failedAt = Date.now()
+        failureBackoff.set(key, { failures, retryAt: failedAt + failureBackoffMs(error, failures) })
+        results.value = { ...results.value, [key]: { pullRequest: null, checkedAt: failedAt } }
+      }
     }).finally(() => { if (pullRequestPending.get(key) === request) pullRequestPending.delete(key) })
     pullRequestPending.set(key, request)
     return request
@@ -143,7 +166,7 @@ export const usePullRequestsStore = defineStore("pull-requests", () => {
   }
 
   watch(scope, () => {
-    generation++; settingsPending = undefined; catalogPending.clear(); catalogDirty.clear(); pullRequestPending.clear()
+    generation++; settingsPending = undefined; catalogPending.clear(); catalogDirty.clear(); pullRequestPending.clear(); failureBackoff.clear()
     settings.value = null; results.value = {}; catalogs.value = {}
   }, { flush: "sync" })
   watch(() => JSON.stringify([scope.value, account?.machines.value.map(machine => machine.id), [...sessions.value.keys()], [...requested.value.keys()]]), () => { void refresh(false) }, { immediate: true })
@@ -160,7 +183,7 @@ export const usePullRequestsStore = defineStore("pull-requests", () => {
   })
   useEventBus(githubSettingsChanged).on(event => {
     if (event.central !== account?.central) return
-    generation++; settingsPending = undefined; catalogPending.clear(); pullRequestPending.clear()
+    generation++; settingsPending = undefined; catalogPending.clear(); pullRequestPending.clear(); failureBackoff.clear()
     settings.value = event.settings; results.value = {}
     void refresh(false)
   })
@@ -173,7 +196,7 @@ export const usePullRequestsStore = defineStore("pull-requests", () => {
     } else if (event.type === "connection" && event.connected) {
       for (const machineId of new Set([...Object.keys(catalogs.value), ...catalogPending.keys()])) invalidateCatalog(machineId)
       void refresh()
-    } else if (event.type === "accountChanged") void refresh()
+    } else if (event.type === "accountChanged") { failureBackoff.clear(); void refresh() }
   })
   onScopeDispose(() => { disposed = true; generation++; unsubscribe?.() })
   return { forSession, observe, refresh }

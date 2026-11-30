@@ -113,6 +113,11 @@ fn generate(
             VideoCodec::H264 => Codec::H264,
             VideoCodec::H265 => Codec::H265,
             VideoCodec::Av1 => Codec::Av1,
+            VideoCodec::PyroWave => {
+                return Err(deskfleet_gstreamer_media::Error::Pipeline(
+                    "PyroWave is not handled by GStreamer hardware smoke".into(),
+                ));
+            }
         },
         width: 320,
         height: 240,

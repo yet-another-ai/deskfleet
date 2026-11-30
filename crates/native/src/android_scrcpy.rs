@@ -456,6 +456,11 @@ impl ScrcpyCapture {
             Codec::H264 => 0x6832_3634,
             Codec::H265 => 0x6832_3635,
             Codec::AV1 => 0x0061_7631,
+            Codec::PyroWave => {
+                return Err(MediaError::VideoEncoder(EncoderError::Unsupported(
+                    "Android scrcpy does not encode PyroWave",
+                )));
+            }
         };
         let [id, w, h] = [0, 4, 8].map(|i| u32::from_be_bytes(meta[i..i + 4].try_into().unwrap()));
         if id != expected || w == 0 || h == 0 {
@@ -944,6 +949,7 @@ mod tests {
 
     #[test]
     fn input_encodes_packets_and_releases_held_state_on_drop() {
+        let _control = crate::input::INPUT_TEST_LOCK.blocking_lock();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let client = TcpStream::connect(addr).unwrap();

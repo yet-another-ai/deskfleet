@@ -11,6 +11,9 @@ pub(crate) enum Reply {
     Error {
         error: String,
     },
+    InputError {
+        error: String,
+    },
     Configured {
         #[serde(rename = "requestId")]
         request_id: u64,
@@ -43,6 +46,12 @@ mod tests {
         assert!(parse(br#"{"type":"ready"}"#, true).is_ok());
         let error = parse(br#"{"type":"error","error":"access denied"}"#, true).unwrap();
         assert!(matches!(error, Reply::Error { error } if error == "access denied"));
+        let rejected = parse(
+            br#"{"type":"inputError","error":"unsupported input"}"#,
+            true,
+        )
+        .unwrap();
+        assert!(matches!(rejected, Reply::InputError { error } if error == "unsupported input"));
         let clip = parse(br#"{"type":"clipboard","text":"copied"}"#, true).unwrap();
         assert!(matches!(clip, Reply::Clipboard { text } if text == "copied"));
         for data in [

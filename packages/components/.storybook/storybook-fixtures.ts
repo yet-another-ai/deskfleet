@@ -625,6 +625,7 @@ export function createStorybookCentral(): CentralApi & SiteAdministrationApi {
   const machines = structuredClone(storybookMachines)
   const mcpServers = structuredClone(storybookMcpServers)
   const schedules = structuredClone(storybookSchedules)
+  let trialSettings = { trialDays: 7 }
 
   return {
     status: async () => ({
@@ -660,6 +661,8 @@ export function createStorybookCentral(): CentralApi & SiteAdministrationApi {
     turnSettings: async () => ({ ...turn, urls: [...turn.urls] }),
     creditRates: async () => ({ ...rates }),
     updateCreditRates: async next => { rates = { ...next }; return { ...rates } },
+    trialSettings: async () => ({ ...trialSettings }),
+    updateTrialSettings: async next => { trialSettings = { ...next }; return { ...trialSettings } },
     planQuotas: async () => planQuotas.map(row => ({ ...row })),
     updatePlanQuota: async (plan, limits) => {
       const updated = { plan, ...limits }
@@ -730,6 +733,9 @@ export function createStorybookCentral(): CentralApi & SiteAdministrationApi {
       } : null,
     }),
     superAgentSessions: async () => [],
+    archiveSuperAgentSession: async () => {},
+    restoreSuperAgentSession: async () => {},
+    deleteSuperAgentSession: async () => {},
     registerSuperAgentMachineSession: async (_teamId, input) => ({
       sessionId: input.sessionId,
       title: input.title ?? null,
@@ -781,6 +787,10 @@ export function createStorybookCentral(): CentralApi & SiteAdministrationApi {
         },
       ],
     }),
+    deleteTeam: async (teamId: string) => {
+      const index = teams.findIndex(team => team.id === teamId)
+      if (index >= 0) teams.splice(index, 1)
+    },
     renameTeam: async (teamId: string, name: string) => {
       const found = teams.find(t => t.id === teamId) ?? teams[0]!
       found.name = name

@@ -36,7 +36,7 @@ async fn checkout_writes_recheck_concurrently_replaced_billing_leases() {
         let request = uuid::Uuid::new_v4().to_string();
         if operation != "create" {
             store
-                .create_checkout_attempt(&team.id, &token, &request, "go", "month", &actor.id)
+                .create_checkout_attempt(&team.id, &token, &request, "go", "month", &actor.id, 0)
                 .await
                 .unwrap();
         }
@@ -72,6 +72,7 @@ async fn checkout_writes_recheck_concurrently_replaced_billing_leases() {
                         "go",
                         "month",
                         &worker_actor,
+                        0,
                     )
                     .await
                     .map(|_| ()),

@@ -20,6 +20,7 @@ fn mime(codec: VideoCodec) -> &'static str {
         VideoCodec::H264 => "video/avc",
         VideoCodec::H265 => "video/hevc",
         VideoCodec::Av1 => "video/av01",
+        VideoCodec::PyroWave => unreachable!("PyroWave uses its own Vulkan decoder"),
     }
 }
 

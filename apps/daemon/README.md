@@ -101,11 +101,11 @@ selection and `--user-data-dir` override. Electron ignores
 reuse a standalone daemon only when that daemon is explicitly configured to use
 the same `<userData>/daemon` directory.
 
-On Linux and Windows default Electron profiles, the desktop host places Session
-attachments and default Session worktrees under
-`$XDG_DATA_HOME/deskfleet/daemon` (or `~/.local/share/deskfleet/daemon`) and
-`%LOCALAPPDATA%\deskfleet\daemon`. Profiles started with `--user-data-dir` keep
-all files inside `<userData>/daemon`.
+On macOS, Linux, and Windows default Electron profiles, the desktop host places
+Session attachments and default Session worktrees under
+`$XDG_DATA_HOME/deskfleet/daemon` (or `~/.local/share/deskfleet/daemon`) on
+macOS and Linux, and `%LOCALAPPDATA%\deskfleet\daemon` on Windows. Profiles
+started with `--user-data-dir` keep all files inside `<userData>/daemon`.
 
 The first production Team catalog uses `<daemon directory>/machine/`; additional
 Teams use `machines/<uuid>/`. The host's `machine-registrations.json` maps backend
@@ -119,7 +119,7 @@ Machine ID, catalog origin, and history. Every Team directory contains:
 - `agent-providers.json`: machine-local provider launch settings and environment.
 - `mcp-servers.json`: additional MCP servers and their private environment/header settings.
 - `scheduled-tasks.json`: task configuration, delegated user identity, and recent run records.
-- `session-worktrees/`: ownership manifests and default generated Session checkouts on macOS, headless daemons, and custom Electron profiles.
+- `session-worktrees/`: ownership manifests and default generated Session checkouts on headless daemons and custom Electron profiles.
 - `terminals/`: terminal metadata and full output transcripts.
 
 Earlier unauthenticated development data outside this namespace is not imported.
@@ -380,8 +380,10 @@ The ACP server does not advertise interactive authenticate methods.
 An explicit external executable uses its own credential configuration.
 `packages/dsh-runtime` owns DeskFleet Desktop's bundled runtime and smoke checks.
 
-Antigravity uses native ACP: the daemon runs `` `<binary> acp` `` with `agy` as
-the default executable. Settings installs the CLI through Google's official
+Antigravity uses native ACP: the daemon runs
+`` `<binary> acp --process-per-session` `` with `agy` as the default executable.
+The `--process-per-session` flag enables HTTP MCP servers in `agy acp`.
+Settings installs the CLI through Google's official
 installer and runs `agy acp --login` for interactive sign-in. For standalone CLI
 use without Settings, run `agy` or `agy acp --login` on the same machine first.
 Its default profile configuration is at `~/.gemini/antigravity-cli/settings.json`,

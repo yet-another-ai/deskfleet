@@ -29,13 +29,13 @@ mod turn_settings;
 mod turn_usage;
 
 pub use cloud_agent_requests::CloudPrewarm;
-pub use cloud_sessions::{CloudMeterCursor, CloudSessionSummary};
+pub use cloud_sessions::{CloudMeterCursor, CloudSessionGuard, CloudSessionSummary};
 pub use cloudflare_turn::{
     CloudflareTurnConfig, CloudflareTurnDailyUsage, CloudflareTurnUsageQuery,
 };
 pub use github_app::{GithubAppAccess, GithubAppGrant, GithubAppStatus, GithubAppTokens};
 pub use history::{LegacyHistoryCounts, LegacyHistoryCursor, PurgedHistoryCounts};
-pub use identity::normalize_email;
+pub use identity::{LOGIN_SESSION_LIFETIME_DAYS, LOGIN_SESSION_LIFETIME_MS, normalize_email};
 pub use machines::MachineRegistration;
 pub use peer_negotiations::{PeerCandidateState, PeerOfferState};
 pub use push::{
@@ -90,6 +90,7 @@ pub struct AuthSession {
     pub id: String,
     pub device_id: String,
     pub user: User,
+    pub expires_at: i64,
 }
 
 #[derive(Clone, Debug)]

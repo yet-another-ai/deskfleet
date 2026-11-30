@@ -24,6 +24,26 @@ export interface BillingPrice {
   unitAmount: number
   currency: string
 }
+/** Site-wide free-trial duration applied to eligible paid subscriptions. Zero disables trials. */
+export interface TrialSettings {
+  trialDays: number
+}
+/** Public hosted offers, without Team-specific usage or subscription state. */
+export interface PublicPricing {
+  planCatalog: PlanCatalogEntry[]
+  prices: BillingPrice[] | null
+  paymentsAvailable: boolean
+  trialDays: number
+  enterpriseContactEmail: string | null
+}
+
+export function formatBillingPrice(value: BillingPrice, language: string): string {
+  const formatter = new Intl.NumberFormat(language, { style: "currency", currency: value.currency, currencyDisplay: "code" })
+  // Stripe keeps ISK and UGX in hundredths even when Intl displays no fractional digits.
+  const digits = ["isk", "ugx"].includes(value.currency.toLowerCase()) ? 2 : (formatter.resolvedOptions().maximumFractionDigits ?? 2)
+  return formatter.format(value.unitAmount / 10 ** digits)
+}
+
 export interface TeamBilling {
   /** Configured Stripe prices; null during another refresh or after a provider failure. */
   prices?: BillingPrice[] | null
@@ -38,6 +58,10 @@ export interface TeamBilling {
   subscription: { plan: "go" | "pro"; status: string; paidThrough: string | null; cancelAtPeriodEnd: boolean } | null
   paymentsAvailable: boolean
   canManageBilling: boolean
+  /** Site-wide free-trial duration in days (0 when disabled). */
+  trialDays?: number
+  /** True when this Team can start a paid subscription with the configured free trial. */
+  trialEligible?: boolean
   /** Sales mailbox for Enterprise contact. Null/undefined when unset. */
   enterpriseContactEmail?: string | null
 }

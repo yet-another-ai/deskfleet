@@ -22,6 +22,10 @@ pub(crate) enum Command {
         #[cfg(target_os = "ios")]
         #[serde(skip)]
         clipboard: Option<crate::ios_clipboard_delivery::Receiver>,
+        /// True when both endpoints support PyroWave and the session may
+        /// probe direct high-bandwidth LAN eligibility for auto-upgrade.
+        #[serde(default, rename = "pyrowaveEligible")]
+        pyrowave_eligible: bool,
     },
     Answer {
         sdp: String,
@@ -83,6 +87,7 @@ pub(crate) struct UiState {
     pub(crate) secure_attention: bool,
     pub(crate) error: Option<String>,
     pub(crate) settings_error: Option<String>,
+    pub(crate) input_error: Option<String>,
     pub(crate) locale: Option<String>,
     pub(crate) theme: Option<String>,
     pub(crate) platform: Option<String>,
@@ -94,6 +99,7 @@ pub(crate) enum Codec {
     H264,
     H265,
     Av1,
+    PyroWave,
 }
 impl From<Codec> for VideoCodec {
     fn from(value: Codec) -> Self {
@@ -101,6 +107,7 @@ impl From<Codec> for VideoCodec {
             Codec::H264 => Self::H264,
             Codec::H265 => Self::H265,
             Codec::Av1 => Self::Av1,
+            Codec::PyroWave => Self::PyroWave,
         }
     }
 }
@@ -110,6 +117,7 @@ impl From<VideoCodec> for Codec {
             VideoCodec::H264 => Self::H264,
             VideoCodec::H265 => Self::H265,
             VideoCodec::Av1 => Self::Av1,
+            VideoCodec::PyroWave => Self::PyroWave,
         }
     }
 }

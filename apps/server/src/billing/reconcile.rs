@@ -59,6 +59,15 @@ impl BillingService {
                         .await?;
                 }
             }
+        } else if self.analytics_enabled()
+            && event.event_type == "customer.subscription.trial_will_end"
+            && let Some(fact) = self
+                .trial_will_end_analytics(store, &profile, &object, event)
+                .await?
+        {
+            store
+                .record_billing_analytics(&profile.team_id, &[fact])
+                .await?;
         }
         Ok(())
     }
@@ -265,10 +274,11 @@ fn verified_projection(
     let status = subscription["status"]
         .as_str()
         .ok_or_else(ApiError::internal)?;
+    let trial_start = subscription["trial_start"].as_i64();
+    let trial_end = subscription["trial_end"].as_i64();
     let invoice_subscription =
         stripe_id(&invoice["parent"]["subscription_details"]["subscription"]);
-    let paid = status != "trialing"
-        && invoice["status"] == "paid"
+    let invoice_matches = invoice["status"] == "paid"
         && invoice_subscription == Some(id)
         && stripe_id(&invoice["customer"]) == Some(customer)
         && invoice["currency"] == price["currency"]
@@ -281,18 +291,51 @@ fn verified_projection(
                     && line["amount"].as_i64().is_some_and(|amount| amount >= 0)
             })
         });
+    let same_subscription = profile.subscription_id.as_deref() == Some(id);
+    let verified_trial = status == "trialing"
+        && invoice_matches
+        && trial_start
+            .is_some_and(|start| trial_end.is_some_and(|t_end| start < t_end && t_end == end))
+        && (same_subscription || profile.is_trial_eligible());
+    // A $0 trial-start invoice only proves trial coverage while status=trialing,
+    // never post-trial paid coverage or an immediate cancellation.
+    let is_trial_start_invoice = trial_end == Some(end)
+        && invoice["billing_reason"].as_str() == Some("subscription_create")
+        && invoice["amount_paid"].as_i64() == Some(0);
+    let paid = status != "trialing" && !is_trial_start_invoice && invoice_matches;
+    let covered = paid || verified_trial;
+    // During a trial, Stripe places billing_cycle_anchor at trial_end (in the future).
+    // Anchor monthly usage at trial_start during the trial so the Team gets a full
+    // monthly allowance right away, then adopt billing_cycle_anchor on first payment.
+    let period_anchor_secs = if verified_trial {
+        trial_start.unwrap_or(anchor)
+    } else {
+        anchor
+    };
+    let trial_used_at = match (trial_start, trial_end) {
+        (Some(start), Some(_)) => Some(start.checked_mul(1000).ok_or_else(ApiError::internal)?),
+        _ => None,
+    };
     // An unpaid update keeps the previous plan and paid-through instant. This also
     // prevents an externally changed subscription from granting unpaid upgrades.
     Ok(SubscriptionProjection {
         subscription_id: id.into(),
         status: status.into(),
-        paid_plan: paid.then(|| plan.into()),
-        paid_through: if paid {
+        paid_plan: covered.then(|| plan.into()),
+        paid_through: if covered {
             Some(end.checked_mul(1000).ok_or_else(ApiError::internal)?)
         } else {
             None
         },
-        period_anchor: anchor.checked_mul(1000).ok_or_else(ApiError::internal)?,
+        trial_end: if verified_trial {
+            Some(end.checked_mul(1000).ok_or_else(ApiError::internal)?)
+        } else {
+            None
+        },
+        trial_used_at,
+        period_anchor: period_anchor_secs
+            .checked_mul(1000)
+            .ok_or_else(ApiError::internal)?,
         // Flexible-mode Portal cancellation uses cancel_at, while Stripe's
         // cancel_at_period_end boolean stays false.
         cancel_at_period_end: subscription["cancel_at"].as_i64().is_some(),
@@ -311,6 +354,8 @@ mod tests {
             plan: Some("go".into()),
             subscription_status: Some("active".into()),
             paid_through: Some(1000),
+            trial_end: None,
+            trial_used_at: None,
             period_anchor: 0,
             cancel_at_period_end: false,
             enterprise: false,
@@ -413,5 +458,42 @@ mod tests {
                 .paid_plan
                 .is_none()
         );
+    }
+    #[test]
+    fn verified_trial_grants_coverage_until_trial_end_and_anchors_at_trial_start() {
+        let (mut p, mut s, mut i, price) = data();
+        p.subscription_id = None;
+        p.plan = None;
+        p.subscription_status = None;
+        p.paid_through = None;
+        s["status"] = json!("trialing");
+        s["trial_start"] = json!(1000);
+        s["trial_end"] = json!(2000);
+        s["billing_cycle_anchor"] = json!(2000);
+        i["billing_reason"] = json!("subscription_create");
+        i["amount_paid"] = json!(0);
+        i["amount_due"] = json!(0);
+        i["lines"]["data"][0]["amount"] = json!(0);
+        let result = verified_projection(&p, &s, &i, &price, "pro").unwrap();
+        assert_eq!(result.paid_plan.as_deref(), Some("pro"));
+        assert_eq!(result.paid_through, Some(2_000_000));
+        assert_eq!(result.trial_end, Some(2_000_000));
+        assert_eq!(result.trial_used_at, Some(1_000_000));
+        assert_eq!(result.period_anchor, 1_000_000);
+
+        // An earlier trial prevents a replacement subscription from gaining another trial.
+        p.subscription_id = Some("sub_old".into());
+        p.trial_used_at = Some(500_000);
+        let denied = verified_projection(&p, &s, &i, &price, "pro").unwrap();
+        assert!(denied.paid_plan.is_none());
+        assert!(denied.paid_through.is_none());
+        assert!(denied.trial_end.is_none());
+
+        // Once canceled or past_due, the $0 trial-start invoice cannot grant paid coverage.
+        p.subscription_id = Some("sub".into());
+        s["status"] = json!("canceled");
+        let canceled = verified_projection(&p, &s, &i, &price, "pro").unwrap();
+        assert!(canceled.paid_plan.is_none());
+        assert!(canceled.paid_through.is_none());
     }
 }

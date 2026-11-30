@@ -13,13 +13,14 @@ pub(super) fn video_capability(codec: VideoCodec) -> RTCRtpCodec {
         ),
         VideoCodec::H265 => ("video/H265", "profile-id=1;tier-flag=0;level-id=120"),
         VideoCodec::Av1 => ("video/AV1", "profile=0;level-idx=8;tier=0"),
+        VideoCodec::PyroWave => ("video/PYROWAVE", "version=1"),
     };
-    RTCRtpCodec {
-        mime_type: mime_type.to_owned(),
-        clock_rate: 90_000,
-        channels: 0,
-        sdp_fmtp_line: fmtp.to_owned(),
-        rtcp_feedback: vec![
+    let rtcp_feedback = if codec == VideoCodec::PyroWave {
+        // PyroWave is intra-only and packet-loss resilient; avoid NACK/PLI storms
+        // at 200+ Mbps while keeping TWCC feedback installed by congestion control.
+        Vec::new()
+    } else {
+        vec![
             RTCPFeedback {
                 typ: "nack".to_owned(),
                 parameter: String::new(),
@@ -32,7 +33,14 @@ pub(super) fn video_capability(codec: VideoCodec) -> RTCRtpCodec {
                 typ: "ccm".to_owned(),
                 parameter: "fir".to_owned(),
             },
-        ],
+        ]
+    };
+    RTCRtpCodec {
+        mime_type: mime_type.to_owned(),
+        clock_rate: 90_000,
+        channels: 0,
+        sdp_fmtp_line: fmtp.to_owned(),
+        rtcp_feedback,
     }
 }
 
@@ -56,6 +64,7 @@ pub(super) fn media_engine(config: &PeerConfig) -> Result<MediaEngine> {
                     VideoCodec::H264 => 102,
                     VideoCodec::H265 => 104,
                     VideoCodec::Av1 => 45,
+                    VideoCodec::PyroWave => 106,
                 },
             },
             RtpCodecKind::Video,
@@ -92,6 +101,7 @@ pub(super) fn profiles_match(expected: &RTCRtpCodec, actual: &RTCRtpCodec) -> bo
         }
         "video/H265" => parameter(fmtp, "profile-id").unwrap_or("1") == "1",
         "video/AV1" => parameter(fmtp, "profile").unwrap_or("0") == "0",
+        "video/PYROWAVE" => parameter(fmtp, "version").unwrap_or("1") == "1",
         _ => true,
     }
 }

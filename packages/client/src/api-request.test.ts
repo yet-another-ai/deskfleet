@@ -174,3 +174,37 @@ test("retains only valid UUID X-Request-Id response headers on HTTP and decode f
   expect(withInvalid.diagnostics.requestId).toBeUndefined()
   expect(withDecode.diagnostics.requestId).toBe(validId)
 })
+
+test("retains allowlisted GitHub API error codes on HTTP failures", async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json({ error: { code: "github_unavailable", message: "GitHub repository data is unavailable" } }, { status: 502 }))
+    .mockResolvedValueOnce(Response.json({ error: { code: "github_repository_inaccessible", message: "GitHub denied access" } }, { status: 403 }))
+  const unavailable = await apiRequest("https://fleet.example/api/integrations/github/pull-request", { idempotent: false, fetch }).catch(error => error)
+  const inaccessible = await apiRequest("https://fleet.example/api/integrations/github/pull-request", { idempotent: false, fetch }).catch(error => error)
+  expect(unavailable).toBeInstanceOf(HttpError)
+  expect(inaccessible).toBeInstanceOf(HttpError)
+  if (!(unavailable instanceof HttpError) || !(inaccessible instanceof HttpError)) throw new Error("Expected HttpError failures")
+  expect(unavailable.diagnostics.apiErrorCode).toBe("github_unavailable")
+  expect(inaccessible.diagnostics.apiErrorCode).toBe("github_repository_inaccessible")
+})
+
+test("timeout aborts settle as CentralRequestError without unhandled rejections", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] })
+  const unhandled: unknown[] = []
+  const onUnhandled = (reason: unknown) => { unhandled.push(reason) }
+  process.on("unhandledRejection", onUnhandled)
+  try {
+    const fetch = vi.fn<typeof globalThis.fetch>(input => {
+      const request = input as Request
+      return new Promise((_resolve, reject) => request.signal.addEventListener("abort", () => reject(request.signal.reason), { once: true }))
+    })
+    const caller = new AbortController()
+    const result = apiRequest("https://fleet.example/api/teams", { fetch, signal: caller.signal }).catch(error => error)
+    await vi.advanceTimersByTimeAsync(45_000)
+    expect(await result).toMatchObject({ diagnostics: { kind: "timeout" } })
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(unhandled).toEqual([])
+  } finally {
+    process.off("unhandledRejection", onUnhandled)
+  }
+})

@@ -16,6 +16,25 @@ pub const MIN_BITRATE_BPS: u32 = 100_000;
 /// Starting encoder target before TWCC feedback arrives (bits/sec).
 pub const INITIAL_BITRATE_BPS: u32 = 8_000_000;
 
+/// Minimum measured LAN bandwidth required to enable PyroWave (200 Mbps).
+pub const PYROWAVE_MIN_BANDWIDTH_BPS: u32 = 200_000_000;
+
+/// Sustained bandwidth below this threshold downgrades PyroWave back to a
+/// standard inter-frame codec (120 Mbps, providing hysteresis against flapping).
+pub const PYROWAVE_DOWNGRADE_BANDWIDTH_BPS: u32 = 120_000_000;
+
+/// Starting target bitrate for PyroWave on verified high-bandwidth LANs (200 Mbps).
+pub const PYROWAVE_INITIAL_BITRATE_BPS: u32 = 200_000_000;
+
+/// Default adaptive bitrate ceiling for PyroWave streams (250 Mbps).
+pub const PYROWAVE_DEFAULT_CEILING_BPS: u32 = 250_000_000;
+
+/// GCC floor for PyroWave sessions before downgrade triggers (50 Mbps).
+const PYROWAVE_GCC_FLOOR_BPS: f64 = 50_000_000.0;
+
+/// GCC ceiling for PyroWave on gigabit / multi-gigabit LANs (500 Mbps).
+const PYROWAVE_GCC_CEILING_BPS: f64 = 500_000_000.0;
+
 /// Relative change required before calling into a live encoder again.
 const MIN_CHANGE_RATIO: f64 = 0.10;
 
@@ -63,15 +82,29 @@ impl<E: BandwidthEstimator> BandwidthEstimator for ReportingEstimator<E> {
     }
 }
 
-/// Start GCC at the desktop budget (8 Mb/s), with a 100 Mb/s ceiling. The capture worker
-/// clamps published targets to the stream's configured ceiling before calling
-/// the encoder; the peer is created before desktop settings are known.
+/// Start GCC at the desktop budget (8 Mb/s) for standard codecs, or at the
+/// high-bandwidth LAN budget (200 Mb/s, up to 500 Mb/s) for PyroWave.
+pub(super) fn reporting_gcc_for(
+    codec: Option<super::VideoCodec>,
+) -> (ReportingEstimator<Gcc>, watch::Receiver<f64>) {
+    if codec == Some(super::VideoCodec::PyroWave) {
+        ReportingEstimator::new(Gcc::new(
+            f64::from(PYROWAVE_INITIAL_BITRATE_BPS),
+            PYROWAVE_GCC_FLOOR_BPS,
+            PYROWAVE_GCC_CEILING_BPS,
+        ))
+    } else {
+        ReportingEstimator::new(Gcc::new(
+            f64::from(INITIAL_BITRATE_BPS),
+            f64::from(MIN_BITRATE_BPS),
+            100_000_000.0,
+        ))
+    }
+}
+
+#[cfg(test)]
 pub(super) fn reporting_gcc() -> (ReportingEstimator<Gcc>, watch::Receiver<f64>) {
-    ReportingEstimator::new(Gcc::new(
-        f64::from(INITIAL_BITRATE_BPS),
-        f64::from(MIN_BITRATE_BPS),
-        100_000_000.0,
-    ))
+    reporting_gcc_for(None)
 }
 
 /// Pure controller: maps a bandwidth estimate onto an encoder target ≤ ceiling.
@@ -88,9 +121,25 @@ impl BitrateController {
     /// Create a controller whose targets stay within `floor..=ceiling`.
     #[must_use]
     pub fn new(ceiling_bps: u32) -> Self {
+        Self::with_initial(ceiling_bps, INITIAL_BITRATE_BPS)
+    }
+
+    /// Create a controller with a codec-appropriate starting target (200 Mbps
+    /// for PyroWave on high-bandwidth LANs, 8 Mbps for standard codecs).
+    #[must_use]
+    pub fn for_codec(codec: deskfleet_encoder::Codec, ceiling_bps: u32) -> Self {
+        let initial = if codec == deskfleet_encoder::Codec::PyroWave {
+            PYROWAVE_INITIAL_BITRATE_BPS
+        } else {
+            INITIAL_BITRATE_BPS
+        };
+        Self::with_initial(ceiling_bps, initial)
+    }
+
+    fn with_initial(ceiling_bps: u32, initial_bps: u32) -> Self {
         let ceiling_bps = ceiling_bps.max(1);
         let floor_bps = MIN_BITRATE_BPS.min(ceiling_bps).max(1);
-        let applied_bps = INITIAL_BITRATE_BPS.clamp(floor_bps, ceiling_bps);
+        let applied_bps = initial_bps.clamp(floor_bps, ceiling_bps);
         Self {
             ceiling_bps,
             floor_bps,

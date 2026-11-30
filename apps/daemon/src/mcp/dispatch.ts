@@ -10,6 +10,17 @@ import type { ScheduledTask } from "@deskfleet/protocol/schedule"
 import type { RemoteMcpOperation, RemoteMcpRequest } from "@deskfleet/protocol/generated/central-control"
 
 export interface McpScope { sessionId: string; workspaceId?: string; superAgent?: boolean }
+export interface McpScheduleBridge {
+  prepareCreate?(context: { actor: AgentActor; sessionId: string; workspaceId: string; schedule: Record<string, unknown> }): Promise<{
+    duplicateOf?: ScheduledTask
+    operationId?: string
+    scheduleId?: string
+    autoSubscribe?: boolean
+    deliveryPolicy?: "every_run" | "exceptions_only"
+  } | undefined>
+  onCreated?(context: { actor: AgentActor; workspaceId: string; task: ScheduledTask; deliveryPolicy?: "every_run" | "exceptions_only" }): Promise<void>
+  reportFeedback?(context: { actor: AgentActor; sessionId: string; report: Record<string, unknown> }): Promise<unknown>
+}
 
 const nonEmpty = z.string().refine(v => v.trim().length > 0)
 const configValuesSchema = z.record(nonEmpty, z.union([nonEmpty, z.boolean()]))
@@ -121,29 +132,35 @@ function resolveChildYolo(requested: boolean | undefined, parentYolo: boolean | 
   return undefined
 }
 
-export async function createMcpSession(agents: MachineOperations["agents"], params: Record<string, unknown>, actor: AgentActor): Promise<unknown> {
+function mcpSender(actor: AgentActor, sourceSuperAgent: boolean | undefined): AgentActor {
+  return { ...actor, via: sourceSuperAgent ? "super_agent_mcp" : "mcp" }
+}
+
+export async function createMcpSession(agents: MachineOperations["agents"], params: Record<string, unknown>, actor: AgentActor, sourceSuperAgent: boolean | undefined): Promise<unknown> {
   const { workspaceId, provider, context, title, prompt, baseBranch, yolo, configuration } = validateSessionCreate(params)
+  const sender = mcpSender(actor, sourceSuperAgent)
   const snapshot = await agents.handle("_deskfleet/session/create", {
     ...(workspaceId ? { workspaceId } : {}), operationId: randomUUID(), ...(title ? { title } : {}),
     provider, context, ...(baseBranch ? { baseBranch } : {}), ...(yolo ? { yolo: true } : {}), ...configuration,
-  }, actor) as AgentSnapshot
+  }, sender) as AgentSnapshot
   if (snapshot.session?.lifecycle && snapshot.session.lifecycle !== "ready") throw new Error(snapshot.session.error ?? "Session provisioning failed")
   if (snapshot.session?.error) throw new Error(snapshot.session.error)
   if (prompt === undefined) return snapshot
-  await agents.handle("_deskfleet/input/submit", { sessionId: snapshot.session.id, operationId: randomUUID(), content: [{ type: "text", text: prompt }], delivery: "backlog" }, actor)
+  await agents.handle("_deskfleet/input/submit", { sessionId: snapshot.session.id, operationId: randomUUID(), content: [{ type: "text", text: prompt }], delivery: "backlog" }, sender)
   return agents.handle("_deskfleet/session/subscribe", { sessionId: snapshot.session.id }, actor)
 }
 
-export async function sendMcpSession(agents: MachineOperations["agents"], params: Record<string, unknown>, actor: AgentActor): Promise<unknown> {
+export async function sendMcpSession(agents: MachineOperations["agents"], params: Record<string, unknown>, actor: AgentActor, sourceSuperAgent: boolean | undefined): Promise<unknown> {
   const { sessionId, prompt, delivery, turnId, provider, configuration } = validateSessionSend(params)
+  const sender = mcpSender(actor, sourceSuperAgent)
   if (provider !== undefined) {
-    const switched = await agents.handle("_deskfleet/session/switch-agent", { sessionId, operationId: randomUUID(), provider }, actor) as AgentSnapshot | undefined
+    const switched = await agents.handle("_deskfleet/session/switch-agent", { sessionId, operationId: randomUUID(), provider }, sender) as AgentSnapshot | undefined
     if (switched?.session?.error) throw new Error(switched.session.error)
   }
   if (hasConfigurationSelection(configuration)) {
-    await agents.handle("_deskfleet/session/configure", { sessionId, operationId: randomUUID(), ...configuration }, actor)
+    await agents.handle("_deskfleet/session/configure", { sessionId, operationId: randomUUID(), ...configuration }, sender)
   }
-  return agents.handle("_deskfleet/input/submit", { sessionId, operationId: randomUUID(), content: [{ type: "text", text: prompt }], delivery, ...(turnId ? { turnId } : {}) }, actor)
+  return agents.handle("_deskfleet/input/submit", { sessionId, operationId: randomUUID(), content: [{ type: "text", text: prompt }], delivery, ...(turnId ? { turnId } : {}) }, sender)
 }
 
 function object(value: unknown): Record<string, unknown> {
@@ -162,6 +179,7 @@ export async function dispatchMcp(
   operations: MachineOperations, method: string, value: unknown, actor: AgentActor, scope: McpScope,
   remote?: (request: RemoteMcpRequest) => Promise<unknown>,
   allowLocalCrossWorkspace?: () => Promise<boolean> | boolean,
+  scheduleBridge?: McpScheduleBridge,
 ): Promise<unknown> {
   const params = object(value)
   const source = await operations.agents.requireActive(scope.sessionId)
@@ -220,7 +238,7 @@ export async function dispatchMcp(
     if (typeof params.sessionId !== "string") throw new Error("A Session ID is required")
     const snapshot = await operations.agents.journal.read(params.sessionId)
     if (!sameDelegation(snapshot.session, scope, crossWorkspace)) throw new Error("Session is outside this MCP delegation")
-    return method === "_deskfleet/input/submit" ? sendMcpSession(operations.agents, params, actor) : operations.agents.handle(method, params, actor)
+    return method === "_deskfleet/input/submit" ? sendMcpSession(operations.agents, params, actor, source.session.superAgent) : operations.agents.handle(method, params, actor)
   }
   if (method === "_deskfleet/session/create") {
     if (!crossWorkspace && params.workspaceId !== undefined && params.workspaceId !== scope.workspaceId) {
@@ -240,7 +258,7 @@ export async function dispatchMcp(
         throw new Error(`Unknown Workspace: ${parsed.workspaceId}`)
       }
     }
-    return createMcpSession(operations.agents, normalized, actor)
+    return createMcpSession(operations.agents, normalized, actor, source.session.superAgent)
   }
   if (method === "providerList") return operations.providers.metadata()
   if (method === "_deskfleet/agent/configuration") {
@@ -267,7 +285,17 @@ export async function dispatchMcp(
     if (scope.workspaceId === undefined) throw new Error("Schedules require a Workspace")
     const schedule = object(params.schedule)
     if (schedule.workspaceId !== undefined && schedule.workspaceId !== scope.workspaceId) throw new Error("Schedule is outside this MCP delegation")
-    return operations.handle(method, { schedule: { ...schedule, workspaceId: scope.workspaceId } }, actor)
+    const bridged = await scheduleBridge?.prepareCreate?.({ actor, sessionId: scope.sessionId, workspaceId: scope.workspaceId, schedule })
+    if (bridged?.duplicateOf) return bridged.duplicateOf
+    const created = await operations.handle(method, {
+      schedule: { ...schedule, workspaceId: scope.workspaceId },
+      ...(bridged?.operationId ? { operationId: bridged.operationId } : {}),
+      ...(bridged?.scheduleId ? { scheduleId: bridged.scheduleId } : {}),
+    }, actor) as ScheduledTask
+    if (bridged?.autoSubscribe) {
+      await scheduleBridge?.onCreated?.({ actor, workspaceId: scope.workspaceId, task: created, deliveryPolicy: bridged.deliveryPolicy })
+    }
+    return created
   }
   if (["scheduleUpdate", "scheduleDelete", "scheduleRun"].includes(method)) {
     if (scope.workspaceId === undefined) throw new Error("Schedules require a Workspace")
@@ -279,6 +307,10 @@ export async function dispatchMcp(
       if (changes.workspaceId !== undefined && changes.workspaceId !== scope.workspaceId) throw new Error("Schedule is outside this MCP delegation")
     }
     return operations.handle(method, params, actor)
+  }
+  if (method === "_deskfleet/super-agent/workerReport") {
+    if (!scheduleBridge?.reportFeedback) throw new Error("Super Agent reporting is unavailable for this session")
+    return scheduleBridge.reportFeedback({ actor, sessionId: scope.sessionId, report: params })
   }
   throw new Error("This operation is unavailable through session MCP tools")
 }

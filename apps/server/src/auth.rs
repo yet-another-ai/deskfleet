@@ -22,7 +22,9 @@ use actix_web::{
     http::StatusCode,
     web,
 };
-use deskfleet_control_store::{AuthSession, MachineAuth, secret};
+use deskfleet_control_store::{
+    AuthSession, LOGIN_SESSION_LIFETIME_DAYS, MachineAuth, now_ms, secret, timestamp,
+};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
@@ -91,6 +93,7 @@ pub fn configure(config: &mut web::ServiceConfig) {
         .route("/auth/email", web::post().to(account::email))
         .route("/auth/email/verify", web::post().to(account::verify_email))
         .route("/auth/sessions", web::get().to(account::sessions))
+        .route("/auth/sessions/renew", web::post().to(renew_session))
         .route(
             "/auth/sessions/revoke-all",
             web::post().to(account::revoke_all),
@@ -294,19 +297,43 @@ pub(crate) async fn limit(
     }
     Ok(())
 }
+fn cookie_with_max_age(
+    name: &str,
+    value: String,
+    secure_cookies: bool,
+    http_only: bool,
+    max_age: Duration,
+) -> Cookie<'static> {
+    Cookie::build(name.to_owned(), value)
+        .path("/")
+        .secure(secure_cookies)
+        .http_only(http_only)
+        .same_site(SameSite::Lax)
+        .max_age(max_age)
+        .finish()
+}
+fn remaining_cookie_duration(expires_at: i64, now: i64) -> Duration {
+    let max_seconds = LOGIN_SESSION_LIFETIME_DAYS.saturating_mul(86_400);
+    let remaining_ms = expires_at.saturating_sub(now);
+    let seconds = remaining_ms
+        .saturating_add(999)
+        .saturating_div(1_000)
+        .clamp(1, max_seconds);
+    Duration::seconds(seconds)
+}
 pub(crate) fn cookie(
     name: &str,
     value: String,
     state: &AppState,
     http_only: bool,
 ) -> Cookie<'static> {
-    Cookie::build(name.to_owned(), value)
-        .path("/")
-        .secure(state.auth.config.secure_cookies)
-        .http_only(http_only)
-        .same_site(SameSite::Lax)
-        .max_age(Duration::days(30))
-        .finish()
+    cookie_with_max_age(
+        name,
+        value,
+        state.auth.config.secure_cookies,
+        http_only,
+        Duration::days(LOGIN_SESSION_LIFETIME_DAYS),
+    )
 }
 fn session_response(state: &AppState, mut session: Value) -> Result<HttpResponse> {
     let token = session["token"]
@@ -361,7 +388,53 @@ pub async fn me(req: HttpRequest, state: web::Data<AppState>) -> Result<HttpResp
         .cookie(CSRF_COOKIE)
         .map(|c| c.value().to_owned())
         .unwrap_or_else(secret);
-    Ok(HttpResponse::Ok().insert_header(("Cache-Control","no-store")).cookie(cookie(CSRF_COOKIE,csrf.clone(),&state,false)).json(json!({"user":auth.user,"sessionId":auth.id,"siteAdmin":state.store.is_site_admin(&auth.user.id).await?,"csrfToken":csrf})))
+    Ok(HttpResponse::Ok()
+        .insert_header(("Cache-Control", "no-store"))
+        .cookie(cookie(CSRF_COOKIE, csrf.clone(), &state, false))
+        .json(json!({
+            "user": auth.user,
+            "sessionId": auth.id,
+            "expiresAt": timestamp(auth.expires_at),
+            "siteAdmin": state.store.is_site_admin(&auth.user.id).await?,
+            "csrfToken": csrf,
+        })))
+}
+async fn renew_session(req: HttpRequest, state: web::Data<AppState>) -> Result<HttpResponse> {
+    let auth = user(&req, &state).await?;
+    let expires_at = state.store.renew_session(&auth.id).await?;
+    let mut response = HttpResponse::Ok();
+    response.insert_header(("Cache-Control", "no-store"));
+    let mut body = json!({
+        "sessionId": auth.id,
+        "expiresAt": timestamp(expires_at),
+    });
+    if bearer(&req).is_err()
+        && let Some(token) = cookie_token(&req)
+    {
+        let csrf = req
+            .cookie(CSRF_COOKIE)
+            .filter(|c| c.value().len() >= 32)
+            .map(|c| c.value().to_owned())
+            .unwrap_or_else(secret);
+        let max_age = remaining_cookie_duration(expires_at, now_ms());
+        response
+            .cookie(cookie_with_max_age(
+                SESSION_COOKIE,
+                token,
+                state.auth.config.secure_cookies,
+                true,
+                max_age,
+            ))
+            .cookie(cookie_with_max_age(
+                CSRF_COOKIE,
+                csrf.clone(),
+                state.auth.config.secure_cookies,
+                false,
+                max_age,
+            ));
+        body["csrfToken"] = json!(csrf);
+    }
+    Ok(response.json(body))
 }
 async fn update_telemetry_consent(
     req: HttpRequest,
@@ -408,6 +481,24 @@ mod proxy_tests {
         assert_eq!(
             client_ip(&invalid, &config).unwrap().to_string(),
             "127.0.0.1"
+        );
+    }
+
+    #[test]
+    fn remaining_cookie_duration_clamps_to_session_bounds() {
+        let now = 1_700_000_000_000_i64;
+        assert_eq!(remaining_cookie_duration(now, now), Duration::seconds(1));
+        assert_eq!(
+            remaining_cookie_duration(now - 5_000, now),
+            Duration::seconds(1)
+        );
+        assert_eq!(
+            remaining_cookie_duration(now + 1_001, now),
+            Duration::seconds(2)
+        );
+        assert_eq!(
+            remaining_cookie_duration(now + (LOGIN_SESSION_LIFETIME_DAYS + 5) * 86_400_000, now),
+            Duration::days(LOGIN_SESSION_LIFETIME_DAYS)
         );
     }
 }

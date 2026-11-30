@@ -4,7 +4,7 @@ import type { AccountState, AccountUser, AdminAccount, CreateAccountInput, Githu
 import type { CatalogSnapshot } from "./catalog.ts"
 import type { AgentEvent, AgentSnapshot } from "@deskfleet/protocol/agent"
 import type { IceCandidate } from "./desktop-media.ts"
-import type { BillingInterval, CreditRates, HostedPlan, PlanQuota, TeamBilling, AdminTeamBillingPage, AdminTeamBillingQuery } from "./billing.ts"
+import type { BillingInterval, CreditRates, HostedPlan, PlanQuota, TeamBilling, TrialSettings, AdminTeamBillingPage, AdminTeamBillingQuery } from "./billing.ts"
 import type { AccountDeletionRequestPage, AccountDeletionRequestQuery } from "./account-deletion.ts"
 import type { AiUsageQuery, TeamAiUsage, TeamAiUsageSessions } from "./ai-usage.ts"
 import { readSuperAgentHistory, superAgentPath, type RegisterSuperAgentMachineSessionInput, type SuperAgentConfig, type SuperAgentConfigUpdate, type SuperAgentSession, type SuperAgentHistory, type SuperAgentMessageContent, type SuperAgentUsage } from "./super-agent.ts"
@@ -13,7 +13,7 @@ import type { ScheduleSnapshot, SearchPage, SearchQuery } from "./search.ts"
 import { authenticatePasskey } from "./passkeys.ts"
 import { apiRequest, API_RETRY_STATUS_CODES, type ApiRequestOptions } from "./api-request.ts"
 import { HttpError } from "./request-diagnostics.ts"
-import { APP_FOREGROUND_EVENT } from "./app-foreground.ts"
+import { APP_BACKGROUND_EVENT, APP_FOREGROUND_EVENT } from "./app-foreground.ts"
 import type { CentralSocket, CentralTransport } from "./central-transport.ts"
 import type { Machine as WireMachine, NetworkConfiguration } from "@deskfleet/protocol/generated/central-control"
 
@@ -27,6 +27,10 @@ const RETRY_MIN_MS = 1_000
 const RETRY_MAX_MS = 30_000
 /** Resume probes replace a socket only when the link misses this round trip. */
 const PROBE_TIMEOUT_MS = 10_000
+/** Renew an active login session once at least 24 hours of its 30-day idle window have elapsed. */
+const SESSION_RENEW_BEFORE_EXPIRY_MS = 29 * 24 * 60 * 60 * 1000
+/** Back off after a transient renewal failure instead of retrying on every request. */
+const SESSION_RENEW_RETRY_MS = 5 * 60 * 1000
 
 interface RecoveryRoster {
   controller: AbortController
@@ -52,6 +56,8 @@ export interface HttpCentralOptions extends CentralTransport {
   authorize(client: HttpCentralClient): Promise<void>
   cookieAuth?: boolean
   openExternal?: (url: string) => Promise<unknown>
+  /** Host-supplied foreground check for runtimes without a browser `document` (e.g. Electron main). */
+  isForeground?: () => boolean
 }
 
 export function serverAddress(input: string): string {
@@ -78,12 +84,18 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
   #connected = false
   #disposed = false
   #csrf: string | undefined
+  #sessionExpiresAt: number | undefined
+  #sessionGeneration = 0
+  #renewing: Promise<void> | undefined
+  #renewRetryAt = 0
+  #backgrounded = false
   #recoveryEpoch = 0
   #recoveryPending = false
   readonly #recoveryRosters = new Map<string, RecoveryRoster>()
   /** Host-only resume hook. It is deliberately absent from the renderer IPC API. */
   readonly wake = (): void => {
-    if (this.#disposed || !(this.#account.token || (this.#options.cookieAuth && this.#account.user))) return
+    if (this.#disposed || !this.#isSignedIn()) return
+    this.#maybeRenewSession()
     // A resume fences new work until the link proves itself, but it is not
     // evidence that the link is down. An unfocused window keeps the same
     // socket, so reporting an outage before the probe answers flashes a
@@ -105,6 +117,13 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
   }
   readonly #visibility = (): void => {
     if (document.visibilityState === "visible") this.wake()
+  }
+  readonly #foreground = (): void => {
+    this.#backgrounded = false
+    this.wake()
+  }
+  readonly #background = (): void => {
+    this.#backgrounded = true
   }
   readonly #pageShow = (event: PageTransitionEvent): void => {
     // Initial page load is not recovery; only a restored document needs a probe.
@@ -134,7 +153,8 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
     if (typeof window !== "undefined" && typeof document !== "undefined") {
       window.addEventListener("online", this.wake)
       window.addEventListener("pageshow", this.#pageShow)
-      window.addEventListener(APP_FOREGROUND_EVENT, this.wake)
+      window.addEventListener(APP_FOREGROUND_EVENT, this.#foreground)
+      window.addEventListener(APP_BACKGROUND_EVENT, this.#background)
       document.addEventListener("visibilitychange", this.#visibility)
     }
   }
@@ -142,11 +162,16 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
     let siteAdmin = false
     if (this.#account.token || this.#options.cookieAuth) {
       try {
-        const result = await this.request<{ user: AccountUser; siteAdmin: boolean }>("GET", "/api/me")
-        if (this.#account.user && this.#account.user.id !== result.user.id) this.#disconnect()
+        const result = await this.request<{ user: AccountUser; siteAdmin: boolean; expiresAt?: string }>("GET", "/api/me")
+        if (this.#account.user && this.#account.user.id !== result.user.id) {
+          this.#resetSessionRenewal()
+          this.#disconnect()
+        }
         this.#account.user = result.user
         siteAdmin = result.siteAdmin === true
+        this.#setSessionExpiry(result.expiresAt)
         this.#connect()
+        this.#maybeRenewSession()
       } catch (error) {
         if (!(error instanceof HttpError) || error.status !== 401) throw error
         const wasSignedIn = !!(this.#account.user || this.#account.token)
@@ -163,8 +188,9 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
     return result
   }
   async exchange(code: string, loginVerifier: string): Promise<void> {
-    const result = await this.request<{ token: string; user: AccountUser }>("POST", "/api/auth/exchange", { code, loginVerifier })
+    const result = await this.request<{ token: string; user: AccountUser; expiresAt?: string }>("POST", "/api/auth/exchange", { code, loginVerifier })
     await this.#save({ ...this.#account, token: result.token, user: result.user })
+    this.#setSessionExpiry(result.expiresAt)
     this.#connect(); this.#emit({ type: "accountChanged" })
   }
   async logout(): Promise<void> {
@@ -179,8 +205,54 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
   }
   async #save(account: SavedAccount): Promise<void> {
     await this.#options.persist(account)
-    if ((this.#account.token || this.#account.user) && (this.#account.token !== account.token || this.#account.user?.id !== account.user?.id)) this.#disconnect()
+    const changed = this.#account.token !== account.token || this.#account.user?.id !== account.user?.id
+    if (changed) this.#resetSessionRenewal()
+    if ((this.#account.token || this.#account.user) && changed) this.#disconnect()
     this.#account = account
+  }
+  #isSignedIn(): boolean {
+    return !!(this.#account.token || (this.#options.cookieAuth && this.#account.user))
+  }
+  #setSessionExpiry(value: string | undefined): void {
+    const parsed = value ? Date.parse(value) : Number.NaN
+    this.#sessionExpiresAt = Number.isFinite(parsed) ? parsed : undefined
+  }
+  #resetSessionRenewal(): void {
+    this.#sessionGeneration++
+    this.#sessionExpiresAt = undefined
+    this.#renewRetryAt = 0
+  }
+  #isForeground(): boolean {
+    if (this.#options.isForeground && !this.#options.isForeground()) return false
+    if (this.#backgrounded) return false
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return false
+    return true
+  }
+  #maybeRenewSession(): void {
+    if (this.#disposed || this.#renewing || !this.#isSignedIn() || !this.#isForeground()) return
+    const expiresAt = this.#sessionExpiresAt
+    const now = Date.now()
+    if (expiresAt === undefined || expiresAt <= now || expiresAt - now > SESSION_RENEW_BEFORE_EXPIRY_MS) return
+    if (now < this.#renewRetryAt) return
+    const generation = this.#sessionGeneration
+    const task = this.request<{ expiresAt?: string }>("POST", "/api/auth/sessions/renew")
+      .then(result => {
+        if (this.#disposed || generation !== this.#sessionGeneration) return
+        this.#renewRetryAt = 0
+        if (result.expiresAt) this.#setSessionExpiry(result.expiresAt)
+      }, async error => {
+        if (this.#disposed || generation !== this.#sessionGeneration) return
+        if (error instanceof HttpError && error.status === 401) {
+          const wasSignedIn = !!(this.#account.user || this.#account.token)
+          this.#disconnect()
+          try { await this.#save({ serverUrl: this.#account.serverUrl }) } catch { /* ignore persistence failure on forced logout */ }
+          if (wasSignedIn) this.#emit({ type: "accountChanged" })
+          return
+        }
+        this.#renewRetryAt = Date.now() + SESSION_RENEW_RETRY_MS
+      })
+      .finally(() => { if (this.#renewing === task) this.#renewing = undefined })
+    this.#renewing = task
   }
   async request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, options: Pick<ApiRequestOptions, "timeoutMs" | "totalTimeoutMs" | "retryStatusCodes" | "beforeFetch" | "decodeBody"> & { accept?: string } = {}): Promise<T> {
     if (this.#options.cookieAuth && !["GET", "HEAD"].includes(method) && !this.#csrf) {
@@ -193,6 +265,7 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
       json: body, signal, fetch: this.#options.fetch, transport: this.#options.transport, suspendEpoch: this.#options.suspendEpoch,
     })
     if (result?.csrfToken) this.#csrf = result.csrfToken
+    if (!path.startsWith("/api/auth/") && path !== "/api/me") this.#maybeRenewSession()
     return result as T
   }
   async #open(url: string) {
@@ -281,6 +354,8 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
   siteSettings() { return this.request<SiteSettings>("GET", "/api/admin/site-settings") }
   creditRates() { return this.request<CreditRates>("GET", "/api/admin/credit-rates") }
   updateCreditRates(rates: CreditRates) { return this.request<CreditRates>("PUT", "/api/admin/credit-rates", rates) }
+  trialSettings() { return this.request<TrialSettings>("GET", "/api/admin/trial-settings") }
+  updateTrialSettings(settings: TrialSettings) { return this.request<TrialSettings>("PUT", "/api/admin/trial-settings", settings) }
   planQuotas() { return this.request<AdminPlanQuota[]>("GET", "/api/admin/plan-quotas") }
   updatePlanQuota(plan: HostedPlan, limits: PlanQuota) { return this.request<AdminPlanQuota>("PUT", `/api/admin/plan-quotas/${encodeURIComponent(plan)}`, limits) }
   usageTrends(period: SiteUsagePeriod) { return this.request<SiteUsageTrends>("GET", `/api/admin/usage-trends?${new URLSearchParams({ period })}`) }
@@ -291,6 +366,7 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
   updateCloudflareTurnSettings(settings: CloudflareTurnSettingsUpdate) { return this.request<CloudflareTurnSettings>("PATCH", "/api/admin/cloudflare-turn-settings", settings) }
   teams() { return this.request<Team[]>("GET", "/api/teams") }
   createTeam(name: string) { return this.request<Team>("POST", "/api/teams", { name }) }
+  async deleteTeam(teamId: string) { await this.request("DELETE", `/api/teams/${encodeURIComponent(teamId)}`) }
   async enrollHeadless(teamId: string, machine: { name: string; originId: string; localMachineId: string; identityToken: string }) {
     const result = await this.request<{ machine: WireMachine; token: string }>("POST", `/api/teams/${encodeURIComponent(teamId)}/machines`, machine)
     return { ...result, machine: machineFromWire(result.machine) }
@@ -301,6 +377,15 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
   superAgentConfig(teamId: string) { return this.request<SuperAgentConfig>("GET", `${superAgentPath(teamId)}/config`) }
   updateSuperAgentConfig(teamId: string, config: SuperAgentConfigUpdate) { return this.request<SuperAgentConfig>("PUT", `${superAgentPath(teamId)}/config`, config) }
   superAgentSessions(teamId: string) { return this.request<SuperAgentSession[]>("GET", `${superAgentPath(teamId)}/sessions`) }
+  archiveSuperAgentSession(teamId: string, sessionId: string) {
+    return this.request<void>("POST", `${superAgentPath(teamId)}/sessions/${encodeURIComponent(sessionId)}/archive`)
+  }
+  restoreSuperAgentSession(teamId: string, sessionId: string) {
+    return this.request<void>("POST", `${superAgentPath(teamId)}/sessions/${encodeURIComponent(sessionId)}/restore`)
+  }
+  deleteSuperAgentSession(teamId: string, sessionId: string) {
+    return this.request<void>("DELETE", `${superAgentPath(teamId)}/sessions/${encodeURIComponent(sessionId)}`)
+  }
   registerSuperAgentMachineSession(teamId: string, session: RegisterSuperAgentMachineSessionInput) {
     return this.request<SuperAgentSession>("POST", `${superAgentPath(teamId)}/machine-sessions`, session)
   }
@@ -469,7 +554,10 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return
       if (Date.now() - this.#lastReceived > IDLE_TIMEOUT_MS) this.#stale(socket)
       // Sending while CONNECTING or CLOSING throws; an unfinished upgrade only ages out.
-      else if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "ping" }))
+      else if (socket.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({ type: "ping" }))
+        if (authenticated && this.#isForeground()) this.#maybeRenewSession()
+      }
     }, HEARTBEAT_MS)
   }
   /**
@@ -507,10 +595,12 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
   }
   dispose(): void {
     this.#disposed = true
+    this.#resetSessionRenewal()
     if (typeof window !== "undefined" && typeof document !== "undefined") {
       window.removeEventListener("online", this.wake)
       window.removeEventListener("pageshow", this.#pageShow)
-      window.removeEventListener(APP_FOREGROUND_EVENT, this.wake)
+      window.removeEventListener(APP_FOREGROUND_EVENT, this.#foreground)
+      window.removeEventListener(APP_BACKGROUND_EVENT, this.#background)
       document.removeEventListener("visibilitychange", this.#visibility)
     }
     this.#disconnect()

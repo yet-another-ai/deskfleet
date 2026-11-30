@@ -205,49 +205,75 @@ test("preview requests open a mobile view that can be closed from the overview",
 })
 
 test("content swipes navigate horizontally, bounce at the boundary, and cancel interrupted gestures", async () => {
+  // Prefer reduced motion so MobileViewFrame springs jump to rest. In happy-dom,
+  // spring RAF can keep `zooming` true (0-delta frames), which disables swipes.
+  vi.spyOn(window, "matchMedia").mockImplementation(query => {
+    const media = Object.assign(new EventTarget(), {
+      matches: query.includes("prefers-reduced-motion: reduce") || (query.includes("max-width") && true),
+      media: query,
+    })
+    return media as MediaQueryList
+  })
   const view = await mountApp(`/sessions/${sessionId}`)
   const viewport = view.get<HTMLElement>("[data-mobile-viewport]").element
   Object.defineProperty(viewport, "clientWidth", { value: 390 })
+  for (const el of [viewport, ...viewport.querySelectorAll("*")]) {
+    ;(el as HTMLElement).setPointerCapture = vi.fn()
+  }
+  await flushPromises()
+  expect(viewport.classList.contains("zooming")).toBe(false)
   expect(view.find("[data-viewport-edge]").exists()).toBe(false)
   const active = () => view.findAll("[data-mobile-view]").find(pane => pane.attributes("aria-hidden") === "false")!.attributes("data-mobile-view")
-  async function swipe(selector: string, dx: number, dy = 0, end = "pointerup") {
-    const target = view.get<HTMLElement>(selector)
-    target.element.setPointerCapture = vi.fn()
-    const event = { pointerType: "touch", pointerId: 1, isPrimary: true, clientX: 200, clientY: 200 }
-    await target.trigger("pointerdown", event)
-    await target.trigger("pointermove", { ...event, clientX: 200 + dx, clientY: 200 + dy })
-    await target.trigger(end, { ...event, clientX: 200 + dx, clientY: 200 + dy })
+  async function swipe(dx: number, dy = 0, end: "pointerup" | "pointercancel" = "pointerup") {
+    // usePointerSwipe is bound to the viewport; dispatch real PointerEvents there.
+    const point = (type: string, x: number, y: number) => {
+      const event = new PointerEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        pointerType: "touch",
+        pointerId: 1,
+        isPrimary: true,
+        clientX: x,
+        clientY: y,
+        buttons: type === "pointerdown" || type === "pointermove" ? 1 : 0,
+      })
+      Object.defineProperty(event, "timeStamp", { value: performance.now() })
+      viewport.dispatchEvent(event)
+    }
+    point("pointerdown", 200, 200)
+    point("pointermove", 200 + dx, 200 + dy)
+    point(end, 200 + dx, 200 + dy)
     await flushPromises()
   }
-  await swipe('[data-mobile-view="chat"]', 120)
+  await swipe(120)
   expect(active()).toBe("chat")
-  await swipe('[data-mobile-view="chat"]', -10, 150)
+  await swipe(-10, 150)
   expect(active()).toBe("chat")
-  await swipe('[data-mobile-view="chat"]', -150, 0, "pointercancel")
+  await swipe(-150, 0, "pointercancel")
   expect(active()).toBe("chat")
-  await swipe('[data-mobile-view="chat"]', -150)
+  await swipe(-150)
   expect(active()).toBe("changes")
-  await swipe('[data-mobile-view="changes"]', -150)
+  await swipe(-150)
   expect(active()).toBe("desktops")
-  await swipe('[data-mobile-view="desktops"]', -150)
+  await swipe(-150)
   expect(active()).toBe("desktops")
-  await swipe('[data-mobile-view="desktops"]', 150)
+  await swipe(150)
   expect(active()).toBe("changes")
-  await swipe('[data-mobile-view="changes"]', 150)
+  await swipe(150)
   expect(active()).toBe("chat")
 
   const terminals = useTerminalsStore(pinia)
   terminals.sessions = [{ id: "shell-1", title: "Build shell", worktreeId: sessionWorktreeId, cwd: "/worktree", cols: 80, rows: 24, status: "running" }]
   await flushPromises()
-  await swipe('[data-mobile-view="chat"]', -150)
+  await swipe(-150)
   expect(active()).toBe("changes")
-  await swipe('[data-mobile-view="changes"]', -150, 0, "pointercancel")
+  await swipe(-150, 0, "pointercancel")
   expect(active()).toBe("changes")
   expect(view.find("[data-terminal]").exists()).toBe(false)
-  await swipe('[data-mobile-view="changes"]', -150)
+  await swipe(-150)
   expect(active()).toBe("desktops")
   expect(view.find("[data-terminal]").exists()).toBe(false)
-  await swipe('[data-mobile-view="desktops"]', -150)
+  await swipe(-150)
   expect(active()).toBe("terminal:shell-1")
   expect(view.find('[data-terminal][data-id="shell-1"]').exists()).toBe(true)
 })

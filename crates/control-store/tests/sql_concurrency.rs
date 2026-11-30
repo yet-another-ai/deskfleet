@@ -235,6 +235,8 @@ async fn subscription_waits_for_team_before_locking_profile() {
                     status: "active".into(),
                     paid_plan: Some("pro".into()),
                     paid_through: Some(now_ms() + 86_400_000),
+                    trial_end: None,
+                    trial_used_at: None,
                     period_anchor: now_ms(),
                     cancel_at_period_end: false,
                 },

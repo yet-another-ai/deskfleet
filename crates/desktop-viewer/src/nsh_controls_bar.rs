@@ -120,11 +120,15 @@ fn control_trigger(state: &ToolbarState, p: Palette) -> impl IntoElement {
     let mode = Mode::of(state);
     let title = label(locale, "panelControl");
     let current = label(locale, mode.label_key());
-    let accessible = if mode == Mode::Active {
+    let mut accessible = if mode == Mode::Active {
         title
     } else {
         format!("{title} · {current}")
     };
+    if let Some(error) = &state.ui.input_error {
+        accessible.push_str(" · ");
+        accessible.push_str(error);
+    }
     let color = if mode == Mode::Active {
         p.text
     } else {
@@ -136,6 +140,9 @@ fn control_trigger(state: &ToolbarState, p: Palette) -> impl IntoElement {
             .items_center()
             .gap(px(6.))
             .child(icon(mode.icon(state), color, 16.));
+    if state.ui.input_error.is_some() {
+        content = content.child(dot(p.warning));
+    }
     if !state.mobile {
         content = content
             .child(text(current).text_size(px(13.)).text_color(rgb(color)))

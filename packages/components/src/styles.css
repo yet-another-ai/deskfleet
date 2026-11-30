@@ -234,6 +234,13 @@ textarea {
   will-change: width, height, margin, translate, transform;
 }
 
+/* Keep input hover subtle without overriding focused or disabled borders. */
+@media (hover: hover) {
+  .ui-input:hover:not(:disabled, [data-disabled], :focus-visible, :focus-within) {
+    border-color: var(--ui-color-text-faint);
+  }
+}
+
 /* Switch thumb position is driven by the shared spring. */
 /* Radios: the checked ring tints and its dot springs in. */
 @media (hover: hover) { [role="radio"][data-state="unchecked"]:hover:not([data-disabled]) > .ui-radio { border-color: var(--ui-color-text-faint); } }
@@ -258,9 +265,8 @@ textarea {
   60%, to { opacity: 0; scale: 3; }
 }
 
-/* Meter widths use v-spring; CSS supplies the sheen and continuous busy sweep. */
+/* Meter widths use v-spring; CSS supplies the color transition and continuous busy sweep. */
 .ui-meter-fill {
-  background-image: linear-gradient(180deg, rgb(255 255 255 / 0.28), transparent 70%);
   transform-origin: left;
   transition: background-color var(--ui-duration-base) var(--ui-ease-out);
 }
@@ -421,8 +427,8 @@ textarea {
     ui-attention 1.6s var(--ui-ease-out) var(--ui-duration-slow) 2;
 }
 @keyframes ui-attention {
-  from { box-shadow: var(--ui-shadow-card), 0 0 0 0 color-mix(in srgb, var(--ui-color-warning) 40%, transparent); }
-  to { box-shadow: var(--ui-shadow-card), 0 0 0 10px transparent; }
+  from { box-shadow: 0 0 0 0 color-mix(in srgb, var(--ui-color-warning) 40%, transparent); }
+  to { box-shadow: 0 0 0 10px transparent; }
 }
 
 /* Ambient color behind hero content: two slow-drifting radial blooms. */
@@ -469,7 +475,6 @@ textarea {
 
 @media (prefers-reduced-motion: reduce) {
   .ui-shimmer-text, .ui-aurora::before, .ui-aurora::after, .ui-attention, .ui-status-live::after { animation: none !important; }
-  .ui-attention { box-shadow: var(--ui-shadow-card); }
   .ui-status-live::after { display: none; }
   /* Without the sweep, indeterminate progress reads as a dimmed full track. */
   .ui-meter-fill.ui-meter-indeterminate { width: 100% !important; opacity: 0.6; animation: none !important; }
@@ -606,15 +611,98 @@ span[style*="--shiki-light"] {
   display: block;
   color: var(--ui-color-focus);
 }
-:is(.ui-mermaid [data-mermaid-stage], .ui-preview [data-preview-stage]) svg {
+.ui-preview :is([data-mermaid-stage], [data-preview-stage]) svg {
   display: block;
   max-width: 100%;
   height: auto;
   margin: 0 auto;
 }
-:is([data-mermaid-located="true"], [data-preview-located="true"], [data-conversation-located="true"]) {
+:is([data-preview-located="true"], [data-conversation-located="true"]) {
   outline: 2px solid var(--ui-color-focus);
   outline-offset: 2px;
+}
+
+/*
+ * Sidebar multi-level sticky headers and scroll-safe locate offsets.
+ * Opaque headers sit at z-5/10/15; sibling scroll-state fades at z-2 feather scrolling
+ * rows (z-0) beneath the lowest stuck header without dimming other sticky headers.
+ */
+[data-sidebar-scroll-viewport] {
+  --sidebar-sticky-bleed: 0.5rem;
+  --sidebar-sticky-top-pad: 0.5rem;
+  --sidebar-machines-h: calc(1.75rem + var(--sidebar-sticky-top-pad));
+  --sidebar-machine-h: 2rem;
+  --sidebar-folder-h: 2rem;
+  --sidebar-sticky-offset: calc(var(--sidebar-machines-h) + var(--sidebar-machine-h) + var(--sidebar-folder-h));
+  scroll-padding-top: calc(var(--sidebar-sticky-offset) + 0.25rem);
+  scroll-padding-bottom: 0.75rem;
+}
+
+[data-sidebar-schedules-viewport] {
+  --sidebar-sticky-bleed: 0.5rem;
+  --sidebar-machines-h: 0px;
+  --sidebar-machine-h: 2rem;
+  scroll-padding-top: calc(var(--sidebar-machine-h) + 0.25rem);
+  scroll-padding-bottom: 0.75rem;
+}
+
+:is(.sidebar-pinned-section, .sidebar-super-agent-section, .sidebar-machines-section, .sidebar-machine-group, .sidebar-folder-group) {
+  overflow-anchor: none;
+}
+
+.sidebar-sticky-header {
+  position: sticky;
+  margin-inline: calc(var(--sidebar-sticky-bleed, 0px) * -1);
+  padding-inline: var(--sidebar-sticky-bleed, 0px);
+  background-color: var(--ui-color-sidebar);
+}
+.sidebar-sticky-section,
+.sidebar-sticky-machines {
+  top: 0;
+  z-index: 15;
+  padding-top: var(--sidebar-sticky-top-pad, 0px);
+  margin-top: calc(var(--sidebar-sticky-top-pad, 0px) * -1);
+}
+.sidebar-sticky-machine { top: var(--sidebar-machines-h, 0px); z-index: 10; }
+.sidebar-sticky-folder { top: calc(var(--sidebar-machines-h, 0px) + var(--sidebar-machine-h, 2rem)); z-index: 5; }
+
+.sidebar-sticky-fade {
+  position: sticky;
+  z-index: 2;
+  height: 1.25rem;
+  margin-inline: calc(var(--sidebar-sticky-bleed, 0px) * -1);
+  margin-bottom: -1.25rem;
+  pointer-events: none;
+  container-type: scroll-state;
+  container-name: sidebar-sticky-fade;
+}
+.sidebar-sticky-fade-pinned { top: calc(1.75rem + var(--sidebar-sticky-top-pad, 0px)); }
+.sidebar-sticky-fade-super-agent { top: calc(var(--sidebar-machine-h, 2rem) + var(--sidebar-sticky-top-pad, 0px)); }
+.sidebar-sticky-fade-machines { top: var(--sidebar-machines-h, 0px); }
+.sidebar-sticky-fade-machine { top: calc(var(--sidebar-machines-h, 0px) + var(--sidebar-machine-h, 2rem)); }
+.sidebar-sticky-fade-folder { top: calc(var(--sidebar-machines-h, 0px) + var(--sidebar-machine-h, 2rem) + var(--sidebar-folder-h, 2rem)); }
+.sidebar-sticky-fade::after {
+  content: "";
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(to bottom, var(--ui-color-sidebar), transparent);
+  opacity: 0;
+  transition: opacity var(--ui-duration-fast) var(--ui-ease-out);
+}
+@container sidebar-sticky-fade scroll-state(stuck: top) {
+  .sidebar-sticky-fade::after { opacity: 1; }
+}
+
+.sidebar-session-row { scroll-margin-top: calc(var(--sidebar-sticky-offset, 6.25rem) + 0.5rem); scroll-margin-bottom: 0.75rem; }
+.sidebar-machine-item { scroll-margin-top: calc(var(--sidebar-machines-h, 0px) + var(--sidebar-machine-h, 2rem) + 0.5rem); scroll-margin-bottom: 0.75rem; }
+.sidebar-pinned-row { scroll-margin-top: calc(1.75rem + var(--sidebar-sticky-top-pad, 0px) + 0.5rem); scroll-margin-bottom: 0.75rem; }
+.sidebar-super-agent-row { scroll-margin-top: calc(var(--sidebar-machine-h, 2rem) + var(--sidebar-sticky-top-pad, 0px) + 0.5rem); scroll-margin-bottom: 0.75rem; }
+
+[data-sidebar-located="true"] {
+  outline: 2px solid var(--ui-color-focus);
+  outline-offset: -2px;
+  border-radius: 0.5rem;
 }
 
 /*

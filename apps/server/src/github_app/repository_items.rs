@@ -1,9 +1,11 @@
-use super::repository::{RepositoryClient, upstream_error, valid_repository};
+use super::repository::{
+    RepositoryClient, classify_response_error, inaccessible, upstream_error, valid_repository,
+};
 use crate::{
     AppState, auth,
     error::{ApiError, Result},
 };
-use actix_web::{HttpRequest, HttpResponse, http::StatusCode, web};
+use actix_web::{HttpRequest, HttpResponse, web};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::num::NonZeroU64;
@@ -96,14 +98,6 @@ struct GraphQLResponse {
     errors: Vec<GraphQLError>,
 }
 
-fn inaccessible() -> ApiError {
-    ApiError::new(
-        StatusCode::FORBIDDEN,
-        "github_repository_inaccessible",
-        "GitHub denied access to this repository or resource",
-    )
-}
-
 pub(super) async fn list(
     req: HttpRequest,
     state: web::Data<AppState>,
@@ -124,12 +118,8 @@ pub(super) async fn list(
             },
         }))
         .await?;
-    match response.status() {
-        reqwest::StatusCode::OK => (),
-        reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::FORBIDDEN => {
-            return Err(inaccessible());
-        }
-        _ => return Err(upstream_error()),
+    if response.status() != reqwest::StatusCode::OK {
+        return Err(classify_response_error("repository_items", &response));
     }
     // GitHub also returns field-level authorization failures in successful HTTP responses.
     let response: GraphQLResponse = response.json().await.map_err(|_| upstream_error())?;

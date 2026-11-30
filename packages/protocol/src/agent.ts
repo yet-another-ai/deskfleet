@@ -11,6 +11,8 @@ export const AGENT_HISTORY_MAX_EVENTS = 1000
 
 export interface AgentActor {
   kind: "local_token" | "user" | "system"
+  /** A Session Agent or Super Agent acted through MCP using this principal's authority. */
+  via?: "mcp" | "super_agent_mcp"
   userId?: string
   sourceMachine?: { originId: string; id: string }
   deviceId?: string
@@ -57,6 +59,8 @@ export interface AgentSessionRecord {
   yoloActor?: AgentActor
   /** Whether this Session acts as a Team Super Agent with cross-workspace delegation. */
   superAgent?: boolean
+  /** Actor recorded with the creation command. Absent on older Sessions. */
+  createdBy?: AgentActor
   createdAt: string
   updatedAt: string
   capabilities?: { steering: boolean; resume: boolean; fork?: boolean; additionalDirectories?: boolean; promptCapabilities?: AgentPromptCapabilities }
@@ -106,6 +110,13 @@ export interface AgentInput {
   createdAt: string
   deliveredAt?: string
   error?: string
+}
+
+/** A steer on the wire may still join this turn or fall back to its own turn. */
+export function turnSteering(inputs: AgentInput[], turnId: string): "shared" | "pending" | undefined {
+  if (inputs.some(input => input.turnId === turnId && input.actualDelivery === "steer")) return "shared"
+  if (inputs.some(input => input.state === "dispatching" && input.requestedDelivery === "steer" && !input.turnId
+    && (!input.requestedTurnId || input.requestedTurnId === turnId))) return "pending"
 }
 
 export interface AgentTurn {
@@ -235,7 +246,7 @@ export interface AgentMethods {
   "_deskfleet/input/steer": { params: AgentMutation & { inputId: string; turnId: string }; result: AgentReceipt }
   "_deskfleet/input/withdraw": { params: AgentMutation & { inputId: string }; result: AgentReceipt }
   "_deskfleet/input/retry": { params: AgentMutation & { inputId: string }; result: AgentReceipt }
-  "_deskfleet/turn/cancel": { params: AgentMutation & { turnId: string }; result: AgentReceipt }
+  "_deskfleet/turn/cancel": { params: AgentMutation & { turnId: string; requireUnshared?: boolean }; result: AgentReceipt }
   "_deskfleet/permission/respond": { params: AgentMutation & { permissionId: string; optionId: string }; result: AgentPermission }
   "_deskfleet/elicitation/respond": { params: AgentMutation & { elicitationId: string; response: CreateElicitationResponse }; result: AgentElicitation }
   "_deskfleet/session/resume": { params: AgentMutation; result: AgentSnapshot }

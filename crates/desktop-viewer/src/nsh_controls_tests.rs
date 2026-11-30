@@ -67,6 +67,19 @@ fn controls_require_connected_acknowledged_unpaused_control() {
 }
 
 #[test]
+fn input_warning_is_visible_without_disabling_remote_control() {
+    let mut state = connected(false);
+    state.ui.input_error = Some("unsupported input".into());
+    assert!(state.controls_enabled());
+    let (mut core, mounted, actions) = mount(state);
+    press(&mut core, &mounted, "Control · unsupported input");
+    assert_eq!(
+        *actions.lock().unwrap(),
+        [ToolbarAction::TogglePanel(Panel::Control)]
+    );
+}
+
+#[test]
 fn mobile_and_desktop_roots_render_the_same_keyboard_and_keep_callbacks_local() {
     for mobile in [false, true] {
         let actions = Arc::new(Mutex::new(Vec::new()));

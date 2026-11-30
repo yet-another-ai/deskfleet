@@ -179,6 +179,17 @@ change. [Super Agent setup](../../apps/super-agent/README.md) describes
 runtime configuration and the API, and [billing](identity-billing.md#monthly-credits)
 defines the allowance.
 
+The Team conversation list includes active and archived Super Agent Sessions.
+For hosted conversations, the Team binding records the archive flag. Archive
+requests cancellation in Eve and preserves read access. Restore reopens the
+same conversation. Delete ends the Eve Session and tombstones its Team binding.
+The tombstone acknowledges repeated deletion by the owning Team and blocks
+transcript access and replay of create and message receipts. The meter can
+still settle previously accepted work. Eve retains its workflow data.
+For BYOA conversations the owning Machine executes archive, restore, and
+delete. The Team list reads archive state from that registration's synchronized
+Session summary and observes deletions from its inventory.
+
 ### Multiple API instances
 
 API instances share one PostgreSQL database and the same public service origin.
@@ -482,7 +493,7 @@ Administrators cannot remove or demote the owner; the owner must transfer
 ownership to an existing active, verified member before leaving. The former owner
 becomes an administrator. Members can enroll their own machines, configure Providers,
 create or delete Workspaces, and create, archive, restore, or delete Sessions.
-The archived Sessions page exposes deletion after a hold-to-confirm action.
+The archived Sessions page asks for [explicit confirmation before deletion](agent-sessions.md#archive-and-restore-in-the-backend-release).
 Per-Workspace sharing rules are not part of the initial role model. Server and
 daemon authorization still checks the requested action and Team rather than
 treating a connected peer as authority.
@@ -1020,11 +1031,12 @@ daemon consumers use that directory. Standalone headless daemons default to
 ignores that environment variable and does not import data from the headless
 directory.
 
-On Linux and Windows default profiles, the desktop host stores Session
+On macOS, Linux, and Windows default profiles, the desktop host stores Session
 attachments and default Session worktrees under
-`$XDG_DATA_HOME/deskfleet/daemon` (or `~/.local/share/deskfleet/daemon`) and
-`%LOCALAPPDATA%\deskfleet\daemon`. This layout keeps agent files outside
-configuration directories that terminal sandboxes block. Profiles started with
+`$XDG_DATA_HOME/deskfleet/daemon` (or `~/.local/share/deskfleet/daemon`) on
+macOS and Linux, and `%LOCALAPPDATA%\deskfleet\daemon` on Windows. This layout
+keeps agent files outside configuration directories that terminal sandboxes
+block and avoids spaces in default macOS worktree paths. Profiles started with
 `--user-data-dir` keep all files inside `<userData>/daemon`.
 
 Desktop first-run setup uses a welcome page: account sign-in, a choice to allow
@@ -1205,9 +1217,12 @@ from the OS installer package name:
 Web clients use the browser Notifications API for task completion and pending
 input alerts while the page is running. Web and Electron share the account-wide
 task monitor, including its history baseline and event deduplication. The Web
-account shell owns its monitor and live notifications across machine changes;
-leaving the page stops observation, and account changes dismiss existing alerts.
-Returning from the browser's page cache starts a fresh monitor.
+account shell owns its monitor and live notifications across machine changes.
+It observes Sessions only while browser permission is granted, the notification
+switch is on, and at least one alert type is enabled. Losing eligibility or
+leaving the page stops observation and dismisses live alerts. Re-enabling
+alerts or returning from the browser's page cache starts a fresh baseline
+when eligible. Account changes also dismiss existing alerts.
 
 Browser onboarding offers an explicit **Enable notifications** action before
 continuing into the account UI. Only that click, or the corresponding action in

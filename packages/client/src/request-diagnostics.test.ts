@@ -44,6 +44,7 @@ test.each([
   ["PUT", "/api/me/telemetry-consent?token=secret", "/api/me/telemetry-consent"],
   ["PUT", "/api/push/subscription", "/api/push/subscription"],
   ["DELETE", "/api/auth/sessions/private-session", "/api/auth/sessions/:sessionId"],
+  ["POST", "/api/auth/sessions/renew", "/api/auth/sessions/renew"],
   ["POST", "/api/auth/sessions/revoke-all", "/api/auth/sessions/revoke-all"],
   ["PATCH", "/api/auth/passkeys/private-passkey", "/api/auth/passkeys/:passkeyId"],
   ["PUT", "/api/admin/plan-quotas/pro", "/api/admin/plan-quotas/:plan"],

@@ -134,7 +134,7 @@ impl BillingService {
         {
             return Ok(None);
         }
-        let price_id = invoice["lines"]["data"]
+        let price_line = invoice["lines"]["data"]
             .as_array()
             .into_iter()
             .flatten()
@@ -143,11 +143,10 @@ impl BillingService {
             .filter_map(|line| {
                 let id = stripe_id(&line["pricing"]["price_details"]["price"])?;
                 self.config.plan_for_price(id)?;
-                Some((id, line["amount"].as_i64().unwrap_or(0)))
+                Some((id, line["amount"].as_i64().unwrap_or(0), line))
             })
-            .max_by_key(|(_, amount)| *amount)
-            .map(|(id, _)| id);
-        let Some(price_id) = price_id else {
+            .max_by_key(|(_, amount, _)| *amount);
+        let Some((price_id, _, matched_line)) = price_line else {
             return Ok(None);
         };
         let plan = self
@@ -173,12 +172,72 @@ impl BillingService {
         if invoice["currency"] != price["currency"] {
             return Ok(None);
         }
+        let trial_conversion = is_trial_conversion(
+            profile,
+            subscription,
+            subscription_id,
+            invoice,
+            matched_line,
+        );
         let actor = self
             .checkout_actor(store, &profile.team_id, subscription)
             .await?;
         Ok(invoice_fact(
-            invoice, invoice_id, actor, plan, interval, webhook,
+            invoice,
+            invoice_id,
+            actor,
+            plan,
+            interval,
+            webhook,
+            trial_conversion,
         ))
+    }
+
+    pub(super) async fn trial_will_end_analytics(
+        &self,
+        store: &ControlStore,
+        profile: &BillingProfile,
+        subscription: &Value,
+        webhook: &PaymentEvent,
+    ) -> Result<Option<BillingAnalyticsEvent>> {
+        if !self.analytics_enabled() {
+            return Ok(None);
+        }
+        let Some(subscription_id) = stripe_id(subscription) else {
+            return Ok(None);
+        };
+        if stripe_id(&subscription["customer"]) != profile.customer_id.as_deref()
+            || subscription["metadata"]["deskfleet_team_id"] != profile.team_id
+        {
+            return Ok(None);
+        }
+        let actor = self
+            .checkout_actor(store, &profile.team_id, subscription)
+            .await?;
+        let mut fact = event(
+            format!("trial_will_end:{subscription_id}"),
+            "billing_trial_will_end",
+            actor.clone(),
+            webhook.occurred_at.unwrap_or_else(now_ms),
+        );
+        fact.metadata.insert(
+            "attribution".into(),
+            if actor.is_some() {
+                "checkout_actor"
+            } else {
+                "team_only"
+            }
+            .into(),
+        );
+        if let Some(price_id) = subscription["items"]["data"]
+            .as_array()
+            .filter(|v| v.len() == 1)
+            .and_then(|v| stripe_id(&v[0]["price"]))
+            && let Some(plan) = self.config.plan_for_price(price_id)
+        {
+            fact.metadata.insert("plan".into(), plan.into());
+        }
+        Ok(Some(fact))
     }
 
     /// The outbox insert and subscription projection commit together. Comparing
@@ -198,6 +257,11 @@ impl BillingService {
             .await?;
         let same = profile.subscription_id.as_deref() == Some(&projection.subscription_id);
         let mut names = Vec::new();
+        if projection.status == "trialing"
+            && (!same || profile.subscription_status.as_deref() != Some("trialing"))
+        {
+            names.push("billing_trial_started");
+        }
         if projection.cancel_at_period_end && (!same || !profile.cancel_at_period_end) {
             names.push("billing_subscription_cancel_scheduled");
         } else if same
@@ -399,6 +463,35 @@ impl BillingService {
     }
 }
 
+fn is_trial_conversion(
+    profile: &BillingProfile,
+    subscription: &Value,
+    subscription_id: &str,
+    invoice: &Value,
+    matched_line: &Value,
+) -> bool {
+    if invoice["status"] != "paid"
+        || !invoice["amount_paid"].as_i64().is_some_and(|v| v > 0)
+        || subscription["status"] == "trialing"
+    {
+        return false;
+    }
+    let same_subscription = profile.subscription_id.as_deref() == Some(subscription_id);
+    let converting_from_trial = (same_subscription && profile.trial_end.is_some())
+        || (profile.subscription_id.is_none()
+            && invoice["billing_reason"].as_str() == Some("subscription_cycle"));
+    if !converting_from_trial {
+        return false;
+    }
+    match invoice["billing_reason"].as_str() {
+        Some("subscription_cycle") => subscription["trial_end"]
+            .as_i64()
+            .is_some_and(|end| matched_line["period"]["start"].as_i64() == Some(end)),
+        Some("subscription_update") => true,
+        _ => false,
+    }
+}
+
 fn invoice_fact(
     invoice: &Value,
     id: &str,
@@ -406,6 +499,7 @@ fn invoice_fact(
     plan: &str,
     interval: &str,
     webhook: Option<&PaymentEvent>,
+    trial_conversion: bool,
 ) -> Option<BillingAnalyticsEvent> {
     let failure = webhook.filter(|event| event.event_type == "invoice.payment_failed");
     let mut fact = if let Some(failure) = failure {
@@ -437,6 +531,10 @@ fn invoice_fact(
             seconds(&invoice["status_transitions"]["paid_at"])?,
         );
         fact.value = Some(amount);
+        if trial_conversion {
+            fact.metadata
+                .insert("trial_conversion".into(), "true".into());
+        }
         fact
     };
     let reason = match invoice["billing_reason"].as_str() {
@@ -490,7 +588,9 @@ fn major_currency_value(amount_minor: i64, currency: &str) -> f64 {
 
 fn is_ga_conversion_candidate(fact: &BillingAnalyticsEvent) -> bool {
     fact.name == "billing_invoice_paid"
-        && fact.metadata.get("billing_reason").map(String::as_str) == Some("subscription_create")
+        && fact.value.is_some_and(|amount| amount > 0)
+        && (fact.metadata.get("billing_reason").map(String::as_str) == Some("subscription_create")
+            || fact.metadata.get("trial_conversion").map(String::as_str) == Some("true"))
 }
 
 fn ga_conversion_body(

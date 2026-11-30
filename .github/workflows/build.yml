@@ -116,7 +116,7 @@ jobs:
         # Linux release binaries link against the build host's glibc. Keep these
         # two builds on the oldest supported Ubuntu LTS so the packages still
         # install on it; every other Linux job uses the newest Ubuntu image.
-        include: ${{ fromJSON(inputs.smoke_build && '[{"platform":"linux-x64","os":"ubuntu-24.04"}]' || '[{"platform":"linux-x64","os":"ubuntu-24.04"},{"platform":"linux-arm64","os":"ubuntu-24.04-arm"},{"platform":"macos-arm64","os":"macos-latest"},{"platform":"macos-x64","os":"macos-26-intel"},{"platform":"windows-x64","os":"windows-latest"}]') }}
+        include: ${{ fromJSON(inputs.smoke_build && '[{"platform":"linux-x64","os":"ubuntu-24.04"}]' || '[{"platform":"linux-x64","os":"ubuntu-24.04"},{"platform":"linux-arm64","os":"ubuntu-24.04-arm"},{"platform":"macos-arm64","os":"xcode-27"},{"platform":"macos-x64","os":"macos-26-intel"},{"platform":"windows-x64","os":"windows-latest"}]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -297,7 +297,7 @@ jobs:
 
       - name: Install Nix for the Super Agent image
         if: ${{ runner.os == 'Linux' && (inputs.production_release || inputs.run_super_agent) }}
-        uses: cachix/install-nix-action@bb0495a1086c46893eee56f32fd192dfe4a15bb9 # v32.0.0
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         with:
           github_access_token: ${{ github.event_name != 'pull_request' && github.token || '' }}
           extra_nix_config: |
@@ -527,10 +527,10 @@ jobs:
   ios:
     if: ${{ inputs.signed_ios || inputs.production_release || inputs.run_ios }}
     name: Build (ios-arm64)
-    runs-on: macos-26
+    runs-on: xcode-27
     environment: ${{ (inputs.production_release || inputs.signed_ios) && 'production' || '' }}
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       DESKFLEET_IOS_TARGETS: aarch64-apple-ios
     timeout-minutes: 45
     steps:

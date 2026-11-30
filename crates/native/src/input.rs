@@ -14,8 +14,11 @@ use tokio::sync::{mpsc, oneshot};
 type Result<T> = std::result::Result<T, InputError>;
 type Command = (InputEvent, oneshot::Sender<Result<()>>);
 
-enum Session {
-    Local(Box<InputSession>),
+#[cfg(test)]
+pub(crate) static INPUT_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+enum Session<B: deskfleet_input::Backend = deskfleet_input::OsBackend> {
+    Local(InputSession<B>),
     #[cfg(target_os = "linux")]
     Android(InputSession<crate::android_scrcpy::ScrcpyInput>),
     Bridge(InputSession<crate::screen_bridge::ScreenBridgeInput>),
@@ -59,9 +62,11 @@ impl Session {
                 _lease: lease,
             });
         }
-        Ok(Self::Local(Box::new(InputSession::new(display_id)?)))
+        Ok(Self::Local(InputSession::new(display_id)?))
     }
+}
 
+impl<B: deskfleet_input::Backend> Session<B> {
     fn handle(&mut self, event: InputEvent) -> Result<()> {
         match self {
             Self::Local(session) => session.handle(event),
@@ -183,6 +188,13 @@ impl InputWorker {
         display_id: u32,
         peer: Option<Arc<crate::rtc::Peer>>,
     ) -> Result<Self> {
+        Self::start_with(move || Session::open(display_id), peer).await
+    }
+
+    async fn start_with<B: deskfleet_input::Backend + 'static>(
+        open: impl FnOnce() -> Result<Session<B>> + Send + 'static,
+        peer: Option<Arc<crate::rtc::Peer>>,
+    ) -> Result<Self> {
         let (sender, mut receiver) = mpsc::channel::<Command>(32);
         let (ready, initialized) = oneshot::channel();
         let stopped = Arc::new(AtomicBool::new(false));
@@ -191,7 +203,7 @@ impl InputWorker {
         let thread = std::thread::Builder::new()
             .name("desktop-input".into())
             .spawn(move || {
-                let mut session = match Session::open(display_id) {
+                let mut session = match open() {
                     Ok(session) => session,
                     Err(error) => {
                         let _ = ready.send(Err(error));
@@ -236,12 +248,10 @@ impl InputWorker {
                     if stop.load(Ordering::Acquire) {
                         break;
                     }
-                    let result = session.handle(event);
-                    let failed = result.is_err();
-                    let _ = reply.send(result);
-                    if failed {
-                        break;
-                    }
+                    // The controller cleans up held input after a rejected event.
+                    // Report that event's failure without retiring the desktop's
+                    // input worker; the next supported event can still succeed.
+                    let _ = reply.send(session.handle(event));
                 }
                 session.release_all()
             })
@@ -294,3 +304,6 @@ impl Drop for InputWorker {
 fn closed() -> InputError {
     InputError::Platform("desktop input controller is closed".into())
 }
+
+#[cfg(test)]
+mod tests;

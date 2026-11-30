@@ -403,6 +403,37 @@ test("creating and joining Teams select them; signing out clears every selection
   expect(session.teamId.value).toBeUndefined()
 })
 
+test("deleting the selected Team opens the next one and clears its selection", async () => {
+  const fake = fakeCentral({ teams: [
+    { id: "one", name: "One", role: "owner" },
+    { id: "two", name: "Two", role: "admin" },
+  ] })
+  session = createAccountSession(fake.central)
+  await flushPromises()
+  await session.deleteTeam()
+  expect(fake.central.deleteTeam).toHaveBeenCalledExactlyOnceWith("one")
+  expect(session.teams.value.map(team => team.id)).toEqual(["two"])
+  expect(session.teamId.value).toBe("two")
+  expect(session.team.value?.name).toBe("Two")
+  expect(session.machineId.value).toBeUndefined()
+  expect(session.machines.value).toEqual([])
+})
+
+test("deleting the last Team opens onboarding and keeps a failed deletion selected", async () => {
+  const push = vi.spyOn(router, "push").mockResolvedValue(undefined)
+  const fake = fakeCentral()
+  session = createAccountSession(fake.central)
+  await flushPromises()
+  fake.central.deleteTeam.mockRejectedValueOnce(new Error("team still owns machine records"))
+  await expect(session.deleteTeam()).rejects.toThrow("team still owns machine records")
+  expect(session.teamId.value).toBe("team-1")
+  expect(push).not.toHaveBeenCalled()
+  await session.deleteTeam()
+  expect(session.teams.value).toEqual([])
+  expect(session.teamId.value).toBeUndefined()
+  expect(push).toHaveBeenCalledWith({ name: "new-session" })
+})
+
 test("a rejected invitation acceptance records failure without the code or server message", async () => {
   const fake = fakeCentral()
   fake.central.acceptInvite.mockRejectedValueOnce(new Error("Private invitation details"))
@@ -567,4 +598,57 @@ test("local enrollment completion keeps the selection made after changing Teams"
   await enrolling
   expect(session.machineId.value).toBe("other")
   expect(session.machine.value!.name).toBe("Other machine")
+})
+
+test("on iOS a single compatible computer opens even with an old host listed first", async () => {
+  const old = machineFixture("old", "team-1", "Mac")
+  const development = { ...machineFixture("dev", "team-1", "Mac"), capabilities: { superAgent: true } }
+  const f = fakeCentral({ machines: [old, development] })
+  session = createAccountSession(f.central, undefined, true)
+  await flushPromises()
+  expect(session.machineId.value).toBe("dev")
+  f.emit({ type: "presence", teamId: development.teamId, machineId: development.id, online: false })
+  expect(session.machineId.value).toBe("dev")
+})
+
+test("iOS asks which compatible computer to open and remembers an explicit selection per Team", async () => {
+  const computer = (id: string, teamId: string) => ({ ...machineFixture(id, teamId, "Mac"), capabilities: { superAgent: true } })
+  const f = fakeCentral({
+    teams: [{ id: "one", name: "One", role: "admin" }, { id: "two", name: "Two", role: "admin" }],
+    machines: [computer("one-a", "one"), computer("one-b", "one"), computer("two-a", "two"), computer("two-b", "two")],
+  })
+  localStorage.removeItem("deskfleet.workspace-agent.recent-machines")
+  session = createAccountSession(f.central, undefined, true)
+  await flushPromises()
+  expect(session.machineId.value).toBeUndefined()
+  session.selectMachine("one-b")
+  await session.selectTeam("two")
+  expect(session.machineId.value).toBeUndefined()
+  session.selectMachine("two-a")
+  await session.selectTeam("one")
+  expect(session.machineId.value).toBe("one-b")
+  await flushPromises()
+  session.dispose()
+  f.state.machines.find(machine => machine.id === "one-b")!.online = false
+  session = createAccountSession(f.central, undefined, true)
+  await flushPromises()
+  expect(session.machineId.value).toBe("one-b")
+  expect(session.machine.value?.online).toBe(false)
+  localStorage.removeItem("deskfleet.workspace-agent.recent-machines")
+})
+
+test.each([
+  ["/workspaces/17/agent?team=team-1&machine=b", "b"],
+  ["/sessions/17?team=team-1&superMachine=b&superFrom=17", "b"],
+  ["/workspaces/17/agent?team=stranger&machine=b", undefined],
+  ["/workspaces/17/agent?team=team-1&machine=removed", undefined],
+])("an iOS workspace or Worker link selects only its authorized registration: %s", async (path, expected) => {
+  const priorPath = router.currentRoute.value.fullPath
+  try {
+    await router.replace(path!)
+    const f = fakeCentral({ machines: ["a", "b"].map(id => ({ ...machineFixture(id, "team-1", "Mac"), capabilities: { superAgent: true } })) })
+    session = createAccountSession(f.central, undefined, true)
+    await flushPromises()
+    expect(session.machineId.value).toBe(expected)
+  } finally { await router.replace(priorPath) }
 })

@@ -3,7 +3,7 @@ import { Check, Minus } from "@lucide/vue"
 import { computed } from "vue"
 import { useI18n } from "vue-i18n"
 import { intlLocale, type AppLocale } from "@deskfleet/client/i18n"
-import type { BillingInterval, BillingPrice, PlanCatalogEntry, TeamBilling } from "@deskfleet/client/billing"
+import { formatBillingPrice, type BillingInterval, type PlanCatalogEntry, type TeamBilling } from "@deskfleet/client/billing"
 import { fileSize } from "../../services/file-format.ts"
 import UiButton from "../common/UiButton.vue"
 
@@ -27,14 +27,13 @@ const quotaFeatures = [
   { key: "superAgentTokens", label: "billing.comparison.monthlyCredits" },
 ] as const
 const features = computed(() => quotaFeatures.filter(feature => feature.key !== "superAgentTokens" || props.showSuperAgent))
+const trialDays = computed(() =>
+  props.offers && props.billing.trialEligible && (props.billing.trialDays ?? 0) > 0
+    ? props.billing.trialDays!
+    : 0,
+)
 function price(plan: string) {
   return props.billing.prices?.find(value => value.plan === plan && value.interval === props.interval)
-}
-function amount(value: BillingPrice) {
-  const formatter = new Intl.NumberFormat(intlLocale(locale.value as AppLocale), { style: "currency", currency: value.currency, currencyDisplay: "code" })
-  // Stripe keeps ISK and UGX in hundredths for backwards-compatible charge amounts.
-  const digits = ["isk", "ugx"].includes(value.currency.toLowerCase()) ? 2 : (formatter.resolvedOptions().maximumFractionDigits ?? 2)
-  return formatter.format(value.unitAmount / 10 ** digits)
 }
 function relay(bytes: number | null) {
   if (bytes === null) return t("team.unlimited")
@@ -52,10 +51,11 @@ function relay(bytes: number | null) {
           <h3 class="m-0 text-lg font-semibold">{{ t(`billing.plan.${entry.plan}`) }}</h3>
           <span v-if="billing.plan === entry.plan" class="ui-badge bg-ui-accent/10 text-ui-accent">{{ t("billing.comparison.current") }}</span>
         </div>
-        <div class="min-h-16">
-          <p v-if="price(entry.plan)" class="m-0 text-2xl font-semibold tabular-nums">{{ amount(price(entry.plan)!) }}<span class="ml-1 text-xs font-normal text-ui-text-muted">{{ t(`billing.comparison.per.${interval}`) }}</span></p>
+        <div :class="trialDays > 0 ? 'min-h-24' : 'min-h-16'">
+          <p v-if="price(entry.plan)" class="m-0 text-2xl font-semibold tabular-nums">{{ formatBillingPrice(price(entry.plan)!, intlLocale(locale as AppLocale)) }}<span class="ml-1 text-xs font-normal text-ui-text-muted">{{ t(`billing.comparison.per.${interval}`) }}</span></p>
           <p v-else class="m-0 text-sm font-medium">{{ t(entry.plan === 'free' ? 'billing.comparison.freePrice' : 'billing.comparison.priceUnavailable') }}</p>
           <p v-if="price(entry.plan)" class="m-0 mt-1 text-xs text-ui-text-muted">{{ t(`billing.offerInterval.${interval}`) }}</p>
+          <p v-if="trialDays > 0 && entry.plan !== 'free'" class="m-0 mt-1 text-xs font-medium text-ui-accent">{{ t("billing.trialBadge", { days: trialDays }) }}</p>
         </div>
       </div>
       <dl class="m-0 flex-1 border-t border-ui-border-strong px-5">
@@ -80,7 +80,7 @@ function relay(bytes: number | null) {
         </div>
       </dl>
       <div v-if="offers && entry.plan !== 'free'" class="p-5 pt-2">
-        <UiButton :variant="entry.plan === 'go' ? 'primary' : 'default'" class="w-full" :loading="pending === entry.plan" :disabled="!!pending" @click="emit('select', entry.plan)">{{ t("billing.upgradeTo", { plan: t(`billing.plan.${entry.plan}`) }) }}</UiButton>
+        <UiButton :variant="entry.plan === 'go' ? 'primary' : 'default'" class="w-full" :loading="pending === entry.plan" :disabled="!!pending" @click="emit('select', entry.plan)">{{ trialDays > 0 ? t("billing.startTrial", { days: trialDays }) : t("billing.upgradeTo", { plan: t(`billing.plan.${entry.plan}`) }) }}</UiButton>
       </div>
     </article>
   </div>

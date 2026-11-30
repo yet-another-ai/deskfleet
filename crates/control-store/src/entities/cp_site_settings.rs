@@ -13,6 +13,7 @@ pub struct Model {
     pub privacy_terms_url: String,
     pub telemetry_enabled: bool,
     pub captcha_enabled: bool,
+    pub subscription_trial_days: i32,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

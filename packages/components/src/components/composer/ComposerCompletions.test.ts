@@ -114,6 +114,29 @@ test("late results from a previous query cannot replace current suggestions", as
   expect(wrapper.get("[data-composer-completions]").text()).not.toContain("README.md")
 })
 
+test.each([
+  { draft: "日本語", afterEnter: "日本語", submits: 1 },
+  { draft: "/確認", afterEnter: "/確認する ", submits: 0 },
+])("IME confirmation after compositionend preserves the draft $draft", async ({ draft, afterEnter, submits }) => {
+  const configuration: AgentConfiguration = {
+    provider: { id: "test", name: "Test" }, models: null, modes: null, reasoningEfforts: null,
+    commands: [{ name: "確認する", description: "Confirm" }], skills: [],
+  }
+  const { wrapper, textarea, type } = fixture(configuration)
+  await type(draft)
+  await textarea.trigger("compositionstart")
+  await textarea.trigger("compositionend")
+  await flushPromises()
+
+  await textarea.trigger("keydown", { key: "Enter", keyCode: 229, isComposing: false })
+  expect(wrapper.emitted("submit")).toBeUndefined()
+  expect(wrapper.props("modelValue")).toBe(draft)
+
+  await textarea.trigger("keydown", { key: "Enter", keyCode: 13 })
+  expect(wrapper.props("modelValue")).toBe(afterEnter)
+  expect(wrapper.emitted("submit") ?? []).toHaveLength(submits)
+})
+
 test("Enter waits for pending reference suggestions instead of submitting a literal query", async () => {
   const { wrapper, textarea, type, search } = fixture()
   let finish!: (value: ComposerReferenceResult) => void
@@ -179,4 +202,16 @@ test("command and skill completion shares configuration discovery, limits slash 
   await type("Continue with the tests")
   await wrapper.get('button[aria-label="Steer now"]:has(.lucide-corner-down-right)').trigger("click")
   expect(wrapper.emitted("submit")?.at(-1)).toEqual(["steer"])
+})
+
+test("a Worker menu offers one DeskFleet entry even when the provider reports the same skill", async () => {
+  const { wrapper, textarea, type } = fixture({ provider: { id: "agy", name: "Antigravity" }, models: null, modes: null, reasoningEfforts: null,
+    supportsAdhdSkill: true, skills: [{ id: "native", name: "i-have-adhd", invocation: "/i-have-adhd", description: "provider copy" }] })
+  await type("$adhd")
+  expect(wrapper.findAll('[role="option"]')).toHaveLength(1)
+  expect(wrapper.get('[role="option"]').text()).not.toContain("provider copy")
+  await textarea.trigger("keydown", { key: "Tab" })
+  await flushPromises()
+  expect(textarea.element.value).toBe("$i-have-adhd ")
+  expect(wrapper.find("[data-composer-mentions]").exists()).toBe(false)
 })

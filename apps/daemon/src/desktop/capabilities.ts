@@ -37,7 +37,7 @@ export async function desktopCapabilities(
       }
       return {
         ...display,
-        codecs: codecs.filter((codec): codec is VideoCodec => codec === "h264" || codec === "h265" || codec === "av1"),
+        codecs: codecs.filter((codec): codec is VideoCodec => codec === "h264" || codec === "h265" || codec === "av1" || codec === "pyrowave"),
       }
     })),
     audio: await audio,
