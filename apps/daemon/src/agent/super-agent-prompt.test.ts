@@ -116,18 +116,24 @@ test("ordinary Sessions with built-in DeskFleet MCP receive delegation guidance,
   const standard = new SystemPromptProvider(false)
   const { service: stdService, workDir: stdDir, actor: localActor } = await setup(t, standard, true)
 
-  // Local non-user session has no built-in deskfleet MCP server, so no MCP delegation prompt is sent.
+  // Local non-user session has no built-in deskfleet MCP server, so it gets Markdown link guidance only.
   await stdService.handle("_deskfleet/session/create", {
     operationId: randomUUID(), provider: "codex", context: "directory", cwd: stdDir,
   }, localActor)
-  assert.equal(standard.opened[0]?.systemPrompt, undefined)
+  const localPromptText = standard.opened[0]?.systemPrompt?.content[0]?.type === "text" ? standard.opened[0].systemPrompt.content[0].text : ""
+  assert.equal(standard.opened[0]?.systemPrompt?.mode, "append")
+  assert.match(localPromptText, /CommonMark/)
+  assert.match(localPromptText, /%20/)
+  assert.doesNotMatch(localPromptText, /deskfleet_session_create/)
+  assert.doesNotMatch(localPromptText, /Super Agent coordinator/)
 
-  // Authenticated user session receives DeskFleet MCP task-orchestration guidance on newSession, resume, and forkSession.
+  // Authenticated user session receives both Markdown link and DeskFleet MCP task-orchestration guidance on newSession, resume, and forkSession.
   const delegated = await stdService.handle("_deskfleet/session/create", {
     operationId: randomUUID(), provider: "codex", context: "directory", cwd: stdDir,
   }, userActor) as AgentSnapshot
   const promptText = standard.opened[1]?.systemPrompt?.content[0]?.type === "text" ? standard.opened[1].systemPrompt.content[0].text : ""
   assert.equal(standard.opened[1]?.systemPrompt?.mode, "append")
+  assert.match(promptText, /CommonMark/)
   assert.match(promptText, /deskfleet_session_create/)
   assert.match(promptText, /deskfleet_provider_configuration/)
   assert.match(promptText, /task orchestration/i)
@@ -140,6 +146,7 @@ test("ordinary Sessions with built-in DeskFleet MCP receive delegation guidance,
   }, userActor) as AgentSnapshot
   assert.equal(antigravity.opened[0]?.systemPrompt, undefined)
   const openedAppend = (antigravity.opened[0]?._meta as { antigravity?: { systemPrompt?: { append?: string } } } | undefined)?.antigravity?.systemPrompt?.append ?? ""
+  assert.match(openedAppend, /CommonMark/)
   assert.match(openedAppend, /deskfleet_session_create/)
   assert.match(openedAppend, /deskfleet_provider_configuration/)
   assert.match(openedAppend, /task orchestration/i)
