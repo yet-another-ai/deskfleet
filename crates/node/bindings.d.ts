@@ -149,6 +149,9 @@ export declare function createSpeech(sessionId: string, locale: string): Promise
 
 export declare function createTerminal(config: TerminalConfig): Promise<NativeTerminal>
 
+/** Probe whether the active `self` desktop backend carries system audio. */
+export declare function desktopAudioSupported(): Promise<boolean>
+
 export interface DesktopConfig {
   displayId: number
   /** Enable mouse and keyboard input for this display after authorization. */

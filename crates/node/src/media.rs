@@ -29,6 +29,12 @@ pub struct DisplayInfo {
     pub refresh_rate_hz: f64,
 }
 
+/// Probe whether the active `self` desktop backend carries system audio.
+#[napi]
+pub async fn desktop_audio_supported() -> bool {
+    media::audio_supported().await
+}
+
 /// Probe the selected display's encoders on a worker thread.
 #[napi]
 pub async fn supported_video_codecs(display_id: u32) -> Result<Vec<String>> {

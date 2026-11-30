@@ -15,9 +15,10 @@ type Result<T> = std::result::Result<T, InputError>;
 type Command = (InputEvent, oneshot::Sender<Result<()>>);
 
 enum Session {
-    Local(InputSession),
+    Local(Box<InputSession>),
     #[cfg(target_os = "linux")]
     Android(InputSession<crate::android_scrcpy::ScrcpyInput>),
+    Bridge(InputSession<crate::screen_bridge::ScreenBridgeInput>),
     #[cfg(windows)]
     Service {
         client: crate::windows_desktop::Client,
@@ -33,6 +34,20 @@ impl Session {
                 crate::android_scrcpy::ScrcpyInput::open(display_id)
             })?));
         }
+        if crate::screen_bridge::has_self_bridge_candidate() {
+            let mut opened = None;
+            let session = InputSession::with_backend(|| {
+                opened = crate::screen_bridge::ScreenBridgeInput::open_self(display_id)?;
+                opened
+                    .take()
+                    .ok_or(InputError::Unsupported("no self screen bridge"))
+            });
+            match session {
+                Ok(session) => return Ok(Self::Bridge(session)),
+                Err(InputError::Unsupported("no self screen bridge")) => {}
+                Err(error) => return Err(error),
+            }
+        }
         #[cfg(windows)]
         if let Some(mut client) =
             crate::windows_desktop::Client::connect().map_err(service_error)?
@@ -44,7 +59,7 @@ impl Session {
                 _lease: lease,
             });
         }
-        Ok(Self::Local(InputSession::new(display_id)?))
+        Ok(Self::Local(Box::new(InputSession::new(display_id)?)))
     }
 
     fn handle(&mut self, event: InputEvent) -> Result<()> {
@@ -52,6 +67,7 @@ impl Session {
             Self::Local(session) => session.handle(event),
             #[cfg(target_os = "linux")]
             Self::Android(session) => session.handle(event),
+            Self::Bridge(session) => session.handle(event),
             #[cfg(windows)]
             Self::Service { client, .. } => {
                 if matches!(event, InputEvent::SecureAttention) {
@@ -78,6 +94,10 @@ impl Session {
                 session.refresh_desktop()?;
                 session.poll_clipboard()
             }
+            Self::Bridge(session) => {
+                session.refresh_desktop()?;
+                session.poll_clipboard()
+            }
             #[cfg(windows)]
             Self::Service { client, .. } => client.refresh_input().map_err(service_error),
         }
@@ -88,6 +108,7 @@ impl Session {
             Self::Local(session) => session.release_all(),
             #[cfg(target_os = "linux")]
             Self::Android(session) => session.release_all(),
+            Self::Bridge(session) => session.release_all(),
             #[cfg(windows)]
             Self::Service { client, .. } => client.stop().map_err(service_error),
         }
@@ -106,6 +127,12 @@ fn service_error(error: crate::media::MediaError) -> InputError {
 /// # Errors
 /// Returns an error if the permission worker fails.
 pub async fn check_accessibility_access() -> Result<Option<bool>> {
+    if let Some(access) = crate::screen_bridge::check_access()
+        .await
+        .map_err(InputError::Platform)?
+    {
+        return Ok(Some(access.control));
+    }
     tokio::task::spawn_blocking(deskfleet_input::check_accessibility_access)
         .await
         .map_err(|error| InputError::Platform(error.to_string()))
@@ -119,6 +146,12 @@ pub async fn check_accessibility_access() -> Result<Option<bool>> {
 /// # Errors
 /// Returns an error if the permission worker or System Settings fails.
 pub async fn request_accessibility_access() -> Result<Option<bool>> {
+    if let Some(access) = crate::screen_bridge::check_access()
+        .await
+        .map_err(InputError::Platform)?
+    {
+        return Ok(Some(access.control));
+    }
     tokio::task::spawn_blocking(|| {
         let granted = deskfleet_input::request_accessibility_access();
         #[cfg(target_os = "macos")]

@@ -465,6 +465,44 @@ through `com.genymobile.scrcpy.Server` in UID 2000 instead of Wayland or X11
 `DESKFLEET_ANDROID_SHELL` (e.g. `rish -c` or `su -c`) over an abstract Unix
 socket; `DESKFLEET_ANDROID_SCRCPY_VERSION` overrides the server version string.
 
+### External TCP screen bridge
+
+On Linux, macOS, and Windows, a TCP screen and input bridge can be enabled via
+environment variables (`DESKFLEET_SCREEN_BRIDGE_ADDR`, optional
+`DESKFLEET_SCREEN_BRIDGE_TOKEN`, and optional `DESKFLEET_SCREEN_BRIDGE_SCOPE`).
+Each bridge self-describes its `scope` over `INFO`:
+
+- `scope: "self"` (default) represents the machine running the daemon (for
+  example, a mobile host VM). When active, it serves display/codec discovery,
+  Annex-B video streaming, input injection, and plain-text clipboard sync
+  instead of local OS capture, bypasses local OS capture/accessibility prompts,
+  and reports `audio: false` (`linuxDesktopBackend` stays `null`;
+  `DESKFLEET_ANDROID_SCRCPY_SERVER` takes precedence on Linux when both are
+  set).
+- `scope: "external"` declares that the signal belongs to an external target
+  device rather than the daemon host itself (for example, an HDMI + USB HID KVM
+  input). It never replaces the host's local `self` desktop.
+
+Each TCP connection authenticates with `AUTH <token>\n` → `OK\n`, then sends
+one mode command:
+
+- `INFO\n` → one JSON line `{available, scope?, control, name?, width?,
+  height?, fps?, codecs, displays?}` where `codecs` accepts `"h264"`, `"h265"`,
+  and `"av1"`. Multi-display hosts supply `displays: [{id, name?, width,
+  height, fps}]`; single-display hosts may omit `displays` and supply top-level
+  `width`, `height`, `fps`, and optional `name` for `id = 0`.
+- `VIDEO <codec> <fps> <bitrate_bps> <max_width> <max_height> [display_id]\n`
+  (`display_id` omitted when `0`) → `OK ...\n`, followed by 14-byte big-endian
+  frames (`kind: u8`, `flags: u8`, `pts_ns: u64`, `len: u32` ≤ 16 MiB,
+  `payload`) where `kind = 0` is keepalive and `kind = 1` is Annex-B video
+  (`flags & 1` marks keyframes). The daemon sends `[1]` for keyframe requests
+  and `[2, bitrate_bps: u32 BE]` for adaptive bitrate updates.
+- `INPUT [display_id]\n` (`display_id` omitted when `0`) → `OK\n`, followed by
+  newline-delimited JSON in both directions: daemon-to-host `move` (`x`, `y`
+  normalized `[0, 1]`), `btn` (`b`, `p`), `wheel` (`dx`, `dy`), `key` (`c` DOM
+  `KeyboardEvent.code`, `p`, `r`), and `clip` (`s`); host-to-daemon `clip`
+  (`s`).
+
 ### Permission status and stream lifecycle
 
 The authenticated `hello` response includes `fullDiskAccessPermission`,
@@ -1118,7 +1156,8 @@ automatic sharing while input is enabled. Target clipboard integration uses Win3
 `CF_UNICODETEXT` on the bound input desktop (including across the Windows
 desktop service worker pipe on `RefreshInput`), macOS `NSPasteboard`, Wayland
 `org.freedesktop.portal.Clipboard`, X11 `CLIPBOARD` selection ownership and
-`XFIXES` notifications, and Android `scrcpy-server` control/device messages.
+`XFIXES` notifications, Android `scrcpy-server` control/device messages, and
+external TCP screen bridge `clip` messages.
 Mobile system keyboards commit text after IME composition through ordered
 `clipboard` and paste-key events (Command+V on macOS targets, Control+V elsewhere).
 The **Terminal paste** option uses Control+Shift+V for terminal applications on

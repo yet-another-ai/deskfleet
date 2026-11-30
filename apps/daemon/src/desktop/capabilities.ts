@@ -1,4 +1,4 @@
-import { captureDisplays, desktopSupported, secureAttentionSupported, supportedVideoCodecs } from "@deskfleet/native"
+import { captureDisplays, desktopAudioSupported, desktopSupported, secureAttentionSupported, supportedVideoCodecs } from "@deskfleet/native"
 import type { DesktopCapabilities, VideoCodec } from "@deskfleet/protocol/control"
 
 /** Graphical capability discovery must not prevent headless machine access. */
@@ -8,13 +8,24 @@ export async function supportsDesktop(probe: () => Promise<boolean> = desktopSup
 }
 
 export async function desktopCapabilities(
-  native = { captureDisplays, supportedVideoCodecs, secureAttentionSupported },
+  native: {
+    captureDisplays: typeof captureDisplays
+    supportedVideoCodecs: typeof supportedVideoCodecs
+    secureAttentionSupported: typeof secureAttentionSupported
+    desktopAudioSupported?: typeof desktopAudioSupported
+  } = { captureDisplays, supportedVideoCodecs, secureAttentionSupported, desktopAudioSupported },
 ): Promise<DesktopCapabilities> {
   const displays = await native.captureDisplays()
   const secureAttention = native.secureAttentionSupported().catch(error => {
     console.error("Secure attention capability probe failed", error)
     return false
   })
+  const audio = native.desktopAudioSupported
+    ? native.desktopAudioSupported().catch(error => {
+      console.error("Desktop audio capability probe failed", error)
+      return false
+    })
+    : Promise.resolve(process.platform === "darwin")
   return {
     displays: await Promise.all(displays.map(async display => {
       let codecs: string[]
@@ -29,7 +40,7 @@ export async function desktopCapabilities(
         codecs: codecs.filter((codec): codec is VideoCodec => codec === "h264" || codec === "h265" || codec === "av1"),
       }
     })),
-    audio: process.platform === "darwin",
+    audio: await audio,
     secureAttention: await secureAttention,
   }
 }
