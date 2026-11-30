@@ -1077,6 +1077,50 @@ async fn free_trial_lifecycle_usage_conversion_and_single_trial_eligibility() {
             && e["metadata"]["trial_conversion"] == "true"
     }));
 
+    // A later subscription_cycle invoice with period.start == trial_end must not
+    // record a second trial_conversion once profile.trial_end has already cleared.
+    {
+        let mut state = provider_state.lock().unwrap();
+        let customer = state.customer.clone();
+        let subscription = state.subscription.as_mut().unwrap();
+        subscription["latest_invoice"] = json!({
+            "id": format!("in_{}_post_conversion_cycle", team.id),
+            "parent": {"type": "subscription_details", "subscription_details": {"subscription": sub}},
+            "customer": customer,
+            "status": "paid",
+            "currency": "usd",
+            "billing_reason": "subscription_cycle",
+            "amount_due": 500,
+            "amount_paid": 500,
+            "status_transitions": {"paid_at": first_paid_start + 1},
+            "lines": {"data": [{
+                "pricing": {"type": "price_details", "price_details": {"price": "price_go"}},
+                "period": {"start": first_paid_start, "end": first_paid_end},
+                "amount": 500
+            }]}
+        });
+    }
+    service.reconcile_team(&store, &team.id).await.unwrap();
+    let events_after_cycle: Vec<Value> = store
+        .database()
+        .query_all_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "SELECT event FROM cp_billing_analytics WHERE team_id=$1",
+            vec![team.id.parse::<i64>().unwrap().into()],
+        ))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.try_get("", "event").unwrap())
+        .collect();
+    assert_eq!(
+        events_after_cycle
+            .iter()
+            .filter(|e| e["metadata"]["trial_conversion"] == "true")
+            .count(),
+        1
+    );
+
     // After cancellation and expiry, a new checkout on this Team receives no trial.
     {
         let mut state = provider_state.lock().unwrap();

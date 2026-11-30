@@ -308,3 +308,69 @@ fn ga_conversion_body_formats_first_subscription_paid_invoice_with_attribution()
     );
     assert_eq!(conversion["events"][0]["params"]["value"], 45.0);
 }
+
+#[test]
+fn trial_conversion_fires_once_and_never_double_counts_update_then_cycle() {
+    let mut profile = BillingProfile {
+        team_id: "7".into(),
+        customer_id: Some("cus_1".into()),
+        subscription_id: Some("sub_1".into()),
+        plan: Some("go".into()),
+        subscription_status: Some("trialing".into()),
+        paid_through: Some(2_000_000),
+        trial_end: Some(2_000_000),
+        trial_used_at: Some(1_000_000),
+        period_anchor: 1_000_000,
+        cancel_at_period_end: false,
+        enterprise: false,
+        grant_plan: None,
+        grant_expires_at: None,
+    };
+    let mut subscription = json!({
+        "id": "sub_1",
+        "status": "trialing",
+        "trial_end": 2000,
+    });
+    let update_invoice = json!({
+        "status": "paid",
+        "amount_paid": 1500,
+        "billing_reason": "subscription_update",
+    });
+    let cycle_invoice = json!({
+        "status": "paid",
+        "amount_paid": 1500,
+        "billing_reason": "subscription_cycle",
+    });
+    let cycle_line = json!({"period": {"start": 2000, "end": 5000}});
+
+    // While still trialing, an update invoice does not clear trial_end or count as conversion.
+    assert!(!is_trial_conversion(
+        &profile,
+        &subscription,
+        "sub_1",
+        &update_invoice,
+        &cycle_line
+    ));
+
+    // When a paid update ends the trial, it counts as the single trial conversion.
+    subscription["status"] = json!("active");
+    assert!(is_trial_conversion(
+        &profile,
+        &subscription,
+        "sub_1",
+        &update_invoice,
+        &cycle_line
+    ));
+
+    // Once apply_subscription clears profile.trial_end, a subsequent cycle invoice
+    // whose period.start matches subscription.trial_end cannot fire a second conversion.
+    profile.trial_end = None;
+    profile.subscription_status = Some("active".into());
+    assert!(!is_trial_conversion(
+        &profile,
+        &subscription,
+        "sub_1",
+        &cycle_invoice,
+        &cycle_line
+    ));
+}

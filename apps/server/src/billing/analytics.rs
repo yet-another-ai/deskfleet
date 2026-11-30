@@ -172,18 +172,13 @@ impl BillingService {
         if invoice["currency"] != price["currency"] {
             return Ok(None);
         }
-        let trial_conversion = invoice["status"] == "paid"
-            && invoice["amount_paid"].as_i64().is_some_and(|v| v > 0)
-            && match invoice["billing_reason"].as_str() {
-                Some("subscription_cycle") => subscription["trial_end"]
-                    .as_i64()
-                    .is_some_and(|end| matched_line["period"]["start"].as_i64() == Some(end)),
-                Some("subscription_update") => {
-                    profile.subscription_id.as_deref() == Some(subscription_id)
-                        && profile.trial_end.is_some()
-                }
-                _ => false,
-            };
+        let trial_conversion = is_trial_conversion(
+            profile,
+            subscription,
+            subscription_id,
+            invoice,
+            matched_line,
+        );
         let actor = self
             .checkout_actor(store, &profile.team_id, subscription)
             .await?;
@@ -465,6 +460,35 @@ impl BillingService {
             .send()
             .await;
         response.is_ok_and(|res| res.status().is_success())
+    }
+}
+
+fn is_trial_conversion(
+    profile: &BillingProfile,
+    subscription: &Value,
+    subscription_id: &str,
+    invoice: &Value,
+    matched_line: &Value,
+) -> bool {
+    if invoice["status"] != "paid"
+        || !invoice["amount_paid"].as_i64().is_some_and(|v| v > 0)
+        || subscription["status"] == "trialing"
+    {
+        return false;
+    }
+    let same_subscription = profile.subscription_id.as_deref() == Some(subscription_id);
+    let converting_from_trial = (same_subscription && profile.trial_end.is_some())
+        || (profile.subscription_id.is_none()
+            && invoice["billing_reason"].as_str() == Some("subscription_cycle"));
+    if !converting_from_trial {
+        return false;
+    }
+    match invoice["billing_reason"].as_str() {
+        Some("subscription_cycle") => subscription["trial_end"]
+            .as_i64()
+            .is_some_and(|end| matched_line["period"]["start"].as_i64() == Some(end)),
+        Some("subscription_update") => true,
+        _ => false,
     }
 }
 
