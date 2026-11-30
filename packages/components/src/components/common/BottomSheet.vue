@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { DrawerRoot } from "reka-ui"
 import { shallowRef, watch } from "vue"
 import BottomSheetPanel from "./BottomSheetPanel.vue"
 
@@ -15,7 +14,7 @@ watch(() => props.open, open => {
 </script>
 
 <template>
-  <DrawerRoot :open="open" swipe-direction="down" @update:open="!$event && emit('close')">
-    <BottomSheetPanel :title="title" :background="background" :opener="opener"><slot /></BottomSheetPanel>
-  </DrawerRoot>
+  <BottomSheetPanel :open="open" :title="title" :background="background" :opener="opener" @close="emit('close')">
+    <slot />
+  </BottomSheetPanel>
 </template>

@@ -1,101 +1,134 @@
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils"
-import { nextTick } from "vue"
+import { nextTick, ref } from "vue"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { i18n } from "../../i18n/index.ts"
 import BottomSheet from "./BottomSheet.vue"
 
+interface FakeAnim {
+  keyframes: PropertyIndexedKeyframes
+  options: KeyframeAnimationOptions
+  onfinish: (() => void) | null
+  cancel: ReturnType<typeof vi.fn>
+}
+
 let wrapper: VueWrapper
-let frames: Map<number, FrameRequestCallback>
-let frameId = 0
+let created: FakeAnim[]
+
 beforeEach(() => {
-  vi.useFakeTimers({ toFake: ["performance"] })
-  frames = new Map()
-  vi.spyOn(window, "requestAnimationFrame").mockImplementation(callback => { frames.set(++frameId, callback); return frameId })
-  vi.spyOn(window, "cancelAnimationFrame").mockImplementation(id => { frames.delete(id) })
+  vi.useFakeTimers()
+  created = []
+  vi.spyOn(HTMLElement.prototype, "animate").mockImplementation((keyframes, options) => {
+    const anim: FakeAnim = {
+      keyframes: (keyframes && !Array.isArray(keyframes) ? keyframes : {}) as PropertyIndexedKeyframes,
+      options: (typeof options === "object" && options ? options : {}) as KeyframeAnimationOptions,
+      onfinish: null,
+      cancel: vi.fn(),
+    }
+    created.push(anim)
+    return anim as unknown as Animation
+  })
   wrapper = mount(BottomSheet, { props: { open: false, title: "Workspaces" }, attachTo: document.body, global: { plugins: [i18n] } })
 })
 afterEach(() => { wrapper.unmount(); vi.restoreAllMocks(); vi.useRealTimers() })
-async function tick(duration: number) {
-  for (let elapsed = 0; elapsed < duration; elapsed += 16) {
-    vi.advanceTimersByTime(16)
-    const callbacks = [...frames.values()]
-    frames.clear()
-    for (const callback of callbacks) callback(performance.now())
-    await nextTick()
+
+const panel = () => document.querySelector<HTMLElement>(".bottom-sheet")
+const scroller = () => document.querySelector<HTMLElement>("[data-bottom-sheet-scroller]")
+const stage = () => document.querySelector<HTMLElement>(".bottom-sheet-stage")
+const overlay = () => document.querySelector<HTMLElement>(".bottom-sheet-overlay")
+
+function stubScrollerGeometry(clientHeight = 844, sheetHeight = 742) {
+  const calls: Array<ScrollToOptions> = []
+  const scrollToSpy = vi.spyOn(HTMLElement.prototype, "scrollTo").mockImplementation(function (this: HTMLElement, options?: ScrollToOptions | number) {
+    if (typeof options === "object" && options) calls.push(options)
+  })
+  const origClient = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight")
+  const origScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight")
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get() { return this.hasAttribute?.("data-bottom-sheet-scroller") ? clientHeight : 0 } })
+  Object.defineProperty(HTMLElement.prototype, "scrollHeight", { configurable: true, get() { return this.hasAttribute?.("data-bottom-sheet-scroller") ? clientHeight + sheetHeight : 0 } })
+  return {
+    calls,
+    maxScroll: sheetHeight,
+    restore() {
+      scrollToSpy.mockRestore()
+      if (origClient) Object.defineProperty(HTMLElement.prototype, "clientHeight", origClient)
+      if (origScroll) Object.defineProperty(HTMLElement.prototype, "scrollHeight", origScroll)
+    },
   }
 }
-function panel() { return document.querySelector<HTMLElement>(".bottom-sheet") }
 
-test("the first opening moves from closed and a reversal retains the same live panel until rest", async () => {
-  await wrapper.setProps({ open: true })
-  await flushPromises()
-  const element = panel()!
-  expect(element.style.transform).toContain("calc(1 *")
-  await tick(96)
-  const before = element.style.transform
-  expect(before).not.toContain("calc(1 *")
-  await wrapper.setProps({ open: false })
-  expect(panel()).toBe(element)
-  expect(element.style.transform).toBe(before)
-  await tick(48)
-  const closing = element.style.transform
-  await wrapper.setProps({ open: true })
-  expect(panel()).toBe(element)
-  expect(element.style.transform).toBe(closing)
-  await tick(1600)
-  expect(element.style.transform).toContain("calc(0 *")
-  await wrapper.setProps({ open: false })
-  expect(panel()).toBe(element)
-  await tick(1600)
-  expect(panel()).toBeNull()
+test("opens via animejs WAAPI spring with overshoot, hands off to scroll-snap, and retains live panel on reversal", async () => {
+  const geo = stubScrollerGeometry()
+  try {
+    await wrapper.setProps({ open: true })
+    await flushPromises()
+    const liveScroller = scroller()!
+    const liveStage = stage()!
+    const liveOverlay = overlay()!
+
+    expect(liveScroller.scrollTop).toBe(geo.maxScroll)
+    expect(created).toHaveLength(1)
+    expect(created[0]!.keyframes.transform).toEqual([`translate3d(0px, ${geo.maxScroll}px, 0)`, "translate3d(0px, 0px, 0)"])
+    const easing = String(created[0]!.options.easing)
+    expect(easing).toMatch(/^linear\(/u)
+    // Spring overshoot curve exceeds 1.0 before settling at 1.
+    expect(easing.slice(7, -1).split(",").map(Number).some(v => v > 1)).toBe(true)
+
+    created[0]!.onfinish?.()
+    expect(liveStage.style.transform).toBe("")
+    expect(liveOverlay.style.backdropFilter).toBe("blur(3.00px)")
+
+    const livePanel = panel()!
+    await wrapper.setProps({ open: false })
+    await flushPromises()
+    expect(geo.calls.at(-1)).toEqual({ top: 0, behavior: "smooth" })
+
+    liveScroller.scrollTop = 200
+    liveScroller.dispatchEvent(new Event("scroll"))
+    expect(Number(liveOverlay.style.opacity)).toBeCloseTo(200 / geo.maxScroll, 2)
+
+    await wrapper.setProps({ open: true })
+    await flushPromises()
+    expect(panel()).toBe(livePanel)
+    expect(geo.calls.at(-1)).toEqual({ top: geo.maxScroll, behavior: "smooth" })
+
+    await wrapper.setProps({ open: false })
+    await flushPromises()
+    liveScroller.scrollTop = 0
+    liveScroller.dispatchEvent(new Event("scrollend"))
+    await nextTick()
+    expect(panel()).toBeNull()
+  } finally {
+    geo.restore()
+  }
 })
 
-async function pointer(element: HTMLElement, type: string, y: number) {
-  const event = new PointerEvent(type, {
-    bubbles: true, pointerType: "mouse", pointerId: 1, isPrimary: true,
-    button: 0, buttons: type === "pointerup" ? 0 : 1, clientX: 100, clientY: y,
-  })
-  Object.defineProperty(event, "timeStamp", { value: performance.now() })
-  element.dispatchEvent(event)
-  await Promise.resolve()
-  await nextTick()
-}
-function travel(element: HTMLElement) {
-  return Number(element.style.transform.match(/calc\(([-\d.e]+) \*/u)?.[1])
-}
-async function openPanel() {
-  await wrapper.setProps({ open: true })
-  await flushPromises()
-  await tick(1600)
-  const element = panel()!
-  Object.defineProperty(element, "offsetHeight", { value: 848 })
-  element.setPointerCapture = vi.fn()
-  return element
-}
+test("native swipe-down to scrollTop 0 and backdrop tap both emit close", async () => {
+  wrapper.unmount()
+  const open = ref(true)
+  const geo = stubScrollerGeometry()
+  try {
+    wrapper = mount({
+      components: { BottomSheet },
+      setup: () => ({ open }),
+      template: `<BottomSheet :open="open" title="Workspaces" @close="open = false" />`,
+    }, { attachTo: document.body, global: { plugins: [i18n] } })
+    await flushPromises()
+    created.at(-1)!.onfinish?.()
 
-test("the first accepted pointer move renders immediately and release retains its velocity", async () => {
-  const element = await openPanel()
-  await pointer(element, "pointerdown", 100)
-  await pointer(element, "pointermove", 100.5)
-  expect(travel(element)).toBe(0)
-  await tick(96)
-  await pointer(element, "pointermove", 112)
-  expect(travel(element)).toBeCloseTo(12 / 800)
-  await pointer(element, "pointerup", 112)
-  expect(wrapper.emitted("close")).toBeUndefined()
-  expect(travel(element)).toBeCloseTo(12 / 800)
-  await tick(32)
-  expect(travel(element)).toBeGreaterThan(12 / 800)
-  await tick(1600)
-  expect(travel(element)).toBe(0)
-})
+    const liveScroller = scroller()!
+    liveScroller.scrollTop = 0
+    liveScroller.dispatchEvent(new Event("scrollend"))
+    await flushPromises()
+    expect(open.value).toBe(false)
+    expect(panel()).toBeNull()
 
-test("Reka still dismisses a slow pointer swipe beyond its distance threshold", async () => {
-  const element = await openPanel()
-  await pointer(element, "pointerdown", 100)
-  await tick(512)
-  await pointer(element, "pointermove", 160)
-  expect(travel(element)).toBeCloseTo(60 / 800)
-  await pointer(element, "pointerup", 160)
-  expect(wrapper.emitted("close")).toHaveLength(1)
+    open.value = true
+    await flushPromises()
+    created.at(-1)!.onfinish?.()
+    document.querySelector<HTMLElement>(".bottom-sheet-closed-slot")!.click()
+    await nextTick()
+    expect(open.value).toBe(false)
+  } finally {
+    geo.restore()
+  }
 })

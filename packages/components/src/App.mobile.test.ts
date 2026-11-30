@@ -204,50 +204,45 @@ test("preview requests open a mobile view that can be closed from the overview",
   expect(document.activeElement).toBe(view.get('[data-open-overview]').element)
 })
 
-test("content swipes navigate horizontally, bounce at the boundary, and cancel interrupted gestures", async () => {
+test("content swipes navigate horizontally, clamp at boundaries, and defer lazy mounts until settled", async () => {
   const view = await mountApp(`/sessions/${sessionId}`)
-  const viewport = view.get<HTMLElement>("[data-mobile-viewport]").element
-  Object.defineProperty(viewport, "clientWidth", { value: 390 })
+  const pager = view.get<HTMLElement>("[data-mobile-pager]").element
+  Object.defineProperty(pager, "clientWidth", { value: 390, configurable: true })
   expect(view.find("[data-viewport-edge]").exists()).toBe(false)
   const active = () => view.findAll("[data-mobile-view]").find(pane => pane.attributes("aria-hidden") === "false")!.attributes("data-mobile-view")
-  async function swipe(selector: string, dx: number, dy = 0, end = "pointerup") {
-    const target = view.get<HTMLElement>(selector)
-    target.element.setPointerCapture = vi.fn()
-    const event = { pointerType: "touch", pointerId: 1, isPrimary: true, clientX: 200, clientY: 200 }
-    await target.trigger("pointerdown", event)
-    await target.trigger("pointermove", { ...event, clientX: 200 + dx, clientY: 200 + dy })
-    await target.trigger(end, { ...event, clientX: 200 + dx, clientY: 200 + dy })
+  async function scrollSnap(left: number, end = true) {
+    pager.scrollLeft = left
+    pager.dispatchEvent(new Event("scroll"))
+    if (end) pager.dispatchEvent(new Event("scrollend"))
     await flushPromises()
   }
-  await swipe('[data-mobile-view="chat"]', 120)
+  await scrollSnap(0)
   expect(active()).toBe("chat")
-  await swipe('[data-mobile-view="chat"]', -10, 150)
-  expect(active()).toBe("chat")
-  await swipe('[data-mobile-view="chat"]', -150, 0, "pointercancel")
-  expect(active()).toBe("chat")
-  await swipe('[data-mobile-view="chat"]', -150)
+  await scrollSnap(390)
   expect(active()).toBe("changes")
-  await swipe('[data-mobile-view="changes"]', -150)
+  await scrollSnap(780)
   expect(active()).toBe("desktops")
-  await swipe('[data-mobile-view="desktops"]', -150)
+  await scrollSnap(1170)
   expect(active()).toBe("desktops")
-  await swipe('[data-mobile-view="desktops"]', 150)
+  await scrollSnap(390)
   expect(active()).toBe("changes")
-  await swipe('[data-mobile-view="changes"]', 150)
+  await scrollSnap(0)
   expect(active()).toBe("chat")
 
   const terminals = useTerminalsStore(pinia)
   terminals.sessions = [{ id: "shell-1", title: "Build shell", worktreeId: sessionWorktreeId, cwd: "/worktree", cols: 80, rows: 24, status: "running" }]
   await flushPromises()
-  await swipe('[data-mobile-view="chat"]', -150)
+  await scrollSnap(390)
   expect(active()).toBe("changes")
-  await swipe('[data-mobile-view="changes"]', -150, 0, "pointercancel")
+  // Peeking toward the next pane without snapping back must not mount terminals early.
+  await scrollSnap(520, false)
+  await scrollSnap(390, true)
   expect(active()).toBe("changes")
   expect(view.find("[data-terminal]").exists()).toBe(false)
-  await swipe('[data-mobile-view="changes"]', -150)
+  await scrollSnap(780)
   expect(active()).toBe("desktops")
   expect(view.find("[data-terminal]").exists()).toBe(false)
-  await swipe('[data-mobile-view="desktops"]', -150)
+  await scrollSnap(1170)
   expect(active()).toBe("terminal:shell-1")
   expect(view.find('[data-terminal][data-id="shell-1"]').exists()).toBe(true)
 })
