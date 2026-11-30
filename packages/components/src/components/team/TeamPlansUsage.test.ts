@@ -416,3 +416,49 @@ test("mobile hides plans, billing actions, and prices while keeping Team usage m
   expect(usage().text()).not.toContain("USD 5.00")
   expect(trackEvent).not.toHaveBeenCalled()
 })
+
+test("trial-eligible Teams see free-trial offers and trigger normal checkout", async () => {
+  const fake = await setup(fake => fake.central.billing.mockResolvedValue({
+    ...free(),
+    canManageBilling: true,
+    trialDays: 7,
+    trialEligible: true,
+    prices: [
+      { plan: "go", interval: "month", unitAmount: 500, currency: "usd" },
+      { plan: "pro", interval: "month", unitAmount: 1500, currency: "usd" },
+    ],
+  }))
+  const goCard = usage().get('[data-plan-comparison="go"]')
+  expect(goCard.text()).toContain("7-day free trial · Payment method required")
+  expect(goCard.get("button").text()).toBe("Start 7-day free trial")
+  await goCard.get("button").trigger("click")
+  await flushPromises()
+  expect(fake.central.checkout).toHaveBeenCalledExactlyOnceWith("team-1", "go", expect.any(String), "month")
+})
+
+test("trialing subscriptions distinguish scheduled billing from trial cancellation", async () => {
+  await setup(fake => fake.central.billing.mockResolvedValue({
+    ...billingFixture(),
+    plan: "go",
+    limits: quotaFixture.go,
+    paymentsAvailable: true,
+    canManageBilling: true,
+    trialDays: 7,
+    trialEligible: false,
+    subscription: { plan: "go", status: "trialing", paidThrough: "2026-12-07T00:00:00Z", cancelAtPeriodEnd: false },
+  }))
+  expect(usage().get("[data-team-plan]").text()).toContain("Free trial · Bills")
+  expect(usage().find("[data-billing-offer]").exists()).toBe(false)
+
+  await setup(fake => fake.central.billing.mockResolvedValue({
+    ...billingFixture(),
+    plan: "pro",
+    limits: quotaFixture.pro,
+    paymentsAvailable: true,
+    canManageBilling: true,
+    trialDays: 7,
+    trialEligible: false,
+    subscription: { plan: "pro", status: "trialing", paidThrough: "2026-12-07T00:00:00Z", cancelAtPeriodEnd: true },
+  }))
+  expect(usage().get("[data-team-plan]").text()).toContain("Trial ends")
+})

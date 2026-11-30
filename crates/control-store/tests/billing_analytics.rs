@@ -176,6 +176,7 @@ async fn billing_analytics_is_atomic_with_coverage_and_checkout_keeps_authentica
             "go",
             "year",
             &actor,
+            0,
         )
         .await
         .unwrap();
@@ -185,6 +186,8 @@ async fn billing_analytics_is_atomic_with_coverage_and_checkout_keeps_authentica
         status: "active".into(),
         paid_plan: Some("go".into()),
         paid_through: Some(now_ms() + 60_000),
+        trial_end: None,
+        trial_used_at: None,
         period_anchor: now_ms(),
         cancel_at_period_end: false,
     };
@@ -239,6 +242,7 @@ async fn checkout_state_and_created_fact_commit_together() {
             "go",
             "month",
             &actor,
+            0,
         )
         .await
         .unwrap();

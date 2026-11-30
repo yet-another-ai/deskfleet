@@ -22,6 +22,7 @@ onMounted(() => { void execute() })
 const periods: BillingInterval[] = ["month", "year"]
 const plans = computed(() => catalog.value?.planCatalog ?? [])
 const ratesUnavailable = computed(() => catalog.value?.paymentsAvailable && catalog.value.prices === null)
+const trialDays = computed(() => (catalog.value?.paymentsAvailable ? catalog.value.trialDays ?? 0 : 0))
 const showCredits = computed(() => plans.value.some(plan => plan.superAgentTokens !== 0))
 
 function price(plan: string, period: BillingInterval) {
@@ -59,12 +60,15 @@ function openedHostedApp() {
         <p v-else-if="plan.plan === 'enterprise'" class="pricing__rate">{{ copy.custom }}</p>
         <p v-else-if="!catalog?.paymentsAvailable" class="pricing__rate">{{ copy.noSales }}</p>
         <p v-else-if="ratesUnavailable" class="pricing__rate">{{ t('billing.comparison.priceUnavailable') }}</p>
-        <dl v-else class="pricing__rates">
-          <div v-for="period in periods" :key="period">
-            <dt>{{ period === 'month' ? copy.months : copy.years }}</dt>
-            <dd>{{ price(plan.plan, period) }}</dd>
-          </div>
-        </dl>
+        <div v-else class="pricing__rate-block">
+          <dl class="pricing__rates">
+            <div v-for="period in periods" :key="period">
+              <dt>{{ period === 'month' ? copy.months : copy.years }}</dt>
+              <dd>{{ price(plan.plan, period) }}</dd>
+            </div>
+          </dl>
+          <p v-if="trialDays > 0" class="pricing__trial">{{ copy.trial(trialDays) }}</p>
+        </div>
         <dl class="pricing__allowances">
           <div><dt>{{ t('team.usageMembers') }}</dt><dd>{{ quota(plan.maxMembers) }}</dd></div>
           <div><dt>{{ copy.sessions }}</dt><dd>{{ quota(plan.maxActiveSessions) }}</dd></div>
@@ -122,6 +126,7 @@ function openedHostedApp() {
 .pricing__rates > div { align-items: baseline; }
 .pricing__rates dt, .pricing__allowances dt { color: var(--home-ink-2); }
 .pricing__rates dd, .pricing__rate { font-size: 1.15rem; font-weight: 700; }
+.pricing__trial { margin: .45rem 0 0; font-size: .85rem; font-weight: 600; color: var(--home-ink-2); }
 .pricing__allowances > div { padding-block: .7rem; border-block-start: 1px solid var(--home-edge); font-size: .875rem; }
 .pricing__allowances dd { font-weight: 600; }
 .pricing__note, .pricing__status { margin-block: 1.25rem; }

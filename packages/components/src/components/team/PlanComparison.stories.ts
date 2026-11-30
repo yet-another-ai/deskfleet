@@ -16,6 +16,11 @@ const meta = {
 export default meta
 type Story = StoryObj<typeof meta>
 export const Free: Story = {}
+export const FreeTrial: Story = {
+  args: {
+    billing: { ...meta.args.billing, trialDays: 7, trialEligible: true },
+  },
+}
 export const Member: Story = { args: { offers: false } }
 export const Subscribed: Story = {
   args: {

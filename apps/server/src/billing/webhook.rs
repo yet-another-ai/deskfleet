@@ -83,6 +83,7 @@ fn supported(event: &str) -> bool {
             | "customer.subscription.paused"
             | "customer.subscription.resumed"
             | "customer.subscription.pending_update_applied"
+            | "customer.subscription.trial_will_end"
             | "invoice.paid"
             | "invoice.payment_succeeded"
             | "invoice.payment_failed"
@@ -152,5 +153,11 @@ mod tests {
         assert!(verify_signature("secret", &header, body, 1000).is_ok());
         assert!(verify_signature("secret", &header, b"changed", 1000).is_err());
         assert!(verify_signature("secret", &header, body, 1301).is_err());
+    }
+
+    #[test]
+    fn trial_will_end_webhook_is_supported() {
+        assert!(supported("customer.subscription.trial_will_end"));
+        assert!(!supported("customer.created"));
     }
 }

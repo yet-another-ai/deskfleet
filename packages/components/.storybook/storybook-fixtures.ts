@@ -625,6 +625,7 @@ export function createStorybookCentral(): CentralApi & SiteAdministrationApi {
   const machines = structuredClone(storybookMachines)
   const mcpServers = structuredClone(storybookMcpServers)
   const schedules = structuredClone(storybookSchedules)
+  let trialSettings = { trialDays: 7 }
 
   return {
     status: async () => ({
@@ -660,6 +661,8 @@ export function createStorybookCentral(): CentralApi & SiteAdministrationApi {
     turnSettings: async () => ({ ...turn, urls: [...turn.urls] }),
     creditRates: async () => ({ ...rates }),
     updateCreditRates: async next => { rates = { ...next }; return { ...rates } },
+    trialSettings: async () => ({ ...trialSettings }),
+    updateTrialSettings: async next => { trialSettings = { ...next }; return { ...trialSettings } },
     planQuotas: async () => planQuotas.map(row => ({ ...row })),
     updatePlanQuota: async (plan, limits) => {
       const updated = { plan, ...limits }

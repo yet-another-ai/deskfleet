@@ -92,7 +92,12 @@ function subscriptionSummary(team: AdminTeamBilling): string {
   // Stripe can add statuses; an unknown one is shown as reported.
   const status = te(`billing.status.${value.status}`) ? t(`billing.status.${value.status}`) : value.status
   const parts = [t("billing.subscriptionPlan", { plan: plan(value.plan) }), status]
-  if (value.paidThrough) parts.push(t(value.cancelAtPeriodEnd ? "billing.ends" : "billing.renews", { date: date(value.paidThrough) }))
+  if (value.paidThrough) {
+    const key = value.status === "trialing"
+      ? (value.cancelAtPeriodEnd ? "billing.trialEnds" : "billing.trialBills")
+      : (value.cancelAtPeriodEnd ? "billing.ends" : "billing.renews")
+    parts.push(t(key, { date: date(value.paidThrough) }))
+  }
   return parts.join(" · ")
 }
 const grantPlan = ref<"free" | "go" | "pro" | "enterprise" | "none">("enterprise")

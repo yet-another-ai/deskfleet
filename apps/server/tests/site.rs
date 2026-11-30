@@ -183,8 +183,40 @@ async fn site_routes_enforce_roles_validate_settings_and_recheck_revocations() {
             "planCatalog": [quotas[0], quotas[1], expected],
             "prices": [],
             "paymentsAvailable": false,
+            "trialDays": 0,
             "enterpriseContactEmail": null
         })
+    );
+
+    let trial_path = "/api/admin/trial-settings";
+    assert_eq!(
+        call!(get, trial_path, member_token, &json!({})).status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call!(put, trial_path, member_token, &json!({"trialDays": 14})).status(),
+        StatusCode::FORBIDDEN
+    );
+    let initial_trial: Value =
+        test::read_body_json(call!(get, trial_path, admin_token, &json!({}))).await;
+    assert_eq!(initial_trial, json!({"trialDays": 7}));
+    let updated_trial = call!(put, trial_path, admin_token, &json!({"trialDays": 14}));
+    assert_eq!(updated_trial.status(), StatusCode::OK);
+    assert_eq!(
+        test::read_body_json::<Value, _>(updated_trial).await,
+        json!({"trialDays": 14})
+    );
+    assert_eq!(
+        call!(put, trial_path, admin_token, &json!({"trialDays": -1})).status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        call!(put, trial_path, admin_token, &json!({"trialDays": 731})).status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        call!(put, trial_path, admin_token, &json!({"trialDays": 7})).status(),
+        StatusCode::OK
     );
 
     let rates_path = "/api/admin/credit-rates";

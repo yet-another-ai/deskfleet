@@ -674,6 +674,14 @@
     "save": "Save rates",
     "saved": "Credit rates saved."
   },
+  "trialSettings": {
+    "title": "Subscription free trial",
+    "description": "Free-trial length applied to every eligible paid subscription. Enter 0 to disable free trials. Maximum 730 days.",
+    "trialDays": "Trial length (days)",
+    "invalid": "Enter a whole number between 0 and 730.",
+    "save": "Save trial",
+    "saved": "Trial settings saved."
+  },
   "planQuotas": {
     "title": "Plan quotas",
     "description": "Plan limits apply to every Team on the selected plan.",
@@ -2639,11 +2647,15 @@
     "chooseInterval": "Billing period",
     "contactEnterprise": "Contact us",
     "upgradeTo": "Upgrade to {plan}",
+    "startTrial": "Start {days}-day free trial",
+    "trialBadge": "{days}-day free trial · Payment method required",
     "askOwner": "The Team owner can upgrade this Team.",
     "checkoutOpened": "Finish checkout in the page that opened. This plan updates once payment is confirmed.",
     "manage": "Manage billing",
     "renews": "Renews {date}",
     "ends": "Ends {date}",
+    "trialBills": "Free trial · Bills {date}",
+    "trialEnds": "Trial ends {date}",
     "paymentIssue": "Payment issue",
     "paymentIssueDescription": "The latest payment didn’t go through. Update the payment method to keep paid allowances.",
     "fixPayment": "Update payment",
