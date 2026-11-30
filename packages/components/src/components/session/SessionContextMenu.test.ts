@@ -58,7 +58,7 @@ test.each([false, true])("right-click opens a session menu without navigating (s
   await page().get('[role="menu"]').trigger("keydown", { key: "Escape" }); await flushPromises()
   expect(page().find('[role="menu"]').exists()).toBe(false)
   expect(exposed.cursor).toBeUndefined()
-  expect(exposed.pointerReference).toBeUndefined()
+  expect(exposed.pointerReference).toBeNull()
   await vi.waitFor(() => expect(document.activeElement).toBe(row.element))
 })
 
@@ -72,7 +72,7 @@ test("touch long-press opens the session menu without overriding Reka's touch an
     expect(page().find('[role="menu"]').exists()).toBe(true)
     const exposed = wrapper!.vm as unknown as { cursor?: { x: number; y: number }; pointerReference?: unknown }
     expect(exposed.cursor).toBeUndefined()
-    expect(exposed.pointerReference).toBeUndefined()
+    expect(exposed.pointerReference).toBeNull()
   } finally {
     vi.useRealTimers()
   }

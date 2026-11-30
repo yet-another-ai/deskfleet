@@ -15,8 +15,12 @@ export function useContextMenuAnchor() {
   const open = ref(false)
   const cursor = ref<ContextMenuPoint>()
 
+  // Reka's `useForwardProps` drops keys whose initial value is `undefined`, preventing
+  // `MenuContent` from ever subscribing to later `reference` updates. Returning `null`
+  // keeps the prop forwarded while still letting `PopperContent` (`props.reference ?? anchor`)
+  // fall back to Reka's own touch/trigger anchor.
   const pointerReference = computed(() => {
-    if (!cursor.value) return
+    if (!cursor.value) return null as unknown as undefined
     const { x, y } = cursor.value
     return {
       getBoundingClientRect: () => ({

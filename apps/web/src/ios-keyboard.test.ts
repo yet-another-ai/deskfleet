@@ -18,10 +18,23 @@ function createFakeKeyboard() {
   return { plugin, emit, remove }
 }
 
+function createFakeRoot() {
+  const props = new Map<string, string>()
+  const dataset: Record<string, string | undefined> = {}
+  return {
+    dataset,
+    style: {
+      setProperty: (name: string, value: string) => { props.set(name, value) },
+      removeProperty: (name: string) => { props.delete(name); return "" },
+      getPropertyValue: (name: string) => props.get(name) ?? "",
+    },
+  } as unknown as HTMLElement
+}
+
 describe("syncIosKeyboardInset", () => {
   it("animates and updates keyboard inset on willShow/didShow and willHide/didHide", () => {
     const { plugin, emit } = createFakeKeyboard()
-    const root = document.createElement("html")
+    const root = createFakeRoot()
     const stop = syncIosKeyboardInset(plugin, root)
 
     emit("keyboardWillShow", { keyboardHeight: 345.4 })
@@ -48,7 +61,7 @@ describe("syncIosKeyboardInset", () => {
 
   it("keeps inset at 0 without animating when iPad QuickType bar reports height 0", () => {
     const { plugin, emit } = createFakeKeyboard()
-    const root = document.createElement("html")
+    const root = createFakeRoot()
     const stop = syncIosKeyboardInset(plugin, root)
 
     emit("keyboardWillShow", { keyboardHeight: 0 })
