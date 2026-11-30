@@ -82,6 +82,15 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
     private lazy var impactFeedback = UIImpactFeedbackGenerator(style: .light)
     private lazy var selectionFeedback = UISelectionFeedbackGenerator()
     private let localFiles = LocalFilesBridge()
+    private let secondaryClickBridge = WebViewSecondaryClickBridge()
+
+    public override func load() {
+        super.load()
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let webView = self.bridge?.webView else { return }
+            self.secondaryClickBridge.install(on: webView)
+        }
+    }
 
     @objc func filesOpen(_ call: CAPPluginCall) { localFiles.open(call) }
     @objc func filesCall(_ call: CAPPluginCall) { localFiles.perform(call) }
@@ -473,6 +482,12 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
 
     deinit {
         localFiles.dispose()
+        let secondaryClick = secondaryClickBridge
+        if Thread.isMainThread {
+            secondaryClick.remove()
+        } else {
+            DispatchQueue.main.async { secondaryClick.remove() }
+        }
         let speech = speechInput
         DispatchQueue.main.async { speech?.dispose() }
         pollTimer?.cancel()

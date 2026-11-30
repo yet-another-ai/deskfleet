@@ -45,13 +45,37 @@ async function render(selected = false, disabled = false, archiveState: "active"
 
 test.each([false, true])("right-click opens a session menu without navigating (selected: %s)", async selected => {
   const { router, row } = await render(selected)
-  await row.trigger("contextmenu", { button: 2, clientX: 30, clientY: 40 }); await flushPromises()
+  const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 30, clientY: 40 })
+  row.element.dispatchEvent(event)
+  await flushPromises()
+  expect(event.defaultPrevented).toBe(true)
+  const exposed = wrapper!.vm as unknown as { cursor?: { x: number; y: number }; pointerReference?: { getBoundingClientRect(): DOMRect } }
+  expect(exposed.cursor).toEqual({ x: 30, y: 40 })
+  expect(exposed.pointerReference?.getBoundingClientRect()).toMatchObject({ left: 30, top: 40, right: 30, bottom: 40 })
   expect(page().get('[role="menu"]').attributes("aria-label")).toBe("Session actions")
   expect(page().findAll('[role="menuitem"]').map(item => item.text())).toEqual(["Open in new window", "Pin session", "Rename session", "Archive session"])
   expect(router.currentRoute.value.params.sessionId).toBe(selected ? "30" : "31")
   await page().get('[role="menu"]').trigger("keydown", { key: "Escape" }); await flushPromises()
   expect(page().find('[role="menu"]').exists()).toBe(false)
+  expect(exposed.cursor).toBeUndefined()
+  expect(exposed.pointerReference).toBeUndefined()
   await vi.waitFor(() => expect(document.activeElement).toBe(row.element))
+})
+
+test("touch long-press opens the session menu without overriding Reka's touch anchor", async () => {
+  vi.useFakeTimers()
+  try {
+    const { row } = await render()
+    row.element.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, pointerType: "touch", clientX: 52, clientY: 84 }))
+    await vi.advanceTimersByTimeAsync(750)
+    await flushPromises()
+    expect(page().find('[role="menu"]').exists()).toBe(true)
+    const exposed = wrapper!.vm as unknown as { cursor?: { x: number; y: number }; pointerReference?: unknown }
+    expect(exposed.cursor).toBeUndefined()
+    expect(exposed.pointerReference).toBeUndefined()
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 test("registered project sessions copy a scoped Worker ID only while active and on the bound machine", async () => {

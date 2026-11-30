@@ -70,6 +70,13 @@ body {
   user-select: none;
 }
 
+/* Keep iOS/iPadOS native link callouts from competing with custom context menu triggers. */
+.ui-context-trigger,
+.ui-context-trigger a,
+.ui-context-trigger button {
+  -webkit-touch-callout: none;
+}
+
 button,
 input,
 select,
