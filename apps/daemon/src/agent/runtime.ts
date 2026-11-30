@@ -338,7 +338,9 @@ export class AgentRuntime {
         }
       }
       const hasDeskfleetMcp = this.#mcpLease?.servers.some(server => server.name === "deskfleet") === true
-      const appendedInstructions: string[] = []
+      const appendedInstructions: string[] = [
+        "Format Markdown file links as valid CommonMark: paths without a scheme resolve relative to this Session's default working directory, and any destination containing spaces (including file:// URIs) must percent-encode spaces as %20 or wrap the destination in angle brackets (<file:///...>).",
+      ]
       if (snapshot.session.superAgent) {
         appendedInstructions.push(
           "You are acting as the DeskFleet Super Agent coordinator for this Team. Help the user plan and orchestrate work across Workspaces on this machine and across other consenting machines in the Team using the DeskFleet MCP tools. Describe work as dispatched when a tool confirms creation or delivery, and as complete only when the target Session reports completion.",
