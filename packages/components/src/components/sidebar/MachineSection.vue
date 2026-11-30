@@ -50,6 +50,7 @@ import SessionWorkingIndicator from "./SessionWorkingIndicator.vue"
 import SessionPullRequestIndicators from "./SessionPullRequestIndicators.vue"
 import MachineBatteryIndicator from "./MachineBatteryIndicator.vue"
 import MachineContextMenu from "./MachineContextMenu.vue"
+import { useSidebarReveal } from "./sidebar-locate.ts"
 import SidebarReorderRow from "./SidebarReorderRow.vue"
 import SidebarSessionRow from "./SidebarSessionRow.vue"
 import TreeLink from "./TreeLink.vue"
@@ -99,6 +100,18 @@ const addingWorkspace = ref(false)
 const openingTerminal = ref(false)
 const terminalError = ref<{ workspaceId: string; message: string } | null>(null)
 const expandedGroups = ref(new Set<string>())
+const collapsedFolders = ref(new Set<string>())
+const expandedHiddenFolders = ref(new Set<string>())
+const isFolderOpen = (key: string) => !collapsedFolders.value.has(key)
+const setFolderOpen = (key: string, open: boolean) => {
+  if (open) collapsedFolders.value.delete(key)
+  else collapsedFolders.value.add(key)
+}
+const isHiddenFolderOpen = (key: string) => expandedHiddenFolders.value.has(key)
+const setHiddenFolderOpen = (key: string, open: boolean) => {
+  if (open) expandedHiddenFolders.value.add(key)
+  else expandedHiddenFolders.value.delete(key)
+}
 
 const visibleSession = (s: AgentSessionSummary) => s.archiveState === "active" || s.archiveState === "archiving"
 const activeOnly = (items: readonly AgentSessionSummary[], workspaceId?: string) => sidebarOrder.ordered(
@@ -294,6 +307,51 @@ const visibleOf = (key: string, items: AgentSessionSummary[]) =>
   expandedGroups.value.has(key) ? items : items.slice(0, MAX_VISIBLE_SESSIONS)
 const toggleGroup = (key: string) => { if (!expandedGroups.value.delete(key)) expandedGroups.value.add(key) }
 
+useSidebarReveal(target => {
+  if (target.kind !== "session" || !selectedMachine.value) return
+  if (projectHome.value) {
+    if (defaultSessions.value.some(s => s.id === target.sessionId)) {
+      fleet.collapsedMachineIds.delete(props.machine.id)
+      defaultWorkspaceOpen.value = true
+      return
+    }
+    if (activeMachineSessions.value.some(s => s.id === target.sessionId)) {
+      fleet.collapsedMachineIds.delete(props.machine.id)
+      looseSessionsOpen.value = true
+      return
+    }
+    for (const workspace of activeWorkspaces.value) {
+      if (!workspace.allSessions.some(s => s.id === target.sessionId)) continue
+      fleet.collapsedMachineIds.delete(props.machine.id)
+      if (hiddenWorkspaces.isHidden(props.machine.id, workspace.id)) hiddenWorkspaces.setShowingHidden(props.machine.id, true)
+      setProjectOpen(workspace.id, true)
+      return
+    }
+    return
+  }
+  const machineIndex = unpinnedMachineSessions.value.findIndex(s => s.id === target.sessionId)
+  if (machineIndex >= 0) {
+    fleet.collapsedMachineIds.delete(props.machine.id)
+    collapsedFolders.value.delete("")
+    if (machineIndex >= MAX_VISIBLE_SESSIONS) expandedGroups.value.add("")
+    return
+  }
+  for (const workspace of activeWorkspaces.value) {
+    const unpinned = workspace.allSessions.filter(notPinned)
+    const index = unpinned.findIndex(s => s.id === target.sessionId)
+    if (index < 0) continue
+    fleet.collapsedMachineIds.delete(props.machine.id)
+    if (hiddenWorkspaces.isHidden(props.machine.id, workspace.id)) {
+      hiddenWorkspaces.setShowingHidden(props.machine.id, true)
+      expandedHiddenFolders.value.add(workspace.id)
+    } else {
+      collapsedFolders.value.delete(workspace.id)
+    }
+    if (index >= MAX_VISIBLE_SESSIONS) expandedGroups.value.add(workspace.id)
+    return
+  }
+})
+
 function openRoute(destination: RouteLocationRaw): void {
   if (account) account.openMachineRoute(props.machine.id, destination)
   else void router.push(destination)
@@ -387,9 +445,11 @@ const machineSummaryUnknown = computed(() => Boolean(projectHome.value && saSide
     :data-machine-id="machine.id"
     :data-machine-summary="machineSummaryUnknown ? 'unknown' : undefined"
     :open="!collapsed"
+    class="sidebar-machine-group"
     :class="projectHome ? 'mt-4 first:mt-0' : 'mt-2 first:mt-0'"
     @update:open="toggleMachine"
   >
+    <div class="sidebar-sticky-header sidebar-sticky-machine" data-sidebar-sticky="machine">
     <MachineContextMenu :machine-id="machine.id" :name="machine.name" :showing-hidden="showingHidden" :has-hidden-workspaces="hasHiddenWorkspaces" @toggle-hidden="toggleHiddenWorkspaces">
       <SidebarReorderRow
         v-slot="{ source }"
@@ -482,11 +542,14 @@ const machineSummaryUnknown = computed(() => Boolean(projectHome.value && saSide
         </div>
       </SidebarReorderRow>
     </MachineContextMenu>
+    </div>
+    <div class="sidebar-sticky-fade sidebar-sticky-fade-machine" aria-hidden="true" />
     <WorkspaceCreateDialog v-if="addingWorkspace" @created="workspaceCreated" @cancel="addingWorkspace = false" />
 
     <CollapsibleContent as="ul" class="m-0 mt-1 flex list-none flex-col gap-1 p-0">
       <template v-if="projectHome">
-        <CollapsibleRoot v-if="!filtering || saSidebarSummary?.defaultWorkspace.visible" :open="defaultWorkspaceExpanded" as="li" data-default-workspace @update:open="value => (defaultWorkspaceOpen = value)">
+        <CollapsibleRoot v-if="!filtering || saSidebarSummary?.defaultWorkspace.visible" :open="defaultWorkspaceExpanded" as="li" data-default-workspace class="sidebar-folder-group" @update:open="value => (defaultWorkspaceOpen = value)">
+          <div class="sidebar-sticky-header sidebar-sticky-folder" data-sidebar-sticky="folder">
           <div class="ui-nav-item relative pr-1" :class="route.name === 'new-session' && (!account || account.machineId.value === machine.id) && 'ui-nav-active'">
             <button type="button" data-open-default-workspace class="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2.5 pl-2.5 text-left" @click="openRoute(workspaceAgentRoute(machine.id, null, account?.teamId.value))">
               <Bot :size="15" class="shrink-0" aria-hidden="true" /><span class="truncate">{{ t("superAgent.defaultWorkspace") }}</span>
@@ -497,8 +560,10 @@ const machineSummaryUnknown = computed(() => Boolean(projectHome.value && saSide
               <ChevronRight :size="15" :class="defaultWorkspaceExpanded && 'rotate-90'" aria-hidden="true" />
             </CollapsibleTrigger>
           </div>
-          <CollapsibleContent as="ul" class="flex flex-col gap-1 empty:hidden">
-            <li v-for="session in defaultWorkspaceSessions" :key="session.id">
+          </div>
+          <div class="sidebar-sticky-fade sidebar-sticky-fade-folder" aria-hidden="true" />
+          <CollapsibleContent as="ul" class="mt-1 flex flex-col gap-1 empty:hidden">
+            <li v-for="session in defaultWorkspaceSessions" :key="session.id" class="sidebar-session-row" :data-sidebar-session="session.id" :data-sidebar-session-active="activeSessionId === session.id ? 'true' : undefined">
               <SidebarSessionRow
                 :machine-id="machine.id"
                 :session="session"
@@ -512,7 +577,8 @@ const machineSummaryUnknown = computed(() => Boolean(projectHome.value && saSide
             </li>
           </CollapsibleContent>
         </CollapsibleRoot>
-        <CollapsibleRoot v-for="workspace in workspaces" :key="workspace.id" :open="isProjectOpen(workspace.id)" as="li" :data-project-workspace="workspace.id" class="flex flex-col gap-1" @update:open="value => setProjectOpen(workspace.id, value)">
+        <CollapsibleRoot v-for="workspace in workspaces" :key="workspace.id" :open="isProjectOpen(workspace.id)" as="li" :data-project-workspace="workspace.id" class="sidebar-folder-group flex flex-col" @update:open="value => setProjectOpen(workspace.id, value)">
+          <div class="sidebar-sticky-header sidebar-sticky-folder" data-sidebar-sticky="folder">
           <WorkspaceContextMenu v-slot="{ openActions }" :workspace-id="workspace.id" :machine-id="machine.id" :name="workspace.name" :directories="workspace.directories" :disabled="!machine.online || !fleet.canManageCatalog">
             <div class="workspace-row ui-nav-item relative" :class="route.name === 'workspace-agent' && route.params.workspaceId === workspace.id && (!account || account.machineId.value === machine.id) && 'ui-nav-active'">
               <button type="button" data-open-project :title="workspace.directories[0]?.path" class="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2.5 pl-2.5 text-left" @click="openWorkspace(workspace.id)">
@@ -531,14 +597,16 @@ const machineSummaryUnknown = computed(() => Boolean(projectHome.value && saSide
               </CollapsibleTrigger>
             </div>
           </WorkspaceContextMenu>
-          <p v-if="terminalError?.workspaceId === workspace.id" role="alert" class="m-0 break-words px-2.5 text-xs text-ui-danger">{{ terminalError.message }}</p>
-          <CollapsibleContent as="ul" class="flex flex-col gap-1 empty:hidden">
+          </div>
+          <div class="sidebar-sticky-fade sidebar-sticky-fade-folder" aria-hidden="true" />
+          <p v-if="terminalError?.workspaceId === workspace.id" role="alert" class="m-0 mt-1 break-words px-2.5 text-xs text-ui-danger">{{ terminalError.message }}</p>
+          <CollapsibleContent as="ul" class="mt-1 flex flex-col gap-1 empty:hidden">
             <template v-if="!filtering">
-              <li v-for="terminal in workspace.terminals" :key="terminal.id">
+              <li v-for="terminal in workspace.terminals" :key="terminal.id" class="sidebar-session-row">
                 <TreeLink :machine-id="machine.id" :to="terminalLink(terminal.id)" :icon="SquareTerminal" :label="terminal.title" :depth="1" />
               </li>
             </template>
-            <li v-for="session in workspace.sessions" :key="session.id">
+            <li v-for="session in workspace.sessions" :key="session.id" class="sidebar-session-row" :data-sidebar-session="session.id" :data-sidebar-session-active="activeSessionId === session.id ? 'true' : undefined">
               <SidebarSessionRow
                 :machine-id="machine.id"
                 :session="session"
@@ -556,7 +624,8 @@ const machineSummaryUnknown = computed(() => Boolean(projectHome.value && saSide
           <EyeOff :size="12" aria-hidden="true" />
           <span>{{ t("workspace.hiddenSection") }}</span>
         </li>
-        <CollapsibleRoot v-for="workspace in revealedHiddenWorkspaces" :key="workspace.id" :open="isProjectOpen(workspace.id)" as="li" :data-project-workspace="workspace.id" data-workspace-hidden="true" class="flex flex-col gap-1" @update:open="value => setProjectOpen(workspace.id, value)">
+        <CollapsibleRoot v-for="workspace in revealedHiddenWorkspaces" :key="workspace.id" :open="isProjectOpen(workspace.id)" as="li" :data-project-workspace="workspace.id" data-workspace-hidden="true" class="sidebar-folder-group flex flex-col" @update:open="value => setProjectOpen(workspace.id, value)">
+          <div class="sidebar-sticky-header sidebar-sticky-folder" data-sidebar-sticky="folder">
           <WorkspaceContextMenu v-slot="{ openActions }" :workspace-id="workspace.id" :machine-id="machine.id" :name="workspace.name" :directories="workspace.directories" :disabled="!machine.online || !fleet.canManageCatalog">
             <div class="workspace-row ui-nav-item relative border border-dashed border-ui-border-strong/70 opacity-75 hover:opacity-100" :class="route.name === 'workspace-agent' && route.params.workspaceId === workspace.id && (!account || account.machineId.value === machine.id) && 'ui-nav-active opacity-100'">
               <button type="button" data-open-project :title="workspace.directories[0]?.path" class="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2.5 pl-2.5 text-left text-ui-text-muted" @click="openWorkspace(workspace.id)">
@@ -576,14 +645,16 @@ const machineSummaryUnknown = computed(() => Boolean(projectHome.value && saSide
               </CollapsibleTrigger>
             </div>
           </WorkspaceContextMenu>
-          <p v-if="terminalError?.workspaceId === workspace.id" role="alert" class="m-0 break-words px-2.5 text-xs text-ui-danger">{{ terminalError.message }}</p>
-          <CollapsibleContent as="ul" class="flex flex-col gap-1 empty:hidden">
+          </div>
+          <div class="sidebar-sticky-fade sidebar-sticky-fade-folder" aria-hidden="true" />
+          <p v-if="terminalError?.workspaceId === workspace.id" role="alert" class="m-0 mt-1 break-words px-2.5 text-xs text-ui-danger">{{ terminalError.message }}</p>
+          <CollapsibleContent as="ul" class="mt-1 flex flex-col gap-1 empty:hidden">
             <template v-if="!filtering">
-              <li v-for="terminal in workspace.terminals" :key="terminal.id">
+              <li v-for="terminal in workspace.terminals" :key="terminal.id" class="sidebar-session-row">
                 <TreeLink :machine-id="machine.id" :to="terminalLink(terminal.id)" :icon="SquareTerminal" :label="terminal.title" :depth="1" />
               </li>
             </template>
-            <li v-for="session in workspace.sessions" :key="session.id">
+            <li v-for="session in workspace.sessions" :key="session.id" class="sidebar-session-row" :data-sidebar-session="session.id" :data-sidebar-session-active="activeSessionId === session.id ? 'true' : undefined">
               <SidebarSessionRow
                 :machine-id="machine.id"
                 :session="session"
@@ -602,7 +673,7 @@ const machineSummaryUnknown = computed(() => Boolean(projectHome.value && saSide
             <ChevronRight :size="15" :class="looseSessionsExpanded && 'rotate-90'" aria-hidden="true" />{{ t("superAgent.machineNav.unassigned") }}
           </button>
         </li>
-        <li v-for="session in looseSessionsExpanded ? sessions : []" :key="session.id">
+        <li v-for="session in looseSessionsExpanded ? sessions : []" :key="session.id" class="sidebar-session-row" :data-sidebar-session="session.id" :data-sidebar-session-active="activeSessionId === session.id ? 'true' : undefined">
           <SidebarSessionRow
             :machine-id="machine.id"
             :session="session"
@@ -615,7 +686,7 @@ const machineSummaryUnknown = computed(() => Boolean(projectHome.value && saSide
         </li>
       </template>
       <template v-else>
-      <li v-if="!filtering">
+      <li v-if="!filtering" class="sidebar-machine-item">
         <TreeLink
           :machine-id="machine.id"
           :to="{ name: 'machine-control', params: { machineId: machine.id } }"
@@ -624,7 +695,8 @@ const machineSummaryUnknown = computed(() => Boolean(projectHome.value && saSide
           :depth="1"
         />
       </li>
-      <CollapsibleRoot v-if="sessions.length > 0" v-slot="{ open }" as="li" default-open class="flex flex-col gap-1">
+      <CollapsibleRoot v-if="sessions.length > 0" v-slot="{ open }" as="li" :open="isFolderOpen('')" class="sidebar-folder-group flex flex-col" @update:open="setFolderOpen('', $event)">
+        <div class="sidebar-sticky-header sidebar-sticky-folder" data-sidebar-sticky="folder">
         <div class="group/chat flex h-8 items-center rounded-lg pl-4 pr-1 ui-motion hover:bg-ui-hover">
           <CollapsibleTrigger
             type="button"
@@ -660,8 +732,10 @@ const machineSummaryUnknown = computed(() => Boolean(projectHome.value && saSide
             </CollapsibleTrigger>
           </div>
         </div>
-        <CollapsibleContent as="ul" class="m-0 flex list-none flex-col gap-1 p-0 empty:hidden">
-          <SidebarReorderRow v-for="session in visibleOf('', sessions)" :key="session.id" v-slot="{ source }" as="li" :group="sessionGroup()" :id="session.id" :items="unpinnedMachineSessions">
+        </div>
+        <div class="sidebar-sticky-fade sidebar-sticky-fade-folder" aria-hidden="true" />
+        <CollapsibleContent as="ul" class="m-0 mt-1 flex list-none flex-col gap-1 p-0 empty:hidden">
+          <SidebarReorderRow v-for="session in visibleOf('', sessions)" :key="session.id" v-slot="{ source }" as="li" :group="sessionGroup()" :id="session.id" :items="unpinnedMachineSessions" class="sidebar-session-row" :data-sidebar-session="session.id" :data-sidebar-session-active="activeSessionId === session.id ? 'true' : undefined">
             <SessionContextMenu v-slot="{ requestArchive, pending }" :machine-id="machine.id" :session-id="session.id" :title="session.title ?? ''" :context="session.context" :archive-state="session.archiveState" :disabled="!machine.online">
               <SessionHoverTooltip :machine-id="machine.id" :session-id="session.id" :title="sessionLabel(session)" :machine-name="machine.name" :online="machine.online" :context="session.context">
                 <TreeLink :machine-id="machine.id" :to="{ name: 'session', params: { sessionId: session.id } }" :label="sessionLabel(session)" :depth="2" :drag-source="source">
@@ -696,7 +770,8 @@ const machineSummaryUnknown = computed(() => Boolean(projectHome.value && saSide
       <li v-if="!filtering && activeWorkspaces.length === 0 && activeMachineSessions.length === 0" class="h-8 pl-6 pr-2.5 leading-8 text-ui-text-faint">
         {{ t("machine.noWorkspaces") }}
       </li>
-      <CollapsibleRoot v-for="workspace in workspaces" :key="workspace.id" v-slot="{ open }" as="li" :data-workspace-id="workspace.id" default-open class="flex flex-col gap-1">
+      <CollapsibleRoot v-for="workspace in workspaces" :key="workspace.id" v-slot="{ open }" as="li" :data-workspace-id="workspace.id" :open="isFolderOpen(workspace.id)" class="sidebar-folder-group flex flex-col" @update:open="setFolderOpen(workspace.id, $event)">
+        <div class="sidebar-sticky-header sidebar-sticky-folder" data-sidebar-sticky="folder">
         <WorkspaceContextMenu v-slot="{ openActions }" :workspace-id="workspace.id" :machine-id="machine.id" :name="workspace.name" :directories="workspace.directories" :disabled="!machine.online || !fleet.canManageCatalog">
           <SidebarReorderRow
             v-slot="{ source }"
@@ -762,14 +837,16 @@ const machineSummaryUnknown = computed(() => Boolean(projectHome.value && saSide
             </div>
           </SidebarReorderRow>
         </WorkspaceContextMenu>
-        <p v-if="terminalError?.workspaceId === workspace.id" role="alert" class="m-0 break-words px-2.5 text-xs text-ui-danger">{{ terminalError.message }}</p>
-        <CollapsibleContent as="ul" class="m-0 flex list-none flex-col gap-1 p-0 empty:hidden">
+        </div>
+        <div class="sidebar-sticky-fade sidebar-sticky-fade-folder" aria-hidden="true" />
+        <p v-if="terminalError?.workspaceId === workspace.id" role="alert" class="m-0 mt-1 break-words px-2.5 text-xs text-ui-danger">{{ terminalError.message }}</p>
+        <CollapsibleContent as="ul" class="m-0 mt-1 flex list-none flex-col gap-1 p-0 empty:hidden">
           <template v-if="!filtering">
-            <li v-for="terminal in workspace.terminals" :key="terminal.id">
+            <li v-for="terminal in workspace.terminals" :key="terminal.id" class="sidebar-session-row">
               <TreeLink :machine-id="machine.id" :to="terminalLink(terminal.id)" :icon="SquareTerminal" :label="terminal.title" :depth="2" />
             </li>
           </template>
-          <SidebarReorderRow v-for="session in visibleOf(workspace.id, workspace.sessions)" :key="session.id" v-slot="{ source }" as="li" :group="sessionGroup(workspace.id)" :id="session.id" :items="workspace.unpinnedSessions">
+          <SidebarReorderRow v-for="session in visibleOf(workspace.id, workspace.sessions)" :key="session.id" v-slot="{ source }" as="li" :group="sessionGroup(workspace.id)" :id="session.id" :items="workspace.unpinnedSessions" class="sidebar-session-row" :data-sidebar-session="session.id" :data-sidebar-session-active="activeSessionId === session.id ? 'true' : undefined">
             <SessionContextMenu v-slot="{ requestArchive, pending }" :machine-id="machine.id" :session-id="session.id" :title="session.title ?? ''" :context="session.context" :archive-state="session.archiveState" :disabled="!machine.online">
               <!-- A Session's shells open in its bottom panel, not the sidebar. -->
               <SessionHoverTooltip :machine-id="machine.id" :session-id="session.id" :title="sessionLabel(session)" :machine-name="machine.name" :online="machine.online" :context="session.context">
@@ -806,7 +883,8 @@ const machineSummaryUnknown = computed(() => Boolean(projectHome.value && saSide
         <EyeOff :size="12" aria-hidden="true" />
         <span>{{ t("workspace.hiddenSection") }}</span>
       </li>
-      <CollapsibleRoot v-for="workspace in revealedHiddenWorkspaces" :key="workspace.id" v-slot="{ open }" as="li" :data-workspace-id="workspace.id" data-workspace-hidden="true" :default-open="false" class="flex flex-col gap-1">
+      <CollapsibleRoot v-for="workspace in revealedHiddenWorkspaces" :key="workspace.id" v-slot="{ open }" as="li" :data-workspace-id="workspace.id" data-workspace-hidden="true" :open="isHiddenFolderOpen(workspace.id)" class="sidebar-folder-group flex flex-col" @update:open="setHiddenFolderOpen(workspace.id, $event)">
+        <div class="sidebar-sticky-header sidebar-sticky-folder" data-sidebar-sticky="folder">
         <WorkspaceContextMenu v-slot="{ openActions }" :workspace-id="workspace.id" :machine-id="machine.id" :name="workspace.name" :directories="workspace.directories" :disabled="!machine.online || !fleet.canManageCatalog">
           <div class="workspace-row group/ws flex h-8 items-center rounded-lg border border-dashed border-ui-border-strong/70 pl-4 pr-1 opacity-75 ui-motion hover:bg-ui-hover hover:opacity-100">
             <CollapsibleTrigger
@@ -866,14 +944,16 @@ const machineSummaryUnknown = computed(() => Boolean(projectHome.value && saSide
             </div>
           </div>
         </WorkspaceContextMenu>
-        <p v-if="terminalError?.workspaceId === workspace.id" role="alert" class="m-0 break-words px-2.5 text-xs text-ui-danger">{{ terminalError.message }}</p>
-        <CollapsibleContent as="ul" class="m-0 flex list-none flex-col gap-1 p-0 empty:hidden">
+        </div>
+        <div class="sidebar-sticky-fade sidebar-sticky-fade-folder" aria-hidden="true" />
+        <p v-if="terminalError?.workspaceId === workspace.id" role="alert" class="m-0 mt-1 break-words px-2.5 text-xs text-ui-danger">{{ terminalError.message }}</p>
+        <CollapsibleContent as="ul" class="m-0 mt-1 flex list-none flex-col gap-1 p-0 empty:hidden">
           <template v-if="!filtering">
-            <li v-for="terminal in workspace.terminals" :key="terminal.id">
+            <li v-for="terminal in workspace.terminals" :key="terminal.id" class="sidebar-session-row">
               <TreeLink :machine-id="machine.id" :to="terminalLink(terminal.id)" :icon="SquareTerminal" :label="terminal.title" :depth="2" />
             </li>
           </template>
-          <SidebarReorderRow v-for="session in visibleOf(workspace.id, workspace.sessions)" :key="session.id" v-slot="{ source }" as="li" :group="sessionGroup(workspace.id)" :id="session.id" :items="workspace.unpinnedSessions">
+          <SidebarReorderRow v-for="session in visibleOf(workspace.id, workspace.sessions)" :key="session.id" v-slot="{ source }" as="li" :group="sessionGroup(workspace.id)" :id="session.id" :items="workspace.unpinnedSessions" class="sidebar-session-row" :data-sidebar-session="session.id" :data-sidebar-session-active="activeSessionId === session.id ? 'true' : undefined">
             <SessionContextMenu v-slot="{ requestArchive, pending }" :machine-id="machine.id" :session-id="session.id" :title="session.title ?? ''" :context="session.context" :archive-state="session.archiveState" :disabled="!machine.online">
               <SessionHoverTooltip :machine-id="machine.id" :session-id="session.id" :title="sessionLabel(session)" :machine-name="machine.name" :online="machine.online" :context="session.context">
                 <TreeLink :machine-id="machine.id" :to="{ name: 'session', params: { sessionId: session.id } }" :label="sessionLabel(session)" :depth="2" :drag-source="source">

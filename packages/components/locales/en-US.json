@@ -2763,7 +2763,8 @@
     "filterEmptyWorking": "No active sessions",
     "showAllSessions": "Show all",
     "showMoreSessions": "Show {count} more",
-    "showFewerSessions": "Show less"
+    "showFewerSessions": "Show less",
+    "locateActiveSession": "Locate active session"
   },
   "webPreview": {
     "title": "Web Preview",
