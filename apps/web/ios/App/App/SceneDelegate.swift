@@ -33,6 +33,33 @@ final class RootViewController: UIViewController {
             webView.scrollView.backgroundColor = Self.canvasBackground
             webView.scrollView.contentInsetAdjustmentBehavior = .never
         }
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(clearWebViewInputAssistantItems),
+                name: UIResponder.keyboardWillShowNotification,
+                object: nil
+            )
+        }
+    }
+
+    @objc private func clearWebViewInputAssistantItems() {
+        guard let webView = bridgeViewController.webView else { return }
+        var responders: [UIResponder] = [webView]
+        if let contentView = webView.scrollView.subviews.first(where: {
+            String(describing: type(of: $0)).hasPrefix("WKContent")
+        }) {
+            responders.append(contentView)
+        }
+        for responder in responders {
+            let item = responder.inputAssistantItem
+            if !item.leadingBarButtonGroups.isEmpty {
+                item.leadingBarButtonGroups = []
+            }
+            if !item.trailingBarButtonGroups.isEmpty {
+                item.trailingBarButtonGroups = []
+            }
+        }
     }
 
     override var childForStatusBarStyle: UIViewController? {
