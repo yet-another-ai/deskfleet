@@ -26,6 +26,7 @@ let closeTimer: ReturnType<typeof setTimeout> | undefined
 let mountedScroller: HTMLElement | null = null
 let dismissedByScroll = false
 let snapSuspended = false
+let handoffTop = 0
 
 const maxScrollTop = () => scrollerRef.value ? Math.max(0, scrollerRef.value.scrollHeight - scrollerRef.value.clientHeight) : 0
 const openTravel = () => maxScrollTop() || stageRef.value?.offsetHeight || 0
@@ -137,7 +138,10 @@ function handleScroll(): void {
   if (openAnim || !present.value || !scrollerRef.value) return
   const max = maxScrollTop()
   if (max <= 0) return
-  applyBackdrop(scrollerRef.value.scrollTop / max)
+  const top = scrollerRef.value.scrollTop
+  applyBackdrop(top / max)
+  // Restore mandatory snap once a mid-flight drag moves so UIScrollView snaps natively at touchend.
+  if (snapSuspended && Math.abs(top - handoffTop) >= 4) restoreSnap()
   clearTimeout(settleTimer)
   settleTimer = setTimeout(settleScroll, SETTLE_MS)
 }
@@ -149,30 +153,25 @@ function handleTouchStart(): void {
   const currentY = readStageY()
   stopOpenAnim()
   if (stageRef.value) stageRef.value.style.transform = ""
-  if (el && max > 0) {
-    // Suspend mandatory snap until touchend so converting translateY -> scrollTop causes zero jump.
-    snapSuspended = true
-    el.style.scrollSnapType = "none"
-    el.scrollTop = Math.max(0, Math.min(max, max - currentY))
-    applyBackdrop(el.scrollTop / max)
-  }
+  if (!el || max <= 0) return
+  // Once the spring is within 2px of rest (overshoot/tail), scrollTop is already at max; keep native snap intact.
+  if (currentY <= 2) { applyBackdrop(1); return }
+  snapSuspended = true
+  handoffTop = Math.max(0, Math.min(max, max - currentY))
+  el.style.scrollSnapType = "none"
+  el.scrollTop = handoffTop
+  applyBackdrop(handoffTop / max)
 }
 
-function handleTouchEnd(): void {
-  if (!snapSuspended) return
+function handleTouchEnd(event?: TouchEvent): void {
+  if (!snapSuspended || event?.touches?.length) return
   restoreSnap()
   const el = scrollerRef.value
   const max = maxScrollTop()
-  if (!el || max <= 0 || el.scrollTop <= 2 || el.scrollTop >= max - 2) return
-  clearTimeout(settleTimer)
-  settleTimer = setTimeout(() => {
-    const current = scrollerRef.value
-    const limit = maxScrollTop()
-    if (!current || limit <= 0 || !props.open) return
-    if (current.scrollTop > 2 && current.scrollTop < limit - 2) {
-      scrollTo(current, current.scrollTop >= limit / 2 ? limit : 0, true)
-    } else settleScroll()
-  }, SETTLE_MS)
+  if (!el || max <= 0) return
+  if (el.scrollTop > 2 && el.scrollTop < max - 2) {
+    scrollTo(el, el.scrollTop >= max / 2 ? max : 0, true)
+  } else settleScroll()
 }
 
 useEventListener(scrollerRef, "scrollend", settleScroll, { passive: true })

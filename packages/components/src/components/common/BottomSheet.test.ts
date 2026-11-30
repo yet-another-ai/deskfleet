@@ -132,3 +132,53 @@ test("native swipe-down to scrollTop 0 and backdrop tap both emit close", async 
     geo.restore()
   }
 })
+
+test("spring-tail touch keeps native scroll-snap; mid-flight drag restores snap before touchend", async () => {
+  const geo = stubScrollerGeometry()
+  const origGetComputedStyle = window.getComputedStyle
+  let mockedStageY = 1
+  const styleSpy = vi.spyOn(window, "getComputedStyle").mockImplementation((el, pseudo) => {
+    const base = origGetComputedStyle.call(window, el, pseudo)
+    if (el instanceof HTMLElement && el.classList.contains("bottom-sheet-stage")) {
+      return new Proxy(base, {
+        get(target, prop, receiver) {
+          if (prop === "transform") return `matrix(1, 0, 0, 1, 0, ${mockedStageY})`
+          const value = Reflect.get(target, prop, receiver)
+          return typeof value === "function" ? value.bind(target) : value
+        },
+      })
+    }
+    return base
+  })
+  try {
+    await wrapper.setProps({ open: true })
+    await flushPromises()
+    const liveScroller = scroller()!
+    liveScroller.dispatchEvent(new Event("touchstart"))
+    expect(created.at(-1)!.cancel).toHaveBeenCalledTimes(1)
+    expect(liveScroller.style.scrollSnapType).toBe("")
+    expect(liveScroller.scrollTop).toBe(geo.maxScroll)
+
+    await wrapper.setProps({ open: false })
+    await flushPromises()
+    liveScroller.scrollTop = 0
+    liveScroller.dispatchEvent(new Event("scrollend"))
+    await flushPromises()
+
+    mockedStageY = 240
+    await wrapper.setProps({ open: true })
+    await flushPromises()
+    const liveScroller2 = scroller()!
+    liveScroller2.dispatchEvent(new Event("touchstart"))
+    expect(liveScroller2.style.scrollSnapType).toBe("none")
+    expect(liveScroller2.scrollTop).toBe(geo.maxScroll - 240)
+    liveScroller2.dispatchEvent(new Event("scroll"))
+    expect(liveScroller2.style.scrollSnapType).toBe("none")
+    liveScroller2.scrollTop = geo.maxScroll - 260
+    liveScroller2.dispatchEvent(new Event("scroll"))
+    expect(liveScroller2.style.scrollSnapType).toBe("")
+  } finally {
+    styleSpy.mockRestore()
+    geo.restore()
+  }
+})
