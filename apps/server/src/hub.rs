@@ -96,21 +96,36 @@ impl Hub {
         &self,
         machines: &[String],
     ) -> std::collections::HashSet<String> {
+        self.machine_routes(machines).await.into_keys().collect()
+    }
+
+    pub(crate) async fn machine_routes(
+        &self,
+        machines: &[String],
+    ) -> HashMap<String, RealtimeRoute> {
         if let Some(cluster) = &self.cluster {
             if cluster.ensure_ready().is_err() {
                 return Default::default();
             }
             return cluster
                 .store
-                .online_machines(machines)
+                .machine_routes(machines)
                 .await
                 .unwrap_or_default();
         }
         let routes = self.inner.lock().await;
         machines
             .iter()
-            .filter(|id| routes.daemons.contains_key(*id))
-            .cloned()
+            .filter_map(|id| {
+                let daemon = routes.daemons.get(id)?;
+                Some((
+                    id.clone(),
+                    RealtimeRoute {
+                        node_id: String::new(),
+                        connection_id: daemon.connection_id.clone(),
+                    },
+                ))
+            })
             .collect()
     }
     async fn route(&self, registration_id: &str) -> Result<Option<RealtimeRoute>> {
@@ -282,8 +297,15 @@ impl Hub {
         params: Value,
         actor: Option<PeerActor>,
     ) -> Result<Value> {
-        self.request_with_timeout(registration_id, method, params, actor, DEFAULT_RPC_TIMEOUT)
-            .await
+        self.request_with_timeout(
+            registration_id,
+            method,
+            params,
+            actor,
+            DEFAULT_RPC_TIMEOUT,
+            None,
+        )
+        .await
     }
     pub(crate) async fn request_with_timeout(
         &self,
@@ -292,6 +314,7 @@ impl Hub {
         params: Value,
         actor: Option<PeerActor>,
         timeout: Duration,
+        initial_route: Option<RealtimeRoute>,
     ) -> Result<Value> {
         let id = uuid::Uuid::new_v4().to_string();
         let mut stage = "route";
@@ -300,10 +323,13 @@ impl Hub {
             let expires_at = deskfleet_control_store::now_ms().saturating_add(
                 i64::try_from(timeout.as_millis()).map_err(|_| ApiError::internal())?,
             );
-            let route = self
-                .route(registration_id)
-                .await?
-                .ok_or_else(ApiError::unavailable)?;
+            let route = match initial_route {
+                Some(route) => route,
+                None => self
+                    .route(registration_id)
+                    .await?
+                    .ok_or_else(ApiError::unavailable)?,
+            };
             let (send, receive) = oneshot::channel();
             self.inner.lock().await.pending.insert(
                 id.clone(),

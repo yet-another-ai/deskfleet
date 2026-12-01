@@ -36,12 +36,19 @@ impl RealtimeRoute {
 }
 
 impl ControlStore {
-    /// Resolve a collection's presence in one indexed query, including lease and
-    /// machine revocation checks used by individual route lookups.
     pub async fn online_machines(
         &self,
         machines: &[String],
     ) -> Result<std::collections::HashSet<String>> {
+        Ok(self.machine_routes(machines).await?.into_keys().collect())
+    }
+
+    /// Resolve a collection's routes in one indexed query, including the lease
+    /// and machine revocation checks used by individual route lookups.
+    pub async fn machine_routes(
+        &self,
+        machines: &[String],
+    ) -> Result<std::collections::HashMap<String, RealtimeRoute>> {
         let ids = machines
             .iter()
             .map(|id| resource_id(id))
@@ -52,7 +59,11 @@ impl ControlStore {
         self.db
             .query_all(
                 Query::select()
-                    .column((routes::Entity, routes::Column::RegistrationId))
+                    .columns([
+                        (routes::Entity, routes::Column::RegistrationId),
+                        (routes::Entity, routes::Column::NodeId),
+                        (routes::Entity, routes::Column::ConnectionId),
+                    ])
                     .from_function(
                         Func::cust(Alias::new("jsonb_array_elements_text"))
                             .arg(Expr::val(serde_json::json!(ids)).cast_as(Alias::new("jsonb"))),
@@ -86,7 +97,10 @@ impl ControlStore {
             )
             .await?
             .into_iter()
-            .map(|row| Ok(row.try_get::<i64>("", "registration_id")?.to_string()))
+            .map(|row| {
+                let registration = row.try_get::<i64>("", "registration_id")?.to_string();
+                Ok((registration, RealtimeRoute::from_row(row)?))
+            })
             .collect()
     }
     /// Register an API process using its newly generated UUID.

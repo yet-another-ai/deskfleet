@@ -73,6 +73,8 @@ pub struct PushSubscriptionTarget {
     pub channel: PushChannel,
     pub token: String,
     pub locale: String,
+    pub task_completed: bool,
+    pub task_needs_input: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -305,18 +307,13 @@ impl ControlStore {
     pub async fn team_push_targets(
         &self,
         team_id: &str,
-        kind: TaskNotificationKind,
-        user_ids: &[String],
+        user_ids: &[&str],
     ) -> Result<Vec<PushSubscriptionTarget>> {
         if user_ids.is_empty() {
             return Ok(Vec::new());
         }
         use push_subscriptions::{Column as SubCol, Entity as Sub};
         let team = resource_id(team_id)?;
-        let kind_col = match kind {
-            TaskNotificationKind::TaskCompleted => SubCol::TaskCompleted,
-            TaskNotificationKind::TaskNeedsInput => SubCol::TaskNeedsInput,
-        };
         let rows = self
             .db
             .query_all(
@@ -327,6 +324,8 @@ impl ControlStore {
                         (Sub, SubCol::Channel),
                         (Sub, SubCol::Token),
                         (Sub, SubCol::Locale),
+                        (Sub, SubCol::TaskCompleted),
+                        (Sub, SubCol::TaskNeedsInput),
                     ])
                     .from(Sub)
                     .join(
@@ -348,7 +347,7 @@ impl ControlStore {
                             .eq(Expr::col((Sub, SubCol::UserId))),
                     )
                     .and_where(Expr::col((members::Entity, members::Column::TeamId)).eq(team))
-                    .and_where(Expr::col((Sub, SubCol::UserId)).is_in(user_ids.iter().cloned()))
+                    .and_where(Expr::col((Sub, SubCol::UserId)).is_in(user_ids.iter().copied()))
                     .and_where(Expr::col((users::Entity, users::Column::Disabled)).eq(false))
                     .and_where(
                         Expr::col((login_sessions::Entity, login_sessions::Column::Revoked))
@@ -359,7 +358,6 @@ impl ControlStore {
                             .gt(now_ms()),
                     )
                     .and_where(Expr::col((Sub, SubCol::Enabled)).eq(true))
-                    .and_where(Expr::col((Sub, kind_col)).eq(true))
                     .order_by((Sub, SubCol::LoginSessionId), Order::Asc),
             )
             .await?;
@@ -372,6 +370,8 @@ impl ControlStore {
                     channel: PushChannel::parse(&row.try_get::<String>("", "channel")?)?,
                     token: row.try_get("", "token")?,
                     locale: row.try_get("", "locale")?,
+                    task_completed: row.try_get("", "task_completed")?,
+                    task_needs_input: row.try_get("", "task_needs_input")?,
                 })
             })
             .collect()

@@ -162,6 +162,7 @@ async fn collect(store: &ControlStore, eve: &EveClient, cursor: &CloudMeterCurso
     let mut ended = false;
     let mut terminated = false;
     let mut buffer = Vec::new();
+    let mut usage = Vec::new();
     'chunks: while let Some(chunk) = response.chunk().await.map_err(upstream_error)? {
         for part in chunk.split_inclusive(|&b| b == b'\n') {
             if buffer.len() + part.len() > 16 * 1024 * 1024 {
@@ -177,9 +178,13 @@ async fn collect(store: &ControlStore, eve: &EveClient, cursor: &CloudMeterCurso
                         return Err(ApiError::bad("eve stream exceeded bounded tail"));
                     }
                     for event in stored.events {
-                        store
-                            .record_cloud_token_usage(&cursor.team_id, &event)
-                            .await?;
+                        usage.push(event);
+                        if usage.len() == 256 {
+                            store
+                                .record_cloud_token_batch(&cursor.team_id, &usage)
+                                .await?;
+                            usage.clear();
+                        }
                     }
                     line += 1;
                     ended |= stored.ended;
@@ -217,6 +222,9 @@ async fn collect(store: &ControlStore, eve: &EveClient, cursor: &CloudMeterCurso
         let idle = now.saturating_sub(cursor.last_active_at);
         Some(now + (idle / 2).clamp(2_000, 15 * 60_000))
     };
+    store
+        .record_cloud_token_batch(&cursor.team_id, &usage)
+        .await?;
     store.finish_cloud_meter(cursor, line, next_poll).await?;
     Ok(())
 }

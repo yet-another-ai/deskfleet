@@ -1,5 +1,5 @@
 //! Mobile push notification configuration, endpoints, and APNs/FCM dispatch.
-use std::{env, fs, io, sync::Arc};
+use std::{collections::HashMap, env, fs, io, sync::Arc};
 
 use actix_web::{HttpRequest, web, web::ServiceConfig};
 use armature_push::{
@@ -170,48 +170,58 @@ impl PushService {
         if !self.is_enabled() || events.is_empty() {
             return;
         }
-        for event in events {
-            let Ok(targets) = store
-                .team_push_targets(team_id, event.kind, &event.user_ids)
-                .await
-            else {
-                continue;
-            };
-            for target in targets {
-                self.send_to_target(store, team_id, machine_id, &event, &target)
-                    .await;
+        let mut by_user = HashMap::<&str, Vec<&SessionTaskNotification>>::new();
+        for event in &events {
+            for id in &event.user_ids {
+                by_user.entry(id).or_default().push(event);
+            }
+        }
+        let users: Vec<_> = by_user.keys().copied().collect();
+        let Ok(targets) = store.team_push_targets(team_id, &users).await else {
+            return;
+        };
+        for target in targets {
+            for event in &by_user[target.user_id.as_str()] {
+                let enabled = match event.kind {
+                    TaskNotificationKind::TaskCompleted => target.task_completed,
+                    TaskNotificationKind::TaskNeedsInput => target.task_needs_input,
+                };
+                if !enabled {
+                    continue;
+                }
+                if let Err(error) = self
+                    .send_to_target(team_id, machine_id, event, &target)
+                    .await
+                {
+                    if error.should_remove_device() {
+                        let _ = store
+                            .remove_push_device_token(target.channel, &target.token)
+                            .await;
+                        break;
+                    }
+                    tracing::warn!(%error, channel = target.channel.as_str(), "push delivery failed");
+                }
             }
         }
     }
 
     async fn send_to_target(
         &self,
-        store: &ControlStore,
         team_id: &str,
         machine_id: &str,
         event: &SessionTaskNotification,
         target: &PushSubscriptionTarget,
-    ) {
+    ) -> std::result::Result<(), PushError> {
         let notification = build_notification(team_id, machine_id, event, &target.locale);
-        let result = match target.channel {
+        match target.channel {
             PushChannel::Apns => match &self.apns {
-                Some(apns) => apns.send(&target.token, &notification).await,
-                None => return,
+                Some(apns) => apns.send(&target.token, &notification).await.map(|_| ()),
+                None => Ok(()),
             },
-            PushChannel::Fcm => match self.fcm_provider().await {
-                Ok(Some(fcm)) => fcm.send(&target.token, &notification).await,
-                Ok(None) => return,
-                Err(error) => Err(error),
+            PushChannel::Fcm => match self.fcm_provider().await? {
+                Some(fcm) => fcm.send(&target.token, &notification).await.map(|_| ()),
+                None => Ok(()),
             },
-        };
-        if let Err(error) = result {
-            if error.should_remove_device() {
-                let _ = store
-                    .remove_push_device_token(target.channel, &target.token)
-                    .await;
-            } else {
-                tracing::warn!(%error, channel = target.channel.as_str(), "push delivery failed");
-            }
         }
     }
 }
