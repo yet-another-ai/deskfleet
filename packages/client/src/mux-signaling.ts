@@ -56,6 +56,8 @@ export async function connectMachineMux(
   }
   function checkReady(): void {
     if (!closed && remoteReady && opened.size === Object.keys(MUX_LABELS).length) {
+      // A direct peer that opened successfully can reconnect after suspension.
+      relayReason = undefined
       clearTimeout(setup); telemetry?.connected(); resolve()
     }
   }

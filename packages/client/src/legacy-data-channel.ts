@@ -11,6 +11,7 @@ export async function legacyDataChannel(api: AgentSignalingApi, purpose: "agent"
   try { peer = new RTCPeerConnection({ iceServers }) }
   catch (error) { await api.close(id); throw error }
   const channel = peer.createDataChannel(purpose === "agent" ? "deskfleet-acp" : "deskfleet-terminal", { ordered: true })
+  let relayReason = api.connectionFailureReason?.(id)
   let closed = false, offered = false, remoteReady = false, sending = Promise.resolve(), adding = Promise.resolve()
   const local: IceCandidate[] = [], remote: IceCandidate[] = []
   const disconnects = createPeerDisconnectGuard(() => fail(new Error("Peer disconnected"), true))
@@ -22,7 +23,7 @@ export async function legacyDataChannel(api: AgentSignalingApi, purpose: "agent"
   }
   function fail(error: Error, transport = false): void {
     if (closed) return
-    channel.dispatchEvent(new DataChannelErrorEvent(transport ? relayFailureError(api.connectionFailureReason?.(id), error) : error))
+    channel.dispatchEvent(new DataChannelErrorEvent(transport ? relayFailureError(relayReason, error) : error))
     channel.close(); cleanup()
   }
   function state(value: string): void {
@@ -58,7 +59,7 @@ export async function legacyDataChannel(api: AgentSignalingApi, purpose: "agent"
   }
   peer.onconnectionstatechange = () => state(peer.connectionState)
   channel.addEventListener("close", cleanup, { once: true })
-  channel.addEventListener("open", () => clearTimeout(timer), { once: true })
+  channel.addEventListener("open", () => { clearTimeout(timer); relayReason = undefined }, { once: true })
   // Callers install handlers before the SDP exchange can open or fail the channel.
   void Promise.resolve().then(async () => {
     const offer = await peer.createOffer()

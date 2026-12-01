@@ -23,6 +23,7 @@ interface PeerSession {
   timeout: ReturnType<typeof setTimeout>
   resolve(): void
   reject(error: Error): void
+  established: boolean
   offered: boolean
   remoteReady: boolean
   localCandidates: IceCandidate[]
@@ -80,7 +81,7 @@ export class AgentClient {
         const session: PeerSession = {
           id, peer, channel, unsubscribe: () => {}, resolve, reject,
           timeout: setTimeout(() => this.#connectionFailed(session, "Agent connection timed out"), PEER_SETUP_TIMEOUT_MS),
-          offered: false, remoteReady: !peer, localCandidates: [], remoteCandidates: [],
+          established: false, offered: false, remoteReady: !peer, localCandidates: [], remoteCandidates: [],
           localSending: Promise.resolve(), remoteAdding: Promise.resolve(), sending: Promise.resolve(), queuedBytes: 0,
           decoder: new AgentMessageDecoder(message => this.#message(session, message)),
           disconnects: createPeerDisconnectGuard(() => this.#connectionFailed(session, "Agent connection lost")),
@@ -153,7 +154,8 @@ export class AgentClient {
     this.#ready(session)
   }
   #ready(session: PeerSession): void {
-    if (this.#current !== session || !session.remoteReady || session.channel.readyState !== "open") return
+    if (this.#current !== session || session.established || !session.remoteReady || session.channel.readyState !== "open") return
+    session.established = true
     clearTimeout(session.timeout)
     session.disconnects.clear()
     this.#state("connected")
@@ -314,8 +316,9 @@ export class AgentClient {
     else this.#state("error", error.message)
   }
   #connectionFailed(session: PeerSession, fallback: string): void {
-    this.#fail(session, relayFailureError(this.#api.connectionFailureReason?.(session.id),
-      new Error(this.#api.connectionFailure?.(session.id) ?? fallback)))
+    const error = session.established ? new Error(fallback) : relayFailureError(this.#api.connectionFailureReason?.(session.id),
+      new Error(this.#api.connectionFailure?.(session.id) ?? fallback))
+    this.#fail(session, error)
   }
   close(): void {
     ++this.#generation

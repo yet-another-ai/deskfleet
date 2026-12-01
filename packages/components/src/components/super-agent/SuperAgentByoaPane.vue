@@ -7,6 +7,7 @@ import type { Machine } from "@deskfleet/client/central"
 import type { SuperAgentByoaTarget, SuperAgentSession } from "@deskfleet/client/super-agent"
 import type { AgentActor } from "@deskfleet/protocol/agent"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
+import { useAgentSessionRecovery } from "../../composables/useAgentSessionRecovery.ts"
 import { useConversationProjection } from "../../composables/useConversationProjection.ts"
 import { useFileTarget } from "../../composables/useFileTarget.ts"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
@@ -147,9 +148,7 @@ watchImmediate(() => props.sessionId, id => {
     void agents.open(id)
   }
 })
-watch(() => props.machine.online, online => {
-  if (online && props.sessionId) void agents.open(props.sessionId)
-})
+useAgentSessionRecovery(() => props.sessionId, () => props.machine.online)
 
 const suggestions = computed(() => [
   { label: t("superAgent.plan"), prompt: t("superAgent.planPrompt"), icon: Layers3 },
@@ -368,7 +367,7 @@ const composerDisabled = computed(() => {
         <UiButton v-if="canConfigure && hostedConfigured" size="sm" @click="onSwitchToCloud">{{ t("superAgent.switchToCloud") }}</UiButton>
       </AgentNotice>
       <ErrorNotice v-if="actionError" :error="actionError" />
-      <ErrorNotice v-if="sessionId && !view?.loading && machine.online && (!connected || view?.error)" :title="t('agent.disconnected')" :error="view?.error || agents.error" :relay-denied-reason="view?.error ? view.relayDeniedReason : agents.error ? agents.relayDeniedReason : undefined">
+      <ErrorNotice v-if="sessionId && !view?.syncing && !view?.loading && machine.online && (!connected || view?.error)" :title="t('agent.disconnected')" :error="view?.error || agents.error" :relay-denied-reason="view?.error ? view.relayDeniedReason : agents.error ? agents.relayDeniedReason : undefined">
         <UiButton type="button" size="sm" :disabled="agents.state === 'connecting'" @click="runAction(() => agents.open(sessionId!))">{{ t("agent.reconnect") }}</UiButton>
       </ErrorNotice>
       <template v-if="sessionId && snapshot">

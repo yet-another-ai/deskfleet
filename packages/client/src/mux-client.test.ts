@@ -21,7 +21,7 @@ function fixture(capabilities: Record<string, unknown> = { mux: MUX_PROFILE, mux
   const central = {
     onEvent: (listener: (event: CentralEvent) => void) => { listeners.add(listener); return () => { listeners.delete(listener) } },
     machines: vi.fn(async () => [machine]),
-    createPeer: vi.fn(async () => ({ peerId: `peer-${++nextId}`, authorization: { expiresAt: new Date(Date.now() + 3_600_000).toISOString() }, iceServers: [] })),
+    createPeer: vi.fn(async () => ({ peerId: `peer-${++nextId}`, authorization: { expiresAt: new Date(Date.now() + 3_600_000).toISOString() }, iceServers: [], relayDeniedReason: "free_plan" })),
     offerPeer: vi.fn(async () => ({ sdp })), candidatePeer: vi.fn(async () => {}), closePeer: vi.fn(async () => {}),
   } as unknown as CentralApi
   const factory: MuxPeerFactory = vi.fn(async (_ice, events) => {
@@ -101,6 +101,19 @@ test("signaling loss retains streams, while revocation closes all streams withou
   expect(first.state).toBe("closed"); expect(second.state).toBe("closed")
   expect(f.central.createPeer).toHaveBeenCalledOnce()
   await vi.waitFor(() => expect(f.peers[0]!.close).toHaveBeenCalledOnce())
+})
+
+test("losing an established direct Agent stream permits reconnect and a fresh setup failure reports its relay denial", async () => {
+  const f = fixture()
+  const stream = await f.registry.open(target, "agent")
+  vi.mocked(f.factory).mock.calls[0]![1].state("failed")
+  expect(stream?.error?.message).toBe("Machine connection lost")
+
+  vi.mocked(f.central.offerPeer).mockImplementationOnce(async () => {
+    vi.mocked(f.factory).mock.calls[1]![1].state("failed")
+    return { sdp }
+  })
+  await expect(f.registry.open(target, "agent")).rejects.toMatchObject({ relayDeniedReason: "free_plan" })
 })
 
 test("Team scopes and changed accounts never reuse a peer or capability cache", async () => {

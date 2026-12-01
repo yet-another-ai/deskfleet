@@ -356,6 +356,16 @@ test("Unified Upgrade & Auth Guard: defaults OFF on upgraded Mac with existing g
   }, userA)
   await eventually(() => h2.agents.journal.read(legacySess.id), snap => snap.turns.every(t => t.state === "completed"))
 
+  // Process a Worker event after authorization is saved, while its pre-upgrade cursor is still in use.
+  const updateAuth = h2.followUpStore.updateAuth.bind(h2.followUpStore)
+  t.mock.method(h2.followUpStore, "updateAuth", async (...args: Parameters<typeof updateAuth>) => {
+    const result = await updateAuth(...args)
+    await h2.agents.handle("_deskfleet/session/rename", {
+      sessionId: legacySess.id, operationId: randomUUID(), title: "Renamed legacy Worker",
+    }, userA)
+    await h2.followUp.checkStalledSessions() // Shares the Worker's queue with the rename event.
+    return result
+  }, { times: 1 })
   const turnedOn = await h2.setTakeover(userA, true, "inst-mac")
   assert.equal(turnedOn.summary.takeoverAllSessions, true)
   const sub = h2.followUp.getScheduleSubscription(userA.userId!, wsId, legacySched.id)
