@@ -1,5 +1,7 @@
 //! Turn MFT samples into the Annex B or OBU packets expected by WebRTC.
 
+mod av1;
+
 use std::mem::ManuallyDrop;
 
 use windows::Win32::Media::MediaFoundation::*;
@@ -12,6 +14,7 @@ use crate::{Codec, EncodedPacket, EncoderConfig, EncoderError, H264Profile};
 
 pub(super) struct Output {
     codec: Codec,
+    av1: av1::SequenceHeader,
     params: [Option<Vec<u8>>; 3],
     nal_length: usize,
     h264_profile: H264Profile,
@@ -22,6 +25,7 @@ impl Output {
     pub(super) fn new(config: &EncoderConfig) -> Self {
         Self {
             codec: config.codec,
+            av1: av1::SequenceHeader::default(),
             params: [None, None, None],
             nal_length: 4,
             h264_profile: config.h264_profile,
@@ -31,7 +35,9 @@ impl Output {
 
     pub(super) fn update_type(&mut self, media: &IMFMediaType) -> Result<(), EncoderError> {
         if self.codec == Codec::AV1 {
-            return Ok(());
+            // A format change starts a new output configuration. Its first
+            // in-band sequence header can also populate the cache.
+            self.av1 = av1::SequenceHeader::default();
         }
         // SAFETY: The media type owns its sequence-header blob; the queried length
         // sizes the live destination and the blob is copied before returning.
@@ -49,6 +55,9 @@ impl Output {
         };
         if header.is_empty() {
             return Ok(());
+        }
+        if self.codec == Codec::AV1 {
+            return self.av1.read_configuration(&header);
         }
         let annex_b = if self.codec == Codec::H264
             && start_code(&header, 0).is_none()
@@ -97,11 +106,8 @@ impl Output {
             .transpose()?
             .unwrap_or(self.duration_ns);
         if self.codec == Codec::AV1 {
-            if bytes.is_empty() {
-                return Err(EncoderError::Platform("empty MF AV1 sample".into()));
-            }
             return Ok(EncodedPacket {
-                data: bytes.to_vec(),
+                data: self.av1.sample(bytes, clean_point)?,
                 timestamp_ns,
                 duration_ns,
                 is_keyframe: clean_point,
@@ -487,5 +493,47 @@ mod tests {
             .unwrap();
         assert!(key.is_keyframe);
         assert_eq!(key.data, [0x0a, 2, 0, 0, 0x32, 2, 0, 1]);
+    }
+
+    #[test]
+    fn av1_clean_points_restore_the_current_sequence_after_the_delimiter() {
+        let _runtime = super::super::setup::Runtime::new().unwrap();
+        // SAFETY: MF is running on this thread and the media type owns its blob.
+        let media = unsafe {
+            let media = MFCreateMediaType().unwrap();
+            media
+                .SetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &[0x0a, 1, 0x18])
+                .unwrap();
+            media
+        };
+        let mut output = Output::new(&EncoderConfig {
+            codec: Codec::AV1,
+            ..Default::default()
+        });
+        output.update_type(&media).unwrap();
+        let frame = [0x32, 1, 0x10];
+        let delimited = [0x12, 0, 0x32, 1, 0x10];
+        let key = output.packet(&delimited, 9, Some(3), true).unwrap();
+        assert!(key.is_keyframe);
+        assert_eq!((key.timestamp_ns, key.duration_ns), (900, 300));
+        assert_eq!(key.data, [0x12, 0, 0x0a, 1, 0x18, 0x32, 1, 0x10]);
+        let delta = output.packet(&delimited, 12, None, false).unwrap();
+        assert!(!delta.is_keyframe);
+        assert_eq!(delta.data, delimited);
+
+        let updated = [0x12, 0, 0x0a, 1, 0x19, 0x32, 1, 0x10];
+        assert_eq!(
+            output.packet(&updated, 15, None, true).unwrap().data,
+            updated
+        );
+        assert_eq!(
+            output.packet(&frame, 18, None, true).unwrap().data,
+            [0x0a, 1, 0x19, 0x32, 1, 0x10]
+        );
+
+        // SAFETY: The media type remains owned and contains the original blob.
+        unsafe { media.DeleteItem(&MF_MT_MPEG_SEQUENCE_HEADER).unwrap() };
+        output.update_type(&media).unwrap();
+        assert!(output.packet(&frame, 21, None, true).is_err());
     }
 }
