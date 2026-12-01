@@ -22,6 +22,7 @@ afterEach(async () => {
   wrapper?.unmount(); wrapper = undefined
   disposePinia(pinia)
   window.localStorage.clear()
+  vi.restoreAllMocks()
   await router.replace("/")
 })
 
@@ -179,4 +180,45 @@ test("mobile overview creates, persists lazily, activates, and closes web previe
 
   expect(second.find(`[data-mobile-view="web-preview:${previewId}"]`).exists()).toBe(false)
   expect(JSON.parse(window.localStorage.getItem(`deskfleet.mobile-web-previews:${sessionId}`)!)).toEqual([])
+})
+
+test("selecting a non-first view from animated overview aligns pager scrollLeft after overflow-x-auto is restored", async () => {
+  vi.spyOn(window, "matchMedia").mockImplementation(query => Object.assign(new EventTarget(), { matches: query.includes("max-width"), media: query }) as MediaQueryList)
+  const anims: Array<{ onfinish: (() => void) | null; cancel: ReturnType<typeof vi.fn> }> = []
+  const animSpy = vi.spyOn(HTMLElement.prototype, "animate").mockImplementation(() => {
+    const anim = { onfinish: null as (() => void) | null, cancel: vi.fn() }
+    anims.push(anim)
+    return anim as unknown as Animation
+  })
+  const origClientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth")
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get() { return 390 } })
+  try {
+    const view = await setup()
+    const pager = view.get("[data-mobile-pager]").element as HTMLElement
+    // Emulate browser clamping scrollLeft to 0 whenever the pager is not yet in overflow-x-auto mode.
+    let rawScrollLeft = 0
+    Object.defineProperty(pager, "scrollLeft", {
+      configurable: true,
+      get: () => rawScrollLeft,
+      set: (value: number) => { rawScrollLeft = pager.classList.contains("overflow-x-auto") ? value : 0 },
+    })
+
+    await view.get("[data-open-overview]").trigger("click")
+    await flushPromises()
+    expect(anims.length).toBeGreaterThan(0)
+    anims.splice(0).forEach(a => a.onfinish?.())
+    await flushPromises()
+
+    await view.get('[data-view-overview] [aria-label="Changes"]').trigger("click")
+    await flushPromises()
+    expect(anims.length).toBeGreaterThan(0)
+    anims.splice(0).forEach(a => a.onfinish?.())
+    await flushPromises()
+
+    expect(pager.classList.contains("overflow-x-auto")).toBe(true)
+    expect(pager.scrollLeft).toBe(390)
+  } finally {
+    animSpy.mockRestore()
+    if (origClientWidth) Object.defineProperty(HTMLElement.prototype, "clientWidth", origClientWidth)
+  }
 })

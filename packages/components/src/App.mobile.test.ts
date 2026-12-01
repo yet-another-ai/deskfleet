@@ -204,76 +204,45 @@ test("preview requests open a mobile view that can be closed from the overview",
   expect(document.activeElement).toBe(view.get('[data-open-overview]').element)
 })
 
-test("content swipes navigate horizontally, bounce at the boundary, and cancel interrupted gestures", async () => {
-  // Prefer reduced motion so MobileViewFrame springs jump to rest. In happy-dom,
-  // spring RAF can keep `zooming` true (0-delta frames), which disables swipes.
-  vi.spyOn(window, "matchMedia").mockImplementation(query => {
-    const media = Object.assign(new EventTarget(), {
-      matches: query.includes("prefers-reduced-motion: reduce") || (query.includes("max-width") && true),
-      media: query,
-    })
-    return media as MediaQueryList
-  })
+test("content swipes navigate horizontally, clamp at boundaries, and defer lazy mounts until settled", async () => {
   const view = await mountApp(`/sessions/${sessionId}`)
-  const viewport = view.get<HTMLElement>("[data-mobile-viewport]").element
-  Object.defineProperty(viewport, "clientWidth", { value: 390 })
-  for (const el of [viewport, ...viewport.querySelectorAll("*")]) {
-    ;(el as HTMLElement).setPointerCapture = vi.fn()
-  }
-  await flushPromises()
-  expect(viewport.classList.contains("zooming")).toBe(false)
+  const pager = view.get<HTMLElement>("[data-mobile-pager]").element
+  Object.defineProperty(pager, "clientWidth", { value: 390, configurable: true })
   expect(view.find("[data-viewport-edge]").exists()).toBe(false)
   const active = () => view.findAll("[data-mobile-view]").find(pane => pane.attributes("aria-hidden") === "false")!.attributes("data-mobile-view")
-  async function swipe(dx: number, dy = 0, end: "pointerup" | "pointercancel" = "pointerup") {
-    // usePointerSwipe is bound to the viewport; dispatch real PointerEvents there.
-    const point = (type: string, x: number, y: number) => {
-      const event = new PointerEvent(type, {
-        bubbles: true,
-        cancelable: true,
-        pointerType: "touch",
-        pointerId: 1,
-        isPrimary: true,
-        clientX: x,
-        clientY: y,
-        buttons: type === "pointerdown" || type === "pointermove" ? 1 : 0,
-      })
-      Object.defineProperty(event, "timeStamp", { value: performance.now() })
-      viewport.dispatchEvent(event)
-    }
-    point("pointerdown", 200, 200)
-    point("pointermove", 200 + dx, 200 + dy)
-    point(end, 200 + dx, 200 + dy)
+  async function scrollSnap(left: number, end = true) {
+    pager.scrollLeft = left
+    pager.dispatchEvent(new Event("scroll"))
+    if (end) pager.dispatchEvent(new Event("scrollend"))
     await flushPromises()
   }
-  await swipe(120)
+  await scrollSnap(0)
   expect(active()).toBe("chat")
-  await swipe(-10, 150)
-  expect(active()).toBe("chat")
-  await swipe(-150, 0, "pointercancel")
-  expect(active()).toBe("chat")
-  await swipe(-150)
+  await scrollSnap(390)
   expect(active()).toBe("changes")
-  await swipe(-150)
+  await scrollSnap(780)
   expect(active()).toBe("desktops")
-  await swipe(-150)
+  await scrollSnap(1170)
   expect(active()).toBe("desktops")
-  await swipe(150)
+  await scrollSnap(390)
   expect(active()).toBe("changes")
-  await swipe(150)
+  await scrollSnap(0)
   expect(active()).toBe("chat")
 
   const terminals = useTerminalsStore(pinia)
   terminals.sessions = [{ id: "shell-1", title: "Build shell", worktreeId: sessionWorktreeId, cwd: "/worktree", cols: 80, rows: 24, status: "running" }]
   await flushPromises()
-  await swipe(-150)
+  await scrollSnap(390)
   expect(active()).toBe("changes")
-  await swipe(-150, 0, "pointercancel")
+  // Peeking toward the next pane without snapping back must not mount terminals early.
+  await scrollSnap(520, false)
+  await scrollSnap(390, true)
   expect(active()).toBe("changes")
   expect(view.find("[data-terminal]").exists()).toBe(false)
-  await swipe(-150)
+  await scrollSnap(780)
   expect(active()).toBe("desktops")
   expect(view.find("[data-terminal]").exists()).toBe(false)
-  await swipe(-150)
+  await scrollSnap(1170)
   expect(active()).toBe("terminal:shell-1")
   expect(view.find('[data-terminal][data-id="shell-1"]').exists()).toBe(true)
 })

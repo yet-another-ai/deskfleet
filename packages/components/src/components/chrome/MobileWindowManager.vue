@@ -203,30 +203,48 @@ const { width: viewportWidth, height: viewportHeight } = useElementSize(viewport
 const reducedMotion = usePreferredReducedMotion()
 const surfaceMotion = reactive<Record<string, boolean>>({})
 const zooming = computed(() => views.value.some(view => surfaceMotion[view.id]))
+const settlingOverview = ref(false)
+const pagerMode = computed(() => !overviewOpen.value && !zooming.value && !settlingOverview.value)
 const scrollOrigin = ref(0)
+const scrollOriginX = ref(0)
 const cardWidth = computed(() => Math.max(0, (viewportWidth.value - 56) / 3))
 const cardScale = computed(() => viewportWidth.value > 0 ? cardWidth.value / viewportWidth.value : 1)
 const rowHeight = computed(() => viewportHeight.value * cardScale.value + 52)
 const gridHeight = computed(() => Math.ceil(views.value.length / 3) * rowHeight.value + 16)
 let overviewRevision = 0
 
+watch(zooming, (isZooming, wasZooming) => {
+  if (wasZooming && !isZooming && !overviewOpen.value && settlingOverview.value) {
+    settlingOverview.value = false
+  }
+})
+
 // Every live surface owns its spring. Reversing this transition only changes
 // the target, including while the overview has been scrolled.
 async function transitionOverview(open: boolean, selectedId = activeId.value): Promise<void> {
   const revision = ++overviewRevision
   const previousScroll = scroller.value?.scrollTop ?? 0
+  const previousScrollLeft = pagerMode.value ? (scroller.value?.scrollLeft ?? activeIndex.value * viewportWidth.value) : 0
   if (!open && document.activeElement && stage.value?.contains(document.activeElement)) {
     viewport.value?.parentElement?.querySelector<HTMLButtonElement>("[data-open-overview]")?.focus({ preventScroll: true })
   }
   activeId.value = selectedId
+  if (open) {
+    settlingOverview.value = false
+    if (previousScrollLeft) scrollOriginX.value -= previousScrollLeft
+  } else {
+    settlingOverview.value = reducedMotion.value !== "reduce"
+  }
   overviewOpen.value = open
   const nextScroll = open ? Math.floor(activeIndex.value / 3) * rowHeight.value : 0
   if (open) views.value.forEach((_, index) => reveal(index))
   await nextTick()
   if (revision !== overviewRevision || !scroller.value) return
+  scroller.value.scrollLeft = pagerMode.value ? activeIndex.value * viewportWidth.value : 0
   scroller.value.scrollTop = nextScroll
   // Use the browser-clamped scroll offset after the new layout is present.
   scrollOrigin.value += scroller.value.scrollTop - previousScroll
+  if (!open && !zooming.value) settlingOverview.value = false
 }
 function dismissOverview(): void {
   if (overviewOpen.value) {
@@ -234,11 +252,12 @@ function dismissOverview(): void {
     viewport.value?.parentElement?.querySelector<HTMLButtonElement>("[data-open-overview]")?.focus({ preventScroll: true })
   }
 }
-const { offset, dragging, settling } = useMobileViewportSwipe({
-  viewport,
+const { scrolling } = useMobileViewportSwipe({
+  scroller,
+  width: () => viewportWidth.value,
   index: () => activeIndex.value,
   count: () => views.value.length,
-  enabled: () => !overviewOpen.value && !zooming.value && !layout.sidebarOpen,
+  enabled: () => pagerMode.value && !layout.sidebarOpen,
   reducedMotion: () => reducedMotion.value === "reduce",
   select, reveal,
 })
@@ -253,10 +272,26 @@ const { offset, dragging, settling } = useMobileViewportSwipe({
       <UiButton variant="ghost" size="icon" :label="overviewOpen ? t('common.close') : t('mobileViews.overview')" :aria-expanded="overviewOpen" data-open-overview @click="toggleOverview"><component :is="overviewOpen ? X : Grid3x3" :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
     </header>
     <ErrorNotice v-if="error" :error="error" />
-    <div ref="viewport" data-mobile-viewport class="relative min-h-0 flex-1 overflow-hidden" :class="{ dragging: dragging || settling, zooming }">
-      <div ref="scroller" class="absolute inset-0 overscroll-contain" :class="overviewOpen ? 'overflow-x-hidden overflow-y-auto' : 'overflow-clip'" :data-view-overview="overviewOpen ? '' : undefined">
-        <div ref="stage" class="relative w-full" :style="{ height: `${overviewOpen ? gridHeight + (worktree || hasGithub || webPreviewAvailable ? 64 : 0) : viewportHeight}px`, transform: `translate3d(${offset}px, 0, 0)` }">
-          <MobileViewFrame v-for="(view, index) in views" :key="view.id" :data-mobile-view="view.id" :aria-hidden="!overviewOpen && view.id !== activeId" :title="view.title" :active="view.id === activeId" :preview="overviewOpen" :source-width="viewportWidth" :source-height="viewportHeight" :x="overviewOpen ? 16 + (index % 3) * (cardWidth + 12) : (index - activeIndex) * viewportWidth" :y="overviewOpen ? 48 + Math.floor(index / 3) * rowHeight : 0" :scale="overviewOpen ? cardScale : 1" :closable="view.kind === 'terminal' || view.kind === 'preview' || view.kind === 'github' || view.kind === 'webPreview'" :busy="busy" :direct="!overviewOpen && !zooming && (dragging || settling)" :scroll-origin="scrollOrigin" @motion="surfaceMotion[view.id] = $event" @select="select(index)" @close="closeView(view)">
+    <div ref="viewport" data-mobile-viewport class="relative min-h-0 flex-1 overflow-hidden" :class="{ dragging: scrolling, zooming }">
+      <div
+        ref="scroller"
+        data-mobile-pager
+        class="mobile-pager-scroller absolute inset-0 overscroll-contain"
+        :class="overviewOpen ? 'overflow-x-hidden overflow-y-auto' : pagerMode ? 'mobile-pager-native overflow-x-auto overflow-y-hidden' : 'overflow-clip'"
+        :data-view-overview="overviewOpen ? '' : undefined"
+      >
+        <div
+          ref="stage"
+          class="relative"
+          :style="{
+            width: pagerMode && viewportWidth > 0 ? `${views.length * viewportWidth}px` : '100%',
+            height: `${overviewOpen ? gridHeight + (worktree || hasGithub || webPreviewAvailable ? 64 : 0) : viewportHeight}px`,
+          }"
+        >
+          <div v-if="pagerMode" class="pointer-events-none absolute inset-0 flex" aria-hidden="true">
+            <div v-for="view in views" :key="view.id" class="mobile-snap-slot h-full shrink-0" :style="{ width: viewportWidth > 0 ? `${viewportWidth}px` : '100%' }" />
+          </div>
+          <MobileViewFrame v-for="(view, index) in views" :key="view.id" :data-mobile-view="view.id" :aria-hidden="!overviewOpen && view.id !== activeId" :title="view.title" :active="view.id === activeId" :preview="overviewOpen" :source-width="viewportWidth" :source-height="viewportHeight" :x="overviewOpen ? 16 + (index % 3) * (cardWidth + 12) : pagerMode ? index * viewportWidth : (index - activeIndex) * viewportWidth" :y="overviewOpen ? 48 + Math.floor(index / 3) * rowHeight : 0" :scale="overviewOpen ? cardScale : 1" :closable="view.kind === 'terminal' || view.kind === 'preview' || view.kind === 'github' || view.kind === 'webPreview'" :busy="busy" :direct="pagerMode" :scroll-origin="scrollOrigin" :scroll-origin-x="scrollOriginX" @motion="surfaceMotion[view.id] = $event" @select="select(index)" @close="closeView(view)">
             <template v-if="visited.has(view.id)">
               <SessionView v-if="view.kind === 'chat'" :session-id="sessionId" />
               <ChangesPanel v-else-if="view.kind === 'changes'" windowed standalone />
@@ -289,3 +324,18 @@ const { offset, dragging, settling } = useMobileViewportSwipe({
     </div>
   </main>
 </template>
+
+<style scoped>
+.mobile-pager-native {
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.mobile-pager-native::-webkit-scrollbar {
+  display: none;
+}
+.mobile-snap-slot {
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
+}
+</style>
