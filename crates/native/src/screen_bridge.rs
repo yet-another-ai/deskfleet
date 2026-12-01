@@ -837,6 +837,9 @@ mod tests {
     fn forwards_input_events_and_receives_clipboard() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
+        // Rendezvous so poll_clipboard runs only after host clips are on the wire.
+        // A single 15ms poll can otherwise return None when the server thread is delayed.
+        let (clips_sent, clips_ready) = std::sync::mpsc::sync_channel::<()>(0);
         let server = std::thread::spawn(move || {
             let (mut s, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(s.try_clone().unwrap());
@@ -852,6 +855,8 @@ mod tests {
             s.write_all(b"\n").unwrap();
             s.write_all(br#"{"t":"clip","s":"from-host"}"#).unwrap();
             s.write_all(b"\n").unwrap();
+            s.flush().unwrap();
+            clips_sent.send(()).unwrap();
 
             let mut received = Vec::new();
             loop {
@@ -870,6 +875,7 @@ mod tests {
         input.wheel(1.5, -12.0).unwrap();
         input.key("KeyA", true, false).unwrap();
         input.set_clipboard("to-host").unwrap();
+        clips_ready.recv().unwrap();
         assert_eq!(
             input.poll_clipboard().unwrap().as_deref(),
             Some("from-host")
