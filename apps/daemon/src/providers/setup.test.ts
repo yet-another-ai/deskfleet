@@ -453,7 +453,7 @@ test("official installers start dedicated terminals and do not start login or AC
 })
 
 test("bundled DeepSeek login shares registration credentials with detection without moving session history", async () => {
-  const directory = join(tmpdir(), "registration-login")
+  const directory = "/registration-login"
   const f = fixture({ directory, env: { PATH: "", DSH_HOME: "/another-registration" }, answer: async (_command, args) => args.includes("status")
     ? result(JSON.stringify({ auth: "unauthenticated" })) : result("0.2.2-rc.1") })
   await assert.rejects(f.setup.install(input("deepseek-harness")), /included with DeskFleet/u)
@@ -462,7 +462,7 @@ test("bundled DeepSeek login shares registration credentials with detection with
   assert.equal(f.runs.length, 1)
   assert.ok(f.runs[0]!.args?.includes("login"))
   assert.equal(f.runs[0]!.env?.DSH_HOME, "/another-registration")
-  assert.equal(f.runs[0]!.env?.DESKFLEET_DSH_CREDENTIALS_PATH, join(directory, "deepseek-harness", ".credentials.yaml"))
+  assert.equal(f.runs[0]!.env?.DESKFLEET_DSH_CREDENTIALS_PATH, "/registration-login/deepseek-harness/.credentials.yaml")
   assert.ok(f.calls.every(call => call.env.DESKFLEET_DSH_CREDENTIALS_PATH === f.runs[0]!.env?.DESKFLEET_DSH_CREDENTIALS_PATH))
   assert.deepEqual(provider.env, {})
   await f.setup.login(input("deepseek-harness", { env: { DSH_HOME: "/chosen/account" } }))

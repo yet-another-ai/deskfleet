@@ -122,10 +122,11 @@ test("bundled DeepSeek sessions isolate registration credentials without persist
   assert.equal(first.resolve(a.id).config.env?.DSH_HOME, undefined, "existing profiles and session history must stay in their original home")
   assert.deepEqual(first.get(a.id).env, {})
   assert.deepEqual(first.metadata().providers[0], { id: a.id, name: "DeepSeek", template: "deepseek-harness" })
-  await first.update(a.id, { name: "Custom home", env: { DSH_HOME: "/chosen/home" } })
-  assert.equal(first.resolve(a.id).config.env?.DSH_HOME, "/chosen/home")
+  const chosenHome = join(directory, "chosen-home")
+  await first.update(a.id, { name: "Custom home", env: { DSH_HOME: chosenHome } })
+  assert.equal(first.resolve(a.id).config.env?.DSH_HOME, chosenHome)
   assert.equal(first.resolve(a.id).config.env?.DESKFLEET_DSH_CREDENTIALS_PATH, undefined)
-  const localOnly = { DSH_HOME: "/chosen/home", DESKFLEET_DSH_DESKTOP_ROUTES: "0" }
+  const localOnly = { DSH_HOME: chosenHome, DESKFLEET_DSH_DESKTOP_ROUTES: "0" }
   await first.update(a.id, { name: "Local only", env: localOnly, inheritShellEnvironment: false })
   assert.deepEqual(first.resolve(a.id).config.env, localOnly)
   assert.deepEqual((await first.coordinatorConfig(a.id)).env, localOnly)

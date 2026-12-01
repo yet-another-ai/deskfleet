@@ -67,6 +67,25 @@ test("an explicit DeepSeek executable starts in the session worktree", async () 
   assert.deepEqual(await deepseekHarnessProcess(config), { command: "/tools/dsh", args: ["--profile", "acp"], env: {}, cwd: "/workspace" })
 })
 
+test("deepseekHarnessEnvironment resolves paths using the requested target platform", () => {
+  assert.deepEqual(deepseekHarnessEnvironment({ env: { DSH_HOME: "/chosen/account" } }, "/registration", "linux"), {
+    DSH_HOME: "/chosen/account",
+    DESKFLEET_DSH_DESKTOP_ROUTES: "1",
+  })
+  assert.deepEqual(deepseekHarnessEnvironment({ env: {} }, "/registration", "linux"), {
+    DESKFLEET_DSH_DESKTOP_ROUTES: "0",
+    DESKFLEET_DSH_CREDENTIALS_PATH: "/registration/deepseek-harness/.credentials.yaml",
+  })
+  assert.deepEqual(deepseekHarnessEnvironment({ env: { DSH_HOME: "C:\\chosen\\account" } }, "C:\\registration", "win32"), {
+    DSH_HOME: "C:\\chosen\\account",
+    DESKFLEET_DSH_DESKTOP_ROUTES: "1",
+  })
+  assert.deepEqual(deepseekHarnessEnvironment({ env: {} }, "C:\\registration", "win32"), {
+    DESKFLEET_DSH_DESKTOP_ROUTES: "0",
+    DESKFLEET_DSH_CREDENTIALS_PATH: "C:\\registration\\deepseek-harness\\.credentials.yaml",
+  })
+})
+
 test("headless DeepSeek discovers the installed Desktop launchers and scopes the default Harness home", async t => {
   configureExternalDeepSeekHarness()
   t.after(() => configureExternalDeepSeekHarness(false))
