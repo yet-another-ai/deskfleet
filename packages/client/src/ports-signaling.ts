@@ -40,7 +40,7 @@ export async function connectPortPeer(
   let telemetry: PeerConnectionTelemetry | undefined
   let closed = false, opened = false, remoteReady = false, offered = false, grantClosed = false
   let localSdp = "", remoteSdp = ""
-  let localSending = Promise.resolve(), remoteAdding = Promise.resolve()
+  let remoteAdding = Promise.resolve()
   let nativeClosing: Promise<void> | undefined, closing: Promise<void> | undefined
   const localCandidates: IceCandidate[] = [], remoteCandidates: IceCandidate[] = []
   let resolveReady!: () => void, rejectReady!: (error: Error) => void
@@ -87,12 +87,11 @@ export async function connectPortPeer(
   function flushLocal(): void {
     if (!offered || closed) return
     const values = localCandidates.splice(0)
-    localSending = localSending.then(async () => {
-      for (const candidate of values) {
-        if (closed) return
-        await central.candidatePeer(peerId!, boundCandidate(candidate, localSdp))
-      }
-    }).catch(error => fail(asError(error)))
+    if (values.length === 0) return
+    void Promise.all(values.map(async candidate => {
+      if (closed) return
+      await central.candidatePeer(peerId!, boundCandidate(candidate, localSdp))
+    })).catch(error => fail(asError(error)))
   }
   function flushRemote(): void {
     if (!remoteReady || closed) return

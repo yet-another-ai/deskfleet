@@ -20,7 +20,7 @@ function fixture(lifetime = 3_600_000) {
     createPeer: vi.fn(async () => grant),
     onEvent: (listener: (event: CentralEvent) => void) => { listeners.add(listener); return () => { listeners.delete(listener) } },
     offerPeer: vi.fn(async () => ({ sdp })),
-    candidatePeer: vi.fn(async () => {}), closePeer: vi.fn(async () => {}),
+    candidatePeer: vi.fn<CentralApi["candidatePeer"]>(async () => {}), closePeer: vi.fn(async () => {}),
   }
   const close = vi.fn(async () => {}), candidate = vi.fn(async () => {})
   let events!: PortPeerEvents
@@ -155,6 +155,27 @@ test("unreachable signaling cannot hold local cleanup open", async () => {
   const connection = await f.connect()
   await connection.close()
   expect(f.close).toHaveBeenCalledOnce()
+})
+
+test("flushes gathered local ICE candidates concurrently", async () => {
+  const f = fixture()
+  const first = deferred<void>(), second = deferred<void>()
+  const calls: string[] = []
+  f.api.candidatePeer.mockImplementation(async (_peerId, candidate) => {
+    calls.push(candidate.candidate)
+    if (candidate.candidate === "local-1") await first.promise
+    else await second.promise
+  })
+  f.native.offer = async () => {
+    f.events().candidate({ candidate: "local-1", sdpMid: "", sdpMlineIndex: 0 })
+    f.events().candidate({ candidate: "local-2", sdpMid: "", sdpMlineIndex: 0 })
+    return sdp
+  }
+  const connection = await f.connect()
+  expect(calls).toEqual(["local-1", "local-2"])
+  first.resolve()
+  second.resolve()
+  await connection.close()
 })
 
 test.each(["free_plan", "turn_quota_exhausted", "metering_unavailable"] as const)("explains relay denial after direct port failure: %s", async relayDeniedReason => {

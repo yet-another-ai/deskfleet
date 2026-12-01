@@ -8,8 +8,9 @@ mod wire;
 mod tests;
 
 use std::collections::HashMap;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::net::{TcpListener, TcpStream};
@@ -19,17 +20,24 @@ use webrtc::data_channel::{DataChannel, DataChannelEvent, RTCDataChannelState};
 
 use super::{PeerError, PeerEvent, Result};
 use connection::{Connection, Incoming};
-use wire::{Frame, Target};
+use wire::{Frame, ResolvedTarget, Target};
 
 pub const CHANNEL: &str = "deskfleet-ports";
-const CHUNK_BYTES: usize = 16 * 1024;
-const WINDOW_CHUNKS: usize = 8;
-const MAX_CONNECTIONS: usize = 32;
-const COMMAND_CAPACITY: usize = 64;
-// Budget one data window and one credit window per socket, plus lifecycle
-// frames. Enqueue never blocks receive polling while the SCTP sender is full.
-const OUTBOUND_CAPACITY: usize = MAX_CONNECTIONS * (2 * WINDOW_CHUNKS + 4);
+const CHUNK_BYTES: usize = 60 * 1024;
+const WINDOW_CHUNKS: usize = 32;
+const WINDOW_ACK_BATCH: usize = 8;
+const MAX_CONNECTIONS: usize = 64;
+const COMMAND_CAPACITY: usize = 256;
+// Budget one window plus lifecycle frames per socket in each priority queue so
+// enqueue never blocks receive polling while the SCTP sender is backpressured.
+const OUTBOUND_CTRL_CAPACITY: usize = MAX_CONNECTIONS * (WINDOW_CHUNKS + 4);
+const OUTBOUND_DATA_CAPACITY: usize = MAX_CONNECTIONS * (WINDOW_CHUNKS + 4);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const SEND_TIMEOUT: Duration = Duration::from_secs(30);
+const HAPPY_EYEBALLS_DELAY: Duration = Duration::from_millis(15);
+const LOOPBACK_UNKNOWN: u8 = 0;
+const LOOPBACK_V4: u8 = 4;
+const LOOPBACK_V6: u8 = 6;
 
 fn error(message: &'static str) -> PeerError {
     PeerError::PortForwarding(message)
@@ -44,15 +52,22 @@ struct Deadline(Option<u64>);
 
 impl Deadline {
     fn check(self) -> Result<()> {
-        if let Some(expires) = self.0 {
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(|_| error("system clock is before the Unix epoch"))?;
-            if now.as_millis() >= u128::from(expires) {
-                return Err(error("authorization expired"));
-            }
-        }
-        Ok(())
+        self.remaining().map(|_| ())
+    }
+
+    fn remaining(self) -> Result<Option<Duration>> {
+        let Some(expires) = self.0 else {
+            return Ok(None);
+        };
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| error("system clock is before the Unix epoch"))?;
+        let remaining_ms = u128::from(expires)
+            .checked_sub(now.as_millis())
+            .filter(|&ms| ms > 0)
+            .ok_or_else(|| error("authorization expired"))?;
+        let remaining_ms = u64::try_from(remaining_ms).unwrap_or(u64::MAX);
+        Ok(Some(Duration::from_millis(remaining_ms)))
     }
 }
 
@@ -177,16 +192,53 @@ impl Drop for Task {
     }
 }
 
+struct PendingConnection {
+    task: Task,
+    buffered: Vec<Incoming>,
+    data_chunks: usize,
+    remote_fin: bool,
+}
+
+impl PendingConnection {
+    fn new(task: JoinHandle<()>) -> Self {
+        Self {
+            task: Task(task),
+            buffered: Vec::new(),
+            data_chunks: 0,
+            remote_fin: false,
+        }
+    }
+
+    fn buffer(&mut self, value: Incoming) -> Result<()> {
+        if self.remote_fin {
+            return Err(error("data after half-close"));
+        }
+        match &value {
+            Incoming::Data(_) => {
+                if self.data_chunks >= WINDOW_CHUNKS {
+                    return Err(error("receive window exceeded"));
+                }
+                self.data_chunks += 1;
+            }
+            Incoming::Fin => self.remote_fin = true,
+        }
+        self.buffered.push(value);
+        Ok(())
+    }
+}
+
 struct Bridge {
     listener: Option<TcpListener>,
     target: Option<Target>,
     deadline: Deadline,
     channel: Arc<dyn DataChannel>,
     connections: HashMap<u32, Connection>,
-    connecting: HashMap<u32, Task>,
+    connecting: HashMap<u32, PendingConnection>,
+    preferred_loopback: Arc<AtomicU8>,
     commands: mpsc::Sender<Command>,
     receiver: mpsc::Receiver<Command>,
-    outbound: mpsc::Sender<Frame>,
+    outbound_ctrl: mpsc::Sender<Frame>,
+    outbound_data: mpsc::Sender<Frame>,
     sender: Task,
     last_id: u32,
     opened: bool,
@@ -199,11 +251,23 @@ impl Bridge {
             Role::Responder { deadline } => (None, None, deadline),
         };
         let (commands, receiver) = mpsc::channel(COMMAND_CAPACITY);
-        let (outbound, mut outgoing) = mpsc::channel(OUTBOUND_CAPACITY);
+        let (outbound_ctrl, mut outgoing_ctrl) = mpsc::channel(OUTBOUND_CTRL_CAPACITY);
+        let (outbound_data, mut outgoing_data) = mpsc::channel(OUTBOUND_DATA_CAPACITY);
         let sender_channel = Arc::clone(&channel);
         let sender_commands = commands.clone();
         let sender = Task(tokio::spawn(async move {
-            while let Some(frame) = outgoing.recv().await {
+            loop {
+                let frame = tokio::select! {
+                    biased;
+                    frame = outgoing_ctrl.recv() => match frame {
+                        Some(frame) => frame,
+                        None => break,
+                    },
+                    frame = outgoing_data.recv() => match frame {
+                        Some(frame) => frame,
+                        None => break,
+                    },
+                };
                 if let Err(error) = send_frame(sender_channel.as_ref(), frame, deadline).await {
                     let _ = sender_commands.send(Command::TransportFailed(error)).await;
                     return;
@@ -217,9 +281,11 @@ impl Bridge {
             channel,
             connections: HashMap::new(),
             connecting: HashMap::new(),
+            preferred_loopback: Arc::new(AtomicU8::new(LOOPBACK_UNKNOWN)),
             commands,
             receiver,
-            outbound,
+            outbound_ctrl,
+            outbound_data,
             sender,
             last_id: 0,
             opened: false,
@@ -251,11 +317,11 @@ impl Bridge {
                     let socket = socket?;
                     self.deadline.check()?;
                     if self.connections.len() >= MAX_CONNECTIONS { continue; }
+                    if socket.set_nodelay(true).is_err() { continue; }
                     self.last_id = self.last_id.checked_add(1).ok_or_else(|| error("connection IDs exhausted"))?;
                     let id = self.last_id;
-                    socket.set_nodelay(true)?;
-                    self.connections.insert(id, Connection::start(id, socket, false, self.deadline, self.commands.clone()));
                     self.send(Frame::Open(id, self.target.ok_or_else(|| error("missing target"))?))?;
+                    self.connections.insert(id, Connection::start(id, socket, self.deadline, self.commands.clone()));
                 },
                 command = self.receiver.recv() => {
                     if let Some(command) = command { self.command(command).await?; }
@@ -286,6 +352,7 @@ impl Bridge {
                 }
                 let commands = self.commands.clone();
                 let deadline = self.deadline;
+                let preferred_loopback = Arc::clone(&self.preferred_loopback);
                 let task = tokio::spawn(async move {
                     let socket = if deadline.check().is_err() {
                         Err(std::io::Error::new(
@@ -293,31 +360,40 @@ impl Bridge {
                             "authorization expired",
                         ))
                     } else {
-                        connect_target(target).await
+                        connect_target(target, preferred_loopback.as_ref()).await
                     };
                     let _ = commands.send(Command::Connected { id, socket }).await;
                 });
-                self.connecting.insert(id, Task(task));
+                self.connecting.insert(id, PendingConnection::new(task));
             }
             Frame::Reset(_) => {
                 self.close_connection(id).await;
                 self.connecting.remove(&id);
             }
             frame => {
-                // Reset and completed sockets can have credits already in flight.
-                let Some(connection) = self.connections.get_mut(&id) else {
-                    return Ok(());
-                };
-                let result = match frame {
-                    Frame::Opened(_) if self.listener.is_some() => connection.opened(),
-                    Frame::Data(_, data) => connection.receive(Incoming::Data(data)),
-                    Frame::Fin(_) => connection.receive(Incoming::Fin),
-                    Frame::Window(_) => connection.window(),
-                    _ => Err(error("unexpected connection frame")),
-                };
-                if result.is_err() {
-                    self.close_connection(id).await;
-                    self.send(Frame::Reset(id))?;
+                // Reset and completed sockets can have frames or credits already in flight.
+                if let Some(connection) = self.connections.get_mut(&id) {
+                    let result = match frame {
+                        Frame::Data(_, data) => connection.receive(Incoming::Data(data)),
+                        Frame::Fin(_) => connection.receive(Incoming::Fin),
+                        Frame::Window(_, credits) => connection.window(credits),
+                        Frame::Open(..) | Frame::Reset(_) => unreachable!(),
+                    };
+                    if result.is_err() {
+                        self.close_connection(id).await;
+                        self.send(Frame::Reset(id))?;
+                    }
+                } else if let Some(pending) = self.connecting.get_mut(&id) {
+                    let result = match frame {
+                        Frame::Data(_, data) => pending.buffer(Incoming::Data(data)),
+                        Frame::Fin(_) => pending.buffer(Incoming::Fin),
+                        Frame::Window(..) => Err(error("unexpected flow-control credit")),
+                        Frame::Open(..) | Frame::Reset(_) => unreachable!(),
+                    };
+                    if result.is_err() {
+                        self.connecting.remove(&id);
+                        self.send(Frame::Reset(id))?;
+                    }
                 }
             }
         }
@@ -328,23 +404,24 @@ impl Bridge {
         self.deadline.check()?;
         match command {
             Command::Connected { id, socket } => {
-                if self.connecting.remove(&id).is_none() {
+                let Some(pending) = self.connecting.remove(&id) else {
                     return Ok(());
-                }
+                };
                 match socket {
                     Ok(socket) => {
-                        socket.set_nodelay(true)?;
-                        self.send(Frame::Opened(id))?;
-                        self.connections.insert(
-                            id,
-                            Connection::start(
-                                id,
-                                socket,
-                                true,
-                                self.deadline,
-                                self.commands.clone(),
-                            ),
-                        );
+                        if socket.set_nodelay(true).is_err() {
+                            return self.send(Frame::Reset(id));
+                        }
+                        let mut connection =
+                            Connection::start(id, socket, self.deadline, self.commands.clone());
+                        for item in pending.buffered {
+                            if connection.receive(item).is_err() {
+                                connection.task.abort();
+                                let _ = (&mut connection.task).await;
+                                return self.send(Frame::Reset(id));
+                            }
+                        }
+                        self.connections.insert(id, connection);
                     }
                     Err(_) => self.send(Frame::Reset(id))?,
                 }
@@ -366,7 +443,12 @@ impl Bridge {
 
     fn send(&self, frame: Frame) -> Result<()> {
         self.deadline.check()?;
-        self.outbound
+        let queue = if frame.is_control() {
+            &self.outbound_ctrl
+        } else {
+            &self.outbound_data
+        };
+        queue
             .try_send(frame)
             .map_err(|_| error("outbound frame budget exceeded"))
     }
@@ -390,30 +472,26 @@ impl Bridge {
             let mut connection = connection;
             let _ = (&mut connection.task).await;
         }
-        for (_, mut connecting) in self.connecting.drain() {
-            connecting.0.abort();
-            let _ = (&mut connecting.0).await;
+        for (_, mut pending) in self.connecting.drain() {
+            pending.task.0.abort();
+            let _ = (&mut pending.task.0).await;
         }
         self.receiver.close();
         while self.receiver.try_recv().is_ok() {}
     }
 }
 
-async fn connect_target(target: Target) -> std::io::Result<TcpStream> {
+async fn connect_target(
+    target: Target,
+    preferred_loopback: &AtomicU8,
+) -> std::io::Result<TcpStream> {
     let connect = async {
-        let mut last_error = None;
-        for addr in target.addresses().into_iter().flatten() {
-            match TcpStream::connect(addr).await {
-                Ok(stream) => return Ok(stream),
-                Err(error) => last_error = Some(error),
+        match target.resolve() {
+            ResolvedTarget::Single(addr) => TcpStream::connect(addr).await,
+            ResolvedTarget::Localhost { v6, v4 } => {
+                connect_localhost(v6, v4, preferred_loopback).await
             }
         }
-        Err(last_error.unwrap_or_else(|| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "no loopback addresses for target",
-            )
-        }))
     };
     tokio::time::timeout(CONNECT_TIMEOUT, connect)
         .await
@@ -425,17 +503,103 @@ async fn connect_target(target: Target) -> std::io::Result<TcpStream> {
         })
 }
 
-async fn send_frame(channel: &dyn DataChannel, frame: Frame, deadline: Deadline) -> Result<()> {
-    let bytes = frame.encode();
-    let until = tokio::time::Instant::now() + Duration::from_secs(30);
-    loop {
-        deadline.check()?;
-        match channel.try_send(bytes.clone()).await {
-            Ok(_) => return Ok(()),
-            Err(webrtc::error::Error::ErrSendBufferFull) if tokio::time::Instant::now() < until => {
-                tokio::time::sleep(Duration::from_millis(5)).await;
+async fn connect_localhost(
+    v6: SocketAddr,
+    v4: SocketAddr,
+    preferred_loopback: &AtomicU8,
+) -> std::io::Result<TcpStream> {
+    let cached = match preferred_loopback.load(Ordering::Relaxed) {
+        LOOPBACK_V4 => Some((v4, v6, LOOPBACK_V6)),
+        LOOPBACK_V6 => Some((v6, v4, LOOPBACK_V4)),
+        _ => None,
+    };
+    if let Some((primary, fallback, fallback_family)) = cached {
+        if let Ok(stream) = TcpStream::connect(primary).await {
+            return Ok(stream);
+        }
+        return match TcpStream::connect(fallback).await {
+            Ok(stream) => {
+                preferred_loopback.store(fallback_family, Ordering::Relaxed);
+                Ok(stream)
             }
-            Err(error) => return Err(error.into()),
+            Err(error) => {
+                preferred_loopback.store(LOOPBACK_UNKNOWN, Ordering::Relaxed);
+                Err(error)
+            }
+        };
+    }
+    connect_happy_eyeballs(v6, v4, preferred_loopback).await
+}
+
+async fn connect_happy_eyeballs(
+    v6: SocketAddr,
+    v4: SocketAddr,
+    preferred_loopback: &AtomicU8,
+) -> std::io::Result<TcpStream> {
+    let v6_connect = TcpStream::connect(v6);
+    tokio::pin!(v6_connect);
+    let delay = tokio::time::sleep(HAPPY_EYEBALLS_DELAY);
+    tokio::pin!(delay);
+
+    tokio::select! {
+        res = &mut v6_connect => match res {
+            Ok(stream) => {
+                preferred_loopback.store(LOOPBACK_V6, Ordering::Relaxed);
+                return Ok(stream);
+            }
+            Err(_) => {
+                let stream = TcpStream::connect(v4).await?;
+                preferred_loopback.store(LOOPBACK_V4, Ordering::Relaxed);
+                return Ok(stream);
+            }
+        },
+        _ = &mut delay => {}
+    }
+
+    let v4_connect = TcpStream::connect(v4);
+    tokio::pin!(v4_connect);
+    tokio::select! {
+        res = &mut v6_connect => match res {
+            Ok(stream) => {
+                preferred_loopback.store(LOOPBACK_V6, Ordering::Relaxed);
+                Ok(stream)
+            }
+            Err(_) => {
+                let stream = v4_connect.await?;
+                preferred_loopback.store(LOOPBACK_V4, Ordering::Relaxed);
+                Ok(stream)
+            }
+        },
+        res = &mut v4_connect => match res {
+            Ok(stream) => {
+                preferred_loopback.store(LOOPBACK_V4, Ordering::Relaxed);
+                Ok(stream)
+            }
+            Err(_) => {
+                let stream = v6_connect.await?;
+                preferred_loopback.store(LOOPBACK_V6, Ordering::Relaxed);
+                Ok(stream)
+            }
+        },
+    }
+}
+
+async fn send_frame(channel: &dyn DataChannel, frame: Frame, deadline: Deadline) -> Result<()> {
+    deadline.check()?;
+    let bytes = frame.encode();
+    let timeout = match deadline.remaining()? {
+        Some(remaining) => remaining.min(SEND_TIMEOUT),
+        None => SEND_TIMEOUT,
+    };
+    match tokio::time::timeout(timeout, channel.send(bytes)).await {
+        Ok(Ok(())) => {
+            deadline.check()?;
+            Ok(())
+        }
+        Ok(Err(error)) => Err(error.into()),
+        Err(_) => {
+            deadline.check()?;
+            Err(error("data channel send timed out"))
         }
     }
 }
