@@ -195,6 +195,9 @@ GPU and supplies retained D3D11 textures to the asynchronous hardware encoder.
 It requires a D3D11-aware H.264, H.265, or AV1 hardware MFT and a compatible
 video processor.
 It uses bounded input buffering, low-latency configuration, and requested keyframes.
+For AV1, the encoder retains the current sequence header from the output media
+type or bitstream and includes it on clean points. This lets the RTP packetizer
+mark a new coded sequence for viewers joining or recovering after loss.
 An unsupported optional force-keyframe property is logged without aborting frame
 submission. The capture worker retains the latest owned frame so PLI/FIR can
 request a new keyframe even when the desktop stops changing. Repeated submissions
@@ -940,6 +943,9 @@ HEVC supports single NAL, aggregation, and fragmentation units without DONL;
 recovery waits for an IRAP with cached VPS/SPS/PPS. AV1 reassembles sized OBUs
 using the transport's AV1 depacketizer, rejects orphaned fragments, and waits
 for a new coded sequence after loss. Fragmented OBUs share the picture bound.
+The assembler combines consecutive single-element middle fragments from the
+sender before depacketization. While waiting for a keyframe, it retries the
+picture loss indication once per second, including when the screen is idle.
 Media Foundation output is polled while idle, without EOS flushing or a PTS
 playback scheduler. Output type changes renegotiate NV12; owned RGBA pixels
 honor the output color matrix and nominal range. Hardware mode requires DXGI

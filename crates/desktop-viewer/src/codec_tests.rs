@@ -73,3 +73,42 @@ fn av1_fragmented_fixture_survives_reordering_and_requests_refresh_after_loss() 
     assert!(a.poll(Instant::now()).is_none());
     assert!(a.take_request());
 }
+
+#[test]
+fn av1_continuations_preserve_adjacent_obus_and_discard_partial_pictures() {
+    let mut assembler = Assembler::for_codec(96, VideoCodec::Av1);
+    let now = Instant::now();
+    // Sequence header and start of a frame in the same packet (W=2, N, Y).
+    let first = [0x68, 2, 0x08, 0xaa, 0x30, 1];
+    let packets: &[&[u8]] = &[
+        &first,
+        &[0xd0, 2, 3],
+        &[0xd0, 4],
+        // Complete the frame and carry a second complete OBU (Z, W=2).
+        &[0xa0, 2, 5, 6, 0x28, 7],
+    ];
+    for (index, bytes) in packets.iter().enumerate() {
+        assembler
+            .push(&packet(index as u16, 0, index == 3, bytes))
+            .unwrap();
+    }
+    assert_eq!(
+        assembler.poll(now).unwrap().bytes,
+        [0x0a, 1, 0xaa, 0x32, 6, 1, 2, 3, 4, 5, 6, 0x2a, 1, 7]
+    );
+
+    // Lose the tail after buffering middle fragments. No bytes from that OBU
+    // may appear in the next coded sequence.
+    assembler.push(&packet(4, 90, false, &first)).unwrap();
+    assembler.push(&packet(5, 90, false, &[0xd0, 99])).unwrap();
+    let fresh = [0x28, 2, 0x08, 0xbb, 0x30, 8];
+    assembler.push(&packet(7, 180, true, &fresh)).unwrap();
+    assert!(assembler.poll(now).is_none());
+    assert_eq!(
+        assembler
+            .poll(now + Duration::from_millis(11))
+            .unwrap()
+            .bytes,
+        [0x0a, 1, 0xbb, 0x32, 1, 8]
+    );
+}

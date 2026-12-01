@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 const REORDER: Duration = Duration::from_millis(10);
+const KEYFRAME_RETRY: Duration = Duration::from_secs(1);
 const MAX_PACKETS: usize = 64;
 const MAX_PICTURE: usize = 8 * 1024 * 1024;
 
@@ -36,12 +37,13 @@ pub(crate) struct Assembler {
     fragment_start: usize,
     idr: bool,
     waiting: bool,
-    request: bool,
+    next_keyframe_request: Option<Instant>,
     sps: Vec<u8>,
     pps: Vec<u8>,
     vps: Vec<u8>,
     fragment_second: u8,
     av1: Av1Depacketizer,
+    av1_middle: Vec<u8>,
     av1_fragment_bytes: usize,
 }
 
@@ -66,12 +68,13 @@ impl Assembler {
             fragment_start: 0,
             idr: false,
             waiting: true,
-            request: true,
+            next_keyframe_request: None,
             sps: Vec::new(),
             pps: Vec::new(),
             vps: Vec::new(),
             fragment_second: 0,
             av1: Av1Depacketizer::new(),
+            av1_middle: Vec::new(),
             av1_fragment_bytes: 0,
         }
     }
@@ -133,7 +136,17 @@ impl Assembler {
     }
 
     pub fn take_request(&mut self) -> bool {
-        std::mem::take(&mut self.request)
+        self.take_request_at(Instant::now())
+    }
+
+    // A PLI can be lost even when no further RTP arrives. The decode worker
+    // calls this during idle polls as well as after each incoming packet.
+    fn take_request_at(&mut self, now: Instant) -> bool {
+        if !self.waiting || self.next_keyframe_request.is_some_and(|retry| now < retry) {
+            return false;
+        }
+        self.next_keyframe_request = Some(now + KEYFRAME_RETRY);
+        true
     }
 
     fn lost(&mut self) {
@@ -142,8 +155,8 @@ impl Assembler {
         self.fragment = false;
         self.idr = false;
         self.waiting = true;
-        self.request = true;
         self.av1 = Av1Depacketizer::new();
+        self.av1_middle.clear();
         self.av1_fragment_bytes = 0;
     }
 
@@ -191,7 +204,7 @@ impl Assembler {
             let bytes = std::mem::take(&mut self.bytes);
             let idr = std::mem::take(&mut self.idr);
             self.timestamp = None;
-            if self.waiting && !idr {
+            if bytes.is_empty() || (self.waiting && !idr) {
                 continue;
             }
             let bytes = if self.waiting {
@@ -200,10 +213,10 @@ impl Assembler {
                         || self.pps.is_empty()
                         || (self.codec == VideoCodec::H265 && self.vps.is_empty()))
                 {
-                    self.request = true;
                     continue;
                 }
                 self.waiting = false;
+                self.next_keyframe_request = None;
                 [
                     self.vps.as_slice(),
                     self.sps.as_slice(),
@@ -214,12 +227,10 @@ impl Assembler {
             } else {
                 bytes
             };
-            if !bytes.is_empty() {
-                return Some(AccessUnit {
-                    bytes,
-                    timestamp: packet.timestamp,
-                });
-            }
+            return Some(AccessUnit {
+                bytes,
+                timestamp: packet.timestamp,
+            });
         }
     }
 
@@ -396,6 +407,22 @@ impl Assembler {
         if self.av1_fragment_bytes > MAX_PICTURE {
             return Err(());
         }
+        // Our payloader splits a large OBU into single-element middle packets
+        // (Z=1, Y=1, W=1). Each extends the same unfinished OBU. Feed their
+        // concatenated body to rtc-rtp once: it copies its entire buffered OBU
+        // each time it sees a continuation, which becomes quadratic on IDRs.
+        const MIDDLE: u8 = 0b1101_0000;
+        if payload[0] == MIDDLE {
+            if self.av1_middle.is_empty() {
+                self.av1_middle.push(MIDDLE);
+            }
+            self.av1_middle.extend_from_slice(&payload[1..]);
+            return Ok(());
+        }
+        if !self.av1_middle.is_empty() {
+            let middle = Bytes::from(std::mem::take(&mut self.av1_middle));
+            self.av1.depacketize(&middle).map_err(|_| ())?;
+        }
         let bytes = self
             .av1
             .depacketize(&Bytes::copy_from_slice(payload))
@@ -463,6 +490,49 @@ mod tests {
                 0, 0, 0, 1, 0x67, 1, 0, 0, 0, 1, 0x68, 2, 0, 0, 0, 1, 0x65, 4
             ]
         );
+    }
+
+    #[test]
+    fn av1_retries_lost_keyframe_requests_while_idle_until_recovery() {
+        use bytes::Bytes;
+        use rtc::rtp::{codec::av1::Av1Payloader, packetizer::Payloader};
+
+        let fixture = Bytes::from_static(include_bytes!(
+            "../../native/examples/fixtures/red-64x64.av1"
+        ));
+        let keyframe = Av1Payloader::default().payload(1200, &fixture).unwrap();
+        assert_eq!(keyframe.len(), 1);
+        let mut a = Assembler::for_codec(96, VideoCodec::Av1);
+        let now = Instant::now();
+        a.push(&packet(0, 0, true, &keyframe[0])).unwrap();
+        assert!(a.poll(now).is_some());
+        assert!(!a.take_request_at(now));
+
+        // Lose the first fragment of a picture, then lose the resulting PLI.
+        a.push(&packet(2, 90, true, &[0x90, 1])).unwrap();
+        assert!(a.poll(now).is_none());
+        let lost = now + REORDER;
+        assert!(a.poll(lost).is_none());
+        assert!(a.take_request_at(lost));
+        // More damage and interframes must not trigger a keyframe storm.
+        for (seq, payload) in [(3, &[0x90, 1][..]), (4, &[0x10, 0x30, 1][..])] {
+            a.push(&packet(seq, u32::from(seq) * 90, true, payload))
+                .unwrap();
+            assert!(a.poll(lost).is_none());
+            assert!(!a.take_request_at(lost));
+        }
+        // No more incoming packets are needed to trigger the next request.
+        assert!(!a.take_request_at(lost + KEYFRAME_RETRY / 2));
+        let retry = lost + KEYFRAME_RETRY;
+        assert!(a.take_request_at(retry));
+        assert!(!a.take_request_at(retry));
+
+        a.push(&packet(5, 450, true, &keyframe[0])).unwrap();
+        assert!(a.poll(retry).is_some());
+        assert!(!a.take_request_at(retry + KEYFRAME_RETRY));
+        a.push(&packet(6, 540, true, &[0x90, 1])).unwrap();
+        assert!(a.poll(retry + KEYFRAME_RETRY).is_none());
+        assert!(a.take_request_at(retry + KEYFRAME_RETRY));
     }
     #[test]
     fn malformed_fragment_requests_refresh() {
