@@ -298,9 +298,11 @@ test("admission reconciliation reads the local Session list once per pass", asyn
   const list = f.sessions.journal.list.bind(f.sessions.journal)
   let reads = 0
   f.sessions.journal.list = async () => { reads++; return list() }
+  const confirmations = t.mock.method(f.quotas, "confirm")
   try {
     await f.sessions.reconcileAdmissions()
     assert.equal(reads, 1)
+    assert.equal(confirmations.mock.callCount(), 0)
     assert.equal((await f.quotas.list()).filter(receipt => receipt.status === "committed").length, 3)
   } finally { f.sessions.journal.list = list }
 })
@@ -320,6 +322,10 @@ test("an allocation completing after the reconciliation snapshot is not cancelle
   }
   const creating = f.create()
   await allocationEntered.promise
+  // A genuinely unconfirmed existing Session keeps this pass in flight.
+  const sourceReceipt = f.quotas.admissions.get(f.source.session.admissionGeneration!)!
+  sourceReceipt.status = "reserved"
+  sourceReceipt.sessionId = null
   const reconciliationEntered = barrier(), reconciliationContinue = barrier()
   f.quotas.confirm = async (generation, sessionId) => {
     if (generation !== f.source.session.admissionGeneration) throw new Error("Offline allocation confirmation")

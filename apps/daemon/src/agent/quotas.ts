@@ -188,6 +188,7 @@ export class SessionAdmissions {
       for (const receipt of admissions) {
         if (active.has(receipt.generation) || this.#active.has(receipt.generation) || receipt.status === "released") continue
         const current = generations.get(receipt.generation)
+        if (current && receipt.status === "committed" && receipt.sessionId === current.id) continue
         if (current) await this.synchronize(current)
         else if (receipt.status === "reserved") await this.#authority.cancel(receipt.generation)
         else if (receipt.sessionId) {
