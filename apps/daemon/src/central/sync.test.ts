@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import type { AgentJournal, HistoryCursor } from "../agent/store.ts"
 import type { AgentSessions } from "../agent/sessions.ts"
 import type { AgentProviders } from "../providers/providers.ts"
 import type { DaemonCatalog } from "../machine/catalog.ts"
@@ -9,6 +10,18 @@ import { CentralSync } from "./sync.ts"
 function journalIds() {
   let id = 0n
   return async () => String(++id)
+}
+
+async function historyPages(this: AgentJournal, cursors: Record<string, string>) {
+  return Object.fromEntries(await Promise.all(Object.entries(cursors).map(async ([id, after]) =>
+    [id, await this.history(id, after, 200)])))
+}
+
+async function capture(this: AgentJournal, cursors: Record<string, HistoryCursor>) {
+  return Promise.all(Object.entries(cursors).map(async ([id, cursor]) => ({
+    snapshot: await this.read(id), events: await this.history(id, cursor.afterSeq, 200),
+    ...await this.commandsSince(id, cursor.afterRevision),
+  })))
 }
 
 test("catalog publication reports runtime desktop support and updates after authorization changes", async t => {
@@ -75,7 +88,7 @@ test("history retries replay durable events while snapshot and audit may lead th
       id: journalIds(),
       list: async () => [snapshot().session], read: async () => snapshot(),
       commandsSince: async (_id: string, after: string) => ({ commands: after === "-1" ? [{ id: "1", operationId: "command", status: "completed" }] : [], revision: "1" }),
-      serial: async (_id: string, action: () => Promise<unknown>) => action(),
+      historyCaptures: capture, historyPages,
       history: async (_id: string, after: string, limit: number) => Array.from({ length: Math.min(limit, Number(lastEventSeq) - Number(after)) }, (_, offset) => ({ sessionId: "session", seq: String(Number(after) + offset + 1) })),
     },
   } as unknown as AgentSessions
@@ -133,7 +146,7 @@ test("shutdown flush reads final producer state even after live synchronization 
     journal: {
       id: journalIds(),
       list: async () => [snapshot().session], read: async () => snapshot(),
-      commandsSince: async () => ({ commands: [{ status: state }], revision: String(seq) }), serial: async (_id: string, action: () => Promise<unknown>) => action(),
+      commandsSince: async () => ({ commands: [{ status: state }], revision: String(seq) }), historyCaptures: capture, historyPages,
       history: async (_id: string, after: string) => Array.from({ length: seq - Number(after) }, (_, index) => ({ seq: String(Number(after) + index + 1) })),
     },
   } as unknown as AgentSessions
@@ -165,7 +178,7 @@ test("a failed Session does not block later summaries and retries from its ackno
       id: journalIds(),
       list: async () => records, read: async (id: string) => snapshots.get(id),
       commandsSince: async () => ({ commands: [], revision: "0" }),
-      serial: async (_id: string, action: () => Promise<unknown>) => action(),
+      historyCaptures: capture, historyPages,
       history: async (id: string, after: string, limit: number) => Array.from({
         length: Math.min(limit, Number(snapshots.get(id)!.session.lastEventSeq) - Number(after)),
       }, (_, offset) => ({ sessionId: id, seq: String(Number(after) + offset + 1) })),
@@ -179,12 +192,19 @@ test("a failed Session does not block later summaries and retries from its ackno
   let failing = true
   const sync = new CentralSync(agents, catalog, providers, async (path, body) => {
     if (path.endsWith("catalog")) return {}
-    const value = body as { sessionId: string; snapshot?: unknown; events: { seq: string }[] }
-    attempts.push({ sessionId: value.sessionId, firstSeq: value.events[0]!.seq, snapshot: !!value.snapshot })
-    if (value.sessionId === "1" && value.events[0]!.seq === "201" && failing) throw failure
-    const lastEventSeq = value.events.at(-1)!.seq
-    acknowledged.set(value.sessionId, lastEventSeq)
-    return { lastEventSeq }
+    function accept(value: { sessionId: string; snapshot?: unknown; events: { seq: string }[] }) {
+      attempts.push({ sessionId: value.sessionId, firstSeq: value.events[0]!.seq, snapshot: !!value.snapshot })
+      if (value.sessionId === "1" && value.events[0]!.seq === "201" && failing) throw failure
+      const lastEventSeq = value.events.at(-1)!.seq
+      acknowledged.set(value.sessionId, lastEventSeq)
+      return { sessionId: value.sessionId, lastEventSeq }
+    }
+    if (Array.isArray(body)) {
+      assert.equal(path, "/api/daemon/history/batch")
+      assert.equal(body.length, 2)
+      return body.map(accept)
+    }
+    return accept(body as Parameters<typeof accept>[0])
   }, async () => false)
   context.after(() => sync.close())
   sync.enable()
@@ -197,8 +217,8 @@ test("a failed Session does not block later summaries and retries from its ackno
   assert.equal(acknowledged.get("1"), "201")
   assert.deepEqual(attempts, [
     { sessionId: "1", firstSeq: "1", snapshot: true },
-    { sessionId: "1", firstSeq: "201", snapshot: false },
     { sessionId: "2", firstSeq: "1", snapshot: true },
+    { sessionId: "1", firstSeq: "201", snapshot: false },
     { sessionId: "1", firstSeq: "201", snapshot: true },
     { sessionId: "1", firstSeq: "201", snapshot: true },
   ], "Retries preserve each Session's cursor without uploading an unchanged successful Session again")
@@ -213,7 +233,7 @@ test("receipt-only changes paginate independently and survive a lost response af
     journal: {
       id: journalIds(),
       list: async () => [snapshot.session], read: async () => snapshot, history: async () => [],
-      serial: async (_id: string, action: () => Promise<unknown>) => action(),
+      historyCaptures: capture, historyPages,
       commandsSince: async (_id: string, after: string) => {
         cursors.push(after)
         return { commands: Array.from({ length: revision === "1" ? 251 : 1 }, (_, id) => ({ id: String(id + 1), status: revision === "1" ? "accepted" : "completed" })), revision }
@@ -315,4 +335,37 @@ test("schedule publication retries the latest state and retains changes made dur
   assert.equal(publications[1]![0]!.title, "Changed during failed upload")
   await sync.flush()
   assert.deepEqual(publications[2], [], "An acknowledged older snapshot does not consume a concurrent deletion")
+})
+
+test("a rejected batch retries individually and disconnect preserves unsent receipt-only changes", async t => {
+  const ids = ["1", "2", "3"]
+  const snapshot = (id: string) => ({ session: { id, lastEventSeq: "0" } })
+  const agents = { onEvent: () => () => {}, journal: {
+    id: journalIds(), list: async () => ids.map(id => snapshot(id).session),
+    historyCaptures: async (cursors: Record<string, HistoryCursor>) => Object.keys(cursors).map(id =>
+      ({ snapshot: snapshot(id), events: [], commands: [], revision: "0" })),
+  } } as unknown as AgentSessions
+  const catalog = { snapshot: async () => ({}), onChange: () => () => {} } as unknown as DaemonCatalog
+  const providers = { metadata: () => ({}), onChanged: () => () => {} } as unknown as AgentProviders
+  const requests: string[][] = []
+  const sync = new CentralSync(agents, catalog, providers, async (path, body) => {
+    if (path.endsWith("catalog")) return {}
+    if (Array.isArray(body)) {
+      requests.push(body.map(page => page.sessionId))
+      if (requests.length > 1) throw new Error("batch timed out")
+      return ids.map(sessionId => ({ sessionId, lastEventSeq: "0" }))
+    }
+    const { sessionId } = body as { sessionId: string }
+    requests.push([sessionId])
+    if (sessionId === "1") sync.disable()
+    return { lastEventSeq: "0" }
+  }, async () => false)
+  t.after(() => sync.close())
+  sync.enable(); await sync.flush()
+  for (const id of ids) sync.changed(id)
+  await assert.rejects(sync.flush(), /batch timed out/)
+  await sync.flush()
+  assert.deepEqual(requests, [ids, ids, ["1"]])
+  sync.enable(); await sync.flush()
+  assert.deepEqual(requests, [ids, ids, ["1"], ["2"], ["3"]])
 })

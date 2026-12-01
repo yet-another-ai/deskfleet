@@ -3,7 +3,6 @@ import type { CatalogSnapshot } from "@deskfleet/native"
 import type { AgentActor, AgentSessionRecord } from "@deskfleet/protocol/agent"
 import { superRequestObject, superResourceId, type SuperHistory, type SuperHistoryGroup } from "@deskfleet/protocol/super-agent"
 import { emptyState, type SuperStateStore } from "./state.ts"
-import { ownedByActor } from "./target.ts"
 import type { SuperWorkers } from "./worker.ts"
 import type { SuperWorkspace } from "@deskfleet/protocol/super-agent"
 
@@ -11,6 +10,7 @@ interface HistorySource {
   agents: SuperWorkers
   store: SuperStateStore
   historyCatalog?: () => Promise<CatalogSnapshot>
+  historyOwners?: (ids: string[]) => Promise<Record<string, AgentActor>>
   historyChanged?: () => void
   workspaces: (userId: string) => Promise<SuperWorkspace[]>
 }
@@ -75,14 +75,20 @@ export async function organizeHistory(source: HistorySource, actor: AgentActor, 
   if (assign && (!project || !Array.isArray(assign.sessionIds) || !assign.sessionIds.length)) throw new Error("Choose an available project and directory group")
   const requested = new Set<string>(assign ? (assign.sessionIds as unknown[]).map(superResourceId) : [])
   const eligible = new Set<string>()
-  for (const tree of catalog.sessions) {
+  if (!source.historyOwners) throw new Error("History organization is unavailable")
+  const candidates = catalog.sessions.flatMap(tree => {
     const id = tree.sessionId
-    if (!id || owners.has(id) || !tree.directories.length) continue
+    if (!id || owners.has(id) || !tree.directories.length) return []
     const existing = linked.get(id)
-    if (existing && !requested.has(id)) continue
+    if (existing && !requested.has(id)) return []
     const session = sessions.get(id)
-    if (!session || session.workspaceId || session.context !== "directory" || session.archiveState !== "active" || session.lifecycle !== "ready") continue
-    if (!await ownedByActor(source.agents, id, actor)) continue
+    if (!session || session.workspaceId || session.context !== "directory" || session.archiveState !== "active" || session.lifecycle !== "ready") return []
+    return [{ id, tree, existing }]
+  })
+  const actors = await source.historyOwners(candidates.map(candidate => candidate.id))
+  for (const { id, tree, existing } of candidates) {
+    const owner = actors[id]
+    if (owner?.kind !== "user" || owner.userId !== uid) continue
     const paths = tree.directories.map(d => d.path)
     const key = directoryKey(paths)
     if (requested.has(id) && key === targetDirectory && (!existing || existing === projectId)) eligible.add(id)

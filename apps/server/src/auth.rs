@@ -189,16 +189,20 @@ pub async fn machine(req: &HttpRequest, state: &AppState) -> Result<MachineAuth>
         .store
         .authenticate_machine(bearer(req)?)
         .await
-        .map_err(|error| match error {
-            // Only a checked machine credential can retire the daemon's identity.
-            // Generic HTTP authentication failures can also come from a proxy.
-            deskfleet_control_store::Error::Unauthorized => ApiError::new(
-                StatusCode::UNAUTHORIZED,
-                "machine_credential_rejected",
-                "machine credential was rejected",
-            ),
-            error => error.into(),
-        })
+        .map_err(machine_auth_error)
+}
+
+pub(crate) fn machine_auth_error(error: deskfleet_control_store::Error) -> ApiError {
+    match error {
+        // Only a checked machine credential can retire the daemon's identity.
+        // Generic HTTP authentication failures can also come from a proxy.
+        deskfleet_control_store::Error::Unauthorized => ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "machine_credential_rejected",
+            "machine credential was rejected",
+        ),
+        error => error.into(),
+    }
 }
 fn bearer(req: &HttpRequest) -> Result<&str> {
     req.headers()

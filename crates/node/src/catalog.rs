@@ -577,6 +577,44 @@ impl NativeCatalog {
     }
 
     #[napi]
+    pub async fn agent_snapshots(&self, session_ids: Vec<String>) -> Result<String> {
+        let ids = session_ids
+            .into_iter()
+            .map(parse_id)
+            .collect::<Result<Vec<_>>>()?;
+        json(
+            self.catalog
+                .agent_snapshots(&ids)
+                .await
+                .map_err(native_error)?,
+        )
+    }
+
+    #[napi]
+    pub async fn agent_recovery_ids(&self) -> Result<String> {
+        json(
+            self.catalog
+                .agent_recovery_ids()
+                .await
+                .map_err(native_error)?,
+        )
+    }
+
+    #[napi]
+    pub async fn agent_creation_actors(&self, session_ids: Vec<String>) -> Result<String> {
+        let ids = session_ids
+            .into_iter()
+            .map(parse_id)
+            .collect::<Result<Vec<_>>>()?;
+        json(
+            self.catalog
+                .agent_creation_actors(&ids)
+                .await
+                .map_err(native_error)?,
+        )
+    }
+
+    #[napi]
     pub async fn agent_history(
         &self,
         session_id: String,
@@ -614,6 +652,28 @@ impl NativeCatalog {
         json(
             self.catalog
                 .agent_commands(parse_id(session_id)?)
+                .await
+                .map_err(native_error)?,
+        )
+    }
+
+    #[napi]
+    pub async fn agent_history_pages(&self, cursors: String) -> Result<String> {
+        let cursors = serde_json::from_str(&cursors).map_err(native_error)?;
+        json(
+            self.catalog
+                .agent_history_pages(cursors)
+                .await
+                .map_err(native_error)?,
+        )
+    }
+
+    #[napi]
+    pub async fn agent_history_captures(&self, cursors: String) -> Result<String> {
+        let cursors = serde_json::from_str(&cursors).map_err(native_error)?;
+        json(
+            self.catalog
+                .agent_history_captures(cursors)
                 .await
                 .map_err(native_error)?,
         )

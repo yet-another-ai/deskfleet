@@ -2,6 +2,8 @@
 
 mod commit;
 mod queries;
+mod snapshots;
+pub(crate) mod sync;
 mod validation;
 
 #[cfg(test)]
@@ -18,7 +20,7 @@ use crate::{
     LocalCatalog, StoreError,
     catalog::require_workspace,
     entities::{
-        agent_command, agent_event, agent_id_allocator, agent_run, agent_session, catalog_identity,
+        agent_command, agent_event, agent_id_allocator, agent_session, catalog_identity,
         workspace_session,
     },
 };
@@ -87,7 +89,7 @@ impl LocalCatalog {
     pub async fn agent_list(&self) -> Result<Vec<AgentSessionRecord>, StoreError> {
         records(
             self.catalog.database(),
-            scoped_sessions(self.machine.id.as_i64())
+            scoped_sessions(self.machine.id.as_i64(), agent_session::Column::RecordJson)
                 .order_by(agent_session::Column::SessionId, sea_orm::Order::Asc)
                 .to_owned(),
         )
@@ -106,29 +108,7 @@ impl LocalCatalog {
         &self,
         id: AgentSessionId,
     ) -> Result<Option<AgentSnapshot>, StoreError> {
-        let db = self.catalog.database().begin().await?;
-        let Some(session) = scoped_session(&db, self.machine.id.as_i64(), id).await? else {
-            return Ok(None);
-        };
-        let snapshot = AgentSnapshot {
-            session,
-            runs: records(
-                &db,
-                agent_run::Entity::find()
-                    .select_only()
-                    .column(agent_run::Column::RecordJson)
-                    .filter(agent_run::Column::SessionId.eq(id.as_i64()))
-                    .order_by_asc(agent_run::Column::Generation)
-                    .into_query(),
-            )
-            .await?,
-            inputs: records(&db, queries::inputs(id.as_i64())).await?,
-            turns: records(&db, queries::turns(id.as_i64())).await?,
-            permissions: records(&db, queries::permissions(id.as_i64())).await?,
-            elicitations: records(&db, queries::elicitations(id.as_i64())).await?,
-        };
-        db.commit().await?;
-        Ok(Some(snapshot))
+        Ok(self.agent_snapshots(&[id]).await?.pop())
     }
 
     pub async fn agent_history(
@@ -353,7 +333,7 @@ async fn scoped_session(
 ) -> Result<Option<AgentSessionRecord>, StoreError> {
     record(
         db,
-        scoped_sessions(machine_id)
+        scoped_sessions(machine_id, agent_session::Column::RecordJson)
             .and_where(
                 Expr::col((agent_session::Entity, agent_session::Column::SessionId))
                     .eq(id.as_i64()),
@@ -363,9 +343,9 @@ async fn scoped_session(
     .await
 }
 
-fn scoped_sessions(machine_id: i64) -> SelectStatement {
+fn scoped_sessions(machine_id: i64, column: agent_session::Column) -> SelectStatement {
     Query::select()
-        .column((agent_session::Entity, agent_session::Column::RecordJson))
+        .column((agent_session::Entity, column))
         .from(agent_session::Entity)
         .join(
             JoinType::InnerJoin,

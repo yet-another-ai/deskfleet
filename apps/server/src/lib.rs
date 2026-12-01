@@ -9,6 +9,7 @@ mod cloudflare_turn;
 pub mod config;
 pub mod error;
 pub mod github_app;
+mod history;
 mod hub;
 mod maintenance;
 mod network_configuration;
@@ -239,7 +240,11 @@ pub fn configure(config: &mut ServiceConfig) {
                 web::post().to(api::authorize_delegation),
             )
             .route("/daemon/catalog", web::post().to(api::sync_catalog))
-            .route("/daemon/history", web::post().to(api::sync_history))
+            .route(
+                "/daemon/history/batch",
+                web::post().to(history::sync_histories),
+            )
+            .route("/daemon/history", web::post().to(history::sync_history))
             .route("/daemon/schedules", web::post().to(search::sync_schedules))
             .route("/daemon/ws", web::get().to(websocket::daemon))
             .route("/client/ws", web::get().to(websocket::client))

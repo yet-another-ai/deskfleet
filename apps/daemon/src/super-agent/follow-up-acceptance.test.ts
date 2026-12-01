@@ -912,6 +912,7 @@ test("A10: multi-member isolation, shared-turn redaction, missing-author rejecti
   const postedSchedules: unknown[] = []
   const sync = new CentralSync(h.agents, h.catalog, h.providers, async (path, body) => {
     if (path === "/api/daemon/schedules") postedSchedules.push(structuredClone(body))
+    if (Array.isArray(body)) return body.map(page => ({ sessionId: page.sessionId, lastEventSeq: page.events.at(-1)?.seq ?? page.snapshotSeq ?? page.snapshot.session.lastEventSeq }))
     const payload = body as { snapshot?: { session?: { lastEventSeq?: string } }; snapshotSeq?: string; events?: { seq: string }[] } | undefined
     return { lastEventSeq: payload?.snapshot?.session?.lastEventSeq ?? payload?.snapshotSeq ?? payload?.events?.at(-1)?.seq ?? "0" }
   }, async () => false, h.schedules, undefined, true)

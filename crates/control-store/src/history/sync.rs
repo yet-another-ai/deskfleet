@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use crate::entities::{cp_commands as commands, cp_events as events, cp_sessions as sessions};
 use crate::push::{SessionTaskNotification, extract_session_notifications};
-use crate::{ControlStore, Error, Result, now_ms, one_query, resource_id};
+use crate::{ControlStore, Error, MachineAuth, Result, now_ms, one_query, resource_id};
 use sea_orm::{
     ConnectionTrait, EntityTrait, Set, TransactionTrait,
     sea_query::{
@@ -10,9 +10,21 @@ use sea_orm::{
         TableRef, extension::postgres::PgExpr,
     },
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{command_storage, event_storage, lifecycle};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HistoryUpload {
+    pub session_id: String,
+    snapshot: Option<Value>,
+    snapshot_seq: Option<String>,
+    events: Vec<Value>,
+    #[serde(default)]
+    commands: Vec<Value>,
+}
 
 fn sequence(value: &Value) -> Result<i64> {
     value
@@ -75,6 +87,43 @@ impl ControlStore {
         events: Vec<Value>,
         commands: Vec<Value>,
     ) -> Result<(String, Vec<SessionTaskNotification>)> {
+        self.ingest_history(
+            machine_id,
+            None,
+            HistoryUpload {
+                session_id: session_id.to_owned(),
+                snapshot,
+                snapshot_seq,
+                events,
+                commands,
+            },
+        )
+        .await
+    }
+
+    pub async fn sync_machine_history(
+        &self,
+        auth: &MachineAuth,
+        upload: HistoryUpload,
+    ) -> Result<(String, Vec<SessionTaskNotification>)> {
+        self.ingest_history(&auth.machine.id, Some(&auth.token_hash), upload)
+            .await
+    }
+
+    async fn ingest_history(
+        &self,
+        machine_id: &str,
+        token_hash: Option<&str>,
+        upload: HistoryUpload,
+    ) -> Result<(String, Vec<SessionTaskNotification>)> {
+        let HistoryUpload {
+            session_id,
+            snapshot,
+            snapshot_seq,
+            events,
+            commands,
+        } = upload;
+        let session_id = session_id.as_str();
         resource_id(session_id)?;
         let bound = if let Some(snapshot) = &snapshot {
             if snapshot.pointer("/session/id").and_then(Value::as_str) != Some(session_id) {
@@ -100,7 +149,7 @@ impl ControlStore {
         }
         let machine = resource_id(machine_id)?;
         let tx = self.db.begin().await?;
-        lifecycle::lock_registration(&tx, machine).await?;
+        lifecycle::lock_registration(&tx, machine, token_hash).await?;
         lifecycle::require_inventory(&tx, machine, session_id).await?;
         if let Some(snapshot) = &snapshot {
             sessions::Entity::insert(sessions::ActiveModel {

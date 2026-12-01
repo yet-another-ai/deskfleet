@@ -34,7 +34,7 @@ pub use cloudflare_turn::{
     CloudflareTurnConfig, CloudflareTurnDailyUsage, CloudflareTurnUsageQuery,
 };
 pub use github_app::{GithubAppAccess, GithubAppGrant, GithubAppStatus, GithubAppTokens};
-pub use history::{LegacyHistoryCounts, LegacyHistoryCursor, PurgedHistoryCounts};
+pub use history::{HistoryUpload, LegacyHistoryCounts, LegacyHistoryCursor, PurgedHistoryCounts};
 pub use identity::{LOGIN_SESSION_LIFETIME_DAYS, LOGIN_SESSION_LIFETIME_MS, normalize_email};
 pub use machines::MachineRegistration;
 pub use peer_negotiations::{PeerCandidateState, PeerOfferState};
@@ -96,6 +96,7 @@ pub struct AuthSession {
 #[derive(Clone, Debug)]
 pub struct MachineAuth {
     pub machine: MachineRegistration,
+    token_hash: String,
 }
 
 impl ControlStore {

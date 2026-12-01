@@ -46,6 +46,7 @@ export type { SuperUserState } from "./state.ts"
 import type { SuperWorkspace } from "@deskfleet/protocol/super-agent"
 interface Dependencies {
   historyCatalog?: () => Promise<CatalogSnapshot>
+  historyOwners?: (ids: string[]) => Promise<Record<string, AgentActor>>
   historyChanged?: () => void
   agents: SuperWorkers
   followUp?: SuperFollowUpHost

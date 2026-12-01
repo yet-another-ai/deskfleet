@@ -1,3 +1,4 @@
+import type { AgentActor } from "@deskfleet/protocol/agent"
 import { createHash } from "node:crypto"
 import { mkdir } from "node:fs/promises"
 import { join, resolve, sep } from "node:path"
@@ -54,5 +55,8 @@ export function superWorkspaces(catalog: DaemonCatalog, registrationDirectory: s
     creating.set(userId, result)
     try { return await result } finally { creating.delete(userId) }
   }
-  return { workspaces, ensureDefaultWorkspace, historyCatalog, historyChanged: () => catalog.changed() }
+  async function historyOwners(ids: string[]): Promise<Record<string, AgentActor>> {
+    return JSON.parse(await catalog.native.agentCreationActors(ids))
+  }
+  return { workspaces, ensureDefaultWorkspace, historyCatalog, historyOwners, historyChanged: () => catalog.changed() }
 }

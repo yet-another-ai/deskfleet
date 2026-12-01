@@ -188,6 +188,7 @@ impl ControlStore {
             .await?
             .ok_or(Error::Unauthorized)?;
         Ok(MachineAuth {
+            token_hash: row.try_get("", "token_hash")?,
             machine: machine(row)?,
         })
     }

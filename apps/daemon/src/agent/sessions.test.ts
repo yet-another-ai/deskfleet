@@ -1329,6 +1329,7 @@ test("catalog synchronization publishes all surviving Session IDs after deletion
       }
       return {}
     }
+    if (Array.isArray(body)) return body.map(({ sessionId, snapshot }) => ({ sessionId, lastEventSeq: snapshot.session.lastEventSeq }))
     return { lastEventSeq: (body as { snapshot: AgentSnapshot }).snapshot.session.lastEventSeq }
   }, async () => false)
   t.after(async () => { releaseUpload(); await sync.close() })

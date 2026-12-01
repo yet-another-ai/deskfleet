@@ -60,6 +60,15 @@ async function readMetadata(root: string): Promise<CheckoutMetadata> {
   return { repositories, branches: [...new Set(remotes.values())].sort().map(repository => ({ repository, headRepository, branch: headBranch })) }
 }
 
+/** Read current branch identity for the candidate checkouts immediately before a merged-PR cleanup. */
+export async function checkoutGithubBranches(paths: string[]): Promise<GitHubBranch[]> {
+  const branches = new Map<string, GitHubBranch>()
+  for (const path of paths) {
+    for (const branch of (await readMetadata(path)).branches) branches.set(JSON.stringify(branch), branch)
+  }
+  return [...branches.values()]
+}
+
 interface Checkout {
   root: string
   watchers: Map<string, FSWatcher>

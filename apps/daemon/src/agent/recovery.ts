@@ -1,4 +1,4 @@
-import { liveTurn, timestamp, type AgentJournal } from "./store.ts"
+import { liveTurn, sessionIdPages, timestamp, type AgentJournal } from "./store.ts"
 
 /**
  * No provider process survives a daemon restart. Close the work it left open:
@@ -6,9 +6,9 @@ import { liveTurn, timestamp, type AgentJournal } from "./store.ts"
  * failed only when the journal proves its provider never received it.
  */
 export async function recoverInterruptedSessions(journal: AgentJournal): Promise<void> {
-  for (const session of await journal.list()) {
-    await journal.serial(session.id, async () => {
-      const snapshot = await journal.read(session.id)
+  for (const page of sessionIdPages(await journal.recoveryIds())) {
+    for (const snapshot of await journal.readMany(page)) {
+      const { session } = snapshot
       const runs = snapshot.runs.filter(run => ["starting", "running", "stopping"].includes(run.state))
         .map(run => ({ ...run, state: "interrupted" as const, endedAt: timestamp() }))
       const turns = snapshot.turns.filter(liveTurn)
@@ -32,7 +32,8 @@ export async function recoverInterruptedSessions(journal: AgentJournal): Promise
         ...elicitations.map(row => journal.event(session.id, "elicitation", row)),
         ...(recovered ? [journal.event(session.id, "session", recovered)] : []),
       ]
-      if (events.length) await journal.commit(snapshot, { session: recovered, runs, turns, inputs, permissions, elicitations, events })
-    })
+      if (events.length) await journal.serial(session.id, () =>
+        journal.commit(snapshot, { session: recovered, runs, turns, inputs, permissions, elicitations, events }))
+    }
   }
 }

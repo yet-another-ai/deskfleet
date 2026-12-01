@@ -543,56 +543,6 @@ pub async fn sync_catalog(
     .await?;
     Ok(web::Json(json!({})))
 }
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct History {
-    session_id: String,
-    snapshot: Option<Value>,
-    snapshot_seq: Option<String>,
-    events: Vec<Value>,
-    #[serde(default)]
-    commands: Vec<Value>,
-}
-pub async fn sync_history(
-    req: HttpRequest,
-    s: web::Data<AppState>,
-    b: web::Json<History>,
-) -> Result<web::Json<Value>> {
-    let m = auth::machine(&req, &s).await?;
-    let b = b.into_inner();
-    let (seq, notifications) = s
-        .store
-        .sync_history_batch_with_notifications(
-            &m.machine.id,
-            &b.session_id,
-            b.snapshot,
-            b.snapshot_seq,
-            b.events,
-            b.commands,
-        )
-        .await?;
-    let team_id = m.machine.team_id;
-    let machine_id = m.machine.machine_id;
-    s.notify_team(
-        &team_id,
-        ControlMessage::CatalogChanged {
-            team_id: team_id.clone(),
-            machine_id: machine_id.clone(),
-            session_id: Some(b.session_id),
-        },
-    )
-    .await?;
-    if !notifications.is_empty() && s.push.is_enabled() {
-        let store = s.store.clone();
-        let push = s.push.clone();
-        tokio::spawn(async move {
-            push.notify_session_events(&store, &team_id, &machine_id, notifications)
-                .await;
-        });
-    }
-    Ok(web::Json(json!({"lastEventSeq":seq})))
-}
-
 fn safe_providers(value: &Value) -> Value {
     let providers = value["providers"]
         .as_array()

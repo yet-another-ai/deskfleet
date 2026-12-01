@@ -10,39 +10,43 @@ use crate::{
     entities::{agent_command, agent_elicitation, agent_input, agent_permission, agent_turn},
 };
 
-pub(super) fn inputs(session_id: i64) -> SelectStatement {
+pub(super) fn inputs(ids: &[i64]) -> SelectStatement {
     agent_input::Entity::find()
         .select_only()
         .column(agent_input::Column::RecordJson)
-        .filter(agent_input::Column::SessionId.eq(session_id))
+        .filter(agent_input::Column::SessionId.is_in(ids.iter().copied()))
+        .order_by_asc(agent_input::Column::SessionId)
         .order_by_asc(agent_input::Column::AcceptedSeq)
         .order_by_asc(agent_input::Column::Id)
         .into_query()
 }
 
-pub(super) fn turns(session_id: i64) -> SelectStatement {
+pub(super) fn turns(ids: &[i64]) -> SelectStatement {
     agent_turn::Entity::find()
         .select_only()
         .column(agent_turn::Column::RecordJson)
-        .filter(agent_turn::Column::SessionId.eq(session_id))
+        .filter(agent_turn::Column::SessionId.is_in(ids.iter().copied()))
+        .order_by_asc(agent_turn::Column::SessionId)
         .order_by_asc(agent_turn::Column::Id)
         .into_query()
 }
 
-pub(super) fn permissions(session_id: i64) -> SelectStatement {
+pub(super) fn permissions(ids: &[i64]) -> SelectStatement {
     agent_permission::Entity::find()
         .select_only()
         .column(agent_permission::Column::RecordJson)
-        .filter(agent_permission::Column::SessionId.eq(session_id))
+        .filter(agent_permission::Column::SessionId.is_in(ids.iter().copied()))
+        .order_by_asc(agent_permission::Column::SessionId)
         .order_by_asc(agent_permission::Column::Id)
         .into_query()
 }
 
-pub(super) fn elicitations(session_id: i64) -> SelectStatement {
+pub(super) fn elicitations(ids: &[i64]) -> SelectStatement {
     agent_elicitation::Entity::find()
         .select_only()
         .column(agent_elicitation::Column::RecordJson)
-        .filter(agent_elicitation::Column::SessionId.eq(session_id))
+        .filter(agent_elicitation::Column::SessionId.is_in(ids.iter().copied()))
+        .order_by_asc(agent_elicitation::Column::SessionId)
         .order_by_asc(agent_elicitation::Column::Id)
         .into_query()
 }

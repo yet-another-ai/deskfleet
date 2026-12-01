@@ -1,7 +1,7 @@
 use crate::entities::{
     cp_catalogs as catalogs, cp_machine_registrations as registrations, cp_sessions as sessions,
 };
-use crate::{Error, Result, now_ms, one_query};
+use crate::{Error, Result, now_ms};
 use sea_orm::{
     ConnectionTrait,
     sea_query::{BinOper, Expr, ExprTrait, Query, SelectStatement},
@@ -10,16 +10,29 @@ use serde_json::Value;
 
 /// Catalog replacement and history ingestion share the registration lock, so a
 /// late upload cannot race the deletion marker or create a removed Session.
-pub(super) async fn lock_registration(db: &impl ConnectionTrait, registration: i64) -> Result<()> {
-    one_query(
-        db,
-        Query::select()
-            .column(registrations::Column::Id)
-            .from(registrations::Entity)
-            .and_where(Expr::col(registrations::Column::Id).eq(registration))
-            .lock_exclusive(),
-    )
-    .await?;
+pub(super) async fn lock_registration(
+    db: &impl ConnectionTrait,
+    registration: i64,
+    token_hash: Option<&str>,
+) -> Result<()> {
+    let mut lock = Query::select();
+    lock.column(registrations::Column::Id)
+        .from(registrations::Entity)
+        .and_where(Expr::col(registrations::Column::Id).eq(registration))
+        .lock_exclusive();
+    // Each machine upload commits independently; a concurrent re-enrollment
+    // can rotate the token while retaining both public and registration IDs.
+    if let Some(hash) = token_hash {
+        lock.and_where(Expr::col(registrations::Column::Revoked).not())
+            .and_where(Expr::col(registrations::Column::TokenHash).eq(hash));
+    }
+    if db.query_one(&lock).await?.is_none() {
+        return Err(if token_hash.is_some() {
+            Error::Unauthorized
+        } else {
+            Error::NotFound
+        });
+    }
     Ok(())
 }
 

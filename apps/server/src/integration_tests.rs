@@ -322,6 +322,15 @@ async fn postgres_http_permissions_replication_and_signaling() {
         assert_eq!(usage["activeSessionCount"], expected);
     }
     let create = json!({"teamId":team_id,"machineId":machine_id,"purpose":"agent"});
+    let batch = json!([
+        {"sessionId":"missing", "snapshotSeq":"0", "events":[]},
+        {"sessionId":"1", "snapshotSeq":"3", "events":[]}
+    ]);
+    let response = call!(post, "/api/daemon/history/batch", machine_token, &batch);
+    assert_eq!(response.status(), StatusCode::OK);
+    let results: Value = test::read_body_json(response).await;
+    assert!(results[0]["error"].is_string());
+    assert_eq!(results[1], json!({"sessionId":"1","lastEventSeq":"0"}));
     assert_eq!(
         call!(post, "/api/peers", token, &create).status(),
         StatusCode::SERVICE_UNAVAILABLE
