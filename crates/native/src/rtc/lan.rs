@@ -4,7 +4,6 @@
 //! direct `host` ↔ `host` intranet link with low RTT and verified high
 //! throughput (>= 200 Mbps by default).
 
-use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
@@ -12,11 +11,6 @@ use std::time::{Duration, Instant};
 use bytes::BytesMut;
 use rtc::peer_connection::transport::RTCIceCandidateType;
 use rtc::statistics::StatsSelector;
-use rtc::statistics::report::{RTCStatsReport, RTCStatsReportEntry};
-use rtc::statistics::stats::ice_candidate::RTCIceCandidateStats;
-use rtc::statistics::stats::ice_candidate_pair::{
-    RTCIceCandidatePairStats, RTCStatsIceCandidatePairState,
-};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, watch};
 use webrtc::data_channel::{DataChannel, DataChannelEvent, RTCDataChannelState};
@@ -116,86 +110,104 @@ pub fn is_intranet_pair(local: IpAddr, remote: IpAddr) -> bool {
     }
 }
 
-/// Inspect a WebRTC stats report and determine whether the active ICE candidate
-/// pair is a direct `host` ↔ `host` intranet path with low RTT.
-#[must_use]
-pub fn classify_stats(report: &RTCStatsReport) -> LanPathStatus {
-    let mut pairs: Vec<&RTCIceCandidatePairStats> = Vec::new();
-    let mut locals: HashMap<&str, &RTCIceCandidateStats> = HashMap::new();
-    let mut remotes: HashMap<&str, &RTCIceCandidateStats> = HashMap::new();
-
-    for entry in report.iter() {
-        match entry {
-            RTCStatsReportEntry::IceCandidatePair(pair) => pairs.push(pair),
-            RTCStatsReportEntry::LocalCandidate(cand) => {
-                locals.insert(cand.stats.id.as_str(), cand);
-                if let Some(raw_id) = cand.stats.id.strip_prefix("RTCLocalIceCandidate_") {
-                    locals.insert(raw_id, cand);
-                }
-            }
-            RTCStatsReportEntry::RemoteCandidate(cand) => {
-                remotes.insert(cand.stats.id.as_str(), cand);
-                if let Some(raw_id) = cand.stats.id.strip_prefix("RTCRemoteIceCandidate_") {
-                    remotes.insert(raw_id, cand);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    let selected = pairs
-        .iter()
-        .copied()
-        .find(|p| p.nominated && p.state == RTCStatsIceCandidatePairState::Succeeded)
-        .or_else(|| {
-            pairs
-                .iter()
-                .copied()
-                .filter(|p| p.state == RTCStatsIceCandidatePairState::Succeeded)
-                .max_by_key(|p| p.bytes_sent.saturating_add(p.bytes_received))
-        });
-
-    let Some(pair) = selected else {
+/// Inspect the ICE transport carrying the bandwidth probe. Candidates accepted
+/// through SDP can be absent from the stats report, and nominated pair stats
+/// can outlive a route change. Read endpoints from the selected transport pair.
+pub(super) async fn path_status(pc: &dyn PeerConnection) -> LanPathStatus {
+    let transport = if let Some(sctp) = pc.sctp().await {
+        sctp.transport()
+    } else if let Some(receiver) = pc.get_receivers().await.first()
+        && let Ok(Some(transport)) = receiver.transport().await
+    {
+        transport
+    } else if let Some(sender) = pc.get_senders().await.first()
+        && let Ok(Some(transport)) = sender.transport().await
+    {
+        transport
+    } else {
         return LanPathStatus::default();
     };
-
-    let local = locals.get(pair.local_candidate_id.as_str()).copied();
-    let remote = remotes.get(pair.remote_candidate_id.as_str()).copied();
-
-    let local_address = local.and_then(|c| c.address.clone());
-    let remote_address = remote.and_then(|c| c.address.clone());
-    let rtt_secs = (pair.responses_received > 0
-        && pair.current_round_trip_time.is_finite()
-        && pair.current_round_trip_time > 0.0)
-        .then_some(pair.current_round_trip_time);
-
-    let host_to_host = local.is_some_and(|c| c.candidate_type == RTCIceCandidateType::Host)
-        && remote.is_some_and(|c| c.candidate_type == RTCIceCandidateType::Host);
-
-    let (intranet_ips, local_physical_nic) = match (
-        local_address
-            .as_deref()
-            .and_then(|a| a.parse::<IpAddr>().ok()),
-        remote_address
-            .as_deref()
-            .and_then(|a| a.parse::<IpAddr>().ok()),
-    ) {
-        (Some(local_ip), Some(remote_ip)) => {
-            let pair_ok = is_intranet_pair(local_ip, remote_ip);
-            let nic_ok = pair_ok
-                && super::lan_nic::is_local_ip_physical_lan(local_ip, pyrowave_min_bandwidth_bps());
-            (pair_ok, nic_ok)
-        }
-        _ => (false, false),
+    let Ok(Some(pair)) = transport
+        .ice_transport()
+        .get_selected_candidate_pair()
+        .await
+    else {
+        return LanPathStatus::default();
     };
-
-    let rtt_ok = rtt_secs.is_none_or(|rtt| rtt <= MAX_LAN_RTT_SECS);
-
+    let local = pair.local();
+    let remote = pair.remote();
+    let report = pc.get_stats(Instant::now(), StatsSelector::None).await;
+    let rtt_secs = report
+        .candidate_pairs()
+        .find(|stats| {
+            stats.local_candidate_id == local.id && stats.remote_candidate_id == remote.id
+        })
+        .and_then(|stats| {
+            (stats.responses_received > 0
+                && stats.current_round_trip_time.is_finite()
+                && stats.current_round_trip_time > 0.0)
+                .then_some(stats.current_round_trip_time)
+        });
+    let host_to_host =
+        local.typ == RTCIceCandidateType::Host && remote.typ == RTCIceCandidateType::Host;
+    let physical_lan = match (local.address.parse(), remote.address.parse()) {
+        (Ok(local_ip), Ok(remote_ip)) => {
+            is_intranet_pair(local_ip, remote_ip)
+                && super::lan_nic::is_local_ip_physical_lan(local_ip, pyrowave_min_bandwidth_bps())
+        }
+        _ => false,
+    };
     LanPathStatus {
-        is_direct_lan: host_to_host && intranet_ips && local_physical_nic && rtt_ok,
-        local_address,
-        remote_address,
+        is_direct_lan: host_to_host
+            && physical_lan
+            && rtt_secs.is_none_or(|rtt| rtt <= MAX_LAN_RTT_SECS),
+        local_address: Some(local.address.clone()),
+        remote_address: Some(remote.address.clone()),
         rtt_ms: rtt_secs.map(|s| s * 1000.0),
+    }
+}
+
+/// Outcome of a LAN bandwidth probe on a desktop peer.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum LanProbeOutcome {
+    /// Completed throughput measurement in bits per second.
+    Measured(u64),
+    /// An endpoint has not verified a direct, low-RTT LAN path yet.
+    PathNotReady,
+    /// An endpoint reported a metered connection.
+    Metered,
+    /// The probe channel or a complete measurement was unavailable.
+    Unavailable,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ProbeDenial {
+    NotLan,
+    Metered,
+}
+
+impl ProbeDenial {
+    async fn check(pc: &dyn PeerConnection) -> Option<Self> {
+        if crate::network_cost::is_network_metered().await {
+            return Some(Self::Metered);
+        }
+        let status = path_status(pc).await;
+        if status.is_direct_lan {
+            None
+        } else {
+            tracing::debug!(?status, "LAN path not ready for bandwidth probe");
+            Some(Self::NotLan)
+        }
+    }
+}
+
+impl From<ProbeDenial> for LanProbeOutcome {
+    fn from(reason: ProbeDenial) -> Self {
+        match reason {
+            ProbeDenial::NotLan => Self::PathNotReady,
+            ProbeDenial::Metered => Self::Metered,
+        }
     }
 }
 
@@ -210,7 +222,7 @@ enum ProbeMessage {
         bytes_sent: usize,
     },
     Denied {
-        reason: String,
+        reason: ProbeDenial,
     },
 }
 
@@ -277,13 +289,8 @@ pub(super) fn spawn_probe_responder(
                         let Some(pc) = pc_slot.upgrade() else {
                             return Ok(());
                         };
-                        let report = pc.get_stats(Instant::now(), StatsSelector::None).await;
-                        let lan = classify_stats(&report);
-                        let metered = crate::network_cost::is_network_metered().await;
-                        if !lan.is_direct_lan || metered {
-                            let reply = serde_json::to_string(&ProbeMessage::Denied {
-                                reason: if metered { "metered" } else { "not_lan" }.to_owned(),
-                            })?;
+                        if let Some(reason) = ProbeDenial::check(pc.as_ref()).await {
+                            let reply = serde_json::to_string(&ProbeMessage::Denied { reason })?;
                             let _ = channel.try_send_text(&reply).await;
                             continue;
                         }
@@ -346,12 +353,15 @@ pub(super) fn spawn_probe_responder(
 }
 
 /// Viewer-side active bandwidth probe over the pre-negotiated `deskfleet-bw-probe`
-/// DataChannel. Returns `Ok(Some(measured_bps))` on success, or `Ok(None)` if
-/// the peer denied the probe or timed out.
+/// DataChannel. Both ends check their own path before the responder sends data.
 pub(super) async fn run_probe_client(
     channel: Arc<dyn DataChannel>,
     mut closed: watch::Receiver<bool>,
-) -> Result<Option<u64>> {
+    pc: &dyn PeerConnection,
+) -> Result<LanProbeOutcome> {
+    if let Some(reason) = ProbeDenial::check(pc).await {
+        return Ok(reason.into());
+    }
     let deadline = tokio::time::Instant::now() + PROBE_TOTAL_TIMEOUT;
 
     // Wait for the channel to open if negotiation just finished.
@@ -359,10 +369,10 @@ pub(super) async fn run_probe_client(
         tokio::select! {
             biased;
             _ = closed.changed() => return Err(PeerError::Closed),
-            _ = tokio::time::sleep_until(deadline) => return Ok(None),
+            _ = tokio::time::sleep_until(deadline) => return Ok(LanProbeOutcome::Unavailable),
             event = channel.poll() => match event {
                 Some(DataChannelEvent::OnOpen) => break,
-                Some(DataChannelEvent::OnClose | DataChannelEvent::OnError) | None => return Ok(None),
+                Some(DataChannelEvent::OnClose | DataChannelEvent::OnError) | None => return Ok(LanProbeOutcome::Unavailable),
                 _ => {}
             }
         }
@@ -374,7 +384,6 @@ pub(super) async fn run_probe_client(
     .map_err(|e| PeerError::Io(std::io::Error::other(e)))?;
     channel.try_send_text(&request).await?;
 
-    let send_at = Instant::now();
     let mut first_chunk_at: Option<Instant> = None;
     let mut received_bytes = 0usize;
 
@@ -382,13 +391,7 @@ pub(super) async fn run_probe_client(
         tokio::select! {
             biased;
             _ = closed.changed() => return Err(PeerError::Closed),
-            _ = tokio::time::sleep_until(deadline) => {
-                if received_bytes == 0 {
-                    return Ok(None);
-                }
-                let elapsed = first_chunk_at.unwrap_or(send_at).elapsed().max(Duration::from_millis(1));
-                return Ok(Some(((received_bytes as f64) * 8.0 / elapsed.as_secs_f64()) as u64));
-            }
+            _ = tokio::time::sleep_until(deadline) => return Ok(LanProbeOutcome::Unavailable),
             event = channel.poll() => match event {
                 Some(DataChannelEvent::OnMessage(message)) if !message.is_string => {
                     if first_chunk_at.is_none() {
@@ -398,27 +401,28 @@ pub(super) async fn run_probe_client(
                 }
                 Some(DataChannelEvent::OnMessage(message)) if message.is_string => {
                     let Ok(text) = std::str::from_utf8(&message.data) else {
-                        return Ok(None);
+                        return Ok(LanProbeOutcome::Unavailable);
                     };
                     match serde_json::from_str::<ProbeMessage>(text) {
-                        Ok(ProbeMessage::Done { bytes_sent: _ }) => {
-                            if received_bytes == 0 {
-                                return Ok(None);
+                        Ok(ProbeMessage::Done { bytes_sent }) => {
+                            let Some(start) = first_chunk_at else {
+                                return Ok(LanProbeOutcome::Unavailable);
+                            };
+                            if received_bytes != bytes_sent || received_bytes == 0 {
+                                return Ok(LanProbeOutcome::Unavailable);
                             }
-                            let elapsed = first_chunk_at
-                                .unwrap_or(send_at)
-                                .elapsed()
-                                .max(Duration::from_millis(1));
+                            let elapsed = start.elapsed().max(Duration::from_millis(1));
                             let bps = ((received_bytes as f64) * 8.0 / elapsed.as_secs_f64()) as u64;
-                            return Ok(Some(bps));
+                            return Ok(LanProbeOutcome::Measured(bps));
                         }
-                        Ok(ProbeMessage::Denied { .. }) | Err(_) | Ok(ProbeMessage::Probe { .. }) => {
-                            return Ok(None);
+                        Ok(ProbeMessage::Denied { reason }) => return Ok(reason.into()),
+                        Err(_) | Ok(ProbeMessage::Probe { .. }) => {
+                            return Ok(LanProbeOutcome::Unavailable);
                         }
                     }
                 }
                 Some(DataChannelEvent::OnClose | DataChannelEvent::OnError) | None => {
-                    return Ok(None);
+                    return Ok(LanProbeOutcome::Unavailable);
                 }
                 _ => {}
             }
@@ -429,6 +433,25 @@ pub(super) async fn run_probe_client(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distinguishes_remote_path_denial_from_metered_connection() {
+        for (message, expected) in [
+            (
+                r#"{"type":"denied","reason":"not_lan"}"#,
+                LanProbeOutcome::PathNotReady,
+            ),
+            (
+                r#"{"type":"denied","reason":"metered"}"#,
+                LanProbeOutcome::Metered,
+            ),
+        ] {
+            let ProbeMessage::Denied { reason } = serde_json::from_str(message).unwrap() else {
+                panic!("expected a denial message");
+            };
+            assert_eq!(LanProbeOutcome::from(reason), expected);
+        }
+    }
 
     #[test]
     fn classifies_intranet_and_public_ips_strictly() {

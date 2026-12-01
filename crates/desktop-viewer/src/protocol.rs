@@ -22,10 +22,10 @@ pub(crate) enum Command {
         #[cfg(target_os = "ios")]
         #[serde(skip)]
         clipboard: Option<crate::ios_clipboard_delivery::Receiver>,
-        /// True when both endpoints support PyroWave and the session may
-        /// probe direct high-bandwidth LAN eligibility for auto-upgrade.
-        #[serde(default, rename = "pyrowaveEligible")]
-        pyrowave_eligible: bool,
+        /// Present when both endpoints support PyroWave. Wait out any remaining
+        /// downgrade cooldown before probing on this peer.
+        #[serde(rename = "pyrowaveProbeDelayMs")]
+        pyrowave_probe_delay_ms: Option<u32>,
     },
     Answer {
         sdp: String,

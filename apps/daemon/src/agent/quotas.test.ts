@@ -292,19 +292,24 @@ test("central entitlements are fetched anew and an invalid response never become
   assert.equal(calls, 3)
 })
 
-test("admission reconciliation reads the local Session list once per pass", async t => {
+test("creating a Session reads the local list once and confirms only the new admission", async t => {
   const f = await setup(t)
   await f.create(); await f.create()
+  await f.transition("archive")
   const list = f.sessions.journal.list.bind(f.sessions.journal)
+  const confirm = f.quotas.confirm.bind(f.quotas)
+  const confirmed: string[] = []
   let reads = 0
   f.sessions.journal.list = async () => { reads++; return list() }
-  const confirmations = t.mock.method(f.quotas, "confirm")
+  f.quotas.confirm = async (generation, sessionId) => {
+    confirmed.push(sessionId)
+    return confirm(generation, sessionId)
+  }
   try {
-    await f.sessions.reconcileAdmissions()
+    const created = await f.create()
     assert.equal(reads, 1)
-    assert.equal(confirmations.mock.callCount(), 0)
-    assert.equal((await f.quotas.list()).filter(receipt => receipt.status === "committed").length, 3)
-  } finally { f.sessions.journal.list = list }
+    assert.deepEqual(confirmed, [created.session.id])
+  } finally { f.sessions.journal.list = list; f.quotas.confirm = confirm }
 })
 
 test("an allocation completing after the reconciliation snapshot is not cancelled by stale local absence", async t => {
@@ -322,15 +327,13 @@ test("an allocation completing after the reconciliation snapshot is not cancelle
   }
   const creating = f.create()
   await allocationEntered.promise
-  // A genuinely unconfirmed existing Session keeps this pass in flight.
-  const sourceReceipt = f.quotas.admissions.get(f.source.session.admissionGeneration!)!
-  sourceReceipt.status = "reserved"
-  sourceReceipt.sessionId = null
   const reconciliationEntered = barrier(), reconciliationContinue = barrier()
-  f.quotas.confirm = async (generation, sessionId) => {
-    if (generation !== f.source.session.admissionGeneration) throw new Error("Offline allocation confirmation")
-    reconciliationEntered.resolve(); await reconciliationContinue.promise; return confirm(generation, sessionId)
+  const list = f.sessions.journal.list.bind(f.sessions.journal)
+  f.sessions.journal.list = async () => {
+    const snapshot = await list()
+    reconciliationEntered.resolve(); await reconciliationContinue.promise; return snapshot
   }
+  f.quotas.confirm = async () => { throw new Error("Offline allocation confirmation") }
   const reconciling = f.sessions.reconcileAdmissions()
   try {
     await reconciliationEntered.promise
@@ -344,6 +347,7 @@ test("an allocation completing after the reconciliation snapshot is not cancelle
     assert.equal(f.quotas.admissions.get(created.session.admissionGeneration!)?.status, "committed")
   } finally {
     allocationContinue.resolve(); reconciliationContinue.resolve()
+    f.sessions.journal.list = list
     f.catalog.native.agentCreateSession = allocate; f.quotas.confirm = confirm
     await Promise.allSettled([creating, reconciling])
   }

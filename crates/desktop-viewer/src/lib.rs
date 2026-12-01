@@ -77,6 +77,7 @@ mod nsh_window;
 mod physical_input;
 mod protocol;
 mod pyrowave_decoder;
+mod pyrowave_lan;
 mod queue;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod renderer;

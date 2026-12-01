@@ -7,7 +7,7 @@ import { observePeerGrant, type PeerConnectionTelemetry } from "./peer-telemetry
 
 export interface AttemptCodecPolicy {
   preferredCodec?: VideoCodec
-  allowPyroWaveProbe?: boolean
+  pyrowaveCooldownUntil?: number
 }
 
 /** One peer lifetime; the outer session owns the window and ordered replacement. */
@@ -250,7 +250,7 @@ export function openNativeDesktopAttempt(
       selectedCodec = (["av1", "h265", "h264"] as const).find(codec => !excluded.has(codec) && display?.codecs.includes(codec) && viewerCodecs.includes(codec))
     }
     if (!selectedCodec || !display) throw new Error("No common native desktop video codec is available")
-    const pyrowaveEligible = selectedCodec !== "pyrowave" && mutualPyroWave && policy.allowPyroWaveProbe === true
+    const pyrowaveEligible = selectedCodec !== "pyrowave" && mutualPyroWave
     update({ codec: selectedCodec })
     if (closed) return
     const creating = central.createPeer(request.target.teamId, machine.id, "desktop")
@@ -264,7 +264,7 @@ export function openNativeDesktopAttempt(
     viewer.send({
       type: "start", title: machine.name, codec: selectedCodec, control: request.control, relayOnly: false,
       width: display.width, height: display.height,
-      ...(pyrowaveEligible ? { pyrowaveEligible: true } : {}),
+      ...(pyrowaveEligible ? { pyrowaveProbeDelayMs: Math.max(0, (policy.pyrowaveCooldownUntil ?? 0) - Date.now()) } : {}),
       iceServers: grant.iceServers.map(server => ({
         urls: typeof server.urls === "string" ? [server.urls] : server.urls,
         ...(server.username ? { username: server.username } : {}),
