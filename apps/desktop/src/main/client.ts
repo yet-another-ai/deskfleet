@@ -76,7 +76,7 @@ function start(): void {
   let startupVisible = false
   let initialHash = ""
   let startupTimer: ReturnType<typeof setTimeout> | undefined
-  const show = (hash = "") => {
+  const show = (hash: string): void => {
     if (initialized) void showMainWindow(lifecycle, hash)
     else {
       if (hash) initialHash = hash
@@ -94,7 +94,7 @@ function start(): void {
       updates?.close()
       return
     }
-    show()
+    show("")
   }
 
   app.on("second-instance", reopen)
@@ -105,7 +105,7 @@ function start(): void {
     installAppearance(new AppearanceSettingsController(join(app.getPath("userData"), "appearance.json")))
     installRendererProtocol()
     app.on("activate", reopen)
-    createTray({ show, quit: () => { userQuit = true; lifecycle.quit() } })
+    createTray({ show: reopen, quit: () => { userQuit = true; lifecycle.quit() } })
     if (process.platform === "darwin") {
       startupTimer = setTimeout(() => {
         startupVisible = true

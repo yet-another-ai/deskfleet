@@ -20,7 +20,7 @@ export function createTray(actions: TrayActions): void {
   tray.setToolTip("DeskFleet")
   refreshTrayMenu()
   // Windows tray icons open their app on click and show the menu on right-click.
-  if (process.platform === "win32") tray.on("click", actions.show)
+  if (process.platform === "win32") tray.on("click", () => actions.show())
 }
 
 export function setTrayUpdateVersion(version: string | null): void {
@@ -37,11 +37,12 @@ export function destroyTray(): void {
 
 export function refreshTrayMenu(): void {
   if (!tray || !trayActions) return
+  const actions = trayActions
   tray.setContextMenu(
     Menu.buildFromTemplate([
-      { label: t("tray.show"), click: trayActions.show },
+      { label: t("tray.show"), click: () => actions.show() },
       { type: "separator" },
-      { label: updateVersion ? t("tray.quitAndUpdate", { version: updateVersion }) : t("tray.quit"), click: trayActions.quit },
+      { label: updateVersion ? t("tray.quitAndUpdate", { version: updateVersion }) : t("tray.quit"), click: () => actions.quit() },
     ]),
   )
 }
