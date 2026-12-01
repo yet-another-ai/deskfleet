@@ -589,3 +589,76 @@ async fn search_treats_like_metacharacters_as_literal_text() {
     }
     f.close().await;
 }
+
+#[tokio::test]
+#[ignore = "requires a real PostgreSQL TEST_DATABASE_URL"]
+async fn search_indexes_write_a_page_of_distinct_entries_and_a_schedule_diff_in_batches() {
+    let f = Fixture::new().await;
+    f.store
+        .database()
+        .execute_unprepared(
+            "CREATE TABLE fixture_search_writes (relation text, operation text);
+         CREATE FUNCTION fixture_count_search_writes() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN INSERT INTO fixture_search_writes VALUES (TG_TABLE_NAME, TG_OP); RETURN NULL; END $$;
+         CREATE TRIGGER count_entries AFTER INSERT ON cp_search_entries
+           FOR EACH STATEMENT EXECUTE FUNCTION fixture_count_search_writes();
+         CREATE TRIGGER count_documents AFTER INSERT OR DELETE ON cp_search_documents
+           FOR EACH STATEMENT EXECUTE FUNCTION fixture_count_search_writes();
+         CREATE TRIGGER count_schedules AFTER INSERT OR DELETE ON cp_schedules
+           FOR EACH STATEMENT EXECUTE FUNCTION fixture_count_search_writes();",
+        )
+        .await
+        .unwrap();
+    let inputs: Vec<_> = (1..=64).map(|seq| {
+        json!({"sessionId":"1", "seq":seq.to_string(), "kind":"input",
+               "payload":{"id":seq.to_string(), "state":"delivered", "content":[{"type":"text", "text":"searchable input"}]}})
+    }).collect();
+    f.store
+        .sync_history(&f.machine, "1", snapshot("1", 64, false), inputs, vec![])
+        .await
+        .unwrap();
+    let counts = "SELECT COALESCE(jsonb_object_agg(relation || ':' || operation, n), '{}'::jsonb) AS value
+        FROM (SELECT relation, operation, count(*) AS n FROM fixture_search_writes GROUP BY relation, operation) AS counts";
+    assert_eq!(
+        f.sql(counts).await,
+        json!({"cp_search_entries:INSERT":1, "cp_search_documents:INSERT":2})
+    );
+    assert_eq!(
+        f.sql("SELECT to_jsonb(count(*)) AS value FROM cp_search_entries")
+            .await,
+        json!(64)
+    );
+
+    let mut tasks: Vec<_> = (1..=32).map(|id| json!({
+        "id": id.to_string(), "title": "project meeting", "prompt": "original prompt", "workspaceId":"1",
+        "enabled":true, "target":{}, "trigger":{}, "createdAt":"now", "updatedAt":"now", "runs":[]
+    })).collect();
+    f.store
+        .sync_schedules(&f.machine, json!(tasks))
+        .await
+        .unwrap();
+    f.store
+        .database()
+        .execute_unprepared("TRUNCATE fixture_search_writes")
+        .await
+        .unwrap();
+    tasks.truncate(16);
+    for task in &mut tasks[..8] {
+        task["prompt"] = "updated prompt".into();
+    }
+    f.store
+        .sync_schedules(&f.machine, json!(tasks))
+        .await
+        .unwrap();
+    assert_eq!(
+        f.sql(counts).await,
+        json!({
+            "cp_schedules:DELETE":1, "cp_schedules:INSERT":1,
+            "cp_search_documents:DELETE":1, "cp_search_documents:INSERT":1
+        })
+    );
+    for term in ["updated prompt", "original prompt"] {
+        assert_eq!(f.search(term).await["results"].as_array().unwrap().len(), 8);
+    }
+    f.close().await;
+}
