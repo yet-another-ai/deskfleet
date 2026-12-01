@@ -90,12 +90,25 @@ peer through `AuthorizedPeers`. The general identity and signaling rules remain
 in [WebRTC security](webrtc-security.md).
 
 The native `deskfleet-ports` reliable, ordered DataChannel carries binary frames
-for connection opening, opening acknowledgment, data, credit, half-close, and
-reset. One peer serves one local listener and up to 32 simultaneous TCP
-connections. Each connection has a bounded credit window of eight 16 KiB chunks
-per direction. Credits return as the receiving socket consumes data, allowing a
-slow receiver to stop upstream reads. Connection errors reset only that TCP
-connection; closing the DataChannel closes the whole forward.
+for connection opening, data, batched credit (`Window(id, credits)`), half-close,
+and reset. One peer serves one local listener and up to 64 simultaneous TCP
+connections. Initiators open connections optimistically (0-RTT), sending `Data`
+and `Fin` immediately after `Open` without waiting for an open acknowledgment;
+the responder buffers pre-connect frames within the connection's credit window
+(enforcing half-close ordering) and replays them once the target loopback socket
+connects, or resets the connection if connecting fails. Each connection has a
+bounded credit window of 32 chunks of up to 60 KiB per direction. Credits return
+as the receiving socket consumes data—coalesced in batches of 8 chunks or
+flushed immediately when the socket receive queue drains—allowing a slow
+receiver to stop upstream reads without per-chunk control overhead. Outbound
+sends split control frames (`Open`, `Window`, `Reset`) into a high-priority
+queue ahead of bulk `Data`/`Fin` frames (preserving per-connection `Data` before
+`Fin` ordering) and use event-driven `DataChannel::send` backpressure. For
+`localhost` targets, the responder probes `[::1]` and `127.0.0.1` concurrently
+with a 15 ms Happy Eyeballs stagger on first connect and caches the winning
+loopback family per bridge, automatically falling back to the other family if a
+cached connect fails. Connection errors reset only that TCP connection; closing
+the DataChannel closes the whole forward.
 
 Port payloads stay in Rust and bypass the general peer-event broadcast queue.
 The napi binding exposes only configuration and the chosen local port, while

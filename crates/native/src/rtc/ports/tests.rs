@@ -352,7 +352,12 @@ fn wire_rejects_invalid_targets_frames_and_zero_ids() {
         vec![1, 0, 0, 0, 1, 4, 0, 0],
         vec![1, 0, 0, 0, 1, 8, 0, 80],
         vec![1, 0, 0, 0, 0, 4, 0, 80],
+        vec![2, 0, 0, 0, 1],
         vec![3, 0, 0, 0, 1],
+        vec![4, 0, 0, 0, 1],
+        vec![4, 0, 0, 0, 1, 0],
+        vec![4, 0, 0, 0, 1, 0, 0],
+        vec![4, 0, 0, 0, 1, 0, 1, 0],
         vec![7, 0, 0, 0, 1],
     ] {
         assert!(Frame::decode(Bytes::from(value), false).is_err());
@@ -361,9 +366,59 @@ fn wire_rejects_invalid_targets_frames_and_zero_ids() {
     assert!(Frame::decode(Bytes::from_static(&[5, 0, 0, 0, 1]), true).is_err());
     for host in ["localhost", "127.0.0.1", "::1"] {
         let target = Target::new(host, 65535).unwrap();
-        let decoded = Frame::decode(Frame::Open(1, target).encode().freeze(), false).unwrap();
+        let frame = Frame::Open(1, target);
+        assert!(frame.is_control());
+        let decoded = Frame::decode(frame.encode().freeze(), false).unwrap();
         assert!(matches!(decoded, Frame::Open(1, actual) if actual == target));
     }
+    for credits in [
+        1u16,
+        WINDOW_ACK_BATCH as u16,
+        WINDOW_CHUNKS as u16,
+        u16::MAX,
+    ] {
+        let frame = Frame::Window(42, credits);
+        assert!(frame.is_control());
+        let decoded = Frame::decode(frame.encode().freeze(), false).unwrap();
+        assert!(matches!(decoded, Frame::Window(42, actual) if actual == credits));
+    }
+    let data = Frame::Data(7, Bytes::from(vec![0xab; CHUNK_BYTES]));
+    assert!(!data.is_control());
+    let decoded_data = Frame::decode(data.encode().freeze(), false).unwrap();
+    assert!(matches!(decoded_data, Frame::Data(7, payload) if payload.len() == CHUNK_BYTES));
+
+    assert!(!Frame::Fin(9).is_control());
+    assert!(matches!(
+        Frame::decode(Frame::Fin(9).encode().freeze(), false).unwrap(),
+        Frame::Fin(9)
+    ));
+    assert!(Frame::Reset(9).is_control());
+    assert!(matches!(
+        Frame::decode(Frame::Reset(9).encode().freeze(), false).unwrap(),
+        Frame::Reset(9)
+    ));
+}
+
+#[tokio::test]
+async fn pending_connection_enforces_window_and_half_close_limits() {
+    let mut pending = PendingConnection::new(tokio::spawn(async {}));
+    for _ in 0..WINDOW_CHUNKS {
+        pending
+            .buffer(Incoming::Data(Bytes::from_static(b"x")))
+            .unwrap();
+    }
+    assert!(
+        pending
+            .buffer(Incoming::Data(Bytes::from_static(b"overflow")))
+            .is_err()
+    );
+    pending.buffer(Incoming::Fin).unwrap();
+    assert!(pending.buffer(Incoming::Fin).is_err());
+    assert!(
+        pending
+            .buffer(Incoming::Data(Bytes::from_static(b"after-fin")))
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -381,19 +436,30 @@ async fn localhost_target_forwards_to_ipv4_and_ipv6_loopback_listeners() {
             .await
             .unwrap();
         connect(&left, &right).await;
+        // Exercise both initial Happy Eyeballs probing and subsequent cached-family connects.
         let service = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            socket.write_all(expected).await.unwrap();
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut req = Vec::new();
+                socket.read_to_end(&mut req).await.unwrap();
+                assert_eq!(req, b"ping");
+                socket.write_all(expected).await.unwrap();
+                socket.shutdown().await.unwrap();
+            }
         });
-        let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, local))
-            .await
-            .unwrap();
-        let mut buf = vec![0; expected.len()];
-        tokio::time::timeout(Duration::from_secs(5), client.read_exact(&mut buf))
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(buf.as_slice(), expected);
+        for _ in 0..2 {
+            let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, local))
+                .await
+                .unwrap();
+            client.write_all(b"ping").await.unwrap();
+            client.shutdown().await.unwrap();
+            let mut buf = vec![0; expected.len()];
+            tokio::time::timeout(Duration::from_secs(5), client.read_exact(&mut buf))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(buf.as_slice(), expected);
+        }
         service.await.unwrap();
         left.close().await.unwrap();
         right.close().await.unwrap();
@@ -404,5 +470,39 @@ async fn localhost_target_forwards_to_ipv4_and_ipv6_loopback_listeners() {
 
     if let Ok(v6_listener) = TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, 0)).await {
         assert_localhost_forwards(v6_listener, b"v6-ok").await;
+    }
+}
+
+#[tokio::test]
+async fn localhost_preferred_loopback_caches_and_falls_back_on_failure() {
+    let v4_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let v4_port = v4_listener.local_addr().unwrap().port();
+    let v4_accept = tokio::spawn(async move {
+        let _ = v4_listener.accept().await.unwrap();
+        let _ = v4_listener.accept().await.unwrap();
+    });
+    let preferred = AtomicU8::new(LOOPBACK_UNKNOWN);
+    let target = Target::new("localhost", v4_port).unwrap();
+
+    // First connect probes and caches IPv4.
+    let _first = connect_target(target, &preferred).await.unwrap();
+    assert_eq!(preferred.load(Ordering::Relaxed), LOOPBACK_V4);
+
+    // Seed stale IPv6 preference and ensure automatic fallback updates the cache back to IPv4.
+    preferred.store(LOOPBACK_V6, Ordering::Relaxed);
+    let _second = connect_target(target, &preferred).await.unwrap();
+    assert_eq!(preferred.load(Ordering::Relaxed), LOOPBACK_V4);
+    v4_accept.await.unwrap();
+
+    if let Ok(v6_listener) = TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, 0)).await {
+        let v6_port = v6_listener.local_addr().unwrap().port();
+        let v6_accept = tokio::spawn(async move {
+            let _ = v6_listener.accept().await.unwrap();
+        });
+        // Cached IPv4 fails and falls back to IPv6, updating the cache.
+        let v6_target = Target::new("localhost", v6_port).unwrap();
+        let _stream = connect_target(v6_target, &preferred).await.unwrap();
+        assert_eq!(preferred.load(Ordering::Relaxed), LOOPBACK_V6);
+        v6_accept.await.unwrap();
     }
 }

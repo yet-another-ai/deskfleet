@@ -4,14 +4,14 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{Semaphore, mpsc};
 use tokio::task::JoinHandle;
 
 use super::wire::Frame;
-use super::{CHUNK_BYTES, Command, Deadline, WINDOW_CHUNKS, error};
+use super::{CHUNK_BYTES, Command, Deadline, WINDOW_ACK_BATCH, WINDOW_CHUNKS, error};
 use crate::rtc::Result;
 
 pub(super) enum Incoming {
@@ -24,7 +24,6 @@ pub(super) struct Connection {
     pub(super) credits: Arc<Semaphore>,
     pub(super) outstanding: Arc<AtomicUsize>,
     pub(super) allowance: Arc<AtomicUsize>,
-    pub(super) opened: bool,
     pub(super) remote_fin: bool,
     pub(super) task: JoinHandle<()>,
 }
@@ -39,12 +38,11 @@ impl Connection {
     pub(super) fn start(
         id: u32,
         socket: TcpStream,
-        opened: bool,
         deadline: Deadline,
         commands: mpsc::Sender<Command>,
     ) -> Self {
         let (incoming, receiver) = mpsc::channel(WINDOW_CHUNKS + 1);
-        let credits = Arc::new(Semaphore::new(if opened { WINDOW_CHUNKS } else { 0 }));
+        let credits = Arc::new(Semaphore::new(WINDOW_CHUNKS));
         let outstanding = Arc::new(AtomicUsize::new(0));
         let allowance = Arc::new(AtomicUsize::new(WINDOW_CHUNKS));
         let task = tokio::spawn(pump(
@@ -62,34 +60,28 @@ impl Connection {
             credits,
             outstanding,
             allowance,
-            opened,
             remote_fin: false,
             task,
         }
     }
 
-    pub(super) fn opened(&mut self) -> Result<()> {
-        if self.opened {
-            return Err(error("duplicate open acknowledgement"));
+    pub(super) fn window(&self, credits: u16) -> Result<()> {
+        if credits == 0 {
+            return Err(error("window credit must be nonzero"));
         }
-        self.opened = true;
-        self.credits.add_permits(WINDOW_CHUNKS);
-        Ok(())
-    }
-
-    pub(super) fn window(&self) -> Result<()> {
+        let count = usize::from(credits);
         self.outstanding
             .try_update(Ordering::AcqRel, Ordering::Acquire, |value| {
-                value.checked_sub(1)
+                value.checked_sub(count)
             })
             .map_err(|_| error("unexpected flow-control credit"))?;
-        self.credits.add_permits(1);
+        self.credits.add_permits(count);
         Ok(())
     }
 
     pub(super) fn receive(&mut self, value: Incoming) -> Result<()> {
-        if !self.opened || self.remote_fin {
-            return Err(error("data before open or after half-close"));
+        if self.remote_fin {
+            return Err(error("data after half-close"));
         }
         match &value {
             Incoming::Data(_) => {
@@ -120,14 +112,20 @@ async fn pump(
 ) {
     let (mut reader, mut writer) = socket.into_split();
     let read = async {
-        let mut bytes = vec![0; CHUNK_BYTES];
+        let mut buf = BytesMut::with_capacity(CHUNK_BYTES);
         loop {
             let permit = credits
                 .acquire()
                 .await
                 .map_err(|_| error("socket closed"))?;
             deadline.check()?;
-            let count = reader.read(&mut bytes).await?;
+            if buf.capacity() < CHUNK_BYTES {
+                buf.reserve(CHUNK_BYTES);
+            }
+            let count = (&mut reader)
+                .take(CHUNK_BYTES as u64)
+                .read_buf(&mut buf)
+                .await?;
             deadline.check()?;
             if count == 0 {
                 commands
@@ -138,16 +136,15 @@ async fn pump(
             }
             permit.forget();
             outstanding.fetch_add(1, Ordering::Release);
+            let data = buf.split().freeze();
             commands
-                .send(Command::Frame(Frame::Data(
-                    id,
-                    Bytes::copy_from_slice(&bytes[..count]),
-                )))
+                .send(Command::Frame(Frame::Data(id, data)))
                 .await
                 .map_err(|_| error("peer closed"))?;
         }
     };
     let write = async {
+        let mut pending_credits: u16 = 0;
         while let Some(value) = incoming.recv().await {
             deadline.check()?;
             match value {
@@ -162,11 +159,15 @@ async fn pump(
                         remaining = &remaining[count..];
                     }
                     deadline.check()?;
-                    allowance.fetch_add(1, Ordering::Release);
-                    commands
-                        .send(Command::Frame(Frame::Window(id)))
-                        .await
-                        .map_err(|_| error("peer closed"))?;
+                    pending_credits += 1;
+                    if usize::from(pending_credits) >= WINDOW_ACK_BATCH || incoming.is_empty() {
+                        let returned = std::mem::take(&mut pending_credits);
+                        allowance.fetch_add(usize::from(returned), Ordering::Release);
+                        commands
+                            .send(Command::Frame(Frame::Window(id, returned)))
+                            .await
+                            .map_err(|_| error("peer closed"))?;
+                    }
                 }
                 Incoming::Fin => {
                     writer.shutdown().await?;
