@@ -16,14 +16,16 @@ afterEach(async () => {
   await flushPromises()
 })
 
-function fixture(options?: { interactive?: boolean }) {
+function fixture(options?: { interactive?: boolean; textSelectOpen?: boolean }) {
   const selection = { text: "", changed: () => {}, dispose: vi.fn() }
   const modes = { applicationCursorKeysMode: false }
   const input = vi.fn()
+  const paste = vi.fn()
   const focus = vi.fn()
   const terminal = {
     modes,
     input,
+    paste,
     focus,
     hasSelection: () => Boolean(selection.text),
     getSelection: () => selection.text,
@@ -42,12 +44,12 @@ function fixture(options?: { interactive?: boolean }) {
   })
   const view = mount(TerminalToolbar, {
     attachTo: document.body,
-    props: { terminal, interactive: options?.interactive ?? true },
+    props: { terminal, interactive: options?.interactive ?? true, textSelectOpen: options?.textSelectOpen ?? false },
     global: { plugins: [i18n], stubs: { TerminalSearch: SearchStub } },
   })
   wrapper = view
   const exposed = view.vm as InstanceType<typeof TerminalToolbar>
-  return { view, exposed, selection, addons, search, input, focus, modes }
+  return { view, exposed, selection, addons, search, input, paste, focus, modes }
 }
 
 test("copies the current selection on click, reports a denied write, and clears the error on retry", async () => {
@@ -332,4 +334,53 @@ test("opens the terminal keypad automatically on coarse-pointer touch devices wh
   }
 })
 
+test("pastes clipboard text directly from the keypad and falls back to a paste field when clipboard read is denied", async () => {
+  const readText = vi.fn()
+    .mockResolvedValueOnce("echo hello\n")
+    .mockRejectedValueOnce(new Error("Clipboard read denied"))
+  Object.defineProperty(navigator.clipboard, "readText", { value: readText, configurable: true, writable: true })
 
+  const { view, paste, focus } = fixture()
+  await view.get("[data-terminal-keypad-toggle]").trigger("click")
+  focus.mockClear()
+
+  await view.get("[data-keypad-paste]").trigger("click")
+  await flushPromises()
+  expect(paste).toHaveBeenCalledExactlyOnceWith("echo hello\n")
+  expect(focus).toHaveBeenCalledOnce()
+  expect(view.find("[data-keypad-paste-fallback]").exists()).toBe(false)
+
+  // Denied clipboard read opens the fallback field where paste sends immediately and closes.
+  await view.get("[data-keypad-paste]").trigger("click")
+  await flushPromises()
+  expect(view.find("[data-keypad-paste-fallback]").exists()).toBe(true)
+
+  const field = view.get<HTMLTextAreaElement>("[data-keypad-paste-fallback] textarea")
+  const clipboardEvent = new Event("paste", { bubbles: true, cancelable: true }) as ClipboardEvent
+  Object.defineProperty(clipboardEvent, "clipboardData", { value: { getData: () => "git status" } })
+  field.element.dispatchEvent(clipboardEvent)
+  await nextTick()
+  expect(clipboardEvent.defaultPrevented).toBe(true)
+  expect(paste).toHaveBeenLastCalledWith("git status")
+  expect(view.find("[data-keypad-paste-fallback]").exists()).toBe(false)
+
+  // Manual draft submission also pastes and clears.
+  readText.mockRejectedValueOnce(new Error("Clipboard read denied"))
+  await view.get("[data-keypad-paste]").trigger("click")
+  await flushPromises()
+  const draftField = view.get<HTMLTextAreaElement>("[data-keypad-paste-fallback] textarea")
+  await draftField.setValue("ls -la")
+  await view.get("[data-keypad-paste-submit]").trigger("click")
+  expect(paste).toHaveBeenLastCalledWith("ls -la")
+  expect(view.find("[data-keypad-paste-fallback]").exists()).toBe(false)
+})
+
+test("emits toggleTextSelect from the toolbar button and reflects aria-pressed", async () => {
+  const { view } = fixture({ textSelectOpen: false })
+  const toggle = view.get("[data-terminal-text-select-toggle]")
+  expect(toggle.attributes("aria-pressed")).toBe("false")
+  await toggle.trigger("click")
+  expect(view.emitted("toggleTextSelect")).toHaveLength(1)
+  await view.setProps({ textSelectOpen: true })
+  expect(toggle.attributes("aria-pressed")).toBe("true")
+})

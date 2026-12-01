@@ -1489,7 +1489,15 @@
     "keyHome": "Home",
     "keyEnd": "End",
     "keyPgUp": "Page Up",
-    "keyPgDn": "Page Down"
+    "keyPgDn": "Page Down",
+    "paste": "Paste",
+    "pasteFallbackPlaceholder": "Paste here to send to terminal…",
+    "textSelectToggle": "Select text",
+    "textSelectMode": "Terminal text selection",
+    "textSelectHint": "Select text to copy",
+    "textSelectEmpty": "No terminal output yet.",
+    "copyAll": "Copy selected or all text",
+    "closeTextSelect": "Close text selection"
   },
   "remoteControl": {
     "terminal": "Terminal",

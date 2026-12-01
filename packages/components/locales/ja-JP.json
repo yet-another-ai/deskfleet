@@ -1489,7 +1489,15 @@
     "keyHome": "Home",
     "keyEnd": "End",
     "keyPgUp": "Page Up",
-    "keyPgDn": "Page Down"
+    "keyPgDn": "Page Down",
+    "paste": "貼り付け",
+    "pasteFallbackPlaceholder": "ここに貼り付けてターミナルに送信…",
+    "textSelectToggle": "テキストを選択",
+    "textSelectMode": "ターミナルのテキスト選択",
+    "textSelectHint": "テキストを選択してコピー",
+    "textSelectEmpty": "ターミナル出力はまだありません。",
+    "copyAll": "選択中またはすべてのテキストをコピー",
+    "closeTextSelect": "テキスト選択を閉じる"
   },
   "remoteControl": {
     "terminal": "ターミナル",

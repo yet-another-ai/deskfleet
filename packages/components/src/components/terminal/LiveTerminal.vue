@@ -198,8 +198,8 @@ onBeforeUnmount(() => {
 <template>
   <div class="flex min-h-0 min-w-0 flex-1 flex-col">
     <ErrorNotice v-if="failure" class="m-2 shrink-0" :error="failure" :title="t('terminal.disconnected')" :relay-denied-reason="failureRelayDeniedReason" />
-    <!-- History replay restores the program's title; scrollback size will become a Terminal setting. -->
-    <div class="min-h-0 flex-1 overflow-hidden bg-ui-terminal">
+    <!-- Use overflow-clip so mobile focus-scroll cannot shift the surface with a stuck scrollTop. -->
+    <div class="min-h-0 flex-1 overflow-clip bg-ui-terminal">
       <TerminalSurface
         ref="surface"
         tools
