@@ -4,8 +4,11 @@ use crate::entities::cp_cloud_token_usage as ledger;
 use crate::{ControlStore, Error, Result, now_ms, one_query, resource_id, timestamp};
 use sea_orm::prelude::BigDecimal;
 use sea_orm::sea_query::{Expr, ExprTrait, Func, OnConflict, Query};
-use sea_orm::{ActiveModelTrait, DbErr, EntityTrait, NotSet, Set};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, DbErr, EntityTrait, NotSet, QueryFilter, Set, TransactionTrait,
+};
 use serde::Serialize;
+use std::collections::BTreeMap;
 
 /// An incremental usage record at an immutable position in the root eve session stream.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -21,6 +24,35 @@ pub struct CloudTokenEvent {
     /// Optional breakdowns already included in input tokens.
     pub cached_read_tokens: Option<i64>,
     pub cached_write_tokens: Option<i64>,
+}
+
+impl CloudTokenEvent {
+    fn record(&self, team: i64) -> Result<ledger::ActiveModel> {
+        if self.session_id.is_empty()
+            || self.line < 0
+            || self.index < 0
+            || chrono::DateTime::from_timestamp_millis(self.occurred_at).is_none()
+            || self.input_tokens < 0
+            || self.output_tokens < 0
+            || self.cached_read_tokens.is_some_and(|value| value < 0)
+            || self.cached_write_tokens.is_some_and(|value| value < 0)
+        {
+            return Err(Error::Invalid("invalid cloud token usage event"));
+        }
+        Ok(ledger::ActiveModel {
+            team_id: Set(team),
+            session_id: Set(self.session_id.clone()),
+            line: Set(self.line),
+            event_index: Set(self.index),
+            occurred_at: Set(self.occurred_at),
+            model: Set(self.model.clone()),
+            input_tokens: Set(self.input_tokens),
+            output_tokens: Set(self.output_tokens),
+            cached_read_tokens: Set(self.cached_read_tokens),
+            cached_write_tokens: Set(self.cached_write_tokens),
+            charged_credits: NotSet,
+        })
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -47,59 +79,88 @@ impl ControlStore {
         team_id: &str,
         event: &CloudTokenEvent,
     ) -> Result<bool> {
+        Ok(self
+            .record_cloud_token_batch(team_id, std::slice::from_ref(event))
+            .await?
+            == 1)
+    }
+
+    /// Insert source positions atomically, checking immutable facts on redelivery.
+    pub async fn record_cloud_token_batch(
+        &self,
+        team_id: &str,
+        events: &[CloudTokenEvent],
+    ) -> Result<u64> {
         let team = resource_id(team_id)?;
-        if event.session_id.is_empty()
-            || event.line < 0
-            || event.index < 0
-            || chrono::DateTime::from_timestamp_millis(event.occurred_at).is_none()
-            || event.input_tokens < 0
-            || event.output_tokens < 0
-            || event.cached_read_tokens.is_some_and(|value| value < 0)
-            || event.cached_write_tokens.is_some_and(|value| value < 0)
-        {
-            return Err(Error::Invalid("invalid cloud token usage event"));
+        if events.is_empty() {
+            return Ok(0);
         }
-        let record = ledger::ActiveModel {
-            team_id: Set(team),
-            session_id: Set(event.session_id.clone()),
-            line: Set(event.line),
-            event_index: Set(event.index),
-            occurred_at: Set(event.occurred_at),
-            model: Set(event.model.clone()),
-            input_tokens: Set(event.input_tokens),
-            output_tokens: Set(event.output_tokens),
-            cached_read_tokens: Set(event.cached_read_tokens),
-            cached_write_tokens: Set(event.cached_write_tokens),
-            charged_credits: NotSet,
-        };
-        let inserted = ledger::Entity::insert(record.clone())
-            .on_conflict(
-                OnConflict::columns([
-                    ledger::Column::TeamId,
-                    ledger::Column::SessionId,
-                    ledger::Column::Line,
-                    ledger::Column::EventIndex,
-                ])
-                .do_nothing()
-                .to_owned(),
-            )
-            .exec_without_returning(&self.db)
-            .await?;
-        if inserted == 1 {
-            return Ok(true);
+        let mut positions = BTreeMap::new();
+        for event in events {
+            let key = (event.session_id.as_str(), event.line, event.index);
+            if let Some(previous) = positions.insert(key, event)
+                && previous != event
+            {
+                return Err(Error::Conflict("cloud_token_event_conflict"));
+            }
         }
-        let stored =
-            ledger::Entity::find_by_id((team, event.session_id.clone(), event.line, event.index))
-                .one(&self.db)
-                .await?
-                .ok_or(Error::NotFound)?;
-        // The charge belongs to the first insert; replay identity covers the provider's facts.
-        let mut stored = ledger::ActiveModel::from(stored).reset_all();
-        stored.charged_credits = NotSet;
-        if stored != record {
-            return Err(Error::Conflict("cloud_token_event_conflict"));
+        // All collectors acquire conflicting keys in the same order.
+        let ordered: Vec<_> = positions.values().copied().collect();
+        let tx = self.db.begin().await?;
+        let mut total = 0;
+        for chunk in ordered.chunks(256) {
+            let records = chunk
+                .iter()
+                .map(|event| event.record(team))
+                .collect::<Result<Vec<_>>>()?;
+            let inserted = ledger::Entity::insert_many(records)
+                .on_conflict(
+                    OnConflict::columns([
+                        ledger::Column::TeamId,
+                        ledger::Column::SessionId,
+                        ledger::Column::Line,
+                        ledger::Column::EventIndex,
+                    ])
+                    .do_nothing()
+                    .to_owned(),
+                )
+                .exec_without_returning(&tx)
+                .await?;
+            if inserted < chunk.len() as u64 {
+                // A new READ COMMITTED statement also sees rows whose concurrent inserts
+                // won the conflict. Compare source facts without repricing earlier usage.
+                let keys = chunk
+                    .iter()
+                    .map(|event| (event.session_id.as_str(), event.line, event.index));
+                let rows = ledger::Entity::find()
+                    .filter(ledger::Column::TeamId.eq(team))
+                    .filter(
+                        Expr::tuple([
+                            Expr::col(ledger::Column::SessionId),
+                            Expr::col(ledger::Column::Line),
+                            Expr::col(ledger::Column::EventIndex),
+                        ])
+                        .in_tuples(keys),
+                    )
+                    .all(&tx)
+                    .await?;
+                if rows.len() != chunk.len() {
+                    return Err(Error::NotFound);
+                }
+                for row in rows {
+                    let key = (row.session_id.as_str(), row.line, row.event_index);
+                    let expected = positions.get(&key).ok_or(Error::NotFound)?.record(team)?;
+                    let mut record = ledger::ActiveModel::from(row).reset_all();
+                    record.charged_credits = NotSet;
+                    if record != expected {
+                        return Err(Error::Conflict("cloud_token_event_conflict"));
+                    }
+                }
+            }
+            total += inserted;
         }
-        Ok(false)
+        tx.commit().await?;
+        Ok(total)
     }
 
     /// Summarize this Team's current billing month at its effective plan.

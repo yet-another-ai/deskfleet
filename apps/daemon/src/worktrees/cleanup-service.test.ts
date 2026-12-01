@@ -107,7 +107,7 @@ function serviceFixture() {
   let protectedChanges = false, included = true, watched = false, merged = true, lookups = 0, refreshes = 0
   const agents = {
     resumeArchiving: async () => {},
-    journal: { list: async () => [state.session], read: async () => structuredClone(state) },
+    journal: { list: async () => [state.session], readMany: async () => [structuredClone(state)] },
     presence: () => watched ? [{ sessionId: "1", userIds: ["7"] }] : [],
     cleanupWorktree: async (id: string, sequence: string) => { assert.equal(sequence, "12"); removed.push(id) },
   } as unknown as AgentSessions
@@ -115,7 +115,7 @@ function serviceFixture() {
     getWorktreePreferences: async () => preferences,
     refreshSessionWorktreeDefaults: async () => { refreshes++ },
     inspectSessionWorktreeCleanup: async () => ({ hasCheckouts: true, protected: protectedChanges, repositories: [{ path: "/owned", includedInDefault: included }] }),
-    snapshot: async () => ({ githubBranches: [{ sessionId: "1", repositories: [{ repository: "org/repo", headRepository: "org/repo", branch: "feat/task" }] }] }),
+    checkoutGithubBranches: async (paths: string[]) => { assert.deepEqual(paths, ["/owned"]); return [{ repository: "org/repo", headRepository: "org/repo", branch: "feat/task" }] },
   } as unknown as DaemonCatalog
   const service = new WorktreeCleanup({ agents, catalog, now: () => now, report: id => errors.push(id), pullRequest: async () => {
     lookups++
@@ -145,4 +145,25 @@ test("archived retained checkouts honor their own toggle and inactive cleanup ne
   f.state.session.archiveState = "active"; f.setIncluded(false)
   await f.service.run(); assert.equal(f.removed.length, 2); assert.equal(f.refreshes(), 0)
   await f.service.close()
+})
+
+test("cleanup reads worktree snapshots in bounded batches before inspecting candidates", async () => {
+  const state = snapshot()
+  const sessions = Array.from({ length: 201 }, (_, index) => ({ ...state.session, id: String(index + 1) }))
+  const reads: number[] = []
+  const agents = {
+    resumeArchiving: async () => {},
+    journal: {
+      list: async () => [...sessions, { ...state.session, context: "directory", id: "other" }],
+      readMany: async (ids: string[]) => {
+        reads.push(ids.length)
+        return ids.map(id => ({ ...state, session: { ...state.session, id } }))
+      },
+    },
+    presence: () => sessions.map(s => ({ sessionId: s.id, userIds: ["7"] })),
+  } as unknown as AgentSessions
+  const catalog = { getWorktreePreferences: async () => defaultWorktreePreferences() } as DaemonCatalog
+  const service = new WorktreeCleanup({ agents, catalog, pullRequest: () => assert.fail("Unexpected PR lookup") })
+  await service.run()
+  assert.deepEqual(reads, [100, 100, 1])
 })

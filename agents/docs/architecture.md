@@ -1774,6 +1774,11 @@ flush the window first. Preview offsets never advance durable history cursors.
 An abnormal daemon exit can lose the uncommitted tail. Reconnecting viewers
 discard their old preview and obtain the current tail after their authorized
 snapshot, while central synchronization reads only committed history.
+The daemon captures the first history page, command receipts, and snapshot for
+up to 16 Sessions in one SQLite read transaction. It groups uploads by size.
+The central server commits and acknowledges each Session independently, so a
+failed Session can retry while others advance. The daemon advances the receipt
+cursor only after the server acknowledges the last page for that capture.
 The owning daemon remains
 the single writer even when multiple clients operate concurrently.
 Central event pages and their completeness watermark are read in one SQL

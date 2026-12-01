@@ -8,12 +8,24 @@ import type {
   AgentPreview, AgentSessionContext, AgentSessionRecord, AgentSnapshot, AgentTurn,
 } from "@deskfleet/protocol/agent"
 
+export interface HistoryCursor { afterSeq: string; afterRevision: string }
+export interface HistoryCapture {
+  snapshot: AgentSnapshot
+  events: AgentEvent[]
+  commands: AgentCommand[]
+  revision: string
+}
+
 export interface AgentPersistence {
+  agentHistoryPages(cursors: string): Promise<string>
+  agentHistoryCaptures(cursors: string): Promise<string>
   agentIdentity(): Promise<string>
   agentAllocateId(): Promise<string>
   agentList(): Promise<string>
   agentSession(sessionId: string): Promise<string>
   agentSnapshot(sessionId: string): Promise<string>
+  agentSnapshots(sessionIds: string[]): Promise<string>
+  agentRecoveryIds(): Promise<string>
   agentHistory(sessionId: string, afterSeq: string, limit: number): Promise<string>
   agentCommand(operationId: string): Promise<string>
   agentCommands(sessionId: string): Promise<string>
@@ -25,6 +37,11 @@ export interface AgentPersistence {
 
 export const timestamp = () => new Date().toISOString()
 export const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error)
+
+/** Bound SQLite parameters and the number of full snapshots crossing the native bridge at once. */
+export function* sessionIdPages(ids: string[]) {
+  for (let offset = 0; offset < ids.length; offset += 100) yield ids.slice(offset, offset + 100)
+}
 
 const STREAM_COMMIT_MS = 5_000
 const HISTORY_READ_SIZE = 200
@@ -68,12 +85,26 @@ export class AgentJournal {
     if (!snapshot) throw new Error("Agent Session was not found")
     return snapshot
   }
+  async readMany(ids: string[]): Promise<AgentSnapshot[]> {
+    return JSON.parse(await this.native.agentSnapshots(ids))
+  }
+  async recoveryIds(): Promise<string[]> { return JSON.parse(await this.native.agentRecoveryIds()) }
   async command(operationId: string): Promise<AgentCommand | null> {
     const command = JSON.parse(await this.native.agentCommand(operationId)) as AgentCommand | null
     return command && compactCommandResult(command)
   }
   async commands(sessionId: string): Promise<AgentCommand[]> {
     return (JSON.parse(await this.native.agentCommands(sessionId)) as AgentCommand[]).map(compactCommandResult)
+  }
+  async historyPages(cursors: Record<string, string>): Promise<Record<string, AgentEvent[]>> {
+    const pages = JSON.parse(await this.native.agentHistoryPages(JSON.stringify(cursors))) as Record<string, AgentEvent[]>
+    for (const id of Object.keys(pages)) pages[id] = pages[id]!.map(compactCommandEvent)
+    return pages
+  }
+  async historyCaptures(cursors: Record<string, HistoryCursor>): Promise<HistoryCapture[]> {
+    const captures = JSON.parse(await this.native.agentHistoryCaptures(JSON.stringify(cursors))) as HistoryCapture[]
+    return captures.map(capture => ({ ...capture, events: capture.events.map(compactCommandEvent),
+      commands: capture.commands.map(compactCommandResult) }))
   }
   async commandsSince(sessionId: string, afterRevision: string): Promise<{ commands: AgentCommand[]; revision: string }> {
     const changes = JSON.parse(await this.native.agentCommandsSince(sessionId, afterRevision)) as { commands: AgentCommand[]; revision: string }

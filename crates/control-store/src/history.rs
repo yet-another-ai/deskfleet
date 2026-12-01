@@ -20,6 +20,7 @@ mod sync;
 pub use cleanup::{LegacyHistoryCounts, LegacyHistoryCursor};
 pub use purge::PurgedHistoryCounts;
 use serde_json::{Value, json};
+pub use sync::HistoryUpload;
 
 impl ControlStore {
     pub async fn save_catalog(
@@ -32,7 +33,7 @@ impl ControlStore {
         let registration = resource_id(machine_id)?;
         let revision = resource_id(revision)?;
         let tx = self.db.begin().await?;
-        lifecycle::lock_registration(&tx, registration).await?;
+        lifecycle::lock_registration(&tx, registration, None).await?;
         if let Some(previous) = tx
             .query_one(
                 Query::select()

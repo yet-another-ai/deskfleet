@@ -4,7 +4,7 @@ import { isAbsolute, join, relative, resolve } from "node:path"
 import { openCatalog, type NativeCatalog } from "@deskfleet/native"
 import type { AgentSessionContext, AgentSessionRecord } from "@deskfleet/protocol/agent"
 import type { CatalogDirectory, CatalogEvent, CatalogMethods, CatalogRequest, CatalogSnapshot } from "@deskfleet/protocol/catalog"
-import { GitHubBranches } from "../git/github-branches.ts"
+import { checkoutGithubBranches, GitHubBranches } from "../git/github-branches.ts"
 import type { GitPreparedRevision } from "@deskfleet/protocol/git"
 import { SessionAttachments } from "../agent/attachments.ts"
 import { ManagedSessionWorktrees } from "../worktrees/session-worktrees.ts"
@@ -110,6 +110,8 @@ export class DaemonCatalog {
     if (!this.#sessions) throw new Error("Local catalog is not available")
     await this.#sessions.prepareArchive(sessionId)
   }
+
+  checkoutGithubBranches = checkoutGithubBranches
 
   getWorktreePreferences() { return readWorktreePreferences(this.#hostDirectory) }
 

@@ -48,6 +48,65 @@ impl Fixture {
     }
 }
 
+#[tokio::test]
+#[ignore = "requires a real PostgreSQL TEST_DATABASE_URL"]
+async fn batch_push_subscriptions_limit_recipients_to_the_team_and_return_device_preferences() {
+    use deskfleet_control_store::{PushChannel, PushNotificationSettings, PushSubscriptionInput};
+    let fixture = Fixture::new().await;
+    let store = &fixture.store;
+    let owner = store
+        .verified_user("owner@fixture.test", "Owner")
+        .await
+        .unwrap();
+    let other = store
+        .verified_user("other@fixture.test", "Other")
+        .await
+        .unwrap();
+    let team = store.create_team(&owner.id, "Team").await.unwrap();
+    for (user, token, enabled, task_completed) in [
+        (&owner, "task-device", true, true),
+        (&owner, "permission-device", true, false),
+        (&owner, "muted-device", false, true),
+        (&other, "outside-device", true, true),
+    ] {
+        let session = store.new_session(&user.id).await.unwrap();
+        store
+            .save_push_subscription(
+                session["sessionId"].as_str().unwrap(),
+                &user.id,
+                &PushSubscriptionInput {
+                    channel: PushChannel::Fcm,
+                    token: token.into(),
+                    locale: "en-US".into(),
+                    settings: PushNotificationSettings {
+                        enabled,
+                        task_completed,
+                        task_needs_input: !task_completed,
+                    },
+                },
+            )
+            .await
+            .unwrap();
+    }
+    let targets = store
+        .team_push_targets(&team.id, &[&owner.id, &other.id])
+        .await
+        .unwrap();
+    let mut preferences: Vec<_> = targets
+        .into_iter()
+        .map(|target| (target.token, target.task_completed, target.task_needs_input))
+        .collect();
+    preferences.sort();
+    assert_eq!(
+        preferences,
+        [
+            ("permission-device".into(), false, true),
+            ("task-device".into(), true, false)
+        ]
+    );
+    fixture.close().await;
+}
+
 async fn wait_for_blocker(store: &ControlStore, blocker: i32) {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {

@@ -1,4 +1,18 @@
-import { liveTurn, timestamp, type AgentJournal } from "./store.ts"
+import type { AgentSnapshot } from "@deskfleet/protocol/agent"
+import { liveTurn, sessionIdPages, timestamp, type AgentJournal } from "./store.ts"
+
+async function readRecoveryPage(journal: AgentJournal, ids: string[], failures: Map<string, unknown>): Promise<AgentSnapshot[]> {
+  try {
+    return await journal.readMany(ids)
+  } catch {
+    const snapshots: AgentSnapshot[] = []
+    for (const id of ids) {
+      try { snapshots.push(await journal.read(id)) }
+      catch (error) { failures.set(id, error) }
+    }
+    return snapshots
+  }
+}
 
 /**
  * No provider process survives a daemon restart. Close the work it left open:
@@ -6,9 +20,10 @@ import { liveTurn, timestamp, type AgentJournal } from "./store.ts"
  * failed only when the journal proves its provider never received it.
  */
 export async function recoverInterruptedSessions(journal: AgentJournal): Promise<void> {
-  for (const session of await journal.list()) {
-    await journal.serial(session.id, async () => {
-      const snapshot = await journal.read(session.id)
+  const failures = new Map<string, unknown>()
+  for (const page of sessionIdPages(await journal.recoveryIds())) {
+    for (const snapshot of await readRecoveryPage(journal, page, failures)) {
+      const { session } = snapshot
       const runs = snapshot.runs.filter(run => ["starting", "running", "stopping"].includes(run.state))
         .map(run => ({ ...run, state: "interrupted" as const, endedAt: timestamp() }))
       const turns = snapshot.turns.filter(liveTurn)
@@ -32,7 +47,11 @@ export async function recoverInterruptedSessions(journal: AgentJournal): Promise
         ...elicitations.map(row => journal.event(session.id, "elicitation", row)),
         ...(recovered ? [journal.event(session.id, "session", recovered)] : []),
       ]
-      if (events.length) await journal.commit(snapshot, { session: recovered, runs, turns, inputs, permissions, elicitations, events })
-    })
+      if (events.length) await journal.serial(session.id, () =>
+        journal.commit(snapshot, { session: recovered, runs, turns, inputs, permissions, elicitations, events }))
+    }
+  }
+  if (failures.size) {
+    throw new AggregateError(failures.values(), `Could not read Session snapshots during recovery: ${[...failures.keys()].join(", ")}`)
   }
 }

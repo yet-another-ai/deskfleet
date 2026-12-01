@@ -154,7 +154,7 @@ impl ControlStore {
             let session: String = candidate.try_get("", "session_id")?;
             // Use the same parent-first lock order as catalog replacement and
             // ingestion, then revalidate against a fresh statement snapshot.
-            super::lifecycle::lock_registration(&tx, registration).await?;
+            super::lifecycle::lock_registration(&tx, registration, None).await?;
             let target = session_scope(registration, &session);
             if tx
                 .query_one(

@@ -120,9 +120,7 @@ pub(super) fn blocks(text: &str) -> Vec<String> {
     result
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn write_document(
-    db: &impl ConnectionTrait,
+pub(super) fn document(
     machine: i64,
     kind: &str,
     resource: &str,
@@ -130,8 +128,8 @@ pub(super) async fn write_document(
     block: i64,
     priority: i16,
     content: &str,
-) -> Result<()> {
-    documents::Entity::insert(documents::ActiveModel {
+) -> documents::ActiveModel {
+    documents::ActiveModel {
         registration_id: Set(machine),
         kind: Set(kind.to_owned()),
         resource_id: Set(resource.to_owned()),
@@ -139,26 +137,36 @@ pub(super) async fn write_document(
         block_no: Set(block),
         priority: Set(priority),
         content: Set(content.to_owned()),
-    })
-    .on_conflict(
-        OnConflict::columns([
-            documents::Column::RegistrationId,
-            documents::Column::Kind,
-            documents::Column::ResourceId,
-            documents::Column::EntryId,
-            documents::Column::BlockNo,
-        ])
-        .update_column(documents::Column::Content)
-        .action_and_where(
-            Expr::col((documents::Entity, documents::Column::Content)).binary(
-                BinOper::Custom("IS DISTINCT FROM"),
-                Expr::col((Alias::new("excluded"), documents::Column::Content)),
-            ),
-        )
-        .to_owned(),
-    )
-    .exec_without_returning(db)
-    .await?;
+    }
+}
+
+pub(super) async fn write_documents(
+    db: &impl ConnectionTrait,
+    rows: Vec<documents::ActiveModel>,
+) -> Result<()> {
+    let mut rows = rows.into_iter().peekable();
+    while rows.peek().is_some() {
+        documents::Entity::insert_many(rows.by_ref().take(1000))
+            .on_conflict(
+                OnConflict::columns([
+                    documents::Column::RegistrationId,
+                    documents::Column::Kind,
+                    documents::Column::ResourceId,
+                    documents::Column::EntryId,
+                    documents::Column::BlockNo,
+                ])
+                .update_column(documents::Column::Content)
+                .action_and_where(
+                    Expr::col((documents::Entity, documents::Column::Content)).binary(
+                        BinOper::Custom("IS DISTINCT FROM"),
+                        Expr::col((Alias::new("excluded"), documents::Column::Content)),
+                    ),
+                )
+                .to_owned(),
+            )
+            .exec_without_returning(db)
+            .await?;
+    }
     Ok(())
 }
 

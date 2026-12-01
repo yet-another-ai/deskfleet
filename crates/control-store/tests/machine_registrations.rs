@@ -131,6 +131,68 @@ async fn peer(
 
 #[tokio::test]
 #[ignore = "requires a real PostgreSQL TEST_DATABASE_URL"]
+async fn history_pages_recheck_the_authenticated_credential_after_reenrollment() {
+    let fixture = Fixture::new().await;
+    let store = &fixture.store;
+    let owner = store
+        .verified_user("owner@test.invalid", "Owner")
+        .await
+        .unwrap();
+    let team = store.create_team(&owner.id, "Team").await.unwrap();
+    let identity = secret();
+    let (registration, token) = register(store, &owner.id, &team.id, &identity).await;
+    let original = store.authenticate_machine(&token).await.unwrap();
+    let upload = |id: &str| {
+        serde_json::from_value(json!({
+            "sessionId": id, "snapshot": { "session": {
+                "id": id, "lastEventSeq": "0", "archiveState": "active"
+            } }, "events": []
+        }))
+        .unwrap()
+    };
+    store
+        .sync_machine_history(&original, upload("1"))
+        .await
+        .unwrap();
+    store
+        .revoke_machine(&owner.id, &registration.id)
+        .await
+        .unwrap();
+    assert!(matches!(
+        store.sync_machine_history(&original, upload("2")).await,
+        Err(Error::Unauthorized)
+    ));
+    let (reactivated, replacement) = store
+        .enroll(
+            &owner.id,
+            &team.id,
+            "Shared host",
+            &registration.origin_id,
+            &registration.local_machine_id,
+            json!({}),
+            &identity,
+        )
+        .await
+        .unwrap();
+    assert_eq!(reactivated.id, registration.id);
+    assert!(matches!(
+        store.sync_machine_history(&original, upload("2")).await,
+        Err(Error::Unauthorized)
+    ));
+    assert!(matches!(
+        store.session_snapshot(&registration.id, "2").await,
+        Err(Error::NotFound)
+    ));
+    let current = store.authenticate_machine(&replacement).await.unwrap();
+    store
+        .sync_machine_history(&current, upload("2"))
+        .await
+        .unwrap();
+    fixture.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires a real PostgreSQL TEST_DATABASE_URL"]
 async fn super_agent_history_follows_each_machine_session_lifecycle() {
     let fixture = Fixture::new().await;
     let store = &fixture.store;

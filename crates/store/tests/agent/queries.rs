@@ -153,3 +153,126 @@ async fn command_revision_tracks_receipt_only_changes_and_survives_restart() {
     assert!(local.agent_commands_since(id, -2).await.is_err());
     local.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn snapshot_pages_and_recovery_filter_keep_session_boundaries() {
+    let local = LocalCatalog::open_in_memory("batch").await.unwrap();
+    let busy = create(&local).await.session;
+    let idle = create(&local).await.session;
+    let provisioning = create(&local).await.session;
+    for session in [&busy, &idle] {
+        let mut change = transaction(session);
+        let ready = AgentSessionRecord {
+            lifecycle: SessionLifecycle::Ready,
+            ..session.clone()
+        };
+        change.session = Some(ready.clone());
+        change
+            .events
+            .push(event(session.id, EventKind::Session, ready));
+        if session.id == busy.id {
+            let running = run(session.id, 1);
+            change
+                .events
+                .push(event(session.id, EventKind::Run, &running));
+            change.runs.push(running);
+        }
+        local.agent_commit(change).await.unwrap();
+    }
+    assert_eq!(
+        local.agent_recovery_ids().await.unwrap(),
+        [busy.id, provisioning.id]
+    );
+    let missing = AgentSessionId::from(999);
+    let page = local
+        .agent_snapshots(&[idle.id, missing, busy.id, idle.id])
+        .await
+        .unwrap();
+    assert_eq!(
+        page.iter().map(|snap| snap.session.id).collect::<Vec<_>>(),
+        [idle.id, busy.id]
+    );
+    assert!(page[0].runs.is_empty());
+    assert_eq!(page[1].runs, [run(busy.id, 1)]);
+
+    // Older session records may lack createdBy. Only the first canonical create/fork
+    // receipt qualifies, even if later commands target the same Session.
+    let mut first = command(&local, Some(busy.id)).await;
+    first.method = "_deskfleet/session/fork".into();
+    let expected = first.actor.clone();
+    let mut later = command(&local, Some(busy.id)).await;
+    later.actor = parse(json!({"kind":"user","userId":"user","deviceId":"device"}));
+    later.method = "_deskfleet/session/create".into();
+    for receipt in [first, later] {
+        local
+            .agent_commit(AgentCommit {
+                command: Some(receipt),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+    }
+    let owners = local
+        .agent_creation_actors(&[idle.id, missing, busy.id])
+        .await
+        .unwrap();
+    assert_eq!(
+        owners.into_iter().collect::<Vec<_>>(),
+        [(busy.id, expected)]
+    );
+    local.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn history_capture_pages_keep_independent_session_and_receipt_cursors() {
+    use deskfleet_store::HistoryCursor;
+    let local = LocalCatalog::open_in_memory("history-capture")
+        .await
+        .unwrap();
+    let mut cursors = std::collections::BTreeMap::new();
+    let mut sessions = Vec::new();
+    for after in [0, 198] {
+        let session = create(&local).await.session;
+        let mut changes = transaction(&session);
+        changes.events = (0..202)
+            .map(|_| event(session.id, EventKind::Run, run(session.id, 1)))
+            .collect();
+        local.agent_commit(changes).await.unwrap();
+        let (_, revision) = local.agent_commands_since(session.id, -1).await.unwrap();
+        let after_revision = if after == 0 { -1 } else { revision };
+        cursors.insert(
+            session.id,
+            HistoryCursor {
+                after_seq: after.into(),
+                after_revision: after_revision.into(),
+            },
+        );
+        sessions.push((session.id, after_revision));
+    }
+    let captures = local.agent_history_captures(cursors).await.unwrap();
+    assert_eq!(captures.len(), 2);
+    for (index, capture) in captures.iter().enumerate() {
+        let (id, after_revision) = sessions[index];
+        assert_eq!(
+            capture.snapshot,
+            local.agent_snapshot(id).await.unwrap().unwrap()
+        );
+        let (commands, revision) = local
+            .agent_commands_since(id, after_revision)
+            .await
+            .unwrap();
+        assert_eq!(capture.commands, commands);
+        assert_eq!(capture.revision.as_i64(), revision);
+        assert_eq!(capture.events.len(), [200, 4][index]);
+        assert_eq!(capture.events[0].seq.as_i64(), [1, 199][index]);
+    }
+    let pages = local
+        .agent_history_pages(sessions.iter().map(|(id, _)| (*id, 200.into())).collect())
+        .await
+        .unwrap();
+    for (id, events) in pages {
+        assert_eq!(events.len(), 2);
+        assert!(events.iter().all(|e| e.event.session_id == id));
+        assert_eq!(events[0].seq.as_i64(), 201);
+    }
+}

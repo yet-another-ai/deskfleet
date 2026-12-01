@@ -6,10 +6,10 @@ use sea_orm::{ConnectionTrait, sea_query::SelectStatement};
 async fn session_queries_seek_full_indexes_without_sorting() {
     let local = LocalCatalog::open_in_memory("plans").await.unwrap();
     for (query, table) in [
-        (queries::inputs(1), "agent_inputs"),
-        (queries::turns(1), "agent_turns"),
-        (queries::permissions(1), "agent_permissions"),
-        (queries::elicitations(1), "agent_elicitations"),
+        (queries::inputs(&[1, 2]), "agent_inputs"),
+        (queries::turns(&[1, 2]), "agent_turns"),
+        (queries::permissions(&[1, 2]), "agent_permissions"),
+        (queries::elicitations(&[1, 2]), "agent_elicitations"),
         (queries::commands(1), "agent_commands"),
     ] {
         let plan = plan(&local, query).await;

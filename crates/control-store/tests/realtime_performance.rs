@@ -140,11 +140,11 @@ async fn batched_presence_preserves_lease_and_revocation_filters() {
     ];
     let result = store.online_machines(&machines).await.unwrap();
     assert_eq!(result, HashSet::from([online]));
+    let routes = store.machine_routes(&machines).await.unwrap();
     for machine in machines {
-        assert_eq!(
-            result.contains(&machine),
-            store.machine_route(&machine).await.unwrap().is_some()
-        );
+        let route = store.machine_route(&machine).await.unwrap();
+        assert_eq!(result.contains(&machine), route.is_some());
+        assert_eq!(routes.get(&machine), route.as_ref());
     }
     assert!(store.online_machines(&[]).await.unwrap().is_empty());
     assert!(matches!(

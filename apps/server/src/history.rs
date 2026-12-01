@@ -1,0 +1,72 @@
+use actix_web::{HttpRequest, web};
+use deskfleet_control_store::{HistoryUpload, MachineAuth};
+use deskfleet_protocol::control::ControlMessage;
+use serde_json::{Value, json};
+
+use crate::{
+    AppState, auth,
+    error::{ApiError, Result},
+};
+
+pub async fn sync_history(
+    req: HttpRequest,
+    s: web::Data<AppState>,
+    b: web::Json<HistoryUpload>,
+) -> Result<web::Json<Value>> {
+    let m = auth::machine(&req, &s).await?;
+    let seq = ingest(&s, &m, b.into_inner()).await?;
+    Ok(web::Json(json!({"lastEventSeq": seq})))
+}
+
+/// Individual commits and acknowledgements let a failed Session retry independently.
+pub async fn sync_histories(
+    req: HttpRequest,
+    s: web::Data<AppState>,
+    batch: web::Json<Vec<HistoryUpload>>,
+) -> Result<web::Json<Value>> {
+    let m = auth::machine(&req, &s).await?;
+    if batch.is_empty() || batch.len() > 16 {
+        return Err(ApiError::bad(
+            "history upload must contain 1 to 16 Sessions",
+        ));
+    }
+    let mut results = Vec::with_capacity(batch.len());
+    for history in batch.into_inner() {
+        let id = history.session_id.clone();
+        results.push(match ingest(&s, &m, history).await {
+            Ok(seq) => json!({"sessionId": id, "lastEventSeq": seq}),
+            Err(error) if error.code == "machine_credential_rejected" => return Err(error),
+            Err(error) => json!({"sessionId": id, "error": error.message}),
+        });
+    }
+    Ok(web::Json(json!(results)))
+}
+
+async fn ingest(s: &AppState, m: &MachineAuth, b: HistoryUpload) -> Result<String> {
+    let session_id = b.session_id.clone();
+    let (seq, notifications) = s
+        .store
+        .sync_machine_history(m, b)
+        .await
+        .map_err(auth::machine_auth_error)?;
+    let team_id = m.machine.team_id.clone();
+    let machine_id = m.machine.machine_id.clone();
+    s.notify_team(
+        &team_id,
+        ControlMessage::CatalogChanged {
+            team_id: team_id.clone(),
+            machine_id: machine_id.clone(),
+            session_id: Some(session_id),
+        },
+    )
+    .await?;
+    if !notifications.is_empty() && s.push.is_enabled() {
+        let store = s.store.clone();
+        let push = s.push.clone();
+        tokio::spawn(async move {
+            push.notify_session_events(&store, &team_id, &machine_id, notifications)
+                .await;
+        });
+    }
+    Ok(seq)
+}

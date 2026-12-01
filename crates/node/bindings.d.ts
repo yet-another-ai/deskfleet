@@ -30,10 +30,15 @@ export declare class NativeCatalog {
   agentList(): Promise<string>
   agentSession(sessionId: string): Promise<string>
   agentSnapshot(sessionId: string): Promise<string>
+  agentSnapshots(sessionIds: Array<string>): Promise<string>
+  agentRecoveryIds(): Promise<string>
+  agentCreationActors(sessionIds: Array<string>): Promise<string>
   agentHistory(sessionId: string, afterSeq: string, limit: number): Promise<string>
   agentCommand(operationId: string): Promise<string>
   agentAdmissionDeleted(operationId: string): Promise<boolean>
   agentCommands(sessionId: string): Promise<string>
+  agentHistoryPages(cursors: string): Promise<string>
+  agentHistoryCaptures(cursors: string): Promise<string>
   agentCommandsSince(sessionId: string, afterRevision: string): Promise<string>
   agentCommit(transaction: string): Promise<string>
   agentCreateSession(request: string): Promise<string>

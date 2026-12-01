@@ -1,3 +1,4 @@
+import { sessionIdPages } from "../agent/store.ts"
 import type { AgentSessions } from "../agent/sessions.ts"
 import type { DaemonCatalog } from "../machine/catalog.ts"
 import type { AgentActor, AgentSnapshot } from "@deskfleet/protocol/agent"
@@ -52,31 +53,45 @@ export class WorktreeCleanup {
     await agents.resumeArchiving()
     const { cleanup } = await catalog.getWorktreePreferences()
     if (![cleanup.archived, cleanup.inactive, cleanup.settled, cleanup.merged, cleanup.unchanged].some(Boolean)) return
-    for (const session of await agents.journal.list()) {
+    const ids = (await agents.journal.list()).filter(session => session.context === "worktree"
+      && ["ready", "provision_failed"].includes(session.lifecycle) && session.archiveState !== "archiving").map(session => session.id)
+    for (const page of sessionIdPages(ids)) {
       if (this.#closed) return
-      if (session.context !== "worktree" || !["ready", "provision_failed"].includes(session.lifecycle) || session.archiveState === "archiving") continue
-      try {
-        const snapshot = await agents.journal.read(session.id)
-        if (!cleanupSessionIdle(snapshot) || agents.presence().some(presence => presence.sessionId === session.id && presence.userIds.length)) continue
-        const now = (this.#options.now ?? Date.now)()
-        const timed = cleanupTimeReason(snapshot, cleanup, now)
-        const gitEligible = cleanupGitEligible(snapshot, now) && (cleanup.unchanged || cleanup.merged)
-        if (!timed && !gitEligible) continue
-        if (!timed) await catalog.refreshSessionWorktreeDefaults(session.id)
-        const inspection = await catalog.inspectSessionWorktreeCleanup(session.id, cleanup.keepLocalChanges)
-        if (!inspection?.hasCheckouts || inspection.protected) continue
-        const included = inspection.repositories.length > 0 && inspection.repositories.every(repository => repository.includedInDefault)
-        if (!timed && !(included && (cleanup.unchanged || cleanup.merged && await this.#merged(snapshot)))) continue
+      let snapshots: AgentSnapshot[]
+      try { snapshots = await agents.journal.readMany(page) }
+      catch {
+        // A damaged row must not prevent cleanup for the rest of the registration.
+        snapshots = []
+        for (const id of page) {
+          if (this.#closed) return
+          try { snapshots.push(await agents.journal.read(id)) } catch (error) { this.#report(id, error) }
+        }
+      }
+      for (const snapshot of snapshots) {
         if (this.#closed) return
-        await agents.cleanupWorktree(session.id, snapshot.session.lastEventSeq, cleanup, timed ? undefined : worktreeCleanupFingerprint(inspection))
-      } catch (error) { this.#report(session.id, error) }
+        const { session } = snapshot
+        try {
+          if (!cleanupSessionIdle(snapshot) || agents.presence().some(presence => presence.sessionId === session.id && presence.userIds.length)) continue
+          const now = (this.#options.now ?? Date.now)()
+          const timed = cleanupTimeReason(snapshot, cleanup, now)
+          const gitEligible = cleanupGitEligible(snapshot, now) && (cleanup.unchanged || cleanup.merged)
+          if (!timed && !gitEligible) continue
+          if (!timed) await catalog.refreshSessionWorktreeDefaults(session.id)
+          const inspection = await catalog.inspectSessionWorktreeCleanup(session.id, cleanup.keepLocalChanges)
+          if (!inspection?.hasCheckouts || inspection.protected) continue
+          const included = inspection.repositories.length > 0 && inspection.repositories.every(repository => repository.includedInDefault)
+          if (!timed && !(included && (cleanup.unchanged || cleanup.merged && await this.#merged(snapshot, inspection.repositories.map(repo => repo.path))))) continue
+          if (this.#closed) return
+          await agents.cleanupWorktree(session.id, snapshot.session.lastEventSeq, cleanup, timed ? undefined : worktreeCleanupFingerprint(inspection))
+        } catch (error) { this.#report(session.id, error) }
+      }
     }
   }
 
-  async #merged(snapshot: AgentSnapshot): Promise<boolean> {
+  async #merged(snapshot: AgentSnapshot, paths: string[]): Promise<boolean> {
     const actor = snapshot.inputs.find(input => input.author.kind === "user" && input.author.userId)?.author
     if (!actor) return false
-    const branches = (await this.#options.catalog.snapshot()).githubBranches?.find(entry => entry.sessionId === snapshot.session.id)?.repositories ?? []
+    const branches = await this.#options.catalog.checkoutGithubBranches(paths)
     if (!branches.length) return false
     const groups = new Map<string, typeof branches>()
     for (const branch of branches) {

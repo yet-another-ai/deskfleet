@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::entities::{
     cp_machine_registrations as registrations, cp_schedule_snapshots as snapshots,
@@ -10,7 +10,7 @@ use sea_orm::{
 };
 use serde_json::{Map, Value, json};
 
-use super::{blocks, write_document};
+use super::{blocks, document, write_documents};
 use crate::{ControlStore, Error, Result, now_ms, one_query, resource_id, timestamp};
 
 impl ControlStore {
@@ -53,49 +53,91 @@ impl ControlStore {
                     .and_where(Expr::col(schedules::Column::RegistrationId).eq(machine)),
             )
             .await?;
-        let mut existing = HashSet::with_capacity(rows.len());
+        let mut existing = HashMap::with_capacity(rows.len());
         for row in rows {
-            let id: String = row.try_get("", "schedule_id")?;
-            let old: Value = row.try_get("", "record")?;
-            existing.insert(id.clone());
-            if let Some(task) = incoming.get(&id) {
-                if task != &old {
-                    tx.execute(
-                        Query::update()
-                            .table(schedules::Entity)
-                            .value(schedules::Column::Record, task.clone())
-                            .and_where(Expr::col(schedules::Column::RegistrationId).eq(machine))
-                            .and_where(Expr::col(schedules::Column::ScheduleId).eq(id.as_str())),
-                    )
-                    .await?;
-                    if task["title"] != old["title"] || task["prompt"] != old["prompt"] {
-                        index_task(&tx, machine, &id, Some(task)).await?;
-                    }
-                }
-            } else {
-                tx.execute(
-                    Query::delete()
-                        .from_table(schedules::Entity)
-                        .and_where(Expr::col(schedules::Column::RegistrationId).eq(machine))
-                        .and_where(Expr::col(schedules::Column::ScheduleId).eq(id.as_str())),
-                )
-                .await?;
-                index_task(&tx, machine, &id, None).await?;
-            }
+            existing.insert(
+                row.try_get::<String>("", "schedule_id")?,
+                row.try_get::<Value>("", "record")?,
+            );
         }
+        let mut changed = Vec::new();
+        let mut reindex = Vec::new();
+        let mut docs = Vec::new();
         for (id, task) in incoming {
-            if existing.contains(&id) {
+            let old = existing.remove(&id);
+            if old.as_ref() == Some(&task) {
                 continue;
             }
-            schedules::Entity::insert(schedules::ActiveModel {
+            if old.as_ref().is_none_or(|previous| {
+                previous["title"] != task["title"] || previous["prompt"] != task["prompt"]
+            }) {
+                reindex.push(id.clone());
+                docs.push(document(
+                    machine,
+                    "schedule",
+                    &id,
+                    "$title",
+                    0,
+                    0,
+                    task["title"].as_str().expect("validated title"),
+                ));
+                for (block, content) in blocks(task["prompt"].as_str().expect("validated prompt"))
+                    .into_iter()
+                    .enumerate()
+                {
+                    docs.push(document(
+                        machine,
+                        "schedule",
+                        &id,
+                        "$prompt",
+                        block as i64,
+                        1,
+                        &content,
+                    ));
+                }
+            }
+            changed.push(schedules::ActiveModel {
                 registration_id: Set(machine),
-                schedule_id: Set(id.clone()),
-                record: Set(task.clone()),
-            })
-            .exec_without_returning(&tx)
-            .await?;
-            index_task(&tx, machine, &id, Some(&task)).await?;
+                schedule_id: Set(id),
+                record: Set(task),
+            });
         }
+        let removed: Vec<_> = existing.into_keys().collect();
+        for ids in removed.chunks(1000) {
+            tx.execute(
+                Query::delete()
+                    .from_table(schedules::Entity)
+                    .and_where(Expr::col(schedules::Column::RegistrationId).eq(machine))
+                    .and_where(Expr::col(schedules::Column::ScheduleId).is_in(ids.iter().cloned())),
+            )
+            .await?;
+        }
+        reindex.extend(removed);
+        for ids in reindex.chunks(1000) {
+            tx.execute(
+                Query::delete()
+                    .from_table(documents::Entity)
+                    .and_where(Expr::col(documents::Column::RegistrationId).eq(machine))
+                    .and_where(Expr::col(documents::Column::Kind).eq("schedule"))
+                    .and_where(Expr::col(documents::Column::ResourceId).is_in(ids.iter().cloned())),
+            )
+            .await?;
+        }
+        let mut changed = changed.into_iter().peekable();
+        while changed.peek().is_some() {
+            schedules::Entity::insert_many(changed.by_ref().take(1000))
+                .on_conflict(
+                    OnConflict::columns([
+                        schedules::Column::RegistrationId,
+                        schedules::Column::ScheduleId,
+                    ])
+                    .update_column(schedules::Column::Record)
+                    .to_owned(),
+                )
+                .exec_without_returning(&tx)
+                .await?;
+        }
+        write_documents(&tx, docs).await?;
         snapshots::Entity::insert(snapshots::ActiveModel {
             registration_id: Set(machine),
             observed_at: Set(now_ms()),
@@ -149,52 +191,6 @@ impl ControlStore {
             json!({"tasks":row.try_get::<Value>("","tasks")?,"lastObservedAt":observed.map(timestamp)}),
         )
     }
-}
-
-async fn index_task(
-    db: &impl ConnectionTrait,
-    machine: i64,
-    id: &str,
-    task: Option<&Value>,
-) -> Result<()> {
-    db.execute(
-        Query::delete()
-            .from_table(documents::Entity)
-            .and_where(Expr::col(documents::Column::RegistrationId).eq(machine))
-            .and_where(Expr::col(documents::Column::Kind).eq("schedule"))
-            .and_where(Expr::col(documents::Column::ResourceId).eq(id)),
-    )
-    .await?;
-    if let Some(task) = task {
-        write_document(
-            db,
-            machine,
-            "schedule",
-            id,
-            "$title",
-            0,
-            0,
-            task["title"].as_str().expect("validated title"),
-        )
-        .await?;
-        for (block, content) in blocks(task["prompt"].as_str().expect("validated prompt"))
-            .iter()
-            .enumerate()
-        {
-            write_document(
-                db,
-                machine,
-                "schedule",
-                id,
-                "$prompt",
-                block as i64,
-                1,
-                content,
-            )
-            .await?;
-        }
-    }
-    Ok(())
 }
 
 fn public_task(task: &Value) -> Result<Value> {

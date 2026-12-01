@@ -88,9 +88,9 @@ pub(crate) async fn dispatch(
             ));
         }
         let machines = state.store.machines(&actor.user_id, source.team_id).await?;
-        let online = state
+        let mut routes = state
             .hub
-            .online_machines(
+            .machine_routes(
                 &machines
                     .iter()
                     .map(|machine| machine.id.clone())
@@ -100,9 +100,13 @@ pub(crate) async fn dispatch(
         // Ask each target for current host consent. Offline machines and denied targets
         // expose no cached catalog or conversation data to an Agent.
         let mut pending = tokio::task::JoinSet::new();
-        for mut machine in machines.into_iter().filter(|machine| {
-            online.contains(&machine.id) && Some(machine.machine_id.as_str()) != source.machine_id
-        }) {
+        for mut machine in machines
+            .into_iter()
+            .filter(|machine| Some(machine.machine_id.as_str()) != source.machine_id)
+        {
+            let Some(route) = routes.remove(&machine.id) else {
+                continue;
+            };
             machine.online = true;
             let state = state.clone();
             let actor = actor.clone();
@@ -116,6 +120,7 @@ pub(crate) async fn dispatch(
                         source_context,
                         Some(actor),
                         DISCOVERY_TIMEOUT,
+                        Some(route),
                     )
                     .await
                     .ok()?;

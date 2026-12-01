@@ -72,6 +72,32 @@ async fn cloud_token_events_deduplicate_and_meter_the_source_billing_period() {
         store.record_cloud_token_usage(&team, &event),
     );
     assert_ne!(first.unwrap(), retry.unwrap());
+    // A conflicting replay rolls back fresh rows from the same batch. A later
+    // exact retry can insert those rows and count duplicate input positions once.
+    let fresh_event = CloudTokenEvent {
+        line: 6,
+        occurred_at: ms(&period.start) - 1,
+        ..event.clone()
+    };
+    let conflict = CloudTokenEvent {
+        output_tokens: 1,
+        ..event.clone()
+    };
+    assert!(matches!(
+        store
+            .record_cloud_token_batch(&team, &[fresh_event.clone(), conflict])
+            .await,
+        Err(Error::Conflict("cloud_token_event_conflict"))
+    ));
+    let batch = [event.clone(), fresh_event.clone(), fresh_event];
+    assert_eq!(
+        store.record_cloud_token_batch(&team, &batch).await.unwrap(),
+        1
+    );
+    assert_eq!(
+        store.record_cloud_token_batch(&team, &batch).await.unwrap(),
+        0
+    );
     for (index, occurred_at) in [(0, ms(&period.start) - 1), (2, ms(&period.end))] {
         assert!(
             store
