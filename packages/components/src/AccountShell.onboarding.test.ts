@@ -71,6 +71,8 @@ test("macOS permission steps offer a complete application restart", async () => 
   const app = setup("accessibility")
   app.mount()
   await flushPromises()
+  expect(view!.get("h1").text()).toBe("Mouse and keyboard control")
+  expect(view!.text()).toContain("macOS does not detect the new Accessibility permission until the Mac restarts")
   await click("Restart DeskFleet")
   expect(app.application.restart).toHaveBeenCalledOnce()
 

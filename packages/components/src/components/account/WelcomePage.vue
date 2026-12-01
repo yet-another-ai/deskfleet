@@ -267,7 +267,10 @@ onBeforeUnmount(() => { unsubscribe?.() })
               <p class="m-0 text-xs font-medium">{{ t(wayland ? "welcome.wayland.dialog" : "welcome.systemSettings") }}</p>
               <p class="m-0 mt-2 text-sm leading-relaxed" :class="sharedScreens ? 'font-medium text-ui-text' : 'text-ui-text-muted'">{{ t(`${permissionMessages}.${wayland ? 'instructions' : 'path'}`) }}</p>
               <p v-if="sharedScreens" class="m-0 mt-2 text-sm leading-relaxed text-ui-text-muted">{{ t("welcome.wayland.screenCapture.selection") }}</p>
-              <p class="m-0 mt-3 text-xs leading-relaxed text-ui-text-muted">{{ t(localNetwork ? `${permissionMessages}.instructions` : wayland ? "welcome.wayland.shared" : "welcome.permissionRestart") }}</p>
+              <p v-if="localNetwork" class="m-0 mt-3 text-xs leading-relaxed text-ui-text-muted">{{ t(`${permissionMessages}.instructions`) }}</p>
+              <p v-else-if="wayland" class="m-0 mt-3 text-xs leading-relaxed text-ui-text-muted">{{ t("welcome.wayland.shared") }}</p>
+              <p v-else-if="permission === 'accessibility' && !granted" class="m-0 mt-3 text-xs font-medium leading-relaxed text-ui-text">{{ t(`${permissionMessages}.restart`) }}</p>
+              <p v-else-if="permission !== 'accessibility'" class="m-0 mt-3 text-xs leading-relaxed text-ui-text-muted">{{ t("welcome.permissionRestart") }}</p>
               <p v-if="wayland && permission === 'accessibility'" class="m-0 mt-2 text-xs leading-relaxed text-ui-text-muted">{{ t("welcome.wayland.changeScreensLater") }}</p>
             </div>
             <p role="status" class="m-0 mb-4 text-sm" :class="granted ? 'text-ui-text' : 'text-ui-text-muted'">

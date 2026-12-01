@@ -167,19 +167,26 @@ async function click(text: string) {
 
 test("reviews all macOS permissions after welcome and requests them without advancing setup", async () => {
   const app = setup()
+  app.permissions.accessibilityPermission = { status: "denied" }
   app.mount()
   await flushPromises()
   expect(view!.findAll("h2").map(title => title.text())).toEqual(["Local network", "Full Disk Access", "Screen recording", "Mouse and keyboard control"])
   expect(card("accessibility").text()).toContain("macOS calls this Accessibility")
-  expect(card("accessibility").text()).toContain("fully quit and reopen DeskFleet")
+  expect(card("accessibility").text()).toContain("macOS does not detect the new Accessibility permission until the Mac restarts")
+  expect(card("accessibility").text()).toContain("restart your Mac")
   await click("Restart DeskFleet")
   expect(app.application.restart).toHaveBeenCalledOnce()
-  expect(card("accessibility").get('[role="status"]').text()).toBe("Access enabled")
+  expect(card("accessibility").get('[role="status"]').text()).toBe("Access is not enabled yet")
   expect(app.onboarding.requestPermission).not.toHaveBeenCalled()
   await card("screenCapture").get("button").trigger("click")
   await flushPromises()
   expect(app.onboarding.requestPermission).toHaveBeenCalledExactlyOnceWith("screenCapture")
   expect(card("screenCapture").get('[role="status"]').text()).toBe("Waiting for macOS authorization…")
+  app.permissions.accessibilityPermission = { status: "granted" }
+  app.changed()
+  await flushPromises()
+  expect(card("accessibility").get('[role="status"]').text()).toBe("Access enabled")
+  expect(card("accessibility").text()).not.toContain("does not detect the new Accessibility permission")
   expect(app.onboarding.advancePermission).not.toHaveBeenCalled()
   expect(app.onboarding.advanceAccount).not.toHaveBeenCalled()
   expect(app.onboarding.setMachineControlEnabled).not.toHaveBeenCalled()

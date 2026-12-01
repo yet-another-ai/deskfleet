@@ -534,8 +534,9 @@ requests. Granted or unnecessary permissions have no notice; the Agent's running
 status stays separate.
 Previously denied access must be enabled in macOS System Settings under Privacy
 & Security → Screen & System Audio Recording or Accessibility as appropriate;
-requests open the relevant settings pane when consent remains denied. Restart
-the app or standalone daemon if macOS requires a restart after granting access.
+requests open the relevant settings pane when consent remains denied. After
+granting Accessibility, macOS may not expose the new control permission to
+DeskFleet until the Mac restarts, so restart the Mac before retrying.
 Reconnecting a client reads the existing daemon's status without requesting
 again. Tests inject permission checks and requests so ordinary test runs do not
 open OS dialogs.

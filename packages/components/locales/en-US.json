@@ -518,6 +518,7 @@
     "refresh": "Check permissions",
     "refreshing": "Checking permissions…",
     "restart": "After changing this permission, fully quit and reopen DeskFleet so its local Agent uses the new access.",
+    "accessibilityRestart": "macOS does not detect the new Accessibility permission until the Mac restarts. After enabling DeskFleet in the list, restart your Mac.",
     "waylandShared": "Screen sharing and mouse and keyboard control use the same desktop authorization."
   },
   "auvPermissions": {
@@ -1219,8 +1220,8 @@
     "fullDiskAccessDenied": "Grant Full Disk Access to the app or executable running the local Agent in macOS System Settings → Privacy & Security → Full Disk Access, then restart that app or executable.",
     "fullDiskAccessError": "Could not request Full Disk Access. Restart the app or executable running the local Agent to retry.",
     "accessibilityRequesting": "Requesting Accessibility access for mouse and keyboard control…",
-    "accessibilityDenied": "Allow mouse and keyboard control in macOS System Settings → Privacy & Security → Accessibility, then fully quit and reopen DeskFleet.",
-    "accessibilityError": "Could not request Accessibility access for mouse and keyboard control. Fully quit and reopen DeskFleet to retry.",
+    "accessibilityDenied": "Allow mouse and keyboard control in macOS System Settings → Privacy & Security → Accessibility, then restart your Mac so DeskFleet can detect it.",
+    "accessibilityError": "Could not request Accessibility access for mouse and keyboard control. Restart your Mac and try again.",
     "agents": "Agents"
   },
   "notification": {
@@ -1648,7 +1649,7 @@
     "noCodec": "No compatible video codec is available in Electron.",
     "connectionFailed": "The desktop connection failed.",
     "accessibilityFailed": "Mouse and keyboard control could not start.",
-    "accessibilityRecovery": "On {machine}, allow DeskFleet in System Settings → Privacy & Security → Accessibility, then fully quit and reopen DeskFleet. Screen sharing can still work without control.",
+    "accessibilityRecovery": "On {machine}, allow DeskFleet in System Settings → Privacy & Security → Accessibility, then restart that Mac. Screen sharing can still work without control.",
     "retryControl": "Retry control",
     "connectWithoutControl": "Connect without control",
     "timeout": "The desktop connection timed out. Check the daemon and try again.",
@@ -2448,6 +2449,7 @@
       "accessibility": {
         "description": "Allow remote desktop sessions to control the mouse and keyboard on this computer. macOS calls this Accessibility. Screen sharing can still work without control.",
         "path": "Privacy & Security → Accessibility",
+        "restart": "macOS does not detect the new Accessibility permission until the Mac restarts. Enable DeskFleet in the list, then restart your Mac. Setup resumes here.",
         "skip": "Remote mouse and keyboard control will be unavailable until you enable this permission in System Settings. Screen sharing can still work without control."
       }
     }

@@ -164,7 +164,9 @@ onBeforeUnmount(() => { unsubscribe?.() })
           <p class="m-0 mt-3 text-xs leading-relaxed" :class="sharedScreens(kind) ? 'font-medium text-ui-text' : 'text-ui-text-muted'">{{ t(`${details(kind)}.${wayland ? 'instructions' : 'path'}`) }}</p>
           <p v-if="sharedScreens(kind)" class="m-0 mt-2 text-xs leading-relaxed text-ui-text-muted">{{ t("welcome.wayland.screenCapture.selection") }}</p>
           <p v-if="kind === 'localNetwork'" class="m-0 mt-2 text-xs leading-relaxed text-ui-text-muted">{{ t("welcome.permissions.localNetwork.instructions") }}</p>
-          <p v-else class="m-0 mt-2 text-xs leading-relaxed text-ui-text-muted">{{ t(wayland ? "permissionsSettings.waylandShared" : "permissionsSettings.restart") }}</p>
+          <p v-else-if="wayland" class="m-0 mt-2 text-xs leading-relaxed text-ui-text-muted">{{ t("permissionsSettings.waylandShared") }}</p>
+          <p v-else-if="kind !== 'accessibility'" class="m-0 mt-2 text-xs leading-relaxed text-ui-text-muted">{{ t("permissionsSettings.restart") }}</p>
+          <p v-else-if="!granted(kind)" class="m-0 mt-2 text-xs font-medium leading-relaxed text-ui-text">{{ t("permissionsSettings.accessibilityRestart") }}</p>
           <div class="mt-4 flex flex-wrap items-center justify-between gap-3">
             <p role="status" class="m-0 text-[13px]" :class="granted(kind) ? 'text-ui-success' : 'text-ui-text-muted'">
               {{ t(kind === 'localNetwork' ? `welcome.permissions.localNetwork.status.${permissions.localNetwork ?? 'not-requested'}` : wayland && requesting(kind) ? 'welcome.wayland.requesting' : `welcome.permissionStatus.${desktopPermission(kind)?.status ?? 'checking'}`) }}

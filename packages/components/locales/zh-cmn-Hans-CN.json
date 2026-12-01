@@ -518,6 +518,7 @@
     "refresh": "检查权限",
     "refreshing": "正在检查权限…",
     "restart": "更改此权限后，请完全退出并重新打开 DeskFleet，让本地 Agent 使用新权限。",
+    "accessibilityRestart": "macOS 在 Mac 重新启动前不会识别新的“辅助功能”权限。在列表中为 DeskFleet 开启权限后，请重新启动 Mac。",
     "waylandShared": "屏幕共享与鼠标键盘控制使用同一次桌面授权。"
   },
   "auvPermissions": {
@@ -1219,8 +1220,8 @@
     "fullDiskAccessDenied": "请在 macOS 系统设置 → 隐私与安全性 → 完全磁盘访问权限中，授权运行本地 Agent 的应用或可执行文件，然后重新启动该应用或可执行文件。",
     "fullDiskAccessError": "无法请求完全磁盘访问权限。请重新启动运行本地 Agent 的应用或可执行文件以重试。",
     "accessibilityRequesting": "正在请求用于鼠标和键盘控制的辅助功能权限…",
-    "accessibilityDenied": "请在 macOS 系统设置 → 隐私与安全性 → 辅助功能中允许鼠标和键盘控制，然后完全退出并重新打开 DeskFleet。",
-    "accessibilityError": "无法请求用于鼠标和键盘控制的辅助功能权限。请完全退出并重新打开 DeskFleet 后重试。",
+    "accessibilityDenied": "请在 macOS 系统设置 → 隐私与安全性 → 辅助功能中允许鼠标和键盘控制，然后重新启动 Mac，让 DeskFleet 检测到该权限。",
+    "accessibilityError": "无法请求用于鼠标和键盘控制的辅助功能权限。请重新启动 Mac 后重试。",
     "agents": "Agents"
   },
   "notification": {
@@ -1648,7 +1649,7 @@
     "noCodec": "Electron 中没有兼容的视频编解码器。",
     "connectionFailed": "桌面连接失败。",
     "accessibilityFailed": "无法启动鼠标和键盘控制。",
-    "accessibilityRecovery": "请在 {machine} 上打开系统设置 → 隐私与安全性 → 辅助功能，允许 DeskFleet，然后完全退出并重新打开 DeskFleet。即使不启用控制，仍可共享屏幕。",
+    "accessibilityRecovery": "请在 {machine} 上打开系统设置 → 隐私与安全性 → 辅助功能，允许 DeskFleet，然后重新启动该 Mac。即使不启用控制，仍可共享屏幕。",
     "retryControl": "重试控制",
     "connectWithoutControl": "仅连接屏幕",
     "timeout": "桌面连接超时。请检查守护进程后重试。",
@@ -2448,6 +2449,7 @@
       "accessibility": {
         "description": "允许远程桌面会话控制这台电脑的鼠标和键盘。macOS 将此权限称为“辅助功能”。即使不启用控制，仍可共享屏幕。",
         "path": "隐私与安全性 → 辅助功能",
+        "restart": "macOS 在 Mac 重新启动前不会识别新的“辅助功能”权限。在列表中为 DeskFleet 开启权限，然后重新启动 Mac。设置流程会从这里继续。",
         "skip": "开启此权限之前，无法远程控制鼠标和键盘。你可以稍后在系统设置中开启；未启用控制时仍可共享屏幕。"
       }
     }

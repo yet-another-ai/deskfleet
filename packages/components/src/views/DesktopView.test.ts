@@ -755,7 +755,7 @@ test("an Accessibility failure explains the host fix and offers view-only fallba
   const alert = wrapper.get('[role="alert"]')
   expect(alert.text()).toContain("Mouse and keyboard control could not start.")
   expect(alert.text()).toContain("System Settings → Privacy & Security → Accessibility")
-  expect(alert.text()).toContain("fully quit and reopen DeskFleet")
+  expect(alert.text()).toContain("restart that Mac")
   expect(alert.text()).toContain("Screen sharing can still work without control.")
   expect(button(wrapper, "Retry control")).toBeDefined()
 
