@@ -405,6 +405,16 @@ test("P1-3: schedule created with explicit opt-out (followUpEnabled: false) pers
   assert.ok(optOutTask && defaultTask)
 
   await h1.followUp.drainScheduleEvents()
+  // A takeover scan can read the cache while the opted-out source is still being saved.
+  // Its queued adoption then runs after the opt-out has reached the store.
+  const getSource = h1.followUpStore.getSource.bind(h1.followUpStore)
+  const scanRead = t.mock.method(h1.followUpStore, "getSource", (...args: Parameters<typeof getSource>) => {
+    if (args[3] === optOutTask.id) {
+      scanRead.mock.restore()
+      return undefined
+    }
+    return getSource(...args)
+  })
   await h1.followUp.syncWorkspaceTakeover(userA.userId!, wsId)
   const optOutSrc1 = h1.followUpStore.getSource(userA.userId!, wsId, "schedule", optOutTask.id)
   assert.equal(optOutSrc1?.state.enabled, false)

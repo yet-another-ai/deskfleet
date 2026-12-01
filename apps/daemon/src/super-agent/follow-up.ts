@@ -559,8 +559,12 @@ export class SuperFollowUpService {
           ?? inferDefaultDeliveryPolicy(task.title, task.prompt)
         const targetKind = task.target.kind === "existing" ? "existing" : task.target.context
 
-        if (!existing) {
-          await this.subscribeSchedule({
+        if (
+          !existing
+          || existing.state.pausedReason === "awaiting_authorization"
+          || (options.advanceExistingCursors && (!existing.state.enabled || existing.state.pausedReason === "user_stopped"))
+        ) {
+          const source = await this.subscribeSchedule({
             userId,
             workspaceId: task.workspaceId,
             scheduleId: task.id,
@@ -568,21 +572,11 @@ export class SuperFollowUpService {
             targetKind,
             deliveryPolicy,
             enabled: true,
+            preserveOptOut: !options.advanceExistingCursors,
             scheduleVersion: inspected.version,
           })
-          adoptedScheduleCount += 1
-        } else if (existing.state.pausedReason === "awaiting_authorization" || (options.advanceExistingCursors && (!existing.state.enabled || existing.state.pausedReason === "user_stopped"))) {
-          if (existing.state.deferredPrePauseRuns?.length) hasDeferredPrePause = true
-          await this.subscribeSchedule({
-            userId,
-            workspaceId: task.workspaceId,
-            scheduleId: task.id,
-            scheduleTitle: task.title,
-            targetKind,
-            deliveryPolicy,
-            enabled: true,
-            scheduleVersion: inspected.version,
-          })
+          if (source.state.optedOut) continue
+          if (source.state.deferredPrePauseRuns?.length) hasDeferredPrePause = true
           adoptedScheduleCount += 1
         } else if (existing.state.enabled && !existing.state.pausedReason) {
           if (existing.state.deferredPrePauseRuns?.length) hasDeferredPrePause = true
@@ -1277,6 +1271,7 @@ export class SuperFollowUpService {
     enabled: boolean
     awaitingAuthorization?: boolean
     optOutOnCreate?: boolean
+    preserveOptOut?: boolean
     reconfirmOwnership?: boolean
     scheduleVersion?: number
   }): Promise<FollowUpSourceRecord> {
@@ -1304,6 +1299,8 @@ export class SuperFollowUpService {
             : { pausedReason: "user_stopped" as const, pausedAt: now, optedOut: true }),
       }),
       state => {
+        // A user opt-out can commit after the takeover scan reads the source.
+        if (params.preserveOptOut && state.optedOut) return
         state.deliveryPolicy = params.deliveryPolicy
         state.scheduleTitle = params.scheduleTitle
         state.targetKind = params.targetKind
