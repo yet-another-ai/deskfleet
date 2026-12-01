@@ -574,10 +574,12 @@ export async function processSubscribedSession(
 
     if (event.kind === "permission" || event.kind === "elicitation") {
       const req = event.payload as AgentPermission | AgentElicitation
-      if (req.state !== "pending") continue
+      const isPermission = event.kind === "permission"
+      const requests = isPermission ? snapshot.permissions : snapshot.elicitations
+      // A catch-up batch can include both the request and its resolution.
+      if (req.state !== "pending" || !requests.some(item => item.id === req.id && item.state === "pending")) continue
       const ownership = inspectTurnOwnership(snapshot, req.turnId, userId)
       if (!ownership.readable) { ctx.metrics.crossUserBlocked += 1; continue }
-      const isPermission = event.kind === "permission"
       const title = isPermission
         ? ((req as AgentPermission).request.toolCall.title ?? "Permission request")
         : ((req as AgentElicitation).request.message ?? "Structured question")
