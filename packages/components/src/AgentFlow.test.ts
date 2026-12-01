@@ -1,4 +1,5 @@
 import { client as platformClient } from "@deskfleet/client/platform"
+import { dispatchAppForeground } from "@deskfleet/client/app-foreground"
 import { DOMWrapper, flushPromises, mount, type VueWrapper } from "@vue/test-utils"
 import { createPinia, disposePinia } from "pinia"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
@@ -100,6 +101,58 @@ test("a resumed page reconnects a failed Session without a manual action", async
   await flushPromises()
   expect(transport.call.mock.calls.some(([method]) => method === "_deskfleet/session/subscribe")).toBe(true)
   expect(useAgentSessionsStore(pinia).state).toBe("connected")
+})
+
+test("a foregrounded Session recovers when its pending subscription fails after resume", async () => {
+  await useAgentSessionsStore(pinia).open("30")
+  const pending = deferred<AgentSnapshot>()
+  const subscribe = vi.fn(async () => structuredClone(snapshot)).mockReturnValueOnce(pending.promise)
+  const normal = transport.call.getMockImplementation()!
+  transport.call.mockImplementation((method, params) => method === "_deskfleet/session/subscribe" ? subscribe() : normal(method, params))
+  await router.push({ name: "session", params: { sessionId: "30" } })
+  await flushPromises()
+  expect(subscribe).toHaveBeenCalledOnce()
+
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+  try {
+    transport.state("error")
+    await flushPromises()
+    dispatchAppForeground()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(subscribe).toHaveBeenCalledOnce()
+    expect(wrapper.find("[data-error-notice]").exists()).toBe(false)
+
+    pending.reject(new Error("Agent connection closed"))
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(2_000)
+    await flushPromises()
+    expect(subscribe).toHaveBeenCalledTimes(2)
+    expect(wrapper.find("[data-error-notice]").exists()).toBe(false)
+    expect(wrapper.get("textarea").element.disabled).toBe(false)
+  } finally { vi.useRealTimers() }
+})
+
+test("Session subscription retries stop after five failures on a connected peer and resume on foreground", async () => {
+  const subscribe = vi.fn<() => Promise<AgentSnapshot>>().mockRejectedValue(new Error("Session subscription failed"))
+  const normal = transport.call.getMockImplementation()!
+  transport.call.mockImplementation((method, params) => method === "_deskfleet/session/subscribe" ? subscribe() : normal(method, params))
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+  try {
+    await router.push({ name: "session", params: { sessionId: "30" } })
+    await flushPromises()
+    expect(useAgentSessionsStore(pinia).state).toBe("connected")
+    expect(subscribe).toHaveBeenCalledOnce()
+
+    await vi.advanceTimersByTimeAsync(90_000)
+    expect(subscribe).toHaveBeenCalledTimes(6)
+    expect(wrapper.get("[data-error-notice]").text()).toContain("Session subscription failed")
+    subscribe.mockResolvedValue(structuredClone(snapshot))
+    dispatchAppForeground()
+    await flushPromises()
+    expect(subscribe).toHaveBeenCalledTimes(7)
+    expect(wrapper.find("[data-error-notice]").exists()).toBe(false)
+    expect(wrapper.get("textarea").element.disabled).toBe(false)
+  } finally { vi.useRealTimers() }
 })
 
 test("the Session disconnect notice retains guidance and diagnostics for real failures", async () => {

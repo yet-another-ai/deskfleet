@@ -1,3 +1,4 @@
+import { dispatchAppForeground } from "@deskfleet/client/app-foreground"
 import { DOMWrapper, flushPromises, mount } from "@vue/test-utils"
 import { createPinia, disposePinia, setActivePinia } from "pinia"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
@@ -78,6 +79,34 @@ async function setup(options: { yolo?: boolean } = {}) {
   await flushPromises()
   return { central, agents, wrapper, onSessionChange }
 }
+
+test("foregrounding a disconnected BYOA conversation reopens the selected Session", async () => {
+  const { agents, wrapper } = await setup()
+  await wrapper.setProps({ sessionId: "byoa-session" })
+  agents.state = "error"
+  await flushPromises()
+  vi.mocked(agents.open).mockClear()
+
+  dispatchAppForeground()
+  await flushPromises()
+  expect(agents.open).toHaveBeenCalledExactlyOnceWith("byoa-session")
+})
+
+test.each(["connecting", "connected"] as const)("an offline BYOA Session subscribes when its machine returns with a %s Agent transport", async state => {
+  const { agents, wrapper } = await setup()
+  const machine = wrapper.props("machine")
+  await wrapper.setProps({ sessionId: "byoa-session", machine: { ...machine, online: false } })
+  vi.mocked(agents.open).mockClear()
+  dispatchAppForeground()
+  await flushPromises()
+  expect(agents.open).not.toHaveBeenCalled()
+
+  agents.state = state
+  await wrapper.setProps({ machine })
+  agents.state = "connected"
+  await flushPromises()
+  expect(agents.open).toHaveBeenCalledExactlyOnceWith("byoa-session")
+})
 
 test("isolates BYOA YOLO from ordinary draftYolo and respects Team BYOA YOLO configuration", async () => {
   const { central, agents, wrapper, onSessionChange } = await setup({ yolo: false })

@@ -7,7 +7,7 @@ import ErrorNotice from "../components/common/ErrorNotice.vue"
 import { ArrowLeft, LoaderCircle, SquareTerminal } from "@lucide/vue"
 import { storeToRefs } from "pinia"
 import { watchImmediate } from "@vueuse/core"
-import { computed, defineAsyncComponent, inject, onScopeDispose, ref, watch } from "vue"
+import { computed, defineAsyncComponent, inject, onScopeDispose, ref } from "vue"
 import { useI18n } from "vue-i18n"
 import { useRoute, useRouter } from "vue-router"
 import type { AgentSessionContext, AgentSnapshot } from "@deskfleet/protocol/agent"
@@ -34,7 +34,7 @@ import { useLayoutStore } from "../stores/layout.ts"
 import { useAgentSessionsStore } from "../stores/agent-sessions.ts"
 import { useTerminalsStore } from "../stores/terminals.ts"
 import { openSessionInNewWindow } from "@deskfleet/client/session-window"
-import { useConnectionResume } from "../composables/useConnectionResume.ts"
+import { useAgentSessionRecovery } from "../composables/useAgentSessionRecovery.ts"
 import { useAccountSession } from "../composables/useAccountSession.ts"
 import { useFileTarget } from "../composables/useFileTarget.ts"
 import { useSessionLabel } from "../composables/useSessionLabel.ts"
@@ -107,40 +107,9 @@ const activeTurn = computed(() => snapshot.value?.turns.find(turn => liveTurnSta
 const archiveState = computed(() => snapshot.value?.session.archiveState ?? location.value?.session.archiveState)
 const active = computed(() => !archiveState.value || archiveState.value === "active")
 const connected = computed(() => agents.state === "connected")
-// A suspended PWA can lose its peer without unmounting this view. Retry a
-// bounded number of times, then wait for a resume or network change.
-let reconnectTimer: ReturnType<typeof setTimeout> | undefined
-let reconnectAttempt = 0
-function clearReconnect(): void {
-  clearTimeout(reconnectTimer)
-  reconnectTimer = undefined
-}
-function reconnectSession(): void {
-  clearReconnect()
-  if (disposed || agents.state === "connecting") return
-  if (agents.state === "connected" && !view.value?.error) return
-  if (agents.relayDeniedReason || location.value?.machine.online === false) return
-  void agents.open(props.sessionId)
-}
-function scheduleReconnect(): void {
-  if (disposed || reconnectTimer || agents.relayDeniedReason
-    || location.value?.machine.online === false || reconnectAttempt >= 5) return
-  const delay = Math.min(1_000 * 2 ** reconnectAttempt, 15_000)
-  reconnectAttempt++
-  reconnectTimer = setTimeout(() => { reconnectTimer = undefined; reconnectSession() }, delay)
-}
-watch(() => [agents.state, location.value?.machine.online] as const, ([state, online]) => {
-  if (state === "connected") {
-    reconnectAttempt = 0
-    clearReconnect()
-  } else if (state === "error" && online !== false) scheduleReconnect()
-}, { immediate: true })
-useConnectionResume(() => {
-  reconnectAttempt = 0
-  clearReconnect()
-  if (agents.state !== "connected" || view.value?.error) reconnectSession()
-})
-onScopeDispose(clearReconnect)
+useAgentSessionRecovery(() => props.sessionId, () =>
+  account?.machines.value.find(machine => machine.id === fleet.targetId)?.online ?? location.value?.machine.online,
+)
 const canResume = computed(() => !snapshot.value?.session.providerSessionId || !!snapshot.value.session.capabilities?.resume)
 const canSteer = computed(() => !!snapshot.value?.session.capabilities?.steering && activeTurn.value?.state === "running")
 const runActive = computed(() => !!run.value && ["starting", "running"].includes(run.value.state))
@@ -330,7 +299,7 @@ function openInNewWindow(): void {
       <AgentOutline v-if="snapshot" :events="view!.events" :snapshot="snapshot" :projection="projection" :active="activeEntry" class="absolute left-1 top-1/2 z-20 max-h-[calc(100%-2rem)] -translate-y-1/2" @select="locateEntry" />
     </template>
     <template #notices>
-      <ErrorNotice v-if="!view?.loading && (!connected || view?.error)" :title="t('agent.disconnected')" :description="view?.error || agents.error ? undefined : ''" :error="view?.error || agents.error" :relay-denied-reason="view?.error ? view.relayDeniedReason : agents.error ? agents.relayDeniedReason : undefined">
+      <ErrorNotice v-if="!view?.syncing && !view?.loading && (!connected || view?.error)" :title="t('agent.disconnected')" :description="view?.error || agents.error ? undefined : ''" :error="view?.error || agents.error" :relay-denied-reason="view?.error ? view.relayDeniedReason : agents.error ? agents.relayDeniedReason : undefined">
         <UiButton type="button" :disabled="agents.state === 'connecting'" @click="action(() => agents.open(sessionId))">{{ t('agent.reconnect') }}</UiButton>
       </ErrorNotice>
       <ErrorNotice v-for="operation in pending" :key="operation.operationId" :title="t('agent.operationPending')" description="" :error="operation.error">
