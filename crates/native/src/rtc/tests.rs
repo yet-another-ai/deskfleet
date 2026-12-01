@@ -769,6 +769,45 @@ async fn pyrowave_video_rtp_roundtrip_over_two_peers() {
 }
 
 #[tokio::test]
+async fn lan_path_recognizes_host_candidates_embedded_in_the_offer() {
+    let viewer = Peer::new_loopback_for_test(PeerConfig::default(), false)
+        .await
+        .unwrap();
+    let sender = Peer::new_loopback_for_test(PeerConfig::default(), false)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        viewer.create_lan_probe_channel().await.unwrap();
+        viewer.create_offer().await.unwrap();
+        while !matches!(
+            viewer.next_event().await.unwrap(),
+            Some(PeerEvent::IceCandidate(None))
+        ) {}
+        let offer = viewer.pc.local_description().await.unwrap().sdp;
+        assert!(offer.contains("a=candidate:"));
+        let answer = sender.answer_offer(offer).await.unwrap();
+        viewer.accept_answer(answer).await.unwrap();
+        loop {
+            match sender.next_event().await.unwrap().unwrap() {
+                PeerEvent::IceCandidate(Some(candidate)) => {
+                    viewer.add_ice_candidate(candidate).await.unwrap()
+                }
+                PeerEvent::StateChanged(PeerState::Connected) => break,
+                PeerEvent::Error { message, .. } => panic!("sender: {message}"),
+                _ => {}
+            }
+        }
+        let status = sender.lan_path_status().await;
+        assert_eq!(status.remote_address.as_deref(), Some("127.0.0.1"));
+        assert!(status.is_direct_lan, "{status:?}");
+    })
+    .await
+    .expect("loopback peers should connect using the embedded offer candidates");
+    sender.close().await.unwrap();
+    viewer.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn lan_probe_detects_direct_loopback_and_measures_bandwidth() {
     let config = PeerConfig {
         video: Some(VideoCodec::H264),
@@ -793,7 +832,9 @@ async fn lan_probe_detects_direct_loopback_and_measures_bandwidth() {
         .await
         .expect("probe should not error");
     if !crate::network_cost::is_network_metered().await {
-        let bps = measured.expect("unmetered loopback probe should return bandwidth");
+        let LanProbeOutcome::Measured(bps) = measured else {
+            panic!("unmetered loopback probe should return bandwidth: {measured:?}");
+        };
         assert!(bps > 0, "measured bandwidth should be positive");
         eprintln!("loopback LAN probe measured {:.1} Mbps", bps as f64 / 1e6);
     }

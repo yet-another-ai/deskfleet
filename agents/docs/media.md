@@ -51,11 +51,14 @@ TUN/TAP/ZeroTier/Tailscale/WireGuard adapter and has link speed ≥ 200 Mbps whe
 reported, and a short native LAN bandwidth probe over the reserved
 `deskfleet-bw-probe` DataChannel confirms at least 200 Mbps (configurable via
 `DESKFLEET_PYROWAVE_MIN_BANDWIDTH_BPS`). Sessions always start on the best
-standard codec (AV1 → HEVC → H.264) and upgrade automatically once LAN
-eligibility and bandwidth are verified; if the active path leaves LAN, becomes
+standard codec (AV1 → HEVC → H.264). After the first decoded frame, the viewer
+checks the ICE transport's selected candidate pair. It retries the path check
+briefly while ICE settles. An eligible path triggers one bandwidth probe before
+the viewer requests an upgrade. If the active path leaves LAN, becomes
 metered, or experiences sustained congestion below 120 Mbps
 (`DESKFLEET_PYROWAVE_DOWNGRADE_BANDWIDTH_BPS`), DeskFleet automatically
-downgrades back to the standard codec with a 30-second anti-flap cooldown.
+downgrades to the standard codec. After a 30-second cooldown, the replacement
+peer can check eligibility again.
 Browser viewers and preview thumbnails never select PyroWave.
 H.264/H.265 input is Annex B; AV1 is an OBU stream; PyroWave carries its own
 intra-only packetized wavelet blocks inside a 6-byte self-describing RTP header. Encoders select
