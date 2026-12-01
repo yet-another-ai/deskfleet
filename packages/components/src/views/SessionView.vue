@@ -107,9 +107,11 @@ const activeTurn = computed(() => snapshot.value?.turns.find(turn => liveTurnSta
 const archiveState = computed(() => snapshot.value?.session.archiveState ?? location.value?.session.archiveState)
 const active = computed(() => !archiveState.value || archiveState.value === "active")
 const connected = computed(() => agents.state === "connected")
-useAgentSessionRecovery(() => props.sessionId, () =>
-  account?.machines.value.find(machine => machine.id === fleet.targetId)?.online ?? location.value?.machine.online,
-)
+useAgentSessionRecovery(() => props.sessionId, () => {
+  // The machine target can recover before the account roster catches up.
+  if (fleet.localDesktopTarget.online) return true
+  return account?.machines.value.find(machine => machine.id === fleet.targetId)?.online ?? location.value?.machine.online
+})
 const canResume = computed(() => !snapshot.value?.session.providerSessionId || !!snapshot.value.session.capabilities?.resume)
 const canSteer = computed(() => !!snapshot.value?.session.capabilities?.steering && activeTurn.value?.state === "running")
 const runActive = computed(() => !!run.value && ["starting", "running"].includes(run.value.state))

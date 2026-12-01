@@ -10,6 +10,9 @@ import { i18n } from "./i18n/index.ts"
 import { router } from "./router/index.ts"
 import { actor, agentElicitation, agentEvent, agentInput, agentPermission, agentSnapshot } from "./test/agent.ts"
 import { catalogFixture, sessionId as otherSessionId, workspaceId } from "./test/catalog.ts"
+import { fakeCentral, machineFixture } from "./test/central.ts"
+import { accountSessionKey, createAccountSession } from "./composables/useAccountSession.ts"
+import { windowHeaderActionsTargetKey } from "./components/chrome/windowHeaderActions.ts"
 import { useAgentSessionsStore } from "./stores/agent-sessions.ts"
 import { useFleetStore } from "./stores/fleet.ts"
 import { useProvidersStore } from "./stores/providers.ts"
@@ -101,6 +104,34 @@ test("a resumed page reconnects a failed Session without a manual action", async
   await flushPromises()
   expect(transport.call.mock.calls.some(([method]) => method === "_deskfleet/session/subscribe")).toBe(true)
   expect(useAgentSessionsStore(pinia).state).toBe("connected")
+})
+
+test.each([
+  { rosterOnline: false, targetOnline: true, subscriptions: 1 },
+  { rosterOnline: true, targetOnline: false, subscriptions: 1 },
+  { rosterOnline: false, targetOnline: false, subscriptions: 0 },
+])("foreground Session recovery with rosterOnline=$rosterOnline and targetOnline=$targetOnline", async ({ rosterOnline, targetOnline, subscriptions }) => {
+  wrapper.unmount()
+  const fleet = useFleetStore(pinia)
+  const machine = machineFixture(fleet.targetId, "team-1", "Host", rosterOnline)
+  const account = createAccountSession(fakeCentral({ machines: [machine] }).central)
+  try {
+    await router.push({ name: "session", params: { sessionId: "30" } })
+    wrapper = mount(SessionView, { props: { sessionId: "30" }, global: {
+      plugins: [pinia, router, i18n], provide: { [accountSessionKey as symbol]: account, [windowHeaderActionsTargetKey as symbol]: null },
+    } })
+    await flushPromises()
+    fleet.localDesktopTarget.online = targetOnline
+    expect(account.machines.value[0]?.online).toBe(rosterOnline)
+    expect(fleet.findSession("30")?.machine.online).toBe(targetOnline)
+    transport.state("error")
+    await flushPromises()
+    transport.call.mockClear()
+
+    dispatchAppForeground()
+    await flushPromises()
+    expect(transport.call.mock.calls.filter(([method]) => method === "_deskfleet/session/subscribe")).toHaveLength(subscriptions)
+  } finally { account.dispose() }
 })
 
 test("a foregrounded Session recovers when its pending subscription fails after resume", async () => {
