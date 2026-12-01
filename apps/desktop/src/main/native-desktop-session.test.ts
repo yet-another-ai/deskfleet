@@ -769,7 +769,8 @@ test("an incompatible display keeps the current stream and settings error surviv
   expect(f.failed).not.toHaveBeenCalled()
 })
 
-test("native viewer starts on standard codec with pyrowaveEligible and upgrades/downgrades cleanly", async () => {
+test("native viewer upgrades a standard codec and rearms the probe after a congestion cooldown", async () => {
+  vi.useFakeTimers()
   const f = fixture({ viewerCodecs: ["av1", "h264", "pyrowave"] })
   f.central.rpc.mockResolvedValue({
     displays: [{ id: 7, width: 1920, height: 1080, codecs: ["h264", "av1", "pyrowave"] }],
@@ -779,7 +780,7 @@ test("native viewer starts on standard codec with pyrowaveEligible and upgrades/
   await vi.waitFor(() => expect(f.child.send).toHaveBeenCalledWith(expect.objectContaining({
     type: "start",
     codec: "av1",
-    pyrowaveEligible: true,
+    pyrowaveProbeDelayMs: 0,
   })))
   f.receive({ type: "offer", sdp: "offer-1" })
   f.receive({ type: "connected" })
@@ -795,7 +796,7 @@ test("native viewer starts on standard codec with pyrowaveEligible and upgrades/
   const startCommands = () => f.child.send.mock.calls
     .map(([cmd]) => cmd)
     .filter((cmd): cmd is Extract<ViewerCommand, { type: "start" }> => cmd.type === "start")
-  expect(startCommands().at(-1)?.pyrowaveEligible).toBeUndefined()
+  expect(startCommands().at(-1)?.pyrowaveProbeDelayMs).toBeUndefined()
   f.receive({ type: "offer", sdp: "offer-2" })
   f.receive({ type: "connected" })
   await vi.waitFor(() => expect(f.central.offerPeer).toHaveBeenCalledWith("peer-2", "offer-2", { codec: "pyrowave", audio: false }))
@@ -804,9 +805,17 @@ test("native viewer starts on standard codec with pyrowaveEligible and upgrades/
   f.receive({ type: "codecDowngrade", reason: "low_bandwidth" })
   await vi.waitFor(() => expect(startCommands().length).toBe(3))
   expect(startCommands().at(-1)).toMatchObject({ type: "start", codec: "av1" })
-  expect(startCommands().at(-1)?.pyrowaveEligible).toBeUndefined()
-  // Upgrade event during cooldown is ignored.
+  const probeDelay = startCommands().at(-1)?.pyrowaveProbeDelayMs
+  expect(probeDelay).toBeGreaterThan(0)
+  expect(probeDelay).toBeLessThanOrEqual(30_000)
+  f.receive({ type: "offer", sdp: "offer-3" })
+  f.receive({ type: "connected" })
+  await vi.waitFor(() => expect(f.central.startPeer).toHaveBeenCalledWith("peer-3", expect.anything()))
   f.receive({ type: "codecUpgrade", codec: "pyrowave", bandwidthBps: 500_000_000 })
-  expect(startCommands().length).toBe(3)
+  expect(f.central.createPeer).toHaveBeenCalledTimes(3)
+  await vi.advanceTimersByTimeAsync(30_000)
+  f.receive({ type: "codecUpgrade", codec: "pyrowave", bandwidthBps: 500_000_000 })
+  await vi.waitFor(() => expect(startCommands()).toHaveLength(4))
+  expect(startCommands().at(-1)?.codec).toBe("pyrowave")
   expect(f.failed).not.toHaveBeenCalled()
 })

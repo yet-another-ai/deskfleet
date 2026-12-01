@@ -23,7 +23,7 @@ export interface ViewerUiState {
 }
 
 export type ViewerCommand =
-  | { type: "start"; title: string; codec: VideoCodec; width: number; height: number; iceServers: { urls: string[]; username?: string; credential?: string }[]; relayOnly: boolean; control: boolean; pyrowaveEligible?: boolean }
+  | { type: "start"; title: string; codec: VideoCodec; width: number; height: number; iceServers: { urls: string[]; username?: string; credential?: string }[]; relayOnly: boolean; control: boolean; pyrowaveProbeDelayMs?: number }
   | { type: "answer"; sdp: string }
   | { type: "candidate"; candidate: IceCandidate }
   | { type: "ui"; state: ViewerUiState }
@@ -182,7 +182,7 @@ export function openNativeDesktopSession(
         },
         {
           preferredCodec,
-          allowPyroWaveProbe: !excluded.has("pyrowave") && Date.now() >= pyrowaveCooldownUntil,
+          pyrowaveCooldownUntil,
         })
       current = attempt
       void attempt.ready.then(() => {

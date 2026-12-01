@@ -81,7 +81,7 @@ pub(crate) async fn run_peer(
             height,
             #[cfg(target_os = "ios")]
             clipboard,
-            pyrowave_eligible,
+            pyrowave_probe_delay_ms,
         } = start
         else {
             return Err("expected viewer start command".into());
@@ -105,7 +105,7 @@ pub(crate) async fn run_peer(
             peer.create_data_channel("deskfleet-input".into()).await?;
             // Pre-negotiate the reserved LAN bandwidth probe channel only when
             // PyroWave auto-upgrade or active PyroWave health checks apply.
-            if pyrowave_eligible || codec == VideoCodec::PyroWave {
+            if pyrowave_probe_delay_ms.is_some() || codec == VideoCodec::PyroWave {
                 peer.create_lan_probe_channel().await?;
             }
             let offer = peer.create_offer().await?;
@@ -131,10 +131,11 @@ pub(crate) async fn run_peer(
                 }
                 result
             });
-            let lan_monitor = if pyrowave_eligible || codec == VideoCodec::PyroWave {
-                Some(tokio::spawn(monitor_pyrowave_lan(
+            let lan_monitor = if pyrowave_probe_delay_ms.is_some() || codec == VideoCodec::PyroWave {
+                Some(tokio::spawn(crate::pyrowave_lan::monitor(
                     Arc::clone(&peer),
                     codec,
+                    pyrowave_probe_delay_ms.unwrap_or_default(),
                     connected_rx,
                     video_ready_rx,
                     decode_stop.subscribe(),
@@ -458,155 +459,6 @@ impl ActiveDecoder {
         match self {
             Self::PyroWave(decoder) => decoder.stop(),
             Self::Platform(decoder) => Ok(decoder.stop()?),
-        }
-    }
-}
-
-/// Continuously enforce the strict "high-bandwidth intranet only" gate for PyroWave.
-///
-/// - On a standard codec peer with `pyrowaveEligible`: once connected and video
-///   is flowing, verify direct LAN (`host`↔`host` private IP, RTT ≤ 10 ms) and
-///   unmetered network, then run a short active bandwidth probe; upgrade to
-///   PyroWave if and only if measured throughput >= `pyrowave_min_bandwidth_bps()`.
-/// - On an active PyroWave peer: monitor direct LAN, metered status, and packet
-///   loss/jitter every second; downgrade immediately if the path leaves LAN or
-///   suffers sustained congestion below `pyrowave_downgrade_bandwidth_bps()`.
-async fn monitor_pyrowave_lan(
-    peer: Arc<Peer>,
-    codec: VideoCodec,
-    mut connected: watch::Receiver<bool>,
-    mut video_ready: watch::Receiver<bool>,
-    mut shutdown: watch::Receiver<bool>,
-) {
-    // Wait until the peer is connected.
-    while !*connected.borrow() {
-        tokio::select! {
-            biased;
-            _ = shutdown.changed() => return,
-            changed = connected.changed() => if changed.is_err() { return; },
-        }
-    }
-
-    if codec != VideoCodec::PyroWave {
-        // Wait for the first frame so probing never delays initial rendering.
-        while !*video_ready.borrow() {
-            tokio::select! {
-                biased;
-                _ = shutdown.changed() => return,
-                changed = video_ready.changed() => if changed.is_err() { return; },
-            }
-        }
-        tokio::select! {
-            biased;
-            _ = shutdown.changed() => return,
-            _ = tokio::time::sleep(Duration::from_millis(300)) => {}
-        }
-
-        let lan = peer.lan_path_status().await;
-        let metered = deskfleet_native::network_cost::is_network_metered().await;
-        if !lan.is_direct_lan || metered {
-            tracing::debug!(
-                is_direct_lan = lan.is_direct_lan,
-                metered,
-                ?lan.local_address,
-                ?lan.remote_address,
-                ?lan.rtt_ms,
-                "skipping PyroWave probe: path is not an unmetered direct intranet link"
-            );
-            return;
-        }
-
-        let min_bps = deskfleet_native::rtc::pyrowave_min_bandwidth_bps();
-        match peer.probe_lan_bandwidth().await {
-            Ok(Some(measured_bps)) => {
-                let still_lan = peer.lan_path_status().await.is_direct_lan
-                    && !deskfleet_native::network_cost::is_network_metered().await;
-                tracing::info!(
-                    measured_mbps = measured_bps as f64 / 1e6,
-                    threshold_mbps = min_bps as f64 / 1e6,
-                    still_lan,
-                    "completed LAN bandwidth probe for PyroWave"
-                );
-                if still_lan && measured_bps >= min_bps {
-                    let _ = protocol::emit(json!({
-                        "type": "codecUpgrade",
-                        "codec": "pyrowave",
-                        "bandwidthBps": measured_bps,
-                    }));
-                }
-            }
-            Ok(None) => {
-                tracing::debug!("LAN bandwidth probe declined or unavailable");
-            }
-            Err(error) => {
-                tracing::debug!(%error, "LAN bandwidth probe failed");
-            }
-        }
-        return;
-    }
-
-    // Active PyroWave session: enforce strict LAN + high-bandwidth invariant continuously.
-    tokio::select! {
-        biased;
-        _ = shutdown.changed() => return,
-        _ = tokio::time::sleep(Duration::from_millis(500)) => {}
-    }
-
-    let stats_rx = stream_stats::subscribe();
-    let downgrade_bps = deskfleet_native::rtc::pyrowave_downgrade_bandwidth_bps();
-    let mut tick = tokio::time::interval(Duration::from_secs(1));
-    tick.tick().await;
-    let mut warmup_secs = 0u32;
-    let mut degraded_streak = 0u32;
-
-    loop {
-        tokio::select! {
-            biased;
-            _ = shutdown.changed() => return,
-            _ = tick.tick() => {}
-        }
-        if !*connected.borrow() {
-            continue;
-        }
-        let lan = peer.lan_path_status().await;
-        let metered = deskfleet_native::network_cost::is_network_metered().await;
-        if !lan.is_direct_lan || metered {
-            let reason = if metered { "metered" } else { "not_lan" };
-            tracing::info!(
-                reason,
-                "downgrading from PyroWave: path is no longer direct LAN"
-            );
-            let _ = protocol::emit(json!({"type": "codecDowngrade", "reason": reason}));
-            return;
-        }
-
-        warmup_secs = warmup_secs.saturating_add(1);
-        if warmup_secs < 3 {
-            continue;
-        }
-        let stats = stats_rx.borrow().clone();
-        if stats.live && stats.fps >= 3.0 && (stats.packet_loss >= 0.05 || stats.jitter_ms >= 60.0)
-        {
-            degraded_streak += 1;
-        } else {
-            degraded_streak = 0;
-        }
-        if degraded_streak >= 3 {
-            let low_bw = match peer.probe_lan_bandwidth().await {
-                Ok(Some(bps)) => bps < downgrade_bps,
-                _ => stats.packet_loss >= 0.08,
-            };
-            if low_bw || stats.packet_loss >= 0.08 {
-                tracing::info!(
-                    packet_loss = stats.packet_loss,
-                    jitter_ms = stats.jitter_ms,
-                    "downgrading from PyroWave due to sustained LAN congestion"
-                );
-                let _ =
-                    protocol::emit(json!({"type": "codecDowngrade", "reason": "low_bandwidth"}));
-                return;
-            }
-            degraded_streak = 0;
         }
     }
 }
