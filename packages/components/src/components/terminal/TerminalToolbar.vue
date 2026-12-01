@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import SpringSurface from "../common/SpringSurface.ts"
 import { vSpring } from "../../directives/spring.ts"
-import { Check, Copy, Download, Keyboard, Search, X } from "@lucide/vue"
+import { Check, Copy, Download, Keyboard, Search, TextSelect, X } from "@lucide/vue"
 import { useMediaQuery, useTimeoutFn } from "@vueuse/core"
 import type { Terminal } from "@xterm/xterm"
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuTrigger } from "reka-ui"
@@ -11,7 +11,8 @@ import TerminalKeypad from "./TerminalKeypad.vue"
 import TerminalSearch from "./TerminalSearch.vue"
 import { useTerminalAddons } from "./useTerminalAddons.ts"
 
-const props = defineProps<{ terminal: Terminal; interactive: boolean }>()
+const props = defineProps<{ terminal: Terminal; interactive: boolean; textSelectOpen?: boolean }>()
+const emit = defineEmits<{ toggleTextSelect: [] }>()
 const { t } = useI18n()
 const search = useTemplateRef<InstanceType<typeof TerminalSearch>>("search")
 const keypad = useTemplateRef<InstanceType<typeof TerminalKeypad>>("keypad")
@@ -123,6 +124,16 @@ defineExpose({
       @mousedown.prevent
       @click="keypadOpen = !showKeypad; props.terminal.focus?.()"
     ><Keyboard :size="14" aria-hidden="true" /></button>
+    <button
+      type="button"
+      class="inline-flex h-6 w-7 shrink-0 items-center justify-center rounded ui-motion"
+      :class="textSelectOpen ? 'ui-nav-active' : 'hover:bg-ui-hover hover:text-ui-text'"
+      :aria-label="t('terminal.textSelectToggle')"
+      :title="t('terminal.textSelectToggle')"
+      :aria-pressed="Boolean(textSelectOpen)"
+      data-terminal-text-select-toggle
+      @click="emit('toggleTextSelect')"
+    ><TextSelect :size="14" aria-hidden="true" /></button>
     <button type="button" class="inline-flex h-6 w-7 shrink-0 items-center justify-center rounded ui-motion hover:bg-ui-hover hover:text-ui-text" :aria-label="t('terminal.searchLabel')" :title="t('terminal.searchShortcut')" @click="search?.open()"><Search :size="14" aria-hidden="true" /></button>
     <button type="button" class="inline-flex h-6 w-7 shrink-0 items-center justify-center rounded ui-motion hover:bg-ui-hover hover:text-ui-text disabled:opacity-40" :aria-label="t('terminal.copySelection')" :title="t('terminal.copySelection')" :disabled="!hasSelection || !isSupported" @click="copyText(terminal.getSelection())"><component :is="copied ? Check : Copy" :size="14" aria-hidden="true" /></button>
     <DropdownMenuRoot :open="menuOpen" :modal="false" @update:open="menuOpen = $event">

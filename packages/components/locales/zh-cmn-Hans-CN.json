@@ -1489,7 +1489,15 @@
     "keyHome": "行首 (Home)",
     "keyEnd": "行尾 (End)",
     "keyPgUp": "上一页 (PgUp)",
-    "keyPgDn": "下一页 (PgDn)"
+    "keyPgDn": "下一页 (PgDn)",
+    "paste": "粘贴",
+    "pasteFallbackPlaceholder": "在此粘贴以发送到终端…",
+    "textSelectToggle": "选择文本",
+    "textSelectMode": "终端文本选择",
+    "textSelectHint": "长按或拖选文本以复制",
+    "textSelectEmpty": "终端暂无输出。",
+    "copyAll": "复制选中或全部文本",
+    "closeTextSelect": "关闭文本选择"
   },
   "remoteControl": {
     "terminal": "终端",

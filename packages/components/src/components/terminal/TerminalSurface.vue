@@ -5,13 +5,14 @@ import { LigaturesAddon } from "@xterm/addon-ligatures"
 import { WebglAddon } from "@xterm/addon-webgl"
 import { Terminal } from "@xterm/xterm"
 import "@xterm/xterm/css/xterm.css"
-import { useResizeObserver } from "@vueuse/core"
+import { useMediaQuery, useResizeObserver, useTimeoutFn } from "@vueuse/core"
 import { storeToRefs } from "pinia"
-import { computed, onBeforeUnmount, onMounted, onUnmounted, useTemplateRef, watch } from "vue"
+import { computed, onBeforeUnmount, onMounted, onUnmounted, ref, useTemplateRef, watch } from "vue"
 import { DEFAULT_TERMINAL_FONT } from "@deskfleet/client/appearance"
 import type { TerminalColors } from "@deskfleet/client/terminal-theme"
 import { useAppearanceStore } from "../../stores/appearance.ts"
 import { terminalKey, terminalShortcut, unreliableKeyCode } from "./terminal-keys.ts"
+import TerminalTextOverlay from "./TerminalTextOverlay.vue"
 import TerminalToolbar from "./TerminalToolbar.vue"
 
 /** Sixel / iTerm2 inline images; size reports stay on for apps that query CSI t metrics. */
@@ -48,9 +49,51 @@ const emit = defineEmits<{
 const container = useTemplateRef<HTMLDivElement>("container")
 const toolbar = useTemplateRef<InstanceType<typeof TerminalToolbar>>("toolbar")
 const { terminalFont, terminalLigatures, terminalTheme } = storeToRefs(useAppearanceStore())
+
 const fontFamily = computed(() => props.fontFamily === undefined ? terminalFont.value : props.fontFamily.trim() || DEFAULT_TERMINAL_FONT)
 const ligatures = computed(() => props.ligatures ?? terminalLigatures.value)
 const theme = computed(() => props.theme ?? terminalTheme.value)
+const xtermTheme = computed(() => ({
+  ...theme.value,
+  overviewRulerBorder: /^#[\da-f]{6}$/i.test(theme.value.foreground) ? `${theme.value.foreground}1c` : "rgba(128, 128, 128, 0.18)",
+}))
+const coarsePointer = useMediaQuery("(pointer: coarse)")
+const textSelectOpen = ref(false)
+const activeTouchPointers = new Set<number>()
+let longPressOrigin: { id: number; x: number; y: number } | null = null
+const { start: startLongPress, stop: stopLongPress } = useTimeoutFn(() => {
+  longPressOrigin = null
+  if (props.tools && !textSelectOpen.value) openTextSelect()
+}, 450, { immediate: false })
+
+function cancelLongPress(event?: PointerEvent): void {
+  if (event?.pointerType === "touch") activeTouchPointers.delete(event.pointerId)
+  if (!event || longPressOrigin?.id === event.pointerId) { longPressOrigin = null; stopLongPress() }
+}
+function onSurfacePointerDown(event: PointerEvent): void {
+  if (!props.tools || textSelectOpen.value || event.pointerType !== "touch") return
+  activeTouchPointers.add(event.pointerId)
+  if (activeTouchPointers.size > 1) { longPressOrigin = null; stopLongPress(); return }
+  longPressOrigin = { id: event.pointerId, x: event.clientX, y: event.clientY }
+  startLongPress()
+}
+function onSurfacePointerMove(event: PointerEvent): void {
+  if (longPressOrigin?.id === event.pointerId && Math.hypot(event.clientX - longPressOrigin.x, event.clientY - longPressOrigin.y) > 10) {
+    longPressOrigin = null
+    stopLongPress()
+  }
+}
+function openTextSelect(): void {
+  cancelLongPress()
+  if (document.activeElement instanceof HTMLElement && container.value?.contains(document.activeElement)) document.activeElement.blur()
+  textSelectOpen.value = true
+}
+function closeTextSelect(): void {
+  window.getSelection()?.removeAllRanges()
+  textSelectOpen.value = false
+  if (props.interactive && !coarsePointer.value) focus()
+}
+
 const fit = new FitAddon()
 const terminal = new Terminal({
   // The official ligatures addon uses the character-joiner API.
@@ -62,7 +105,7 @@ const terminal = new Terminal({
   fontSize: 13,
   scrollback: props.scrollback ?? 5_000,
   overviewRuler: { width: props.tools ? 8 : 0 },
-  theme: theme.value,
+  theme: xtermTheme.value,
 })
 const CURSOR_SEQUENCES: Record<string, { alt: string; meta: string } | undefined> = {
   ArrowLeft: { alt: "\x1bb", meta: "\x01" },
@@ -194,8 +237,8 @@ const input = terminal.onData((data) => {
 const resize = terminal.onResize((size) => emit("resize", size))
 const title = terminal.onTitleChange((value) => emit("title", value))
 function focus(): void {
-  // Finishing a replay must not redirect an in-progress search into shell input.
-  if (!toolbar.value?.searchOpen) terminal.focus()
+  // Finishing a replay must not redirect an in-progress search or text selection into shell input.
+  if (!toolbar.value?.searchOpen && !textSelectOpen.value) terminal.focus()
 }
 watch(() => props.interactive, (interactive) => {
   terminal.options.disableStdin = !interactive
@@ -214,7 +257,7 @@ watch(fontFamily, (fontFamily) => {
   if (container.value) fit.fit()
 })
 watch(ligatures, updateLigatures)
-watch(theme, value => { terminal.options.theme = value })
+watch(xtermTheme, value => { terminal.options.theme = value })
 
 onMounted(() => {
   terminal.open(container.value!)
@@ -229,6 +272,8 @@ onMounted(() => {
 })
 useResizeObserver(container, () => fit.fit())
 onBeforeUnmount(() => {
+  stopLongPress()
+  activeTouchPointers.clear()
   // TerminalWorkspace remounts this surface on tab switches; release GPU and image caches before GC.
   releaseImageAddon()
   // Deregister joiners while the renderer is alive; xterm disposes its core before addons.
@@ -245,17 +290,44 @@ onUnmounted(() => terminal.dispose())
 defineExpose({
   terminal,
   write: (data: Uint8Array, callback?: () => void) => terminal.write(data, callback),
-  reset: () => { terminal.reset(); toolbar.value?.reset() },
+  reset: () => {
+    stopLongPress()
+    longPressOrigin = null
+    activeTouchPointers.clear()
+    textSelectOpen.value = false
+    terminal.reset()
+    toolbar.value?.reset()
+  },
   focus,
 })
 </script>
 
 <template>
-  <div data-terminal-surface class="relative flex h-full min-h-0 w-full flex-col" :style="{ backgroundColor: theme.background, color: theme.foreground }">
+  <div data-terminal-surface class="relative flex h-full min-h-0 w-full flex-col overflow-clip" :style="{ backgroundColor: theme.background, color: theme.foreground }">
     <!-- FitAddon measures this inner host; keep the padding on its wrapper. -->
-    <div class="min-h-0 flex-1 p-3">
+    <div
+      class="relative min-h-0 flex-1 overflow-clip p-3"
+      @pointerdown="onSurfacePointerDown"
+      @pointermove="onSurfacePointerMove"
+      @pointerup="cancelLongPress"
+      @pointercancel="cancelLongPress"
+    >
       <div ref="container" data-terminal-container class="h-full min-h-0 w-full" />
+      <TerminalTextOverlay
+        v-if="tools && textSelectOpen"
+        :terminal="terminal"
+        :font-family="fontFamily"
+        :theme="theme"
+        @close="closeTextSelect"
+      />
     </div>
-    <TerminalToolbar v-if="tools" ref="toolbar" :terminal="terminal" :interactive="interactive ?? false" />
+    <TerminalToolbar
+      v-if="tools"
+      ref="toolbar"
+      :terminal="terminal"
+      :interactive="interactive ?? false"
+      :text-select-open="textSelectOpen"
+      @toggle-text-select="textSelectOpen ? closeTextSelect() : openTextSelect()"
+    />
   </div>
 </template>

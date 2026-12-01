@@ -3,6 +3,7 @@ import { resolveTerminalTheme } from "@deskfleet/client/terminal-theme"
 import { createPinia, disposePinia, setActivePinia } from "pinia"
 import { defineComponent, nextTick, ref } from "vue"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
+import { i18n } from "../../i18n/index.ts"
 import { APPEARANCE_STORAGE_KEY, useAppearanceStore } from "../../stores/appearance.ts"
 
 let pinia: ReturnType<typeof createPinia>
@@ -49,6 +50,7 @@ class FakeTerminal {
   options: Record<string, unknown>
   cols = 100
   rows = 30
+  buffer = { active: { length: 1, viewportY: 0, baseY: 0, getLine: () => ({ isWrapped: false, translateToString: () => "terminal line" }) } }
   modes = { applicationCursorKeysMode: false }
   selection = ""
   hasSelection = vi.fn(() => Boolean(this.selection))
@@ -275,17 +277,21 @@ test("applies the terminal font fallback list to existing terminals and refits t
   wrapper.unmount()
 })
 
+function withRulerBorder(colors: ReturnType<typeof resolveTerminalTheme>) {
+  return { ...colors, overviewRulerBorder: `${colors.foreground}1c` }
+}
+
 test("updates saved terminal colors without recreating the terminal or clearing its output", async () => {
   const appearance = useAppearanceStore()
   const wrapper = mount(TerminalSurface, { props: { banner: "existing output" } })
   const terminal = terminals.at(-1)!
   const count = terminals.length
   const written = terminal.write.mock.calls.slice()
-  expect(terminal.options.theme).toEqual(resolveTerminalTheme("deskfleet", {}))
+  expect(terminal.options.theme).toEqual(withRulerBorder(resolveTerminalTheme("deskfleet", {})))
 
   appearance.settings.terminalTheme = "solarized-light"
   await nextTick()
-  expect(terminal.options.theme).toEqual(resolveTerminalTheme("solarized-light", {}))
+  expect(terminal.options.theme).toEqual(withRulerBorder(resolveTerminalTheme("solarized-light", {})))
   expect((wrapper.element as HTMLElement).style.backgroundColor).toBe("#fdf6e3")
 
   appearance.settings.terminalColors = { background: "#112233", red: "#ee5533" }
@@ -304,14 +310,14 @@ test("preview colors override saved preferences and update in place", async () =
   const theme = resolveTerminalTheme("nord", { cursor: "#123456" })
   const wrapper = mount(TerminalSurface, { props: { theme } })
   const terminal = terminals.at(-1)!
-  expect(terminal.options.theme).toEqual(theme)
+  expect(terminal.options.theme).toEqual(withRulerBorder(theme))
   appearance.settings.terminalTheme = "dracula"
   await nextTick()
-  expect(terminal.options.theme).toEqual(theme)
+  expect(terminal.options.theme).toEqual(withRulerBorder(theme))
   await wrapper.setProps({ theme: resolveTerminalTheme("one-dark", {}) })
-  expect(terminal.options.theme).toEqual(resolveTerminalTheme("one-dark", {}))
+  expect(terminal.options.theme).toEqual(withRulerBorder(resolveTerminalTheme("one-dark", {})))
   await wrapper.setProps({ theme: undefined })
-  expect(terminal.options.theme).toEqual(resolveTerminalTheme("dracula", {}))
+  expect(terminal.options.theme).toEqual(withRulerBorder(resolveTerminalTheme("dracula", {})))
   expect(terminal.open).toHaveBeenCalledOnce()
   wrapper.unmount()
 })
@@ -482,4 +488,101 @@ test.each([
     "\x1b!", "\x00", "\x1b[1;5B", "\x1bOD", "\x1a", "\x03", "@",
   ])
   wrapper.unmount()
+})
+
+test("opens the plain-text selection overlay on touch long-press, cancels on drag, and restores focus on close", async () => {
+  vi.useFakeTimers()
+  try {
+    const wrapper = mount(TerminalSurface, {
+      props: { tools: true, interactive: true },
+      global: {
+        plugins: [i18n],
+        stubs: { TerminalToolbar: defineComponent({
+          props: { textSelectOpen: Boolean },
+          emits: ["toggleTextSelect"],
+          setup(_props, { expose }) { expose({ openSearch: vi.fn(), reset: vi.fn(), searchOpen: ref(false) }); return () => null },
+        }) },
+      },
+    })
+    const terminal = terminals.at(-1)!
+    const host = wrapper.get("[data-terminal-container]").element.parentElement!
+
+    // Mouse press or touch drag should not trigger the selection overlay.
+    host.dispatchEvent(new PointerEvent("pointerdown", { pointerType: "mouse", pointerId: 1, clientX: 20, clientY: 20 }))
+    vi.advanceTimersByTime(500)
+    await nextTick()
+    expect(wrapper.find("[data-terminal-text-overlay]").exists()).toBe(false)
+
+    host.dispatchEvent(new PointerEvent("pointerdown", { pointerType: "touch", pointerId: 2, clientX: 20, clientY: 20 }))
+    host.dispatchEvent(new PointerEvent("pointermove", { pointerType: "touch", pointerId: 2, clientX: 40, clientY: 20 }))
+    vi.advanceTimersByTime(500)
+    await nextTick()
+    expect(wrapper.find("[data-terminal-text-overlay]").exists()).toBe(false)
+    host.dispatchEvent(new PointerEvent("pointerup", { pointerType: "touch", pointerId: 2 }))
+
+    // Stationary touch long-press opens the overlay and suppresses terminal refocus while open.
+    host.dispatchEvent(new PointerEvent("pointerdown", { pointerType: "touch", pointerId: 3, clientX: 20, clientY: 20 }))
+    vi.advanceTimersByTime(450)
+    await nextTick()
+    expect(wrapper.find("[data-terminal-text-overlay]").exists()).toBe(true)
+    expect(wrapper.get("[data-terminal-overlay-text]").text()).toBe("terminal line")
+
+    terminal.focus.mockClear()
+    wrapper.vm.focus()
+    expect(terminal.focus).not.toHaveBeenCalled()
+
+    await wrapper.get("[data-terminal-overlay-close]").trigger("click")
+    await nextTick()
+    expect(wrapper.find("[data-terminal-text-overlay]").exists()).toBe(false)
+    expect(terminal.focus).toHaveBeenCalledOnce()
+
+    wrapper.unmount()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test("skips refocusing the terminal when closing the selection overlay on coarse-pointer touch devices", async () => {
+  vi.useFakeTimers()
+  const matchMedia = vi.spyOn(window, "matchMedia").mockImplementation((query: string) => ({
+    matches: query === "(pointer: coarse)",
+    media: query,
+    onchange: null,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  }) as unknown as MediaQueryList)
+  try {
+    const wrapper = mount(TerminalSurface, {
+      props: { tools: true, interactive: true },
+      global: {
+        plugins: [i18n],
+        stubs: { TerminalToolbar: defineComponent({
+          props: { textSelectOpen: Boolean },
+          emits: ["toggleTextSelect"],
+          setup(_props, { expose }) { expose({ openSearch: vi.fn(), reset: vi.fn(), searchOpen: ref(false) }); return () => null },
+        }) },
+      },
+    })
+    const terminal = terminals.at(-1)!
+    const host = wrapper.get("[data-terminal-container]").element.parentElement!
+
+    host.dispatchEvent(new PointerEvent("pointerdown", { pointerType: "touch", pointerId: 1, clientX: 20, clientY: 20 }))
+    vi.advanceTimersByTime(450)
+    await nextTick()
+    expect(wrapper.find("[data-terminal-text-overlay]").exists()).toBe(true)
+
+    terminal.focus.mockClear()
+    await wrapper.get("[data-terminal-overlay-close]").trigger("click")
+    await nextTick()
+    expect(wrapper.find("[data-terminal-text-overlay]").exists()).toBe(false)
+    expect(terminal.focus).not.toHaveBeenCalled()
+
+    wrapper.unmount()
+  } finally {
+    matchMedia.mockRestore()
+    vi.useRealTimers()
+  }
 })
