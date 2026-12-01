@@ -13,6 +13,7 @@ pub struct Model {
     pub status: String,
     pub created_at: i64,
     pub actor_user_id: Option<String>,
+    pub trial_days: i32,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

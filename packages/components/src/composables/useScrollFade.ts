@@ -1,7 +1,7 @@
 import { useEventListener, useMutationObserver, useResizeObserver } from "@vueuse/core"
 import { computed, ref, toValue, watch, type CSSProperties, type MaybeRefOrGetter } from "vue"
 
-export type ScrollFadeMode = boolean | "y" | "x" | "both" | "top"
+export type ScrollFadeMode = boolean | "y" | "x" | "both" | "top" | "bottom"
 export type ScrollFadeSize = "sm" | "md"
 
 export interface UseScrollFadeOptions {
@@ -32,7 +32,7 @@ export function useScrollFade(
     }
 
     const enableTop = mode === true || mode === "y" || mode === "both" || mode === "top"
-    const enableBottom = mode === true || mode === "y" || mode === "both"
+    const enableBottom = mode === true || mode === "y" || mode === "both" || mode === "bottom"
     const enableX = mode === "x" || mode === "both"
 
     const overflowY = el.scrollHeight - el.clientHeight > EPSILON

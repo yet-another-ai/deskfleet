@@ -1,4 +1,4 @@
-use super::{BillingAnalyticsEvent, BillingProfile, Plan, analytics, profile};
+use super::{BillingAnalyticsEvent, BillingProfile, MAX_TRIAL_DAYS, Plan, analytics, profile};
 use crate::entities::{
     cp_billing_profiles as profiles, cp_checkout_attempts as checkouts,
     cp_payment_events as payments, cp_teams as teams,
@@ -20,6 +20,7 @@ pub struct CheckoutAttempt {
     pub status: String,
     pub created_at: i64,
     pub actor_user_id: Option<String>,
+    pub trial_days: i32,
 }
 #[derive(Clone, Debug)]
 pub struct PaymentEvent {
@@ -35,6 +36,8 @@ pub struct SubscriptionProjection {
     pub status: String,
     pub paid_plan: Option<String>,
     pub paid_through: Option<i64>,
+    pub trial_end: Option<i64>,
+    pub trial_used_at: Option<i64>,
     pub period_anchor: i64,
     pub cancel_at_period_end: bool,
 }
@@ -49,6 +52,7 @@ fn checkout(row: sea_orm::QueryResult) -> Result<CheckoutAttempt> {
         status: row.try_get("", "status")?,
         created_at: row.try_get("", "created_at")?,
         actor_user_id: row.try_get("", "actor_user_id")?,
+        trial_days: row.try_get("", "trial_days")?,
     })
 }
 fn parse_interval(interval: &str) -> Result<&str> {
@@ -259,6 +263,36 @@ impl ControlStore {
         )
         .await?;
         let now = now_ms();
+        let adopts_anchor = {
+            let mut cond = Cond::any()
+                .add(Expr::col(profiles::Column::SubscriptionId).is_null())
+                .add(
+                    Expr::col(profiles::Column::SubscriptionId)
+                        .ne(projection.subscription_id.clone()),
+                );
+            // When a trialing subscription settles its first non-trial paid period,
+            // align the monthly usage anchor to Stripe's post-trial billing cycle
+            // so the first paid month begins with a full allowance.
+            if projection.paid_plan.is_some() && projection.trial_end.is_none() {
+                cond = cond.add(Expr::col(profiles::Column::TrialEnd).is_not_null());
+            }
+            cond
+        };
+        let trial_end_expr: Expr = if projection.paid_plan.is_some() {
+            Expr::val(projection.trial_end)
+        } else {
+            Expr::case(
+                Cond::any()
+                    .add(Expr::col(profiles::Column::SubscriptionId).is_null())
+                    .add(
+                        Expr::col(profiles::Column::SubscriptionId)
+                            .ne(projection.subscription_id.clone()),
+                    ),
+                projection.trial_end,
+            )
+            .finally(Expr::col(profiles::Column::TrialEnd))
+            .into()
+        };
         let changed = tx
             .execute(
                 Query::update()
@@ -288,16 +322,16 @@ impl ControlStore {
                     )
                     .value(
                         profiles::Column::PeriodAnchor,
-                        Expr::case(
-                            Cond::any()
-                                .add(Expr::col(profiles::Column::SubscriptionId).is_null())
-                                .add(
-                                    Expr::col(profiles::Column::SubscriptionId)
-                                        .ne(projection.subscription_id.clone()),
-                                ),
-                            projection.period_anchor,
-                        )
-                        .finally(Expr::col(profiles::Column::PeriodAnchor)),
+                        Expr::case(adopts_anchor, projection.period_anchor)
+                            .finally(Expr::col(profiles::Column::PeriodAnchor)),
+                    )
+                    .value(profiles::Column::TrialEnd, trial_end_expr)
+                    .value(
+                        profiles::Column::TrialUsedAt,
+                        Func::coalesce([
+                            Expr::col(profiles::Column::TrialUsedAt),
+                            Expr::val(projection.trial_used_at),
+                        ]),
                     )
                     .value(
                         profiles::Column::CancelAtPeriodEnd,
@@ -354,6 +388,7 @@ impl ControlStore {
             .map(checkout)
             .transpose()
     }
+    #[allow(clippy::too_many_arguments)]
     pub async fn create_checkout_attempt(
         &self,
         team_id: &str,
@@ -362,9 +397,15 @@ impl ControlStore {
         plan: &str,
         interval: &str,
         actor_user_id: &str,
+        trial_days: i32,
     ) -> Result<CheckoutAttempt> {
         Plan::paid(plan)?;
         let interval = parse_interval(interval)?;
+        if !(0..=MAX_TRIAL_DAYS).contains(&trial_days) {
+            return Err(Error::Invalid(
+                "trialDays must be a whole number between 0 and 730",
+            ));
+        }
         uuid::Uuid::parse_str(request_id)
             .map_err(|_| Error::Invalid("requestId must be a UUID"))?;
         let team = resource_id(team_id)?;
@@ -383,6 +424,7 @@ impl ControlStore {
                         checkouts::Column::Status,
                         checkouts::Column::CreatedAt,
                         checkouts::Column::ActorUserId,
+                        checkouts::Column::TrialDays,
                     ])
                     .values_panic([
                         request_id.into(),
@@ -392,6 +434,7 @@ impl ControlStore {
                         "pending".into(),
                         now_ms().into(),
                         actor_user_id.into(),
+                        trial_days.into(),
                     ])
                     .returning_all(),
             )

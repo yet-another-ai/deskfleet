@@ -26,6 +26,21 @@ const meta = {
 export default meta
 type Story = StoryObj<typeof meta>
 export const Owner: Story = {}
+export const TrialEligible: Story = { args: { billing: { ...freeBilling, trialDays: 7, trialEligible: true } } }
+export const Trialing: Story = { args: { billing: {
+  ...freeBilling, plan: "go",
+  limits: quotaFixture.go,
+  trialDays: 7,
+  trialEligible: false,
+  subscription: { plan: "go", status: "trialing", paidThrough: "2026-12-07T00:00:00Z", cancelAtPeriodEnd: false },
+} } }
+export const TrialCanceled: Story = { args: { billing: {
+  ...freeBilling, plan: "pro",
+  limits: quotaFixture.pro,
+  trialDays: 7,
+  trialEligible: false,
+  subscription: { plan: "pro", status: "trialing", paidThrough: "2026-12-07T00:00:00Z", cancelAtPeriodEnd: true },
+} } }
 export const Member: Story = { args: { billing: { ...freeBilling, canManageBilling: false } } }
 export const Subscribed: Story = { args: { billing: {
   ...freeBilling, plan: "go",

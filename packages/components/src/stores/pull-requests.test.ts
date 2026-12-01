@@ -1,4 +1,5 @@
 import { configureClient, getClient } from "@deskfleet/client/platform"
+import { CentralRequestError, requestDiagnostics } from "@deskfleet/client/request-diagnostics"
 import type { CatalogSnapshot } from "@deskfleet/client/catalog"
 import type { GithubAppSettings, GithubPullRequest, GithubPullRequestQuery } from "@deskfleet/client/central"
 import { useEventBus } from "@vueuse/core"
@@ -159,4 +160,66 @@ test("branch removal and unavailable upstream results leave no indicator", async
   githubPullRequest.mockRejectedValue(new Error("GitHub access unavailable"))
   fleet.catalog = catalog("other"); await flushPromises()
   expect(store.forSession("m1", "30")).toEqual([])
+})
+
+test("backs off failing branches across interval and focus refreshes and resets after recovery", async () => {
+  const { store, githubPullRequest } = await setup()
+  vi.useFakeTimers()
+  githubPullRequest.mockRejectedValue(new Error("GitHub unavailable"))
+  store.observe("m1", "30"); await flushPromises()
+  expect(githubPullRequest).toHaveBeenCalledTimes(1)
+
+  // First failure backs off for 2 minutes; focus, visibility, and 1-minute tick do not retry early.
+  window.dispatchEvent(new Event("blur")); window.dispatchEvent(new Event("focus")); await flushPromises()
+  visible("hidden"); visible("visible"); await flushPromises()
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(githubPullRequest).toHaveBeenCalledTimes(1)
+
+  // At 2 minutes the retry fires; a second failure backs off for 4 minutes.
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(githubPullRequest).toHaveBeenCalledTimes(2)
+  await vi.advanceTimersByTimeAsync(180_000)
+  expect(githubPullRequest).toHaveBeenCalledTimes(2)
+
+  // At 4 minutes after the second failure, a successful retry clears the backoff and resumes 60s polling.
+  githubPullRequest.mockResolvedValue({ pullRequest })
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(githubPullRequest).toHaveBeenCalledTimes(3)
+  expect(store.forSession("m1", "30")[0]?.number).toBe(78)
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(githubPullRequest).toHaveBeenCalledTimes(4)
+})
+
+test("applies a longer per-branch cooldown for HTTP 403 and clears it on GitHub settings changes", async () => {
+  const { store, fleet, fake, githubPullRequest } = await setup()
+  vi.useFakeTimers()
+  fleet.catalog = {
+    ...catalogFixture(),
+    githubBranches: [
+      { sessionId: "30", repositories: [{ repository: "acme/private", headRepository: "acme/private", branch: "locked" }] },
+      { sessionId: "31", repositories: [{ repository: "acme/public", headRepository: "acme/public", branch: "healthy" }] },
+    ],
+  }
+  const forbidden = new CentralRequestError("GitHub denied access", requestDiagnostics(undefined, {
+    method: "GET", path: "/api/integrations/github/pull-request", elapsedMs: 12, kind: "http", phase: "response_body", status: 403,
+  }))
+  githubPullRequest.mockImplementation(async query => {
+    if (query.branch === "locked") throw forbidden
+    return { pullRequest }
+  })
+  store.observe("m1", "30"); store.observe("m1", "31"); await flushPromises()
+  const lockedCalls = () => githubPullRequest.mock.calls.filter(([query]) => query.branch === "locked").length
+  const healthyCalls = () => githubPullRequest.mock.calls.filter(([query]) => query.branch === "healthy").length
+  expect(lockedCalls()).toBe(1)
+  expect(healthyCalls()).toBe(1)
+
+  // After 10 minutes the 403 branch stays in its 15-minute cooldown while the healthy branch keeps polling.
+  await vi.advanceTimersByTimeAsync(10 * 60_000)
+  expect(lockedCalls()).toBe(1)
+  expect(healthyCalls()).toBe(11)
+
+  // Re-authorizing or updating GitHub settings clears the cooldown immediately.
+  useEventBus(githubSettingsChanged).emit({ central: fake.central, settings })
+  await flushPromises()
+  expect(lockedCalls()).toBe(2)
 })

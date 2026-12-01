@@ -67,7 +67,7 @@ impl CapturePipeline {
             },
         )?;
         let generation = capture.desktop_generation();
-        let bitrate = BitrateController::new(config.bitrate_ceiling());
+        let bitrate = BitrateController::for_codec(codec, config.bitrate_ceiling());
         Ok(Self {
             encoder: None,
             retained: RetainedVideoFrame::new(),

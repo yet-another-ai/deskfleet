@@ -37,7 +37,28 @@ The H.265 RTP payloader is carried over from the old project to support mixed
 three- and four-byte Annex B start codes. The sample track uses the negotiated
 payload type and validates the encoded codec profile with the new sender API.
 Video uses H.264 constrained baseline, H.265 Main, or AV1 Main, selected before
-negotiation. H.264/H.265 input is Annex B; AV1 is an OBU stream. Encoders select
+negotiation. Native viewers additionally support PyroWave (`video/PYROWAVE`),
+bound statically from a minimal vendored subset of `Themaister/pyrowave` via
+`pyrowave-sys` and `pyrowave` (Vulkan compute on Windows, Linux, and Android;
+Apple7+ Metal on macOS and iOS, with Metal texture readback implemented in pure
+Rust via `objc2-metal`). PyroWave is enabled **if and only if** the
+session is running on an unmetered, direct `host` ↔ `host` intranet path (private
+RFC 1918, ULA, same-`/64` IPv6 LAN, link-local, or loopback addresses with
+RTT ≤ 10 ms; excluding public WAN IPs, CGNAT `100.64.0.0/10`, and relays), both
+endpoints independently verify that their local ICE address belongs to a real
+physical Ethernet/Wi-Fi NIC (or loopback) rather than an overlay VPN or virtual
+TUN/TAP/ZeroTier/Tailscale/WireGuard adapter and has link speed ≥ 200 Mbps when
+reported, and a short native LAN bandwidth probe over the reserved
+`deskfleet-bw-probe` DataChannel confirms at least 200 Mbps (configurable via
+`DESKFLEET_PYROWAVE_MIN_BANDWIDTH_BPS`). Sessions always start on the best
+standard codec (AV1 → HEVC → H.264) and upgrade automatically once LAN
+eligibility and bandwidth are verified; if the active path leaves LAN, becomes
+metered, or experiences sustained congestion below 120 Mbps
+(`DESKFLEET_PYROWAVE_DOWNGRADE_BANDWIDTH_BPS`), DeskFleet automatically
+downgrades back to the standard codec with a 30-second anti-flap cooldown.
+Browser viewers and preview thumbnails never select PyroWave.
+H.264/H.265 input is Annex B; AV1 is an OBU stream; PyroWave carries its own
+intra-only packetized wavelet blocks inside a 6-byte self-describing RTP header. Encoders select
 levels automatically. Resolution and frame-rate adaptation to the remote
 decoder's level are not implemented; callers must choose settings the receiving
 device can decode. Sending video peers enable webrtc-rs send-side congestion
@@ -464,6 +485,44 @@ through `com.genymobile.scrcpy.Server` in UID 2000 instead of Wayland or X11
 (`DESKFLEET_ANDROID_SERIAL` or `ANDROID_SERIAL`), or uses
 `DESKFLEET_ANDROID_SHELL` (e.g. `rish -c` or `su -c`) over an abstract Unix
 socket; `DESKFLEET_ANDROID_SCRCPY_VERSION` overrides the server version string.
+
+### External TCP screen bridge
+
+On Linux, macOS, and Windows, a TCP screen and input bridge can be enabled via
+environment variables (`DESKFLEET_SCREEN_BRIDGE_ADDR`, optional
+`DESKFLEET_SCREEN_BRIDGE_TOKEN`, and optional `DESKFLEET_SCREEN_BRIDGE_SCOPE`).
+Each bridge self-describes its `scope` over `INFO`:
+
+- `scope: "self"` (default) represents the machine running the daemon (for
+  example, a mobile host VM). When active, it serves display/codec discovery,
+  Annex-B video streaming, input injection, and plain-text clipboard sync
+  instead of local OS capture, bypasses local OS capture/accessibility prompts,
+  and reports `audio: false` (`linuxDesktopBackend` stays `null`;
+  `DESKFLEET_ANDROID_SCRCPY_SERVER` takes precedence on Linux when both are
+  set).
+- `scope: "external"` declares that the signal belongs to an external target
+  device rather than the daemon host itself (for example, an HDMI + USB HID KVM
+  input). It never replaces the host's local `self` desktop.
+
+Each TCP connection authenticates with `AUTH <token>\n` → `OK\n`, then sends
+one mode command:
+
+- `INFO\n` → one JSON line `{available, scope?, control, name?, width?,
+  height?, fps?, codecs, displays?}` where `codecs` accepts `"h264"`, `"h265"`,
+  and `"av1"`. Multi-display hosts supply `displays: [{id, name?, width,
+  height, fps}]`; single-display hosts may omit `displays` and supply top-level
+  `width`, `height`, `fps`, and optional `name` for `id = 0`.
+- `VIDEO <codec> <fps> <bitrate_bps> <max_width> <max_height> [display_id]\n`
+  (`display_id` omitted when `0`) → `OK ...\n`, followed by 14-byte big-endian
+  frames (`kind: u8`, `flags: u8`, `pts_ns: u64`, `len: u32` ≤ 16 MiB,
+  `payload`) where `kind = 0` is keepalive and `kind = 1` is Annex-B video
+  (`flags & 1` marks keyframes). The daemon sends `[1]` for keyframe requests
+  and `[2, bitrate_bps: u32 BE]` for adaptive bitrate updates.
+- `INPUT [display_id]\n` (`display_id` omitted when `0`) → `OK\n`, followed by
+  newline-delimited JSON in both directions: daemon-to-host `move` (`x`, `y`
+  normalized `[0, 1]`), `btn` (`b`, `p`), `wheel` (`dx`, `dy`), `key` (`c` DOM
+  `KeyboardEvent.code`, `p`, `r`), and `clip` (`s`); host-to-daemon `clip`
+  (`s`).
 
 ### Permission status and stream lifecycle
 
@@ -1101,8 +1160,14 @@ positions. Buttons follow DOM numbering (left, middle, right, back, forward).
 `wheel` carries CSS pixel deltas (positive right/down), and `key` carries physical
 `KeyboardEvent.code`, pressed state, and repeat. The remote keyboard layout
 determines characters. Physical keys that the target cannot map are ignored without
-releasing held input or disconnecting the stream. Malformed messages and OS injection
-failures still fail the connection. `clipboard` carries plain-text UTF-8 payloads
+releasing held input or disconnecting the stream. Rejected input operations,
+including unsupported actions, native validation errors, and OS injection failures,
+return an `inputError` reply. Both viewers display the error without stopping
+video or closing the controller; later events use the same ordered channel.
+The native controller attempts held-input cleanup after failed injection, and
+the Windows helper continues serving subsequent input requests. Invalid channel
+framing, expired or revoked grants, and WebRTC transport failures still close the peer.
+`clipboard` carries plain-text UTF-8 payloads
 from 1 through 32,768 bytes (`MAX_CLIPBOARD_BYTES`) in both directions on
 `deskfleet-input` while control is active, deduplicating echoes so remote writes
 do not loop back. Both the embedded browser viewer and the native GPUI desktop
@@ -1118,7 +1183,8 @@ automatic sharing while input is enabled. Target clipboard integration uses Win3
 `CF_UNICODETEXT` on the bound input desktop (including across the Windows
 desktop service worker pipe on `RefreshInput`), macOS `NSPasteboard`, Wayland
 `org.freedesktop.portal.Clipboard`, X11 `CLIPBOARD` selection ownership and
-`XFIXES` notifications, and Android `scrcpy-server` control/device messages.
+`XFIXES` notifications, Android `scrcpy-server` control/device messages, and
+external TCP screen bridge `clip` messages.
 Mobile system keyboards commit text after IME composition through ordered
 `clipboard` and paste-key events (Command+V on macOS targets, Control+V elsewhere).
 The **Terminal paste** option uses Control+Shift+V for terminal applications on

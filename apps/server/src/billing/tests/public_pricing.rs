@@ -66,6 +66,7 @@ async fn public_catalog_reflects_deployment_and_shares_the_paid_prices() {
             assert_eq!(plans, ["free", "go", "pro", "enterprise"]);
             assert_eq!(catalog["enterpriseContactEmail"], "sales@example.test");
             assert_eq!(catalog["paymentsAvailable"], true);
+            assert_eq!(catalog["trialDays"], 7);
             assert_eq!(
                 catalog["prices"],
                 json!([
@@ -82,7 +83,7 @@ async fn public_catalog_reflects_deployment_and_shares_the_paid_prices() {
             assert_eq!(
                 catalog,
                 json!({
-                    "planCatalog": [], "prices": [], "paymentsAvailable":false,"enterpriseContactEmail":null
+                    "planCatalog": [], "prices": [], "paymentsAvailable":false,"trialDays":0,"enterpriseContactEmail":null
                 })
             );
             assert!(provider_state.lock().unwrap().price_reads.is_empty());

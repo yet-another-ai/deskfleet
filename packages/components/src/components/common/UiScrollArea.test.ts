@@ -58,5 +58,11 @@ test("exposes viewport element, toggles focusability, and updates edge fade mask
   expect(mask.style.getPropertyValue("--ui-scroll-fade-top")).toBe("16px")
   expect(mask.style.getPropertyValue("--ui-scroll-fade-bottom")).toBe("0px")
 
+  await view.setProps({ fade: "bottom", fadeSize: "md" })
+  viewport.scrollTop = 120
+  await view.get("[data-test-viewport]").trigger("scroll")
+  expect(mask.style.getPropertyValue("--ui-scroll-fade-top")).toBe("0px")
+  expect(mask.style.getPropertyValue("--ui-scroll-fade-bottom")).toBe("24px")
+
   view.unmount()
 })

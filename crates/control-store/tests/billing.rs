@@ -322,6 +322,8 @@ async fn paid_deadlines_override_and_turn_usage_preserve_independent_state() {
         status: "active".into(),
         paid_plan: Some("go".into()),
         paid_through: Some(now + 86_400_000),
+        trial_end: None,
+        trial_used_at: None,
         period_anchor: now - 1000,
         cancel_at_period_end: false,
     };

@@ -1,6 +1,6 @@
 import { adminPlanQuotasFixture, creditRatesFixture, planCatalogFixture, quotaFixture } from "./plan-quotas.ts"
 import { vi } from "vitest"
-import type { CreditRates, HostedPlan, PlanQuota } from "@deskfleet/client/billing"
+import type { CreditRates, HostedPlan, PlanQuota, TrialSettings } from "@deskfleet/client/billing"
 import type { AdminPlanQuota } from "@deskfleet/client/central"
 import type { AdminTeamBillingPage, AdminTeamBillingQuery, TeamBilling } from "@deskfleet/client/billing"
 import type { AccountDeletionRequestPage } from "@deskfleet/client/account-deletion"
@@ -46,6 +46,7 @@ export function fakeCentral(options: FakeCentralOptions = {}) {
   const state = {
     planQuotas: adminPlanQuotasFixture(),
     creditRates: { ...creditRatesFixture },
+    trialSettings: { trialDays: 7 },
     signedIn: options.signedIn ?? true,
     siteAdmin: options.siteAdmin ?? false,
     site: { siteName: "DeskFleet", announcement: "", allowTeamCreation: true, telemetryEnabled: false, termsOfServiceUrl: "", privacyTermsUrl: "", ...options.site },
@@ -72,6 +73,8 @@ export function fakeCentral(options: FakeCentralOptions = {}) {
     siteSettings: vi.fn(async () => ({ ...state.site })),
     creditRates: vi.fn(async () => ({ ...state.creditRates })),
     updateCreditRates: vi.fn(async (next: CreditRates) => { state.creditRates = { ...next }; return { ...next } }),
+    trialSettings: vi.fn(async () => ({ ...state.trialSettings })),
+    updateTrialSettings: vi.fn(async (next: TrialSettings) => { state.trialSettings = { ...next }; return { ...next } }),
     planQuotas: vi.fn(async () => state.planQuotas.map(row => ({ ...row }))),
     updatePlanQuota: vi.fn(async (plan: HostedPlan, limits: PlanQuota): Promise<AdminPlanQuota> => {
       const updated = { plan, ...limits }

@@ -13,6 +13,7 @@ import {
   superAgentSessionKey,
 } from "../../composables/useSuperAgentSessionsList.ts"
 import UiButton from "../common/UiButton.vue"
+import { useSidebarReveal } from "./sidebar-locate.ts"
 
 const MAX_VISIBLE_SESSIONS = 10
 
@@ -26,7 +27,7 @@ const open = ref(true)
 const expanded = ref(false)
 let loadRevision = 0
 
-const enabled = computed(() => Boolean(account?.superAgentEnabled.value))
+const enabled = computed(() => Boolean(account?.superAgentEnabled?.value))
 const scope = computed(() => JSON.stringify([
   account?.account.value.serverUrl,
   account?.account.value.user?.id,
@@ -67,42 +68,53 @@ watch([scope, enabled], ([, active]) => {
 function startNewConversation(): void {
   void router.push({ name: "super-agent", query: { new: "1" } })
 }
+
+useSidebarReveal(target => {
+  if (target.kind !== "super-agent" || !enabled.value) return
+  const index = sessions.value.findIndex(item => superAgentSessionKey(item) === target.sessionKey)
+  if (index < 0) return
+  open.value = true
+  if (index >= MAX_VISIBLE_SESSIONS) expanded.value = true
+})
 </script>
 
 <template>
-  <CollapsibleRoot v-if="showSection" v-model:open="open" as="section" data-super-agent-section class="mb-4">
-    <div class="group flex h-8 items-center rounded-lg pl-2.5 pr-1 ui-motion hover:bg-ui-hover">
-      <CollapsibleTrigger
-        type="button"
-        class="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2.5 pr-1 text-left text-[13px] font-medium text-ui-text-muted ui-motion group-hover:text-ui-text"
-      >
-        <Orbit :size="15" :stroke-width="1.75" class="shrink-0" aria-hidden="true" />
-        <span class="min-w-0 flex-1 truncate">{{ t("superAgent.title") }}</span>
-      </CollapsibleTrigger>
-      <div class="flex shrink-0 items-center gap-0.5">
-        <div
-          class="flex shrink-0 items-center text-ui-text-faint ui-motion can-hover:max-w-0 can-hover:overflow-hidden can-hover:op-0 can-hover:pointer-events-none group-hover:max-w-8 group-hover:op-100 group-hover:pointer-events-auto group-has-[:focus-visible]:max-w-8 group-has-[:focus-visible]:op-100 group-has-[:focus-visible]:pointer-events-auto"
-        >
-          <UiButton
-            variant="ghost"
-            size="icon"
-            class="!h-6 !w-6 rounded-md text-current [&:not(:disabled,[aria-disabled=true])]:hover:bg-ui-text/8 [&:not(:disabled,[aria-disabled=true])]:hover:text-ui-text"
-            :label="t('superAgent.new')"
-            @click="startNewConversation"
-          >
-            <SquarePen :size="14" :stroke-width="1.75" aria-hidden="true" />
-          </UiButton>
-        </div>
+  <CollapsibleRoot v-if="showSection" v-model:open="open" as="section" data-super-agent-section class="sidebar-super-agent-section mb-4">
+    <div class="sidebar-sticky-header sidebar-sticky-section" data-sidebar-sticky="super-agent">
+      <div class="group flex h-8 items-center rounded-lg pl-2.5 pr-1 ui-motion hover:bg-ui-hover">
         <CollapsibleTrigger
           type="button"
-          tabindex="-1"
-          aria-hidden="true"
-          class="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-ui-text-faint ui-motion hover:bg-ui-text/8 hover:text-ui-text"
+          class="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2.5 pr-1 text-left text-[13px] font-medium text-ui-text-muted ui-motion group-hover:text-ui-text"
         >
-          <ChevronRight :size="14" :stroke-width="1.75" class="ui-motion" :class="open && 'rotate-90'" aria-hidden="true" />
+          <Orbit :size="15" :stroke-width="1.75" class="shrink-0" aria-hidden="true" />
+          <span class="min-w-0 flex-1 truncate">{{ t("superAgent.title") }}</span>
         </CollapsibleTrigger>
+        <div class="flex shrink-0 items-center gap-0.5">
+          <div
+            class="flex shrink-0 items-center text-ui-text-faint ui-motion can-hover:max-w-0 can-hover:overflow-hidden can-hover:op-0 can-hover:pointer-events-none group-hover:max-w-8 group-hover:op-100 group-hover:pointer-events-auto group-has-[:focus-visible]:max-w-8 group-has-[:focus-visible]:op-100 group-has-[:focus-visible]:pointer-events-auto"
+          >
+            <UiButton
+              variant="ghost"
+              size="icon"
+              class="!h-6 !w-6 rounded-md text-current [&:not(:disabled,[aria-disabled=true])]:hover:bg-ui-text/8 [&:not(:disabled,[aria-disabled=true])]:hover:text-ui-text"
+              :label="t('superAgent.new')"
+              @click="startNewConversation"
+            >
+              <SquarePen :size="14" :stroke-width="1.75" aria-hidden="true" />
+            </UiButton>
+          </div>
+          <CollapsibleTrigger
+            type="button"
+            tabindex="-1"
+            aria-hidden="true"
+            class="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-ui-text-faint ui-motion hover:bg-ui-text/8 hover:text-ui-text"
+          >
+            <ChevronRight :size="14" :stroke-width="1.75" class="ui-motion" :class="open && 'rotate-90'" aria-hidden="true" />
+          </CollapsibleTrigger>
+        </div>
       </div>
     </div>
+    <div class="sidebar-sticky-fade sidebar-sticky-fade-super-agent" aria-hidden="true" />
 
     <CollapsibleContent as="ul" class="m-0 mt-1 flex list-none flex-col gap-1 p-0 empty:hidden">
       <li v-if="visibleSessions.length === 0">
@@ -116,7 +128,13 @@ function startNewConversation(): void {
           <span class="min-w-0 flex-1 truncate">{{ t("superAgent.new") }}</span>
         </RouterLink>
       </li>
-      <li v-for="session in visibleSessions" :key="superAgentSessionKey(session)">
+      <li
+        v-for="session in visibleSessions"
+        :key="superAgentSessionKey(session)"
+        class="sidebar-super-agent-row"
+        :data-sidebar-session="superAgentSessionKey(session)"
+        :data-sidebar-session-active="activeSessionKey === superAgentSessionKey(session) ? 'true' : undefined"
+      >
         <RouterLink
           :to="{ name: 'super-agent', query: { session: superAgentSessionKey(session) } }"
           class="ui-nav-item pl-[35px] pr-2.5"

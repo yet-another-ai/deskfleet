@@ -713,6 +713,33 @@ test("capture errors are visible and the connection can be retried", async () =>
   expect(wrapper.find('[role="alert"]').exists()).toBe(false)
 })
 
+test("a rejected input shows a dismissible notice while the desktop stays connected", async () => {
+  const { wrapper, peer, track } = await connectDesktop()
+  peer.input.ready()
+  await flushPromises()
+  const video = wrapper.get("video").element as HTMLVideoElement
+  video.focus()
+  peer.input.onmessage?.({ data: JSON.stringify({ type: "inputError", error: "Secure attention is unsupported" }) })
+  await flushPromises()
+
+  const notice = wrapper.get("[data-desktop-input-error]")
+  expect(notice.attributes("role")).toBe("status")
+  expect(notice.attributes("aria-live")).toBe("polite")
+  expect(notice.text()).toContain("Input action failed")
+  expect(notice.text()).toContain("The desktop is still connected.")
+  expect(notice.get("pre").text()).toBe("Secure attention is unsupported")
+  expect(document.activeElement).toBe(video)
+  expect(video.srcObject).not.toBeNull()
+  expect(peer.close).not.toHaveBeenCalled()
+  expect(track.stop).not.toHaveBeenCalled()
+  expect(mock.api.close).not.toHaveBeenCalled()
+
+  await notice.get("button").trigger("click")
+  expect(wrapper.find("[data-desktop-input-error]").exists()).toBe(false)
+  expect(document.activeElement).toBe(video)
+  expect(button(wrapper, "Disconnect")).toBeDefined()
+})
+
 test("an Accessibility failure explains the host fix and offers view-only fallback", async () => {
   const error = Object.assign(new Error("desktop control needs Accessibility permission on the remote Mac"), { reason: "accessibility" as const })
   mock.api.start.mockRejectedValueOnce(error)

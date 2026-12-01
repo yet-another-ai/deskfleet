@@ -12,6 +12,7 @@ pub(super) fn subtype(codec: VideoCodec) -> GUID {
         VideoCodec::H264 => MFVideoFormat_H264,
         VideoCodec::H265 => MFVideoFormat_HEVC,
         VideoCodec::Av1 => MFVideoFormat_AV1,
+        VideoCodec::PyroWave => unreachable!("PyroWave uses its own GPU decoder"),
     }
 }
 

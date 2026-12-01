@@ -32,7 +32,7 @@ const { t, locale } = useI18n()
 const fleet = useFleetStore()
 const appearance = useAppearanceStore()
 const connection = useDesktopConnection(platformClient.desktop)
-const { state, failure, settingsFailure, stream, codec: activeCodec } = connection
+const { state, failure, inputFailure, settingsFailure, stream, codec: activeCodec } = connection
 const machine = computed(() => fleet.findMachine(props.machineId))
 const local = computed(() => props.machineId === fleet.targetId)
 const capabilities = shallowRef<DesktopCapabilities | null>(null)
@@ -203,6 +203,11 @@ function toggleControl(): void {
   if (!controlPaused.value) video.value?.focus({ preventScroll: true })
 }
 
+function dismissInputFailure(): void {
+  inputFailure.value = null
+  if (inputEnabled.value) video.value?.focus({ preventScroll: true })
+}
+
 function sendSecureAttention(): void {
   if (!secureAttentionAvailable.value || state.value !== "connected" || !inputEnabled.value) return
   if (connection.sendInput({ type: "secureAttention" })) video.value?.focus({ preventScroll: true })
@@ -303,6 +308,10 @@ const errorDescription = computed(() => {
       <UiButton variant="primary" v-if="playbackBlocked" type="button" class="absolute" @click="play">
         <Play :size="14" :stroke-width="2" aria-hidden="true" />{{ t("desktop.play") }}
       </UiButton>
+
+      <ErrorNotice v-if="stream && inputFailure" role="status" aria-live="polite" data-desktop-input-error class="absolute bottom-3 left-3 z-10 max-w-[min(28rem,calc(100%-1.5rem))] bg-ui-surface" :title="t('desktop.inputFailed')" :description="t('desktop.inputRecovery')" :error="inputFailure.detail">
+        <UiButton size="sm" @click="dismissInputFailure">{{ t("common.close") }}</UiButton>
+      </ErrorNotice>
 
       <PopoverRoot v-if="local && !useNativeWindow" v-model:open="settingsOpen">
       <div

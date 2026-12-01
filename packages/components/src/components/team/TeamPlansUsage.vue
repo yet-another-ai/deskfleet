@@ -49,6 +49,11 @@ const status = computed(() => {
   if (!value || (state.value?.manualGrant || state.value?.enterpriseOverride)) return undefined
   if (paymentProblem.value) return { text: t("billing.paymentIssue"), tone: "bg-ui-danger/10 text-ui-danger" }
   if (!value.paidThrough) return undefined
+  if (value.status === "trialing") {
+    return value.cancelAtPeriodEnd
+      ? { text: t("billing.trialEnds", { date: date(value.paidThrough) }), tone: "bg-ui-warning/12 text-ui-warning" }
+      : { text: t("billing.trialBills", { date: date(value.paidThrough) }), tone: "bg-ui-accent/10 text-ui-accent" }
+  }
   return value.cancelAtPeriodEnd
     ? { text: t("billing.ends", { date: date(value.paidThrough) }), tone: "bg-ui-warning/12 text-ui-warning" }
     : { text: t("billing.renews", { date: date(value.paidThrough) }), tone: "" }

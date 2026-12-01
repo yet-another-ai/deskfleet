@@ -20,6 +20,7 @@ enum Codec {
     H264,
     H265,
     Av1,
+    PyroWave,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -72,6 +73,7 @@ mod tests {
         assert!(options(&json!({"extra":"payload"})).is_err());
         assert!(options(&json!({"codec":"vp9"})).is_err());
         assert!(options(&json!({"codec":"h264","audio":true})).is_ok());
+        assert!(options(&json!({"codec":"pyrowave","audio":false})).is_ok());
         assert!(candidate(&json!({"candidate":"a","extra":"payload"})).is_err());
         assert!(candidate(&json!({"candidate":"a","sdpMlineIndex":-1})).is_err());
         assert!(candidate(&json!({"candidate":"a","sdpMid":"x".repeat(257)})).is_err());

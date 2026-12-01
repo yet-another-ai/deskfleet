@@ -4,9 +4,8 @@ use chrono::{DateTime, Datelike, NaiveDate, TimeZone, Utc};
 pub fn period_at(anchor_ms: i64, now_ms: i64) -> (i64, i64) {
     let anchor = DateTime::<Utc>::from_timestamp_millis(anchor_ms).unwrap_or_default();
     let now = DateTime::<Utc>::from_timestamp_millis(now_ms).unwrap_or(anchor);
-    let months = (now.year() - anchor.year()) * 12 + now.month() as i32 - anchor.month() as i32;
-    let mut offset = months.max(0);
-    if month_boundary(anchor, offset) > now && offset > 0 {
+    let mut offset = (now.year() - anchor.year()) * 12 + now.month() as i32 - anchor.month() as i32;
+    if month_boundary(anchor, offset) > now {
         offset -= 1;
     }
     (
@@ -62,6 +61,19 @@ mod tests {
         assert_eq!(
             period_at(anchor, ms("2028-02-29T00:00:00Z")),
             (ms("2028-02-29T00:00:00Z"), ms("2028-03-31T00:00:00Z"))
+        );
+    }
+    #[test]
+    fn time_before_future_anchor_still_contains_now() {
+        let anchor = ms("2027-01-31T13:14:15Z");
+        assert_eq!(
+            period_at(anchor, ms("2027-01-24T13:14:15Z")),
+            (ms("2026-12-31T13:14:15Z"), ms("2027-01-31T13:14:15Z"))
+        );
+        let march_anchor = ms("2027-03-31T00:00:00Z");
+        assert_eq!(
+            period_at(march_anchor, ms("2027-03-24T00:00:00Z")),
+            (ms("2027-02-28T00:00:00Z"), ms("2027-03-31T00:00:00Z"))
         );
     }
 }

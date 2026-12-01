@@ -14,10 +14,14 @@ use tokio::sync::{mpsc, oneshot};
 type Result<T> = std::result::Result<T, InputError>;
 type Command = (InputEvent, oneshot::Sender<Result<()>>);
 
-enum Session {
-    Local(InputSession),
+#[cfg(test)]
+pub(crate) static INPUT_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+enum Session<B: deskfleet_input::Backend = deskfleet_input::OsBackend> {
+    Local(InputSession<B>),
     #[cfg(target_os = "linux")]
     Android(InputSession<crate::android_scrcpy::ScrcpyInput>),
+    Bridge(InputSession<crate::screen_bridge::ScreenBridgeInput>),
     #[cfg(windows)]
     Service {
         client: crate::windows_desktop::Client,
@@ -33,6 +37,20 @@ impl Session {
                 crate::android_scrcpy::ScrcpyInput::open(display_id)
             })?));
         }
+        if crate::screen_bridge::has_self_bridge_candidate() {
+            let mut opened = None;
+            let session = InputSession::with_backend(|| {
+                opened = crate::screen_bridge::ScreenBridgeInput::open_self(display_id)?;
+                opened
+                    .take()
+                    .ok_or(InputError::Unsupported("no self screen bridge"))
+            });
+            match session {
+                Ok(session) => return Ok(Self::Bridge(session)),
+                Err(InputError::Unsupported("no self screen bridge")) => {}
+                Err(error) => return Err(error),
+            }
+        }
         #[cfg(windows)]
         if let Some(mut client) =
             crate::windows_desktop::Client::connect().map_err(service_error)?
@@ -46,12 +64,15 @@ impl Session {
         }
         Ok(Self::Local(InputSession::new(display_id)?))
     }
+}
 
+impl<B: deskfleet_input::Backend> Session<B> {
     fn handle(&mut self, event: InputEvent) -> Result<()> {
         match self {
             Self::Local(session) => session.handle(event),
             #[cfg(target_os = "linux")]
             Self::Android(session) => session.handle(event),
+            Self::Bridge(session) => session.handle(event),
             #[cfg(windows)]
             Self::Service { client, .. } => {
                 if matches!(event, InputEvent::SecureAttention) {
@@ -78,6 +99,10 @@ impl Session {
                 session.refresh_desktop()?;
                 session.poll_clipboard()
             }
+            Self::Bridge(session) => {
+                session.refresh_desktop()?;
+                session.poll_clipboard()
+            }
             #[cfg(windows)]
             Self::Service { client, .. } => client.refresh_input().map_err(service_error),
         }
@@ -88,6 +113,7 @@ impl Session {
             Self::Local(session) => session.release_all(),
             #[cfg(target_os = "linux")]
             Self::Android(session) => session.release_all(),
+            Self::Bridge(session) => session.release_all(),
             #[cfg(windows)]
             Self::Service { client, .. } => client.stop().map_err(service_error),
         }
@@ -106,6 +132,12 @@ fn service_error(error: crate::media::MediaError) -> InputError {
 /// # Errors
 /// Returns an error if the permission worker fails.
 pub async fn check_accessibility_access() -> Result<Option<bool>> {
+    if let Some(access) = crate::screen_bridge::check_access()
+        .await
+        .map_err(InputError::Platform)?
+    {
+        return Ok(Some(access.control));
+    }
     tokio::task::spawn_blocking(deskfleet_input::check_accessibility_access)
         .await
         .map_err(|error| InputError::Platform(error.to_string()))
@@ -119,6 +151,12 @@ pub async fn check_accessibility_access() -> Result<Option<bool>> {
 /// # Errors
 /// Returns an error if the permission worker or System Settings fails.
 pub async fn request_accessibility_access() -> Result<Option<bool>> {
+    if let Some(access) = crate::screen_bridge::check_access()
+        .await
+        .map_err(InputError::Platform)?
+    {
+        return Ok(Some(access.control));
+    }
     tokio::task::spawn_blocking(|| {
         let granted = deskfleet_input::request_accessibility_access();
         #[cfg(target_os = "macos")]
@@ -150,6 +188,13 @@ impl InputWorker {
         display_id: u32,
         peer: Option<Arc<crate::rtc::Peer>>,
     ) -> Result<Self> {
+        Self::start_with(move || Session::open(display_id), peer).await
+    }
+
+    async fn start_with<B: deskfleet_input::Backend + 'static>(
+        open: impl FnOnce() -> Result<Session<B>> + Send + 'static,
+        peer: Option<Arc<crate::rtc::Peer>>,
+    ) -> Result<Self> {
         let (sender, mut receiver) = mpsc::channel::<Command>(32);
         let (ready, initialized) = oneshot::channel();
         let stopped = Arc::new(AtomicBool::new(false));
@@ -158,7 +203,7 @@ impl InputWorker {
         let thread = std::thread::Builder::new()
             .name("desktop-input".into())
             .spawn(move || {
-                let mut session = match Session::open(display_id) {
+                let mut session = match open() {
                     Ok(session) => session,
                     Err(error) => {
                         let _ = ready.send(Err(error));
@@ -203,12 +248,10 @@ impl InputWorker {
                     if stop.load(Ordering::Acquire) {
                         break;
                     }
-                    let result = session.handle(event);
-                    let failed = result.is_err();
-                    let _ = reply.send(result);
-                    if failed {
-                        break;
-                    }
+                    // The controller cleans up held input after a rejected event.
+                    // Report that event's failure without retiring the desktop's
+                    // input worker; the next supported event can still succeed.
+                    let _ = reply.send(session.handle(event));
                 }
                 session.release_all()
             })
@@ -261,3 +304,6 @@ impl Drop for InputWorker {
 fn closed() -> InputError {
     InputError::Platform("desktop input controller is closed".into())
 }
+
+#[cfg(test)]
+mod tests;

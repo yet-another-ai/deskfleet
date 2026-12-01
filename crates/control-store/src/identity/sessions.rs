@@ -14,6 +14,24 @@ use sea_orm::{
 };
 use serde_json::{Value, json};
 
+/// Idle lifetime of an interactive login session before expiry, in days.
+pub const LOGIN_SESSION_LIFETIME_DAYS: i64 = 30;
+/// Idle lifetime of an interactive login session before expiry, in milliseconds.
+pub const LOGIN_SESSION_LIFETIME_MS: i64 = LOGIN_SESSION_LIFETIME_DAYS * 24 * 60 * 60 * 1000;
+/// Minimum elapsed time before explicit session renewal writes a new `expires_at` to PostgreSQL.
+const SESSION_RENEWAL_INTERVAL_MS: i64 = 24 * 60 * 60 * 1000;
+
+fn renewal_cutoff(now: i64) -> i64 {
+    now.saturating_add(LOGIN_SESSION_LIFETIME_MS.saturating_sub(SESSION_RENEWAL_INTERVAL_MS))
+}
+
+fn next_renewal_expiry(expires_at: i64, now: i64) -> Option<i64> {
+    if expires_at <= now || expires_at > renewal_cutoff(now) {
+        return None;
+    }
+    Some(now.saturating_add(LOGIN_SESSION_LIFETIME_MS))
+}
+
 impl ControlStore {
     pub async fn new_session(&self, user_id: &str) -> Result<Value> {
         self.new_session_at_version(user_id, None).await
@@ -67,7 +85,7 @@ impl ControlStore {
         let token = secret();
         let id = uuid::Uuid::new_v4().to_string();
         let now = now_ms();
-        let expires = now + 30 * 24 * 60 * 60 * 1000;
+        let expires = now.saturating_add(LOGIN_SESSION_LIFETIME_MS);
         sessions::Entity::insert(sessions::ActiveModel {
             id: Set(id.clone()),
             user_id: Set(user_id.into()),
@@ -97,10 +115,11 @@ impl ControlStore {
         let row = self
             .db
             .query_one(
-                active_session_query()
+                active_session_query(now_ms())
                     .columns([
                         (sessions::Entity, sessions::Column::Id),
                         (sessions::Entity, sessions::Column::DeviceId),
+                        (sessions::Entity, sessions::Column::ExpiresAt),
                     ])
                     .expr_as(
                         Expr::col((users::Entity, users::Column::Id)),
@@ -122,18 +141,58 @@ impl ControlStore {
                 name: row.try_get("", "name")?,
                 email: row.try_get("", "email")?,
             },
+            expires_at: row.try_get("", "expires_at")?,
         })
     }
     pub async fn session_is_active(&self, id: &str) -> Result<bool> {
         Ok(self
             .db
             .query_one(
-                active_session_query()
+                active_session_query(now_ms())
                     .column((sessions::Entity, sessions::Column::Id))
                     .and_where(Expr::col((sessions::Entity, sessions::Column::Id)).eq(id)),
             )
             .await?
             .is_some())
+    }
+    /// Explicitly extend an active login session's sliding expiry without modifying `authenticated_at`.
+    /// Throttles database writes to once per renewal interval and rejects revoked or expired sessions.
+    pub async fn renew_session(&self, id: &str) -> Result<i64> {
+        let now = now_ms();
+        let expires_at = self.active_session_expiry(id, now).await?;
+        let Some(new_expires) = next_renewal_expiry(expires_at, now) else {
+            return Ok(expires_at);
+        };
+        let renew_before = renewal_cutoff(now);
+        let result = self
+            .db
+            .execute(
+                Query::update()
+                    .table(sessions::Entity)
+                    .value(sessions::Column::ExpiresAt, new_expires)
+                    .and_where(sessions::Column::Id.eq(id))
+                    .and_where(sessions::Column::Revoked.eq(false))
+                    .and_where(sessions::Column::ExpiresAt.gt(now))
+                    .and_where(sessions::Column::ExpiresAt.lte(renew_before)),
+            )
+            .await?;
+        if result.rows_affected() == 1 {
+            return Ok(new_expires);
+        }
+        // Re-check after a lost race: return the winning renewal or fail if concurrently revoked.
+        self.active_session_expiry(id, now_ms()).await
+    }
+    async fn active_session_expiry(&self, id: &str, now: i64) -> Result<i64> {
+        let row = self
+            .db
+            .query_one(
+                active_session_query(now)
+                    .column((sessions::Entity, sessions::Column::ExpiresAt))
+                    .and_where(Expr::col((sessions::Entity, sessions::Column::Id)).eq(id)),
+            )
+            .await?
+            .ok_or(Error::Unauthorized)?;
+        Ok(row.try_get("", "expires_at")?)
     }
     pub async fn recent_authentication(&self, id: &str) -> Result<bool> {
         Ok(sessions::Entity::find_by_id(id)
@@ -366,7 +425,7 @@ impl ControlStore {
     }
 }
 
-fn active_session_query() -> sea_orm::sea_query::SelectStatement {
+fn active_session_query(now: i64) -> sea_orm::sea_query::SelectStatement {
     Query::select()
         .from(sessions::Entity)
         .join(
@@ -376,8 +435,32 @@ fn active_session_query() -> sea_orm::sea_query::SelectStatement {
                 .eq(Expr::col((sessions::Entity, sessions::Column::UserId))),
         )
         .and_where(sessions::Column::Revoked.eq(false))
-        .and_where(sessions::Column::ExpiresAt.gt(now_ms()))
+        .and_where(sessions::Column::ExpiresAt.gt(now))
         .and_where(users::Column::Disabled.eq(false))
         .and_where(users::Column::EmailVerified.eq(true))
         .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renewal_triggers_only_after_elapsed_interval_for_unexpired_sessions() {
+        let now = 1_700_000_000_000_i64;
+        let fresh_expiry = now + LOGIN_SESSION_LIFETIME_MS;
+        assert_eq!(next_renewal_expiry(fresh_expiry, now), None);
+
+        let before_cutoff = now + LOGIN_SESSION_LIFETIME_MS - SESSION_RENEWAL_INTERVAL_MS + 1;
+        assert_eq!(next_renewal_expiry(before_cutoff, now), None);
+
+        let at_cutoff = now + LOGIN_SESSION_LIFETIME_MS - SESSION_RENEWAL_INTERVAL_MS;
+        assert_eq!(
+            next_renewal_expiry(at_cutoff, now),
+            Some(now + LOGIN_SESSION_LIFETIME_MS)
+        );
+
+        assert_eq!(next_renewal_expiry(now, now), None);
+        assert_eq!(next_renewal_expiry(now - 1, now), None);
+    }
 }

@@ -5,6 +5,11 @@ import type { ViewerEvent, ViewerProcess, ViewerUiState } from "./native-desktop
 import { createPeerDisconnectGuard, PEER_SETUP_TIMEOUT_MS } from "./peer-lifecycle.ts"
 import { observePeerGrant, type PeerConnectionTelemetry } from "./peer-telemetry.ts"
 
+export interface AttemptCodecPolicy {
+  preferredCodec?: VideoCodec
+  allowPyroWaveProbe?: boolean
+}
+
 /** One peer lifetime; the outer session owns the window and ordered replacement. */
 export function openNativeDesktopAttempt(
   central: CentralApi,
@@ -14,6 +19,7 @@ export function openNativeDesktopAttempt(
   excluded: Set<VideoCodec>,
   update: (state: Partial<ViewerUiState>) => void,
   failed: (error: Error & { codec?: VideoCodec; reason?: string }) => void,
+  policy: AttemptCodecPolicy = {},
 ): { ready: Promise<void>; receive(event: ViewerEvent): void; setControl(control: boolean): void; canSelectDisplay(displayId: number): boolean; cancel(): void; release(): Promise<void> } {
   let peerId: string | undefined
   let telemetry: PeerConnectionTelemetry | undefined
@@ -184,6 +190,7 @@ export function openNativeDesktopAttempt(
           if (control !== requested) sendSettings()
           break
         }
+        case "inputError": update({ inputError: event.error }); break
         case "videoReady": videoReady = true; finishStartup(); break
         case "connected":
           connected = true; localDisconnects.update("connected")
@@ -195,7 +202,7 @@ export function openNativeDesktopAttempt(
           else transportFailed(error)
           break
         }
-        case "stats": case "clipboard": break
+        case "stats": case "clipboard": case "codecUpgrade": case "codecDowngrade": break
       }
     } catch (error) { fail(error) }
   }
@@ -234,8 +241,16 @@ export function openNativeDesktopAttempt(
       displays: capabilities.displays.map(({ id, name, displayNumber, width, height }) => ({ id, name, displayNumber, width, height })),
       secureAttention: machine.capabilities?.platform === "win32" && capabilities.secureAttention === true,
     })
-    selectedCodec = (["av1", "h265", "h264"] as const).find(codec => !excluded.has(codec) && display?.codecs.includes(codec) && viewerCodecs.includes(codec))
+    const mutualPyroWave = Boolean(
+      display?.codecs.includes("pyrowave") && viewerCodecs.includes("pyrowave") && !excluded.has("pyrowave"),
+    )
+    if (policy.preferredCodec === "pyrowave" && mutualPyroWave) {
+      selectedCodec = "pyrowave"
+    } else {
+      selectedCodec = (["av1", "h265", "h264"] as const).find(codec => !excluded.has(codec) && display?.codecs.includes(codec) && viewerCodecs.includes(codec))
+    }
     if (!selectedCodec || !display) throw new Error("No common native desktop video codec is available")
+    const pyrowaveEligible = selectedCodec !== "pyrowave" && mutualPyroWave && policy.allowPyroWaveProbe === true
     update({ codec: selectedCodec })
     if (closed) return
     const creating = central.createPeer(request.target.teamId, machine.id, "desktop")
@@ -249,6 +264,7 @@ export function openNativeDesktopAttempt(
     viewer.send({
       type: "start", title: machine.name, codec: selectedCodec, control: request.control, relayOnly: false,
       width: display.width, height: display.height,
+      ...(pyrowaveEligible ? { pyrowaveEligible: true } : {}),
       iceServers: grant.iceServers.map(server => ({
         urls: typeof server.urls === "string" ? [server.urls] : server.urls,
         ...(server.username ? { username: server.username } : {}),

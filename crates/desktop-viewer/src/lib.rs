@@ -31,6 +31,7 @@ mod input_configuration;
 mod input_queue;
 mod input_reply;
 mod input_text;
+mod input_wire;
 #[cfg(any(target_os = "ios", test))]
 mod ios_clipboard_delivery;
 #[cfg(any(target_os = "ios", test))]
@@ -75,6 +76,7 @@ mod nsh_window;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod physical_input;
 mod protocol;
+mod pyrowave_decoder;
 mod queue;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod renderer;

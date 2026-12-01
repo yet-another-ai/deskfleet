@@ -92,6 +92,7 @@ pub(crate) fn codec_label(codec: Option<Codec>) -> &'static str {
         Some(Codec::H264) => "H.264",
         Some(Codec::H265) => "HEVC",
         Some(Codec::Av1) => "AV1",
+        Some(Codec::PyroWave) => "PyroWave",
         None => "",
     }
 }

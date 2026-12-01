@@ -27,7 +27,8 @@ pub use local_applications::{
     LocalApplication, LocalApplicationKind, open_local_application, scan_local_applications,
 };
 pub use media::{
-    DesktopConfig, DesktopStreamPool, DisplayInfo, capture_displays, supported_video_codecs,
+    DesktopConfig, DesktopStreamPool, DisplayInfo, capture_displays, desktop_audio_supported,
+    supported_video_codecs,
 };
 pub use nat::{NatFiltering, NatMapping, NatTestResult, NatTestStatus, test_nat};
 pub use network_cost::is_network_metered;

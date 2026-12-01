@@ -39,7 +39,7 @@ const routes = [
   "/api/auth/github/start", "/api/auth/google/start", "/api/auth/captcha", "/api/auth/captcha/challenge",
   "/api/auth/registration", "/api/auth/reauthenticate", "/api/auth/account-deletion",
   "/api/auth/reauthenticate/methods", "/api/auth/reauthenticate/email", "/api/auth/reauthenticate/email/verify",
-  "/api/auth/sessions", "/api/auth/sessions/revoke-all", "/api/auth/sessions/:sessionId",
+  "/api/auth/sessions", "/api/auth/sessions/renew", "/api/auth/sessions/revoke-all", "/api/auth/sessions/:sessionId",
   "/api/auth/passkeys", "/api/auth/passkeys/login", "/api/auth/passkeys/login/options",
   "/api/auth/passkeys/reauthenticate", "/api/auth/passkeys/reauthenticate/options",
   "/api/auth/passkeys/register", "/api/auth/passkeys/register/options", "/api/auth/passkeys/:passkeyId",
@@ -88,6 +88,7 @@ const errorCodes = new Set([
 const apiErrorCodes = new Set([
   "invalid_request", "unauthorized", "invalid_credentials", "forbidden", "internal", "not_found", "conflict", "rate_limited",
   "machine_offline", "machine_busy", "daemon_timeout", "daemon_error", "turn_service_unavailable",
+  "github_unavailable", "github_repository_inaccessible",
   "super_agent_disabled", "super_agent_unavailable", "super_agent_conflict",
 ])
 const syscalls = new Set(["connect", "read", "write", "getaddrinfo", "getnameinfo", "shutdown"])
