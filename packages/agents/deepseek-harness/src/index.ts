@@ -1,5 +1,5 @@
 import { homedir } from "node:os"
-import { join, resolve } from "node:path"
+import { posix, win32 } from "node:path"
 import {
   connectAcpProcess, interactiveProviderProcess, launchProviderCommand, stripAnsiText,
   type AgentConfig, type AgentProcess, type AgentProvider, type AgentProviderPlugin, type ProviderProbeResult,
@@ -53,22 +53,23 @@ export function deepseekHarnessEnvironment(
   platform: NodeJS.Platform = process.platform,
 ): Record<string, string> {
   if (provider.binaryPath || !directory) return { ...provider.env }
+  const pathApi = platform === "win32" ? win32 : posix
   const value = (name: string) => Object.entries(provider.env).findLast(([key]) => platform === "win32" ? key.toUpperCase() === name : key === name)?.[1]
   const customHome = value("DSH_HOME")?.trim()
   if (externalDefault) {
     if (customHome) return { ...provider.env }
-    return { ...provider.env, DSH_HOME: join(directory, "deepseek-harness") }
+    return { ...provider.env, DSH_HOME: pathApi.join(directory, "deepseek-harness") }
   }
   const routes = value("DESKFLEET_DSH_DESKTOP_ROUTES") ?? (customHome ? "1" : "0")
   // Only this registration can authorize reuse of a desktop login. Pin the choice before loading shell and project environments.
   const env: Record<string, string> = { ...provider.env, DESKFLEET_DSH_DESKTOP_ROUTES: routes === "1" ? "1" : "0" }
   if (routes === "1") {
-    const path = customHome || join(homedir(), ".dsh")
-    env.DSH_HOME = path === "~" ? homedir() : /^[~][\\/]/u.test(path) ? join(homedir(), path.slice(2)) : resolve(path)
+    const path = customHome || pathApi.join(homedir(), ".dsh")
+    env.DSH_HOME = path === "~" ? homedir() : /^[~][\\/]/u.test(path) ? pathApi.join(homedir(), path.slice(2)) : pathApi.resolve(path)
   }
   if (customHome) return env
-  const home = join(directory, "deepseek-harness")
-  return { ...env, DESKFLEET_DSH_CREDENTIALS_PATH: value("DESKFLEET_DSH_CREDENTIALS_PATH") || join(home, ".credentials.yaml") }
+  const home = pathApi.join(directory, "deepseek-harness")
+  return { ...env, DESKFLEET_DSH_CREDENTIALS_PATH: value("DESKFLEET_DSH_CREDENTIALS_PATH") || pathApi.join(home, ".credentials.yaml") }
 }
 
 async function deepseekBundledAuthentication(ctx: ProviderSetupContext): Promise<ProviderProbeResult["auth"]> {
