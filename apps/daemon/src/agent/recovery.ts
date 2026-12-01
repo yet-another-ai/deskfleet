@@ -1,4 +1,18 @@
+import type { AgentSnapshot } from "@deskfleet/protocol/agent"
 import { liveTurn, sessionIdPages, timestamp, type AgentJournal } from "./store.ts"
+
+async function readRecoveryPage(journal: AgentJournal, ids: string[], failures: Map<string, unknown>): Promise<AgentSnapshot[]> {
+  try {
+    return await journal.readMany(ids)
+  } catch {
+    const snapshots: AgentSnapshot[] = []
+    for (const id of ids) {
+      try { snapshots.push(await journal.read(id)) }
+      catch (error) { failures.set(id, error) }
+    }
+    return snapshots
+  }
+}
 
 /**
  * No provider process survives a daemon restart. Close the work it left open:
@@ -6,8 +20,9 @@ import { liveTurn, sessionIdPages, timestamp, type AgentJournal } from "./store.
  * failed only when the journal proves its provider never received it.
  */
 export async function recoverInterruptedSessions(journal: AgentJournal): Promise<void> {
+  const failures = new Map<string, unknown>()
   for (const page of sessionIdPages(await journal.recoveryIds())) {
-    for (const snapshot of await journal.readMany(page)) {
+    for (const snapshot of await readRecoveryPage(journal, page, failures)) {
       const { session } = snapshot
       const runs = snapshot.runs.filter(run => ["starting", "running", "stopping"].includes(run.state))
         .map(run => ({ ...run, state: "interrupted" as const, endedAt: timestamp() }))
@@ -35,5 +50,8 @@ export async function recoverInterruptedSessions(journal: AgentJournal): Promise
       if (events.length) await journal.serial(session.id, () =>
         journal.commit(snapshot, { session: recovered, runs, turns, inputs, permissions, elicitations, events }))
     }
+  }
+  if (failures.size) {
+    throw new AggregateError(failures.values(), `Could not read Session snapshots during recovery: ${[...failures.keys()].join(", ")}`)
   }
 }
