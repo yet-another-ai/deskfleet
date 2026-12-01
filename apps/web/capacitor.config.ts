@@ -1,4 +1,5 @@
 import type { CapacitorConfig } from "@capacitor/cli"
+import { KeyboardResize } from "@capacitor/keyboard"
 import { env } from "node:process"
 
 const serverURL = env.CAPACITOR_DEV_SERVER_URL
@@ -35,6 +36,9 @@ const config: CapacitorConfig = {
   plugins: {
     CapacitorHttp: {
       enabled: true,
+    },
+    Keyboard: {
+      resize: KeyboardResize.None,
     },
     PushNotifications: {
       presentationOptions: ["badge", "sound", "alert"],

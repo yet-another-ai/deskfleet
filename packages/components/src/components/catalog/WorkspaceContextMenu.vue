@@ -3,11 +3,12 @@ import SpringSurface from "../common/SpringSurface.ts"
 import { Eye, EyeOff, Pencil, Trash2 } from "@lucide/vue"
 import { useAsyncState } from "@vueuse/core"
 import { ContextMenuContent, ContextMenuItem, ContextMenuPortal, ContextMenuRoot, ContextMenuTrigger, DialogTitle } from "reka-ui"
-import { computed, ref, useTemplateRef, watch } from "vue"
+import { computed, ref, useTemplateRef } from "vue"
 import { useI18n } from "vue-i18n"
 import { useRoute, useRouter } from "vue-router"
 import type { CatalogDirectory } from "@deskfleet/client/catalog"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
+import { useContextMenuAnchor } from "../../composables/useContextMenuAnchor.ts"
 import { useHiddenWorkspaces } from "../../composables/useHiddenWorkspaces.ts"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
@@ -26,27 +27,8 @@ const hidden = computed(() => hiddenWorkspaces.isHidden(props.machineId, props.w
 const route = useRoute()
 const router = useRouter()
 const row = useTemplateRef<HTMLElement>("row")
-const open = ref(false)
-const cursor = ref<{ x: number; y: number }>()
+const { open, cursor, pointerReference, openMenu, openAtElement: openActions, keyboardOpen } = useContextMenuAnchor()
 const dialog = ref<"edit" | "delete">()
-/** Virtual anchor so a sync open still places the menu at the pointer, not the viewport origin. */
-const pointerReference = computed(() => {
-  if (!cursor.value) return
-  const { x, y } = cursor.value
-  return {
-    getBoundingClientRect: () => ({
-      width: 0,
-      height: 0,
-      top: y,
-      right: x,
-      bottom: y,
-      left: x,
-      x,
-      y,
-      toJSON: () => ({}),
-    }),
-  }
-})
 const workspaceSessions = computed(() => fleet.findWorkspace(props.workspaceId)?.workspace.sessions ?? [])
 const { isLoading: pending, error, executeImmediate: remove } = useAsyncState(async () => {
   const path = route.fullPath
@@ -57,8 +39,6 @@ const { isLoading: pending, error, executeImmediate: remove } = useAsyncState(as
   dialog.value = undefined
   if (ownsPage && path === route.fullPath && selectedMachine()) await router.replace({ name: "new-session" })
 }, undefined, { immediate: false })
-
-watch(open, value => { if (!value) cursor.value = undefined })
 
 function selectedMachine(): boolean {
   return !account || account.machineId.value === props.machineId
@@ -72,30 +52,6 @@ function activeWorkspace(): string | undefined {
 }
 function focusRow(): void {
   row.value?.querySelector<HTMLElement>("button, a")?.focus()
-}
-/**
- * Open without Reka's async contextmenu path so Electron cannot show a native menu first.
- * Record the pointer so Content can anchor at the click instead of Reka's unused {0,0} virtual point.
- */
-function openMenu(event: Event): void {
-  event.preventDefault()
-  cursor.value = event instanceof MouseEvent ? { x: event.clientX, y: event.clientY } : undefined
-  open.value = true
-}
-function openActions(event?: Event): void {
-  event?.stopPropagation()
-  const target = event?.currentTarget instanceof HTMLElement ? event.currentTarget : undefined
-  if (target) {
-    const rect = target.getBoundingClientRect()
-    cursor.value = rect.width > 0 || rect.height > 0 ? { x: rect.right, y: rect.bottom } : undefined
-  } else {
-    cursor.value = undefined
-  }
-  open.value = true
-}
-function keyboardOpen(event: KeyboardEvent): void {
-  if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return
-  openMenu(event)
 }
 function closeFocus(event: Event): void {
   event.preventDefault()
@@ -123,7 +79,7 @@ defineExpose({ cursor, pointerReference, openActions })
 
 <template>
   <ContextMenuRoot v-model:open="open" :modal="false">
-    <ContextMenuTrigger as="div" @contextmenu="openMenu" @keydown="keyboardOpen">
+    <ContextMenuTrigger as="div" class="ui-context-trigger" @contextmenu="openMenu" @keydown="keyboardOpen">
       <div ref="row">
         <slot :open-actions="openActions" />
       </div>

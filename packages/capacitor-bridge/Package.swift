@@ -50,6 +50,7 @@ let package = Package(
                 .linkedFramework("SystemConfiguration"),
                 .linkedFramework("UIKit"),
                 .linkedFramework("VideoToolbox"),
+                .linkedFramework("WebKit"),
                 .linkedLibrary("c++"),
                 .linkedLibrary("resolv")
             ]

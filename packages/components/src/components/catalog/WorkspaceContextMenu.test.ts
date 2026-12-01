@@ -67,7 +67,7 @@ test("keyboard open keeps the trigger anchor instead of a stale pointer", async 
   await row.trigger("keydown", { key: "F10", shiftKey: true }); await flushPromises()
   const exposed = wrapper.vm as unknown as { cursor?: { x: number; y: number }; pointerReference?: unknown }
   expect(exposed.cursor).toBeUndefined()
-  expect(exposed.pointerReference).toBeUndefined()
+  expect(exposed.pointerReference).toBeNull()
   expect(page().find('[role="menu"]').exists()).toBe(true)
 })
 

@@ -9,6 +9,7 @@ import { computed, ref, useTemplateRef } from "vue"
 import { useI18n } from "vue-i18n"
 import { openSessionInNewWindow } from "@deskfleet/client/session-window"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
+import { useContextMenuAnchor } from "../../composables/useContextMenuAnchor.ts"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { sessionCanMarkUnread } from "../../services/agent-conversation.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
@@ -46,7 +47,7 @@ const canOpenInNewWindow = computed(() => client.platform !== "web" && !client.m
 const pinned = computed(() => pins.isPinned(machineId.value, props.sessionId))
 const canMarkUnread = computed(() => sessionCanMarkUnread(agents.sessions[props.sessionId]))
 const trigger = useTemplateRef<InstanceType<typeof ContextMenuTrigger>>("trigger")
-const open = ref(false)
+const { open, cursor, pointerReference, openMenu, keyboardOpen } = useContextMenuAnchor()
 const dialog = ref<"rename" | "archive" | "restore" | "unread">()
 const unreadDialog = useTemplateRef<InstanceType<typeof UiDialog>>("unreadDialog")
 const pending = ref(false)
@@ -55,11 +56,6 @@ const error = ref<string>()
 function focusRow(): void {
   const element = trigger.value?.$el as HTMLElement | undefined
   element?.querySelector<HTMLElement>("a, button")?.focus()
-}
-function keyboardOpen(event: KeyboardEvent): void {
-  if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return
-  event.preventDefault()
-  open.value = true
 }
 function closeFocus(event: Event): void {
   event.preventDefault()
@@ -122,13 +118,15 @@ function confirm(): void {
   if (action === "restore") void agents.restore(props.sessionId).catch(() => {})
   else if (action === "archive") void agents.archive(props.sessionId).catch(() => {})
 }
+
+defineExpose({ cursor, pointerReference })
 </script>
 
 <template>
   <ContextMenuRoot v-model:open="open" :modal="false">
-    <ContextMenuTrigger ref="trigger" as="div" @keydown="keyboardOpen"><slot :request-archive="() => choose('archive')" :pending="pending" /></ContextMenuTrigger>
+    <ContextMenuTrigger ref="trigger" as="div" class="ui-context-trigger" @contextmenu="openMenu" @keydown="keyboardOpen"><slot :request-archive="() => choose('archive')" :pending="pending" /></ContextMenuTrigger>
     <ContextMenuPortal>
-      <ContextMenuContent :as="SpringSurface" :aria-label="t('agent.sessionActions')" :collision-padding="8" class="ui-menu z-50 flex w-44 flex-col" loop @close-auto-focus="closeFocus" @interact-outside="dialog && $event.preventDefault()">
+      <ContextMenuContent :as="SpringSurface" :reference="pointerReference" :aria-label="t('agent.sessionActions')" :collision-padding="8" class="ui-menu z-50 flex w-44 flex-col" loop @close-auto-focus="closeFocus" @interact-outside="dialog && $event.preventDefault()">
         <ContextMenuItem v-if="canOpenInNewWindow" as="button" type="button" class="ui-menu-item" data-session-action="open-in-new-window" @select="openInNewWindow"><ExternalLink :size="14" aria-hidden="true" />{{ t('agent.openInNewWindow') }}</ContextMenuItem>
         <ContextMenuItem v-if="workerRegistration" as="button" type="button" class="ui-menu-item" data-session-action="copy-id" @select="copyWorkerId"><Copy :size="14" aria-hidden="true" />{{ t('superAgent.copyWorkerId') }}</ContextMenuItem>
         <ContextMenuItem v-if="archiveState !== 'archived'" as="button" type="button" class="ui-menu-item" @select="togglePin"><component :is="pinned ? PinOff : Pin" :size="14" aria-hidden="true" />{{ t(pinned ? 'agent.unpin' : 'agent.pin') }}</ContextMenuItem>

@@ -1,5 +1,6 @@
 import { App as CapApp } from "@capacitor/app"
 import { Capacitor, SystemBars, SystemBarsStyle } from "@capacitor/core"
+import { Keyboard, KeyboardStyle } from "@capacitor/keyboard"
 import {
   DeskFleetBridge,
   createCapacitorFilesApi,
@@ -21,6 +22,7 @@ import { captureCentralRequestError, initializeErrorReporting } from "@deskfleet
 import { installVitePreloadRecovery } from "@deskfleet/components/services/module-recovery.ts"
 import { watch } from "vue"
 import { capacitorClientOptions } from "./capacitor-auth.ts"
+import { syncIosKeyboardInset } from "./ios-keyboard.ts"
 import { listenForNativeBackground, listenForNativeResume } from "./native-resume.ts"
 import "virtual:uno.css"
 
@@ -40,6 +42,7 @@ if (Capacitor.isNativePlatform()) {
   adapter.openExternal = url => DeskFleetBridge.openExternal({ url })
 }
 if (Capacitor.getPlatform() === "ios") {
+  syncIosKeyboardInset(Keyboard)
   adapter.remoteWorkspaceAgent = true
   adapter.setInterfaceTextScale = percent => {
     document.documentElement.style.setProperty("-webkit-text-size-adjust", `${percent}%`)
@@ -109,6 +112,11 @@ if (Capacitor.isNativePlatform()) {
     void SystemBars.setStyle({
       style: isDark ? SystemBarsStyle.Dark : SystemBarsStyle.Light,
     })
+    if (Capacitor.getPlatform() === "ios") {
+      void Keyboard.setStyle({
+        style: isDark ? KeyboardStyle.Dark : KeyboardStyle.Light,
+      }).catch(() => {})
+    }
   }, { immediate: true })
   void CapApp.addListener("backButton", ({ canGoBack }) => {
     const overlay = document.querySelector('[data-dismissable-layer]:not([data-state="closed"]):not(:has([role="tooltip"])), [data-view-overview]')
