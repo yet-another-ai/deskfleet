@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Archive, MapPin } from "@lucide/vue"
+import { Archive, ChevronRight, MapPin } from "@lucide/vue"
 import { useI18n } from "vue-i18n"
 import { RouterLink, type RouteLocationRaw } from "vue-router"
 import type { FollowUpRunRecord } from "@deskfleet/protocol/super-agent"
@@ -34,19 +34,25 @@ const { t } = useI18n()
 <template>
   <div :data-ticket-run="run.id" :data-archived-item="archived ? 'run' : undefined" class="flex items-start gap-1">
     <details class="min-w-0 flex-1 break-words py-1.5">
-      <summary :class="touchWorkspace && 'min-h-11 py-2'" class="cursor-pointer text-sm font-medium">
-        {{ run.scheduleTitle ?? run.sourceId }}
-        <small class="text-ui-text-muted">{{ statusLabel }}</small>
-        <small v-if="timeLabel" class="ml-1 font-normal text-ui-text-faint">{{ timeLabel }}</small>
+      <summary
+        :class="touchWorkspace && 'min-h-11 py-2'"
+        class="flex cursor-pointer list-none items-start gap-1.5 text-sm [&::-webkit-details-marker]:hidden"
+      >
+        <ChevronRight :size="13" :stroke-width="2" aria-hidden="true" class="run-chevron mt-[3px] shrink-0 text-ui-text-faint ui-motion" />
+        <span class="min-w-0 flex-1">
+          <span class="font-medium">{{ run.scheduleTitle ?? run.sourceId }}</span>
+          <small class="ml-1.5 font-normal text-ui-text-muted">{{ statusLabel }}</small>
+          <small v-if="timeLabel" class="ml-1 font-normal text-ui-text-faint">{{ timeLabel }}</small>
+        </span>
       </summary>
-      <p class="my-1 text-[11px] text-ui-text-muted">
+      <p class="my-1 pl-[18px] text-[11px] text-ui-text-muted">
         {{ sourceLabel }}<template v-if="providerLabel"> · {{ providerLabel }}</template>
       </p>
-      <p class="my-1.5 select-text whitespace-pre-wrap text-sm">{{ run.summary }}</p>
-      <p v-if="run.detail && run.detail.trim() !== run.summary.trim()" data-ticket-run-detail class="my-1.5 select-text whitespace-pre-wrap rounded border border-ui-border px-2 py-1.5 text-xs text-ui-text-muted">{{ run.detail }}</p>
-      <p v-else-if="run.error && !run.summary.includes(run.error)" class="my-1.5 select-text whitespace-pre-wrap text-xs text-ui-danger">{{ run.error }}</p>
-      <p v-if="evidenceLabel" class="my-1 text-[11px] text-ui-text-faint">{{ evidenceLabel }}</p>
-      <div class="flex flex-wrap items-center gap-x-3 text-xs text-ui-accent" :class="touchWorkspace && 'workspace-touch-actions'">
+      <p class="my-1.5 select-text whitespace-pre-wrap pl-[18px] text-sm">{{ run.summary }}</p>
+      <p v-if="run.detail && run.detail.trim() !== run.summary.trim()" data-ticket-run-detail class="my-1.5 ml-[18px] select-text whitespace-pre-wrap rounded border border-ui-border px-2 py-1.5 text-xs text-ui-text-muted">{{ run.detail }}</p>
+      <p v-else-if="run.error && !run.summary.includes(run.error)" class="my-1.5 select-text whitespace-pre-wrap pl-[18px] text-xs text-ui-danger">{{ run.error }}</p>
+      <p v-if="evidenceLabel" class="my-1 pl-[18px] text-[11px] text-ui-text-faint">{{ evidenceLabel }}</p>
+      <div class="flex flex-wrap items-center gap-x-3 pl-[18px] text-xs text-ui-accent" :class="touchWorkspace && 'workspace-touch-actions'">
         <RouterLink v-if="sessionTo" :to="sessionTo" data-ticket-run-open-session class="inline-flex items-center">{{ t("superAgent.openSession") }}</RouterLink>
         <RouterLink v-if="scheduleTo" :to="scheduleTo" data-ticket-run-open-schedule class="inline-flex items-center">{{ t("superAgent.followUp.openSchedule") }}</RouterLink>
         <button
@@ -86,3 +92,9 @@ const { t } = useI18n()
     </div>
   </div>
 </template>
+
+<style scoped>
+details[open] > summary .run-chevron {
+  rotate: 90deg;
+}
+</style>
