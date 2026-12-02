@@ -124,7 +124,7 @@ export async function readTurnAssistantOutput(
   journal: { history(sessionId: string, afterSeq: string, limit?: number): Promise<AgentEvent[]> },
   snapshot: AgentSnapshot,
   turnId: string,
-  options: { pageSize?: number; maxPages?: number } = {},
+  options: { pageSize?: number; maxPages?: number; requireTerminal?: boolean } = {},
 ): Promise<TurnOutputReadResult> {
   const turn = snapshot.turns.find(item => item.id === turnId)
   const relatedInputs = snapshot.inputs.filter(input => input.id === turn?.initialInputId || input.turnId === turnId)
@@ -357,6 +357,10 @@ export async function readTurnAssistantOutput(
         const payload = event.payload as AgentTurn
         if (payload.id === turnId && !activeTurn(payload)) {
           reachedTerminal = true
+          if (options.requireTerminal) {
+            cursor = event.seq
+            return selectBest(true)
+          }
         }
       }
     }
@@ -367,7 +371,7 @@ export async function readTurnAssistantOutput(
     }
   }
 
-  return selectBest(reachedTerminal || reachedEnd)
+  return selectBest(reachedTerminal || (!options.requireTerminal && reachedEnd))
 }
 
 export interface ControlEventsReadResult {

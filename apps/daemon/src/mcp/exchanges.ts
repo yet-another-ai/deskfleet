@@ -7,7 +7,7 @@ import { assignmentStopped, delegationOperationId, isCurrentMcpAssignment, type 
 
 const delivery = z.strictObject({
   sessionId: z.string().min(1), exchangeId: z.string().min(1), text: z.string().min(1).nullable(),
-  proof: z.object({ requestId: z.uuid(), inputId: z.string(), turnId: z.string(), question: z.boolean().optional() }).nullish(),
+  proof: z.object({ requestId: z.uuid(), inputId: z.string(), turnId: z.string(), question: z.boolean().optional(), answerReceiptId: z.string().nullish() }).nullish(),
   assignmentRequestId: z.uuid().nullish(),
   returning: z.boolean(),
   continueInputId: z.string().nullish(),

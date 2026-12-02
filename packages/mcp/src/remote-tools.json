@@ -77,6 +77,32 @@
               },
               "required": {
                 "type": "boolean"
+              },
+              "sourceReports": {
+                "type": "array",
+                "maxItems": 6,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "objectiveId": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "reportId": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "offset": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "objectiveId",
+                    "reportId"
+                  ],
+                  "additionalProperties": false
+                }
               }
             },
             "required": [
@@ -136,6 +162,10 @@
         "before": {
           "type": "string",
           "minLength": 1
+        },
+        "assignmentKey": {
+          "type": "string",
+          "minLength": 1
         }
       },
       "required": [
@@ -147,7 +177,7 @@
   {
     "name": "deskfleet_session_ask",
     "operation": "sessionAsk",
-    "description": "Ask a factual question of a specific Session. The host binds a reply address and queues a continuation. For the same logical question reuse its requestId UUID. machineId defaults to this machine for machine Sessions. Use existing human approval and consent flows for decisions.",
+    "description": "Ask a teammate a factual question. Omit sessionId and machineId to ask the coordinator that assigned the current work. The host binds a reply address and queues a continuation. For the same logical question reuse its requestId UUID. machineId defaults to this machine for machine Sessions. Use existing human approval and consent flows for decisions.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -171,7 +201,6 @@
       },
       "required": [
         "requestId",
-        "sessionId",
         "question"
       ],
       "additionalProperties": false

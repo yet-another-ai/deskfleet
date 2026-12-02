@@ -176,6 +176,83 @@ impl ControlStore {
         tx.commit().await?;
         Ok(row)
     }
+    /// Fence both a previously dispatched assignment and a command fetched from an
+    /// objective but never dispatched. The self-reference denotes a stop; another
+    /// exchange ID denotes replacement. Receipts and late evidence remain readable.
+    pub async fn fence_objective_assignment(
+        &self,
+        team: &str,
+        user: &str,
+        id: &str,
+        addresses: ExchangeAddresses<'_>,
+        tombstone: &Value,
+    ) -> Result<SessionExchange> {
+        use entries::Column as C;
+        let team_id = resource_id(team)?;
+        let tx = self.db.begin().await?;
+        if tombstone["owner"]["machineId"] == Value::Null {
+            use crate::entities::cp_cloud_sessions as cloud;
+            let session = tombstone["owner"]["sessionId"]
+                .as_str()
+                .ok_or(Error::Invalid("missing cloud session"))?;
+            cloud::Entity::find_by_id(session)
+                .filter(cloud::Column::TeamId.eq(team_id))
+                .lock_exclusive()
+                .one(&tx)
+                .await?
+                .ok_or(Error::NotFound)?;
+        }
+        tx.execute(
+            Query::insert()
+                .into_table(entries::Entity)
+                .columns([
+                    C::Id,
+                    C::TeamId,
+                    C::UserId,
+                    C::OwnerKey,
+                    C::RecipientKey,
+                    C::Binding,
+                    C::SupersededBy,
+                    C::UpdatedAt,
+                ])
+                .values_panic([
+                    id.into(),
+                    team_id.into(),
+                    user.into(),
+                    addresses.owner.into(),
+                    addresses.recipient.into(),
+                    tombstone.clone().into(),
+                    id.into(),
+                    now_ms().into(),
+                ])
+                .on_conflict(OnConflict::column(C::Id).do_nothing().to_owned()),
+        )
+        .await?;
+        let row = entries::Entity::find_by_id(id)
+            .filter(C::TeamId.eq(team_id))
+            .filter(C::UserId.eq(user))
+            .filter(C::OwnerKey.eq(addresses.owner))
+            .lock_exclusive()
+            .one(&tx)
+            .await?
+            .ok_or(Error::NotFound)?;
+        if row.binding["kind"] != "assignment"
+            || row.binding["recipient"]["registrationId"]
+                != tombstone["recipient"]["registrationId"]
+        {
+            return Err(Error::Conflict("this assignment belongs to another target"));
+        }
+        entries::Entity::update_many()
+            .filter(C::Id.eq(id))
+            .filter(C::SupersededBy.is_null())
+            .col_expr(C::SupersededBy, Expr::val(id.to_owned()))
+            .col_expr(C::UpdatedAt, Expr::val(now_ms()))
+            .exec(&tx)
+            .await?;
+        tx.commit().await?;
+        Ok(row)
+    }
+
     pub async fn session_exchange(
         &self,
         team: &str,
@@ -189,24 +266,29 @@ impl ControlStore {
             .await?
             .ok_or(Error::NotFound)
     }
-    pub async fn turn_waits_for_peer(
+    /// Two candidates suffice: at most one is the answer the worker already
+    /// consumed while its gateway acknowledgement was still in flight.
+    pub async fn blocking_peer_waits(
         &self,
         team: &str,
         user: &str,
         owner: &str,
         input: &str,
         turn: &str,
-    ) -> Result<bool> {
+    ) -> Result<Vec<(String, String)>> {
         use entries::Column as C;
         Ok(entries::Entity::find()
+            .select_only()
+            .columns([C::Id, C::WaitingTurnId])
             .filter(C::TeamId.eq(resource_id(team)?))
             .filter(C::UserId.eq(user))
             .filter(C::OwnerKey.eq(owner))
             .filter(C::WaitingInputId.eq(input))
-            .filter(C::WaitingTurnId.eq(turn).or(C::Answer.is_null()))
-            .one(&self.db)
-            .await?
-            .is_some())
+            .filter(C::WaitingTurnId.eq(turn).or(C::Returned.eq(false)))
+            .limit(2)
+            .into_tuple()
+            .all(&self.db)
+            .await?)
     }
     pub async fn session_exchanges(
         &self,

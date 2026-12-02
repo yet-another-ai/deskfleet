@@ -288,7 +288,68 @@ async fn postgres_cross_session_exchanges_return_once_to_hosted_and_byoa() {
         if !hosted {
             owner["machineId"] = json!(&byoa.machine_id);
         }
-        let outcome = json!({"requestId":request_id,"owner":owner,"inputId":"1","turnId":"2","result":"Verified revision a01"});
+        let input_id = if hosted { "5" } else { "15" };
+        let ask=dispatch(&state,source(),actor.clone(),Op::SessionAsk,None,&json!({
+            "requestId":uuid::Uuid::new_v4(),"question":"Which artifact is current?",
+            "waitContext":{"inputId":input_id,"turnId":"6","assignmentId":request_id,"origin":owner}
+        })).await.unwrap().into_inner();
+        let mut outcome = json!({"requestId":request_id,"owner":owner,"inputId":input_id,"turnId":"6","result":"Waiting for clarification."});
+        let waiting = dispatch(
+            &state,
+            source(),
+            actor.clone(),
+            Op::SessionResult,
+            None,
+            &outcome,
+        )
+        .await
+        .unwrap()
+        .into_inner();
+        assert_eq!(waiting["status"], "waiting");
+        let reply = json!({"questionId":ask["exchangeId"],"answer":"a01"});
+        consent.store(false, Ordering::SeqCst);
+        assert!(
+            dispatch(
+                &state,
+                origin(),
+                actor.clone(),
+                Op::SessionReply,
+                None,
+                &reply
+            )
+            .await
+            .is_err()
+        );
+        let mut before_delivery = outcome.clone();
+        before_delivery["turnId"] = json!("7");
+        assert_eq!(
+            dispatch(
+                &state,
+                source(),
+                actor.clone(),
+                Op::SessionResult,
+                None,
+                &before_delivery
+            )
+            .await
+            .unwrap()
+            .into_inner()["status"],
+            "waiting"
+        );
+        consent.store(true, Ordering::SeqCst);
+        dispatch(
+            &state,
+            origin(),
+            actor.clone(),
+            Op::SessionReply,
+            None,
+            &reply,
+        )
+        .await
+        .unwrap();
+        outcome["turnId"] = json!("7");
+        outcome["result"] = json!("Verified revision a01");
+        outcome["turnState"] = json!("completed");
         for _ in 0..2 {
             dispatch(
                 &state,
@@ -302,7 +363,7 @@ async fn postgres_cross_session_exchanges_return_once_to_hosted_and_byoa() {
             .unwrap();
         }
     }
-    assert_eq!(received.lock().unwrap().len(), 3);
+    assert_eq!(received.lock().unwrap().len(), 4);
     assert_eq!(
         deliveries
             .lock()
@@ -310,7 +371,7 @@ async fn postgres_cross_session_exchanges_return_once_to_hosted_and_byoa() {
             .iter()
             .filter(|v| v["arguments"]["sessionId"] == "coordinator")
             .count(),
-        1
+        2
     );
     worker_task.abort();
     coordinator_task.abort();

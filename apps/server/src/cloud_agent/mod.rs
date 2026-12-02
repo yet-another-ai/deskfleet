@@ -2,6 +2,7 @@
 mod client;
 mod config;
 mod content;
+pub(crate) use content::human_request_hash;
 mod lifecycle;
 mod mcp;
 mod rollout;
@@ -370,6 +371,21 @@ pub(crate) struct WorkerPrincipal<'a> {
     pub login_id: &'a str,
 }
 
+pub(crate) async fn authorize_worker_conversation(
+    state: &AppState,
+    team: &str,
+    session: &str,
+    principal: WorkerPrincipal<'_>,
+) -> Result<AuthSession> {
+    let login = state.store.delegated_login(principal.login_id).await?;
+    if login.user.id != principal.user_id {
+        return Err(ApiError::forbidden());
+    }
+    require_rollout(rollout_for_member(&login, state, team, TeamAction::UseSuperAgent).await?)?;
+    require_active_session(state, team, session).await?;
+    Ok(login)
+}
+
 /// A worker continuation retains the original delegated authority. Session access,
 /// membership, rollout, and billing admission are checked again at delivery.
 pub(crate) async fn deliver_worker_message(
@@ -381,12 +397,7 @@ pub(crate) async fn deliver_worker_message(
     key: &str,
     text: &str,
 ) -> Result<Option<String>> {
-    let login = state.store.delegated_login(principal.login_id).await?;
-    if login.user.id != principal.user_id {
-        return Err(ApiError::forbidden());
-    }
-    require_rollout(rollout_for_member(&login, state, team, TeamAction::UseSuperAgent).await?)?;
-    require_active_session(state, team, session).await?;
+    let login = authorize_worker_conversation(state, team, session, principal).await?;
     let message = Message::Text(text.to_owned());
     let admitted = period(state, team).await?.admitted;
     let saved = state
@@ -457,7 +468,14 @@ async fn dispatch_message_with_origin(
                 "x-deskfleet-message-origin",
                 if exchange.is_some() { "worker" } else { "user" },
             )
-            .header("x-deskfleet-user-request-hash", if exchange.is_none() { message.human_text_hash() } else { String::new() })
+            .header(
+                "x-deskfleet-user-request-hash",
+                if exchange.is_none() {
+                    message.human_text_hash()
+                } else {
+                    String::new()
+                },
+            )
             .header(SENDER_HEADER, URL_SAFE_NO_PAD.encode(sender.to_string()))
             .header("x-deskfleet-team-id", team)
             .header("x-deskfleet-login-id", &actor.id)

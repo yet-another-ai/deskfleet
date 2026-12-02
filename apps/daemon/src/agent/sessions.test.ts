@@ -2056,6 +2056,11 @@ test("delegated terminal output reaches its bound owner after reconnect and retr
   })
   assert.ok(await verifyResult(f.service.journal, running, actor.userId!, source, false, { ...proof, question: true }))
   assert.equal(await verifyResult(f.service.journal, running, actor.userId!, source, false, proof), false)
+  const finalReport = "detail ".repeat(5000) + "\nVERIFIED REVISION a01"
+  await f.provider.client.onUpdate({
+    sessionId: "provider-conversation",
+    update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: finalReport } },
+  })
   f.provider.finish()
   const done = await until(f.read, state => state.turns.some(turn => turn.state === "completed"))
   assert.ok(await verifyResult(f.service.journal,done,actor.userId!,source,false,proof))
@@ -2074,8 +2079,39 @@ test("delegated terminal output reaches its bound owner after reconnect and retr
     assert.equal(results[0]?.requestId,id)
     assert.deepEqual(results[0]?.owner,source)
     assert.equal(results[0]?.turnState,"completed")
-    assert.match(String(results[0]?.result),/working/u)
+    assert.match(String(results[0]?.result), /Page Session history from afterSeq/u)
+    assert.match(String(results[0]?.result), /VERIFIED REVISION a01$/u)
+    assert.ok((results[0]?.history as { throughSeq?: string })?.throughSeq)
   } finally {await outbox.close()}
+})
+
+test("a delegated worker proves its latest answer before returning the continuation", async t => {
+  const { sendMcpSession } = await import("../mcp/dispatch.ts")
+  const { deliverSessionExchange } = await import("../mcp/exchanges.ts")
+  const { verifyResult } = await import("../mcp/results.ts")
+  const f = await setup(t)
+  const source = { teamId: "team", sessionId: "coordinator", kind: "superAgent" as const }
+  const actor = { ...f.actor, deviceId: "browser" }
+  const requestId = randomUUID()
+  const receipt = await sendMcpSession(f.service, { sessionId: f.sessionId, requestId, prompt: "check" }, actor, source) as AgentReceipt
+  await until(f.read, () => f.provider.prompts.length === 1)
+  const answer = (exchangeId: string) => deliverSessionExchange(f.service, source, false, true, {
+    sessionId: f.sessionId, exchangeId, text: exchangeId, returning: true, continueInputId: receipt.inputId,
+  }, actor)
+  await answer("answer-one")
+  await answer("answer-two")
+  f.provider.finish()
+  await until(f.read, () => f.provider.prompts.length === 2)
+  f.provider.finish()
+  await until(f.read, () => f.provider.prompts.length === 3)
+  f.provider.finish()
+  const done = await until(f.read, s => s.turns.length === 3 && s.turns.every(turn => turn.state === "completed"))
+  const proof = (turnId: string, answerReceiptId: string) => verifyResult(f.service.journal, done, actor.userId!, source, false, {
+    requestId, inputId: receipt.inputId!, turnId, answerReceiptId,
+  })
+  assert.equal(await proof(done.turns[1]!.id, "answer-one"), false)
+  assert.equal(await proof(done.turns[2]!.id, "answer-one"), false)
+  assert.equal(await proof(done.turns[2]!.id, "answer-two"), true)
 })
 
 test("assignment stop fences undispatched inputs, withdraws its own backlog and protects shared turns", async t => {
