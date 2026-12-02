@@ -9,7 +9,9 @@ import type { AgentChoice, AgentConfiguration } from "@deskfleet/client/agent-co
 import { useAgentConfigurationCacheStore } from "../../stores/agent-configuration-cache.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
 import { useProvidersStore } from "../../stores/providers.ts"
+import { resolveSuperAgentUsageTargets } from "../../services/super-agent-usage.ts"
 import GeminiPeriodicTableDialog from "./GeminiPeriodicTableDialog.vue"
+import ProjectProviderUsageMenu from "./ProjectProviderUsageMenu.vue"
 import BottomSheet from "../common/BottomSheet.vue"
 import ConfirmDialog from "../common/ConfirmDialog.vue"
 import ProviderIcon from "../common/ProviderIcon.vue"
@@ -46,6 +48,11 @@ const coordinators = computed<Choice[]>(() => {
 const coordinator = computed(() => coordinators.value.find(item => !item.disabledReason && item.id === props.snapshot.coordinator))
 const icon = computed(() => providers.providers.find(item => item.id === coordinator.value?.id))
 const executor = computed(() => props.workers.find(item => item.id === props.snapshot.provider))
+const usageTargets = computed(() => resolveSuperAgentUsageTargets({
+  coordinator: coordinator.value,
+  executor: executor.value,
+  configuredProviders: providers.providers,
+}))
 const unselected = computed(() => t("superAgent.noSelection"))
 const active = ref<string>()
 const menu = useTemplateRef<{ $el: HTMLElement }>("menu")
@@ -273,6 +280,13 @@ function selectOnTouch(role: Role, row: Row, event: Event) {
               </DropdownMenuPortal>
             </DropdownMenuSub>
           </template>
+          <DropdownMenuSeparator class="-mx-1 my-1 h-px bg-ui-border" />
+          <ProjectProviderUsageMenu
+            :targets="usageTargets"
+            :open="active === 'usage'"
+            :prefetch="open"
+            @update:open="toggle('usage', $event)"
+          />
         </UiScrollArea>
       </DropdownMenuContent>
     </DropdownMenuPortal>
@@ -293,6 +307,13 @@ function selectOnTouch(role: Role, row: Row, event: Event) {
         <button v-if="isAntigravity(group.role)" type="button" class="ui-text-button min-h-11 text-ui-accent" :data-project-periodic-table="group.role" :disabled="busy || group.rows.find(row => row.field === 'model')?.disabled" @click="showTable(group.role)">{{ t("composer.geminiPeriodicTable.trigger") }}</button>
         <button v-if="!group.rows[0]!.choices.some(choice => !choice.disabledReason)" type="button" class="ui-text-button min-h-11 text-ui-accent" @click="open = false; router.push({ name: 'settings-agents' })">{{ t("providers.manage") }}</button>
       </fieldset>
+      <ProjectProviderUsageMenu
+        :targets="usageTargets"
+        :open="active === 'usage'"
+        :prefetch="open"
+        touch
+        @update:open="toggle('usage', $event)"
+      />
       <p v-if="loading" role="status" class="m-0 text-sm text-ui-text-muted">{{ t("composer.loadingConfiguration") }}</p>
       <div v-if="error" role="alert" class="break-words text-sm text-ui-danger">
         {{ error }} <button type="button" class="ui-text-button min-h-11 text-ui-accent" @click="epoch++">{{ t("composer.reloadConfiguration") }}</button>
