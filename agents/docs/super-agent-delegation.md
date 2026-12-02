@@ -44,3 +44,35 @@ ordinary prompts.
 | Q3. A followed ordinary Session awaits a factual ACP form answer. | With authorized evidence and a valid answer for that form, the daemon resolves the exact live elicitation and the waiting provider proceeds. Otherwise the question remains actionable for a person. Verify the request state and the next provider action. |
 | Q4. A worker asks for tool approval, consent or a product choice. | The authorized human sees the original request. Peer evidence can inform the decision. Only a human decision resolves it through the existing approval or consent path. |
 | Q5. Access is revoked before delivery, or the same local Session ID exists in another Team. | The original wait shows that delivery failed or access is unavailable. No message content reaches the other registration. |
+
+## Give one owner responsibility for the whole objective
+
+**Current behavior.** The Workspace router groups a single objective into one
+ticket and can dispatch independent requests together. Each ticket binds one
+worker Session. When its turn ends, the daemon publishes the result to the
+timeline. The route has no action that waits for an implementation, starts an
+independent verification, then returns both outcomes to an acceptance owner.
+[Routing instructions](../../apps/daemon/src/super-agent/model.ts) ·
+[Worker results](../../apps/daemon/src/super-agent/worker.ts)
+
+**Required behavior.** Keep one user-visible objective. Its owner can assign
+several pieces of work, name a prerequisite for each and record which results
+are required for delivery. A Workspace ticket owns these assignments locally.
+A Team coordinator tracks assignments in its own conversation and addresses
+target Sessions through authorized MCP. Each target registration continues to
+own its worker Session and execution journal.
+
+For an implementation and an independent review, the implementer returns a
+specific artifact revision. That enables the reviewer to inspect that revision.
+A rejection with findings returns the work to the implementer. A new revision
+requires a matching verification. When all required outcomes arrive, the owner
+evaluates the current acceptance criteria and publishes one conclusion with
+evidence or identifies the outstanding condition. The user can see who owns
+the next step and open each assignment's evidence.
+
+| Acceptance case | Observable outcome |
+| --- | --- |
+| O1. A fix requires both implementation and independent verification. | One objective shows both assignments. Dependent verification starts after the artifact is available. Unrelated ready work can run concurrently. The implementer's finished turn leaves the objective open. |
+| O2. The reviewer rejects revision 1, then verifies revision 2. | The rejection is routed to the implementer. The owner accepts only evidence for the delivered revision and reports the fix and its verification once. |
+| O3. A prerequisite fails or the user stops the objective while verification is pending. | The owner identifies the failed prerequisite or confirms the stop. Dependent work stays blocked or stopped. A late result remains attributable to its assignment and cannot accept the objective. |
+| O4. The user continues an existing single-worker ticket or stops one branch of a multi-worker ticket. | Existing tickets and result links still open the original Session. A branch-specific operation acts on the selected assignment. Stopping the objective covers its unfinished assignments. |
