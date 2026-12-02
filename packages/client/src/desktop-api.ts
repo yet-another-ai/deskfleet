@@ -74,7 +74,7 @@ export interface DeskfleetDesktopApi {
   siteAdministration?: SiteAdministrationApi
   onboarding?: OnboardingApi
   appearance?: AppearanceApi
-  /** Device-local text zoom hook exposed by mobile hosts that support interface text scaling. */
+  /** Device-local text scaling hook exposed by hosts that support interface text scaling (e.g. iOS and macOS desktop). */
   setInterfaceTextScale?: (percent: number) => void
   applications?: LocalApplicationsApi
   updates?: UpdateApi

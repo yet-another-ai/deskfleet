@@ -42,7 +42,7 @@ export default defineComponent({
       title,
       click,
       variants: { default: "ui-button", primary: "ui-button-primary", danger: "ui-button-danger", ghost: "ui-button-ghost" },
-      sizes: { default: "h-8 px-3", sm: "h-7 px-2", icon: "h-7 w-7 shrink-0 p-0" },
+      sizes: { default: "min-h-8 py-1 px-3", sm: "min-h-7 py-0.5 px-2", icon: "h-7 w-7 shrink-0 p-0" },
     }
   },
 })

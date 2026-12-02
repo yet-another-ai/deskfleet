@@ -72,6 +72,48 @@ test("changes iOS interface text size live, restores it on restart, and can rese
   expect(applyScale).toHaveBeenLastCalledWith(100)
 })
 
+test("changes macOS desktop interface text size live, persists across restart, and leaves default unset until changed", async () => {
+  let saved: AppearanceSettings = { ...DEFAULT_APPEARANCE_SETTINGS }
+  get.mockImplementation(async () => ({ ...saved }))
+  set.mockImplementation(async value => { saved = { ...value }; return { ...saved } })
+  const applyScale = vi.fn((percent: number) => {
+    if (percent === 100) document.documentElement.style.removeProperty("--ui-text-scale")
+    else document.documentElement.style.setProperty("--ui-text-scale", String(percent / 100))
+  })
+  configureClient({
+    ...host,
+    platform: "darwin",
+    appearance: { get, set, onChanged: () => () => {} },
+    setInterfaceTextScale: applyScale,
+  })
+  const selector = '[data-control-name="appearance-text-size"]'
+  const wrapper = await render()
+  expect(wrapper.get(selector).text()).toContain("100% (default)")
+  expect(document.documentElement.style.getPropertyValue("--ui-text-scale")).toBe("")
+  expect(saved.interfaceTextScale).toBeUndefined()
+
+  await selectOption(wrapper, selector, "85%")
+  expect(saved.interfaceTextScale).toBe(85)
+  expect(document.documentElement.style.getPropertyValue("--ui-text-scale")).toBe("0.85")
+
+  await selectOption(wrapper, selector, "150%")
+  expect(saved.interfaceTextScale).toBe(150)
+  expect(document.documentElement.style.getPropertyValue("--ui-text-scale")).toBe("1.5")
+
+  wrapper.unmount()
+  disposePinia(pinia)
+  pinia = createPinia()
+  setActivePinia(pinia)
+  document.documentElement.style.removeProperty("--ui-text-scale")
+  const reopened = await render()
+  expect(reopened.get(selector).text()).toContain("150%")
+  expect(document.documentElement.style.getPropertyValue("--ui-text-scale")).toBe("1.5")
+
+  await selectOption(reopened, selector, "100% (default)")
+  expect(saved.interfaceTextScale).toBe(100)
+  expect(document.documentElement.style.getPropertyValue("--ui-text-scale")).toBe("")
+})
+
 test("hides the text size picker on clients without native text scaling", async () => {
   const wrapper = await render()
   expect(wrapper.find('[data-control-name="appearance-text-size"]').exists()).toBe(false)

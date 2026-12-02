@@ -133,7 +133,7 @@ const fullTitle = computed(() => props.tickets.map(ticketLabel).join(" / "))
   border-radius: 0.375rem;
   background-color: transparent;
   color: var(--ui-color-text-muted);
-  font-size: 0.8125rem;
+  font-size: calc(0.8125rem * var(--ui-text-scale, 1));
   line-height: 1.35;
   text-align: left;
   cursor: pointer;
@@ -148,7 +148,7 @@ const fullTitle = computed(() => props.tickets.map(ticketLabel).join(" / "))
   .sa-archived-bar {
     gap: 0.375rem;
     padding: 0.25rem 0;
-    font-size: 0.75rem;
+    font-size: calc(0.75rem * var(--ui-text-scale, 1));
   }
 
   .sa-archived-meta {

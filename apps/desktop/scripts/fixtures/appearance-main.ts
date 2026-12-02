@@ -24,6 +24,9 @@ export interface AppearanceSmokeResult {
   settings: AppearanceSettings
   background: string
   interfaceFont: string
+  bodyFontSize: string
+  rootFontSize: string
+  textScaleProperty: string
   terminalFont: string
   terminalLigatures: boolean
   terminalBackground: string
@@ -34,7 +37,7 @@ export interface AppearanceSmokeResult {
 }
 
 // Exercises controls inside the built renderer with the real appearance preload.
-async function exerciseAppearance(phase: "change" | "restore", theme?: "light" | "dark" | "system", ligatures?: boolean) {
+async function exerciseAppearance(phase: "change" | "restore", theme?: "light" | "dark" | "system", ligatures?: boolean, textScale?: number) {
   const api = (window as unknown as { deskfleet: DeskfleetDesktopApi }).deskfleet
   const appearance = api.appearance!
   function require(condition: unknown, message: string): asserts condition {
@@ -48,7 +51,7 @@ async function exerciseAppearance(phase: "change" | "restore", theme?: "light" |
     }
   }
   const control = (name: string) => document.querySelector<HTMLButtonElement>(`[data-control-name="appearance-${name}"]`)
-  async function select(name: "language", label: string): Promise<void> {
+  async function select(name: "language" | "text-size", label: string): Promise<void> {
     await until(() => !!control(name) && !control(name)!.disabled, `${name} control`)
     const trigger = control(name)!
     trigger.focus()
@@ -58,6 +61,18 @@ async function exerciseAppearance(phase: "change" | "restore", theme?: "light" |
     option()!.focus()
     option()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
     await until(() => !document.querySelector('[role="listbox"]') && !control(name)?.disabled, `${label} selection`)
+  }
+  async function selectTextScale(percent: number): Promise<void> {
+    const label = percent === 100
+      ? ((await appearance.get()).language === "zh-cmn-Hans-CN" ? "100%（默认）" : "100% (default)")
+      : `${percent}%`
+    await select("text-size", label)
+    const expectedScale = percent === 100 ? "" : String(percent / 100)
+    const expectedBodySize = 14 * (percent / 100)
+    await until(async () => (await appearance.get()).interfaceTextScale === percent
+      && document.documentElement.style.getPropertyValue("--ui-text-scale") === expectedScale
+      && Math.abs(parseFloat(getComputedStyle(document.body).fontSize) - expectedBodySize) < 0.25, `Text size ${percent}%`)
+    require(parseFloat(getComputedStyle(document.documentElement).fontSize) === 16, "Root font size must remain 16px (no layout zoom)")
   }
   async function selectTheme(value: "light" | "dark" | "system"): Promise<void> {
     const choice = () => document.querySelector<HTMLButtonElement>(`[data-appearance-theme="${value}"]`)
@@ -141,10 +156,22 @@ async function exerciseAppearance(phase: "change" | "restore", theme?: "light" |
   await until(() => !!control("language") && !control("language")!.disabled, "Appearance page")
   require(document.querySelector("h1")?.textContent === ((await appearance.get()).language === "zh-cmn-Hans-CN" ? "外观" : "Appearance"), "Appearance title must use selected language")
 
-  if (phase === "change" && !theme && ligatures === undefined) {
+  if (phase === "change" && !theme && ligatures === undefined && textScale === undefined) {
+    if (api.platform === "darwin") {
+      require(document.documentElement.style.getPropertyValue("--ui-text-scale") === "", "Default macOS text scale must stay unset")
+      require(Math.abs(parseFloat(getComputedStyle(document.body).fontSize) - 14) < 0.25, "Default macOS body font size must remain 14px")
+    }
     await select("language", "简体中文")
     await until(() => document.querySelector("h1")?.textContent === "外观", "Chinese translation")
     require(document.documentElement.lang === "zh-Hans-CN", "Document language must update")
+    if (api.platform === "darwin") {
+      await selectTextScale(85)
+      await selectTextScale(150)
+      const headingSize = parseFloat(getComputedStyle(document.querySelector("h1")!).fontSize)
+      require(Math.abs(headingSize - 18 * 1.5) < 0.5, `Heading must scale to 27px at 150%, got ${headingSize}`)
+      const triggerRect = control("text-size")!.getBoundingClientRect()
+      require(control("text-size")!.scrollWidth <= triggerRect.width + 1, "Text size selector label must not truncate at 150%")
+    }
     await selectTheme("dark")
     showTerminal()
     await until(() => !!terminal() && !!rows() && !!rows()!.textContent?.includes("==="), "Real terminal preview")
@@ -158,9 +185,20 @@ async function exerciseAppearance(phase: "change" | "restore", theme?: "light" |
   }
   if (theme) await selectTheme(theme)
   if (ligatures !== undefined) await toggleLigatures(ligatures)
+  if (textScale !== undefined && api.platform === "darwin") await selectTextScale(textScale)
   const settings = await appearance.get()
   await until(() => document.documentElement.style.colorScheme === (settings.theme === "system" ? "light dark" : settings.theme), "Applied color scheme")
+  if (api.platform === "darwin") {
+    const activeScale = settings.interfaceTextScale ?? 100
+    const expectedScale = activeScale === 100 ? "" : String(activeScale / 100)
+    await until(() => document.documentElement.style.getPropertyValue("--ui-text-scale") === expectedScale
+      && Math.abs(parseFloat(getComputedStyle(document.body).fontSize) - 14 * (activeScale / 100)) < 0.25, "Applied macOS text scale")
+    require(parseFloat(getComputedStyle(document.documentElement).fontSize) === 16, "Root rem size must stay 16px")
+  }
   const interfaceFont = getComputedStyle(document.body).fontFamily
+  const bodyFontSize = getComputedStyle(document.body).fontSize
+  const rootFontSize = getComputedStyle(document.documentElement).fontSize
+  const textScaleProperty = document.documentElement.style.getPropertyValue("--ui-text-scale")
   showTerminal()
   await until(() => !!rows() && (settings.terminalLigatures ? joinedOperators().length > 0 : joinedOperators().length === 0), "Restored terminal rendering")
   const terminalFont = getComputedStyle(rows()!).fontFamily
@@ -178,7 +216,7 @@ async function exerciseAppearance(phase: "change" | "restore", theme?: "light" |
   require(getComputedStyle(surface).backgroundColor === terminalBackground(), "Terminal padding must match its background")
   require(!document.querySelector('[role="alert"]'), "Appearance must not show a save error")
   await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
-  return { settings, background: getComputedStyle(document.body).backgroundColor, interfaceFont, terminalFont, terminalLigatures: settings.terminalLigatures, terminalBackground: terminalBackground(), joinedOperators: joinedOperators(), language: document.documentElement.lang }
+  return { settings, background: getComputedStyle(document.body).backgroundColor, interfaceFont, bodyFontSize, rootFontSize, textScaleProperty, terminalFont, terminalLigatures: settings.terminalLigatures, terminalBackground: terminalBackground(), joinedOperators: joinedOperators(), language: document.documentElement.lang }
 }
 
 registerRendererScheme()
@@ -209,7 +247,7 @@ void app.whenReady().then(async () => {
   process.on("disconnect", () => app.quit())
   window.webContents.on("render-process-gone", (_event, details) => process.send?.({ error: `Renderer exited: ${details.reason}` }))
   await window.loadURL(`${BUNDLED_RENDERER_URL}#/settings`)
-  const run = (theme?: "light" | "dark" | "system", ligatures?: boolean) => window.webContents.executeJavaScript(`(${exerciseAppearance.toString()})(${JSON.stringify(context.phase)}, ${JSON.stringify(theme)}, ${JSON.stringify(ligatures)})`) as Promise<Omit<AppearanceSmokeResult, "nativeTheme" | "screenshots">>
+  const run = (theme?: "light" | "dark" | "system", ligatures?: boolean, textScale?: number) => window.webContents.executeJavaScript(`(${exerciseAppearance.toString()})(${JSON.stringify(context.phase)}, ${JSON.stringify(theme)}, ${JSON.stringify(ligatures)}, ${JSON.stringify(textScale)})`) as Promise<Omit<AppearanceSmokeResult, "nativeTheme" | "screenshots">>
   const screenshots: string[] = []
   async function screenshot(name: string): Promise<void> {
     const path = join(context.outputDirectory, `${name}.png`)
@@ -231,6 +269,14 @@ void app.whenReady().then(async () => {
   assert.equal(getMainLocale(), "zh-cmn-Hans-CN")
   await screenshot(context.phase === "change" ? "appearance-dark" : "appearance-restored")
   if (context.phase === "change") {
+    if (process.platform === "darwin") {
+      await window.webContents.executeJavaScript(`document.querySelector('h1').scrollIntoView({ block: 'start' })`)
+      await screenshot("appearance-text-150")
+      await run(undefined, undefined, 85)
+      await window.webContents.executeJavaScript(`document.querySelector('h1').scrollIntoView({ block: 'start' })`)
+      await screenshot("appearance-text-85")
+      await run(undefined, undefined, 150)
+    }
     await run(undefined, false)
     await screenshot("appearance-ligatures-disabled")
     await run(undefined, true)
@@ -253,6 +299,8 @@ void app.whenReady().then(async () => {
     })()`)
     assert.equal(terminalFits, true, "The actual terminal must refit at minimum window width")
     await screenshot("appearance-minimum")
+    await window.webContents.executeJavaScript(`document.querySelector('h1').scrollIntoView({ block: 'start' })`)
+    await screenshot("appearance-minimum-top")
     await window.webContents.executeJavaScript(`document.querySelector('[data-terminal-font-preview]').parentElement.scrollIntoView({ block: 'end' })`)
     await screenshot("appearance-minimum-terminal")
     await window.webContents.executeJavaScript(`document.querySelector('[data-terminal-colors]').scrollIntoView({ block: 'start' })`)

@@ -18,7 +18,7 @@ const initial = computed(() => t("catalog.local").charAt(0).toUpperCase())
   <AccountFooter v-if="account">
     <ArchivedSessionsButton />
   </AccountFooter>
-  <footer v-else class="flex h-12 shrink-0 items-center gap-1 border-t border-ui-border px-2">
+  <footer v-else class="flex min-h-12 shrink-0 items-center gap-1 border-t border-ui-border px-2 py-1">
     <div class="flex min-w-0 flex-1 items-center gap-2 px-1">
       <span
         class="ui-avatar h-6 w-6 rounded-md"

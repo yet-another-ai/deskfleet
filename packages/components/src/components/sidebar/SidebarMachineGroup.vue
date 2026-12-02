@@ -49,12 +49,12 @@ const lastSeen = computed(() => {
         :group="machineOrderGroup"
         :id="machine.id"
         :items="reorderItems"
-        class="group flex h-8 items-center rounded-lg pl-2.5 pr-1 ui-motion hover:bg-ui-hover"
+        class="group flex min-h-8 items-center rounded-lg py-1 pl-2.5 pr-1 ui-motion hover:bg-ui-hover"
       >
         <CollapsibleTrigger
           v-bind="source"
           type="button"
-          class="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 pr-1 text-left text-[13px] font-medium text-ui-text-muted ui-motion group-hover:text-ui-text"
+          class="flex min-h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 pr-1 text-left text-[13px] font-medium text-ui-text-muted ui-motion group-hover:text-ui-text"
         >
           <span class="min-w-0 flex-1 truncate">{{ machine.name }}</span>
           <span v-if="machine.local" class="inline-flex shrink-0 items-center text-ui-text-muted" :title="t('machine.local')">

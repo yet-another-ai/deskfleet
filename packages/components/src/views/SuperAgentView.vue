@@ -140,7 +140,7 @@ async function switchToCloud(): Promise<void> {
           v-if="config"
           variant="ghost"
           size="sm"
-          class="h-7 gap-1.5 px-2 text-xs text-ui-text-muted"
+          class="min-h-7 gap-1.5 px-2 text-xs text-ui-text-muted"
           data-super-agent-config-trigger
           :title="t('superAgent.configure')"
           :aria-label="t('superAgent.configure')"

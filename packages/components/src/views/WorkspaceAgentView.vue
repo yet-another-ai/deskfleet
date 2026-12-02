@@ -1276,7 +1276,7 @@ function feedbackGroupAccentSlot(row: WorkspaceRow): number | undefined {
     <span class="inline-flex min-w-0 max-w-full items-center gap-2"><Folder v-if="workspaceId" :size="15" class="shrink-0" aria-hidden="true" /><MessagesSquare v-else :size="15" class="shrink-0" aria-hidden="true" /><span class="truncate">{{ name }}</span></span>
     <template #actions>
       <PopoverRoot v-if="workspaceId && project?.workspace.githubRepositories?.length" v-model:open="githubOpen">
-        <PopoverTrigger type="button" :aria-label="t('githubSettings.title')" :title="t('githubSettings.title')" :class="touchWorkspace && 'min-h-11 min-w-11'" class="app-no-drag ui-button-ghost h-7 px-2 data-[state=open]:bg-ui-hover">
+        <PopoverTrigger type="button" :aria-label="t('githubSettings.title')" :title="t('githubSettings.title')" :class="touchWorkspace && 'min-h-11 min-w-11'" class="app-no-drag ui-button-ghost min-h-7 py-0.5 px-2 data-[state=open]:bg-ui-hover">
           <GithubIcon :size="16" />
         </PopoverTrigger>
         <PopoverPortal>
@@ -1286,7 +1286,7 @@ function feedbackGroupAccentSlot(row: WorkspaceRow): number | undefined {
         </PopoverPortal>
       </PopoverRoot>
       <PopoverRoot v-if="tickets.size || followUpRuns.length" v-model:open="ticketMenuOpen">
-        <PopoverTrigger type="button" data-tickets-menu :class="touchWorkspace && 'min-h-11'" class="app-no-drag ui-button-ghost h-7 px-2 data-[state=open]:bg-ui-hover">
+        <PopoverTrigger type="button" data-tickets-menu :class="touchWorkspace && 'min-h-11'" class="app-no-drag ui-button-ghost min-h-7 py-0.5 px-2 data-[state=open]:bg-ui-hover">
           <ClipboardList :size="15" aria-hidden="true" />{{ t("superAgent.tickets", { count: ticketBadgeCount }) }}
         </PopoverTrigger>
         <PopoverPortal>

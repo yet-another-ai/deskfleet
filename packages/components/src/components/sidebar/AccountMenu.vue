@@ -43,7 +43,7 @@ function signOut(): void {
 </script>
 
 <template>
-  <MenuPopover v-if="session?.account.value.user" :label="triggerLabel" placement="top" class="min-w-0 flex-1" trigger-class="h-10 py-1" data-account-menu>
+  <MenuPopover v-if="session?.account.value.user" :label="triggerLabel" placement="top" class="min-w-0 flex-1" trigger-class="min-h-10 py-1" data-account-menu>
     <template #trigger>
       <UserAvatar :name="session.account.value.user.name" :email="session.account.value.user.email" :size="26" class="text-xs" />
       <span class="flex min-w-0 flex-1 flex-col text-left leading-tight">

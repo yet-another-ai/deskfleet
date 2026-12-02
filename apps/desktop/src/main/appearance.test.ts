@@ -53,7 +53,7 @@ test.each([
   attachAppearance(main.window)
   attachAppearance(auxiliary.window)
   expect(invoke(auxiliary.event, "get")).toEqual({ ok: true, value: saved })
-  const changed: AppearanceSettings = { ...saved, language: "system", theme: "light", terminalLigatures: true }
+  const changed: AppearanceSettings = { ...saved, language: "system", theme: "light", interfaceTextScale: 130, terminalLigatures: true }
   expect(invoke(main.event, "set", changed)).toEqual({ ok: true, value: changed })
   expect(nativeTheme.themeSource).toBe("light")
   expect(getMainLocale()).toBe("en-US")

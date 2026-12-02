@@ -26,7 +26,7 @@ const sample = [
     :style="{ backgroundColor: colors.background, color: colors.foreground, borderColor: colors.selectionBackground }"
     :aria-label="t('appearance.terminalPreview')"
   >
-    <div class="flex h-9 items-center gap-2 border-b px-3.5 text-xs" :style="{ borderColor: colors.selectionBackground }">
+    <div class="flex min-h-9 items-center gap-2 border-b px-3.5 py-1.5 text-xs" :style="{ borderColor: colors.selectionBackground }">
       <TerminalIcon :size="13" :stroke-width="1.75" aria-hidden="true" />
       <span>Terminal</span>
       <span class="ml-auto text-[11px] opacity-70">{{ t("appearance.preview") }}</span>
