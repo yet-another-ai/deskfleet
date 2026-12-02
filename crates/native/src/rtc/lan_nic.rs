@@ -4,7 +4,7 @@
 //! OpenVPN, EasyTier, Hamachi, Clash/Mihomo TUN, etc.) frequently assign private
 //! RFC 1918 / ULA IP addresses and can have low RTT to nearby peers. Inspecting
 //! the local OS network interface bound to the active ICE `local_address`
-//! ensures PyroWave is only enabled over genuine physical Ethernet / Wi-Fi NICs
+//! restricts automatic PyroWave selection to physical Ethernet / Wi-Fi NICs
 //! (or loopback for local tests), and rejects software/virtual/tunnel adapters
 //! and sub-200 Mbps physical links on both endpoints independently.
 

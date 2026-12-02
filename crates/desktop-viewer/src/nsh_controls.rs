@@ -202,6 +202,12 @@ fn connection(state: &ToolbarState, p: Palette) -> impl IntoElement + use<> {
                 .text_color(rgb(p.muted)),
         );
     }
+    if ui.status == Status::Error
+        && (!ui.available_codecs.is_empty()
+            || ui.codec_preference != crate::protocol::CodecPreference::Auto)
+    {
+        center = center.child(config::codec(state, p));
+    }
     if active {
         center.child(widgets::danger_button(
             label(locale, "disconnect"),

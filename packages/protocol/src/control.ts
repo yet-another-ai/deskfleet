@@ -50,6 +50,8 @@ export interface DesktopStart {
   sessionId: string
   displayId: number
   control?: boolean
+  /** Keep the negotiated codec when automatic network policy would replace it. */
+  forceCodec?: boolean
   /** Initial delivery on the negotiated audio track, applied before capture starts. */
   audio?: boolean
   fps?: number

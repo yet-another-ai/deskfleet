@@ -390,6 +390,8 @@ test("relayed desktop starts treat JSON null as an omitted option and validate t
   assert.equal(validateRelayedDesktopStart({ displayId: 2, control: true }).control, true)
   assert.equal(validateRelayedDesktopStart({ displayId: 2, control: false }).control, false)
   assert.throws(() => validateRelayedDesktopStart({ displayId: 2, control: "true" }), /control setting/)
+  assert.equal(validateRelayedDesktopStart({ displayId: 2, forceCodec: true }).forceCodec, true)
+  assert.throws(() => validateRelayedDesktopStart({ displayId: 2, forceCodec: "true" }), /force codec setting/)
   assert.throws(() => validateControlParams("start", { sessionId: "desktop", displayId: 2, control: 1 }), /control setting/)
   assert.equal(validateRelayedDesktopStart({ displayId: 2, audio: false }).audio, false)
   assert.equal(validateRelayedDesktopStart({ displayId: 2, audio: true }).audio, true)

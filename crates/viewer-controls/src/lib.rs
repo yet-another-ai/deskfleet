@@ -4,7 +4,7 @@
 mod action;
 mod policy;
 
-pub use action::{Action, Panel, Status, ToolbarAction};
+pub use action::{Action, CodecPreference, Panel, Status, ToolbarAction};
 pub use policy::{ControlState, Effect, HostEvent, InputAvailability, MODIFIERS};
 
 use nsh_core::prelude::*;

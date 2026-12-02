@@ -11,6 +11,8 @@ import { spawnDesktopViewerChild } from "../src/main/native-desktop-process.ts"
 // settings are inherited, so software and hardware runs remain distinguishable.
 // DESKFLEET_SMOKE_DURATION_SECONDS observes the valid stream for 1..300 seconds.
 // DESKFLEET_SMOKE_VIEWER can point at the executable inside a packaged app.
+// To exercise manual PyroWave selection, run
+// DESKFLEET_SMOKE_FORCE_CODEC=1 DESKFLEET_SMOKE_CODEC=pyrowave mise run desktop:smoke-native-viewer
 const root = resolve(import.meta.dirname, "../../..")
 const hardware = process.env.DESKFLEET_SMOKE_HARDWARE === "1"
 const codec = process.env.DESKFLEET_SMOKE_CODEC ?? "h264"
@@ -88,7 +90,8 @@ try {
           case "capabilities":
             assert.ok(event.codecs?.includes(codec), `native decoder does not support ${codec}`)
             send(viewer, { type: "start", title: `DeskFleet ${codec} native viewer smoke`, codec,
-              ...size, iceServers: [], relayOnly: false, control: true })
+              ...size, iceServers: [], relayOnly: false, control: true,
+              ...(process.env.DESKFLEET_SMOKE_FORCE_CODEC === "1" ? { forceCodec: true } : {}) })
             break
           case "offer":
             assert.ok(event.sdp?.toLowerCase().includes(`${codec}/90000`), `viewer must negotiate ${codec}`)

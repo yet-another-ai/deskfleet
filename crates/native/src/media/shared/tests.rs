@@ -191,6 +191,7 @@ fn video(value: u8, keyframe: bool) -> Packet {
 fn config() -> DesktopConfig {
     DesktopConfig {
         display_id: 1,
+        force_codec: false,
         fps: 1.0,
         bitrate_bps: 150_000,
         max_bitrate_bps: 0,
@@ -514,10 +515,27 @@ async fn cancelling_startup_releases_capture_without_waiting_for_a_frame() {
 }
 
 #[tokio::test]
-async fn sustained_pyrowave_congestion_reaches_the_peer_as_low_bandwidth() {
+async fn only_the_auto_viewer_downgrades_under_congestion_on_a_shared_pyrowave_source() {
     let pool = DesktopStreamPool::default();
+    let capture = CaptureState::new();
     let viewer = TestViewer::new();
+    let forced_viewer = TestViewer::new();
     let threshold = crate::rtc::pyrowave_downgrade_bandwidth_bps() as f64;
+    // Attach the fixed-codec viewer first to exercise capture sharing across policies.
+    forced_viewer.bitrate.send_replace(threshold / 2.0);
+    let forced = pool
+        .start_with(
+            forced_viewer.clone(),
+            DesktopConfig {
+                force_codec: true,
+                ..config()
+            },
+            Codec::PyroWave,
+            false,
+            Arc::clone(&capture).open(),
+        )
+        .await
+        .unwrap();
     viewer.bitrate.send_replace(threshold * 2.0);
     let mut stream = pool
         .start_with(
@@ -525,7 +543,7 @@ async fn sustained_pyrowave_congestion_reaches_the_peer_as_low_bandwidth() {
             config(),
             Codec::PyroWave,
             false,
-            CaptureState::new().open(),
+            Arc::clone(&capture).open(),
         )
         .await
         .unwrap();
@@ -540,9 +558,20 @@ async fn sustained_pyrowave_congestion_reaches_the_peer_as_low_bandwidth() {
         Some("lowBandwidth")
     );
     assert!(outcome.cleanup.is_ok());
-    let errors = viewer.errors.lock().unwrap();
-    assert_eq!(errors.len(), 1);
-    assert_eq!(errors[0].1, Some("lowBandwidth"));
+    {
+        let errors = viewer.errors.lock().unwrap();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].1, Some("lowBandwidth"));
+    }
+    capture
+        .commands
+        .lock()
+        .unwrap()
+        .push_back(Ok(vec![video(7, true)]));
+    until(|| forced_viewer.values().contains(&7)).await;
+    assert_eq!(capture.opened.load(Ordering::Relaxed), 1);
+    assert!(forced_viewer.errors.lock().unwrap().is_empty());
+    forced.stop().await.unwrap();
 }
 
 #[tokio::test]

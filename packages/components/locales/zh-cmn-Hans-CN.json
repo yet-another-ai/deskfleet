@@ -1696,6 +1696,7 @@
     "jitter": "抖动",
     "resolution": "分辨率",
     "codec": "编解码器",
+    "codecAuto": "自动",
     "skippedFrames": "跳过的帧",
     "keyframeRequests": "关键帧请求",
     "packetsLost": "丢失的数据包",

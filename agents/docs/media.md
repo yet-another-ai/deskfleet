@@ -41,7 +41,7 @@ negotiation. Native viewers additionally support PyroWave (`video/PYROWAVE`),
 bound statically from a minimal vendored subset of `Themaister/pyrowave` via
 `pyrowave-sys` and `pyrowave` (Vulkan compute on Windows, Linux, and Android;
 Apple7+ Metal on macOS and iOS, with Metal texture readback implemented in pure
-Rust via `objc2-metal`). PyroWave is enabled **if and only if** the
+Rust via `objc2-metal`). In **Auto** mode, PyroWave is eligible when the
 session is running on an unmetered, direct `host` ↔ `host` intranet path (private
 RFC 1918, ULA, same-`/64` IPv6 LAN, link-local, or loopback addresses with
 RTT ≤ 10 ms; excluding public WAN IPs, CGNAT `100.64.0.0/10`, and relays), both
@@ -50,7 +50,7 @@ physical Ethernet/Wi-Fi NIC (or loopback) rather than an overlay VPN or virtual
 TUN/TAP/ZeroTier/Tailscale/WireGuard adapter and has link speed ≥ 200 Mbps when
 reported, and a short native LAN bandwidth probe over the reserved
 `deskfleet-bw-probe` DataChannel confirms at least 200 Mbps (configurable via
-`DESKFLEET_PYROWAVE_MIN_BANDWIDTH_BPS`). Sessions always start on the best
+`DESKFLEET_PYROWAVE_MIN_BANDWIDTH_BPS`). Auto starts on the best
 standard codec (AV1 → HEVC → H.264). After the first decoded frame, the viewer
 checks the ICE transport's selected candidate pair. An incoming connectivity
 check may discover the remote endpoint before its host candidate arrives
@@ -160,7 +160,7 @@ memory; macOS row padding is removed before encoding. An odd trailing column
 or row is cropped to satisfy x264's 4:2:0 input requirements. Working native
 hardware paths keep their GPU surfaces and do not require GStreamer.
 
-Changing the negotiated codec requires a new peer. If the video encoder fails
+Changing the negotiated codec requires a new peer. In Auto, if the video encoder fails
 while starting, while waiting for its first packet, or mid-session, the viewer
 closes that peer and negotiates the next common codec. The sender reports
 `reason: "encoder"` for a failed encoder. Sustained low bandwidth on a PyroWave
@@ -755,14 +755,13 @@ Electron opens `deskfleet-viewer`, a Rust executable whose thin entry
 point calls the reusable `deskfleet-desktop-viewer` library. The desktop UI uses
 a GPUI Fast window with a pure-Rust NSH floating toolbar.
 The viewer owns its window, receive-only WebRTC peer, decoder, and GPU
-presentation. The current native receive path supports AV1 Main, HEVC Main,
-H.264 constrained baseline,
-and optional mouse/keyboard control;
-it does not negotiate system audio. Electron's embedded launch page omits its
-floating controls; display and control settings belong to the native window.
+presentation. The native receive path supports AV1 Main, HEVC Main,
+H.264 constrained baseline, PyroWave and optional mouse/keyboard control.
+Electron's embedded launch page omits its floating controls. Display, codec
+and control settings belong to the native window.
 Android/iOS expose display and control selection in their native floating
-controls as well as their explicit launch page. Browser-only
-codec, audio, and reverse-scroll options remain hidden for native launch paths.
+controls as well as their explicit launch page. The native receive path
+carries video only.
 
 The toolbar follows the embedded desktop viewer's layout, color tokens, and
 English, Chinese, and Japanese translations. Electron supplies the selected
@@ -779,8 +778,14 @@ full screen; everything else lives in the dropdowns, and at most one is open:
   shortcut chips for the remote platform, Ctrl+Alt+Del, and clipboard sharing.
   On phones and tablets it also selects Direct or Trackpad touch, drag lock, and
   pinch zoom.
-- **Config** owns the session: display selection, the remote-control
-  permission, full screen, reconnect, and disconnect.
+- **Config** offers display and video codec selection, remote-control
+  permission, full screen, reconnect and disconnect. Every new window starts
+  in **Auto**. The menu also offers the codecs that the display can encode and
+  the viewer can decode. Picking one renegotiates the stream in the same
+  window and retains that choice across reconnects. A manual PyroWave
+  selection skips automatic LAN probing and bandwidth-based codec downgrades.
+  If the codec fails, the window shows the error and lets the user select
+  another codec or return to Auto.
 - **Monitor** owns stream health. Its trigger shows a quality dot and frame rate;
   the panel shows received bitrate with a 30-second history, frame rate, packet
   loss, jitter, resolution, codec, lost packets, skipped frames, and keyframe
@@ -1057,6 +1062,8 @@ capture or OS input injection. The PyroWave fixture uses the GPU to encode a
 The smoke fails if the viewer requests a downgrade during playback.
 On a machine with multiple interfaces, set `DESKFLEET_SMOKE_ICE_ADDRESS` to a
 physical LAN interface's IP to exchange ICE candidates for that address.
+Set `DESKFLEET_SMOKE_FORCE_CODEC=1` alongside `DESKFLEET_SMOKE_CODEC=pyrowave`
+to exercise a manual selection on a link that Auto would reject.
 On Linux, `DESKFLEET_VIEWER_DECODER=software` explicitly selects
 GStreamer's `avdec_h264` for diagnostics; this requires the libav plugin and is
 never an automatic fallback. Runtime decoder tests separately exercise hardware

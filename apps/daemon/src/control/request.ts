@@ -23,6 +23,7 @@ function desktopOptions(params: Record<string, unknown>): void {
   uint(params.displayId, "display ID")
   if (params.audio !== undefined && typeof params.audio !== "boolean") throw new Error("Invalid desktop audio setting")
   if (params.control !== undefined && typeof params.control !== "boolean") throw new Error("Invalid desktop control setting")
+  if (params.forceCodec !== undefined && typeof params.forceCodec !== "boolean") throw new Error("Invalid force codec setting")
   if (params.fps !== undefined) uint(params.fps, "frame rate", true)
   if (params.bitrateBps !== undefined) uint(params.bitrateBps, "bitrate", true)
   if (params.maxWidth !== undefined || params.maxHeight !== undefined) {
@@ -40,6 +41,7 @@ function desktopOptions(params: Record<string, unknown>): void {
 export function validateRelayedDesktopStart(value: unknown): Omit<DesktopStart, "sessionId"> {
   const params = object(value)
   const options = { displayId: params.displayId, fps: params.fps ?? undefined, bitrateBps: params.bitrateBps ?? undefined,
+    ...(params.forceCodec == null ? {} : { forceCodec: params.forceCodec }),
     ...(params.maxWidth == null ? {} : { maxWidth: params.maxWidth }),
     ...(params.maxHeight == null ? {} : { maxHeight: params.maxHeight }),
     ...(params.audio === undefined || params.audio === null ? {} : { audio: params.audio }),

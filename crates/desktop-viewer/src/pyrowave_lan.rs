@@ -23,7 +23,7 @@ async fn probe_at_startup<F: Future<Output = rtc::Result<LanProbeOutcome>>>(
     Ok(LanProbeOutcome::PathNotReady)
 }
 
-/// Continuously enforce the strict "high-bandwidth intranet only" gate for PyroWave.
+/// Apply the high-bandwidth intranet policy while the codec preference is Auto.
 ///
 /// - On an eligible standard codec peer: once connected and video
 ///   is flowing, verify direct LAN (`host`↔`host` private IP, RTT ≤ 10 ms) and

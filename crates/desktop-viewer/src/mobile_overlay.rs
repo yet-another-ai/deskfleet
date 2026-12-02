@@ -126,6 +126,7 @@ impl MobileOverlay {
             }
             ToolbarAction::ToggleHackerKeyboard
             | ToolbarAction::SelectDisplay(_)
+            | ToolbarAction::SelectCodec(_)
             | ToolbarAction::Reconnect
             | ToolbarAction::Disconnect => self.close_panel(),
             ToolbarAction::SelectOpen(open) => self.select_open = open,

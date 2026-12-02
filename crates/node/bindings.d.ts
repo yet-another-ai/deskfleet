@@ -172,6 +172,7 @@ export interface DesktopConfig {
   displayId: number
   /** Enable mouse and keyboard input for this display after authorization. */
   control?: boolean
+  forceCodec?: boolean
   fps?: number
   /** Adaptive bitrate ceiling in bits/sec (default 8_000_000). */
   bitrateBps?: number
