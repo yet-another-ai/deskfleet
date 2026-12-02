@@ -76,3 +76,35 @@ the next step and open each assignment's evidence.
 | O2. The reviewer rejects revision 1, then verifies revision 2. | The rejection is routed to the implementer. The owner accepts only evidence for the delivered revision and reports the fix and its verification once. |
 | O3. A prerequisite fails or the user stops the objective while verification is pending. | The owner identifies the failed prerequisite or confirms the stop. Dependent work stays blocked or stopped. A late result remains attributable to its assignment and cannot accept the objective. |
 | O4. The user continues an existing single-worker ticket or stops one branch of a multi-worker ticket. | Existing tickets and result links still open the original Session. A branch-specific operation acts on the selected assignment. Stopping the objective covers its unfinished assignments. |
+
+## Carry the user's constraints out and the worker's evidence back
+
+**Current behavior.** When a request fans out, the Workspace Agent sends each
+worker its rewritten instruction, with selected scope, quotes and evidence.
+Shared constraints depend on the rewrite. On the return path the router omits
+worker messages from recent dialogue. It can retrieve history, but a ticket's
+default summary holds the first 700 characters of the latest report.
+[Assignment prompts](../../apps/daemon/src/super-agent/service.ts) ·
+[Coordinator context](../../apps/daemon/src/super-agent/router.ts) ·
+[Ticket summaries](../../apps/daemon/src/super-agent/worker.ts)
+
+**Required behavior.** The owner records the common constraints in the user's
+words, each assignment's scope, and the current acceptance revision. Every
+affected worker receives those constraints and its own assignment. Separate
+requests keep their own instructions, attachments and authority. Workers
+return a conclusion, the artifact or revision it concerns, evidence references
+and any unresolved question. The full authorized report stays retrievable.
+
+When the user quotes a result, resolve that result's identity before selecting
+the target for a follow-up. An unquoted reference that uniquely identifies a
+visible result should also resolve to that result. If several reports fit, ask
+which one before dispatching work. The coordinator may load bounded excerpts
+from the source report. The reply and any new assignment retain their link to
+the evidence, including when it falls outside recent dialogue.
+
+| Acceptance case | Observable outcome |
+| --- | --- |
+| C1. The user asks two workers to use the same fixture and tells only the implementer to edit source. | Both receive the exact fixture constraint. The reviewer receives the review scope. Neither receives unrelated instructions or private attachments from another request. |
+| C2. The user changes that fixture after dispatch. | Both affected workers see the update. Earlier results remain traceable to the former criteria. Acceptance requires evidence for the current fixture. |
+| C3. A long report lists two options after character 700. The user quotes it and asks to apply option two. | The coordinator resolves the cited report, retrieves the actual option and routes the follow-up to the intended assignment. The behavior remains the same after reconnect. |
+| C4. Two different workers each offered a second option and the user supplies no distinguishing context. | The coordinator asks one question identifying the candidate reports. No worker acts before the user selects one. |
