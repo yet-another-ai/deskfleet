@@ -259,7 +259,9 @@ export function stopObjective(room: SuperRoom, sourceId: string, target?: string
   const all = !target || target === parent.id
   const branches = obj.assignments.filter(a => all || a.ticketId === target)
   if (!branches.length) return undefined
-  if (obj.state === "stopped") return []
+  const stoppedIntentIds = () => branches.flatMap(a => a.state === "stopped" && a.intentId ? [a.intentId] : [])
+  // The objective fence can outlive an unconfirmed native cancellation.
+  if (obj.state === "stopped" || (!all && branches.every(a => a.state === "stopped"))) return stoppedIntentIds()
   for (const a of branches) {
     if (a.state === "succeeded") continue
     a.state = "stopped"; a.reason = "Stopped by the user"
@@ -270,7 +272,7 @@ export function stopObjective(room: SuperRoom, sourceId: string, target?: string
     const dep = prerequisites(obj, a).find(p => p.state === "stopped" || p.state === "blocked")
     if (a.state === "waiting" && dep) { a.state = "blocked"; a.reason = "Waiting for " + dep.title }
   }
-  if (obj.state === "accepted") return branches.filter(a => a.state === "stopped" && a.intentId).map(a => a.intentId!)
+  if (obj.state === "accepted") return stoppedIntentIds()
   if (all) {
     obj.state = "stopped"; parent.status = "stopped"
     publish(room, parent, "Objective stopped. Unfinished assignments will not advance.")
@@ -281,7 +283,7 @@ export function stopObjective(room: SuperRoom, sourceId: string, target?: string
       publish(room, parent, blocked.map(a => a.title + " — " + (a.reason ?? a.state)).join("\n"))
     }
   }
-  return branches.filter(a => a.state === "stopped" && a.intentId).map(a => a.intentId!)
+  return stoppedIntentIds()
 }
 
 export function continueObjectiveAssignment(room: SuperRoom, child: StoredSuperTicket, prompt: string, resumeStopped?: boolean) {

@@ -1463,6 +1463,54 @@ test("Workspace objective blocks a failed prerequisite and fences a stopped bran
   }
 })
 
+test("retrying a stopped objective confirms only its selected outstanding worker cancellations", async () => {
+  const { f, start, parent, assignment, intentFor } = objectiveFixture()
+  const service = await start()
+  try {
+    await f.send(service, "request", "Fix using fixture F.")
+    const impl = await intentFor("impl"), docs = await intentFor("docs")
+    for (const intent of [impl, docs]) {
+      const snapshot = f.sessions.get(intent.sessionId!)!
+      const turnId = "turn-" + intent.id
+      snapshot.inputs.push({ id: intent.inputId!, sessionId: intent.sessionId!, submissionCommandId: intent.submitId,
+        acceptedSeq: "1", author: actor, content: [], state: "delivered", requestedDelivery: "backlog",
+        actualDelivery: "turn_start", turnId, createdAt: time() })
+      snapshot.turns.push({ id: turnId, sessionId: intent.sessionId!, initialInputId: intent.inputId!, dispatchCommandId: intent.submitId,
+        runGeneration: 1, state: "running", startedAt: time() })
+    }
+    const handle = f.workers.handle.bind(f.workers)
+    const attempts: string[] = []
+    f.workers.handle = async (method, params, who) => {
+      if (method === "_deskfleet/turn/cancel") {
+        const { sessionId, turnId } = params as { sessionId: string; turnId: string }
+        const retry = attempts.includes(sessionId)
+        attempts.push(sessionId)
+        if (!retry) throw new Error("Cancellation acknowledgement lost")
+        f.sessions.get(sessionId)!.turns.find(turn => turn.id === turnId)!.state = "cancelled"
+      }
+      return handle(method, params, who)
+    }
+    const stop = (ticketId?: string) => service.handle("_deskfleet/super-agent/stop", {
+      workspaceId, messageId: "request", revision: 0, ticketId,
+    }, actor)
+    const status = (id: string) => f.store.get("user")!.intents.find(intent => intent.id === id)!.stop?.state
+    await stop()
+    await until(() => status(impl.id) === "unconfirmed" && status(docs.id) === "unconfirmed")
+    assert.equal(parent()!.objective!.state, "stopped")
+    await stop(assignment("impl").ticketId)
+    await until(() => status(impl.id) === "stopped")
+    assert.equal(status(docs.id), "unconfirmed")
+    assert.equal(attempts.filter(id => id === docs.sessionId).length, 1)
+    await stop()
+    await until(() => status(docs.id) === "stopped")
+    await stop()
+    assert.equal(attempts.filter(id => id === impl.sessionId).length, 2)
+    assert.equal(attempts.filter(id => id === docs.sessionId).length, 2)
+    assert.equal(assignment("review").intentId, undefined)
+    assert.equal((await f.snap(service)).messages.filter(m => m.text === "Objective stopped. Unfinished assignments will not advance.").length, 1)
+  } finally { await service.close() }
+})
+
 test("a report choice survives restart and delivers the cited option to its owning worker", async () => {
   const f = fixture()
   const state = emptyState(), room = roomFor(state, workspaceId)
