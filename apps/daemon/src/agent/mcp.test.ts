@@ -308,7 +308,9 @@ test("local and remote MCP session tools create Workspace or machine-scoped Sess
       })
       const before = (await target.journal.list()).length
       const create = () => call(prefix + "create", request) as Promise<AgentSnapshot & { delegationReceipt: { inputId: string } }>
+      await localSessions.handle("_deskfleet/session/yolo", { sessionId: parent.session.id, operationId: randomUUID(), enabled: true }, actor)
       await assert.rejects(create(), /Connection closed/)
+      await localSessions.handle("_deskfleet/session/yolo", { sessionId: parent.session.id, operationId: randomUUID(), enabled: false }, actor)
       const child = (await target.journal.list()).find(session => session.title === request.title)!
       assert.ok(child)
       assert.equal((await target.journal.read(child.id)).inputs.length, 0)
@@ -316,10 +318,13 @@ test("local and remote MCP session tools create Workspace or machine-scoped Sess
       await assert.rejects(create(), /Connection closed/)
       const [one, two] = await Promise.all([create(), create()])
       assert.equal(one.session.id, child.id)
+      assert.equal(one.session.yolo, true, "replay recovers the original child after the parent default changed")
+      await assert.rejects(call(prefix + "create", { ...request, requestId: randomUUID(), yolo: true }), /Only a YOLO Session/)
       assert.deepEqual(one.delegationReceipt, two.delegationReceipt)
       assert.equal(one.delegationReceipt.inputId, one.inputs[0]?.id)
       assert.equal(one.inputs.length, 1)
       assert.equal((await target.journal.list()).length, before + 1)
+      await assert.rejects(call(prefix + "create", { ...request, yolo: false }), /different request or target/)
       await assert.rejects(call(prefix + "create", { ...request, prompt: "Changed payload" }), /different request or target/)
       await assert.rejects(call(name === "local" ? "deskfleet_remote_session_create" : "deskfleet_session_create",
         { ...request, machineId: name === "local" ? "2" : undefined }), /different request or target/)

@@ -244,12 +244,8 @@ export async function dispatchMcp(
     if (operation === "machines" && machineId !== undefined) throw new Error("Machine discovery takes no target")
     let remoteArgs = args
     if (operation === "providerConfiguration") validateProviderConfiguration(args)
-    if (operation === "sessionCreate") {
-      const parsed = validateSessionCreate(args)
-      const effectiveYolo = resolveChildYolo(parsed.yolo, source.session.yolo)
-      const { yolo: _requestedYolo, ...rest } = parsed
-      remoteArgs = effectiveYolo ? { ...rest, yolo: true } : rest
-    }
+    const create = operation === "sessionCreate" ? validateSessionCreate(args) : undefined
+    if (create) remoteArgs = create
     if (operation === "sessionSend") remoteArgs = validateSessionSend(args)
     if (operation === "workspaceCreate") validateWorkspaceCreate(args)
     const { userId, deviceId } = actor
@@ -261,7 +257,8 @@ export async function dispatchMcp(
     }
     if (operation === "sessionCreate" || operation === "sessionSend") {
       return dispatchAssignment(operations.agents.journal, scope.sessionId, actor, requestIdSchema.parse(remoteArgs.requestId), method,
-        { ...remoteArgs, machineId }, () => callRemote(operation, remoteArgs))
+        { ...remoteArgs, machineId }, ({ machineId: _boundTarget, ...bound }) => callRemote(operation, bound),
+        create ? () => ({ yolo: resolveChildYolo(create.yolo, source.session.yolo) === true }) : undefined)
     }
     return callRemote(operation as RemoteMcpOperation, remoteArgs)
   }
@@ -303,17 +300,15 @@ export async function dispatchMcp(
       ? { ...params, workspaceId: scope.workspaceId }
       : params
     const parsed = validateSessionCreate(candidate)
-    const effectiveYolo = resolveChildYolo(parsed.yolo, source.session.yolo)
-    const { yolo: _requestedYolo, ...rest } = parsed
-    const normalized = effectiveYolo ? { ...rest, yolo: true } : rest
     if (crossWorkspace && parsed.workspaceId !== undefined) {
       const catalog = await operations.catalog.native.snapshot()
       if (!catalog.workspaces.some(workspace => workspace.id === parsed.workspaceId)) {
         throw new Error(`Unknown Workspace: ${parsed.workspaceId}`)
       }
     }
-    return dispatchAssignment(operations.agents.journal, scope.sessionId, actor, parsed.requestId, method, normalized,
-      () => createMcpSession(operations.agents, normalized, actor, { sessionId: scope.sessionId, ...(scope.superAgent && { kind: "superAgent" }) }))
+    return dispatchAssignment(operations.agents.journal, scope.sessionId, actor, parsed.requestId, method, parsed,
+      bound => createMcpSession(operations.agents, bound, actor, { sessionId: scope.sessionId, ...(scope.superAgent && { kind: "superAgent" }) }),
+      () => ({ yolo: resolveChildYolo(parsed.yolo, source.session.yolo) === true }))
   }
   if (method === "providerList") return operations.providers.metadata()
   if (method === "_deskfleet/agent/configuration") {

@@ -45,10 +45,11 @@ export async function isCurrentMcpAssignment(journal: AgentJournal, sessionId: s
  * source Session lock only for a journal write (source and target can coincide). */
 export async function dispatchAssignment(
   journal: AgentJournal, sourceSessionId: string, actor: AgentActor, requestId: string,
-  method: string, args: Record<string, unknown>, deliver: () => Promise<unknown>,
+  method: string, args: Record<string, unknown>,
+  deliver: (bound: Record<string, unknown>) => Promise<unknown>,
+  resolveDefaults?: () => Record<string, unknown>,
 ) {
   const operationId = delegationOperationId({ sessionId: sourceSessionId }, actor, requestId, "dispatch")
-  const params = { method, arguments: args }
   const write = async (command: AgentCommand) => {
     const session = await journal.session(sourceSessionId)
     await journal.commit(session, { command, events: [journal.event(sourceSessionId, "command", command, { commandId: command.id })] })
@@ -56,7 +57,8 @@ export async function dispatchAssignment(
   const claim = await journal.serial(sourceSessionId, async () => {
     const prior = await journal.command(operationId)
     if (prior) {
-      if (prior.method !== "_deskfleet/mcp/dispatch" || canonicalJson(prior.params) !== canonicalJson(params))
+      if (prior.method !== "_deskfleet/mcp/dispatch" || prior.params.method !== method ||
+        canonicalJson(prior.params.arguments) !== canonicalJson(args))
         throw new Error("Delegation requestId already belongs to a different request or target")
       if (!await isCurrentMcpAssignment(journal, sourceSessionId, actor, requestId)) throw new Error("This assignment has been superseded")
       return prior
@@ -66,7 +68,8 @@ export async function dispatchAssignment(
       throw new Error("The assignment to replace is unknown or already superseded")
     }
     const command: AgentCommand = {
-      operationId, id: await journal.id(), sessionId: sourceSessionId, actor, params,
+      operationId, id: await journal.id(), sessionId: sourceSessionId, actor,
+      params: { method, arguments: args, ...(resolveDefaults && { boundDefaults: resolveDefaults() }) },
       method: "_deskfleet/mcp/dispatch", status: "accepted", isCanonical: true, receivedAt: new Date().toISOString(),
     }
     await write(command)
@@ -74,7 +77,10 @@ export async function dispatchAssignment(
   })
   // Recheck access on replay. The authorized target returns its canonical receipt.
   try {
-    const result = await deliver()
+    // Bind changing parent defaults when this logical request is first accepted.
+    // Exact retries retain that selection while the target rechecks live access.
+    const defaults = claim.params.boundDefaults as Record<string, unknown> | undefined
+    const result = await deliver({ ...args, ...defaults })
     const receipt = result as { session?: AgentSnapshot["session"]; inputId?: string; sessionId?: string; delegationReceipt?: { inputId?: string } } | null
     await journal.serial(sourceSessionId, async () => {
       if ((await journal.command(operationId))?.status === "completed") return
