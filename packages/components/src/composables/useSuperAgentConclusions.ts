@@ -1,8 +1,17 @@
+import { CentralRequestError } from "@deskfleet/client/request-diagnostics"
 import type { SuperAgentConclusion } from "@deskfleet/client/super-agent"
 import { watchImmediate } from "@vueuse/core"
 import { ref, shallowRef } from "vue"
 import { useAccountSession } from "./account-session-context.ts"
 import { useConnectionResume } from "./useConnectionResume.ts"
+
+function temporaryReadFailure(reason: unknown): boolean {
+  if (!(reason instanceof CentralRequestError)) return false
+  const { kind, status, apiErrorCode } = reason.diagnostics
+  if (apiErrorCode && ["unauthorized", "forbidden", "invalid_credentials", "not_found", "super_agent_disabled"].includes(apiErrorCode)) return false
+  if (status && status >= 400) return status === 408 || status === 429 || status >= 500
+  return kind === "network" || kind === "timeout" || kind === "cancelled"
+}
 
 /** Accepted outcomes survive a missing assistant reply. A new Session, identity
  * or lifecycle update reads the canonical store with current evidence access. */
@@ -37,7 +46,9 @@ export function useSuperAgentConclusions(team: () => string | undefined, session
       }
     } catch (reason) {
       if (current) {
-        conclusions.value = []
+        // The accepted text belongs to this coordinator. Worker evidence has
+        // separate, live access checks, so keep it hidden until a read succeeds.
+        conclusions.value = temporaryReadFailure(reason) ? conclusions.value.map(row => ({ ...row, evidence: [] })) : []
         error.value = reason
       }
     }

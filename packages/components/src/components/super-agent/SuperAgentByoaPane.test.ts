@@ -1,3 +1,4 @@
+import { centralRequestFailure, HttpError } from "@deskfleet/client/request-diagnostics"
 import { dispatchAppForeground } from "@deskfleet/client/app-foreground"
 import { DOMWrapper, flushPromises, mount } from "@vue/test-utils"
 import { createPinia, disposePinia, setActivePinia } from "pinia"
@@ -334,6 +335,37 @@ test("a reopened machine coordinator restores its accepted result with no local 
   await wrapper.setProps({ sessionId: undefined })
   await flushPromises()
   expect(wrapper.find("[data-accepted-objective]").exists()).toBe(false)
+})
+
+test("a temporary read failure preserves accepted text until access is revoked and hides evidence until rechecked", async () => {
+  const { central, wrapper } = await setup()
+  const result = { objectiveId: "release", revision: 1, acceptedAt: 20, conclusion: "Checks passed.", evidence: [
+    { assignment: "review", role: "verify" as const, machineId: "m2", sessionId: "target", turnId: "9", reportId: "receipt",
+      artifact: "rev-8", references: ["ci/run-442"] },
+  ] }
+  central.superAgentConclusions.mockResolvedValue([result])
+  await wrapper.setProps({ sessionId: "byoa-session" })
+  await flushPromises()
+  const row = () => wrapper.find("[data-accepted-objective]")
+  const refresh = async () => { dispatchAppForeground(); await flushPromises() }
+  for (const failure of [
+    centralRequestFailure(new TypeError("Failed to fetch"), { method: "GET", path: "/api/test", elapsedMs: 100, kind: "network" }),
+    new HttpError(503, "Unavailable"),
+  ]) {
+    expect(row().text()).toContain("ci/run-442")
+    central.superAgentConclusions.mockRejectedValueOnce(failure)
+    await refresh()
+    expect(row().text()).toContain(result.conclusion)
+    expect(row().find("details").exists()).toBe(false)
+    await refresh()
+  }
+  for (const status of [401, 403, 404]) {
+    central.superAgentConclusions.mockRejectedValueOnce(new HttpError(status, "No access"))
+    await refresh()
+    expect(row().exists()).toBe(false)
+    await refresh()
+    expect(row().exists()).toBe(true)
+  }
 })
 
 test("a late conclusion response cannot cross a BYOA conversation switch", async () => {
