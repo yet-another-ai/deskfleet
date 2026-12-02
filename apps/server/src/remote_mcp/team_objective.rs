@@ -1,6 +1,8 @@
 //! Durable planning for a hosted or machine-backed Team coordinator. Workers
 //! remain registration-owned and are reached through existing Session MCP tools.
 mod model;
+mod published;
+pub(crate) use published::published_conclusions;
 mod sources;
 #[cfg(test)]
 mod tests;
@@ -437,6 +439,7 @@ pub(super) async fn handle(
                         "Required artifact and independent verification are outstanding",
                     ));
                 }
+                obj.accepted_at = Some(deskfleet_control_store::now_ms());
                 obj.conclusion = Some(conclusion.into());
                 published = true;
             }

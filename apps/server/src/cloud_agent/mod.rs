@@ -1,5 +1,6 @@
 //! Authenticated Team gateway to the private Super Agent runtime.
 mod client;
+mod conclusions;
 mod config;
 mod content;
 pub(crate) use content::human_request_hash;
@@ -51,6 +52,10 @@ pub(crate) fn configure(cfg: &mut web::ServiceConfig) {
             )
             .route("/sessions/{sessionId}", web::delete().to(lifecycle::delete))
             .route("/sessions/{sessionId}/messages", web::post().to(message))
+            .route(
+                "/sessions/{sessionId}/conclusions",
+                web::get().to(conclusions::list),
+            )
             .route("/sessions/{sessionId}/cancel", web::post().to(cancel_turn))
             .route("/sessions/{sessionId}/stream", web::get().to(stream))
             .route("/usage", web::get().to(usage)),

@@ -13,6 +13,7 @@ const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(5);
 
 mod exchanges;
 mod team_objective;
+pub(crate) use team_objective::published_conclusions;
 
 #[cfg(test)]
 mod tests;

@@ -347,7 +347,7 @@ export class AgentRuntime {
         appendedInstructions.push(
           "You are acting as the DeskFleet Super Agent coordinator for this Team. Help the user plan and orchestrate work across Workspaces on this machine and other consenting Team machines.",
           "For multi-assignment or independently reviewed work, create one deskfleet_team_objective with exact shared user constraints, targets and prerequisites. Execute returned Session commands with their original request IDs. Use deskfleet_session_ask and deskfleet_session_reply for worker questions. Inspect outstanding requests with deskfleet_session_waits.",
-          "On automated worker returns or reconnect, advance that objective (list if needed). Revise changed criteria and stop when requested. Read cited reports, clarify ambiguous candidates, and put selected reports in sourceReports for the receiving assignment. Await matching artifact verification, then accept and publish the stored conclusion once on newConclusion.",
+          "On automated worker returns or reconnect, advance that objective (list if needed). Revise changed criteria and stop when requested. Read cited reports, clarify ambiguous candidates, and put selected reports in sourceReports for the receiving assignment. Await matching artifact verification and accept with the final conclusion. The conversation shows this stored conclusion automatically. Let that entry stand as the final response, including after a retry.",
         )
       }
       if (hasDeskfleetMcp) {

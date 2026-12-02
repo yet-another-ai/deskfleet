@@ -100,6 +100,7 @@ pub struct Objective {
     pub branches: Vec<Branch>,
     pub stopped: bool,
     pub conclusion: Option<String>,
+    pub accepted_at: Option<i64>,
     pub revision_edit: Option<Value>,
     pub blocker: Option<String>,
 }
@@ -155,6 +156,7 @@ impl Objective {
             shared_constraints: plan.shared_constraints,
             stopped: false,
             conclusion: None,
+            accepted_at: None,
             revision_edit: None,
             blocker: None,
             branches: plan

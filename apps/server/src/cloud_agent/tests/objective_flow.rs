@@ -96,6 +96,34 @@ async fn target(
     (inputs, task)
 }
 
+async fn visible_conclusions(
+    state: &web::Data<AppState>,
+    token: &str,
+    team: &str,
+    session: &str,
+    machine: Option<&str>,
+) -> (u16, Value) {
+    let mut path = format!("/api/teams/{team}/super-agent/sessions/{session}/conclusions");
+    if let Some(machine) = machine {
+        path.push_str(&format!("?machineId={machine}"));
+    }
+    let request = test::TestRequest::get()
+        .uri(&path)
+        .insert_header(("Authorization", format!("Bearer {token}")))
+        .to_request();
+    let app = test::init_service(
+        App::new()
+            .app_data(state.clone())
+            .configure(crate::configure),
+    )
+    .await;
+    let response = test::call_service(&app, request).await;
+    (
+        response.status().as_u16(),
+        test::read_body_json(response).await,
+    )
+}
+
 struct Conversation<'a> {
     state: &'a web::Data<AppState>,
     user: &'a str,
@@ -262,6 +290,7 @@ async fn postgres_objective_cross_machine_review_survives_disconnect_and_replay(
     sdk.override_gate(rollout::GATE, true, Some(&team.id));
     store.bind_cloud_session(&team.id, "cloud").await.unwrap();
     let mut machines = Vec::new();
+    let coordinator_identity = secret();
     for name in ["implementer", "reviewer", "coordinator"] {
         machines.push(
             store
@@ -272,7 +301,11 @@ async fn postgres_objective_cross_machine_review_survives_disconnect_and_replay(
                     &uuid::Uuid::new_v4().to_string(),
                     "1",
                     json!({}),
-                    &secret(),
+                    &if name == "coordinator" {
+                        coordinator_identity.clone()
+                    } else {
+                        secret()
+                    },
                 )
                 .await
                 .unwrap(),
@@ -291,7 +324,7 @@ async fn postgres_objective_cross_machine_review_survives_disconnect_and_replay(
             &user.id,
             &team.id,
             &serde_json::from_value(json!({
-        "machineId":byoa.machine_id,"sessionId":"byoa","providerId":"codex"}))
+        "machineId":byoa.machine_id,"sessionId":"903","providerId":"codex"}))
             .unwrap(),
         )
         .await
@@ -309,7 +342,7 @@ async fn postgres_objective_cross_machine_review_survives_disconnect_and_replay(
         machine: None,
     };
     let own = Conversation {
-        session: "byoa",
+        session: "903",
         machine: Some((&byoa.machine_id, byoa_token)),
         ..cloud
     };
@@ -393,14 +426,38 @@ async fn postgres_objective_cross_machine_review_survives_disconnect_and_replay(
         owner.objective(&id, "advance", json!({})).await;
         let conclusion = "The delivered parser revision passes independent verification.";
         let accept = json!({"expectedRevision":1,"conclusion":conclusion});
-        let done = owner.objective(&id, "accept", accept.clone()).await;
-        assert_eq!(done["status"], "accepted", "{done}");
-        assert_eq!(done["newConclusion"], true);
+        let token = raw["token"].as_str().unwrap();
+        let machine = owner.machine.map(|(machine, _)| machine);
+        assert_eq!(
+            visible_conclusions(&state, token, &team.id, owner.session, machine).await,
+            (200, json!([]))
+        );
+        // Discard the successful acceptance response, before the provider could
+        // write a final chat message. A new client reads the durable conclusion.
+        drop(owner.objective(&id, "accept", accept.clone()).await);
+        let (status, results) =
+            visible_conclusions(&state, token, &team.id, owner.session, machine).await;
+        assert_eq!(status, 200);
+        assert_eq!(results.as_array().unwrap().len(), 1);
+        let accepted = &results[0];
+        assert_eq!(accepted["objectiveId"], id);
+        assert_eq!(accepted["conclusion"], conclusion);
+        assert_eq!(accepted["revision"], 1);
+        assert!(accepted["acceptedAt"].as_i64().unwrap() > 0);
+        assert_eq!(accepted["evidence"].as_array().unwrap().len(), 2);
+        assert_eq!(accepted["evidence"][1]["role"], "verify");
+        assert_eq!(
+            accepted["evidence"][1]["reportId"],
+            verify["arguments"]["requestId"]
+        );
         let replay = owner.objective(&id, "accept", accept).await;
+        assert_eq!(replay["status"], "accepted");
         assert_eq!(replay["newConclusion"], false);
-        assert_eq!(replay["conclusion"], done["conclusion"]);
-        assert_eq!(replay["assignments"], done["assignments"]);
-        assert!(done.to_string().contains("commit-a01"));
+        assert_eq!(replay["conclusion"], accepted["conclusion"]);
+        assert_eq!(
+            visible_conclusions(&state, token, &team.id, owner.session, machine).await,
+            (200, results)
+        );
         assert_eq!(rev_journal.lock().unwrap().len(), index + 1);
     }
     assert_eq!(
@@ -550,6 +607,141 @@ async fn postgres_objective_cross_machine_review_survives_disconnect_and_replay(
         );
         assert!(!prompt.contains("alternative implementation"));
     }
+    // Match the archived/readable conversation scope, including a second
+    // registration of the same physical Machine in a different Team.
+    let token = raw["token"].as_str().unwrap();
+    let other = store.create_team(&user.id, "Other team").await.unwrap();
+    sdk.override_gate(rollout::GATE, true, Some(&other.id));
+    let (same_machine, _) = store
+        .enroll(
+            &user.id,
+            &other.id,
+            "coordinator",
+            &uuid::Uuid::new_v4().to_string(),
+            "1",
+            json!({}),
+            &coordinator_identity,
+        )
+        .await
+        .unwrap();
+    assert_eq!(same_machine.machine_id, byoa.machine_id);
+    assert_ne!(same_machine.id, byoa.id);
+    store
+        .register_super_agent_machine_session(
+            &user.id,
+            &other.id,
+            &serde_json::from_value(
+                json!({"machineId":same_machine.machine_id,"sessionId":"903","providerId":"codex"}),
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        visible_conclusions(
+            &state,
+            token,
+            &other.id,
+            "903",
+            Some(&same_machine.machine_id)
+        )
+        .await,
+        (200, json!([]))
+    );
+    assert_eq!(
+        visible_conclusions(&state, token, &other.id, "cloud", None)
+            .await
+            .0,
+        404
+    );
+    let member = store
+        .verified_user("reader@fixture.test", "Member")
+        .await
+        .unwrap();
+    let invite = store
+        .invite(&user.id, &team.id, "reader@fixture.test", "member")
+        .await
+        .unwrap();
+    store
+        .accept_invite(&member.id, invite["token"].as_str().unwrap())
+        .await
+        .unwrap();
+    let member_login = store.new_session(&member.id).await.unwrap();
+    for owner in [&cloud, &own] {
+        assert_eq!(
+            visible_conclusions(
+                &state,
+                member_login["token"].as_str().unwrap(),
+                &team.id,
+                owner.session,
+                owner.machine.map(|(machine, _)| machine)
+            )
+            .await,
+            (200, json!([]))
+        );
+    }
+    store
+        .lock_cloud_session(&team.id, "cloud")
+        .await
+        .unwrap()
+        .set_archived(true)
+        .await
+        .unwrap();
+    assert_eq!(
+        visible_conclusions(&state, token, &team.id, "cloud", None)
+            .await
+            .1
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    store
+        .sync_history(
+            &byoa.id,
+            "903",
+            json!({"session":{"id":"903","lastEventSeq":"0","archiveState":"archived"}}),
+            vec![],
+            vec![],
+        )
+        .await
+        .unwrap();
+    assert!(
+        store
+            .super_agent_sessions(&team.id)
+            .await
+            .unwrap()
+            .iter()
+            .any(|session| session.session_id == "903"
+                && session.machine_id.as_ref() == Some(&byoa.machine_id)
+                && session.archived)
+    );
+    assert_eq!(
+        visible_conclusions(&state, token, &team.id, "903", Some(&byoa.machine_id))
+            .await
+            .1
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    store.revoke_machine(&user.id, &review.id).await.unwrap();
+    let (status, remaining) =
+        visible_conclusions(&state, token, &team.id, "903", Some(&byoa.machine_id)).await;
+    assert_eq!(status, 200);
+    assert!(remaining[0]["conclusion"].is_string());
+    assert_eq!(remaining[0]["evidence"].as_array().unwrap().len(), 1);
+    assert_eq!(remaining[0]["evidence"][0]["assignment"], "fix");
+    store
+        .save_catalog(&byoa.id, "1", json!({"sessionIds":[]}), json!([]))
+        .await
+        .unwrap();
+    assert_eq!(
+        visible_conclusions(&state, token, &team.id, "903", Some(&byoa.machine_id))
+            .await
+            .0,
+        404
+    );
     for task in [imp_task, rev_task, owner_task] {
         task.abort();
     }

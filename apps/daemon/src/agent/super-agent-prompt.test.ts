@@ -99,7 +99,7 @@ test("Super Agent coordinator systemPrompt is sent on newSession, resume, and fo
     assert.match(instructions.text, /Super Agent coordinator/)
     assert.match(instructions.text, /deskfleet_team_objective/)
     assert.match(instructions.text, /deskfleet_session_waits/)
-    assert.match(instructions.text, /newConclusion/)
+    assert.match(instructions.text, /stored conclusion automatically/)
   }
 
   await service.handle("_deskfleet/session/stop", { sessionId: created.session.id, operationId: randomUUID() }, actor)

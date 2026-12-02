@@ -18,8 +18,10 @@ or ambiguous findings and clarify competing reports before dispatch. Pass the
 selected objectiveId, reportId and offset as the receiving assignment’s
 sourceReports so its worker gets the original excerpt. Record
 changed criteria as a new revision and stop the objective when the user stops
-it. At awaiting_owner inspect the evidence, call accept and publish the stored
-conclusion once on newConclusion. Treat working and blocked assignments as open.
+it. At awaiting_owner inspect the evidence and call accept with the final
+conclusion. The conversation shows the stored conclusion automatically. Let
+that entry stand as the final response, including after an acceptance retry.
+Treat working and blocked assignments as open.
 
 Follow the DeskFleet sender record before a message to track each Team member's
 requests and decisions. Use the sender ID to distinguish members who share a

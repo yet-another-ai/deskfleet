@@ -26,7 +26,7 @@ impl Address {
         }
     }
     fn key(&self) -> String {
-        json!([self.registration_id, self.session_id]).to_string()
+        conversation_key(self.registration_id.as_deref(), &self.session_id)
     }
     fn source(&self, team: &str) -> Value {
         let mut value = json!({"teamId":team,"sessionId":self.session_id});
@@ -105,6 +105,10 @@ async fn source_address(
             super_agent: true,
         })
     }
+}
+
+pub(super) fn conversation_key(registration: Option<&str>, session: &str) -> String {
+    json!([registration, session]).to_string()
 }
 
 pub(super) async fn objective_owner(

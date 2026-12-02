@@ -100,6 +100,17 @@ test("sends Team-scoped Super Agent operations and preserves caller-supplied ret
   await expectRequest(f.fetch, 6, root + "/sessions/session%2F1/cancel", { method: "POST", body: JSON.stringify({ turnId: "turn/1" }) })
 })
 
+test("reads published conclusions from the addressed hosted or BYOA conversation", async () => {
+  const f = setup()
+  const url = "https://fleet.example/api/teams/team%2F1/super-agent/sessions/session%2F1/conclusions"
+  const rows = [{ objectiveId: "objective", revision: 2, conclusion: "Verified", acceptedAt: 123, evidence: [] }]
+  f.responses.push(rows, rows)
+  expect(await f.client.superAgentConclusions("team/1", "session/1")).toEqual(rows)
+  expect(await f.client.superAgentConclusions("team/1", "session/1", "machine/7")).toEqual(rows)
+  await expectRequest(f.fetch, 1, url, { method: "GET" })
+  await expectRequest(f.fetch, 2, url + "?machineId=machine%2F7", { method: "GET" })
+})
+
 test("routes hosted lifecycle commands to the selected Team and Session", async () => {
   const f = setup()
   f.fetch.mockImplementation(async input => {
