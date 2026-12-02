@@ -108,3 +108,50 @@ the evidence, including when it falls outside recent dialogue.
 | C2. The user changes that fixture after dispatch. | Both affected workers see the update. Earlier results remain traceable to the former criteria. Acceptance requires evidence for the current fixture. |
 | C3. A long report lists two options after character 700. The user quotes it and asks to apply option two. | The coordinator resolves the cited report, retrieves the actual option and routes the follow-up to the intended assignment. The behavior remains the same after reconnect. |
 | C4. Two different workers each offered a second option and the user supplies no distinguishing context. | The coordinator asks one question identifying the candidate reports. No worker acts before the user selects one. |
+
+## Recover an assignment across a lost acknowledgement
+
+**Current behavior.** Workspace dispatch persists separate create and submit
+identities before contacting its worker and can reconcile against the target
+journal. Generic MCP creation provisions a Session and then submits the first
+prompt. Each invocation generates fresh operation IDs, including on an explicit
+retry after a lost tool result. [Workspace dispatch](../../apps/daemon/src/super-agent/worker.ts)
+· [MCP create and send](../../apps/daemon/src/mcp/dispatch.ts)
+
+**Required behavior.** Give a logical assignment a durable identity at the
+caller before dispatch. Persist the target and the exact input under that
+identity. A retry of the same request uses the original operation IDs. The
+target registration owns its Session, input and command receipts. The caller
+recovers the original receipt or shows the outcome as uncertain while evidence
+is unavailable. A repeated ID with changed input or destination must surface a
+conflict. A deliberately new instruction with identical text gets a new ID.
+
+Distinguish a transport retry from an intentional reassignment. On reassignment
+record which attempt may satisfy the assignment. Keep late reports attributable
+to their original attempt. Only the current attempt may advance dependants or
+contribute to acceptance. This rule governs DeskFleet's recorded outcome.
+Changes already made in a worker's checkout remain subject to the existing
+worktree and review policy.
+
+| Acceptance case | Observable outcome |
+| --- | --- |
+| R1. Drop the response after Session creation, before submitting the initial prompt. | On retry, recover the created Session and submit the missing input. The target journal contains one worker Session and one initial input. |
+| R2. Drop the response after the target commits the input, then retry twice concurrently. | Both callers recover the same Session and input receipt. The target executes one assignment. Exercise local MCP, remote MCP and Workspace dispatch. |
+| R3. Reuse a request ID with a changed target or prompt. Then submit identical text intentionally under a new ID. | The conflict produces no new input. The fresh instruction produces its own receipt and input. |
+| R4. The target is offline with an unknown outcome. Later, an explicitly superseded worker reports success. | The owner can see the uncertainty and reconcile it on reconnect. The late success is recorded against the old attempt. Only the authorized current attempt may unblock verification. |
+
+## End-to-end acceptance
+
+Run the same implementation-and-review request through a local Workspace Agent
+and a Team Super Agent with a worker on another consenting Machine. Cover both
+hosted and BYOA coordinator return addresses. During review, ask for evidence,
+disconnect the originating client, drop a delivery acknowledgement and replay
+the reply after reconnect. Observe the target receipt, the waiting request,
+the artifact revision reviewed and the final user-visible conclusion.
+
+The scenario passes when the reviewer resumes on the matching reply, each
+logical assignment has one effective execution for the retried delivery, and
+the coordinator delivers one conclusion for the accepted revision with links
+to both workers' evidence. An unresolved human decision leaves one actionable
+question on the original objective. These are acceptance targets for the
+implementation.
