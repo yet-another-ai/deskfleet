@@ -57,6 +57,34 @@ async fn target(
                         )
                     }
                 }
+                Some("sessionAssignmentStop") => Ok(
+                    json!({"status": if journal.lock().unwrap().contains_key(args["requestId"].as_str().unwrap()) { "stopped" } else { "not_dispatched" }}),
+                ),
+                Some("sessionExchangeDelivery") if args["proof"]["reportPage"].is_object() => {
+                    let page = &args["proof"]["reportPage"];
+                    let original =
+                        format!("{}\n2. Use the source journal fixture.", "z".repeat(9000));
+                    let index = page["offset"]
+                        .as_u64()
+                        .map(|n| n as usize)
+                        .unwrap_or_else(|| {
+                            page["terms"]
+                                .as_array()
+                                .and_then(|terms| {
+                                    terms
+                                        .iter()
+                                        .filter_map(|term| {
+                                            original.to_lowercase().find(term.as_str()?)
+                                        })
+                                        .min()
+                                })
+                                .unwrap_or(0)
+                                .saturating_sub(100)
+                        });
+                    Ok(
+                        json!({"found":true,"offset":index,"text":original.chars().skip(index).take(6000).collect::<String>()}),
+                    )
+                }
                 Some("sessionExchangeDelivery") => {
                     Ok(json!({"authorized":true,"sessionId":"worker","inputId":"102"}))
                 }
@@ -380,6 +408,148 @@ async fn postgres_objective_cross_machine_review_survives_disconnect_and_replay(
         2,
         "one hosted wake per assignment"
     );
+    for owner in [&cloud, &own] {
+        for dispatched in [false, true] {
+            let id = uuid::Uuid::new_v4().to_string();
+            let assignments = json!([
+                {"key":"fix","scope":"Edit the parser","role":"implement","machineId":implementation.machine_id,"workspaceId":"1","provider":"codex","dependsOn":[],"required":true},
+                {"key":"verify","scope":"Test the parser","role":"verify","machineId":review.machine_id,"workspaceId":"2","provider":"codex","dependsOn":["fix"],"required":true}
+            ]);
+            let ready = owner.objective(&id,"create",json!({"userRequest":"Fix and independently verify parser","criteria":"Parser handles orders","assignments":assignments,"sharedConstraints":[]})).await;
+            let fetched = &ready["commands"][0];
+            let request = &fetched["arguments"]["requestId"];
+            if dispatched {
+                assert!(owner.assign(fetched).await.unwrap_err().contains("dropped"));
+            }
+            let size = imp_journal.lock().unwrap().len();
+            let stopped = owner.objective(&id, "stop", json!({})).await;
+            assert_eq!(stopped["status"], "stopped");
+            let status = if dispatched {
+                "stopped"
+            } else {
+                "not_dispatched"
+            };
+            assert_eq!(
+                stopped["assignments"][0]["attempts"][0]["stopStatus"], status,
+                "{stopped}"
+            );
+            assert!(
+                owner.assign(fetched).await.is_err(),
+                "a command fetched before stop must be fenced at dispatch"
+            );
+            assert_eq!(imp_journal.lock().unwrap().len(), size);
+            if dispatched {
+                coder.report(owner, request, "delivered").await;
+                let waits = owner
+                    .call("deskfleet_session_waits", Op::SessionWaits, None, json!({}))
+                    .await
+                    .unwrap();
+                let wait = waits
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|w| w["requestId"] == *request)
+                    .unwrap();
+                assert_eq!(wait["status"], "stopped");
+                assert!(
+                    wait["answer"].as_str().unwrap().contains("commit-a01"),
+                    "late evidence stays inspectable"
+                );
+            }
+            let replay = owner.objective(&id, "advance", json!({})).await;
+            assert_eq!(replay["status"], "stopped");
+            assert_eq!(replay["commands"], json!([]));
+            assert!(owner.call("deskfleet_team_objective",Op::TeamObjective,None,
+                json!({"action":"accept","objectiveId":id,"expectedRevision":1,"conclusion":"stale"})).await.is_err());
+        }
+    }
+    assert_eq!(
+        received.lock().unwrap().len(),
+        2,
+        "late stopped results do not wake the hosted owner"
+    );
+    // Both ordinary and truncated reports can contain the same reference even
+    // when they came from independent objectives in the same conversation.
+    for owner in [&cloud, &own] {
+        let mut first_objective = Value::Null;
+        let mut first_report = Value::Null;
+        for (index, worker) in [(&coder, implementation), (&reviewer, review)]
+            .into_iter()
+            .enumerate()
+        {
+            let id = uuid::Uuid::new_v4().to_string();
+            let assignments = json!([{"key":"proposal","scope":"Evaluate the alternatives","role":"work",
+                "machineId":worker.1.machine_id,"workspaceId":"1","provider":"codex","dependsOn":[],"required":true}]);
+            let ready = owner.objective(&id, "create", json!({"userRequest":"Compare the options",
+                "criteria":"Return retrievable evidence","sharedConstraints":[],"assignments":assignments})).await;
+            let cmd = &ready["commands"][0];
+            let _ = owner.assign(cmd).await;
+            owner.assign(cmd).await.unwrap();
+            let mut address =
+                json!({"teamId":owner.team,"sessionId":owner.session,"kind":"superAgent"});
+            if let Some((machine, _)) = owner.machine {
+                address["machineId"] = json!(machine);
+            }
+            let mut input = json!({"owner":address,"requestId":cmd["arguments"]["requestId"],
+                "turnId":"2","inputId":"101","turnState":"completed","result":"2. Choose the alternative implementation."});
+            if index == 0 {
+                first_report = cmd["arguments"]["requestId"].clone();
+                first_objective = json!(id);
+                input["history"] = json!({"afterSeq":"1","throughSeq":"900"});
+                input["result"] = json!("The bounded report ending omits the alternatives.");
+            }
+            worker
+                .0
+                .call("", Op::SessionResult, None, input)
+                .await
+                .unwrap();
+        }
+        let found = owner
+            .call(
+                "deskfleet_team_objective",
+                Op::TeamObjective,
+                None,
+                json!({"action":"report","query":"second option"}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(found["status"], "clarify", "{found}");
+        assert_eq!(found["candidates"].as_array().unwrap().len(), 2);
+        assert!(
+            found["candidates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["objectiveId"] == first_objective && r["reportId"] == first_report)
+        );
+        let chosen = owner
+            .call(
+                "deskfleet_team_objective",
+                Op::TeamObjective,
+                None,
+                json!({"action":"report","reportId":first_report,"offset":8990}),
+            )
+            .await
+            .unwrap();
+        assert!(
+            chosen["text"]
+                .as_str()
+                .unwrap()
+                .contains("Use the source journal fixture")
+        );
+        let selected = json!({"objectiveId":first_objective,"reportId":first_report,"offset":8990});
+        let id = uuid::Uuid::new_v4().to_string();
+        let assignment = json!([{"key":"followup","scope":"Apply the selected option","role":"work","machineId":implementation.machine_id,
+            "workspaceId":"1","provider":"codex","dependsOn":[],"required":true,"sourceReports":[selected]}]);
+        let next = owner.objective(&id, "create", json!({"userRequest":"Use the source journal proposal",
+            "criteria":"Complete the selected option","sharedConstraints":[],"assignments":assignment})).await;
+        let prompt = next["commands"][0]["arguments"]["prompt"].as_str().unwrap();
+        assert!(
+            prompt.contains("Use the source journal fixture")
+                && prompt.contains(first_report.as_str().unwrap())
+        );
+        assert!(!prompt.contains("alternative implementation"));
+    }
     for task in [imp_task, rev_task, owner_task] {
         task.abort();
     }

@@ -2056,7 +2056,7 @@ test("delegated terminal output reaches its bound owner after reconnect and retr
   })
   assert.ok(await verifyResult(f.service.journal, running, actor.userId!, source, false, { ...proof, question: true }))
   assert.equal(await verifyResult(f.service.journal, running, actor.userId!, source, false, proof), false)
-  const finalReport = "detail ".repeat(5000) + "\nVERIFIED REVISION a01"
+  const finalReport = "1. Keep the decoder.\n2. Compare the original χ fixture.\n" + "detail ".repeat(5000) + "\nVERIFIED REVISION a01"
   await f.provider.client.onUpdate({
     sessionId: "provider-conversation",
     update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: finalReport } },
@@ -2082,6 +2082,19 @@ test("delegated terminal output reaches its bound owner after reconnect and retr
     assert.match(String(results[0]?.result), /Page Session history from afterSeq/u)
     assert.match(String(results[0]?.result), /VERIFIED REVISION a01$/u)
     assert.ok((results[0]?.history as { throughSeq?: string })?.throughSeq)
+    assert.doesNotMatch(String(results[0]?.result), /original χ fixture/)
+    const { deliverSessionExchange } = await import("../mcp/exchanges.ts")
+    const read = (turnId: string, terms: string[], offset?: number) => deliverSessionExchange(f.service, source, false, false, {
+      sessionId: f.sessionId, exchangeId: id, text: null, returning: false,
+      proof: { ...proof, turnId, reportPage: { terms, offset } },
+    }, actor)
+    const page = await read(proof.turnId, ["2."]) as { text: string; nextOffset: number }
+    assert.match(page.text, /Compare the original χ fixture/)
+    assert.equal(page.nextOffset, 6000)
+    assert.equal(Array.from(page.text).length, 6000)
+    assert.deepEqual(await read(proof.turnId, ["unknown phrase"]), { found: false })
+    await assert.rejects(read("foreign", []), /do not match/)
+
   } finally {await outbox.close()}
 })
 

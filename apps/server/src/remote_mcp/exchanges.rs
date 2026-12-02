@@ -447,6 +447,35 @@ async fn send(
     Ok(json!({"exchangeId":exchange_id,"delivery":result?}))
 }
 
+/// Read from the worker's original journal when its delivery holds only a tail.
+pub(super) async fn report_page(
+    state: &AppState,
+    row: &SessionExchange,
+    team: &str,
+    actor: &PeerActor,
+    worker: &Value,
+    read: Value,
+) -> Result<Value> {
+    let binding: Binding =
+        serde_json::from_value(row.binding.clone()).map_err(|_| ApiError::internal())?;
+    let mut recipient = binding.recipient.clone();
+    recipient.session_id = field(worker, "sessionId")?.into();
+    let proof = json!({
+        "requestId": binding.request_id, "inputId": worker["inputId"], "turnId": worker["turnId"],
+        "answerReceiptId": worker["answerReceiptId"], "reportPage": read,
+    });
+    Delivery {
+        team,
+        user: &actor.user_id,
+        binding: &binding,
+        from: &binding.owner,
+        to: &recipient,
+        proof: Some(proof),
+    }
+    .machine(state, &row.id, None)
+    .await
+}
+
 pub(super) async fn available_answer(
     state: &AppState,
     team: &str,
@@ -658,7 +687,7 @@ pub(super) async fn handle(
             }
             let outcome = text_field(args, "result")?;
             let envelope = json!({"worker":{"machineId":addr.machine_id, "registrationId":addr.registration_id,
-                "sessionId":addr.session_id,"turnId":turn_id,"inputId":input_id,"history":args["history"]},
+                "sessionId":addr.session_id,"turnId":turn_id,"inputId":input_id,"history":args["history"],"answerReceiptId":answer_receipt},
                 "state":args["turnState"],"result":outcome});
             let row = state
                 .store

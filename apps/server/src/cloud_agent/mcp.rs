@@ -131,7 +131,10 @@ async fn call_tool(
     };
     if tool.operation == RemoteMcpOperation::TeamObjective {
         call.arguments.remove("trustedUserRequestHash");
-        if let Some(proof) = scope.user_request_hash { call.arguments.insert("trustedUserRequestHash".into(), Value::String(proof)); }
+        if let Some(proof) = scope.user_request_hash {
+            call.arguments
+                .insert("trustedUserRequestHash".into(), Value::String(proof));
+        }
     }
     let target = match call.arguments.remove("machineId") {
         Some(Value::String(machine_id)) => Some(machine_id),

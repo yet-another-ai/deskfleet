@@ -70,6 +70,24 @@ async fn excerpt(
             .ok_or_else(|| ApiError::bad("The report is unavailable"))?,
     )
     .map_err(|_| ApiError::internal())?;
+    if data["worker"]["history"].is_object() {
+        let page = exchanges::report_page(
+            state,
+            &receipt,
+            src.team_id,
+            actor,
+            &data["worker"],
+            json!({"offset":reference.offset,"terms":[]}),
+        )
+        .await?;
+        if page["text"].as_str().is_none_or(str::is_empty) {
+            return Err(ApiError::bad("The cited report has no text at this offset"));
+        }
+        return Ok(json!({
+            "objectiveId": reference.objective_id, "reportId": reference.report_id,
+            "offset": reference.offset, "worker": data["worker"], "text": page["text"],
+        }));
+    }
     let text = data["result"]
         .as_str()
         .ok_or_else(|| ApiError::bad("The report is unavailable"))?;
@@ -80,6 +98,97 @@ async fn excerpt(
     Ok(
         json!({"objectiveId":reference.objective_id,"reportId":reference.report_id,"offset":reference.offset,"worker":data["worker"],"text":selected}),
     )
+}
+
+/// An unquoted mention can refer to any objective in the conversation. Inspect
+/// all authorized pages before claiming uniqueness. Only matched excerpts are
+/// kept in memory between pages.
+pub(super) async fn lookup(
+    state: &AppState,
+    src: &Source<'_>,
+    actor: &PeerActor,
+    owner: &str,
+    args: &Value,
+) -> Result<Value> {
+    let objective_id = args["objectiveId"].as_str();
+    if objective_id.is_none()
+        && args["reportId"].as_str().is_none()
+        && args["query"].as_str().is_none_or(|s| s.trim().is_empty())
+    {
+        return Err(ApiError::bad("Give a report ID, a query, or an objective"));
+    }
+    let mut before = None;
+    let mut candidates = Vec::new();
+    let mut selected = None;
+    loop {
+        let rows = if let Some(id) = objective_id {
+            let id = uuid::Uuid::parse_str(id)
+                .map_err(|_| ApiError::bad("objectiveId must be a UUID"))?
+                .to_string();
+            let key =
+                cloud_agent::hash(&["team-objective", src.team_id, &actor.user_id, owner, &id]);
+            vec![
+                state
+                    .store
+                    .session_exchange(src.team_id, &actor.user_id, &key)
+                    .await?,
+            ]
+        } else {
+            state
+                .store
+                .team_objectives(src.team_id, &actor.user_id, owner, before.as_deref())
+                .await?
+        };
+        let Some(last) = rows.last() else { break };
+        before = Some(last.id.clone());
+        for row in rows {
+            if row.owner_key != owner || row.recipient_key != TEAM_OBJECTIVE {
+                return Err(ApiError::forbidden());
+            }
+            let Some(saved) = &row.answer else { continue };
+            let mut objective: Objective =
+                serde_json::from_str(saved).map_err(|_| ApiError::internal())?;
+            let reports =
+                super::reconcile(state, src, actor, owner, &mut objective, Some(args)).await?;
+            for mut report in reports {
+                report["objectiveId"] = row.binding["objectiveId"].clone();
+                let hit = if let Some(page) = report.get("journalPage") {
+                    json!({
+                        "objectiveId": report["objectiveId"], "reportId": report["reportId"],
+                        "worker": report["worker"], "revision": report["revision"], "assignment": report["assignment"],
+                        "text": page["text"], "offset": page["offset"], "nextOffset": page["nextOffset"],
+                    })
+                } else {
+                    super::report_view(std::slice::from_ref(&report), args)?
+                };
+                if hit["reportId"].is_null() {
+                    continue;
+                }
+                candidates.push(json!({
+                    "objectiveId": hit["objectiveId"], "reportId": hit["reportId"],
+                    "assignment": hit["assignment"], "worker": hit["worker"], "revision": hit["revision"],
+                }));
+                if args["reportId"].is_string() {
+                    return Ok(hit);
+                }
+                if candidates.len() == 1 {
+                    selected = Some(hit);
+                }
+            }
+        }
+        if objective_id.is_some() {
+            break;
+        }
+    }
+    if candidates.len() == 1
+        && let Some(result) = selected
+    {
+        return Ok(result);
+    }
+    Ok(json!({
+        "status": if candidates.is_empty() { "not_found" } else { "clarify" },
+        "candidates": candidates,
+    }))
 }
 
 pub(super) async fn attach(

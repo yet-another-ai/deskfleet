@@ -1,3 +1,4 @@
+import { readJournalFinalReport } from "../super-agent/report-journal.ts"
 import { trustedDelegation, verifyResult } from "./results.ts"
 import { z } from "zod"
 import type { AgentActor, AgentCommand, AgentInput, AgentSnapshot } from "@deskfleet/protocol/agent"
@@ -5,9 +6,12 @@ import type { AgentSessions } from "../agent/sessions.ts"
 import type { AgentJournal } from "../agent/store.ts"
 import { assignmentStopped, delegationOperationId, isCurrentMcpAssignment, type DelegationSource } from "./delegation.ts"
 
+const reportPage = z.strictObject({
+  terms: z.array(z.string().min(1)).max(12), offset: z.number().int().nonnegative().nullish(),
+})
 const delivery = z.strictObject({
   sessionId: z.string().min(1), exchangeId: z.string().min(1), text: z.string().min(1).nullable(),
-  proof: z.object({ requestId: z.uuid(), inputId: z.string(), turnId: z.string(), question: z.boolean().optional(), answerReceiptId: z.string().nullish() }).nullish(),
+  proof: z.object({ requestId: z.uuid(), inputId: z.string(), turnId: z.string(), question: z.boolean().optional(), answerReceiptId: z.string().nullish(), reportPage: reportPage.optional() }).nullish(),
   assignmentRequestId: z.uuid().nullish(),
   returning: z.boolean(),
   continueInputId: z.string().nullish(),
@@ -62,6 +66,17 @@ export async function deliverSessionExchange(agents: AgentSessions, from: Delega
   }
   if (message.proof && !await verifyResult(agents.journal, snapshot, actor.userId!, from, local, message.proof)) {
     throw new Error("The supplied input and turn do not match this Session’s delegation")
+  }
+  if (message.proof?.reportPage && message.text === null) {
+    const { terms, offset } = message.proof.reportPage
+    const report = await readJournalFinalReport(agents.journal, snapshot, message.proof.turnId, actor.userId!)
+    const lower = report.toLowerCase()
+    const matches = terms.map(term => lower.indexOf(term)).filter(index => index >= 0)
+    if (terms.length && !matches.length) return { found: false }
+    const start = offset ?? (matches.length ? Math.max(0, Array.from(report.slice(0, Math.min(...matches))).length - 100) : 0)
+    const chars = Array.from(report)
+    const end = start + 6000
+    return { found: true, text: chars.slice(start, end).join(""), offset: start, nextOffset: end < chars.length ? end : null }
   }
   if (message.text === null) return { authorized: true }
   if (hasEndedExecution(snapshot)) return { retained: true }

@@ -130,11 +130,18 @@ async fn reconcile(
     actor: &PeerActor,
     owner: &str,
     obj: &mut Objective,
+    lookup: Option<&Value>,
 ) -> Result<Vec<Value>> {
     let mut reports = vec![];
     let mut observed = vec![];
     for (i, b) in obj.branches.iter_mut().enumerate() {
         for a in &mut b.attempts {
+            if lookup
+                .and_then(|q| q["reportId"].as_str())
+                .is_some_and(|id| id != a.request_id)
+            {
+                continue;
+            }
             let id = exchanges::assignment_id(src.team_id, &actor.user_id, owner, &a.request_id);
             let row = match state
                 .store
@@ -187,6 +194,9 @@ async fn reconcile(
                 continue;
             }
             if !exchanges::available_answer(state, src.team_id, actor, &row).await {
+                if lookup.is_some() {
+                    continue;
+                }
                 return Err(ApiError::forbidden());
             }
             let Some(envelope) = row
@@ -216,10 +226,35 @@ async fn reconcile(
             a.outcome = Some(
                 json!({"state":envelope["state"],"worker":envelope["worker"],"superseded":row.superseded_by.is_some()}),
             );
-            reports.push(json!({
+            let mut report = json!({
                 "reportId": a.request_id, "assignment": b.plan.key, "revision": a.revision,
                 "worker": envelope["worker"], "text": envelope["result"],
-            }));
+            });
+            if let Some(args) = lookup
+                && envelope["worker"]["history"].is_object()
+            {
+                let query = args["query"].as_str().unwrap_or("").trim().to_lowercase();
+                let terms =
+                    if args["reportId"].is_string() || b.plan.key.eq_ignore_ascii_case(&query) {
+                        vec![]
+                    } else {
+                        report_terms(&query)
+                    };
+                let page = exchanges::report_page(
+                    state,
+                    &row,
+                    src.team_id,
+                    actor,
+                    &envelope["worker"],
+                    json!({"terms":terms,"offset":args["offset"]}),
+                )
+                .await?;
+                if page["found"] != true {
+                    continue;
+                }
+                report["journalPage"] = page;
+            }
+            reports.push(report);
             if row.superseded_by.is_none() && a.active && a.evidence.is_none() {
                 observed.push((i, envelope));
             }
@@ -231,20 +266,26 @@ async fn reconcile(
     Ok(reports)
 }
 
-fn report_view(reports: &[Value], args: &Value) -> Result<Value> {
-    let id = args["reportId"].as_str();
-    let query = args["query"].as_str().unwrap_or("").trim().to_lowercase();
-    let terms: &[&str] = match query.as_str() {
-        "second option" | "option two" | "option 2" | "第二个方案" => &[
+fn report_terms(query: &str) -> Vec<&str> {
+    match query {
+        "second option" | "option two" | "option 2" | "第二个方案" => vec![
             "second option",
             "option two",
             "option 2",
             "2.",
             "2)",
             "方案二",
+            "第二个方案",
         ],
-        _ => &[&query],
-    };
+        "" => vec![],
+        _ => vec![query],
+    }
+}
+
+fn report_view(reports: &[Value], args: &Value) -> Result<Value> {
+    let id = args["reportId"].as_str();
+    let query = args["query"].as_str().unwrap_or("").trim().to_lowercase();
+    let terms = report_terms(&query);
     let matches: Vec<_> = reports
         .iter()
         .filter_map(|r| {
@@ -280,7 +321,7 @@ fn report_view(reports: &[Value], args: &Value) -> Result<Value> {
         let end = offset.saturating_add(excerpt.chars().count());
         let next_offset = (end < text.chars().count()).then_some(end);
         return Ok(
-            json!({"reportId":r["reportId"],"worker":r["worker"],"revision":r["revision"],"assignment":r["assignment"],
+            json!({"objectiveId":r["objectiveId"],"reportId":r["reportId"],"worker":r["worker"],"revision":r["revision"],"assignment":r["assignment"],
             "text":excerpt,"offset":offset,"nextOffset":next_offset}),
         );
     }
@@ -288,7 +329,7 @@ fn report_view(reports: &[Value], args: &Value) -> Result<Value> {
         .iter()
         .map(|(r, _)| {
             json!({
-                "reportId": r["reportId"], "worker": r["worker"],
+                "objectiveId": r["objectiveId"], "reportId": r["reportId"], "worker": r["worker"],
                 "revision": r["revision"], "assignment": r["assignment"],
             })
         })
@@ -317,6 +358,9 @@ pub(super) async fn handle(
                 "The objective must quote its authenticated human input exactly",
             ));
         }
+    }
+    if action == "report" {
+        return sources::lookup(state, src, actor, &owner, args).await;
     }
     if action == "list" {
         let rows = state
@@ -365,15 +409,12 @@ pub(super) async fn handle(
     };
     // Stopping does not require permission to reread historical worker evidence.
     // This path returns only cancellation receipts and no worker report content.
-    let reports = if action == "stop" {
-        Vec::new()
-    } else {
-        reconcile(state, src, actor, &owner, &mut obj).await?
-    };
+    if action != "stop" {
+        reconcile(state, src, actor, &owner, &mut obj, None).await?;
+    }
     let mut published = false;
     match action {
         "create" | "advance" => {}
-        "report" => return report_view(&reports, args),
         "revise" => revise(&mut obj, args)?,
         "stop" => obj.stop(args["assignmentKey"].as_str())?,
         "accept" => {
