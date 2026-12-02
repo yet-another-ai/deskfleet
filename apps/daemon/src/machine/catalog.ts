@@ -87,7 +87,17 @@ export class DaemonCatalog {
     const sessions = JSON.parse(records) as AgentSessionRecord[]
     const inactive = new Set(sessions
       .filter(session => session.archiveState !== "active" || session.lifecycle !== "ready").map(session => session.id))
-    return { ...snapshot, sessionIds: sessions.map(session => session.id), ...await this.#github.snapshot(snapshot, inactive) }
+    const sessionArchiveStates: NonNullable<CatalogSnapshot["sessionArchiveStates"]> = {}
+    for (const session of sessions) {
+      if (session.lifecycle === "deleting") continue
+      sessionArchiveStates[session.id] = { archiveState: session.archiveState, lastEventSeq: session.lastEventSeq }
+    }
+    return {
+      ...snapshot,
+      sessionIds: sessions.map(session => session.id),
+      sessionArchiveStates,
+      ...await this.#github.snapshot(snapshot, inactive),
+    }
   }
 
   async provisionSession(id: string, workspaceId: string | undefined, context: AgentSessionContext, baseBranch?: string, baseRevisions?: GitPreparedRevision[], cwd?: string): Promise<void> {

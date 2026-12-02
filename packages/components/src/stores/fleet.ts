@@ -113,6 +113,9 @@ export const useFleetStore = defineStore("fleet", () => {
   const terminals = useTerminalsStore()
   const agents = useAgentSessionsStore()
   const providers = useProvidersStore()
+  watch(() => catalog.value?.sessionArchiveStates, states => {
+    if (states) agents.reconcileArchiveStates(states)
+  }, { immediate: true })
   // Ownership changes rebuild these indexes; streaming metadata does not rescan terminals.
   const terminalsByWorktree = computed(() => {
     const groups = new Map<string | undefined, TerminalSessionSummary[]>()

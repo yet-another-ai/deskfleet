@@ -15,7 +15,7 @@ import type { AgentActor, AgentReceipt, AgentSessionRecord } from "@deskfleet/pr
 import type { AgentConfiguration } from "@deskfleet/protocol/agent-configuration"
 import { createSuperEvidence, superHistoryExcerpt } from "./evidence.ts"
 import { allowsStoppedResume, attachedKeys, frontendContext, quotedAttachmentSource, stoppedTicketContinuationError, ticketOfQuote, routeSuperMessage, type SuperDecisionModel, type SuperRouteResult } from "./router.ts"
-import { computeSaWorkspaceSummary, isConfirmedStoppedTurn, isValidAccentSlot, mergeSaMarkerRef, parseSuperCreateTicket, parseSuperLinkMessage, parseSuperMarkRead, parseSuperReusedAttachments, superRequestObject as object, superResourceId as identifier, parseSuperCommandTarget as commandTarget, superMessageText as text, superWorkerCommandName, superWorkerCommandTarget, type SuperCoordinatorOptions, type SuperCoordinatorPhase, type SuperHistorySource, type SuperMachineSummary, type SuperSend, type SuperSnapshot, type SuperWorkerRequest, type SuperWorkspaceId, type SuperWorkspaceSummary } from "@deskfleet/protocol/super-agent"
+import { computeSaWorkspaceSummary, isConfirmedStoppedTurn, isValidAccentSlot, mergeSaMarkerRef, parseSuperCreateTicket, parseSuperLinkMessage, parseSuperMarkRead, parseSuperReusedAttachments, superRequestObject as object, superResourceId as identifier, parseSuperCommandTarget as commandTarget, superMessageText as text, superWorkerCommandName, superWorkerCommandTarget, type SuperCoordinatorOptions, type SuperCoordinatorPhase, type SuperHistorySource, type SuperMachineSummary, type SuperSend, type SuperSessionArchiveState, type SuperSnapshot, type SuperWorkerRequest, type SuperWorkspaceId, type SuperWorkspaceSummary } from "@deskfleet/protocol/super-agent"
 import { bumpVisibleSeq, dispatchRecovery, emptyState, errorText, missingCoordinatorProvider, missingWorkerProvider, note, publicRoom, roomFor, STOP_UNCONFIRMED_MS, superTaskText, userFocus, visibleStopState, type DispatchIntent, type StoredSuperTicket, type SuperRoom, type SuperStateStore, type SuperUserState } from "./state.ts"
 import { adhdCommand } from "@deskfleet/protocol/adhd-command"
 import { activeTurn, deliverSuperIntent, ownedPendingRequests, projectSuperEvents, resolveWorkingIntentInputs, syncTicketSnapshotStatus, type SuperEventProjectionFeedback, type SuperWorkers } from "./worker.ts"
@@ -194,9 +194,28 @@ export class SuperAgentService {
     const visibleIds = new Set(visibleWorkspaces.map(w => w.id))
     const privateWorkspaceId = allWorkspaces.find(w => !visibleIds.has(w.id))?.id
     const workspaceIds: SuperWorkspaceId[] = [null, ...visibleWorkspaces.map(w => w.id)]
+    const sessionArchiveStates: Record<string, SuperSessionArchiveState> = {}
+    const mergeArchiveState = (session: Pick<AgentSessionRecord, "id" | "archiveState" | "lastEventSeq" | "lifecycle">) => {
+      if (session.lifecycle === "deleting") return
+      const existing = sessionArchiveStates[session.id]
+      if (!existing) {
+        sessionArchiveStates[session.id] = { archiveState: session.archiveState, lastEventSeq: session.lastEventSeq }
+        return
+      }
+      try {
+        if (BigInt(session.lastEventSeq) >= BigInt(existing.lastEventSeq)) {
+          sessionArchiveStates[session.id] = { archiveState: session.archiveState, lastEventSeq: session.lastEventSeq }
+        }
+      } catch {
+        sessionArchiveStates[session.id] = { archiveState: session.archiveState, lastEventSeq: session.lastEventSeq }
+      }
+    }
+    for (const session of await this.#deps.agents.journal.list()) mergeArchiveState(session)
+    for (const session of this.#workerSessions.values()) mergeArchiveState(session)
     return {
       workspaces: workspaceIds.map(wid => this.#workspaceSummary(uid, wid, state)),
       ...(privateWorkspaceId ? { privateWorkspaceId } : {}),
+      sessionArchiveStates,
       generatedAt: new Date().toISOString(),
     }
   }
@@ -316,6 +335,17 @@ export class SuperAgentService {
       }
     }
     snapshot.pendingRequests = this.#workspacePendingRequests(uid, workspaceId, room)
+    const sessionArchiveStates: Record<string, SuperSessionArchiveState> = {}
+    for (const ticket of room.tickets) {
+      if (!ticket.sessionId) continue
+      const worker = this.#workerSessions.get(ticket.sessionId)
+      if (!worker || worker.lifecycle === "deleting") continue
+      sessionArchiveStates[ticket.sessionId] = {
+        archiveState: worker.archiveState,
+        lastEventSeq: worker.lastEventSeq,
+      }
+    }
+    if (Object.keys(sessionArchiveStates).length) snapshot.sessionArchiveStates = sessionArchiveStates
     const delegatedCompletedSeqs = computeSaWorkspaceSummary({
       workspaceId,
       messages: snapshot.messages,

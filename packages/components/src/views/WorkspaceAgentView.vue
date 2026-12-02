@@ -98,7 +98,25 @@ const { snapshot, draft, attachments, mentions, missingAttachments, discardMissi
   props.workspaceId,
   goToProject,
   () => !!offlineMachine.value,
-  value => { saSummaryStore.observeSnapshot(fleet.targetId, value) },
+  value => {
+    saSummaryStore.observeSnapshot(fleet.targetId, value)
+    if (value.sessionArchiveStates) {
+      agents.reconcileArchiveStates(value.sessionArchiveStates)
+      return
+    }
+    const authoritative = saSummaryStore.machineState(fleet.targetId)?.sessionArchiveStates
+    let needsReconcile = false
+    for (const ticket of value.tickets) {
+      if (!ticket.sessionId || !ticket.archiveState) continue
+      const known = authoritative?.[ticket.sessionId]
+      if (known) {
+        agents.applyArchiveState(ticket.sessionId, known.archiveState, known.lastEventSeq)
+      } else if (agents.sessions[ticket.sessionId]?.archiveState !== ticket.archiveState) {
+        needsReconcile = true
+      }
+    }
+    if (needsReconcile) void agents.reconcileSessionList()
+  },
 )
 useConnectionResume(() => { if (!offlineMachine.value) void refresh() })
 const workers = computed(() => snapshot.value?.workerProviders ?? providers.providers)
@@ -277,7 +295,17 @@ const archiveDescription = computed(() => {
 })
 async function confirmArchive() {
   const choice = confirmingArchive.value
-  if (choice) await archiveTicket(choice.ticket.id, choice.ticket.sessionId ?? null, choice.archive, choice.operationId)
+  if (!choice) return
+  const sessionId = choice.ticket.sessionId ?? null
+  await archiveTicket(choice.ticket.id, sessionId, choice.archive, choice.operationId)
+  if (!sessionId) return
+  const authoritative = snapshot.value?.sessionArchiveStates?.[sessionId]
+    ?? saSummaryStore.machineState(fleet.targetId)?.sessionArchiveStates?.[sessionId]
+  if (authoritative) {
+    agents.applyArchiveState(sessionId, authoritative.archiveState, authoritative.lastEventSeq)
+    return
+  }
+  await agents.reconcileSessionList()
 }
 const requestKey = (request: SuperWorkerRequest) => JSON.stringify([request.item.sessionId, request.kind, request.item.id])
 watch(() => snapshot.value?.pendingRequests, (current, previous) => {

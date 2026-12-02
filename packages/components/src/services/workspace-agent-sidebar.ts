@@ -1,5 +1,5 @@
 import type { AgentSessionSummary as CentralAgentSessionSummary } from "@deskfleet/client/central"
-import type { SaVisibleMarkerRef, SuperWorkspaceActivity, SuperWorkspaceId } from "@deskfleet/protocol/super-agent"
+import type { SaVisibleMarkerRef, SuperSessionArchiveState, SuperWorkspaceActivity, SuperWorkspaceId } from "@deskfleet/protocol/super-agent"
 import type { AgentSessionSummary } from "../stores/fleet-types.ts"
 import { sessionIsUnread, type SessionActivity } from "./agent-conversation.ts"
 import type { SidebarSessionFilter } from "../composables/useSidebarFilter.ts"
@@ -39,6 +39,7 @@ export interface UnopenedSessionSummary {
   id: string
   workspaceId?: string
   archiveState: string
+  lastEventSeq?: string
   lastCompletedSeq?: string
   lastReadSeq?: string
   working: SessionIndicatorState | false
@@ -49,6 +50,7 @@ export interface MachineSaSummaryRecord {
   workspaces: Record<string, WorkspaceSaViewState>
   privateWorkspaceId?: string
   unopenedSessions?: UnopenedSessionSummary[]
+  sessionArchiveStates?: Record<string, SuperSessionArchiveState>
   loadedAt?: number
 }
 
@@ -70,26 +72,61 @@ export function isDelegatedWorkerResultRepresented(
   }
 }
 
+export function resolveSessionIndicator(
+  session: { id: string; archiveState?: string },
+  isWorking: (id: string) => SessionActivity | false,
+): SessionIndicatorState | false {
+  if (session.archiveState === "archiving") return "archiving"
+  if (session.archiveState === "archived") return false
+  return isWorking(session.id)
+}
+
 export function summarizeUnopenedCentralSession(item: CentralAgentSessionSummary): UnopenedSessionSummary {
   const session = item.session
   let working: SessionIndicatorState | false = false
   if (session.archiveState === "archiving") {
     working = "archiving"
-  } else if (item.permissions.some(permission => permission.state === "pending")) {
-    working = "permission"
-  } else if (item.elicitations.some(elicitation => elicitation.state === "pending")) {
-    working = "question"
-  } else if (item.turns.some(turn => turn.state === "starting" || turn.state === "running" || turn.state === "cancelling")) {
-    working = "working"
+  } else if (session.archiveState !== "archived") {
+    if (item.permissions.some(permission => permission.state === "pending")) {
+      working = "permission"
+    } else if (item.elicitations.some(elicitation => elicitation.state === "pending")) {
+      working = "question"
+    } else if (item.turns.some(turn => turn.state === "starting" || turn.state === "running" || turn.state === "cancelling")) {
+      working = "working"
+    }
   }
   return {
     id: session.id,
     workspaceId: session.workspaceId,
     archiveState: session.archiveState,
+    lastEventSeq: session.lastEventSeq,
     lastCompletedSeq: session.lastCompletedSeq,
     lastReadSeq: session.lastReadSeq,
     working,
   }
+}
+
+function reconcileUnopenedCentralSession(
+  session: UnopenedSessionSummary,
+  authoritative?: SuperSessionArchiveState,
+): UnopenedSessionSummary {
+  if (!authoritative) return session
+  if (session.lastEventSeq) {
+    try {
+      if (BigInt(authoritative.lastEventSeq) < BigInt(session.lastEventSeq)) return session
+    } catch {
+      return session
+    }
+  }
+  const archiveState = authoritative.archiveState
+  const working: SessionIndicatorState | false = archiveState === "archiving"
+    ? "archiving"
+    : archiveState === "archived"
+      ? false
+      : session.working === "archiving"
+        ? false
+        : session.working
+  return { ...session, archiveState, lastEventSeq: authoritative.lastEventSeq, working }
 }
 
 export interface WorkspaceSidebarRowSummary {
@@ -240,7 +277,10 @@ export function computeMachineSidebarSummary(input: ComputeMachineSidebarSummary
       }
     }
 
-    const activeSessions = (input.saSummary?.unopenedSessions ?? []).filter(s => s.archiveState === "active" || s.archiveState === "archiving")
+    const archiveStates = input.saSummary?.sessionArchiveStates
+    const activeSessions = (input.saSummary?.unopenedSessions ?? [])
+      .map(session => reconcileUnopenedCentralSession(session, archiveStates?.[session.id]))
+      .filter(s => s.archiveState === "active" || s.archiveState === "archiving")
     const workingDelegatedSessions = new Set<string>()
     for (const session of activeSessions) {
       const wsId = session.workspaceId === input.saSummary?.privateWorkspaceId ? null : (session.workspaceId ?? undefined)

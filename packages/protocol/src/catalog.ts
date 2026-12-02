@@ -37,9 +37,15 @@ export interface SessionGitHubBranches {
   sessionId: string
   repositories: GitHubBranch[]
 }
+export interface CatalogSessionArchiveState {
+  archiveState: "active" | "archiving" | "archived"
+  lastEventSeq: string
+}
 export interface CatalogSnapshot extends NativeCatalogSnapshot {
   /** All journal Sessions, including archived and unprovisioned records. */
   sessionIds: string[]
+  /** Authoritative daemon session archive states keyed by session ID. */
+  sessionArchiveStates?: Record<string, CatalogSessionArchiveState>
   githubBranches?: SessionGitHubBranches[]
   workspaceGithubRepositories?: { workspaceId: string; repositories: string[] }[]
 }

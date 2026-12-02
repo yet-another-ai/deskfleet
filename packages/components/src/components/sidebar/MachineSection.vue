@@ -43,7 +43,7 @@ import SessionContextMenu from "../session/SessionContextMenu.vue"
 import { sessionIsUnread, type SessionActivity } from "../../services/agent-conversation.ts"
 import { compareSessionsByRecency } from "../../services/session-preview.ts"
 import { isPrivateAgentWorkspace, usesWorkspaceNavigation, workspaceAgentRoute, workspaceSessionRoute } from "../../services/workspace-agent-navigation.ts"
-import { computeMachineSidebarSummary } from "../../services/workspace-agent-sidebar.ts"
+import { computeMachineSidebarSummary, resolveSessionIndicator } from "../../services/workspace-agent-sidebar.ts"
 import SessionHoverTooltip from "./SessionHoverTooltip.vue"
 import SessionUnreadIndicator from "./SessionUnreadIndicator.vue"
 import SessionWorkingIndicator from "./SessionWorkingIndicator.vue"
@@ -162,7 +162,7 @@ const repeatedNames = computed(() => {
 })
 
 const sessionIndicator = (session: { id: string; archiveState?: string }): SessionIndicatorState | false =>
-  session.archiveState === "archiving" ? "archiving" : agents.isWorking(session.id)
+  resolveSessionIndicator(session, agents.isWorking)
 
 const filtering = computed(() => sidebarFilter.filter.value !== "all")
 const matchesFilter = (session: AgentSessionSummary) => {
@@ -186,6 +186,16 @@ const stopSaObserver = saSummaryStore.observeMachine(
   }),
 )
 onBeforeUnmount(() => { stopSaObserver() })
+
+watch(
+  () => (!unopened.value && fleet.targetId === props.machine.id
+    ? saSummaryStore.machineState(props.machine.id)?.sessionArchiveStates
+    : undefined),
+  states => {
+    if (states) agents.reconcileArchiveStates(states)
+  },
+  { immediate: true },
+)
 
 const hiddenWorkspaceIds = computed(() => new Set(
   showingHidden.value ? [] : hiddenActiveWorkspaces.value.map(workspace => workspace.id),

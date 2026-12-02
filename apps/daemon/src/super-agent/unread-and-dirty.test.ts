@@ -366,3 +366,89 @@ test("snapshot_dirty emits after state settles on routing failure, dispatch fail
     await rm(followDir, { recursive: true, force: true })
   }
 })
+
+test("summary exposes authoritative sessionArchiveStates across archive, restore, re-archive, and daemon restart without opening detail", async () => {
+  let nextTitle = "First task"
+  const env = await openServiceEnv({
+    backend: makeAcpToolBackend(() => ({ text: "Completed." })),
+    model: async () => ({
+      reason: "delegate",
+      actions: [{ kind: "create", title: nextTitle, scope: nextTitle, prompt: `Do ${nextTitle}` }],
+    }),
+  })
+  let restarted: SuperAgentService | undefined
+  try {
+    // 1. Create and complete Worker 1, then archive -> restore -> re-archive (matching live session 85 lifecycle).
+    await env.service.handle("_deskfleet/super-agent/send", { workspaceId: env.workspaceId, messageId: "m-1", text: "Do First task" }, alice)
+    const snap1 = await eventually(
+      () => env.service.handle("_deskfleet/super-agent/snapshot", { workspaceId: env.workspaceId }, alice),
+      snap => snap.messages.some(m => m.role === "worker" && m.workerEvent === "result"),
+    )
+    const ticket1 = snap1.tickets[0]!
+    const worker1 = ticket1.sessionId!
+
+    await env.service.handle("_deskfleet/super-agent/archiveTicket", {
+      workspaceId: env.workspaceId, ticketId: ticket1.id, sessionId: worker1, archived: true, operationId: "11111111-1111-4111-8111-111111111111",
+    }, alice)
+    await env.service.handle("_deskfleet/super-agent/archiveTicket", {
+      workspaceId: env.workspaceId, ticketId: ticket1.id, sessionId: worker1, archived: false, operationId: "22222222-2222-4222-8222-222222222222",
+    }, alice)
+    const archivedSnap = await env.service.handle("_deskfleet/super-agent/archiveTicket", {
+      workspaceId: env.workspaceId, ticketId: ticket1.id, sessionId: worker1, archived: true, operationId: "33333333-3333-4333-8333-333333333333",
+    }, alice)
+
+    // 2. Create an active sibling Worker 2 in the same project and let its turn settle.
+    nextTitle = "Active sibling"
+    await env.service.handle("_deskfleet/super-agent/send", { workspaceId: env.workspaceId, messageId: "m-2", text: "Do Active sibling" }, alice)
+    const snap2 = await eventually(
+      () => env.service.handle("_deskfleet/super-agent/snapshot", { workspaceId: env.workspaceId }, alice),
+      snap => snap.tickets.length === 2
+        && snap.tickets.every(t => Boolean(t.sessionId))
+        && snap.messages.filter(m => m.role === "worker" && m.workerEvent === "result").length >= 2,
+    )
+    const worker2 = snap2.tickets.find(t => t.sessionId !== worker1)!.sessionId!
+    const live1 = await env.agents.journal.read(worker1)
+    const live2 = await env.agents.journal.read(worker2)
+    assert.equal(live1.session.archiveState, "archived")
+    assert.equal(live2.session.archiveState, "active")
+    assert.deepEqual(archivedSnap.sessionArchiveStates?.[worker1], {
+      archiveState: "archived",
+      lastEventSeq: live1.session.lastEventSeq,
+    })
+
+    // 3. Restart SuperAgentService and verify summary, snapshot, and catalog all expose authoritative archive states without opening Worker 1 detail.
+    await env.service.close()
+    restarted = env.makeService()
+    await restarted.init()
+    const summary = await restarted.handle("_deskfleet/super-agent/summary", {}, alice)
+    assert.deepEqual(summary.sessionArchiveStates?.[worker1], {
+      archiveState: "archived",
+      lastEventSeq: live1.session.lastEventSeq,
+    })
+    assert.deepEqual(summary.sessionArchiveStates?.[worker2], {
+      archiveState: "active",
+      lastEventSeq: live2.session.lastEventSeq,
+    })
+    const restartedSnap = await restarted.handle("_deskfleet/super-agent/snapshot", { workspaceId: env.workspaceId }, alice)
+    assert.deepEqual(restartedSnap.sessionArchiveStates?.[worker1], {
+      archiveState: "archived",
+      lastEventSeq: live1.session.lastEventSeq,
+    })
+    assert.deepEqual(restartedSnap.sessionArchiveStates?.[worker2], {
+      archiveState: "active",
+      lastEventSeq: live2.session.lastEventSeq,
+    })
+    const catalogSnapshot = await env.catalog.snapshot()
+    assert.deepEqual(catalogSnapshot.sessionArchiveStates?.[worker1], {
+      archiveState: "archived",
+      lastEventSeq: live1.session.lastEventSeq,
+    })
+    assert.deepEqual(catalogSnapshot.sessionArchiveStates?.[worker2], {
+      archiveState: "active",
+      lastEventSeq: live2.session.lastEventSeq,
+    })
+  } finally {
+    await restarted?.close()
+    await env.close()
+  }
+})

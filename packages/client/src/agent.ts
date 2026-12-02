@@ -15,6 +15,8 @@ export interface AgentSignalingApi {
     /** Race retained history against remote attachment; disabled for local channels. */
     parallel?(): boolean
     available(): boolean
+    /** True when the machine is online and its authoritative roster has settled. */
+    liveReady?(): boolean
     list(options?: { background?: boolean }): Promise<(AgentSessionRecord & { working?: boolean | "working" | "permission" | "question" })[]>
     snapshot(sessionId: string): Promise<AgentSnapshot>
     events(sessionId: string, after: string, limit: number): Promise<AgentEvent[]>

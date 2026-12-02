@@ -10,6 +10,7 @@ import {
   mergeSaMarkerRef,
   type SaVisibleMarkerRef,
   type SuperMachineSummary,
+  type SuperSessionArchiveState,
   type SuperSnapshot,
   type SuperWorkspaceId,
   type SuperWorkspaceSummary,
@@ -26,6 +27,7 @@ import {
 import type { AccountSession } from "./useAccountSession.ts"
 
 const STORAGE_KEY = "deskfleet.workspace-agent.unread"
+const ARCHIVE_STATES_STORAGE_KEY = "deskfleet.workspace-agent.archive-states"
 const SUMMARY_POLL_MS = 15_000
 
 interface PersistedWorkspaceUnread {
@@ -71,6 +73,58 @@ export function workspaceUnreadStorageKey(
   workspaceId: SuperWorkspaceId,
 ): string {
   return JSON.stringify([identity.serverUrl ?? "", identity.userId ?? "", identity.teamId ?? "", machineId, workspaceId])
+}
+
+function machineArchiveStorageKey(identity: UnreadScopeIdentity, machineId: string): string {
+  return JSON.stringify([identity.serverUrl ?? "", identity.userId ?? "", identity.teamId ?? "", machineId])
+}
+
+function isValidArchiveState(value: unknown): value is SuperSessionArchiveState {
+  if (!value || typeof value !== "object") return false
+  const record = value as Record<string, unknown>
+  return (record.archiveState === "active" || record.archiveState === "archiving" || record.archiveState === "archived")
+    && typeof record.lastEventSeq === "string"
+    && /^\d+$/u.test(record.lastEventSeq)
+}
+
+function readPersistedArchiveStore(): Record<string, Record<string, SuperSessionArchiveState>> {
+  if (typeof window === "undefined") return {}
+  try {
+    const raw = window.localStorage.getItem(ARCHIVE_STATES_STORAGE_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as unknown
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? parsed as Record<string, Record<string, SuperSessionArchiveState>>
+      : {}
+  } catch {
+    return {}
+  }
+}
+
+function writePersistedArchiveStore(records: Record<string, Record<string, SuperSessionArchiveState>>): void {
+  if (typeof window === "undefined") return
+  try {
+    window.localStorage.setItem(ARCHIVE_STATES_STORAGE_KEY, JSON.stringify(records))
+  } catch {
+    // Storage quota or unavailable storage must not break UI rendering.
+  }
+}
+
+function mergePersistedArchiveStates(
+  incoming: Readonly<Record<string, SuperSessionArchiveState>>,
+  previous?: Readonly<Record<string, SuperSessionArchiveState>>,
+): Record<string, SuperSessionArchiveState> {
+  const merged: Record<string, SuperSessionArchiveState> = {}
+  for (const [sessionId, next] of Object.entries(incoming)) {
+    if (!isValidArchiveState(next)) continue
+    const prior = previous?.[sessionId]
+    if (prior && isValidArchiveState(prior) && BigInt(prior.lastEventSeq) > BigInt(next.lastEventSeq)) {
+      merged[sessionId] = prior
+    } else {
+      merged[sessionId] = { archiveState: next.archiveState, lastEventSeq: next.lastEventSeq }
+    }
+  }
+  return merged
 }
 
 function mergeErrorKeys(a?: readonly string[], b?: readonly string[]): string[] | undefined {
@@ -200,12 +254,27 @@ export function createWorkspaceAgentSummary(options: {
     return hydrated
   }
 
+  function hydratePersistedArchiveStates(
+    machineId: string,
+    identity = currentIdentity(),
+  ): Record<string, SuperSessionArchiveState> | undefined {
+    const entry = readPersistedArchiveStore()[machineArchiveStorageKey(identity, machineId)]
+    if (!entry || typeof entry !== "object") return undefined
+    const hydrated: Record<string, SuperSessionArchiveState> = {}
+    for (const [sessionId, state] of Object.entries(entry)) {
+      if (isValidArchiveState(state)) hydrated[sessionId] = { archiveState: state.archiveState, lastEventSeq: state.lastEventSeq }
+    }
+    return Object.keys(hydrated).length ? hydrated : undefined
+  }
+
   function ensureRecord(machineId: string): MachineSaSummaryRecord {
     const existing = machines.get(machineId)
     if (existing) return existing
+    const persistedArchiveStates = hydratePersistedArchiveStates(machineId)
     const record: MachineSaSummaryRecord = {
       status: "unknown",
       workspaces: hydratePersistedWorkspaces(machineId),
+      ...(persistedArchiveStates ? { sessionArchiveStates: persistedArchiveStates } : {}),
     }
     machines.set(machineId, record)
     return record
@@ -249,10 +318,21 @@ export function createWorkspaceAgentSummary(options: {
     }
     writePersistedStore(store)
     const previous = machines.get(machineId)
+    let nextArchiveStates = previous?.sessionArchiveStates ?? hydratePersistedArchiveStates(machineId, identity)
+    if (summary.sessionArchiveStates !== undefined) {
+      const archiveStore = readPersistedArchiveStore()
+      const archiveKey = machineArchiveStorageKey(identity, machineId)
+      const merged = mergePersistedArchiveStates(summary.sessionArchiveStates, nextArchiveStates ?? archiveStore[archiveKey])
+      if (Object.keys(merged).length) archiveStore[archiveKey] = merged
+      else delete archiveStore[archiveKey]
+      writePersistedArchiveStore(archiveStore)
+      nextArchiveStates = merged
+    }
     machines.set(machineId, {
       status: "ready",
       workspaces: nextWorkspaces,
       privateWorkspaceId: summary.privateWorkspaceId ?? previous?.privateWorkspaceId,
+      ...(nextArchiveStates !== undefined ? { sessionArchiveStates: nextArchiveStates } : {}),
       ...(unopenedSessions !== undefined ? { unopenedSessions } : previous?.unopenedSessions ? { unopenedSessions: previous.unopenedSessions } : {}),
       loadedAt: Date.now(),
     })
@@ -430,13 +510,13 @@ export function createWorkspaceAgentSummary(options: {
 
     if (saSummary) {
       applyMachineSummary(machineId, saSummary, unopenedSessions, identity)
-    } else if (sessionsOk && saOk) {
+    } else if (sessionsOk) {
       const current = ensureRecord(machineId)
       machines.set(machineId, {
         ...current,
-        status: "ready",
+        status: saOk ? "ready" : current.status === "unknown" ? "error" : current.status,
         ...(unopenedSessions !== undefined ? { unopenedSessions } : {}),
-        loadedAt: Date.now(),
+        ...(saOk ? { loadedAt: Date.now() } : {}),
       })
     } else if (existing.status === "unknown") {
       machines.set(machineId, { ...existing, status: "error" })
@@ -520,8 +600,13 @@ export function createWorkspaceAgentSummary(options: {
     const existing = machines.get(machineId)
     if (existing) return existing
     const hydrated = hydratePersistedWorkspaces(machineId)
-    if (Object.keys(hydrated).length) {
-      const record: MachineSaSummaryRecord = { status: "unknown", workspaces: hydrated }
+    const persistedArchiveStates = hydratePersistedArchiveStates(machineId)
+    if (Object.keys(hydrated).length || persistedArchiveStates) {
+      const record: MachineSaSummaryRecord = {
+        status: "unknown",
+        workspaces: hydrated,
+        ...(persistedArchiveStates ? { sessionArchiveStates: persistedArchiveStates } : {}),
+      }
       machines.set(machineId, record)
       return record
     }

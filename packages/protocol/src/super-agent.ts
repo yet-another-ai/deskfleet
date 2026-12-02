@@ -64,6 +64,7 @@ import type {
   SaVisibleMarkerRef,
   SuperMachineSummary,
   SuperMarkReadParams,
+  SuperSessionArchiveState,
   SuperWorkspaceSummary,
 } from "./super-agent-unread.ts"
 
@@ -73,6 +74,7 @@ export type {
   SaVisibleMarkerRef,
   SuperMachineSummary,
   SuperMarkReadParams,
+  SuperSessionArchiveState,
   SuperWorkspaceActivity,
   SuperWorkspaceSummary,
 } from "./super-agent-unread.ts"
@@ -277,6 +279,8 @@ export interface SuperSnapshot {
   followUpRuns?: FollowUpRunRecord[]
   /** Pagination cursor when more historical follow-up runs exist beyond `followUpRuns`. */
   followUpRunsCursor?: { createdAt: string; id: string }
+  /** Authoritative archive states for bound Worker sessions referenced by this room's tickets. */
+  sessionArchiveStates?: Record<string, SuperSessionArchiveState>
   pendingRequests?: (SuperWorkerRequest & { ticketId: string; sourceKind?: FollowUpSourceKind; sourceId?: string; sourceTitle?: string })[]
   coordinatorUsage?: SuperCoordinatorUsage
   coordinatorOverrides?: SuperModelSelection
