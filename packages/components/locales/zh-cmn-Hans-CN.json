@@ -1,5 +1,10 @@
 {
   "superAgent": {
+    "acceptedOutcome": "已验收的结果",
+    "objectiveRevision": "第 {n} 版",
+    "acceptedEvidence": "证据（{n}）",
+    "openEvidenceSession": "打开工作会话",
+    "conclusionsError": "无法加载已验收的结果",
     "title": "Super Agent",
     "new": "新对话",
     "history": "对话记录",

@@ -24,6 +24,8 @@ import UiButton from "../common/UiButton.vue"
 import SessionComposer from "../composer/SessionComposer.vue"
 import AgentAuthStatus from "../session/AgentAuthStatus.vue"
 import AgentBacklog from "../session/AgentBacklog.vue"
+import SuperAgentConclusions from "./SuperAgentConclusions.vue"
+import { useSuperAgentConclusions } from "../../composables/useSuperAgentConclusions.ts"
 import AgentConversation from "../session/AgentConversation.vue"
 import AgentNotice from "../session/AgentNotice.vue"
 import AgentOutline from "../session/AgentOutline.vue"
@@ -95,6 +97,11 @@ const resourceTarget = useFileTarget(() => props.machine.id)
 const view = computed(() => props.sessionId ? agents.views[props.sessionId] : undefined)
 const snapshot = computed(() => view.value?.snapshot ?? null)
 const projection = useConversationProjection(() => view.value?.events ?? [], snapshot)
+const { conclusions, error: conclusionError, refresh: refreshConclusions } = useSuperAgentConclusions(
+  () => props.teamId, () => props.sessionId, () => props.machine.id,
+  () => JSON.stringify([props.machine.online, snapshot.value?.session.lastCompletedSeq, snapshot.value?.turns.at(-1)?.state]),
+)
+const readingRevision = computed(() => [projection.value, conclusions.value])
 const usage = computed(() => selectUsage(view.value?.events ?? []))
 const run = computed(() => snapshot.value?.runs.at(-1))
 const activeTurn = computed(() => snapshot.value?.turns.find(turn => liveTurnStates.includes(turn.state)))
@@ -323,7 +330,7 @@ const composerDisabled = computed(() => {
     :session-id="sessionId"
     :loading="!!sessionId && !!view?.loading"
     :ready="!sessionId || !!snapshot"
-    :revision="projection"
+    :revision="readingRevision"
     :sidebar="!!account?.machine.value"
     show-composer
     :composer-active="active"
@@ -355,6 +362,7 @@ const composerDisabled = computed(() => {
           </UiButton>
         </div>
       </SessionWelcome>
+      <SuperAgentConclusions :conclusions="conclusions" :projection="projection" />
     </template>
 
     <template #outline="{ activeEntry, locateEntry }">
@@ -362,6 +370,9 @@ const composerDisabled = computed(() => {
     </template>
 
     <template #notices>
+      <ErrorNotice v-if="conclusionError" :error="conclusionError" :title="t('superAgent.conclusionsError')">
+        <UiButton size="sm" @click="refreshConclusions">{{ t("errors.retry") }}</UiButton>
+      </ErrorNotice>
       <AgentNotice v-if="!machine.online" tone="warning" :text="t('superAgent.byoaMachineOffline', { machine: machine.name })">
         <UiButton v-if="canConfigure" size="sm" @click="onOpenConfig">{{ t("superAgent.configure") }}</UiButton>
         <UiButton v-if="canConfigure && hostedConfigured" size="sm" @click="onSwitchToCloud">{{ t("superAgent.switchToCloud") }}</UiButton>

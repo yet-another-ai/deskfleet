@@ -432,3 +432,33 @@ test("deletes an archived BYOA deep link only on its owning machine when other c
   expect(firstDelete).not.toHaveBeenCalled()
   expect(central.deleteSuperAgentSession).not.toHaveBeenCalled()
 })
+
+test("reopening a hosted conversation restores a lost acceptance and preserves one evidence entry when the assistant later echoes it", async () => {
+  const outcome = { objectiveId: "orders", revision: 2, acceptedAt: Date.parse(at),
+    conclusion: "The parser preserves every order.", evidence: [
+      { assignment: "verify", role: "verify" as const, machineId: "m1", sessionId: "worker-7", turnId: "11",
+        reportId: "report-7", artifact: "commit-a01", references: ["fixtures/orders.json"] },
+    ] }
+  const { wrapper, central, router } = await setup(central => {
+    central.superAgentSessions.mockResolvedValue([{ sessionId: "release", title: "Parser", lastActiveAt: Date.parse(at) }])
+    central.superAgentHistory.mockResolvedValue({ nextIndex: 0, messages: [], status: "idle" })
+    central.superAgentConclusions.mockResolvedValue([outcome, outcome])
+  }, { route: "/super-agent?session=hosted:release" })
+  const rows = () => wrapper.findAll("[data-accepted-objective]")
+  expect(central.superAgentConclusions).toHaveBeenCalledWith("alpha", "release")
+  expect(rows()).toHaveLength(1)
+  expect(rows()[0]!.text()).toContain(outcome.conclusion)
+  expect(rows()[0]!.find("details").text()).toContain("fixtures/orders.json")
+  await router.push({ name: "super-agent", query: { new: "1" } })
+  await flushPromises()
+  expect(rows()).toHaveLength(0)
+  central.superAgentHistory.mockResolvedValue({ nextIndex: 1, status: "idle", messages: [
+    { id: "assistant", role: "assistant", text: outcome.conclusion, at },
+  ] })
+  await router.push({ name: "super-agent", query: { session: "hosted:release" } })
+  await flushPromises()
+  expect(rows()).toHaveLength(1)
+  expect(rows()[0]!.text()).not.toContain(outcome.conclusion)
+  expect(wrapper.text().split(outcome.conclusion)).toHaveLength(2)
+  expect(rows()[0]!.text()).toContain("commit-a01")
+})

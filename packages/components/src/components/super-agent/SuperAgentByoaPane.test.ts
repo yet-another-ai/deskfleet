@@ -312,3 +312,40 @@ test("updates the Super Agent list when another view restores the local session"
   expect(onSessionChange).toHaveBeenCalledExactlyOnceWith({ ...item, archived: false }, false)
   expect(wrapper.find("textarea").exists()).toBe(true)
 })
+
+test("a reopened machine coordinator restores its accepted result with no local assistant message", async () => {
+  const { central, wrapper } = await setup()
+  const result = { objectiveId: "release", revision: 3, acceptedAt: 20, conclusion: "Both verification machines passed.", evidence: [
+    { assignment: "review", role: "verify" as const, machineId: "m2", sessionId: "target", turnId: "9", reportId: "receipt",
+      artifact: "rev-8", references: ["ci/run-442"] },
+  ] }
+  central.superAgentConclusions.mockResolvedValue([result])
+  await wrapper.setProps({ sessionId: "byoa-session" })
+  await flushPromises()
+  expect(central.superAgentConclusions).toHaveBeenLastCalledWith("alpha", "byoa-session", "m1")
+  expect(wrapper.findAll("[data-accepted-objective]")).toHaveLength(1)
+  expect(wrapper.get("[data-accepted-objective]").text()).toContain(result.conclusion)
+  expect(wrapper.get("[data-accepted-objective] details").text()).toContain("ci/run-442")
+  central.superAgentConclusions.mockResolvedValue([{ ...result, evidence: [] }])
+  dispatchAppForeground()
+  await flushPromises()
+  expect(wrapper.get("[data-accepted-objective]").text()).toContain(result.conclusion)
+  expect(wrapper.find("[data-accepted-objective] details").exists()).toBe(false)
+  await wrapper.setProps({ sessionId: undefined })
+  await flushPromises()
+  expect(wrapper.find("[data-accepted-objective]").exists()).toBe(false)
+})
+
+test("a late conclusion response cannot cross a BYOA conversation switch", async () => {
+  const { central, wrapper } = await setup()
+  let resolve!: (v: Awaited<ReturnType<typeof central.superAgentConclusions>>) => void
+  central.superAgentConclusions.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+  await wrapper.setProps({ sessionId: "first" })
+  await flushPromises()
+  await wrapper.setProps({ sessionId: "second" })
+  await flushPromises()
+  resolve([{ objectiveId: "first-task", acceptedAt: 10, revision: 1, conclusion: "Only the first conversation owns this.", evidence: [] }])
+  await flushPromises()
+  expect(central.superAgentConclusions).toHaveBeenLastCalledWith("alpha", "second", "m1")
+  expect(wrapper.find("[data-accepted-objective]").exists()).toBe(false)
+})

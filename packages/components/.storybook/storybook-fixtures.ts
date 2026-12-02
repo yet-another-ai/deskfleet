@@ -733,6 +733,7 @@ export function createStorybookCentral(): CentralApi & SiteAdministrationApi {
       } : null,
     }),
     superAgentSessions: async () => [],
+    superAgentConclusions: async () => [],
     archiveSuperAgentSession: async () => {},
     restoreSuperAgentSession: async () => {},
     deleteSuperAgentSession: async () => {},

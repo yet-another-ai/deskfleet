@@ -1,5 +1,10 @@
 {
   "superAgent": {
+    "acceptedOutcome": "Accepted outcome",
+    "objectiveRevision": "Revision {n}",
+    "acceptedEvidence": "Evidence ({n})",
+    "openEvidenceSession": "Open worker Session",
+    "conclusionsError": "Could not load accepted outcomes",
     "title": "Super Agent",
     "new": "New conversation",
     "history": "Conversations",
