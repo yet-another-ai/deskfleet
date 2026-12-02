@@ -172,6 +172,7 @@ export interface DesktopConfig {
   displayId: number
   /** Enable mouse and keyboard input for this display after authorization. */
   control?: boolean
+  forceCodec?: boolean
   fps?: number
   /** Adaptive bitrate ceiling in bits/sec (default 8_000_000). */
   bitrateBps?: number
@@ -300,7 +301,7 @@ export interface PeerEvent {
   data?: Buffer
   isString?: boolean
   error?: string
-  /** `"encoder"` when the viewer may negotiate the next codec. Absent for every other failure. */
+  /** A codec fallback reason when the viewer should replace the peer. */
   reason?: string
 }
 

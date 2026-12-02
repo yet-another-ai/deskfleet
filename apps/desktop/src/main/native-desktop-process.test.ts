@@ -64,3 +64,13 @@ test("an input rejection is forwarded separately from fatal viewer errors", () =
   expect(JSON.parse(child.stdin.read().toString())).toEqual({ type: "input", event: { type: "pointerMove", x: 0.5, y: 0.5 } })
   expect(child.kill).not.toHaveBeenCalled()
 })
+
+test("the viewer pipe accepts codec selections and rejects unknown values", () => {
+  const { child, receive } = fixture("darwin")
+  for (const codec of ["auto", "av1", "h265", "h264", "pyrowave"]) {
+    child.stdout.write(JSON.stringify({ type: "selectCodec", codec }) + "\n")
+    expect(receive).toHaveBeenLastCalledWith({ type: "selectCodec", codec })
+  }
+  child.stdout.write('{"type":"selectCodec","codec":"vp8"}\n')
+  expect(receive).toHaveBeenLastCalledWith({ type: "error", error: "Invalid native desktop codec selection" })
+})

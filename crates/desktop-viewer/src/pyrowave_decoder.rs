@@ -1,9 +1,9 @@
 //! Cross-platform GPU PyroWave RTP video decoder for native viewers
 //! (Windows, Linux, macOS, Android, iOS).
 //!
-//! Because PyroWave is intra-only and encodes isolated 64x64 wavelet blocks,
-//! packets are fed directly into the GPU decoder as they arrive without waiting
-//! for reference frames or PLI recovery.
+//! Each RTP timestamp carries independent 64x64 wavelet blocks for one frame.
+//! The decoder can render surviving blocks without waiting for reference frames
+//! or PLI recovery.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};

@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 use nsh_core::element::ImageSrc;
 use nsh_core::prelude::*;
 
-use crate::protocol::{Codec, Status, UiState};
+use crate::protocol::{Codec, CodecPreference, Status, UiState};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Palette {
@@ -88,12 +88,16 @@ pub(crate) fn label(locale: Option<&str>, key: &str) -> String {
 }
 
 pub(crate) fn codec_label(codec: Option<Codec>) -> &'static str {
-    match codec {
-        Some(Codec::H264) => "H.264",
-        Some(Codec::H265) => "HEVC",
-        Some(Codec::Av1) => "AV1",
-        Some(Codec::PyroWave) => "PyroWave",
-        None => "",
+    codec.map_or("", |codec| codec_choice_name(codec.into()))
+}
+
+pub(crate) fn codec_choice_name(preference: CodecPreference) -> &'static str {
+    match preference {
+        CodecPreference::Auto => "Auto",
+        CodecPreference::H264 => "H.264",
+        CodecPreference::H265 => "HEVC",
+        CodecPreference::Av1 => "AV1",
+        CodecPreference::PyroWave => "PyroWave",
     }
 }
 

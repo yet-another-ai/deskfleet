@@ -30,6 +30,8 @@ pub enum MediaError {
     /// The negotiated video encoder failed. Audio encoder failures stay on [`Self::Encoder`].
     #[error(transparent)]
     VideoEncoder(EncoderError),
+    #[error("PyroWave LAN bandwidth fell below threshold")]
+    LowBandwidth,
     #[error("media worker failed: {0}")]
     Worker(#[from] tokio::task::JoinError),
     #[error("cannot open Screen Recording settings: {0}")]
@@ -52,13 +54,13 @@ pub enum MediaError {
 }
 
 impl MediaError {
-    /// `"encoder"` asks the viewer to open a new peer with the next common codec.
-    /// Permission, display, transport, and audio failures stay unclassified.
+    /// Encoder failures skip a codec. A low-bandwidth downgrade can retry PyroWave.
     pub(crate) fn fallback_reason(&self) -> Option<&'static str> {
         match self {
             Self::VideoEncoder(_) | Self::EncoderStall | Self::Service { encoder: true, .. } => {
                 Some("encoder")
             }
+            Self::LowBandwidth => Some("lowBandwidth"),
             Self::Shared(error) => error.fallback_reason(),
             _ => None,
         }
@@ -180,6 +182,9 @@ pub async fn request_screen_capture_access() -> Result<Option<bool>, MediaError>
 #[cfg_attr(any(windows, test), derive(serde::Serialize, serde::Deserialize))]
 pub struct DesktopConfig {
     pub display_id: u32,
+    /// Per-viewer policy. The capture worker and shared encoder always adapt bitrate.
+    #[cfg_attr(any(windows, test), serde(skip))]
+    pub force_codec: bool,
     pub fps: f64,
     /// Adaptive bitrate ceiling in bits/sec (default 8 Mbps). GCC/TWCC targets
     /// are clamped to this value before live encoder updates.
@@ -326,6 +331,7 @@ mod tests {
     fn invalid_settings_fail_before_capture() {
         let mut config = DesktopConfig {
             display_id: 0,
+            force_codec: false,
             fps: 60.0,
             bitrate_bps: 8_000_000,
             max_bitrate_bps: 0,
@@ -353,6 +359,7 @@ mod tests {
     fn preview_dimensions_fit_landscape_portrait_and_small_displays() {
         let config = DesktopConfig {
             display_id: 0,
+            force_codec: false,
             fps: 1.0,
             bitrate_bps: 150_000,
             max_bitrate_bps: 0,
@@ -376,6 +383,10 @@ mod tests {
             Some("encoder")
         );
         assert_eq!(MediaError::EncoderStall.fallback_reason(), Some("encoder"));
+        assert_eq!(
+            MediaError::Shared(Arc::new(MediaError::LowBandwidth)).fallback_reason(),
+            Some("lowBandwidth")
+        );
         assert_eq!(
             MediaError::Encoder(EncoderError::Unsupported("opus")).fallback_reason(),
             None

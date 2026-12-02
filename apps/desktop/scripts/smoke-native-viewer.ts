@@ -4,19 +4,25 @@ import { join, resolve } from "node:path"
 import { createInterface } from "node:readline"
 import { spawnDesktopViewerChild } from "../src/main/native-desktop-process.ts"
 
-// Opens a real native window using 64x64 H.264/HEVC/AV1 fixture frames. Set
+// Opens a native window using 64x64 H.264/HEVC/AV1 or 1080p PyroWave fixtures. Set
 // DESKFLEET_SMOKE_HARDWARE=1 to encode generated 320x240 pixels with the host's
 // hardware encoder. Neither mode captures a desktop or requests permissions.
 // The viewer uses its normal decoder selection. Explicit diagnostic decoder
 // settings are inherited, so software and hardware runs remain distinguishable.
 // DESKFLEET_SMOKE_DURATION_SECONDS observes the valid stream for 1..300 seconds.
 // DESKFLEET_SMOKE_VIEWER can point at the executable inside a packaged app.
+// To exercise manual PyroWave selection, run
+// DESKFLEET_SMOKE_FORCE_CODEC=1 DESKFLEET_SMOKE_CODEC=pyrowave mise run desktop:smoke-native-viewer
 const root = resolve(import.meta.dirname, "../../..")
 const hardware = process.env.DESKFLEET_SMOKE_HARDWARE === "1"
 const codec = process.env.DESKFLEET_SMOKE_CODEC ?? "h264"
-assert.ok(["h264", "h265", "av1"].includes(codec), "unsupported smoke codec")
+const iceAddress = process.env.DESKFLEET_SMOKE_ICE_ADDRESS
+assert.ok(["h264", "h265", "av1", "pyrowave"].includes(codec), "unsupported smoke codec")
 assert.ok(!hardware || process.platform === "linux", "generated hardware smoke requires Linux")
-const durationSeconds = Number(process.env.DESKFLEET_SMOKE_DURATION_SECONDS ?? "1")
+assert.ok(!hardware || codec !== "pyrowave", "the PyroWave fixture uses its own GPU encoder")
+const size = codec === "pyrowave" ? { width: 1920, height: 1080 }
+  : hardware ? { width: 320, height: 240 } : { width: 64, height: 64 }
+const durationSeconds = Number(process.env.DESKFLEET_SMOKE_DURATION_SECONDS ?? (codec === "pyrowave" ? 12 : 1))
 assert.ok(Number.isInteger(durationSeconds) && durationSeconds >= 1 && durationSeconds <= 300,
   "DESKFLEET_SMOKE_DURATION_SECONDS must be an integer from 1 to 300")
 const suffix = process.platform === "win32" ? ".exe" : ""
@@ -65,24 +71,27 @@ try {
       child.once("exit", (code, signal) => fail(new Error(`${kind} exited early (${signal ?? code})`)))
     }
     let offered = false, answered = false, answerApplied = false, inputReady = false
-    let observationStarted: number | undefined
+    let observation: { started: number; submittedFrames: number } | undefined
     const localCandidates: Candidate[] = [], remoteCandidates: Candidate[] = []
     const sendLocal = (value: Candidate) => {
+      if (iceAddress && value.candidate.split(/\s+/)[4] !== iceAddress) return
       const { sdpMlineIndex, sdpMLineIndex, ...candidate } = value
       send(source, { kind: "candidate", candidate: { ...candidate, sdpMLineIndex: sdpMlineIndex ?? sdpMLineIndex } })
     }
     const sendRemote = (value: Candidate) => {
+      if (iceAddress && value.candidate.split(/\s+/)[4] !== iceAddress) return
       const { sdpMLineIndex, sdpMlineIndex, ...candidate } = value
       send(viewer, { type: "candidate", candidate: { ...candidate, sdpMlineIndex: sdpMlineIndex ?? sdpMLineIndex } })
     }
     viewerLines.on("line", line => {
       try {
-        const event = JSON.parse(line) as { type: string; codecs?: string[]; sdp?: string; candidate?: Candidate; error?: string } & Stats
+        const event = JSON.parse(line) as { type: string; codecs?: string[]; sdp?: string; candidate?: Candidate; error?: string; reason?: string } & Stats
         switch (event.type) {
           case "capabilities":
             assert.ok(event.codecs?.includes(codec), `native decoder does not support ${codec}`)
             send(viewer, { type: "start", title: `DeskFleet ${codec} native viewer smoke`, codec,
-              width: hardware ? 320 : 64, height: hardware ? 240 : 64, iceServers: [], relayOnly: false, control: true })
+              ...size, iceServers: [], relayOnly: false, control: true,
+              ...(process.env.DESKFLEET_SMOKE_FORCE_CODEC === "1" ? { forceCodec: true } : {}) })
             break
           case "offer":
             assert.ok(event.sdp?.toLowerCase().includes(`${codec}/90000`), `viewer must negotiate ${codec}`)
@@ -103,18 +112,20 @@ try {
             for (const candidate of remoteCandidates.splice(0)) sendRemote(candidate)
             break
           case "error": throw new Error(event.error ?? "Native viewer failed")
+          case "codecDowngrade": throw new Error(`Native viewer requested a codec downgrade (${event.reason})`)
           case "closed": throw new Error("Native viewer closed before receiving frames")
           case "stats":
             if (!answerApplied || !inputReady || !connected || typeof event.decodedFrames !== "number" || event.decodedFrames < 3
               || typeof event.submittedFrames !== "number" || event.submittedFrames < 3) break
-            assert.equal(event.width, hardware ? 320 : 64)
-            assert.equal(event.height, hardware ? 240 : 64)
+            assert.equal(event.width, size.width)
+            assert.equal(event.height, size.height)
             if (event.maxCandidates !== undefined) assert.ok(event.maxCandidates <= 2, "candidate queue exceeded two frames")
             if (event.presentationMode === "wayland-presentation"
               && (typeof event.presentedCommits !== "number" || event.presentedCommits < 3)) break
-            observationStarted ??= performance.now()
-            const observedMs = performance.now() - observationStarted
+            observation ??= { started: performance.now(), submittedFrames: event.submittedFrames }
+            const observedMs = performance.now() - observation.started
             if (observedMs < durationSeconds * 1000) break
+            assert.ok(event.submittedFrames > observation.submittedFrames, "viewer stopped submitting frames")
             complete = true
             clearTimeout(timer)
             resolveResult({ ...event, observedMs })

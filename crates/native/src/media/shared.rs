@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use deskfleet_encoder::Codec;
@@ -106,7 +106,7 @@ impl DesktopStreamPool {
             if let Some(subscription) = source.attach(Arc::clone(&viewer)) {
                 // Only the first subscriber starts the worker. Attach and start are
                 // synchronous, so cancellation cannot leave an unstarted source behind.
-                source.start(codec, &mut open);
+                source.start(&mut open);
                 break subscription;
             }
             // Last-detach has committed to shutdown. Wait for hardware release before
@@ -123,8 +123,13 @@ impl DesktopStreamPool {
         let (shutdown, shutdown_rx) = watch::channel(());
         let (ready, started) = oneshot::channel();
         let source = Arc::clone(&membership.source);
+        let auto_pyrowave = codec == Codec::PyroWave && !config.force_codec;
         let delivery = tokio::spawn(async move {
-            let mut media = deliver(&source, &viewer, packets, shutdown_rx, ready, audio).await;
+            let mut media = tokio::select! {
+                biased;
+                result = deliver(&source, &viewer, packets, shutdown_rx, ready, audio) => result,
+                Some(error) = sustained_low_bandwidth(&source, viewer.as_ref()), if auto_pyrowave => Err(error),
+            };
             let last = membership.detach();
             let completion = if last {
                 source.finished().await.map(Some)
@@ -350,7 +355,6 @@ impl Source {
 
     fn start(
         self: &Arc<Self>,
-        codec: Codec,
         open: &mut Option<impl FnOnce() -> Result<Box<dyn Capture>, MediaError> + Send + 'static>,
     ) {
         if self.started.swap(true, Ordering::Relaxed) {
@@ -358,7 +362,7 @@ impl Source {
         }
         let open = open.take().expect("new capture source requires a factory");
         let source = Arc::clone(self);
-        let capture = tokio::task::spawn_blocking(move || source.capture(codec, open));
+        let capture = tokio::task::spawn_blocking(move || source.capture(open));
         let source = Arc::clone(self);
         tokio::spawn(async move {
             let outcome = match capture.await {
@@ -401,7 +405,6 @@ impl Source {
 
     fn capture(
         &self,
-        codec: Codec,
         open: impl FnOnce() -> Result<Box<dyn Capture>, MediaError>,
     ) -> CaptureOutcome {
         let mut capture = match open() {
@@ -409,8 +412,6 @@ impl Source {
             Err(error) => return CaptureOutcome::new(Err(error), Ok(())),
         };
         let deadline = Instant::now() + FIRST_FRAME_TIMEOUT;
-        let downgrade_bps = crate::rtc::pyrowave_downgrade_bandwidth_bps() as f64;
-        let mut low_bw_since: Option<Instant> = None;
         let mut has_video = false;
         let result = (|| {
             while !self.stopping.load(Ordering::Relaxed) {
@@ -418,27 +419,6 @@ impl Source {
                     return Err(self.startup_error());
                 }
                 let (keyframe, bitrate, video_paused) = self.feedback();
-                if codec == Codec::PyroWave && has_video {
-                    if let Some(estimate) = bitrate
-                        && estimate < downgrade_bps
-                    {
-                        let since = *low_bw_since.get_or_insert_with(Instant::now);
-                        if since.elapsed() >= std::time::Duration::from_secs(3) {
-                            tracing::info!(
-                                estimate_mbps = estimate / 1e6,
-                                threshold_mbps = downgrade_bps / 1e6,
-                                "PyroWave send-side GCC bandwidth fell below LAN threshold; triggering fallback"
-                            );
-                            return Err(MediaError::VideoEncoder(
-                                deskfleet_encoder::EncoderError::Platform(
-                                    "PyroWave LAN bandwidth fell below threshold".into(),
-                                ),
-                            ));
-                        }
-                    } else {
-                        low_bw_since = None;
-                    }
-                }
                 let batch = capture.poll(keyframe, bitrate, video_paused)?;
                 self.encoder_started
                     .store(batch.encoder_started, Ordering::Relaxed);
@@ -525,6 +505,36 @@ impl Drop for Membership {
     fn drop(&mut self) {
         self.remove();
     }
+}
+
+// Congestion belongs to a single RTC peer. Its codec choice must not stop
+// other viewers sharing the same capture and encoder.
+async fn sustained_low_bandwidth(source: &Source, viewer: &dyn Viewer) -> Option<MediaError> {
+    let mut bitrate = viewer.target_bitrate()?;
+    source
+        .video_ready
+        .subscribe()
+        .wait_for(|ready| *ready)
+        .await
+        .ok()?;
+    let threshold = crate::rtc::pyrowave_downgrade_bandwidth_bps() as f64;
+    let below = |bps: &f64| bps.is_finite() && *bps > 0.0 && *bps < threshold;
+    loop {
+        bitrate.wait_for(below).await.ok()?;
+        match tokio::time::timeout(Duration::from_secs(3), bitrate.wait_for(|bps| !below(bps)))
+            .await
+        {
+            Ok(Ok(_)) => {}
+            Ok(Err(_)) => return None,
+            Err(_) => break,
+        }
+    }
+    tracing::info!(
+        estimate_mbps = *bitrate.borrow() / 1e6,
+        threshold_mbps = threshold / 1e6,
+        "PyroWave send-side bandwidth stayed below the automatic downgrade threshold"
+    );
+    Some(MediaError::LowBandwidth)
 }
 
 async fn deliver(

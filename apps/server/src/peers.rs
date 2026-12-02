@@ -273,6 +273,7 @@ pub struct Start {
     audio: Option<bool>,
     fps: Option<u32>,
     bitrate_bps: Option<u32>,
+    force_codec: Option<bool>,
     max_width: Option<u32>,
     max_height: Option<u32>,
     #[serde(default)]
@@ -298,7 +299,7 @@ pub async fn start(
     {
         return Err(ApiError::forbidden());
     }
-    Ok(web::Json(s.hub.request(&registration(&s, &authorization).await?,"peer.start",json!({"peerId":p.as_str(),"displayId":b.display_id,"audio":b.audio,"fps":b.fps,"bitrateBps":b.bitrate_bps,"maxWidth":b.max_width,"maxHeight":b.max_height,"control":b.control}),None).await?))
+    Ok(web::Json(s.hub.request(&registration(&s, &authorization).await?,"peer.start",json!({"peerId":p.as_str(),"displayId":b.display_id,"audio":b.audio,"fps":b.fps,"bitrateBps":b.bitrate_bps,"forceCodec":b.force_codec,"maxWidth":b.max_width,"maxHeight":b.max_height,"control":b.control}),None).await?))
 }
 pub async fn close(
     req: HttpRequest,
@@ -592,6 +593,15 @@ pub(crate) mod tests {
             serde_json::from_value::<Start>(json!({"displayId": 1, "audio": "false"})).is_err()
         );
     }
+    #[test]
+    fn desktop_start_accepts_forced_codec_without_requiring_it_for_auto() {
+        let fixed: Start =
+            serde_json::from_value(json!({"displayId": 1, "forceCodec": true})).unwrap();
+        assert_eq!(fixed.force_codec, Some(true));
+        let auto: Start = serde_json::from_value(json!({"displayId": 1})).unwrap();
+        assert_eq!(auto.force_codec, None);
+    }
+
     #[test]
     fn desktop_preview_accepts_video_bounds_without_enabling_control() {
         let preview: Start = serde_json::from_value(json!({

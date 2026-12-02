@@ -16,6 +16,7 @@ name = "deskfleet-viewer"
 path = "src/main.rs"
 
 [dependencies]
+async-channel = "2"
 deskfleet-viewer-controls.workspace = true
 deskfleet-native.workspace = true
 deskfleet-input.workspace = true
@@ -34,7 +35,6 @@ nsh-base = { version = "=0.7.2", default-features = false }
 gpui = { package = "gpui-fast", version = "=0.1.19", default-features = false, features = ["font-kit", "wayland", "x11"] }
 gpui_platform = { package = "gpui-fast-platform", version = "=0.1.19", default-features = false, features = ["font-kit", "wayland", "x11"] }
 nsh-platform-gpui = { version = "=0.7.2", default-features = false, features = ["svg"] }
-async-channel = "2"
 image = { version = "0.25", default-features = false, features = ["png"] }
 raw-window-handle = { version = "0.6", features = ["std"] }
 

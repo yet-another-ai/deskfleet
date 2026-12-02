@@ -50,7 +50,7 @@ Swift and Kotlin supply lifecycle and system IME adapters. Kotlin connects
 Android's clipboard to the shared Rust policy. On iOS the mounted Rust video
 view owns the policy and accesses UIKit's pasteboard through `objc2-ui-kit`.
 Decoded pixels stay in Rust. Control gathers input (pointer, keyboards, shortcuts, clipboard, and
-mobile pinch zoom); Config gathers display, control permission, full screen, and
+mobile pinch zoom); Config gathers display, video codec, control permission, full screen, and
 the connection; Monitor shows receiver-side stream health.
 One desktop viewer process keeps
 its window while Electron replaces or stops the receiving peer. Per-window

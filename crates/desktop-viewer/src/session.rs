@@ -36,6 +36,16 @@ use crate::queue::FrameQueue;
 use crate::stream_stats::{self, DecodeTotals, Meter};
 use crate::{Error, Frame, WindowEvent, WindowNotifier};
 
+#[cfg(any(
+    target_os = "linux",
+    target_os = "windows",
+    target_os = "macos",
+    target_os = "android",
+    target_os = "ios"
+))]
+#[path = "decode_input.rs"]
+mod decode_input;
+
 pub(crate) type Frames = Arc<Mutex<FrameQueue<Frame>>>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +91,7 @@ pub(crate) async fn run_peer(
             height,
             #[cfg(target_os = "ios")]
             clipboard,
+            force_codec,
             pyrowave_probe_delay_ms,
         } = start
         else {
@@ -105,7 +116,9 @@ pub(crate) async fn run_peer(
             peer.create_data_channel("deskfleet-input".into()).await?;
             // Pre-negotiate the reserved LAN bandwidth probe channel only when
             // PyroWave auto-upgrade or active PyroWave health checks apply.
-            if pyrowave_probe_delay_ms.is_some() || codec == VideoCodec::PyroWave {
+            let monitor_lan = !force_codec
+                && (pyrowave_probe_delay_ms.is_some() || codec == VideoCodec::PyroWave);
+            if monitor_lan {
                 peer.create_lan_probe_channel().await?;
             }
             let offer = peer.create_offer().await?;
@@ -131,7 +144,7 @@ pub(crate) async fn run_peer(
                 }
                 result
             });
-            let lan_monitor = if pyrowave_probe_delay_ms.is_some() || codec == VideoCodec::PyroWave {
+            let lan_monitor = if monitor_lan {
                 Some(tokio::spawn(crate::pyrowave_lan::monitor(
                     Arc::clone(&peer),
                     codec,
@@ -480,7 +493,7 @@ async fn receive(
     height: u32,
 ) -> Result<(), Error> {
     let codec = receiver.codec();
-    let (packets, mut incoming) = mpsc::channel(32);
+    let (mut packets, incoming) = decode_input::channel(codec);
     let keyframe = Arc::new(AtomicBool::new(false));
     let request = Arc::clone(&keyframe);
     let stopped = Arc::new(AtomicBool::new(false));
@@ -491,32 +504,31 @@ async fn receive(
     let (decoded_count, decoded_extent) = (Arc::clone(&decoded), Arc::clone(&decoded_size));
     let decoded_frames = Arc::clone(&frames);
     let mut worker = tokio::task::spawn_blocking(move || -> Result<(), Error> {
-        let Some(first): Option<deskfleet_native::rtc::ReceivedVideoPacket> =
-            incoming.blocking_recv()
-        else {
+        let Ok(first_batch) = incoming.recv_blocking() else {
             return Ok(());
         };
-        let mut decoder = ActiveDecoder::open(first.payload_type, codec, width, height)?;
-        let mut pending = Some(first);
+        let mut decoder =
+            ActiveDecoder::open(first_batch.first.payload_type, codec, width, height)?;
+        let mut pending = first_batch.into_packets().peekable();
         let mut announced = false;
         while !stop.load(Ordering::Acquire) {
-            if pending.is_none() {
+            if pending.peek().is_none() {
                 match incoming.try_recv() {
-                    Ok(packet) => pending = Some(packet),
-                    Err(mpsc::error::TryRecvError::Disconnected) => break,
-                    Err(mpsc::error::TryRecvError::Empty) => {}
+                    Ok(batch) => pending = batch.into_packets().peekable(),
+                    Err(async_channel::TryRecvError::Closed) => break,
+                    Err(async_channel::TryRecvError::Empty) => {}
                 }
             }
             let mut backpressured = false;
-            if let Some(packet) = &pending
-                && decoder.try_push(&packet.data)?
-            {
-                pending = None;
-            } else if pending.is_some() {
-                backpressured = true;
+            if let Some(packet) = pending.peek() {
+                if decoder.try_push(&packet.data)? {
+                    pending.next();
+                } else {
+                    backpressured = true;
+                }
             }
             // Only block waiting for decoded output when no input is immediately pending.
-            let timeout = if backpressured || (pending.is_none() && incoming.is_empty()) {
+            let timeout = if backpressured || (pending.peek().is_none() && incoming.is_empty()) {
                 Duration::from_millis(2)
             } else {
                 Duration::ZERO

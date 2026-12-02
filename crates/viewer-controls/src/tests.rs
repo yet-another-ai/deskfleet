@@ -23,6 +23,25 @@ fn effects(state: &Value, action: ToolbarAction) -> Value {
 }
 
 #[test]
+fn codec_changes_release_input_and_emit_the_selected_mode() {
+    for (choice, wire) in [
+        (CodecPreference::Auto, "auto"),
+        (CodecPreference::Av1, "av1"),
+        (CodecPreference::H265, "h265"),
+        (CodecPreference::H264, "h264"),
+        (CodecPreference::PyroWave, "pyrowave"),
+    ] {
+        assert_eq!(
+            effects(&window(false), ToolbarAction::SelectCodec(choice)),
+            json!([
+                {"type":"release","value":false},
+                {"type":"emit","value":{"type":"selectCodec","codec":wire}}
+            ])
+        );
+    }
+}
+
+#[test]
 fn pause_clears_held_input_and_resume_requires_a_ready_peer() {
     for mobile in [false, true] {
         let mut state = window(mobile);
