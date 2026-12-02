@@ -140,18 +140,22 @@ export class GitHubBranches {
       const directory = await realpath(path)
       root = await checkoutRoot(directory).catch(() => directory)
     } catch { return }
-    if (this.#closed) return
-    const existing = this.#checkouts.get(root)
-    if (existing) {
-      // Snapshot reads must self-heal when an inotify event for git init, remote
-      // edits, or .git removal is delayed or dropped under load.
-      await this.#refresh(existing, true)
-      return existing.closed ? undefined : existing
+    // Snapshot reads must self-heal when an inotify event for git init, remote
+    // edits, or .git removal is delayed or dropped under load. Retry when a
+    // concurrent snapshot releases the checkout mid-refresh so owned directories
+    // keep remotes and watchers instead of returning a permanent hole.
+    for (let attempt = 0; attempt < 3 && !this.#closed; attempt++) {
+      const existing = this.#checkouts.get(root)
+      if (existing && !existing.closed) {
+        await this.#refresh(existing, true)
+        if (!existing.closed) return existing
+        continue
+      }
+      const checkout: Checkout = { root, watchers: new Map(), metadata: { repositories: [], branches: [] }, again: false, notify: false, closed: false }
+      this.#checkouts.set(root, checkout)
+      await this.#refresh(checkout, false)
+      if (!checkout.closed) return checkout
     }
-    const checkout: Checkout = { root, watchers: new Map(), metadata: { repositories: [], branches: [] }, again: false, notify: false, closed: false }
-    this.#checkouts.set(root, checkout)
-    await this.#refresh(checkout, false)
-    return checkout
   }
 
   #schedule(checkout: Checkout): void {
