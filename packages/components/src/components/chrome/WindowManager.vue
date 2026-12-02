@@ -644,7 +644,9 @@ onScopeDispose(() => {
   height: 36px;
   cursor: pointer;
   padding: 0;
-  transition: background-color var(--ui-duration-fast) var(--ui-ease-out), color var(--ui-duration-fast) var(--ui-ease-out);
+  transition-property: var(--ui-tab-color-transition, background-color, color);
+  transition-duration: var(--ui-duration-fast);
+  transition-timing-function: var(--ui-ease-out);
 }
 /* The window that comes forward settles into its highlight, like a selected nav item. */
 .deskfleet-windows :deep(.dv-tabs-container .dv-active-tab) { animation: ui-nav-select var(--ui-duration-base) var(--ui-ease-out); }

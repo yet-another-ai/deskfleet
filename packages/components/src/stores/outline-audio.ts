@@ -9,8 +9,6 @@ import {
   inject,
   onScopeDispose,
   ref,
-  shallowRef,
-  triggerRef,
   watch,
   type InjectionKey,
 } from "vue"
@@ -29,6 +27,9 @@ const MAX_DB = -10
 const TILT_DB_PER_OCT = 1.8
 const SIGNAL_THRESHOLD = 0.02
 const STEVENS_EXPONENT = 0.65
+// When silent, poll Web Audio analysers and advance idle RGB at a gentle cadence instead of 60 FPS.
+const SILENT_POLL_MS = 50
+const IDLE_RGB_FRAME_MS = 1000 / 24
 
 const AMP_LUT = Float32Array.from({ length: 256 }, (_, byte) =>
   byte === 0 ? 0 : 10 ** (((byte / 255) * (MAX_DB - MIN_DB) + MIN_DB - MAX_DB) / 20),
@@ -125,88 +126,159 @@ const defineOutlineAudioStore = defineStore("outline-audio", () => {
   const error = ref<string | null>(null)
   const decayOverride = ref<number>()
   const decayMs = computed(() => decayOverride.value ?? appearance.settings.outlineAudioDecayMs)
-  const previewCount = ref(0)
-  const bands = shallowRef(new Float32Array(STEREO_BANDS))
-  const activity = ref(0)
+  const active = ref(false)
+  // Scoped reactive signals read only by leaf Vapor AgentOutlineBar components.
+  const bandTick = ref(0)
   const hue = ref(220)
 
+  let previewCount = 0
+  let rgbConsumers = 0
+  let activity = 0
+  const bands = new Float32Array(STEREO_BANDS)
   const raw = new Float32Array(STEREO_BANDS)
   const targets = new Float32Array(STEREO_BANDS)
   const bins = new Uint8Array(OUTLINE_SPECTRUM_BINS)
   let runningPeak = 0.3
   let prevTime = 0
+  let silentPollElapsedMs = 0
+  let idleRgbElapsedMs = 0
+  let nativeSpectrumDirty = false
   let context: AudioContext | undefined
   let analysers: [AnalyserNode, AnalyserNode] | undefined
   let releaseCaptureResources: (() => void) | undefined
   let sessionToken = 0
 
+  function hasActiveSource(): boolean {
+    return previewCount > 0 || Boolean(analysers) || Boolean(releaseCaptureResources) || rgbConsumers > 0
+  }
+
+  function syncActiveFlag(): void {
+    const isActive = activity > 0
+    if (active.value !== isActive) active.value = isActive
+  }
+
   function step(): void {
+    if (typeof document !== "undefined" && document.hidden) {
+      pause()
+      return
+    }
     const now = performance.now()
     const dt = prevTime > 0 ? Math.min(64, now - prevTime) : 16.67
     prevTime = now
-    hue.value = (now * 0.07) % 360
 
+    const silentWithAnalyser = Boolean(analysers && context) && activity === 0 && previewCount === 0
+    let sampledAnalyser = false
     if (analysers && context) {
-      analysers[0].getByteFrequencyData(bins)
-      computeChannelBands(bins, context.sampleRate, 0, raw)
-      analysers[1].getByteFrequencyData(bins)
-      computeChannelBands(bins, context.sampleRate, 1, raw)
+      if (!silentWithAnalyser || silentPollElapsedMs >= SILENT_POLL_MS) {
+        silentPollElapsedMs = 0
+        sampledAnalyser = true
+        analysers[0].getByteFrequencyData(bins)
+        computeChannelBands(bins, context.sampleRate, 0, raw)
+        analysers[1].getByteFrequencyData(bins)
+        computeChannelBands(bins, context.sampleRate, 1, raw)
+      } else {
+        silentPollElapsedMs += dt
+      }
     }
+
+    const needsSignalUpdate = previewCount > 0 || activity > 0 || sampledAnalyser || nativeSpectrumDirty
+    nativeSpectrumDirty = false
 
     let frameMax = 0
     let frameSum = 0
-    for (let i = 0; i < STEREO_BANDS; i++) {
-      const value = raw[i] ?? 0
-      if (value > frameMax) frameMax = value
-      frameSum += value
-    }
-
-    if (frameMax === 0 && previewCount.value > 0) {
+    if (needsSignalUpdate) {
       for (let i = 0; i < STEREO_BANDS; i++) {
-        targets[i] = demoBandTarget(i, now)
-      }
-    } else {
-      runningPeak = frameMax > runningPeak
-        ? runningPeak + (frameMax - runningPeak) * 0.14
-        : Math.max(0.25, runningPeak * 0.997)
-      const frameMean = frameSum / STEREO_BANDS / runningPeak
-      for (let i = 0; i < STEREO_BANDS; i++) {
-        const norm = Math.min(1, (raw[i] ?? 0) / runningPeak)
-        const prominence = Math.max(0, norm - frameMean * 0.28) / Math.max(0.6, 1 - frameMean * 0.22)
-        targets[i] = Math.min(1, norm * 0.55 + prominence * 0.45)
+        const value = raw[i] ?? 0
+        if (value > frameMax) frameMax = value
+        frameSum += value
       }
     }
 
-    const release = decayMs.value > 0 ? 1 - Math.exp(-dt / decayMs.value) : 1
-    for (let i = 0; i < STEREO_BANDS; i++) {
-      const prev = targets[Math.max(0, i - 1)] ?? 0
-      const curr = targets[i] ?? 0
-      const next = targets[Math.min(STEREO_BANDS - 1, i + 1)] ?? 0
-      const target = prev * 0.22 + curr * 0.56 + next * 0.22
-      const current = bands.value[i] ?? 0
-      const updated = current + (target - current) * (target > current ? 0.4 : release)
-      bands.value[i] = updated < 0.002 ? 0 : updated
+    const hasSignal = frameMax > 0 || previewCount > 0
+    const wasActive = activity > 0
+
+    if (hasSignal || wasActive) {
+      if (frameMax === 0 && previewCount > 0) {
+        for (let i = 0; i < STEREO_BANDS; i++) {
+          targets[i] = demoBandTarget(i, now)
+        }
+      } else {
+        runningPeak = frameMax > runningPeak
+          ? runningPeak + (frameMax - runningPeak) * 0.14
+          : Math.max(0.25, runningPeak * 0.997)
+        const frameMean = frameSum / STEREO_BANDS / runningPeak
+        for (let i = 0; i < STEREO_BANDS; i++) {
+          const norm = Math.min(1, (raw[i] ?? 0) / runningPeak)
+          const prominence = Math.max(0, norm - frameMean * 0.28) / Math.max(0.6, 1 - frameMean * 0.22)
+          targets[i] = Math.min(1, norm * 0.55 + prominence * 0.45)
+        }
+      }
+
+      const release = decayMs.value > 0 ? 1 - Math.exp(-dt / decayMs.value) : 1
+      for (let i = 0; i < STEREO_BANDS; i++) {
+        const prev = targets[Math.max(0, i - 1)] ?? 0
+        const curr = targets[i] ?? 0
+        const next = targets[Math.min(STEREO_BANDS - 1, i + 1)] ?? 0
+        const target = prev * 0.22 + curr * 0.56 + next * 0.22
+        const current = bands[i] ?? 0
+        const updated = current + (target - current) * (target > current ? 0.4 : release)
+        bands[i] = updated < 0.002 ? 0 : updated
+      }
+
+      activity = hasSignal
+        ? Math.min(1, activity + (1 - activity) * 0.18)
+        : Math.max(0, activity * (1 - release) - 0.002)
+      syncActiveFlag()
+      bandTick.value++
+      if (rgbConsumers > 0) hue.value = (now * 0.07) % 360
+      return
     }
 
-    activity.value = frameMax > 0 || previewCount.value > 0
-      ? Math.min(1, activity.value + (1 - activity.value) * 0.18)
-      : Math.max(0, activity.value * (1 - release) - 0.002)
-    if (activity.value > 0) triggerRef(bands)
+    // Completely silent: only advance RGB wave when an outline renders RGB, throttled to ~24 FPS.
+    if (rgbConsumers > 0) {
+      idleRgbElapsedMs += dt
+      if (idleRgbElapsedMs >= IDLE_RGB_FRAME_MS) {
+        idleRgbElapsedMs %= IDLE_RGB_FRAME_MS
+        hue.value = (now * 0.07) % 360
+      }
+    } else if (!analysers && previewCount === 0) {
+      // Native capture pushes spectrum events asynchronously; pause the rAF loop while silent with RGB off.
+      pause()
+    }
   }
 
   const { pause, resume } = useRafFn(step, { immediate: false })
-  const active = computed(() => activity.value > 0)
+
+  function ensureRunning(): void {
+    if (typeof document !== "undefined" && document.hidden) return
+    if (hasActiveSource()) {
+      prevTime = 0
+      silentPollElapsedMs = SILENT_POLL_MS
+      idleRgbElapsedMs = IDLE_RGB_FRAME_MS
+      resume()
+    }
+  }
+
+  if (typeof document !== "undefined") {
+    useEventListener(document, "visibilitychange", () => {
+      if (document.hidden) pause()
+      else ensureRunning()
+    })
+  }
 
   function resetSignalState(): void {
     analysers = undefined
     context = undefined
     raw.fill(0)
     targets.fill(0)
-    bands.value.fill(0)
+    bands.fill(0)
     runningPeak = 0.3
-    if (previewCount.value === 0) {
-      pause()
-      activity.value = 0
+    nativeSpectrumDirty = false
+    if (previewCount === 0) {
+      activity = 0
+      syncActiveFlag()
+      bandTick.value++
+      if (rgbConsumers === 0) pause()
     }
   }
 
@@ -256,7 +328,9 @@ const defineOutlineAudioStore = defineStore("outline-audio", () => {
       void ctx.close()
     }
     prevTime = 0
-    resume()
+    silentPollElapsedMs = SILENT_POLL_MS
+    idleRgbElapsedMs = IDLE_RGB_FRAME_MS
+    ensureRunning()
     step()
   }
 
@@ -264,6 +338,8 @@ const defineOutlineAudioStore = defineStore("outline-audio", () => {
     const offSpectrum = api.onSpectrum(({ sampleRate, bins: incoming }) => {
       computeChannelBands(incoming.subarray(0, OUTLINE_SPECTRUM_BINS), sampleRate, 0, raw)
       computeChannelBands(incoming.subarray(OUTLINE_SPECTRUM_BINS, OUTLINE_SPECTRUM_BINS * 2), sampleRate, 1, raw)
+      nativeSpectrumDirty = true
+      ensureRunning()
     })
     const offStopped = api.onStopped(() => { void stopAndDisable() })
     releaseCaptureResources = () => {
@@ -272,7 +348,8 @@ const defineOutlineAudioStore = defineStore("outline-audio", () => {
       void api.stop()
     }
     prevTime = 0
-    resume()
+    idleRgbElapsedMs = IDLE_RGB_FRAME_MS
+    ensureRunning()
     step()
   }
 
@@ -390,26 +467,39 @@ const defineOutlineAudioStore = defineStore("outline-audio", () => {
   }
 
   function startPreview(): () => void {
-    previewCount.value++
+    previewCount++
     prevTime = 0
-    resume()
+    idleRgbElapsedMs = IDLE_RGB_FRAME_MS
+    ensureRunning()
     return () => {
-      previewCount.value = Math.max(0, previewCount.value - 1)
-      if (previewCount.value === 0 && !releaseCaptureResources) {
-        pause()
-        bands.value.fill(0)
-        activity.value = 0
+      previewCount = Math.max(0, previewCount - 1)
+      if (previewCount === 0 && !releaseCaptureResources) {
+        bands.fill(0)
+        activity = 0
+        syncActiveFlag()
+        bandTick.value++
+        if (rgbConsumers === 0) pause()
       }
     }
   }
 
+  function retainRgb(): () => void {
+    rgbConsumers++
+    ensureRunning()
+    return () => {
+      rgbConsumers = Math.max(0, rgbConsumers - 1)
+      if (!hasActiveSource()) pause()
+    }
+  }
+
   function width(index: number, count: number, baseline: number, targetMaxWidth: number): number {
-    const mix = activity.value
+    void bandTick.value
+    const mix = activity
     if (mix <= 0) return baseline
     const pos = (count > 1 ? (index / (count - 1)) ** 1.27 : 0.5) * (STEREO_BANDS - 1)
     const lo = Math.floor(pos)
     const hi = Math.min(STEREO_BANDS - 1, lo + 1)
-    const energy = (bands.value[lo] ?? 0) * (1 - (pos - lo)) + (bands.value[hi] ?? 0) * (pos - lo)
+    const energy = (bands[lo] ?? 0) * (1 - (pos - lo)) + (bands[hi] ?? 0) * (pos - lo)
     const audioWidth = OUTLINE_MIN_WIDTH + energy * (Math.max(OUTLINE_MIN_WIDTH, targetMaxWidth) - OUTLINE_MIN_WIDTH)
     return baseline * (1 - mix) + audioWidth * mix
   }
@@ -420,11 +510,15 @@ const defineOutlineAudioStore = defineStore("outline-audio", () => {
     return `oklch(${l.toFixed(3)} ${c.toFixed(3)} ${h.toFixed(1)}deg / ${highlighted ? 1 : 0.72})`
   }
 
-  onScopeDispose(stopCapture)
+  onScopeDispose(() => {
+    rgbConsumers = 0
+    stopCapture()
+    pause()
+  })
 
   return {
     supported, starting, error, decayOverride, active,
-    initialize, setEnabled, startPreview, width, color,
+    initialize, setEnabled, startPreview, retainRgb, width, color,
   }
 })
 

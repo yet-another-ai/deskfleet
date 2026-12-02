@@ -5,12 +5,17 @@ import {
 } from "@deskfleet/client/appearance"
 import { intlLocale, resolveAppLocale } from "@deskfleet/client/i18n"
 import { chromaticColorFrom, fittedOklch, type Shade } from "@proj-airi/chromatic"
-import { usePreferredDark, usePreferredLanguages, useRafFn, useStorage } from "@vueuse/core"
+import { useEventListener, usePreferredDark, usePreferredLanguages, useRafFn, useStorage } from "@vueuse/core"
 import { defineStore, type Pinia } from "pinia"
 import { computed, hasInjectionContext, inject, onScopeDispose, ref, watch, type InjectionKey } from "vue"
 import { i18n } from "../i18n/index.ts"
 
 export const APPEARANCE_STORAGE_KEY = "deskfleet.appearance"
+
+// 20 FPS (~1.8deg/step at 36deg/s) stays perceptually smooth in OKLCH while cutting :root style invalidations by two-thirds.
+const DYNAMIC_HUE_FRAME_MS = 50
+const LIGHT_CHROMA_SCALE = 0.68
+const DARK_CHROMA_SCALE = 0.78
 
 const THEME_HUE_PROPERTIES = [
   "--ui-color-accent",
@@ -19,10 +24,6 @@ const THEME_HUE_PROPERTIES = [
   "--ui-color-avatar",
   "--ui-color-focus",
   "--ui-color-accent-alt",
-  "--ui-color-mini-accent-light",
-  "--ui-color-mini-bubble-light",
-  "--ui-color-mini-accent-dark",
-  "--ui-color-mini-bubble-dark",
 ] as const
 
 export function chromaticShadeCss(shade: Shade, hue: number, alpha?: number, chromaScale = 1): string {
@@ -35,26 +36,32 @@ export function chromaticShadeHex(shade: Shade, hue: number): string {
   return chromaticColorFrom(hue, { shade }).toHex()
 }
 
+/** Mini preview variables scoped to AppearanceThemePicker rather than refreshed globally on :root. */
+export function themePickerPreviewVars(hue: number | null): Record<string, string> | undefined {
+  if (hue === null) return undefined
+  const darkAccent = chromaticShadeCss(400, hue, undefined, DARK_CHROMA_SCALE)
+  return {
+    "--ui-color-mini-accent-light": chromaticShadeCss(500, hue),
+    "--ui-color-mini-bubble-light": chromaticShadeCss(100, hue),
+    "--ui-color-mini-accent-dark": darkAccent,
+    "--ui-color-mini-bubble-dark": `color-mix(in srgb, ${darkAccent} 22%, #262a35)`,
+  }
+}
+
 function applyThemeHueTokens(style: CSSStyleDeclaration, hue: number | null, dark: boolean): void {
   if (hue === null) {
     for (const name of THEME_HUE_PROPERTIES) style.removeProperty(name)
     return
   }
-  const lightScale = 0.68
-  const darkScale = 0.78
-  const lightAccent = chromaticShadeCss(600, hue, undefined, lightScale)
-  const darkAccent = chromaticShadeCss(400, hue, undefined, darkScale)
+  const lightAccent = chromaticShadeCss(600, hue, undefined, LIGHT_CHROMA_SCALE)
+  const darkAccent = chromaticShadeCss(400, hue, undefined, DARK_CHROMA_SCALE)
   const accent = dark ? darkAccent : lightAccent
   style.setProperty("--ui-color-accent", accent)
   style.setProperty("--ui-color-action", accent)
   style.setProperty("--ui-color-focus", accent)
-  style.setProperty("--ui-color-action-hover", chromaticShadeCss(dark ? 300 : 700, hue, undefined, dark ? darkScale : lightScale))
+  style.setProperty("--ui-color-action-hover", chromaticShadeCss(dark ? 300 : 700, hue, undefined, dark ? DARK_CHROMA_SCALE : LIGHT_CHROMA_SCALE))
   style.setProperty("--ui-color-avatar", dark ? chromaticShadeCss(500, hue, undefined, 0.75) : lightAccent)
-  style.setProperty("--ui-color-accent-alt", chromaticShadeCss(dark ? 400 : 600, hue + 40, undefined, dark ? darkScale : lightScale))
-  style.setProperty("--ui-color-mini-accent-light", chromaticShadeCss(500, hue))
-  style.setProperty("--ui-color-mini-bubble-light", chromaticShadeCss(100, hue))
-  style.setProperty("--ui-color-mini-accent-dark", darkAccent)
-  style.setProperty("--ui-color-mini-bubble-dark", `color-mix(in srgb, ${darkAccent} 22%, #262a35)`)
+  style.setProperty("--ui-color-accent-alt", chromaticShadeCss(dark ? 400 : 600, hue + 40, undefined, dark ? DARK_CHROMA_SCALE : LIGHT_CHROMA_SCALE))
 }
 
 const defineAppearanceStore = defineStore("appearance", () => {
@@ -75,10 +82,10 @@ const defineAppearanceStore = defineStore("appearance", () => {
   const saving = ref(false)
   const previewHue = ref<number | null>(null)
   const dynamicHue = ref<number>(DEFAULT_THEME_HUE)
-  const { pause: pauseDynamicHue, resume: resumeDynamicHue } = useRafFn(({ delta }) => {
-    const dt = delta > 0 ? Math.min(64, delta) : 16.67
-    dynamicHue.value = (dynamicHue.value + dt * 0.036) % 360
-  }, { immediate: false })
+  let currentDynamicHue = DEFAULT_THEME_HUE
+  let dynamicElapsedMs = 0
+  let ownsDynamicHueAttr = false
+
   const preferredDark = usePreferredDark()
   const languages = usePreferredLanguages()
   const isDark = computed(() => settings.value.theme === "system" ? preferredDark.value : settings.value.theme === "dark")
@@ -94,9 +101,28 @@ const defineAppearanceStore = defineStore("appearance", () => {
   const locale = computed(() => settings.value.language === "system"
     ? (host.platform === "web" ? resolveAppLocale(languages.value) : host.locale)
     : settings.value.language)
+
+  function applyDynamicHueFrame(hue: number): void {
+    dynamicHue.value = hue
+    applyThemeHueTokens(document.documentElement.style, hue, isDark.value)
+  }
+
+  const { pause: pauseDynamicHue, resume: resumeDynamicHue } = useRafFn(({ delta }) => {
+    if (document.hidden) {
+      pauseDynamicHue()
+      return
+    }
+    const dt = delta > 0 ? Math.min(64, delta) : 16.67
+    currentDynamicHue = (currentDynamicHue + dt * 0.036) % 360
+    dynamicElapsedMs += dt
+    if (dynamicElapsedMs < DYNAMIC_HUE_FRAME_MS) return
+    dynamicElapsedMs %= DYNAMIC_HUE_FRAME_MS
+    applyDynamicHueFrame(currentDynamicHue)
+  }, { immediate: false })
+
   let loading: Promise<void> | undefined
-  let stopApplying: (() => void) | undefined
-  let stopDynamicWatch: (() => void) | undefined
+  let stopEffects: (() => void)[] = []
+  let effectsInstalled = false
   let disposed = false
   let revision = 0
   const unsubscribe = api?.onChanged(value => { revision++; settings.value = value })
@@ -104,7 +130,7 @@ const defineAppearanceStore = defineStore("appearance", () => {
   // Install document effects once at the client root, before any screen mounts.
   async function initialize(): Promise<void> {
     if (loading) return loading
-    if (stopApplying && ready.value) return
+    if (effectsInstalled && ready.value) return
     loading = (async () => {
       if (api && !ready.value) {
         const before = revision
@@ -116,25 +142,70 @@ const defineAppearanceStore = defineStore("appearance", () => {
           error.value = null
         } catch (reason) { if (!disposed) reportError(reason) }
       }
-      if (disposed || stopApplying) return
-      stopDynamicWatch = watch(() => settings.value.themeHueDynamic, enabled => {
-        if (enabled) {
-          dynamicHue.value = previewHue.value ?? settings.value.themeHue ?? DEFAULT_THEME_HUE
-          resumeDynamicHue()
-        } else {
-          pauseDynamicHue()
-        }
-      }, { immediate: true, flush: "sync" })
-      stopApplying = watch([() => settings.value.theme, isDark, activeThemeHue, interfaceFont, interfaceTextScale, locale, terminalTheme], () => {
-        document.documentElement.dataset.theme = isDark.value ? "dark" : "light"
-        document.documentElement.style.colorScheme = settings.value.theme === "system" ? "light dark" : settings.value.theme
-        applyThemeHueTokens(document.documentElement.style, activeThemeHue.value, isDark.value)
-        host.setInterfaceTextScale?.(interfaceTextScale.value)
-        document.documentElement.style.setProperty("--ui-font-interface", interfaceFont.value)
-        document.documentElement.style.setProperty("--ui-color-terminal", terminalTheme.value.background)
-        document.documentElement.lang = intlLocale(locale.value)
-        i18n.global.locale.value = locale.value
-      }, { immediate: true, flush: "sync" })
+      if (disposed || effectsInstalled) return
+      effectsInstalled = true
+
+      stopEffects = [
+        watch([() => settings.value.theme, isDark], () => {
+          document.documentElement.dataset.theme = isDark.value ? "dark" : "light"
+          document.documentElement.style.colorScheme = settings.value.theme === "system" ? "light dark" : settings.value.theme
+          const hue = settings.value.themeHueDynamic ? currentDynamicHue : (previewHue.value ?? settings.value.themeHue)
+          applyThemeHueTokens(document.documentElement.style, hue, isDark.value)
+        }, { immediate: true, flush: "sync" }),
+
+        watch([() => settings.value.themeHue, previewHue], () => {
+          if (!settings.value.themeHueDynamic) {
+            applyThemeHueTokens(document.documentElement.style, previewHue.value ?? settings.value.themeHue, isDark.value)
+          }
+        }, { flush: "sync" }),
+
+        watch(() => settings.value.themeHueDynamic, enabled => {
+          if (enabled) {
+            currentDynamicHue = previewHue.value ?? settings.value.themeHue ?? DEFAULT_THEME_HUE
+            dynamicElapsedMs = 0
+            document.documentElement.dataset.dynamicHue = "true"
+            ownsDynamicHueAttr = true
+            applyDynamicHueFrame(currentDynamicHue)
+            if (!document.hidden) resumeDynamicHue()
+            else pauseDynamicHue()
+          } else {
+            pauseDynamicHue()
+            if (ownsDynamicHueAttr) {
+              delete document.documentElement.dataset.dynamicHue
+              ownsDynamicHueAttr = false
+            }
+            applyThemeHueTokens(document.documentElement.style, previewHue.value ?? settings.value.themeHue, isDark.value)
+          }
+        }, { immediate: true, flush: "sync" }),
+
+        useEventListener(document, "visibilitychange", () => {
+          if (!settings.value.themeHueDynamic) return
+          if (document.hidden) {
+            pauseDynamicHue()
+          } else {
+            dynamicElapsedMs = 0
+            applyDynamicHueFrame(currentDynamicHue)
+            resumeDynamicHue()
+          }
+        }),
+
+        watch(interfaceTextScale, value => {
+          host.setInterfaceTextScale?.(value)
+        }, { immediate: true, flush: "sync" }),
+
+        watch(interfaceFont, value => {
+          document.documentElement.style.setProperty("--ui-font-interface", value)
+        }, { immediate: true, flush: "sync" }),
+
+        watch(() => terminalTheme.value.background, value => {
+          document.documentElement.style.setProperty("--ui-color-terminal", value)
+        }, { immediate: true, flush: "sync" }),
+
+        watch(locale, value => {
+          document.documentElement.lang = intlLocale(value)
+          i18n.global.locale.value = value
+        }, { immediate: true, flush: "sync" }),
+      ]
     })()
     await loading
     loading = undefined
@@ -156,7 +227,17 @@ const defineAppearanceStore = defineStore("appearance", () => {
     finally { saving.value = false }
   }
 
-  onScopeDispose(() => { disposed = true; unsubscribe?.(); stopDynamicWatch?.(); stopApplying?.(); pauseDynamicHue() })
+  onScopeDispose(() => {
+    disposed = true
+    unsubscribe?.()
+    for (const stop of stopEffects) stop()
+    stopEffects = []
+    pauseDynamicHue()
+    if (ownsDynamicHueAttr) {
+      delete document.documentElement.dataset.dynamicHue
+      ownsDynamicHueAttr = false
+    }
+  })
   return {
     settings, ready, saving, error, isDark, activeThemeHue, themeHue,
     interfaceFont, interfaceTextScale, supportsTextScale: !!host.setInterfaceTextScale, terminalFont, terminalLigatures, terminalTheme,

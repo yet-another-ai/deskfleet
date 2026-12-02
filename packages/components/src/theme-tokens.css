@@ -125,6 +125,12 @@
   }
 }
 
+/* While dynamic hue cycles continuously, keep interactive transform/opacity motion without per-frame color transitions. */
+:root[data-dynamic-hue="true"] {
+  --ui-motion-properties: opacity, scale, rotate;
+  --ui-tab-color-transition: none;
+}
+
 /*
  * UnoCSS `duration-*` and `ease-*` utilities set these; `ui-motion` reads them.
  * They must not inherit, or a parent's duration would leak into its children.

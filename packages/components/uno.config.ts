@@ -188,8 +188,9 @@ export default defineConfig({
     }],
     // The shared interaction transition: state colors, elevation, and press scale.
     // `duration-*` and `ease-*` utilities set these variables, so they adjust it regardless of CSS order.
+    // Dynamic hue mode overrides `--ui-motion-properties` to omit color properties and avoid per-frame transitions.
     ["ui-motion", {
-      "transition-property": "color, background-color, border-color, outline-color, box-shadow, opacity, scale, rotate",
+      "transition-property": "var(--ui-motion-properties, color, background-color, border-color, outline-color, box-shadow, opacity, scale, rotate)",
       "transition-duration": "var(--un-duration, var(--ui-duration-fast))",
       "transition-timing-function": "var(--un-ease, var(--ui-ease-out))",
     }],

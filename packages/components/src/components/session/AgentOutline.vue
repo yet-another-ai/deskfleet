@@ -29,7 +29,7 @@ const PREVIEW_ITEMS: OutlineItem[] = [
 
 <script setup lang="ts">
 import SpringSurface from "../common/SpringSurface.ts"
-import { vSpring, vSpringEnter } from "../../directives/spring.ts"
+import { vSpringEnter } from "../../directives/spring.ts"
 import { useEventListener, useMediaQuery, useRafFn, watchImmediate } from "@vueuse/core"
 import { TooltipContent, TooltipPortal, TooltipProvider, TooltipRoot, TooltipTrigger } from "reka-ui"
 import { computed, ref, shallowRef, useTemplateRef, watch } from "vue"
@@ -38,6 +38,7 @@ import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { useScrollFade } from "../../composables/useScrollFade.ts"
 import { useAppearanceStore } from "../../stores/appearance.ts"
 import { OUTLINE_MIN_WIDTH, useOutlineAudioStore } from "../../stores/outline-audio.ts"
+import AgentOutlineBar from "./AgentOutlineBar.vue"
 
 const SCRUB_WIDTH = 40
 const EDGE_ZONE_PX = 28
@@ -72,12 +73,17 @@ const selectedPreview = ref(PREVIEW_ITEMS[7]!.id)
 const audioEnabled = computed(() => props.preview || appearance.settings.outlineAudio)
 const maxWidth = computed(() => props.maxWidth ?? appearance.settings.outlineAudioMaxWidth)
 const baseWidth = computed(() => Math.max(32, audioEnabled.value ? maxWidth.value : 32))
+const trackWidth = computed(() => Math.max(SCRUB_WIDTH, baseWidth.value))
 const rgb = computed(() => props.rgb ?? (audioEnabled.value && appearance.settings.outlineAudioRgb))
 
 watchImmediate(() => props.decayMs, value => { audio.decayOverride = value })
 
 watchImmediate(() => props.preview, (isPreview, _, onCleanup) => {
   if (isPreview) onCleanup(audio.startPreview())
+})
+
+watchImmediate(rgb, (enabled, _, onCleanup) => {
+  if (enabled) onCleanup(audio.retainRgb())
 })
 
 // The incremental projection retains completed content arrays. Their labels do
@@ -122,12 +128,13 @@ const currentActive = computed(() => props.active || (!hasConversation.value ? s
 const pointedId = computed(() => scrub.value?.item.id ?? hovered.value)
 const pointedIndex = computed(() => items.value.findIndex(item => item.id === pointedId.value))
 const activeId = computed(() => scrub.value?.item.id ?? currentActive.value)
+const baselines = computed(() =>
+  items.value.map(item => OUTLINE_MIN_WIDTH + (22 * item.label.length) / (item.label.length + 10)),
+)
 
-function tickWidth(index: number, label: string): number {
-  const baseline = OUTLINE_MIN_WIDTH + (22 * label.length) / (label.length + 10)
-  if (pointedIndex.value < 0) {
-    return audioEnabled.value ? audio.width(index, items.value.length, baseline, maxWidth.value) : baseline
-  }
+function staticTickWidth(index: number): number {
+  const baseline = baselines.value[index] ?? OUTLINE_MIN_WIDTH
+  if (pointedIndex.value < 0) return baseline
   const distance = Math.abs(index - pointedIndex.value)
   if (scrub.value) {
     return distance <= 3 ? Math.max(baseline, SCRUB_WIDTH - distance * 7) : baseline
@@ -275,16 +282,18 @@ watch(currentActive, id => {
               @pointerleave="$event.pointerType === 'mouse' && (hovered = undefined)"
               @click="(!$event.detail || !touchPress) && onSelect(item.id)"
             >
-              <span
-                aria-hidden="true"
-                v-spring="{ width: `${tickWidth(index, item.label)}px` }"
-                :style="{ backgroundColor: rgb ? audio.color(index, activeId === item.id) : undefined }"
-                class="pointer-events-none shrink-0 rounded-full duration-150 ease-out"
-                :class="[
-                  'transition-[height,background-color]',
-                  scrub && activeId === item.id ? 'h-[3px]' : 'h-0.5',
-                  activeId === item.id ? 'bg-ui-accent' : 'bg-ui-text-muted/45 group-hover:bg-ui-text-muted group-focus-visible:bg-ui-text-muted',
-                ]"
+              <AgentOutlineBar
+                :index="index"
+                :count="items.length"
+                :baseline="baselines[index]!"
+                :static-width="staticTickWidth(index)"
+                :max-width="maxWidth"
+                :track-width="trackWidth"
+                :audio-enabled="audioEnabled"
+                :pointed="pointedIndex >= 0"
+                :rgb="rgb"
+                :active="activeId === item.id"
+                :scrubbing="!!scrub"
               />
             </TooltipTrigger>
             <TooltipPortal>
@@ -329,6 +338,10 @@ watch(currentActive, id => {
 </template>
 
 <style scoped>
+.ui-outline-list {
+  contain: style;
+}
+
 .ui-outline-list,
 .ui-outline-list :deep(*) {
   touch-action: none;

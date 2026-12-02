@@ -2,12 +2,16 @@
 import { vSpringHover } from "../../directives/spring.ts"
 import { Check, Moon, Sun, SunMoon } from "@lucide/vue"
 import { RadioGroupItem, RadioGroupRoot } from "reka-ui"
+import { computed } from "vue"
 import { useI18n } from "vue-i18n"
 import type { AppearanceSettings } from "@deskfleet/client/appearance"
+import { themePickerPreviewVars, useAppearanceStore } from "../../stores/appearance.ts"
 
 defineProps<{ modelValue: AppearanceSettings["theme"]; disabled?: boolean }>()
 const emit = defineEmits<{ "update:modelValue": [value: AppearanceSettings["theme"]] }>()
 const { t } = useI18n()
+const appearance = useAppearanceStore()
+const previewVars = computed(() => themePickerPreviewVars(appearance.activeThemeHue))
 const options = [
   { value: "light", label: "appearance.light", icon: Sun },
   { value: "dark", label: "appearance.dark", icon: Moon },
@@ -16,7 +20,7 @@ const options = [
 </script>
 
 <template>
-  <RadioGroupRoot :model-value="modelValue" :disabled="disabled" :aria-label="t('appearance.theme')" class="grid grid-cols-3 gap-3" @update:model-value="emit('update:modelValue', $event as AppearanceSettings['theme'])">
+  <RadioGroupRoot :model-value="modelValue" :disabled="disabled" :aria-label="t('appearance.theme')" :style="previewVars" class="grid grid-cols-3 gap-3" @update:model-value="emit('update:modelValue', $event as AppearanceSettings['theme'])">
     <RadioGroupItem v-for="option in options" :key="option.value" :value="option.value" :data-appearance-theme="option.value" :aria-label="t(option.label)" class="theme-option group min-w-0 cursor-pointer rounded-xl border-2 border-transparent p-1 text-left ui-motion duration-[var(--ui-duration-base)] hover:bg-ui-hover data-[state=checked]:border-ui-accent data-[state=checked]:bg-ui-accent/6 data-[state=checked]:hover:bg-ui-accent/12 disabled:cursor-default disabled:op-50">
       <div v-spring-hover="-2" class="theme-picture" :data-mode="option.value" aria-hidden="true">
         <div v-for="palette in option.value === 'system' ? ['light', 'dark'] : [option.value]" :key="palette" class="mini-app" :data-palette="palette">

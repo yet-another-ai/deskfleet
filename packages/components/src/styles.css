@@ -295,6 +295,9 @@ textarea {
   transform-origin: left;
   transition: background-color var(--ui-duration-base) var(--ui-ease-out);
 }
+:root[data-dynamic-hue="true"] .ui-meter-fill {
+  transition: none;
+}
 /* Progress without a known value continuously travels across the track. */
 .ui-meter-fill.ui-meter-indeterminate {
   width: 40%;
@@ -328,6 +331,11 @@ textarea {
     scale var(--ui-duration-base) var(--ui-ease-out),
     opacity var(--ui-duration-fast) var(--ui-ease-out),
     background-color var(--ui-duration-fast) var(--ui-ease-out);
+}
+:root[data-dynamic-hue="true"] .ui-tab::after {
+  transition:
+    scale var(--ui-duration-base) var(--ui-ease-out),
+    opacity var(--ui-duration-fast) var(--ui-ease-out);
 }
 @media (hover: hover) {
   .ui-tab:not(.ui-tab-active):hover::after {

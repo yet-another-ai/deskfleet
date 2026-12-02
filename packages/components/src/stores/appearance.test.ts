@@ -5,7 +5,7 @@ import { createPinia, disposePinia, type Pinia } from "pinia"
 import { nextTick } from "vue"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { i18n } from "../i18n/index.ts"
-import { APPEARANCE_STORAGE_KEY, useAppearanceStore } from "./appearance.ts"
+import { APPEARANCE_STORAGE_KEY, themePickerPreviewVars, useAppearanceStore } from "./appearance.ts"
 
 const host = getClient()
 let pinia: Pinia
@@ -220,11 +220,18 @@ test("custom theme hue and dynamic RGB mode update root chromatic tokens and res
 
   await appearance.set({ themeHue: null, themeHueDynamic: true })
   expect(appearance.settings.themeHueDynamic).toBe(true)
+  expect(document.documentElement.dataset.dynamicHue).toBe("true")
   expect(document.documentElement.style.getPropertyValue("--ui-color-accent")).toContain("oklch(")
+  expect(document.documentElement.style.getPropertyValue("--ui-color-mini-bubble-dark")).toBe("")
+
+  const pickerVars = themePickerPreviewVars(210)
+  expect(pickerVars?.["--ui-color-mini-accent-light"]).toContain("oklch(")
+  expect(pickerVars?.["--ui-color-mini-bubble-dark"]).toContain("oklch(")
 
   await appearance.set({ themeHue: null, themeHueDynamic: false })
   expect(appearance.settings.themeHue).toBeNull()
   expect(appearance.settings.themeHueDynamic).toBe(false)
+  expect(document.documentElement.dataset.dynamicHue).toBeUndefined()
   expect(document.documentElement.style.getPropertyValue("--ui-color-accent")).toBe("")
 })
 
