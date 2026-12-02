@@ -22,9 +22,14 @@ export function delegationOperationId(source: DelegationSource, actor: AgentActo
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-")
 }
 
+export async function assignmentStopped(journal: Pick<AgentJournal, "command">, source: DelegationSource, actor: AgentActor, requestId: string) {
+  return (await journal.command(delegationOperationId(source, actor, requestId, "stop")))?.method === "_deskfleet/mcp/assignment-stop"
+}
+
 /** Read inside the origin's journal queue when deciding whether to advance work.
  * A replacement claims the assignment as soon as its intent is committed. */
 export async function isCurrentMcpAssignment(journal: AgentJournal, sessionId: string, actor: AgentActor, requestId: string): Promise<boolean> {
+  if (await assignmentStopped(journal, { sessionId }, actor, requestId)) return false
   const dispatchId = delegationOperationId({ sessionId }, actor, requestId, "dispatch")
   const prior = await journal.command(dispatchId)
   if (prior?.method !== "_deskfleet/mcp/dispatch" || prior.sessionId !== sessionId) return false

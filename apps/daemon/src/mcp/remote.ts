@@ -1,3 +1,4 @@
+import { stopSessionAssignment } from "./assignment-stop.ts"
 import { deliverSessionExchange } from "./exchanges.ts"
 import { invokeMcp, type McpConnection, type McpInvocation } from "@deskfleet/mcp/client"
 import { z } from "zod"
@@ -40,9 +41,10 @@ export class RemoteMcp {
     const { data: source } = sourceSchema.safeParse(method === "remoteMcpDiscover" ? envelope : envelope.source)
     if (!source || source.teamId !== target.teamId || actor?.kind !== "user" || !actor.userId || !actor.deviceId)
       throw new Error("Remote MCP requires a delegated user in this Team")
+    const stopping = method === "remoteMcp" && envelope.operation === "sessionAssignmentStop"
     const exchange = method === "remoteMcp" && envelope.operation === "sessionExchangeDelivery"
     if ("machineId" in source
-      ? (!exchange && source.machineId === target.machineId) || source.machineId !== actor.sourceMachine?.id || !actor.sourceMachine?.originId
+      ? (!exchange && !stopping && source.machineId === target.machineId) || source.machineId !== actor.sourceMachine?.id || !actor.sourceMachine?.originId
       : actor.sourceMachine !== undefined)
       throw new Error("Remote MCP source does not match the delegated user")
     const readAccess = async () => {
@@ -61,9 +63,10 @@ export class RemoteMcp {
       return { allowRead: allowSuperAgent, allowOperate: allowSuperAgent, allowSessions: allowSuperAgent, allowWorkspaces: allowSuperAgent }
     }
     if (method === "remoteMcpDiscover") return readAccess()
-    if (exchange) {
+    if (stopping || exchange) {
       const sameMachine = "machineId" in source && source.machineId === target.machineId
       if (!sameMachine && !(await readAccess()).allowSessions) throw new Error("Session collaboration access was withdrawn")
+      if (stopping) return stopSessionAssignment(this.#operations.agents, source, sameMachine, actor, envelope.arguments)
       return deliverSessionExchange(this.#operations.agents, source, sameMachine,
         (await readRemoteAgentSettings(this.#directory)).allowLocalCrossWorkspace, envelope.arguments, actor)
     }

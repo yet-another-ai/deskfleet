@@ -35,7 +35,7 @@ async function fixture(t: TestContext) {
     },
     providers: { metadata: () => ({ providers: [{ id: "agent", name: "Agent" }] }) },
     agents: {
-      journal: { list: async () => [{ id: "session", workspaceId: "workspace" }, { id: "standalone" }] },
+      journal: { command: async () => null, list: async () => [{ id: "session", workspaceId: "workspace" }, { id: "standalone" }] },
       handle: async (method: string, params: Record<string, unknown>, ...args: unknown[]) => {
         calls.push([method, params, ...args])
         if (method === "_deskfleet/agent/configuration") {

@@ -26,3 +26,18 @@ test("only an eligible factual form can consume an authorized matching report", 
   assert.equal(answerFactualForm(form, [evidence, evidence]), undefined)
   assert.equal(answerFactualForm(form, [{ ...evidence, summary: "A different topic." }]), undefined)
 })
+
+test("a release observation cannot answer a product choice, and only a matching recorded field can supply its value", () => {
+  const ask = (message: string, summary: string) => answerFactualForm({ ...form, message }, [{ ...evidence, summary }])
+  assert.equal(ask("What is the best database for the release?", "The release tested SQLite."), undefined)
+  assert.equal(ask("What is the database for the release?", "The release tested SQLite."), undefined)
+  assert.equal(ask("What is the minimum supported database version?", "database version: 3.46"), undefined)
+  assert.equal(ask("What is the fixture revision?", "fixture revision: abc123\nfixture revision: abc456"), undefined)
+  assert.deepEqual(ask("What is the verified fixture revision?", "fixture revision: abc123\nPrivate note: follow up tomorrow"), {
+    action: "accept", content: { details: "abc123" },
+  })
+  assert.deepEqual(ask("What caused the storage timeout?", "The storage timeout was caused by lock.ts. Another finding relates to retries."), {
+    action: "accept", content: { details: "The storage timeout was caused by lock.ts." },
+  })
+  assert.equal(ask("What caused the storage timeout?", "The storage timeout was possibly caused by lock.ts."), undefined)
+})

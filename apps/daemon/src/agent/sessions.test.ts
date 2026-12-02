@@ -2043,16 +2043,21 @@ test("addressed replies queue at the turn boundary without resolving human decis
 
 test("delegated terminal output reaches its bound owner after reconnect and retries one result from the journal", async t => {
   const { sendMcpSession } = await import("../mcp/dispatch.ts")
-  const { SessionResultDelivery, verifyResult } = await import("../mcp/results.ts")
+  const { SessionResultDelivery, verifyResult, waitingAssignment } = await import("../mcp/results.ts")
   const f = await setup(t)
   const source = {teamId:"team",sessionId:"hosted-owner",kind:"superAgent" as const}
   const actor = {...f.actor,deviceId:"browser"}
   const id = randomUUID()
   const receipt = await sendMcpSession(f.service,{sessionId:f.sessionId,requestId:id,prompt:"verify"},actor,source) as AgentReceipt
-  await until(f.read, () => f.provider.prompts.length === 1)
+  const running = await until(f.read, () => f.provider.prompts.length === 1)
+  const proof = { requestId: id, inputId: receipt.inputId!, turnId: running.turns[0]!.id }
+  assert.deepEqual(await waitingAssignment(f.service.journal, f.sessionId, actor.userId!), {
+    inputId: receipt.inputId, turnId: proof.turnId, assignmentId: id, origin: source,
+  })
+  assert.ok(await verifyResult(f.service.journal, running, actor.userId!, source, false, { ...proof, question: true }))
+  assert.equal(await verifyResult(f.service.journal, running, actor.userId!, source, false, proof), false)
   f.provider.finish()
   const done = await until(f.read, state => state.turns.some(turn => turn.state === "completed"))
-  const proof = {requestId:id,inputId:receipt.inputId!,turnId:done.turns[0]!.id}
   assert.ok(await verifyResult(f.service.journal,done,actor.userId!,source,false,proof))
   assert.equal(await verifyResult(f.service.journal,done,actor.userId!,source,false,{...proof,turnId:"foreign"}),false)
   assert.equal(await verifyResult(f.service.journal,done,actor.userId!,{...source,sessionId:"other"},false,proof),false)
@@ -2071,4 +2076,56 @@ test("delegated terminal output reaches its bound owner after reconnect and retr
     assert.equal(results[0]?.turnState,"completed")
     assert.match(String(results[0]?.result),/working/u)
   } finally {await outbox.close()}
+})
+
+test("assignment stop fences undispatched inputs, withdraws its own backlog and protects shared turns", async t => {
+  const { stopSessionAssignment } = await import("../mcp/assignment-stop.ts")
+  const { sendMcpSession } = await import("../mcp/dispatch.ts")
+  const f = await setup(t)
+  const source = { teamId: "team", sessionId: "owner", kind: "superAgent" as const }
+  const actor = { ...f.actor, deviceId: "device" }
+  const stop = (requestId: string) => stopSessionAssignment(f.service, source, false, actor, { requestId })
+  const send = (requestId: string, prompt: string) => sendMcpSession(f.service,
+    { sessionId: f.sessionId, requestId, prompt }, actor, source) as Promise<AgentReceipt>
+  const stale = randomUUID()
+  assert.deepEqual(await stop(stale), { status: "not_dispatched" })
+  await assert.rejects(send(stale, "stale verifier"), /stopped/)
+  const active = randomUUID()
+  await send(active, "implement")
+  const running = await until(f.read, s => s.turns[0]?.state === "running" && f.provider.prompts.length === 1)
+  const queued = randomUUID()
+  const ticket = await send(queued, "queued review")
+  assert.deepEqual(await stopSessionAssignment(f.service, { ...source, sessionId: "other" }, false, actor, { requestId: queued }),
+    { status: "not_dispatched" })
+  assert.equal((await f.read()).inputs.find(i => i.id === ticket.inputId)?.state, "pending")
+  assert.deepEqual(await stop(queued), { status: "stopped" })
+  assert.deepEqual(await stop(queued), { status: "stopped" })
+  assert.equal((await f.read()).inputs.find(i => i.id === ticket.inputId)?.state, "withdrawn")
+  await f.submit("independent user work", f.bob, "steer", running.turns[0]!.id).result
+  await until(f.read, s => !!s.inputs.find(i => i.actualDelivery === "steer"))
+  assert.deepEqual(await stop(active), { status: "unconfirmed" })
+  assert.equal((await f.read()).turns[0]?.state, "running")
+  f.provider.finish()
+  await until(f.read, s => s.turns[0]?.state === "completed")
+  assert.deepEqual(await stop(active), { status: "finished" })
+})
+
+test("same-machine stop cancels only the named active delegation and fences its late peer continuation", async t => {
+  const { stopSessionAssignment } = await import("../mcp/assignment-stop.ts")
+  const { deliverSessionExchange } = await import("../mcp/exchanges.ts")
+  const { sendMcpSession } = await import("../mcp/dispatch.ts")
+  const f = await setup(t)
+  const actor = { ...f.actor, deviceId: "device" }
+  const owner = { sessionId: "owner", kind: "superAgent" as const }
+  const id = randomUUID()
+  const direct = await sendMcpSession(f.service, { sessionId: f.sessionId, requestId: id, prompt: "verify" }, actor, owner) as AgentReceipt
+  await until(f.read, s => s.turns[0]?.state === "running")
+  const stop = () => stopSessionAssignment(f.service, { ...owner, teamId: "team", machineId: "self" }, true, actor, { requestId: id })
+  assert.ok(["stopped", "pending"].includes((await stop()).status))
+  await until(f.read, s => s.turns[0]?.state === "cancelled")
+  assert.deepEqual(await stop(), { status: "stopped" })
+  const reply = await deliverSessionExchange(f.service, { sessionId: "peer", teamId: "team", machineId: "other" }, false, false,
+    { sessionId: f.sessionId, exchangeId: "late-answer", text: "revision", returning: true, continueInputId: direct.inputId }, actor)
+  assert.deepEqual(reply, { retained: true })
+  assert.equal((await f.read()).inputs.length, 1)
 })

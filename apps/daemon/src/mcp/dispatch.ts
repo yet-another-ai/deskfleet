@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto"
 import { waitingAssignment } from "./results.ts"
-import { delegationOperationId, dispatchAssignment, type DelegationSource } from "./delegation.ts"
+import { assignmentStopped, delegationOperationId, dispatchAssignment, type DelegationSource } from "./delegation.ts"
 import { z } from "zod"
 import type { AgentActor, AgentReceipt, AgentSnapshot } from "@deskfleet/protocol/agent"
 import { validateAgentConfigurationSelection, type AgentConfiguration, type AgentConfigurationSelection } from "@deskfleet/protocol/agent-configuration"
@@ -143,6 +143,7 @@ function mcpSender(actor: AgentActor, sourceSuperAgent: boolean | undefined): Ag
 
 export async function createMcpSession(agents: MachineOperations["agents"], params: Record<string, unknown>, actor: AgentActor, source: DelegationSource): Promise<unknown> {
   const { requestId, workspaceId, provider, context, title, prompt, baseBranch, yolo, configuration } = validateSessionCreate(params)
+  if (await assignmentStopped(agents.journal, source, actor, requestId)) throw new Error("This assignment has been stopped")
   const sender = mcpSender(actor, source.kind === "superAgent")
   const step = (name: string) => delegationOperationId(source, actor, requestId, name)
   // Always pass an explicit boolean so MCP child creation obeys resolveChildYolo
@@ -161,6 +162,7 @@ export async function createMcpSession(agents: MachineOperations["agents"], para
 
 export async function sendMcpSession(agents: MachineOperations["agents"], params: Record<string, unknown>, actor: AgentActor, source: DelegationSource): Promise<unknown> {
   const { requestId, sessionId, prompt, delivery, turnId, provider, configuration } = validateSessionSend(params)
+  if (await assignmentStopped(agents.journal, source, actor, requestId)) throw new Error("This assignment has been stopped")
   const sender = mcpSender(actor, source.kind === "superAgent")
   const step = (name: string) => delegationOperationId(source, actor, requestId, name)
   if (provider !== undefined) {
@@ -211,7 +213,7 @@ export async function dispatchMcp(
   const machineOrSuperScope = scope.workspaceId === undefined || scope.superAgent === true
   const crossWorkspace = machineOrSuperScope || Boolean(await allowLocalCrossWorkspace?.())
   if (method === "remoteMcp/teamObjective") {
-    if (!scope.superAgent || !remote || !actor.userId || !actor.deviceId) throw new Error("A Team coordinator is required")
+    if (!scope.superAgent || !remote || actor.kind !== "user" || !actor.userId || !actor.deviceId) throw new Error("A Team coordinator is required")
     const { trustedUserRequestHash: _untrusted, ...args } = params
     if (args.action === "create" || args.action === "revise") {
       const turn = source.turns.findLast(t => t.state === "running" || t.state === "starting")
