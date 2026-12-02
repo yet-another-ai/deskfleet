@@ -842,10 +842,11 @@ test("tickets menu colors only ticket title text in both active and expanded arc
     expect(summary.classList.contains("sa-ticket-accent")).toBe(false)
     expect(details.classList.contains("sa-ticket-accent")).toBe(false)
     expect(row.classList.contains("sa-ticket-accent")).toBe(false)
-    const statusSmall = summary.querySelector("small")
-    expect(statusSmall).toBeTruthy()
-    expect(statusSmall!.classList.contains("text-ui-text-muted")).toBe(true)
-    expect(statusSmall!.classList.contains("sa-ticket-accent")).toBe(false)
+    // Status is tone-coded from global theme tokens, never from the ticket's SA accent slot.
+    const status = summary.querySelector<HTMLElement>("[data-ticket-status]")
+    expect(status).toBeTruthy()
+    expect(status!.classList.contains("sa-ticket-accent")).toBe(false)
+    expect(status!.hasAttribute("data-sa-accent-slot")).toBe(false)
 
     // Action icons (focus/locate/archive) remain neutral theme buttons.
     const focusBtn = row.querySelector<HTMLButtonElement>(`[data-ticket-focus-id="${ticketId}"]`)

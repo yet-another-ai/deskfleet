@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Archive, ArrowDown, ArrowRight, ChevronRight, ClipboardList, CornerUpLeft, Focus, Folder, MapPin, MessagesSquare, X } from "@lucide/vue"
+import { ArrowDown, ArrowRight, ChevronRight, ClipboardList, CornerUpLeft, Folder, MessagesSquare, X } from "@lucide/vue"
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from "reka-ui"
 import { useDocumentVisibility, useOnline, useResizeObserver, useTimeoutFn } from "@vueuse/core"
 import { computed, nextTick, onBeforeUnmount, ref, useId, useTemplateRef, watch, type FunctionalComponent } from "vue"
@@ -27,7 +27,7 @@ import UiDialog from "../components/common/UiDialog.vue"
 import ProjectModelMenu from "../components/composer/ProjectModelMenu.vue"
 import SessionComposer from "../components/composer/SessionComposer.vue"
 import WorkspaceArchivedSegment from "../components/session/WorkspaceArchivedSegment.vue"
-import WorkspaceFollowUpRunRow from "../components/session/WorkspaceFollowUpRunRow.vue"
+import WorkspaceTicketPanel from "../components/workspace-agent/WorkspaceTicketPanel.vue"
 import WorkspaceProgressDetails from "../components/session/WorkspaceProgressDetails.vue"
 import WorkspaceReEditBanner from "../components/session/WorkspaceReEditBanner.vue"
 import WorkspaceReplyProgress from "../components/session/WorkspaceReplyProgress.vue"
@@ -46,7 +46,7 @@ import { useWorkspaceAgentDisplayName } from "../composables/useWorkspaceAgentDi
 import { useWorkspaceAgentSummary } from "../composables/useWorkspaceAgentSummary.ts"
 import { useWorkspaceConversation } from "../composables/useWorkspaceConversation.ts"
 import { sortArchivedWorkspaceItems } from "../services/workspace-archived-items.ts"
-import { buildWorkspaceTranscript, filterFeedbackForFocusedTicket, filterProgressForFocusedTicket, filterWorkspaceRowsByTicket, hasTicketStatus, indexWorkspaceTranscriptLocateTargets, missingWorker, previousUserMessageId, resolveWorkspaceStoppedTurns, stoppableSteps, workerSummary, workspaceMessageRows, type ArchivedSegmentEntry, type InnerTranscriptEntry, type WorkspaceLocateTarget, type WorkspaceReplyProgress as ReplyProgress, type WorkspaceRow } from "../services/workspace-message-timeline.ts"
+import { buildWorkspaceTranscript, filterFeedbackForFocusedTicket, filterProgressForFocusedTicket, filterWorkspaceRowsByTicket, indexWorkspaceTranscriptLocateTargets, missingWorker, previousUserMessageId, resolveWorkspaceStoppedTurns, stoppableSteps, workerSummary, workspaceMessageRows, type ArchivedSegmentEntry, type InnerTranscriptEntry, type WorkspaceLocateTarget, type WorkspaceReplyProgress as ReplyProgress, type WorkspaceRow } from "../services/workspace-message-timeline.ts"
 import { workspaceAgentRoute, workspaceSessionRoute } from "../services/workspace-agent-navigation.ts"
 import { useAgentSessionsStore } from "../stores/agent-sessions.ts"
 import { useFleetStore } from "../stores/fleet.ts"
@@ -311,6 +311,29 @@ function runActionTitle(run: FollowUpRunRecord): string {
 }
 function runArchiveActionLabel(run: FollowUpRunRecord, archive: boolean): string {
   return `${t(archive ? "superAgent.followUp.archiveRun" : "superAgent.followUp.restoreRun")} · ${runActionTitle(run)}`
+}
+/** Label for the button that jumps to a run's delivered summary message. */
+function runLocateLabel(run: FollowUpRunRecord, linked: boolean): string {
+  return t("superAgent.followUp.locateRunMessage", { name: linked ? runBaseTitle(run) : runActionTitle(run) })
+}
+function runSourceLabel(run: FollowUpRunRecord): string {
+  return t(run.sourceKind === "schedule" ? "superAgent.followUp.fromSchedule" : "superAgent.followUp.fromSession", { title: runBaseTitle(run) })
+}
+function evidenceLabelFor(run: FollowUpRunRecord): string | undefined {
+  return run.evidenceAvailability === "available" ? undefined : evidenceAvailabilityLabel(run.evidenceAvailability)
+}
+function canLocateRun(run: FollowUpRunRecord): boolean {
+  return !!(run.deliveredMessageId && byId.value.has(run.deliveredMessageId))
+}
+function canLocateTicket(ticketId: string): boolean {
+  return lastMessageByTicket.value.has(ticketId)
+}
+/** A ticket links to its Worker Session only while that Worker context still exists. */
+function ticketSessionTo(ticket: SuperTicket) {
+  return ticket.sessionId && (!snapshot.value?.supportsTicketArchive || ticket.workerContext) ? sessionRoute(ticket.sessionId) : undefined
+}
+function referenceTitleFor(ticket: SuperTicket): string | undefined {
+  return ticket.referenceTicketId ? tickets.value.get(ticket.referenceTicketId)?.title : undefined
 }
 function chooseArchive(ticket: SuperTicket) {
   confirmingArchive.value = { kind: "ticket", ticket, archive: ticket.archiveState !== "archived", operationId: crypto.randomUUID() }
@@ -1373,124 +1396,40 @@ function feedbackGroupAccentSlot(row: WorkspaceRow): number | undefined {
         </PopoverTrigger>
         <PopoverPortal>
           <PopoverContent :as="SpringSurface" align="end" :side-offset="6" :collision-padding="8" :aria-label="t('superAgent.ticketList')" class="ui-menu z-50 w-96 max-w-[calc(100vw-1rem)] max-h-[min(60dvh,var(--reka-popover-content-available-height))] overflow-y-auto overscroll-contain p-3">
-            <template v-for="group in [{ archived: false, items: activeTickets.map(ticket => ({ kind: 'ticket' as const, id: ticket.id, ticket })) }, { archived: true, items: archivedEntries }]" :key="String(group.archived)">
-              <component :is="group.archived ? 'details' : 'div'" v-if="group.items.length" :data-archived-list="group.archived ? '' : undefined">
-                <summary v-if="group.archived" :class="touchWorkspace && 'min-h-11 py-2'" class="cursor-pointer py-1.5 text-sm text-ui-text-muted">{{ t("superAgent.archivedTickets", { count: group.items.length }) }}</summary>
-                <template v-for="entry in group.items" :key="`${entry.kind}:${entry.id}`">
-                  <div v-if="entry.kind === 'ticket'" :data-archived-item="group.archived ? 'ticket' : undefined" :data-archived-ticket="group.archived ? entry.ticket.id : undefined" class="flex items-start gap-1">
-                    <details class="min-w-0 flex-1 break-words py-1.5">
-                      <summary :class="touchWorkspace && 'min-h-11 py-2'" class="cursor-pointer text-sm font-medium"><span
-                        data-sa-ticket-menu-title
-                        :data-sa-ticket-id="entry.ticket.id"
-                        :data-sa-accent-slot="accentSlotOfTicket(entry.ticket)"
-                        :class="accentSlotOfTicket(entry.ticket) !== undefined ? 'sa-ticket-accent sa-ticket-label' : undefined"
-                      >{{ entry.ticket.title }}</span> <small v-if="entry.ticket.archiveState === 'archiving'" class="text-ui-text-muted">{{ t('superAgent.archivingTicket') }}</small><small v-else-if="!entry.ticket.archiveState && hasTicketStatus(entry.ticket.status)" class="text-ui-text-muted">{{ t(`superAgent.status.${entry.ticket.status}`) }}</small></summary>
-                      <p class="my-1.5 whitespace-pre-wrap text-sm">{{ entry.ticket.scope }}</p>
-                      <p v-if="entry.ticket.latestAcceptance" class="my-1 select-text whitespace-pre-wrap text-sm">{{ t('superAgent.acceptance', { text: entry.ticket.latestAcceptance }) }}</p>
-                      <p v-if="entry.ticket.summary && entry.ticket.summary !== entry.ticket.scope" class="my-1.5 whitespace-pre-wrap text-sm text-ui-text-muted">{{ progressText(entry.ticket.summary) }}</p>
-                      <ul v-if="entry.ticket.objective" class="my-2 list-disc space-y-1 pl-5 text-sm">
-                        <li v-for="assignment in entry.ticket.objective.assignments" :key="assignment.key">
-                          <RouterLink v-if="assignment.sessionId" :to="sessionRoute(assignment.sessionId)" class="text-ui-accent hover:underline">{{ assignment.title }}</RouterLink>
-                          <span v-else>{{ assignment.title }}</span>
-                          <span class="text-ui-text-muted"> · {{ t(`superAgent.assignmentStatus.${assignment.state}`) }}</span>
-                          <p v-if="assignment.evidence" class="my-0.5 break-words">{{ assignment.evidence.artifact }} · {{ assignment.evidence.conclusion }}</p>
-                          <p v-else-if="assignment.reason" class="my-0.5 break-words">{{ assignment.reason }}</p>
-                        </li>
-                      </ul>
-                      <p v-if="entry.ticket.referenceTicketId && tickets.has(entry.ticket.referenceTicketId)" class="my-1 text-xs text-ui-text-muted">{{ t('superAgent.reference', { name: tickets.get(entry.ticket.referenceTicketId)?.title }) }}</p>
-                      <div class="flex flex-wrap items-center gap-x-3 text-xs text-ui-accent" :class="touchWorkspace && 'workspace-touch-actions'">
-                        <RouterLink v-if="entry.ticket.sessionId && (!snapshot?.supportsTicketArchive || entry.ticket.workerContext)" :to="sessionRoute(entry.ticket.sessionId)" class="inline-flex items-center">{{ t('superAgent.openSession') }}</RouterLink>
-                        <button v-if="canChangeTicketArchive(entry.ticket)" type="button" :disabled="busy" @click="chooseArchive(entry.ticket)">{{ t(entry.ticket.archiveState === 'archived' ? 'superAgent.restoreTicket' : 'superAgent.archiveTicket') }}</button>
-                        <span v-else-if="entry.ticket.archiveState && entry.ticket.sessionId && !entry.ticket.workerContext" class="text-ui-text-muted">{{ t('superAgent.workerUnavailable') }}</span>
-                      </div>
-                      <div v-if="runsByTicketId.get(entry.ticket.id)?.length" data-ticket-linked-runs class="mt-2 flex flex-col gap-1.5 border-t border-ui-border pt-2">
-                        <span class="text-[11px] font-medium text-ui-text-muted">{{ t("superAgent.followUp.linkedRuns") }}</span>
-                        <div v-for="run in runsByTicketId.get(entry.ticket.id)" :key="run.id" :data-ticket-run="run.id" class="rounded-md border border-ui-border px-2 py-1.5 text-xs">
-                          <div class="flex flex-wrap items-center justify-between gap-1 text-[11px] text-ui-text-muted">
-                            <span>{{ runStatusLabel(run.status) }}<template v-if="run.provider"> · {{ providerName(run.provider) }}</template></span>
-                            <time :datetime="run.finishedAt ?? run.startedAt">{{ formatRunTime(run.finishedAt ?? run.startedAt) }}</time>
-                          </div>
-                          <p class="my-1 select-text whitespace-pre-wrap text-xs text-ui-text">{{ run.summary }}</p>
-                          <p v-if="run.detail && run.detail.trim() !== run.summary.trim()" data-ticket-run-detail class="my-1 select-text whitespace-pre-wrap text-[11px] text-ui-text-muted">{{ run.detail }}</p>
-                          <p v-else-if="run.error && !run.summary.includes(run.error)" class="my-1 select-text whitespace-pre-wrap text-[11px] text-ui-danger">{{ run.error }}</p>
-                          <p v-if="run.evidenceAvailability !== 'available'" class="my-0.5 text-[11px] text-ui-text-faint">{{ evidenceAvailabilityLabel(run.evidenceAvailability) }}</p>
-                          <div class="mt-1 flex flex-wrap items-center gap-x-3 text-xs text-ui-accent" :class="touchWorkspace && 'workspace-touch-actions'">
-                            <RouterLink v-if="run.sessionId && run.evidenceAvailability !== 'deleted'" :to="sessionRoute(run.sessionId)" data-ticket-run-open-session class="inline-flex items-center no-underline hover:underline">{{ t("superAgent.openSession") }}</RouterLink>
-                            <RouterLink v-if="run.scheduleId" :to="scheduleRoute(run.scheduleId)" data-ticket-run-open-schedule class="inline-flex items-center no-underline hover:underline">{{ t("superAgent.followUp.openSchedule") }}</RouterLink>
-                            <button v-if="run.deliveredMessageId && byId.has(run.deliveredMessageId)" type="button" data-ticket-run-locate class="text-ui-accent" @click="locateMessage(run.deliveredMessageId)">{{ t("superAgent.followUp.locateRunMessage", { name: run.scheduleTitle ?? run.sourceId }) }}</button>
-                          </div>
-                        </div>
-                      </div>
-                    </details>
-                    <div class="mt-0.5 flex shrink-0 items-center">
-                      <UiButton variant="ghost" size="icon"
-                        data-ticket-focus
-                        :data-ticket-focus-id="entry.ticket.id"
-                        :aria-pressed="focusedTicketId === entry.ticket.id"
-                        :class="[touchWorkspace && 'min-h-11 min-w-11', focusedTicketId === entry.ticket.id && 'bg-ui-hover text-ui-accent']"
-                        :label="focusedTicketId === entry.ticket.id ? t('superAgent.exitFocusTicket', { name: entry.ticket.title }) : t('superAgent.focusTicket', { name: entry.ticket.title })"
-                        @click="toggleTicketFocus(entry.ticket.id)">
-                        <Focus :size="16" :stroke-width="1.75" aria-hidden="true" />
-                      </UiButton>
-                      <UiButton variant="ghost" size="icon" :class="touchWorkspace && 'min-h-11 min-w-11'"
-                        :label="t('superAgent.locateTicketMessage', { name: entry.ticket.title })" :disabled="!lastMessageByTicket.has(entry.ticket.id)" @click="locateTicket(entry.ticket.id)">
-                        <MapPin :size="16" :stroke-width="1.75" aria-hidden="true" />
-                      </UiButton>
-                      <UiButton v-if="!group.archived && canChangeTicketArchive(entry.ticket)" variant="ghost" size="icon"
-                        :class="touchWorkspace && 'min-h-11 min-w-11'"
-                        :label="t('superAgent.archiveTicket') + ' · ' + entry.ticket.title" :disabled="busy" @click="chooseArchive(entry.ticket)">
-                        <Archive :size="16" :stroke-width="1.75" aria-hidden="true" />
-                      </UiButton>
-                    </div>
-                  </div>
-                  <WorkspaceFollowUpRunRow
-                    v-else
-                    :run="entry.run"
-                    archived
-                    :touch-workspace="touchWorkspace"
-                    :busy="busy"
-                    :can-archive="canChangeRunArchive()"
-                    :can-locate="!!(entry.run.deliveredMessageId && byId.has(entry.run.deliveredMessageId))"
-                    :status-label="runStatusLabel(entry.run.status)"
-                    :time-label="entry.run.finishedAt || entry.run.startedAt ? formatRunTime(entry.run.finishedAt ?? entry.run.startedAt) : ''"
-                    :source-label="t(entry.run.sourceKind === 'schedule' ? 'superAgent.followUp.fromSchedule' : 'superAgent.followUp.fromSession', { title: runBaseTitle(entry.run) })"
-                    :provider-label="entry.run.provider ? providerName(entry.run.provider) : undefined"
-                    :evidence-label="entry.run.evidenceAvailability !== 'available' ? evidenceAvailabilityLabel(entry.run.evidenceAvailability) : undefined"
-                    :locate-label="t('superAgent.followUp.locateRunMessage', { name: runActionTitle(entry.run) })"
-                    :archive-label="runArchiveActionLabel(entry.run, false)"
-                    :session-to="entry.run.sessionId && entry.run.evidenceAvailability !== 'deleted' ? sessionRoute(entry.run.sessionId) : undefined"
-                    :schedule-to="entry.run.scheduleId ? scheduleRoute(entry.run.scheduleId) : undefined"
-                    @locate="entry.run.deliveredMessageId && locateMessage(entry.run.deliveredMessageId)"
-                    @archive="chooseRunArchive(entry.run)"
-                  />
-                </template>
-              </component>
-            </template>
-            <div v-if="activeStandaloneFollowUpRuns.length || followUpRunsCursor" data-ticket-runs-section :class="(activeTickets.length > 0 || archivedEntries.length > 0) && 'mt-2 border-t border-ui-border pt-2'">
-              <div v-if="activeStandaloneFollowUpRuns.length" class="pb-1 text-xs font-medium text-ui-text-muted">{{ t("superAgent.followUp.runsHeading", { count: activeStandaloneFollowUpRuns.length }) }}</div>
-              <WorkspaceFollowUpRunRow
-                v-for="run in activeStandaloneFollowUpRuns"
-                :key="run.id"
-                :run="run"
-                :touch-workspace="touchWorkspace"
-                :busy="busy"
-                :can-archive="canChangeRunArchive()"
-                :can-locate="!!(run.deliveredMessageId && byId.has(run.deliveredMessageId))"
-                :status-label="runStatusLabel(run.status)"
-                :time-label="run.finishedAt || run.startedAt ? formatRunTime(run.finishedAt ?? run.startedAt) : ''"
-                :source-label="t(run.sourceKind === 'schedule' ? 'superAgent.followUp.fromSchedule' : 'superAgent.followUp.fromSession', { title: runBaseTitle(run) })"
-                :provider-label="run.provider ? providerName(run.provider) : undefined"
-                :evidence-label="run.evidenceAvailability !== 'available' ? evidenceAvailabilityLabel(run.evidenceAvailability) : undefined"
-                :locate-label="t('superAgent.followUp.locateRunMessage', { name: runActionTitle(run) })"
-                :archive-label="runArchiveActionLabel(run, true)"
-                :session-to="run.sessionId && run.evidenceAvailability !== 'deleted' ? sessionRoute(run.sessionId) : undefined"
-                :schedule-to="run.scheduleId ? scheduleRoute(run.scheduleId) : undefined"
-                @locate="run.deliveredMessageId && locateMessage(run.deliveredMessageId)"
-                @archive="chooseRunArchive(run)"
-              />
-              <UiButton v-if="followUpRunsCursor" type="button" size="sm" class="mt-2" :loading="followUpRunsLoading" @click="loadFollowUpRuns(true)">{{ t("superAgent.followUp.loadMore") }}</UiButton>
-            </div>
-            <p v-if="followUpError" role="alert" class="my-1 text-xs text-ui-danger">{{ followUpError }}</p>
+            <WorkspaceTicketPanel
+              :active-tickets="activeTickets"
+              :archived-entries="archivedEntries"
+              :active-standalone-runs="activeStandaloneFollowUpRuns"
+              :runs-by-ticket-id="runsByTicketId"
+              :focused-ticket-id="focusedTicketId"
+              :busy="busy"
+              :touch="touchWorkspace"
+              :has-more-runs="!!followUpRunsCursor"
+              :runs-loading="followUpRunsLoading"
+              :error="followUpError"
+              :can-archive-ticket="canChangeTicketArchive"
+              :can-archive-run="canChangeRunArchive"
+              :can-locate-ticket="canLocateTicket"
+              :can-locate-run="canLocateRun"
+              :ticket-session-to="ticketSessionTo"
+              :reference-title-for="referenceTitleFor"
+              :progress-text="progressText"
+              :provider-name="providerName"
+              :run-status-label="runStatusLabel"
+              :format-run-time="formatRunTime"
+              :evidence-label-for="evidenceLabelFor"
+              :run-source-label="runSourceLabel"
+              :run-locate-label="runLocateLabel"
+              :run-archive-label="runArchiveActionLabel"
+              :session-route="sessionRoute"
+              :schedule-route="scheduleRoute"
+              @focus-ticket="toggleTicketFocus"
+              @locate-ticket="locateTicket"
+              @archive-ticket="chooseArchive"
+              @locate-run="locateMessage"
+              @archive-run="chooseRunArchive"
+              @load-more-runs="loadFollowUpRuns(true)"
+            />
           </PopoverContent>
         </PopoverPortal>
       </PopoverRoot>
