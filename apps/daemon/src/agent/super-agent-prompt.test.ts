@@ -93,7 +93,14 @@ test("Super Agent coordinator systemPrompt is sent on newSession, resume, and fo
   assert.equal(created.session.superAgent, true)
   assert.equal(provider.opened.length, 1)
   assert.equal(provider.opened[0]?.systemPrompt?.mode, "append")
-  assert.match(provider.opened[0]?.systemPrompt?.content[0]?.type === "text" ? provider.opened[0].systemPrompt.content[0].text : "", /Super Agent coordinator/)
+  const instructions = provider.opened[0]?.systemPrompt?.content[0]
+  assert.equal(instructions?.type, "text")
+  if (instructions?.type === "text") {
+    assert.match(instructions.text, /Super Agent coordinator/)
+    assert.match(instructions.text, /deskfleet_team_objective/)
+    assert.match(instructions.text, /deskfleet_session_waits/)
+    assert.match(instructions.text, /newConclusion/)
+  }
 
   await service.handle("_deskfleet/session/stop", { sessionId: created.session.id, operationId: randomUUID() }, actor)
   await service.handle("_deskfleet/session/resume", { sessionId: created.session.id, operationId: randomUUID() }, actor)
@@ -136,6 +143,7 @@ test("ordinary Sessions with built-in DeskFleet MCP receive delegation guidance,
   assert.match(promptText, /CommonMark/)
   assert.match(promptText, /deskfleet_session_create/)
   assert.match(promptText, /deskfleet_provider_configuration/)
+  assert.match(promptText, /deskfleet_session_ask without a target/)
   assert.match(promptText, /task orchestration/i)
   assert.match(promptText, /not for subagent/i)
 

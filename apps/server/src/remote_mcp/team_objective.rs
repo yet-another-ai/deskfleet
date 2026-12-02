@@ -1,0 +1,473 @@
+//! Durable planning for a hosted or machine-backed Team coordinator. Workers
+//! remain registration-owned and are reached through existing Session MCP tools.
+mod model;
+mod sources;
+#[cfg(test)]
+mod tests;
+use self::model::{Objective, Plan, valid_constraints};
+use super::{Source, exchanges};
+use crate::{
+    AppState, cloud_agent,
+    error::{ApiError, Result},
+};
+use deskfleet_control_store::{Error as StoreError, team_objective::TEAM_OBJECTIVE};
+use deskfleet_protocol::control::PeerActor;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+fn read<T: serde::de::DeserializeOwned>(v: &Value) -> Result<T> {
+    serde_json::from_value(v.clone())
+        .map_err(|e| ApiError::bad(format!("Invalid objective parameters: {e}")))
+}
+fn string<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
+    v[k].as_str()
+        .filter(|x| !x.trim().is_empty())
+        .ok_or_else(|| ApiError::bad(format!("Missing {k}")))
+}
+fn changed() -> ApiError {
+    StoreError::Conflict("objective changed; inspect its current revision").into()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Revision {
+    expected_revision: u32,
+    user_request: String,
+    criteria: String,
+    shared_constraints: Vec<String>,
+    #[serde(default)]
+    retired_constraints: Vec<Retirement>,
+}
+#[derive(Deserialize)]
+struct Retirement {
+    constraint: String,
+    instruction: String,
+}
+fn revise(obj: &mut Objective, v: &Value) -> Result<()> {
+    let r: Revision = read(v)?;
+    if obj.revision_edit.as_ref() == Some(v) {
+        return Ok(());
+    }
+    if r.expected_revision != obj.revision {
+        return Err(changed());
+    }
+    if obj.stopped || obj.conclusion.is_some() {
+        return Err(ApiError::bad("A closed objective cannot be revised"));
+    }
+    if r.criteria.trim().is_empty() || !valid_constraints(&r.user_request, &r.shared_constraints) {
+        return Err(ApiError::bad("Invalid criteria or shared user constraints"));
+    }
+    for retired in r.retired_constraints {
+        if retired.instruction.trim().is_empty()
+            || !r.user_request.contains(&retired.instruction)
+            || !retired.instruction.contains(&retired.constraint)
+            || !obj.shared_constraints.contains(&retired.constraint)
+        {
+            return Err(ApiError::bad(
+                "Retire an existing constraint using the user's exact replacement instruction",
+            ));
+        }
+        obj.shared_constraints.retain(|s| s != &retired.constraint);
+    }
+    for c in r.shared_constraints {
+        if !obj.shared_constraints.contains(&c) {
+            obj.shared_constraints.push(c)
+        }
+    }
+    obj.revision_edit = Some(v.clone());
+    obj.criteria = r.criteria;
+    obj.revision += 1;
+    obj.blocker = None;
+    for b in &mut obj.branches {
+        if let Some(a) = b.attempts.last_mut() {
+            a.invalidate();
+        }
+    }
+    Ok(())
+}
+
+fn bound_command(command: &Value, binding: &Value) -> bool {
+    let Some(tool) = command["tool"].as_str() else {
+        return false;
+    };
+    let create = tool.ends_with("_session_create");
+    let operation = if create {
+        "sessionCreate"
+    } else {
+        "sessionSend"
+    };
+    let mut expected = command["arguments"].clone();
+    let is_local = binding["operation"] == "local";
+    let actual = if is_local {
+        let local = &binding["input"]["localDispatch"];
+        if local["method"]
+            != if create {
+                "_deskfleet/session/create"
+            } else {
+                "_deskfleet/input/submit"
+            }
+        {
+            return false;
+        }
+        local["arguments"].clone()
+    } else {
+        if binding["operation"] != operation {
+            return false;
+        }
+        binding["input"].clone()
+    };
+    if create && actual.get("yolo").is_none() && expected["yolo"] == false {
+        expected.as_object_mut().unwrap().remove("yolo");
+    }
+    expected.as_object_mut().unwrap().remove("machineId");
+    actual == expected
+}
+
+async fn reconcile(
+    state: &AppState,
+    src: &Source<'_>,
+    actor: &PeerActor,
+    owner: &str,
+    obj: &mut Objective,
+) -> Result<Vec<Value>> {
+    let mut reports = vec![];
+    let mut observed = vec![];
+    for (i, b) in obj.branches.iter_mut().enumerate() {
+        for a in &mut b.attempts {
+            let id = exchanges::assignment_id(src.team_id, &actor.user_id, owner, &a.request_id);
+            let row = match state
+                .store
+                .session_exchange(src.team_id, &actor.user_id, &id)
+                .await
+            {
+                Ok(row) => row,
+                Err(StoreError::NotFound) => continue,
+                Err(e) => return Err(e.into()),
+            };
+            if row.owner_key != owner {
+                return Err(ApiError::forbidden());
+            }
+            if row.binding["kind"] != "assignment"
+                || row.binding["recipient"]["machineId"] != b.plan.machine_id
+            {
+                if a.active {
+                    obj.blocker = Some(format!(
+                        "Dispatch did not reach the assigned target for {}",
+                        b.plan.key
+                    ));
+                }
+                a.outcome = Some(json!({"status":"mismatched_target"}));
+                continue;
+            }
+            if row.binding["operation"] == "stopped" && !a.active {
+                a.outcome = Some(json!({"status":"withdrawn"}));
+                continue;
+            }
+            if !a
+                .command
+                .as_ref()
+                .is_some_and(|command| bound_command(command, &row.binding))
+            {
+                if a.active {
+                    obj.blocker = Some(format!(
+                        "Input did not match the authorized {} assignment",
+                        b.plan.key
+                    ));
+                }
+                a.outcome = Some(json!({"status":"mismatched_input"}));
+                continue;
+            }
+            if row.superseded_by.is_some() || row.retained {
+                a.outcome = Some(
+                    json!({"status":if row.retained{"retained"}else{"superseded"},"hasReport":row.answer.is_some()}),
+                );
+            }
+            if !row.returned || row.retained {
+                continue;
+            }
+            if !exchanges::available_answer(state, src.team_id, actor, &row).await {
+                return Err(ApiError::forbidden());
+            }
+            let Some(envelope) = row
+                .answer
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<Value>(s).ok())
+            else {
+                continue;
+            };
+            if envelope["worker"]["inputId"]
+                .as_str()
+                .is_none_or(str::is_empty)
+                || envelope["worker"]["turnId"]
+                    .as_str()
+                    .is_none_or(str::is_empty)
+                || (a.command.as_ref().is_some_and(|c| {
+                    c["arguments"]["sessionId"].is_string()
+                        && c["arguments"]["sessionId"] != envelope["worker"]["sessionId"]
+                }))
+            {
+                if a.active {
+                    obj.blocker =
+                        Some("Returned result did not match the assigned worker input".into());
+                }
+                continue;
+            }
+            a.outcome = Some(
+                json!({"state":envelope["state"],"worker":envelope["worker"],"superseded":row.superseded_by.is_some()}),
+            );
+            reports.push(json!({
+                "reportId": a.request_id, "assignment": b.plan.key, "revision": a.revision,
+                "worker": envelope["worker"], "text": envelope["result"],
+            }));
+            if row.superseded_by.is_none() && a.active && a.evidence.is_none() {
+                observed.push((i, envelope));
+            }
+        }
+    }
+    for (i, envelope) in observed {
+        obj.observe(i, &envelope)
+    }
+    Ok(reports)
+}
+
+fn report_view(reports: &[Value], args: &Value) -> Result<Value> {
+    let id = args["reportId"].as_str();
+    let query = args["query"].as_str().unwrap_or("").trim().to_lowercase();
+    let terms: &[&str] = match query.as_str() {
+        "second option" | "option two" | "option 2" | "第二个方案" => &[
+            "second option",
+            "option two",
+            "option 2",
+            "2.",
+            "2)",
+            "方案二",
+        ],
+        _ => &[&query],
+    };
+    let matches: Vec<_> = reports
+        .iter()
+        .filter_map(|r| {
+            if id.is_some_and(|id| r["reportId"] != id) {
+                return None;
+            }
+            let text = r["text"].as_str()?;
+            let lower = text.to_lowercase();
+            let index = if id.is_some()
+                || query.is_empty()
+                || r["assignment"]
+                    .as_str()
+                    .is_some_and(|k| k.eq_ignore_ascii_case(&query))
+            {
+                0
+            } else {
+                terms.iter().filter_map(|term| lower.find(term)).min()?
+            };
+            Some((r, index))
+        })
+        .collect();
+    if let [(r, index)] = matches.as_slice() {
+        let text = r["text"].as_str().unwrap_or_default();
+        let offset = args["offset"].as_u64().map_or_else(
+            || {
+                text.get(..*index)
+                    .map_or(0, |s| s.chars().count())
+                    .saturating_sub(100)
+            },
+            |n| usize::try_from(n).unwrap_or(usize::MAX),
+        );
+        let excerpt: String = text.chars().skip(offset).take(6000).collect();
+        let end = offset.saturating_add(excerpt.chars().count());
+        let next_offset = (end < text.chars().count()).then_some(end);
+        return Ok(
+            json!({"reportId":r["reportId"],"worker":r["worker"],"revision":r["revision"],"assignment":r["assignment"],
+            "text":excerpt,"offset":offset,"nextOffset":next_offset}),
+        );
+    }
+    let candidates: Vec<_> = matches
+        .iter()
+        .map(|(r, _)| {
+            json!({
+                "reportId": r["reportId"], "worker": r["worker"],
+                "revision": r["revision"], "assignment": r["assignment"],
+            })
+        })
+        .collect();
+    Ok(json!({
+        "status": if candidates.is_empty() { "not_found" } else { "clarify" },
+        "candidates": candidates,
+    }))
+}
+
+pub(super) async fn handle(
+    state: &AppState,
+    src: &Source<'_>,
+    actor: &PeerActor,
+    args: &Value,
+) -> Result<Value> {
+    if !src.super_agent {
+        return Err(ApiError::forbidden());
+    }
+    let owner = exchanges::objective_owner(state, src, actor).await?;
+    let action = string(args, "action")?;
+    if matches!(action, "create" | "revise") {
+        let digest = cloud_agent::human_request_hash(string(args, "userRequest")?);
+        if args["trustedUserRequestHash"].as_str() != Some(&digest) {
+            return Err(ApiError::bad(
+                "The objective must quote its authenticated human input exactly",
+            ));
+        }
+    }
+    if action == "list" {
+        let rows = state
+            .store
+            .team_objectives(src.team_id, &actor.user_id, &owner, args["before"].as_str())
+            .await?;
+        return Ok(json!(
+            rows.iter()
+                .map(|r| json!({"objectiveId":r.binding["objectiveId"],"cursor":r.id}))
+                .collect::<Vec<_>>()
+        ));
+    }
+    let id = Uuid::parse_str(string(args, "objectiveId")?)
+        .map_err(|_| ApiError::bad("objectiveId must be a UUID"))?
+        .to_string();
+    let key = cloud_agent::hash(&["team-objective", src.team_id, &actor.user_id, &owner, &id]);
+    let row = if action == "create" {
+        let plan: Plan = read(args)?;
+        Objective::start(plan.clone())?;
+        state
+            .store
+            .bind_session_exchange(
+                src.team_id,
+                &actor.user_id,
+                &key,
+                deskfleet_control_store::session_exchanges::ExchangeAddresses {
+                    owner: &owner,
+                    recipient: TEAM_OBJECTIVE,
+                },
+                &json!({"kind":"objective","objectiveId":id,"plan":plan}),
+                None,
+            )
+            .await?
+    } else {
+        state
+            .store
+            .session_exchange(src.team_id, &actor.user_id, &key)
+            .await?
+    };
+    if row.owner_key != owner || row.recipient_key != TEAM_OBJECTIVE {
+        return Err(ApiError::forbidden());
+    }
+    let mut obj = match &row.answer {
+        Some(s) => serde_json::from_str(s).map_err(|_| ApiError::internal())?,
+        None => Objective::start(read(&row.binding["plan"])?)?,
+    };
+    // Stopping does not require permission to reread historical worker evidence.
+    // This path returns only cancellation receipts and no worker report content.
+    let reports = if action == "stop" {
+        Vec::new()
+    } else {
+        reconcile(state, src, actor, &owner, &mut obj).await?
+    };
+    let mut published = false;
+    match action {
+        "create" | "advance" => {}
+        "report" => return report_view(&reports, args),
+        "revise" => revise(&mut obj, args)?,
+        "stop" => obj.stop(args["assignmentKey"].as_str())?,
+        "accept" => {
+            if args["expectedRevision"].as_u64() != Some(u64::from(obj.revision)) {
+                return Err(changed());
+            }
+            let conclusion = string(args, "conclusion")?;
+            if obj
+                .conclusion
+                .as_deref()
+                .is_some_and(|prior| prior != conclusion)
+            {
+                return Err(ApiError::bad(
+                    "A different conclusion was already published",
+                ));
+            }
+            if obj.conclusion.is_none() {
+                if obj.status() != "awaiting_owner" {
+                    return Err(ApiError::bad(
+                        "Required artifact and independent verification are outstanding",
+                    ));
+                }
+                obj.conclusion = Some(conclusion.into());
+                published = true;
+            }
+        }
+        _ => return Err(ApiError::bad("Unknown objective action")),
+    }
+    obj.schedule();
+    obj.bind_commands(src.machine_id);
+    if action != "stop" {
+        sources::attach(state, src, actor, &owner, &mut obj).await?;
+    }
+    let next = serde_json::to_string(&obj).map_err(|_| ApiError::internal())?;
+    if row.answer.as_ref() != Some(&next) && !state.store.update_team_objective(&row, next).await? {
+        return Err(changed());
+    }
+    let prior = serde_json::to_string(&obj).map_err(|_| ApiError::internal())?;
+    let mut changed_stop = false;
+    for b in &mut obj.branches {
+        for a in &mut b.attempts {
+            if !matches!(a.stop_status.as_deref(), Some("pending" | "unconfirmed")) {
+                continue;
+            }
+            let stop = exchanges::stop_objective_assignment(
+                state,
+                src,
+                actor,
+                &b.plan.machine_id,
+                &a.request_id,
+            )
+            .await;
+            let status = stop
+                .as_ref()
+                .ok()
+                .and_then(|result| result["status"].as_str())
+                .unwrap_or("unconfirmed");
+            if a.stop_status.as_deref() != Some(status) {
+                a.stop_status = Some(status.into());
+                changed_stop = true;
+            }
+        }
+    }
+    if changed_stop {
+        let mut saved = row.clone();
+        saved.answer = Some(prior);
+        if !state
+            .store
+            .update_team_objective(
+                &saved,
+                serde_json::to_string(&obj).map_err(|_| ApiError::internal())?,
+            )
+            .await?
+        {
+            return Err(changed());
+        }
+    }
+    if action == "stop" {
+        let branches: Vec<_> = obj
+            .branches
+            .iter()
+            .map(|b| {
+                let attempts: Vec<_> = b.attempts.iter().map(|a| json!({
+                "requestId": a.request_id, "revision": a.revision, "stopStatus": a.stop_status,
+            })).collect();
+                json!({"key": b.plan.key, "stopped": b.stopped, "attempts": attempts})
+            })
+            .collect();
+        return Ok(json!({
+            "objectiveId": id, "revision": obj.revision, "status": obj.status(),
+            "newConclusion": false, "assignments": branches,
+        }));
+    }
+    let mut view = obj.view(&id);
+    view["newConclusion"] = json!(published);
+    Ok(view)
+}

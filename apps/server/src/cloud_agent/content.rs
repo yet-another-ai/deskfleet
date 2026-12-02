@@ -66,7 +66,32 @@ pub(super) enum Part {
     },
 }
 
+pub(crate) fn human_request_hash(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write;
+    let mut digest = String::with_capacity(64);
+    for byte in Sha256::digest(text.as_bytes()) {
+        write!(digest, "{byte:02x}").expect("writing to a String");
+    }
+    digest
+}
+
 impl Message {
+    pub(super) fn human_text_hash(&self) -> String {
+        let text = match self {
+            Self::Text(text) => text.clone(),
+            Self::Parts(parts) => parts
+                .iter()
+                .filter_map(|p| match p {
+                    Part::Text { text } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+        };
+        human_request_hash(&text)
+    }
+
     /// Only an omitted message means "prewarm". An explicit null is invalid.
     pub(super) fn present<'de, D: Deserializer<'de>>(
         deserializer: D,

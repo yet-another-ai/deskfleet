@@ -1,0 +1,176 @@
+use super::*;
+fn objective() -> Objective {
+    Objective::start(read(&json!({"userRequest":"Fix the parser. Use gold.csv.","criteria":"Parser passes the review","sharedConstraints":["Use gold.csv"],
+        "assignments":[{"key":"code","role":"implement","scope":"edit parser","machineId":"a","workspaceId":"1","provider":"codex","dependsOn":[],"required":true},
+        {"key":"review","role":"verify","scope":"review only","machineId":"b","workspaceId":"2","provider":"claude","dependsOn":["code"],"required":true}]
+    })).unwrap()).unwrap()
+}
+fn advance(obj: &mut Objective) {
+    obj.schedule();
+    obj.bind_commands(Some("a"))
+}
+fn report(machine: &str, revision: &str, verdict: &str) -> Value {
+    let result = json!({"conclusion":"check the fixture","artifact":revision,"references":["tests/fixtures.rs"],"verdict":verdict});
+    json!({"worker":{"machineId":machine,"sessionId":"worker","inputId":"input","turnId":"turn"},"state":"completed",
+    "result":format!("```deskfleet-result\n{result}\n```")})
+}
+#[test]
+fn corrected_revision_is_independently_reviewed_and_duplicate_wakes_keep_commands_stable() {
+    let mut obj = objective();
+    advance(&mut obj);
+    let first = obj.commands();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0]["tool"], "deskfleet_session_create");
+    assert!(
+        first[0]["arguments"]["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("Use gold.csv")
+    );
+    advance(&mut obj);
+    assert_eq!(obj.commands(), first);
+    obj.observe(0, &report("a", "commit-1", "delivered"));
+    advance(&mut obj);
+    let review = obj.commands()[0].clone();
+    assert_eq!(review["tool"], "deskfleet_remote_session_create");
+    assert!(
+        review["arguments"]["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("commit-1")
+    );
+    obj.observe(1, &report("b", "commit-1", "rejected"));
+    advance(&mut obj);
+    let fix = obj.commands()[0].clone();
+    assert_eq!(fix["tool"], "deskfleet_session_send");
+    assert_eq!(
+        fix["arguments"]["supersedesRequestId"],
+        first[0]["arguments"]["requestId"]
+    );
+    assert!(
+        fix["arguments"]["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("check the fixture")
+    );
+    obj.observe(0, &report("a", "commit-2", "delivered"));
+    advance(&mut obj);
+    assert_eq!(obj.status(), "working");
+    let mut wrong = obj.clone();
+    wrong.observe(1, &report("b", "commit-1", "verified"));
+    assert_eq!(wrong.status(), "blocked");
+    obj.observe(1, &report("b", "commit-2", "verified"));
+    advance(&mut obj);
+    assert_eq!(obj.status(), "awaiting_owner");
+    assert!(obj.commands().is_empty());
+    assert_eq!(obj.branches[1].attempts.len(), 2);
+}
+#[test]
+fn revision_and_branch_stop_preserve_old_evidence_and_fence_dependants() {
+    let mut obj = objective();
+    advance(&mut obj);
+    obj.observe(0, &report("a", "rev1", "delivered"));
+    advance(&mut obj);
+    let wrong = json!({"expectedRevision":1,"userRequest":"Use silver.csv instead","criteria":"updated","sharedConstraints":["silver.csv"],"retiredConstraints":[{"constraint":"Use gold.csv","instruction":"Use silver.csv instead"}]});
+    assert!(revise(&mut obj, &wrong).is_err());
+    let edit = json!({"expectedRevision":1,"userRequest":"Replace Use gold.csv with silver.csv","criteria":"updated","sharedConstraints":["silver.csv"],"retiredConstraints":[{"constraint":"Use gold.csv","instruction":"Replace Use gold.csv with silver.csv"}]});
+    revise(&mut obj, &edit).unwrap();
+    revise(&mut obj, &edit).unwrap();
+    assert_eq!(obj.revision, 2);
+    assert_eq!(obj.shared_constraints, ["silver.csv"]);
+    assert_eq!(
+        obj.branches[0].attempts[0]
+            .evidence
+            .as_ref()
+            .unwrap()
+            .artifact,
+        "rev1"
+    );
+    advance(&mut obj);
+    obj.stop(Some("code")).unwrap();
+    advance(&mut obj);
+    assert!(obj.commands().is_empty());
+    assert!(obj.branches.iter().all(|b| b.stopped));
+    assert!(
+        obj.branches[0]
+            .attempts
+            .last()
+            .unwrap()
+            .stop_status
+            .is_some()
+    );
+    assert_eq!(obj.status(), "blocked");
+}
+#[test]
+fn reports_can_be_ambiguous_or_reread_at_an_exact_position() {
+    let text = format!("{}\n2. Use the shared decoder", "x".repeat(8000));
+    let a = json!({"reportId":"first","assignment":"fix","text":text});
+    let b = json!({"reportId":"second","assignment":"review","text":"Option 2: remove it"});
+    let reports = vec![a, b];
+    assert_eq!(
+        report_view(&reports, &json!({"query":"second option"})).unwrap()["status"],
+        "clarify"
+    );
+    let found = report_view(&reports, &json!({"reportId":"first","offset":7980})).unwrap();
+    assert!(found["nextOffset"].is_null());
+    assert_eq!(
+        report_view(&reports, &json!({"reportId":"first"})).unwrap()["nextOffset"],
+        6000
+    );
+    assert!(
+        found["text"]
+            .as_str()
+            .unwrap()
+            .contains("Use the shared decoder")
+    );
+}
+#[test]
+fn only_the_canonical_assignment_input_can_supply_its_report() {
+    let mut obj = objective();
+    advance(&mut obj);
+    let cmd = &obj.commands()[0];
+    let mut input = cmd["arguments"].clone();
+    input.as_object_mut().unwrap().remove("yolo");
+    assert!(bound_command(
+        cmd,
+        &json!({"operation":"sessionCreate","input":input})
+    ));
+    for field in ["workspaceId", "prompt", "provider", "title", "requestId"] {
+        let mut other = input.clone();
+        other[field] = json!("another value");
+        assert!(!bound_command(
+            cmd,
+            &json!({"operation":"sessionCreate","input":other})
+        ));
+    }
+    assert!(!bound_command(
+        cmd,
+        &json!({"operation":"sessionSend","input":input})
+    ));
+    assert!(bound_command(
+        cmd,
+        &json!({"operation":"local","input":{"localDispatch":{"method":"_deskfleet/session/create","arguments":input}}})
+    ));
+}
+
+#[test]
+fn stopping_one_branch_fences_its_dependants_and_keeps_unrelated_work_runnable() {
+    let mut obj = objective();
+    let mut independent = obj.branches[0].clone();
+    independent.plan.key = "independent".into();
+    independent.plan.required = false;
+    obj.branches.push(independent);
+    advance(&mut obj);
+    let original = obj.commands();
+    assert_eq!(original.len(), 2);
+    obj.stop(Some("code")).unwrap();
+    advance(&mut obj);
+    assert_eq!(obj.commands(), vec![original[1].clone()]);
+    assert!(obj.branches[1].stopped);
+    assert!(!obj.branches[2].stopped);
+    obj.observe(0, &report("a", "stale-version", "delivered"));
+    assert!(obj.branches[0].evidence().is_none());
+    obj.observe(2, &report("a", "unrelated-version", "delivered"));
+    assert_eq!(obj.status(), "blocked");
+    assert!(obj.commands().is_empty());
+}

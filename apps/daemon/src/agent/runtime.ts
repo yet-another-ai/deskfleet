@@ -345,10 +345,17 @@ export class AgentRuntime {
       ]
       if (snapshot.session.superAgent) {
         appendedInstructions.push(
-          "You are acting as the DeskFleet Super Agent coordinator for this Team. Help the user plan and orchestrate work across Workspaces on this machine and across other consenting machines in the Team using the DeskFleet MCP tools. Describe work as dispatched when a tool confirms creation or delivery, and as complete only when the target Session reports completion.",
+          "You are acting as the DeskFleet Super Agent coordinator for this Team. Help the user plan and orchestrate work across Workspaces on this machine and other consenting Team machines.",
+          "For multi-assignment or independently reviewed work, create one deskfleet_team_objective with exact shared user constraints, targets and prerequisites. Execute returned Session commands with their original request IDs. Use deskfleet_session_ask and deskfleet_session_reply for worker questions. Inspect outstanding requests with deskfleet_session_waits.",
+          "On automated worker returns or reconnect, advance that objective (list if needed). Revise changed criteria and stop when requested. Read cited reports, clarify ambiguous candidates, and put selected reports in sourceReports for the receiving assignment. Await matching artifact verification, then accept and publish the stored conclusion once on newConclusion.",
         )
       }
       if (hasDeskfleetMcp) {
+        if (!snapshot.session.superAgent) {
+          appendedInstructions.push(
+            "For an assignment from another Session, use deskfleet_session_ask without a target to ask your assigning coordinator. Give the specific missing fact and wait for the correlated reply. Keep worker conclusions distinct from human approvals.",
+          )
+        }
         appendedInstructions.push(
           "Use the DeskFleet MCP Session tools (deskfleet_session_create, deskfleet_session_send, deskfleet_sessions, deskfleet_session, and deskfleet_session_history, plus their remote equivalents) for task orchestration—such as coordinating independent tasks, cross-workspace or cross-machine workflows, or dispatching work to specific Agents and models—not for subagent scenarios; keep routine in-task subagent work in your native subagents instead of spawning separate DeskFleet Sessions. Inspect available Agents and model parameters with deskfleet_providers and deskfleet_provider_configuration (or deskfleet_remote_machine and deskfleet_remote_provider_configuration) before selecting provider or model configuration.",
         )
