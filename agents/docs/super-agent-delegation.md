@@ -70,6 +70,12 @@ evaluates the current acceptance criteria and publishes one conclusion with
 evidence or identifies the outstanding condition. The user can see who owns
 the next step and open each assignment's evidence.
 
+For Team conversations, accepting the objective stores its conclusion, revision
+and acceptance time together. The conversation reads that record on reopen,
+including if the provider lost the response to its acceptance tool call. The
+hosted and BYOA views link each accessible evidence item to its worker Session.
+Withdrawing access to a worker removes its evidence from this view.
+
 | Acceptance case | Observable outcome |
 | --- | --- |
 | O1. A fix requires both implementation and independent verification. | One objective shows both assignments. Dependent verification starts after the artifact is available. Unrelated ready work can run concurrently. The implementer's finished turn leaves the objective open. |
