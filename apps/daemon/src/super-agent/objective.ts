@@ -196,7 +196,7 @@ function parseReport(text: string) {
   return reportSchema.parse(JSON.parse(match[1]!))
 }
 
-export function observeObjectiveResult(state: SuperUserState, room: SuperRoom, ticket: StoredSuperTicket, snapshot: AgentSnapshot) {
+export function observeObjectiveResult(state: SuperUserState, room: SuperRoom, ticket: StoredSuperTicket, snapshot: AgentSnapshot, original?: { messageId: string; text: string; error?: string }) {
   const parent = room.tickets.find(t => t.id === ticket.objectiveId) as ObjectiveOwner | undefined
   if (!parent?.objective) return
   const obj = parent.objective
@@ -222,7 +222,8 @@ export function observeObjectiveResult(state: SuperUserState, room: SuperRoom, t
   a.sessionId = snapshot.session.id
   try {
     if (turn.state !== "completed") throw new Error("Worker turn " + turn.state)
-    const report = parseReport(result.text)
+    if (original?.messageId === result.id && original.error) throw new Error(original.error)
+    const report = parseReport(result.truncated ? (original?.messageId === result.id ? original.text : "") : result.text)
     const artifactSource = prerequisites(obj, a).find(dep => dep.role === "implement")
     if (a.role === "verify") {
       if (!artifactSource?.evidence || report.artifact !== artifactSource.evidence.artifact || report.verdict === "delivered") throw new Error("Verification must identify the exact delivered revision and verdict")

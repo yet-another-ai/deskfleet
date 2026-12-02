@@ -1647,3 +1647,49 @@ test("a confirmed dispatch retry reopens only the same assignment and its blocke
     assert.match(review.prompt, /restored/)
   } finally { await service.close() }
 })
+
+test("a bounded Workspace report retains paged options and verifies the original journal footer", async () => {
+  const { SUPER_FEEDBACK_MAX_TEXT } = await import("@deskfleet/protocol/super-agent-feedback")
+  const { readReportPage } = await import("./report-journal.ts")
+  const { f, start, intentFor, finish, assignment } = objectiveFixture()
+  const service = await start()
+  try {
+    await f.send(service, "task", "Fix and independently verify using fixture F.")
+    const implement = await intentFor("impl")
+    const session = f.sessions.get(implement.sessionId!)!
+    const turnId = "turn-" + implement.id
+    session.inputs.push({ id: implement.inputId!, sessionId: session.session.id, submissionCommandId: implement.submitId,
+      author: actor, content: [], acceptedSeq: "1", state: "delivered", turnId, requestedDelivery: "backlog", createdAt: time() })
+    const long = "Option 1: retain the decoder.\n" + "x".repeat(SUPER_FEEDBACK_MAX_TEXT + 800) + "\nOption 2: use a checksum probe.\n"
+    f.emit(session.session.id, "acp", { sessionId: session.session.providerSessionId!, update: {
+      sessionUpdate: "agent_message_chunk", content: { type: "text", text: long },
+    } }, turnId)
+    finish(implement, "long-revision", "delivered")
+    const review = await intentFor("review")
+    assert.match(review.prompt, /long-revision/u)
+    assert.equal(assignment("impl").evidence?.artifact, "long-revision")
+    const room = () => f.store.get("user")!.rooms[0]!
+    const report = room().messages.find(m => m.workerEvent === "result" && m.turnId === turnId)!
+    assert.ok(report.truncated)
+    assert.equal(report.text.length, SUPER_FEEDBACK_MAX_TEXT)
+    assert.doesNotMatch(report.text, /checksum probe|long-revision/u)
+    const page = async (offset: number) => JSON.parse(await readReportPage(f.workers.journal, "user", room(), "follow", report.id, offset))
+    const prefix = await page(0)
+    assert.equal(prefix.text.length, 6000)
+    assert.equal(prefix.nextOffset, 6000)
+    assert.ok(prefix.totalLength > SUPER_FEEDBACK_MAX_TEXT)
+    const tail = await page(SUPER_FEEDBACK_MAX_TEXT)
+    assert.match(tail.text, /checksum probe[\s\S]+long-revision/u)
+    assert.equal(tail.nextOffset, undefined)
+    f.route(async ctx => {
+      assert.ok(ctx.reportSelection?.excerpt?.includes("Option 2: use a checksum probe."))
+      assert.ok((ctx.reportSelection?.excerpt?.length ?? Infinity) < 6100)
+      return { reason: "Use the requested option", actions: [{ kind: "continue", ticketId: implement.ticketId, prompt: "Use option 2" }] }
+    })
+    await f.send(service, "follow", "Use option 2", workspaceId, report.id)
+    await until(() => assignment("impl").intentId !== implement.id)
+    assert.match((await intentFor("impl")).prompt, /Option 2: use a checksum probe/u)
+    session.inputs.push({ ...session.inputs[0]!, id: "foreign-steer", author: { ...actor, userId: "other" } })
+    await assert.rejects(page(SUPER_FEEDBACK_MAX_TEXT), /unavailable/u)
+  } finally { await service.close() }
+})

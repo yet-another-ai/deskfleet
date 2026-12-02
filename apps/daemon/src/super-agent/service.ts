@@ -1,5 +1,6 @@
 import { createObjective, continueObjectiveAssignment, reviseObjective, advanceObjective, observeObjectiveResult, objectiveDispatchFailed, recoverObjectiveDispatch, reviewOwnerEvidence, applyOwnerDecision, parseOwnerDecision, type OwnerDecision, type ObjectiveOwner } from "./objective.ts"
-import { resolveReportReference, visibleReports } from "./report-reference.ts"
+import { resolveReportReference, visibleReports, type ReportSelection } from "./report-reference.ts"
+import { objectiveReportTail, readReportPage, selectJournalReport } from "./report-journal.ts"
 import { organizeHistory, projectWorkers } from "./history.ts"
 import type { CatalogSnapshot } from "@deskfleet/native"
 import type { SuperHistory } from "@deskfleet/protocol/super-agent"
@@ -1252,7 +1253,8 @@ export class SuperAgentService {
               }
             })()
           : undefined
-        const context = frontendContext(room, message, workspaces, providers, history, routeSchedules, followUpCtx)
+        const reportSelection = message.correctedTicketId ? undefined : await selectJournalReport(workers.journal, uid, room, message)
+        const context = frontendContext(room, message, workspaces, providers, history, routeSchedules, followUpCtx, reportSelection)
         const keys = attachedKeys(room, message)
         const references = selectedReferences(message.mentions)
         if (keys.length || references.length) {
@@ -1273,11 +1275,8 @@ export class SuperAgentService {
         const evidence = createSuperEvidence({
           listRoots: async id => knownWorkspace(await this.#deps.workspaces(uid), id).roots,
           readReport: async (id, offset) => {
-            const report = visibleReports(this.#room(uid, workspaceId), messageId).find(item => item.id === id)
-            if (!report) throw new Error("Report unavailable")
-            const text = report.text.slice(offset, offset + 6000)
-            return JSON.stringify({ messageId: id, ticketId: report.ticketId, sessionId: report.sessionId, turnId: report.turnId,
-              text, ...(offset + text.length < report.text.length && { nextOffset: offset + text.length }), truncated: report.truncated })
+            await this.#deps.authorize(actor)
+            return readReportPage(workers.journal, uid, this.#room(uid, workspaceId), messageId, id, offset)
           },
           readTicket: async id => {
             const t = this.#room(uid, workspaceId).tickets.find(t => t.id === id)
@@ -1386,7 +1385,7 @@ export class SuperAgentService {
             turnIds.set(ticket.id, active.id)
           }
         }
-        await this.#apply(uid, room.workspaceId, messageId, revision, decision, actor, workspaces, providers, legacy, turnIds, historySources, measurement, undefined, scheduleResults)
+        await this.#apply(uid, room.workspaceId, messageId, revision, decision, actor, workspaces, providers, legacy, turnIds, historySources, measurement, undefined, scheduleResults, reportSelection)
       } catch (error) {
         if (signal.aborted) return
         routeFailed = await this.#transaction(uid, state => {
@@ -1411,7 +1410,7 @@ export class SuperAgentService {
 
   async #apply(uid: string, workspaceId: SuperWorkspaceId, messageId: string, revision: number | undefined, decision: SuperRouteResult,
     actor: AgentActor, catalog: SuperWorkspace[], providers: ReturnType<Dependencies["providers"]>,
-    historical: Map<string, AgentSessionRecord>, turns: Map<string, string>, historySources: SuperHistorySource[], measurement?: SuperRoom["coordinatorMeasurement"], direct?: { sessionId: string; prompt: string }, scheduleResults?: Map<number, ScheduleExecutionResult>) {
+    historical: Map<string, AgentSessionRecord>, turns: Map<string, string>, historySources: SuperHistorySource[], measurement?: SuperRoom["coordinatorMeasurement"], direct?: { sessionId: string; prompt: string }, scheduleResults?: Map<number, ScheduleExecutionResult>, preparedSelection?: ReportSelection) {
     const next = await this.#transaction(uid, state => {
       const room = roomFor(state, workspaceId)
       const source = room.messages.find(message => message.id === messageId)
@@ -1420,7 +1419,8 @@ export class SuperAgentService {
       this.#checkTicketTarget(room, source.correctedTicketId ?? ticketOfQuote(room, room.messages.find(item => item.id === source.replyTo), source.replyTo))
       if (measurement) room.coordinatorMeasurement = measurement
       if (!decision.actions.length) throw new Error("The front desk could not determine a response")
-      const cited = !source.correctedTicketId ? resolveReportReference(room, source) : undefined
+      const cited = !source.correctedTicketId ? preparedSelection ?? resolveReportReference(room, source) : undefined
+      if (cited?.report && !visibleReports(room, source.id).some(m => m.id === cited.report!.messageId)) throw new Error("Report unavailable")
       const readReports = decision.collectedEvidence?.flatMap(item => item.request.kind === "report" && !item.result.startsWith("Evidence unavailable") ? [item.request.messageId] : []) ?? []
       source.sourceReportId = cited?.report?.messageId ?? readReports.at(-1)
       source.historySources = historySources.length ? historySources : undefined
@@ -1962,6 +1962,8 @@ export class SuperAgentService {
             if (settled) tailDirty = true
           }
           if (bound.objectiveId && (pageHadTerminal || room.messages.some(m => m.sessionId === sessionId && m.workerEvent === "result" && !m.objectiveAttempt))) {
+            const original = await objectiveReportTail(this.#deps.agents.journal, uid, this.#room(uid, room.workspaceId), bound,
+              snapshot, state?.intents ?? [], resolvedInputs, actor => this.#deps.authorize(actor))
             const changed = await this.#transaction(uid, state => {
               const liveRoom = roomFor(state, room.workspaceId)
               const ticket = liveRoom.tickets.find(t => t.id === bound.id)
@@ -1970,7 +1972,7 @@ export class SuperAgentService {
                 const intent = state.intents.find(i => i.id === intentId)
                 if (intent && !intent.inputId) intent.inputId = inputId
               }
-              return observeObjectiveResult(state, liveRoom, ticket, snapshot)
+              return observeObjectiveResult(state, liveRoom, ticket, snapshot, original)
             })
             if (changed) this.#advanceObjective(uid, room.workspaceId, bound.objectiveId)
           }

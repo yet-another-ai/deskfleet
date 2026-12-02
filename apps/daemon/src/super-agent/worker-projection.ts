@@ -155,6 +155,7 @@ export interface WorkerProjectedFeedback {
  * and separating commentary, milestones, and final answer fragments.
  */
 export function stepWorkerTurnOutput(params: {
+  textLimit?: number
   state: WorkerTurnOutputState
   event: AgentEvent
   snapshot: AgentSnapshot
@@ -337,7 +338,7 @@ export function stepWorkerTurnOutput(params: {
     }
   }
   state.activeSegmentId = segment.id
-  const bounded = boundFeedbackText(segment.text + update.content.text, SUPER_FEEDBACK_MAX_TEXT)
+  const bounded = boundFeedbackText(segment.text + update.content.text, params.textLimit ?? SUPER_FEEDBACK_MAX_TEXT)
   segment.text = bounded.text
   if (bounded.truncated) segment.truncated = true
   segment.lastSeq = event.seq
@@ -546,6 +547,7 @@ export interface FinalizedWorkerTurn {
  * or delivered milestone `B` into `ABC`, and preserves full beginning context when long.
  */
 export function finalizeWorkerTurnOutput(params: {
+  textLimit?: number
   state: WorkerTurnOutputState | undefined
   legacyText: string
   turn: AgentTurn
@@ -629,7 +631,7 @@ export function finalizeWorkerTurnOutput(params: {
   let text = ""
   if (turn.state === "completed") {
     if (rawText) {
-      const bounded = boundFeedbackText(rawText, SUPER_FEEDBACK_MAX_TEXT)
+      const bounded = boundFeedbackText(rawText, params.textLimit ?? SUPER_FEEDBACK_MAX_TEXT)
       text = bounded.text
       truncated = truncated || bounded.truncated
     } else {
@@ -638,7 +640,7 @@ export function finalizeWorkerTurnOutput(params: {
     }
   } else if (turn.state === "cancelled") {
     const partial = rawText || segments.at(-1)?.text.trim() || legacyText.trim()
-    const bounded = boundFeedbackText(partial, SUPER_FEEDBACK_MAX_TEXT)
+    const bounded = boundFeedbackText(partial, params.textLimit ?? SUPER_FEEDBACK_MAX_TEXT)
     text = bounded.text
     truncated = truncated || bounded.truncated
   } else {

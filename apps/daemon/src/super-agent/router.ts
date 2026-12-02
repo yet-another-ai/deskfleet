@@ -60,7 +60,7 @@ export interface SuperRouteSchedule {
 }
 export interface SuperRouteContext {
   reportSelection?: ReportSelection
-  reports?: { id: string; ticketId: string; excerpt: string }[]
+  reports?: { id: string; ticketId: string; excerpt: string; truncated?: boolean }[]
   workspaceId: string | null
   adhdEnabled?: boolean
   coordinator?: string
@@ -551,10 +551,11 @@ export function frontendContext(
   history: AgentSessionRecord[],
   schedules?: SuperRouteSchedule[],
   followUp?: SuperRouteContext["followUp"],
+  preparedSelection?: ReportSelection,
 ): SuperRouteContext {
   const quoted = room.messages.find(item => item.id === message.replyTo)
   const quotedFeedback = !quoted ? quotedFeedbackItem(room, message.replyTo) : undefined
-  const reportSelection = !message.correctedTicketId ? resolveReportReference(room, message) : undefined
+  const reportSelection = !message.correctedTicketId ? preparedSelection ?? resolveReportReference(room, message) : undefined
   const quotedTicket = ticketOfQuote(room, quoted, message.replyTo)
   const archived = new Set(room.tickets.filter(ticket => ticket.archiveState).map(ticket => ticket.id))
   const archivedWorkers = new Set(room.tickets.filter(ticket => ticket.archiveState).map(ticket => ticket.sessionId))
@@ -589,7 +590,7 @@ export function frontendContext(
   const links = resolveRoomMessageLinks(room)
   return {
     workspaceId: room.workspaceId, clientTimeZone: message.clientTimeZone, text: reportSelection?.instruction ?? superTaskText(message),
-    reportSelection, reports: visibleReports(room, message.id).map(m => ({ id: m.id, ticketId: m.ticketId!, excerpt: m.text.slice(0, 140) })), adhdEnabled: message.adhdEnabled,
+    reportSelection, reports: visibleReports(room, message.id).map(m => ({ id: m.id, ticketId: m.ticketId!, excerpt: m.text.slice(0, 140), ...(m.truncated && { truncated: true }) })), adhdEnabled: message.adhdEnabled,
     quote: message.correctedTicketId ? { ticketId: message.correctedTicketId, text: "The user explicitly corrected the ownership of this message." }
       : reportSelection?.report ? { messageId: reportSelection.report.messageId, ticketId: reportSelection.report.ticketId, text: reportSelection.excerpt! }
       : quoted ? { messageId: quoted.id, ...(quoted.sourceMessageId ? { sourceMessageId: quoted.sourceMessageId } : {}), ticketId: quotedTicket, ...(links[quoted.id]?.length ? { ticketIds: links[quoted.id] } : {}), text: quoted.text }

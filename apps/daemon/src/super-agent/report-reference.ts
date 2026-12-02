@@ -14,7 +14,7 @@ const ordinals = ["first", "second", "third", "fourth", "fifth", "sixth", "seven
 const numbers = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
 const chinese = "一二三四五六七八九"
 
-function referencedOrdinal(text: string): number | undefined {
+export function referencedOrdinal(text: string): number | undefined {
   return ordinals.map((ordinal, i) => {
     const value = i + 1
     return new RegExp(`\\b(?:${ordinal} (?:option|approach|proposal|recommendation)|(?:option|approach|proposal|recommendation) (?:#?${value}|${numbers[i]}))\\b|(?:第\\s*[${chinese[i]}${value}]\\s*(?:个|项|条|种)(?:方案|建议|选项)?|(?:方案|选项)\\s*[${chinese[i]}${value}])`, "iu").test(text) ? value : undefined
@@ -36,6 +36,7 @@ function excerpt(text: string, offset: number): string {
 export function visibleReports(room: SuperRoom, sourceMessageId: string) {
   const index = room.messages.findIndex(m => m.id === sourceMessageId)
   const archived = new Set(room.tickets.filter(t => t.archiveState).map(t => t.id))
+  for (const ticket of room.tickets) if (ticket.objectiveId && archived.has(ticket.objectiveId)) archived.add(ticket.id)
   return room.messages.slice(0, index < 0 ? room.messages.length : index)
     .filter(m => m.workerEvent === "result" && m.ticketId && !archived.has(m.ticketId))
 }
