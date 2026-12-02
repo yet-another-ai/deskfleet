@@ -76,6 +76,8 @@ interface Checkout {
   pending?: Promise<void>
   timer?: ReturnType<typeof setTimeout>
   again: boolean
+  /** Latched across coalesced refreshes so a notify=true waiter is not dropped. */
+  notify: boolean
   closed: boolean
 }
 
@@ -140,8 +142,13 @@ export class GitHubBranches {
     } catch { return }
     if (this.#closed) return
     const existing = this.#checkouts.get(root)
-    if (existing) return existing
-    const checkout: Checkout = { root, watchers: new Map(), metadata: { repositories: [], branches: [] }, again: false, closed: false }
+    if (existing) {
+      // Snapshot reads must self-heal when an inotify event for git init, remote
+      // edits, or .git removal is delayed or dropped under load.
+      await this.#refresh(existing, true)
+      return existing.closed ? undefined : existing
+    }
+    const checkout: Checkout = { root, watchers: new Map(), metadata: { repositories: [], branches: [] }, again: false, notify: false, closed: false }
     this.#checkouts.set(root, checkout)
     await this.#refresh(checkout, false)
     return checkout
@@ -149,15 +156,20 @@ export class GitHubBranches {
 
   #schedule(checkout: Checkout): void {
     if (checkout.closed || this.#closed) return
-    if (checkout.pending) { checkout.again = true; return }
+    if (checkout.pending) { checkout.again = true; checkout.notify = true; return }
     clearTimeout(checkout.timer)
     checkout.timer = setTimeout(() => { checkout.timer = undefined; void this.#refresh(checkout, true) }, 100)
     checkout.timer.unref()
   }
 
   #refresh(checkout: Checkout, notify: boolean): Promise<void> {
-    if (checkout.pending) return checkout.pending
+    if (notify) checkout.notify = true
+    if (checkout.pending) {
+      checkout.again = true
+      return checkout.pending
+    }
     checkout.pending = (async () => {
+      let changed = false
       do {
         checkout.again = false
         const directories = new Set([checkout.root])
@@ -191,9 +203,15 @@ export class GitHubBranches {
         if (checkout.closed || this.#closed) return
         if (JSON.stringify(next) !== JSON.stringify(checkout.metadata)) {
           checkout.metadata = next
-          if (notify) this.#changed()
+          changed = true
         }
       } while (checkout.again && !checkout.closed && !this.#closed)
+      // Emit once for the coalesced refresh so a notify=true waiter is not lost
+      // when an earlier iteration updated metadata under notify=false.
+      if (changed && checkout.notify && !checkout.closed && !this.#closed) {
+        checkout.notify = false
+        this.#changed()
+      }
     })().finally(() => { checkout.pending = undefined })
     return checkout.pending
   }
