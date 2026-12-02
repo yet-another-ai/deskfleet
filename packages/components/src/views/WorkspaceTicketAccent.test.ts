@@ -242,9 +242,9 @@ test("colors the 4 exact SA targets for two distinct tickets: progress bar rail,
   expect(composerQuote.classes()).toContain("sa-ticket-accent")
   expect(composerQuote.classes()).toContain("sa-ticket-rail")
 
-  // Target 4: SA reply uniquely attributed to a colored ticket shows a slightly larger colored "·" dot to the LEFT of "Super Agent"; name itself stays default; user bubble stays uncolored; worker gets no dot.
+  // Target 4: SA reply uniquely attributed to a colored ticket shows a slightly larger colored "·" dot to the LEFT of "Owner Agent"; name itself stays default; user bubble stays uncolored; worker gets no dot.
   const roleNameA = saRowA.get("[data-sa-role-name]")
-  expect(roleNameA.text()).toBe("Super Agent")
+  expect(roleNameA.text()).toBe("Owner Agent")
   expect(roleNameA.classes()).not.toContain("sa-ticket-accent")
   expect(roleNameA.classes()).not.toContain("sa-ticket-label")
   const dotA = saRowA.get("[data-sa-role-dot]")
@@ -264,7 +264,7 @@ test("colors the 4 exact SA targets for two distinct tickets: progress bar rail,
   const feedbackHeaderNameB = feedbackGroupB.get("[data-sa-role-name]")
   expect(feedbackHeaderDotB.text()).toBe("·")
   expect(feedbackHeaderDotB.attributes("data-sa-accent-slot")).toBe(String(slotB))
-  expect(feedbackHeaderNameB.text()).toBe("Super Agent")
+  expect(feedbackHeaderNameB.text()).toBe("Owner Agent")
   expect(feedbackHeaderNameB.classes()).not.toContain("sa-ticket-accent")
   expect(feedbackHeaderDotB.element.nextElementSibling).toBe(feedbackHeaderNameB.element)
 
@@ -671,8 +671,8 @@ test("custom Super Agent display name updates both speaker headers live, persist
   const firstSettings = mountSettings()
   try {
     // Default name before any customization.
-    assertViewNamesAndDots(firstView.wrapper, "Super Agent")
-    expect(firstSettings.wrapper.get("#workspace-agent-mode").text()).toBe("启用 Super Agent")
+    assertViewNamesAndDots(firstView.wrapper, "Owner Agent")
+    expect(firstSettings.wrapper.get("#workspace-agent-mode").text()).toBe("在项目中使用Owner Agent")
 
     // Rename in Settings -> both SA conversation headers update immediately.
     const input = firstSettings.wrapper.get<HTMLInputElement>("[data-super-agent-display-name]")
@@ -683,10 +683,12 @@ test("custom Super Agent display name updates both speaker headers live, persist
     expect(localStorage.getItem(WORKSPACE_AGENT_DISPLAY_NAME_STORAGE_KEY)).toBe("星辰助理")
     assertViewNamesAndDots(firstView.wrapper, "星辰助理")
 
-    // Feature-name occurrences of "Super Agent" remain untouched in both settings and conversation UI.
-    expect(firstSettings.wrapper.get("#workspace-agent-mode").text()).toBe("启用 Super Agent")
-    expect(firstSettings.wrapper.get("#workspace-agent-description").text()).toContain("Super Agent")
-    expect(firstView.wrapper.get("[data-follow-up-consent-banner]").text()).toContain("Super Agent")
+    // Feature-name occurrences of "Owner Agent" remain untouched in both settings and conversation UI.
+    expect(firstSettings.wrapper.get("#workspace-agent-mode").text()).toBe("在项目中使用Owner Agent")
+    expect(firstSettings.wrapper.get("#workspace-agent-description").text()).toContain("Owner Agent")
+    expect(firstSettings.wrapper.get("#workspace-agent-description").text()).not.toContain("Super Agent")
+    expect(firstView.wrapper.get("[data-follow-up-consent-banner]").text()).toContain("Owner Agent")
+    expect(firstView.wrapper.get("[data-follow-up-consent-banner]").text()).not.toContain("Super Agent")
     expect(firstView.wrapper.get("[data-follow-up-consent-banner]").text()).not.toContain("星辰助理")
   } finally {
     firstSettings.unmount()
@@ -701,13 +703,13 @@ test("custom Super Agent display name updates both speaker headers live, persist
     expect(input.element.value).toBe("星辰助理")
     assertViewNamesAndDots(reopenedView.wrapper, "星辰助理")
 
-    // Whitespace-only save immediately restores default "Super Agent".
+    // Whitespace-only save immediately restores default "Owner Agent".
     await input.setValue("    ")
     await input.trigger("blur")
     await flushPromises()
     expect(input.element.value).toBe("")
     expect(localStorage.getItem(WORKSPACE_AGENT_DISPLAY_NAME_STORAGE_KEY)).toBeNull()
-    assertViewNamesAndDots(reopenedView.wrapper, "Super Agent")
+    assertViewNamesAndDots(reopenedView.wrapper, "Owner Agent")
 
     // Rename again, then clear with empty string to restore default.
     await input.setValue("Jarvis")
@@ -717,7 +719,7 @@ test("custom Super Agent display name updates both speaker headers live, persist
     await input.trigger("keydown", { key: "Enter" })
     await flushPromises()
     expect(localStorage.getItem(WORKSPACE_AGENT_DISPLAY_NAME_STORAGE_KEY)).toBeNull()
-    assertViewNamesAndDots(reopenedView.wrapper, "Super Agent")
+    assertViewNamesAndDots(reopenedView.wrapper, "Owner Agent")
   } finally {
     reopenedSettings.unmount()
   }

@@ -21,6 +21,7 @@ import { useFleetStore } from "../../stores/fleet.ts"
 import UiButton from "../common/UiButton.vue"
 import UiSelect from "../common/UiSelect.vue"
 import UiSwitch from "../common/UiSwitch.vue"
+import SessionDefaultsSettings from "./SessionDefaultsSettings.vue"
 import SettingsRow from "./SettingsRow.vue"
 
 const { t } = useI18n()
@@ -247,7 +248,7 @@ async function organize(group?: SuperHistoryGroup) {
 </script>
 
 <template>
-  <section class="mb-6" aria-labelledby="workspace-agent-heading">
+  <section class="mb-6" aria-labelledby="workspace-agent-heading" data-super-agent-settings>
     <h2 id="workspace-agent-heading" class="ui-section-title mb-2">{{ t("superAgent.mode.heading") }}</h2>
     <div class="ui-card">
       <SettingsRow :label="t('superAgent.mode.label')" label-id="workspace-agent-mode" description-id="workspace-agent-description">
@@ -310,5 +311,9 @@ async function organize(group?: SuperHistoryGroup) {
         <p v-if="error" role="alert" class="mx-4 mb-3 text-sm text-ui-danger">{{ error }}</p>
       </template>
     </div>
+    <SessionDefaultsSettings
+      v-if="enabled && (!account || account.machine.value)"
+      embedded
+    />
   </section>
 </template>

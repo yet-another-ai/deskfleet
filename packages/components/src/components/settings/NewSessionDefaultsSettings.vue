@@ -27,10 +27,12 @@ const props = defineProps<{
   machineId?: string
   disabled?: boolean
   hideHeader?: boolean
+  headingId?: string
 }>()
 
 const { t, te } = useI18n()
 const agents = useAgentSessionsStore()
+const resolvedHeadingId = computed(() => props.headingId ?? "new-session-defaults-heading")
 
 const saved = shallowRef<SessionDefaultsSnapshot | null>(null)
 const loading = ref(false)
@@ -452,10 +454,10 @@ async function clearAllDefaults(): Promise<void> {
 </script>
 
 <template>
-  <section :class="hideHeader ? '' : 'mt-8'" aria-labelledby="new-session-defaults-heading" data-session-defaults>
-    <div :class="hideHeader ? 'sr-only' : 'mb-3 flex flex-wrap items-center justify-between gap-2'">
+  <section :class="hideHeader ? '' : 'mt-8'" :aria-labelledby="resolvedHeadingId" data-session-defaults>
+    <div v-if="!hideHeader" class="mb-3 flex flex-wrap items-center justify-between gap-2">
       <div>
-        <h2 id="new-session-defaults-heading" class="m-0 text-sm font-semibold text-ui-text">{{ t("sessionDefaults.title") }}</h2>
+        <h2 :id="resolvedHeadingId" class="m-0 text-sm font-semibold text-ui-text">{{ t("sessionDefaults.title") }}</h2>
         <p class="m-0 mt-1 text-[13px] text-ui-text-muted">{{ t("sessionDefaults.description") }}</p>
       </div>
     </div>
@@ -479,7 +481,7 @@ async function clearAllDefaults(): Promise<void> {
       <LoaderCircle :size="15" class="animate-spin" aria-hidden="true" />{{ t("sessionDefaults.loading") }}
     </p>
 
-    <form v-else aria-labelledby="new-session-defaults-heading" @submit.prevent="onSubmit">
+    <form v-else :aria-labelledby="resolvedHeadingId" @submit.prevent="onSubmit">
       <div class="ui-card divide-y divide-ui-border-strong">
         <!-- 1. Default Coordinator Model -->
         <fieldset class="m-0 border-0 p-0" data-session-defaults-group="coordinator">

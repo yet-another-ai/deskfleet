@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { Bell, Bot, Code, GitBranch, Info, ListChecks, Palette, Plug, ShieldCheck, SlidersHorizontal } from "@lucide/vue"
+import { Bell, Bot, Code, FlaskConical, GitBranch, Info, Palette, Plug, ShieldCheck, SlidersHorizontal } from "@lucide/vue"
 import { useI18n } from "vue-i18n"
 import { RouterView, useRoute, useRouter } from "vue-router"
 import { useFeatureGate } from "../services/analytics.ts"
+import { supportsWorkspaceNavigation } from "../services/workspace-agent-navigation.ts"
 import GithubIcon from "../components/common/GithubIcon.vue"
 import SettingsLayout from "../components/settings/SettingsLayout.vue"
 import SidebarLink from "../components/sidebar/SidebarLink.vue"
@@ -36,9 +37,9 @@ function leave(): void {
       <SidebarLink v-if="account" :to="{ name: 'settings-github' }" :icon="GithubIcon" :label="t('githubSettings.title')" replace />
       <SidebarLink v-if="client.platform !== 'web' && (client.onboarding || (client.platform === 'win32' && client.windowsDesktopService))" :to="{ name: 'settings-permissions' }" :icon="ShieldCheck" :label="t('permissionsSettings.title')" replace />
       <SidebarLink v-if="!account || account.machine.value" :to="{ name: 'settings-agents' }" :icon="Bot" :label="t('settings.agents')" replace />
-      <SidebarLink v-if="!account || account.machine.value" :to="{ name: 'settings-session-defaults' }" :icon="ListChecks" :label="t('sessionDefaults.title')" replace />
       <SidebarLink v-if="!account || account.machine.value" :to="{ name: 'settings-mcp-servers' }" :icon="Plug" :label="t('mcpServers.title')" replace />
       <SidebarLink :to="{ name: 'settings-developer' }" :icon="Code" :label="t('developerSettings.title')" :class="{ 'ui-nav-active': route.matched.some(record => record.path === '/settings/developer') }" replace />
+      <SidebarLink v-if="supportsWorkspaceNavigation(client, !!account)" :to="{ name: 'settings-labs' }" :icon="FlaskConical" :label="t('labsSettings.title')" replace />
       <SidebarLink :to="{ name: 'settings-about' }" :icon="Info" :label="t('aboutSettings.title')" replace />
     </template>
     <RouterView />

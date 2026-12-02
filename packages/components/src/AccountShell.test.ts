@@ -33,6 +33,7 @@ beforeAll(async () => {
     import("./components/settings/AppearanceSettings.vue"),
     import("./components/settings/NotificationsSettings.vue"),
     import("./components/settings/DeveloperSettings.vue"),
+    import("./components/settings/LabsSettings.vue"),
     import("./components/settings/NatSettings.vue"),
     import("./views/TeamSettingsView.vue"),
     import("./components/team/TeamSettings.vue"),
@@ -521,7 +522,7 @@ test.each([
     "#/settings/preferences",
     ...(platform === "web" ? [] : ["#/settings/worktrees"]),
     "#/settings/appearance", "#/settings/notifications", "#/settings/github",
-    ...(hasMachine ? ["#/settings/agents", "#/settings/session-defaults", "#/settings/mcp-servers"] : []),
+    ...(hasMachine ? ["#/settings/agents", "#/settings/mcp-servers"] : []),
     "#/settings/developer", "#/settings/about",
   ])
   if (platform !== "web") {
