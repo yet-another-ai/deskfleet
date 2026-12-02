@@ -1,3 +1,4 @@
+import { deliverSessionExchange } from "./exchanges.ts"
 import { invokeMcp, type McpConnection, type McpInvocation } from "@deskfleet/mcp/client"
 import { z } from "zod"
 import type { RemoteMcpOperation } from "@deskfleet/protocol/generated/central-control"
@@ -39,8 +40,9 @@ export class RemoteMcp {
     const { data: source } = sourceSchema.safeParse(method === "remoteMcpDiscover" ? envelope : envelope.source)
     if (!source || source.teamId !== target.teamId || actor?.kind !== "user" || !actor.userId || !actor.deviceId)
       throw new Error("Remote MCP requires a delegated user in this Team")
+    const exchange = method === "remoteMcp" && envelope.operation === "sessionExchangeDelivery"
     if ("machineId" in source
-      ? source.machineId === target.machineId || source.machineId !== actor.sourceMachine?.id || !actor.sourceMachine?.originId
+      ? (!exchange && source.machineId === target.machineId) || source.machineId !== actor.sourceMachine?.id || !actor.sourceMachine?.originId
       : actor.sourceMachine !== undefined)
       throw new Error("Remote MCP source does not match the delegated user")
     const readAccess = async () => {
@@ -59,6 +61,12 @@ export class RemoteMcp {
       return { allowRead: allowSuperAgent, allowOperate: allowSuperAgent, allowSessions: allowSuperAgent, allowWorkspaces: allowSuperAgent }
     }
     if (method === "remoteMcpDiscover") return readAccess()
+    if (exchange) {
+      const sameMachine = "machineId" in source && source.machineId === target.machineId
+      if (!sameMachine && !(await readAccess()).allowSessions) throw new Error("Session collaboration access was withdrawn")
+      return deliverSessionExchange(this.#operations.agents, source, sameMachine,
+        (await readRemoteAgentSettings(this.#directory)).allowLocalCrossWorkspace, envelope.arguments, actor)
+    }
     const operation = envelope.operation as RemoteMcpOperation
     const params = record.parse(envelope.arguments)
     const rawFileParams = record.safeParse(params.params).data

@@ -1,3 +1,4 @@
+import { shouldHoldSessionExchange } from "../mcp/exchanges.ts"
 import {
   autoApprovePermission, turnSteering,
   type AgentCommand, type AgentInput, type AgentPermission, type AgentReceipt, type AgentSnapshot,
@@ -44,8 +45,16 @@ export class SessionConversation {
     if (delivery === "steer" && !runtime.running) throw new Error("Resume the Agent before steering")
     const inputId = await journal.id()
     const result = receipt(command, inputId)
+    let retained = false
     await journal.serial(sessionId, async () => {
       const snapshot = await journal.read(sessionId)
+      if (await shouldHoldSessionExchange(journal, snapshot, command)) {
+        // Keep the answer in its durable exchange. A stop, archive or replacement
+        // before submission wins without reviving the former assignment.
+        retained = true
+        await journal.commit(snapshot, { command: { ...command, result: receipt(command), status: "completed", completedAt: timestamp() } })
+        return
+      }
       requireActiveSession(snapshot.session)
       const stillProvisioning = snapshot.session.lifecycle === "provisioning" && provisioning.inProgress(sessionId)
       if (snapshot.session.lifecycle !== "ready" && !(delivery === "backlog" && stillProvisioning)) {
@@ -67,6 +76,7 @@ export class SessionConversation {
         journal.event(sessionId, "input", input), journal.event(sessionId, "session", session),
       ] })
     })
+    if (retained) return receipt(command)
     if (delivery === "steer") this.#steerLater(command, inputId, command.params.turnId as string | undefined)
     else if (!provisioning.inProgress(sessionId)) this.#deliver(sessionId)
     return result

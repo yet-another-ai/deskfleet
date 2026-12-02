@@ -176,7 +176,7 @@ fn runtime(state: &AppState) -> Result<&EveClient> {
     state.eve.as_ref().ok_or_else(client::unavailable)
 }
 
-fn hash(parts: &[&str]) -> String {
+pub(crate) fn hash(parts: &[&str]) -> String {
     let mut digest = Sha256::new();
     for part in parts {
         digest.update((part.len() as u64).to_be_bytes());
@@ -365,6 +365,56 @@ async fn deliver(
     Ok(delivery)
 }
 
+pub(crate) struct WorkerPrincipal<'a> {
+    pub user_id: &'a str,
+    pub login_id: &'a str,
+}
+
+/// A worker continuation retains the original delegated authority. Session access,
+/// membership, rollout, and billing admission are checked again at delivery.
+pub(crate) async fn deliver_worker_message(
+    state: &AppState,
+    team: &str,
+    session: &str,
+    principal: WorkerPrincipal<'_>,
+    exchange_id: &str,
+    key: &str,
+    text: &str,
+) -> Result<Option<String>> {
+    let login = state.store.delegated_login(principal.login_id).await?;
+    if login.user.id != principal.user_id {
+        return Err(ApiError::forbidden());
+    }
+    require_rollout(rollout_for_member(&login, state, team, TeamAction::UseSuperAgent).await?)?;
+    require_active_session(state, team, session).await?;
+    let message = Message::Text(text.to_owned());
+    let admitted = period(state, team).await?.admitted;
+    let saved = state
+        .store
+        .cloud_message_request(
+            team,
+            key,
+            &message.fingerprint("worker-message", session),
+            session,
+            admitted,
+        )
+        .await?;
+    if let Some(delivery) = saved {
+        return Ok(Some(delivery));
+    }
+    dispatch_message_with_origin(
+        state,
+        runtime(state)?,
+        team,
+        session,
+        &login,
+        key,
+        &message,
+        Some(exchange_id),
+    )
+    .await
+}
+
 async fn dispatch_message(
     state: &AppState,
     eve: &EveClient,
@@ -374,14 +424,40 @@ async fn dispatch_message(
     key: &str,
     message: &Message,
 ) -> Result<String> {
+    dispatch_message_with_origin(state, eve, team, session, actor, key, message, None)
+        .await?
+        .ok_or_else(ApiError::internal)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn dispatch_message_with_origin(
+    state: &AppState,
+    eve: &EveClient,
+    team: &str,
+    session: &str,
+    actor: &AuthSession,
+    key: &str,
+    message: &Message,
+    exchange: Option<&str>,
+) -> Result<Option<String>> {
     let guard = state.store.lock_cloud_session(team, session).await?;
     if let Some(delivery) = guard.message_receipt(key).await? {
-        return Ok(delivery);
+        return Ok(Some(delivery));
+    }
+    if let Some(id) = exchange
+        && guard.exchange_superseded(id).await?
+    {
+        return Ok(None);
     }
     guard.require_active()?;
     let sender = json!({"id": actor.user.id, "name": actor.user.name});
     let response = client::send(
         eve.post(&["eve", "v1", "session", session])?
+            .header(
+                "x-deskfleet-message-origin",
+                if exchange.is_some() { "worker" } else { "user" },
+            )
+            .header("x-deskfleet-user-request-hash", if exchange.is_none() { message.human_text_hash() } else { String::new() })
             .header(SENDER_HEADER, URL_SAFE_NO_PAD.encode(sender.to_string()))
             .header("x-deskfleet-team-id", team)
             .header("x-deskfleet-login-id", &actor.id)
@@ -396,7 +472,7 @@ async fn dispatch_message(
     if sent.delivery_id.is_empty() {
         return Err(client::unavailable());
     }
-    Ok(guard.finish_delivery(key, &sent.delivery_id).await?)
+    Ok(Some(guard.finish_delivery(key, &sent.delivery_id).await?))
 }
 
 async fn cancel_turn(

@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto"
+import { waitingAssignment } from "./results.ts"
 import { delegationOperationId, dispatchAssignment, type DelegationSource } from "./delegation.ts"
 import { z } from "zod"
 import type { AgentActor, AgentReceipt, AgentSnapshot } from "@deskfleet/protocol/agent"
@@ -208,6 +210,29 @@ export async function dispatchMcp(
   }
   const machineOrSuperScope = scope.workspaceId === undefined || scope.superAgent === true
   const crossWorkspace = machineOrSuperScope || Boolean(await allowLocalCrossWorkspace?.())
+  if (method === "remoteMcp/teamObjective") {
+    if (!scope.superAgent || !remote || !actor.userId || !actor.deviceId) throw new Error("A Team coordinator is required")
+    const { trustedUserRequestHash: _untrusted, ...args } = params
+    if (args.action === "create" || args.action === "revise") {
+      const turn = source.turns.findLast(t => t.state === "running" || t.state === "starting")
+      const text = args.userRequest
+      const matching = turn && typeof text === "string" && source.inputs.some(i =>
+        (i.turnId === turn.id || i.id === turn.initialInputId) && i.author.kind === "user" && !i.author.via &&
+        i.author.userId === actor.userId && !i.content.some(b => b._meta?.["deskfleet/followUpOrigin"]) &&
+        i.content.filter(b => b.type === "text").map(b => b.text).join("\n") === text)
+      if (!matching) throw new Error("The objective must quote its originating human input exactly")
+      args.trustedUserRequestHash = createHash("sha256").update(text).digest("hex")
+    }
+    return remote({ sessionId: scope.sessionId, userId: actor.userId, deviceId: actor.deviceId, operation: "teamObjective", arguments: args })
+  }
+  if (method === "remoteMcp/sessionAsk" || method === "remoteMcp/sessionReply" || method === "remoteMcp/sessionWaits") {
+    if (!remote || actor.kind !== "user" || !actor.userId || !actor.deviceId) throw new Error("A verified Team delegation is required")
+    const { machineId, waitContext: _untrustedContext, ...args } = params
+    if (method === "remoteMcp/sessionAsk") args.waitContext = await waitingAssignment(operations.agents.journal, scope.sessionId, actor.userId)
+    const operation = method === "remoteMcp/sessionAsk" ? "sessionAsk" : method === "remoteMcp/sessionReply" ? "sessionReply" : "sessionWaits"
+    return remote({ userId: actor.userId, deviceId: actor.deviceId, sessionId: scope.sessionId, operation,
+      ...(typeof machineId === "string" ? { machineId } : {}), arguments: args })
+  }
   if (method.startsWith("remoteMcp/")) {
     const operation = method.slice("remoteMcp/".length)
     if (!["machines", "machine", "providerConfiguration", "sessions", "session", "history", "sessionCreate", "sessionSend", "workspaceCreate", "mcpServers", "mcpTools", "mcpCall", "files", "fileUpload", "fileDownload"].includes(operation)) throw new Error("Unsupported remote MCP operation")
@@ -220,10 +245,10 @@ export async function dispatchMcp(
     if (operation === "sessionCreate") {
       const parsed = validateSessionCreate(args)
       const effectiveYolo = resolveChildYolo(parsed.yolo, source.session.yolo)
-      const { yolo: _requestedYolo, ...rest } = args
+      const { yolo: _requestedYolo, ...rest } = parsed
       remoteArgs = effectiveYolo ? { ...rest, yolo: true } : rest
     }
-    if (operation === "sessionSend") validateSessionSend(args)
+    if (operation === "sessionSend") remoteArgs = validateSessionSend(args)
     if (operation === "workspaceCreate") validateWorkspaceCreate(args)
     const { userId, deviceId } = actor
     const callRemote = (remoteOperation: RemoteMcpOperation, callArgs: Record<string, unknown>) =>
@@ -277,7 +302,7 @@ export async function dispatchMcp(
       : params
     const parsed = validateSessionCreate(candidate)
     const effectiveYolo = resolveChildYolo(parsed.yolo, source.session.yolo)
-    const { yolo: _requestedYolo, ...rest } = candidate
+    const { yolo: _requestedYolo, ...rest } = parsed
     const normalized = effectiveYolo ? { ...rest, yolo: true } : rest
     if (crossWorkspace && parsed.workspaceId !== undefined) {
       const catalog = await operations.catalog.native.snapshot()

@@ -1,0 +1,164 @@
+import { z } from "zod"
+import type { AgentCommand, AgentEvent, AgentInput, AgentSnapshot, AgentTurn } from "@deskfleet/protocol/agent"
+import type { RemoteMcpRequest } from "@deskfleet/protocol/generated/central-control"
+import { inspectTurnOwnership, readTurnAssistantOutput } from "../super-agent/follow-up-evidence.ts"
+import { delegationOperationId } from "./delegation.ts"
+import type { AgentJournal } from "../agent/store.ts"
+
+const delegation = z.object({
+  requestId: z.uuid(), submitOperationId: z.uuid(),
+  source: z.object({ sessionId: z.string().min(1), teamId: z.string().optional(), machineId: z.string().optional(), kind: z.literal("superAgent").optional() }),
+})
+const receiptMeta = z.object({ exchangeId: z.string() })
+const isTerminal = (turn: AgentTurn) => ["completed", "interrupted", "cancelled", "failed"].includes(turn.state)
+
+export async function trustedDelegation(journal: Pick<AgentJournal, "command">, input: AgentInput) {
+  if (input.author.kind !== "user" || !input.author.userId || !input.author.deviceId ||
+    (input.author.via !== "mcp" && input.author.via !== "super_agent_mcp")) return
+  const parsed = delegation.safeParse(input.content[0]?._meta?.["deskfleet/delegation"])
+  if (!parsed.success) return
+  const expected = delegationOperationId(parsed.data.source, input.author, parsed.data.requestId, "submit")
+  if (expected !== parsed.data.submitOperationId) return
+  const command = await journal.command(parsed.data.submitOperationId)
+  if (command?.method !== "_deskfleet/input/submit" || command.sessionId !== input.sessionId ||
+    command.id !== input.submissionCommandId || !command.isCanonical || command.actor.via !== input.author.via ||
+    command.actor.userId !== input.author.userId || command.actor.deviceId !== input.author.deviceId ||
+    command.operationId !== parsed.data.submitOperationId) return
+  return parsed.data
+}
+
+async function delegatedInput(journal: Pick<AgentJournal, "command">, snapshot: AgentSnapshot, input: AgentInput) {
+  const direct = await trustedDelegation(journal, input)
+  if (direct) return { input, meta: direct }
+  const follow = z.object({ continueInputId: z.string() }).safeParse(input.content[0]?._meta?.["deskfleet/sessionExchange"])
+  const marker = receiptMeta.safeParse(input.content[0]?._meta?.["deskfleet/sessionExchange"])
+  if (!follow.success || !marker.success || (input.author.via !== "mcp" && input.author.via !== "super_agent_mcp")) return
+  const receiptId = delegationOperationId({ sessionId: input.sessionId }, input.author, marker.data.exchangeId, "exchange")
+  const receipt = await journal.command(receiptId)
+  if (!receipt?.isCanonical || receipt.method !== "_deskfleet/input/submit" || receipt.id !== input.submissionCommandId ||
+    receipt.actor.via !== input.author.via || receipt.sessionId !== input.sessionId || receipt.actor.userId !== input.author.userId) return
+  const original = snapshot.inputs.find(candidate => candidate.id === follow.data.continueInputId && candidate.author.userId === input.author.userId)
+  if (!original) return
+  const meta = await trustedDelegation(journal, original)
+  if (meta) return { input: original, meta }
+}
+
+/** A registration confirms an actual completed turn for the original persisted
+ * input before an exchange can be satisfied, including when a peer answer
+ * continued that input in a later turn. */
+export async function verifyResult(journal: AgentJournal, snapshot: AgentSnapshot, actorId: string,
+  source: { sessionId: string; machineId?: string; teamId?: string }, local: boolean,
+  proof: { requestId: string; inputId: string; turnId: string }) {
+  const turn = snapshot.turns.find(candidate => candidate.id === proof.turnId && isTerminal(candidate))
+  if (!turn) return false
+  for (const input of snapshot.inputs) {
+    if (input.turnId !== turn.id || input.author.userId !== actorId) continue
+    const origin = await delegatedInput(journal, snapshot, input)
+    if (origin?.input.id !== proof.inputId || origin.meta.requestId !== proof.requestId) continue
+    const address = origin.meta.source
+    if (address.sessionId === source.sessionId && (local && !address.teamId || address.teamId === source.teamId && address.machineId === source.machineId)) return true
+  }
+  return false
+}
+
+export async function waitingAssignment(journal: AgentJournal, sessionId: string, userId: string) {
+  const snapshot = await journal.read(sessionId)
+  const turn = snapshot.turns.find(t => !isTerminal(t))
+  const input = snapshot.inputs.find(i => i.id === turn?.initialInputId && i.author.userId === userId)
+  if (!turn || !input) return
+  const delegate = await delegatedInput(journal, snapshot, input)
+  return { inputId: delegate?.input.id ?? input.id, turnId: turn.id }
+}
+
+/** The registration's journal is the durable outbox. A completion can precede the
+ * remote create receipt. Recovery finds the same input and retries its stable reply. */
+export class SessionResultDelivery {
+  readonly #journal: AgentJournal
+  readonly #remote: (request: RemoteMcpRequest) => Promise<unknown>
+  readonly #dirty = new Set<string>()
+  readonly #retry = new Set<string>()
+  readonly #unsubscribe: () => void
+  #running?: Promise<void>
+  #timer?: ReturnType<typeof setTimeout>
+  #closed = false
+
+  constructor(journal: AgentJournal, remote: (request: RemoteMcpRequest) => Promise<unknown>) {
+    this.#journal = journal
+    this.#remote = remote
+    this.#unsubscribe = journal.onEvent(event => this.#event(event))
+  }
+  async recover(): Promise<void> {
+    for (const session of await this.#journal.list()) if (session.lastCompletedSeq) this.#dirty.add(session.id)
+    this.#start()
+  }
+  #event(event: AgentEvent) {
+    if (event.kind !== "turn" || !isTerminal(event.payload as AgentTurn)) return
+    this.#dirty.add(event.sessionId)
+    this.#start()
+  }
+  #start() {
+    if (this.#closed || this.#running) return
+    this.#running = this.#drain().finally(() => {
+      this.#running = undefined
+      if (this.#dirty.size) this.#start()
+      if (!this.#closed && this.#retry.size && !this.#timer) {
+        this.#timer = setTimeout(() => {
+          this.#timer = undefined
+          for (const id of this.#retry) this.#dirty.add(id)
+          this.#retry.clear()
+          this.#start()
+        }, 30_000)
+        this.#timer.unref()
+      }
+    })
+  }
+  async #drain() {
+    while (!this.#closed && this.#dirty.size) {
+      const id = this.#dirty.values().next().value!
+      this.#dirty.delete(id)
+      let snapshot: AgentSnapshot
+      try { snapshot = await this.#journal.read(id) } catch { continue }
+      for (const input of snapshot.inputs) {
+        if (this.#closed) return
+        try { await this.#report(snapshot, input) } catch { this.#retry.add(id) }
+      }
+    }
+  }
+  async #report(snapshot: AgentSnapshot, input: AgentInput) {
+    if (!input.turnId) return
+    const turn = snapshot.turns.find(item => item.id === input.turnId)
+    if (!turn || !isTerminal(turn)) return
+    const original = await delegatedInput(this.#journal, snapshot, input)
+    if (!original) return
+    const meta = original.meta
+    const actor = input.author
+    const receiptId = delegationOperationId(meta.source, actor, meta.requestId, `result:${input.id}:${turn.id}`)
+    if ((await this.#journal.command(receiptId))?.status === "completed") return
+    const output = inspectTurnOwnership(snapshot, turn.id, actor.userId!).readable
+      ? await readTurnAssistantOutput(this.#journal, snapshot, turn.id) : undefined
+    const fallback = `Worker turn ${turn.state}. Inspect Session ${input.sessionId}, turn ${turn.id} for the recorded evidence.`
+    const finalText = output?.complete && output.outputSource &&
+      ["final_answer", "untagged_tail", "untagged"].includes(output.outputSource) ? output.text : ""
+    const turnState = turn.state === "completed" && !finalText ? "unverified" : turn.state
+    const result = finalText || (output && turn.error) || fallback
+    const remoteReceipt = await this.#remote({
+      sessionId: input.sessionId, userId: actor.userId!, deviceId: actor.deviceId!, operation: "sessionResult",
+      arguments: {
+        owner: meta.source, requestId: meta.requestId, inputId: original.input.id,
+        completedInputId: input.id, turnId: turn.id, turnState, result,
+      },
+    })
+    const command: AgentCommand = {
+      id: await this.#journal.id(), operationId: receiptId, method: "_deskfleet/mcp/result", sessionId: input.sessionId, actor,
+      params: { requestId: meta.requestId, inputId: input.id, turnId: turn.id }, isCanonical: true, status: "completed",
+      receivedAt: new Date().toISOString(), completedAt: new Date().toISOString(), result: remoteReceipt,
+    }
+    await this.#journal.saveCommand(command)
+  }
+  close(): Promise<void> | undefined {
+    this.#closed = true
+    this.#unsubscribe()
+    clearTimeout(this.#timer)
+    return this.#running
+  }
+}

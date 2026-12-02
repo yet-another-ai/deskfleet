@@ -1,0 +1,65 @@
+import { verifyResult } from "./results.ts"
+import { z } from "zod"
+import type { AgentActor, AgentCommand, AgentInput, AgentSnapshot } from "@deskfleet/protocol/agent"
+import type { AgentSessions } from "../agent/sessions.ts"
+import type { AgentJournal } from "../agent/store.ts"
+import { delegationOperationId, isCurrentMcpAssignment, type DelegationSource } from "./delegation.ts"
+
+const delivery = z.strictObject({
+  sessionId: z.string().min(1), exchangeId: z.string().min(1), text: z.string().min(1).nullable(),
+  proof: z.object({ requestId: z.uuid(), inputId: z.string(), turnId: z.string() }).nullish(),
+  assignmentRequestId: z.uuid().nullish(),
+  returning: z.boolean(),
+  continueInputId: z.string().nullish(),
+})
+const marker = "deskfleet/sessionExchange"
+const receiptMarker = z.object({ exchangeId: z.string(), assignmentRequestId: z.uuid().nullish() })
+
+export function hasEndedExecution(snapshot: AgentSnapshot): boolean {
+  const run = snapshot.runs.reduce<AgentSnapshot["runs"][number] | undefined>((latest, current) =>
+    !latest || current.generation > latest.generation ? current : latest, undefined)
+  return snapshot.session.archiveState !== "active" || snapshot.session.lifecycle !== "ready" ||
+    (!!run && ["stopping", "stopped", "interrupted", "failed"].includes(run.state))
+}
+
+export async function shouldHoldSessionExchange(journal: AgentJournal, snapshot: AgentSnapshot, command: AgentCommand): Promise<boolean> {
+  if (command.actor.via !== "mcp" && command.actor.via !== "super_agent_mcp") return false
+  const first = (command.params.content as AgentInput["content"] | undefined)?.[0]
+  const data = receiptMarker.safeParse(first?._meta?.[marker])
+  if (!data.success) return false
+  return hasEndedExecution(snapshot) || (!!data.data.assignmentRequestId &&
+    !await isCurrentMcpAssignment(journal, snapshot.session.id, command.actor, data.data.assignmentRequestId))
+}
+
+export async function deliverSessionExchange(agents: AgentSessions, from: DelegationSource, local: boolean,
+  allowCrossWorkspace: boolean, raw: unknown, actor: AgentActor): Promise<unknown> {
+  const message = delivery.parse(raw)
+  const snapshot = await agents.journal.read(message.sessionId)
+  if (local) {
+    const source = await agents.journal.session(from.sessionId)
+    // Revalidate the original direction of delegation, even on the return leg.
+    // A workspace worker can answer a machine-scoped coordinator that asked it.
+    const owner = message.returning ? snapshot.session : source
+    const recipient = message.returning ? source : snapshot.session
+    const broad = !owner.workspaceId || owner.superAgent || allowCrossWorkspace
+    const visible = broad ? owner.id === recipient.id || !!recipient.workspaceId : owner.workspaceId === recipient.workspaceId
+    if (!visible) throw new Error("Session is outside this collaboration scope")
+  }
+  if (message.proof && !await verifyResult(agents.journal, snapshot, actor.userId!, from, local, message.proof)) {
+    throw new Error("This result does not match a completed delegated input in this Session")
+  }
+  if (message.text === null) return { authorized: true }
+  if (hasEndedExecution(snapshot)) return { retained: true }
+  const sender: AgentActor = { ...actor, via: from.kind === "superAgent" ? "super_agent_mcp" : "mcp" }
+  const operationId = delegationOperationId({ sessionId: message.sessionId }, sender, message.exchangeId, "exchange")
+  const metadata = {
+    exchangeId: message.exchangeId,
+    ...(message.assignmentRequestId ? { assignmentRequestId: message.assignmentRequestId } : {}),
+    ...(message.continueInputId ? { continueInputId: message.continueInputId } : {}),
+  }
+  const result = await agents.handle("_deskfleet/input/submit", {
+    sessionId: message.sessionId, operationId, delivery: "backlog",
+    content: [{ type: "text", text: message.text, _meta: { [marker]: metadata } }],
+  }, sender) as { inputId?: string }
+  return result.inputId ? result : { retained: true }
+}

@@ -18,6 +18,7 @@ pub mod push;
 mod realtime;
 pub mod schema;
 mod search;
+pub mod session_exchanges;
 pub mod signaling_limits;
 mod site;
 mod site_usage;
@@ -200,3 +201,5 @@ mod tests {
         }
     }
 }
+
+pub mod team_objective;

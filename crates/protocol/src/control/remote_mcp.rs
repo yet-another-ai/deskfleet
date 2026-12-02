@@ -6,6 +6,11 @@ use ts_rs::TS;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum RemoteMcpOperation {
+    TeamObjective,
+    SessionAsk,
+    SessionReply,
+    SessionWaits,
+    SessionResult,
     Machines,
     Machine,
     ProviderConfiguration,

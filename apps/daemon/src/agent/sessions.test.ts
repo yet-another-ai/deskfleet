@@ -2014,3 +2014,61 @@ test("the DeskFleet skill reaches a Worker through ACP and preserves its raw jou
   assert.match(await run("stop adhd mode"), /default reply style/u)
   assert.equal(await run("普通回答"), "普通回答")
 })
+
+test("addressed replies queue at the turn boundary without resolving human decisions or waking a stopped Session", async t => {
+  const { deliverSessionExchange } = await import("../mcp/exchanges.ts")
+  const f = await setup(t)
+  const actor = { ...f.actor, deviceId: "browser" }
+  const source = { teamId: "team", machineId: "other", sessionId: "worker" }
+  await f.submit("hold", actor).result
+  await until(f.read, () => f.provider.prompts.length === 1)
+  const permission = f.provider.askPermission()
+  const choice = f.provider.askQuestion()
+  await until(f.read, state => state.permissions.length === 1 && state.elicitations.length === 1)
+  const answer = (id: string) => deliverSessionExchange(f.service, source, false, false,
+    {sessionId:f.sessionId,exchangeId:id,returning:true,text:`answer to ${id}`}, actor)
+  await answer("second")
+  await answer("first")
+  await answer("second")
+  const busy = await f.read()
+  assert.deepEqual(busy.inputs.filter(i => i.state === "pending").map(i => i.content[0]?.type === "text" ? i.content[0].text : ""), ["answer to second", "answer to first"])
+  assert.equal(busy.permissions[0]?.state, "pending")
+  assert.equal(busy.elicitations[0]?.state, "pending")
+  await f.service.handle("_deskfleet/session/stop", {sessionId:f.sessionId,operationId:randomUUID()}, actor)
+  await Promise.all([permission,choice])
+  assert.deepEqual(await answer("late"), {retained:true})
+  assert.equal((await f.read()).inputs.length, 3)
+  assert.equal(f.provider.prompts.length, 1)
+})
+
+test("delegated terminal output reaches its bound owner after reconnect and retries one result from the journal", async t => {
+  const { sendMcpSession } = await import("../mcp/dispatch.ts")
+  const { SessionResultDelivery, verifyResult } = await import("../mcp/results.ts")
+  const f = await setup(t)
+  const source = {teamId:"team",sessionId:"hosted-owner",kind:"superAgent" as const}
+  const actor = {...f.actor,deviceId:"browser"}
+  const id = randomUUID()
+  const receipt = await sendMcpSession(f.service,{sessionId:f.sessionId,requestId:id,prompt:"verify"},actor,source) as AgentReceipt
+  await until(f.read, () => f.provider.prompts.length === 1)
+  f.provider.finish()
+  const done = await until(f.read, state => state.turns.some(turn => turn.state === "completed"))
+  const proof = {requestId:id,inputId:receipt.inputId!,turnId:done.turns[0]!.id}
+  assert.ok(await verifyResult(f.service.journal,done,actor.userId!,source,false,proof))
+  assert.equal(await verifyResult(f.service.journal,done,actor.userId!,source,false,{...proof,turnId:"foreign"}),false)
+  assert.equal(await verifyResult(f.service.journal,done,actor.userId!,{...source,sessionId:"other"},false,proof),false)
+  const results: Record<string,unknown>[] = []
+  const outbox = new SessionResultDelivery(f.service.journal,async request => {
+    results.push(request.arguments)
+    return {exchangeId:"receipt"}
+  })
+  try {
+    await outbox.recover()
+    await until(() => f.service.journal.commands(f.sessionId),commands => commands.some(c=>c.method==="_deskfleet/mcp/result" && c.status==="completed"))
+    await outbox.recover()
+    assert.equal(results.length,1)
+    assert.equal(results[0]?.requestId,id)
+    assert.deepEqual(results[0]?.owner,source)
+    assert.equal(results[0]?.turnState,"completed")
+    assert.match(String(results[0]?.result),/working/u)
+  } finally {await outbox.close()}
+})
