@@ -32,7 +32,7 @@ async fn dispatch_session() {
         .unwrap();
     let login = state.store.new_session(&user.id).await.unwrap();
     let auth = format!("Bearer {}", login["token"].as_str().unwrap());
-    let (machine, _) = state
+    let (machine, credential) = state
         .store
         .enroll(
             &user.id,
@@ -60,7 +60,7 @@ async fn dispatch_session() {
         .await
         .unwrap();
     let address = std::env::var("DESKFLEET_TEST_API_ADDRESS").unwrap();
-    let machine_id = web::Data::new(machine.machine_id);
+    let machine_id = web::Data::new(machine.machine_id.clone());
     let state = web::Data::new(state);
     let server_state = state.clone();
     let server = HttpServer::new(move || {
@@ -182,6 +182,57 @@ async fn dispatch_session() {
         .await;
     let stream = wait_for_reply(&client, &stream_url, &member_auth, model::CONTINUED).await;
     assert_sender(&stream, &follow_up["deliveryId"], &member.id);
+    // A journal completion after both human turns wakes the original hosted
+    // conversation without an open client. The machine confirms its own input.
+    let device = state
+        .store
+        .delegated_login(login["sessionId"].as_str().unwrap())
+        .await
+        .unwrap()
+        .device_id;
+    let hub = state.hub.clone();
+    let proof_registration = machine.id.clone();
+    let worker = tokio::spawn(async move {
+        while let Some(ControlMessage::Request {
+            id, method, params, ..
+        }) = inbox.recv().await
+        {
+            assert_eq!(method, "remoteMcp");
+            assert_eq!(params["operation"], "sessionExchangeDelivery");
+            assert_eq!(params["arguments"]["sessionId"], "accepted-fixture-session");
+            hub.response(
+                &proof_registration,
+                "fixture",
+                &id,
+                Ok(json!({"authorized":true})),
+            )
+            .await;
+        }
+    });
+    let result = json!({
+        "sessionId":"accepted-fixture-session","userId":user.id,"deviceId":device,
+        "operation":"sessionResult","arguments":{
+            "requestId":model::DISPATCH_ID, "owner":{"teamId":team.id,"sessionId":id},
+            "inputId":"101","turnId":"202","turnState":"completed","result":model::WORKER_FINDING
+        }
+    });
+    for _ in 0..2 {
+        client
+            .post(format!("http://{address}/api/daemon/mcp"))
+            .bearer_auth(&credential)
+            .json(&result)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    }
+    let resumed = wait_for_reply(&client, &stream_url, &auth, model::WORKER_DELIVERED).await;
+    assert_eq!(
+        admitted_deliveries(&resumed),
+        admitted_deliveries(&stream) + 1
+    );
+    worker.abort();
     handle.stop(false).await;
     drop(state);
     database.close().await;
@@ -213,6 +264,21 @@ async fn wait_for_reply(
     })
     .await
     .expect("the machine receipt must return to the model")
+}
+
+fn admitted_deliveries(stream: &str) -> usize {
+    stream
+        .lines()
+        .map(|line| {
+            let entry: Value = serde_json::from_str(line).unwrap();
+            entry["facts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|fact| fact["type"] == "delivery.admitted")
+                .count()
+        })
+        .sum()
 }
 
 fn assert_sender(stream: &str, delivery_id: &Value, user_id: &str) {
