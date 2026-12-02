@@ -50,6 +50,8 @@ export interface DesktopStart {
   sessionId: string
   displayId: number
   control?: boolean
+  /** Keep the negotiated codec when automatic network policy would replace it. */
+  forceCodec?: boolean
   /** Initial delivery on the negotiated audio track, applied before capture starts. */
   audio?: boolean
   fps?: number
@@ -60,13 +62,13 @@ export interface DesktopStart {
   maxHeight?: number
 }
 
-/** Omitted by older daemons. Only `"encoder"` may open another peer. */
-export type DesktopErrorReason = "encoder" | "accessibility"
+/** Native viewers can retry PyroWave after a low-bandwidth downgrade. */
+export type DesktopErrorReason = "encoder" | "lowBandwidth" | "accessibility"
 
 const ACCESSIBILITY_PERMISSION_FAILURE = "desktop control needs Accessibility permission on the remote Mac"
 
 export function isDesktopErrorReason(reason: unknown): reason is DesktopErrorReason {
-  return reason === "encoder" || reason === "accessibility"
+  return reason === "encoder" || reason === "lowBandwidth" || reason === "accessibility"
 }
 
 /** Classify desktop failures at the native boundary and preserve a reason already carried by transport errors. */
@@ -87,6 +89,13 @@ export type DesktopEvent =
 
 export function desktopErrorEvent(sessionId: string, error: string, reason?: string | null): Extract<DesktopEvent, { kind: "error" }> {
   return { sessionId, kind: "error", error, ...(isDesktopErrorReason(reason) ? { reason } : {}) }
+}
+
+/** Native startup can fail before the daemon forwards the matching peer event. */
+export function desktopStartupFailure(error: unknown, failure?: { message: string; reason?: string | null } | null): unknown {
+  return failure && isDesktopErrorReason(failure.reason)
+    ? Object.assign(new Error(failure.message), { reason: failure.reason })
+    : error
 }
 
 export function encoderFailure(message: string): Error & { reason: DesktopErrorReason } {

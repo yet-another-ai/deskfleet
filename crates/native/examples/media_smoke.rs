@@ -78,7 +78,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "h264" => VideoCodec::H264,
         "h265" => VideoCodec::H265,
         "av1" => VideoCodec::Av1,
-        _ => return Err("DESKFLEET_SMOKE_CODEC must be h264, h265 or av1".into()),
+        "pyrowave" => VideoCodec::PyroWave,
+        _ => return Err("DESKFLEET_SMOKE_CODEC must be h264, h265, av1 or pyrowave".into()),
     };
     if capture && hardware {
         return Err("select either capture or hardware smoke".into());
@@ -102,14 +103,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     });
-    // Every sample is a complete SPS/PPS/IDR access unit, so repeating it is valid.
-    let frame = Bytes::from_static(match codec {
-        VideoCodec::H264 => include_bytes!("fixtures/red-64x64.h264"),
-        VideoCodec::H265 => include_bytes!("fixtures/red-64x64.h265"),
-        VideoCodec::Av1 => include_bytes!("fixtures/red-64x64.av1"),
-        VideoCodec::PyroWave => &[],
+    // Each fixture is independently decodable, so every tick can repeat it.
+    let frame = match codec {
+        VideoCodec::H264 => Bytes::from_static(include_bytes!("fixtures/red-64x64.h264")),
+        VideoCodec::H265 => Bytes::from_static(include_bytes!("fixtures/red-64x64.h265")),
+        VideoCodec::Av1 => Bytes::from_static(include_bytes!("fixtures/red-64x64.av1")),
+        VideoCodec::PyroWave if !capture && !hardware => pyrowave_fixture()?,
+        VideoCodec::PyroWave => Bytes::new(),
+    };
+    let period = Duration::from_millis(if codec == VideoCodec::PyroWave && !audio {
+        33
+    } else {
+        100
     });
-    let mut ticks = tokio::time::interval(Duration::from_millis(100));
+    let mut ticks = tokio::time::interval(period);
     let mut connected = false;
     let mut desktop = None;
     let mut starting = None;
@@ -199,7 +206,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     peer.write_video(packet.data.into(), packet.duration).await?;
                 },
                 _ = ticks.tick(), if connected && !capture && !hardware => {
-                    peer.write_video(frame.clone(), Duration::from_millis(100)).await?;
+                    peer.write_video(frame.clone(), period).await?;
                     // One valid 20 ms Opus silence packet, repeated five times per tick.
                     if audio {
                         for _ in 0..5 {
@@ -228,6 +235,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let preview = std::env::var("DESKFLEET_SMOKE_PREVIEW").is_ok_and(|value| value == "1");
                     DesktopStream::start(peer, DesktopConfig {
                         display_id: display.id,
+                        force_codec: false,
                         fps: if preview { 1.0 } else { 30.0 },
                         bitrate_bps: if preview { 150_000 } else { 8_000_000 },
                         max_bitrate_bps: 0,
@@ -270,6 +278,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     access_closed?;
     closed?;
     Ok(())
+}
+
+fn pyrowave_fixture() -> Result<Bytes, pyrowave::PyroWaveError> {
+    use pyrowave::{ChromaSubsampling, Device, EncoderConfig, PyroWaveEncoder};
+    use rand::{Rng, SeedableRng, rngs::StdRng};
+
+    let (width, height) = (1920, 1080);
+    let mut pixels = vec![0; (width * height * 4) as usize];
+    StdRng::seed_from_u64(42).fill_bytes(&mut pixels);
+    let mut encoder = PyroWaveEncoder::new(
+        &Device::default_device()?,
+        EncoderConfig {
+            width,
+            height,
+            chroma: ChromaSubsampling::Yuv420,
+        },
+    )?;
+    // Exercise the packet burst of a full desktop frame at the production
+    // starting bitrate, independent of how fast the test host encodes.
+    let budget = deskfleet_native::rtc::PYROWAVE_INITIAL_BITRATE_BPS as usize / 8 / 60;
+    let frame = encoder.encode_bgra(&pixels, width as usize * 4, budget, 1180)?;
+    let mut packed = Vec::new();
+    frame.pack_into(&mut packed);
+    Ok(packed.into())
 }
 
 async fn authorize_linux_capture() -> Result<(), MediaError> {

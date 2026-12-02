@@ -48,6 +48,11 @@ export interface CreationDefaultsExplicit {
   reasoningEffort?: string
   mode?: string
   yolo?: boolean
+  /**
+   * When true, skip applying a default permission mode so AgentRuntime can
+   * clamp via selectReadOnlyMode from the provider's live catalog.
+   */
+  readOnly?: boolean
 }
 
 export interface ResolvedCreationDefaults {
@@ -509,9 +514,10 @@ export async function resolveCreationDefaults(
   }
 
   // Apply default permission mode only when provider matches and mode is live-verified.
+  // Read-only investigations leave mode unset so AgentRuntime.selectReadOnlyMode can clamp.
   let permissionModeApplied = false
   let permissionModeFailed = Boolean(invalidReasons.permissionMode)
-  if (defaults.permissionMode) {
+  if (defaults.permissionMode && explicit.readOnly !== true) {
     if (!providerSet.has(defaults.permissionMode.provider)) {
       permissionModeFailed = true
     } else if (explicit.mode === undefined) {
@@ -541,6 +547,7 @@ export async function resolveCreationDefaults(
   } else if (defaults.toolApproval === "auto") {
     const permissionConstraintSatisfied = !defaults.permissionMode
       || explicit.mode !== undefined
+      || explicit.readOnly === true
       || (permissionModeApplied && !permissionModeFailed)
     yolo = !invalidReasons.toolApproval && !executorStale && !permissionModeFailed && permissionConstraintSatisfied
   } else {

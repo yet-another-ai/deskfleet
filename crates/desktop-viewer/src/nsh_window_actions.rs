@@ -36,7 +36,8 @@ impl Viewer {
             }
             ToolbarAction::Reconnect
             | ToolbarAction::Disconnect
-            | ToolbarAction::SelectDisplay(_) => {
+            | ToolbarAction::SelectDisplay(_)
+            | ToolbarAction::SelectCodec(_) => {
                 self.toolbar_state.panel = None;
             }
             ToolbarAction::FocusHandle => self.handle_focused = true,

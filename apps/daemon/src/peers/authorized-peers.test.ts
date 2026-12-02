@@ -11,7 +11,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { encodeFileFrame, FileFrameDecoder } from "@deskfleet/protocol/files-wire"
-import { encoderFailure, isEncoderFailure } from "@deskfleet/protocol/control"
+import { desktopErrorReason, encoderFailure } from "@deskfleet/protocol/control"
 
 const sdp = "v=0\r\na=fingerprint:sha-256 AA:BB:CC\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=mid:0\r\na=ice-ufrag:test\r\n"
 const identity = { originId: "origin", machineId: "1" }
@@ -319,19 +319,19 @@ for (const phase of ["before native startup", "during input readiness"] as const
   })
 }
 
-for (const primaryEncoder of [true, false]) {
-  test(`desktop startup keeps ${primaryEncoder ? "encoder" : "generic"} classification when cleanup also fails`, async context => {
+for (const reason of ["encoder", "lowBandwidth", undefined] as const) {
+  test(`desktop startup keeps ${reason ?? "generic"} classification when cleanup also fails`, async context => {
     const cleanup = encoderFailure("encoder worker terminated during cleanup")
     const f = fixture(undefined, cleanup)
     context.mock.method(console, "error", () => {})
     context.after(() => f.peers.closeAll())
-    const startup = new Error(primaryEncoder ? "video encoder failed during startup" : "screen capture permission denied")
+    const startup = new Error(reason ? "native stream failed during startup" : "screen capture permission denied")
     f.native.startDesktop = async () => { throw startup }
-    f.native.takeMediaFailure = () => primaryEncoder ? { message: startup.message, reason: "encoder" } : null
+    f.native.takeMediaFailure = () => reason ? { message: startup.message, reason } : null
     await f.peers.offer({ peerId: "peer", sdp, authorization: { ...grant(), purpose: "desktop", actions: ["desktop:stream", "desktop:control"] }, iceServers: [] })
     await assert.rejects(f.peers.start("peer", { displayId: 7, control: true }), error => {
       assert.ok(error instanceof AggregateError)
-      assert.equal(isEncoderFailure(error), primaryEncoder)
+      assert.equal(desktopErrorReason(error), reason)
       assert.ok(error.cause instanceof Error)
       assert.equal(error.cause.message, startup.message)
       assert.equal(error.errors[0], error.cause)

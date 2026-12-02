@@ -24,8 +24,7 @@ pub enum VideoCodec {
 /// Classification of the active WebRTC ICE transport path for LAN eligibility.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LanPathStatus {
-    /// True only when the nominated/active candidate pair is direct `host` ↔ `host`
-    /// between private/link-local/loopback addresses with LAN-grade RTT.
+    /// The selected pair connects verified host endpoints over a qualifying LAN path.
     pub is_direct_lan: bool,
     pub local_address: Option<String>,
     pub remote_address: Option<String>,
@@ -85,8 +84,7 @@ pub enum PeerEvent {
         is_string: bool,
     },
     KeyframeRequested,
-    /// `reason` is `Some("encoder")` when the viewer may open a new peer for the next codec.
-    /// Older consumers ignore `reason` and treat the failure as terminal.
+    /// A media fallback reason lets the viewer renegotiate the video codec.
     Error {
         message: String,
         reason: Option<String>,

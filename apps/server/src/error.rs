@@ -13,6 +13,10 @@ pub struct ApiError {
     pub message: String,
     pub reason: Option<String>,
 }
+pub(crate) fn is_desktop_error_reason(reason: &str) -> bool {
+    matches!(reason, "encoder" | "lowBandwidth" | "accessibility")
+}
+
 pub type Result<T> = std::result::Result<T, ApiError>;
 impl ApiError {
     pub fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
@@ -72,7 +76,7 @@ impl ResponseError for ApiError {
     }
     fn error_response(&self) -> HttpResponse {
         let mut body = json!({"error": {"code": self.code, "message": self.message}});
-        if matches!(self.reason.as_deref(), Some("encoder" | "accessibility")) {
+        if self.reason.as_deref().is_some_and(is_desktop_error_reason) {
             body["error"]["reason"] = json!(self.reason);
         }
         HttpResponse::build(self.status).json(body)

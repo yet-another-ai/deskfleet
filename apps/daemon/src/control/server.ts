@@ -10,7 +10,7 @@ import type { NativePeer, PeerConfig } from "@deskfleet/native"
 import { readSystemStatus } from "../machine/system-status.ts"
 import { desktopCapabilities, supportsDesktop } from "../desktop/capabilities.ts"
 import { daemonDiscoveryPath, readDaemonDiscovery } from "./discovery.ts"
-import { MAX_CONTROL_MESSAGE_BYTES, desktopErrorEvent, desktopErrorReason, desktopStartupCleanupFailure, encoderFailure, type ControlMessage, type ControlRequest, type DaemonDiscovery, type DesktopCapabilities, type DesktopEvent } from "@deskfleet/protocol/control"
+import { MAX_CONTROL_MESSAGE_BYTES, desktopErrorEvent, desktopErrorReason, desktopStartupCleanupFailure, desktopStartupFailure, type ControlMessage, type ControlRequest, type DaemonDiscovery, type DesktopCapabilities, type DesktopEvent } from "@deskfleet/protocol/control"
 import { parseControlRequest, readControlRequestId } from "./request.ts"
 import { endControlSocket } from "./socket.ts"
 import { TerminalChannel } from "../terminals/channel.ts"
@@ -378,7 +378,7 @@ class ControlConnection {
         await (await this.#session(request.params.sessionId)).addIceCandidate(request.params.candidate)
         return null
       case "start": {
-        const { sessionId, displayId, fps, bitrateBps, maxWidth, maxHeight, control, audio } = request.params
+        const { sessionId, displayId, fps, bitrateBps, maxWidth, maxHeight, control, audio, forceCodec } = request.params
         const owned = this.#sessions.get(sessionId)
         if (!owned) throw new Error("Unknown desktop session on this connection")
         if (owned.terminal || owned.agent) throw new Error("Data-only peers cannot start desktop capture")
@@ -393,6 +393,7 @@ class ControlConnection {
           // Set delivery before capture can produce its first audio packet.
           if (audio !== undefined) peer.setDesktopAudio(audio)
           await peer.startDesktop({ displayId, fps, bitrateBps,
+            ...(forceCodec === undefined ? {} : { forceCodec }),
             ...(maxWidth === undefined ? {} : { maxWidth, maxHeight }),
             ...(control === undefined ? {} : { control }) })
           assertLive()
@@ -400,8 +401,7 @@ class ControlConnection {
           assertLive()
           owned.desktopStart = "started"
         } catch (error) {
-          const failure = peer.takeMediaFailure?.()
-          const startupError = failure?.reason === "encoder" ? encoderFailure(failure.message) : error
+          const startupError = desktopStartupFailure(error, peer.takeMediaFailure?.())
           try { await this.#closeSession(sessionId) }
           catch (cleanup) {
             throw desktopStartupCleanupFailure(startupError, cleanup)

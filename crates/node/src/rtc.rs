@@ -77,7 +77,7 @@ pub struct PeerEvent {
     pub data: Option<Buffer>,
     pub is_string: Option<bool>,
     pub error: Option<String>,
-    /// `"encoder"` when the viewer may negotiate the next codec. Absent for every other failure.
+    /// A codec fallback reason when the viewer should replace the peer.
     pub reason: Option<String>,
 }
 

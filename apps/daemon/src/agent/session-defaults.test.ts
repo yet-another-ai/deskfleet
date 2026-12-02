@@ -204,6 +204,17 @@ test("resolveCreationDefaults applies defaults, honors explicit overrides, and p
       selection: { model: "gpt-5.4", mode: "auto" },
       yolo: false,
     })
+
+    // Read-only investigations keep model/effort/yolo defaults but leave mode unset
+    // so AgentRuntime.selectReadOnlyMode can clamp from the live catalog.
+    const readOnly = await resolveCreationDefaults(store.get(alice), {
+      provider: "codex",
+      readOnly: true,
+    }, deps, alice)
+    assert.deepEqual(readOnly, {
+      selection: { model: "o3", reasoningEffort: "high" },
+      yolo: true,
+    })
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

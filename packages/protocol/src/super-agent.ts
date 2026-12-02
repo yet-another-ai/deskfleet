@@ -225,6 +225,8 @@ export interface SuperTicket {
   scope: string
   latestAcceptance?: string
   summary: string
+  /** Explicit read-only investigation authority; strips inherited write modes and selects a read-only execution mode when available. */
+  readOnly?: boolean
   /** Only active work, interruptions and failures have a status. Results remain in the conversation. */
   status?: SuperTicketStatus
   /** Permanent 0..47 accent slot assigned once on ticket creation; absent on legacy records. */

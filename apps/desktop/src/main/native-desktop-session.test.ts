@@ -769,7 +769,68 @@ test("an incompatible display keeps the current stream and settings error surviv
   expect(f.failed).not.toHaveBeenCalled()
 })
 
-test("native viewer upgrades a standard codec and rearms the probe after a congestion cooldown", async () => {
+test("forcing PyroWave negotiates it directly, keeps it on reconnect and Auto restores probing", async () => {
+  const f = fixture({ viewerCodecs: ["av1", "h265", "pyrowave"] })
+  f.central.rpc.mockResolvedValue({ displays: [{ id: 7, width: 1920, height: 1080, codecs: ["h264", "h265", "pyrowave"] }], audio: false })
+  f.open()
+  await connect(f)
+  const starts = () => f.child.send.mock.calls.flatMap(([cmd]) => cmd.type === "start" ? [cmd] : [])
+  const state = () => f.child.send.mock.calls.flatMap(([cmd]) => cmd.type === "ui" ? [cmd.state] : []).at(-1)
+  expect(state()).toMatchObject({ codec: "h265", codecPreference: "auto", availableCodecs: ["h265", "pyrowave"] })
+  f.receive({ type: "selectCodec", codec: "av1" })
+  expect(state()).toMatchObject({ status: "connected", codecPreference: "auto", settingsError: expect.stringContaining("unavailable") })
+  expect(f.central.closePeer).not.toHaveBeenCalled()
+
+  f.receive({ type: "selectCodec", codec: "pyrowave" })
+  await connect(f, 2)
+  expect(starts().at(-1)).toMatchObject({ codec: "pyrowave", forceCodec: true })
+  expect(starts().at(-1)?.pyrowaveProbeDelayMs).toBeUndefined()
+  expect(f.central.offerPeer).toHaveBeenLastCalledWith("peer-2", "offer-2", { codec: "pyrowave", audio: false })
+  expect(f.central.startPeer).toHaveBeenLastCalledWith("peer-2", { displayId: 7, control: true, forceCodec: true })
+  f.receive({ type: "codecDowngrade", reason: "not_lan" })
+  f.receive({ type: "selectCodec", codec: "pyrowave" })
+  expect(state()).toMatchObject({ status: "connected", codec: "pyrowave", codecPreference: "pyrowave" })
+  expect(starts()).toHaveLength(2)
+  f.receive({ type: "reconnect" })
+  await connect(f, 3)
+  expect(starts().at(-1)).toMatchObject({ codec: "pyrowave", forceCodec: true })
+
+  f.receive({ type: "selectCodec", codec: "auto" })
+  await connect(f, 4)
+  expect(starts().at(-1)).toMatchObject({ codec: "h265", pyrowaveProbeDelayMs: 0 })
+  expect(starts().at(-1)?.forceCodec).toBeUndefined()
+  expect(f.central.startPeer).toHaveBeenLastCalledWith("peer-4", { displayId: 7, control: true })
+  expect(state()).toMatchObject({ status: "connected", codec: "h265", codecPreference: "auto" })
+  expect(f.spawn).toHaveBeenCalledOnce()
+})
+
+test("a pinned standard codec skips upgrades, keeps an incompatible display switch in place and surfaces codec failures", async () => {
+  const f = fixture({ viewerCodecs: ["h264", "av1", "pyrowave"] })
+  f.central.rpc.mockResolvedValue({ displays: [
+    { id: 7, width: 1920, height: 1080, codecs: ["h264", "av1", "pyrowave"] },
+    { id: 8, width: 2560, height: 1440, codecs: ["av1"] },
+  ], audio: false })
+  f.open()
+  await connect(f)
+  f.receive({ type: "selectCodec", codec: "h264" })
+  await connect(f, 2)
+  const start = f.child.send.mock.calls.flatMap(([cmd]) => cmd.type === "start" ? [cmd] : []).at(-1)
+  expect(start).toMatchObject({ codec: "h264", forceCodec: true })
+  expect(start?.pyrowaveProbeDelayMs).toBeUndefined()
+  f.receive({ type: "codecUpgrade", codec: "pyrowave", bandwidthBps: 300_000_000 })
+  f.receive({ type: "selectDisplay", displayId: 8 })
+  const state = () => f.child.send.mock.calls.flatMap(([cmd]) => cmd.type === "ui" ? [cmd.state] : []).at(-1)
+  expect(state()).toMatchObject({ status: "connected", codecPreference: "h264", displayId: 7, settingsError: expect.stringContaining("selected video codec") })
+  f.receive({ type: "error", reason: "decoder", error: "Hardware decoder failed" })
+  await vi.waitFor(() => expect(f.central.closePeer).toHaveBeenCalledWith("peer-2"))
+  expect(state()).toMatchObject({ status: "error", codecPreference: "h264", error: "Hardware decoder failed" })
+  expect(f.central.createPeer).toHaveBeenCalledTimes(2)
+  f.receive({ type: "selectCodec", codec: "auto" })
+  await connect(f, 3)
+  expect(state()).toMatchObject({ status: "connected", codecPreference: "auto", codec: "av1" })
+})
+
+test.each(["viewer", "senderEvent", "startRpc"] as const)("native viewer rearms the probe after a congestion downgrade from %s", async source => {
   vi.useFakeTimers()
   const f = fixture({ viewerCodecs: ["av1", "h264", "pyrowave"] })
   f.central.rpc.mockResolvedValue({
@@ -797,12 +858,18 @@ test("native viewer upgrades a standard codec and rearms the probe after a conge
     .map(([cmd]) => cmd)
     .filter((cmd): cmd is Extract<ViewerCommand, { type: "start" }> => cmd.type === "start")
   expect(startCommands().at(-1)?.pyrowaveProbeDelayMs).toBeUndefined()
+  const congestion = { error: "PyroWave LAN bandwidth fell below threshold", reason: "lowBandwidth" as const }
+  if (source === "startRpc") {
+    f.central.startPeer.mockRejectedValueOnce(Object.assign(new Error(congestion.error), { reason: congestion.reason }))
+  }
   f.receive({ type: "offer", sdp: "offer-2" })
   f.receive({ type: "connected" })
   await vi.waitFor(() => expect(f.central.offerPeer).toHaveBeenCalledWith("peer-2", "offer-2", { codec: "pyrowave", audio: false }))
+  await vi.waitFor(() => expect(f.central.startPeer).toHaveBeenCalledWith("peer-2", expect.anything()))
 
   // Congestion / path leaves LAN -> downgrade back to AV1 with cooldown.
-  f.receive({ type: "codecDowngrade", reason: "low_bandwidth" })
+  if (source === "viewer") f.receive({ type: "codecDowngrade", reason: "low_bandwidth" })
+  if (source === "senderEvent") f.emit({ type: "peerEvent", peerId: "peer-2", event: { kind: "error", ...congestion } })
   await vi.waitFor(() => expect(startCommands().length).toBe(3))
   expect(startCommands().at(-1)).toMatchObject({ type: "start", codec: "av1" })
   const probeDelay = startCommands().at(-1)?.pyrowaveProbeDelayMs

@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util"
 import { AgentChannel, type AgentChannelSessions } from "../agent/channel.ts"
 import { AGENT_CHANNEL, type AgentActor, type AgentMethod } from "@deskfleet/protocol/agent"
 import type { ControlPeers } from "../control/server.ts"
-import { desktopErrorEvent, desktopStartupCleanupFailure, encoderFailure, type DesktopStart, type IceCandidate } from "@deskfleet/protocol/control"
+import { desktopErrorEvent, desktopStartupCleanupFailure, desktopStartupFailure, type DesktopStart, type IceCandidate } from "@deskfleet/protocol/control"
 import type { LocalPeerGrant, MachineCredentials, PeerAuthorization, PeerOffer, PeerSignal } from "@deskfleet/protocol/central"
 import { TerminalChannel } from "../terminals/channel.ts"
 import { TERMINAL_CHANNEL } from "@deskfleet/protocol/terminal"
@@ -415,8 +415,7 @@ export class AuthorizedPeers {
       this.#live(id, "desktop:stream")
       owned.desktopStart = "started"
     } catch (error) {
-      const failure = native.takeMediaFailure?.()
-      const startupError = failure?.reason === "encoder" ? encoderFailure(failure.message) : error
+      const startupError = desktopStartupFailure(error, native.takeMediaFailure?.())
       try { await this.close(id) }
       catch (cleanup) {
         throw desktopStartupCleanupFailure(startupError, cleanup)

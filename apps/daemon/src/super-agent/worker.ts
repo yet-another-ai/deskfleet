@@ -64,8 +64,16 @@ export async function deliverSuperIntent(ctx: DispatchContext): Promise<void> {
       } else {
         if (ctx.suspended?.() || ctx.current()?.stop) return
         const explicitYolo = ctx.autoApproveNewWorker()
+        const readOnly = operation.readOnly === true
         let selection = operation.workerSelection ? { ...operation.workerSelection } : undefined
-        if (operation.explicitWorkerModeReset && selection?.mode === undefined) {
+        if (readOnly) {
+          selection = selection
+            ? {
+                ...(selection.model !== undefined ? { model: selection.model } : {}),
+                ...(selection.reasoningEffort !== undefined ? { reasoningEffort: selection.reasoningEffort } : {}),
+              }
+            : undefined
+        } else if (operation.explicitWorkerModeReset && selection?.mode === undefined) {
           const config = await workers.handle("_deskfleet/agent/configuration", {
             provider: operation.provider,
             workspaceId: workspace.id,
@@ -80,7 +88,9 @@ export async function deliverSuperIntent(ctx: DispatchContext): Promise<void> {
         }
         snapshot = await workers.handle("_deskfleet/session/create", {
           operationId: operation.createId, workspaceId: workspace.id, provider: operation.provider,
-          ...selection, ...(explicitYolo !== undefined ? { yolo: explicitYolo } : {}),
+          ...selection,
+          ...(readOnly && { readOnly: true }),
+          ...(explicitYolo !== undefined ? { yolo: explicitYolo } : {}),
           title: operation.prompt.split("\n")[0]!.slice(0, 100), context: operation.context || workspace.context,
         }, actor) as AgentSnapshot
       }
@@ -153,10 +163,128 @@ export async function deliverSuperIntent(ctx: DispatchContext): Promise<void> {
         checkCommand(creation)
         if (creation.status === "accepted") throw new UnknownDelivery("Worker creation outcome requires inspection")
       }
+      if (ctx.current()?.stop && !(error instanceof UnknownDelivery)) return
       await ctx.checkpoint({ phase: error instanceof UnknownDelivery ? "uncertain" : "failed", error: errorText(error) })
     } catch (checkError) {
+      if (ctx.current()?.stop && checkError instanceof RejectedCommand) return
       await ctx.checkpoint({ phase: checkError instanceof RejectedCommand ? "failed" : "uncertain", error: errorText(checkError) })
     }
+  }
+}
+
+export interface DispatchRetryInspection {
+  outcome: "delivered" | "unconfirmed" | "retry"
+  session?: AgentSessionRecord
+  snapshot?: AgentSnapshot
+  inputId?: string
+  error?: string
+  rotateCreateId?: boolean
+  rotateSubmitId?: boolean
+}
+
+/** Verify durable Worker journal delivery status before retrying an uncertain or failed dispatch. */
+export async function inspectDispatchRetryOutcome(
+  workers: SuperWorkers,
+  intent: DispatchIntent,
+  uid: string,
+): Promise<DispatchRetryInspection> {
+  const expectedMethod = intent.operation === "stop" ? "_deskfleet/turn/cancel" : "_deskfleet/input/submit"
+  const submit = await workers.journal.command(intent.submitId)
+  if (submit) {
+    if (submit.actor.userId !== uid || submit.method !== expectedMethod) {
+      return { outcome: "unconfirmed", error: "The worker delivery receipt cannot be verified for this request." }
+    }
+    if (submit.status === "accepted" || submit.status === "uncertain") {
+      return { outcome: "unconfirmed", error: submit.error || "Delivery status is still unconfirmed. Inspect the worker session before retrying." }
+    }
+    if (submit.status === "completed") {
+      const receipt = submit.result as AgentReceipt | undefined
+      const sessionId = receipt?.sessionId ?? submit.sessionId ?? intent.sessionId
+      if (!sessionId || (intent.sessionId && sessionId !== intent.sessionId) || (intent.operation !== "stop" && !receipt?.inputId)) {
+        return { outcome: "unconfirmed", error: "Delivery receipt is incomplete. Inspect the worker session before retrying." }
+      }
+      const snapshot = await workers.journal.read(sessionId)
+      if (intent.workspaceId && snapshot.session.workspaceId !== intent.workspaceId) {
+        return { outcome: "unconfirmed", error: "Worker is outside the ticket workspace." }
+      }
+      const input = snapshot.inputs.find(item => item.submissionCommandId === submit.id || (receipt?.inputId && item.id === receipt.inputId))
+      if (input?.state === "uncertain") {
+        return { outcome: "unconfirmed", error: input.error || "Delivery status is still unconfirmed. Inspect the worker session before retrying." }
+      }
+      if (input?.state === "failed" || input?.state === "withdrawn") {
+        return {
+          outcome: "retry",
+          session: snapshot.session,
+          snapshot,
+          error: input.error || "The original worker operation was rejected.",
+          rotateSubmitId: true,
+        }
+      }
+      return { outcome: "delivered", session: snapshot.session, snapshot, inputId: input?.id || receipt?.inputId }
+    }
+    // submit.status === "failed" | "rejected": confirmed non-delivery for submitId.
+  }
+
+  const rotateSubmitId = submit ? true : undefined
+  if (intent.sessionId) {
+    const snapshot = await workers.journal.read(intent.sessionId)
+    if (intent.workspaceId && snapshot.session.workspaceId !== intent.workspaceId) {
+      return { outcome: "unconfirmed", error: "Worker is outside the ticket workspace." }
+    }
+    const input = snapshot.inputs.find(item => item.submissionCommandId === intent.submitId || (intent.inputId && item.id === intent.inputId))
+    if (input) {
+      if (input.state === "uncertain") {
+        return { outcome: "unconfirmed", error: input.error || "Delivery status is still unconfirmed. Inspect the worker session before retrying." }
+      }
+      if (input.state === "delivered" || input.state === "pending" || input.state === "dispatching") {
+        return { outcome: "delivered", session: snapshot.session, snapshot, inputId: input.id }
+      }
+    }
+    return {
+      outcome: "retry",
+      session: snapshot.session,
+      snapshot,
+      error: submit?.error || input?.error || intent.error,
+      ...(rotateSubmitId ? { rotateSubmitId } : {}),
+    }
+  }
+
+  const creation = await workers.journal.command(intent.createId)
+  if (!creation) {
+    return { outcome: "retry", error: submit?.error || intent.error, ...(rotateSubmitId ? { rotateSubmitId } : {}) }
+  }
+  if (creation.actor.userId !== uid || creation.method !== "_deskfleet/session/create") {
+    return { outcome: "unconfirmed", error: "Worker creation outcome cannot be verified for this request." }
+  }
+  if (creation.status === "accepted" || creation.status === "uncertain") {
+    return { outcome: "unconfirmed", error: creation.error || "Worker creation outcome is still unconfirmed. Inspect the session before retrying." }
+  }
+  if (creation.status === "completed" && creation.sessionId) {
+    const snapshot = await workers.journal.read(creation.sessionId)
+    if (intent.workspaceId && snapshot.session.workspaceId !== intent.workspaceId) {
+      return { outcome: "unconfirmed", error: "Worker is outside the ticket workspace." }
+    }
+    if (snapshot.session.lifecycle === "provision_failed") {
+      return {
+        outcome: "retry",
+        error: snapshot.session.error || "Worker provisioning failed",
+        rotateCreateId: true,
+        ...(rotateSubmitId ? { rotateSubmitId } : {}),
+      }
+    }
+    return {
+      outcome: "retry",
+      session: snapshot.session,
+      snapshot,
+      error: submit?.error || intent.error,
+      ...(rotateSubmitId ? { rotateSubmitId } : {}),
+    }
+  }
+  return {
+    outcome: "retry",
+    error: creation.error || submit?.error || intent.error,
+    rotateCreateId: true,
+    ...(rotateSubmitId ? { rotateSubmitId } : {}),
   }
 }
 

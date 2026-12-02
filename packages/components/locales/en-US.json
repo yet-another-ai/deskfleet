@@ -1712,6 +1712,7 @@
     "jitter": "Jitter",
     "resolution": "Resolution",
     "codec": "Codec",
+    "codecAuto": "Auto",
     "skippedFrames": "Skipped frames",
     "keyframeRequests": "Keyframe requests",
     "packetsLost": "Lost packets",

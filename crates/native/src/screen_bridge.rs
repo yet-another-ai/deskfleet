@@ -814,6 +814,7 @@ mod tests {
 
         let config = DesktopConfig {
             display_id: 0,
+            force_codec: false,
             fps: 60.0,
             bitrate_bps: 4_000_000,
             max_bitrate_bps: 0,

@@ -808,6 +808,70 @@ async fn lan_path_recognizes_host_candidates_embedded_in_the_offer() {
 }
 
 #[tokio::test]
+async fn lan_path_verifies_a_peer_reflexive_endpoint_against_the_late_host_candidate() {
+    use rtc::peer_connection::transport::RTCIceCandidateType;
+
+    // ICE can discover a remote endpoint before its host candidate reaches
+    // either the offerer or the answerer through signaling.
+    for delay_offer_candidate in [false, true] {
+        let offerer = Peer::new_loopback_for_test(PeerConfig::default(), false)
+            .await
+            .unwrap();
+        let answerer = Peer::new_loopback_for_test(PeerConfig::default(), false)
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(15), async {
+            offerer.create_data_channel("operations".into()).await.unwrap();
+            let offer = offerer.create_offer().await.unwrap();
+            let answer = answerer.answer_offer(offer).await.unwrap();
+            offerer.accept_answer(answer).await.unwrap();
+            let (early, late) = if delay_offer_candidate {
+                (&answerer, &offerer)
+            } else {
+                (&offerer, &answerer)
+            };
+
+            // Deliver only early's candidate. late reaches early via a STUN
+            // connectivity check and the data channel opens over that endpoint.
+            let mut held = None;
+            let mut open = false;
+            while held.is_none() || !open {
+                tokio::select! {
+                    e = early.next_event() => match e.unwrap().unwrap() {
+                        PeerEvent::IceCandidate(Some(c)) => late.add_ice_candidate(c).await.unwrap(),
+                        PeerEvent::DataChannelOpen { .. } => open = true,
+                        PeerEvent::Error { message, .. } => panic!("{message}"),
+                        _ => {}
+                    },
+                    e = late.next_event() => match e.unwrap().unwrap() {
+                        PeerEvent::IceCandidate(Some(c)) => held = Some(c),
+                        PeerEvent::Error { message, .. } => panic!("{message}"),
+                        _ => {}
+                    }
+                }
+            }
+            let ice = early.pc.sctp().await.unwrap().transport().ice_transport();
+            let pair = ice.get_selected_candidate_pair().await.unwrap().unwrap();
+            assert_eq!(pair.remote().typ, RTCIceCandidateType::Prflx);
+            assert!(!early.lan_path_status().await.is_direct_lan);
+
+            early.add_ice_candidate(held.unwrap()).await.unwrap();
+            // A busy runner can exceed the separate RTT gate during ICE startup.
+            loop {
+                let status = early.lan_path_status().await;
+                if status.rtt_ms.is_none_or(|rtt| rtt <= 10.0) {
+                    assert!(status.is_direct_lan, "matching host endpoint must qualify: {status:?}");
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }).await.expect("delayed host candidate test timed out");
+        offerer.close().await.unwrap();
+        answerer.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn lan_probe_detects_direct_loopback_and_measures_bandwidth() {
     let config = PeerConfig {
         video: Some(VideoCodec::H264),

@@ -390,6 +390,8 @@ test("relayed desktop starts treat JSON null as an omitted option and validate t
   assert.equal(validateRelayedDesktopStart({ displayId: 2, control: true }).control, true)
   assert.equal(validateRelayedDesktopStart({ displayId: 2, control: false }).control, false)
   assert.throws(() => validateRelayedDesktopStart({ displayId: 2, control: "true" }), /control setting/)
+  assert.equal(validateRelayedDesktopStart({ displayId: 2, forceCodec: true }).forceCodec, true)
+  assert.throws(() => validateRelayedDesktopStart({ displayId: 2, forceCodec: "true" }), /force codec setting/)
   assert.throws(() => validateControlParams("start", { sessionId: "desktop", displayId: 2, control: 1 }), /control setting/)
   assert.equal(validateRelayedDesktopStart({ displayId: 2, audio: false }).audio, false)
   assert.equal(validateRelayedDesktopStart({ displayId: 2, audio: true }).audio, true)
@@ -599,13 +601,13 @@ test("local desktop startup mutes audio before capture can emit packets", { time
   assert.equal(fake.closeCalls(), 0)
 })
 
-for (const primaryEncoder of [true, false]) {
-  test(`local startup reports ${primaryEncoder ? "encoder" : "generic"} classification after failed native cleanup`, { timeout: 15_000 }, async context => {
+for (const reason of ["encoder", "lowBandwidth", undefined] as const) {
+  test(`local startup reports ${reason ?? "generic"} classification after failed native cleanup`, { timeout: 15_000 }, async context => {
     const directory = await mkdtemp(join(tmpdir(), "df-control-cleanup-error-"))
     const closeGate = deferred<void>()
-    const startup = new Error(primaryEncoder ? "video encoder failed during startup" : "screen capture permission denied")
+    const startup = new Error(reason ? "native stream failed during startup" : "screen capture permission denied")
     const cleanup = encoderFailure("encoder worker terminated during cleanup")
-    let failure = primaryEncoder ? { message: startup.message, reason: "encoder" } : null
+    let failure = reason ? { message: startup.message, reason } : null
     const fake = desktopPeers({
       start: async () => { throw startup },
       failure: () => failure,
@@ -624,7 +626,7 @@ for (const primaryEncoder of [true, false]) {
     let settled = false
     const start = client.call("start", { sessionId: offer.sessionId, displayId: 4, control: true }).finally(() => { settled = true })
     const rejected = assert.rejects(start, (error: Error & { reason?: string }) => {
-      assert.equal(error.reason, primaryEncoder ? "encoder" : undefined)
+      assert.equal(error.reason, reason)
       assert.ok(error.message.includes(startup.message))
       assert.ok(error.message.includes(cleanup.message))
       return true

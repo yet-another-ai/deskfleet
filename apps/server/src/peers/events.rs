@@ -1,5 +1,5 @@
 //! Admit small, known peer events before spawning asynchronous negotiation work.
-use crate::error::{ApiError, Result};
+use crate::error::{ApiError, Result, is_desktop_error_reason};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -44,10 +44,7 @@ pub fn validate(event: &Value) -> Result<()> {
                 "new" | "connecting" | "connected" | "disconnected" | "failed" | "closed"
             ) => {}
         Event::Error { error, reason }
-            if error.len() <= 2048
-                && reason
-                    .as_deref()
-                    .is_none_or(|r| matches!(r, "encoder" | "accessibility")) => {}
+            if error.len() <= 2048 && reason.as_deref().is_none_or(is_desktop_error_reason) => {}
         _ => return Err(ApiError::bad("invalid peer event fields")),
     }
     Ok(())
@@ -76,6 +73,8 @@ mod tests {
         assert!(validate(&json!({"kind":"stateChanged","state":"closed"})).is_ok());
         assert!(validate(&json!({"kind":"stateChanged","state":"closed","extra":"x"})).is_err());
         assert!(validate(&json!({"kind":"error","error":"x".repeat(2049)})).is_err());
+        assert!(validate(&json!({"kind":"error","error":"GCC","reason":"lowBandwidth"})).is_ok());
+        assert!(validate(&json!({"kind":"error","error":"GCC","reason":"unknown"})).is_err());
         assert!(validate(&json!({"kind":"other"})).is_err());
     }
 }

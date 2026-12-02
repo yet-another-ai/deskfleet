@@ -276,6 +276,43 @@ fn each_panel_owns_its_features() {
 }
 
 #[test]
+fn config_offers_shared_codecs_and_failed_forced_streams_can_return_to_auto() {
+    use crate::protocol::{Codec, CodecPreference};
+    for (mobile, failed) in [(false, false), (true, true)] {
+        let mut state = connected(mobile);
+        state.ui.available_codecs = Box::new([Codec::H265, Codec::PyroWave]);
+        state.ui.codec = Some(Codec::H265);
+        if failed {
+            state.ui.status = Status::Error;
+            state.ui.codec_preference = CodecPreference::PyroWave;
+        } else {
+            state.panel = Some(Panel::Config);
+        }
+        let (mut core, mounted, actions) = mount(state);
+        press(&mut core, &mounted, "Codec");
+        core.run_component_tasks();
+        let menu = core.commit().expect("codec choices mounted");
+        let shown = labels(&menu);
+        for title in ["Auto", "HEVC", "PyroWave"] {
+            assert!(shown.iter().any(|s| s == title), "{title} in {shown:?}");
+        }
+        assert!(!shown.iter().any(|s| s == "AV1" || s == "H.264"));
+        let (title, choice) = if failed {
+            ("Auto", CodecPreference::Auto)
+        } else {
+            ("PyroWave", CodecPreference::PyroWave)
+        };
+        press(&mut core, &menu, title);
+        assert!(
+            actions
+                .lock()
+                .unwrap()
+                .contains(&ToolbarAction::SelectCodec(choice))
+        );
+    }
+}
+
+#[test]
 fn view_only_sessions_offer_to_allow_control() {
     let mut state = connected(false);
     state.ui.control = false;

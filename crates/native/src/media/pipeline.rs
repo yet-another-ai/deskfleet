@@ -357,6 +357,7 @@ mod tests {
         let mut pipeline = CapturePipeline::new(
             DesktopConfig {
                 display_id: display.id,
+                force_codec: false,
                 fps: 1.0,
                 bitrate_bps: 150_000,
                 max_bitrate_bps: 0,

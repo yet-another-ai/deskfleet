@@ -122,6 +122,7 @@ export class AgentSessions {
               reasoningEffort: command.params.reasoningEffort as string | undefined,
               mode: command.params.mode as string | undefined,
               yolo: command.params.yolo as boolean | undefined,
+              ...(command.params.readOnly === true ? { readOnly: true } : {}),
             },
             this.#defaultsCapabilityDeps(),
             command.actor,

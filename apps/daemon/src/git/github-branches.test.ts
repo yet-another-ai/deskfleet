@@ -74,6 +74,21 @@ test("a plain Workspace directory gains and loses its GitHub repository after gi
   await eventually(async () => (await repositories()).length === 0)
 })
 
+test("catalog snapshots refresh remotes immediately without waiting for a watch event", async context => {
+  const f = await fixture(context)
+  const directory = join(f.directory, "plain")
+  await mkdir(directory)
+  f.catalog.workspaces[0]!.worktrees = [{ id: "2", workspaceId: "1", directories: [{ path: directory }] }]
+  assert.deepEqual((await f.observer.snapshot(f.catalog)).workspaceGithubRepositories, [])
+  await git(directory, "init", "--initial-branch=main")
+  await git(directory, "remote", "add", "origin", "git@github.com:acme/snap.git")
+  assert.deepEqual((await f.observer.snapshot(f.catalog)).workspaceGithubRepositories, [
+    { workspaceId: "1", repositories: ["acme/snap"] },
+  ])
+  await rm(join(directory, ".git"), { recursive: true, force: true })
+  assert.deepEqual((await f.observer.snapshot(f.catalog)).workspaceGithubRepositories, [])
+})
+
 test("catalog projection shares checkout metadata and follows branch and remote changes", async context => {
   const f = await fixture(context)
   await git(f.root, "remote", "add", "origin", "git@github.com:owner/repo.git")
