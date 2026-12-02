@@ -83,6 +83,7 @@ const fullTitle = computed(() => props.tickets.map(ticketLabel).join(" / "))
           {{ t("superAgent.archivedFold.messageCount", { count: messageCount }, messageCount) }}
         </span>
       </span>
+      <span aria-hidden="true" class="sa-archived-divider" />
       <span data-archived-segment-action class="sa-archived-action shrink-0 whitespace-nowrap">
         {{ t(expanded ? "superAgent.archivedFold.collapse" : "superAgent.archivedFold.expand") }}
       </span>
@@ -143,8 +144,7 @@ const fullTitle = computed(() => props.tickets.map(ticketLabel).join(" / "))
   flex: 0 1 auto;
 }
 
-.sa-archived-bar::after {
-  content: "";
+.sa-archived-divider {
   flex: 1 1 auto;
   min-width: 1rem;
   height: 1px;
