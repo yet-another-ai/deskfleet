@@ -171,7 +171,9 @@ export function openNativeDesktopSession(
         patch => { if (version === generation && !closed) update(patch) },
         error => {
           if (version !== generation || closed) return
-          if (error.codec && ["encoder", "decoder"].includes(error.reason ?? "")) {
+          if (error.codec === "pyrowave" && error.reason === "lowBandwidth") {
+            downgradePyroWave()
+          } else if (error.codec && ["encoder", "decoder"].includes(error.reason ?? "")) {
             if (error.codec === "pyrowave") {
               preferredCodec = undefined
               pyrowaveCooldownUntil = Date.now() + PYROWAVE_COOLDOWN_MS
@@ -189,6 +191,11 @@ export function openNativeDesktopSession(
         if (version === generation && !closed) resolveReady()
       }).catch(() => {})
     }).catch(error => { if (!closed && version === generation) report(error instanceof Error ? error : new Error(String(error))) })
+  }
+  function downgradePyroWave(): void {
+    preferredCodec = undefined
+    pyrowaveCooldownUntil = Date.now() + PYROWAVE_COOLDOWN_MS
+    transition(true)
   }
   function reconnect(): void {
     excluded.clear()
@@ -236,11 +243,7 @@ export function openNativeDesktopSession(
           }
           break
         case "codecDowngrade":
-          if (preferredCodec === "pyrowave") {
-            preferredCodec = undefined
-            pyrowaveCooldownUntil = Date.now() + PYROWAVE_COOLDOWN_MS
-            transition(true)
-          }
+          if (preferredCodec === "pyrowave") downgradePyroWave()
           break
         case "error":
           if (!viewerCodecs) fatal(new Error(event.error))

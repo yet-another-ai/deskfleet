@@ -52,16 +52,23 @@ reported, and a short native LAN bandwidth probe over the reserved
 `deskfleet-bw-probe` DataChannel confirms at least 200 Mbps (configurable via
 `DESKFLEET_PYROWAVE_MIN_BANDWIDTH_BPS`). Sessions always start on the best
 standard codec (AV1 → HEVC → H.264). After the first decoded frame, the viewer
-checks the ICE transport's selected candidate pair. It retries the path check
-briefly while ICE settles. An eligible path triggers one bandwidth probe before
-the viewer requests an upgrade. If the active path leaves LAN, becomes
-metered, or experiences sustained congestion below 120 Mbps
+checks the ICE transport's selected candidate pair. An incoming connectivity
+check may discover the remote endpoint before its host candidate arrives
+through signaling. In that case, both must identify the same IP address, port,
+protocol, component and TCP type before the endpoint qualifies. The viewer
+retries the path check briefly while ICE settles. An eligible path triggers one
+bandwidth probe before the viewer requests an upgrade. If the active path
+leaves the LAN, becomes metered, or experiences sustained congestion below 120 Mbps
 (`DESKFLEET_PYROWAVE_DOWNGRADE_BANDWIDTH_BPS`), DeskFleet automatically
 downgrades to the standard codec. After a 30-second cooldown, the replacement
-peer can check eligibility again.
+peer can check eligibility again. Both sender- and viewer-detected congestion
+use this cooldown. An encoder failure excludes that codec until reconnect.
 Browser viewers and preview thumbnails never select PyroWave.
 H.264/H.265 input is Annex B; AV1 is an OBU stream; PyroWave carries its own
-intra-only packetized wavelet blocks inside a 6-byte self-describing RTP header. Encoders select
+intra-only packetized wavelet blocks inside a 6-byte self-describing RTP header.
+The viewer groups these packets by frame and keeps the newest waiting frame
+while the GPU is busy. This lets it drain RTP continuously and record packet
+loss before applying decode backpressure. Encoders select
 levels automatically. Resolution and frame-rate adaptation to the remote
 decoder's level are not implemented; callers must choose settings the receiving
 device can decode. Sending video peers enable webrtc-rs send-side congestion
@@ -155,9 +162,11 @@ hardware paths keep their GPU surfaces and do not require GStreamer.
 
 Changing the negotiated codec requires a new peer. If the video encoder fails
 while starting, while waiting for its first packet, or mid-session, the viewer
-closes that peer and negotiates the next common codec. Permission, missing
-display, ICE, and transport failures stop without another codec. The desktop
-error event includes `reason: "encoder"` for the failures that may continue.
+closes that peer and negotiates the next common codec. The sender reports
+`reason: "encoder"` for a failed encoder. Sustained low bandwidth on a PyroWave
+stream produces `reason: "lowBandwidth"`, allowing the viewer to return to a
+standard codec and probe again after the cooldown. Permission, missing
+display, ICE, and other transport failures stop without another codec.
 Older callers omit `reason`; those failures are not retried.
 
 The shared source has an overall 30-second deadline for its first nonempty
@@ -1035,6 +1044,7 @@ mise run viewer:build
 mise run desktop:smoke-native-viewer
 DESKFLEET_SMOKE_CODEC=h265 mise run desktop:smoke-native-viewer
 DESKFLEET_SMOKE_CODEC=av1 mise run desktop:smoke-native-viewer
+DESKFLEET_SMOKE_CODEC=pyrowave mise run desktop:smoke-native-viewer
 DESKFLEET_SMOKE_HARDWARE=1 DESKFLEET_SMOKE_FPS=60 mise run desktop:smoke-native-viewer
 mise exec -- cargo test -p deskfleet-gstreamer-media --locked decoder::tests -- --ignored --nocapture
 ```
@@ -1042,7 +1052,12 @@ mise exec -- cargo test -p deskfleet-gstreamer-media --locked decoder::tests -- 
 The smoke command opens a real native window and negotiates fixture video
 with another Rust peer. It checks answer application, the real ordered input
 channel's readiness handshake, decode, and image submission, without desktop
-capture or OS input injection. On Linux, `DESKFLEET_VIEWER_DECODER=software` explicitly selects
+capture or OS input injection. The PyroWave fixture uses the GPU to encode a
+1080p frame and repeats it over WebRTC for a 12-second observation by default.
+The smoke fails if the viewer requests a downgrade during playback.
+On a machine with multiple interfaces, set `DESKFLEET_SMOKE_ICE_ADDRESS` to a
+physical LAN interface's IP to exchange ICE candidates for that address.
+On Linux, `DESKFLEET_VIEWER_DECODER=software` explicitly selects
 GStreamer's `avdec_h264` for diagnostics; this requires the libav plugin and is
 never an automatic fallback. Runtime decoder tests separately exercise hardware
 encoding/decoding, delivery of an initial IDR and a final dependent P picture

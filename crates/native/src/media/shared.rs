@@ -429,11 +429,7 @@ impl Source {
                                 threshold_mbps = downgrade_bps / 1e6,
                                 "PyroWave send-side GCC bandwidth fell below LAN threshold; triggering fallback"
                             );
-                            return Err(MediaError::VideoEncoder(
-                                deskfleet_encoder::EncoderError::Platform(
-                                    "PyroWave LAN bandwidth fell below threshold".into(),
-                                ),
-                            ));
+                            return Err(MediaError::LowBandwidth);
                         }
                     } else {
                         low_bw_since = None;

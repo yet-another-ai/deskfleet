@@ -769,7 +769,7 @@ test("an incompatible display keeps the current stream and settings error surviv
   expect(f.failed).not.toHaveBeenCalled()
 })
 
-test("native viewer upgrades a standard codec and rearms the probe after a congestion cooldown", async () => {
+test.each(["viewer", "senderEvent", "startRpc"] as const)("native viewer rearms the probe after a congestion downgrade from %s", async source => {
   vi.useFakeTimers()
   const f = fixture({ viewerCodecs: ["av1", "h264", "pyrowave"] })
   f.central.rpc.mockResolvedValue({
@@ -797,12 +797,18 @@ test("native viewer upgrades a standard codec and rearms the probe after a conge
     .map(([cmd]) => cmd)
     .filter((cmd): cmd is Extract<ViewerCommand, { type: "start" }> => cmd.type === "start")
   expect(startCommands().at(-1)?.pyrowaveProbeDelayMs).toBeUndefined()
+  const congestion = { error: "PyroWave LAN bandwidth fell below threshold", reason: "lowBandwidth" as const }
+  if (source === "startRpc") {
+    f.central.startPeer.mockRejectedValueOnce(Object.assign(new Error(congestion.error), { reason: congestion.reason }))
+  }
   f.receive({ type: "offer", sdp: "offer-2" })
   f.receive({ type: "connected" })
   await vi.waitFor(() => expect(f.central.offerPeer).toHaveBeenCalledWith("peer-2", "offer-2", { codec: "pyrowave", audio: false }))
+  await vi.waitFor(() => expect(f.central.startPeer).toHaveBeenCalledWith("peer-2", expect.anything()))
 
   // Congestion / path leaves LAN -> downgrade back to AV1 with cooldown.
-  f.receive({ type: "codecDowngrade", reason: "low_bandwidth" })
+  if (source === "viewer") f.receive({ type: "codecDowngrade", reason: "low_bandwidth" })
+  if (source === "senderEvent") f.emit({ type: "peerEvent", peerId: "peer-2", event: { kind: "error", ...congestion } })
   await vi.waitFor(() => expect(startCommands().length).toBe(3))
   expect(startCommands().at(-1)).toMatchObject({ type: "start", codec: "av1" })
   const probeDelay = startCommands().at(-1)?.pyrowaveProbeDelayMs

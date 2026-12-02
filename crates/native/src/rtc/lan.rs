@@ -9,7 +9,7 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use bytes::BytesMut;
-use rtc::peer_connection::transport::RTCIceCandidateType;
+use rtc::peer_connection::transport::{RTCIceCandidate, RTCIceCandidateType};
 use rtc::statistics::StatsSelector;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, watch};
@@ -127,11 +127,8 @@ pub(super) async fn path_status(pc: &dyn PeerConnection) -> LanPathStatus {
     } else {
         return LanPathStatus::default();
     };
-    let Ok(Some(pair)) = transport
-        .ice_transport()
-        .get_selected_candidate_pair()
-        .await
-    else {
+    let ice = transport.ice_transport();
+    let Ok(Some(pair)) = ice.get_selected_candidate_pair().await else {
         return LanPathStatus::default();
     };
     let local = pair.local();
@@ -148,8 +145,17 @@ pub(super) async fn path_status(pc: &dyn PeerConnection) -> LanPathStatus {
                 && stats.current_round_trip_time > 0.0)
                 .then_some(stats.current_round_trip_time)
         });
-    let host_to_host =
-        local.typ == RTCIceCandidateType::Host && remote.typ == RTCIceCandidateType::Host;
+    // A connectivity check can beat trickle signaling. ICE can then keep
+    // using the peer-reflexive pair after the corresponding host is signaled.
+    let remote_host = match remote.typ {
+        RTCIceCandidateType::Host => true,
+        RTCIceCandidateType::Prflx => ice.get_remote_candidates().await.is_ok_and(|candidates| {
+            candidates
+                .iter()
+                .any(|candidate| is_matching_host(candidate, remote))
+        }),
+        _ => false,
+    };
     let physical_lan = match (local.address.parse(), remote.address.parse()) {
         (Ok(local_ip), Ok(remote_ip)) => {
             is_intranet_pair(local_ip, remote_ip)
@@ -157,14 +163,38 @@ pub(super) async fn path_status(pc: &dyn PeerConnection) -> LanPathStatus {
         }
         _ => false,
     };
+    let is_direct_lan = local.typ == RTCIceCandidateType::Host
+        && remote_host
+        && physical_lan
+        && rtt_secs.is_none_or(|rtt| rtt <= MAX_LAN_RTT_SECS);
+    if !is_direct_lan {
+        tracing::debug!(
+            local_type = ?local.typ,
+            remote_type = ?remote.typ,
+            remote_host,
+            physical_lan,
+            ?rtt_secs,
+            "selected ICE pair did not qualify as direct LAN"
+        );
+    }
     LanPathStatus {
-        is_direct_lan: host_to_host
-            && physical_lan
-            && rtt_secs.is_none_or(|rtt| rtt <= MAX_LAN_RTT_SECS),
+        is_direct_lan,
         local_address: Some(local.address.clone()),
         remote_address: Some(remote.address.clone()),
         rtt_ms: rtt_secs.map(|s| s * 1000.0),
     }
+}
+
+fn is_matching_host(candidate: &RTCIceCandidate, selected: &RTCIceCandidate) -> bool {
+    candidate.typ == RTCIceCandidateType::Host
+        && candidate.port == selected.port
+        && candidate.protocol == selected.protocol
+        && candidate.component == selected.component
+        && candidate.tcp_type == selected.tcp_type
+        && candidate
+            .address
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| Ok(ip) == selected.address.parse())
 }
 
 /// Outcome of a LAN bandwidth probe on a desktop peer.
@@ -433,6 +463,54 @@ pub(super) async fn run_probe_client(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_confirmation_requires_the_same_ice_endpoint() {
+        use rtc::peer_connection::transport::{RTCIceProtocol, RTCIceTcpCandidateType};
+
+        let selected = RTCIceCandidate {
+            typ: RTCIceCandidateType::Prflx,
+            address: "fd00::1".into(),
+            port: 55555,
+            component: 1,
+            protocol: RTCIceProtocol::Udp,
+            ..Default::default()
+        };
+        let host = RTCIceCandidate {
+            typ: RTCIceCandidateType::Host,
+            address: "fd00:0:0:0:0:0:0:1".into(),
+            ..selected.clone()
+        };
+        assert!(is_matching_host(&host, &selected));
+        for other in [
+            RTCIceCandidate {
+                address: "fd00::2".into(),
+                ..host.clone()
+            },
+            RTCIceCandidate {
+                port: 55556,
+                ..host.clone()
+            },
+            RTCIceCandidate {
+                component: 2,
+                ..host.clone()
+            },
+            RTCIceCandidate {
+                protocol: RTCIceProtocol::Tcp,
+                ..host.clone()
+            },
+            RTCIceCandidate {
+                tcp_type: RTCIceTcpCandidateType::Passive,
+                ..host.clone()
+            },
+            RTCIceCandidate {
+                typ: RTCIceCandidateType::Relay,
+                ..host
+            },
+        ] {
+            assert!(!is_matching_host(&other, &selected));
+        }
+    }
 
     #[test]
     fn distinguishes_remote_path_denial_from_metered_connection() {

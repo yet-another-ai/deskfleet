@@ -2,7 +2,7 @@
 use crate::hub::outbox::{self, Outbound};
 use crate::{
     AppState,
-    error::{ApiError, Result},
+    error::{ApiError, Result, is_desktop_error_reason},
 };
 use actix_web::{HttpRequest, HttpResponse, web};
 use actix_ws::{CloseCode, CloseReason};
@@ -216,7 +216,7 @@ async fn connect(
                                             "daemon RPC returned error"
                                         );
                                         let mut failure=ApiError::new(actix_web::http::StatusCode::UNPROCESSABLE_ENTITY,"daemon_error",e.message);
-                                        if matches!(e.reason.as_deref(), Some("encoder" | "accessibility")) { failure.reason = e.reason; }
+                                        if e.reason.as_deref().is_some_and(is_desktop_error_reason) { failure.reason = e.reason; }
                                         Err(failure)
                                     }
                                     None=>Ok(result.unwrap_or(Value::Null)),

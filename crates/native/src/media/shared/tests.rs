@@ -514,6 +514,38 @@ async fn cancelling_startup_releases_capture_without_waiting_for_a_frame() {
 }
 
 #[tokio::test]
+async fn sustained_pyrowave_congestion_reaches_the_peer_as_low_bandwidth() {
+    let pool = DesktopStreamPool::default();
+    let viewer = TestViewer::new();
+    let threshold = crate::rtc::pyrowave_downgrade_bandwidth_bps() as f64;
+    viewer.bitrate.send_replace(threshold * 2.0);
+    let mut stream = pool
+        .start_with(
+            viewer.clone(),
+            config(),
+            Codec::PyroWave,
+            false,
+            CaptureState::new().open(),
+        )
+        .await
+        .unwrap();
+    viewer.bitrate.send_replace(threshold / 2.0);
+    let delivery = stream.delivery.take().unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(10), delivery)
+        .await
+        .expect("sustained low bitrate should end the PyroWave stream")
+        .unwrap();
+    assert_eq!(
+        outcome.media.unwrap_err().fallback_reason(),
+        Some("lowBandwidth")
+    );
+    assert!(outcome.cleanup.is_ok());
+    let errors = viewer.errors.lock().unwrap();
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].1, Some("lowBandwidth"));
+}
+
+#[tokio::test]
 async fn feedback_consumes_all_requests_and_removes_departed_viewers_estimates() {
     let source = Arc::new(Source::new());
     let first = TestViewer::new();

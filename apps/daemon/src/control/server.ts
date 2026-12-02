@@ -10,7 +10,7 @@ import type { NativePeer, PeerConfig } from "@deskfleet/native"
 import { readSystemStatus } from "../machine/system-status.ts"
 import { desktopCapabilities, supportsDesktop } from "../desktop/capabilities.ts"
 import { daemonDiscoveryPath, readDaemonDiscovery } from "./discovery.ts"
-import { MAX_CONTROL_MESSAGE_BYTES, desktopErrorEvent, desktopErrorReason, desktopStartupCleanupFailure, encoderFailure, type ControlMessage, type ControlRequest, type DaemonDiscovery, type DesktopCapabilities, type DesktopEvent } from "@deskfleet/protocol/control"
+import { MAX_CONTROL_MESSAGE_BYTES, desktopErrorEvent, desktopErrorReason, desktopStartupCleanupFailure, desktopStartupFailure, type ControlMessage, type ControlRequest, type DaemonDiscovery, type DesktopCapabilities, type DesktopEvent } from "@deskfleet/protocol/control"
 import { parseControlRequest, readControlRequestId } from "./request.ts"
 import { endControlSocket } from "./socket.ts"
 import { TerminalChannel } from "../terminals/channel.ts"
@@ -400,8 +400,7 @@ class ControlConnection {
           assertLive()
           owned.desktopStart = "started"
         } catch (error) {
-          const failure = peer.takeMediaFailure?.()
-          const startupError = failure?.reason === "encoder" ? encoderFailure(failure.message) : error
+          const startupError = desktopStartupFailure(error, peer.takeMediaFailure?.())
           try { await this.#closeSession(sessionId) }
           catch (cleanup) {
             throw desktopStartupCleanupFailure(startupError, cleanup)

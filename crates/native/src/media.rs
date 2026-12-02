@@ -30,6 +30,8 @@ pub enum MediaError {
     /// The negotiated video encoder failed. Audio encoder failures stay on [`Self::Encoder`].
     #[error(transparent)]
     VideoEncoder(EncoderError),
+    #[error("PyroWave LAN bandwidth fell below threshold")]
+    LowBandwidth,
     #[error("media worker failed: {0}")]
     Worker(#[from] tokio::task::JoinError),
     #[error("cannot open Screen Recording settings: {0}")]
@@ -52,13 +54,13 @@ pub enum MediaError {
 }
 
 impl MediaError {
-    /// `"encoder"` asks the viewer to open a new peer with the next common codec.
-    /// Permission, display, transport, and audio failures stay unclassified.
+    /// Encoder failures skip a codec. A low-bandwidth downgrade can retry PyroWave.
     pub(crate) fn fallback_reason(&self) -> Option<&'static str> {
         match self {
             Self::VideoEncoder(_) | Self::EncoderStall | Self::Service { encoder: true, .. } => {
                 Some("encoder")
             }
+            Self::LowBandwidth => Some("lowBandwidth"),
             Self::Shared(error) => error.fallback_reason(),
             _ => None,
         }
@@ -376,6 +378,10 @@ mod tests {
             Some("encoder")
         );
         assert_eq!(MediaError::EncoderStall.fallback_reason(), Some("encoder"));
+        assert_eq!(
+            MediaError::Shared(Arc::new(MediaError::LowBandwidth)).fallback_reason(),
+            Some("lowBandwidth")
+        );
         assert_eq!(
             MediaError::Encoder(EncoderError::Unsupported("opus")).fallback_reason(),
             None

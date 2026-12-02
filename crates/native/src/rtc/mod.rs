@@ -359,9 +359,8 @@ impl Peer {
             .clone()
     }
 
-    /// Record a capture/encoder failure and wake the daemon event loop.
+    /// Record a media failure and wake the daemon event loop.
     ///
-    /// `reason` is `"encoder"` when another negotiated codec may succeed.
     /// The latest failure stays available to the `startDesktop` caller because
     /// that RPC can return before the event loop forwards the same failure.
     pub(crate) fn report_media_error(&self, message: String, reason: Option<&str>) {

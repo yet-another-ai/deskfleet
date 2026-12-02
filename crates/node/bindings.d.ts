@@ -300,7 +300,7 @@ export interface PeerEvent {
   data?: Buffer
   isString?: boolean
   error?: string
-  /** `"encoder"` when the viewer may negotiate the next codec. Absent for every other failure. */
+  /** A codec fallback reason when the viewer should replace the peer. */
   reason?: string
 }
 

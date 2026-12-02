@@ -139,6 +139,7 @@ pub(crate) async fn monitor(
             let reason = if metered { "metered" } else { "not_lan" };
             tracing::info!(
                 reason,
+                rtt_ms = lan.rtt_ms,
                 "downgrading from PyroWave: path is no longer direct LAN"
             );
             let _ = protocol::emit(json!({"type": "codecDowngrade", "reason": reason}));

@@ -75,7 +75,7 @@ export function openNativeDesktopAttempt(
   function fail(value: unknown): void {
     if (closed) return
     const error = value instanceof Error ? value : new Error(String(value))
-    if (selectedCodec && "reason" in error && ["encoder", "decoder"].includes(String(error.reason))) Object.assign(error, { codec: selectedCodec })
+    if (selectedCodec && "reason" in error && ["encoder", "decoder", "lowBandwidth"].includes(String(error.reason))) Object.assign(error, { codec: selectedCodec })
     telemetry?.failed()
     rejectReady(error)
     cancel()
