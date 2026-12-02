@@ -235,6 +235,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let preview = std::env::var("DESKFLEET_SMOKE_PREVIEW").is_ok_and(|value| value == "1");
                     DesktopStream::start(peer, DesktopConfig {
                         display_id: display.id,
+                        force_codec: false,
                         fps: if preview { 1.0 } else { 30.0 },
                         bitrate_bps: if preview { 150_000 } else { 8_000_000 },
                         max_bitrate_bps: 0,

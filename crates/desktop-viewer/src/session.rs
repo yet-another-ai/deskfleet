@@ -91,6 +91,7 @@ pub(crate) async fn run_peer(
             height,
             #[cfg(target_os = "ios")]
             clipboard,
+            force_codec,
             pyrowave_probe_delay_ms,
         } = start
         else {
@@ -115,7 +116,9 @@ pub(crate) async fn run_peer(
             peer.create_data_channel("deskfleet-input".into()).await?;
             // Pre-negotiate the reserved LAN bandwidth probe channel only when
             // PyroWave auto-upgrade or active PyroWave health checks apply.
-            if pyrowave_probe_delay_ms.is_some() || codec == VideoCodec::PyroWave {
+            let monitor_lan = !force_codec
+                && (pyrowave_probe_delay_ms.is_some() || codec == VideoCodec::PyroWave);
+            if monitor_lan {
                 peer.create_lan_probe_channel().await?;
             }
             let offer = peer.create_offer().await?;
@@ -141,7 +144,7 @@ pub(crate) async fn run_peer(
                 }
                 result
             });
-            let lan_monitor = if pyrowave_probe_delay_ms.is_some() || codec == VideoCodec::PyroWave {
+            let lan_monitor = if monitor_lan {
                 Some(tokio::spawn(crate::pyrowave_lan::monitor(
                     Arc::clone(&peer),
                     codec,

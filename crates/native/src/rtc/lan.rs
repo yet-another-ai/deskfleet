@@ -1,6 +1,6 @@
 //! Direct-intranet (LAN) path verification and bounded active bandwidth probe.
 //!
-//! PyroWave is enabled if and only if both endpoints are on an unmetered,
+//! Automatic selection enables PyroWave when both endpoints are on an unmetered,
 //! direct `host` ↔ `host` intranet link with low RTT and verified high
 //! throughput (>= 200 Mbps by default).
 

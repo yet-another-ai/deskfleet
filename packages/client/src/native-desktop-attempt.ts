@@ -1,12 +1,13 @@
 import type { CentralApi } from "./central.ts"
 import { DESKTOP_START_TIMEOUT_MS, type DesktopCapabilities, type IceCandidate, type VideoCodec } from "./desktop-media.ts"
 import type { NativeDesktopRequest } from "./native-desktop.ts"
-import type { ViewerEvent, ViewerProcess, ViewerUiState } from "./native-desktop-session.ts"
+import type { CodecPreference, ViewerEvent, ViewerProcess, ViewerUiState } from "./native-desktop-session.ts"
 import { createPeerDisconnectGuard, PEER_SETUP_TIMEOUT_MS } from "./peer-lifecycle.ts"
 import { observePeerGrant, type PeerConnectionTelemetry } from "./peer-telemetry.ts"
 
 export interface AttemptCodecPolicy {
-  preferredCodec?: VideoCodec
+  codecPreference: CodecPreference
+  autoPyroWave: boolean
   pyrowaveCooldownUntil?: number
 }
 
@@ -19,8 +20,8 @@ export function openNativeDesktopAttempt(
   excluded: Set<VideoCodec>,
   update: (state: Partial<ViewerUiState>) => void,
   failed: (error: Error & { codec?: VideoCodec; reason?: string }) => void,
-  policy: AttemptCodecPolicy = {},
-): { ready: Promise<void>; receive(event: ViewerEvent): void; setControl(control: boolean): void; canSelectDisplay(displayId: number): boolean; cancel(): void; release(): Promise<void> } {
+  policy: AttemptCodecPolicy,
+): { ready: Promise<void>; receive(event: ViewerEvent): void; setControl(control: boolean): void; canSelectDisplay(displayId: number, preference: CodecPreference): boolean; cancel(): void; release(): Promise<void> } {
   let peerId: string | undefined
   let telemetry: PeerConnectionTelemetry | undefined
   let closed = false, offered = false, connected = false, answered = false, answerApplied = false, starting = false, started = false
@@ -113,7 +114,10 @@ export function openNativeDesktopAttempt(
     clearTimeout(startup)
     startup = setTimeout(() => fail(new Error("Native desktop media startup timed out")), DESKTOP_START_TIMEOUT_MS)
     try {
-      await central.startPeer(peerId!, { displayId: request.displayId, ...(request.control ? { control: true } : {}) })
+      await central.startPeer(peerId!, {
+        displayId: request.displayId, ...(request.control ? { control: true } : {}),
+        ...(policy.codecPreference === "pyrowave" ? { forceCodec: true } : {}),
+      })
     } finally { startPending = false }
     if (closed) return
     if (startFailure) throw startFailure
@@ -150,8 +154,9 @@ export function openNativeDesktopAttempt(
     update({ settingsError: undefined })
     viewer.send({ type: "setControl", control })
   }
-  function canSelectDisplay(displayId: number): boolean {
-    return displays.some(display => display.id === displayId && display.codecs.some(codec => viewerCodecs.includes(codec)))
+  function canSelectDisplay(displayId: number, preference: CodecPreference): boolean {
+    return displays.some(display => display.id === displayId
+      && display.codecs.some(codec => viewerCodecs.includes(codec) && (preference === "auto" || codec === preference)))
   }
   async function offer(sdp: string): Promise<void> {
     if (offered) throw new Error("Native desktop sent a second offer")
@@ -234,23 +239,26 @@ export function openNativeDesktopAttempt(
     const capabilities = await central.rpc<DesktopCapabilities>(request.target.teamId, machine.id, "capabilities", {})
     if (closed) return
     displays = capabilities.displays
-    const display = capabilities.displays.find(display => display.id === request.displayId)
+    const display = displays.find(display => display.id === request.displayId)
+    const availableCodecs = viewerCodecs.filter(codec => display?.codecs.includes(codec))
     update({
       title: machine.name,
       platform: typeof machine.capabilities?.platform === "string" ? machine.capabilities.platform : undefined,
       displays: capabilities.displays.map(({ id, name, displayNumber, width, height }) => ({ id, name, displayNumber, width, height })),
+      availableCodecs,
       secureAttention: machine.capabilities?.platform === "win32" && capabilities.secureAttention === true,
     })
-    const mutualPyroWave = Boolean(
-      display?.codecs.includes("pyrowave") && viewerCodecs.includes("pyrowave") && !excluded.has("pyrowave"),
-    )
-    if (policy.preferredCodec === "pyrowave" && mutualPyroWave) {
+    const mutualPyroWave = availableCodecs.includes("pyrowave") && !excluded.has("pyrowave")
+    if (policy.codecPreference !== "auto") {
+      if (!availableCodecs.includes(policy.codecPreference)) throw new Error("The selected video codec is unavailable for this display. Choose Auto or another codec.")
+      selectedCodec = policy.codecPreference
+    } else if (policy.autoPyroWave && mutualPyroWave) {
       selectedCodec = "pyrowave"
     } else {
-      selectedCodec = (["av1", "h265", "h264"] as const).find(codec => !excluded.has(codec) && display?.codecs.includes(codec) && viewerCodecs.includes(codec))
+      selectedCodec = (["av1", "h265", "h264"] as const).find(codec => !excluded.has(codec) && availableCodecs.includes(codec))
     }
     if (!selectedCodec || !display) throw new Error("No common native desktop video codec is available")
-    const pyrowaveEligible = selectedCodec !== "pyrowave" && mutualPyroWave
+    const pyrowaveEligible = policy.codecPreference === "auto" && selectedCodec !== "pyrowave" && mutualPyroWave
     update({ codec: selectedCodec })
     if (closed) return
     const creating = central.createPeer(request.target.teamId, machine.id, "desktop")
@@ -264,6 +272,7 @@ export function openNativeDesktopAttempt(
     viewer.send({
       type: "start", title: machine.name, codec: selectedCodec, control: request.control, relayOnly: false,
       width: display.width, height: display.height,
+      ...(policy.codecPreference !== "auto" ? { forceCodec: true } : {}),
       ...(pyrowaveEligible ? { pyrowaveProbeDelayMs: Math.max(0, (policy.pyrowaveCooldownUntil ?? 0) - Date.now()) } : {}),
       iceServers: grant.iceServers.map(server => ({
         urls: typeof server.urls === "string" ? [server.urls] : server.urls,

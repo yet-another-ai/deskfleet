@@ -182,6 +182,9 @@ pub async fn request_screen_capture_access() -> Result<Option<bool>, MediaError>
 #[cfg_attr(any(windows, test), derive(serde::Serialize, serde::Deserialize))]
 pub struct DesktopConfig {
     pub display_id: u32,
+    /// Per-viewer policy. The capture worker and shared encoder always adapt bitrate.
+    #[cfg_attr(any(windows, test), serde(skip))]
+    pub force_codec: bool,
     pub fps: f64,
     /// Adaptive bitrate ceiling in bits/sec (default 8 Mbps). GCC/TWCC targets
     /// are clamped to this value before live encoder updates.
@@ -328,6 +331,7 @@ mod tests {
     fn invalid_settings_fail_before_capture() {
         let mut config = DesktopConfig {
             display_id: 0,
+            force_codec: false,
             fps: 60.0,
             bitrate_bps: 8_000_000,
             max_bitrate_bps: 0,
@@ -355,6 +359,7 @@ mod tests {
     fn preview_dimensions_fit_landscape_portrait_and_small_displays() {
         let config = DesktopConfig {
             display_id: 0,
+            force_codec: false,
             fps: 1.0,
             bitrate_bps: 150_000,
             max_bitrate_bps: 0,

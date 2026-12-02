@@ -1,12 +1,12 @@
-//! The Config panel: which display to view, whether control is allowed, and
-//! the connection itself.
+//! Display, codec, input permission, and session controls.
 
-use nsh_base::{SelectItem, select};
+use nsh_base::{SelectElement, SelectItem, select};
 use nsh_core::prelude::*;
 
 use super::widgets::{action_button, danger_button, note, section, shell, toggle_row};
 use super::{Panel, ToolbarAction, ToolbarState, control_extent, emit};
 use crate::nsh_ui::{self, Palette, icon, label};
+use crate::protocol::CodecPreference;
 
 fn display(state: &ToolbarState, p: Palette) -> impl IntoElement + use<> {
     let ui = &state.ui;
@@ -29,10 +29,20 @@ fn display(state: &ToolbarState, p: Palette) -> impl IntoElement + use<> {
             )
         })
         .collect::<Vec<_>>();
-    select()
+    picker(label(locale, "display"), current, "monitor", p)
         .items(items)
         .value(ui.display_id.to_string())
-        .accessibility_label(label(locale, "display"))
+        .on_change(|value: &Option<SharedString>| {
+            if let Some(id) = value.as_ref().and_then(|value| value.parse().ok()) {
+                emit(ToolbarAction::SelectDisplay(id));
+            }
+        })
+}
+
+/// Both selects use the same native popup, touch sheet, and focus handling.
+fn picker(title: String, current: String, glyph: &'static str, p: Palette) -> SelectElement {
+    select()
+        .accessibility_label(title)
         .margin(px(12.))
         .offset(px(4.))
         .popup_class(format!(
@@ -55,7 +65,7 @@ fn display(state: &ToolbarState, p: Palette) -> impl IntoElement + use<> {
                 .border_1()
                 .border_color(rgb(p.border))
                 .bg(rgb(p.control))
-                .child(icon("monitor", p.muted, 14.))
+                .child(icon(glyph, p.muted, 14.))
                 .child(
                     text(current)
                         .flex_1()
@@ -66,16 +76,40 @@ fn display(state: &ToolbarState, p: Palette) -> impl IntoElement + use<> {
                 )
                 .child(icon("chevron", p.muted, 14.)),
         )
-        .on_change(|value: &Option<SharedString>| {
-            if let Some(id) = value.as_ref().and_then(|value| value.parse().ok()) {
-                emit(ToolbarAction::SelectDisplay(id));
-            }
-        })
         .on_open_change(|event: &nsh_base::SelectEvent| {
             if let nsh_base::SelectEvent::OpenChange(open, _) = event {
                 emit(ToolbarAction::SelectOpen(*open));
             }
         })
+}
+
+pub(super) fn codec(state: &ToolbarState, p: Palette) -> impl IntoElement + use<> {
+    let ui = &state.ui;
+    let locale = ui.locale.as_deref();
+    let choices = std::iter::once(CodecPreference::Auto)
+        .chain(ui.available_codecs.iter().copied().map(Into::into))
+        .collect::<Vec<_>>();
+    let title = |choice| match choice {
+        CodecPreference::Auto => label(locale, "codecAuto"),
+        _ => nsh_ui::codec_choice_name(choice).to_owned(),
+    };
+    let items = choices
+        .iter()
+        .map(|&choice| SelectItem::new(nsh_ui::codec_choice_name(choice), title(choice)))
+        .collect::<Vec<_>>();
+    let caption = label(locale, "codec");
+    let picker = picker(caption.clone(), title(ui.codec_preference), "settings", p)
+        .items(items)
+        .value(nsh_ui::codec_choice_name(ui.codec_preference))
+        .on_change(move |value: &Option<SharedString>| {
+            if let Some(choice) = choices
+                .iter()
+                .find(|&&choice| value.as_deref() == Some(nsh_ui::codec_choice_name(choice)))
+            {
+                emit(ToolbarAction::SelectCodec(*choice));
+            }
+        });
+    section(caption, p).w_full().child(picker)
 }
 
 fn session(state: &ToolbarState, p: Palette) -> impl IntoElement + use<> {
@@ -112,6 +146,9 @@ pub(super) fn panel(state: &ToolbarState, p: Palette) -> impl IntoElement + use<
     let mut body = view().gap(px(14.));
     if !ui.displays.is_empty() {
         body = body.child(section(label(locale, "display"), p).child(display(state, p)));
+    }
+    if !ui.available_codecs.is_empty() {
+        body = body.child(codec(state, p));
     }
     body = body.child(
         view()

@@ -1,5 +1,17 @@
 use serde::{Deserialize, Serialize};
 
+/// The codec selection requested by the user, independent of the active stream.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum CodecPreference {
+    #[default]
+    Auto,
+    Av1,
+    H265,
+    H264,
+    PyroWave,
+}
+
 /// The toolbar's three dropdowns. At most one is open.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -43,6 +55,7 @@ pub enum Action<Key, Chord> {
     /// Opens a panel, or closes it when it is already open.
     TogglePanel(Panel),
     SelectDisplay(u32),
+    SelectCodec(CodecPreference),
     SetControl(bool),
     SetReverseScroll(bool),
     SetClipboardSharing(bool),

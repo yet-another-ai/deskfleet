@@ -1696,6 +1696,7 @@
     "jitter": "ジッター",
     "resolution": "解像度",
     "codec": "コーデック",
+    "codecAuto": "自動",
     "skippedFrames": "スキップしたフレーム",
     "keyframeRequests": "キーフレーム要求",
     "packetsLost": "損失パケット",
