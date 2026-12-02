@@ -1,27 +1,27 @@
-# Super Agent delegation requirements
+# Super Agent delegation
 
-**Status: proposed.** A developer should be able to ask for a fix and an
-independent verification, close DeskFleet, and return to one conclusion with
-the implementation and review evidence. The coordinator owns that request
+A developer can ask for a fix and independent verification, close DeskFleet,
+and return to one conclusion with the implementation and review evidence. The coordinator owns that request
 until it delivers the outcome or explains what requires the user's decision.
 
 Two entry points share this requirement. A Team Super Agent (hosted Eve or a
 user-supplied Agent) reaches Sessions through local or remote MCP. A Workspace
-Agent runs on one Machine registration and already binds a ticket to a worker.
+Agent runs on one Machine registration and binds the objective and its
+assignments to local tickets.
 The existing [Session contract](agent-sessions.md) owns inputs, provider turns
-and recovery. These requirements describe the collaboration between Sessions.
+and recovery. This contract describes collaboration between Sessions.
 
 ## Address a question and return its answer
 
-**Current behavior.** An authorized Session can send another Session a prompt,
+**Before this change.** An authorized Session could send another Session a prompt,
 including a backlog input or a steer to an active turn. The generic send tool
-has no reply address or question identifier. Eve can inspect the target by
+had no reply address or question identifier. Eve could inspect the target by
 Session ID. For a followed ordinary Session, a factual answer found by the
-Workspace Agent can enter the backlog while the original ACP form still awaits
+Workspace Agent could enter the backlog while the original ACP form still awaited
 a response. [MCP inputs](../../apps/daemon/src/mcp/dispatch.ts) ·
 [Workspace follow-up](../../apps/daemon/src/super-agent/follow-up-sessions.ts)
 
-**Required behavior.** When a worker asks a teammate a question, the host
+**Contract.** When a worker asks a teammate a question, the host
 records who asked, who may answer, which assignment is waiting, and which
 message a reply answers. The recipient can reply using that question alone.
 The host derives the sender and return address from authenticated execution.
@@ -47,15 +47,15 @@ ordinary prompts.
 
 ## Give one owner responsibility for the whole objective
 
-**Current behavior.** The Workspace router groups a single objective into one
-ticket and can dispatch independent requests together. Each ticket binds one
-worker Session. When its turn ends, the daemon publishes the result to the
-timeline. The route has no action that waits for an implementation, starts an
-independent verification, then returns both outcomes to an acceptance owner.
+**Before this change.** The Workspace router grouped a single objective into one
+ticket and could dispatch independent requests together. Each ticket bound one
+worker Session. When its turn ends, the daemon published the result to the
+timeline. The route had no action that waited for an implementation, started an
+independent verification, then returned both outcomes to an acceptance owner.
 [Routing instructions](../../apps/daemon/src/super-agent/model.ts) ·
 [Worker results](../../apps/daemon/src/super-agent/worker.ts)
 
-**Required behavior.** Keep one user-visible objective. Its owner can assign
+**Contract.** Keep one user-visible objective. Its owner can assign
 several pieces of work, name a prerequisite for each and record which results
 are required for delivery. A Workspace ticket owns these assignments locally.
 A Team coordinator tracks assignments in its own conversation and addresses
@@ -79,16 +79,16 @@ the next step and open each assignment's evidence.
 
 ## Carry the user's constraints out and the worker's evidence back
 
-**Current behavior.** When a request fans out, the Workspace Agent sends each
+**Before this change.** When a request fanned out, the Workspace Agent sent each
 worker its rewritten instruction, with selected scope, quotes and evidence.
-Shared constraints depend on the rewrite. On the return path the router omits
-worker messages from recent dialogue. It can retrieve history, but a ticket's
-default summary holds the first 700 characters of the latest report.
+Shared constraints depended on the rewrite. On the return path the router omitted
+worker messages from recent dialogue. It could retrieve history, but a ticket's
+default summary held the first 700 characters of the latest report.
 [Assignment prompts](../../apps/daemon/src/super-agent/service.ts) ·
 [Coordinator context](../../apps/daemon/src/super-agent/router.ts) ·
 [Ticket summaries](../../apps/daemon/src/super-agent/worker.ts)
 
-**Required behavior.** The owner records the common constraints in the user's
+**Contract.** The owner records the common constraints in the user's
 words, each assignment's scope, and the current acceptance revision. Every
 affected worker receives those constraints and its own assignment. Separate
 requests keep their own instructions, attachments and authority. Workers
@@ -111,14 +111,14 @@ the evidence, including when it falls outside recent dialogue.
 
 ## Recover an assignment across a lost acknowledgement
 
-**Current behavior.** Workspace dispatch persists separate create and submit
-identities before contacting its worker and can reconcile against the target
-journal. Generic MCP creation provisions a Session and then submits the first
-prompt. Each invocation generates fresh operation IDs, including on an explicit
+**Before this change.** Workspace dispatch persisted separate create and submit
+identities before contacting its worker and could reconcile against the target
+journal. Generic MCP creation provisioned a Session and then submitted the first
+prompt. Each invocation generated fresh operation IDs, including on an explicit
 retry after a lost tool result. [Workspace dispatch](../../apps/daemon/src/super-agent/worker.ts)
 · [MCP create and send](../../apps/daemon/src/mcp/dispatch.ts)
 
-**Required behavior.** Give a logical assignment a durable identity at the
+**Contract.** Give a logical assignment a durable identity at the
 caller before dispatch. Persist the target and the exact input under that
 identity. A retry of the same request uses the original operation IDs. The
 target registration owns its Session, input and command receipts. The caller
@@ -153,5 +153,4 @@ The scenario passes when the reviewer resumes on the matching reply, each
 logical assignment has one effective execution for the retried delivery, and
 the coordinator delivers one conclusion for the accepted revision with links
 to both workers' evidence. An unresolved human decision leaves one actionable
-question on the original objective. These are acceptance targets for the
-implementation.
+question on the original objective.

@@ -120,7 +120,11 @@ read Session history, and invoke the machine's configured MCP tools. Turn the
 switch off to withdraw access.
 
 Ask Super Agent to list available machines and providers, then describe the
-task and the target Workspace.
+task and the target Workspace. For independent verification, specify what the
+implementer may change, what the reviewer should check and any fixture both
+must use. Workers can ask one another for evidence. Reopen the same Team
+conversation to see the reviewed revision, outstanding questions and the
+coordinator’s conclusion.
 
 The built-in DeskFleet MCP connection lists online registrations in the
 conversation's Team. Each tool call runs with the current message sender's

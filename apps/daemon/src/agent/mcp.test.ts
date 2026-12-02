@@ -323,9 +323,10 @@ test("local and remote MCP session tools create Workspace or machine-scoped Sess
       await assert.rejects(call(prefix + "create", { ...request, prompt: "Changed payload" }), /different request or target/)
       await assert.rejects(call(name === "local" ? "deskfleet_remote_session_create" : "deskfleet_session_create",
         { ...request, machineId: name === "local" ? "2" : undefined }), /different request or target/)
-      const replacement = { requestId: randomUUID(), supersedesRequestId: request.requestId,
+      const replacement = { requestId: randomUUID(), supersedesRequestId: request.requestId.toUpperCase(),
         ...destination, sessionId: child.id, prompt: request.prompt }
       await call(prefix + "send", replacement)
+      await call(prefix + "send", { ...replacement, supersedesRequestId: request.requestId })
       assert.equal((await target.journal.read(child.id)).inputs.length, 2)
       assert.equal(await isCurrentMcpAssignment(localSessions.journal, parent.session.id, actor, request.requestId), false)
       assert.equal(await isCurrentMcpAssignment(localSessions.journal, parent.session.id, actor, replacement.requestId), true)

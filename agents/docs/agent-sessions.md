@@ -6,7 +6,7 @@ the direct local message channel used by Electron for its registered local machi
 This document owns the collaboration, persistence, and transport
 contract; [architecture](architecture.md) owns the resource hierarchy.
 
-The [Super Agent delegation requirements](super-agent-delegation.md) describe
+The [Super Agent delegation contract](super-agent-delegation.md) describe
 proposed collaboration between Team coordinators and worker Sessions.
 
 The target [identity and billing requirements](identity-billing.md) add Team
