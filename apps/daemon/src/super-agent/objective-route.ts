@@ -17,6 +17,7 @@ export interface ObjectiveRoute {
   assignments: ObjectiveAssignmentPlan[]
 }
 export interface ObjectiveRevision {
+  retiredConstraints?: { constraint: string; instruction: string }[]
   assignmentAttachments?: { key: string; attachmentIndices: number[] }[]
   kind: "revise_objective"
   ticketId: string
@@ -45,5 +46,9 @@ export function parseObjectiveRoute(obj: Record<string, unknown>, userText: stri
 export function parseObjectiveRevision(obj: Record<string, unknown>, userText: string, ticketId?: string): ObjectiveRevision {
   if (!ticketId) throw new Error("Select the objective to revise")
   const assignmentAttachments = z.array(z.object({ key, attachmentIndices })).max(12).optional().parse(obj.assignmentAttachments)
-  return { kind: "revise_objective", ticketId, assignmentAttachments, criteria: field.parse(obj.criteria), sharedConstraints: validateSharedConstraints(obj.sharedConstraints, userText) }
+  const retiredConstraints = z.array(z.object({ constraint: field, instruction: field })).max(32).optional().parse(obj.retiredConstraints)
+  for (const edit of retiredConstraints ?? []) {
+    if (!userText.includes(edit.instruction) || !edit.instruction.includes(edit.constraint)) throw new Error("Quote the user's explicit instruction to remove or replace the original constraint")
+  }
+  return { kind: "revise_objective", ticketId, retiredConstraints, assignmentAttachments, criteria: field.parse(obj.criteria), sharedConstraints: validateSharedConstraints(obj.sharedConstraints, userText) }
 }

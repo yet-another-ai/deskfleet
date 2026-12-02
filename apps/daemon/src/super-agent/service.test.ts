@@ -1515,8 +1515,9 @@ test("updated objective criteria fence superseded attempts while preserving thei
     const oldReview = await intentFor("review")
     f.route((ctx, opts) => routeSuperMessage(ctx, { ...opts, model: async () => ({ reason: "Shared fixture changed", actions: [{
       kind: "revise_objective", ticketId: parent()!.id, criteria: "Pass using fixture G", sharedConstraints: ["fixture G"],
+      retiredConstraints: [{ constraint: "fixture F", instruction: "Replace fixture F with fixture G" }],
     }] }) }))
-    await f.send(service, "update", "Use fixture G instead.")
+    await f.send(service, "update", "Replace fixture F with fixture G.")
     await until(() => parent()?.objective?.criteriaVersion === 2)
     const current = await intentFor("impl")
     assert.match(current.prompt, /fixture G/)
@@ -1558,4 +1559,91 @@ test("an objective dispatches only the selected files for each assignment and re
   await service.handle("_deskfleet/super-agent/send", { workspaceId, messageId: "replacement-files", text: "Use replacement fixture.", attachments: [block("new-fixture")] }, actor)
   await until(() => submitted().length === 4)
   assert.ok(submitted().slice(2).every(text => text.includes("new-fixture") && !text.includes("private-1") && !text.includes("common-1")))
+})
+
+test("a revised objective retains prior verbatim constraints omitted from the new criteria", async () => {
+  const { f, start, parent, intentFor } = objectiveFixture()
+  const service = await start()
+  try {
+    await f.send(service, "request", "Verify the fix using fixture F.")
+    await intentFor("impl")
+    f.route((ctx, opts) => routeSuperMessage(ctx, { ...opts, model: async () => ({ reason: "Additional criterion", actions: [{
+      kind: "revise_objective", ticketId: parent()!.id, criteria: "Also validate column ordering", sharedConstraints: [],
+    }] }) }))
+    await f.send(service, "update", "Also validate column ordering")
+    await until(() => parent()?.objective?.criteriaVersion === 2)
+    const next = await intentFor("impl")
+    assert.match(next.prompt, /fixture F/)
+    assert.match(next.prompt, /Shared acceptance criteria:\nAlso validate column ordering/)
+    const { parseObjectiveRevision } = await import("./objective-route.ts")
+    assert.throws(() => parseObjectiveRevision({ criteria: "Order", retiredConstraints: [
+      { constraint: "fixture F", instruction: "Drop fixture F" },
+    ] }, "Check ordering", parent()!.id), /explicit instruction/)
+  } finally { await service.close() }
+})
+
+test("archiving an objective stops pending branches and preserves late evidence attribution across restore", async () => {
+  const { f, start, parent, assignment, intentFor, finish, ownerCalls } = objectiveFixture()
+  const service = await start()
+  try {
+    await f.send(service, "request", "Implement and check fixture F.")
+    const impl = await intentFor("impl")
+    const params = { workspaceId, ticketId: parent()!.id, sessionId: null }
+    await service.handle("_deskfleet/super-agent/archiveTicket", { ...params, archived: true, operationId: "archive" }, actor)
+    assert.equal(parent()!.objective!.state, "stopped")
+    finish(impl, "late-revision", "delivered")
+    await until(async () => (await f.snap(service)).messages.some(m => m.objectiveAttempt?.id === impl.id))
+    await service.handle("_deskfleet/super-agent/archiveTicket", { ...params, archived: false, operationId: "restore" }, actor)
+    assert.equal(assignment("review").state, "stopped")
+    assert.equal(assignment("review").intentId, undefined)
+    assert.equal(ownerCalls(), 0)
+  } finally { await service.close() }
+})
+
+test("objective recovery resolves operation IDs to distinct journal command IDs before consuming worker output", async () => {
+  const { f, start, intentFor, finish, assignment } = objectiveFixture()
+  const service = await start()
+  try {
+    await f.send(service, "request", "Fix with fixture F.")
+    const dispatched = await intentFor("impl"), inputId = dispatched.inputId!, sessionId = dispatched.sessionId!
+    const snapshot = f.sessions.get(sessionId)!
+    const command = f.receipts.get(dispatched.submitId)!
+    assert.notEqual("journal-42", command.operationId)
+    command.id = "journal-42"
+    snapshot.inputs.push({ id: inputId, sessionId, submissionCommandId: command.id, acceptedSeq: "1", author: actor,
+      state: "delivered", requestedDelivery: "backlog", actualDelivery: "turn_start", turnId: "turn-" + dispatched.id,
+      content: [], createdAt: time() })
+    await f.store.update("user", emptyState, state => { delete state.intents.find(i => i.id === dispatched.id)!.inputId })
+    finish(dispatched, "rev", "delivered")
+    await intentFor("review")
+    assert.equal(assignment("impl").evidence?.intentId, dispatched.id)
+    assert.equal(f.store.get("user")!.intents.find(i => i.id === dispatched.id)?.inputId, inputId)
+  } finally { await service.close() }
+})
+
+test("a confirmed dispatch retry reopens only the same assignment and its blocked verification", async () => {
+  const { f, start, parent, assignment, intentFor, finish } = objectiveFixture()
+  const handle = f.workers.handle.bind(f.workers)
+  let refused = false
+  f.workers.handle = async (method, params, actor) => {
+    if (!refused && method === "_deskfleet/input/submit" && JSON.stringify(params).includes("Assignment: Implement")) {
+      refused = true
+      throw new Error("Target rejected the first submission")
+    }
+    return handle(method, params, actor)
+  }
+  const service = await start()
+  const text = "Fix using fixture F."
+  try {
+    await f.send(service, "request", text)
+    await until(() => parent()?.objective?.state === "blocked")
+    await intentFor("docs")
+    const id = assignment("impl").intentId!
+    await service.handle("_deskfleet/super-agent/send", { workspaceId, messageId: "request", text, retry: true }, actor)
+    const impl = await intentFor("impl")
+    assert.equal(impl.id, id)
+    finish(impl, "restored", "delivered")
+    const review = await intentFor("review")
+    assert.match(review.prompt, /restored/)
+  } finally { await service.close() }
 })

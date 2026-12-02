@@ -62,12 +62,12 @@ function clearAttempt(a: ObjectiveAssignment, reason?: string) {
   a.reason = reason
 }
 
-function repeatFrom(parent: ObjectiveOwner, key: string, findings: string) {
+function repeatFrom(parent: ObjectiveOwner, key: string, findings: string, resumeTarget = false) {
   const invalidated = new Set([key])
   for (const a of parent.objective.assignments) {
     if (!invalidated.has(a.key) && !a.dependsOn.some(dep => invalidated.has(dep))) continue
     invalidated.add(a.key)
-    clearAttempt(a, a.key === key ? findings : undefined)
+    if (a.state !== "stopped" || resumeTarget && a.key === key) clearAttempt(a, a.key === key ? findings : undefined)
   }
   parent.objective.state = "working"
   delete parent.objective.decisionId
@@ -85,9 +85,16 @@ export function reviseObjective(room: SuperRoom, action: ObjectiveRevision, sour
     delete assignment.attachmentSourceMessageId
     Object.assign(assignment, selectAssignmentAttachments(source, selection.attachmentIndices))
   }
+  const retired = new Set<string>()
+  for (const edit of action.retiredConstraints ?? []) {
+    if (!obj.sharedConstraints.includes(edit.constraint) || !source.text.includes(edit.instruction) || !edit.instruction.includes(edit.constraint)) {
+      throw new Error("Only an existing constraint explicitly removed in this user message can be retired")
+    }
+    retired.add(edit.constraint)
+  }
   obj.criteriaVersion++
   obj.criteria = action.criteria
-  obj.sharedConstraints = [...new Set([...obj.sharedConstraints.filter(c => action.criteria.includes(c)), ...action.sharedConstraints])]
+  obj.sharedConstraints = [...new Set([...obj.sharedConstraints.filter(c => !retired.has(c)), ...action.sharedConstraints])]
   obj.state = "working"
   delete obj.decisionId
   parent.latestAcceptance = action.criteria
@@ -103,7 +110,7 @@ function prerequisites(obj: WorkspaceObjective, a: ObjectiveAssignment) {
 function reportPrompt(obj: WorkspaceObjective, a: ObjectiveAssignment) {
   const deps = prerequisites(obj, a)
   const parts = [
-    "Assignment: " + a.title, a.scope, assignmentConstraintsPrompt(obj.sharedConstraints, obj.criteriaVersion),
+    "Assignment: " + a.title, a.scope, "Shared acceptance criteria:\n" + obj.criteria, assignmentConstraintsPrompt(obj.sharedConstraints, obj.criteriaVersion),
     a.reason && "Findings to address:\n" + a.reason,
     deps.length && "Prerequisite evidence:\n" + JSON.stringify(deps.map(dep => ({ assignment: dep.title, sessionId: dep.sessionId, evidence: dep.evidence }))),
     a.role === "verify" ? "Independently inspect the exact artifact revision supplied by the implementer, using its commit or artifact reference. Report verified or rejected with findings; if the revision is inaccessible, explain the blocker." :
@@ -191,7 +198,7 @@ function parseReport(text: string) {
 
 export function observeObjectiveResult(state: SuperUserState, room: SuperRoom, ticket: StoredSuperTicket, snapshot: AgentSnapshot) {
   const parent = room.tickets.find(t => t.id === ticket.objectiveId) as ObjectiveOwner | undefined
-  if (!parent?.objective || parent.archiveState) return
+  if (!parent?.objective) return
   const obj = parent.objective
   const a = obj.assignments.find(a => a.ticketId === ticket.id)
   if (!a) return
@@ -199,15 +206,15 @@ export function observeObjectiveResult(state: SuperUserState, room: SuperRoom, t
     if (m.sessionId !== snapshot.session.id || !m.turnId || m.workerEvent !== "result" || m.objectiveAttempt) continue
     const t = snapshot.turns.find(t => t.id === m.turnId)
     const input = snapshot.inputs.find(i => i.id === t?.initialInputId || i.turnId === m.turnId)
-    const origin = state.intents.find(i => i.ticketId === ticket.id && !!i.objectiveVersion && ((!!i.inputId && i.inputId === t?.initialInputId) || i.submitId === input?.submissionCommandId))
+    const origin = state.intents.find(i => i.ticketId === ticket.id && !!i.objectiveVersion && !!i.inputId && (i.inputId === t?.initialInputId || i.inputId === input?.id))
     if (origin?.objectiveVersion) m.objectiveAttempt = { id: origin.id, criteriaVersion: origin.objectiveVersion, assignmentKey: a.key }
   }
-  if (a.state !== "running" || !a.intentId) return
+  if (parent.archiveState || a.state !== "running" || !a.intentId) return
   const intent = state.intents.find(i => i.id === a.intentId)
   if (!intent || intent.objectiveVersion !== obj.criteriaVersion || intent.stop || intent.phase === "withdrawn") return
-  const input = snapshot.inputs.find(i => i.id === intent.inputId || i.submissionCommandId === intent.submitId)
-  const inputId = intent.inputId ?? input?.id
+  const inputId = intent.inputId
   if (!inputId) return
+  const input = snapshot.inputs.find(i => i.id === inputId)
   const turn = snapshot.turns.find(t => t.initialInputId === inputId || t.id === input?.turnId)
   if (!turn || !["completed", "cancelled", "failed", "interrupted"].includes(turn.state)) return
   const result = room.messages.find(m => m.sessionId === snapshot.session.id && m.turnId === turn.id && m.workerEvent === "result")
@@ -223,7 +230,7 @@ export function observeObjectiveResult(state: SuperUserState, room: SuperRoom, t
     const evidence: ObjectiveEvidence = { ...report, intentId: intent.id, criteriaVersion: obj.criteriaVersion,
       sessionId: snapshot.session.id, messageId: result.id }
     a.evidence = evidence
-    if (report.verdict === "rejected" && artifactSource && obj.state === "working") {
+    if (report.verdict === "rejected" && artifactSource && (obj.state === "working" || obj.state === "blocked")) {
       publish(room, parent, a.title + " requested revision of " + report.artifact + "\n" + report.conclusion)
       repeatFrom(parent, artifactSource.key, report.conclusion + "\n" + report.references.join("\n"))
     } else {
@@ -251,30 +258,56 @@ export function stopObjective(room: SuperRoom, sourceId: string, target?: string
   const all = !target || target === parent.id
   const branches = obj.assignments.filter(a => all || a.ticketId === target)
   if (!branches.length) return undefined
-  if (obj.state === "accepted" || obj.state === "stopped") return []
+  if (obj.state === "stopped") return []
   for (const a of branches) {
     if (a.state === "succeeded") continue
     a.state = "stopped"; a.reason = "Stopped by the user"
+    const branch = room.tickets.find(t => t.id === a.ticketId)
+    if (branch) branch.status = "stopped"
   }
   for (const a of obj.assignments) {
     const dep = prerequisites(obj, a).find(p => p.state === "stopped" || p.state === "blocked")
     if (a.state === "waiting" && dep) { a.state = "blocked"; a.reason = "Waiting for " + dep.title }
   }
+  if (obj.state === "accepted") return branches.filter(a => a.state === "stopped" && a.intentId).map(a => a.intentId!)
   if (all) {
     obj.state = "stopped"; parent.status = "stopped"
     publish(room, parent, "Objective stopped. Unfinished assignments will not advance.")
-  } else if (branches.some(a => a.required && a.state === "stopped")) {
-    obj.state = "blocked"; parent.status = "blocked"
-    publish(room, parent, branches.filter(a => a.state === "stopped").map(a => a.title + " — stopped").join("\n"))
+  } else {
+    const blocked = obj.assignments.filter(a => a.required && (a.state === "stopped" || a.state === "blocked"))
+    if (blocked.length) {
+      obj.state = "blocked"; parent.status = "blocked"
+      publish(room, parent, blocked.map(a => a.title + " — " + (a.reason ?? a.state)).join("\n"))
+    }
   }
   return branches.filter(a => a.state === "stopped" && a.intentId).map(a => a.intentId!)
 }
 
-export function continueObjectiveAssignment(room: SuperRoom, child: StoredSuperTicket, prompt: string) {
+export function continueObjectiveAssignment(room: SuperRoom, child: StoredSuperTicket, prompt: string, resumeStopped?: boolean) {
   const parent = room.tickets.find(t => t.id === child.objectiveId) as ObjectiveOwner | undefined
   if (!parent?.objective || parent.archiveState || parent.objective.state === "stopped") throw new Error("Select an active assignment")
   const assignment = parent.objective.assignments.find(a => a.ticketId === child.id)!
   if (prerequisites(parent.objective, assignment).some(a => a.state !== "succeeded")) throw new Error("This assignment is waiting for its prerequisite")
-  repeatFrom(parent, assignment.key, prompt)
+  if (assignment.state === "stopped" && !resumeStopped) throw new Error("Explicitly resume this stopped assignment before continuing")
+  repeatFrom(parent, assignment.key, prompt, resumeStopped)
   return parent
+}
+
+/** A transport retry retains its attempt and resets dependants blocked solely by it. */
+export function recoverObjectiveDispatch(room: SuperRoom, ticket: StoredSuperTicket, intent: DispatchIntent) {
+  if (!ticket.objectiveId) return
+  const parent = room.tickets.find(t => t.id === ticket.objectiveId)
+  const obj = parent?.objective
+  if (!parent || parent.archiveState || !obj || obj.state === "stopped" || obj.state === "accepted") return
+  const a = obj.assignments.find(item => item.intentId === intent.id)
+  if (!a || a.state !== "blocked" || intent.stop || intent.objectiveVersion !== obj.criteriaVersion) return
+  a.state = "running"
+  delete a.reason
+  for (const dependant of obj.assignments) {
+    if (dependant.state !== "blocked" || dependant.intentId) continue
+    if (!prerequisites(obj, dependant).some(dep => dep.state === "blocked" || dep.state === "stopped")) clearAttempt(dependant)
+  }
+  if (!obj.assignments.some(item => item.required && (item.state === "blocked" || item.state === "stopped"))) {
+    obj.state = "working"; parent.status = "working"
+  }
 }

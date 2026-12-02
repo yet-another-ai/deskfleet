@@ -1,4 +1,5 @@
 import type { AgentSessionRecord } from "@deskfleet/protocol/agent"
+import { stopObjective } from "./objective.ts"
 import { withdrawDispatch } from "./stop.ts"
 import type { StoredSuperTicket, SuperRoom, SuperUserState } from "./state.ts"
 
@@ -46,6 +47,9 @@ export function roomWithArchives(room: SuperRoom, workers: ReadonlyMap<string, W
 
 /** Archive closes delivery. Any submit already accepted by the Worker can still report its receipt. */
 export function leaveArchivedTicket(state: SuperUserState, room: SuperRoom, id: string) {
+  const child = room.tickets.find(t => t.id === id)
+  const owner = child?.objectiveId && room.tickets.find(t => t.id === child.objectiveId)
+  if (owner && owner.objective) stopObjective(room, owner.objective.sourceMessageId, id)
   if (room.focusTicketId === id) delete room.focusTicketId
   if (room.pendingQuestion?.ticketId === id) delete room.pendingQuestion
   room.recentTicketIds = room.recentTicketIds.filter(recent => recent !== id)

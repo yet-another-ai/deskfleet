@@ -348,9 +348,10 @@ export async function resolveWorkingIntentInputs(
 ): Promise<Map<string, string>> {
   const resolved = new Map<string, string>()
   for (const intent of intents) {
-    if (intent.sessionId !== sessionId || intent.phase !== "working" || intent.inputId || intent.operation === "stop") continue
+    if (intent.sessionId !== sessionId || (intent.phase !== "working" && !intent.objectiveVersion) || intent.inputId || intent.operation === "stop") continue
     const cmd = await journal.command(intent.submitId)
-    const matched = cmd ? snapshot.inputs.find(inp => inp.submissionCommandId === cmd.id)?.id ?? (cmd.result as AgentReceipt | undefined)?.inputId : undefined
+    if (!cmd || cmd.method !== "_deskfleet/input/submit" || cmd.sessionId && cmd.sessionId !== sessionId) continue
+    const matched = snapshot.inputs.find(inp => inp.submissionCommandId === cmd.id)?.id ?? (cmd.result as AgentReceipt | undefined)?.inputId
     if (matched) resolved.set(intent.id, matched)
   }
   return resolved

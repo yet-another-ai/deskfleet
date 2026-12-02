@@ -1,4 +1,4 @@
-import { createObjective, continueObjectiveAssignment, reviseObjective, advanceObjective, observeObjectiveResult, objectiveDispatchFailed, reviewOwnerEvidence, applyOwnerDecision, parseOwnerDecision, type OwnerDecision, type ObjectiveOwner } from "./objective.ts"
+import { createObjective, continueObjectiveAssignment, reviseObjective, advanceObjective, observeObjectiveResult, objectiveDispatchFailed, recoverObjectiveDispatch, reviewOwnerEvidence, applyOwnerDecision, parseOwnerDecision, type OwnerDecision, type ObjectiveOwner } from "./objective.ts"
 import { resolveReportReference, visibleReports } from "./report-reference.ts"
 import { organizeHistory, projectWorkers } from "./history.ts"
 import type { CatalogSnapshot } from "@deskfleet/native"
@@ -786,27 +786,34 @@ export class SuperAgentService {
             restoreTicketAccentOccupancy(room, liveTicket)
           }
         })
-      } else await this.#transaction(uid, state => {
-        const room = roomFor(state, workspaceId)
-        const ticket = verifyTarget(room)
-        const now = new Date().toISOString()
-        if (archived) {
-          if (state.intents.some(intent => intent.ticketId === ticketId && ["planned", "working", "uncertain"].includes(intent.phase))) {
-            throw new Error("Worker assignment is still pending. Stop the request or wait for its outcome before archiving.")
+      } else {
+        const stopped = await this.#transaction(uid, state => {
+          const room = roomFor(state, workspaceId)
+          const ticket = verifyTarget(room)
+          const stops = archived && ticket.objective && !ticket.archiveState
+            ? requestWorkspaceStop(state, { workspaceId, messageId: ticket.objective.sourceMessageId,
+              revision: room.messages.find(m => m.id === ticket.objective!.sourceMessageId)?.revision ?? 0, ticketId }, authority).intents : []
+          const now = new Date().toISOString()
+          if (archived) {
+            if (state.intents.some(intent => intent.ticketId === ticketId && ["planned", "working", "uncertain"].includes(intent.phase))) {
+              throw new Error("Worker assignment is still pending. Stop the request or wait for its outcome before archiving.")
+            }
+            const wasArchived = ticket.archiveState === "archived"
+            ticket.archiveState = "archived"
+            ticket.archivedAt = wasArchived ? (ticket.archivedAt ?? now) : now
+            ticket.updatedAt = ticket.archivedAt
+            leaveArchivedTicket(state, room, ticketId)
+            releaseTicketAccentOccupancy(room, ticket)
+          } else {
+            delete ticket.archiveState
+            delete ticket.archivedAt
+            ticket.updatedAt = now
+            restoreTicketAccentOccupancy(room, ticket)
           }
-          const wasArchived = ticket.archiveState === "archived"
-          ticket.archiveState = "archived"
-          ticket.archivedAt = wasArchived ? (ticket.archivedAt ?? now) : now
-          ticket.updatedAt = ticket.archivedAt
-          leaveArchivedTicket(state, room, ticketId)
-          releaseTicketAccentOccupancy(room, ticket)
-        } else {
-          delete ticket.archiveState
-          delete ticket.archivedAt
-          ticket.updatedAt = now
-          restoreTicketAccentOccupancy(room, ticket)
-        }
-      })
+          return stops
+        })
+        for (const intent of stopped) this.#scheduleStop(uid, intent)
+      }
       this.#feedback.notifySnapshotDirty(uid, workspaceId)
     } else if (method === "_deskfleet/super-agent/archiveFollowUpRun") {
       if (!this.#deps.followUp?.archiveRun) throw new Error("Proactive follow-up is unavailable on this host")
@@ -944,6 +951,7 @@ export class SuperAgentService {
                   intent.inputId = inspection.inputId
                   intent.error = undefined
                   if (ticket.status === "blocked") delete ticket.status
+                  recoverObjectiveDispatch(room, ticket, intent)
                   continue
                 }
                 if (inspection?.outcome === "unconfirmed") {
@@ -972,6 +980,7 @@ export class SuperAgentService {
                 if (inspection?.rotateSubmitId) intent.submitId = randomUUID()
                 intent.provider = provider
                 intent.actor = actor
+                recoverObjectiveDispatch(room, ticket, intent)
                 intent.phase = "planned"
                 intent.error = undefined
                 toSchedule.push(intent)
@@ -1110,7 +1119,7 @@ export class SuperAgentService {
 
   #checkTicketTarget(room: SuperRoom, id: string | undefined) {
     const ticket = id && room.tickets.find(item => item.id === id)
-    if (ticket && ticketLifecycle(ticket, this.#workerSessions).archiveState) throw new Error(archivedTicketError)
+    if (ticket && (ticketLifecycle(ticket, this.#workerSessions).archiveState || ticket.objectiveId && room.tickets.find(t => t.id === ticket.objectiveId)?.archiveState)) throw new Error(archivedTicketError)
   }
 
   #isConfirmedStoppedTurn(room: SuperRoom, intents: DispatchIntent[], sourceMessageId: string): boolean {
@@ -1432,7 +1441,7 @@ export class SuperAgentService {
           if (target?.objective) throw new Error("Select an assignment to continue, or revise the objective's criteria")
           if (target?.objectiveId) {
             const prompt = cited?.report && cited.excerpt ? `${action.prompt}\n\nQuoted report ${cited.report.messageId}:\n${cited.excerpt}` : action.prompt
-            const parent = continueObjectiveAssignment(room, target, prompt)
+            const parent = continueObjectiveAssignment(room, target, prompt, action.resumeStopped)
             schedule.objectives.push(parent.id)
             chosen.add(parent.id)
             continue
@@ -1640,6 +1649,8 @@ export class SuperAgentService {
       live.phase = rejected ? "failed" : "sent"
       live.error = rejected ? inspection.error || "The original worker operation was rejected." : undefined
       if (confirmed) live.inputId = inspection.inputId
+      if (ticket && rejected) objectiveDispatchFailed(room, ticket, live)
+      if (ticket && confirmed) recoverObjectiveDispatch(room, ticket, live)
       if (original) {
         original.state = rejected ? "failed" : "assigned"
         original.reason = live.error || "The worker journal confirmed receipt."
@@ -1656,6 +1667,8 @@ export class SuperAgentService {
       return true
     })
     if (reconciled) {
+      const objectiveId = this.#room(uid, intent.roomId).tickets.find(t => t.id === intent.ticketId)?.objectiveId
+      if (objectiveId) this.#advanceObjective(uid, intent.roomId, objectiveId)
       if (inspection.session) this.#watch(uid, inspection.session.id)
       this.#feedback.notifySnapshotDirty(uid, intent.roomId, intent.messageId)
     }
@@ -1952,7 +1965,12 @@ export class SuperAgentService {
             const changed = await this.#transaction(uid, state => {
               const liveRoom = roomFor(state, room.workspaceId)
               const ticket = liveRoom.tickets.find(t => t.id === bound.id)
-              if (ticket) return observeObjectiveResult(state, liveRoom, ticket, snapshot)
+              if (!ticket) return
+              for (const [intentId, inputId] of resolvedInputs) {
+                const intent = state.intents.find(i => i.id === intentId)
+                if (intent && !intent.inputId) intent.inputId = inputId
+              }
+              return observeObjectiveResult(state, liveRoom, ticket, snapshot)
             })
             if (changed) this.#advanceObjective(uid, room.workspaceId, bound.objectiveId)
           }
