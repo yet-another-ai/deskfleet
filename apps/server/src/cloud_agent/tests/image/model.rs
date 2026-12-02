@@ -30,6 +30,7 @@ pub(super) async fn chat(body: web::Json<Value>, machine_id: web::Data<String>) 
             "dispatch",
             "eve__tool",
             json!({"name": DISPATCH, "input": {
+                "requestId": "be27452c-48cc-4322-b8fa-812e290a2143",
                 "machineId": machine_id.get_ref(), "provider": "codex", "prompt": "Run the fixture task"
             }}),
         ),
@@ -37,6 +38,7 @@ pub(super) async fn chat(body: web::Json<Value>, machine_id: web::Data<String>) 
             "send",
             "eve__tool",
             json!({"name":"deskfleet__deskfleet_remote_session_send","input":{
+                "requestId":"66371740-817d-4d24-b6eb-612cf99ba047",
                 "machineId":machine_id.get_ref(),"sessionId":"accepted-fixture-session","prompt":"Continue the fixture task"
             }}),
         ),

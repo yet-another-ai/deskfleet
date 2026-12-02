@@ -241,9 +241,15 @@
           },
           "required": [],
           "additionalProperties": false
+        },
+        "supersedesRequestId": {
+          "type": "string",
+          "format": "uuid",
+          "description": "For an intentional reassignment, identify the previous request whose results should no longer advance the objective."
         }
       },
       "required": [
+        "requestId",
         "machineId",
         "provider"
       ],
@@ -257,6 +263,11 @@
     "inputSchema": {
       "type": "object",
       "properties": {
+        "requestId": {
+          "type": "string",
+          "format": "uuid",
+          "description": "Choose a fresh UUID for a new assignment or input. Reuse that UUID and the same arguments when retrying an uncertain delivery."
+        },
         "machineId": {
           "type": "string",
           "minLength": 1
@@ -316,9 +327,15 @@
           },
           "required": [],
           "additionalProperties": false
+        },
+        "supersedesRequestId": {
+          "type": "string",
+          "format": "uuid",
+          "description": "For an intentional reassignment, identify the previous request whose results should no longer advance the objective."
         }
       },
       "required": [
+        "requestId",
         "machineId",
         "sessionId",
         "prompt"
@@ -333,6 +350,11 @@
     "inputSchema": {
       "type": "object",
       "properties": {
+        "requestId": {
+          "type": "string",
+          "format": "uuid",
+          "description": "Choose a fresh UUID for a new assignment or input. Reuse that UUID and the same arguments when retrying an uncertain delivery."
+        },
         "machineId": {
           "type": "string",
           "minLength": 1

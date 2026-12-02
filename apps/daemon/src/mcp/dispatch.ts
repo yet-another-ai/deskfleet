@@ -1,6 +1,6 @@
-import { randomUUID } from "node:crypto"
+import { delegationOperationId, dispatchAssignment, type DelegationSource } from "./delegation.ts"
 import { z } from "zod"
-import type { AgentActor, AgentSnapshot } from "@deskfleet/protocol/agent"
+import type { AgentActor, AgentReceipt, AgentSnapshot } from "@deskfleet/protocol/agent"
 import { validateAgentConfigurationSelection, type AgentConfiguration, type AgentConfigurationSelection } from "@deskfleet/protocol/agent-configuration"
 import { validateCatalogParams } from "@deskfleet/protocol/catalog"
 import { validateProviderId } from "@deskfleet/protocol/provider"
@@ -35,13 +35,16 @@ const providerConfigurationSchema = z.strictObject({
   workspaceId: nonEmpty.optional(),
   configuration: configurationSchema.optional(),
 })
+const requestIdSchema = z.uuid().transform(id => id.toLowerCase())
 const sessionCreateSchema = z.strictObject({
+  requestId: requestIdSchema, supersedesRequestId: requestIdSchema.optional(),
   workspaceId: nonEmpty.optional(), provider: nonEmpty, context: z.enum(["worktree", "directory"]).default("directory"),
   title: nonEmpty.optional(), prompt: nonEmpty.optional(), baseBranch: nonEmpty.optional(),
   yolo: z.boolean().optional(),
   configuration: configurationSchema.optional(),
 })
 const sessionSendSchema = z.strictObject({
+  requestId: requestIdSchema, supersedesRequestId: requestIdSchema.optional(),
   sessionId: nonEmpty, prompt: nonEmpty, delivery: z.enum(["backlog", "steer"]).default("backlog"), turnId: nonEmpty.optional(),
   provider: nonEmpty.optional(),
   configuration: configurationSchema.optional(),
@@ -136,33 +139,48 @@ function mcpSender(actor: AgentActor, sourceSuperAgent: boolean | undefined): Ag
   return { ...actor, via: sourceSuperAgent ? "super_agent_mcp" : "mcp" }
 }
 
-export async function createMcpSession(agents: MachineOperations["agents"], params: Record<string, unknown>, actor: AgentActor, sourceSuperAgent: boolean | undefined): Promise<unknown> {
-  const { workspaceId, provider, context, title, prompt, baseBranch, yolo, configuration } = validateSessionCreate(params)
-  const sender = mcpSender(actor, sourceSuperAgent)
+export async function createMcpSession(agents: MachineOperations["agents"], params: Record<string, unknown>, actor: AgentActor, source: DelegationSource): Promise<unknown> {
+  const { requestId, workspaceId, provider, context, title, prompt, baseBranch, yolo, configuration } = validateSessionCreate(params)
+  const sender = mcpSender(actor, source.kind === "superAgent")
+  const step = (name: string) => delegationOperationId(source, actor, requestId, name)
   // Always pass an explicit boolean so MCP child creation obeys resolveChildYolo
   // and never silently inherits interactive new-session auto-approval defaults.
   const snapshot = await agents.handle("_deskfleet/session/create", {
-    ...(workspaceId ? { workspaceId } : {}), operationId: randomUUID(), ...(title ? { title } : {}),
+    ...(workspaceId ? { workspaceId } : {}), operationId: step("create"), ...(title ? { title } : {}),
     provider, context, ...(baseBranch ? { baseBranch } : {}), yolo: yolo === true, ...configuration,
   }, sender) as AgentSnapshot
   if (snapshot.session?.lifecycle && snapshot.session.lifecycle !== "ready") throw new Error(snapshot.session.error ?? "Session provisioning failed")
   if (snapshot.session?.error) throw new Error(snapshot.session.error)
   if (prompt === undefined) return snapshot
-  await agents.handle("_deskfleet/input/submit", { sessionId: snapshot.session.id, operationId: randomUUID(), content: [{ type: "text", text: prompt }], delivery: "backlog" }, sender)
-  return agents.handle("_deskfleet/session/subscribe", { sessionId: snapshot.session.id }, actor)
+  const receipt = await submitDelegatedInput(agents, snapshot.session.id, prompt, "backlog", undefined, sender, source, requestId, step("submit"))
+  const current = await agents.handle("_deskfleet/session/subscribe", { sessionId: snapshot.session.id }, actor) as AgentSnapshot
+  return { ...current, delegationReceipt: receipt }
 }
 
-export async function sendMcpSession(agents: MachineOperations["agents"], params: Record<string, unknown>, actor: AgentActor, sourceSuperAgent: boolean | undefined): Promise<unknown> {
-  const { sessionId, prompt, delivery, turnId, provider, configuration } = validateSessionSend(params)
-  const sender = mcpSender(actor, sourceSuperAgent)
+export async function sendMcpSession(agents: MachineOperations["agents"], params: Record<string, unknown>, actor: AgentActor, source: DelegationSource): Promise<unknown> {
+  const { requestId, sessionId, prompt, delivery, turnId, provider, configuration } = validateSessionSend(params)
+  const sender = mcpSender(actor, source.kind === "superAgent")
+  const step = (name: string) => delegationOperationId(source, actor, requestId, name)
   if (provider !== undefined) {
-    const switched = await agents.handle("_deskfleet/session/switch-agent", { sessionId, operationId: randomUUID(), provider }, sender) as AgentSnapshot | undefined
+    const switched = await agents.handle("_deskfleet/session/switch-agent", { sessionId, operationId: step("switch"), provider }, sender) as AgentSnapshot | undefined
     if (switched?.session?.error) throw new Error(switched.session.error)
   }
   if (hasConfigurationSelection(configuration)) {
-    await agents.handle("_deskfleet/session/configure", { sessionId, operationId: randomUUID(), ...configuration }, sender)
+    await agents.handle("_deskfleet/session/configure", { sessionId, operationId: step("configure"), ...configuration }, sender)
   }
-  return agents.handle("_deskfleet/input/submit", { sessionId, operationId: randomUUID(), content: [{ type: "text", text: prompt }], delivery, ...(turnId ? { turnId } : {}) }, sender)
+  return submitDelegatedInput(agents, sessionId, prompt, delivery, turnId, sender, source, requestId, step("submit"))
+}
+
+function submitDelegatedInput(
+  agents: MachineOperations["agents"], sessionId: string, prompt: string, delivery: "backlog" | "steer",
+  turnId: string | undefined, sender: AgentActor, source: DelegationSource, requestId: string, operationId: string,
+): Promise<AgentReceipt> {
+  return agents.handle("_deskfleet/input/submit", {
+    sessionId, operationId, delivery, ...(turnId ? { turnId } : {}),
+    content: [{ type: "text", text: prompt, _meta: {
+      "deskfleet/delegation": { source, requestId, submitOperationId: operationId },
+    } }],
+  }, sender) as Promise<AgentReceipt>
 }
 
 function object(value: unknown): Record<string, unknown> {
@@ -214,6 +232,10 @@ export async function dispatchMcp(
     if (operation === "fileUpload" || operation === "fileDownload") {
       return dispatchRemoteFileTransfer(operation === "fileUpload" ? "upload" : "download", machineId as string, args, callRemote)
     }
+    if (operation === "sessionCreate" || operation === "sessionSend") {
+      return dispatchAssignment(operations.agents.journal, scope.sessionId, actor, requestIdSchema.parse(remoteArgs.requestId), method,
+        { ...remoteArgs, machineId }, () => callRemote(operation, remoteArgs))
+    }
     return callRemote(operation as RemoteMcpOperation, remoteArgs)
   }
   if (method === "catalogList") {
@@ -240,7 +262,10 @@ export async function dispatchMcp(
     if (typeof params.sessionId !== "string") throw new Error("A Session ID is required")
     const snapshot = await operations.agents.journal.read(params.sessionId)
     if (!sameDelegation(snapshot.session, scope, crossWorkspace)) throw new Error("Session is outside this MCP delegation")
-    return method === "_deskfleet/input/submit" ? sendMcpSession(operations.agents, params, actor, source.session.superAgent) : operations.agents.handle(method, params, actor)
+    if (method !== "_deskfleet/input/submit") return operations.agents.handle(method, params, actor)
+    const input = validateSessionSend(params)
+    return dispatchAssignment(operations.agents.journal, scope.sessionId, actor, input.requestId, method, input,
+      () => sendMcpSession(operations.agents, input, actor, { sessionId: scope.sessionId, ...(scope.superAgent && { kind: "superAgent" }) }))
   }
   if (method === "_deskfleet/session/create") {
     if (!crossWorkspace && params.workspaceId !== undefined && params.workspaceId !== scope.workspaceId) {
@@ -260,7 +285,8 @@ export async function dispatchMcp(
         throw new Error(`Unknown Workspace: ${parsed.workspaceId}`)
       }
     }
-    return createMcpSession(operations.agents, normalized, actor, source.session.superAgent)
+    return dispatchAssignment(operations.agents.journal, scope.sessionId, actor, parsed.requestId, method, normalized,
+      () => createMcpSession(operations.agents, normalized, actor, { sessionId: scope.sessionId, ...(scope.superAgent && { kind: "superAgent" }) }))
   }
   if (method === "providerList") return operations.providers.metadata()
   if (method === "_deskfleet/agent/configuration") {

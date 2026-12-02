@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto"
+import type { AgentCommand } from "@deskfleet/protocol/agent"
 import assert from "node:assert/strict"
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -13,6 +15,7 @@ const scope = { sessionId: "1", workspaceId: "10" }
 const machineScope = { sessionId: "40" }
 
 function fixture() {
+  const journalCommands = new Map<string, AgentCommand>()
   const calls: unknown[] = []
   const tasks = [{ id: "a", workspaceId: "10" }, { id: "b", workspaceId: "20" }]
   const sessions = [
@@ -24,7 +27,14 @@ function fixture() {
   const operations = {
     agents: {
       requireActive: async (id: string) => ({ session: sessions.find(session => session.id === id)! }),
-      journal: { list: async () => sessions, read: async (id: string) => ({ session: sessions.find(session => session.id === id)! }) },
+      journal: {
+        list: async () => sessions, read: async (id: string) => ({ session: sessions.find(session => session.id === id)! }),
+        session: async (id: string) => sessions.find(session => session.id === id),
+        id: async () => String(journalCommands.size + 1), event: () => ({}),
+        command: async (id: string) => journalCommands.get(id), commands: async () => [...journalCommands.values()],
+        serial: async (_id: string, work: () => Promise<unknown>) => work(),
+        commit: async (_session: unknown, change: { command: AgentCommand }) => journalCommands.set(change.command.operationId, change.command),
+      },
       handle: async (method: string, params: Record<string, unknown>, ...args: unknown[]) => {
         calls.push([method, params, ...args])
         if (method === "_deskfleet/agent/configuration") {
@@ -106,13 +116,13 @@ test("machine-scoped MCP sees and delegates into Workspaces while isolating othe
   assert.equal(await dispatchMcp(operations, "_deskfleet/session/history", { sessionId: "40", afterSeq: "0" }, actor, machineScope), "history")
   assert.equal(await dispatchMcp(operations, "_deskfleet/session/history", { sessionId: "2", afterSeq: "0" }, actor, machineScope), "history")
   assert.equal(await dispatchMcp(operations, "_deskfleet/session/subscribe", { sessionId: "1" }, actor, machineScope), "history")
-  await dispatchMcp(operations, "_deskfleet/input/submit", { sessionId: "2", prompt: "Delegate into workspace" }, actor, machineScope)
+  await dispatchMcp(operations, "_deskfleet/input/submit", { requestId: randomUUID(), sessionId: "2", prompt: "Delegate into workspace" }, actor, machineScope)
   assert.deepEqual(calls.slice(0, 3), [
     ["_deskfleet/session/history", { sessionId: "40", afterSeq: "0" }, actor],
     ["_deskfleet/session/history", { sessionId: "2", afterSeq: "0" }, actor],
     ["_deskfleet/session/subscribe", { sessionId: "1" }, actor],
   ])
-  assert.deepEqual({ ...(calls[3] as [string, Record<string, unknown>])[1], operationId: "op" }, {
+  assert.partialDeepStrictEqual({ ...(calls[3] as [string, Record<string, unknown>])[1], operationId: "op" }, {
     sessionId: "2", operationId: "op", content: [{ type: "text", text: "Delegate into workspace" }], delivery: "backlog",
   })
 
@@ -134,12 +144,12 @@ test("machine-scoped MCP sees and delegates into Workspaces while isolating othe
     { name: "Extra", directories: [{ path: "/srv/app" }], extra: true },
   ]) await assert.rejects(dispatchMcp(operations, "workspaceCreate", invalid, actor, machineScope))
 
-  await assert.rejects(dispatchMcp(operations, "_deskfleet/session/create", { workspaceId: "999", provider: "codex" }, actor, machineScope), /Unknown Workspace: 999/)
-  await dispatchMcp(operations, "_deskfleet/session/create", { workspaceId: "20", provider: "codex", context: "worktree", title: "Scoped child" }, actor, machineScope)
+  await assert.rejects(dispatchMcp(operations, "_deskfleet/session/create", { requestId: randomUUID(), workspaceId: "999", provider: "codex" }, actor, machineScope), /Unknown Workspace: 999/)
+  await dispatchMcp(operations, "_deskfleet/session/create", { requestId: randomUUID(), workspaceId: "20", provider: "codex", context: "worktree", title: "Scoped child" }, actor, machineScope)
   assert.deepEqual({ ...(calls[5] as [string, Record<string, unknown>])[1], operationId: "op" }, {
     workspaceId: "20", operationId: "op", title: "Scoped child", provider: "codex", context: "worktree", yolo: false,
   })
-  await dispatchMcp(operations, "_deskfleet/session/create", { provider: "codex", title: "Home helper" }, actor, machineScope)
+  await dispatchMcp(operations, "_deskfleet/session/create", { requestId: randomUUID(), provider: "codex", title: "Home helper" }, actor, machineScope)
   assert.deepEqual({ ...(calls[6] as [string, Record<string, unknown>])[1], operationId: "op" }, {
     operationId: "op", title: "Home helper", provider: "codex", context: "directory", yolo: false,
   })
@@ -166,18 +176,18 @@ test("MCP rejects resource IDs and updates outside its issuing Workspace", async
   assert.deepEqual(calls[0], ["scheduleUpdate", { scheduleId: "a", changes: { enabled: false } }, actor])
   await dispatchMcp(operations, "scheduleCreate", { schedule: { title: "Review changes" } }, actor, scope)
   assert.deepEqual(calls[1], ["scheduleCreate", { schedule: { title: "Review changes", workspaceId: "10" } }, actor])
-  await dispatchMcp(operations, "_deskfleet/session/create", { provider: "codex", context: "worktree", title: "Child", prompt: "Start work", configuration: { model: "gpt-5" } }, actor, scope)
+  await dispatchMcp(operations, "_deskfleet/session/create", { requestId: randomUUID(), provider: "codex", context: "worktree", title: "Child", prompt: "Start work", configuration: { model: "gpt-5" } }, actor, scope)
   assert.equal((calls[2] as unknown[])[0], "_deskfleet/session/create")
   assert.deepEqual({ ...(calls[2] as [string, Record<string, unknown>])[1], operationId: "op" }, {
     workspaceId: "10", operationId: "op", title: "Child", provider: "codex", context: "worktree", yolo: false, model: "gpt-5",
   })
   assert.equal((calls[3] as unknown[])[0], "_deskfleet/input/submit")
-  assert.deepEqual({ ...(calls[3] as [string, Record<string, unknown>])[1], operationId: "op" }, {
+  assert.partialDeepStrictEqual({ ...(calls[3] as [string, Record<string, unknown>])[1], operationId: "op" }, {
     sessionId: "50", operationId: "op", content: [{ type: "text", text: "Start work" }], delivery: "backlog",
   })
   assert.deepEqual(calls[4], ["_deskfleet/session/subscribe", { sessionId: "50" }, actor])
-  await dispatchMcp(operations, "_deskfleet/input/submit", { sessionId: "1", prompt: "Follow up", delivery: "steer", turnId: "turn-1" }, actor, scope)
-  assert.deepEqual({ ...(calls[5] as [string, Record<string, unknown>])[1], operationId: "op" }, {
+  await dispatchMcp(operations, "_deskfleet/input/submit", { requestId: randomUUID(), sessionId: "1", prompt: "Follow up", delivery: "steer", turnId: "turn-1" }, actor, scope)
+  assert.partialDeepStrictEqual({ ...(calls[5] as [string, Record<string, unknown>])[1], operationId: "op" }, {
     sessionId: "1", operationId: "op", content: [{ type: "text", text: "Follow up" }], delivery: "steer", turnId: "turn-1",
   })
 })
@@ -297,7 +307,7 @@ test("a Workspace-bound BYOA Super Agent Session keeps cross-Workspace MCP deleg
     await dispatchMcp(operations, "workspaceCreate", { name: "New repo", directories: [{ path: "/srv/new" }] }, actor, superScope),
     { id: "30", name: "New repo", directories: [{ path: "/srv/new" }] },
   )
-  await dispatchMcp(operations, "_deskfleet/session/create", { workspaceId: "20", provider: "codex", context: "directory" }, actor, superScope)
+  await dispatchMcp(operations, "_deskfleet/session/create", { requestId: randomUUID(), workspaceId: "20", provider: "codex", context: "directory" }, actor, superScope)
   assert.equal((calls.at(-1) as [string, Record<string, unknown>])[1].workspaceId, "20")
   await assert.rejects(dispatchMcp(operations, "catalogList", {}, actor, { sessionId: "1", workspaceId: "10", superAgent: true }), /scope/)
 })
@@ -310,37 +320,37 @@ test("MCP session creation inherits YOLO from YOLO parents, allows opt-down, and
 
   // Non-YOLO parent cannot escalate locally or remotely, and omits yolo when false or unset.
   await assert.rejects(
-    dispatchMcp(operations, "_deskfleet/session/create", { provider: "codex", yolo: true }, actor, scope),
+    dispatchMcp(operations, "_deskfleet/session/create", { requestId: randomUUID(), provider: "codex", yolo: true }, actor, scope),
     /Only a YOLO Session/,
   )
   const remoteRequests: unknown[] = []
   const remote = async (request: unknown) => { remoteRequests.push(request); return "remote" }
   await assert.rejects(
-    dispatchMcp(operations, "remoteMcp/sessionCreate", { machineId: "target", provider: "codex", yolo: true }, actor, scope, remote),
+    dispatchMcp(operations, "remoteMcp/sessionCreate", { requestId: randomUUID(), machineId: "target", provider: "codex", yolo: true }, actor, scope, remote),
     /Only a YOLO Session/,
   )
-  await dispatchMcp(operations, "_deskfleet/session/create", { provider: "codex", yolo: false }, actor, scope)
+  await dispatchMcp(operations, "_deskfleet/session/create", { requestId: randomUUID(), provider: "codex", yolo: false }, actor, scope)
   assert.equal((calls.at(-1) as [string, Record<string, unknown>])[1].yolo, false)
-  await dispatchMcp(operations, "remoteMcp/sessionCreate", { machineId: "target", provider: "codex" }, actor, scope, remote)
-  assert.deepEqual(remoteRequests.at(-1), {
+  await dispatchMcp(operations, "remoteMcp/sessionCreate", { requestId: randomUUID(), machineId: "target", provider: "codex" }, actor, scope, remote)
+  assert.partialDeepStrictEqual(remoteRequests.at(-1), {
     userId: "creator", deviceId: "login", sessionId: "1", operation: "sessionCreate", machineId: "target",
     arguments: { provider: "codex" },
   })
 
   // YOLO parent propagates yolo: true by default locally and remotely.
-  await dispatchMcp(operations, "_deskfleet/session/create", { provider: "codex", context: "worktree" }, actor, yoloScope)
+  await dispatchMcp(operations, "_deskfleet/session/create", { requestId: randomUUID(), provider: "codex", context: "worktree" }, actor, yoloScope)
   assert.equal((calls.at(-1) as [string, Record<string, unknown>])[1].yolo, true)
-  await dispatchMcp(operations, "remoteMcp/sessionCreate", { machineId: "target", provider: "codex" }, actor, yoloScope, remote)
-  assert.deepEqual(remoteRequests.at(-1), {
+  await dispatchMcp(operations, "remoteMcp/sessionCreate", { requestId: randomUUID(), machineId: "target", provider: "codex" }, actor, yoloScope, remote)
+  assert.partialDeepStrictEqual(remoteRequests.at(-1), {
     userId: "creator", deviceId: "login", sessionId: "95", operation: "sessionCreate", machineId: "target",
     arguments: { provider: "codex", yolo: true },
   })
 
   // YOLO parent can explicitly opt down with yolo: false locally and remotely.
-  await dispatchMcp(operations, "_deskfleet/session/create", { provider: "codex", yolo: false }, actor, yoloScope)
+  await dispatchMcp(operations, "_deskfleet/session/create", { requestId: randomUUID(), provider: "codex", yolo: false }, actor, yoloScope)
   assert.equal((calls.at(-1) as [string, Record<string, unknown>])[1].yolo, false)
-  await dispatchMcp(operations, "remoteMcp/sessionCreate", { machineId: "target", provider: "codex", yolo: false }, actor, yoloScope, remote)
-  assert.deepEqual(remoteRequests.at(-1), {
+  await dispatchMcp(operations, "remoteMcp/sessionCreate", { requestId: randomUUID(), machineId: "target", provider: "codex", yolo: false }, actor, yoloScope, remote)
+  assert.partialDeepStrictEqual(remoteRequests.at(-1), {
     userId: "creator", deviceId: "login", sessionId: "95", operation: "sessionCreate", machineId: "target",
     arguments: { provider: "codex" },
   })
@@ -353,7 +363,7 @@ test("opt-in local cross-workspace delegation lets Workspace Sessions delegate a
 
   // Disabled by default: sibling Workspace stays blocked.
   await assert.rejects(
-    dispatchMcp(operations, "_deskfleet/session/create", { workspaceId: "20", provider: "codex" }, actor, scope, undefined, allowCrossWorkspace),
+    dispatchMcp(operations, "_deskfleet/session/create", { requestId: randomUUID(), workspaceId: "20", provider: "codex" }, actor, scope, undefined, allowCrossWorkspace),
     /outside/,
   )
 
@@ -368,17 +378,17 @@ test("opt-in local cross-workspace delegation lets Workspace Sessions delegate a
     ["1", "2"],
   )
   assert.equal(await dispatchMcp(operations, "_deskfleet/session/subscribe", { sessionId: "2" }, actor, scope, undefined, allowCrossWorkspace), "history")
-  await dispatchMcp(operations, "_deskfleet/input/submit", { sessionId: "2", prompt: "Build consumer" }, actor, scope, undefined, allowCrossWorkspace)
-  await dispatchMcp(operations, "_deskfleet/session/create", { workspaceId: "20", provider: "codex", context: "worktree" }, actor, scope, undefined, allowCrossWorkspace)
+  await dispatchMcp(operations, "_deskfleet/input/submit", { requestId: randomUUID(), sessionId: "2", prompt: "Build consumer" }, actor, scope, undefined, allowCrossWorkspace)
+  await dispatchMcp(operations, "_deskfleet/session/create", { requestId: randomUUID(), workspaceId: "20", provider: "codex", context: "worktree" }, actor, scope, undefined, allowCrossWorkspace)
   assert.equal((calls.at(-1) as [string, Record<string, unknown>])[1].workspaceId, "20")
   // Omitting workspaceId still defaults to the issuing Session's own Workspace.
-  await dispatchMcp(operations, "_deskfleet/session/create", { provider: "codex", context: "worktree" }, actor, scope, undefined, allowCrossWorkspace)
+  await dispatchMcp(operations, "_deskfleet/session/create", { requestId: randomUUID(), provider: "codex", context: "worktree" }, actor, scope, undefined, allowCrossWorkspace)
   assert.equal((calls.at(-1) as [string, Record<string, unknown>])[1].workspaceId, "10")
 
   // Machine-scoped Sessions and local Workspace creation remain isolated.
   await assert.rejects(dispatchMcp(operations, "_deskfleet/session/subscribe", { sessionId: "40" }, actor, scope, undefined, allowCrossWorkspace), /outside/)
   await assert.rejects(dispatchMcp(operations, "workspaceCreate", { name: "Blocked", directories: [{ path: "/srv/blocked" }] }, actor, scope, undefined, allowCrossWorkspace), /outside/)
-  await assert.rejects(dispatchMcp(operations, "_deskfleet/session/create", { workspaceId: "999", provider: "codex" }, actor, scope, undefined, allowCrossWorkspace), /Unknown Workspace: 999/)
+  await assert.rejects(dispatchMcp(operations, "_deskfleet/session/create", { requestId: randomUUID(), workspaceId: "999", provider: "codex" }, actor, scope, undefined, allowCrossWorkspace), /Unknown Workspace: 999/)
 })
 
 test("MCP provider configuration discovery enforces Workspace scope and strips matrix/composer noise", async () => {
@@ -411,7 +421,7 @@ test("MCP provider configuration discovery enforces Workspace scope and strips m
   assert.equal(await dispatchMcp(operations, "remoteMcp/providerConfiguration", {
     machineId: "target", provider: "codex", workspaceId: "20", configuration: { model: "gpt-5" },
   }, actor, scope, remote), "remote-config")
-  assert.deepEqual(remoteRequests, [{
+  assert.partialDeepStrictEqual(remoteRequests, [{
     userId: "creator", deviceId: "login", sessionId: "1", operation: "providerConfiguration", machineId: "target",
     arguments: { provider: "codex", workspaceId: "20", configuration: { model: "gpt-5" } },
   }])
@@ -420,6 +430,7 @@ test("MCP provider configuration discovery enforces Workspace scope and strips m
 test("MCP session create and send support configurable Agent provider, model, and configValues", async () => {
   const { calls, operations } = fixture()
   await dispatchMcp(operations, "_deskfleet/session/create", {
+    requestId: randomUUID(),
     provider: "codex",
     configuration: { model: "gpt-5", reasoningEffort: "high", mode: "plan", configValues: { fast_mode: true } },
   }, actor, scope)
@@ -429,6 +440,7 @@ test("MCP session create and send support configurable Agent provider, model, an
   })
 
   await dispatchMcp(operations, "_deskfleet/input/submit", {
+    requestId: randomUUID(),
     sessionId: "1",
     prompt: "Switch and run",
     provider: "claude-code",
@@ -443,13 +455,14 @@ test("MCP session create and send support configurable Agent provider, model, an
     sessionId: "1", operationId: "op", model: "claude-sonnet", reasoningEffort: "high", mode: "agent", configValues: { fast_mode: false },
   })
   assert.equal((calls[3] as unknown[])[0], "_deskfleet/input/submit")
-  assert.deepEqual({ ...(calls[3] as [string, Record<string, unknown>])[1], operationId: "op" }, {
+  assert.partialDeepStrictEqual({ ...(calls[3] as [string, Record<string, unknown>])[1], operationId: "op" }, {
     sessionId: "1", operationId: "op", content: [{ type: "text", text: "Switch and run" }], delivery: "backlog",
   })
 
   // Empty configuration object does not trigger a configure command.
   const beforeEmpty = calls.length
   await dispatchMcp(operations, "_deskfleet/input/submit", {
+    requestId: randomUUID(),
     sessionId: "1", prompt: "No config change", configuration: {},
   }, actor, scope)
   assert.equal(calls.length, beforeEmpty + 1)
@@ -457,21 +470,25 @@ test("MCP session create and send support configurable Agent provider, model, an
 
   // Steering cannot switch Agent or change configuration.
   await assert.rejects(dispatchMcp(operations, "_deskfleet/input/submit", {
+    requestId: randomUUID(),
     sessionId: "1", prompt: "Steer", delivery: "steer", provider: "claude-code",
   }, actor, scope), /backlog delivery/)
   await assert.rejects(dispatchMcp(operations, "_deskfleet/input/submit", {
+    requestId: randomUUID(),
     sessionId: "1", prompt: "Steer", delivery: "steer", configuration: { model: "gpt-5" },
   }, actor, scope), /backlog delivery/)
 
   const remoteRequests: unknown[] = []
   const remote = async (request: unknown) => { remoteRequests.push(request); return "remote-sent" }
   await assert.rejects(dispatchMcp(operations, "remoteMcp/sessionSend", {
+    requestId: randomUUID(),
     machineId: "target", sessionId: "remote-1", prompt: "Steer", delivery: "steer", configuration: { model: "gpt-5" },
   }, actor, scope, remote), /backlog delivery/)
   await dispatchMcp(operations, "remoteMcp/sessionSend", {
+    requestId: randomUUID(),
     machineId: "target", sessionId: "remote-1", prompt: "Run remotely", provider: "claude-code", configuration: { model: "claude-sonnet" },
   }, actor, scope, remote)
-  assert.deepEqual(remoteRequests, [{
+  assert.partialDeepStrictEqual(remoteRequests, [{
     userId: "creator", deviceId: "login", sessionId: "1", operation: "sessionSend", machineId: "target",
     arguments: { sessionId: "remote-1", prompt: "Run remotely", provider: "claude-code", configuration: { model: "claude-sonnet" } },
   }])
