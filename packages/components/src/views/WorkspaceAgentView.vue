@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { Archive, ArrowDown, ArrowRight, ChevronDown, ChevronRight, ClipboardList, CornerUpLeft, Focus, Folder, MapPin, MessagesSquare, X } from "@lucide/vue"
+import { Archive, ArrowDown, ArrowRight, ChevronRight, ClipboardList, CornerUpLeft, Focus, Folder, MapPin, MessagesSquare, X } from "@lucide/vue"
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from "reka-ui"
 import { useDocumentVisibility, useOnline, useResizeObserver, useTimeoutFn } from "@vueuse/core"
-import { computed, nextTick, onBeforeUnmount, ref, useTemplateRef, watch, type FunctionalComponent } from "vue"
+import { computed, nextTick, onBeforeUnmount, ref, useId, useTemplateRef, watch, type FunctionalComponent } from "vue"
 import { useI18n } from "vue-i18n"
 import { RouterLink, useRoute, useRouter } from "vue-router"
 import type { GithubRepositoryItem } from "@deskfleet/client/central"
@@ -34,6 +34,8 @@ import WorkspaceStoppedActions from "../components/session/WorkspaceStoppedActio
 import WorkspaceWorkerRequest from "../components/session/WorkspaceWorkerRequest.vue"
 import WorkspaceMessage from "../components/session/WorkspaceMessage.vue"
 import WorkspaceMessageQuote from "../components/session/WorkspaceMessageQuote.vue"
+import WorkspaceTicketBrief from "../components/session/WorkspaceTicketBrief.vue"
+import WorkspaceTicketToggle from "../components/session/WorkspaceTicketToggle.vue"
 import "../styles/sa-ticket-accents.css"
 import { useFileTarget, useTranscriptFileTarget } from "../composables/useFileTarget.ts"
 import { useAccountSession } from "../composables/useAccountSession.ts"
@@ -374,6 +376,13 @@ const selectedLinkTickets = ref<string[]>([])
 const creatingTicketFor = ref<string>()
 const newTicketTitle = ref("")
 const details = ref<string>()
+const detailsIdBase = useId()
+function detailsPanelId(key: string): string {
+  return `${detailsIdBase}-${encodeURIComponent(key).replace(/%/gu, "_")}`
+}
+function feedbackDetailsKey(itemId: string): string {
+  return `feedback:${itemId}`
+}
 const busy = computed(() => sending.value || saving.value || !!offlineMachine.value)
 const supportsLinkMutation = computed(() => snapshot.value?.supportsTicketLinks === true && !!props.api.linkMessage)
 const supportsCreateTicket = computed(() => snapshot.value?.supportsTicketLinks === true && !!props.api.createTicket)
@@ -675,6 +684,8 @@ watch(attachmentScope, () => {
   reEditPreviewToken++
   focusedTicketId.value = undefined
   savedScrollBeforeFocus.value = undefined
+  details.value = undefined
+  correcting.value = undefined
   creatingTicketFor.value = undefined
   newTicketTitle.value = ""
   selectedLinkTickets.value = []
@@ -1178,6 +1189,29 @@ function attributedTicketsForFeedbackItem(item: SuperFeedbackItem, linkedTickets
   }
   return [...linkedTickets]
 }
+function feedbackItemTickets(item: SuperFeedbackItem, fallbackLinked: readonly SuperTicket[] = []): SuperTicket[] {
+  if (item.kind === "ack") return attributedTicketsForFeedbackItem(item, fallbackLinked)
+  const owned = item.ticketId ? tickets.value.get(item.ticketId) : undefined
+  return owned ? [owned] : []
+}
+function ticketDetailSummary(ticket?: SuperTicket): string | undefined {
+  return ticket?.summary && ticket.summary !== ticket.scope ? ticket.summary : undefined
+}
+function feedbackItemSessions(item: SuperFeedbackItem, itemTickets: readonly SuperTicket[]): { id: string; title?: string }[] {
+  const links = new Map<string, string | undefined>()
+  if (item.kind !== "milestone" && item.sessionId) links.set(item.sessionId, undefined)
+  if (itemTickets.length === 1) {
+    const sid = itemTickets[0]!.sessionId
+    if (sid && !(item.kind === "milestone" && item.sessionId === sid)) links.set(sid, undefined)
+  } else {
+    for (const linked of itemTickets) {
+      if (linked.sessionId && !(item.kind === "milestone" && item.sessionId === linked.sessionId)) {
+        links.set(linked.sessionId, linked.title)
+      }
+    }
+  }
+  return [...links].map(([id, title]) => ({ id, title }))
+}
 function singleAccentSlotFor(list: readonly SuperTicket[]): number | undefined {
   if (list.length !== 1) return undefined
   const slot = list[0]!.accentSlot
@@ -1442,50 +1476,18 @@ function feedbackGroupAccentSlot(row: WorkspaceRow): number | undefined {
               <WorkspaceMessage :assistant-name="assistantDisplayName" :accent-tickets="row.linkedTickets" :resource-target="row.message.role === 'worker' ? resourceTarget : undefined" :read-attachment="readAttachment" :message="row.message" :touch="touchWorkspace" :animate-send="row.message.id === lastUserMessage" :can-fork="!!row.fork && supportsFork(row.fork.sessionId)" :fork-disabled="!!offlineMachine" :can-locate-previous="touchWorkspace && row.message.role === 'user' && !!previousUserMessageId(displayedRows, row.message.id)"
                 @quote="quote(row.message)" @fork="row.fork && openFork(row.fork.sessionId, row.fork.turnId)" @avatar-dblclick="locatePreviousUserMessage(row.message.id)" @locate-previous="locatePreviousUserMessage(row.message.id)">
                 <template #heading>
-                  <button
+                  <WorkspaceTicketToggle
                     v-if="row.linkedTickets.length || runInfoByMessageId.get(row.message.id) || row.jobs.length || visibleSessionsFor(row.sessions, runInfoByMessageId.get(row.message.id)).length || canAttributeMessage(row.message)"
-                    type="button"
-                    data-execution-toggle
-                    :data-sa-accent-slot="row.linkedTickets.length === 1 ? accentSlotOfTicket(row.linkedTickets[0]) : undefined"
-                    :class="[
-                      touchWorkspace && 'min-h-11',
-                      row.linkedTickets.length > 1
-                        ? 'flex-wrap gap-x-1 gap-y-0.5 text-ui-text-muted'
-                        : row.linkedTickets.length === 1 && accentSlotOfTicket(row.linkedTickets[0]) !== undefined
-                          ? 'gap-0.5 sa-ticket-accent sa-ticket-label'
-                          : 'gap-0.5 text-ui-accent',
-                    ]"
-                    class="inline-flex min-w-0 max-w-full cursor-pointer items-center hover:underline"
-                    :aria-expanded="details === row.message.id"
-                    @click="toggleDetails(row.message.id)"
-                  >
-                    <template v-if="row.linkedTickets.length > 1">
-                      <template v-for="(linked, idx) in row.linkedTickets" :key="linked.id">
-                        <span v-if="idx > 0" aria-hidden="true" class="text-ui-text-faint">/</span>
-                        <span
-                          data-sa-ticket-label
-                          :data-sa-ticket-id="linked.id"
-                          :data-sa-accent-slot="accentSlotOfTicket(linked)"
-                          :title="linked.title"
-                          class="max-w-[11rem] truncate"
-                          :class="accentSlotOfTicket(linked) !== undefined ? 'sa-ticket-accent sa-ticket-label' : 'text-ui-accent'"
-                        >{{ linked.title }}</span>
-                      </template>
-                    </template>
-                    <span
-                      v-else-if="row.linkedTickets.length === 1"
-                      data-sa-ticket-label
-                      :data-sa-ticket-id="row.linkedTickets[0]!.id"
-                      :data-sa-accent-slot="accentSlotOfTicket(row.linkedTickets[0])"
-                      :title="row.linkedTickets[0]!.title"
-                      class="max-w-[16rem] truncate"
-                    >{{ row.linkedTickets[0]!.title || t('superAgent.ticketDetails') }}</span>
-                    <template v-else>{{ runInfoByMessageId.get(row.message.id)?.title ?? (visibleSessionsFor(row.sessions, undefined).length ? t('superAgent.ticketDetails') : t('superAgent.linkToTicket')) }}</template>
-                    <ChevronDown :size="12" class="shrink-0" :class="details === row.message.id && 'rotate-180'" aria-hidden="true" />
-                  </button>
+                    :tickets="row.linkedTickets"
+                    :expanded="details === row.message.id"
+                    :controls-id="detailsPanelId(row.message.id)"
+                    :fallback-label="runInfoByMessageId.get(row.message.id)?.title ?? (visibleSessionsFor(row.sessions, undefined).length ? t('superAgent.ticketDetails') : t('superAgent.linkToTicket'))"
+                    :touch="touchWorkspace"
+                    @toggle="toggleDetails(row.message.id)"
+                  />
                 </template>
                 <template #before>
-                  <div v-if="details === row.message.id" data-execution-details class="mb-2 rounded-lg border border-ui-border px-3 py-2 text-xs">
+                  <div v-if="details === row.message.id" :id="detailsPanelId(row.message.id)" data-execution-details class="mb-2 rounded-lg border border-ui-border px-3 py-2 text-xs">
                     <template v-if="runInfoByMessageId.get(row.message.id)">
                       <div class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-ui-text-muted">
                         <span v-if="runInfoByMessageId.get(row.message.id)!.provider" class="font-medium text-ui-text">{{ providerName(runInfoByMessageId.get(row.message.id)!.provider!) }}</span>
@@ -1498,24 +1500,13 @@ function feedbackGroupAccentSlot(row: WorkspaceRow): number | undefined {
                       <p v-else-if="runInfoByMessageId.get(row.message.id)!.error" data-execution-detail-body class="my-1.5 select-text whitespace-pre-wrap text-ui-danger">{{ runInfoByMessageId.get(row.message.id)!.error }}</p>
                       <p v-if="runInfoByMessageId.get(row.message.id)!.evidenceAvailability !== 'available'" class="my-1 text-[11px] text-ui-text-faint">{{ evidenceAvailabilityLabel(runInfoByMessageId.get(row.message.id)!.evidenceAvailability) }}</p>
                     </template>
-                    <template v-else-if="row.ticket">
-                      <span v-if="hasTicketStatus(row.ticket.status)">{{ t(`superAgent.status.${row.ticket.status}`) }}<template v-if="row.ticket.provider"> · </template></span><span v-if="row.ticket.provider">{{ providerName(row.ticket.provider) }}</span>
-                      <p class="my-1 select-text whitespace-pre-wrap">{{ row.ticket.scope }}</p>
-                      <p v-if="row.ticket.latestAcceptance" class="my-1 select-text whitespace-pre-wrap text-sm">{{ t('superAgent.acceptance', { text: row.ticket.latestAcceptance }) }}</p>
-                      <p v-if="row.detailSummary" class="my-1 select-text whitespace-pre-wrap text-ui-text-muted">{{ progressText(row.detailSummary) }}</p>
-                    </template>
-                    <template v-else-if="row.linkedTickets.length > 1">
-                      <ul class="m-0 mb-1.5 flex list-none flex-col gap-1 p-0">
-                        <li v-for="linked in row.linkedTickets" :key="linked.id" class="flex flex-wrap items-center gap-1.5">
-                          <span
-                            :data-sa-ticket-id="linked.id"
-                            :data-sa-accent-slot="accentSlotOfTicket(linked)"
-                            :title="linked.title"
-                            :class="accentSlotOfTicket(linked) !== undefined ? 'sa-ticket-accent sa-ticket-label' : 'font-medium text-ui-text'"
-                          >{{ linked.title }}</span>
-                        </li>
-                      </ul>
-                    </template>
+                    <WorkspaceTicketBrief
+                      v-else-if="row.linkedTickets.length"
+                      :tickets="row.linkedTickets"
+                      :provider-name="providerName"
+                      :progress-text="progressText"
+                      :detail-summary="row.detailSummary"
+                    />
                     <p v-if="row.message.reason && row.message.state !== 'failed' && row.message.state !== 'uncertain'" class="my-1 select-text whitespace-pre-wrap text-ui-text-muted">{{ row.message.reason }}</p>
                     <div :class="touchWorkspace && 'workspace-touch-actions'" class="flex flex-wrap items-center gap-x-3 gap-y-1">
                       <RouterLink v-for="session in visibleSessionsFor(row.sessions, runInfoByMessageId.get(row.message.id))" :key="session.id" :to="sessionRoute(session.id)" data-message-open-session class="inline-flex items-center text-ui-accent">{{ session.title ? t('superAgent.openTicketSession', { name: session.title }) : t('superAgent.openSession') }}</RouterLink>
@@ -1686,26 +1677,42 @@ function feedbackGroupAccentSlot(row: WorkspaceRow): number | undefined {
                 <span data-sa-role-name>{{ assistantDisplayName }}</span>
               </div>
               <div
-                v-if="visibleFeedbackFor(row.feedback)?.ack"
-                :data-feedback-ack="visibleFeedbackFor(row.feedback)!.ack!.itemId"
-                :data-conversation-located="locatedMessage === visibleFeedbackFor(row.feedback)!.ack!.itemId || undefined"
-                class="group flex min-w-0 scroll-mt-6 flex-col items-start gap-1.5"
+                v-for="ack in visibleFeedbackFor(row.feedback)?.ack ? [visibleFeedbackFor(row.feedback)!.ack!] : []"
+                :key="ack.itemId"
+                :data-feedback-ack="ack.itemId"
+                :data-conversation-located="locatedMessage === ack.itemId || undefined"
+                class="group flex min-w-0 max-w-full scroll-mt-6 flex-col items-start gap-1.5"
               >
-                <div v-if="attributedTicketsForFeedbackItem(visibleFeedbackFor(row.feedback)!.ack!, row.linkedTickets).length" class="flex flex-wrap items-center gap-x-1 gap-y-0.5 text-xs text-ui-text-muted">
-                  <template v-for="(ackTicket, idx) in attributedTicketsForFeedbackItem(visibleFeedbackFor(row.feedback)!.ack!, row.linkedTickets)" :key="ackTicket.id">
-                    <span v-if="idx > 0" aria-hidden="true" class="text-ui-text-faint">/</span>
-                    <span
-                      data-sa-ticket-label
-                      :data-sa-ticket-id="ackTicket.id"
-                      :data-sa-accent-slot="accentSlotOfTicket(ackTicket)"
-                      :title="ackTicket.title"
-                      class="max-w-[14rem] truncate"
-                      :class="accentSlotOfTicket(ackTicket) !== undefined ? 'sa-ticket-accent sa-ticket-label' : 'font-medium text-ui-text-muted'"
-                    >{{ ackTicket.title }}</span>
-                  </template>
-                </div>
-                <AgentContent class="max-w-full" :content="[{ type: 'text', text: visibleFeedbackFor(row.feedback)!.ack!.text }]" markdown :final="visibleFeedbackFor(row.feedback)!.ack!.status !== 'streaming'" />
-                <AgentMessageActions :text="visibleFeedbackFor(row.feedback)!.ack!.text" :always-visible="touchWorkspace" can-quote @quote="quote({ id: visibleFeedbackFor(row.feedback)!.ack!.itemId })" />
+                <template v-for="ackTickets in [feedbackItemTickets(ack, row.linkedTickets)]" :key="ack.itemId">
+                  <WorkspaceTicketToggle
+                    v-if="ackTickets.length"
+                    class="text-xs"
+                    :tickets="ackTickets"
+                    :expanded="details === feedbackDetailsKey(ack.itemId)"
+                    :controls-id="detailsPanelId(feedbackDetailsKey(ack.itemId))"
+                    :touch="touchWorkspace"
+                    @toggle="toggleDetails(feedbackDetailsKey(ack.itemId))"
+                  />
+                  <div
+                    v-if="ackTickets.length && details === feedbackDetailsKey(ack.itemId)"
+                    :id="detailsPanelId(feedbackDetailsKey(ack.itemId))"
+                    data-execution-details
+                    class="mb-0.5 max-w-full rounded-lg border border-ui-border px-3 py-2 text-xs"
+                  >
+                    <WorkspaceTicketBrief
+                      :tickets="ackTickets"
+                      :provider-name="providerName"
+                      :progress-text="progressText"
+                      :detail-summary="ticketDetailSummary(ackTickets[0])"
+                      :sessions="feedbackItemSessions(ack, ackTickets)"
+                      :session-route="sessionRoute"
+                      :touch="touchWorkspace"
+                      show-multi-scope
+                    />
+                  </div>
+                </template>
+                <AgentContent class="max-w-full" :content="[{ type: 'text', text: ack.text }]" markdown :final="ack.status !== 'streaming'" />
+                <AgentMessageActions :text="ack.text" :always-visible="touchWorkspace" can-quote @quote="quote({ id: ack.itemId })" />
               </div>
               <div
                 v-for="milestone in visibleFeedbackFor(row.feedback)?.milestones ?? []"
@@ -1713,21 +1720,38 @@ function feedbackGroupAccentSlot(row: WorkspaceRow): number | undefined {
                 :data-feedback-milestone="milestone.itemId"
                 :data-conversation-located="locatedMessage === milestone.itemId || undefined"
                 :data-feedback-status="milestone.status"
-                class="group flex min-w-0 scroll-mt-6 flex-col items-start gap-1.5 border-l-2 border-ui-border pl-3"
+                class="group flex min-w-0 max-w-full scroll-mt-6 flex-col items-start gap-1.5 border-l-2 border-ui-border pl-3"
               >
-                <div class="flex flex-wrap items-center gap-2 text-xs text-ui-text-muted">
-                  <span>{{ t("superAgent.feedback.milestone") }}</span>
-                  <span
-                    v-if="milestone.ticketId && tickets.get(milestone.ticketId)"
-                    data-sa-ticket-label
-                    :data-sa-ticket-id="milestone.ticketId"
-                    :data-sa-accent-slot="accentSlotOfTicket(tickets.get(milestone.ticketId))"
-                    :title="tickets.get(milestone.ticketId)!.title"
-                    class="max-w-[14rem] truncate"
-                    :class="accentSlotOfTicket(tickets.get(milestone.ticketId)) !== undefined ? 'sa-ticket-accent sa-ticket-label' : 'font-medium text-ui-text-muted'"
-                  >{{ tickets.get(milestone.ticketId)!.title }}</span>
-                  <RouterLink v-if="milestone.sessionId" :to="sessionRoute(milestone.sessionId)" class="text-ui-accent no-underline hover:underline">{{ t("superAgent.openSession") }}</RouterLink>
-                </div>
+                <template v-for="milestoneTickets in [feedbackItemTickets(milestone)]" :key="milestone.itemId">
+                  <div class="flex min-w-0 max-w-full flex-wrap items-center gap-2 text-xs text-ui-text-muted">
+                    <span>{{ t("superAgent.feedback.milestone") }}</span>
+                    <WorkspaceTicketToggle
+                      v-if="milestoneTickets.length"
+                      :tickets="milestoneTickets"
+                      :expanded="details === feedbackDetailsKey(milestone.itemId)"
+                      :controls-id="detailsPanelId(feedbackDetailsKey(milestone.itemId))"
+                      :touch="touchWorkspace"
+                      @toggle="toggleDetails(feedbackDetailsKey(milestone.itemId))"
+                    />
+                    <RouterLink v-if="milestone.sessionId" :to="sessionRoute(milestone.sessionId)" class="text-ui-accent no-underline hover:underline">{{ t("superAgent.openSession") }}</RouterLink>
+                  </div>
+                  <div
+                    v-if="milestoneTickets.length && details === feedbackDetailsKey(milestone.itemId)"
+                    :id="detailsPanelId(feedbackDetailsKey(milestone.itemId))"
+                    data-execution-details
+                    class="mb-0.5 max-w-full rounded-lg border border-ui-border px-3 py-2 text-xs"
+                  >
+                    <WorkspaceTicketBrief
+                      :tickets="milestoneTickets"
+                      :provider-name="providerName"
+                      :progress-text="progressText"
+                      :detail-summary="ticketDetailSummary(milestoneTickets[0])"
+                      :sessions="feedbackItemSessions(milestone, milestoneTickets)"
+                      :session-route="sessionRoute"
+                      :touch="touchWorkspace"
+                    />
+                  </div>
+                </template>
                 <AgentContent class="max-w-full" :content="[{ type: 'text', text: milestone.text }]" markdown :final="milestone.status !== 'streaming'" />
                 <p v-if="milestone.status === 'aborted'" data-milestone-aborted role="status" class="m-0 text-xs text-ui-text-muted">{{ t("superAgent.feedback.draftAborted") }}</p>
                 <AgentMessageActions :text="milestone.text" :always-visible="touchWorkspace" can-quote @quote="quote({ id: milestone.itemId })" />
@@ -1737,17 +1761,35 @@ function feedbackGroupAccentSlot(row: WorkspaceRow): number | undefined {
                 :key="preview.itemId"
                 :data-feedback-final-preview="preview.itemId"
                 :data-feedback-status="preview.status"
-                class="flex min-w-0 flex-col items-start gap-1.5"
+                class="flex min-w-0 max-w-full flex-col items-start gap-1.5"
               >
-                <span
-                  v-if="preview.ticketId && tickets.get(preview.ticketId)"
-                  data-sa-ticket-label
-                  :data-sa-ticket-id="preview.ticketId"
-                  :data-sa-accent-slot="accentSlotOfTicket(tickets.get(preview.ticketId))"
-                  :title="tickets.get(preview.ticketId)!.title"
-                  class="max-w-[14rem] truncate text-xs"
-                  :class="accentSlotOfTicket(tickets.get(preview.ticketId)) !== undefined ? 'sa-ticket-accent sa-ticket-label' : 'font-medium text-ui-text-muted'"
-                >{{ tickets.get(preview.ticketId)!.title }}</span>
+                <template v-for="previewTickets in [feedbackItemTickets(preview)]" :key="preview.itemId">
+                  <WorkspaceTicketToggle
+                    v-if="previewTickets.length"
+                    class="text-xs"
+                    :tickets="previewTickets"
+                    :expanded="details === feedbackDetailsKey(preview.itemId)"
+                    :controls-id="detailsPanelId(feedbackDetailsKey(preview.itemId))"
+                    :touch="touchWorkspace"
+                    @toggle="toggleDetails(feedbackDetailsKey(preview.itemId))"
+                  />
+                  <div
+                    v-if="previewTickets.length && details === feedbackDetailsKey(preview.itemId)"
+                    :id="detailsPanelId(feedbackDetailsKey(preview.itemId))"
+                    data-execution-details
+                    class="mb-0.5 max-w-full rounded-lg border border-ui-border px-3 py-2 text-xs"
+                  >
+                    <WorkspaceTicketBrief
+                      :tickets="previewTickets"
+                      :provider-name="providerName"
+                      :progress-text="progressText"
+                      :detail-summary="ticketDetailSummary(previewTickets[0])"
+                      :sessions="feedbackItemSessions(preview, previewTickets)"
+                      :session-route="sessionRoute"
+                      :touch="touchWorkspace"
+                    />
+                  </div>
+                </template>
                 <AgentContent class="max-w-full" :content="[{ type: 'text', text: preview.text }]" markdown :final="preview.status !== 'streaming'" />
                 <p v-if="preview.status === 'aborted'" data-draft-aborted role="status" class="m-0 text-xs text-ui-text-muted">{{ t("superAgent.feedback.draftAborted") }}</p>
                 <p v-if="preview.truncated" data-excerpt-notice class="m-0 text-xs text-ui-text-muted">{{ t("superAgent.feedback.excerptNotice") }}</p>

@@ -80,7 +80,7 @@ const singleAccentSlot = computed(() => {
     <template #after><slot /></template>
   </AgentUserMessage>
   <div v-else class="group flex min-w-0 flex-col items-start gap-3">
-    <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ui-text-muted">
+    <div class="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ui-text-muted">
       <span class="inline-flex items-center gap-1">
         <span
           v-if="message.role === 'assistant' && singleAccentSlot !== undefined"
