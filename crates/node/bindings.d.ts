@@ -16,6 +16,7 @@ export declare class NativeCatalog {
   superAgentFollowUpRuns(userId: string, workspaceId: string | undefined | null, sourceKind: string | undefined | null, sourceId: string | undefined | null, beforeCreatedAt: string | undefined | null, beforeId: string | undefined | null, limit: number): Promise<Array<SuperAgentFollowUpRunRecord>>
   superAgentFollowUpRun(userId: string, workspaceId: string, sourceKind: string, sourceId: string, runKey: string): Promise<SuperAgentFollowUpRunRecord | null>
   upsertSuperAgentFollowUpRun(record: SuperAgentFollowUpRunRecord): Promise<SuperAgentFollowUpRunRecord>
+  setSuperAgentFollowUpRunArchive(userId: string, workspaceId: string, id: string, archived: boolean, archivedAt: string | undefined | null, updatedAt: string): Promise<SuperAgentFollowUpRunRecord | null>
   superAgentFollowUpActions(userId: string, status: string | undefined | null, limit: number, beforeCreatedAt?: string | undefined | null, beforeId?: string | undefined | null): Promise<Array<SuperAgentFollowUpActionRecord>>
   upsertSuperAgentFollowUpAction(record: SuperAgentFollowUpActionRecord): Promise<SuperAgentFollowUpActionRecord>
   snapshot(): Promise<CatalogSnapshot>

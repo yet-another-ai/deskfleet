@@ -235,8 +235,18 @@ export interface FollowUpRunRecord {
     prRefs?: FollowUpPrRef[]
     commitShas?: string[]
   }
+  /** Independent run-record archive state; never archives the underlying schedule or execution session. */
+  archiveState?: "archived"
+  /** ISO timestamp when this run record was archived; absent on active or legacy records. */
+  archivedAt?: string
   createdAt: string
   updatedAt: string
+}
+
+export interface FollowUpRunArchiveRequest {
+  workspaceId: SuperWorkspaceId
+  runRecordId: string
+  archived: boolean
 }
 
 export interface FollowUpActionRecord {

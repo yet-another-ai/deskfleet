@@ -24,7 +24,7 @@ import { observeWorkerInputs, requestWorkspaceStop, stopWorkspaceDispatch, withd
 import { leaveArchivedTicket, roomWithArchives, ticketLifecycle } from "./archive.ts"
 import { allocateTicketAccent, backfillRoomTicketAccents, recordRoomRecentTicketAccent, releaseTicketAccentOccupancy, restoreTicketAccentOccupancy, roomNeedsTicketAccentBackfill, syncRoomAccentOccupancy } from "./accent.ts"
 import { appendMessageTicketLinks, expandEditableMessageGroup, isFoldedOperationMessage, resolveCreateDiscussionLinks, resolveRoomMessageLinks, setMessageTicketLinks } from "./message-links.ts"
-import { archivedTicketError, type FollowUpAuthReceipt, type FollowUpRunsPage, type FollowUpSourceRecord, type FollowUpSourcesResponse, type SuperFeedbackItem, type SuperFeedbackProcessResult, type SuperFeedbackPush, type SuperFeedbackSubscribeResult, type SuperWorkerReportReceipt } from "@deskfleet/protocol/super-agent"
+import { archivedTicketError, type FollowUpAuthReceipt, type FollowUpRunRecord, type FollowUpRunsPage, type FollowUpSourceRecord, type FollowUpSourcesResponse, type SuperFeedbackItem, type SuperFeedbackProcessResult, type SuperFeedbackPush, type SuperFeedbackSubscribeResult, type SuperWorkerReportReceipt } from "@deskfleet/protocol/super-agent"
 import { parseFollowUpAuthMutation, parseFollowUpSourceUpdate, type FollowUpAuthMutation, type FollowUpAuthSummary, type FollowUpSourceKind, type FollowUpSourceUpdateRequest } from "@deskfleet/protocol/super-agent-follow-up"
 export interface SuperFollowUpHost {
   pendingRequestsForWorkspace(userId: string, workspaceId: SuperWorkspaceId): (SuperWorkerRequest & { ticketId: string; sourceKind?: FollowUpSourceKind; sourceId?: string; sourceTitle?: string })[]
@@ -35,6 +35,7 @@ export interface SuperFollowUpHost {
   listSources(userId: string, workspaceId: SuperWorkspaceId, actor: AgentActor): Promise<FollowUpSourcesResponse>
   updateSource(update: FollowUpSourceUpdateRequest, actor: AgentActor): Promise<FollowUpSourceRecord>
   listRuns(params: { userId: string; workspaceId?: SuperWorkspaceId; sourceKind?: FollowUpSourceKind; sourceId?: string; cursor?: { createdAt: string; id: string }; limit?: number }): Promise<FollowUpRunsPage>
+  archiveRun?(params: { workspaceId: string; runRecordId: string; archived: boolean }, actor: AgentActor): Promise<FollowUpRunRecord>
 }
 import { executeSuperScheduleAction, validTimeZone, type ScheduleCommandHost, type ScheduleExecutionResult } from "./schedule.ts"
 import { inspectScheduleRunsWithEvidence } from "./schedule-evidence.ts"
@@ -379,6 +380,7 @@ export class SuperAgentService {
     snapshot.supportsStop = true
     snapshot.supportsStoppedReEdit = true
     snapshot.supportsTicketArchive = true
+    snapshot.supportsFollowUpRunArchive = typeof this.#deps.followUp?.archiveRun === "function"
     snapshot.supportsTicketLinks = true
     snapshot.supportsComposerMentions = true
     if (this.feedbackEnabled) {
@@ -448,14 +450,20 @@ export class SuperAgentService {
         const session = event.payload as AgentSessionRecord
         const previous = this.#workerSessions.get(session.id)
         this.#workerSessions.set(session.id, session)
-        if (session.archiveState !== "active" && previous?.archiveState === "active") {
+        if (session.archiveState !== "active" && previous?.archiveState !== session.archiveState) {
+          const becameInactive = previous?.archiveState === "active"
           for (const uid of this.#watchers.get(session.id) ?? []) this.#track(this.#transaction(uid, state => {
             const changedRooms: SuperWorkspaceId[] = []
             for (const room of state.rooms) {
               const ticket = room.tickets.find(item => item.sessionId === session.id)
               if (ticket) {
-                leaveArchivedTicket(state, room, ticket.id)
-                releaseTicketAccentOccupancy(room, ticket)
+                if (becameInactive || session.archiveState === "archived") {
+                  ticket.archivedAt = session.updatedAt
+                }
+                if (becameInactive) {
+                  leaveArchivedTicket(state, room, ticket.id)
+                  releaseTicketAccentOccupancy(room, ticket)
+                }
                 changedRooms.push(room.workspaceId)
               }
             }
@@ -468,8 +476,12 @@ export class SuperAgentService {
             const changedRooms: SuperWorkspaceId[] = []
             for (const room of state.rooms) {
               const ticket = room.tickets.find(item => item.sessionId === session.id)
-              if (ticket && restoreTicketAccentOccupancy(room, ticket)) {
-                changedRooms.push(room.workspaceId)
+              if (ticket) {
+                const hadArchivedAt = ticket.archivedAt !== undefined
+                delete ticket.archivedAt
+                if (restoreTicketAccentOccupancy(room, ticket) || hadArchivedAt) {
+                  changedRooms.push(room.workspaceId)
+                }
               }
             }
             return changedRooms
@@ -746,35 +758,55 @@ export class SuperAgentService {
         const workers = await projectWorkers(this.#deps, uid)
         const { session } = await workers.journal.read(sessionId)
         if (session.workspaceId !== ticket.executionWorkspaceId) throw new Error("Worker is outside the ticket workspace")
+        const wasArchived = session.archiveState === "archived"
         await workers.handle(archived ? "_deskfleet/session/archive" : "_deskfleet/session/restore", { sessionId, operationId }, authority)
         const refreshed = await workers.journal.read(sessionId).catch(() => undefined)
         if (refreshed) this.#workerSessions.set(sessionId, refreshed.session)
+        const transitionAt = refreshed?.session.updatedAt ?? new Date().toISOString()
         await this.#transaction(uid, state => {
           const room = roomFor(state, workspaceId)
           const liveTicket = room.tickets.find(item => item.id === ticketId)
           if (!liveTicket) return
           if (archived) {
+            liveTicket.archivedAt = wasArchived ? (liveTicket.archivedAt ?? session.updatedAt ?? transitionAt) : transitionAt
+            liveTicket.updatedAt = liveTicket.archivedAt
             leaveArchivedTicket(state, room, ticketId)
             releaseTicketAccentOccupancy(room, liveTicket)
           } else {
+            delete liveTicket.archivedAt
+            liveTicket.updatedAt = transitionAt
             restoreTicketAccentOccupancy(room, liveTicket)
           }
         })
       } else await this.#transaction(uid, state => {
         const room = roomFor(state, workspaceId)
         const ticket = verifyTarget(room)
+        const now = new Date().toISOString()
         if (archived) {
           if (state.intents.some(intent => intent.ticketId === ticketId && ["planned", "working", "uncertain"].includes(intent.phase))) {
             throw new Error("Worker assignment is still pending. Stop the request or wait for its outcome before archiving.")
           }
+          const wasArchived = ticket.archiveState === "archived"
           ticket.archiveState = "archived"
+          ticket.archivedAt = wasArchived ? (ticket.archivedAt ?? now) : now
+          ticket.updatedAt = ticket.archivedAt
           leaveArchivedTicket(state, room, ticketId)
           releaseTicketAccentOccupancy(room, ticket)
         } else {
           delete ticket.archiveState
+          delete ticket.archivedAt
+          ticket.updatedAt = now
           restoreTicketAccentOccupancy(room, ticket)
         }
       })
+      this.#feedback.notifySnapshotDirty(uid, workspaceId)
+    } else if (method === "_deskfleet/super-agent/archiveFollowUpRun") {
+      if (!this.#deps.followUp?.archiveRun) throw new Error("Proactive follow-up is unavailable on this host")
+      if (workspaceId === null) throw new Error("Workspace is required for follow-up runs")
+      const runRecordId = identifier(arg.runRecordId)
+      const archived = arg.archived
+      if (typeof archived !== "boolean") throw new Error("Choose whether to archive or restore the run record")
+      await this.#deps.followUp.archiveRun({ workspaceId, runRecordId, archived }, actor)
       this.#feedback.notifySnapshotDirty(uid, workspaceId)
     } else if (method === "_deskfleet/super-agent/send") {
       if (arg.retry !== undefined && typeof arg.retry !== "boolean") throw new Error("Invalid retry option")

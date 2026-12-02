@@ -41,8 +41,9 @@ export interface SuperFeedbackHandle {
   initial: SuperFeedbackSubscribeResult
   unsubscribe(): Promise<void>
 }
-export type SuperAgentApi = Omit<SuperAgentActions, "stop" | "archiveTicket" | "linkMessage" | "createTicket" | "followUpAuth" | "followUpSources" | "followUpUpdateSource" | "followUpRuns" | "feedbackSubscribe" | "feedbackUnsubscribe" | "feedbackProcess" | "summary" | "markRead"> & {
+export type SuperAgentApi = Omit<SuperAgentActions, "stop" | "archiveTicket" | "archiveFollowUpRun" | "linkMessage" | "createTicket" | "followUpAuth" | "followUpSources" | "followUpUpdateSource" | "followUpRuns" | "feedbackSubscribe" | "feedbackUnsubscribe" | "feedbackProcess" | "summary" | "markRead"> & {
   archiveTicket?: SuperAgentActions["archiveTicket"]
+  archiveFollowUpRun?: SuperAgentActions["archiveFollowUpRun"]
   linkMessage?: SuperAgentActions["linkMessage"]
   createTicket?: SuperAgentActions["createTicket"]
   stop?: SuperAgentActions["stop"]

@@ -71,6 +71,8 @@ export function mergeRunRecordMonotonic(
     deliveredMessageId: next.deliveredMessageId ?? existing.deliveredMessageId,
     ticketId: next.ticketId ?? existing.ticketId,
     evidenceRefs: next.evidenceRefs ?? existing.evidenceRefs,
+    archiveState: next.archiveState ?? existing.archiveState,
+    archivedAt: next.archivedAt ?? existing.archivedAt,
   }
 }
 
@@ -105,6 +107,14 @@ export interface FollowUpStore {
     limit?: number
   }): Promise<FollowUpRunsPage>
   upsertRun(run: Omit<FollowUpRunRecord, "id"> & { id?: string }): Promise<FollowUpRunRecord>
+  setRunArchive(params: {
+    userId: string
+    workspaceId: string
+    runRecordId: string
+    archived: boolean
+    archivedAt?: string
+    updatedAt: string
+  }): Promise<FollowUpRunRecord | undefined>
   listActions(
     userId: string,
     status?: FollowUpActionRecord["status"],
@@ -320,6 +330,41 @@ export class LocalFollowUpStore implements FollowUpStore {
     })
   }
 
+  setRunArchive(params: {
+    userId: string
+    workspaceId: string
+    runRecordId: string
+    archived: boolean
+    archivedAt?: string
+    updatedAt: string
+  }): Promise<FollowUpRunRecord | undefined> {
+    return this.#serial(async () => {
+      const nativeSetArchive = (this.#catalog as unknown as {
+        setSuperAgentFollowUpRunArchive?: (
+          userId: string,
+          workspaceId: string,
+          id: string,
+          archived: boolean,
+          archivedAt: string | undefined | null,
+          updatedAt: string,
+        ) => Promise<{ id: string; recordJson: string } | null | undefined>
+      }).setSuperAgentFollowUpRunArchive
+      if (typeof nativeSetArchive !== "function") {
+        throw new Error("Follow-up run archiving requires an updated native catalog")
+      }
+      const saved = await nativeSetArchive.call(
+        this.#catalog,
+        params.userId,
+        params.workspaceId,
+        params.runRecordId,
+        params.archived,
+        params.archived ? (params.archivedAt ?? params.updatedAt) : null,
+        params.updatedAt,
+      )
+      return saved ? { ...(JSON.parse(saved.recordJson) as FollowUpRunRecord), id: saved.id } : undefined
+    })
+  }
+
   async listActions(
     userId: string,
     status?: FollowUpActionRecord["status"],
@@ -449,6 +494,31 @@ export class MemoryFollowUpStore implements FollowUpStore {
     const record = mergeRunRecordMonotonic(existing, input)
     this.#runs.set(key, record)
     return structuredClone(record)
+  }
+  async setRunArchive(params: {
+    userId: string
+    workspaceId: string
+    runRecordId: string
+    archived: boolean
+    archivedAt?: string
+    updatedAt: string
+  }): Promise<FollowUpRunRecord | undefined> {
+    for (const [key, existing] of this.#runs) {
+      if (existing.id !== params.runRecordId || existing.userId !== params.userId || existing.workspaceId !== params.workspaceId) continue
+      const next = structuredClone(existing)
+      if (params.archived) {
+        const existingArchivedAt = next.archiveState === "archived" && next.archivedAt?.trim() ? next.archivedAt : undefined
+        next.archiveState = "archived"
+        next.archivedAt = existingArchivedAt ?? params.archivedAt ?? params.updatedAt
+      } else {
+        delete next.archiveState
+        delete next.archivedAt
+      }
+      next.updatedAt = params.updatedAt
+      this.#runs.set(key, next)
+      return structuredClone(next)
+    }
+    return undefined
   }
   async listActions(
     userId: string,

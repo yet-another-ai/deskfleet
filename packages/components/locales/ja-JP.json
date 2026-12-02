@@ -127,6 +127,10 @@
       "runsHeading": "実行履歴（{count}）",
       "linkedRuns": "関連する実行履歴",
       "locateRunMessage": "「{name}」の要約メッセージに移動",
+      "archiveRun": "実行履歴をアーカイブ",
+      "restoreRun": "実行履歴を復元",
+      "archiveRunQuestion": "この実行履歴をアーカイブしますか？この実行のみがアーカイブ済みに移動し、履歴・他の実行・スケジュール設定はそのまま保持されます。",
+      "restoreRunQuestion": "この実行履歴を実行履歴一覧に戻しますか？",
       "runStatus": {
         "claimed": "待機中",
         "running": "実行中",

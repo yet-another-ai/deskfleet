@@ -11,7 +11,8 @@ mod super_agent_follow_up;
 pub use catalog::{Catalog, CatalogWorkspace};
 pub use local::{LocalCatalog, LocalSnapshot};
 pub use super_agent_follow_up::{
-    FollowUpActionWrite, FollowUpRunQuery, FollowUpRunWrite, FollowUpSourceWrite,
+    FollowUpActionWrite, FollowUpRunArchiveWrite, FollowUpRunQuery, FollowUpRunWrite,
+    FollowUpSourceWrite,
 };
 
 use deskfleet_migration::{Migrator, MigratorTrait};

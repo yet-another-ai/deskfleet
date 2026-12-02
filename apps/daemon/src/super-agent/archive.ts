@@ -2,18 +2,40 @@ import type { AgentSessionRecord } from "@deskfleet/protocol/agent"
 import { withdrawDispatch } from "./stop.ts"
 import type { StoredSuperTicket, SuperRoom, SuperUserState } from "./state.ts"
 
-type WorkerLifecycle = Pick<AgentSessionRecord, "archiveState" | "context" | "lifecycle">
+type WorkerLifecycle = Pick<AgentSessionRecord, "archiveState" | "context" | "lifecycle"> & { updatedAt?: string }
 
 /** The Worker journal owns bound tickets' archive state, including changes made in the original Session UI. */
 export function ticketLifecycle(ticket: StoredSuperTicket, workers: ReadonlyMap<string, WorkerLifecycle>) {
-  if (!ticket.sessionId) return { archiveState: ticket.archiveState }
+  if (!ticket.sessionId) {
+    return {
+      archiveState: ticket.archiveState,
+      ...(ticket.archiveState && ticket.archivedAt ? { archivedAt: ticket.archivedAt } : {}),
+    }
+  }
   const worker = workers.get(ticket.sessionId)
-  if (!worker || worker.lifecycle === "deleting") return { archiveState: "archived" as const }
-  return { archiveState: worker.archiveState === "active" ? undefined : worker.archiveState, workerContext: worker.context }
+  if (!worker || worker.lifecycle === "deleting") {
+    return {
+      archiveState: "archived" as const,
+      ...(ticket.archivedAt ? { archivedAt: ticket.archivedAt } : {}),
+    }
+  }
+  if (worker.archiveState === "active") {
+    return { archiveState: undefined, workerContext: worker.context }
+  }
+  const archivedAt = ticket.archivedAt ?? worker.updatedAt
+  return {
+    archiveState: worker.archiveState,
+    ...(archivedAt ? { archivedAt } : {}),
+    workerContext: worker.context,
+  }
 }
 
 export function roomWithArchives(room: SuperRoom, workers: ReadonlyMap<string, WorkerLifecycle>): SuperRoom {
-  const tickets = room.tickets.map(ticket => ({ ...ticket, ...ticketLifecycle(ticket, workers) }))
+  const tickets = room.tickets.map(ticket => {
+    const next = { ...ticket, ...ticketLifecycle(ticket, workers) }
+    if (!next.archiveState) delete next.archivedAt
+    return next
+  })
   const inactive = new Set(tickets.filter(ticket => ticket.archiveState).map(ticket => ticket.id))
   return { ...room, tickets,
     focusTicketId: room.focusTicketId && !inactive.has(room.focusTicketId) ? room.focusTicketId : undefined,

@@ -1549,6 +1549,39 @@ export class SuperFollowUpService {
     return page
   }
 
+  async archiveRun(
+    params: { workspaceId: string; runRecordId: string; archived: boolean },
+    actor: AgentActor,
+  ): Promise<FollowUpRunRecord> {
+    if (actor.kind !== "user" || !actor.userId || !actor.deviceId) {
+      throw new Error("A verified user and device are required")
+    }
+    const uid = actor.userId
+    await this.#deps.authorize(actor)
+    const workspaces = await this.#deps.workspaces(uid)
+    if (!workspaces.some(ws => ws.id === params.workspaceId)) {
+      throw new Error("Workspace not found in this registration")
+    }
+    const now = this.#nowIso()
+    const updated = await this.#deps.followUpStore.setRunArchive({
+      userId: uid,
+      workspaceId: params.workspaceId,
+      runRecordId: params.runRecordId,
+      archived: params.archived,
+      archivedAt: params.archived ? now : undefined,
+      updatedAt: now,
+    })
+    if (!updated) throw new Error("Unknown follow-up run in this workspace")
+    if (updated.sessionId) {
+      const liveSessions = new Map((await this.#deps.agents.journal.list()).map(s => [s.id, s]))
+      const live = liveSessions.get(updated.sessionId)
+      if (!live) updated.evidenceAvailability = "deleted"
+      else if (live.archiveState !== "active") updated.evidenceAvailability = "archived"
+      else if (updated.evidenceAvailability !== "restricted" && updated.evidenceAvailability !== "partial") updated.evidenceAvailability = "available"
+    }
+    return updated
+  }
+
   #triggerScheduleDrain(): void {
     if (this.#stop.signal.aborted || !this.#consumerEnabled) return
     if (this.#drainPromise) { this.#scheduleDrainDirty = true; return }

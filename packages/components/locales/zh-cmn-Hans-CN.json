@@ -127,6 +127,10 @@
       "runsHeading": "运行记录（{count}）",
       "linkedRuns": "关联运行记录",
       "locateRunMessage": "定位到「{name}」的总结消息",
+      "archiveRun": "归档运行记录",
+      "restoreRun": "恢复运行记录",
+      "archiveRunQuestion": "归档这条运行记录？仅移入已归档列表，保留运行历史、其他记录和原定时任务设置。",
+      "restoreRunQuestion": "将这条运行记录恢复到运行记录列表？",
       "runStatus": {
         "claimed": "已排入",
         "running": "运行中",

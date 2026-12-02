@@ -127,6 +127,10 @@
       "runsHeading": "Run records ({count})",
       "linkedRuns": "Linked runs",
       "locateRunMessage": "Locate summary message for {name}",
+      "archiveRun": "Archive run record",
+      "restoreRun": "Restore run record",
+      "archiveRunQuestion": "Archive this run record? Only this run moves to Archived; its history, other runs, and the scheduled task settings stay unchanged.",
+      "restoreRunQuestion": "Restore this run record to the run records list?",
       "runStatus": {
         "claimed": "Queued",
         "running": "Running",
