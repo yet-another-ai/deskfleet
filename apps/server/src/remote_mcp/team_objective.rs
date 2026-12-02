@@ -242,7 +242,9 @@ async fn reconcile(
                     } else {
                         report_terms(&query)
                     };
-                let page = exchanges::report_page(
+                let conversation_search =
+                    args["objectiveId"].as_str().is_none() && args["reportId"].as_str().is_none();
+                let page = match exchanges::report_page(
                     state,
                     &row,
                     src.team_id,
@@ -250,7 +252,14 @@ async fn reconcile(
                     &envelope["worker"],
                     json!({"terms":terms,"offset":args["offset"]}),
                 )
-                .await?;
+                .await
+                {
+                    Ok(page) => page,
+                    // One unavailable journal cannot hide independent, readable
+                    // reports. Explicit reads preserve the target-specific error.
+                    Err(_) if conversation_search => continue,
+                    Err(error) => return Err(error),
+                };
                 if page["found"] != true {
                     continue;
                 }

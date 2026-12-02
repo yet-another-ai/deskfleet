@@ -61,29 +61,30 @@ async fn target(
                     json!({"status": if journal.lock().unwrap().contains_key(args["requestId"].as_str().unwrap()) { "stopped" } else { "not_dispatched" }}),
                 ),
                 Some("sessionExchangeDelivery") if args["proof"]["reportPage"].is_object() => {
-                    let page = &args["proof"]["reportPage"];
-                    let original =
-                        format!("{}\n2. Use the source journal fixture.", "z".repeat(9000));
-                    let index = page["offset"]
-                        .as_u64()
-                        .map(|n| n as usize)
-                        .unwrap_or_else(|| {
-                            page["terms"]
-                                .as_array()
-                                .and_then(|terms| {
-                                    terms
-                                        .iter()
-                                        .filter_map(|term| {
-                                            original.to_lowercase().find(term.as_str()?)
-                                        })
-                                        .min()
-                                })
-                                .unwrap_or(0)
-                                .saturating_sub(100)
-                        });
-                    Ok(
-                        json!({"found":true,"offset":index,"text":original.chars().skip(index).take(6000).collect::<String>()}),
-                    )
+                    if args["proof"]["turnId"] == "missing-journal" {
+                        Err(ApiError::bad("The original worker journal is unavailable"))
+                    } else {
+                        let page = &args["proof"]["reportPage"];
+                        let original =
+                            format!("{}\n2. Use the source journal fixture.", "z".repeat(9000));
+                        let lower = original.to_lowercase();
+                        let terms = page["terms"].as_array().unwrap();
+                        let matched = terms
+                            .iter()
+                            .filter_map(|term| lower.find(term.as_str()?))
+                            .min();
+                        if !terms.is_empty() && matched.is_none() {
+                            Ok(json!({"found":false}))
+                        } else {
+                            let index = page["offset"]
+                                .as_u64()
+                                .map(|n| n as usize)
+                                .unwrap_or_else(|| matched.unwrap_or_default().saturating_sub(100));
+                            Ok(
+                                json!({"found":true,"offset":index,"text":original.chars().skip(index).take(6000).collect::<String>()}),
+                            )
+                        }
+                    }
                 }
                 Some("sessionExchangeDelivery") => {
                     Ok(json!({"authorized":true,"sessionId":"worker","inputId":"102"}))
@@ -530,9 +531,14 @@ async fn postgres_objective_cross_machine_review_survives_disconnect_and_replay(
     for owner in [&cloud, &own] {
         let mut first_objective = Value::Null;
         let mut first_report = Value::Null;
-        for (index, worker) in [(&coder, implementation), (&reviewer, review)]
-            .into_iter()
-            .enumerate()
+        let mut unreadable = Value::Null;
+        for (index, worker) in [
+            (&coder, implementation),
+            (&reviewer, review),
+            (&coder, implementation),
+        ]
+        .into_iter()
+        .enumerate()
         {
             let id = uuid::Uuid::new_v4().to_string();
             let assignments = json!([{"key":"proposal","scope":"Evaluate the alternatives","role":"work",
@@ -554,6 +560,11 @@ async fn postgres_objective_cross_machine_review_survives_disconnect_and_replay(
                 first_objective = json!(id);
                 input["history"] = json!({"afterSeq":"1","throughSeq":"900"});
                 input["result"] = json!("The bounded report ending omits the alternatives.");
+            } else if index == 2 {
+                unreadable = cmd["arguments"]["requestId"].clone();
+                input["history"] = json!({"afterSeq":"1","throughSeq":"101"});
+                input["turnId"] = json!("missing-journal");
+                input["result"] = json!("Only the report ending is available.");
             }
             worker
                 .0
@@ -578,6 +589,30 @@ async fn postgres_objective_cross_machine_review_survives_disconnect_and_replay(
                 .unwrap()
                 .iter()
                 .any(|r| r["objectiveId"] == first_objective && r["reportId"] == first_report)
+        );
+        let known = owner
+            .call(
+                "deskfleet_team_objective",
+                Op::TeamObjective,
+                None,
+                json!({"action":"report","query":"alternative implementation"}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(known["worker"]["machineId"], review.machine_id);
+        assert_eq!(known["text"], "2. Choose the alternative implementation.");
+        let missing = owner
+            .call(
+                "deskfleet_team_objective",
+                Op::TeamObjective,
+                None,
+                json!({"action":"report","reportId":unreadable}),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            missing.contains("original worker journal is unavailable"),
+            "{missing}"
         );
         let chosen = owner
             .call(
