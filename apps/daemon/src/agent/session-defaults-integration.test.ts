@@ -354,7 +354,7 @@ test("new session defaults persist across reload, apply separately to coordinato
   assert.deepEqual(observed.at(-1), { providerName: "Codex", model: "o3", effort: "high", mode: "read-only" })
 
   // 7. Existing policy constraints: non-YOLO MCP child & manual scheduled task MUST NOT inherit auto-approval!
-  const mcpChild = await createMcpSession(h.agents, { workspaceId: workspace.id, provider: codex.id, context: "directory" }, actor) as AgentSnapshot
+  const mcpChild = await createMcpSession(h.agents, { workspaceId: workspace.id, provider: codex.id, context: "directory" }, actor, undefined) as AgentSnapshot
   assert.equal(mcpChild.session.yolo, undefined, "MCP session without explicit yolo must not inherit interactive auto-approval")
 
   const manualSchedule = await h.schedules.handle("scheduleCreate", {
