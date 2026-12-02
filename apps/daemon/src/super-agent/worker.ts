@@ -132,7 +132,12 @@ export async function deliverSuperIntent(ctx: DispatchContext): Promise<void> {
       if (boundInvocation) await requireWorkerCommand(workers, actor, operation.provider, operation.commandName, operation.skills ?? [], { sessionId })
       const references = operation.references?.length
         ? await workers.handle("_deskfleet/composer/resolve", { sessionId, references: operation.references }, actor) as AgentInput["content"] : []
-      const attachments = operation.attachmentKeys?.length ? await ctx.loadAttachments(operation.attachmentKeys) : []
+      const storedAttachments = operation.attachmentKeys?.length ? await ctx.loadAttachments(operation.attachmentKeys) : []
+      const attachments = operation.attachmentIndices?.map(index => {
+        const attachment = storedAttachments[index]
+        if (!attachment) throw new Error("Assigned attachment is unavailable")
+        return attachment
+      }) ?? storedAttachments
       if (ctx.suspended?.() || ctx.current()?.stop || ctx.current()?.phase === "withdrawn") return
       result = await workers.handle("_deskfleet/input/submit", {
         sessionId, operationId: operation.submitId, content: [...attachments, { type: "text", text: operation.prompt,

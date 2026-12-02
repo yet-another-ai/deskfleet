@@ -9,7 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises"
 import type { AgentActor, AgentCommand, AgentEvent, AgentMethod, AgentReceipt, AgentSessionRecord, AgentSnapshot } from "@deskfleet/protocol/agent"
 import { SuperAgentService } from "./service.ts"
 import { AGENT_PROVIDER_TEMPLATES } from "@deskfleet/protocol/provider"
-import { routeSuperMessage, type SuperRouteContext } from "./router.ts"
+import { routeSuperMessage, type SuperRouteContext, type SuperDecisionModel } from "./router.ts"
 import { emptyState, note, publicRoom, roomFor, type DispatchIntent, type SuperStateStore, type SuperUserState } from "./state.ts"
 import type { SuperWorkers } from "./worker.ts"
 import { observeWorkerInputs, stopWorkspaceDispatch } from "./stop.ts"
@@ -125,9 +125,9 @@ function fixture(providers: { id: string; name: string; template?: string }[] = 
       async history(id, seq, limit = 100) { return structuredClone((events.get(id) || []).filter(e => BigInt(e.seq) > BigInt(seq)).slice(0, limit)) },
     },
   }
-  const service = (defaultCoordinator?: "claude-code" | "codex", attachments?: SuperAttachmentStore) => new SuperAgentService({
+  const service = (defaultCoordinator?: "claude-code" | "codex", attachments?: SuperAttachmentStore, decisionModel?: SuperDecisionModel) => new SuperAgentService({
     defaultCoordinator, attachments, registration: () => ({ teamId: "team", machineId: "machine" }),
-    coordinatorModel: id => async () => ({ registeredId: id }),
+    coordinatorModel: id => decisionModel ?? (async () => ({ registeredId: id })),
     coordinatorOptions: async coordinator => coordinator === "codex" ? { defaultModel: "gpt-6.2-sol", defaultReasoningEfforts: ["low", "high"],
       models: [{ id: "gpt-6.2-sol", name: "Sol", reasoningEfforts: ["low", "medium", "high"], defaultReasoningEffort: "medium" },
         { id: "gpt-6.2-astra", name: "Astra", reasoningEfforts: ["medium", "high"], defaultReasoningEffort: "medium" }] }
@@ -1356,4 +1356,206 @@ test("DeskFleet's ADHD skill follows each conversation across restarts and Worke
   await f.send(service, "enable", "/i-have-ADHD")
   await dispatch("after", "恢复默认", "恢复默认", false)
   await dispatch("default-still-on", "继续", "继续", true, null)
+})
+
+function objectiveFixture() {
+  const f = fixture()
+  let ownerCalls = 0
+  const plan = { kind: "objective", title: "Fix and verify", criteria: "All checks pass with fixture F",
+    sharedConstraints: ["fixture F"], assignments: [
+      { key: "impl", title: "Implement", role: "implement", scope: "Edit source", dependsOn: [], required: true },
+      { key: "review", title: "Verify", role: "verify", scope: "Independently check", dependsOn: ["impl"], required: true },
+      { key: "docs", title: "Document", role: "work", scope: "Read release notes", dependsOn: [], required: false },
+    ] }
+  const owner: SuperDecisionModel = async packet => {
+    assert.equal(packet.purpose, "objective_acceptance")
+    ownerCalls++
+    return { actions: [{ kind: "owner_decision", disposition: "accept", text: "Implementation and verification agree." }] }
+  }
+  const start = async () => {
+    const service = f.service(undefined, undefined, owner)
+    await service.init()
+    return service
+  }
+  f.route((ctx, opts) => routeSuperMessage(ctx, { ...opts, model: async () => ({ reason: "One deliverable", actions: [plan] }) }))
+  const parent = () => f.store.get("user")?.rooms[0]?.tickets.find(t => t.objective)
+  const assignment = (key: string) => parent()!.objective!.assignments.find(a => a.key === key)!
+  const active = (key: string) => f.store.get("user")?.intents.find(i => i.id === assignment(key).intentId)
+  async function intentFor(key: string) {
+    await until(() => !!parent() && active(key)?.phase === "sent")
+    return active(key)!
+  }
+  function finish(intent: DispatchIntent, artifact: string, verdict: string, state: "completed" | "failed" = "completed") {
+    const id = intent.sessionId!, session = f.sessions.get(id)!
+    const turn = { id: "turn-" + intent.id, sessionId: id, initialInputId: intent.inputId!, runGeneration: 1,
+      startedAt: time(), dispatchCommandId: "run-" + intent.id, state }
+    session.turns.push(turn)
+    const result = { verdict, artifact, conclusion: verdict === "rejected" ? "Fix the edge case" : "Tests passed", references: ["check/" + artifact] }
+    f.emit(id, "acp", { sessionId: session.session.providerSessionId!, update: {
+      sessionUpdate: "agent_message_chunk", content: { type: "text", text: "```deskfleet-result\n" + JSON.stringify(result) + "\n```" },
+    } }, turn.id)
+    f.emit(id, "turn", turn)
+  }
+  return { f, start, parent, assignment, intentFor, finish, ownerCalls: () => ownerCalls }
+}
+
+test("one Workspace objective runs independent branches, rejects and re-verifies the exact revision, then publishes one owner conclusion after restart", async () => {
+  const { f, start, parent, assignment, intentFor, finish, ownerCalls } = objectiveFixture()
+  let service = await start()
+  try {
+    await f.send(service, "request", "Fix and independently verify using fixture F.")
+    const first = await intentFor("impl")
+    const docs = await intentFor("docs")
+    assert.notEqual(first.sessionId, docs.sessionId)
+    assert.equal((await f.snap(service)).tickets.length, 1)
+    assert.equal(assignment("review").intentId, undefined)
+    finish(first, "rev1", "delivered")
+    const review = await intentFor("review")
+    assert.notEqual(review.sessionId, first.sessionId)
+    assert.equal(review.readOnly, true)
+    assert.match(review.prompt, /rev1/)
+    assert.match(review.prompt, /fixture F/)
+    assert.doesNotMatch(review.prompt, /Edit source/)
+    assert.equal(parent()!.objective!.state, "working")
+    finish(review, "rev1", "rejected")
+    await until(() => assignment("impl").intentId !== first.id)
+    const second = await intentFor("impl")
+    assert.equal(second.sessionId, first.sessionId)
+    assert.match(second.prompt, /edge case/)
+    assert.equal(assignment("review").state, "waiting")
+    await service.close()
+    service = await start()
+    finish(second, "rev2", "delivered")
+    await until(() => assignment("review").intentId !== review.id && !!assignment("review").intentId)
+    const again = await intentFor("review")
+    assert.equal(again.sessionId, review.sessionId)
+    assert.match(again.prompt, /rev2/)
+    finish(again, "rev2", "verified")
+    await until(() => parent()?.objective?.state === "accepted")
+    assert.equal(ownerCalls(), 1)
+    const visible = await f.snap(service)
+    assert.equal(visible.tickets.length, 1)
+    assert.equal(visible.messages.filter(m => m.text.includes("Implementation and verification agree.")).length, 1)
+    assert.equal(visible.messages.find(m => m.turnId === "turn-" + first.id && m.workerEvent === "result")?.objectiveAttempt?.criteriaVersion, 1)
+    assert.match(parent()!.summary, /check\/rev2/)
+  } finally { await service.close() }
+})
+
+test("Workspace objective blocks a failed prerequisite and fences a stopped branch against late success", async () => {
+  for (const outcome of ["failure", "branch", "whole"] as const) {
+    const { f, start, parent, assignment, intentFor, finish, ownerCalls } = objectiveFixture()
+    const service = await start()
+    try {
+      await f.send(service, "request", "Fix using fixture F.")
+      const impl = await intentFor("impl"), docs = await intentFor("docs")
+      if (outcome !== "failure") {
+        await service.handle("_deskfleet/super-agent/stop", { workspaceId, messageId: "request", revision: 0,
+          ...(outcome === "branch" && { ticketId: assignment("impl").ticketId }) }, actor)
+      }
+      finish(impl, "old-revision", "delivered", outcome === "failure" ? "failed" : "completed")
+      await until(() => parent()?.objective?.state === (outcome === "whole" ? "stopped" : "blocked"))
+      await until(async () => (await f.snap(service)).messages.some(m => m.turnId === "turn-" + impl.id && m.workerEvent === "result"))
+      assert.equal(assignment("review").intentId, undefined)
+      assert.equal(assignment("review").state, outcome === "whole" ? "stopped" : "blocked")
+      assert.equal(!!f.store.get("user")!.intents.find(i => i.id === docs.id)?.stop, outcome === "whole")
+      assert.equal(ownerCalls(), 0)
+    } finally { await service.close() }
+  }
+})
+
+test("a report choice survives restart and delivers the cited option to its owning worker", async () => {
+  const f = fixture()
+  const state = emptyState(), room = roomFor(state, workspaceId)
+  for (const name of ["Calendar", "Storage"]) {
+    f.create(name, workspaceId)
+    room.tickets.push({ id: name, sessionId: name, title: name, scope: "Investigate", summary: "Old summary", provider: "codex", updatedAt: time() })
+    note(room, "x".repeat(8000) + `\n1. Leave it unchanged\n2. Add ${name} regression fixture.`, {
+      id: `report-${name}`, role: "worker", workerEvent: "result", ticketId: name, sessionId: name, turnId: "initial",
+    })
+  }
+  f.store.data.set("user", state)
+  let modelCalls = 0
+  f.route((ctx, options) => routeSuperMessage(ctx, { ...options, model: async packet => {
+    modelCalls++
+    const quote = packet.quote as { text: string; ticketId: string; messageId: string }
+    assert.equal(quote.messageId, "report-Storage")
+    assert.match(quote.text, /Add Storage regression fixture/)
+    assert.doesNotMatch(quote.text, /Calendar/)
+    return { reason: "apply selected report", actions: [{ kind: "continue", ticketId: quote.ticketId, prompt: "Make the selected change." }] }
+  } }))
+  let service = f.service()
+  await service.init()
+  try {
+    await f.send(service, "ambiguous", "Apply the second option")
+    await until(async () => (await f.snap(service)).messages.some(m => m.sourceMessageId === "ambiguous" && m.text.includes("Calendar") && m.text.includes("Storage")))
+    assert.equal(modelCalls, 0)
+    assert.equal(f.store.get("user")!.intents.length, 0)
+    await service.close()
+    service = f.service()
+    await service.init()
+    await f.send(service, "selected", "2")
+    await until(() => f.store.get("user")!.intents.some(i => i.messageId === "selected" && i.phase === "sent"))
+    const intent = f.store.get("user")!.intents.at(-1)!
+    assert.equal(intent.ticketId, "Storage")
+    assert.match(intent.prompt, /Add Storage regression fixture/)
+    assert.equal((await f.snap(service)).messages.find(m => m.id === "selected")?.sourceReportId, "report-Storage")
+    await f.send(service, "quoted", "Use option 2", workspaceId, "report-Storage")
+    await until(() => f.store.get("user")!.intents.some(i => i.messageId === "quoted" && i.phase === "sent"))
+    assert.equal(modelCalls, 2)
+  } finally { await service.close() }
+})
+
+test("updated objective criteria fence superseded attempts while preserving their reports and separate worker scopes", async () => {
+  const { f, start, parent, assignment, intentFor, finish, ownerCalls } = objectiveFixture()
+  const service = await start()
+  try {
+    await f.send(service, "request", "Fix and verify using fixture F.")
+    const impl = await intentFor("impl")
+    finish(impl, "rev1", "delivered")
+    const oldReview = await intentFor("review")
+    f.route((ctx, opts) => routeSuperMessage(ctx, { ...opts, model: async () => ({ reason: "Shared fixture changed", actions: [{
+      kind: "revise_objective", ticketId: parent()!.id, criteria: "Pass using fixture G", sharedConstraints: ["fixture G"],
+    }] }) }))
+    await f.send(service, "update", "Use fixture G instead.")
+    await until(() => parent()?.objective?.criteriaVersion === 2)
+    const current = await intentFor("impl")
+    assert.match(current.prompt, /fixture G/)
+    finish(oldReview, "rev1", "verified")
+    await until(async () => (await f.snap(service)).messages.some(m => m.objectiveAttempt?.id === oldReview.id))
+    assert.equal(assignment("review").state, "waiting")
+    assert.equal(ownerCalls(), 0)
+    finish(current, "rev2", "delivered")
+    const currentReview = await intentFor("review")
+    assert.match(currentReview.prompt, /fixture G/)
+    assert.doesNotMatch(currentReview.prompt, /Edit source|fixture F/)
+    finish(currentReview, "rev1", "verified")
+    await until(() => parent()?.objective?.state === "blocked")
+    assert.match(parent()!.summary, /exact delivered revision/)
+    assert.equal(ownerCalls(), 0)
+  } finally { await service.close() }
+})
+
+test("an objective dispatches only the selected files for each assignment and replaces revised fixture inputs", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "deskfleet-assignment-files-"))
+  const f = fixture(), service = f.service("codex", new SuperAttachmentStore(directory, () => ""))
+  await service.init()
+  t.after(async () => { await service.close(); await rm(directory, { recursive: true, force: true }) })
+  const block = (name: string) => ({ type: "resource", resource: { uri: `deskfleet://pasted-text/${name}.txt`, mimeType: "text/plain", text: name } })
+  const work = (key: string, attachmentIndices: number[]) => ({ key, title: key, scope: key, role: "work", required: true, dependsOn: [], attachmentIndices })
+  const parent = () => f.store.get("user")?.rooms[0]?.tickets.find(ticket => ticket.objective)
+  f.route((ctx, opts) => routeSuperMessage(ctx, { ...opts, model: async () => ({ reason: "Assign current fixtures", actions: [
+    ctx.text.includes("replacement")
+      ? { kind: "revise_objective", ticketId: parent()!.id, criteria: ctx.text, sharedConstraints: [ctx.text], assignmentAttachments: [
+        { key: "left", attachmentIndices: [0] }, { key: "right", attachmentIndices: [0] }] }
+      : { kind: "objective", title: "Split", criteria: ctx.text, sharedConstraints: ["common fixture"], assignments: [work("left", [0, 1]), work("right", [0])] },
+  ] }) }))
+  await service.handle("_deskfleet/super-agent/send", { workspaceId, messageId: "original-files", text: "Both use common fixture; left also receives the private fixture.",
+    attachments: [block("common-1"), block("private-1")] }, actor)
+  const submitted = () => f.calls.filter(call => call.method === "_deskfleet/input/submit").map(call => JSON.stringify(call.args.content))
+  await until(() => submitted().length === 2)
+  assert.ok(submitted().every(text => text.includes("common-1") && text.includes("common fixture")))
+  assert.equal(submitted().filter(text => text.includes("private-1")).length, 1)
+  await service.handle("_deskfleet/super-agent/send", { workspaceId, messageId: "replacement-files", text: "Use replacement fixture.", attachments: [block("new-fixture")] }, actor)
+  await until(() => submitted().length === 4)
+  assert.ok(submitted().slice(2).every(text => text.includes("new-fixture") && !text.includes("private-1") && !text.includes("common-1")))
 })

@@ -201,6 +201,13 @@
     "ticketDetails": "チケットの詳細",
     "approvalsRecorded": "ツールの承認リクエスト {count} 件",
     "approvalsHandled": "ツールの承認 {count} 件を処理済み",
+    "assignmentStatus": {
+      "waiting": "前提作業を待機中",
+      "running": "作業中",
+      "succeeded": "提出済み",
+      "blocked": "保留中",
+      "stopped": "停止済み"
+    },
     "openTicketSession": "セッションを開く · {name}",
     "ticketList": "チケット",
     "locateTicketMessage": "「{name}」の最新メッセージに移動",

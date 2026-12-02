@@ -1388,6 +1388,15 @@ function feedbackGroupAccentSlot(row: WorkspaceRow): number | undefined {
                       <p class="my-1.5 whitespace-pre-wrap text-sm">{{ entry.ticket.scope }}</p>
                       <p v-if="entry.ticket.latestAcceptance" class="my-1 select-text whitespace-pre-wrap text-sm">{{ t('superAgent.acceptance', { text: entry.ticket.latestAcceptance }) }}</p>
                       <p v-if="entry.ticket.summary && entry.ticket.summary !== entry.ticket.scope" class="my-1.5 whitespace-pre-wrap text-sm text-ui-text-muted">{{ progressText(entry.ticket.summary) }}</p>
+                      <ul v-if="entry.ticket.objective" class="my-2 list-disc space-y-1 pl-5 text-sm">
+                        <li v-for="assignment in entry.ticket.objective.assignments" :key="assignment.key">
+                          <RouterLink v-if="assignment.sessionId" :to="sessionRoute(assignment.sessionId)" class="text-ui-accent hover:underline">{{ assignment.title }}</RouterLink>
+                          <span v-else>{{ assignment.title }}</span>
+                          <span class="text-ui-text-muted"> · {{ t(`superAgent.assignmentStatus.${assignment.state}`) }}</span>
+                          <p v-if="assignment.evidence" class="my-0.5 break-words">{{ assignment.evidence.artifact }} · {{ assignment.evidence.conclusion }}</p>
+                          <p v-else-if="assignment.reason" class="my-0.5 break-words">{{ assignment.reason }}</p>
+                        </li>
+                      </ul>
                       <p v-if="entry.ticket.referenceTicketId && tickets.has(entry.ticket.referenceTicketId)" class="my-1 text-xs text-ui-text-muted">{{ t('superAgent.reference', { name: tickets.get(entry.ticket.referenceTicketId)?.title }) }}</p>
                       <div class="flex flex-wrap items-center gap-x-3 text-xs text-ui-accent" :class="touchWorkspace && 'workspace-touch-actions'">
                         <RouterLink v-if="entry.ticket.sessionId && (!snapshot?.supportsTicketArchive || entry.ticket.workerContext)" :to="sessionRoute(entry.ticket.sessionId)" class="inline-flex items-center">{{ t('superAgent.openSession') }}</RouterLink>

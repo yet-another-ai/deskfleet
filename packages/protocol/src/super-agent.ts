@@ -168,6 +168,9 @@ export type SuperAttachmentPreview =
 export interface SuperHistorySource { sessionId: string; afterSeq: string; throughSeq: string }
 
 export interface SuperMessage {
+  /** Durable identity of the worker report cited for this message or assignment. */
+  sourceReportId?: string
+  reportChoices?: { messageId: string; ticketId: string; label: string }[]
   id: string
   adhdModeNotice?: "enabled" | "disabled"
   role: "user" | "assistant" | "worker"
@@ -197,6 +200,7 @@ export interface SuperMessage {
   sessionId?: string
   inputId?: string
   turnId?: string
+  objectiveAttempt?: { id: string; criteriaVersion: number; assignmentKey: string }
   workerEvent?: "result" | "permission" | "question" | "error"
   sourceMessageId?: string
   sourceWorkspaceId?: SuperWorkspaceId
@@ -219,7 +223,12 @@ export interface SuperMessage {
   visibleSeq?: number
 }
 
+export type { WorkspaceObjective, ObjectiveAssignment, ObjectiveAssignmentPlan, ObjectiveEvidence } from "./super-agent-objective.ts"
+
 export interface SuperTicket {
+  objective?: import("./super-agent-objective.ts").WorkspaceObjective
+  /** Assignment tickets are addressed individually inside the owning objective. */
+  objectiveId?: string
   id: string
   title: string
   scope: string
