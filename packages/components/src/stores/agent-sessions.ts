@@ -10,9 +10,11 @@ import { getClientInstallationId, hasActiveGrantForInstallation } from "../servi
 import { useWorkspaceAgentMode } from "../services/workspace-agent-navigation.ts"
 import { cloneFnJSON, useLocalStorage, useTimeoutFn } from "@vueuse/core"
 import { defineStore } from "pinia"
-import { markRaw, onScopeDispose, ref, toRaw, watch } from "vue"
+import { computed, markRaw, onScopeDispose, ref, toRaw, watch } from "vue"
 import { AGENT_HISTORY_MAX_EVENTS } from "@deskfleet/protocol/agent"
 import type { AgentCommand, AgentElicitation, AgentEvent, AgentInput, AgentMethod, AgentMethods, AgentPermission, AgentPreview, AgentRun, AgentSessionContext, AgentSessionRecord, AgentSnapshot, AgentTurn } from "@deskfleet/protocol/agent"
+import type { SessionDefaultsSnapshot, SessionDefaultsUpdate } from "@deskfleet/protocol/session-defaults"
+import type { SuperCoordinatorOptions } from "@deskfleet/protocol/super-agent"
 import { AgentPreviews } from "../services/agent-preview.ts"
 import type { ElicitationDraft } from "../services/agent-elicitation.ts"
 import type { ComposerAttachment } from "../services/composer-attachments.ts"
@@ -27,6 +29,7 @@ import { useProvidersStore } from "./providers.ts"
 import { AgentClient, type AgentConnectionState, type AgentNotification } from "../services/agent-client.ts"
 import { captureAnalyticsContext } from "../services/analytics.ts"
 import type { SessionCapacityDetails } from "../services/entitlement-events.ts"
+import { effectiveDefaultYolo, resolveSessionDefaultsForDraft } from "../services/session-defaults-draft.ts"
 
 export interface AgentSelection { provider: string; model?: string; reasoningEffort?: string; mode?: string; configValues?: Record<string, string | boolean> }
 
@@ -114,7 +117,33 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   const optimisticInputs = ref<Record<string, AgentInput>>({})
   const elicitationDrafts = ref<Record<string, ElicitationDraft>>({})
   const draftConfiguration = useLocalStorage<AgentSelection>("deskfleet.agent-configuration", { provider: "codex" })
-  const draftYolo = ref(false)
+  const sessionDefaults = ref<SessionDefaultsSnapshot | null>(null)
+  const sessionDefaultsLoaded = ref(false)
+  const draftYoloOverride = ref<boolean | null>(null)
+  const draftExplicitProvider = ref(false)
+  const draftExplicitFields = ref<Partial<Record<"model" | "reasoningEffort" | "mode", boolean>>>({})
+  const draftYolo = computed<boolean>({
+    get: () => draftYoloOverride.value !== null ? draftYoloOverride.value : effectiveDefaultYolo(sessionDefaults.value, providers.selectedId),
+    set: value => { draftYoloOverride.value = value },
+  })
+  function applySessionDefaultsToDraft(snapshot: SessionDefaultsSnapshot | null): void {
+    const resolved = resolveSessionDefaultsForDraft({
+      snapshot,
+      availableProviders: providers.providers,
+      selectedProviderId: providers.selectedId,
+      currentDraft: draftConfiguration.value,
+      overrides: { provider: draftExplicitProvider.value, fields: draftExplicitFields.value },
+    })
+    if (resolved.nextProviderId !== undefined) providers.selectedId = resolved.nextProviderId
+    if (resolved.nextDraft !== undefined) draftConfiguration.value = resolved.nextDraft
+  }
+  function markDraftOverride(kind: "provider" | "model" | "reasoningEffort" | "mode"): void {
+    if (kind === "provider") { draftExplicitProvider.value = true; draftExplicitFields.value = {}; return }
+    draftExplicitFields.value = { ...draftExplicitFields.value, [kind]: true }
+  }
+  function resetDraftOverrides(): void {
+    draftYoloOverride.value = null; draftExplicitProvider.value = false; draftExplicitFields.value = {}
+  }
   const configurations = ref<Record<string, AgentConfiguration>>({})
   const configurationReads = new Map<string, Promise<AgentConfiguration>>()
   const configurationSequences = new Map<string, string>()
@@ -175,6 +204,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   }
   watch(() => providers.providers, () => {
     for (const [sessionId, commands] of unclassifiedCommands) projectCommands(sessionId, commands)
+    if (sessionDefaults.value) applySessionDefaultsToDraft(sessionDefaults.value)
   })
   watch(() => providers.revision, (current, previous) => {
     if (previous !== undefined && current !== previous) clearUsageCache()
@@ -730,7 +760,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
       await client.call("_deskfleet/session/leave", { sessionId })
     } catch { /* A closed channel already removed this viewer. */ }
   }
-  async function mutation<M extends Exclude<AgentMethod, "_deskfleet/session/list" | "_deskfleet/session/subscribe" | "_deskfleet/session/history" | "_deskfleet/command/get" | "_deskfleet/agent/configuration" | "_deskfleet/agent/usage" | "_deskfleet/session/configuration" | "_deskfleet/git/branches" | "_deskfleet/git/prepare" | "_deskfleet/git/status" | "_deskfleet/git/diff" | "_deskfleet/git/subscribe" | "_deskfleet/git/unsubscribe" | "_deskfleet/session/attend" | "_deskfleet/session/leave" | "_deskfleet/composer/references" | "_deskfleet/composer/resolve">>(
+  async function mutation<M extends Exclude<AgentMethod, "_deskfleet/session/list" | "_deskfleet/session/subscribe" | "_deskfleet/session/history" | "_deskfleet/command/get" | "_deskfleet/agent/configuration" | "_deskfleet/agent/usage" | "_deskfleet/session-defaults/get" | "_deskfleet/session-defaults/set" | "_deskfleet/session-defaults/coordinator-options" | "_deskfleet/session/configuration" | "_deskfleet/git/branches" | "_deskfleet/git/prepare" | "_deskfleet/git/status" | "_deskfleet/git/diff" | "_deskfleet/git/subscribe" | "_deskfleet/git/unsubscribe" | "_deskfleet/session/attend" | "_deskfleet/session/leave" | "_deskfleet/composer/references" | "_deskfleet/composer/resolve">>(
     method: M, params: Omit<AgentMethods[M]["params"], "operationId">, text?: string, submittedDraft?: SubmittedAgentDraft,
   ): Promise<AgentMethods[M]["result"]> {
     const operationId = crypto.randomUUID()
@@ -796,6 +826,30 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   }
   async function releaseAgentConfiguration(params: { provider: string; workspaceId?: string; probeId: string }): Promise<void> {
     await call("_deskfleet/agent/configuration", { ...params, release: true })
+  }
+  async function loadSessionDefaults(options?: { strict?: boolean }): Promise<SessionDefaultsSnapshot | null> {
+    try {
+      const snapshot = await call("_deskfleet/session-defaults/get", {})
+      sessionDefaults.value = snapshot
+      sessionDefaultsLoaded.value = true
+      applySessionDefaultsToDraft(snapshot)
+      return snapshot
+    } catch (reason) {
+      if (options?.strict) throw reason
+      sessionDefaults.value = null
+      sessionDefaultsLoaded.value = true
+      return null
+    }
+  }
+  async function saveSessionDefaults(update: SessionDefaultsUpdate): Promise<SessionDefaultsSnapshot> {
+    const snapshot = await call("_deskfleet/session-defaults/set", update)
+    sessionDefaults.value = snapshot
+    sessionDefaultsLoaded.value = true
+    applySessionDefaultsToDraft(snapshot)
+    return snapshot
+  }
+  async function coordinatorOptions(provider: string, model?: string): Promise<SuperCoordinatorOptions> {
+    return call("_deskfleet/session-defaults/coordinator-options", { provider, ...(model ? { model } : {}) })
   }
   function cachedAgentUsage(provider: string): AgentQuotaItem[] | null {
     const cached = usageCache.get(provider)
@@ -914,8 +968,13 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     const revisions = workspaceId && context === "worktree" && baseRevisions ? cloneFnJSON(baseRevisions) : undefined
     const branch = !revisions && workspaceId && context === "worktree" && baseBranch?.trim() ? baseBranch.trim() : undefined
     const cwd = context === "directory" && options?.cwd?.trim() ? options.cwd.trim() : undefined
+    const explicitYoloParam = enableYolo
+      ? { yolo: true }
+      : (draftYoloOverride.value === false || sessionDefaults.value?.defaults.toolApproval === "auto")
+        ? { yolo: false }
+        : {}
     const params: Omit<AgentMethods["_deskfleet/session/create"]["params"], "operationId"> = {
-      ...(workspaceId ? { workspaceId } : {}), title, provider, context, ...(cwd ? { cwd } : {}), ...(branch ? { baseBranch: branch } : {}), ...(revisions ? { baseRevisions: revisions } : {}), ...(options?.deferStartup ? { deferStartup: true } : {}), ...(enableYolo ? { yolo: true } : {}), ...(options?.superAgent ? { superAgent: true } : {}), ...followUpOriginParam(workspaceId), model: choices?.model, reasoningEffort: choices?.reasoningEffort, mode: choices?.mode, configValues: choices?.configValues,
+      ...(workspaceId ? { workspaceId } : {}), title, provider, context, ...(cwd ? { cwd } : {}), ...(branch ? { baseBranch: branch } : {}), ...(revisions ? { baseRevisions: revisions } : {}), ...(options?.deferStartup ? { deferStartup: true } : {}), ...explicitYoloParam, ...(options?.superAgent ? { superAgent: true } : {}), ...followUpOriginParam(workspaceId), model: choices?.model, reasoningEffort: choices?.reasoningEffort, mode: choices?.mode, configValues: choices?.configValues,
     }
     const snapshot = await capacityAction("create", { context, scope: workspaceId ? "workspace" : "machine" }, async () => {
       if (pending) {
@@ -940,7 +999,8 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
       }
       return mutation("_deskfleet/session/create", params)
     }, track)
-    draftYolo.value = false
+    resetDraftOverrides()
+    applySessionDefaultsToDraft(sessionDefaults.value)
     snapshotReceived(snapshot)
     return snapshot
   }
@@ -1105,5 +1165,5 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   }
   const closeTransport = () => { flushDisplay(false); clearPreviews(); client.close() }
   onScopeDispose(() => { cacheTimer.stop(); persistConversations(); disposed = true; displayTimer.stop(); pendingEvents = []; pendingPreviews.clear(); gitSubscriptions.clear(); closeTransport() })
-  return { notices: live.notices, authStatuses: live.authStatuses, dismissNotice: live.dismiss, sessions, views, isWorking, drafts, draftAttachments, draftMentions, draftErrors, preparingDrafts, optimisticInputs, elicitationDrafts, clearWorkerRequest, draftConfiguration, draftYolo, configurations, agentConfiguration, releaseAgentConfiguration, agentUsage, cachedAgentUsage, sessionConfiguration, configureSession, switchAgent, state, error, relayDeniedReason, operations, sessionPresence, refresh, open, readPreview, attend, leave, markRead, markUnread, checkOperation, create, fork, submit, steer, withdraw, retry, cancel, respond, respondToElicitation, stop, rename, setYolo, archive, restore, remove, composerReferences, resolveComposerReferences, gitBranches, prepareGit, gitStatus, gitDiff, watchGit, closeTransport }
+  return { notices: live.notices, authStatuses: live.authStatuses, dismissNotice: live.dismiss, sessions, views, isWorking, drafts, draftAttachments, draftMentions, draftErrors, preparingDrafts, optimisticInputs, elicitationDrafts, clearWorkerRequest, draftConfiguration, draftYolo, sessionDefaults, sessionDefaultsLoaded, loadSessionDefaults, saveSessionDefaults, coordinatorOptions, markDraftOverride, resetDraftOverrides, configurations, agentConfiguration, releaseAgentConfiguration, agentUsage, cachedAgentUsage, sessionConfiguration, configureSession, switchAgent, state, error, relayDeniedReason, operations, sessionPresence, refresh, open, readPreview, attend, leave, markRead, markUnread, checkOperation, create, fork, submit, steer, withdraw, retry, cancel, respond, respondToElicitation, stop, rename, setYolo, archive, restore, remove, composerReferences, resolveComposerReferences, gitBranches, prepareGit, gitStatus, gitDiff, watchGit, closeTransport }
 })

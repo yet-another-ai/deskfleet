@@ -489,7 +489,7 @@ test("legacy scheduled-tasks.json without yolo keeps manual approval on dispatch
   const run = await reopened.handle("scheduleRun", { scheduleId: listed[0]!.id }, actor) as ScheduleRun
   assert.equal(run.state, "running")
   assert.equal(f.calls[0]!.method, "_deskfleet/session/create")
-  assert.equal("yolo" in f.calls[0]!.params, false)
+  assert.equal(f.calls[0]!.params.yolo, false)
   assert.equal(f.snapshots.get(run.sessionId!)!.session.yolo, undefined)
   const saved = JSON.parse(await readFile(join(f.directory, "scheduled-tasks.json"), "utf8")) as { tasks: ScheduledTask[] }
   assert.equal("yolo" in saved.tasks[0]!, false)

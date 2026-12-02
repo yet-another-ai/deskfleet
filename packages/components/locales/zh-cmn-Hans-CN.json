@@ -2806,5 +2806,43 @@
     "accountRecovery": "如果「登录」钥匙串已锁定，请解锁后重试。你也可以进入登录页，现有登录文件会保留到你重新登录。",
     "openSignIn": "进入登录页",
     "failed": "DeskFleet 未能完成启动。"
+  },
+  "sessionDefaults": {
+    "title": "新会话默认值",
+    "description": "配置新建会话的默认调度模型、执行模型、权限模式和工具授权。单次创建时的显式选择优先，修改默认值不会改变已有会话。",
+    "unconfigured": "未配置（跟随默认）",
+    "loading": "正在读取新会话默认值…",
+    "save": "保存默认值",
+    "saving": "正在保存…",
+    "saved": "新会话默认值已保存。",
+    "clearAll": "清除全部",
+    "staleWarningTitle": "部分默认配置已失效，已自动回退为安全默认值",
+    "coordinator": {
+      "title": "默认调度模型",
+      "description": "用于 Super Agent 调度路由的默认 Agent、模型与推理强度，选项来自当前已配置能力。",
+      "providerLabel": "默认调度 Agent",
+      "modelLabel": "默认调度模型",
+      "effortLabel": "默认调度推理强度"
+    },
+    "executor": {
+      "title": "默认执行模型",
+      "description": "用于新建会话和 Worker 执行的默认 Agent、模型与推理强度，与调度模型相互独立。",
+      "providerLabel": "默认执行 Agent",
+      "modelLabel": "默认执行模型",
+      "effortLabel": "默认执行推理强度"
+    },
+    "permissionMode": {
+      "title": "默认权限模式",
+      "description": "新建会话时默认应用的 Agent 原生权限模式。若配置失效则自动回退，不静默提升权限。",
+      "providerLabel": "默认权限模式所属 Agent",
+      "modeLabel": "默认权限模式",
+      "noneSupported": "当前选择的 Agent 未提供可选权限模式。"
+    },
+    "toolApproval": {
+      "title": "默认工具授权",
+      "description": "控制新会话的工具调用是否默认自动批准；仍受现有权限策略和强制确认约束，配置失效时回退为手动确认。"
+    },
+    "confirmAutoApproveTitle": "将新会话默认工具授权设为自动批准？",
+    "confirmAutoApproveDescription": "启用后，今后在当前机器上新建的会话默认自动批准工具调用请求，无需逐项确认。已有会话不受影响，且配置失效或受限策略下会自动回退为手动确认。"
   }
 }

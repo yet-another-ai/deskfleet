@@ -521,7 +521,7 @@ test.each([
     "#/settings/preferences",
     ...(platform === "web" ? [] : ["#/settings/worktrees"]),
     "#/settings/appearance", "#/settings/notifications", "#/settings/github",
-    ...(hasMachine ? ["#/settings/agents", "#/settings/mcp-servers"] : []),
+    ...(hasMachine ? ["#/settings/agents", "#/settings/session-defaults", "#/settings/mcp-servers"] : []),
     "#/settings/developer", "#/settings/about",
   ])
   if (platform !== "web") {

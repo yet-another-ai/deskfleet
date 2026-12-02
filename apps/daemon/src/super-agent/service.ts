@@ -2,6 +2,7 @@ import { organizeHistory, projectWorkers } from "./history.ts"
 import type { CatalogSnapshot } from "@deskfleet/native"
 import type { SuperHistory } from "@deskfleet/protocol/super-agent"
 import { effectiveCoordinatorProfile, validateCoordinatorProfile } from "./profiles.ts"
+import { evaluateSessionDefaultsSnapshot, resolveDefaultCoordinator, resolveDefaultExecutorProvider, type SessionDefaultsStore } from "../agent/session-defaults.ts"
 import { assertAttachmentBudget, attachmentInfo, previewSuperAttachments, superAttachments, type SuperAttachment, type SuperAttachmentStore } from "./attachments.ts"
 import { aborted, isDeepStrictEqual } from "node:util"
 import { composerSkillText } from "@deskfleet/protocol/composer-reference"
@@ -57,6 +58,7 @@ interface Dependencies {
   coordinatorOptions: (id: string, model?: string) => Promise<SuperCoordinatorOptions>
   coordinatorModel: (id: string) => SuperDecisionModel
   store: SuperStateStore
+  sessionDefaults?: SessionDefaultsStore
   authorize: (actor: AgentActor) => Promise<AgentActor>
   workspaces: (userId: string, includeDefaultWorker?: boolean) => Promise<SuperWorkspace[]>
   providers: () => { id: string; name: string; template?: string }[]
@@ -225,22 +227,48 @@ export class SuperAgentService {
     for (const uid of reconcilePendingWorkerFeedback({ sessionId, filterUid, sessions: this.#workerSessions, getState: id => this.#deps.store.get(id), hub: this.#feedback, attribution: this.#attribution })) this.#replay(uid, sessionId)
   }
 
-  #coordinator(state: SuperUserState | undefined, configured = this.#deps.providers()) {
+  #storedDefaults(uid: string) {
+    return this.#deps.sessionDefaults?.getForUser(uid)
+  }
+  #coordinator(uid: string, state: SuperUserState | undefined, configured = this.#deps.providers()) {
+    if (state?.coordinatorExplicit && state.coordinatorProviderId !== undefined) {
+      return configured.find(provider => provider.id === state.coordinatorProviderId)
+    }
+    const stored = this.#storedDefaults(uid)
+    const configuredDefault = stored ? resolveDefaultCoordinator(stored, configured) : undefined
+    if (configuredDefault) return configured.find(provider => provider.id === configuredDefault.provider.id)
     if (state?.coordinatorProviderId !== undefined) return configured.find(provider => provider.id === state.coordinatorProviderId)
     const preferred = configured.filter(provider => (provider.template ?? provider.id) === this.#deps.defaultCoordinator)
     return preferred.length === 1 ? preferred[0] : configured.length === 1 ? configured[0] : undefined
   }
+  #coordinatorOverrides(uid: string, state: SuperUserState | undefined, coordinatorId: string, configured = this.#deps.providers()) {
+    if (state?.coordinatorExplicit) return state.coordinatorOverrides?.[coordinatorId] ?? {}
+    const stored = this.#storedDefaults(uid)
+    const configuredDefault = stored ? resolveDefaultCoordinator(stored, configured) : undefined
+    if (configuredDefault && configuredDefault.provider.id === coordinatorId) return configuredDefault.overrides
+    return state?.coordinatorOverrides?.[coordinatorId] ?? {}
+  }
   #transaction<R>(uid: string, edit: (state: SuperUserState) => R) {
-    return this.#deps.store.update(uid, () => ({ ...emptyState(), coordinatorProviderId: this.#coordinator(undefined)?.id }), edit)
+    return this.#deps.store.update(uid, () => ({ ...emptyState(), coordinatorProviderId: this.#coordinator(uid, undefined)?.id }), edit)
+  }
+  #defaultExecutorProvider(uid: string) {
+    const configured = this.#deps.providers()
+    const stored = this.#storedDefaults(uid)
+    return (stored && resolveDefaultExecutorProvider(stored, configured)) || configured[0]?.id || ""
   }
   #room(uid: string, workspaceId: SuperWorkspaceId) {
     const room = this.#deps.store.get(uid)?.rooms.find(room => room.workspaceId === workspaceId)
-      ?? roomFor(emptyState(), workspaceId, this.#deps.providers()[0]?.id || "")
+      ?? roomFor(emptyState(), workspaceId, this.#defaultExecutorProvider(uid))
     return roomWithArchives(room, this.#workerSessions)
   }
-  #defaultProvider(room: SuperRoom) {
+  #defaultProvider(uid: string, room: SuperRoom) {
     const configured = this.#deps.providers()
-    return configured.find(p => p.id === room.provider)?.id || configured[0]?.id || ""
+    if (room.explicitProvider) {
+      return configured.find(p => p.id === room.provider)?.id || this.#defaultExecutorProvider(uid)
+    }
+    const stored = this.#storedDefaults(uid)
+    const preferred = stored ? resolveDefaultExecutorProvider(stored, configured) : undefined
+    return preferred || configured.find(p => p.id === room.provider)?.id || configured[0]?.id || ""
   }
   async #snapshot(uid: string, workspaceId: SuperWorkspaceId) {
     let state = this.#deps.store.get(uid)
@@ -254,11 +282,39 @@ export class SuperAgentService {
     }
     const room = roomWithArchives(state?.rooms.find(item => item.workspaceId === workspaceId) ?? roomFor(emptyState(), workspaceId), this.#workerSessions)
     const providers = this.#deps.providers()
-    const coordinator = this.#coordinator(state, providers)
-    const snapshot = publicRoom(room, coordinator?.id, this.#defaultProvider(room), state?.intents ?? [], message => {
+    const coordinator = this.#coordinator(uid, state, providers)
+    const effectiveProvider = this.#defaultProvider(uid, room)
+    const snapshot = publicRoom(room, coordinator?.id, effectiveProvider, state?.intents ?? [], message => {
       const route = this.#routes.get(JSON.stringify([uid, message.id]))
       return route && route.revision === message.revision ? route.phase : undefined
     }, this.#stopUnconfirmedMs())
+    const storedDefaults = this.#storedDefaults(uid)
+    if (storedDefaults && (storedDefaults.defaults.executor || storedDefaults.defaults.permissionMode || storedDefaults.defaults.toolApproval || Object.values(storedDefaults.invalidReasons).some(Boolean))) {
+      const evaluated = await evaluateSessionDefaultsSnapshot(storedDefaults, {
+        providers: () => providers,
+        coordinatorOptions: this.#deps.coordinatorOptions,
+        agentConfiguration: (params, actor) => this.#deps.agents.handle("_deskfleet/agent/configuration", params, actor) as Promise<AgentConfiguration | null>,
+      }, { kind: "user", userId: uid })
+      const mergedSelection = { ...(snapshot.workerSelection ?? {}) }
+      if (!room.explicitWorkerSelection && evaluated.validation.executor && evaluated.defaults.executor?.provider === effectiveProvider) {
+        if (mergedSelection.model === undefined && evaluated.defaults.executor.model !== undefined) {
+          mergedSelection.model = evaluated.defaults.executor.model
+        }
+        if (mergedSelection.reasoningEffort === undefined && evaluated.defaults.executor.reasoningEffort !== undefined
+          && (mergedSelection.model === undefined || mergedSelection.model === evaluated.defaults.executor.model)) {
+          mergedSelection.reasoningEffort = evaluated.defaults.executor.reasoningEffort
+        }
+      }
+      if (!room.explicitWorkerMode && evaluated.validation.permissionMode && evaluated.defaults.permissionMode?.provider === effectiveProvider) {
+        if (mergedSelection.mode === undefined) mergedSelection.mode = evaluated.defaults.permissionMode.mode
+      }
+      snapshot.workerSelection = mergedSelection
+      if (room.workerAutoApprove === undefined) {
+        snapshot.workerAutoApprove = evaluated.defaults.toolApproval === "auto"
+          && evaluated.validation.toolApproval
+          && (!evaluated.defaults.permissionMode || evaluated.defaults.permissionMode.provider === effectiveProvider)
+      }
+    }
     snapshot.pendingRequests = this.#workspacePendingRequests(uid, workspaceId, room)
     const delegatedCompletedSeqs = computeSaWorkspaceSummary({
       workspaceId,
@@ -280,7 +336,7 @@ export class SuperAgentService {
       }
     }
     if (coordinator) {
-      snapshot.coordinatorOverrides = state?.coordinatorOverrides?.[coordinator.id] ?? {}
+      snapshot.coordinatorOverrides = this.#coordinatorOverrides(uid, state, coordinator.id, providers)
       snapshot.coordinatorOptions = await this.#deps.coordinatorOptions(coordinator.id, snapshot.coordinatorOverrides.model)
       snapshot.coordinatorSelection = effectiveCoordinatorProfile(coordinator.template ?? coordinator.id, snapshot.coordinatorOverrides, snapshot.coordinatorOptions)
       const measurement = room.coordinatorMeasurement
@@ -473,7 +529,7 @@ export class SuperAgentService {
       if (parsed.workspaceId !== null) knownWorkspace(await this.#deps.workspaces(actor.userId), parsed.workspaceId)
       const uid = actor.userId
       await this.#transaction(uid, state => {
-        const room = roomFor(state, parsed.workspaceId, this.#deps.providers()[0]?.id || "")
+        const room = roomFor(state, parsed.workspaceId, this.#defaultExecutorProvider(uid))
         room.lastRead = mergeSaMarkerRef(room.lastRead, {
           key: parsed.key,
           order: parsed.order,
@@ -576,7 +632,7 @@ export class SuperAgentService {
         const authority = await this.#deps.authorize(actor)
         if (workerMode?.mode) {
           const room = this.#room(uid, workspaceId)
-          if (workerMode.provider !== (provider ?? this.#defaultProvider(room))) throw new Error("The default worker has changed")
+          if (workerMode.provider !== (provider ?? this.#defaultProvider(uid, room))) throw new Error("The default worker has changed")
           const choices = selected ?? (room.provider === workerMode.provider ? room.workerSelection : undefined)
           const config = await this.#deps.agents.handle("_deskfleet/agent/configuration", {
             provider: workerMode.provider, workspaceId: workspaceId ?? undefined, model: choices?.model,
@@ -600,29 +656,41 @@ export class SuperAgentService {
         if (coordinator) {
           if (!this.#deps.providers().some(entry => entry.id === coordinator)) throw new Error("Unknown coordinator provider for this machine")
           state.coordinatorProviderId = coordinator
+          state.coordinatorExplicit = true
         }
         if (provider && !this.#deps.providers().some(entry => entry.id === provider)) throw new Error("Unknown worker provider")
         if (front && frontSelection) {
-          const current = this.#coordinator(state)?.id
+          const current = this.#coordinator(uid, state)?.id
           if (!current || front.provider !== current) throw new Error("The coordinator has changed")
           state.coordinatorProviderId = current
+          state.coordinatorExplicit = true
           state.coordinatorOverrides ??= {}
           state.coordinatorOverrides[current] = frontSelection
         }
         if (!provider && !selected && !workerMode && autoApprove === undefined) return
-        const room = roomFor(state, workspaceId)
-        if (provider && room.provider !== provider) {
+        const room = roomFor(state, workspaceId, this.#defaultExecutorProvider(uid))
+        const previousEffectiveProvider = this.#defaultProvider(uid, room)
+        if (provider) {
           room.provider = provider
-          delete room.workerSelection
+          room.explicitProvider = true
+          if (previousEffectiveProvider !== provider) {
+            delete room.workerSelection
+            delete room.explicitWorkerSelection
+            delete room.explicitWorkerMode
+          }
         }
         if (selected) {
-          if (selected.provider !== this.#defaultProvider(room)) throw new Error("The default worker has changed")
+          if (selected.provider !== this.#defaultProvider(uid, room)) throw new Error("The default worker has changed")
           room.provider = selected.provider
+          room.explicitProvider = true
+          room.explicitWorkerSelection = true
           room.workerSelection = { ...room.workerSelection, model: selected.model, reasoningEffort: selected.reasoningEffort }
         }
         if (workerMode) {
-          if (workerMode.provider !== this.#defaultProvider(room)) throw new Error("The default worker has changed")
+          if (workerMode.provider !== this.#defaultProvider(uid, room)) throw new Error("The default worker has changed")
           room.provider = workerMode.provider
+          room.explicitProvider = true
+          room.explicitWorkerMode = true
           room.workerSelection ??= {}
           if (workerMode.mode === null) delete room.workerSelection.mode
           else room.workerSelection.mode = workerMode.mode
@@ -736,7 +804,7 @@ export class SuperAgentService {
         await store.save(uid, key, blocks, roots, trustedPaths)
       }
       const accepted = await this.#transaction(uid, state => {
-        const room = roomFor(state, workspaceId, this.#deps.providers()[0]?.id || "")
+        const room = roomFor(state, workspaceId, this.#defaultExecutorProvider(uid))
         const prior = room.messages.find(message => message.id === request.messageId)
         if (prior) {
           if (prior.role !== "user" || prior.text !== request.text || prior.replyTo !== request.replyTo ||
@@ -749,7 +817,7 @@ export class SuperAgentService {
             const recovery = prior.state === "failed" && prior.reason === missingWorkerProvider
               ? dispatchRecovery(room, state.intents).get(prior.id) : undefined
             if (recovery) {
-              const provider = prior.command?.provider ?? this.#defaultProvider(room)
+              const provider = prior.command?.provider ?? this.#defaultProvider(uid, room)
               if (!this.#deps.providers().some(p => p.id === provider)) throw new Error(missingWorkerProvider)
               for (const intent of recovery) {
                 const ticket = room.tickets.find(item => item.id === intent.ticketId)!
@@ -788,7 +856,7 @@ export class SuperAgentService {
         this.#checkTicketTarget(room, ticketOfQuote(room, room.messages.find(item => item.id === request.replyTo), request.replyTo))
         if (request.command) {
           const baseRoom = roomWithArchives(room, this.#workerSessions)
-          const expected = superWorkerCommandTarget({ ...baseRoom, messageTicketLinks: resolveRoomMessageLinks(baseRoom), provider: this.#defaultProvider(room), ...(room.feedbackItems?.length ? { feedback: { cursor: 0, previewGeneration: "", items: room.feedbackItems, processes: [] } } : {}) }, request.replyTo)
+          const expected = superWorkerCommandTarget({ ...baseRoom, messageTicketLinks: resolveRoomMessageLinks(baseRoom), provider: this.#defaultProvider(uid, room), ...(room.feedbackItems?.length ? { feedback: { cursor: 0, previewGeneration: "", items: room.feedbackItems, processes: [] } } : {}) }, request.replyTo)
           // Session configuration can already reflect a provider change made in the
           // Worker itself. The live registration and catalog are checked before dispatch.
           if (expected.sessionId) expected.provider = request.command.provider
@@ -839,7 +907,7 @@ export class SuperAgentService {
       const parsed = parseSuperLinkMessage(value)
       if (parsed.workspaceId !== workspaceId) throw new Error("Workspace mismatch")
       await this.#transaction(uid, state => {
-        const room = roomFor(state, workspaceId, this.#deps.providers()[0]?.id || "")
+        const room = roomFor(state, workspaceId, this.#defaultExecutorProvider(uid))
         const targetMessage = room.messages.find(item => item.id === parsed.messageId)
         if (!targetMessage || isFoldedOperationMessage(room, targetMessage)) {
           throw new Error("Unknown message in this workspace")
@@ -858,7 +926,7 @@ export class SuperAgentService {
       const parsed = parseSuperCreateTicket(value)
       if (parsed.workspaceId !== workspaceId) throw new Error("Workspace mismatch")
       await this.#transaction(uid, state => {
-        const room = roomFor(state, workspaceId, this.#deps.providers()[0]?.id || "")
+        const room = roomFor(state, workspaceId, this.#defaultExecutorProvider(uid))
         const targetMessage = room.messages.find(item => item.id === parsed.messageId)
         if (!targetMessage || isFoldedOperationMessage(room, targetMessage)) {
           throw new Error("Unknown message in this workspace")
@@ -869,7 +937,7 @@ export class SuperAgentService {
           title: parsed.title,
           scope: parsed.scope ?? defaultScope,
           summary: "",
-          provider: this.#defaultProvider(room),
+          provider: this.#defaultProvider(uid, room),
           updatedAt: new Date().toISOString(),
         }
         allocateTicketAccent(room, ticket, this.#workerSessions)
@@ -1030,10 +1098,10 @@ export class SuperAgentService {
           route.phase = "processing"
         }
         const state = this.#deps.store.get(uid)
-        const front = this.#coordinator(state, providers)
+        const front = this.#coordinator(uid, state, providers)
         if (!front) throw new Error(missingCoordinatorProvider)
         context.coordinator = front.id
-        const overrides = state?.coordinatorOverrides?.[front.id] ?? {}
+        const overrides = this.#coordinatorOverrides(uid, state, front.id, providers)
         context.coordinatorSelection = effectiveCoordinatorProfile(front.template ?? front.id, overrides,
           await this.#deps.coordinatorOptions(front.id, overrides.model))
         const evidence = createSuperEvidence({
@@ -1188,7 +1256,7 @@ export class SuperAgentService {
           if (!outcome) throw new Error("Missing schedule execution outcome")
           if (outcome.handoffWorkspaceId && workspaceId === null && !source.sourceMessageId) {
             const target = knownWorkspace(catalog, outcome.handoffWorkspaceId)
-            const destination = roomFor(state, target.id, providers[0]?.id || "")
+            const destination = roomFor(state, target.id, this.#defaultExecutorProvider(uid))
             const id = randomUUID()
             note(destination, superTaskText(source), { id, role: "user", ...((source.adhdEnabled || destination.adhdEnabled) && { adhdEnabled: true }), sourceMessageId: source.id, sourceWorkspaceId: workspaceId, actor, revision: 0, state: "routing", ...(source.clientTimeZone ? { clientTimeZone: source.clientTimeZone } : {}) })
             source.targetWorkspaceId = target.id; source.state = "transferred"; source.reason = decision.reason
@@ -1210,7 +1278,7 @@ export class SuperAgentService {
           if (source.mentions?.length) throw new Error("These references belong to the current workspace. Open the destination project and select its references.")
           if (decision.actions.length !== 1 || action.workspaceId === workspaceId || source.sourceMessageId) throw new Error("Invalid or repeated workspace transfer")
           const target = knownWorkspace(catalog, action.workspaceId)
-          const destination = roomFor(state, target.id, providers[0]?.id || "")
+          const destination = roomFor(state, target.id, this.#defaultExecutorProvider(uid))
           const id = randomUUID()
           const keys = attachedKeys(room, source)
           const attachments = [...source.attachments ?? [], ...quotedAttachmentSource(room, source)?.attachments ?? []]
@@ -1237,7 +1305,7 @@ export class SuperAgentService {
           const ownedByAnother = action.sessionId && this.#deps.store.users().some(other => other !== uid &&
             this.#deps.store.get(other)?.rooms.some(r => r.tickets.some(t => t.sessionId === action.sessionId)))
           if (action.sessionId && (!old || ownedByAnother || state.rooms.some(r => r.tickets.some(t => t.sessionId === action.sessionId)))) throw new Error("Historical session is already assigned. Continue its existing ticket.")
-          const provider = old?.provider || action.provider || this.#defaultProvider(room)
+          const provider = old?.provider || action.provider || this.#defaultProvider(uid, room)
           if (action.provider && !providers.some(p => p.id === action.provider)) throw new Error("Unknown worker provider")
           ticket = {
             id: randomUUID(), title: text(action.title), scope: text(action.scope), summary: "",
@@ -1255,7 +1323,7 @@ export class SuperAgentService {
           ticket.provider = source.command.provider
         }
         if (direct && ticket.sessionId !== direct.sessionId) throw new Error("The selected ticket no longer points to that worker.")
-        if (!ticket.sessionId && !source.command && !providers.some(p => p.id === ticket.provider)) ticket.provider = this.#defaultProvider(room)
+        if (!ticket.sessionId && !source.command && !providers.some(p => p.id === ticket.provider)) ticket.provider = this.#defaultProvider(uid, room)
         if (source.correctedTicketId && ticket.id !== source.correctedTicketId) throw new Error("Routing disagreed with the user's correction. No work was sent.")
         if (chosen.has(ticket.id) && schedule.intents.some(intent => intent.ticketId === ticket!.id)) throw new Error("Duplicate worker action for a ticket")
         const originalText = direct?.prompt ?? superTaskText(source)
@@ -1300,6 +1368,9 @@ export class SuperAgentService {
           ...(keys.length ? { attachmentKeys: keys } : {}),
           id: randomUUID(), roomId: workspaceId, messageId, ticketId: ticket.id, actor, provider: ticket.provider,
           workerSelection: !ticket.sessionId && ticket.provider === room.provider ? room.workerSelection : undefined,
+          ...(!ticket.sessionId && ticket.provider === room.provider && room.explicitWorkerMode === true && room.workerSelection?.mode === undefined
+            ? { explicitWorkerModeReset: true }
+            : {}),
           sessionId: ticket.sessionId, workspaceId: ticket.executionWorkspaceId,
           prompt: source.command ? composerSkillText(source.text, source.mentions ?? [], source.command.provider) : parts.join("\n\n"), commandName: source.command ? superWorkerCommandName(source.text) : undefined,
           createId: randomUUID(), submitId: randomUUID(),
@@ -1457,7 +1528,7 @@ export class SuperAgentService {
       const workers = await projectWorkers(this.#deps, uid)
       await deliverSuperIntent({
         workers, current, authorize: this.#deps.authorize, suspended: () => this.#stop.signal.aborted,
-        autoApproveNewWorker: () => this.#room(uid, intent.roomId).workerAutoApprove === true,
+        autoApproveNewWorker: () => this.#room(uid, intent.roomId).workerAutoApprove,
         inspectHistory: async (sessionId, authority) => {
           const workspace = knownWorkspace(await this.#deps.workspaces(uid, intent.roomId === null), intent.workspaceId || intent.roomId || "")
           await inspectHistoricalWorker(workers, sessionId, workspace, authority)

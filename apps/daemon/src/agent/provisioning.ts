@@ -1,6 +1,6 @@
 import { isAbsolute } from "node:path"
 import type { AgentCommand, AgentSnapshot } from "@deskfleet/protocol/agent"
-import { validateAgentConfigurationSelection } from "@deskfleet/protocol/agent-configuration"
+import { validateAgentConfigurationSelection, type AgentConfigurationSelection } from "@deskfleet/protocol/agent-configuration"
 import type { GitPreparedRevision } from "@deskfleet/protocol/git"
 import { truncateGeneratedTitle } from "@deskfleet/protocol/titles"
 import type { DaemonCatalog } from "../machine/catalog.ts"
@@ -9,6 +9,7 @@ import { requiredString } from "./params.ts"
 import { consumedTurns, type SessionAdmissions } from "./quotas.ts"
 import type { AgentRuntime, ResolveAgentProvider } from "./runtime.ts"
 import { savedAgentConfiguration } from "./session-configuration.ts"
+import type { ResolvedCreationDefaults } from "./session-defaults.ts"
 import { errorMessage, timestamp, type AgentJournal } from "./store.ts"
 
 export interface SessionProvisioningHost {
@@ -16,6 +17,7 @@ export interface SessionProvisioningHost {
   readonly catalog: DaemonCatalog
   readonly admissions: SessionAdmissions
   readonly resolveProvider: ResolveAgentProvider
+  resolveCreationDefaults?: (command: AgentCommand, provider: string) => Promise<ResolvedCreationDefaults>
   closed(): boolean
   /** The Session's runtime, created when it has none. */
   runtime(sessionId: string): AgentRuntime
@@ -31,6 +33,7 @@ export class SessionProvisioning {
   readonly #host: SessionProvisioningHost
   readonly #pending = new Map<string, Promise<void>>()
   readonly #stoppedBeforeStart = new Set<string>()
+  readonly #initialSelections = new Map<string, AgentConfigurationSelection>()
 
   constructor(host: SessionProvisioningHost) { this.#host = host }
 
@@ -38,6 +41,14 @@ export class SessionProvisioning {
   ready(sessionId: string): Promise<void> { return this.#pending.get(sessionId) ?? Promise.resolve() }
 
   inProgress(sessionId: string): boolean { return this.#pending.has(sessionId) }
+
+  initialSelection(sessionId: string): AgentConfigurationSelection | undefined {
+    return this.#initialSelections.get(sessionId)
+  }
+
+  clearInitialSelection(sessionId: string): void {
+    this.#initialSelections.delete(sessionId)
+  }
 
   /** A Stop accepted while the directory is being prepared keeps the Agent from starting afterward. */
   stopBeforeStart(sessionId: string): void {
@@ -63,7 +74,28 @@ export class SessionProvisioning {
     if (command.params.superAgent !== undefined && typeof command.params.superAgent !== "boolean") {
       throw new Error("Invalid Super Agent flag")
     }
-    const yoloFields = command.params.yolo ? { yolo: true, yoloActor: command.actor } : {}
+    const resolved = this.#host.resolveCreationDefaults
+      ? await this.#host.resolveCreationDefaults(command, provider)
+      : {
+          selection: {
+            ...(command.params.model !== undefined ? { model: command.params.model as string } : {}),
+            ...(command.params.reasoningEffort !== undefined ? { reasoningEffort: command.params.reasoningEffort as string } : {}),
+            ...(command.params.mode !== undefined ? { mode: command.params.mode as string } : {}),
+          },
+          yolo: command.params.yolo === true,
+        }
+    const defaultsApplied = resolved.selection.model !== (command.params.model as string | undefined)
+      || resolved.selection.reasoningEffort !== (command.params.reasoningEffort as string | undefined)
+      || resolved.selection.mode !== (command.params.mode as string | undefined)
+    const initialSelection: AgentConfigurationSelection | undefined = defaultsApplied
+      ? {
+          ...resolved.selection,
+          ...(command.params.configValues !== undefined
+            ? { configValues: command.params.configValues as AgentConfigurationSelection["configValues"] }
+            : {}),
+        }
+      : undefined
+    const yoloFields = resolved.yolo ? { yolo: true, yoloActor: command.actor } : {}
     const superAgentFields = command.params.superAgent ? { superAgent: true } : {}
     const context = command.params.context
     if (context !== "worktree" && context !== "directory") throw new Error("Invalid Session context")
@@ -88,6 +120,7 @@ export class SessionProvisioning {
         ...superAgentFields,
       }))
     command.sessionId = session.id
+    if (initialSelection) this.#initialSelections.set(session.id, initialSelection)
     const provision = async (includeCommandEvent: boolean): Promise<void> => {
       try {
         await catalog.provisionSession(session.id, session.workspaceId, context, baseBranch, baseRevisions, cwd)
@@ -100,10 +133,13 @@ export class SessionProvisioning {
         })
         // Provider failures are persisted by the runtime and can be resumed.
         if (!this.#host.closed() && !this.#stoppedBeforeStart.delete(session.id)) {
-          await this.#host.runtime(session.id).start().catch(() => {})
+          await this.#host.runtime(session.id).start(this.#initialSelections.get(session.id))
+            .then(() => { this.#initialSelections.delete(session.id) })
+            .catch(() => {})
         }
       } catch (error) {
         this.#stoppedBeforeStart.delete(session.id)
+        this.#initialSelections.delete(session.id)
         await journal.serial(session.id, async () => {
           const snapshot = await journal.read(session.id)
           const failed = { ...snapshot.session, lifecycle: "provision_failed" as const, error: errorMessage(error), updatedAt: timestamp() }

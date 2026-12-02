@@ -104,12 +104,23 @@ function choose(control: Control, value: string): void {
     return
   }
   if (control === "agent") {
-    if (props.providerId === undefined) providers.selectedId = value
-    else emit("update:providerId", value)
+    if (props.providerId === undefined) {
+      if (props.selection === undefined) agents.markDraftOverride("provider")
+      providers.selectedId = value
+    } else emit("update:providerId", value)
   }
-  if (control === "model") void changeModel(value)
-  if (control === "reasoning") void changeReasoningEffort(value)
-  if (control === "mode") void changeMode(value)
+  if (control === "model") {
+    if (!props.sessionId && props.selection === undefined) agents.markDraftOverride("model")
+    void changeModel(value)
+  }
+  if (control === "reasoning") {
+    if (!props.sessionId && props.selection === undefined) agents.markDraftOverride("reasoningEffort")
+    void changeReasoningEffort(value)
+  }
+  if (control === "mode") {
+    if (!props.sessionId && props.selection === undefined) agents.markDraftOverride("mode")
+    void changeMode(value)
+  }
 }
 async function confirmSwitch(): Promise<void> {
   const provider = pendingProvider.value
@@ -123,6 +134,7 @@ function openPeriodicTable(): void {
   ensureLoaded()
 }
 function selectPeriodicModel(modelId: string): void {
+  if (!props.sessionId && props.selection === undefined) agents.markDraftOverride("model")
   void changeModel(modelId)
 }
 </script>

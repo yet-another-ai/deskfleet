@@ -35,6 +35,12 @@ export interface SuperRoom {
   coordinatorMeasurement?: { coordinator: SuperCoordinator; selection: SuperModelSelection; usage?: SuperCoordinatorUsage }
   workerSelection?: SuperWorkerSelection
   workerAutoApprove?: boolean
+  /** True when this room's execution provider was explicitly chosen rather than inherited from defaults. */
+  explicitProvider?: boolean
+  /** True when this room's execution model/effort was explicitly chosen rather than inherited from defaults. */
+  explicitWorkerSelection?: boolean
+  /** True when this room's execution mode was explicitly chosen (including explicit reset to provider default). */
+  explicitWorkerMode?: boolean
   workspaceId: SuperWorkspaceId
   provider: string
   messages: StoredSuperMessage[]
@@ -62,6 +68,8 @@ export interface SuperRoom {
 export interface DispatchIntent {
   adhdEnabled?: boolean
   workerSelection?: SuperWorkerSelection
+  /** True when this room explicitly cleared permission mode back to the provider's native default. */
+  explicitWorkerModeReset?: boolean
   id: string
   roomId: SuperWorkspaceId
   messageId: string
@@ -96,6 +104,8 @@ export interface DispatchIntent {
 export interface SuperUserState {
   historyProjects?: Record<string, string>
   coordinatorProviderId?: string
+  /** True when the user explicitly chose a coordinator in Workspace Agent settings. */
+  coordinatorExplicit?: boolean
   coordinatorOverrides?: Partial<Record<SuperCoordinator, SuperModelSelection>>
   rooms: SuperRoom[]
   intents: DispatchIntent[]

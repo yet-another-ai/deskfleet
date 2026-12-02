@@ -3,6 +3,8 @@ import type { GitBranchesSnapshot, GitChangesMode, GitDiffRequest, GitFileDiff, 
 import type { ComposerReferenceResolve, ComposerReferenceResult, ComposerReferenceSearch } from "./composer-reference.ts"
 
 import type { AgentConfiguration, AgentConfigurationParams, AgentConfigurationSelection, AgentPromptCapabilities, AgentQuotaItem } from "./agent-configuration.ts"
+import type { SessionCoordinatorOptionsParams, SessionDefaultsSnapshot, SessionDefaultsUpdate } from "./session-defaults.ts"
+import type { SuperCoordinatorOptions } from "./super-agent.ts"
 
 export const AGENT_CHANNEL = "deskfleet-acp"
 export const AGENT_CHUNK_BYTES = 16 * 1024
@@ -220,6 +222,9 @@ export interface AgentMutation { sessionId: string; operationId: string }
 export interface AgentMethods {
   "_deskfleet/agent/configuration": { params: AgentConfigurationParams; result: AgentConfiguration | null }
   "_deskfleet/agent/usage": { params: { provider: string }; result: AgentQuotaItem[] }
+  "_deskfleet/session-defaults/get": { params: Record<string, never>; result: SessionDefaultsSnapshot }
+  "_deskfleet/session-defaults/set": { params: SessionDefaultsUpdate; result: SessionDefaultsSnapshot }
+  "_deskfleet/session-defaults/coordinator-options": { params: SessionCoordinatorOptionsParams; result: SuperCoordinatorOptions }
   "_deskfleet/session/configuration": { params: { sessionId: string; composer?: boolean }; result: AgentConfiguration }
   "_deskfleet/composer/references": { params: ComposerReferenceSearch; result: ComposerReferenceResult }
   "_deskfleet/composer/resolve": { params: ComposerReferenceResolve; result: ContentBlock[] }

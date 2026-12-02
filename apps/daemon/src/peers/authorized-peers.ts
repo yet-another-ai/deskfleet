@@ -22,6 +22,7 @@ const AGENT_READ = new Set<AgentMethod>([
   "_deskfleet/session/list", "_deskfleet/session/subscribe", "_deskfleet/session/history", "_deskfleet/command/get",
   "_deskfleet/session/read", "_deskfleet/session/unread",
   "_deskfleet/session/configuration", "_deskfleet/agent/configuration", "_deskfleet/agent/usage",
+  "_deskfleet/session-defaults/get", "_deskfleet/session-defaults/coordinator-options",
 ])
 const AGENT_EXECUTE = new Set<AgentMethod>([
   "_deskfleet/git/prepare",
@@ -29,6 +30,7 @@ const AGENT_EXECUTE = new Set<AgentMethod>([
   "_deskfleet/input/submit", "_deskfleet/input/steer", "_deskfleet/input/withdraw", "_deskfleet/input/retry",
   "_deskfleet/turn/cancel", "_deskfleet/permission/respond", "_deskfleet/session/resume", "_deskfleet/session/stop", "_deskfleet/session/yolo",
   "_deskfleet/elicitation/respond",
+  "_deskfleet/session-defaults/set",
 ])
 
 interface AuthorizedChannels {

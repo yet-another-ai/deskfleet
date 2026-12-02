@@ -2806,5 +2806,43 @@
     "accountRecovery": "If your login keychain is locked, unlock it and try again. You can also open the sign-in page. Your saved sign-in file is kept until you sign in again.",
     "openSignIn": "Open sign-in page",
     "failed": "DeskFleet couldn’t finish starting."
+  },
+  "sessionDefaults": {
+    "title": "New session defaults",
+    "description": "Configure default coordinator model, execution model, permission mode, and tool approval for newly created sessions. Explicit choices at creation time always take precedence, and existing sessions stay unchanged.",
+    "unconfigured": "Unconfigured (follow default)",
+    "loading": "Loading new session defaults…",
+    "save": "Save defaults",
+    "saving": "Saving…",
+    "saved": "New session defaults saved.",
+    "clearAll": "Clear all",
+    "staleWarningTitle": "Some saved defaults are no longer valid and fell back safely",
+    "coordinator": {
+      "title": "Default coordinator model",
+      "description": "Default Agent, model, and reasoning effort for Super Agent routing from currently supported capabilities.",
+      "providerLabel": "Default coordinator Agent",
+      "modelLabel": "Default coordinator model",
+      "effortLabel": "Default coordinator reasoning effort"
+    },
+    "executor": {
+      "title": "Default execution model",
+      "description": "Default Agent, model, and reasoning effort for new sessions and Workers, configured independently from the coordinator.",
+      "providerLabel": "Default execution Agent",
+      "modelLabel": "Default execution model",
+      "effortLabel": "Default execution reasoning effort"
+    },
+    "permissionMode": {
+      "title": "Default permission mode",
+      "description": "Default native Agent permission mode applied to new sessions. Stale configurations fall back safely without elevating privileges.",
+      "providerLabel": "Agent for default permission mode",
+      "modeLabel": "Default permission mode",
+      "noneSupported": "The selected Agent does not offer selectable permission modes."
+    },
+    "toolApproval": {
+      "title": "Default tool approval",
+      "description": "Choose whether new sessions ask before approving tools or approve automatically. Existing policies and mandatory confirmations still apply, and invalid configs fall back to asking."
+    },
+    "confirmAutoApproveTitle": "Enable automatic tool approval by default for new sessions?",
+    "confirmAutoApproveDescription": "Newly created sessions on this machine will automatically approve tool permission requests by default. Existing sessions will not change, and stale configurations or restricted policies will fall back to manual confirmation."
   }
 }

@@ -34,7 +34,7 @@ interface DispatchContext {
   workers: SuperWorkers
   loadAttachments(keys: string[]): Promise<AgentInput["content"]>
   current(): DispatchIntent | undefined
-  autoApproveNewWorker(): boolean
+  autoApproveNewWorker(): boolean | undefined
   checkpoint(patch: Partial<DispatchIntent>, boundSession?: AgentSessionRecord): Promise<void>
   suspended?(): boolean
   inspectHistory(sessionId: string, actor: AgentActor): Promise<void>
@@ -63,9 +63,24 @@ export async function deliverSuperIntent(ctx: DispatchContext): Promise<void> {
         snapshot = await workers.journal.read(saved.sessionId)
       } else {
         if (ctx.suspended?.() || ctx.current()?.stop) return
+        const explicitYolo = ctx.autoApproveNewWorker()
+        let selection = operation.workerSelection ? { ...operation.workerSelection } : undefined
+        if (operation.explicitWorkerModeReset && selection?.mode === undefined) {
+          const config = await workers.handle("_deskfleet/agent/configuration", {
+            provider: operation.provider,
+            workspaceId: workspace.id,
+            ...(selection?.model ? { model: selection.model } : {}),
+            ...(selection?.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}),
+            cache: true,
+            includeMatrix: false,
+          }, actor).catch(() => null) as { modes?: { currentValue?: string } | null } | null
+          if (config?.modes?.currentValue) {
+            selection = { ...selection, mode: config.modes.currentValue }
+          }
+        }
         snapshot = await workers.handle("_deskfleet/session/create", {
           operationId: operation.createId, workspaceId: workspace.id, provider: operation.provider,
-          ...operation.workerSelection, ...(ctx.autoApproveNewWorker() && { yolo: true }),
+          ...selection, ...(explicitYolo !== undefined ? { yolo: explicitYolo } : {}),
           title: operation.prompt.split("\n")[0]!.slice(0, 100), context: operation.context || workspace.context,
         }, actor) as AgentSnapshot
       }
