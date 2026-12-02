@@ -154,3 +154,18 @@ logical assignment has one effective execution for the retried delivery, and
 the coordinator delivers one conclusion for the accepted revision with links
 to both workers' evidence. An unresolved human decision leaves one actionable
 question on the original objective.
+
+The [Workspace service tests](../../apps/daemon/src/super-agent/service.test.ts)
+exercise rejection, restart, criteria edits and quoted follow-ups through the
+router. The [daemon MCP tests](../../apps/daemon/src/agent/mcp.test.ts) drop
+creation and submission acknowledgements and inspect both journals. The
+[Session tests](../../apps/daemon/src/agent/sessions.test.ts) exercise delivery
+to busy or stopped workers.
+
+The [Team HTTP integration](../../apps/server/src/cloud_agent/tests/objective_flow.rs)
+uses real PostgreSQL, separate Machine registrations and scripted workers for
+both coordinator entry points. The
+[Eve service smoke](../../apps/server/src/cloud_agent/tests/image.rs) exercises
+a worker result after the human turns have ended and counts admissions in the
+actual conversation stream. CI runs the first test with `mise run backend:test`
+and the second against the built Super Agent image.
