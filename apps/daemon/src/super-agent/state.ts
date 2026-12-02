@@ -62,6 +62,8 @@ export interface SuperRoom {
 export interface DispatchIntent {
   adhdEnabled?: boolean
   workerSelection?: SuperWorkerSelection
+  /** Explicit read-only investigation authority preserved across creation and retries. */
+  readOnly?: boolean
   id: string
   roomId: SuperWorkspaceId
   messageId: string
@@ -125,10 +127,25 @@ export function roomFor(state: SuperUserState, workspaceId: SuperWorkspaceId, de
 export const missingCoordinatorProvider = "Choose an available scheduling provider in the project model menu, then retry."
 export const missingWorkerProvider = "No configured worker provider is available for this ticket."
 
+/** Build the Worker selection for a new Session; read-only investigations strip any inherited default mode. */
+export function effectiveWorkerSelection(room: Pick<SuperRoom, "provider" | "workerSelection">, provider: string, readOnly?: boolean): SuperWorkerSelection | undefined {
+  if (room.provider !== provider || !room.workerSelection) return undefined
+  if (!readOnly) return { ...room.workerSelection }
+  const selection: SuperWorkerSelection = {}
+  if (room.workerSelection.model !== undefined) selection.model = room.workerSelection.model
+  if (room.workerSelection.reasoningEffort !== undefined) selection.reasoningEffort = room.workerSelection.reasoningEffort
+  return Object.keys(selection).length ? selection : undefined
+}
+
 /** The workspace checkpoint is persisted before either worker command can run. */
 export function missingWorkerDispatch(intent: DispatchIntent): boolean {
   return intent.phase === "failed" && intent.operation === "submit" && intent.error === missingWorkerProvider &&
     !intent.workspaceId && !intent.sessionId && !intent.inputId && !intent.adoptHistory
+}
+
+/** Any confirmed non-delivery submit failure can be safely retried on the original ticket, permissions, and prompt. */
+export function recoverableFailedDispatch(intent: DispatchIntent): boolean {
+  return intent.phase === "failed" && intent.operation === "submit" && !intent.inputId && !intent.stop && !intent.adoptHistory
 }
 
 export function dispatchRecovery(room: SuperRoom, intents: DispatchIntent[]) {
@@ -145,8 +162,12 @@ export function dispatchRecovery(room: SuperRoom, intents: DispatchIntent[]) {
   const recoverable = new Map<string, DispatchIntent[]>()
   for (const [messageId, group] of byMessage) {
     const outstanding = group.filter(intent => intent.phase !== "sent")
-    if (outstanding.length && outstanding.every(intent => missingWorkerDispatch(intent) &&
-        last.get(intent.ticketId) === intent && tickets.has(intent.ticketId) && !tickets.get(intent.ticketId)?.sessionId)) {
+    if (outstanding.length && outstanding.every(intent => {
+      const ticket = tickets.get(intent.ticketId)
+      if (!ticket || last.get(intent.ticketId) !== intent) return false
+      if (missingWorkerDispatch(intent)) return !ticket.sessionId
+      return recoverableFailedDispatch(intent) && (!ticket.sessionId || ticket.sessionId === intent.sessionId)
+    })) {
       recoverable.set(messageId, outstanding)
     }
   }
@@ -217,8 +238,11 @@ export function publicRoom(room: SuperRoom, coordinator: SuperCoordinator | unde
       if (message.role === "user" && message.state === "failed" && message.reason === missingWorkerProvider) {
         message.failureCode = "worker_unconfigured"
         message.retryable = recoverable.has(message.id)
+      } else if (message.role === "user" && message.state === "failed" && message.reason === missingCoordinatorProvider) {
+        message.failureCode = "coordinator_unconfigured"
+      } else if (message.role === "user" && message.state === "failed" && recoverable.has(message.id)) {
+        message.retryable = true
       }
-      if (message.role === "user" && message.state === "failed" && message.reason === missingCoordinatorProvider) message.failureCode = "coordinator_unconfigured"
       return message
     }),
     tickets: room.tickets.map(({ executionWorkspaceId, acceptanceMessageId, lastEventSeq, lastDeliveredSeq, output, turnOutput, accentCounted, ...ticket }) => {

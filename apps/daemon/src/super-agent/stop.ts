@@ -98,7 +98,7 @@ export async function stopWorkspaceDispatch(workers: SuperWorkers, intent: Dispa
   if (submitted && (submitted.method !== "_deskfleet/input/submit" || submitted.actor.userId !== actor.userId ||
     intent.sessionId && submitted.sessionId !== intent.sessionId)) return { state: "unconfirmed" }
   if (!intent.inputId && !submitted) {
-    if (intent.phase !== "working" && intent.phase !== "planned") return { state: "unconfirmed" }
+    if (intent.phase !== "working" && intent.phase !== "planned" && intent.phase !== "failed") return { state: "unconfirmed" }
     // A restart can land between native creation and storing the binding in the project.
     const creation = !intent.sessionId && await workers.journal.command(intent.createId)
     if (creation) {

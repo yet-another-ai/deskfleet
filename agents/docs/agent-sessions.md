@@ -1131,7 +1131,7 @@ Backpressure retries retain the same frame, and closing cancels pending delivery
 | `_deskfleet/agent/configuration` | Discover provider configuration and advertised commands/skills for a draft in the Workspace's default directory, or home without a Workspace |
 | `_deskfleet/composer/references` | Search file or same-Workspace Session metadata for the current compose context; requires `agent:execute` |
 | `_deskfleet/composer/resolve` | Resolve selected references into prompt blocks against the receiving Session's captured context; requires `agent:execute` |
-| `_deskfleet/session/create` | Idempotently create a worktree or directory Session with a configured provider ID, apply optional model/reasoning/mode selections, and start it (or return the initial `provisioning` snapshot immediately when `deferStartup: true` while setup and startup proceed asynchronously); return snapshot |
+| `_deskfleet/session/create` | Idempotently create a worktree or directory Session with a configured provider ID, apply optional model/reasoning/mode selections (or `readOnly: true`, which strips inherited write modes and clamps startup mode to an advertised read-only or non-auto-write default execution mode while keeping ordinary `yolo` inheritance unchanged), and start it (or return the initial `provisioning` snapshot immediately when `deferStartup: true` while setup and startup proceed asynchronously); return snapshot |
 | `_deskfleet/session/fork` | Idempotently fork an idle Session's conversation into a new worktree or directory Session under the same Workspace and provider; return the child snapshot |
 | `_deskfleet/session/configuration` | Read the Session's confirmed configuration and advertised commands/skills |
 | `_deskfleet/session/configure` | Audit and apply model/reasoning/mode changes to a Session without changing its provider |
@@ -1353,9 +1353,14 @@ not hide a real permission mode. An
 explicit `supportsReasoningEffort: false`, or an empty effort list, leaves the
 control unavailable instead of reusing a stale catalog.
 
-New Session commands carry optional model, reasoning, and mode selections. Startup
-applies the model first, then an effort and mode supported by that model, before draining
-the backlog. Confirmed configuration is retained as ACP `config_option_update`
+New Session commands carry optional model, reasoning, mode, and `readOnly`
+selections. Startup applies the model first, then an effort and mode supported
+by that model, before draining the backlog. When `readOnly` is set without an
+explicit `mode`, startup clamps the provider's mode to an advertised read-only
+option (or a non-auto-write default mode when the provider's current default
+auto-approves writes) before draining the backlog; `readOnly` does not override
+the Session's `yolo` auto-approval setting.
+Confirmed configuration is retained as ACP `config_option_update`
 events and restored when the provider resumes. Until initial configuration
 succeeds, ordinary startup retries retain the choices from the create command.
 When an ACP response omits its optional configuration list, startup uses options

@@ -60,6 +60,9 @@ export class SessionProvisioning {
     if (command.params.yolo !== undefined && typeof command.params.yolo !== "boolean") {
       throw new Error("Invalid YOLO flag")
     }
+    if (command.params.readOnly !== undefined && typeof command.params.readOnly !== "boolean") {
+      throw new Error("Invalid read-only flag")
+    }
     if (command.params.superAgent !== undefined && typeof command.params.superAgent !== "boolean") {
       throw new Error("Invalid Super Agent flag")
     }

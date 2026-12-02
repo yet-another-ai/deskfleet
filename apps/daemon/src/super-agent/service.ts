@@ -10,14 +10,15 @@ import { randomUUID } from "node:crypto"
 import { executeGit, GitPolicyError } from "../git/execution.ts"
 import { parseWorkerReference } from "@deskfleet/client/worker-reference"
 import { HistoricalSessionUnavailable, inspectHistoricalWorker, resolveWorkerTarget, type WorkerRegistration } from "./target.ts"
-import type { AgentActor, AgentReceipt, AgentSessionRecord } from "@deskfleet/protocol/agent"
+import type { AgentActor, AgentSessionRecord } from "@deskfleet/protocol/agent"
 import type { AgentConfiguration } from "@deskfleet/protocol/agent-configuration"
 import { createSuperEvidence, superHistoryExcerpt } from "./evidence.ts"
 import { allowsStoppedResume, attachedKeys, frontendContext, quotedAttachmentSource, stoppedTicketContinuationError, ticketOfQuote, routeSuperMessage, type SuperDecisionModel, type SuperRouteResult } from "./router.ts"
 import { computeSaWorkspaceSummary, isConfirmedStoppedTurn, isValidAccentSlot, mergeSaMarkerRef, parseSuperCreateTicket, parseSuperLinkMessage, parseSuperMarkRead, parseSuperReusedAttachments, superRequestObject as object, superResourceId as identifier, parseSuperCommandTarget as commandTarget, superMessageText as text, superWorkerCommandName, superWorkerCommandTarget, type SuperCoordinatorOptions, type SuperCoordinatorPhase, type SuperHistorySource, type SuperMachineSummary, type SuperSend, type SuperSnapshot, type SuperWorkerRequest, type SuperWorkspaceId, type SuperWorkspaceSummary } from "@deskfleet/protocol/super-agent"
-import { bumpVisibleSeq, dispatchRecovery, emptyState, errorText, missingCoordinatorProvider, missingWorkerProvider, note, publicRoom, roomFor, STOP_UNCONFIRMED_MS, superTaskText, userFocus, visibleStopState, type DispatchIntent, type StoredSuperTicket, type SuperRoom, type SuperStateStore, type SuperUserState } from "./state.ts"
+import { bumpVisibleSeq, dispatchRecovery, effectiveWorkerSelection, emptyState, errorText, missingCoordinatorProvider, missingWorkerDispatch, missingWorkerProvider, note, publicRoom, roomFor, STOP_UNCONFIRMED_MS, superTaskText, userFocus, visibleStopState, type DispatchIntent, type StoredSuperTicket, type SuperRoom, type SuperStateStore, type SuperUserState } from "./state.ts"
 import { adhdCommand } from "@deskfleet/protocol/adhd-command"
-import { activeTurn, deliverSuperIntent, ownedPendingRequests, projectSuperEvents, resolveWorkingIntentInputs, syncTicketSnapshotStatus, type SuperEventProjectionFeedback, type SuperWorkers } from "./worker.ts"
+import { activeTurn, deliverSuperIntent, inspectDispatchRetryOutcome, ownedPendingRequests, projectSuperEvents, resolveWorkingIntentInputs, syncTicketSnapshotStatus, type DispatchRetryInspection, type SuperEventProjectionFeedback, type SuperWorkers } from "./worker.ts"
+import { HANDOFF_EVIDENCE_MAX_TOTAL_CHARS, READ_ONLY_INVESTIGATION_BOUNDARY } from "./evidence-handoff.ts"
 import { routeWorkerCommand, sameCommandTarget } from "./command.ts"
 import { observeWorkerInputs, requestWorkspaceStop, stopWorkspaceDispatch, withdrawDispatch } from "./stop.ts"
 import { leaveArchivedTicket, roomWithArchives, ticketLifecycle } from "./archive.ts"
@@ -735,6 +736,46 @@ export class SuperAgentService {
         const roots = workspaceId === null ? [] : knownWorkspace(await this.#deps.workspaces(uid), workspaceId).roots
         await store.save(uid, key, blocks, roots, trustedPaths)
       }
+      let reconciledAlreadySent = false
+      const retryInspections = new Map<string, DispatchRetryInspection>()
+      if (arg.retry === true) {
+        const beforeState = this.#deps.store.get(uid)
+        const beforeRoom = beforeState?.rooms.find(r => r.workspaceId === workspaceId)
+        const beforePrior = beforeRoom?.messages.find(m => m.id === request.messageId && m.role === "user")
+        if (beforePrior && beforeState) {
+          const uncertainIntents = beforeState.intents.filter(intent =>
+            intent.roomId === workspaceId && intent.messageId === beforePrior.id && intent.phase === "uncertain")
+          for (const uncertainIntent of uncertainIntents) {
+            await this.#reconcile(uid, uncertainIntent)
+          }
+          const afterState = this.#deps.store.get(uid)
+          const afterRoom = afterState?.rooms.find(r => r.workspaceId === workspaceId)
+          const afterPrior = afterRoom?.messages.find(m => m.id === request.messageId && m.role === "user")
+          const stillUncertain = afterState?.intents.find(intent =>
+            intent.roomId === workspaceId && intent.messageId === beforePrior.id && intent.phase === "uncertain")
+          if (stillUncertain) {
+            throw new Error("Delivery status is still unconfirmed. Inspect the worker session before retrying.")
+          }
+          if (uncertainIntents.length && afterPrior?.state === "assigned") {
+            reconciledAlreadySent = true
+          }
+          if (afterRoom && afterPrior?.state === "failed" && afterState) {
+            const candidates = dispatchRecovery(afterRoom, afterState.intents).get(afterPrior.id)
+            if (candidates?.length) {
+              const workers = await projectWorkers(this.#deps, uid)
+              for (const candidate of candidates) {
+                if (missingWorkerDispatch(candidate)) continue
+                try {
+                  retryInspections.set(candidate.id, await inspectDispatchRetryOutcome(workers, candidate, uid))
+                } catch {
+                  retryInspections.set(candidate.id, { outcome: "unconfirmed", error: "Delivery status is still unconfirmed. Inspect the worker session before retrying." })
+                }
+              }
+            }
+          }
+        }
+      }
+      let unconfirmedRetryError: string | undefined
       const accepted = await this.#transaction(uid, state => {
         const room = roomFor(state, workspaceId, this.#deps.providers()[0]?.id || "")
         const prior = room.messages.find(message => message.id === request.messageId)
@@ -745,28 +786,71 @@ export class SuperAgentService {
             ((!arg.retry || arg.mentions !== undefined) && !isDeepStrictEqual(prior.mentions, request.mentions)) ||
             ((!arg.retry || key !== undefined) && prior.attachmentKeys?.[0] !== key)) throw new Error("Message ID already used for a different request")
           if (arg.retry === true) {
+            if (reconciledAlreadySent && prior.state === "assigned") return false
             this.#checkTicketTarget(room, prior.correctedTicketId ?? ticketOfQuote(room, room.messages.find(item => item.id === prior.replyTo), prior.replyTo))
-            const recovery = prior.state === "failed" && prior.reason === missingWorkerProvider
-              ? dispatchRecovery(room, state.intents).get(prior.id) : undefined
+            const recovery = prior.state === "failed" ? dispatchRecovery(room, state.intents).get(prior.id) : undefined
             if (recovery) {
-              const provider = prior.command?.provider ?? this.#defaultProvider(room)
-              if (!this.#deps.providers().some(p => p.id === provider)) throw new Error(missingWorkerProvider)
+              const configured = this.#deps.providers()
+              const toSchedule: DispatchIntent[] = []
               for (const intent of recovery) {
                 const ticket = room.tickets.find(item => item.id === intent.ticketId)!
+                const inspection = retryInspections.get(intent.id)
+                if (inspection?.session && !intent.sessionId) {
+                  if (!this.#workerSessions.has(inspection.session.id)) this.#workerSessions.set(inspection.session.id, inspection.session)
+                  bindWorker(room, ticket, inspection.session)
+                  intent.sessionId = inspection.session.id
+                  intent.workspaceId = inspection.session.workspaceId
+                  ticket.executionWorkspaceId = inspection.session.workspaceId
+                }
+                if (inspection?.outcome === "delivered") {
+                  intent.phase = "sent"
+                  intent.inputId = inspection.inputId
+                  intent.error = undefined
+                  if (ticket.status === "blocked") delete ticket.status
+                  continue
+                }
+                if (inspection?.outcome === "unconfirmed") {
+                  intent.phase = "uncertain"
+                  intent.error = inspection.error || "Delivery status is still unconfirmed. Inspect the worker session before retrying."
+                  unconfirmedRetryError = intent.error
+                  continue
+                }
+                const readOnly = intent.readOnly === true || ticket.readOnly === true
+                let provider = intent.provider
+                if (intent.sessionId) {
+                  provider = ticket.provider || intent.provider
+                } else if (missingWorkerDispatch(intent) || !configured.some(p => p.id === provider)) {
+                  provider = prior.command?.provider ?? this.#defaultProvider(room)
+                  if (!configured.some(p => p.id === provider)) throw new Error(missingWorkerProvider)
+                }
                 ticket.provider = provider
                 ticket.status = "queued"
                 if (ticket.summary === intent.error) ticket.summary = ""
-                intent.workerSelection = room.provider === provider ? room.workerSelection : undefined
+                intent.workerSelection = !intent.sessionId ? effectiveWorkerSelection(room, provider, readOnly) : undefined
+                if (readOnly) {
+                  ticket.readOnly = true
+                  intent.readOnly = true
+                }
+                if (inspection?.rotateCreateId && !intent.sessionId) intent.createId = randomUUID()
+                if (inspection?.rotateSubmitId) intent.submitId = randomUUID()
                 intent.provider = provider
                 intent.actor = actor
                 intent.phase = "planned"
                 intent.error = undefined
+                toSchedule.push(intent)
+              }
+              if (unconfirmedRetryError) {
+                prior.state = "uncertain"
+                prior.reason = unconfirmedRetryError
+                prior.failureCode = undefined
+                prior.retryable = undefined
+                return false
               }
               prior.state = "assigned"
               prior.reason = undefined
               prior.failureCode = undefined
               prior.retryable = undefined
-              return recovery
+              return toSchedule
             }
             if (prior.state !== "failed" || !prior.retryable || state.intents.some(intent => intent.messageId === prior.id && intent.roomId === workspaceId)) {
               throw new Error("This message cannot be safely retried.")
@@ -812,8 +896,12 @@ export class SuperAgentService {
         return true
       })
       this.#feedback.notifySnapshotDirty(uid, workspaceId, request.messageId)
+      if (unconfirmedRetryError) throw new Error(unconfirmedRetryError)
       if (Array.isArray(accepted)) {
-        for (const intent of accepted) this.#scheduleDispatch(uid, intent)
+        for (const intent of accepted) {
+          if (intent.sessionId) this.#watch(uid, intent.sessionId)
+          this.#scheduleDispatch(uid, intent)
+        }
       } else if (accepted) this.#scheduleRoute(uid, workspaceId, request.messageId)
     } else if (method === "_deskfleet/super-agent/stop") {
       if (typeof arg.revision !== "number" || !Number.isSafeInteger(arg.revision) || arg.revision < 0) throw new Error("Invalid request revision")
@@ -1042,8 +1130,8 @@ export class SuperAgentService {
             const t = this.#room(uid, workspaceId).tickets.find(t => t.id === id)
             if (!t) throw new Error("Unknown ticket")
             if (t.archiveState) throw new Error(archivedTicketError)
-            const { title, scope, latestAcceptance, summary, status, sessionId, lastEventSeq, historySources, referenceTicketId } = t
-            return JSON.stringify({ title, scope, latestAcceptance, summary, status, sessionId, lastEventSeq, historySources, referenceTicketId })
+            const { title, scope, readOnly, latestAcceptance, summary, status, sessionId, lastEventSeq, historySources, referenceTicketId } = t
+            return JSON.stringify({ title, scope, ...(readOnly ? { readOnly: true } : {}), latestAcceptance, summary, status, sessionId, lastEventSeq, historySources, referenceTicketId })
           },
           readHistory: async (id, after) => {
             const snapshot = await workers.journal.read(id)
@@ -1214,7 +1302,10 @@ export class SuperAgentService {
           const id = randomUUID()
           const keys = attachedKeys(room, source)
           const attachments = [...source.attachments ?? [], ...quotedAttachmentSource(room, source)?.attachments ?? []]
-          note(destination, superTaskText(source), { id, role: "user", ...((source.adhdEnabled || destination.adhdEnabled) && { adhdEnabled: true }), ...(keys.length ? { attachmentKeys: keys, attachments } : {}), sourceMessageId: source.id, sourceWorkspaceId: workspaceId, actor, revision: 0, state: "routing", context: action.context })
+          const handoffContext = decision.evidenceSummary && !action.context.includes(decision.evidenceSummary)
+            ? `${action.context}\n\nCollected foreground evidence:\n${decision.evidenceSummary}`.slice(0, HANDOFF_EVIDENCE_MAX_TOTAL_CHARS)
+            : action.context
+          note(destination, superTaskText(source), { id, role: "user", ...((source.adhdEnabled || destination.adhdEnabled) && { adhdEnabled: true }), ...(keys.length ? { attachmentKeys: keys, attachments } : {}), sourceMessageId: source.id, sourceWorkspaceId: workspaceId, actor, revision: 0, state: "routing", context: handoffContext })
           source.targetWorkspaceId = target.id; source.state = "transferred"; source.reason = decision.reason
           schedule.handoff = { workspaceId: target.id, messageId: id }
           return schedule
@@ -1241,6 +1332,7 @@ export class SuperAgentService {
           if (action.provider && !providers.some(p => p.id === action.provider)) throw new Error("Unknown worker provider")
           ticket = {
             id: randomUUID(), title: text(action.title), scope: text(action.scope), summary: "",
+            ...(action.readOnly ? { readOnly: true } : {}),
             provider, status: "queued", historySources: source.historySources, updatedAt: new Date().toISOString(), referenceTicketId: ticket?.id,
             sessionId: old?.id, executionWorkspaceId: old?.workspaceId, lastEventSeq: old?.lastEventSeq,
           }
@@ -1274,10 +1366,12 @@ export class SuperAgentService {
           ticket.acceptanceMessageId = source.id
         }
         const workerPrompt = text(action.prompt)
-        // Keep the user's authority verbatim. When forwarding a rewritten assignment, make its recipient explicit.
+        const evidenceSummary = action.kind !== "stop" ? decision.evidenceSummary : undefined
+        const readOnly = ticket.readOnly === true || (action.kind === "create" && action.readOnly === true)
+        // Keep the user's authority verbatim. When forwarding a rewritten assignment or foreground evidence, make its recipient explicit.
         let prompt = workerPrompt
         if (split) prompt = [workerPrompt, source.context].filter(Boolean).join("\n\n")
-        else if (action.kind !== "stop" && (workerPrompt !== originalText || source.context)) {
+        else if (action.kind !== "stop" && (workerPrompt !== originalText || source.context || evidenceSummary)) {
           prompt = [
             `Original user request to the coordinator:\n${originalText}`,
             source.context && `Handoff context:\n${source.context}`,
@@ -1290,16 +1384,19 @@ export class SuperAgentService {
         const relevantQuote = !split || quoted?.ticketId === ticket.id || (reference && quoted?.ticketId === reference.id)
         const background = ((relevantQuote && quoted?.text) || reference?.summary || "").slice(0, 5000)
         const parts = [prompt]
+        if (action.kind === "create" && readOnly && !prompt.includes(READ_ONLY_INVESTIGATION_BOUNDARY)) parts.push(READ_ONLY_INVESTIGATION_BOUNDARY)
         if (action.kind === "create" && !prompt.includes(ticket.scope)) parts.push(`Ticket scope:\n${ticket.scope}`)
+        if (evidenceSummary && !prompt.includes(evidenceSummary)) parts.push(`Collected foreground evidence:\n${evidenceSummary}`)
         if (action.kind !== "stop" && background && !prompt.includes(background)) parts.push(`Quoted background:\n${background}`)
         const keys = action.kind === "stop" ? [] : attachedKeys(room, source, relevantQuote && !source.command)
         const skills = selectedSkills(source.mentions), references = selectedReferences(source.mentions)
         const intent: DispatchIntent = {
           ...(source.adhdEnabled && !source.command && action.kind !== "stop" && { adhdEnabled: true }),
+          ...(readOnly && { readOnly: true }),
           ...(skills.length && { skills }), ...(references.length && { references }),
           ...(keys.length ? { attachmentKeys: keys } : {}),
           id: randomUUID(), roomId: workspaceId, messageId, ticketId: ticket.id, actor, provider: ticket.provider,
-          workerSelection: !ticket.sessionId && ticket.provider === room.provider ? room.workerSelection : undefined,
+          workerSelection: !ticket.sessionId ? effectiveWorkerSelection(room, ticket.provider, readOnly) : undefined,
           sessionId: ticket.sessionId, workspaceId: ticket.executionWorkspaceId,
           prompt: source.command ? composerSkillText(source.text, source.mentions ?? [], source.command.provider) : parts.join("\n\n"), commandName: source.command ? superWorkerCommandName(source.text) : undefined,
           createId: randomUUID(), submitId: randomUUID(),
@@ -1334,44 +1431,46 @@ export class SuperAgentService {
 
   /** Reconcile previously unknown delivery only from durable evidence. This method cannot send work. */
   async #reconcile(uid: string, intent: DispatchIntent) {
-    if (!intent.sessionId) return
-    const command = await this.#deps.agents.journal.command(intent.submitId)
-    if (!command || command.sessionId !== intent.sessionId || command.actor.userId !== uid) return
-    const expected = intent.operation === "stop" ? "_deskfleet/turn/cancel" : "_deskfleet/input/submit"
-    if (command.method !== expected) return
-    const snapshot = await (await projectWorkers(this.#deps, uid)).journal.read(intent.sessionId)
-    if (snapshot.session.workspaceId !== intent.workspaceId) return
-    const input = snapshot.inputs.find(item => item.submissionCommandId === command.id)
-    const receipt = command.result as AgentReceipt | undefined
-    if (input?.state === "uncertain") return
-    const confirmed = input?.state === "delivered" || command.status === "completed" && receipt?.sessionId === intent.sessionId &&
-      (intent.operation === "stop" || !!receipt.inputId)
-    const rejected = command.status === "failed" || command.status === "rejected" || input?.state === "failed" || input?.state === "withdrawn"
-    if (!confirmed && !rejected) return
+    const workers = await projectWorkers(this.#deps, uid)
+    const inspection = await inspectDispatchRetryOutcome(workers, intent, uid).catch(() => undefined)
+    if (!inspection || inspection.outcome === "unconfirmed") return
+    const confirmed = inspection.outcome === "delivered"
+    const rejected = inspection.outcome === "retry"
     const reconciled = await this.#transaction(uid, state => {
       const live = state.intents.find(item => item.id === intent.id)
       if (live?.phase !== "uncertain") return false
       const room = roomFor(state, intent.roomId)
       const ticket = room.tickets.find(item => item.id === intent.ticketId)
       const original = room.messages.find(item => item.id === intent.messageId)
+      if (inspection.session && ticket && !live.sessionId) {
+        if (!this.#workerSessions.has(inspection.session.id)) this.#workerSessions.set(inspection.session.id, inspection.session)
+        bindWorker(room, ticket, inspection.session)
+        live.sessionId = inspection.session.id
+        live.workspaceId = inspection.session.workspaceId
+        ticket.executionWorkspaceId = inspection.session.workspaceId
+      }
       live.phase = rejected ? "failed" : "sent"
-      live.error = rejected ? command.error || input?.error || "The original worker operation was rejected." : undefined
-      live.inputId = input?.id || receipt?.inputId
+      live.error = rejected ? inspection.error || "The original worker operation was rejected." : undefined
+      if (confirmed) live.inputId = inspection.inputId
       if (original) {
         original.state = rejected ? "failed" : "assigned"
         original.reason = live.error || "The worker journal confirmed receipt."
         if (rejected) bumpVisibleSeq(room, original)
       }
-      if (ticket && ticket.status === "blocked" && !rejected) {
+      const snapshot = inspection.snapshot
+      if (ticket && ticket.status === "blocked" && !rejected && snapshot) {
         if (snapshot.turns.some(activeTurn)) ticket.status = "working"
         else if (snapshot.inputs.some(i => i.state === "pending" || i.state === "dispatching")) ticket.status = "queued"
         else if (snapshot.turns.at(-1)?.state === "completed") delete ticket.status
         if ([...snapshot.permissions, ...snapshot.elicitations].some(req => req.state === "pending")) ticket.status = "attention"
       }
-      note(room, live.error || "The worker journal confirmed the original delivery.", { kind: "delivery", role:"worker", ticketId:intent.ticketId, sessionId:intent.sessionId, sourceMessageId:intent.messageId })
+      note(room, live.error || "The worker journal confirmed the original delivery.", { kind: "delivery", role: "worker", ticketId: intent.ticketId, sessionId: live.sessionId, sourceMessageId: intent.messageId })
       return true
     })
-    if (reconciled) this.#feedback.notifySnapshotDirty(uid, intent.roomId, intent.messageId)
+    if (reconciled) {
+      if (inspection.session) this.#watch(uid, inspection.session.id)
+      this.#feedback.notifySnapshotDirty(uid, intent.roomId, intent.messageId)
+    }
   }
 
   #scheduleStop(uid: string, intent: DispatchIntent) {
