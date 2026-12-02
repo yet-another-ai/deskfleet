@@ -71,12 +71,12 @@ onMounted(() => { void appearance.initialize() })
 
     <div class="my-5 flex flex-wrap items-center justify-between gap-3 border-y border-ui-border py-4 sm:gap-6">
       <span id="appearance-language-label" class="text-sm font-medium">{{ t("appearance.language") }}</span>
-      <UiSelect name="appearance-language" aria-labelledby="appearance-language-label" class="w-44" :model-value="appearance.settings.language" :options="languages" :disabled="busy" @update:model-value="appearance.set({ language: $event as AppearanceSettings['language'] })" />
+      <UiSelect name="appearance-language" aria-labelledby="appearance-language-label" class="min-w-44 w-auto max-w-full" :model-value="appearance.settings.language" :options="languages" :disabled="busy" @update:model-value="appearance.set({ language: $event as AppearanceSettings['language'] })" />
     </div>
 
     <div v-if="appearance.supportsTextScale" class="mb-5 flex flex-wrap items-center justify-between gap-3">
       <span id="appearance-text-size-label" class="text-sm font-medium">{{ t("appearance.textSize") }}</span>
-      <UiSelect name="appearance-text-size" aria-labelledby="appearance-text-size-label" class="w-44"
+      <UiSelect name="appearance-text-size" aria-labelledby="appearance-text-size-label" class="min-w-44 w-auto max-w-full"
         :model-value="String(appearance.interfaceTextScale)" :options="textScales" :disabled="busy"
         @update:model-value="appearance.set({ interfaceTextScale: Number($event) })" />
     </div>
@@ -108,7 +108,7 @@ onMounted(() => { void appearance.initialize() })
       >
       <p id="appearance-terminal-font-description" class="mb-3 mt-2 text-xs leading-relaxed text-ui-text-muted">{{ t("appearance.terminalFontHint") }}</p>
       <div class="flex items-center justify-between gap-6 py-4">
-        <div>
+        <div class="min-w-0">
           <div id="appearance-terminal-ligatures-label" class="text-[13px] font-medium">{{ t("appearance.ligatures") }}</div>
           <p id="appearance-terminal-ligatures-description" class="mb-0 mt-1 text-xs text-ui-text-muted">{{ t("appearance.ligaturesHint") }}</p>
         </div>
@@ -121,20 +121,20 @@ onMounted(() => { void appearance.initialize() })
 
     <div class="border-t border-ui-border py-5">
       <div class="flex items-center justify-between gap-6">
-        <div>
+        <div class="min-w-0">
           <div id="appearance-reading-spotlight-label" class="text-sm font-medium">{{ t("appearance.readingSpotlight") }}</div>
           <p id="appearance-reading-spotlight-description" class="mb-0 mt-1 text-xs leading-relaxed text-ui-text-muted">{{ t("appearance.readingSpotlightHint") }}</p>
         </div>
         <UiSwitch :model-value="appearance.settings.readingSpotlight" :disabled="busy" aria-labelledby="appearance-reading-spotlight-label" aria-describedby="appearance-reading-spotlight-description" @update:model-value="appearance.set({ readingSpotlight: $event })" />
       </div>
-      <div v-if="appearance.settings.readingSpotlight" class="mt-4 flex items-center justify-between gap-6">
-        <div>
+      <div v-if="appearance.settings.readingSpotlight" class="mt-4 flex flex-wrap items-center justify-between gap-3 sm:gap-6">
+        <div class="min-w-0">
           <div id="appearance-reading-spotlight-style-label" class="text-[13px] font-medium">{{ t("appearance.readingSpotlightStyle") }}</div>
           <p id="appearance-reading-spotlight-style-description" class="mb-0 mt-1 text-xs text-ui-text-muted">{{ t("appearance.readingSpotlightStyleHint") }}</p>
         </div>
         <UiSelect
           name="appearance-reading-spotlight-style"
-          class="w-36"
+          class="min-w-36 w-auto max-w-full"
           :model-value="appearance.settings.readingSpotlightStyle"
           :options="spotlightStyles"
           :disabled="busy"
@@ -147,7 +147,7 @@ onMounted(() => { void appearance.initialize() })
 
     <div class="border-t border-ui-border py-5">
       <div class="flex items-center justify-between gap-6">
-        <div>
+        <div class="min-w-0">
           <div id="appearance-outline-audio-label" class="text-sm font-medium">{{ t("appearance.outlineAudio") }}</div>
           <p id="appearance-outline-audio-description" class="mb-0 mt-1 text-xs leading-relaxed text-ui-text-muted">{{ outlineAudioHint }}</p>
         </div>
@@ -162,7 +162,7 @@ onMounted(() => { void appearance.initialize() })
       <p v-if="outlineAudio.error" data-outline-audio-error role="alert" class="mb-0 mt-2 break-words text-xs leading-relaxed text-ui-danger">{{ outlineAudio.error }}</p>
       <div v-if="appearance.settings.outlineAudio" class="mt-4 flex flex-col gap-4">
         <div data-outline-audio-preview class="overflow-hidden rounded-xl border border-ui-border bg-ui-canvas text-ui-text" :aria-label="t('appearance.preview')">
-          <div class="flex h-9 items-center gap-2 border-b border-ui-border bg-ui-surface px-3.5 text-xs text-ui-text-muted">
+          <div class="flex min-h-9 items-center gap-2 border-b border-ui-border bg-ui-surface px-3.5 py-1.5 text-xs text-ui-text-muted">
             <MessageSquare :size="13" :stroke-width="1.75" aria-hidden="true" />
             <span>{{ t("agent.conversation") }}</span>
           </div>

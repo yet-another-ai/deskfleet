@@ -221,6 +221,42 @@ async fn one_machine_keeps_team_history_routes_and_revocation_isolated() {
         assert_eq!(response.status(), StatusCode::OK);
         let result: Value = test::read_body_json(response).await;
         assert_eq!(result["team"], connection);
+
+        let list_request = test::TestRequest::post()
+            .uri(&format!("{path}/rpc"))
+            .insert_header(("Authorization", format!("Bearer {token}")))
+            .set_json(json!({"method":"_deskfleet/session/list", "params":{}}))
+            .to_request();
+        let respond_list = async {
+            let received = tokio::time::timeout(std::time::Duration::from_secs(2), requests.recv())
+                .await
+                .expect("expected _deskfleet/session/list RPC to reach daemon");
+            let ControlMessage::Request {
+                id, method, actor, ..
+            } = received.unwrap()
+            else {
+                panic!("expected session/list RPC")
+            };
+            assert_eq!(method, "_deskfleet/session/list");
+            assert!(actor.is_some());
+            state
+                .hub
+                .response(
+                    registration,
+                    connection,
+                    &id,
+                    Ok(json!([{"id":"85","archiveState":"archived","lastEventSeq":"494","team":connection}])),
+                )
+                .await;
+        };
+        let (list_response, ()) =
+            tokio::join!(test::call_service(&app, list_request), respond_list);
+        assert_eq!(list_response.status(), StatusCode::OK);
+        let listed: Value = test::read_body_json(list_response).await;
+        assert_eq!(listed[0]["id"], "85");
+        assert_eq!(listed[0]["archiveState"], "archived");
+        assert_eq!(listed[0]["lastEventSeq"], "494");
+        assert_eq!(listed[0]["team"], connection);
     }
     for team in [&a.id, &b.id] {
         let peer: Value = test::read_body_json(call!(

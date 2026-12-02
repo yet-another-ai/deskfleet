@@ -33,6 +33,7 @@ beforeAll(async () => {
     import("./components/settings/AppearanceSettings.vue"),
     import("./components/settings/NotificationsSettings.vue"),
     import("./components/settings/DeveloperSettings.vue"),
+    import("./components/settings/LabsSettings.vue"),
     import("./components/settings/NatSettings.vue"),
     import("./views/TeamSettingsView.vue"),
     import("./components/team/TeamSettings.vue"),

@@ -104,12 +104,23 @@ function choose(control: Control, value: string): void {
     return
   }
   if (control === "agent") {
-    if (props.providerId === undefined) providers.selectedId = value
-    else emit("update:providerId", value)
+    if (props.providerId === undefined) {
+      if (props.selection === undefined) agents.markDraftOverride("provider")
+      providers.selectedId = value
+    } else emit("update:providerId", value)
   }
-  if (control === "model") void changeModel(value)
-  if (control === "reasoning") void changeReasoningEffort(value)
-  if (control === "mode") void changeMode(value)
+  if (control === "model") {
+    if (!props.sessionId && props.selection === undefined) agents.markDraftOverride("model")
+    void changeModel(value)
+  }
+  if (control === "reasoning") {
+    if (!props.sessionId && props.selection === undefined) agents.markDraftOverride("reasoningEffort")
+    void changeReasoningEffort(value)
+  }
+  if (control === "mode") {
+    if (!props.sessionId && props.selection === undefined) agents.markDraftOverride("mode")
+    void changeMode(value)
+  }
 }
 async function confirmSwitch(): Promise<void> {
   const provider = pendingProvider.value
@@ -123,6 +134,7 @@ function openPeriodicTable(): void {
   ensureLoaded()
 }
 function selectPeriodicModel(modelId: string): void {
+  if (!props.sessionId && props.selection === undefined) agents.markDraftOverride("model")
   void changeModel(modelId)
 }
 </script>
@@ -188,7 +200,7 @@ function selectPeriodicModel(modelId: string): void {
       v-if="isAntigravity"
       type="button"
       data-gemini-periodic-table-trigger
-      class="ui-text-button h-7 min-w-7 shrink-0 px-1.5 leading-5"
+      class="ui-text-button min-h-7 min-w-7 shrink-0 px-1.5 leading-5"
       :title="t('composer.geminiPeriodicTable.trigger')"
       :aria-label="t('composer.geminiPeriodicTable.trigger')"
       :disabled="disabled || !sessionReady"
@@ -196,7 +208,7 @@ function selectPeriodicModel(modelId: string): void {
     >
       <span
         v-if="activeGeminiElement"
-        class="gemini-element-chip inline-flex h-[18px] min-w-[20px] items-center justify-center rounded px-1 font-mono text-[11px] font-semibold leading-none"
+        class="gemini-element-chip inline-flex min-h-[18px] min-w-[20px] items-center justify-center rounded px-1 py-0.5 font-mono text-[11px] font-semibold leading-none"
         :style="{ '--el-rgb': activeGeminiElement.rgb }"
         :data-gemini-element-chip="activeGeminiElement.symbol"
         aria-hidden="true"

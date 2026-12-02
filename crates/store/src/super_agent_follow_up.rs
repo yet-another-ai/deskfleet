@@ -47,6 +47,16 @@ pub struct FollowUpRunWrite {
 }
 
 #[derive(Clone, Debug)]
+pub struct FollowUpRunArchiveWrite {
+    pub id: String,
+    pub user_id: String,
+    pub workspace_id: String,
+    pub archived: bool,
+    pub archived_at: Option<String>,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug)]
 pub struct FollowUpActionWrite {
     pub id: String,
     pub user_id: String,
@@ -227,6 +237,20 @@ fn run_status_rank(status: &str) -> Option<u8> {
     }
 }
 
+fn copy_missing_json_fields(
+    target: &mut serde_json::Map<String, serde_json::Value>,
+    source: &serde_json::Map<String, serde_json::Value>,
+    keys: &[&str],
+) {
+    for &key in keys {
+        if (!target.contains_key(key) || target.get(key).is_some_and(serde_json::Value::is_null))
+            && let Some(val) = source.get(key).filter(|v| !v.is_null()).cloned()
+        {
+            target.insert(key.to_string(), val);
+        }
+    }
+}
+
 /// Storage-level monotonic protection: never let a late/out-of-order `claimed`/`running` write
 /// downgrade a terminal or already-delivered follow-up run record in SQLite.
 fn merge_run_record_json_monotonic(
@@ -245,7 +269,14 @@ fn merge_run_record_json_monotonic(
         .and_then(|v| v.as_str())
         .and_then(run_status_rank)
     else {
-        return (incoming_json.to_string(), None);
+        copy_missing_json_fields(&mut incoming, &existing, &["archiveState", "archivedAt"]);
+        let updated = incoming
+            .get("updatedAt")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let merged = serde_json::to_string(&serde_json::Value::Object(incoming))
+            .unwrap_or_else(|_| incoming_json.to_string());
+        return (merged, updated);
     };
     let incoming_rank = incoming
         .get("status")
@@ -264,13 +295,11 @@ fn merge_run_record_json_monotonic(
     if incoming_rank < existing_rank
         || (incoming_rank == existing_rank && existing_delivered && !incoming_delivered)
     {
-        for key in ["sessionId", "inputId", "turnId"] {
-            if (!existing.contains_key(key) || existing.get(key).is_some_and(|v| v.is_null()))
-                && let Some(val) = incoming.get(key).filter(|v| !v.is_null()).cloned()
-            {
-                existing.insert(key.to_string(), val);
-            }
-        }
+        copy_missing_json_fields(
+            &mut existing,
+            &incoming,
+            &["sessionId", "inputId", "turnId"],
+        );
         let existing_updated = existing
             .get("updatedAt")
             .and_then(|v| v.as_str())
@@ -307,20 +336,20 @@ fn merge_run_record_json_monotonic(
     if let Some(created) = existing.get("createdAt").cloned() {
         incoming.insert("createdAt".to_string(), created);
     }
-    for key in [
-        "sessionId",
-        "inputId",
-        "turnId",
-        "deliveredMessageId",
-        "ticketId",
-        "evidenceRefs",
-    ] {
-        if (!incoming.contains_key(key) || incoming.get(key).is_some_and(|v| v.is_null()))
-            && let Some(val) = existing.get(key).filter(|v| !v.is_null()).cloned()
-        {
-            incoming.insert(key.to_string(), val);
-        }
-    }
+    copy_missing_json_fields(
+        &mut incoming,
+        &existing,
+        &[
+            "sessionId",
+            "inputId",
+            "turnId",
+            "deliveredMessageId",
+            "ticketId",
+            "evidenceRefs",
+            "archiveState",
+            "archivedAt",
+        ],
+    );
     if existing_delivered {
         incoming.insert("delivered".to_string(), serde_json::Value::Bool(true));
     }
@@ -393,6 +422,71 @@ impl LocalCatalog {
         }
         .insert(db)
         .await?)
+    }
+
+    pub async fn set_super_agent_follow_up_run_archive(
+        &self,
+        write: FollowUpRunArchiveWrite,
+    ) -> Result<Option<run::Model>, StoreError> {
+        let db = self.catalog.database();
+        let existing = run::Entity::find()
+            .filter(run::Column::Id.eq(write.id))
+            .filter(run::Column::UserId.eq(write.user_id))
+            .filter(run::Column::WorkspaceId.eq(write.workspace_id))
+            .one(db)
+            .await?;
+        let Some(saved) = existing else {
+            return Ok(None);
+        };
+        let mut obj = match serde_json::from_str::<serde_json::Value>(&saved.record_json) {
+            Ok(serde_json::Value::Object(map)) => map,
+            _ => {
+                return Err(StoreError::InvalidAgent(
+                    "stored follow-up run record is not a JSON object",
+                ));
+            }
+        };
+        obj.insert(
+            "id".to_string(),
+            serde_json::Value::String(saved.id.clone()),
+        );
+        if write.archived {
+            let already_archived =
+                obj.get("archiveState").and_then(|v| v.as_str()) == Some("archived");
+            let existing_archived_at = if already_archived {
+                obj.get("archivedAt")
+                    .and_then(|v| v.as_str())
+                    .filter(|ts| !ts.trim().is_empty())
+                    .map(str::to_string)
+            } else {
+                None
+            };
+            let chosen_archived_at = existing_archived_at
+                .or(write.archived_at)
+                .unwrap_or_else(|| write.updated_at.clone());
+            obj.insert(
+                "archiveState".to_string(),
+                serde_json::Value::String("archived".to_string()),
+            );
+            obj.insert(
+                "archivedAt".to_string(),
+                serde_json::Value::String(chosen_archived_at),
+            );
+        } else {
+            obj.remove("archiveState");
+            obj.remove("archivedAt");
+        }
+        obj.insert(
+            "updatedAt".to_string(),
+            serde_json::Value::String(write.updated_at.clone()),
+        );
+        let next_json = serde_json::to_string(&serde_json::Value::Object(obj)).map_err(|_| {
+            StoreError::InvalidAgent("failed to serialize follow-up run archive state")
+        })?;
+        let mut active: run::ActiveModel = saved.into();
+        active.updated_at = Set(write.updated_at);
+        active.record_json = Set(next_json);
+        Ok(Some(active.update(db).await?))
     }
 
     pub async fn super_agent_follow_up_actions(
@@ -755,6 +849,116 @@ mod tests {
         assert_eq!(parsed["delivered"], true);
         assert_eq!(parsed["deliveredMessageId"], "msg-old-1");
         assert_eq!(parsed["summary"], "Delivered old report");
+
+        // Archiving one run of a schedule isolates sibling runs, survives monotonic upserts, and restores cleanly.
+        let archived_one = catalog
+            .set_super_agent_follow_up_run_archive(FollowUpRunArchiveWrite {
+                id: "run-1".into(),
+                user_id: "u1".into(),
+                workspace_id: "ws-1".into(),
+                archived: true,
+                archived_at: Some("2026-11-28T10:00:00.000Z".into()),
+                updated_at: "2026-11-28T10:00:00.000Z".into(),
+            })
+            .await
+            .unwrap()
+            .expect("run-1 must exist");
+        let archived_one_json: serde_json::Value =
+            serde_json::from_str(&archived_one.record_json).unwrap();
+        assert_eq!(archived_one_json["archiveState"], "archived");
+        assert_eq!(archived_one_json["archivedAt"], "2026-11-28T10:00:00.000Z");
+
+        // Sibling runs remain active; wrong user/workspace is rejected safely.
+        let sibling = catalog
+            .super_agent_follow_up_run(
+                "u1".into(),
+                "ws-1".into(),
+                "schedule".into(),
+                "sched-1".into(),
+                "key-2".into(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let sibling_json: serde_json::Value = serde_json::from_str(&sibling.record_json).unwrap();
+        assert!(sibling_json.get("archiveState").is_none());
+        assert!(
+            catalog
+                .set_super_agent_follow_up_run_archive(FollowUpRunArchiveWrite {
+                    id: "run-1".into(),
+                    user_id: "u2".into(),
+                    workspace_id: "ws-1".into(),
+                    archived: false,
+                    archived_at: None,
+                    updated_at: "2026-11-28T10:01:00.000Z".into(),
+                })
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // Idempotent archive keeps original archivedAt; subsequent background upsert preserves archive fields.
+        let re_archived = catalog
+            .set_super_agent_follow_up_run_archive(FollowUpRunArchiveWrite {
+                id: "run-1".into(),
+                user_id: "u1".into(),
+                workspace_id: "ws-1".into(),
+                archived: true,
+                archived_at: Some("2026-11-28T10:02:00.000Z".into()),
+                updated_at: "2026-11-28T10:02:00.000Z".into(),
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        let re_archived_json: serde_json::Value =
+            serde_json::from_str(&re_archived.record_json).unwrap();
+        assert_eq!(re_archived_json["archivedAt"], "2026-11-28T10:00:00.000Z");
+
+        let upserted_archived = catalog
+            .upsert_super_agent_follow_up_run(FollowUpRunWrite {
+                id: "run-1".into(),
+                user_id: "u1".into(),
+                workspace_id: "ws-1".into(),
+                source_kind: "schedule".into(),
+                source_id: "sched-1".into(),
+                run_key: "key-1".into(),
+                created_at: "2026-11-23T00:01:00Z".into(),
+                updated_at: "2026-11-28T10:03:00.000Z".into(),
+                record_json: serde_json::json!({
+                    "id": "run-1",
+                    "status": "completed",
+                    "delivered": true,
+                    "summary": "Refreshed summary",
+                    "updatedAt": "2026-11-28T10:03:00.000Z"
+                })
+                .to_string(),
+            })
+            .await
+            .unwrap();
+        let upserted_archived_json: serde_json::Value =
+            serde_json::from_str(&upserted_archived.record_json).unwrap();
+        assert_eq!(upserted_archived_json["archiveState"], "archived");
+        assert_eq!(
+            upserted_archived_json["archivedAt"],
+            "2026-11-28T10:00:00.000Z"
+        );
+
+        let restored_one = catalog
+            .set_super_agent_follow_up_run_archive(FollowUpRunArchiveWrite {
+                id: "run-1".into(),
+                user_id: "u1".into(),
+                workspace_id: "ws-1".into(),
+                archived: false,
+                archived_at: None,
+                updated_at: "2026-11-28T10:04:00.000Z".into(),
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        let restored_one_json: serde_json::Value =
+            serde_json::from_str(&restored_one.record_json).unwrap();
+        assert!(restored_one_json.get("archiveState").is_none());
+        assert!(restored_one_json.get("archivedAt").is_none());
 
         catalog.close().await.unwrap();
     }

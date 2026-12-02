@@ -115,7 +115,7 @@ test("real MCP discovery paginates; even a read-only tool needs operate permissi
   await writeRemoteAgentSettings(f.directory, { allowRead: false, allowOperate: false, allowSessions: true })
   assert.deepEqual(await f.call("sessionCreate", { workspaceId: "workspace", provider: "agent", context: "worktree", title: "Remote task", prompt: "Build and test" }), { conversation: "hello" })
   assert.deepEqual({ ...(f.calls[0] as [string, Record<string, unknown>])[1], operationId: "op" }, {
-    workspaceId: "workspace", operationId: "op", title: "Remote task", provider: "agent", context: "worktree",
+    workspaceId: "workspace", operationId: "op", title: "Remote task", provider: "agent", context: "worktree", yolo: false,
   })
   assert.deepEqual({ ...(f.calls[1] as [string, Record<string, unknown>])[1], operationId: "op" }, {
     sessionId: "created-session", operationId: "op", content: [{ type: "text", text: "Build and test" }], delivery: "backlog",
@@ -123,7 +123,7 @@ test("real MCP discovery paginates; even a read-only tool needs operate permissi
   assert.deepEqual(f.calls[2], ["_deskfleet/session/subscribe", { sessionId: "created-session" }, actor])
   await f.call("sessionCreate", { provider: "agent" })
   assert.deepEqual({ ...(f.calls[3] as [string, Record<string, unknown>])[1], operationId: "op" }, {
-    operationId: "op", provider: "agent", context: "directory",
+    operationId: "op", provider: "agent", context: "directory", yolo: false,
   })
   await f.call("sessionCreate", { provider: "agent", yolo: true })
   assert.deepEqual({ ...(f.calls[4] as [string, Record<string, unknown>])[1], operationId: "op" }, {

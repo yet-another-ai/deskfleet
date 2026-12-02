@@ -242,9 +242,9 @@ test("colors the 4 exact SA targets for two distinct tickets: progress bar rail,
   expect(composerQuote.classes()).toContain("sa-ticket-accent")
   expect(composerQuote.classes()).toContain("sa-ticket-rail")
 
-  // Target 4: SA reply uniquely attributed to a colored ticket shows a slightly larger colored "·" dot to the LEFT of "Super Agent"; name itself stays default; user bubble stays uncolored; worker gets no dot.
+  // Target 4: SA reply uniquely attributed to a colored ticket shows a slightly larger colored "·" dot to the LEFT of "Owner Agent"; name itself stays default; user bubble stays uncolored; worker gets no dot.
   const roleNameA = saRowA.get("[data-sa-role-name]")
-  expect(roleNameA.text()).toBe("Super Agent")
+  expect(roleNameA.text()).toBe("Owner Agent")
   expect(roleNameA.classes()).not.toContain("sa-ticket-accent")
   expect(roleNameA.classes()).not.toContain("sa-ticket-label")
   const dotA = saRowA.get("[data-sa-role-dot]")
@@ -264,7 +264,7 @@ test("colors the 4 exact SA targets for two distinct tickets: progress bar rail,
   const feedbackHeaderNameB = feedbackGroupB.get("[data-sa-role-name]")
   expect(feedbackHeaderDotB.text()).toBe("·")
   expect(feedbackHeaderDotB.attributes("data-sa-accent-slot")).toBe(String(slotB))
-  expect(feedbackHeaderNameB.text()).toBe("Super Agent")
+  expect(feedbackHeaderNameB.text()).toBe("Owner Agent")
   expect(feedbackHeaderNameB.classes()).not.toContain("sa-ticket-accent")
   expect(feedbackHeaderDotB.element.nextElementSibling).toBe(feedbackHeaderNameB.element)
 
@@ -671,8 +671,8 @@ test("custom Super Agent display name updates both speaker headers live, persist
   const firstSettings = mountSettings()
   try {
     // Default name before any customization.
-    assertViewNamesAndDots(firstView.wrapper, "Super Agent")
-    expect(firstSettings.wrapper.get("#workspace-agent-mode").text()).toBe("启用 Super Agent")
+    assertViewNamesAndDots(firstView.wrapper, "Owner Agent")
+    expect(firstSettings.wrapper.get("#workspace-agent-mode").text()).toBe("在项目中使用Owner Agent")
 
     // Rename in Settings -> both SA conversation headers update immediately.
     const input = firstSettings.wrapper.get<HTMLInputElement>("[data-super-agent-display-name]")
@@ -683,10 +683,12 @@ test("custom Super Agent display name updates both speaker headers live, persist
     expect(localStorage.getItem(WORKSPACE_AGENT_DISPLAY_NAME_STORAGE_KEY)).toBe("星辰助理")
     assertViewNamesAndDots(firstView.wrapper, "星辰助理")
 
-    // Feature-name occurrences of "Super Agent" remain untouched in both settings and conversation UI.
-    expect(firstSettings.wrapper.get("#workspace-agent-mode").text()).toBe("启用 Super Agent")
-    expect(firstSettings.wrapper.get("#workspace-agent-description").text()).toContain("Super Agent")
-    expect(firstView.wrapper.get("[data-follow-up-consent-banner]").text()).toContain("Super Agent")
+    // Feature-name occurrences of "Owner Agent" remain untouched in both settings and conversation UI.
+    expect(firstSettings.wrapper.get("#workspace-agent-mode").text()).toBe("在项目中使用Owner Agent")
+    expect(firstSettings.wrapper.get("#workspace-agent-description").text()).toContain("Owner Agent")
+    expect(firstSettings.wrapper.get("#workspace-agent-description").text()).not.toContain("Super Agent")
+    expect(firstView.wrapper.get("[data-follow-up-consent-banner]").text()).toContain("Owner Agent")
+    expect(firstView.wrapper.get("[data-follow-up-consent-banner]").text()).not.toContain("Super Agent")
     expect(firstView.wrapper.get("[data-follow-up-consent-banner]").text()).not.toContain("星辰助理")
   } finally {
     firstSettings.unmount()
@@ -701,13 +703,13 @@ test("custom Super Agent display name updates both speaker headers live, persist
     expect(input.element.value).toBe("星辰助理")
     assertViewNamesAndDots(reopenedView.wrapper, "星辰助理")
 
-    // Whitespace-only save immediately restores default "Super Agent".
+    // Whitespace-only save immediately restores default "Owner Agent".
     await input.setValue("    ")
     await input.trigger("blur")
     await flushPromises()
     expect(input.element.value).toBe("")
     expect(localStorage.getItem(WORKSPACE_AGENT_DISPLAY_NAME_STORAGE_KEY)).toBeNull()
-    assertViewNamesAndDots(reopenedView.wrapper, "Super Agent")
+    assertViewNamesAndDots(reopenedView.wrapper, "Owner Agent")
 
     // Rename again, then clear with empty string to restore default.
     await input.setValue("Jarvis")
@@ -717,7 +719,7 @@ test("custom Super Agent display name updates both speaker headers live, persist
     await input.trigger("keydown", { key: "Enter" })
     await flushPromises()
     expect(localStorage.getItem(WORKSPACE_AGENT_DISPLAY_NAME_STORAGE_KEY)).toBeNull()
-    assertViewNamesAndDots(reopenedView.wrapper, "Super Agent")
+    assertViewNamesAndDots(reopenedView.wrapper, "Owner Agent")
   } finally {
     reopenedSettings.unmount()
   }
@@ -790,11 +792,23 @@ test("tickets menu colors only ticket title text in both active and expanded arc
     ],
   }))
 
-  // Capture conversation expandable toggle slots first (the source of truth).
+  // Archived tickets start collapsed with their matching accent slots on the collapsed bar;
+  // expanding them in place reveals their conversation toggles with the exact same slots.
+  const archColoredSeg = wrapper.get(`[data-archived-segment="${archivedColored.id}:u-arch-c"]`)
+  const archLegacySeg = wrapper.get(`[data-archived-segment="${archivedLegacy.id}:u-arch-l"]`)
+  const barSlotArchColored = archColoredSeg.attributes("data-sa-accent-slot")
+  const barSlotArchLegacy = archLegacySeg.attributes("data-sa-accent-slot")
+  await archColoredSeg.get("[data-archived-segment-toggle]").trigger("click")
+  await archLegacySeg.get("[data-archived-segment-toggle]").trigger("click")
+  await flushPromises()
+
+  // Capture conversation expandable toggle slots (the source of truth).
   const convSlotNew = wrapper.get('[data-super-message="a-new"] [data-execution-toggle]').attributes("data-sa-accent-slot")
   const convSlotLegacyActive = wrapper.get('[data-super-message="a-leg"] [data-execution-toggle]').attributes("data-sa-accent-slot")
   const convSlotArchColored = wrapper.get('[data-super-message="a-arch-c"] [data-execution-toggle]').attributes("data-sa-accent-slot")
   const convSlotArchLegacy = wrapper.get('[data-super-message="a-arch-l"] [data-execution-toggle]').attributes("data-sa-accent-slot")
+  expect(barSlotArchColored).toBe(convSlotArchColored)
+  expect(barSlotArchLegacy).toBe(convSlotArchLegacy)
 
   expect(convSlotNew).toBe("18")
   expect(convSlotArchColored).toBe("9")
@@ -878,4 +892,200 @@ test("tickets menu colors only ticket title text in both active and expanded arc
   expect(wrapper.find('[data-super-message="a-new"]').exists()).toBe(false)
   expect(wrapper.get('[data-super-message="a-leg"] [data-execution-toggle]').attributes("data-sa-accent-slot")).toBe(convSlotLegacyActive)
   expect(wrapper.get("[data-ticket-focus-banner]").classes()).not.toContain("sa-ticket-accent")
+})
+
+test("long ticket titles on both user messages and Frank feedback replies (ack, milestone, final preview) keep expand chevron visible and toggle the bound ticket brief in place", async () => {
+  localStorage.setItem(WORKSPACE_AGENT_DISPLAY_NAME_STORAGE_KEY, "Frank")
+  const longTitleA = "交付三个桌面版本，完成 SA iOS 端，并向官方仓库提交 PR 与验收记录"
+  const longTitleB = "独立追踪构建签名流水线与夜间回归测试报告"
+  const ticketA = makeTicket("t-release", longTitleA, {
+    accentSlot: 18,
+    status: "working",
+    scope: "先保留 worktrees/personal-0.23，核验签名的 0.24.0 并继续 iOS 验收和官方 PR。",
+    latestAcceptance: "桌面三端与 iOS 端通过签名验收并提交官方 PR",
+    summary: "第 3/6 步：核验当前运行的 SA 版本",
+    sessionId: "sess-release",
+  })
+  const ticketB = makeTicket("t-ci", longTitleB, {
+    accentSlot: 30,
+    status: "queued",
+    scope: "核查夜间回归流水线的签名产物校验日志。",
+    sessionId: "sess-ci",
+  })
+
+  const { wrapper } = await mountView(makeRoom({
+    supportsStop: true,
+    supportsReplyFeedback: true,
+    tickets: [ticketA, ticketB],
+    messages: [
+      makeMessage("u-switch", { role: "user", text: "已切换", ticketId: ticketA.id, state: "assigned" }),
+      makeMessage("d-switch", { role: "assistant", kind: "dispatch", text: ticketA.title, ticketId: ticketA.id, sourceMessageId: "u-switch", canStop: true }),
+      makeMessage("u-split", { role: "user", text: "同步推进发布和 CI 检查", ticketIds: [ticketA.id, ticketB.id], state: "assigned" }),
+      makeMessage("d-split-a", { role: "assistant", kind: "dispatch", text: ticketA.title, ticketId: ticketA.id, sourceMessageId: "u-split", canStop: true }),
+      makeMessage("d-split-b", { role: "assistant", kind: "dispatch", text: ticketB.title, ticketId: ticketB.id, sourceMessageId: "u-split", canStop: true }),
+    ],
+    feedback: {
+      cursor: 4,
+      previewGeneration: "gen-expand-feedback",
+      processes: [],
+      items: [
+        {
+          itemId: "ack:u-switch:0",
+          kind: "ack",
+          sourceMessageId: "u-switch",
+          revision: 0,
+          text: "先保留 worktrees/personal-0.23；第 3/6 步将核验当前运行的 SA 是否为签名的 0.24.0。",
+          status: "completed",
+          seq: 1,
+          createdAt: "now",
+          updatedAt: "now",
+        },
+        {
+          itemId: "milestone:u-split:b",
+          kind: "milestone",
+          sourceMessageId: "u-split",
+          revision: 0,
+          ticketId: ticketB.id,
+          sessionId: "sess-ci",
+          text: "CI 签名日志已完成初查。",
+          status: "completed",
+          seq: 2,
+          createdAt: "now",
+          updatedAt: "now",
+        },
+        {
+          itemId: "preview:u-split:b",
+          kind: "final_preview",
+          sourceMessageId: "u-split",
+          revision: 0,
+          ticketId: ticketB.id,
+          sessionId: "sess-ci",
+          text: "正在汇总最终构建报告…",
+          status: "streaming",
+          seq: 3,
+          createdAt: "now",
+          updatedAt: "now",
+        },
+        {
+          itemId: "ack:u-split:0",
+          kind: "ack",
+          sourceMessageId: "u-split",
+          revision: 0,
+          text: "已同时派发发布与 CI 两项任务。",
+          status: "completed",
+          seq: 4,
+          createdAt: "now",
+          updatedAt: "now",
+        },
+      ],
+    },
+  }))
+
+  // 1. User side long title: keeps truncate label + shrink-0 chevron + expands/collapses its own details.
+  const userRow = wrapper.get('[data-super-message="u-switch"]')
+  const userToggle = userRow.get("[data-execution-toggle]")
+  const userLabel = userToggle.get("[data-sa-ticket-label]")
+  const userChevron = userToggle.get("svg")
+  expect(userToggle.attributes("data-sa-accent-slot")).toBe("18")
+  expect(userToggle.attributes("aria-expanded")).toBe("false")
+  expect(userLabel.text()).toBe(longTitleA)
+  expect(userLabel.attributes("title")).toBe(longTitleA)
+  expect(userLabel.classes()).toContain("truncate")
+  expect(userLabel.classes()).toContain("min-w-0")
+  expect(userChevron.classes()).toContain("shrink-0")
+  expect(userChevron.attributes("aria-hidden")).toBe("true")
+
+  // 2. Frank's opening ack reply: renders the exact same expandable toggle with shrink-0 chevron.
+  const ackBlock = wrapper.get('[data-feedback-ack="ack:u-switch:0"]')
+  const ackToggle = ackBlock.get("[data-execution-toggle]")
+  const ackLabel = ackToggle.get("[data-sa-ticket-label]")
+  const ackChevron = ackToggle.get("svg")
+  expect(ackToggle.attributes("data-sa-accent-slot")).toBe("18")
+  expect(ackToggle.classes()).toContain("sa-ticket-accent")
+  expect(ackToggle.classes()).toContain("sa-ticket-label")
+  expect(ackToggle.attributes("aria-expanded")).toBe("false")
+  expect(ackLabel.text()).toBe(longTitleA)
+  expect(ackLabel.attributes("title")).toBe(longTitleA)
+  expect(ackLabel.classes()).toContain("truncate")
+  expect(ackLabel.classes()).toContain("min-w-0")
+  expect(ackChevron.classes()).toContain("shrink-0")
+  expect(ackChevron.attributes("aria-hidden")).toBe("true")
+  expect(ackBlock.find("[data-execution-details]").exists()).toBe(false)
+
+  // Clicking Frank's ack title expands ticketA's brief IN PLACE without expanding the user message row.
+  await ackToggle.trigger("click")
+  await flushPromises()
+  expect(ackToggle.attributes("aria-expanded")).toBe("true")
+  expect(ackChevron.classes()).toContain("rotate-180")
+  const ackDetails = ackBlock.get("[data-execution-details]")
+  expect(ackToggle.attributes("aria-controls")).toBe(ackDetails.attributes("id"))
+  expect(ackDetails.text()).toContain("执行中")
+  expect(ackDetails.text()).toContain(ticketA.scope)
+  expect(ackDetails.text()).toContain(ticketA.latestAcceptance!)
+  expect(ackDetails.text()).toContain(ticketA.summary)
+  expect(ackDetails.text()).not.toContain(ticketB.scope)
+  expect(ackDetails.get("[data-message-open-session]").attributes("href")).toContain("/sessions/sess-release")
+  expect(userRow.find("[data-execution-details]").exists()).toBe(false)
+
+  // Clicking Frank's ack title again collapses it cleanly.
+  await ackToggle.trigger("click")
+  await flushPromises()
+  expect(ackToggle.attributes("aria-expanded")).toBe("false")
+  expect(ackToggle.attributes("aria-controls")).toBeUndefined()
+  expect(ackBlock.find("[data-execution-details]").exists()).toBe(false)
+
+  // Clicking user message toggle still expands user-side details normally, and switching to ack closes user-side.
+  await userToggle.trigger("click")
+  await flushPromises()
+  expect(userToggle.attributes("aria-expanded")).toBe("true")
+  expect(userRow.get("[data-execution-details]").text()).toContain(ticketA.scope)
+  await ackToggle.trigger("click")
+  await flushPromises()
+  expect(userRow.find("[data-execution-details]").exists()).toBe(false)
+  expect(ackBlock.find("[data-execution-details]").exists()).toBe(true)
+
+  // 3. Milestone & final_preview bound to ticketB expand ONLY ticketB's brief and collapse on second click.
+  const msBlock = wrapper.get('[data-feedback-milestone="milestone:u-split:b"]')
+  const msToggle = msBlock.get("[data-execution-toggle]")
+  expect(msToggle.attributes("data-sa-accent-slot")).toBe("30")
+  expect(msToggle.get("svg").classes()).toContain("shrink-0")
+  await msToggle.trigger("click")
+  await flushPromises()
+  expect(ackBlock.find("[data-execution-details]").exists()).toBe(false)
+  const msDetails = msBlock.get("[data-execution-details]")
+  expect(msDetails.text()).toContain(ticketB.scope)
+  expect(msDetails.text()).not.toContain(ticketA.scope)
+  // Milestone header already shows openSession for sess-ci; details panel should not duplicate it.
+  expect(msDetails.find("[data-message-open-session]").exists()).toBe(false)
+  await msToggle.trigger("click")
+  await flushPromises()
+  expect(msBlock.find("[data-execution-details]").exists()).toBe(false)
+
+  const previewBlock = wrapper.get('[data-feedback-final-preview="preview:u-split:b"]')
+  const previewToggle = previewBlock.get("[data-execution-toggle]")
+  expect(previewToggle.attributes("data-sa-accent-slot")).toBe("30")
+  expect(previewToggle.get("svg").classes()).toContain("shrink-0")
+  await previewToggle.trigger("click")
+  await flushPromises()
+  const previewDetails = previewBlock.get("[data-execution-details]")
+  expect(previewDetails.text()).toContain(ticketB.scope)
+  expect(previewDetails.get("[data-message-open-session]").attributes("href")).toContain("/sessions/sess-ci")
+  await previewToggle.trigger("click")
+  await flushPromises()
+  expect(previewBlock.find("[data-execution-details]").exists()).toBe(false)
+
+  // 4. Multi-ticket ack expands both linked tickets' titles and scopes in place.
+  const multiAck = wrapper.get('[data-feedback-ack="ack:u-split:0"]')
+  const multiAckToggle = multiAck.get("[data-execution-toggle]")
+  expect(multiAckToggle.findAll("[data-sa-ticket-label]").map(el => el.attributes("data-sa-ticket-id"))).toEqual([ticketA.id, ticketB.id])
+  await multiAckToggle.trigger("click")
+  await flushPromises()
+  const multiAckDetails = multiAck.get("[data-execution-details]")
+  expect(multiAckDetails.text()).toContain(longTitleA)
+  expect(multiAckDetails.text()).toContain(ticketA.scope)
+  expect(multiAckDetails.text()).toContain(longTitleB)
+  expect(multiAckDetails.text()).toContain(ticketB.scope)
+  await multiAckToggle.trigger("click")
+  await flushPromises()
+  expect(multiAck.find("[data-execution-details]").exists()).toBe(false)
 })

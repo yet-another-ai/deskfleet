@@ -4,7 +4,7 @@ import { useNavigationMotion } from "../composables/useNavigationMotion.ts"
 import { usePlatformClient } from "../composables/usePlatformClient.ts"
 import { useStorage } from "@vueuse/core"
 import { storeToRefs } from "pinia"
-import { computed, onScopeDispose, ref, shallowRef, useTemplateRef } from "vue"
+import { computed, onScopeDispose, ref, shallowRef, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { RouterLink, useRouter } from "vue-router"
 import PaneHeader from "../components/chrome/PaneHeader.vue"
@@ -36,6 +36,13 @@ let disposed = false
 onScopeDispose(() => { disposed = true })
 const { sessionContext } = storeToRefs(useLayoutStore())
 const { newSessionTarget } = storeToRefs(fleet)
+watch(
+  () => [newSessionTarget.value?.machine.id, newSessionTarget.value?.machine.online] as const,
+  ([machineId, online]) => {
+    if (machineId && online) void agents.loadSessionDefaults()
+  },
+  { immediate: true },
+)
 const resourceTarget = useFileTarget(() => newSessionTarget.value?.machine.id)
 const draftKey = computed(() => {
   const target = newSessionTarget.value

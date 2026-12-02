@@ -139,9 +139,11 @@ function mcpSender(actor: AgentActor, sourceSuperAgent: boolean | undefined): Ag
 export async function createMcpSession(agents: MachineOperations["agents"], params: Record<string, unknown>, actor: AgentActor, sourceSuperAgent: boolean | undefined): Promise<unknown> {
   const { workspaceId, provider, context, title, prompt, baseBranch, yolo, configuration } = validateSessionCreate(params)
   const sender = mcpSender(actor, sourceSuperAgent)
+  // Always pass an explicit boolean so MCP child creation obeys resolveChildYolo
+  // and never silently inherits interactive new-session auto-approval defaults.
   const snapshot = await agents.handle("_deskfleet/session/create", {
     ...(workspaceId ? { workspaceId } : {}), operationId: randomUUID(), ...(title ? { title } : {}),
-    provider, context, ...(baseBranch ? { baseBranch } : {}), ...(yolo ? { yolo: true } : {}), ...configuration,
+    provider, context, ...(baseBranch ? { baseBranch } : {}), yolo: yolo === true, ...configuration,
   }, sender) as AgentSnapshot
   if (snapshot.session?.lifecycle && snapshot.session.lifecycle !== "ready") throw new Error(snapshot.session.error ?? "Session provisioning failed")
   if (snapshot.session?.error) throw new Error(snapshot.session.error)

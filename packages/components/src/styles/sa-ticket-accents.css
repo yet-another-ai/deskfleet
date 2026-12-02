@@ -19,7 +19,7 @@
   justify-content: center;
   height: 1rem;
   color: var(--sa-accent-text);
-  font-size: 1.375rem;
+  font-size: calc(1.375rem * var(--ui-text-scale, 1));
   font-weight: 800;
   line-height: 1;
   transform: translateY(-1.5px);

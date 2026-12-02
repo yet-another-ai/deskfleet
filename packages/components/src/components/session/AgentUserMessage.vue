@@ -39,7 +39,7 @@ onScopeDispose(() => { for (const anim of animations) anim.cancel() })
 <template>
   <div ref="root" class="group flex justify-end gap-3 pl-12">
     <div class="flex min-w-0 flex-col items-end gap-1.5">
-      <div data-user-message-meta :class="$slots.heading && 'flex-wrap justify-end'" class="flex items-center gap-1.5 text-xs text-ui-text-muted">
+      <div data-user-message-meta :class="$slots.heading && 'flex-wrap justify-end'" class="flex max-w-full items-center gap-1.5 text-xs text-ui-text-muted">
         <slot name="heading" />
         <template v-if="mcpSender"><span class="font-medium text-ui-text">{{ mcpSender }}</span><span aria-hidden="true">·</span></template>
         <template v-else-if="input.author.userId"><AgentActor :actor="input.author" class="font-medium text-ui-text" /><span aria-hidden="true">·</span></template>

@@ -41,8 +41,9 @@ export interface SuperFeedbackHandle {
   initial: SuperFeedbackSubscribeResult
   unsubscribe(): Promise<void>
 }
-export type SuperAgentApi = Omit<SuperAgentActions, "stop" | "archiveTicket" | "linkMessage" | "createTicket" | "followUpAuth" | "followUpSources" | "followUpUpdateSource" | "followUpRuns" | "feedbackSubscribe" | "feedbackUnsubscribe" | "feedbackProcess" | "summary" | "markRead"> & {
+export type SuperAgentApi = Omit<SuperAgentActions, "stop" | "archiveTicket" | "archiveFollowUpRun" | "linkMessage" | "createTicket" | "followUpAuth" | "followUpSources" | "followUpUpdateSource" | "followUpRuns" | "feedbackSubscribe" | "feedbackUnsubscribe" | "feedbackProcess" | "summary" | "markRead"> & {
   archiveTicket?: SuperAgentActions["archiveTicket"]
+  archiveFollowUpRun?: SuperAgentActions["archiveFollowUpRun"]
   linkMessage?: SuperAgentActions["linkMessage"]
   createTicket?: SuperAgentActions["createTicket"]
   stop?: SuperAgentActions["stop"]
@@ -74,7 +75,7 @@ export interface DeskfleetDesktopApi {
   siteAdministration?: SiteAdministrationApi
   onboarding?: OnboardingApi
   appearance?: AppearanceApi
-  /** Device-local text zoom hook exposed by mobile hosts that support interface text scaling. */
+  /** Device-local text scaling hook exposed by hosts that support interface text scaling (e.g. iOS and macOS desktop). */
   setInterfaceTextScale?: (percent: number) => void
   applications?: LocalApplicationsApi
   updates?: UpdateApi

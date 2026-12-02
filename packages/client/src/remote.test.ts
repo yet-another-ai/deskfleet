@@ -448,3 +448,37 @@ test("catalog activity distinguishes pending permissions and questions from runn
     { id: "3", working: true },
   ])
 })
+
+test("authoritative _deskfleet/session/list control RPC runs only when machine is online and roster is ready", async () => {
+  const f = fixture()
+  expect(f.remote.api.agent.history!.liveReady!()).toBe(false)
+  expect(f.remote.api.agent.control!("_deskfleet/session/list", {})).toBeUndefined()
+  const records = [{ id: "85", archiveState: "archived", lastEventSeq: "494" }]
+  vi.mocked(f.central.rpc).mockResolvedValueOnce(records)
+  f.remote.updateMachine({ ...f.machine, online: true }, true)
+  expect(f.remote.api.agent.history!.liveReady!()).toBe(true)
+  await expect(f.remote.api.agent.control!("_deskfleet/session/list", {})).resolves.toEqual(records)
+  expect(f.central.rpc).toHaveBeenCalledWith("team2", "central7", "_deskfleet/session/list", {})
+  f.emit({ type: "connection", connected: true })
+  expect(f.remote.api.agent.history!.liveReady!()).toBe(false)
+  expect(f.remote.api.agent.control!("_deskfleet/session/list", {})).toBeUndefined()
+  f.remote.updateMachine({ ...f.machine, online: false }, true)
+  expect(f.remote.api.agent.history!.liveReady!()).toBe(false)
+})
+
+test("background live catalog read waits for roster and uses automatic trigger while explicit live catalog retains user trigger", async () => {
+  const f = fixture()
+  const cached = { machineName: "Mac", workspaces: [], worktrees: [], sessions: [] }
+  ;(f.central as unknown as { catalog: ReturnType<typeof vi.fn> }).catalog = vi.fn().mockResolvedValue({ snapshot: cached })
+  await expect(f.remote.api.catalog.list({ live: true, background: true })).resolves.toEqual(cached)
+  expect(f.central.rpc).not.toHaveBeenCalled()
+
+  f.remote.updateMachine({ ...f.machine, online: true }, true)
+  const failure = () => centralRequestFailure(new TypeError("fetch failed"), { method: "POST", path: "/api/teams/team2/machines/central7/rpc", elapsedMs: 10 })
+  const bg = failure(), fg = failure()
+  vi.mocked(f.central.rpc).mockRejectedValueOnce(bg).mockRejectedValueOnce(fg)
+  await expect(f.remote.api.catalog.list({ live: true, background: true })).rejects.toBe(bg)
+  await expect(f.remote.api.catalog.list({ live: true })).rejects.toBe(fg)
+  expect(bg.diagnostics.trigger).toBe("background")
+  expect(fg.diagnostics.trigger).toBe("user")
+})

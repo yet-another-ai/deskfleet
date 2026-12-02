@@ -302,6 +302,7 @@ const MANAGEMENT: &[&str] = &[
     "terminalDial",
     "terminalHangup",
     "_deskfleet/session/create",
+    "_deskfleet/session/list",
     "_deskfleet/session/fork",
     "_deskfleet/session/archive",
     "_deskfleet/session/restore",

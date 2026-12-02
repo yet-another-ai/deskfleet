@@ -93,13 +93,13 @@ async function reset(): Promise<void> {
       <div
         data-theme-shade-bar
         aria-hidden="true"
-        class="flex h-6 overflow-hidden rounded-md text-center font-mono text-[10px] leading-6"
+        class="flex min-h-6 overflow-hidden rounded-md text-center font-mono text-[10px] leading-tight"
       >
         <span
           v-for="shade in symbolicShadeValues"
           :key="shade"
           :data-theme-shade="shade"
-          class="min-w-0 flex-1 select-none"
+          class="flex min-h-6 min-w-0 flex-1 select-none items-center justify-center py-1"
           :class="shade >= 600 ? 'text-white' : 'text-[#1b1f2b]'"
           :style="{ backgroundColor: chromaticShadeHex(shade, appearance.themeHue) }"
         >{{ shade }}</span>

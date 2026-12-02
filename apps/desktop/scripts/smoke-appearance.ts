@@ -63,6 +63,12 @@ try {
   assert.deepEqual(saved, changed.settings)
   const restored = await launch("restore")
   assert.deepEqual(restored.settings, changed.settings)
+  if (process.platform === "darwin") {
+    assert.equal(restored.settings.interfaceTextScale, 150)
+    assert.equal(restored.textScaleProperty, "1.5")
+    assert.equal(restored.bodyFontSize, "21px")
+    assert.equal(restored.rootFontSize, "16px")
+  }
   const results = { changed, restored }
   await writeFile(join(outputDirectory, "results.json"), JSON.stringify(results, null, 2) + "\n")
   console.log("Production Electron Appearance: corrupt profile recovery, theme thumbnails, language, native theme, CSS fonts, live xterm font/ligature/color preview, terminal presets and custom colors, padding, restart persistence, and minimum window layout passed", results)

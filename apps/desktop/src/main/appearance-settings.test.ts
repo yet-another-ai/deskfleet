@@ -55,6 +55,18 @@ test("existing desktop preferences keep their selected fonts and theme with liga
   const saved = { language: "zh-cmn-Hans-CN", theme: "dark", interfaceFont: "Arial, sans-serif", terminalFont: '"Cascadia Code", monospace' }
   writeFileSync(path, JSON.stringify(saved))
   expect(controller.get()).toEqual({ ...DEFAULT_APPEARANCE_SETTINGS, ...saved })
+  expect(controller.get().interfaceTextScale).toBeUndefined()
+})
+
+test("interfaceTextScale defaults unset and persists scaled values across restarts", () => {
+  const { path, controller } = fixture()
+  expect(controller.get().interfaceTextScale).toBeUndefined()
+  const smaller = controller.set({ ...controller.get(), interfaceTextScale: 85 })
+  expect(smaller.interfaceTextScale).toBe(85)
+  expect(new AppearanceSettingsController(path).get().interfaceTextScale).toBe(85)
+  const larger = controller.set({ ...controller.get(), interfaceTextScale: 150 })
+  expect(larger.interfaceTextScale).toBe(150)
+  expect(new AppearanceSettingsController(path).get().interfaceTextScale).toBe(150)
 })
 
 test.each([

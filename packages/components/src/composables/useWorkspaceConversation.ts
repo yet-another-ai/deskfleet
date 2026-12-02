@@ -720,6 +720,11 @@ export function useWorkspaceConversation(
       if (!archive || !snapshot.value?.supportsTicketArchive) throw new Error(t("superAgent.archiveUnavailable"))
       await change(() => archive({ workspaceId, ticketId, sessionId, archived, operationId }), "dialog")
     },
+    archiveFollowUpRun: async (runRecordId: string, archived: boolean) => {
+      const archive = api.archiveFollowUpRun
+      if (!archive || !snapshot.value?.supportsFollowUpRunArchive) throw new Error(t("superAgent.archiveUnavailable"))
+      await change(() => archive({ workspaceId, runRecordId, archived }), "dialog")
+    },
     snapshot, draft, attachments, mentions, missingAttachments, discardMissing, error, sending, saving, send, refresh, commandMenu: commands.menu, canSendPlain, canRefresh: computed(() => !!readingError.value && !actionError.value),
     retry: (message: SuperMessage) => canRoute(message.text, !!message.attachments?.length, !message.command && !missingWorker(message)) && change(() => {
       lastSentId = message.id

@@ -35,14 +35,14 @@ function open(event: MouseEvent, navigate: (event?: MouseEvent) => unknown): voi
   >
     <div
       class="group flex items-center rounded-lg ui-motion"
-      :class="[compact ? 'h-7 w-7 justify-center' : 'h-8', selected && isActive ? 'ui-nav-active hover:bg-ui-accent/20' : 'text-ui-text hover:bg-ui-hover']"
+      :class="[compact ? 'h-7 w-7 justify-center' : 'min-h-8', selected && isActive ? 'ui-nav-active hover:bg-ui-accent/20' : 'text-ui-text hover:bg-ui-hover']"
     >
       <a
         v-bind="dragSource"
         :href="href"
         :title="compact ? label : undefined"
-        class="flex h-full min-w-0 flex-1 items-center gap-2.5 text-[13px] text-current no-underline active:scale-[0.985]"
-        :class="compact ? 'justify-center px-0' : [indent[depth], $slots.actions ? 'pr-2.5 group-hover:pr-1 can-hover:group-has-[:focus-visible]:pr-1' : 'pr-2.5']"
+        class="flex min-h-full min-w-0 flex-1 items-center gap-2.5 text-[13px] text-current no-underline active:scale-[0.985]"
+        :class="compact ? 'justify-center px-0' : ['py-1', indent[depth], $slots.actions ? 'pr-2.5 group-hover:pr-1 can-hover:group-has-[:focus-visible]:pr-1' : 'pr-2.5']"
         :aria-current="selected && isExactActive ? 'page' : undefined"
         @click="open($event, navigate)"
       >

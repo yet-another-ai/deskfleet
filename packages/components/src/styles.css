@@ -82,7 +82,7 @@ body {
   background: var(--ui-color-canvas);
   color: var(--ui-color-text);
   font-family: var(--ui-font-interface);
-  font-size: 14px;
+  font-size: calc(14px * var(--ui-text-scale, 1));
   -webkit-font-smoothing: antialiased;
   /* Application chrome is not selectable text; inputs and content opt back in. */
   user-select: none;
@@ -549,7 +549,7 @@ textarea {
 .ui-markdown pre code {
   padding: 0;
   background: none;
-  font-size: 0.8125rem;
+  font-size: calc(0.8125rem * var(--ui-text-scale, 1));
 }
 .ui-markdown blockquote {
   padding-left: 0.875em;
@@ -603,7 +603,7 @@ textarea {
   overflow: hidden;
   color: var(--ui-color-text-muted);
   font-family: var(--ui-font-mono);
-  font-size: 0.75rem;
+  font-size: calc(0.75rem * var(--ui-text-scale, 1));
   line-height: 1.2;
   text-overflow: ellipsis;
   white-space: nowrap;

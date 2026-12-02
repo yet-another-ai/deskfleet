@@ -31,6 +31,18 @@ const colorNames = [
   "desktop",
 ] as const
 
+const SCALABLE_FONT_SIZE = /^(?:\d+(?:\.\d+)?(?:px|rem)|var\(--text-[\w-]+-fontSize\))$/
+const TEXT_LINE_HEIGHT_VAR = /^var\(--un-leading,\s*(var\(--text-[\w-]+-lineHeight\))\)$/
+const SPACING_LINE_HEIGHT = /^calc\(var\(--spacing\)\s*\*\s*\d+(?:\.\d+)?\)$/
+const SCALABLE_LINE_HEIGHT = /^\d+(?:\.\d+)?(?:px|rem)$/
+
+function scaleCssExpression(value: string): string {
+  if (SPACING_LINE_HEIGHT.test(value)) {
+    return value.replace(/\)$/, " * var(--ui-text-scale, 1))")
+  }
+  return `calc(${value} * var(--ui-text-scale, 1))`
+}
+
 // Buttons share a shape; each variant sets its colors. Utilities on the element still override the shortcut.
 // Pressing a button settles it slightly; inert buttons stay still.
 const interactive = "[&:not(:disabled,[aria-disabled=true])]"
@@ -56,6 +68,27 @@ export default defineConfig({
     util => {
       if (util.selector && /(?<!\\):hover\b/.test(util.selector) && !util.parent?.includes("hover:")) {
         util.parent = util.parent ? `${util.parent} $$ @media (hover: hover)` : "@media (hover: hover)"
+      }
+    },
+    // Scale interface typography with `--ui-text-scale` (default 1) without scaling
+    // layout chrome or rem-based spacing. Relative `em`/`%` sizes and unitless
+    // `line-height` values already inherit scaling from their computed font size.
+    util => {
+      for (const entry of util.entries) {
+        const [prop, raw] = entry
+        if (typeof raw !== "string" || raw.includes("--ui-text-scale")) continue
+        if (prop === "font-size" && SCALABLE_FONT_SIZE.test(raw)) {
+          entry[1] = scaleCssExpression(raw)
+        } else if (prop === "line-height") {
+          const textLeading = raw.match(TEXT_LINE_HEIGHT_VAR)
+          if (textLeading) {
+            entry[1] = `var(--un-leading, calc(${textLeading[1]} * var(--ui-text-scale, 1)))`
+          } else if (SPACING_LINE_HEIGHT.test(raw) || SCALABLE_LINE_HEIGHT.test(raw)) {
+            entry[1] = scaleCssExpression(raw)
+          }
+        } else if (prop === "--un-leading" && (SPACING_LINE_HEIGHT.test(raw) || SCALABLE_LINE_HEIGHT.test(raw))) {
+          entry[1] = scaleCssExpression(raw)
+        }
       }
     },
   ],
@@ -88,7 +121,7 @@ export default defineConfig({
     "ui-button-danger": `${button} border-ui-danger/30 bg-ui-danger/8 text-ui-danger ${interactive}:hover:border-ui-danger/45 ${interactive}:hover:bg-ui-danger/14 ${interactive}:active:bg-ui-danger/20 disabled:op-50`,
     "ui-button-ghost": `${button} border-transparent bg-transparent text-ui-text-muted ${interactive}:hover:bg-ui-hover ${interactive}:hover:text-ui-text ${interactive}:active:bg-ui-active disabled:op-40`,
     "ui-text-button":
-      `${button} h-7 border-transparent bg-transparent px-2 text-ui-text-muted ${interactive}:hover:bg-ui-hover ${interactive}:hover:text-ui-text ${interactive}:active:bg-ui-active disabled:op-40`,
+      `${button} min-h-7 py-0.5 border-transparent bg-transparent px-2 text-ui-text-muted ${interactive}:hover:bg-ui-hover ${interactive}:hover:text-ui-text ${interactive}:active:bg-ui-active disabled:op-40`,
     "ui-input":
       "w-full min-w-0 rounded-lg border border-ui-border-strong bg-ui-control px-2.5 py-1.5 leading-5 text-ui-text select-text ui-motion duration-[var(--ui-duration-base)] focus-visible:border-ui-accent focus-visible:outline-none disabled:cursor-default disabled:op-50",
     "ui-switch":
@@ -128,7 +161,7 @@ export default defineConfig({
     "ui-meter-fill": "h-full rounded-full",
 
     // Navigation
-    "ui-nav-item": "flex h-8 items-center gap-2.5 rounded-lg [&:not(.ui-nav-active)]:text-ui-text ui-motion active:scale-[0.985] [&:not(.ui-nav-active):hover]:bg-ui-hover",
+    "ui-nav-item": "flex min-h-8 items-center gap-2.5 rounded-lg py-1 [&:not(.ui-nav-active)]:text-ui-text ui-motion active:scale-[0.985] [&:not(.ui-nav-active):hover]:bg-ui-hover",
     "ui-nav-active": "bg-ui-accent/12 text-ui-accent hover:bg-ui-accent/20",
     // Underlined tabs; styles.css draws the underline, which grows in under `ui-tab-active`.
     "ui-tab": "relative flex shrink-0 cursor-pointer items-center whitespace-nowrap text-ui-text-muted ui-motion hover:text-ui-text",

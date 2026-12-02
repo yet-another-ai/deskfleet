@@ -2,8 +2,8 @@
 
 use deskfleet_model::{DirectoryBinding, DirectoryBindings, WorkspaceSession, Worktree};
 use deskfleet_store::{
-    CatalogWorkspace as StoredWorkspace, FollowUpActionWrite, FollowUpRunQuery, FollowUpRunWrite,
-    FollowUpSourceWrite, LocalCatalog, LocalSnapshot,
+    CatalogWorkspace as StoredWorkspace, FollowUpActionWrite, FollowUpRunArchiveWrite,
+    FollowUpRunQuery, FollowUpRunWrite, FollowUpSourceWrite, LocalCatalog, LocalSnapshot,
 };
 use napi::Result;
 use napi_derive::napi;
@@ -386,6 +386,42 @@ impl NativeCatalog {
             updated_at: saved.updated_at,
             record_json: saved.record_json,
         })
+    }
+
+    #[napi]
+    #[allow(clippy::too_many_arguments)]
+    pub async fn set_super_agent_follow_up_run_archive(
+        &self,
+        user_id: String,
+        workspace_id: String,
+        id: String,
+        archived: bool,
+        archived_at: Option<String>,
+        updated_at: String,
+    ) -> Result<Option<SuperAgentFollowUpRunRecord>> {
+        Ok(self
+            .catalog
+            .set_super_agent_follow_up_run_archive(FollowUpRunArchiveWrite {
+                id,
+                user_id,
+                workspace_id,
+                archived,
+                archived_at,
+                updated_at,
+            })
+            .await
+            .map_err(native_error)?
+            .map(|saved| SuperAgentFollowUpRunRecord {
+                id: saved.id,
+                user_id: saved.user_id,
+                workspace_id: saved.workspace_id,
+                source_kind: saved.source_kind,
+                source_id: saved.source_id,
+                run_key: saved.run_key,
+                created_at: saved.created_at,
+                updated_at: saved.updated_at,
+                record_json: saved.record_json,
+            }))
     }
 
     #[napi]

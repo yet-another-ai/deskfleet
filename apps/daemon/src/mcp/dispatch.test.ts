@@ -137,11 +137,11 @@ test("machine-scoped MCP sees and delegates into Workspaces while isolating othe
   await assert.rejects(dispatchMcp(operations, "_deskfleet/session/create", { workspaceId: "999", provider: "codex" }, actor, machineScope), /Unknown Workspace: 999/)
   await dispatchMcp(operations, "_deskfleet/session/create", { workspaceId: "20", provider: "codex", context: "worktree", title: "Scoped child" }, actor, machineScope)
   assert.deepEqual({ ...(calls[5] as [string, Record<string, unknown>])[1], operationId: "op" }, {
-    workspaceId: "20", operationId: "op", title: "Scoped child", provider: "codex", context: "worktree",
+    workspaceId: "20", operationId: "op", title: "Scoped child", provider: "codex", context: "worktree", yolo: false,
   })
   await dispatchMcp(operations, "_deskfleet/session/create", { provider: "codex", title: "Home helper" }, actor, machineScope)
   assert.deepEqual({ ...(calls[6] as [string, Record<string, unknown>])[1], operationId: "op" }, {
-    operationId: "op", title: "Home helper", provider: "codex", context: "directory",
+    operationId: "op", title: "Home helper", provider: "codex", context: "directory", yolo: false,
   })
   await assert.rejects(dispatchMcp(operations, "scheduleCreate", { schedule: { title: "Task" } }, actor, machineScope), /Workspace/)
 })
@@ -169,7 +169,7 @@ test("MCP rejects resource IDs and updates outside its issuing Workspace", async
   await dispatchMcp(operations, "_deskfleet/session/create", { provider: "codex", context: "worktree", title: "Child", prompt: "Start work", configuration: { model: "gpt-5" } }, actor, scope)
   assert.equal((calls[2] as unknown[])[0], "_deskfleet/session/create")
   assert.deepEqual({ ...(calls[2] as [string, Record<string, unknown>])[1], operationId: "op" }, {
-    workspaceId: "10", operationId: "op", title: "Child", provider: "codex", context: "worktree", model: "gpt-5",
+    workspaceId: "10", operationId: "op", title: "Child", provider: "codex", context: "worktree", yolo: false, model: "gpt-5",
   })
   assert.equal((calls[3] as unknown[])[0], "_deskfleet/input/submit")
   assert.deepEqual({ ...(calls[3] as [string, Record<string, unknown>])[1], operationId: "op" }, {
@@ -320,7 +320,7 @@ test("MCP session creation inherits YOLO from YOLO parents, allows opt-down, and
     /Only a YOLO Session/,
   )
   await dispatchMcp(operations, "_deskfleet/session/create", { provider: "codex", yolo: false }, actor, scope)
-  assert.equal("yolo" in (calls.at(-1) as [string, Record<string, unknown>])[1], false)
+  assert.equal((calls.at(-1) as [string, Record<string, unknown>])[1].yolo, false)
   await dispatchMcp(operations, "remoteMcp/sessionCreate", { machineId: "target", provider: "codex" }, actor, scope, remote)
   assert.deepEqual(remoteRequests.at(-1), {
     userId: "creator", deviceId: "login", sessionId: "1", operation: "sessionCreate", machineId: "target",
@@ -338,7 +338,7 @@ test("MCP session creation inherits YOLO from YOLO parents, allows opt-down, and
 
   // YOLO parent can explicitly opt down with yolo: false locally and remotely.
   await dispatchMcp(operations, "_deskfleet/session/create", { provider: "codex", yolo: false }, actor, yoloScope)
-  assert.equal("yolo" in (calls.at(-1) as [string, Record<string, unknown>])[1], false)
+  assert.equal((calls.at(-1) as [string, Record<string, unknown>])[1].yolo, false)
   await dispatchMcp(operations, "remoteMcp/sessionCreate", { machineId: "target", provider: "codex", yolo: false }, actor, yoloScope, remote)
   assert.deepEqual(remoteRequests.at(-1), {
     userId: "creator", deviceId: "login", sessionId: "95", operation: "sessionCreate", machineId: "target",
@@ -424,7 +424,7 @@ test("MCP session create and send support configurable Agent provider, model, an
     configuration: { model: "gpt-5", reasoningEffort: "high", mode: "plan", configValues: { fast_mode: true } },
   }, actor, scope)
   assert.deepEqual({ ...(calls[0] as [string, Record<string, unknown>])[1], operationId: "op" }, {
-    workspaceId: "10", operationId: "op", provider: "codex", context: "directory",
+    workspaceId: "10", operationId: "op", provider: "codex", context: "directory", yolo: false,
     model: "gpt-5", reasoningEffort: "high", mode: "plan", configValues: { fast_mode: true },
   })
 

@@ -216,6 +216,9 @@ export function useAgentConfiguration(target: () => { workspaceId?: string; sess
     // pending replies immediately; the first catalog does not replace a probe.
     if (current[0] === previous[0] && previous[1] !== undefined && current[1] !== previous[1] && !target().sessionId) invalidate()
   }, { flush: "sync" })
+  watch(() => agents.sessionDefaults, (current, previous) => {
+    if (!target().sessionId && current && current !== previous) invalidate()
+  })
   onScopeDispose(() => { ++requestId; retire() })
 
   const modelValue = computed(() => requestedModel.value ?? configuration.value?.models?.currentValue)

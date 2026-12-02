@@ -63,11 +63,11 @@
     "switchToCloud": "Switch to Cloud",
     "openInSession": "Open Session",
     "mode": {
-      "heading": "Project conversations",
-      "label": "Enable Super Agent",
-      "description": "On this device, talk to a project and let its agent choose or start a Worker. When authorized on an execution machine, Super Agent also follows up on your scheduled tasks and ordinary project sessions. You can switch back to the classic session list anytime.",
+      "heading": "Owner Agent",
+      "label": "Use Owner Agent in projects",
+      "description": "On this device, talk to a project and let Owner Agent choose or start a Worker. When authorized on an execution machine, Owner Agent also follows up on your scheduled tasks and ordinary project sessions. You can switch back to the classic session list anytime.",
       "displayName": "Display name",
-      "displayNameDescription": "Customize the name shown for Super Agent in conversations on this device. Leave blank to use “Super Agent”.",
+      "displayNameDescription": "Customize the name shown for Owner Agent in conversations on this device. Leave blank to use “Owner Agent”.",
       "history": "Organize unassigned sessions into projects",
       "historyHint": "Sessions with a project appear automatically. Keep other sessions where they are or organize them by working directory.",
       "organize": "Find unassigned sessions",
@@ -83,26 +83,26 @@
       "description": "Follows your scheduled tasks and ordinary project sessions on {machine} even when this window is closed.",
       "enable": "Enable background follow-up",
       "enableForMachine": "Enable background follow-up on {machine}",
-      "consentPrompt": "Super Agent is active on this device. Enable \"Automatically follow sessions & scheduled tasks\" on {machine} to automatically follow your ordinary sessions and scheduled tasks by project directory without selecting them one by one.",
+      "consentPrompt": "Owner Agent is active on this device. Enable \"Automatically follow sessions & scheduled tasks\" on {machine} to automatically follow your ordinary sessions and scheduled tasks by project directory without selecting them one by one.",
       "authorized": "Active on {machine} ({count} authorized device) | Active on {machine} ({count} authorized devices)",
       "stopped": "Background follow-up stopped on {machine}. Native schedules continue running on time.",
       "pendingRevocation": "Classic view is active on this device. Waiting for {machine} to confirm stopping background follow-up.",
       "otherDevicesActive": "This device returned to classic view. Background follow-up continues on {machine} because {count} other device remains authorized. | This device returned to classic view. Background follow-up continues on {machine} because {count} other devices remain authorized.",
       "stopAll": "Stop all my proactive follow-up on {machine}",
-      "stopAllHint": "Stops new SA analysis, automatic follow-ups, and SA alerts on this machine. Your scheduled tasks still run on time.",
+      "stopAllHint": "Stops new Owner Agent analysis, automatic follow-ups, and Owner Agent alerts on this machine. Your scheduled tasks still run on time.",
       "hostUpdateRequired": "Update DeskFleet on {machine} to enable proactive follow-up and chat scheduling.",
       "openSchedules": "Open Schedules",
-      "openProjectChat": "Open in Super Agent",
-      "followUpLabel": "Follow up with this project’s Super Agent",
-      "followUpHint": "Super Agent tracks every run in this project and brings results or decisions back to the main conversation.",
+      "openProjectChat": "Open in Owner Agent",
+      "followUpLabel": "Follow up with this project’s Owner Agent",
+      "followUpHint": "Owner Agent tracks every run in this project and brings results or decisions back to the main conversation.",
       "reportPreference": "Reporting preference",
       "everyRun": "Report every run (including no changes)",
       "exceptionsOnly": "Only report anomalies, failures, or decisions",
       "teamVisibilityHint": "Schedule name and instructions follow the team schedule visibility scope. Private chat and evidence are never copied into the schedule.",
       "connectExisting": "Connect existing schedule",
-      "connectExistingHint": "The schedule was already created, but connecting SA follow-up failed. Connect the existing schedule instead of creating a duplicate.",
-      "stopFollowUp": "Stop SA follow-up",
-      "resumeFollowUp": "Enable SA follow-up",
+      "connectExistingHint": "The schedule was already created, but connecting Owner Agent follow-up failed. Connect the existing schedule instead of creating a duplicate.",
+      "stopFollowUp": "Stop Owner Agent follow-up",
+      "resumeFollowUp": "Enable Owner Agent follow-up",
       "viewInSessionOnly": "Only view in execution session",
       "adoptSchedule": "Start following from next run",
       "adoptSession": "Follow from now",
@@ -113,20 +113,24 @@
       "takeoverAllActive": "Active on {machine}: following your ordinary sessions and scheduled tasks by project directory. Turning off stops proactive follow-up without closing sessions or cancelling schedules.",
       "takeoverAllAuthFailed": "Background authorization did not succeed, so session takeover was not enabled. Please try again.",
       "takeoverAllStopped": "Stopped proactive follow-up across all projects on {machine}. Existing sessions and scheduled tasks continue running.",
-      "adoptAllSchedulesHint": "One choice covers all your existing scheduled tasks on {machine} plus future schedules created from either the Schedules form or Super Agent, preserving existing reporting preferences (ordinary sessions stay separate).",
+      "adoptAllSchedulesHint": "One choice covers all your existing scheduled tasks on {machine} plus future schedules created from either the Schedules form or Owner Agent, preserving existing reporting preferences (ordinary sessions stay separate).",
       "adoptAllSchedulesActive": "Managing all your scheduled tasks on {machine} ({count} active; future schedules attach automatically).",
       "adoptAllSchedulesAwaitingAuth": "Takeover of all scheduled tasks is saved ({count} awaiting authorization). Enable background follow-up on {machine} above to attach automatically.",
       "stopAllSchedulesFollowUp": "Stop schedule follow-up",
       "awaitingAuthorization": "Waiting for background authorization",
       "pendingAuthPrompt": "{count} scheduled task is created and waiting for background follow-up authorization on {machine}. Enable \"Automatically follow sessions & scheduled tasks\" to attach automatically and cover your ordinary sessions and scheduled tasks without recreating or selecting one by one. | {count} scheduled tasks are created and waiting for background follow-up authorization on {machine}. Enable \"Automatically follow sessions & scheduled tasks\" to attach automatically and cover your ordinary sessions and scheduled tasks without recreating or selecting one by one.",
-      "followed": "SA follow-up active",
-      "followUpStopped": "SA follow-up stopped (schedule still runs)",
+      "followed": "Owner Agent follow-up active",
+      "followUpStopped": "Owner Agent follow-up stopped (schedule still runs)",
       "ownershipPaused": "Paused: edited by another team member",
-      "reconfirmOwnership": "Re-confirm SA follow-up",
+      "reconfirmOwnership": "Re-confirm Owner Agent follow-up",
       "history": "Run records",
       "runsHeading": "Run records ({count})",
       "linkedRuns": "Linked runs",
       "locateRunMessage": "Locate summary message for {name}",
+      "archiveRun": "Archive run record",
+      "restoreRun": "Restore run record",
+      "archiveRunQuestion": "Archive this run record? Only this run moves to Archived; its history, other runs, and the scheduled task settings stay unchanged.",
+      "restoreRunQuestion": "Restore this run record to the run records list?",
       "runStatus": {
         "claimed": "Queued",
         "running": "Running",
@@ -174,12 +178,12 @@
       "reconnect": "Reconnect {machine} to open its workspace.",
       "machines": "Machines",
       "unassigned": "Sessions without a project",
-      "unsupported": "Super Agent is unavailable on {machine}",
-      "upgrade": "Update DeskFleet on {machine} to a version with Workspace Agent support. You can still expand a project to open its existing sessions.",
+      "unsupported": "Owner Agent is unavailable on {machine}",
+      "upgrade": "Update DeskFleet on {machine} to a version with Owner Agent support. You can still expand a project to open its existing sessions.",
       "missing": "This machine is unavailable in the current team."
     },
     "setup": {
-      "description": "Connect this computer to start chatting here. Your Super Agent will decide which ticket to continue or when to open a new one.",
+      "description": "Connect this computer to start chatting here. Your Owner Agent will decide which ticket to continue or when to open a new one.",
       "connect": "Connect this computer",
       "nameDescription": "Your default workspace will open after you connect.",
       "nameHint": "You can change how this computer appears in your team’s machine list.",
@@ -209,6 +213,13 @@
     "restoreTicket": "Restore ticket",
     "archivedTickets": "Archived ({count})",
     "archivingTicket": "Archiving…",
+    "archivedFold": {
+      "badge": "Archived",
+      "messageCount": "{count} message | {count} messages",
+      "expand": "Expand",
+      "collapse": "Collapse",
+      "untitled": "Untitled ticket"
+    },
     "archiveUnbound": "Archive this ticket? Its conversation history will be kept. Restore it to continue working on it.",
     "restoreUnbound": "Restore this ticket to the active list? Work starts when you send another message.",
     "archiveUnavailable": "Reconnect to the workspace and try again.",
@@ -222,7 +233,7 @@
       "blocked": "Blocked"
     },
     "progress": {
-      "waitingForCoordinator": "Waiting for the Super Agent…",
+      "waitingForCoordinator": "Waiting for Owner Agent…",
       "matchingTicket": "Finding the right ticket…",
       "processing": "Processing your message…",
       "readingContext": "Reading related material…",
@@ -281,7 +292,7 @@
     },
     "role": {
       "user": "You",
-      "assistant": "Super Agent",
+      "assistant": "Owner Agent",
       "worker": "Worker"
     },
     "empty": "Message {name}",
@@ -455,6 +466,11 @@
     "open": "Open",
     "merged": "Merged",
     "closed": "Closed"
+  },
+  "labsSettings": {
+    "title": "Labs",
+    "description": "Try experimental workflows and manage their dedicated settings.",
+    "unavailable": "Experimental features in Labs are not available on this device."
   },
   "aboutSettings": {
     "title": "About",
@@ -2800,5 +2816,43 @@
     "accountRecovery": "If your login keychain is locked, unlock it and try again. You can also open the sign-in page. Your saved sign-in file is kept until you sign in again.",
     "openSignIn": "Open sign-in page",
     "failed": "DeskFleet couldn’t finish starting."
+  },
+  "sessionDefaults": {
+    "title": "New session defaults",
+    "description": "Configure default coordinator model, execution model, permission mode, and tool approval for newly created sessions. Explicit choices at creation time always take precedence, and existing sessions stay unchanged.",
+    "unconfigured": "Unconfigured (follow default)",
+    "loading": "Loading new session defaults…",
+    "save": "Save defaults",
+    "saving": "Saving…",
+    "saved": "New session defaults saved.",
+    "clearAll": "Clear all",
+    "staleWarningTitle": "Some saved defaults are no longer valid and fell back safely",
+    "coordinator": {
+      "title": "Default coordinator model",
+      "description": "Default Agent, model, and reasoning effort for project Owner Agent routing from currently supported capabilities.",
+      "providerLabel": "Default coordinator Agent",
+      "modelLabel": "Default coordinator model",
+      "effortLabel": "Default coordinator reasoning effort"
+    },
+    "executor": {
+      "title": "Default execution model",
+      "description": "Default Agent, model, and reasoning effort for new sessions and Workers, configured independently from the coordinator.",
+      "providerLabel": "Default execution Agent",
+      "modelLabel": "Default execution model",
+      "effortLabel": "Default execution reasoning effort"
+    },
+    "permissionMode": {
+      "title": "Default permission mode",
+      "description": "Default native Agent permission mode applied to new sessions. Stale configurations fall back safely without elevating privileges.",
+      "providerLabel": "Agent for default permission mode",
+      "modeLabel": "Default permission mode",
+      "noneSupported": "The selected Agent does not offer selectable permission modes."
+    },
+    "toolApproval": {
+      "title": "Default tool approval",
+      "description": "Choose whether new sessions ask before approving tools or approve automatically. Existing policies and mandatory confirmations still apply, and invalid configs fall back to asking."
+    },
+    "confirmAutoApproveTitle": "Enable automatic tool approval by default for new sessions?",
+    "confirmAutoApproveDescription": "Newly created sessions on this machine will automatically approve tool permission requests by default. Existing sessions will not change, and stale configurations or restricted policies will fall back to manual confirmation."
   }
 }

@@ -72,7 +72,7 @@ function onTabKeydown(event: KeyboardEvent, index: number): void {
           :aria-selected="activePanel === section.id"
           :tabindex="activePanel === section.id ? 0 : -1"
           :data-sidebar-tab="section.id"
-          class="section-link ui-nav-item h-9 min-w-9 justify-center rounded-full px-2.5 text-[13px]"
+          class="section-link ui-nav-item min-h-9 min-w-9 justify-center rounded-full px-2.5 text-[13px]"
           :class="activePanel === section.id && 'ui-nav-active'"
           @click="selectPanel(section.id)"
           @keydown="onTabKeydown($event, index)"

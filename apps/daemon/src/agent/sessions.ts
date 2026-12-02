@@ -4,6 +4,8 @@ import { isSnapshotReference } from "@deskfleet/protocol/agent-command-results"
 import { validateAgentConfigurationSelection, type AgentConfiguration, type AgentConfigurationSelection } from "@deskfleet/protocol/agent-configuration"
 import type { AgentLiveUpdate } from "@deskfleet/protocol/agent-live"
 import { validateProviderId } from "@deskfleet/protocol/provider"
+import { emptySessionDefaultsSnapshot, parseCoordinatorOptionsParams } from "@deskfleet/protocol/session-defaults"
+import type { SuperCoordinatorOptions } from "@deskfleet/protocol/super-agent"
 import type { WorktreePreferences } from "@deskfleet/protocol/worktree-preferences"
 import type { AgentProvider } from "../acp/connection.ts"
 import { defaultAgentProvider as codexProvider } from "../acp/registry.ts"
@@ -22,9 +24,23 @@ import { SessionProvisioning } from "./provisioning.ts"
 import { SessionAdmissions, unavailableAgentQuotas, type AgentQuotaAuthority } from "./quotas.ts"
 import { recoverInterruptedSessions } from "./recovery.ts"
 import { AgentRuntime, type ResolveAgentProvider } from "./runtime.ts"
+import {
+  evaluateSessionDefaultsSnapshot,
+  resolveCreationDefaults,
+  updateSessionDefaults,
+  type SessionDefaultsCapabilityDeps,
+  type SessionDefaultsProviderInfo,
+  type SessionDefaultsStore,
+} from "./session-defaults.ts"
 import { markSessionRead, markSessionUnread, rememberSessionViewer, renameSession } from "./session-metadata.ts"
 import { SessionTransitions } from "./session-transitions.ts"
 import { AgentJournal, errorMessage, requireActiveSession, timestamp, type AgentPersistence } from "./store.ts"
+
+export interface AgentSessionDefaultsHost {
+  store: SessionDefaultsStore
+  coordinatorOptions?: (providerId: string, model?: string) => Promise<SuperCoordinatorOptions>
+  authorize?: (actor: AgentActor) => Promise<AgentActor>
+}
 
 function withAdhdSkill<T extends AgentConfiguration | null>(configuration: T): T {
   if (!configuration) return configuration
@@ -49,6 +65,8 @@ export class AgentSessions {
   readonly journal: AgentJournal
   readonly #catalog: DaemonCatalog
   readonly #resolveProvider: ResolveAgentProvider
+  readonly #providersMeta: () => SessionDefaultsProviderInfo[]
+  readonly #sessionDefaults?: AgentSessionDefaultsHost
   readonly #mcp?: AgentMcp
   readonly #terminals?: TerminalSessions
   readonly #quotas: AgentQuotaAuthority
@@ -69,19 +87,23 @@ export class AgentSessions {
   readonly #isClosed = () => this.#closed
   #closed = false
 
-  constructor(catalog: DaemonCatalog, native: AgentPersistence, provider: AgentProvider = codexProvider, providers?: AgentProviders, mcp?: AgentMcp, terminals?: TerminalSessions, quotas: AgentQuotaAuthority = unavailableAgentQuotas) {
+  constructor(catalog: DaemonCatalog, native: AgentPersistence, provider: AgentProvider = codexProvider, providers?: AgentProviders, mcp?: AgentMcp, terminals?: TerminalSessions, quotas: AgentQuotaAuthority = unavailableAgentQuotas, sessionDefaults?: AgentSessionDefaultsHost) {
     this.#catalog = catalog
     this.journal = new AgentJournal(native)
     this.#references = new ComposerReferences(catalog, this.journal)
     this.#mcp = mcp
     this.#terminals = terminals
     this.#quotas = quotas
+    this.#sessionDefaults = sessionDefaults
     this.#admissions = new SessionAdmissions(this.journal, quotas)
     this.#resolveProvider = providers ? id => providers.resolve(id) : id => {
       if (id !== "codex") throw new Error("Agent provider is unavailable")
       return { provider, config: { name: "Codex" } }
     }
-    const configuredProviderIds = providers ? () => providers.metadata().providers.map(provider => provider.id) : () => ["codex"]
+    this.#providersMeta = providers
+      ? () => providers.metadata().providers.map(({ id, name, template }) => ({ id, name, template }))
+      : () => [{ id: "codex", name: "Codex", template: "codex" }]
+    const configuredProviderIds = () => this.#providersMeta().map(entry => entry.id)
     this.#discovery = new AgentDiscovery(catalog, this.#resolveProvider, configuredProviderIds, this.#closing.signal)
     this.#unsubscribeProviders = providers?.onChanged(() => this.#discovery.providersChanged())
     const host = {
@@ -91,6 +113,21 @@ export class AgentSessions {
       presence: this.#presence,
       terminals,
       resolveProvider: this.#resolveProvider,
+      resolveCreationDefaults: sessionDefaults
+        ? (command: AgentCommand, targetProvider: string) => resolveCreationDefaults(
+            sessionDefaults.store.get(command.actor),
+            {
+              provider: targetProvider,
+              model: command.params.model as string | undefined,
+              reasoningEffort: command.params.reasoningEffort as string | undefined,
+              mode: command.params.mode as string | undefined,
+              yolo: command.params.yolo as boolean | undefined,
+              ...(command.params.readOnly === true ? { readOnly: true } : {}),
+            },
+            this.#defaultsCapabilityDeps(),
+            command.actor,
+          )
+        : undefined,
       closed: this.#isClosed,
       runtime: (sessionId: string) => this.#runtime(sessionId),
       existingRuntime: (sessionId: string) => this.#runtimes.get(sessionId),
@@ -99,6 +136,15 @@ export class AgentSessions {
     this.#provisioning = new SessionProvisioning(host)
     this.#conversation = new SessionConversation({ ...host, provisioning: this.#provisioning })
     this.#transitions = new SessionTransitions(host)
+  }
+
+  #defaultsCapabilityDeps(): SessionDefaultsCapabilityDeps {
+    return {
+      providers: this.#providersMeta,
+      coordinatorOptions: this.#sessionDefaults?.coordinatorOptions,
+      agentConfiguration: (params, actor) => this.#track(this.#discovery.configuration(params, actor)),
+      authorize: this.#sessionDefaults?.authorize,
+    }
   }
 
   /** Startup and settings changes prewarm metadata without delaying machine readiness. */
@@ -245,6 +291,20 @@ export class AgentSessions {
     const params = requestParams(value)
     if (method === "_deskfleet/agent/configuration") return this.#track(this.#discovery.configuration(params, actor)).then(withAdhdSkill)
     if (method === "_deskfleet/agent/usage") return this.#track(this.#discovery.usage(params))
+    if (method === "_deskfleet/session-defaults/get") {
+      if (!this.#sessionDefaults) return emptySessionDefaultsSnapshot()
+      return this.#track(evaluateSessionDefaultsSnapshot(this.#sessionDefaults.store.get(actor), this.#defaultsCapabilityDeps(), actor))
+    }
+    if (method === "_deskfleet/session-defaults/set") {
+      if (!this.#sessionDefaults) throw new Error("Session defaults are unavailable on this host")
+      return this.#track(updateSessionDefaults(this.#sessionDefaults.store, params, this.#defaultsCapabilityDeps(), actor))
+    }
+    if (method === "_deskfleet/session-defaults/coordinator-options") {
+      const parsed = parseCoordinatorOptionsParams(params)
+      if (!this.#providersMeta().some(entry => entry.id === parsed.provider)) throw new Error("Unknown coordinator provider for this machine")
+      if (!this.#sessionDefaults?.coordinatorOptions) return { models: [], defaultReasoningEfforts: [] }
+      return this.#track(this.#sessionDefaults.coordinatorOptions(parsed.provider, parsed.model))
+    }
     if (method === "_deskfleet/session/configuration") {
       const sessionId = recordId(params.sessionId, "Session ID")
       if (params.composer !== undefined && typeof params.composer !== "boolean") throw new Error("Invalid composer discovery flag")
@@ -417,7 +477,8 @@ export class AgentSessions {
       if (method === "_deskfleet/session/resume") {
         this.#provisioning.allowStart(sessionId)
         if (session.lifecycle !== "ready") throw new Error("This Session has no usable execution context")
-        await this.#runtime(sessionId).start()
+        await this.#runtime(sessionId).start(this.#provisioning.initialSelection(sessionId))
+        this.#provisioning.clearInitialSelection(sessionId)
       } else if (method === "_deskfleet/session/stop") {
         this.#provisioning.stopBeforeStart(sessionId)
         await this.#runtime(sessionId).stop()

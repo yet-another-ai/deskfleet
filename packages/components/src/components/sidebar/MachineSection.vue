@@ -43,7 +43,7 @@ import SessionContextMenu from "../session/SessionContextMenu.vue"
 import { sessionIsUnread, type SessionActivity } from "../../services/agent-conversation.ts"
 import { compareSessionsByRecency } from "../../services/session-preview.ts"
 import { isPrivateAgentWorkspace, usesWorkspaceNavigation, workspaceAgentRoute, workspaceSessionRoute } from "../../services/workspace-agent-navigation.ts"
-import { computeMachineSidebarSummary } from "../../services/workspace-agent-sidebar.ts"
+import { computeMachineSidebarSummary, resolveSessionIndicator } from "../../services/workspace-agent-sidebar.ts"
 import SessionHoverTooltip from "./SessionHoverTooltip.vue"
 import SessionUnreadIndicator from "./SessionUnreadIndicator.vue"
 import SessionWorkingIndicator from "./SessionWorkingIndicator.vue"
@@ -162,7 +162,7 @@ const repeatedNames = computed(() => {
 })
 
 const sessionIndicator = (session: { id: string; archiveState?: string }): SessionIndicatorState | false =>
-  session.archiveState === "archiving" ? "archiving" : agents.isWorking(session.id)
+  resolveSessionIndicator(session, agents.isWorking)
 
 const filtering = computed(() => sidebarFilter.filter.value !== "all")
 const matchesFilter = (session: AgentSessionSummary) => {
@@ -186,6 +186,16 @@ const stopSaObserver = saSummaryStore.observeMachine(
   }),
 )
 onBeforeUnmount(() => { stopSaObserver() })
+
+watch(
+  () => (!unopened.value && fleet.targetId === props.machine.id
+    ? saSummaryStore.machineState(props.machine.id)?.sessionArchiveStates
+    : undefined),
+  states => {
+    if (states) agents.reconcileArchiveStates(states)
+  },
+  { immediate: true },
+)
 
 const hiddenWorkspaceIds = computed(() => new Set(
   showingHidden.value ? [] : hiddenActiveWorkspaces.value.map(workspace => workspace.id),
@@ -457,13 +467,13 @@ const machineSummaryUnknown = computed(() => Boolean(projectHome.value && saSide
         :id="machine.id"
         :items="machineItems"
         :class="projectHome
-          ? 'group flex h-8 items-center gap-1 pl-2.5 pr-1'
-          : 'group flex h-8 items-center rounded-lg pl-2.5 pr-1 ui-motion hover:bg-ui-hover'"
+          ? 'group flex min-h-8 items-center gap-1 py-1 pl-2.5 pr-1'
+          : 'group flex min-h-8 items-center rounded-lg py-1 pl-2.5 pr-1 ui-motion hover:bg-ui-hover'"
       >
         <CollapsibleTrigger
           v-bind="source"
           type="button"
-          class="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 pr-1 text-left text-[13px] font-medium text-ui-text-muted ui-motion group-hover:text-ui-text"
+          class="flex min-h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 pr-1 text-left text-[13px] font-medium text-ui-text-muted ui-motion group-hover:text-ui-text"
         >
           <span :class="projectHome ? 'truncate' : 'min-w-0 flex-1 truncate'" :title="duplicateMachine ? machine.name + ' #' + machine.id : undefined">{{ machine.name }}</span>
           <small v-if="duplicateMachine" class="shrink-0 text-xs text-ui-text-muted">#{{ machine.id }}</small>
@@ -697,11 +707,11 @@ const machineSummaryUnknown = computed(() => Boolean(projectHome.value && saSide
       </li>
       <CollapsibleRoot v-if="sessions.length > 0" v-slot="{ open }" as="li" :open="isFolderOpen('')" class="sidebar-folder-group flex flex-col" @update:open="setFolderOpen('', $event)">
         <div class="sidebar-sticky-header sidebar-sticky-folder" data-sidebar-sticky="folder">
-        <div class="group/chat flex h-8 items-center rounded-lg pl-4 pr-1 ui-motion hover:bg-ui-hover">
+        <div class="group/chat flex min-h-8 items-center rounded-lg py-1 pl-4 pr-1 ui-motion hover:bg-ui-hover">
           <CollapsibleTrigger
             type="button"
             :aria-label="t('sidebar.chat')"
-            class="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2.5 pr-1 text-left text-[13px] text-ui-text ui-motion"
+            class="flex min-h-full min-w-0 flex-1 cursor-pointer items-center gap-2.5 pr-1 text-left text-[13px] text-ui-text ui-motion"
           >
             <MessageCircle :size="15" :stroke-width="1.75" class="shrink-0" aria-hidden="true" />
             <span class="min-w-0 flex-1 truncate">{{ t("sidebar.chat") }}</span>
@@ -767,7 +777,7 @@ const machineSummaryUnknown = computed(() => Boolean(projectHome.value && saSide
           </li>
         </CollapsibleContent>
       </CollapsibleRoot>
-      <li v-if="!filtering && activeWorkspaces.length === 0 && activeMachineSessions.length === 0" class="h-8 pl-6 pr-2.5 leading-8 text-ui-text-faint">
+      <li v-if="!filtering && activeWorkspaces.length === 0 && activeMachineSessions.length === 0" class="flex min-h-8 items-center py-1 pl-6 pr-2.5 text-ui-text-faint">
         {{ t("machine.noWorkspaces") }}
       </li>
       <CollapsibleRoot v-for="workspace in workspaces" :key="workspace.id" v-slot="{ open }" as="li" :data-workspace-id="workspace.id" :open="isFolderOpen(workspace.id)" class="sidebar-folder-group flex flex-col" @update:open="setFolderOpen(workspace.id, $event)">
@@ -778,13 +788,13 @@ const machineSummaryUnknown = computed(() => Boolean(projectHome.value && saSide
             :group="workspaceGroup"
             :id="workspace.id"
             :items="visibleActiveWorkspaces"
-            class="workspace-row group/ws flex h-8 items-center rounded-lg pl-4 pr-1 ui-motion hover:bg-ui-hover"
+            class="workspace-row group/ws flex min-h-8 items-center rounded-lg py-1 pl-4 pr-1 ui-motion hover:bg-ui-hover"
           >
             <CollapsibleTrigger
               v-bind="source"
               type="button"
               :aria-label="workspace.name"
-              class="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2.5 pr-1 text-left text-[13px] text-ui-text ui-motion"
+              class="flex min-h-full min-w-0 flex-1 cursor-pointer items-center gap-2.5 pr-1 text-left text-[13px] text-ui-text ui-motion"
             >
               <component :is="open ? FolderOpen : Folder" :size="15" :stroke-width="1.75" class="shrink-0" aria-hidden="true" />
               <span class="min-w-0 flex-1 truncate">{{ workspace.name }}</span>
@@ -886,11 +896,11 @@ const machineSummaryUnknown = computed(() => Boolean(projectHome.value && saSide
       <CollapsibleRoot v-for="workspace in revealedHiddenWorkspaces" :key="workspace.id" v-slot="{ open }" as="li" :data-workspace-id="workspace.id" data-workspace-hidden="true" :open="isHiddenFolderOpen(workspace.id)" class="sidebar-folder-group flex flex-col" @update:open="setHiddenFolderOpen(workspace.id, $event)">
         <div class="sidebar-sticky-header sidebar-sticky-folder" data-sidebar-sticky="folder">
         <WorkspaceContextMenu v-slot="{ openActions }" :workspace-id="workspace.id" :machine-id="machine.id" :name="workspace.name" :directories="workspace.directories" :disabled="!machine.online || !fleet.canManageCatalog">
-          <div class="workspace-row group/ws flex h-8 items-center rounded-lg border border-dashed border-ui-border-strong/70 pl-4 pr-1 opacity-75 ui-motion hover:bg-ui-hover hover:opacity-100">
+          <div class="workspace-row group/ws flex min-h-8 items-center rounded-lg border border-dashed border-ui-border-strong/70 py-1 pl-4 pr-1 opacity-75 ui-motion hover:bg-ui-hover hover:opacity-100">
             <CollapsibleTrigger
               type="button"
               :aria-label="workspace.name"
-              class="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2.5 pr-1 text-left text-[13px] text-ui-text-muted ui-motion"
+              class="flex min-h-full min-w-0 flex-1 cursor-pointer items-center gap-2.5 pr-1 text-left text-[13px] text-ui-text-muted ui-motion"
             >
               <EyeOff :size="15" :stroke-width="1.75" class="shrink-0 text-ui-text-faint" aria-hidden="true" />
               <span class="min-w-0 flex-1 truncate">{{ workspace.name }}</span>

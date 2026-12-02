@@ -1,7 +1,7 @@
 import { computed, ref, toValue, type MaybeRefOrGetter } from "vue"
 
 export const WORKSPACE_AGENT_DISPLAY_NAME_STORAGE_KEY = "deskfleet.workspace-agent.display-name"
-export const DEFAULT_WORKSPACE_AGENT_DISPLAY_NAME = "Super Agent"
+export const DEFAULT_WORKSPACE_AGENT_DISPLAY_NAME = "Owner Agent"
 export const MAX_WORKSPACE_AGENT_DISPLAY_NAME_LENGTH = 64
 
 export function normalizeWorkspaceAgentDisplayName(value: unknown): string {
@@ -57,7 +57,7 @@ function ensureStorageListener(): void {
   })
 }
 
-/** Viewing-device preference for the Super Agent speaker label in personal project conversations. */
+/** Viewing-device preference for the Owner Agent speaker label in personal project conversations. */
 export function useWorkspaceAgentDisplayName(fallback?: MaybeRefOrGetter<string>) {
   ensureStorageListener()
   syncFromStorage()

@@ -234,7 +234,7 @@ test.each([false, true])("reconnect waits for a fresh roster before refreshing t
   f.first.online = true
   await f.session.refreshMachines()
   const shells = [{ id: "shell1", title: "shell", cwd: "/code", cols: 80, rows: 24, status: "running" }]
-  const rpc = vi.fn(async () => shells)
+  const rpc = vi.fn(async (_team: string, _machine: string, method: string) => (method === "terminalList" ? shells : []))
   Object.assign(f.central, { rpc })
   const runtime = f.runtimes.open(f.first)
   mountFleet(runtime)
@@ -258,8 +258,10 @@ test.each([false, true])("reconnect waits for a fresh roster before refreshing t
   f.first.online = online
   roster.resolve(f.state.machines.map(machine => ({ ...machine })))
   await flushPromises()
-  expect(rpc).toHaveBeenCalledTimes(online ? 1 : 0)
-  if (online) expect(rpc).toHaveBeenCalledWith("team-1", "m1", "terminalList", {})
+  const terminalCalls = rpc.mock.calls.filter(call => call[2] === "terminalList")
+  expect(terminalCalls).toHaveLength(online ? 1 : 0)
+  if (!online) expect(rpc).not.toHaveBeenCalled()
+  if (online) expect(terminalCalls[0]).toEqual(["team-1", "m1", "terminalList", {}])
   expect(terminals.sessions).toEqual(shells)
   expect(terminals.error).toBeNull()
 })
@@ -291,7 +293,7 @@ test("a failed reconnect roster keeps terminals cached until a later successful 
   const f = await fixture()
   f.first.online = true
   await f.session.refreshMachines()
-  const rpc = vi.fn(async () => [])
+  const rpc = vi.fn(async (_team: string, _machine: string, _method: string, _params: unknown) => [])
   Object.assign(f.central, { rpc })
   const runtime = f.runtimes.open(f.first)
   mountFleet(runtime)
@@ -305,7 +307,7 @@ test("a failed reconnect roster keeps terminals cached until a later successful 
 
   await f.session.refreshMachines()
   await flushPromises()
-  expect(rpc).toHaveBeenCalledExactlyOnceWith("team-1", "m1", "terminalList", {})
+  expect(rpc.mock.calls.filter(call => call[2] === "terminalList")).toEqual([["team-1", "m1", "terminalList", {}]])
   expect(f.session.notice.value).toBeUndefined()
 })
 

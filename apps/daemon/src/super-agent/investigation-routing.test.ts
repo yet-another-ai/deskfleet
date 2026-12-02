@@ -834,7 +834,8 @@ test("read-only worker creation and retry inherit project auto-approve (on and o
     await until(() => f.store.get("alice")?.intents.find(i => i.messageId === directId)?.phase === "sent", directId)
     const directCreate = f.calls.filter(c => c.method === "_deskfleet/session/create").at(-1)!
     assert.equal(directCreate.args.readOnly, true)
-    assert.equal(directCreate.args.yolo, autoApprove ? true : undefined)
+    // Explicit false when auto-approve is off so session defaults cannot elevate YOLO.
+    assert.equal(directCreate.args.yolo, autoApprove)
     assert.equal(directCreate.args.mode, undefined)
     assert.equal(directCreate.args.model, "gpt-6.2-sol")
     assert.equal(directCreate.args.reasoningEffort, "high")
@@ -853,7 +854,7 @@ test("read-only worker creation and retry inherit project auto-approve (on and o
     assert.ok(retriedIntent.prompt.includes(READ_ONLY_INVESTIGATION_BOUNDARY))
     const retryCreate = f.calls.filter(c => c.method === "_deskfleet/session/create").at(-1)!
     assert.equal(retryCreate.args.readOnly, true)
-    assert.equal(retryCreate.args.yolo, autoApprove ? true : undefined)
+    assert.equal(retryCreate.args.yolo, autoApprove)
     assert.equal(retryCreate.args.mode, undefined)
     assert.equal(retryCreate.args.model, "gpt-6.2-sol")
     assert.equal(retryCreate.args.reasoningEffort, "high")

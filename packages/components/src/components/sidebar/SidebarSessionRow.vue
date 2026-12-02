@@ -5,6 +5,7 @@ import { useI18n } from "vue-i18n"
 import type { RouteLocationRaw } from "vue-router"
 import { useSessionLabel } from "../../composables/useSessionLabel.ts"
 import { sessionIsUnread, type SessionActivity } from "../../services/agent-conversation.ts"
+import { resolveSessionIndicator } from "../../services/workspace-agent-sidebar.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
 import type { AgentSessionSummary } from "../../stores/fleet-types.ts"
 import ProviderIcon from "../common/ProviderIcon.vue"
@@ -30,7 +31,7 @@ const sessionLabel = useSessionLabel()
 const agents = useAgentSessionsStore()
 const indicator = computed(() => props.workingOverride !== undefined
   ? props.workingOverride
-  : (props.session.archiveState === "archiving" ? "archiving" : agents.isWorking(props.session.id)))
+  : resolveSessionIndicator(props.session, agents.isWorking))
 const unread = computed(() => props.unreadOverride !== undefined ? props.unreadOverride : sessionIsUnread(props.session))
 </script>
 

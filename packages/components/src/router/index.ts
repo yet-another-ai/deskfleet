@@ -210,6 +210,11 @@ export const router = createRouter({
           ],
         },
         {
+          path: "labs",
+          name: "settings-labs",
+          component: () => import("../components/settings/LabsSettings.vue"),
+        },
+        {
           path: "about",
           name: "settings-about",
           component: () => import("../components/settings/AboutSettings.vue"),
@@ -218,6 +223,11 @@ export const router = createRouter({
           path: "agents",
           name: "settings-agents",
           component: () => import("../components/settings/AgentsSettings.vue"),
+        },
+        {
+          path: "session-defaults",
+          name: "settings-session-defaults",
+          redirect: { name: "settings-labs" },
         },
         {
           path: "mcp-servers",

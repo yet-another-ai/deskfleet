@@ -577,9 +577,10 @@ export class ScheduledTasks {
           await this.#dependencies.agents.handle("_deskfleet/session/yolo", { sessionId, operationId: randomUUID(), enabled: true }, actor)
         }
       } else {
+        // Pass explicit yolo boolean so manual/legacy schedules never inherit interactive auto-approval defaults.
         const snapshot = await this.#dependencies.agents.handle("_deskfleet/session/create", {
           workspaceId: task.workspaceId, operationId: run.createOperationId, title: task.title, provider: task.target.provider,
-          context: task.target.context, ...task.target.configuration, ...(task.yolo ? { yolo: true } : {}),
+          context: task.target.context, ...task.target.configuration, yolo: task.yolo === true,
         }, actor) as AgentSnapshot
         sessionId = snapshot.session.id
         run.sessionId = sessionId

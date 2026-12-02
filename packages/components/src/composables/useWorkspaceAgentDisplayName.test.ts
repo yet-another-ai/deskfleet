@@ -13,7 +13,7 @@ afterEach(() => {
   localStorage.removeItem(WORKSPACE_AGENT_DISPLAY_NAME_STORAGE_KEY)
 })
 
-test("defaults to Super Agent without writing defaults to localStorage", () => {
+test("defaults to Owner Agent without writing defaults to localStorage", () => {
   const scope = effectScope()
   try {
     const state = scope.run(() => useWorkspaceAgentDisplayName())!
@@ -53,8 +53,8 @@ test("normalizes, persists, syncs live across instances, and clears on blank/whi
     await nextTick()
     expect(localStorage.getItem(WORKSPACE_AGENT_DISPLAY_NAME_STORAGE_KEY)).toBeNull()
     expect(a.customName.value).toBe("")
-    expect(a.displayName.value).toBe("Super Agent")
-    expect(b.displayName.value).toBe("Super Agent")
+    expect(a.displayName.value).toBe("Owner Agent")
+    expect(b.displayName.value).toBe("Owner Agent")
 
     // Saving literal "null" still persists and syncs properly.
     a.customName.value = "null"
@@ -66,7 +66,7 @@ test("normalizes, persists, syncs live across instances, and clears on blank/whi
     a.customName.value = ""
     await nextTick()
     expect(localStorage.getItem(WORKSPACE_AGENT_DISPLAY_NAME_STORAGE_KEY)).toBeNull()
-    expect(b.displayName.value).toBe("Super Agent")
+    expect(b.displayName.value).toBe("Owner Agent")
 
     // Cross-window storage events sync updates and clears immediately.
     window.dispatchEvent(new StorageEvent("storage", {
@@ -80,8 +80,8 @@ test("normalizes, persists, syncs live across instances, and clears on blank/whi
       key: WORKSPACE_AGENT_DISPLAY_NAME_STORAGE_KEY,
       newValue: null,
     }))
-    expect(a.displayName.value).toBe("Super Agent")
-    expect(b.displayName.value).toBe("Super Agent")
+    expect(a.displayName.value).toBe("Owner Agent")
+    expect(b.displayName.value).toBe("Owner Agent")
   } finally {
     scopeA.stop()
     scopeB.stop()
@@ -90,17 +90,17 @@ test("normalizes, persists, syncs live across instances, and clears on blank/whi
 
 test("falls back cleanly for whitespace-only stored data, respects custom fallback ref, and clamps length", () => {
   localStorage.setItem(WORKSPACE_AGENT_DISPLAY_NAME_STORAGE_KEY, "   ")
-  const fallback = ref("Super Agent")
+  const fallback = ref("Owner Agent")
   const scope = effectScope()
   try {
     const state = scope.run(() => useWorkspaceAgentDisplayName(fallback))!
     expect(state.customName.value).toBe("")
-    expect(state.displayName.value).toBe("Super Agent")
+    expect(state.displayName.value).toBe("Owner Agent")
 
     const longName = `  ${"A".repeat(MAX_WORKSPACE_AGENT_DISPLAY_NAME_LENGTH + 20)}  `
     expect(normalizeWorkspaceAgentDisplayName(longName)).toHaveLength(MAX_WORKSPACE_AGENT_DISPLAY_NAME_LENGTH)
-    expect(resolveWorkspaceAgentDisplayName("   ", "Super Agent")).toBe("Super Agent")
-    expect(resolveWorkspaceAgentDisplayName(undefined, "Super Agent")).toBe("Super Agent")
+    expect(resolveWorkspaceAgentDisplayName("   ", "Owner Agent")).toBe("Owner Agent")
+    expect(resolveWorkspaceAgentDisplayName(undefined, "Owner Agent")).toBe("Owner Agent")
   } finally {
     scope.stop()
   }

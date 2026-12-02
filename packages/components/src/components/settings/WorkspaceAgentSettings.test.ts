@@ -54,7 +54,7 @@ test("enabling the mode leaves history untouched until a directory and a project
   } finally { page.unmount(); disposePinia(pinia) }
 })
 
-test("renames Super Agent display name, persists across reopen, keeps feature label intact, and resets on blank input", async () => {
+test("renames Owner Agent display name, persists across reopen, keeps feature label intact, and resets on blank input", async () => {
   i18n.global.locale.value = "zh-cmn-Hans-CN"
   const api = { ...getClient(), superAgent: { snapshot: vi.fn(), correct: vi.fn(), send: vi.fn(), settings: vi.fn() } }
   const mountSettings = () => {
@@ -67,15 +67,15 @@ test("renames Super Agent display name, persists across reopen, keeps feature la
 
   const first = mountSettings()
   try {
-    // Hidden while Super Agent mode is disabled.
+    // Hidden while Owner Agent mode is disabled.
     expect(first.page.find("[data-super-agent-display-name]").exists()).toBe(false)
 
-    // Enable Super Agent -> display name input appears alongside unchanged feature toggle label.
+    // Enable Owner Agent -> display name input appears alongside unchanged feature toggle label.
     await first.page.get('[role="switch"]').trigger("click")
-    expect(first.page.get("#workspace-agent-mode").text()).toBe("启用 Super Agent")
+    expect(first.page.get("#workspace-agent-mode").text()).toBe("在项目中使用Owner Agent")
     expect(first.page.get("#workspace-agent-display-name").text()).toBe("显示名称")
     const input = first.page.get<HTMLInputElement>("[data-super-agent-display-name]")
-    expect(input.attributes("placeholder")).toBe("Super Agent")
+    expect(input.attributes("placeholder")).toBe("Owner Agent")
     expect(input.element.value).toBe("")
     expect(localStorage.getItem(WORKSPACE_AGENT_DISPLAY_NAME_STORAGE_KEY)).toBeNull()
 
@@ -91,7 +91,7 @@ test("renames Super Agent display name, persists across reopen, keeps feature la
     // Pressing Enter trims the visible input draft cleanly.
     await input.trigger("keydown", { key: "Enter" })
     expect(input.element.value).toBe("小智总控")
-    expect(first.page.get("#workspace-agent-mode").text()).toBe("启用 Super Agent")
+    expect(first.page.get("#workspace-agent-mode").text()).toBe("在项目中使用Owner Agent")
   } finally {
     first.page.unmount()
     disposePinia(first.pinia)
@@ -109,7 +109,7 @@ test("renames Super Agent display name, persists across reopen, keeps feature la
     const afterToggle = reopened.page.get<HTMLInputElement>("[data-super-agent-display-name]")
     expect(afterToggle.element.value).toBe("小智总控")
 
-    // Whitespace-only input clears storage and tidies input back to empty (placeholder "Super Agent").
+    // Whitespace-only input clears storage and tidies input back to empty (placeholder "Owner Agent").
     await afterToggle.setValue("   \t  ")
     await afterToggle.trigger("blur")
     expect(localStorage.getItem(WORKSPACE_AGENT_DISPLAY_NAME_STORAGE_KEY)).toBeNull()
@@ -117,5 +117,44 @@ test("renames Super Agent display name, persists across reopen, keeps feature la
   } finally {
     reopened.page.unmount()
     disposePinia(reopened.pinia)
+  }
+})
+
+test("distinguishes project Owner Agent settings copy from team Super Agent copy across all locales", async () => {
+  const api = { ...getClient(), superAgent: { snapshot: vi.fn(), correct: vi.fn(), send: vi.fn(), settings: vi.fn() } }
+  const cases = [
+    { locale: "zh-cmn-Hans-CN" as const, toggle: "在项目中使用Owner Agent", allowSuperAgent: "允许 Super Agent 使用本机" },
+    { locale: "en-US" as const, toggle: "Use Owner Agent in projects", allowSuperAgent: "Allow Super Agent to use this computer" },
+    { locale: "ja-JP" as const, toggle: "プロジェクトで Owner Agent を使用する", allowSuperAgent: "Super Agent にこのコンピューターの使用を許可" },
+  ]
+  for (const { locale, toggle, allowSuperAgent } of cases) {
+    i18n.global.locale.value = locale
+    useWorkspaceAgentMode().value = true
+    const pinia = createPinia()
+    const page = mount(WorkspaceAgentSettings, {
+      global: { plugins: [pinia, i18n], provide: { [platformClientKey as symbol]: api } },
+    })
+    try {
+      expect(page.get("#workspace-agent-heading").text()).toBe("Owner Agent")
+      expect(page.get("#workspace-agent-mode").text()).toBe(toggle)
+      expect(page.get("#workspace-agent-description").text()).toContain("Owner Agent")
+      expect(page.get("#workspace-agent-description").text()).not.toContain("Super Agent")
+      expect(page.get("#workspace-agent-display-name-description").text()).toContain("Owner Agent")
+      expect(page.get("#workspace-agent-display-name-description").text()).not.toContain("Super Agent")
+      expect(page.get("[data-super-agent-display-name]").attributes("placeholder")).toBe("Owner Agent")
+      expect(i18n.global.t("sessionDefaults.coordinator.description")).toContain("Owner Agent")
+      expect(i18n.global.t("sessionDefaults.coordinator.description")).not.toContain("Super Agent")
+
+      // Team-level Super Agent strings remain Super Agent.
+      expect(i18n.global.t("superAgent.title")).toBe("Super Agent")
+      expect(i18n.global.t("superAgent.configTitle")).toContain("Super Agent")
+      expect(i18n.global.t("superAgent.configDescription")).toContain("Super Agent")
+      expect(i18n.global.t("settings.remoteAgents.allowSuperAgent")).toBe(allowSuperAgent)
+      expect(i18n.global.t("settings.remoteAgents.allowSuperAgentDescription")).toContain("Super Agent")
+      expect(i18n.global.t("settings.remoteAgents.allowSuperAgentDescription")).not.toContain("Owner Agent")
+    } finally {
+      page.unmount()
+      disposePinia(pinia)
+    }
   }
 })

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 import type { FollowUpDeliveryPolicy, FollowUpRuleMode } from "@deskfleet/protocol/super-agent-follow-up"
 import type { CrossWorkerMatch, TurnOutputSource } from "./follow-up-evidence.ts"
 import { effectiveCoordinatorProfile } from "./profiles.ts"
+import { resolveDefaultCoordinator, type SessionDefaultsStore } from "../agent/session-defaults.ts"
 import type { SuperCoordinatorOptions } from "@deskfleet/protocol/super-agent"
 import type { SuperDecisionModel } from "./router.ts"
 import type { SuperStateStore } from "./state.ts"
@@ -817,6 +818,7 @@ export async function triageFollowUpEvent(
 
 export interface CoordinatorTriageModelDeps {
   superStore: Pick<SuperStateStore, "get">
+  sessionDefaults?: Pick<SessionDefaultsStore, "getForUser">
   providers: () => { id: string; name: string; template?: string }[]
   defaultCoordinator: string
   coordinatorModel: (id: string) => SuperDecisionModel
@@ -872,8 +874,15 @@ export function createCoordinatorTriageModel(deps: CoordinatorTriageModelDeps): 
     const configured = deps.providers()
     if (!configured.length) return undefined
     const state = deps.superStore.get(userId)
+    const defaultCoord = !state?.coordinatorExplicit && deps.sessionDefaults
+      ? resolveDefaultCoordinator(deps.sessionDefaults.getForUser(userId), configured)
+      : undefined
     let chosen: { id: string; name: string; template?: string } | undefined
-    if (state?.coordinatorProviderId !== undefined) {
+    if (state?.coordinatorExplicit && state.coordinatorProviderId !== undefined) {
+      chosen = configured.find(provider => provider.id === state.coordinatorProviderId)
+    } else if (defaultCoord) {
+      chosen = configured.find(provider => provider.id === defaultCoord.provider.id)
+    } else if (state?.coordinatorProviderId !== undefined) {
       chosen = configured.find(provider => provider.id === state.coordinatorProviderId)
     } else {
       const preferred = configured.filter(provider => (provider.template ?? provider.id) === deps.defaultCoordinator)
@@ -882,7 +891,11 @@ export function createCoordinatorTriageModel(deps: CoordinatorTriageModelDeps): 
     if (!chosen) return undefined
     const providerId = chosen.id
     const providerTemplate = chosen.template ?? chosen.id
-    const overrides = state?.coordinatorOverrides?.[providerId] ?? {}
+    const overrides = state?.coordinatorExplicit
+      ? (state.coordinatorOverrides?.[providerId] ?? {})
+      : defaultCoord && defaultCoord.provider.id === providerId
+        ? defaultCoord.overrides
+        : (state?.coordinatorOverrides?.[providerId] ?? {})
 
     return async (packet, signal) => {
       signal?.throwIfAborted()

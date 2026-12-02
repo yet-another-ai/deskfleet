@@ -30,10 +30,17 @@ export interface SuperWorkspaceSummary {
   delegatedCompletedSeqs: Record<string, string>
 }
 
+export interface SuperSessionArchiveState {
+  archiveState: "active" | "archiving" | "archived"
+  lastEventSeq: string
+}
+
 export interface SuperMachineSummary {
   workspaces: SuperWorkspaceSummary[]
   /** The signed-in user's private default-agent worker workspace ID, if provisioned. */
   privateWorkspaceId?: string
+  /** Authoritative daemon session archive states keyed by session ID. */
+  sessionArchiveStates?: Record<string, SuperSessionArchiveState>
   generatedAt: string
 }
 

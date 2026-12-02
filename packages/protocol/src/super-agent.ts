@@ -6,6 +6,7 @@ import type {
   FollowUpAuthReceipt,
   FollowUpAuthSummary,
   FollowUpProvenance,
+  FollowUpRunArchiveRequest,
   FollowUpRunRecord,
   FollowUpRunsPage,
   FollowUpSourceKind,
@@ -21,6 +22,7 @@ export type {
   FollowUpAuthSummary,
   FollowUpDeliveryPolicy,
   FollowUpProvenance,
+  FollowUpRunArchiveRequest,
   FollowUpRunRecord,
   FollowUpRunsPage,
   FollowUpSourceKind,
@@ -64,6 +66,7 @@ import type {
   SaVisibleMarkerRef,
   SuperMachineSummary,
   SuperMarkReadParams,
+  SuperSessionArchiveState,
   SuperWorkspaceSummary,
 } from "./super-agent-unread.ts"
 
@@ -73,6 +76,7 @@ export type {
   SaVisibleMarkerRef,
   SuperMachineSummary,
   SuperMarkReadParams,
+  SuperSessionArchiveState,
   SuperWorkspaceActivity,
   SuperWorkspaceSummary,
 } from "./super-agent-unread.ts"
@@ -232,6 +236,8 @@ export interface SuperTicket {
   referenceTicketId?: string
   /** Bound tickets reflect the native Session lifecycle. Unbound tickets keep only their own archive flag. */
   archiveState?: "archiving" | "archived"
+  /** ISO timestamp when this ticket was archived; absent on active or legacy archived records. */
+  archivedAt?: string
   workerContext?: AgentSessionContext
   historySources?: SuperHistorySource[]
   updatedAt: string
@@ -261,6 +267,8 @@ export interface SuperWorkspace { id: string; name: string; roots: string[] }
 
 export interface SuperSnapshot {
   supportsTicketArchive?: boolean
+  /** Host supports archiving and restoring individual follow-up run records in the ticket panel. */
+  supportsFollowUpRunArchive?: boolean
   supportsTicketLinks?: boolean
   supportsStop?: boolean
   /** Host supports explicit stopped-turn re-edit linkage and attachment reuse. */
@@ -279,6 +287,8 @@ export interface SuperSnapshot {
   followUpRuns?: FollowUpRunRecord[]
   /** Pagination cursor when more historical follow-up runs exist beyond `followUpRuns`. */
   followUpRunsCursor?: { createdAt: string; id: string }
+  /** Authoritative archive states for bound Worker sessions referenced by this room's tickets. */
+  sessionArchiveStates?: Record<string, SuperSessionArchiveState>
   pendingRequests?: (SuperWorkerRequest & { ticketId: string; sourceKind?: FollowUpSourceKind; sourceId?: string; sourceTitle?: string })[]
   coordinatorUsage?: SuperCoordinatorUsage
   coordinatorOverrides?: SuperModelSelection
@@ -376,6 +386,7 @@ export interface SuperSettings {
 }
 export interface SuperMethods {
   "_deskfleet/super-agent/archiveTicket": { params: { workspaceId: SuperWorkspaceId; ticketId: string; sessionId: string | null; archived: boolean; operationId: string }; result: SuperSnapshot }
+  "_deskfleet/super-agent/archiveFollowUpRun": { params: FollowUpRunArchiveRequest; result: SuperSnapshot }
   "_deskfleet/super-agent/snapshot": { params: { workspaceId: SuperWorkspaceId; attachment?: SuperAttachmentRequest }; result: SuperSnapshot }
   "_deskfleet/super-agent/send": { params: SuperSend; result: SuperSnapshot }
   "_deskfleet/super-agent/stop": { params: SuperStop; result: SuperSnapshot }

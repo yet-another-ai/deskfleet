@@ -69,6 +69,7 @@ export function createWorkspaceAgentClient(signaling: AgentSignalingApi, availab
     snapshot: params => call("snapshot", params), send: params => call("send", params),
     stop: params => call("stop", params),
     archiveTicket: params => call("archiveTicket", params),
+    archiveFollowUpRun: params => call("archiveFollowUpRun", params),
     linkMessage: params => call("linkMessage", params),
     createTicket: params => call("createTicket", params),
     correct: params => call("correct", params), settings: params => call("settings", params),
