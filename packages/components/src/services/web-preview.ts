@@ -7,6 +7,34 @@ export interface WebPreviewTarget {
   path: string
 }
 
+export interface WebPreviewViewportPreset {
+  id: "mobile" | "tablet" | "laptop" | "desktop"
+  width: number
+  height: number
+}
+
+export type WebPreviewViewport = { mode: "responsive" } | { mode: "fixed"; width: number; height: number }
+
+export const WEB_PREVIEW_VIEWPORT_MIN = 240
+export const WEB_PREVIEW_VIEWPORT_MAX = 3840
+export const WEB_PREVIEW_VIEWPORT_PRESETS: readonly WebPreviewViewportPreset[] = [
+  { id: "mobile", width: 390, height: 844 },
+  { id: "tablet", width: 768, height: 1024 },
+  { id: "laptop", width: 1280, height: 800 },
+  { id: "desktop", width: 1440, height: 900 },
+]
+
+export function clampWebPreviewDimension(value: number): number {
+  return Number.isFinite(value)
+    ? Math.min(WEB_PREVIEW_VIEWPORT_MAX, Math.max(WEB_PREVIEW_VIEWPORT_MIN, Math.round(value)))
+    : WEB_PREVIEW_VIEWPORT_MIN
+}
+
+export function computeWebPreviewFitScale(w: number, h: number, cw: number, ch: number, padding = 32): number {
+  if (w <= 0 || h <= 0 || cw <= 0 || ch <= 0) return 1
+  return Math.max(0.1, Math.min(1, Math.max(1, cw - padding) / w, Math.max(1, ch - padding) / h))
+}
+
 export function isWebPreviewSupported(
   client: Pick<DeskfleetDesktopApi, "platform" | "mobile" | "ports">,
 ): boolean {

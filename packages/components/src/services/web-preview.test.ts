@@ -1,10 +1,14 @@
 import { expect, test } from "vitest"
 import {
+  clampWebPreviewDimension,
+  computeWebPreviewFitScale,
   formatWebPreviewTabTitle,
   formatWebPreviewUrl,
   isWebPreviewSupported,
   normalizeWebPreviewUrl,
   parseWebPreviewInput,
+  WEB_PREVIEW_VIEWPORT_MAX,
+  WEB_PREVIEW_VIEWPORT_MIN,
 } from "./web-preview.ts"
 
 test("parses port shorthands and loopback URLs while rejecting non-loopback or non-HTTP inputs", () => {
@@ -53,4 +57,15 @@ test("formats URLs, normalizes stored URLs, formats tab titles, and gates platfo
   expect(isWebPreviewSupported({ platform: "web" })).toBe(false)
   expect(isWebPreviewSupported({ platform: "web", mobile: true })).toBe(false)
   expect(isWebPreviewSupported({ platform: "web", mobile: true, ports: {} as never })).toBe(true)
+})
+
+test("clamps and scales web preview viewports", () => {
+  expect(clampWebPreviewDimension(100)).toBe(WEB_PREVIEW_VIEWPORT_MIN)
+  expect(clampWebPreviewDimension(9999)).toBe(WEB_PREVIEW_VIEWPORT_MAX)
+  expect(clampWebPreviewDimension(390.6)).toBe(391)
+  expect(clampWebPreviewDimension(Number.NaN)).toBe(WEB_PREVIEW_VIEWPORT_MIN)
+
+  expect(computeWebPreviewFitScale(390, 844, 0, 0)).toBe(1)
+  expect(computeWebPreviewFitScale(390, 844, 1200, 1200)).toBe(1)
+  expect(computeWebPreviewFitScale(1440, 900, 752, 932, 32)).toBeCloseTo(0.5, 4)
 })
