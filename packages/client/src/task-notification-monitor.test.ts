@@ -474,3 +474,72 @@ test("equal Machine, Session and turn IDs in two Teams have independent notifica
   expect(f.onError).not.toHaveBeenCalled()
   f.monitor.close()
 })
+
+function credentialQuestion(id: string, requestId: string, state: AgentElicitation["state"] = "pending"): AgentElicitation {
+  return {
+    id, sessionId: "1", runGeneration: 0, state, createdAt: timestamp,
+    request: {
+      sessionId: "provider-session", mode: "form",
+      message: "Enter passphrase for key '/home/dev/.ssh/id_ed25519':",
+      requestedSchema: { type: "object", properties: { secret: { type: "string", _meta: { codex: { isSecret: true } } } }, required: ["secret"] },
+      _meta: { deskfleet: { credentialRequest: {
+        requestId, terminalId: "term-1", program: "ssh", operation: "git push origin main", turnId: "t1",
+      } } },
+    },
+  } as unknown as AgentElicitation
+}
+
+test("a credential prompt names the interrupted operation and deep-links to its machine and session", async () => {
+  const f = setup()
+  await f.monitor.start()
+  const updated = snapshot("1", 2)
+  updated.elicitations = [credentialQuestion("e1", "req-abc")]
+  f.state.snapshots.set("local", [updated])
+  await f.refresh()
+  expect(f.notify.mock.calls.map(([notice]) => notice)).toEqual([{
+    kind: "taskNeedsInput", teamId: "team", machineId: "local", sessionId: "1", title: "Task 1",
+    detail: "git push origin main: Enter passphrase for key '/home/dev/.ssh/id_ed25519':",
+  }])
+  f.monitor.close()
+})
+
+test("a retried credential prompt for the same operation does not notify twice", async () => {
+  const f = setup()
+  await f.monitor.start()
+  const first = snapshot("1", 2)
+  first.elicitations = [credentialQuestion("e1", "req-abc")]
+  f.state.snapshots.set("local", [first])
+  await f.refresh()
+  expect(f.notify).toHaveBeenCalledTimes(1)
+
+  // The program retried: a new elicitation row, but the same broker request ID.
+  const second = snapshot("1", 3)
+  second.elicitations = [credentialQuestion("e1", "req-abc", "cancelled"), credentialQuestion("e2", "req-abc")]
+  f.state.snapshots.set("local", [second])
+  await f.refresh()
+  expect(f.notify).toHaveBeenCalledTimes(1)
+
+  // A genuinely different operation still notifies.
+  const third = snapshot("1", 4)
+  third.elicitations = [credentialQuestion("e2", "req-abc"), credentialQuestion("e3", "req-xyz")]
+  f.state.snapshots.set("local", [third])
+  await f.refresh()
+  expect(f.notify).toHaveBeenCalledTimes(2)
+  f.monitor.close()
+})
+
+test("unknown and historical elicitation payloads keep their existing behavior", async () => {
+  const f = setup()
+  await f.monitor.start()
+  const updated = snapshot("1", 2)
+  // A payload shaped like a future variant must not crash or be treated as a credential.
+  const unknown = question("future")
+  ;(unknown.request as Record<string, unknown>)._meta = { deskfleet: { somethingElse: { id: 1 } } }
+  updated.elicitations = [unknown]
+  f.state.snapshots.set("local", [updated])
+  await f.refresh()
+  expect(f.notify.mock.calls.map(([notice]) => notice)).toEqual([
+    { kind: "taskNeedsInput", teamId: "team", machineId: "local", sessionId: "1", title: "Task 1", detail: "Choose an approach" },
+  ])
+  f.monitor.close()
+})

@@ -8,6 +8,7 @@
     ".": "./src/index.ts",
     "./adapters": "./src/acp/adapters.ts",
     "./terminal-images": "./src/terminals/images.ts",
+    "./terminal-askpass": "./src/terminals/askpass.ts",
     "./control-client": "./src/control/client.ts",
     "./control-discovery": "./src/control/discovery.ts",
     "./control-request": "./src/control/request.ts",

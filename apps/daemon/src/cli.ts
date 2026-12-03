@@ -8,6 +8,7 @@ import { bundledAdapter, configureAdapterHost } from "./acp/adapters.ts"
 import { runMachineCli } from "./machine/cli.ts"
 import { runSettingsCli } from "./machine/settings-cli.ts"
 import { ICAT_ARGUMENT, runIcat } from "./terminals/images.ts"
+import { ASKPASS_ARGUMENT, runAskpass } from "./terminals/askpass.ts"
 
 interface DaemonCliRuntime {
   name: "node" | "bun"
@@ -28,6 +29,10 @@ function fail(error: unknown) {
 async function main(runtime: DaemonCliRuntime) {
   if (process.argv[2] === ICAT_ARGUMENT) {
     process.exitCode = await runIcat(process.argv.slice(3))
+    return
+  }
+  if (process.argv[2] === ASKPASS_ARGUMENT) {
+    process.exitCode = await runAskpass(process.argv.slice(3), { output: process.stdout, error: process.stderr })
     return
   }
   const adapter = bundledAdapter(process.argv.slice(2, 3))
