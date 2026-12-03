@@ -206,6 +206,53 @@ impl PyroWaveEncoder {
         self.config
     }
 
+    /// Encode a biplanar NV12 `IOSurface` directly on the GPU and packetize it.
+    ///
+    /// PyroWave wraps the surface in Metal textures itself, so no CPU readback
+    /// or color conversion is needed: the capture hardware already produced YUV.
+    /// `surface` must outlive the call and match this encoder's dimensions.
+    ///
+    /// # Errors
+    /// Returns an error if `surface` is null, if `max_bitstream_bytes` is zero
+    /// or `packet_boundary` is below 64, or if GPU encoding fails.
+    ///
+    /// # Safety
+    /// `surface` must be a live `IOSurfaceRef` holding a biplanar NV12 image.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[allow(unsafe_code)]
+    pub unsafe fn encode_nv12_io_surface(
+        &mut self,
+        surface: *const core::ffi::c_void,
+        max_bitstream_bytes: usize,
+        packet_boundary: usize,
+    ) -> Result<EncodedFrame, PyroWaveError> {
+        if surface.is_null() {
+            return Err(PyroWaveError::InvalidArgument("NV12 IOSurface is null"));
+        }
+        if max_bitstream_bytes == 0 || packet_boundary < 64 {
+            return Err(PyroWaveError::InvalidArgument(
+                "max_bitstream_bytes must be nonzero and packet_boundary >= 64",
+            ));
+        }
+        // A biplanar surface goes in planes[0]; the remaining entries stay null.
+        let input = pyrowave_sys::pyrowave_gpu_input {
+            planes: [
+                surface.cast_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ],
+        };
+        let rate_control = pyrowave_sys::pyrowave_rate_control {
+            maximum_bitstream_size: max_bitstream_bytes,
+        };
+        // SAFETY: `self.raw` is a valid encoder and the caller guarantees the
+        // surface is live for this call.
+        let res =
+            unsafe { pyrowave_sys::pyrowave_encoder_encode_gpu(self.raw, &input, &rate_control) };
+        check_result(res, "pyrowave_encoder_encode_gpu")?;
+        self.packetize_encoded_frame(max_bitstream_bytes, packet_boundary)
+    }
+
     /// Convert a packed 32-bit BGRA frame to planar YUV (BT.709 full range),
     /// encode it on the GPU with exact per-frame rate control, and packetize it
     /// for `packet_boundary`-byte network packets.
@@ -374,7 +421,24 @@ impl PyroWaveEncoder {
             pyrowave_sys::pyrowave_encoder_encode_cpu(self.raw, &cpu_buffer, &rate_control)
         };
         check_result(res, "pyrowave_encoder_encode_cpu")?;
+        self.packetize_encoded_frame(max_bitstream_bytes, packet_boundary)
+    }
 
+    /// Packetize the frame the preceding encode call left on the encoder.
+    ///
+    /// Only valid immediately after a successful encode, and only for that frame.
+    #[cfg(any(
+        target_os = "windows",
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    ))]
+    fn packetize_encoded_frame(
+        &mut self,
+        max_bitstream_bytes: usize,
+        packet_boundary: usize,
+    ) -> Result<EncodedFrame, PyroWaveError> {
         let mut num_packets = 0usize;
         // SAFETY: `self.raw` just encoded a frame; `num_packets` is a valid out-pointer.
         #[allow(unsafe_code)]

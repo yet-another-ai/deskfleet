@@ -345,4 +345,65 @@ mod tests {
             }
         }
     }
+
+    /// PyroWave reads capture surfaces on the GPU, which only works when
+    /// ScreenCaptureKit delivers the biplanar YUV it asked for.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires a logged-in graphical session and screen recording permission"]
+    fn nv12_capture_delivers_biplanar_yuv_surfaces() {
+        use std::time::{Duration, Instant};
+
+        let Some(display) = require_display() else {
+            return;
+        };
+        let config = CaptureConfig {
+            fps: 30.0,
+            pixel_format: PixelFormat::Nv12,
+            ..CaptureConfig::default()
+        };
+        let Ok(stream) = create_capture_stream(&display, &config) else {
+            eprintln!("SKIP: cannot create NV12 capture stream");
+            return;
+        };
+        if stream.start().is_err() {
+            eprintln!("SKIP: cannot start NV12 capture");
+            return;
+        }
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let frame = loop {
+            if Instant::now() > deadline {
+                stream.stop().ok();
+                panic!("timed out waiting for an NV12 frame (5 s)");
+            }
+            match stream.try_next_frame() {
+                Ok(Some(frame)) => break frame,
+                Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+                Err(error) => {
+                    stream.stop().ok();
+                    panic!("error while receiving NV12 frame: {error}");
+                }
+            }
+        };
+
+        assert_eq!(frame.pixel_format, PixelFormat::Nv12);
+        // Luma is one byte per pixel here, so a BGRA-sized stride means the
+        // reported format and the delivered buffer disagree.
+        assert!(
+            frame.stride >= frame.width && frame.stride < frame.width * 4,
+            "expected a luma-plane stride, got {} for width {}",
+            frame.stride,
+            frame.width
+        );
+        let surface = frame.surface().as_io_surface_ref();
+        assert_eq!(
+            surface.plane_count(),
+            2,
+            "PyroWave's GPU entry point requires a biplanar NV12 surface"
+        );
+        assert!(!frame.surface().as_raw_ptr().is_null());
+
+        stream.stop().expect("stop should succeed");
+    }
 }

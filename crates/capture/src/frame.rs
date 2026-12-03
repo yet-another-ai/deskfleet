@@ -2,10 +2,16 @@ use crate::CaptureError;
 use crate::surface::NativeSurface;
 
 /// Pixel format of a captured frame.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PixelFormat {
     /// 32-bit BGRA (8 bits per channel).
+    #[default]
     Bgra8,
+    /// Biplanar 8-bit YUV 4:2:0, full range: a luma plane then interleaved CbCr.
+    ///
+    /// Capture hardware performs the color conversion, so encoders that consume
+    /// YUV can skip both a CPU readback and a software conversion per frame.
+    Nv12,
 }
 
 /// A captured frame backed by an owned platform surface or pixel buffer.

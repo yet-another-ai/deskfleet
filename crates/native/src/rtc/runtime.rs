@@ -18,6 +18,13 @@ use webrtc::runtime::{
 // Keep headroom beyond the 1 MiB DataChannel send budget without growing it.
 const UDP_RECEIVE_BYTES: usize = 4 * 1024 * 1024;
 
+// macOS defaults UDP sends to 9216 bytes, about eight full-MTU packets. One
+// PyroWave frame at a 250 Mbps LAN target is hundreds of packets, so the pacer
+// releases a burst the kernel cannot hold and drops the overflow at the sender
+// before it reaches the wire. That looks like LAN packet loss no congestion
+// controller can explain, because the loss never happens on the network.
+const UDP_SEND_BYTES: usize = 4 * 1024 * 1024;
+
 fn configure_udp_socket(socket: &UdpSocket) -> io::Result<()> {
     let options = SockRef::from(socket);
     if options.recv_buffer_size()? < UDP_RECEIVE_BYTES
@@ -27,10 +34,17 @@ fn configure_udp_socket(socket: &UdpSocket) -> io::Result<()> {
         // changing system-wide kernel limits is not the daemon's job.
         tracing::warn!(%error, requested_bytes = UDP_RECEIVE_BYTES, "could not enlarge WebRTC UDP receive buffer");
     }
+    if options.send_buffer_size()? < UDP_SEND_BYTES
+        && let Err(error) = options.set_send_buffer_size(UDP_SEND_BYTES)
+    {
+        tracing::warn!(%error, requested_bytes = UDP_SEND_BYTES, "could not enlarge WebRTC UDP send buffer");
+    }
     tracing::debug!(
         receive_bytes = options.recv_buffer_size()?,
-        requested_bytes = UDP_RECEIVE_BYTES,
-        "configured WebRTC UDP receive buffer"
+        send_bytes = options.send_buffer_size()?,
+        requested_receive_bytes = UDP_RECEIVE_BYTES,
+        requested_send_bytes = UDP_SEND_BYTES,
+        "configured WebRTC UDP socket buffers"
     );
     Ok(())
 }
@@ -120,5 +134,36 @@ mod tests {
             configure_udp_socket(&socket).unwrap();
             assert!(SockRef::from(&socket).recv_buffer_size().unwrap() >= expected);
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod unix_tests {
+    use super::*;
+
+    /// One PyroWave frame is hundreds of packets. macOS's 9216-byte default
+    /// would drop most of that burst inside the kernel, before the wire.
+    #[test]
+    fn udp_send_buffer_holds_a_full_video_frame_burst() {
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let before = SockRef::from(&socket).send_buffer_size().unwrap();
+        configure_udp_socket(&socket).unwrap();
+        let after = SockRef::from(&socket).send_buffer_size().unwrap();
+        assert!(after >= before, "configuration must never shrink a buffer");
+        // 500 KB at a 250 Mbps PyroWave target is ~440 full-MTU packets.
+        assert!(
+            after >= 500 * 1024,
+            "send buffer {after} cannot hold one frame's packet burst"
+        );
+    }
+
+    #[test]
+    fn configuration_does_not_shrink_an_already_large_send_buffer() {
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        // Kernels can clamp or round this request; compare against what stuck.
+        let _ = SockRef::from(&socket).set_send_buffer_size(UDP_SEND_BYTES * 2);
+        let requested = SockRef::from(&socket).send_buffer_size().unwrap();
+        configure_udp_socket(&socket).unwrap();
+        assert!(SockRef::from(&socket).send_buffer_size().unwrap() >= requested);
     }
 }
