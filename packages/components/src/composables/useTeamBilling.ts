@@ -23,7 +23,7 @@ const emptyBilling: SharedTeamBilling = {
   refresh: async () => undefined,
 }
 
-/** Shares one Team billing loader per AccountSession across sidebar consumers (BillingEntry & AccountMenu). */
+/** Shares one Team billing loader per AccountSession across sidebar consumers (BillingEntry & AccountFooter). */
 export function useTeamBilling(account: AccountSession | undefined): SharedTeamBilling {
   if (!account) return emptyBilling
 

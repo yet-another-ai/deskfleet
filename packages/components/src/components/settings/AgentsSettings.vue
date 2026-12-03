@@ -5,7 +5,7 @@ import { useAccountSession } from "../../composables/useAccountSession.ts"
 
 import { Bot, Ellipsis, FolderInput, Import, Pencil, Plus, Trash2 } from "@lucide/vue"
 import { watchImmediate } from "@vueuse/core"
-import { DialogTitle, DialogDescription, DropdownMenuItem } from "reka-ui"
+import { DialogTitle, DialogDescription } from "reka-ui"
 import { computed, onBeforeUnmount, ref, useTemplateRef } from "vue"
 import { useI18n } from "vue-i18n"
 import type { AgentProviderConfig, AgentProviderInput, ProviderSnapshot, ProviderTestResult } from "@deskfleet/protocol/provider"
@@ -15,7 +15,8 @@ import ProviderIcon from "../common/ProviderIcon.vue"
 import ProviderDialog from "./ProviderDialog.vue"
 import ProviderWorkspaceImportDialog from "./ProviderWorkspaceImportDialog.vue"
 import ProviderMcpImportDialog from "./ProviderMcpImportDialog.vue"
-import MenuPopover from "../common/MenuPopover.vue"
+import UiDropdownMenu from "../common/UiDropdownMenu.vue"
+import { UiMenuItem } from "../common/ui-menu.ts"
 import UiDialog from "../common/UiDialog.vue"
 
 const platformClient = usePlatformClient()
@@ -130,15 +131,13 @@ async function remove(): Promise<void> {
             <span class="min-w-0 truncate text-sm font-medium">{{ provider.name }}</span>
             <span v-if="templateName(provider) !== provider.name" class="ui-badge shrink-0" data-provider-row-template>{{ templateName(provider) }}</span>
           </button>
-          <MenuPopover :label="t('providers.actions', { name: provider.name })">
+          <UiDropdownMenu :label="t('providers.actions', { name: provider.name })" trigger-variant="row" menu-class="min-w-56" scrollable>
             <template #trigger><Ellipsis :size="16" aria-hidden="true" /></template>
-            <template #default="{ openDialog }">
-              <DropdownMenuItem as="button" type="button" class="ui-menu-item" @select="openDialog(() => edit(provider))"><Pencil :size="14" :stroke-width="1.75" aria-hidden="true" />{{ t("providers.edit") }}</DropdownMenuItem>
-              <DropdownMenuItem as="button" type="button" class="ui-menu-item text-ui-danger" @select="openDialog(() => askRemove(provider))"><Trash2 :size="14" :stroke-width="1.75" aria-hidden="true" />{{ t("providers.remove") }}</DropdownMenuItem>
-              <DropdownMenuItem v-if="supportsWorkspaceImport(provider)" as="button" type="button" class="ui-menu-item" @select="openDialog(() => importing = provider)"><FolderInput :size="14" :stroke-width="1.75" aria-hidden="true" />{{ t("providers.workspaceImport.action") }}</DropdownMenuItem>
-              <DropdownMenuItem v-if="supportsWorkspaceImport(provider)" as="button" type="button" class="ui-menu-item" :disabled="!account || !available || loading || importMcpPending" @select="openDialog(() => importingMcp = provider)"><Import :size="14" :stroke-width="1.75" aria-hidden="true" />{{ t("mcpServers.import.action") }}</DropdownMenuItem>
-            </template>
-          </MenuPopover>
+            <UiMenuItem :icon="Pencil" opens-dialog @select="edit(provider)">{{ t("providers.edit") }}</UiMenuItem>
+            <UiMenuItem :icon="Trash2" danger opens-dialog @select="askRemove(provider)">{{ t("providers.remove") }}</UiMenuItem>
+            <UiMenuItem v-if="supportsWorkspaceImport(provider)" :icon="FolderInput" opens-dialog @select="importing = provider">{{ t("providers.workspaceImport.action") }}</UiMenuItem>
+            <UiMenuItem v-if="supportsWorkspaceImport(provider)" :icon="Import" :disabled="!account || !available || loading || importMcpPending" opens-dialog @select="importingMcp = provider">{{ t("mcpServers.import.action") }}</UiMenuItem>
+          </UiDropdownMenu>
         </div>
       </div>
       <div v-else class="ui-empty gap-2 py-12">

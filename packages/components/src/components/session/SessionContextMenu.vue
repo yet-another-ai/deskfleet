@@ -1,21 +1,21 @@
 <script setup lang="ts">
 import { useWorkspaceAgentMode } from "../../services/workspace-agent-navigation.ts"
-import SpringSurface from "../common/SpringSurface.ts"
 import { Archive, ArchiveRestore, Copy, ExternalLink, Mail, Pencil, Pin, PinOff } from "@lucide/vue"
 import { useTimeoutFn } from "@vueuse/core"
 import { formatWorkerReference } from "@deskfleet/client/worker-reference"
-import { ContextMenuContent, ContextMenuItem, ContextMenuPortal, ContextMenuRoot, ContextMenuTrigger, DialogTitle } from "reka-ui"
+import { DialogTitle } from "reka-ui"
 import { computed, ref, useTemplateRef } from "vue"
 import { useI18n } from "vue-i18n"
 import { openSessionInNewWindow } from "@deskfleet/client/session-window"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
-import { useContextMenuAnchor } from "../../composables/useContextMenuAnchor.ts"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { sessionCanMarkUnread } from "../../services/agent-conversation.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
 import { usePinnedSessionsStore } from "../../stores/pinned-sessions.ts"
 import UiButton from "../common/UiButton.vue"
+import UiContextMenu from "../common/UiContextMenu.vue"
+import { UiMenuItem } from "../common/ui-menu.ts"
 import UiDialog from "../common/UiDialog.vue"
 import RenameSessionDialog from "./RenameSessionDialog.vue"
 import SessionConfirmDialog from "./SessionConfirmDialog.vue"
@@ -46,33 +46,22 @@ const { start: resetCopyFeedback, stop: cancelCopyReset } = useTimeoutFn(() => {
 const canOpenInNewWindow = computed(() => client.platform !== "web" && !client.mobile)
 const pinned = computed(() => pins.isPinned(machineId.value, props.sessionId))
 const canMarkUnread = computed(() => sessionCanMarkUnread(agents.sessions[props.sessionId]))
-const trigger = useTemplateRef<InstanceType<typeof ContextMenuTrigger>>("trigger")
-const { open, cursor, pointerReference, openMenu, keyboardOpen } = useContextMenuAnchor()
+const menu = useTemplateRef<InstanceType<typeof UiContextMenu>>("menu")
 const dialog = ref<"rename" | "archive" | "restore" | "unread">()
 const unreadDialog = useTemplateRef<InstanceType<typeof UiDialog>>("unreadDialog")
 const pending = ref(false)
 const error = ref<string>()
 
-function focusRow(): void {
-  const element = trigger.value?.$el as HTMLElement | undefined
-  element?.querySelector<HTMLElement>("a, button")?.focus()
-}
-function closeFocus(event: Event): void {
-  event.preventDefault()
-  if (!dialog.value) focusRow()
-}
 function choose(action: "rename" | "archive" | "restore"): void {
   if (action !== "rename" && !props.context) return
   // Capture a durable row as the dialog's focus target before the menu unmounts.
-  focusRow()
-  open.value = false
+  menu.value?.focusTrigger()
   error.value = undefined
   dialog.value = action
 }
 async function markUnread(): Promise<void> {
   if (pending.value || props.disabled || !canMarkUnread.value) return
-  open.value = false
-  focusRow()
+  menu.value?.focusTrigger()
   pending.value = true
   error.value = undefined
   try {
@@ -84,14 +73,12 @@ async function markUnread(): Promise<void> {
   } finally { pending.value = false }
 }
 function togglePin(): void {
-  open.value = false
   if (pinned.value) pins.unpin(machineId.value, props.sessionId)
   else pins.pin(machineId.value, props.sessionId, props.title)
 }
 async function copyWorkerId(): Promise<void> {
   const registration = workerRegistration.value
   if (!registration) return
-  open.value = false
   copyFeedback.value = undefined
   cancelCopyReset()
   try {
@@ -104,7 +91,6 @@ async function copyWorkerId(): Promise<void> {
   resetCopyFeedback()
 }
 function openInNewWindow(): void {
-  open.value = false
   openSessionInNewWindow({
     sessionId: props.sessionId,
     ...(account?.teamId.value ? { teamId: account.teamId.value } : {}),
@@ -119,24 +105,22 @@ function confirm(): void {
   else if (action === "archive") void agents.archive(props.sessionId).catch(() => {})
 }
 
-defineExpose({ cursor, pointerReference })
+defineExpose({ cursor: computed(() => menu.value?.cursor), pointerReference: computed(() => menu.value?.pointerReference ?? null) })
 </script>
 
 <template>
-  <ContextMenuRoot v-model:open="open" :modal="false">
-    <ContextMenuTrigger ref="trigger" as="div" class="ui-context-trigger" @contextmenu="openMenu" @keydown="keyboardOpen"><slot :request-archive="() => choose('archive')" :pending="pending" /></ContextMenuTrigger>
-    <ContextMenuPortal>
-      <ContextMenuContent :as="SpringSurface" :reference="pointerReference" :aria-label="t('agent.sessionActions')" :collision-padding="8" class="ui-menu z-50 flex w-44 flex-col" loop @close-auto-focus="closeFocus" @interact-outside="dialog && $event.preventDefault()">
-        <ContextMenuItem v-if="canOpenInNewWindow" as="button" type="button" class="ui-menu-item" data-session-action="open-in-new-window" @select="openInNewWindow"><ExternalLink :size="14" aria-hidden="true" />{{ t('agent.openInNewWindow') }}</ContextMenuItem>
-        <ContextMenuItem v-if="workerRegistration" as="button" type="button" class="ui-menu-item" data-session-action="copy-id" @select="copyWorkerId"><Copy :size="14" aria-hidden="true" />{{ t('superAgent.copyWorkerId') }}</ContextMenuItem>
-        <ContextMenuItem v-if="archiveState !== 'archived'" as="button" type="button" class="ui-menu-item" @select="togglePin"><component :is="pinned ? PinOff : Pin" :size="14" aria-hidden="true" />{{ t(pinned ? 'agent.unpin' : 'agent.pin') }}</ContextMenuItem>
-        <ContextMenuItem v-if="canMarkUnread" as="button" type="button" class="ui-menu-item" :disabled="disabled || pending" @select="markUnread"><Mail :size="14" aria-hidden="true" />{{ t('agent.markUnread') }}</ContextMenuItem>
-        <ContextMenuItem as="button" type="button" class="ui-menu-item" :disabled="disabled || !archiveState" @select="choose('rename')"><Pencil :size="14" aria-hidden="true" />{{ t('agent.rename') }}</ContextMenuItem>
-        <ContextMenuItem v-if="archiveState === 'archived'" as="button" type="button" class="ui-menu-item" :disabled="disabled || !context" @select="choose('restore')"><ArchiveRestore :size="14" aria-hidden="true" />{{ t('agent.restore') }}</ContextMenuItem>
-        <ContextMenuItem v-else as="button" type="button" class="ui-menu-item" :disabled="disabled || !archiveState || !context" @select="choose('archive')"><Archive :size="14" aria-hidden="true" />{{ t(archiveState === 'archiving' ? 'agent.retryArchive' : 'agent.archive') }}</ContextMenuItem>
-      </ContextMenuContent>
-    </ContextMenuPortal>
-  </ContextMenuRoot>
+  <UiContextMenu ref="menu" :label="t('agent.sessionActions')" menu-class="w-44" :prevent-outside-dismiss="!!dialog">
+    <slot :request-archive="() => choose('archive')" :pending="pending" />
+    <template #menu>
+      <UiMenuItem v-if="canOpenInNewWindow" :icon="ExternalLink" data-session-action="open-in-new-window" @select="openInNewWindow">{{ t("agent.openInNewWindow") }}</UiMenuItem>
+      <UiMenuItem v-if="workerRegistration" :icon="Copy" data-session-action="copy-id" @select="copyWorkerId">{{ t("superAgent.copyWorkerId") }}</UiMenuItem>
+      <UiMenuItem v-if="archiveState !== 'archived'" :icon="pinned ? PinOff : Pin" @select="togglePin">{{ t(pinned ? "agent.unpin" : "agent.pin") }}</UiMenuItem>
+      <UiMenuItem v-if="canMarkUnread" :icon="Mail" :disabled="disabled || pending" @select="markUnread">{{ t("agent.markUnread") }}</UiMenuItem>
+      <UiMenuItem :icon="Pencil" :disabled="disabled || !archiveState" @select="choose('rename')">{{ t("agent.rename") }}</UiMenuItem>
+      <UiMenuItem v-if="archiveState === 'archived'" :icon="ArchiveRestore" :disabled="disabled || !context" @select="choose('restore')">{{ t("agent.restore") }}</UiMenuItem>
+      <UiMenuItem v-else :icon="Archive" :disabled="disabled || !archiveState || !context" @select="choose('archive')">{{ t(archiveState === "archiving" ? "agent.retryArchive" : "agent.archive") }}</UiMenuItem>
+    </template>
+  </UiContextMenu>
   <p v-if="copyFeedback" data-worker-id-feedback :role="copyFeedback === 'failed' ? 'alert' : 'status'" class="mx-2.5 my-1 text-xs" :class="copyFeedback === 'failed' ? 'text-ui-danger' : 'text-ui-text-muted'">{{ t(copyFeedback === 'copied' ? 'superAgent.workerIdCopied' : 'superAgent.copyWorkerIdFailed') }}</p>
   <RenameSessionDialog v-if="dialog === 'rename'" :title="title" :disabled="disabled" :confirm="value => agents.rename(sessionId, value)" @close="dialog = undefined" />
   <UiDialog v-else-if="dialog === 'unread'" ref="unreadDialog" v-slot="{ close }" class="w-[24rem]" :prevent-close="pending" @close="dialog = undefined">

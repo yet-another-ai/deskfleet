@@ -37,6 +37,8 @@ import { useFleetStore } from "../../stores/fleet.ts"
 import { usePinnedSessionsStore } from "../../stores/pinned-sessions.ts"
 import { useTerminalsStore } from "../../stores/terminals.ts"
 import UiButton from "../common/UiButton.vue"
+import UiContextMenu from "../common/UiContextMenu.vue"
+import { UiMenuItem } from "../common/ui-menu.ts"
 import WorkspaceCreateDialog from "../catalog/WorkspaceCreateDialog.vue"
 import WorkspaceContextMenu from "../catalog/WorkspaceContextMenu.vue"
 import SessionContextMenu from "../session/SessionContextMenu.vue"
@@ -49,7 +51,6 @@ import SessionUnreadIndicator from "./SessionUnreadIndicator.vue"
 import SessionWorkingIndicator from "./SessionWorkingIndicator.vue"
 import SessionPullRequestIndicators from "./SessionPullRequestIndicators.vue"
 import MachineBatteryIndicator from "./MachineBatteryIndicator.vue"
-import MachineContextMenu from "./MachineContextMenu.vue"
 import { useSidebarReveal } from "./sidebar-locate.ts"
 import SidebarReorderRow from "./SidebarReorderRow.vue"
 import SidebarSessionRow from "./SidebarSessionRow.vue"
@@ -460,7 +461,7 @@ const machineSummaryUnknown = computed(() => Boolean(projectHome.value && saSide
     @update:open="toggleMachine"
   >
     <div class="sidebar-sticky-header sidebar-sticky-machine" data-sidebar-sticky="machine">
-    <MachineContextMenu :machine-id="machine.id" :name="machine.name" :showing-hidden="showingHidden" :has-hidden-workspaces="hasHiddenWorkspaces" @toggle-hidden="toggleHiddenWorkspaces">
+    <UiContextMenu :label="machine.name" menu-class="min-w-48">
       <SidebarReorderRow
         v-slot="{ source }"
         :group="machineOrderGroup"
@@ -551,7 +552,10 @@ const machineSummaryUnknown = computed(() => Boolean(projectHome.value && saSide
           </CollapsibleTrigger>
         </div>
       </SidebarReorderRow>
-    </MachineContextMenu>
+      <template #menu>
+        <UiMenuItem :icon="showingHidden ? EyeOff : Eye" class="whitespace-nowrap" :disabled="!showingHidden && !hasHiddenWorkspaces" data-machine-action="toggle-hidden-workspaces" :data-machine-id="machine.id" @select="(showingHidden || hasHiddenWorkspaces) && toggleHiddenWorkspaces()">{{ t(showingHidden ? "machine.hideHiddenWorkspaces" : "machine.showHiddenWorkspaces") }}</UiMenuItem>
+      </template>
+    </UiContextMenu>
     </div>
     <div class="sidebar-sticky-fade sidebar-sticky-fade-machine" aria-hidden="true" />
     <WorkspaceCreateDialog v-if="addingWorkspace" @created="workspaceCreated" @cancel="addingWorkspace = false" />

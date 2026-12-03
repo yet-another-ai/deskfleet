@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { vSpring } from "../../directives/spring.ts"
 import { LoaderCircle } from "@lucide/vue"
-import { DropdownMenuItem } from "reka-ui"
 import { computed } from "vue"
 import { useI18n } from "vue-i18n"
 import type { AgentQuotaItem } from "@deskfleet/client/agent-configuration"
@@ -9,6 +8,7 @@ import { intlLocale, type AppLocale } from "@deskfleet/client/i18n"
 import type { AgentProviderTemplateId } from "@deskfleet/protocol/provider"
 import type { SuperAgentUsageRole } from "../../services/super-agent-usage.ts"
 import ProviderIcon from "../common/ProviderIcon.vue"
+import { UiMenuItem } from "../common/ui-menu.ts"
 
 export interface AgentProviderUsageOwner {
   name: string
@@ -81,9 +81,9 @@ function progressLabel(label: string): string {
     </p>
     <div v-else-if="error && !unifiedUnavailable" class="text-xs">
       <p role="alert" class="m-0 break-words text-ui-danger">{{ error }}</p>
-      <DropdownMenuItem v-if="inMenu" as="button" type="button" data-agent-usage-reload class="ui-menu-item -mx-2 mt-2" @select.prevent="emit('reload')">
+      <UiMenuItem v-if="inMenu" prevent-close data-agent-usage-reload class="-mx-2 mt-2" @select="emit('reload')">
         {{ t("composer.reloadConfiguration") }}<span v-if="owner" class="sr-only"> · {{ owner.name }}</span>
-      </DropdownMenuItem>
+      </UiMenuItem>
       <button v-else type="button" data-agent-usage-reload class="ui-text-button mt-1 text-xs text-ui-accent" :class="touch && 'min-h-11'" @click="emit('reload')">
         {{ t("composer.reloadConfiguration") }}<span v-if="owner" class="sr-only"> · {{ owner.name }}</span>
       </button>

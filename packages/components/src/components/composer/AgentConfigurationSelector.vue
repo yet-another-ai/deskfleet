@@ -1,18 +1,17 @@
 <script setup lang="ts">
-import SpringSurface from "../common/SpringSurface.ts"
-import { Check, ChevronDown, ChevronRight, LoaderCircle } from "@lucide/vue"
-import { DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuPortal, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuRoot, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "reka-ui"
+import { ChevronDown, LoaderCircle } from "@lucide/vue"
 import { computed, nextTick, ref, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
+import type { SessionConfigOption } from "@agentclientprotocol/sdk/unstable"
 import type { AgentChoice, AgentConfiguration } from "@deskfleet/client/agent-configuration"
 import { supportsProviderUsage } from "@deskfleet/client/providers"
 import { useAgentConfiguration } from "./useAgentConfiguration.ts"
-import AgentConfigOptionMenu from "./AgentConfigOptionMenu.vue"
 import AgentProviderUsageMenu from "./AgentProviderUsageMenu.vue"
 import GeminiPeriodicTableDialog from "./GeminiPeriodicTableDialog.vue"
 import ProviderIcon from "../common/ProviderIcon.vue"
 import ConfirmDialog from "../common/ConfirmDialog.vue"
-import UiScrollArea from "../common/UiScrollArea.vue"
+import UiDropdownMenu from "../common/UiDropdownMenu.vue"
+import { UiMenuCheckboxItem, UiMenuItem, UiMenuLabel, UiMenuRadioGroup, UiMenuRadioItem, UiMenuSeparator, UiMenuSub } from "../common/ui-menu.ts"
 import { findGemini4ElementById } from "../../services/gemini-periodic-table.ts"
 import { useProvidersStore } from "../../stores/providers.ts"
 import { useAgentSessionsStore, type AgentSelection } from "../../stores/agent-sessions.ts"
@@ -52,7 +51,7 @@ const providerPending = computed(() => !selectedProvider.value && !configuration
 watch(loading, value => emit("loading", value), { immediate: true })
 watch(configuration, value => emit("configuration", value), { immediate: true })
 defineExpose({ discover })
-const root = useTemplateRef<{ $el: HTMLElement }>("root")
+const root = useTemplateRef<InstanceType<typeof UiDropdownMenu>>("root")
 type Control = "agent" | "model" | "reasoning" | "mode"
 interface ConfigurationControl { id: Control; label: string; value?: string; name?: string; options: AgentChoice[]; disabled: boolean }
 const active = ref<string | null>(null)
@@ -95,7 +94,7 @@ function setOpen(open: boolean): void {
 async function closeOptions(control: Control): Promise<void> {
   active.value = null
   await nextTick()
-  root.value?.$el.querySelector<HTMLButtonElement>(`[data-agent-control="${control}"]`)?.focus()
+  root.value?.contentElement?.querySelector<HTMLButtonElement>(`[data-agent-control="${control}"]`)?.focus()
 }
 function choose(control: Control, value: string): void {
   void closeOptions(control)
@@ -137,65 +136,83 @@ function selectPeriodicModel(modelId: string): void {
   if (!props.sessionId && props.selection === undefined) agents.markDraftOverride("model")
   void changeModel(modelId)
 }
+
+const extraDisabled = computed(() => props.disabled || loading.value || !sessionReady.value)
+const providerFor = (optionId: string) => providers.providers.find(item => item.id === optionId)
+const extraSelectGroups = (option: Exclude<SessionConfigOption, { type: "boolean" }>) => option.options.map(row =>
+  "group" in row ? { id: row.group, label: row.name, options: row.options } : { id: row.value, label: undefined, options: [row] })
+function extraSelectSummary(option: Exclude<SessionConfigOption, { type: "boolean" }>): string {
+  for (const group of extraSelectGroups(option)) {
+    const match = group.options.find(choice => choice.value === option.currentValue)
+    if (match) return match.name
+  }
+  return String(option.currentValue ?? "")
+}
+function toggleSubmenu(key: string, value: boolean): void { active.value = value ? key : active.value === key ? null : active.value }
 </script>
 
 <template>
   <div data-agent-configuration class="flex min-w-0 items-center gap-1">
-    <DropdownMenuRoot :open="expanded" :modal="false" @update:open="setOpen">
-      <DropdownMenuTrigger data-agent-configuration-trigger data-composer-context class="ui-text-button min-w-0 max-w-full px-1.5 leading-5" :title="t('composer.provider')" :aria-label="t('composer.configureAgent', { selection: summary })">
+    <UiDropdownMenu ref="root" :open="expanded" :label="t('composer.configureAgent', { selection: summary })" :menu-label="t('composer.configuration')"
+      :title="t('composer.provider')" trigger-class="ui-text-button min-w-0 max-w-full px-1.5 leading-5"
+      :trigger-attrs="{ 'data-agent-configuration-trigger': '', 'data-composer-context': '' }"
+      side="top" :side-offset="8" menu-class="w-72" :content-attrs="{ 'data-agent-configuration-menu': '', 'aria-busy': loading }" scrollable @update:open="setOpen"
+    >
+      <template #trigger>
         <span v-if="providerPending" class="h-4 w-4 shrink-0 rounded bg-ui-border" data-provider-pending aria-hidden="true" />
         <ProviderIcon v-else :icon="selectedProvider?.icon" :template="selectedProvider?.template" :size="16" />
         <span class="truncate">{{ modelName ?? providerName }}</span>
         <template v-if="effortLabel">{{ " " }}<span class="shrink-0 text-ui-text-faint">{{ effortLabel }}</span></template>
         <LoaderCircle v-if="requestedModel" :size="14" :stroke-width="1.75" class="shrink-0 animate-spin" aria-hidden="true" />
         <ChevronDown :size="14" :stroke-width="1.75" class="shrink-0" aria-hidden="true" />
-      </DropdownMenuTrigger>
-      <DropdownMenuPortal>
-        <DropdownMenuContent :as="SpringSurface" ref="root" data-agent-configuration-menu :aria-label="t('composer.configuration')" :aria-busy="loading" class="ui-menu z-50 flex max-h-[var(--reka-popper-available-height)] w-72 flex-col overflow-hidden p-0" side="top" align="start" :side-offset="8" :collision-padding="8" loop>
-          <UiScrollArea :focusable="false" fade-size="sm" class="min-h-0 flex-auto" content-class="p-1">
-            <!-- Place initial loading status at the top of the bottom-anchored menu so items below never shift down when loading finishes. -->
-            <p v-if="loading" data-agent-configuration-loading class="-mx-1 m-0 mb-1 flex items-center gap-1.5 border-b border-ui-border px-3.5 py-2 text-xs text-ui-text-muted" role="status"><LoaderCircle :size="13" class="shrink-0 animate-spin" aria-hidden="true" />{{ t('composer.loadingConfiguration') }}</p>
-            <DropdownMenuSub v-for="control in controls" :key="control.id" :open="active === control.id" @update:open="active = $event ? control.id : active === control.id ? null : active">
-              <DropdownMenuSubTrigger as="button" type="button" :data-agent-control="control.id" :data-value="control.value" :disabled="control.disabled" class="ui-menu-item gap-3 focus:outline-none" :class="active === control.id && 'bg-ui-hover'">
-                <span>{{ control.label }}</span>
-                <span class="ml-auto truncate text-ui-text-muted">{{ control.name ?? (loading ? t('composer.loading') : t('composer.unavailable')) }}</span>
-                <LoaderCircle v-if="control.id === 'model' && requestedModel" :size="13" class="shrink-0 animate-spin text-ui-text-muted" data-model-pending aria-hidden="true" />
-                <ChevronRight :size="14" class="shrink-0 text-ui-text-faint" aria-hidden="true" />
-              </DropdownMenuSubTrigger>
-              <DropdownMenuPortal>
-                <DropdownMenuSubContent :as="SpringSurface" data-agent-configuration-options :aria-label="control.label" :side-offset="4" :collision-padding="8" class="ui-menu z-50 flex max-h-[min(20rem,var(--reka-popper-available-height))] min-w-48 max-w-[min(20rem,calc(100vw-16px))] flex-col overflow-hidden p-0" loop>
-                  <UiScrollArea :focusable="false" fade-size="sm" class="min-h-0 flex-auto" content-class="p-1">
-                    <DropdownMenuRadioGroup :model-value="control.value">
-                      <template v-for="group in optionGroups(control)" :key="group.id">
-                        <DropdownMenuLabel v-if="group.name" class="px-2.5 py-1.5 text-xs font-medium text-ui-text-muted">{{ group.name }}</DropdownMenuLabel>
-                        <DropdownMenuRadioItem v-for="option in group.options" :key="option.id" as="button" type="button" :value="option.id" :data-value="option.id" :disabled="control.disabled" class="ui-menu-item focus:outline-none" @select.prevent="choose(control.id, option.id)">
-                          <ProviderIcon v-if="control.id === 'agent'" :icon="providers.providers.find(provider => provider.id === option.id)?.icon" :template="providers.providers.find(provider => provider.id === option.id)?.template" :size="15" class="text-ui-text-muted" />
-                          <span class="min-w-0 flex-1 text-left">
-                            <span class="block" :class="option.description ? 'whitespace-normal' : 'truncate'">{{ option.name }}</span>
-                            <span v-if="option.description" class="mt-0.5 block whitespace-normal text-xs text-ui-text-muted">{{ option.description }}</span>
-                          </span>
-                          <Check v-if="control.value === option.id" :size="15" class="shrink-0" aria-hidden="true" />
-                        </DropdownMenuRadioItem>
-                      </template>
-                    </DropdownMenuRadioGroup>
-                  </UiScrollArea>
-                </DropdownMenuSubContent>
-              </DropdownMenuPortal>
-            </DropdownMenuSub>
-            <DropdownMenuSeparator v-if="extraOptions.length" class="-mx-1 my-1 h-px bg-ui-border" />
-            <AgentConfigOptionMenu v-for="option in extraOptions" :key="option.id" :option="option" :open="active === `config:${option.id}`" :disabled="disabled || loading || !sessionReady" @update:open="active = $event ? `config:${option.id}` : active === `config:${option.id}` ? null : active" @change="changeConfigOption(option.id, $event)" />
-            <template v-if="showUsage">
-              <DropdownMenuSeparator class="-mx-1 my-1 h-px bg-ui-border" />
-              <AgentProviderUsageMenu :provider-id="providerId!" :open="active === 'usage'" :prefetch="expanded" @update:open="active = $event ? 'usage' : active === 'usage' ? null : active" />
-            </template>
-            <div v-if="error" class="-mx-1 mt-1 border-t border-ui-border px-1 pt-2 text-xs">
-              <p role="alert" class="m-0 break-words px-2.5 text-ui-danger">{{ error }}</p>
-              <DropdownMenuItem as="button" type="button" class="ui-menu-item mt-2" @select.prevent="reload">{{ t('composer.reloadConfiguration') }}</DropdownMenuItem>
-            </div>
-          </UiScrollArea>
-        </DropdownMenuContent>
-      </DropdownMenuPortal>
-    </DropdownMenuRoot>
+      </template>
+      <!-- Place initial loading status at the top of the bottom-anchored menu so items below never shift down when loading finishes. -->
+      <p v-if="loading" data-agent-configuration-loading class="-mx-1 m-0 mb-1 flex items-center gap-1.5 border-b border-ui-border px-3.5 py-2 text-xs text-ui-text-muted" role="status"><LoaderCircle :size="13" class="shrink-0 animate-spin" aria-hidden="true" />{{ t('composer.loadingConfiguration') }}</p>
+      <UiMenuSub v-for="control in controls" :key="control.id" :label="control.label"
+        :summary="control.name ?? (loading ? t('composer.loading') : t('composer.unavailable'))" :disabled="control.disabled"
+        :open="active === control.id" :data-agent-control="control.id" :data-value="control.value"
+        :content-attrs="{ 'data-agent-configuration-options': '' }" @update:open="toggleSubmenu(control.id, $event)"
+      >
+        <template v-if="control.id === 'model' && requestedModel" #trailing>
+          <LoaderCircle :size="13" data-model-pending class="shrink-0 animate-spin text-ui-text-muted" aria-hidden="true" />
+        </template>
+        <UiMenuRadioGroup :model-value="control.value">
+          <template v-for="group in optionGroups(control)" :key="group.id">
+            <UiMenuLabel v-if="group.name" class="py-1.5 font-medium">{{ group.name }}</UiMenuLabel>
+            <UiMenuRadioItem v-for="option in group.options" :key="option.id" :value="option.id" :description="option.description" :disabled="control.disabled" prevent-close :data-value="option.id" @select="choose(control.id, option.id)">
+              <template v-if="control.id === 'agent'" #icon><ProviderIcon :icon="providerFor(option.id)?.icon" :template="providerFor(option.id)?.template" :size="15" /></template>
+              {{ option.name }}
+            </UiMenuRadioItem>
+          </template>
+        </UiMenuRadioGroup>
+      </UiMenuSub>
+      <template v-if="extraOptions.length">
+        <UiMenuSeparator />
+        <template v-for="option in extraOptions" :key="option.id">
+          <UiMenuCheckboxItem v-if="option.type === 'boolean'" :checked="option.currentValue" :description="option.description ?? undefined" :disabled="extraDisabled" :data-agent-config-id="option.id" :data-config-category="option.category ?? undefined" @update:checked="changeConfigOption(option.id, $event)">{{ option.name }}</UiMenuCheckboxItem>
+          <UiMenuSub v-else :label="option.name" :description="option.description ?? undefined" :summary="extraSelectSummary(option)" summary-class="max-w-28"
+            :disabled="extraDisabled || !option.options.length" :open="active === `config:${option.id}`" :data-agent-config-id="option.id"
+            :data-config-category="option.category ?? undefined" :data-value="String(option.currentValue ?? '')" @update:open="toggleSubmenu(`config:${option.id}`, $event)"
+          >
+            <UiMenuRadioGroup :model-value="String(option.currentValue ?? '')">
+              <template v-for="group in extraSelectGroups(option)" :key="group.id">
+                <UiMenuLabel v-if="group.label" class="py-1.5 font-medium">{{ group.label }}</UiMenuLabel>
+                <UiMenuRadioItem v-for="choice in group.options" :key="choice.value" :value="choice.value" :description="choice.description ?? undefined" :disabled="extraDisabled" prevent-close :data-value="choice.value" @select="active = null; changeConfigOption(option.id, choice.value)">{{ choice.name }}</UiMenuRadioItem>
+              </template>
+            </UiMenuRadioGroup>
+          </UiMenuSub>
+        </template>
+      </template>
+
+      <template v-if="showUsage">
+        <UiMenuSeparator />
+        <AgentProviderUsageMenu :provider-id="providerId!" :open="active === 'usage'" :prefetch="expanded" @update:open="toggleSubmenu('usage', $event)" />
+      </template>
+      <div v-if="error" class="-mx-1 mt-1 border-t border-ui-border px-1 pt-2 text-xs">
+        <p role="alert" class="m-0 break-words px-2.5 text-ui-danger">{{ error }}</p>
+        <UiMenuItem class="mt-2" prevent-close @select="reload">{{ t('composer.reloadConfiguration') }}</UiMenuItem>
+      </div>
+    </UiDropdownMenu>
     <button
       v-if="isAntigravity"
       type="button"
