@@ -250,7 +250,7 @@ function onCornerKeydown(event: KeyboardEvent): void {
         <UiButton v-if="addressDirty && addressInput.trim()" type="submit" size="sm" variant="primary" data-web-preview-go class="h-8 shrink-0 px-2.5 text-xs">{{ t('webPreview.open') }}</UiButton>
       </form>
       <WebPreviewViewportMenu :viewport="viewport" :fit-to-stage="fitToStage" :scale="fixedScale" :disabled="!actualUrl" @update:viewport="viewport = $event" @update:fit-to-stage="fitToStage = $event" />
-      <UiButton variant="ghost" size="icon" :label="devTools ? (devToolsOpen ? t('webPreview.closeDevTools') : t('webPreview.openDevTools')) : t('webPreview.devToolsUnavailable')" :disabled="!devTools || !actualUrl" :aria-pressed="devTools ? devToolsOpen : undefined" :class="devTools && devToolsOpen && 'ui-nav-active'" data-web-preview-devtools @click="toggleDevTools">
+      <UiButton v-if="devTools" variant="ghost" size="icon" :label="devToolsOpen ? t('webPreview.closeDevTools') : t('webPreview.openDevTools')" :disabled="!actualUrl" :aria-pressed="devToolsOpen" :class="devToolsOpen && 'ui-nav-active'" data-web-preview-devtools @click="toggleDevTools">
         <Code2 :size="15" :stroke-width="1.75" aria-hidden="true" />
       </UiButton>
       <UiButton variant="ghost" size="icon" :label="t('webPreview.openExternal')" :disabled="!actualUrl" data-web-preview-external @click="openExternal">

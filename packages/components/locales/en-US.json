@@ -2815,7 +2815,6 @@
     "resizeViewport": "Resize viewport. Use arrow keys to adjust.",
     "openDevTools": "Open DevTools",
     "closeDevTools": "Close DevTools",
-    "devToolsUnavailable": "DevTools is only available in the Desktop app",
     "invalidAddress": "Enter a loopback port or HTTP URL (localhost, 127.0.0.1, or [::1]).",
     "emptyTitle": "Preview a local web server",
     "emptyDescription": "Connect to a development server running on this Session’s machine by port or loopback URL.",

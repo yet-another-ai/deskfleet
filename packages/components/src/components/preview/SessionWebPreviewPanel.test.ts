@@ -288,7 +288,7 @@ test("shows loading progress bar, preserves iframe node across same-origin navig
   }
 })
 
-test("toggles Electron DevTools on desktop and disables gracefully on mobile", async () => {
+test("toggles Electron DevTools on desktop and hides button when unavailable", async () => {
   const desktop = await setup({ local: true, initialUrl: "http://localhost:5173", withDevTools: true })
   vi.spyOn(desktop.wrapper.get("[data-web-preview-iframe]").element, "getBoundingClientRect").mockReturnValue({
     x: 100, y: 80, left: 100, top: 80, width: 400, height: 300, right: 500, bottom: 380, toJSON: () => ({}),
@@ -305,7 +305,5 @@ test("toggles Electron DevTools on desktop and disables gracefully on mobile", a
   expect(btn.attributes("aria-pressed")).toBe("false")
 
   const mobile = await setup({ platform: "web", mobile: true, local: false, initialUrl: "http://localhost:5173" })
-  const mobileBtn = mobile.wrapper.get("[data-web-preview-devtools]")
-  expect(mobileBtn.attributes("aria-disabled")).toBe("true")
-  expect(mobileBtn.attributes("aria-label")).toContain("Desktop")
+  expect(mobile.wrapper.find("[data-web-preview-devtools]").exists()).toBe(false)
 })

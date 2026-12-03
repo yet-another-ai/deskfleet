@@ -2790,7 +2790,6 @@
     "resizeViewport": "ビューポートサイズを調整します。矢印キーでも調整できます。",
     "openDevTools": "DevTools を開く",
     "closeDevTools": "DevTools を閉じる",
-    "devToolsUnavailable": "DevTools はデスクトップアプリでのみ利用できます",
     "invalidAddress": "ループバックポートまたは HTTP URL（localhost、127.0.0.1、[::1]）を入力してください。",
     "emptyTitle": "ローカル Web サーバーをプレビュー",
     "emptyDescription": "このセッションのマシンの開発サーバーにポートまたはループバック URL で接続します。",
