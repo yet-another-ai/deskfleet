@@ -22,6 +22,14 @@ pub fn as_raw_ptr(inner: &PlatformInner) -> *const c_void {
 
 pub fn copy_pixels(inner: &PlatformInner) -> Result<Vec<u8>, CaptureError> {
     let inner = &inner.surface;
+    // The whole-surface accessors below describe a single packed plane. On a
+    // planar surface they do not cover the image, so a copy would silently
+    // return a buffer that is too small rather than the frame's pixels.
+    if inner.plane_count() > 0 {
+        return Err(CaptureError::Unsupported(
+            "planar capture surfaces are encoded from the GPU, not copied to the CPU",
+        ));
+    }
     // SAFETY: The retained IOSurface is locked read-only before accessing its
     // allocation. The pixel slice is copied before the matching unlock.
     unsafe {

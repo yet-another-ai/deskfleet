@@ -54,6 +54,14 @@ impl CapturePipeline {
             &CaptureConfig {
                 fps,
                 capture_audio: audio,
+                // PyroWave consumes YUV. Capturing it directly lets the encoder
+                // read the surface on the GPU instead of converting on the CPU.
+                #[cfg(target_os = "macos")]
+                pixel_format: if codec == Codec::PyroWave {
+                    deskfleet_capture::PixelFormat::Nv12
+                } else {
+                    deskfleet_capture::PixelFormat::Bgra8
+                },
                 // ScreenCaptureKit can resize before publishing its surfaces.
                 #[cfg(target_os = "macos")]
                 width: config
@@ -259,7 +267,15 @@ impl VideoCadence {
         if paused || self.wait(now) != Duration::ZERO {
             return (false, false);
         }
-        self.next = Some(now + self.period);
+        // Advance on a fixed grid from the previous deadline. Measuring the next
+        // period from `now` would add each frame's capture and encode time to
+        // every interval, so the stream settles below the configured rate.
+        self.next = Some(match self.next {
+            // A deadline more than one period behind means capture or encoding
+            // stalled. Resynchronize instead of bursting to catch up.
+            Some(next) if next + self.period > now => next + self.period,
+            _ => now + self.period,
+        });
         (true, std::mem::take(&mut self.keyframe))
     }
 }
@@ -436,6 +452,62 @@ mod tests {
             cadence.poll(now + Duration::from_secs(4), false, false),
             (true, false)
         );
+    }
+
+    #[test]
+    fn capture_rate_does_not_decay_by_the_time_spent_encoding_each_frame() {
+        let start = Instant::now();
+        let mut cadence = VideoCadence::new(60.0);
+        let period = Duration::from_secs_f64(1.0 / 60.0);
+        // Each frame costs 8 ms of capture and encoding before the next poll.
+        let work = Duration::from_millis(8);
+        let mut now = start;
+        let mut frames = 0;
+        while now.duration_since(start) < Duration::from_secs(1) {
+            if cadence.poll(now, false, false).0 {
+                frames += 1;
+                now += work;
+            } else {
+                now += cadence.wait(now).min(Duration::from_millis(5));
+            }
+        }
+        // Measuring each period from `now` would add the 8 ms to every interval
+        // and settle near 1/(16.7 + 8) ms ≈ 40 fps.
+        assert!(
+            frames >= 59,
+            "expected the configured 60 fps, captured {frames}"
+        );
+        assert!(frames <= 61, "capture must not exceed its target: {frames}");
+        let _ = period;
+    }
+
+    #[test]
+    fn a_long_stall_resynchronizes_instead_of_bursting_to_catch_up() {
+        let now = Instant::now();
+        let mut cadence = VideoCadence::new(60.0);
+        assert_eq!(cadence.poll(now, false, false), (true, false));
+        // A one-second stall leaves the deadline far in the past.
+        let resumed = now + Duration::from_secs(1);
+        assert_eq!(cadence.poll(resumed, false, false), (true, false));
+        // The next frame waits a full period rather than firing immediately.
+        assert!(cadence.wait(resumed) > Duration::from_millis(10));
+        assert_eq!(cadence.poll(resumed, false, false), (false, false));
+    }
+
+    #[test]
+    fn consecutive_deadlines_stay_on_a_fixed_grid() {
+        let start = Instant::now();
+        let mut cadence = VideoCadence::new(50.0);
+        let period = Duration::from_secs_f64(1.0 / 50.0);
+        assert_eq!(cadence.poll(start, false, false), (true, false));
+        let first = cadence.next.unwrap();
+        // Poll 3 ms late; the following deadline must still be one period on
+        // from the previous deadline, not from this later observation.
+        assert_eq!(
+            cadence.poll(first + Duration::from_millis(3), false, false),
+            (true, false)
+        );
+        assert_eq!(cadence.next.unwrap(), first + period);
     }
 
     #[test]
