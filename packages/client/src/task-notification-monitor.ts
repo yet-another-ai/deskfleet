@@ -1,4 +1,5 @@
 import type { AgentSessionSummary, CentralApi, CentralEvent } from "./central.ts"
+import { credentialRequestMeta } from "@deskfleet/protocol/agent-credential"
 
 export interface TaskNotification {
   kind: "taskCompleted" | "taskNeedsInput"
@@ -215,9 +216,14 @@ export class TaskNotificationMonitor {
       seen.requests.add(id)
     }
     for (const request of snapshot.elicitations) {
-      const id = `elicitation:${request.id}`
+      const credential = credentialRequestMeta(request.request)
+      // Credential prompts repeat for the same operation; key on the stable
+      // broker request ID so a retry never raises a second notification.
+      const id = credential ? `credential:${credential.requestId}` : `elicitation:${request.id}`
       if (request.state === "pending" && !seen.requests.has(id) && eligible(request.createdAt)) {
-        const detail = compactSnippet(request.request?.message)
+        const detail = compactSnippet(credential
+          ? `${credential.operation || credential.program}: ${request.request?.message ?? ""}`
+          : request.request?.message)
         notices.push({ kind: "taskNeedsInput", ...(detail ? { detail } : {}) })
       }
       seen.requests.add(id)

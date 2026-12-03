@@ -162,6 +162,22 @@ fn assistant_turn_snippet(events: &[Value], turn_id: Option<&str>) -> Option<Str
     compact_snippet(&text)
 }
 
+/// Names the interrupted operation for a credential prompt raised by the
+/// askpass broker. The prompt text never contains the secret itself.
+fn credential_detail(payload: &Value) -> Option<String> {
+    let meta = payload.pointer("/request/_meta/deskfleet/credentialRequest")?;
+    let operation = meta["operation"]
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .or_else(|| meta["program"].as_str())
+        .unwrap_or_default();
+    let message = payload
+        .pointer("/request/message")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    compact_snippet(&format!("{operation}: {message}"))
+}
+
 pub(crate) fn extract_session_notifications(
     session_id: &str,
     snapshot: &Value,
@@ -197,10 +213,12 @@ pub(crate) fn extract_session_notifications(
                 ),
                 (Some("elicitation"), Some("pending")) => (
                     TaskNotificationKind::TaskNeedsInput,
-                    payload
-                        .pointer("/request/message")
-                        .and_then(Value::as_str)
-                        .and_then(compact_snippet),
+                    credential_detail(payload).or_else(|| {
+                        payload
+                            .pointer("/request/message")
+                            .and_then(Value::as_str)
+                            .and_then(compact_snippet)
+                    }),
                 ),
                 _ => return None,
             };
@@ -382,6 +400,63 @@ impl ControlStore {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn credential_prompts_name_the_interrupted_operation_without_the_secret() {
+        let snap = json!({
+            "session": {
+                "id": "12",
+                "title": "Deploy",
+                "archiveState": "active",
+                "lifecycle": "ready"
+            },
+            "inputs": [{"id": "i1", "author": {"kind": "user", "userId": "u1"}}]
+        });
+        let events = vec![json!({"kind": "elicitation", "payload": {
+            "state": "pending",
+            "request": {
+                "mode": "form",
+                "message": "Enter passphrase for key '/home/dev/.ssh/id_ed25519':",
+                "requestedSchema": {"type": "object", "properties": {"secret": {"type": "string"}}},
+                "_meta": {"deskfleet": {"credentialRequest": {
+                    "requestId": "req-abc",
+                    "terminalId": "term-1",
+                    "program": "ssh",
+                    "operation": "git push origin main"
+                }}}
+            }
+        }})];
+        let notifications = extract_session_notifications("12", &snap, &events);
+        assert_eq!(
+            notifications,
+            vec![SessionTaskNotification {
+                kind: TaskNotificationKind::TaskNeedsInput,
+                session_id: "12".into(),
+                title: "Deploy".into(),
+                detail: Some(
+                    "git push origin main: Enter passphrase for key '/home/dev/.ssh/id_ed25519':"
+                        .into()
+                ),
+                user_ids: vec!["u1".into()],
+            }]
+        );
+    }
+
+    #[test]
+    fn unknown_elicitation_metadata_keeps_the_existing_detail() {
+        let snap = json!({
+            "session": {"id": "12", "title": "Deploy", "archiveState": "active", "lifecycle": "ready"},
+            "inputs": [{"id": "i1", "author": {"kind": "user", "userId": "u1"}}]
+        });
+        // A future or unrelated _meta shape must not be read as a credential prompt.
+        let events = vec![json!({"kind": "elicitation", "payload": {
+            "state": "pending",
+            "request": {"message": "Which channel?", "_meta": {"deskfleet": {"somethingElse": {"id": 1}}}}
+        }})];
+        let notifications = extract_session_notifications("12", &snap, &events);
+        assert_eq!(notifications.len(), 1);
+        assert_eq!(notifications[0].detail.as_deref(), Some("Which channel?"));
+    }
 
     #[test]
     fn extracts_participant_notifications_with_tool_and_reply_details() {
