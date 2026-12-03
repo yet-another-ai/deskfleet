@@ -21,7 +21,7 @@ import { localChannelsApi } from "./local-channels.ts"
 import { muxChannelsApi } from "./mux-channels.ts"
 import { windowsDesktopServiceApi } from "./windows-desktop-service.ts"
 import { NATIVE_DESKTOP_CHANNEL } from "@deskfleet/client/native-desktop"
-import { APPLICATION_RESTART_CHANNEL } from "@deskfleet/client/application"
+import { APPLICATION_DEVTOOLS_CHANGED_EVENT, APPLICATION_DEVTOOLS_CHANNEL, APPLICATION_RESTART_CHANNEL } from "@deskfleet/client/application"
 import { GOOGLE_TAG_CHANNEL } from "../shared/google-tag-bridge.ts"
 
 const locale = process.argv
@@ -64,7 +64,18 @@ return {
   },
   platform: process.platform as DeskfleetDesktopApi["platform"],
   locale: isAppLocale(locale) ? locale : DEFAULT_LOCALE,
-  application: { restart: () => ipcRenderer.invoke(APPLICATION_RESTART_CHANNEL) as Promise<void> },
+  application: {
+    restart: () => ipcRenderer.invoke(APPLICATION_RESTART_CHANNEL) as Promise<void>,
+    devtools: {
+      isOpen: () => ipcRenderer.invoke(APPLICATION_DEVTOOLS_CHANNEL, "isOpen") as Promise<boolean>,
+      toggle: (point?: { x: number; y: number }) => ipcRenderer.invoke(APPLICATION_DEVTOOLS_CHANNEL, "toggle", point) as Promise<boolean>,
+      onChanged: (listener) => {
+        const handler = (_event: Electron.IpcRendererEvent, open: boolean) => listener(open)
+        ipcRenderer.on(APPLICATION_DEVTOOLS_CHANGED_EVENT, handler)
+        return () => ipcRenderer.removeListener(APPLICATION_DEVTOOLS_CHANGED_EVENT, handler)
+      },
+    },
+  },
   googleTag: { send: message => ipcRenderer.invoke(GOOGLE_TAG_CHANNEL, message) as Promise<void> },
   appearance: appearanceApi(),
   applications: applicationsApi(),
