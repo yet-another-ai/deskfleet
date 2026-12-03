@@ -217,8 +217,11 @@ export class TaskNotificationMonitor {
     }
     for (const request of snapshot.elicitations) {
       const credential = credentialRequestMeta(request.request)
-      // Credential prompts repeat for the same operation; key on the stable
-      // broker request ID so a retry never raises a second notification.
+      // Key on the broker's request ID, which identifies one open question:
+      // concurrent duplicate prompts for the same operation share it and
+      // notify once, while a retry after a wrong answer carries a new ID and
+      // notifies again. Keying on the row ID instead would notify twice for
+      // the first case; keying on the operation would stay silent for the second.
       const id = credential ? `credential:${credential.requestId}` : `elicitation:${request.id}`
       if (request.state === "pending" && !seen.requests.has(id) && eligible(request.createdAt)) {
         const detail = compactSnippet(credential

@@ -2,10 +2,10 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { chmod, mkdtemp, rm } from "node:fs/promises"
 import { createServer, type Server, type Socket } from "node:net"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import type { AgentElicitation, AgentEventDraft, AgentSnapshot } from "@deskfleet/protocol/agent"
-import { buildCredentialRequest, sanitizeCredentialPrompt, type CredentialRequestMeta } from "@deskfleet/protocol/agent-credential"
-import { ASKPASS_MAX_BYTES } from "./askpass.ts"
+import { buildCredentialRequest, classifyCredentialPrompt, sanitizeCredentialPrompt, type CredentialRequestMeta } from "@deskfleet/protocol/agent-credential"
+import { ASKPASS_MAX_BYTES, type AskpassRefusal } from "./askpass.ts"
 
 /** The subset of the Agent journal the broker needs, so tests need no native store. */
 export interface CredentialJournal {
@@ -14,6 +14,18 @@ export interface CredentialJournal {
   serial<T>(sessionId: string, action: () => Promise<T>): Promise<T>
   commit(snapshot: AgentSnapshot, changes: { elicitations?: AgentElicitation[]; events?: AgentEventDraft[] }): Promise<unknown>
   event(sessionId: string, kind: "elicitation", payload: AgentElicitation, context?: Partial<AgentEventDraft>): AgentEventDraft
+}
+
+/**
+ * Whether any client is attached to a Session and could answer a question.
+ *
+ * This is the broker's liveness signal, and it is required rather than
+ * optional: a prompt nobody can answer must fail the program fast instead of
+ * blocking its PTY, and that decision needs a real answer, never a default.
+ */
+export interface CredentialClients {
+  attached(sessionId: string): boolean
+  onChange(listener: (sessionId: string) => void): () => void
 }
 
 export interface CredentialTerminalContext {
@@ -25,34 +37,70 @@ export interface CredentialTerminalContext {
   teamId?: () => string | undefined
   /** A command label used when the prompting program cannot be identified. */
   operation: string
+  /**
+   * The command this terminal was spawned with. The broker treats this as the
+   * prompting program's identity; it never trusts the helper's own claim,
+   * because any process inside the terminal can set that environment variable.
+   */
+  program?: string
+}
+
+export interface CredentialResult {
+  secret?: string
+  refusal?: AskpassRefusal
 }
 
 interface Pending {
   elicitationId: string
   requestId: string
-  waiters: Set<(result: { secret?: string; declined?: boolean }) => void>
+  /** Groups concurrent duplicate prompts; survives settle so attempts advance. */
+  identity: string
+  attempt: number
+  sessionId: string
+  waiters: Set<(result: CredentialResult) => void>
+  /** Set once decided, so a waiter attaching afterwards never blocks. */
+  settled?: CredentialResult
 }
 
-function stableRequestId(parts: (string | undefined)[]): string {
+interface Attachment {
+  token: string
+  program: string
+}
+
+function stableIdentity(parts: (string | undefined)[]): string {
   return createHash("sha256").update(parts.map(part => part ?? "").join("\u0000")).digest("hex").slice(0, 32)
+}
+
+/** A display name for the program that prompted, from the spawned command. */
+export function credentialProgramName(command: string | undefined): string {
+  const first = (command ?? "").trim().split(/\s+/u)[0] ?? ""
+  const name = basename(first).replace(/\.(?:exe|cmd|bat)$/iu, "")
+  return name || "unknown"
 }
 
 /** Credential prompts from a program are durable questions, never auto-answered. */
 export class CredentialBroker {
   readonly #journal: CredentialJournal
+  readonly #clients: CredentialClients
   readonly #terminals = new Map<string, CredentialTerminalContext>()
+  readonly #attachments = new Map<string, Attachment>()
   readonly #pending = new Map<string, Pending>()
   readonly #byElicitation = new Map<string, Pending>()
+  readonly #attempts = new Map<string, number>()
   readonly #sockets = new Set<Socket>()
-  readonly #token = randomBytes(32).toString("hex")
+  readonly #unsubscribe: () => void
   #server: Server | undefined
   #directory: string | undefined
   #endpoint: string | undefined
   #starting: Promise<string> | undefined
   #closed = false
 
-  constructor(journal: CredentialJournal) {
+  constructor(journal: CredentialJournal, clients: CredentialClients) {
     this.#journal = journal
+    this.#clients = clients
+    // A client that goes away while a prompt is open is the deterministic
+    // "nobody is there" case: fail those prompts at once rather than on a timer.
+    this.#unsubscribe = clients.onChange(sessionId => this.#clientsChanged(sessionId))
   }
 
   register(terminalId: string, context: CredentialTerminalContext): void {
@@ -61,28 +109,48 @@ export class CredentialBroker {
 
   unregister(terminalId: string): void {
     this.#terminals.delete(terminalId)
-    for (const [id, pending] of this.#pending) {
-      if (id.startsWith(`${terminalId}\u0000`)) this.#settle(pending, { declined: true })
+    this.#attachments.delete(terminalId)
+    for (const pending of new Set(this.#pending.values())) {
+      if (pending.identity.startsWith(`${terminalId}\u0000`)) this.#settle(pending, { refusal: "refused" })
+    }
+    for (const key of [...this.#attempts.keys()]) {
+      if (key.startsWith(`${terminalId}\u0000`)) this.#attempts.delete(key)
+    }
+  }
+
+  #clientsChanged(sessionId: string): void {
+    if (this.#clients.attached(sessionId)) return
+    for (const pending of new Set(this.#pending.values())) {
+      if (pending.sessionId === sessionId) this.#settle(pending, { refusal: "disconnected" })
     }
   }
 
   /**
    * Child environment that routes credential prompts here.
    *
+   * The token is per child, not per broker: a shared token would let any
+   * process inside any agent terminal raise arbitrary-text questions that look
+   * like legitimate DeskFleet prompts. The token also binds the prompt to this
+   * terminal's recorded program identity.
+   *
    * `SSH_ASKPASS_REQUIRE=force` is set only because this broker can actually
-   * answer: a DeskFleet client is the UI. Without the broker listening the
-   * helper exits non-zero, so programs fail fast rather than hang on a TTY.
+   * answer: a DeskFleet client is the UI. Without an attached client the helper
+   * exits non-zero, so programs fail fast rather than hang on a TTY.
    */
   async environment(terminalId: string, helperPath: string): Promise<Record<string, string>> {
     const endpoint = await this.#listen()
+    const program = credentialProgramName(this.#terminals.get(terminalId)?.program)
+    const token = randomBytes(32).toString("hex")
+    this.#attachments.set(terminalId, { token, program })
     return {
       SUDO_ASKPASS: helperPath,
       SSH_ASKPASS: helperPath,
       SSH_ASKPASS_REQUIRE: "force",
       GIT_ASKPASS: helperPath,
       DESKFLEET_ASKPASS_ENDPOINT: endpoint,
-      DESKFLEET_ASKPASS_TOKEN: this.#token,
+      DESKFLEET_ASKPASS_TOKEN: token,
       DESKFLEET_ASKPASS_TERMINAL: terminalId,
+      DESKFLEET_ASKPASS_PROGRAM: program,
     }
   }
 
@@ -127,45 +195,53 @@ export class CredentialBroker {
     let message: unknown
     try { message = JSON.parse(line) } catch { socket.destroy(); return }
     if (!message || typeof message !== "object") { socket.destroy(); return }
-    const record = message as { token?: unknown; terminalId?: unknown; prompt?: unknown; program?: unknown; argv?: unknown }
-    const token = typeof record.token === "string" ? Buffer.from(record.token) : undefined
-    const expected = Buffer.from(this.#token)
-    if (!token || token.length !== expected.length || !timingSafeEqual(token, expected)) { socket.destroy(); return }
+    const record = message as { token?: unknown; terminalId?: unknown; prompt?: unknown }
     const terminalId = typeof record.terminalId === "string" ? record.terminalId : ""
     const context = this.#terminals.get(terminalId)
-    if (!context) { this.#refuse(socket); return }
+    const attachment = this.#attachments.get(terminalId)
+    // Compare against this terminal's own token, so a token lifted from one
+    // child cannot raise questions in the name of another.
+    const token = typeof record.token === "string" ? Buffer.from(record.token) : undefined
+    const expected = attachment ? Buffer.from(attachment.token) : undefined
+    if (!token || !attachment || !expected || token.length !== expected.length || !timingSafeEqual(token, expected)) { socket.destroy(); return }
+    if (!context) { this.#refuse(socket, "refused"); return }
     const prompt = sanitizeCredentialPrompt(typeof record.prompt === "string" ? record.prompt : "")
-    const program = programName(record.program, record.argv, prompt)
     try {
-      const result = await this.#request(terminalId, context, prompt, program)
-      if (result.secret === undefined) { this.#refuse(socket); return }
+      const result = await this.#request(terminalId, context, prompt, attachment.program)
+      if (result.secret === undefined) { this.#refuse(socket, result.refusal ?? "declined"); return }
       // The plaintext leaves memory only over this local socket, to the helper's
       // stdout. It is never written to the PTY, the journal, or any log.
       socket.end(`${JSON.stringify({ secret: result.secret })}\n`)
     } catch {
-      this.#refuse(socket)
+      this.#refuse(socket, "refused")
     }
   }
 
-  #refuse(socket: Socket): void {
-    socket.end(`${JSON.stringify({ declined: true })}\n`)
+  #refuse(socket: Socket, reason: AskpassRefusal): void {
+    socket.end(`${JSON.stringify({ declined: true, reason })}\n`)
   }
 
-  async #request(terminalId: string, context: CredentialTerminalContext, prompt: string, program: string): Promise<{ secret?: string }> {
+  async #request(terminalId: string, context: CredentialTerminalContext, prompt: string, program: string): Promise<CredentialResult> {
     const turnId = context.turnId()
-    const requestId = stableRequestId([terminalId, program, prompt, turnId])
-    const key = `${terminalId}\u0000${requestId}`
-    // Repeated prompts for the same operation join the open question rather than
-    // raising a second notification; a retry after a wrong answer reuses it too.
-    const existing = this.#pending.get(key)
+    const identity = `${terminalId}\u0000${stableIdentity([program, prompt, turnId])}`
+    // Concurrent duplicate prompts join the open question, so one operation
+    // raises one notification. The attempt counter advances once that question
+    // settles, so a retry after a wrong answer is a genuinely new question.
+    const existing = this.#pending.get(identity)
     if (existing) return this.#await(existing)
+    // Refuse before journaling when nobody could answer: a prompt that cannot
+    // reach a human must fail the program, not hold its PTY open.
+    if (!this.#clients.attached(context.sessionId)) return { refusal: "unattended" }
     const providerSessionId = context.providerSessionId()
-    if (!providerSessionId) return {}
+    if (!providerSessionId) return { refusal: "refused" }
+    const attempt = this.#attempts.get(identity) ?? 0
+    const requestId = `${stableIdentity([identity])}:${attempt}`
     const meta: CredentialRequestMeta = {
       requestId,
       terminalId,
       program,
       operation: context.operation,
+      kind: classifyCredentialPrompt(prompt),
       ...(turnId ? { turnId } : {}),
       ...(context.toolCallId?.() ? { toolCallId: context.toolCallId()! } : {}),
       ...(context.machineId?.() ? { machineId: context.machineId()! } : {}),
@@ -173,8 +249,8 @@ export class CredentialBroker {
     }
     const request = buildCredentialRequest({ providerSessionId, prompt, meta })
     const elicitationId = await this.#journal.id()
-    const pending: Pending = { elicitationId, requestId, waiters: new Set() }
-    this.#pending.set(key, pending)
+    const pending: Pending = { elicitationId, requestId, identity, attempt, sessionId: context.sessionId, waiters: new Set() }
+    this.#pending.set(identity, pending)
     this.#byElicitation.set(elicitationId, pending)
     const saved = await this.#journal.serial(context.sessionId, async () => {
       const snapshot = await this.#journal.read(context.sessionId)
@@ -191,30 +267,47 @@ export class CredentialBroker {
       return true
     }).catch(() => false)
     if (!saved) {
-      this.#pending.delete(key)
+      this.#pending.delete(identity)
       this.#byElicitation.delete(elicitationId)
-      return {}
+      return { refusal: "refused" }
     }
+    // A client may have gone away while the question was being journaled.
+    if (!this.#clients.attached(context.sessionId)) this.#settle(pending, { refusal: "disconnected" })
     return this.#await(pending)
   }
 
-  #await(pending: Pending): Promise<{ secret?: string }> {
+  #await(pending: Pending): Promise<CredentialResult> {
+    const settled = pending.settled
+    if (settled) return Promise.resolve(settled)
     return new Promise(resolve => {
-      pending.waiters.add(result => resolve(result.declined ? {} : { secret: result.secret }))
+      if (pending.settled) { resolve(pending.settled); return }
+      pending.waiters.add(resolve)
     })
   }
 
-  /** Called with the unredacted answer; the journal only ever stores `[redacted]`. */
+  /**
+   * Called with the unredacted answer; the journal only ever stores `[redacted]`.
+   *
+   * Returns whether a waiting helper actually received it. A caller that
+   * journals the question as resolved must check this: a question left over
+   * from a previous daemon process has no waiter, and claiming it was answered
+   * would record an answer that reached nothing.
+   */
   answer(elicitationId: string, secret: string | undefined): boolean {
     const pending = this.#byElicitation.get(elicitationId)
     if (!pending) return false
-    this.#settle(pending, secret === undefined ? { declined: true } : { secret })
-    return true
+    const delivered = pending.waiters.size > 0
+    this.#settle(pending, secret === undefined ? { refusal: "declined" } : { secret })
+    return delivered
   }
 
-  #settle(pending: Pending, result: { secret?: string; declined?: boolean }): void {
+  #settle(pending: Pending, result: CredentialResult): void {
+    if (pending.settled) return
+    pending.settled = result
     for (const [key, value] of this.#pending) if (value === pending) this.#pending.delete(key)
     this.#byElicitation.delete(pending.elicitationId)
+    // The next prompt for this operation is a new question, so it notifies.
+    this.#attempts.set(pending.identity, pending.attempt + 1)
     const waiters = [...pending.waiters]
     pending.waiters.clear()
     for (const waiter of waiters) waiter(result)
@@ -222,27 +315,28 @@ export class CredentialBroker {
 
   get endpoint(): string | undefined { return this.#endpoint }
 
+  /**
+   * Ends every open prompt and forgets every terminal, without closing the
+   * listener. A stopped run's prompts must fail their helpers at once, while
+   * the same broker stays usable if that Session is resumed.
+   */
+  reset(): void {
+    for (const pending of new Set(this.#byElicitation.values())) this.#settle(pending, { refusal: "disconnected" })
+    this.#terminals.clear()
+    this.#attachments.clear()
+    this.#attempts.clear()
+    for (const socket of this.#sockets) socket.destroy()
+    this.#sockets.clear()
+  }
+
   async close(): Promise<void> {
     this.#closed = true
-    for (const pending of new Set(this.#byElicitation.values())) this.#settle(pending, { declined: true })
+    this.#unsubscribe()
+    for (const pending of new Set(this.#byElicitation.values())) this.#settle(pending, { refusal: "disconnected" })
     for (const socket of this.#sockets) socket.destroy()
     this.#sockets.clear()
     const server = this.#server
     if (server?.listening) await new Promise<void>(resolve => server.close(() => resolve()))
     if (this.#directory) await rm(this.#directory, { recursive: true, force: true }).catch(() => {})
   }
-}
-
-function programName(program: unknown, argv: unknown, prompt: string): string {
-  if (typeof program === "string" && program) return program
-  if (Array.isArray(argv) && typeof argv[0] === "string" && argv[0]) {
-    const first = argv[0]
-    if (/^(sudo|ssh|git|gpg)\b/iu.test(first)) return first.toLowerCase()
-  }
-  // Credential prompts name their program: "[sudo] password for…", "Enter passphrase for key…".
-  if (/\bsudo\b/iu.test(prompt)) return "sudo"
-  if (/passphrase for key|\bssh\b/iu.test(prompt)) return "ssh"
-  if (/\bgpg\b|pinentry/iu.test(prompt)) return "gpg"
-  if (/\bgit\b|^(username|password) for/iu.test(prompt)) return "git"
-  return "unknown"
 }

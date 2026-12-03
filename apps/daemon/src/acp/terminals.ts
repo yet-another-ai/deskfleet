@@ -8,8 +8,6 @@ import { MAX_TERMINAL_HISTORY_READ_BYTES } from "../terminals/history.ts"
 import type { TerminalSummary } from "@deskfleet/protocol/terminal"
 import type { TerminalSessions } from "../terminals/terminals.ts"
 import { truncateGeneratedTitle } from "@deskfleet/protocol/titles"
-import type { CredentialBroker } from "../terminals/credential-broker.ts"
-import { writeAskpassHelper } from "../terminals/askpass-launcher.ts"
 
 export interface AgentTerminalContext {
   sessions: TerminalSessions
@@ -23,11 +21,16 @@ export interface AgentTerminalContext {
   credentials?: AgentCredentialContext
 }
 
+/**
+ * Installs the askpass helper for one terminal and returns the environment
+ * that routes its prompts to the broker.
+ *
+ * `attach` both registers the terminal and produces its environment, so the
+ * two cannot be wired in the wrong order or one be left out.
+ */
 export interface AgentCredentialContext {
-  broker: CredentialBroker
-  historyDirectory: string
-  register(terminalId: string, operation: string): void
-  unregister(terminalId: string): void
+  attach(terminalId: string, operation: { operation: string; program: string }): Promise<Record<string, string>>
+  detach(terminalId: string): void
 }
 
 export function isAgentTerminalHandler(value: AgentTerminalContext | AgentTerminalHandler): value is AgentTerminalHandler {
@@ -105,9 +108,7 @@ export class AcpTerminals {
     let askpass: Record<string, string> = {}
     if (credentials) {
       try {
-        const helper = await writeAskpassHelper(credentials.historyDirectory)
-        askpass = await credentials.broker.environment(terminalId, helper)
-        credentials.register(terminalId, operation)
+        askpass = await credentials.attach(terminalId, { operation, program: params.command })
       } catch (error) {
         // A broker failure must not stop the agent's command from running.
         console.error("Could not install the credential broker for this terminal", error)
@@ -172,7 +173,7 @@ export class AcpTerminals {
     signal?.throwIfAborted()
     await handle.ready
     await this.#context.sessions.stop(params.terminalId)
-    this.#context.credentials?.unregister(params.terminalId)
+    this.#context.credentials?.detach(params.terminalId)
     return {}
   }
 
@@ -182,7 +183,7 @@ export class AcpTerminals {
     await handle.ready
     await this.#context.sessions.stop(params.terminalId)
     this.#handles.delete(params.terminalId)
-    this.#context.credentials?.unregister(params.terminalId)
+    this.#context.credentials?.detach(params.terminalId)
     return {}
   }
 
@@ -205,10 +206,10 @@ export class AcpTerminals {
       const handle = this.#handles.get(id)
       if (!handle) return
       // A failed launch never acquired a terminal; other failures must remain visible.
-      try { await handle.ready } catch { this.#handles.delete(id); this.#context.credentials?.unregister(id); return }
+      try { await handle.ready } catch { this.#handles.delete(id); this.#context.credentials?.detach(id); return }
       await this.#context.sessions.stop(id)
       this.#handles.delete(id)
-      this.#context.credentials?.unregister(id)
+      this.#context.credentials?.detach(id)
     }))
     const errors = results.flatMap(result => result.status === "rejected" ? [result.reason] : [])
     if (errors.length) throw new AggregateError(errors, "Could not stop ACP terminals")

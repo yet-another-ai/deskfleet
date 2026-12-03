@@ -484,6 +484,7 @@ function credentialQuestion(id: string, requestId: string, state: AgentElicitati
       requestedSchema: { type: "object", properties: { secret: { type: "string", _meta: { codex: { isSecret: true } } } }, required: ["secret"] },
       _meta: { deskfleet: { credentialRequest: {
         requestId, terminalId: "term-1", program: "ssh", operation: "git push origin main", turnId: "t1",
+        kind: "secret",
       } } },
     },
   } as unknown as AgentElicitation
@@ -503,7 +504,7 @@ test("a credential prompt names the interrupted operation and deep-links to its 
   f.monitor.close()
 })
 
-test("a retried credential prompt for the same operation does not notify twice", async () => {
+test("concurrent duplicate credential prompts notify once, and a retry after a wrong answer notifies again", async () => {
   const f = setup()
   await f.monitor.start()
   const first = snapshot("1", 2)
@@ -512,19 +513,33 @@ test("a retried credential prompt for the same operation does not notify twice",
   await f.refresh()
   expect(f.notify).toHaveBeenCalledTimes(1)
 
-  // The program retried: a new elicitation row, but the same broker request ID.
+  // Two rows for one open question: the broker gives concurrent duplicate
+  // prompts the same request ID, so they are a single thing to answer.
   const second = snapshot("1", 3)
-  second.elicitations = [credentialQuestion("e1", "req-abc", "cancelled"), credentialQuestion("e2", "req-abc")]
+  second.elicitations = [credentialQuestion("e1", "req-abc"), credentialQuestion("e2", "req-abc")]
   f.state.snapshots.set("local", [second])
   await f.refresh()
   expect(f.notify).toHaveBeenCalledTimes(1)
 
-  // A genuinely different operation still notifies.
+  // The answer was wrong and the program re-prompted. The broker advances the
+  // attempt, so this is a new request ID and the user must be told again --
+  // otherwise a mistyped passphrase leaves the task silently stalled.
   const third = snapshot("1", 4)
-  third.elicitations = [credentialQuestion("e2", "req-abc"), credentialQuestion("e3", "req-xyz")]
+  third.elicitations = [
+    credentialQuestion("e1", "req-abc", "cancelled"),
+    credentialQuestion("e2", "req-abc", "cancelled"),
+    credentialQuestion("e3", "req-abc:1"),
+  ]
   f.state.snapshots.set("local", [third])
   await f.refresh()
   expect(f.notify).toHaveBeenCalledTimes(2)
+
+  // A genuinely different operation still notifies.
+  const fourth = snapshot("1", 5)
+  fourth.elicitations = [credentialQuestion("e3", "req-abc:1"), credentialQuestion("e4", "req-xyz")]
+  f.state.snapshots.set("local", [fourth])
+  await f.refresh()
+  expect(f.notify).toHaveBeenCalledTimes(3)
   f.monitor.close()
 })
 

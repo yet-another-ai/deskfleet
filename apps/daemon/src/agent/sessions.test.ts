@@ -1,7 +1,7 @@
 import { TestAgentQuotas } from "../fixtures/agent-quotas.ts"
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -12,6 +12,7 @@ import { test } from "node:test"
 import type * as acp from "@agentclientprotocol/sdk/unstable"
 import { openInMemoryCatalog } from "@deskfleet/native"
 import type { AgentClient, AgentConfig, AgentConnection, AgentProvider } from "../acp/connection.ts"
+import { canonicalJson } from "./params.ts"
 import { AgentProviders } from "../providers/providers.ts"
 import { DaemonCatalog } from "../machine/catalog.ts"
 import { AgentSessions } from "./sessions.ts"
@@ -1201,9 +1202,26 @@ test("secret answers reach the provider but never enter the journal or command a
   assert.deepEqual(await answer, params.response)
   assert.deepEqual(result.response, { action: "accept", content: { token: "[redacted]" } })
   assert.deepEqual(await f.service.handle("_deskfleet/elicitation/respond", params, f.actor), result)
-  await assert.rejects(f.service.handle("_deskfleet/elicitation/respond", { ...params, response: { action: "accept", content: { token: "another-secret" } } }, f.actor), /reused/u)
-  const persisted = JSON.stringify([await f.read(), await f.service.journal.history(f.sessionId, "0", 200), await f.service.journal.command(params.operationId)])
+  // Reusing this operation ID with a different secret replays the recorded
+  // outcome instead of being rejected as a conflict. Detecting that conflict
+  // would require storing a value derived from the answer, and an unsalted
+  // digest of a user-chosen secret is offline-crackable once the command syncs
+  // upstream. The audit therefore records a constant marker for secret
+  // answers, trading conflict detection for not exporting crackable material.
+  assert.deepEqual(
+    await f.service.handle("_deskfleet/elicitation/respond", { ...params, response: { action: "accept", content: { token: "another-secret" } } }, f.actor),
+    result, "a reused operation ID replays its recorded outcome rather than applying a second secret")
+  const audit = await f.service.journal.command(params.operationId)
+  assert.deepEqual(audit!.params.response, { secret: true }, "the audit stores no value derived from the answer")
+
+  const persisted = JSON.stringify([await f.read(), await f.service.journal.history(f.sessionId, "0", 200), audit])
   for (const secret of ["private-answer", "secret-default", "another-secret"]) assert.equal(persisted.includes(secret), false)
+  // A digest of the real answer must not appear either: that is the crackable
+  // form, and it would travel upstream with the command.
+  for (const secret of ["private-answer", "another-secret"]) {
+    const digest = createHash("sha256").update(canonicalJson({ action: "accept", content: { token: secret } })).digest("hex")
+    assert.equal(persisted.includes(digest), false, "no fingerprint of a secret answer may be persisted")
+  }
 })
 
 test("questions cancel on provider abort, turn completion, cancellation, stop, and process loss", async t => {

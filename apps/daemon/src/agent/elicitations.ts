@@ -115,12 +115,17 @@ export class AgentElicitations {
       if (!previous) throw new Error("Question was not found")
       const response = validateElicitationResponse(previous.request, value)
       // Credential questions are owned by the broker, not by a provider RPC
-      // waiter, so their liveness is the broker's pending prompt.
+      // waiter, so their liveness is whether delivery actually reached a
+      // waiting helper. Delivering before the commit is deliberate: a question
+      // journaled as resolved whose answer reached nothing would be a lie, and
+      // that is the failure the ordering below rules out.
       const credential = isCredentialRequest(previous.request)
       let result = previous
       if (previous.state === "pending") {
         const { completedAt: _completedAt, ...uncompleted } = previous
-        const live = credential ? this.#credentials !== undefined : this.#isLive(previous, snapshot)
+        const live = credential
+          ? this.#credentials?.answer(previous.id, response.action === "accept" ? credentialAnswer(response) : undefined) === true
+          : this.#isLive(previous, snapshot)
         result = live
           ? { ...(response.action === "accept" ? previous : uncompleted), state: "resolved", response: redactElicitationResponse(previous.request, response),
               decisionCommandId: command.id, actor: command.actor, resolvedAt: timestamp() }
@@ -134,11 +139,6 @@ export class AgentElicitations {
         events: changed ? [this.#journal.event(this.#sessionId, "elicitation", result)] : [this.#journal.event(this.#sessionId, "command", completed)],
       })
       if (changed) {
-        if (credential) {
-          // Deliver the plaintext straight to the waiting helper. The journal
-          // above already stored the redacted form; this value is not persisted.
-          this.#credentials?.answer(result.id, result.state === "resolved" ? credentialAnswer(response) : undefined)
-        }
         this.#pending.get(result.id)?.resolve(result.state === "resolved" ? response : { action: "cancel" })
         this.#pending.delete(result.id)
       }

@@ -5,6 +5,24 @@ export const ASKPASS_ARGUMENT = "--deskfleet-askpass"
 /** The helper only ever carries one short line in each direction. */
 export const ASKPASS_MAX_BYTES = 64 * 1024
 
+/**
+ * Why the broker refused, so the helper can exit with a distinguishable code.
+ *
+ * There is deliberately no timeout among these. A human may take minutes to
+ * answer, so a timer would cancel legitimate prompts; instead the broker
+ * reports *that nobody is there to answer*, which is a deterministic state.
+ */
+export type AskpassRefusal = "declined" | "unattended" | "disconnected" | "refused"
+
+export const ASKPASS_EXIT = {
+  /** The user declined, or the broker refused this terminal. */
+  declined: 1,
+  /** No broker in the environment, or no client was attached to answer. */
+  unattended: 2,
+  /** A client was attached, then disconnected while the prompt was open. */
+  disconnected: 3,
+} as const
+
 export interface AskpassStreams {
   output: Writable
   error: Writable
@@ -35,7 +53,7 @@ export async function runAskpass(argv: string[], streams: AskpassStreams, env: N
   const token = env.DESKFLEET_ASKPASS_TOKEN
   if (!endpoint || !terminalId || !token) {
     streams.error.write("deskfleet: no credential broker is attached\n")
-    return 2
+    return ASKPASS_EXIT.unattended
   }
   const request: AskpassRequest = {
     terminalId,
@@ -47,10 +65,17 @@ export async function runAskpass(argv: string[], streams: AskpassStreams, env: N
   try {
     secret = await exchange(endpoint, token, request)
   } catch (error) {
+    const refusal = error instanceof Error ? error.message as AskpassRefusal : "refused"
     // Never echo the daemon's error detail into the program's stderr verbatim;
     // it is attacker-influenced text in a credential context.
-    streams.error.write(`deskfleet: could not obtain a credential (${error instanceof Error && error.message === "declined" ? "declined" : "unavailable"})\n`)
-    return 1
+    const message = refusal === "declined" ? "declined"
+      : refusal === "unattended" ? "nobody is attached to answer"
+      : refusal === "disconnected" ? "the client disconnected"
+      : "unavailable"
+    streams.error.write(`deskfleet: could not obtain a credential (${message})\n`)
+    return refusal === "unattended" ? ASKPASS_EXIT.unattended
+      : refusal === "disconnected" ? ASKPASS_EXIT.disconnected
+      : ASKPASS_EXIT.declined
   }
   // A credential consumer reads one line from stdout; the newline terminates it.
   streams.output.write(`${secret}\n`)
@@ -69,25 +94,33 @@ function exchange(endpoint: string, token: string, request: AskpassRequest): Pro
       if (error) reject(error)
       else resolve(value!)
     }
+    // No idle timeout on purpose: answering is a human action that may take
+    // minutes. "Nobody is there" arrives as an explicit refusal from the
+    // broker (see AskpassRefusal), which is deterministic where a timer is not.
     socket.setTimeout(0)
-    socket.on("error", () => finish(new Error("unavailable")))
+    socket.on("error", () => finish(new Error("refused")))
     socket.on("connect", () => {
       socket.write(`${JSON.stringify({ token, ...request })}\n`)
     })
     socket.on("data", chunk => {
       received += chunk.toString("utf8")
-      if (received.length > ASKPASS_MAX_BYTES) { finish(new Error("unavailable")); return }
+      if (received.length > ASKPASS_MAX_BYTES) { finish(new Error("refused")); return }
       const end = received.indexOf("\n")
       if (end < 0) return
       let message: unknown
-      try { message = JSON.parse(received.slice(0, end)) } catch { finish(new Error("unavailable")); return }
-      if (!message || typeof message !== "object") { finish(new Error("unavailable")); return }
-      const record = message as { secret?: unknown; declined?: unknown }
-      if (record.declined === true) { finish(new Error("declined")); return }
-      if (typeof record.secret !== "string") { finish(new Error("unavailable")); return }
+      try { message = JSON.parse(received.slice(0, end)) } catch { finish(new Error("refused")); return }
+      if (!message || typeof message !== "object") { finish(new Error("refused")); return }
+      const record = message as { secret?: unknown; declined?: unknown; reason?: unknown }
+      if (record.declined === true) {
+        const reason = typeof record.reason === "string" ? record.reason : "declined"
+        finish(new Error(reason))
+        return
+      }
+      if (typeof record.secret !== "string") { finish(new Error("refused")); return }
       finish(undefined, record.secret)
     })
-    socket.on("close", () => finish(new Error("unavailable")))
+    // A broker that vanishes without a verdict is still "nobody is there".
+    socket.on("close", () => finish(new Error("disconnected")))
   })
 }
 

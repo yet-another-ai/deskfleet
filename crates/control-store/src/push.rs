@@ -162,6 +162,18 @@ fn assistant_turn_snippet(events: &[Value], turn_id: Option<&str>) -> Option<Str
     compact_snippet(&text)
 }
 
+/// The request ID of a *pending* credential prompt, which is the unit a
+/// notification is owed for. Settled states carry no claim on it.
+fn credential_request_id(payload: &Value) -> Option<&str> {
+    if payload["state"].as_str() != Some("pending") {
+        return None;
+    }
+    payload
+        .pointer("/request/_meta/deskfleet/credentialRequest/requestId")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+}
+
 /// Names the interrupted operation for a credential prompt raised by the
 /// askpass broker. The prompt text never contains the secret itself.
 fn credential_detail(payload: &Value) -> Option<String> {
@@ -194,10 +206,20 @@ pub(crate) fn extract_session_notifications(
         return Vec::new();
     }
     let title = session["title"].as_str().unwrap_or_default();
+    // Credential prompts share one request ID while a single question is open,
+    // so concurrent duplicates raise one notification. This mirrors the client
+    // derivation exactly: a retry after a wrong answer carries a new request
+    // ID and is meant to notify again.
+    let mut seen_credentials = BTreeSet::new();
     events
         .iter()
         .filter_map(|event| {
             let payload = &event["payload"];
+            if let Some(request_id) = credential_request_id(payload)
+                && !seen_credentials.insert(request_id.to_owned())
+            {
+                return None;
+            }
             let (kind, detail) = match (event["kind"].as_str(), payload["state"].as_str()) {
                 (Some("turn"), Some("completed")) => (
                     TaskNotificationKind::TaskCompleted,
@@ -439,6 +461,67 @@ mod tests {
                 ),
                 user_ids: vec!["u1".into()],
             }]
+        );
+    }
+
+    fn credential_event(request_id: &str, state: &str) -> Value {
+        json!({"kind": "elicitation", "payload": {
+            "state": state,
+            "request": {
+                "mode": "form",
+                "message": "Enter passphrase:",
+                "_meta": {"deskfleet": {"credentialRequest": {
+                    "requestId": request_id,
+                    "terminalId": "term-1",
+                    "program": "ssh",
+                    "operation": "git push origin main",
+                    "kind": "secret"
+                }}}
+            }
+        }})
+    }
+
+    /// The server derivation must dedup exactly where the client does, or the
+    /// two disagree: the client suppresses a notice the server still pushes.
+    #[test]
+    fn concurrent_credential_prompts_notify_once_and_a_retry_notifies_again() {
+        let snap = json!({
+            "session": {"id": "12", "title": "Deploy", "archiveState": "active", "lifecycle": "ready"},
+            "inputs": [{"id": "i1", "author": {"kind": "user", "userId": "u1"}}]
+        });
+
+        // Two rows for one open question share a request ID: one notification.
+        let concurrent = vec![
+            credential_event("req-abc", "pending"),
+            credential_event("req-abc", "pending"),
+        ];
+        assert_eq!(
+            extract_session_notifications("12", &snap, &concurrent).len(),
+            1,
+            "concurrent duplicates of one question must notify once"
+        );
+
+        // A retry after a wrong answer carries a new request ID, and the user
+        // must hear about it or the task stalls silently.
+        let retried = vec![
+            credential_event("req-abc", "cancelled"),
+            credential_event("req-abc:1", "pending"),
+        ];
+        assert_eq!(
+            extract_session_notifications("12", &snap, &retried).len(),
+            1,
+            "a retry with a new request ID must notify"
+        );
+
+        // Distinct open questions each notify.
+        let distinct = vec![
+            credential_event("req-abc", "pending"),
+            credential_event("req-xyz", "pending"),
+        ];
+        assert_eq!(
+            extract_session_notifications("12", &snap, &distinct).len(),
+            2,
+            "different questions each notify"
         );
     }
 

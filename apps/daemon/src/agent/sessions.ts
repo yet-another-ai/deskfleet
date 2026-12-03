@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 import type { AgentActor, AgentCommand, AgentEvent, AgentMethod, AgentPreview, AgentSnapshot } from "@deskfleet/protocol/agent"
 import { isSnapshotReference } from "@deskfleet/protocol/agent-command-results"
 import { validateAgentConfigurationSelection, type AgentConfiguration, type AgentConfigurationSelection } from "@deskfleet/protocol/agent-configuration"
+import { auditedElicitationResponse } from "@deskfleet/protocol/agent-elicitation"
 import type { AgentLiveUpdate } from "@deskfleet/protocol/agent-live"
 import { validateProviderId } from "@deskfleet/protocol/provider"
 import { emptySessionDefaultsSnapshot, parseCoordinatorOptionsParams } from "@deskfleet/protocol/session-defaults"
@@ -131,7 +132,11 @@ export class AgentSessions {
       closed: this.#isClosed,
       runtime: (sessionId: string) => this.#runtime(sessionId),
       existingRuntime: (sessionId: string) => this.#runtimes.get(sessionId),
-      forget: (sessionId: string) => { this.#runtimes.delete(sessionId) },
+      forget: (sessionId: string) => {
+        const runtime = this.#runtimes.get(sessionId)
+        this.#runtimes.delete(sessionId)
+        void runtime?.dispose()
+      },
     }
     this.#provisioning = new SessionProvisioning(host)
     this.#conversation = new SessionConversation({ ...host, provisioning: this.#provisioning })
@@ -161,6 +166,8 @@ export class AgentSessions {
   live(sessionId: string): AgentLiveUpdate | undefined { return this.journal.live.current(sessionId) }
   onPresence(listener: (update: SessionPresenceUpdate) => void): () => void { return this.#presence.onChange(listener) }
   presence(): SessionPresenceUpdate[] { return this.#presence.snapshot() }
+  subscribed(sessionId: string, connectionId: string): void { this.#presence.subscribe(sessionId, connectionId) }
+  unsubscribed(sessionId: string, connectionId: string): void { this.#presence.unsubscribe(sessionId, connectionId) }
   preview(sessionId: string): AgentPreview | undefined { return this.journal.preview(sessionId) }
   actor(): AgentActor { return this.journal.actor() }
 
@@ -352,6 +359,7 @@ export class AgentSessions {
     // Stop. Once accepted commands settle, close any generation they restarted.
     const restarted = await Promise.allSettled([...this.#runtimes.values()].map(runtime => runtime.stop()))
     const errors = [...await stopping, ...restarted].flatMap(result => result.status === "rejected" ? [result.reason] : [])
+    await Promise.allSettled([...this.#runtimes.values()].map(runtime => runtime.dispose()))
     if (errors.length) throw new AggregateError(errors, "Could not stop Agent sessions")
   }
 
@@ -413,11 +421,35 @@ export class AgentSessions {
     }, directories, baseBranch)
   }
 
+  /**
+   * What the command audit records in place of an answer.
+   *
+   * A digest binds a reused operation ID to the same answer, but a digest of a
+   * secret is itself secret-bearing: unsalted, unstretched, over a
+   * user-chosen passphrase, and audit commands sync upstream. So answers to a
+   * request with a secret field get a constant marker and no derived value at
+   * all. The cost is narrow: a client that reuses one operation ID with two
+   * different secrets is no longer detected as a conflict and instead replays
+   * idempotently, which is safe, where a crackable fingerprint is not.
+   */
+  async #auditedResponse(params: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const sessionId = typeof params.sessionId === "string" ? params.sessionId : undefined
+    const elicitationId = typeof params.elicitationId === "string" ? params.elicitationId : undefined
+    const request = sessionId && elicitationId
+      ? await this.journal.read(sessionId)
+        .then(snapshot => snapshot.elicitations.find(entry => entry.id === elicitationId)?.request)
+        // An unreadable Session must not downgrade into fingerprinting a secret.
+        .catch(() => undefined)
+      : undefined
+    return auditedElicitationResponse(request, params.response,
+      value => createHash("sha256").update(canonicalJson(value)).digest("hex"))
+  }
+
   async #command(method: AgentMethod, params: Record<string, unknown>, actor: AgentActor, operationId: string): Promise<unknown> {
     // Bind retries to the same answers without placing secret response values
     // in the command audit, including rejected or malformed submissions.
     const auditParams = method === "_deskfleet/elicitation/respond"
-      ? { ...params, response: { fingerprint: createHash("sha256").update(canonicalJson(params.response)).digest("hex") } } : params
+      ? { ...params, response: await this.#auditedResponse(params) } : params
     const existing = await this.journal.command(operationId)
     if (existing) return this.#replay(existing, method, auditParams, actor, operationId)
     const command: AgentCommand = {
@@ -523,7 +555,10 @@ export class AgentSessions {
     let runtime = this.#runtimes.get(sessionId)
     if (!runtime) {
       if (this.#closed) throw new Error("Agent service is stopping")
-      runtime = new AgentRuntime(this.journal, this.#catalog, this.#resolveProvider, sessionId, this.#mcp, this.#terminals, this.#quotas)
+      runtime = new AgentRuntime(this.journal, this.#catalog, this.#resolveProvider, sessionId, this.#mcp, this.#terminals, this.#quotas, {
+        attached: id => this.#presence.attached(id),
+        onChange: listener => this.#presence.onAttachmentChange(listener),
+      })
       this.#runtimes.set(sessionId, runtime)
     }
     return runtime
