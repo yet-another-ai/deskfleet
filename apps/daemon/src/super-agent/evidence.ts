@@ -8,6 +8,7 @@ import type { AgentEvent } from "@deskfleet/protocol/agent"
 export type SuperEvidenceRequest =
   | { kind: "read" | "list" | "search"; workspaceId: string; rootIndex: number; path?: string; query?: string; line?: number }
   | { kind: "history"; sessionId: string; afterSeq?: string }
+  | { kind: "report"; messageId: string; offset?: number }
   | { kind: "ticket"; ticketId: string }
   | { kind: "schedule"; scheduleId: string }
   | { kind: "scheduleRuns"; scheduleId: string; runId?: string; limit?: number }
@@ -16,6 +17,7 @@ export interface SuperEvidenceSources {
   /** Resolve from the authenticated registration's current catalog on every call. */
   listRoots: (workspaceId: string) => Promise<string[]>
   readHistory?: (sessionId: string, afterSeq?: string) => Promise<string>
+  readReport?: (messageId: string, offset: number) => Promise<string>
   readTicket?: (ticketId: string) => Promise<string>
   readSchedule?: (scheduleId: string) => Promise<string>
   readScheduleRuns?: (scheduleId: string, limit?: number, runId?: string) => Promise<string>
@@ -109,6 +111,10 @@ export function createSuperEvidence(sources: SuperEvidenceSources): (request: Su
     if (request.kind === "history") {
       if (!sources.readHistory) throw new Error("Session history is unavailable")
       return (await sources.readHistory(request.sessionId, request.afterSeq)).slice(0, maxExcerpt)
+    }
+    if (request.kind === "report") {
+      if (!sources.readReport) throw new Error("Report unavailable")
+      return sources.readReport(request.messageId, request.offset ?? 0)
     }
     if (request.kind === "ticket") {
       if (!sources.readTicket) throw new Error("Ticket information is unavailable")

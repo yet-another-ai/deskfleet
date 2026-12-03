@@ -69,6 +69,8 @@ function formatEvidenceHeader(request: SuperEvidenceRequest): string {
       return `[search "${request.query ?? ""}" in ${request.path ?? "."}]`
     case "list":
       return `[list ${request.path ?? "."}]`
+    case "report":
+      return `[report ${request.messageId}@${request.offset ?? 0}]`
     case "ticket":
       return `[ticket ${request.ticketId}]`
     case "history":
@@ -90,6 +92,7 @@ function extractEvidenceBody(request: SuperEvidenceRequest, result: string): str
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return result
   const obj = parsed as Record<string, unknown>
 
+  if (request.kind === "report" && typeof obj.text === "string") return obj.text
   if (request.kind === "read" && typeof obj.text === "string") {
     const linePrefix = typeof obj.firstLine === "number" ? `L${obj.firstLine}: ` : ""
     return `${linePrefix}${obj.text}`

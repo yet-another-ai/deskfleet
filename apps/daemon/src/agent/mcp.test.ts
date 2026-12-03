@@ -15,6 +15,7 @@ import type { ComposerReferenceResult } from "@deskfleet/protocol/composer-refer
 import type { AgentClient, AgentConnection, AgentProvider } from "../acp/connection.ts"
 import { DaemonCatalog } from "../machine/catalog.ts"
 import { dispatchMcp } from "../mcp/dispatch.ts"
+import { isCurrentMcpAssignment } from "../mcp/delegation.ts"
 import type { MachineOperations } from "../machine/operations.ts"
 import { writeRemoteAgentSettings } from "../machine/host-settings.ts"
 import { RemoteMcp } from "../mcp/remote.ts"
@@ -206,7 +207,7 @@ test("local and remote MCP session tools create Workspace or machine-scoped Sess
   const parent = await localSessions.handle("_deskfleet/session/create", { workspaceId: localWorkspace.id, operationId: randomUUID(), provider: "codex", context: "directory" }, actor) as AgentSnapshot
   const call = invoke({ servers: localProvider.servers[0]!, close() {} })
 
-  const localCreated = await call("deskfleet_session_create", { provider: "codex", title: "Local helper", prompt: "Inspect local workspace" }) as AgentSnapshot
+  const localCreated = await call("deskfleet_session_create", { requestId: randomUUID(), provider: "codex", title: "Local helper", prompt: "Inspect local workspace" }) as AgentSnapshot
   assert.equal(localCreated.session.workspaceId, localWorkspace.id)
   assert.equal(localCreated.session.lifecycle, "ready")
   assert.equal(localCreated.inputs.length, 1)
@@ -214,7 +215,7 @@ test("local and remote MCP session tools create Workspace or machine-scoped Sess
   assert.deepEqual(localCreated.session.createdBy, localSender)
   assert.deepEqual(localCreated.inputs[0]?.author, localSender)
 
-  const localSent = await call("deskfleet_session_send", { sessionId: localCreated.session.id, prompt: "Second local message" }) as { sessionId: string; inputId: string }
+  const localSent = await call("deskfleet_session_send", { requestId: randomUUID(), sessionId: localCreated.session.id, prompt: "Second local message" }) as { sessionId: string; inputId: string }
   assert.equal(localSent.sessionId, localCreated.session.id)
   assert.ok(localSent.inputId)
   assert.deepEqual((await localSessions.journal.read(localCreated.session.id)).inputs.find(input => input.id === localSent.inputId)?.author, localSender)
@@ -223,7 +224,7 @@ test("local and remote MCP session tools create Workspace or machine-scoped Sess
   }, actor) as { inputId: string }
   assert.deepEqual((await localSessions.journal.read(localCreated.session.id)).inputs.find(input => input.id === manual.inputId)?.author, actor)
 
-  const remoteWorkspaceCreated = await call("deskfleet_remote_session_create", { machineId: "2", workspaceId: remoteWorkspace.id, provider: "codex", title: "Remote workspace task", prompt: "Run remote checks" }) as AgentSnapshot
+  const remoteWorkspaceCreated = await call("deskfleet_remote_session_create", { requestId: randomUUID(), machineId: "2", workspaceId: remoteWorkspace.id, provider: "codex", title: "Remote workspace task", prompt: "Run remote checks" }) as AgentSnapshot
   assert.equal(remoteWorkspaceCreated.session.workspaceId, remoteWorkspace.id)
   assert.equal(remoteWorkspaceCreated.session.lifecycle, "ready")
   assert.equal(remoteWorkspaceCreated.inputs.length, 1)
@@ -231,13 +232,13 @@ test("local and remote MCP session tools create Workspace or machine-scoped Sess
   assert.deepEqual(remoteWorkspaceCreated.session.createdBy, remoteSender)
   assert.deepEqual(remoteWorkspaceCreated.inputs[0]?.author, remoteSender)
 
-  const remoteHomeCreated = await call("deskfleet_remote_session_create", { machineId: "2", provider: "codex", title: "Remote home task", prompt: "Inspect remote home" }) as AgentSnapshot
+  const remoteHomeCreated = await call("deskfleet_remote_session_create", { requestId: randomUUID(), machineId: "2", provider: "codex", title: "Remote home task", prompt: "Inspect remote home" }) as AgentSnapshot
   assert.equal(remoteHomeCreated.session.workspaceId, undefined)
   assert.equal(remoteHomeCreated.session.context, "directory")
   assert.equal(remoteHomeCreated.session.lifecycle, "ready")
   assert.equal(remoteHomeCreated.inputs.length, 1)
 
-  const remoteSent = await call("deskfleet_remote_session_send", { machineId: "2", sessionId: remoteHomeCreated.session.id, prompt: "Follow up on remote home" }) as { sessionId: string; inputId: string }
+  const remoteSent = await call("deskfleet_remote_session_send", { requestId: randomUUID(), machineId: "2", sessionId: remoteHomeCreated.session.id, prompt: "Follow up on remote home" }) as { sessionId: string; inputId: string }
   assert.equal(remoteSent.sessionId, remoteHomeCreated.session.id)
   assert.ok(remoteSent.inputId)
   assert.deepEqual((await remoteSessions.journal.read(remoteHomeCreated.session.id)).inputs.find(input => input.id === remoteSent.inputId)?.author, remoteSender)
@@ -251,7 +252,7 @@ test("local and remote MCP session tools create Workspace or machine-scoped Sess
   const machineCall = invoke({ servers: localProvider.servers.at(-1)!, close() {} })
   const localNewWorkspace = await machineCall("deskfleet_workspace_create", { name: "Local Created Workspace", directories: [{ path: newLocalDir }] }) as { id: string; name: string }
   assert.equal(localNewWorkspace.name, "Local Created Workspace")
-  const delegatedIntoCreated = await machineCall("deskfleet_session_create", { workspaceId: localNewWorkspace.id, provider: "codex", title: "Created workspace task" }) as AgentSnapshot
+  const delegatedIntoCreated = await machineCall("deskfleet_session_create", { requestId: randomUUID(), workspaceId: localNewWorkspace.id, provider: "codex", title: "Created workspace task" }) as AgentSnapshot
   assert.equal(delegatedIntoCreated.session.workspaceId, localNewWorkspace.id)
   assert.deepEqual(delegatedIntoCreated.session.createdBy, localSender)
   assert.equal(delegatedIntoCreated.session.yolo, undefined)
@@ -261,34 +262,82 @@ test("local and remote MCP session tools create Workspace or machine-scoped Sess
     workspaceId: localWorkspace.id, operationId: randomUUID(), provider: "codex", context: "directory", superAgent: true,
   }, actor) as AgentSnapshot
   const superCall = invoke({ servers: localProvider.servers.at(-1)!, close() {} })
-  const child = await superCall("deskfleet_session_create", { workspaceId: localWorkspace.id, provider: "codex", prompt: "Review" }) as AgentSnapshot
+  const child = await superCall("deskfleet_session_create", { requestId: randomUUID(), workspaceId: localWorkspace.id, provider: "codex", prompt: "Review" }) as AgentSnapshot
   const superSender = { ...actor, via: "super_agent_mcp" }
   assert.deepEqual(child.session.createdBy, superSender)
   assert.deepEqual(child.inputs[0]?.author, superSender)
   const childCall = invoke({ servers: localProvider.servers.at(-1)!, close() {} })
-  const reply = await childCall("deskfleet_session_send", { sessionId: superSession.session.id, prompt: "Reviewed" }) as { inputId: string }
+  const reply = await childCall("deskfleet_session_send", { requestId: randomUUID(), sessionId: superSession.session.id, prompt: "Reviewed" }) as { inputId: string }
   assert.deepEqual((await localSessions.journal.read(superSession.session.id)).inputs.find(input => input.id === reply.inputId)?.author, localSender)
-  const followUp = await superCall("deskfleet_session_send", { sessionId: child.session.id, prompt: "Continue" }) as { inputId: string }
+  const followUp = await superCall("deskfleet_session_send", { requestId: randomUUID(), sessionId: child.session.id, prompt: "Continue" }) as { inputId: string }
   assert.deepEqual((await localSessions.journal.read(child.session.id)).inputs.find(input => input.id === followUp.inputId)?.author, superSender)
 
   const yoloParent = await localSessions.handle("_deskfleet/session/create", { workspaceId: localWorkspace.id, operationId: randomUUID(), provider: "codex", context: "directory", yolo: true }, actor) as AgentSnapshot
   assert.equal(yoloParent.session.yolo, true)
   const yoloCall = invoke({ servers: localProvider.servers.at(-1)!, close() {} })
-  const inheritedLocal = await yoloCall("deskfleet_session_create", { provider: "codex", title: "YOLO local child" }) as AgentSnapshot
+  const inheritedLocal = await yoloCall("deskfleet_session_create", { requestId: randomUUID(), provider: "codex", title: "YOLO local child" }) as AgentSnapshot
   assert.equal(inheritedLocal.session.yolo, true)
-  const optedDownLocal = await yoloCall("deskfleet_session_create", { provider: "codex", title: "Manual local child", yolo: false }) as AgentSnapshot
+  const optedDownLocal = await yoloCall("deskfleet_session_create", { requestId: randomUUID(), provider: "codex", title: "Manual local child", yolo: false }) as AgentSnapshot
   assert.equal(optedDownLocal.session.yolo, undefined)
-  const inheritedRemote = await yoloCall("deskfleet_remote_session_create", { machineId: "2", provider: "codex", title: "YOLO remote child" }) as AgentSnapshot
+  const inheritedRemote = await yoloCall("deskfleet_remote_session_create", { requestId: randomUUID(), machineId: "2", provider: "codex", title: "YOLO remote child" }) as AgentSnapshot
   assert.equal(inheritedRemote.session.yolo, true)
-  const optedDownRemote = await yoloCall("deskfleet_remote_session_create", { machineId: "2", provider: "codex", title: "Manual remote child", yolo: false }) as AgentSnapshot
+  const optedDownRemote = await yoloCall("deskfleet_remote_session_create", { requestId: randomUUID(), machineId: "2", provider: "codex", title: "Manual remote child", yolo: false }) as AgentSnapshot
   assert.equal(optedDownRemote.session.yolo, undefined)
-  await assert.rejects(call("deskfleet_session_create", { provider: "codex", yolo: true }), /Only a YOLO Session/)
-  await assert.rejects(call("deskfleet_remote_session_create", { machineId: "2", provider: "codex", yolo: true }), /Only a YOLO Session/)
+  await assert.rejects(call("deskfleet_session_create", { requestId: randomUUID(), provider: "codex", yolo: true }), /Only a YOLO Session/)
+  await assert.rejects(call("deskfleet_remote_session_create", { requestId: randomUUID(), machineId: "2", provider: "codex", yolo: true }), /Only a YOLO Session/)
 
   // Dynamically enabling YOLO on a parent Session also propagates to subsequent MCP children.
   await localSessions.handle("_deskfleet/session/yolo", { sessionId: parent.session.id, operationId: randomUUID(), enabled: true }, actor)
-  const dynamicYoloChild = await call("deskfleet_session_create", { provider: "codex", title: "Dynamic YOLO child" }) as AgentSnapshot
+  const dynamicYoloChild = await call("deskfleet_session_create", { requestId: randomUUID(), provider: "codex", title: "Dynamic YOLO child" }) as AgentSnapshot
   assert.equal(dynamicYoloChild.session.yolo, true)
+
+  for (const [name, target] of [["local", localSessions], ["remote", remoteSessions]] as const) {
+    await t.test(`${name} retries recover both committed phases and fence a superseded assignment`, async sub => {
+      const prefix = name === "local" ? "deskfleet_session_" : "deskfleet_remote_session_"
+      const destination = name === "local" ? {} : { machineId: "2" }
+      const request = { ...destination, requestId: randomUUID(), provider: "codex", title: "Lost acknowledgement", prompt: "Verify revision 1" }
+      let lose: string | undefined = "_deskfleet/session/create"
+      const actual = target.handle.bind(target)
+      sub.mock.method(target, "handle", async (...args: Parameters<AgentSessions["handle"]>) => {
+        const value = await actual(...args)
+        if (args[0] === lose) {
+          lose = undefined
+          throw new Error("Connection closed after commit")
+        }
+        return value
+      })
+      const before = (await target.journal.list()).length
+      const create = () => call(prefix + "create", request) as Promise<AgentSnapshot & { delegationReceipt: { inputId: string } }>
+      await localSessions.handle("_deskfleet/session/yolo", { sessionId: parent.session.id, operationId: randomUUID(), enabled: true }, actor)
+      await assert.rejects(create(), /Connection closed/)
+      await localSessions.handle("_deskfleet/session/yolo", { sessionId: parent.session.id, operationId: randomUUID(), enabled: false }, actor)
+      const child = (await target.journal.list()).find(session => session.title === request.title)!
+      assert.ok(child)
+      assert.equal((await target.journal.read(child.id)).inputs.length, 0)
+      lose = "_deskfleet/input/submit"
+      await assert.rejects(create(), /Connection closed/)
+      const [one, two] = await Promise.all([create(), create()])
+      assert.equal(one.session.id, child.id)
+      assert.equal(one.session.yolo, true, "replay recovers the original child after the parent default changed")
+      await assert.rejects(call(prefix + "create", { ...request, requestId: randomUUID(), yolo: true }), /Only a YOLO Session/)
+      assert.deepEqual(one.delegationReceipt, two.delegationReceipt)
+      assert.equal(one.delegationReceipt.inputId, one.inputs[0]?.id)
+      assert.equal(one.inputs.length, 1)
+      assert.equal((await target.journal.list()).length, before + 1)
+      await assert.rejects(call(prefix + "create", { ...request, yolo: false }), /different request or target/)
+      await assert.rejects(call(prefix + "create", { ...request, prompt: "Changed payload" }), /different request or target/)
+      await assert.rejects(call(name === "local" ? "deskfleet_remote_session_create" : "deskfleet_session_create",
+        { ...request, machineId: name === "local" ? "2" : undefined }), /different request or target/)
+      const replacement = { requestId: randomUUID(), supersedesRequestId: request.requestId.toUpperCase(),
+        ...destination, sessionId: child.id, prompt: request.prompt }
+      await call(prefix + "send", replacement)
+      await call(prefix + "send", { ...replacement, supersedesRequestId: request.requestId })
+      assert.equal((await target.journal.read(child.id)).inputs.length, 2)
+      assert.equal(await isCurrentMcpAssignment(localSessions.journal, parent.session.id, actor, request.requestId), false)
+      assert.equal(await isCurrentMcpAssignment(localSessions.journal, parent.session.id, actor, replacement.requestId), true)
+      await assert.rejects(create(), /superseded/)
+    })
+  }
 })
 
 test("local and remote MCP discover provider parameters and apply provider/model configuration on create and send", async t => {
@@ -406,11 +455,12 @@ test("local and remote MCP discover provider parameters and apply provider/model
 
   // Creating a Session with an unsupported model surfaces the failure clearly.
   await assert.rejects(
-    call("deskfleet_session_create", { provider: localPrimary.id, configuration: { model: "unknown-model" } }),
+    call("deskfleet_session_create", { requestId: randomUUID(), provider: localPrimary.id, configuration: { model: "unknown-model" } }),
     /Unsupported agent model: unknown-model/,
   )
 
   const localChild = await call("deskfleet_session_create", {
+    requestId: randomUUID(),
     provider: localPrimary.id,
     configuration: { model: "m-pro", reasoningEffort: "high", mode: "plan", configValues: { fast_mode: true } },
     prompt: "Plan local work",
@@ -426,6 +476,7 @@ test("local and remote MCP discover provider parameters and apply provider/model
     await new Promise(resolve => setTimeout(resolve, 10))
   }
   await call("deskfleet_session_send", {
+    requestId: randomUUID(),
     sessionId: localChild.session.id,
     provider: localSecondary.id,
     configuration: { model: "m-standard", reasoningEffort: "low", mode: "agent", configValues: { fast_mode: false } },
@@ -437,6 +488,7 @@ test("local and remote MCP discover provider parameters and apply provider/model
   assert.equal(updatedLocal.session.provider, localSecondary.id)
 
   const remoteChild = await call("deskfleet_remote_session_create", {
+    requestId: randomUUID(),
     machineId: "2",
     workspaceId: remoteWorkspace.id,
     provider: remotePrimary.id,
@@ -452,6 +504,7 @@ test("local and remote MCP discover provider parameters and apply provider/model
     await new Promise(resolve => setTimeout(resolve, 10))
   }
   await call("deskfleet_remote_session_send", {
+    requestId: randomUUID(),
     machineId: "2",
     sessionId: remoteChild.session.id,
     provider: remoteSecondary.id,

@@ -134,6 +134,21 @@ YOLO enabled (passing `yolo: false` opts down to manual approval), and reject
 remote tools below extend discovery and operation to other machines without
 expanding a Workspace Session's local delegation.
 
+Local and remote Session create/send calls require a caller-generated UUID in
+`requestId`. Save it before dispatch. When a receipt is lost, repeat the same
+call with the original ID and arguments. A new instruction gets a new UUID even
+when its text is identical. To replace an assignment, give its successor the
+previous UUID in `supersedesRequestId`. A superseded worker's journal still
+records what it did. When creation includes a prompt, the response also
+includes `delegationReceipt.inputId` for the canonical input.
+
+Use `deskfleet_session_ask` for a question that needs a specific answer. Supply
+the target Session, the question and a request UUID. A remote target also
+requires its Machine ID. The recipient calls `deskfleet_session_reply` with
+the question ID and its answer. `deskfleet_session_waits` lists exchanges
+for the calling conversation. An eligible owner can receive a result after its
+initiating turn and client connection have ended.
+
 ## Cross-machine Agent access
 
 In desktop **Preferences → This computer**, **Allow Super Agent to use this

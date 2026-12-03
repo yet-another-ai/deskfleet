@@ -1754,8 +1754,11 @@ Agent reads and operations; both default off. The target daemon reads this
 consent on every request. These tools use the authenticated backend management
 RPC route with the source Machine, Team, user, and Session bound by the issuing
 daemon. Settings configures additional MCP servers separately; the built-in
-server is always injected. Cross-machine Agent messaging remains subsequent
-work. The [Scheduled Tasks and MCP guide](scheduled-tasks.md)
+server is always injected. Addressed Session questions and delegated results return
+through the Team control plane. The control store binds each exchange to its
+originating conversation and recipient. Target registrations own their execution
+journals. The [Super Agent delegation contract](super-agent-delegation.md)
+describes continuations, review dependencies and recovery. The [Scheduled Tasks and MCP guide](scheduled-tasks.md)
 owns timing, persistence, authorization, and provider injection details.
 
 ## History and authorization

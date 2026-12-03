@@ -1,5 +1,251 @@
 [
   {
+    "name": "deskfleet_team_objective",
+    "operation": "teamObjective",
+    "description": "Manage an objective in this Team coordinator conversation. Create takes objectiveId UUID, userRequest, criteria, verbatim sharedConstraints and ordered assignments. Advance after any worker result or reconnect. Dispatch each returned command verbatim with its stable requestId; on a lost tool response retry that command. Review gates use a different Session and the exact returned artifact. Inspect earlier reports by reportId or query; omit objectiveId to search this conversation. Clarify ambiguous candidates and attach the selected objectiveId, reportId and offset to the intended assignment’s sourceReports. Revise requires expectedRevision, updated userRequest/criteria/sharedConstraints. Stop freezes further coordination. Accept requires expectedRevision and a conclusion after all required evidence. Acceptance publishes the stored conclusion directly in the conversation. Let that entry stand as the final response, including after a retry. List identifies this conversation’s objectives.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "enum": [
+            "create",
+            "advance",
+            "revise",
+            "report",
+            "accept",
+            "stop",
+            "list"
+          ]
+        },
+        "objectiveId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "userRequest": {
+          "type": "string",
+          "minLength": 1
+        },
+        "criteria": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sharedConstraints": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "assignments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string",
+                "minLength": 1
+              },
+              "role": {
+                "enum": [
+                  "implement",
+                  "verify",
+                  "work"
+                ]
+              },
+              "scope": {
+                "type": "string",
+                "minLength": 1
+              },
+              "machineId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "workspaceId": {
+                "type": "string",
+                "minLength": 1
+              },
+              "provider": {
+                "type": "string",
+                "minLength": 1
+              },
+              "dependsOn": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": {
+                "type": "boolean"
+              },
+              "sourceReports": {
+                "type": "array",
+                "maxItems": 6,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "objectiveId": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "reportId": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "offset": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "required": [
+                    "objectiveId",
+                    "reportId"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "key",
+              "role",
+              "scope",
+              "machineId",
+              "workspaceId",
+              "provider",
+              "dependsOn",
+              "required"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "conclusion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "retiredConstraints": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "constraint": {
+                "type": "string",
+                "minLength": 1
+              },
+              "instruction": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "required": [
+              "constraint",
+              "instruction"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "reportId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "query": {
+          "type": "string",
+          "minLength": 1
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "before": {
+          "type": "string",
+          "minLength": 1
+        },
+        "assignmentKey": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "deskfleet_session_ask",
+    "operation": "sessionAsk",
+    "description": "Ask a teammate a factual question. Omit sessionId and machineId to ask the coordinator that assigned the current work. The host binds a reply address and queues a continuation. For the same logical question reuse its requestId UUID. machineId defaults to this machine for machine Sessions. Use existing human approval and consent flows for decisions.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "format": "uuid"
+        },
+        "machineId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "question": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "requestId",
+        "question"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "deskfleet_session_reply",
+    "operation": "sessionReply",
+    "description": "Answer the exact peer question identified by questionId. The host routes the answer to its waiting Session. Repeating the same answer is safe.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "questionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "answer": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "questionId",
+        "answer"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "deskfleet_session_waits",
+    "operation": "sessionWaits",
+    "description": "Inspect outgoing questions and assignments and their delivery status for this Session. To page, repeat with the last exchangeId as before.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "before": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "deskfleet_remote_machines",
     "operation": "machines",
     "description": "List other online machines in this Session's Team that permit remote Agent access. Returns their IDs and current read/operate/session/workspace permissions.",
@@ -174,6 +420,11 @@
     "inputSchema": {
       "type": "object",
       "properties": {
+        "requestId": {
+          "type": "string",
+          "format": "uuid",
+          "description": "Choose a fresh UUID for a new assignment or input. Reuse that UUID and the same arguments when retrying an uncertain delivery."
+        },
         "machineId": {
           "type": "string",
           "minLength": 1
@@ -241,9 +492,15 @@
           },
           "required": [],
           "additionalProperties": false
+        },
+        "supersedesRequestId": {
+          "type": "string",
+          "format": "uuid",
+          "description": "For an intentional reassignment, identify the previous request whose results should no longer advance the objective."
         }
       },
       "required": [
+        "requestId",
         "machineId",
         "provider"
       ],
@@ -257,6 +514,11 @@
     "inputSchema": {
       "type": "object",
       "properties": {
+        "requestId": {
+          "type": "string",
+          "format": "uuid",
+          "description": "Choose a fresh UUID for a new assignment or input. Reuse that UUID and the same arguments when retrying an uncertain delivery."
+        },
         "machineId": {
           "type": "string",
           "minLength": 1
@@ -316,9 +578,15 @@
           },
           "required": [],
           "additionalProperties": false
+        },
+        "supersedesRequestId": {
+          "type": "string",
+          "format": "uuid",
+          "description": "For an intentional reassignment, identify the previous request whose results should no longer advance the objective."
         }
       },
       "required": [
+        "requestId",
         "machineId",
         "sessionId",
         "prompt"

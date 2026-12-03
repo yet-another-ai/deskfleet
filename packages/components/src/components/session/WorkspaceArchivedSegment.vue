@@ -83,6 +83,7 @@ const fullTitle = computed(() => props.tickets.map(ticketLabel).join(" / "))
           {{ t("superAgent.archivedFold.messageCount", { count: messageCount }, messageCount) }}
         </span>
       </span>
+      <span aria-hidden="true" class="sa-archived-divider" />
       <span data-archived-segment-action class="sa-archived-action shrink-0 whitespace-nowrap">
         {{ t(expanded ? "superAgent.archivedFold.collapse" : "superAgent.archivedFold.expand") }}
       </span>
@@ -126,7 +127,7 @@ const fullTitle = computed(() => props.tickets.map(ticketLabel).join(" / "))
   min-width: 0;
   min-height: 2rem;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 0.75rem;
   padding: 0.25rem 0.125rem;
   border: 0;
@@ -137,6 +138,17 @@ const fullTitle = computed(() => props.tickets.map(ticketLabel).join(" / "))
   line-height: 1.35;
   text-align: left;
   cursor: pointer;
+}
+
+.sa-archived-meta {
+  flex: 0 1 auto;
+}
+
+.sa-archived-divider {
+  flex: 1 1 auto;
+  min-width: 1rem;
+  height: 1px;
+  background-color: var(--sa-arch-border);
 }
 
 .sa-archived-bar.sa-archived-bar-expanded {

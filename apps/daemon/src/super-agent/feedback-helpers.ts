@@ -83,6 +83,8 @@ export function describeEvidenceActivity(request: SuperEvidenceRequest, userText
     }
     case "search":
       return lang === "zh" ? "检索工作区内容" : lang === "ja" ? "ワークスペース内を検索" : "Searching workspace"
+    case "report":
+      return lang === "zh" ? "查阅工作报告" : lang === "ja" ? "作業報告を確認" : "Reading worker report"
     case "ticket":
       return lang === "zh" ? "核对已有事项记录" : lang === "ja" ? "既存チケットの記録を確認" : "Checking existing ticket details"
     case "history":

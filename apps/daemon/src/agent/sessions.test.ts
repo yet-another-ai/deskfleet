@@ -2014,3 +2014,167 @@ test("the DeskFleet skill reaches a Worker through ACP and preserves its raw jou
   assert.match(await run("stop adhd mode"), /default reply style/u)
   assert.equal(await run("普通回答"), "普通回答")
 })
+
+test("addressed replies queue at the turn boundary without resolving human decisions or waking a stopped Session", async t => {
+  const { deliverSessionExchange } = await import("../mcp/exchanges.ts")
+  const f = await setup(t)
+  const actor = { ...f.actor, deviceId: "browser" }
+  const source = { teamId: "team", machineId: "other", sessionId: "worker" }
+  await f.submit("hold", actor).result
+  await until(f.read, () => f.provider.prompts.length === 1)
+  const permission = f.provider.askPermission()
+  const choice = f.provider.askQuestion()
+  await until(f.read, state => state.permissions.length === 1 && state.elicitations.length === 1)
+  const answer = (id: string) => deliverSessionExchange(f.service, source, false, false,
+    {sessionId:f.sessionId,exchangeId:id,returning:true,text:`answer to ${id}`}, actor)
+  await answer("second")
+  await answer("first")
+  await answer("second")
+  const busy = await f.read()
+  assert.deepEqual(busy.inputs.filter(i => i.state === "pending").map(i => i.content[0]?.type === "text" ? i.content[0].text : ""), ["answer to second", "answer to first"])
+  assert.equal(busy.permissions[0]?.state, "pending")
+  assert.equal(busy.elicitations[0]?.state, "pending")
+  await f.service.handle("_deskfleet/session/stop", {sessionId:f.sessionId,operationId:randomUUID()}, actor)
+  await Promise.all([permission,choice])
+  assert.deepEqual(await answer("late"), {retained:true})
+  assert.equal((await f.read()).inputs.length, 3)
+  assert.equal(f.provider.prompts.length, 1)
+})
+
+test("delegated terminal output reaches its bound owner after reconnect and retries one result from the journal", async t => {
+  const { sendMcpSession } = await import("../mcp/dispatch.ts")
+  const { SessionResultDelivery, verifyResult, waitingAssignment } = await import("../mcp/results.ts")
+  const f = await setup(t)
+  const source = {teamId:"team",sessionId:"hosted-owner",kind:"superAgent" as const}
+  const actor = {...f.actor,deviceId:"browser"}
+  const id = randomUUID()
+  const receipt = await sendMcpSession(f.service,{sessionId:f.sessionId,requestId:id,prompt:"verify"},actor,source) as AgentReceipt
+  const running = await until(f.read, () => f.provider.prompts.length === 1)
+  const proof = { requestId: id, inputId: receipt.inputId!, turnId: running.turns[0]!.id }
+  assert.deepEqual(await waitingAssignment(f.service.journal, f.sessionId, actor.userId!), {
+    inputId: receipt.inputId, turnId: proof.turnId, assignmentId: id, origin: source,
+  })
+  assert.ok(await verifyResult(f.service.journal, running, actor.userId!, source, false, { ...proof, question: true }))
+  assert.equal(await verifyResult(f.service.journal, running, actor.userId!, source, false, proof), false)
+  const finalReport = "1. Keep the decoder.\n2. Compare the original χ fixture.\n" + "detail ".repeat(5000) + "\nVERIFIED REVISION a01"
+  await f.provider.client.onUpdate({
+    sessionId: "provider-conversation",
+    update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: finalReport } },
+  })
+  f.provider.finish()
+  const done = await until(f.read, state => state.turns.some(turn => turn.state === "completed"))
+  assert.ok(await verifyResult(f.service.journal,done,actor.userId!,source,false,proof))
+  assert.equal(await verifyResult(f.service.journal,done,actor.userId!,source,false,{...proof,turnId:"foreign"}),false)
+  assert.equal(await verifyResult(f.service.journal,done,actor.userId!,{...source,sessionId:"other"},false,proof),false)
+  const results: Record<string,unknown>[] = []
+  const outbox = new SessionResultDelivery(f.service.journal,async request => {
+    results.push(request.arguments)
+    return {exchangeId:"receipt"}
+  })
+  try {
+    await outbox.recover()
+    await until(() => f.service.journal.commands(f.sessionId),commands => commands.some(c=>c.method==="_deskfleet/mcp/result" && c.status==="completed"))
+    await outbox.recover()
+    assert.equal(results.length,1)
+    assert.equal(results[0]?.requestId,id)
+    assert.deepEqual(results[0]?.owner,source)
+    assert.equal(results[0]?.turnState,"completed")
+    assert.match(String(results[0]?.result), /Page Session history from afterSeq/u)
+    assert.match(String(results[0]?.result), /VERIFIED REVISION a01$/u)
+    assert.ok((results[0]?.history as { throughSeq?: string })?.throughSeq)
+    assert.doesNotMatch(String(results[0]?.result), /original χ fixture/)
+    const { deliverSessionExchange } = await import("../mcp/exchanges.ts")
+    const read = (turnId: string, terms: string[], offset?: number) => deliverSessionExchange(f.service, source, false, false, {
+      sessionId: f.sessionId, exchangeId: id, text: null, returning: false,
+      proof: { ...proof, turnId, reportPage: { terms, offset } },
+    }, actor)
+    const page = await read(proof.turnId, ["2."]) as { text: string; nextOffset: number }
+    assert.match(page.text, /Compare the original χ fixture/)
+    assert.equal(page.nextOffset, 6000)
+    assert.equal(Array.from(page.text).length, 6000)
+    assert.deepEqual(await read(proof.turnId, ["unknown phrase"]), { found: false })
+    await assert.rejects(read("foreign", []), /do not match/)
+
+  } finally {await outbox.close()}
+})
+
+test("a delegated worker proves its latest answer before returning the continuation", async t => {
+  const { sendMcpSession } = await import("../mcp/dispatch.ts")
+  const { deliverSessionExchange } = await import("../mcp/exchanges.ts")
+  const { verifyResult } = await import("../mcp/results.ts")
+  const f = await setup(t)
+  const source = { teamId: "team", sessionId: "coordinator", kind: "superAgent" as const }
+  const actor = { ...f.actor, deviceId: "browser" }
+  const requestId = randomUUID()
+  const receipt = await sendMcpSession(f.service, { sessionId: f.sessionId, requestId, prompt: "check" }, actor, source) as AgentReceipt
+  await until(f.read, () => f.provider.prompts.length === 1)
+  const answer = (exchangeId: string) => deliverSessionExchange(f.service, source, false, true, {
+    sessionId: f.sessionId, exchangeId, text: exchangeId, returning: true, continueInputId: receipt.inputId,
+  }, actor)
+  await answer("answer-one")
+  await answer("answer-two")
+  f.provider.finish()
+  await until(f.read, () => f.provider.prompts.length === 2)
+  f.provider.finish()
+  await until(f.read, () => f.provider.prompts.length === 3)
+  f.provider.finish()
+  const done = await until(f.read, s => s.turns.length === 3 && s.turns.every(turn => turn.state === "completed"))
+  const proof = (turnId: string, answerReceiptId: string) => verifyResult(f.service.journal, done, actor.userId!, source, false, {
+    requestId, inputId: receipt.inputId!, turnId, answerReceiptId,
+  })
+  assert.equal(await proof(done.turns[1]!.id, "answer-one"), false)
+  assert.equal(await proof(done.turns[2]!.id, "answer-one"), false)
+  assert.equal(await proof(done.turns[2]!.id, "answer-two"), true)
+})
+
+test("assignment stop fences undispatched inputs, withdraws its own backlog and protects shared turns", async t => {
+  const { stopSessionAssignment } = await import("../mcp/assignment-stop.ts")
+  const { sendMcpSession } = await import("../mcp/dispatch.ts")
+  const f = await setup(t)
+  const source = { teamId: "team", sessionId: "owner", kind: "superAgent" as const }
+  const actor = { ...f.actor, deviceId: "device" }
+  const stop = (requestId: string) => stopSessionAssignment(f.service, source, false, actor, { requestId })
+  const send = (requestId: string, prompt: string) => sendMcpSession(f.service,
+    { sessionId: f.sessionId, requestId, prompt }, actor, source) as Promise<AgentReceipt>
+  const stale = randomUUID()
+  assert.deepEqual(await stop(stale), { status: "not_dispatched" })
+  await assert.rejects(send(stale, "stale verifier"), /stopped/)
+  const active = randomUUID()
+  await send(active, "implement")
+  const running = await until(f.read, s => s.turns[0]?.state === "running" && f.provider.prompts.length === 1)
+  const queued = randomUUID()
+  const ticket = await send(queued, "queued review")
+  assert.deepEqual(await stopSessionAssignment(f.service, { ...source, sessionId: "other" }, false, actor, { requestId: queued }),
+    { status: "not_dispatched" })
+  assert.equal((await f.read()).inputs.find(i => i.id === ticket.inputId)?.state, "pending")
+  assert.deepEqual(await stop(queued), { status: "stopped" })
+  assert.deepEqual(await stop(queued), { status: "stopped" })
+  assert.equal((await f.read()).inputs.find(i => i.id === ticket.inputId)?.state, "withdrawn")
+  await f.submit("independent user work", f.bob, "steer", running.turns[0]!.id).result
+  await until(f.read, s => !!s.inputs.find(i => i.actualDelivery === "steer"))
+  assert.deepEqual(await stop(active), { status: "unconfirmed" })
+  assert.equal((await f.read()).turns[0]?.state, "running")
+  f.provider.finish()
+  await until(f.read, s => s.turns[0]?.state === "completed")
+  assert.deepEqual(await stop(active), { status: "finished" })
+})
+
+test("same-machine stop cancels only the named active delegation and fences its late peer continuation", async t => {
+  const { stopSessionAssignment } = await import("../mcp/assignment-stop.ts")
+  const { deliverSessionExchange } = await import("../mcp/exchanges.ts")
+  const { sendMcpSession } = await import("../mcp/dispatch.ts")
+  const f = await setup(t)
+  const actor = { ...f.actor, deviceId: "device" }
+  const owner = { sessionId: "owner", kind: "superAgent" as const }
+  const id = randomUUID()
+  const direct = await sendMcpSession(f.service, { sessionId: f.sessionId, requestId: id, prompt: "verify" }, actor, owner) as AgentReceipt
+  await until(f.read, s => s.turns[0]?.state === "running")
+  const stop = () => stopSessionAssignment(f.service, { ...owner, teamId: "team", machineId: "self" }, true, actor, { requestId: id })
+  assert.ok(["stopped", "pending"].includes((await stop()).status))
+  await until(f.read, s => s.turns[0]?.state === "cancelled")
+  assert.deepEqual(await stop(), { status: "stopped" })
+  const reply = await deliverSessionExchange(f.service, { sessionId: "peer", teamId: "team", machineId: "other" }, false, false,
+    { sessionId: f.sessionId, exchangeId: "late-answer", text: "revision", returning: true, continueInputId: direct.inputId }, actor)
+  assert.deepEqual(reply, { retained: true })
+  assert.equal((await f.read()).inputs.length, 1)
+})

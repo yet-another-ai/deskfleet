@@ -11,6 +11,10 @@ use std::time::Duration;
 
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(5);
 
+mod exchanges;
+mod team_objective;
+pub(crate) use team_objective::published_conclusions;
+
 #[cfg(test)]
 mod tests;
 
@@ -37,6 +41,7 @@ pub async fn call(
     dispatch(
         &state,
         Source {
+            login_id: None,
             team_id: &source.team_id,
             session_id: &body.session_id,
             machine_id: Some(&source.machine_id),
@@ -51,6 +56,7 @@ pub async fn call(
 }
 
 pub(crate) struct Source<'a> {
+    pub login_id: Option<&'a str>,
     pub team_id: &'a str,
     pub session_id: &'a str,
     /// Hosted Super Agent Sessions have no source Machine.
@@ -69,6 +75,22 @@ pub(crate) async fn dispatch(
 ) -> Result<web::Json<Value>> {
     if actor.device_id.is_empty() || source.session_id.is_empty() || !arguments.is_object() {
         return Err(ApiError::bad("invalid Agent MCP delegation"));
+    }
+    if operation == RemoteMcpOperation::TeamObjective {
+        return team_objective::handle(state, &source, &actor, arguments)
+            .await
+            .map(web::Json);
+    }
+    if matches!(
+        operation,
+        RemoteMcpOperation::SessionAsk
+            | RemoteMcpOperation::SessionReply
+            | RemoteMcpOperation::SessionWaits
+            | RemoteMcpOperation::SessionResult
+    ) {
+        return exchanges::handle(state, &source, &actor, operation, machine_id, arguments)
+            .await
+            .map(web::Json);
     }
     let source_context = match source.machine_id {
         Some(id) if source.super_agent => {
@@ -171,6 +193,12 @@ pub(crate) async fn dispatch(
         .store
         .authorize_registration(&actor.user_id, source.team_id, machine_id, action)
         .await?;
+    if matches!(
+        operation,
+        RemoteMcpOperation::SessionCreate | RemoteMcpOperation::SessionSend
+    ) {
+        exchanges::bind_assignment(state, &source, &actor, operation, &target, arguments).await?;
+    }
     let result = state
         .hub
         .request(

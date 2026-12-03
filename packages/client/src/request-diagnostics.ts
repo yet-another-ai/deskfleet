@@ -54,7 +54,7 @@ const routes = [
   "/api/teams/:teamId/ai-usage/sessions", "/api/teams/:teamId/invites", "/api/teams/:teamId/ownership",
   "/api/teams/:teamId/search", "/api/teams/:teamId/machines/:machineId/schedules",
   "/api/teams/:teamId/super-agent/availability", "/api/teams/:teamId/super-agent/sessions", "/api/teams/:teamId/super-agent/usage",
-  "/api/teams/:teamId/super-agent/sessions/:sessionId/messages", "/api/teams/:teamId/super-agent/sessions/:sessionId/stream",
+  "/api/teams/:teamId/super-agent/sessions/:sessionId/conclusions", "/api/teams/:teamId/super-agent/sessions/:sessionId/messages", "/api/teams/:teamId/super-agent/sessions/:sessionId/stream",
   "/api/teams/:teamId/machines/:machineId", "/api/teams/:teamId/machines/:machineId/catalog", "/api/teams/:teamId/machines/:machineId/sessions",
   "/api/teams/:teamId/machines/:machineId/sessions/:sessionId", "/api/teams/:teamId/machines/:machineId/sessions/:sessionId/events",
   "/api/teams/:teamId/machines/:machineId/rpc", "/api/peers", "/api/peers/local", "/api/peers/:peerId",

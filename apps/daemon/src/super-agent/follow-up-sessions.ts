@@ -1,4 +1,5 @@
-import { randomUUID } from "node:crypto"
+import { deterministicScheduleUuid } from "./schedule.ts"
+import { answerFactualForm } from "./factual-form.ts"
 import type { AgentActor, AgentElicitation, AgentEvent, AgentPermission, AgentReceipt, AgentSessionRecord, AgentSnapshot } from "@deskfleet/protocol/agent"
 import type { ScheduleRun, ScheduledTask } from "@deskfleet/protocol/schedule"
 import {
@@ -588,6 +589,7 @@ export async function processSubscribedSession(
       const existing = await ctx.deps.followUpStore.listActions(userId, undefined, 200)
       if (existing.some(a => a.actionKey === actionKey)) { ctx.metrics.duplicateSuppressed += 1; continue }
 
+      const capturedAuthVersion = ctx.authVersion(userId)
       // For elicitation/question (NOT permission), check cross-Worker PR evidence for verified factual answers.
       let crossMatches: { compatible: CrossWorkerCandidateMatch[]; relatedSeparate: CrossWorkerCandidateMatch[] } = { compatible: [], relatedSeparate: [] }
       if (!isPermission && latestPrRefs.length) {
@@ -604,7 +606,7 @@ export async function processSubscribedSession(
           prStatusNote, stoppedIssueKeys: sub.state.stoppedIssueKeys,
         }, { model: ctx.deps.triageModel?.(userId), signal }),
       )
-      if (!triage || !ctx.isTakeoverActive(userId)) return
+      if (!triage || !ctx.isTakeoverActive(userId) || ctx.authVersion(userId) !== capturedAuthVersion) return
       const postReqSub = ctx.deps.followUpStore.getSource(userId, workspaceId, "session", sessionId)
       if (!postReqSub?.state.enabled || postReqSub.state.pausedReason) return
       const postReqAuthVersion = ctx.authVersion(userId)
@@ -619,13 +621,13 @@ export async function processSubscribedSession(
         continue
       }
 
-      if (triage.kind === "supplement_worker" && triage.supplementText) {
-        await supplementWorkerWithContext(ctx, userId, workspaceId, sessionId, req.turnId, actionKey, evidenceVersion, postReqAuthVersion, triage.supplementText, triage.reason)
-        continue
-      }
+      const response = !isPermission && triage.kind === "supplement_worker"
+        ? answerFactualForm((req as AgentElicitation).request, crossMatches.compatible) : undefined
+      if (response && await answerFollowedQuestion(ctx, userId, workspaceId, req as AgentElicitation, response,
+        actionKey, evidenceVersion, capturedAuthVersion, crossMatches.compatible[0]!)) continue
 
       ctx.metrics.humanQuestions += 1
-      const msgId = await postOrdinaryRequestNotice(ctx, userId, workspaceId, sessionId, snapshot.session.title, isPermission ? "permission" : "question", req.id, req.turnId, triage.summary)
+      const msgId = await postOrdinaryRequestNotice(ctx, userId, workspaceId, sessionId, snapshot.session.title, isPermission ? "permission" : "question", req.id, req.turnId, title)
       await ctx.deps.followUpStore.upsertAction({
         userId, workspaceId, sourceKind: "session", sourceId: sessionId, actionKey, evidenceVersion,
         authVersion: postReqAuthVersion, actionKind: "ask_human", mode: ruleMode, status: "completed",
@@ -978,52 +980,41 @@ export async function checkStalledSession(
   })
 }
 
-async function supplementWorkerWithContext(
-  ctx: FollowUpProcessorContext,
-  userId: string, workspaceId: string, sessionId: string, turnId: string | undefined,
-  actionKey: string, evidenceVersion: string, capturedAuthVersion: number,
-  supplementText: string, reason: string,
-): Promise<void> {
-  const now = ctx.nowIso()
-  if (!ctx.isTakeoverActive(userId) || ctx.authVersion(userId) !== capturedAuthVersion) return
+async function answerFollowedQuestion(
+  ctx: FollowUpProcessorContext, userId: string, workspaceId: string, req: AgentElicitation,
+  response: NonNullable<AgentElicitation["response"]>, actionKey: string, evidenceVersion: string,
+  authVersion: number, evidence: CrossWorkerCandidateMatch,
+): Promise<boolean> {
+  const { sessionId, turnId } = req
+  const delegated = { kind: "user" as const, userId, deviceId: "follow-up-delegation" }
   let actor: AgentActor
-  try { actor = await ctx.deps.authorize({ kind: "user", userId, deviceId: "follow-up-delegation" }) }
+  try { actor = await ctx.deps.authorize(delegated) }
   catch (error) {
     if (classifyAuthorizeError(error) === "revoked") ctx.metrics.crossUserBlocked += 1
-    return
+    return false
   }
   const snapshot = await ctx.deps.agents.journal.read(sessionId)
-  if (snapshot.session.archiveState !== "active" || snapshot.session.lifecycle !== "ready") return
-  const actionId = randomUUID()
+  const live = snapshot.elicitations.find(q => q.id === req.id)
+  if (!live || live.state !== "pending") return true
+  const evidenceSource = ctx.deps.followUpStore.getSource(userId, workspaceId, "session", evidence.sessionId)
+  if (!evidenceSource?.state.enabled || evidenceSource.state.pausedReason || evidenceSource.state.ownerUserId !== userId) return false
+  const subscription = ctx.deps.followUpStore.getSource(userId, workspaceId, "session", sessionId)
+  if (!ctx.isTakeoverActive(userId) || ctx.authVersion(userId) !== authVersion
+    || !subscription?.state.enabled || subscription.state.pausedReason
+    || snapshot.session.archiveState !== "active" || !turnId || !inspectTurnOwnership(snapshot, turnId, userId).readable
+    || !snapshot.turns.some(turn => turn.id === turnId && activeTurn(turn))) return false
+  const resolved = await ctx.deps.agents.handle("_deskfleet/elicitation/respond", {
+    sessionId, elicitationId: req.id, operationId: deterministicScheduleUuid("follow-up-elicitation", userId, sessionId, req.id), response,
+  }, actor) as AgentElicitation
+  if (resolved.state !== "resolved" || resolved.actor?.deviceId !== delegated.deviceId) return true
   await ctx.deps.followUpStore.upsertAction({
-    id: actionId, userId, workspaceId, sourceKind: "session", sourceId: sessionId,
-    actionKey, evidenceVersion, authVersion: capturedAuthVersion,
-    actionKind: "supplement_worker", mode: "active", status: "pending",
-    sessionId, turnId, reason, createdAt: now, updatedAt: now,
+    userId, workspaceId, sourceKind: "session", sourceId: sessionId, actionKey, evidenceVersion, authVersion,
+    actionKind: "supplement_worker", mode: "active", status: "completed", sessionId, turnId,
+    reason: `Answered question ${req.id} using evidence from session ${evidence.sessionId}`,
+    createdAt: resolved.resolvedAt!, updatedAt: resolved.resolvedAt!,
   })
-  if (!ctx.isTakeoverActive(userId) || ctx.authVersion(userId) !== capturedAuthVersion) {
-    await ctx.deps.followUpStore.upsertAction({
-      id: actionId, userId, workspaceId, sourceKind: "session", sourceId: sessionId,
-      actionKey, evidenceVersion, authVersion: capturedAuthVersion,
-      actionKind: "supplement_worker", mode: "active", status: "cancelled",
-      sessionId, turnId, reason: "Authorization changed before dispatch", createdAt: now, updatedAt: ctx.nowIso(),
-    })
-    return
-  }
-  const receipt = await ctx.deps.agents.handle("_deskfleet/input/submit", {
-    sessionId, operationId: randomUUID(), delivery: "backlog",
-    content: [{
-      type: "text", text: supplementText,
-      _meta: { "deskfleet/followUpOrigin": "sa_follow_up", "deskfleet/followUpActionId": actionId },
-    }],
-  }, actor) as AgentReceipt
   ctx.metrics.autoSupplements += 1
-  await ctx.deps.followUpStore.upsertAction({
-    id: actionId, userId, workspaceId, sourceKind: "session", sourceId: sessionId,
-    actionKey, evidenceVersion, authVersion: capturedAuthVersion,
-    actionKind: "supplement_worker", mode: "active", status: "dispatched",
-    sessionId, inputId: receipt.inputId, turnId, reason, createdAt: now, updatedAt: ctx.nowIso(),
-  })
+  return true
 }
 
 async function findCrossWorkerEvidence(
@@ -1036,7 +1027,7 @@ async function findCrossWorkerEvidence(
   for (const src of sources) {
     const page = await ctx.deps.followUpStore.listRuns({ userId, workspaceId, sourceKind: "session", sourceId: src.sourceId, limit: 1 })
     const latest = page.runs[0]
-    if (!latest || latest.evidenceAvailability === "restricted") continue
+    if (!src.state.enabled || src.state.pausedReason || !latest || latest.status !== "completed" || latest.evidenceAvailability !== "available") continue
     candidates.push({
       sessionId: src.sourceId,
       workspaceId: src.workspaceId,

@@ -437,3 +437,23 @@ test("starting a new topic while focused on ticket A does not pass focus as rout
   expect(renderedMessageIds(wrapper)).toEqual(["m-a", newMsgId])
   expect(wrapper.get(`[data-super-message="${newMsgId}"]`).find("[data-sa-ticket-label]").exists()).toBe(false)
 })
+
+test("one objective in the ticket list shows both workers, their status and source sessions", async () => {
+  const task = makeTicket("fix", "Fix and verify", { objective: {
+    sourceMessageId: "request", criteriaVersion: 1, criteria: "Fixture passes", sharedConstraints: [], state: "working",
+    assignments: [
+      { key: "impl", role: "implement", title: "Implementation", scope: "Fix parser", required: true, dependsOn: [],
+        ticketId: "impl", sessionId: "worker-a", state: "succeeded", evidence: { intentId: "attempt", criteriaVersion: 1,
+          sessionId: "worker-a", messageId: "result", artifact: "abc123", conclusion: "Parser fixed", references: ["check/123"], verdict: "delivered" } },
+      { key: "review", role: "verify", title: "Independent review", scope: "Check fixture", required: true, dependsOn: ["impl"],
+        ticketId: "review", sessionId: "worker-b", state: "running" },
+    ],
+  } })
+  const { wrapper } = await mountView(makeRoom({ tickets: [task] }), "en-US")
+  const panel = await openTicketsPanel(wrapper)
+  expect(panel.findAll("[data-sa-ticket-menu-title]")).toHaveLength(1)
+  expect(panel.get('a[href^="/sessions/worker-a"]').text()).toBe("Implementation")
+  expect(panel.get('a[href^="/sessions/worker-b"]').text()).toBe("Independent review")
+  expect(panel.text()).toContain("abc123 · Parser fixed")
+  expect(panel.text()).toContain("Working")
+})

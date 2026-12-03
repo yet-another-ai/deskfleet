@@ -46,6 +46,7 @@ pub(crate) mod cp_search_documents;
 pub(crate) mod cp_search_entries;
 pub(crate) mod cp_search_progress;
 pub(crate) mod cp_session_admissions;
+pub(crate) mod cp_session_exchanges;
 pub(crate) mod cp_sessions;
 pub(crate) mod cp_site_admins;
 pub(crate) mod cp_site_audit;

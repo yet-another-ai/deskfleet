@@ -1,3 +1,4 @@
+import { stopObjective } from "./objective.ts"
 import { randomUUID } from "node:crypto"
 import { turnSteering, type AgentActor, type AgentInput, type AgentSnapshot } from "@deskfleet/protocol/agent"
 import type { SuperStop, SuperStopState } from "@deskfleet/protocol/super-agent"
@@ -41,9 +42,10 @@ export function requestWorkspaceStop(state: SuperUserState, request: SuperStop, 
     source.state = "stopped"
     return { intents, routeId: source.id }
   }
+  const stoppedBranches = stopObjective(room, source.id, request.ticketId)
   const branches = state.intents.filter(item => item.roomId === room.workspaceId && item.messageId === source.id &&
-    (!request.ticketId || item.ticketId === request.ticketId) && (item.phase !== "withdrawn" || item.stop))
-  if (request.ticketId && !branches.length) throw new Error("Ticket does not belong to this request")
+    (stoppedBranches ? stoppedBranches.includes(item.id) : !request.ticketId || item.ticketId === request.ticketId) && (item.phase !== "withdrawn" || item.stop))
+  if (request.ticketId && !stoppedBranches && !branches.length) throw new Error("Ticket does not belong to this request")
   for (const intent of branches) {
     if (intent.operation === "stop" || intent.phase === "failed" || intent.stop && visibleStopState(intent.stop) !== "unconfirmed") continue
     const prior = intent.stop

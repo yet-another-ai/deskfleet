@@ -277,6 +277,11 @@ pub async fn migrate(db: &DatabaseConnection) -> Result<()> {
             .await?;
         record_version(&tx, 46).await?;
     }
+    if !version_present(&tx, 47).await? {
+        tx.execute_unprepared(include_str!("session_exchanges.sql"))
+            .await?;
+        record_version(&tx, 47).await?;
+    }
     tx.commit().await?;
     Ok(())
 }
@@ -289,6 +294,11 @@ pub async fn down(db: &DatabaseConnection) -> Result<()> {
             .expr(Func::cust(Alias::new("pg_advisory_xact_lock")).arg(Expr::val(761946021_i64))),
     )
     .await?;
+    if version_present(&tx, 47).await? {
+        tx.execute_unprepared("DROP TABLE cp_session_exchanges")
+            .await?;
+        remove_version(&tx, 47).await?;
+    }
     if version_present(&tx, 46).await? {
         tx.execute_unprepared(include_str!("billing_trials_down.sql"))
             .await?;

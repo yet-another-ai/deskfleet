@@ -253,7 +253,8 @@ test("archives a ticket into one compact line hiding all its messages (including
   expect(toggle.get("[data-archived-ticket-name]").text()).toBe(ticketA.title)
   expect(toggle.get("[data-archived-ticket-name]").attributes("data-sa-accent-slot")).toBe("3")
   expect(toggle.get("[data-archived-segment-count]").text()).toBe("5 条消息")
-  expect(toggle.get("[data-archived-segment-action]").text()).toBe("展开")
+  // The divider fills the gap between the message count and the trailing action.
+  expect(toggle.get(".sa-archived-meta + [aria-hidden='true'] + [data-archived-segment-action]").text()).toBe("展开")
 
   expect(visibleMessageIds(wrapper)).toEqual(["b-u1", "b-s1"])
   expect(wrapper.find('[data-feedback-ack="ack-a1"]').exists()).toBe(false)

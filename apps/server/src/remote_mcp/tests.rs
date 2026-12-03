@@ -274,11 +274,11 @@ async fn postgres_remote_mcp_uses_source_team_and_live_consent() {
     for (operation, arguments) in [
         (
             "sessionCreate",
-            json!({"provider": "codex", "prompt": "Start remote work"}),
+            json!({"requestId":uuid::Uuid::new_v4(), "provider": "codex", "prompt": "Start remote work"}),
         ),
         (
             "sessionSend",
-            json!({"sessionId": "remote-session", "prompt": "Continue"}),
+            json!({"requestId":uuid::Uuid::new_v4(), "sessionId": "remote-session", "prompt": "Continue"}),
         ),
         (
             "workspaceCreate",

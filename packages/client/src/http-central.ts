@@ -7,7 +7,7 @@ import type { IceCandidate } from "./desktop-media.ts"
 import type { BillingInterval, CreditRates, HostedPlan, PlanQuota, TeamBilling, TrialSettings, AdminTeamBillingPage, AdminTeamBillingQuery } from "./billing.ts"
 import type { AccountDeletionRequestPage, AccountDeletionRequestQuery } from "./account-deletion.ts"
 import type { AiUsageQuery, TeamAiUsage, TeamAiUsageSessions } from "./ai-usage.ts"
-import { readSuperAgentHistory, superAgentPath, type RegisterSuperAgentMachineSessionInput, type SuperAgentConfig, type SuperAgentConfigUpdate, type SuperAgentSession, type SuperAgentHistory, type SuperAgentMessageContent, type SuperAgentUsage } from "./super-agent.ts"
+import { readSuperAgentHistory, superAgentPath, type RegisterSuperAgentMachineSessionInput, type SuperAgentConclusion, type SuperAgentConfig, type SuperAgentConfigUpdate, type SuperAgentSession, type SuperAgentHistory, type SuperAgentMessageContent, type SuperAgentUsage } from "./super-agent.ts"
 import type { SiteUsagePeriod, SiteUsageTrends } from "./site-usage.ts"
 import type { ScheduleSnapshot, SearchPage, SearchQuery } from "./search.ts"
 import { authenticatePasskey } from "./passkeys.ts"
@@ -377,6 +377,10 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
   superAgentConfig(teamId: string) { return this.request<SuperAgentConfig>("GET", `${superAgentPath(teamId)}/config`) }
   updateSuperAgentConfig(teamId: string, config: SuperAgentConfigUpdate) { return this.request<SuperAgentConfig>("PUT", `${superAgentPath(teamId)}/config`, config) }
   superAgentSessions(teamId: string) { return this.request<SuperAgentSession[]>("GET", `${superAgentPath(teamId)}/sessions`) }
+  superAgentConclusions(teamId: string, sessionId: string, machineId?: string) {
+    const query = machineId === undefined ? "" : `?machineId=${encodeURIComponent(machineId)}`
+    return this.request<SuperAgentConclusion[]>("GET", `${superAgentPath(teamId)}/sessions/${encodeURIComponent(sessionId)}/conclusions${query}`)
+  }
   archiveSuperAgentSession(teamId: string, sessionId: string) {
     return this.request<void>("POST", `${superAgentPath(teamId)}/sessions/${encodeURIComponent(sessionId)}/archive`)
   }

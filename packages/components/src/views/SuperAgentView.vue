@@ -13,6 +13,8 @@ import AgentOutline from "../components/session/AgentOutline.vue"
 import SessionConversationPane from "../components/session/SessionConversationPane.vue"
 import SessionHeader from "../components/session/SessionHeader.vue"
 import SessionWelcome from "../components/session/SessionWelcome.vue"
+import SuperAgentConclusions from "../components/super-agent/SuperAgentConclusions.vue"
+import { useSuperAgentConclusions } from "../composables/useSuperAgentConclusions.ts"
 import SuperAgentByoaHost from "../components/super-agent/SuperAgentByoaHost.vue"
 import SuperAgentSessionActions from "../components/super-agent/SuperAgentSessionActions.vue"
 import SuperAgentConfigDialog from "../components/super-agent/SuperAgentConfigDialog.vue"
@@ -38,6 +40,11 @@ const configOpen = ref(false)
 const switchingCloud = ref(false)
 
 const projection = computed(() => projectSuperAgentConversation(messages.value, pending.value, turns.value, previews.value))
+const { conclusions, error: conclusionError, refresh: refreshConclusions } = useSuperAgentConclusions(
+  () => account?.teamId.value, () => activeEngine.value === "hosted" ? selected.value : undefined, () => undefined,
+  () => JSON.stringify([status.value, turns.value.at(-1)?.id, turns.value.at(-1)?.state]),
+)
+const readingRevision = computed(() => [projection.value, conclusions.value])
 const readingId = computed(() => JSON.stringify(["super-agent", account?.account.value.serverUrl, account?.account.value.user?.id, account?.teamId.value, selectedKey.value]))
 const loading = computed(() => loadingList.value || loadingHistory.value || (!selected.value && loadingConfig.value))
 const startupStatus = computed(() => {
@@ -189,11 +196,11 @@ async function switchToCloud(): Promise<void> {
     </div>
   </template>
 
-  <SessionConversationPane v-else :reading-id="readingId" :loading="loading" :revision="projection" :ready="!!selected" :sidebar="!!account?.machine.value" show-composer :composer-active="!selectedSession?.archived">
+  <SessionConversationPane v-else :reading-id="readingId" :loading="loading" :revision="readingRevision" :ready="!!selected" :sidebar="!!account?.machine.value" show-composer :composer-active="!selectedSession?.archived">
     <template #default="{ focusedEntry }">
       <p v-if="loading" class="m-auto flex items-center gap-2 text-sm text-ui-text-muted" role="status"><LoaderCircle :size="16" :stroke-width="2" class="animate-spin" aria-hidden="true" />{{ t('agent.loading') }}</p>
       <AgentConversation v-else-if="projection.length || startupStatus" :session-id="selected" :projection="projection" :turns="turns" :startup-status="startupStatus" :unattributed-user-label="t('superAgent.teamMember')" :locate-entry="focusedEntry" />
-      <SessionWelcome v-else-if="!listError && !readError && !configError && activeEngine === 'hosted'" :heading="t('superAgent.heading')">
+      <SessionWelcome v-else-if="!conclusions.length && !listError && !readError && !configError && activeEngine === 'hosted'" :heading="t('superAgent.heading')">
         <p class="m-0 text-center text-sm text-ui-text-muted">{{ t("superAgent.intro") }}</p>
         <div v-if="canSend" class="mt-3 flex flex-wrap justify-center gap-2">
           <UiButton v-for="item in suggestions" :key="item.label" variant="ghost" @click="suggest(item.prompt)">
@@ -201,11 +208,15 @@ async function switchToCloud(): Promise<void> {
           </UiButton>
         </div>
       </SessionWelcome>
+      <SuperAgentConclusions :conclusions="conclusions" :projection="projection" />
     </template>
     <template #outline="{ activeEntry, locateEntry }">
       <AgentOutline v-if="projection.length" :projection="projection" :active="activeEntry" class="absolute left-1 top-1/2 z-20 max-h-[calc(100%-2rem)] -translate-y-1/2" @select="locateEntry" />
     </template>
     <template #notices>
+      <ErrorNotice v-if="conclusionError" :error="conclusionError" :title="t('superAgent.conclusionsError')">
+        <UiButton size="sm" @click="refreshConclusions">{{ t("errors.retry") }}</UiButton>
+      </ErrorNotice>
       <ErrorNotice v-if="configError" :error="configError" :title="t('superAgent.configError')">
         <UiButton size="sm" @click="refreshConfig()">{{ t("errors.retry") }}</UiButton>
       </ErrorNotice>

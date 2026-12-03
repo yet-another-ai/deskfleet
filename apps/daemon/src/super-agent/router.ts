@@ -1,3 +1,5 @@
+import { resolveReportReference, visibleReports, type ReportSelection } from "./report-reference.ts"
+import { parseObjectiveRoute, parseObjectiveRevision, type ObjectiveRoute, type ObjectiveRevision } from "./objective-route.ts"
 import type { AgentSessionRecord } from "@deskfleet/protocol/agent"
 import { superTaskText, type StoredSuperMessage, type SuperRoom } from "./state.ts"
 import { resolveRoomMessageLinks } from "./message-links.ts"
@@ -38,7 +40,7 @@ export {
 } from "./evidence-handoff.ts"
 
 export interface SuperRouteTicket {
-  id: string; title: string; scope: string; readOnly?: boolean; status?: SuperTicketStatus; latestAcceptance?: string; summary?: string; sessionId?: string; terms?: string[]
+  objective?: import("@deskfleet/protocol/super-agent").WorkspaceObjective; objectiveId?: string; id: string; title: string; scope: string; readOnly?: boolean; status?: SuperTicketStatus; latestAcceptance?: string; summary?: string; sessionId?: string; terms?: string[]
 }
 export interface SuperRouteSchedule {
   id: string
@@ -57,6 +59,8 @@ export interface SuperRouteSchedule {
   lastRun?: { runId: string; state: string; startedAt: string; finishedAt?: string; sessionId?: string; error?: string }
 }
 export interface SuperRouteContext {
+  reportSelection?: ReportSelection
+  reports?: { id: string; ticketId: string; excerpt: string; truncated?: boolean }[]
   workspaceId: string | null
   adhdEnabled?: boolean
   coordinator?: string
@@ -77,6 +81,7 @@ export interface SuperRouteContext {
   followUp?: { authorized: boolean; adoptAllSchedules: boolean; pendingAuthScheduleCount: number }
 }
 export type SuperRouteAction =
+  | ObjectiveRoute | ObjectiveRevision
   | { kind: "answer" | "clarify"; text: string; ticketId?: string; options?: string[]; optionDisposition?: "continue" }
   | { kind: "create"; title: string; scope: string; prompt: string; ticketId?: string; sessionId?: string; provider?: string; context?: "directory"; readOnly?: boolean; quoteRole?: "source" | "background"; sourceDiscussionMessageIds?: string[] }
   | { kind: "continue"; ticketId: string; prompt: string; acceptanceUpdate?: string; delivery?: "backlog" | "steer"; resumeStopped?: boolean }
@@ -127,6 +132,12 @@ function known(value: unknown, choices: readonly { id: string }[], field: string
 
 function requestFor(value: unknown, ctx: SuperRouteContext): SuperEvidenceRequest {
   const obj = record(value)
+  if (obj.kind === "report") {
+    const messageId = known(obj.messageId, ctx.reports ?? [], "visible report")
+    const offset = obj.offset ?? 0
+    if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0) throw new Error("Invalid report offset")
+    return { kind: "report", messageId, offset }
+  }
   if (obj.kind === "ticket") return { kind: "ticket", ticketId: known(obj.ticketId, ctx.tickets, "ticket") }
   if (obj.kind === "schedule") return { kind: "schedule", scheduleId: known(obj.scheduleId, ctx.schedules ?? [], "schedule") }
   if (obj.kind === "scheduleRuns") {
@@ -206,6 +217,8 @@ function parseAction(value: unknown, ctx: SuperRouteContext, readSessions: Set<s
   const obj = record(value)
   const ticketId = obj.ticketId === undefined ? undefined : known(obj.ticketId, ctx.tickets, "ticket")
   switch (obj.kind) {
+    case "objective": return parseObjectiveRoute(obj, ctx.text, ctx.providers ?? [])
+    case "revise_objective": return parseObjectiveRevision(obj, ctx.text, ticketId)
     case "evidence": return { kind: "evidence", request: requestFor(obj.request, ctx) }
     case "answer": case "clarify": {
       if (obj.options !== undefined && (!Array.isArray(obj.options) || !obj.options.length || obj.options.length > 12)) throw new Error("Invalid options")
@@ -370,7 +383,11 @@ export async function routeSuperMessage(ctx: SuperRouteContext, options: SuperRo
   options.signal?.throwIfAborted()
   if (!ctx.text.trim() && !ctx.attachments?.previews.length) throw new Error("Message must contain text")
   options.onPhase?.("matchingTicket")
-  const exact = !ctx.attachments?.previews.length && exactOption(ctx)
+  if (ctx.reportSelection?.choices?.length) {
+    const options = ctx.reportSelection.choices.map(choice => choice.label)
+    return { reason: "Several worker reports contain that option", actions: [{ kind: "clarify", text: [/[\u3400-\u9fff]/u.test(ctx.text) ? "你指的是哪一份报告？" : "Which worker report should I use?", ...options.map((label, i) => `${i + 1}. ${label}`)].join("\n"), options }] }
+  }
+  const exact = !ctx.reportSelection?.report && !ctx.attachments?.previews.length && exactOption(ctx)
   if (exact) return exact
   const resolvedClientTimeZone = validTimeZone(ctx.clientTimeZone) ?? hostTimeZone()
   const packet = {
@@ -379,11 +396,11 @@ export async function routeSuperMessage(ctx: SuperRouteContext, options: SuperRo
     focusTicketId: ctx.focusTicketId, pendingQuestion: ctx.pendingQuestion, recent: ctx.recent.filter(message => message.role !== "worker").slice(-12)
       .map(message => ({ ...message, text: message.text.slice(0, 2400) })),
     directory: ctx.tickets.map(ticket => ({
-      id: ticket.id, title: ticket.title, status: ticket.status,
+      id: ticket.id, title: ticket.title, status: ticket.status, objectiveId: ticket.objectiveId, assignments: ticket.objective?.assignments.map(a => ({ key: a.key, ticketId: a.ticketId, state: a.state })),
       ...(ticket.readOnly ? { readOnly: true } : {}),
       scope: ticket.scope.slice(0, 190), latestAcceptance: ticket.latestAcceptance?.slice(0, 190), terms: ticket.terms?.slice(0, 8),
     })),
-    cards: superCandidateCards(ctx), historyDirectory: ctx.history ?? [], schedules: ctx.schedules ?? [],
+    reports: ctx.reports, cards: superCandidateCards(ctx), historyDirectory: ctx.history ?? [], schedules: ctx.schedules ?? [],
     ...(ctx.followUp ? { followUp: ctx.followUp } : {}),
   }
   const evidence: SuperEvidenceEntry[] = []
@@ -434,6 +451,7 @@ export async function routeSuperMessage(ctx: SuperRouteContext, options: SuperRo
       const reads = actions.filter(action => action.kind === "evidence")
       if (!reads.length) {
         if (actions.length > 1 && actions.some(a => ["handoff", "clarify"].includes(a.kind))) throw new Error("Clarifications and handoffs must be decided before any dispatch")
+        if (ctx.reportSelection?.targetsReport && actions.some(a => a.kind === "continue" && a.ticketId !== ctx.reportSelection!.report?.ticketId)) throw new Error("Continue the assignment that owns the selected report")
         const ownedTargets = actions.flatMap(a => a.kind === "continue" || a.kind === "stop" ? [a.ticketId] : [])
         if (new Set(ownedTargets).size !== ownedTargets.length) throw new Error("Combine instructions to the same ticket")
         const evidenceSummary = evidence.length ? formatEvidenceHandoffSummary(evidence) : undefined
@@ -533,9 +551,11 @@ export function frontendContext(
   history: AgentSessionRecord[],
   schedules?: SuperRouteSchedule[],
   followUp?: SuperRouteContext["followUp"],
+  preparedSelection?: ReportSelection,
 ): SuperRouteContext {
   const quoted = room.messages.find(item => item.id === message.replyTo)
   const quotedFeedback = !quoted ? quotedFeedbackItem(room, message.replyTo) : undefined
+  const reportSelection = !message.correctedTicketId ? preparedSelection ?? resolveReportReference(room, message) : undefined
   const quotedTicket = ticketOfQuote(room, quoted, message.replyTo)
   const archived = new Set(room.tickets.filter(ticket => ticket.archiveState).map(ticket => ticket.id))
   const archivedWorkers = new Set(room.tickets.filter(ticket => ticket.archiveState).map(ticket => ticket.sessionId))
@@ -569,8 +589,10 @@ export function frontendContext(
   })
   const links = resolveRoomMessageLinks(room)
   return {
-    workspaceId: room.workspaceId, clientTimeZone: message.clientTimeZone, text: superTaskText(message), adhdEnabled: message.adhdEnabled,
+    workspaceId: room.workspaceId, clientTimeZone: message.clientTimeZone, text: reportSelection?.instruction ?? superTaskText(message),
+    reportSelection, reports: visibleReports(room, message.id).map(m => ({ id: m.id, ticketId: m.ticketId!, excerpt: m.text.slice(0, 140), ...(m.truncated && { truncated: true }) })), adhdEnabled: message.adhdEnabled,
     quote: message.correctedTicketId ? { ticketId: message.correctedTicketId, text: "The user explicitly corrected the ownership of this message." }
+      : reportSelection?.report ? { messageId: reportSelection.report.messageId, ticketId: reportSelection.report.ticketId, text: reportSelection.excerpt! }
       : quoted ? { messageId: quoted.id, ...(quoted.sourceMessageId ? { sourceMessageId: quoted.sourceMessageId } : {}), ticketId: quotedTicket, ...(links[quoted.id]?.length ? { ticketIds: links[quoted.id] } : {}), text: quoted.text }
         : quotedFeedback ? { ticketId: quotedTicket, text: quotedFeedback.text } : undefined,
     focusTicketId: room.focusTicketId, recentTicketIds: room.recentTicketIds, pendingQuestion: room.pendingQuestion,
@@ -580,7 +602,8 @@ export function frontendContext(
       ...(replyTo ? { replyTo } : {}),
       ...(links[id]?.length ? { ticketIds: links[id] } : {}),
     })), ...(message.context ? [{ role: "assistant" as const, text: message.context }] : [])],
-    tickets: room.tickets.filter(ticket => !ticket.archiveState).map(({ id, title, scope, readOnly, latestAcceptance, status, summary, sessionId }) => ({
+    tickets: room.tickets.filter(ticket => !ticket.archiveState).map(({ id, title, scope, readOnly, latestAcceptance, status, summary, sessionId, objective, objectiveId }) => ({
+      objective, objectiveId,
       id, title, scope, ...(readOnly ? { readOnly: true } : {}), latestAcceptance, status, summary, sessionId,
     })),
     workspaces, providers,

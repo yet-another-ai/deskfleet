@@ -1,5 +1,10 @@
 {
   "superAgent": {
+    "acceptedOutcome": "已验收的结果",
+    "objectiveRevision": "第 {n} 版",
+    "acceptedEvidence": "证据（{n}）",
+    "openEvidenceSession": "打开工作会话",
+    "conclusionsError": "无法加载已验收的结果",
     "title": "Super Agent",
     "new": "新对话",
     "history": "对话记录",
@@ -201,6 +206,13 @@
     "ticketDetails": "事项详情",
     "approvalsRecorded": "{count} 次工具授权",
     "approvalsHandled": "已处理 {count} 次授权",
+    "assignmentStatus": {
+      "waiting": "等待前置任务",
+      "running": "执行中",
+      "succeeded": "已交付",
+      "blocked": "受阻",
+      "stopped": "已停止"
+    },
     "openTicketSession": "打开执行会话 · {name}",
     "ticketList": "事项",
     "locateTicketMessage": "定位到「{name}」的最后一条消息",

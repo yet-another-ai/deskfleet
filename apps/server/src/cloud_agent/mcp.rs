@@ -45,6 +45,8 @@ struct Principal {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Delegation {
+    #[serde(default)]
+    user_request_hash: Option<String>,
     login_id: String,
     team_id: String,
     session_id: String,
@@ -127,12 +129,20 @@ async fn call_tool(
     let Some(tool) = TOOLS.iter().find(|tool| tool.name == call.name) else {
         return Ok(rpc_error(id, -32602, "Unknown DeskFleet tool"));
     };
+    if tool.operation == RemoteMcpOperation::TeamObjective {
+        call.arguments.remove("trustedUserRequestHash");
+        if let Some(proof) = scope.user_request_hash {
+            call.arguments
+                .insert("trustedUserRequestHash".into(), Value::String(proof));
+        }
+    }
     let target = match call.arguments.remove("machineId") {
         Some(Value::String(machine_id)) => Some(machine_id),
         None => None,
         _ => return Ok(rpc_error(id, -32602, "Invalid machineId")),
     };
     let source = remote_mcp::Source {
+        login_id: Some(&login.id),
         team_id: &scope.team_id,
         session_id: &scope.session_id,
         machine_id: None,

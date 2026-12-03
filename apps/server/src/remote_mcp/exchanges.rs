@@ -1,0 +1,711 @@
+//! Route correlated waits and worker completions through authenticated Session addresses.
+mod questions;
+
+use super::{ApiError, AppState, MachineAction, PeerActor, RemoteMcpOperation, Result, Source};
+use crate::cloud_agent;
+use actix_web::web;
+use deskfleet_control_store::{MachineRegistration, session_exchanges::SessionExchange};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct Address {
+    machine_id: Option<String>,
+    registration_id: Option<String>,
+    session_id: String,
+    super_agent: bool,
+}
+impl Address {
+    fn machine(m: &MachineRegistration, session: &str, super_agent: bool) -> Self {
+        Self {
+            machine_id: Some(m.machine_id.clone()),
+            registration_id: Some(m.id.clone()),
+            session_id: session.to_owned(),
+            super_agent,
+        }
+    }
+    fn key(&self) -> String {
+        conversation_key(self.registration_id.as_deref(), &self.session_id)
+    }
+    fn source(&self, team: &str) -> Value {
+        let mut value = json!({"teamId":team,"sessionId":self.session_id});
+        if let Some(machine) = &self.machine_id {
+            value["machineId"] = json!(machine);
+        }
+        if self.super_agent {
+            value["kind"] = json!("superAgent");
+        }
+        value
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Binding {
+    owner: Address,
+    recipient: Address,
+    login_id: Option<String>,
+    device_id: String,
+    kind: String,
+    operation: String,
+    request_id: String,
+    input: Value,
+}
+
+fn field<'a>(args: &'a Value, name: &str) -> Result<&'a str> {
+    args[name]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| ApiError::bad(format!("missing {name}")))
+}
+fn text_field<'a>(args: &'a Value, name: &str) -> Result<&'a str> {
+    field(args, name).and_then(|s| {
+        if s.len() <= 128 * 1024 {
+            Ok(s)
+        } else {
+            Err(ApiError::bad("collaboration message exceeds 128 KiB"))
+        }
+    })
+}
+fn request_id(args: &Value) -> Result<String> {
+    uuid::Uuid::parse_str(field(args, "requestId")?)
+        .map(|id| id.to_string())
+        .map_err(|_| ApiError::bad("requestId must be a UUID"))
+}
+fn exchange_id(team: &str, user: &str, owner: &Address, id: &str) -> String {
+    cloud_agent::hash(&["session-exchange", team, user, &owner.key(), id])
+}
+
+async fn source_address(
+    state: &AppState,
+    source: &Source<'_>,
+    actor: &PeerActor,
+) -> Result<Address> {
+    if let Some(machine) = source.machine_id {
+        let reg = state
+            .store
+            .authorize_registration(
+                &actor.user_id,
+                source.team_id,
+                machine,
+                MachineAction::Manage,
+            )
+            .await?;
+        Ok(Address::machine(
+            &reg,
+            source.session_id,
+            source.super_agent,
+        ))
+    } else {
+        Ok(Address {
+            machine_id: None,
+            registration_id: None,
+            session_id: source.session_id.into(),
+            super_agent: true,
+        })
+    }
+}
+
+pub(super) fn conversation_key(registration: Option<&str>, session: &str) -> String {
+    json!([registration, session]).to_string()
+}
+
+pub(super) async fn objective_owner(
+    state: &AppState,
+    source: &Source<'_>,
+    actor: &PeerActor,
+) -> Result<String> {
+    Ok(source_address(state, source, actor).await?.key())
+}
+
+pub(super) fn assignment_id(team: &str, user: &str, owner_key: &str, request: &str) -> String {
+    cloud_agent::hash(&["session-exchange", team, user, owner_key, request])
+}
+
+pub(super) fn answer_text(row: &SessionExchange) -> Option<String> {
+    let answer = row.answer.as_ref()?;
+    if row.binding["kind"] == "assignment" {
+        let envelope = serde_json::from_str::<Value>(answer).ok()?;
+        return envelope["result"].as_str().map(str::to_owned);
+    }
+    Some(answer.clone())
+}
+
+async fn bind(
+    state: &AppState,
+    team: &str,
+    actor: &PeerActor,
+    binding: &Binding,
+) -> Result<SessionExchange> {
+    let previous = binding.input["supersedesRequestId"]
+        .as_str()
+        .filter(|_| binding.kind == "assignment")
+        .map(|id| exchange_id(team, &actor.user_id, &binding.owner, id));
+    Ok(state
+        .store
+        .bind_session_exchange(
+            team,
+            &actor.user_id,
+            &exchange_id(team, &actor.user_id, &binding.owner, &binding.request_id),
+            deskfleet_control_store::session_exchanges::ExchangeAddresses {
+                owner: &binding.owner.key(),
+                recipient: &binding.recipient.key(),
+            },
+            &serde_json::to_value(binding).map_err(|_| ApiError::internal())?,
+            previous.as_deref(),
+        )
+        .await?)
+}
+
+pub(super) async fn bind_assignment(
+    state: &AppState,
+    source: &Source<'_>,
+    actor: &PeerActor,
+    op: RemoteMcpOperation,
+    target: &MachineRegistration,
+    args: &Value,
+) -> Result<()> {
+    let owner = source_address(state, source, actor).await?;
+    let mut args = args.clone();
+    for name in ["requestId", "supersedesRequestId"] {
+        if let Some(value) = args.get_mut(name) {
+            let id = uuid::Uuid::parse_str(value.as_str().unwrap_or_default())
+                .map_err(|_| ApiError::bad(format!("{name} must be a UUID")))?;
+            *value = json!(id.to_string());
+        }
+    }
+    bind(
+        state,
+        source.team_id,
+        actor,
+        &Binding {
+            owner,
+            recipient: Address::machine(target, args["sessionId"].as_str().unwrap_or(""), false),
+            login_id: source.login_id.map(String::from),
+            device_id: actor.device_id.clone(),
+            kind: "assignment".into(),
+            operation: serde_json::to_value(op)
+                .map_err(|_| ApiError::internal())?
+                .as_str()
+                .unwrap_or_default()
+                .into(),
+            request_id: request_id(&args)?,
+            input: args,
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+/// Called only for attempts owned by a persisted Team objective. First fence
+/// dispatch and owner wakes in the database, then ask the exact registration
+/// to withdraw/cancel by the original creator's authenticated request ID.
+pub(super) async fn stop_objective_assignment(
+    state: &AppState,
+    source: &Source<'_>,
+    actor: &PeerActor,
+    machine_id: &str,
+    request: &str,
+) -> Result<Value> {
+    let owner = source_address(state, source, actor).await?;
+    let target = state
+        .store
+        .authorize_registration(
+            &actor.user_id,
+            source.team_id,
+            machine_id,
+            MachineAction::Manage,
+        )
+        .await?;
+    let recipient = Address::machine(&target, "", false);
+    let tombstone = Binding {
+        owner: owner.clone(),
+        recipient: recipient.clone(),
+        login_id: source.login_id.map(String::from),
+        device_id: actor.device_id.clone(),
+        kind: "assignment".into(),
+        operation: "stopped".into(),
+        request_id: request.to_owned(),
+        input: json!({}),
+    };
+    let row = state
+        .store
+        .fence_objective_assignment(
+            source.team_id,
+            &actor.user_id,
+            &exchange_id(source.team_id, &actor.user_id, &owner, request),
+            deskfleet_control_store::session_exchanges::ExchangeAddresses {
+                owner: &owner.key(),
+                recipient: &recipient.key(),
+            },
+            &serde_json::to_value(tombstone).map_err(|_| ApiError::internal())?,
+        )
+        .await?;
+    // Same-machine BYOA sends use the local MCP route and may already be in the
+    // journal before their first result registers centrally.
+    if row.binding["operation"] == "stopped" && source.machine_id != Some(machine_id) {
+        return Ok(json!({"status":"not_dispatched"}));
+    }
+    let mut principal = actor.clone();
+    let owner_registration = if owner.machine_id.is_some() {
+        Some(registration(state, source.team_id, &actor.user_id, &owner).await?)
+    } else {
+        None
+    };
+    principal.source_machine = owner_registration
+        .as_ref()
+        .map(|reg| json!({"id":reg.machine_id,"originId":reg.origin_id}));
+    let payload = json!({"operation":"sessionAssignmentStop","source":owner.source(source.team_id),"arguments":{"requestId":request}});
+    // A BYOA return may already be in flight. Fence its origin journal as well,
+    // so a stale result cannot submit a new conversation turn after confirmation.
+    let origin = if let Some(reg) = owner_registration.filter(|reg| reg.id != target.id) {
+        state
+            .hub
+            .request(
+                &reg.id,
+                "remoteMcp",
+                payload.clone(),
+                Some(principal.clone()),
+            )
+            .await
+            .is_ok()
+    } else {
+        true
+    };
+    let receipt = state
+        .hub
+        .request(&target.id, "remoteMcp", payload, Some(principal))
+        .await;
+    Ok(if origin {
+        receipt.unwrap_or_else(|_| json!({"status":"unconfirmed"}))
+    } else {
+        json!({"status":"unconfirmed"})
+    })
+}
+
+async fn registration(
+    state: &AppState,
+    team: &str,
+    user: &str,
+    addr: &Address,
+) -> Result<MachineRegistration> {
+    let id = addr.machine_id.as_deref().ok_or_else(ApiError::forbidden)?;
+    let reg = state
+        .store
+        .authorize_registration(user, team, id, MachineAction::Manage)
+        .await?;
+    if Some(&reg.id) != addr.registration_id.as_ref() {
+        return Err(ApiError::forbidden());
+    }
+    Ok(reg)
+}
+
+struct Delivery<'a> {
+    team: &'a str,
+    user: &'a str,
+    binding: &'a Binding,
+    from: &'a Address,
+    to: &'a Address,
+    proof: Option<Value>,
+}
+impl Delivery<'_> {
+    async fn machine(&self, state: &AppState, receipt: &str, text: Option<&str>) -> Result<Value> {
+        let reg = registration(state, self.team, self.user, self.to).await?;
+        let source_machine = if self.from.machine_id.is_some() {
+            let m = registration(state, self.team, self.user, self.from).await?;
+            Some(json!({"id":m.machine_id,"originId":m.origin_id}))
+        } else {
+            None
+        };
+        let actor = PeerActor {
+            kind: "user".into(),
+            user_id: self.user.into(),
+            device_id: self.binding.device_id.clone(),
+            source_machine,
+        };
+        let to_owner = self.to.key() == self.binding.owner.key();
+        let returning =
+            self.proof.is_none() && (to_owner != (self.binding.operation == "askOwner"));
+        let continue_input = if text.is_some() && to_owner {
+            self.binding.input["waitContext"]["inputId"].as_str()
+        } else {
+            None
+        };
+        let assignment = (text.is_some() && self.binding.kind == "assignment")
+            .then_some(&self.binding.request_id);
+        state
+            .hub
+            .request(
+                &reg.id,
+                "remoteMcp",
+                json!({
+                    "operation":"sessionExchangeDelivery",
+                    "source":self.from.source(self.team),
+                    "arguments":{
+                        "sessionId":self.to.session_id, "exchangeId":receipt, "text":text,
+                        "proof":self.proof, "returning":returning, "continueInputId":continue_input,
+                        "assignmentRequestId":assignment
+                    }
+                }),
+                Some(actor),
+            )
+            .await
+    }
+    async fn deliver(
+        &self,
+        state: &AppState,
+        exchange_id: &str,
+        receipt: &str,
+        text: &str,
+    ) -> Result<Value> {
+        if self.to.machine_id.is_some() {
+            self.machine(state, receipt, Some(text)).await
+        } else {
+            let login = self
+                .binding
+                .login_id
+                .as_deref()
+                .ok_or_else(ApiError::forbidden)?;
+            let id = cloud_agent::deliver_worker_message(
+                state,
+                self.team,
+                &self.to.session_id,
+                cloud_agent::WorkerPrincipal {
+                    user_id: self.user,
+                    login_id: login,
+                },
+                exchange_id,
+                receipt,
+                text,
+            )
+            .await?;
+            Ok(if let Some(id) = id {
+                json!({"deliveryId":id})
+            } else {
+                json!({"retained":true})
+            })
+        }
+    }
+}
+
+// Receipts are stable across re-delivery. The target journal and Eve channel
+// serialize identical submissions while independent questions release independent waits.
+async fn send(
+    state: &AppState,
+    team: &str,
+    row: &SessionExchange,
+    b: &Binding,
+    worker: &Address,
+    returning: bool,
+    text: &str,
+) -> Result<Value> {
+    if (returning && row.returned) || (!returning && row.delivered) {
+        return Ok(json!({"exchangeId":row.id,"status":"delivered"}));
+    }
+    let receipt = cloud_agent::hash(&[if returning { "answer" } else { "question" }, &row.id]);
+    let (from, to) = if returning {
+        (worker, &b.owner)
+    } else {
+        (&b.owner, worker)
+    };
+    let delivery = Delivery {
+        team,
+        user: &row.user_id,
+        binding: b,
+        from,
+        to,
+        proof: None,
+    };
+    let result = async {
+        if returning && b.kind == "question" && worker.machine_id.is_some() {
+            // The original recipient may since have withdrawn its consent to
+            // collaboration. Recheck before transferring any answer to the owner.
+            Delivery {
+                from: &b.owner,
+                to: worker,
+                proof: None,
+                ..delivery
+            }
+            .machine(state, &receipt, None)
+            .await?;
+        }
+        if row.superseded_by.is_some() {
+            return Ok(json!({"retained":true,"superseded":true}));
+        }
+        delivery.deliver(state, &row.id, &receipt, text).await
+    }
+    .await;
+    let exchange_id = row.id.clone();
+    state
+        .store
+        .finish_session_exchange(
+            row,
+            returning,
+            result
+                .as_ref()
+                .is_ok_and(|receipt| receipt["retained"] == true),
+            result.as_ref().err().map(|err| err.message.to_string()),
+        )
+        .await?;
+    Ok(json!({"exchangeId":exchange_id,"delivery":result?}))
+}
+
+/// Read from the worker's original journal when its delivery holds only a tail.
+pub(super) async fn report_page(
+    state: &AppState,
+    row: &SessionExchange,
+    team: &str,
+    actor: &PeerActor,
+    worker: &Value,
+    read: Value,
+) -> Result<Value> {
+    let binding: Binding =
+        serde_json::from_value(row.binding.clone()).map_err(|_| ApiError::internal())?;
+    let mut recipient = binding.recipient.clone();
+    recipient.session_id = field(worker, "sessionId")?.into();
+    let proof = json!({
+        "requestId": binding.request_id, "inputId": worker["inputId"], "turnId": worker["turnId"],
+        "answerReceiptId": worker["answerReceiptId"], "reportPage": read,
+    });
+    Delivery {
+        team,
+        user: &actor.user_id,
+        binding: &binding,
+        from: &binding.owner,
+        to: &recipient,
+        proof: Some(proof),
+    }
+    .machine(state, &row.id, None)
+    .await
+}
+
+pub(super) async fn available_answer(
+    state: &AppState,
+    team: &str,
+    actor: &PeerActor,
+    row: &SessionExchange,
+) -> bool {
+    if !row.returned {
+        return false;
+    }
+    let Ok(binding) = serde_json::from_value::<Binding>(row.binding.clone()) else {
+        return false;
+    };
+    if binding.recipient.machine_id.is_none() {
+        let Some(login) = binding.login_id.as_deref() else {
+            return false;
+        };
+        return cloud_agent::authorize_worker_conversation(
+            state,
+            team,
+            &binding.recipient.session_id,
+            cloud_agent::WorkerPrincipal {
+                user_id: &actor.user_id,
+                login_id: login,
+            },
+        )
+        .await
+        .is_ok();
+    }
+    let mut recipient = binding.recipient.clone();
+    if recipient.session_id.is_empty() {
+        let Some(result) = row
+            .answer
+            .as_deref()
+            .and_then(|v| serde_json::from_str::<Value>(v).ok())
+        else {
+            return false;
+        };
+        let Some(id) = result["worker"]["sessionId"].as_str() else {
+            return false;
+        };
+        recipient.session_id = id.into();
+    }
+    Delivery {
+        team,
+        user: &actor.user_id,
+        binding: &binding,
+        from: &binding.owner,
+        to: &recipient,
+        proof: None,
+    }
+    .machine(state, &row.id, None)
+    .await
+    .is_ok()
+}
+
+pub(super) async fn handle(
+    state: &web::Data<AppState>,
+    source: &Source<'_>,
+    actor: &PeerActor,
+    op: RemoteMcpOperation,
+    machine_id: Option<&str>,
+    args: &Value,
+) -> Result<Value> {
+    let team = source.team_id;
+    let addr = source_address(state, source, actor).await?;
+    match op {
+        RemoteMcpOperation::SessionWaits => {
+            let rows = state
+                .store
+                .session_exchanges(team, &actor.user_id, &addr.key(), args["before"].as_str())
+                .await?;
+            let mut waits = Vec::with_capacity(rows.len());
+            for row in rows {
+                if row.binding["kind"] != "assignment" && row.binding["kind"] != "question" {
+                    continue;
+                }
+                let readable = available_answer(state, team, actor, &row).await;
+                let status = if row.superseded_by.as_deref() == Some(row.id.as_str()) {
+                    "stopped"
+                } else if row.superseded_by.is_some() {
+                    "superseded"
+                } else if row.failure.is_some() || (row.returned && !readable) {
+                    "unavailable"
+                } else if row.retained {
+                    "retained"
+                } else if row.returned {
+                    "answered"
+                } else if row.delivered {
+                    "waiting"
+                } else {
+                    "pending"
+                };
+                waits.push(json!({"exchangeId":row.id,"requestId":row.binding["requestId"],"kind":row.binding["kind"],
+                    "recipient":row.binding["recipient"],"question":row.binding["input"]["question"],"status":status,
+                    "answer":if readable{answer_text(&row)}else{None},"error": row.failure}));
+            }
+            Ok(json!(waits))
+        }
+        RemoteMcpOperation::SessionAsk => {
+            questions::ask(state, source, actor, addr, machine_id, args).await
+        }
+        RemoteMcpOperation::SessionReply => questions::reply(state, team, actor, &addr, args).await,
+        RemoteMcpOperation::SessionResult => {
+            // Only daemon journal recovery publishes this internal operation.
+            // Cloud/remote returns require the binding captured before dispatch.
+            if addr.machine_id.is_none() {
+                return Err(ApiError::forbidden());
+            }
+            let owner_arg = &args["owner"];
+            if owner_arg["teamId"].as_str().is_some_and(|t| t != team) {
+                return Err(ApiError::forbidden());
+            }
+            let local = owner_arg.get("teamId").is_none();
+            let owner_machine = if local {
+                source.machine_id
+            } else {
+                owner_arg["machineId"].as_str()
+            };
+            let owner_src = Source {
+                team_id: team,
+                session_id: field(owner_arg, "sessionId")?,
+                machine_id: owner_machine,
+                super_agent: owner_machine.is_none(),
+                login_id: None,
+            };
+            let owner = source_address(state, &owner_src, actor).await?;
+            let id = request_id(args)?;
+            let key = exchange_id(team, &actor.user_id, &owner, &id);
+            let stopped_local = if local {
+                match state
+                    .store
+                    .session_exchange(team, &actor.user_id, &key)
+                    .await
+                {
+                    Ok(row) if row.superseded_by.is_some() => Some(row),
+                    Ok(_) | Err(deskfleet_control_store::Error::NotFound) => None,
+                    Err(err) => return Err(err.into()),
+                }
+            } else {
+                None
+            };
+            let row = if let Some(stopped) = stopped_local {
+                stopped
+            } else if local {
+                bind(
+                    state,
+                    team,
+                    actor,
+                    &Binding {
+                        owner,
+                        recipient: addr.clone(),
+                        login_id: None,
+                        device_id: actor.device_id.clone(),
+                        kind: "assignment".into(),
+                        operation: "local".into(),
+                        request_id: id,
+                        input: json!({"inputId":field(args,"inputId")?,"localDispatch":args["localDispatch"]}),
+                    },
+                )
+                .await?
+            } else {
+                state
+                    .store
+                    .session_exchange(
+                        team,
+                        &actor.user_id,
+                        &exchange_id(team, &actor.user_id, &owner, &id),
+                    )
+                    .await?
+            };
+            let b: Binding =
+                serde_json::from_value(row.binding.clone()).map_err(|_| ApiError::internal())?;
+            if b.kind != "assignment"
+                || b.recipient.registration_id != addr.registration_id
+                || (!b.recipient.session_id.is_empty() && b.recipient.session_id != addr.session_id)
+            {
+                return Err(ApiError::forbidden());
+            }
+            let input_id = field(args, "inputId")?;
+            let turn_id = field(args, "turnId")?;
+            let answer_receipt = args["answerReceiptId"].as_str();
+            let waits = state
+                .store
+                .blocking_peer_waits(team, &actor.user_id, &addr.key(), input_id, turn_id)
+                .await?;
+            if waits.iter().any(|(question, asking_turn)| {
+                asking_turn == turn_id
+                    || answer_receipt != Some(cloud_agent::hash(&["answer", question]).as_str())
+            }) {
+                return Ok(json!({"status":"waiting","requestId":b.request_id}));
+            }
+            let proof = json!({"requestId":b.request_id,"inputId":input_id,"turnId":turn_id,"answerReceiptId":answer_receipt});
+            // Bind a result to the original input and its terminal turn, including callbacks
+            // that arrive before a create receipt has returned to the coordinator.
+            let verify = Delivery {
+                team,
+                user: &actor.user_id,
+                binding: &b,
+                from: &b.owner,
+                to: &addr,
+                proof: Some(proof),
+            };
+            if let Err(error) = verify.machine(state, &row.id, None).await {
+                state
+                    .store
+                    .finish_session_exchange(&row, true, false, Some(error.message.to_string()))
+                    .await?;
+                return Err(error);
+            }
+            let outcome = text_field(args, "result")?;
+            let envelope = json!({"worker":{"machineId":addr.machine_id, "registrationId":addr.registration_id,
+                "sessionId":addr.session_id,"turnId":turn_id,"inputId":input_id,"history":args["history"],"answerReceiptId":answer_receipt},
+                "state":args["turnState"],"result":outcome});
+            let row = state
+                .store
+                .answer_session_exchange(&row, &envelope.to_string())
+                .await?;
+            let text = format!(
+                "DeskFleet worker result for assignment {} from Session {} (turn {}).\n\n{}",
+                b.request_id,
+                addr.session_id,
+                field(args, "turnId")?,
+                outcome
+            );
+            send(state, team, &row, &b, &addr, true, &text).await
+        }
+        _ => Err(ApiError::bad("unsupported collaboration operation")),
+    }
+}

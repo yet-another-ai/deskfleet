@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import assert from "node:assert/strict"
 import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -34,7 +35,7 @@ async function fixture(t: TestContext) {
     },
     providers: { metadata: () => ({ providers: [{ id: "agent", name: "Agent" }] }) },
     agents: {
-      journal: { list: async () => [{ id: "session", workspaceId: "workspace" }, { id: "standalone" }] },
+      journal: { command: async () => null, list: async () => [{ id: "session", workspaceId: "workspace" }, { id: "standalone" }] },
       handle: async (method: string, params: Record<string, unknown>, ...args: unknown[]) => {
         calls.push([method, params, ...args])
         if (method === "_deskfleet/agent/configuration") {
@@ -67,8 +68,8 @@ test("remote access defaults off, persists across readers, and disabling immedia
   assert.deepEqual(await f.service.handle("remoteMcpDiscover", source, actor, target), noAccess)
   for (const method of ["machine", "providerConfiguration", "sessions", "session", "history", "sessionCreate", "sessionSend", "workspaceCreate", "mcpServers", "mcpTools", "mcpCall", "filesRead", "filesWrite"]) await assert.rejects(f.call(method), /does not allow/)
   await writeRemoteAgentSettings(f.directory, { allowRead: true, allowOperate: false })
-  await assert.rejects(f.call("sessionCreate", { provider: "agent" }), /start or message Sessions/)
-  await assert.rejects(f.call("sessionSend", { sessionId: "session", prompt: "hello" }), /start or message Sessions/)
+  await assert.rejects(f.call("sessionCreate", { requestId: randomUUID(), provider: "agent" }), /start or message Sessions/)
+  await assert.rejects(f.call("sessionSend", { requestId: randomUUID(), sessionId: "session", prompt: "hello" }), /start or message Sessions/)
   await assert.rejects(f.call("workspaceCreate", { name: "Repo", directories: [{ path: "/srv/repo" }] }), /create Workspaces/)
   assert.deepEqual(await f.call("providerConfiguration", { provider: "agent", configuration: { model: "m2" } }), {
     provider: { id: "agent", name: "Agent" },
@@ -98,7 +99,7 @@ test("real MCP discovery paginates; even a read-only tool needs operate permissi
   await assert.rejects(f.call("mcpCall", { serverId: f.config.id, name: "record", arguments: {} }), /operate/)
   await writeRemoteAgentSettings(f.directory, { allowRead: false, allowOperate: true })
   await assert.rejects(f.call("sessions"), /read it/)
-  await assert.rejects(f.call("sessionCreate", { provider: "agent" }), /start or message Sessions/)
+  await assert.rejects(f.call("sessionCreate", { requestId: randomUUID(), provider: "agent" }), /start or message Sessions/)
   assert.deepEqual(await f.call("mcpCall", { serverId: f.config.id, name: "record", arguments: { text: "from source" } }), {
     content: [{ type: "text", text: "recorded" }], structuredContent: { recorded: true },
   })
@@ -113,23 +114,23 @@ test("real MCP discovery paginates; even a read-only tool needs operate permissi
   await f.servers.remove(f.config.id)
   await assert.rejects(f.call("mcpTools", { serverId: f.config.id }), /not found/)
   await writeRemoteAgentSettings(f.directory, { allowRead: false, allowOperate: false, allowSessions: true })
-  assert.deepEqual(await f.call("sessionCreate", { workspaceId: "workspace", provider: "agent", context: "worktree", title: "Remote task", prompt: "Build and test" }), { conversation: "hello" })
+  assert.partialDeepStrictEqual(await f.call("sessionCreate", { requestId: randomUUID(), workspaceId: "workspace", provider: "agent", context: "worktree", title: "Remote task", prompt: "Build and test" }), { conversation: "hello" })
   assert.deepEqual({ ...(f.calls[0] as [string, Record<string, unknown>])[1], operationId: "op" }, {
     workspaceId: "workspace", operationId: "op", title: "Remote task", provider: "agent", context: "worktree", yolo: false,
   })
-  assert.deepEqual({ ...(f.calls[1] as [string, Record<string, unknown>])[1], operationId: "op" }, {
+  assert.partialDeepStrictEqual({ ...(f.calls[1] as [string, Record<string, unknown>])[1], operationId: "op" }, {
     sessionId: "created-session", operationId: "op", content: [{ type: "text", text: "Build and test" }], delivery: "backlog",
   })
   assert.deepEqual(f.calls[2], ["_deskfleet/session/subscribe", { sessionId: "created-session" }, actor])
-  await f.call("sessionCreate", { provider: "agent" })
+  await f.call("sessionCreate", { requestId: randomUUID(), provider: "agent" })
   assert.deepEqual({ ...(f.calls[3] as [string, Record<string, unknown>])[1], operationId: "op" }, {
     operationId: "op", provider: "agent", context: "directory", yolo: false,
   })
-  await f.call("sessionCreate", { provider: "agent", yolo: true })
+  await f.call("sessionCreate", { requestId: randomUUID(), provider: "agent", yolo: true })
   assert.deepEqual({ ...(f.calls[4] as [string, Record<string, unknown>])[1], operationId: "op" }, {
     operationId: "op", provider: "agent", context: "directory", yolo: true,
   })
-  const sent = await f.call("sessionSend", { sessionId: "created-session", prompt: "Continue" }) as { sessionId: string; inputId: string }
+  const sent = await f.call("sessionSend", { requestId: randomUUID(), sessionId: "created-session", prompt: "Continue" }) as { sessionId: string; inputId: string }
   assert.equal(sent.sessionId, "created-session")
   assert.equal(sent.inputId, "in-1")
   // Session permission also permits inspecting provider configuration and configuring/switching on send.
@@ -141,6 +142,7 @@ test("real MCP discovery paginates; even a read-only tool needs operate permissi
   })
   const configuredSendIndex = f.calls.length
   await f.call("sessionSend", {
+    requestId: randomUUID(),
     sessionId: "created-session",
     prompt: "Use new model",
     provider: "claude-code",
@@ -149,8 +151,8 @@ test("real MCP discovery paginates; even a read-only tool needs operate permissi
   assert.equal((f.calls[configuredSendIndex] as unknown[])[0], "_deskfleet/session/switch-agent")
   assert.equal((f.calls[configuredSendIndex + 1] as unknown[])[0], "_deskfleet/session/configure")
   assert.equal((f.calls[configuredSendIndex + 2] as unknown[])[0], "_deskfleet/input/submit")
-  await assert.rejects(f.call("sessionCreate", { provider: "agent", context: "worktree" }), /home directory/)
-  await assert.rejects(f.call("sessionSend", { sessionId: "created-session", prompt: "Steer", turnId: "t1" }), /steer/)
+  await assert.rejects(f.call("sessionCreate", { requestId: randomUUID(), provider: "agent", context: "worktree" }), /home directory/)
+  await assert.rejects(f.call("sessionSend", { requestId: randomUUID(), sessionId: "created-session", prompt: "Steer", turnId: "t1" }), /steer/)
   await assert.rejects(f.call("workspaceCreate", { name: "Repo", directories: [{ path: "/srv/repo" }] }), /create Workspaces/)
 
   await writeRemoteAgentSettings(f.directory, { allowRead: false, allowOperate: false, allowSessions: false, allowWorkspaces: true })
@@ -161,7 +163,7 @@ test("real MCP discovery paginates; even a read-only tool needs operate permissi
     access: { allowRead: false, allowOperate: false, allowSessions: false, allowWorkspaces: true },
   })
   await assert.rejects(f.call("sessions"), /read it/)
-  await assert.rejects(f.call("sessionCreate", { provider: "agent" }), /start or message Sessions/)
+  await assert.rejects(f.call("sessionCreate", { requestId: randomUUID(), provider: "agent" }), /start or message Sessions/)
   const workspaceCallIndex = f.calls.length
   assert.deepEqual(await f.call("workspaceCreate", { name: "Remote repo", directories: [{ path: "/srv/repo" }] }), {
     id: "created-workspace", name: "Remote repo", directories: [{ path: "/srv/repo" }],
@@ -188,7 +190,7 @@ test("a hosted Super Agent dispatches Sessions under the initiating user and liv
   const user = { kind: "user" as const, userId: "bob", deviceId: "login-bob" }
   const call = (operation: string, args: Record<string, unknown> = {}) =>
     f.service.handle("remoteMcp", { source: hosted, operation, arguments: args }, user, target)
-  const create = () => call("sessionCreate", { provider: "agent", prompt: "Run the checks" })
+  const create = () => call("sessionCreate", { requestId: randomUUID(), provider: "agent", prompt: "Run the checks" })
   const settingsPath = join(f.directory, "remote-agent-settings.json")
   await writeFile(settingsPath, JSON.stringify(fullAccess))
   assert.deepEqual(await readRemoteAgentSettings(f.directory), { ...fullAccess, allowSuperAgent: false, allowLocalCrossWorkspace: false })
@@ -202,17 +204,17 @@ test("a hosted Super Agent dispatches Sessions under the initiating user and liv
   await writeFile(settingsPath, '{"allowSuperAgent":true}')
   assert.deepEqual(await f.service.handle("remoteMcpDiscover", hosted, user, target), fullAccess)
   assert.deepEqual(await f.service.handle("remoteMcpDiscover", source, actor, target), noAccess)
-  await assert.rejects(f.call("sessionCreate", { provider: "agent" }), /start or message Sessions/)
+  await assert.rejects(f.call("sessionCreate", { requestId: randomUUID(), provider: "agent" }), /start or message Sessions/)
   assert.deepEqual((await call("machine") as { access: unknown }).access, fullAccess)
   assert.deepEqual(await call("sessions", { workspaceId: "workspace" }), [{ id: "session", workspaceId: "workspace" }])
   await create()
   const [method, params, author] = f.calls[1] as [string, Record<string, unknown>, unknown]
   assert.equal(method, "_deskfleet/input/submit")
   assert.equal(params.sessionId, "created-session")
-  assert.deepEqual(params.content, [{ type: "text", text: "Run the checks" }])
+  assert.partialDeepStrictEqual(params.content, [{ type: "text", text: "Run the checks", _meta: { "deskfleet/delegation": { source: hosted } } }])
   const hostedSender = { ...user, via: "super_agent_mcp" }
   assert.deepEqual(author, hostedSender)
-  await call("sessionSend", { sessionId: "created-session", prompt: "Check again" })
+  await call("sessionSend", { requestId: randomUUID(), sessionId: "created-session", prompt: "Check again" })
   assert.deepEqual((f.calls.at(-1) as unknown[])[2], hostedSender)
 
   assert.deepEqual(await call("workspaceCreate", { name: "Hosted repo", directories: [{ path: "/srv/repo" }] }), {
@@ -230,7 +232,7 @@ test("a hosted Super Agent dispatches Sessions under the initiating user and liv
   const byoa = { ...source, kind: "superAgent" as const }
   await writeRemoteAgentSettings(f.directory, { ...noAccess, allowSuperAgent: true })
   assert.deepEqual(await f.service.handle("remoteMcpDiscover", byoa, actor, target), fullAccess)
-  await f.service.handle("remoteMcp", { source: byoa, operation: "sessionSend", arguments: { sessionId: "session", prompt: "Run checks" } }, actor, target)
+  await f.service.handle("remoteMcp", { source: byoa, operation: "sessionSend", arguments: { requestId: randomUUID(), sessionId: "session", prompt: "Run checks" } }, actor, target)
   assert.deepEqual((f.calls.at(-1) as unknown[])[2], { ...actor, via: "super_agent_mcp" })
   assert.deepEqual(await f.service.handle("remoteMcpDiscover", source, actor, target), noAccess)
   await writeRemoteAgentSettings(f.directory, { ...noAccess, allowRead: true, allowSuperAgent: false })

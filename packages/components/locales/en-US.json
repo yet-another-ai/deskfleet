@@ -1,5 +1,10 @@
 {
   "superAgent": {
+    "acceptedOutcome": "Accepted outcome",
+    "objectiveRevision": "Revision {n}",
+    "acceptedEvidence": "Evidence ({n})",
+    "openEvidenceSession": "Open worker Session",
+    "conclusionsError": "Could not load accepted outcomes",
     "title": "Super Agent",
     "new": "New conversation",
     "history": "Conversations",
@@ -201,6 +206,13 @@
     "ticketDetails": "Ticket details",
     "approvalsRecorded": "{count} tool approval request | {count} tool approval requests",
     "approvalsHandled": "{count} tool approval handled | {count} tool approvals handled",
+    "assignmentStatus": {
+      "waiting": "Waiting for prerequisites",
+      "running": "Working",
+      "succeeded": "Delivered",
+      "blocked": "Blocked",
+      "stopped": "Stopped"
+    },
     "openTicketSession": "Open Session · {name}",
     "ticketList": "Tickets",
     "locateTicketMessage": "Locate the latest message for {name}",
