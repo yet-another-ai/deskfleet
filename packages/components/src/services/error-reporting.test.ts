@@ -696,3 +696,34 @@ test("uses the Vite environment default, keeps optional release unset and closes
   await getClient()?.flush(1000)
   expect(events()[0]?.user).toBeUndefined()
 })
+
+test("Electron net::ERR_* causes propagate into Sentry titles, fingerprints, and timeout warning downgrades", async () => {
+  initializeErrorReporting("desktop")
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden")
+  const fetch = vi.fn<typeof globalThis.fetch>()
+    .mockRejectedValueOnce(new Error("net::ERR_CONNECTION_RESET"))
+    .mockRejectedValueOnce(new Error("net::ERR_TIMED_OUT"))
+  const http = new HttpCentralClient({ account: { serverUrl: "https://fleet.example", token: "private-token" }, persist: async () => {}, authorize: async () => {}, fetch, transport: "electron_net" })
+  const central = centralBridgeClient({
+    invoke: async () => {
+      try { return { ok: true, value: await http.rpc("team", "machine", "terminalList", {}) } }
+      catch (error) { return structuredClone(centralIpcFailure(error)) }
+    },
+    context: vi.fn(), onEvent: () => () => {},
+  }, captureCentralRequestError)
+  const automatic = withCentralRequestTrigger(central, "background")
+  try {
+    await central.rpc("team", "machine", "terminalList", {}).catch(() => {})
+    await automatic.rpc("team", "machine", "terminalList", {}).catch(() => {})
+    await flushSdk()
+    expect(events()).toHaveLength(2)
+    expect(events()[0]?.level).toBe("error")
+    expect(events()[0]?.exception?.values?.[0]?.value).toBe("POST /api/teams/:teamId/machines/:machineId/rpc (terminalList) — net::ERR_CONNECTION_RESET")
+    expect(events()[0]?.tags?.["central.cause_code"]).toBe("net::ERR_CONNECTION_RESET")
+    expect(events()[0]?.fingerprint).toEqual(["central-request", "electron_net", "POST", "/api/teams/:teamId/machines/:machineId/rpc", "terminalList", "network", "fetch", "net::ERR_CONNECTION_RESET"])
+    expect(events()[1]?.level).toBe("warning")
+    expect(events()[1]?.tags?.["central.failure_kind"]).toBe("timeout")
+    expect(events()[1]?.tags?.["central.cause_code"]).toBe("net::ERR_TIMED_OUT")
+    expect(events()[1]?.fingerprint).toEqual(["central-request", "electron_net", "POST", "/api/teams/:teamId/machines/:machineId/rpc", "terminalList", "timeout", "fetch", "net::ERR_TIMED_OUT"])
+  } finally { http.dispose() }
+})

@@ -83,12 +83,14 @@ remote machine.
 
 Central API failures carry the HTTP method, an allowlisted route template,
 the allowlisted machine RPC method when applicable, elapsed milliseconds, and a
-bounded summary of error names, network/TLS error codes, and allowlisted system
-calls (`connect`, `read`, `write`, `getaddrinfo`, `getnameinfo`, `shutdown`) from nested causes
-and aggregate connection failures. The transport captures the request's caller
-stack before awaiting fetch; local filenames in the serialized stack are reduced
-to `app:///` basenames. Hostnames, resource IDs, query strings, headers, request
-bodies, and raw nested-cause messages are not included in this diagnostic context.
+bounded summary of error names, allowlisted network/TLS error codes (including
+Node/Undici codes and Chromium `net::ERR_*` codes from Electron's `net.fetch`),
+and allowlisted system calls (`connect`, `read`, `write`, `getaddrinfo`,
+`getnameinfo`, `shutdown`) from nested causes and aggregate connection failures.
+The transport captures the request's caller stack before awaiting fetch; local
+filenames in the serialized stack are reduced to `app:///` basenames. Hostnames,
+resource IDs, query strings, headers, request bodies, and raw nested-cause
+messages are not included in this diagnostic context.
 Unknown routes or cause codes do not expand the collection automatically.
 Diagnostics distinguish `network`, `timeout`, `cancelled`, `http`, and `decode`,
 identify `node_fetch`, `browser_fetch`, or `electron_net`, record whether the failure occurred

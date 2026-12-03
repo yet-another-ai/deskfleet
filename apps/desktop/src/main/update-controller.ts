@@ -1,4 +1,5 @@
 import type { UpdateState } from "@deskfleet/client/updates"
+import { formatUpdateErrorMessage } from "./update-error.ts"
 
 export const UPDATE_CHECK_INTERVAL = 30 * 60 * 1000
 export const UPDATE_NETWORK_CHECK_INTERVAL = 10 * 1000
@@ -155,11 +156,11 @@ export class UpdateController {
       this.#finishQuitInstall = done
       try {
         this.#driver!.install(error => {
-          console.error("Application update on quit failed", error)
+          console.error("Application update on quit failed", formatUpdateErrorMessage(error))
           done()
         }, true)
       } catch (error) {
-        console.error("Application update on quit failed", error)
+        console.error("Application update on quit failed", formatUpdateErrorMessage(error))
         done()
       }
     })
@@ -267,7 +268,7 @@ export class UpdateController {
   #fail(error: unknown): void {
     this.#update({
       status: "error", version: this.#state.version, percent: this.#state.percent,
-      error: error instanceof Error ? error.message : String(error),
+      error: formatUpdateErrorMessage(error),
     })
   }
 }

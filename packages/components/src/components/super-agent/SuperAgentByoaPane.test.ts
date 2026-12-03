@@ -32,7 +32,7 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
-async function setup(options: { yolo?: boolean } = {}) {
+async function setup(options: { yolo?: boolean; online?: boolean } = {}) {
   const { central } = fakeCentral({ teams: [{ id: "alpha", name: "Product", role: "admin" }] })
   account = createAccountSession(central)
   await flushPromises()
@@ -40,7 +40,9 @@ async function setup(options: { yolo?: boolean } = {}) {
   const fleet = useFleetStore()
   const agents = useAgentSessionsStore()
   const providers = useProvidersStore()
-  vi.spyOn(fleet, "refreshLocal").mockResolvedValue()
+  vi.spyOn(fleet, "refreshLocal").mockImplementation(async () => {
+    if (options.online) fleet.localDesktopTarget = { ...fleet.localDesktopTarget, online: true }
+  })
   vi.spyOn(agents, "refresh").mockResolvedValue()
   vi.spyOn(providers, "refresh").mockResolvedValue()
   vi.spyOn(agents, "open").mockResolvedValue()
@@ -380,4 +382,14 @@ test("a late conclusion response cannot cross a BYOA conversation switch", async
   await flushPromises()
   expect(central.superAgentConclusions).toHaveBeenLastCalledWith("alpha", "second", "m1")
   expect(wrapper.find("[data-accepted-objective]").exists()).toBe(false)
+})
+
+test("marks automatic on-mount machine refreshes as background requests", async () => {
+  await setup({ online: true })
+  const fleet = useFleetStore()
+  const agents = useAgentSessionsStore()
+  const providers = useProvidersStore()
+  expect(fleet.refreshLocal).toHaveBeenCalledWith({ background: true })
+  expect(agents.refresh).toHaveBeenCalledWith(undefined, { background: true })
+  expect(providers.refresh).toHaveBeenCalledWith({ background: true })
 })
