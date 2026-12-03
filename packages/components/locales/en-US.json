@@ -2079,7 +2079,24 @@
     "forkUnsupported": "This Worker’s provider does not support session forks.",
     "forkUnavailable": "Wait until this Worker is ready and any turn, question, approval, or previous fork has finished.",
     "searchLabel": "Search session",
-    "searchPlaceholder": "Find in session…"
+    "searchPlaceholder": "Find in session…",
+    "paneContextMenu": "Conversation actions",
+    "contextMenu": {
+      "undo": "Undo",
+      "redo": "Redo",
+      "cut": "Cut",
+      "copy": "Copy",
+      "paste": "Paste",
+      "selectAll": "Select all",
+      "quoteSelection": "Quote selection",
+      "openLink": "Open link",
+      "copyLink": "Copy link address",
+      "copyCode": "Copy code",
+      "copyMessage": "Copy message",
+      "search": "Find in session",
+      "searchSelection": "Find selection in session",
+      "inspect": "Inspect element"
+    }
   },
   "providers": {
     "workspaceImport": {

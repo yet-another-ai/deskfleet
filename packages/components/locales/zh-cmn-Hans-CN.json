@@ -2079,7 +2079,24 @@
     "forkUnsupported": "这个 Worker 的执行 Agent 不支持分支会话。",
     "forkUnavailable": "请在 Worker 就绪、当前任务及待处理的问题、审批和分支操作结束后创建分支。",
     "searchLabel": "在会话中搜索",
-    "searchPlaceholder": "在会话中查找…"
+    "searchPlaceholder": "在会话中查找…",
+    "paneContextMenu": "对话操作",
+    "contextMenu": {
+      "undo": "撤销",
+      "redo": "重做",
+      "cut": "剪切",
+      "copy": "复制",
+      "paste": "粘贴",
+      "selectAll": "全选",
+      "quoteSelection": "引用选中文本",
+      "openLink": "打开链接",
+      "copyLink": "复制链接地址",
+      "copyCode": "复制代码",
+      "copyMessage": "复制整条消息",
+      "search": "在会话中查找",
+      "searchSelection": "在会话中查找选中文本",
+      "inspect": "检查元素"
+    }
   },
   "providers": {
     "workspaceImport": {
