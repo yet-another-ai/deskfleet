@@ -495,76 +495,31 @@ test("AgentChannel detaches without cancelling shared work or permissions and re
   assert.deepEqual(sessions.calls.map(call => call.method), ["_deskfleet/session/subscribe", "_deskfleet/session/subscribe"])
 })
 
-test("AgentChannel retries native backpressure without dropping or reordering chunks", async t => {
-  const attempts: Buffer[] = []
-  let stalls = 0
-  const h = attach(undefined, actor, async chunk => {
-    attempts.push(Buffer.from(chunk))
-    if (stalls-- > 0) throw new Error("data channel send buffer is full")
+test("a paused Agent write resumes in order while its sibling continues", async t => {
+  const sessions = new Sessions(), writable = deferred<void>()
+  let paused = false, waiting = false
+  const slow = attach(sessions, actor, async () => {
+    if (paused) { waiting = true; await writable.promise }
   })
-  t.after(() => h.channel.close())
-  await h.initialize()
-  attempts.length = 0
-  stalls = 2
-  h.request("first", "_deskfleet/session/list")
-  h.request("second", "_deskfleet/session/list")
-  await h.waitFor(message => message.id === "second")
-  assert.deepEqual(h.messages.map(message => message.id), ["initialize", "first", "second"])
-  assert.equal(attempts.length, 3)
-  assert.deepEqual(attempts[0], attempts[1])
-  assert.deepEqual(attempts[1], attempts[2])
-  assert.deepEqual(attempts[2], Buffer.concat([wire({ id: "first", result: null }), wire({ id: "second", result: null })]))
-  assert.deepEqual(h.failures, [])
-})
-
-test("AgentChannel recovers after more than five seconds of backpressure without replaying requests", async t => {
-  let blocked = false
-  const attempts: Buffer[] = []
-  const h = attach(undefined, actor, async chunk => {
-    if (blocked) { attempts.push(Buffer.from(chunk)); throw new Error("send buffer is full") }
-  })
-  t.after(() => h.channel.close())
-  await h.initialize()
-  t.mock.timers.enable({ apis: ["Date"] })
-  blocked = true
-  h.request("slow", "_deskfleet/session/list")
-  await nextTurn(); await nextTurn()
-  t.mock.timers.tick(6_000)
-  await delay(20)
-  assert.deepEqual(h.failures, [])
-  assert.equal(h.messages.some(message => message.id === "slow"), false)
-  blocked = false
-  await h.waitFor(message => message.id === "slow")
-  assert.equal(h.messages.filter(message => message.id === "slow").length, 1)
-  assert.equal(h.sessions.calls.length, 1)
-  assert.deepEqual(attempts[0], attempts[1], "capacity retries retain the exact output bytes")
-})
-
-test("a thirty-second send stall detaches only the Agent viewer and keeps its sibling and service alive", async t => {
-  const sessions = new Sessions()
-  let blocked = false
-  const slow = attach(sessions, actor, () => blocked ? new Promise(() => {}) : Promise.resolve())
-  const healthy = attach(sessions)
-  t.after(() => { slow.channel.close(); healthy.channel.close() })
-  await slow.initialize(); await healthy.initialize()
-  await slow.subscribe(); await healthy.subscribe()
+  const sibling = attach(sessions)
+  t.after(() => { writable.resolve(); slow.channel.close(); sibling.channel.close() })
+  await slow.initialize(); await sibling.initialize()
   t.mock.timers.enable({ apis: ["setTimeout", "Date"] })
-  blocked = true
-  sessions.emit(event("1"))
-  await nextTurn()
-  t.mock.timers.tick(29_999)
-  await nextTurn()
-  assert.deepEqual(slow.failures, [])
-  assert.equal(sessions.listeners.size, 2)
-  t.mock.timers.tick(1)
-  await nextTurn()
-  assert.match(String(slow.failures[0]), /send buffer stalled/)
-  assert.equal(sessions.listeners.size, 1)
-  healthy.request("still-running", "_deskfleet/session/list")
+  paused = true
+  slow.request("first", "_deskfleet/session/list")
   await nextTurn(); await nextTurn()
-  assert.equal(healthy.messages.some(message => message.id === "still-running"), true)
-  assert.deepEqual(healthy.failures, [])
-  assert.equal(sessions.calls.some(call => call.method === "_deskfleet/turn/cancel"), false)
+  assert.ok(waiting)
+  slow.request("second", "_deskfleet/session/list")
+  t.mock.timers.tick(60_000)
+  sibling.request("active", "_deskfleet/session/list")
+  await nextTurn(); await nextTurn()
+  assert.deepEqual(sibling.messages.map(message => message.id), ["initialize", "active"])
+  assert.deepEqual(slow.messages.map(message => message.id), ["initialize"])
+  assert.deepEqual(slow.failures, [])
+  writable.resolve()
+  await nextTurn()
+  assert.deepEqual(slow.messages.map(message => message.id), ["initialize", "first", "second"])
+  assert.equal(sessions.calls.length, 3)
 })
 
 test("AgentChannel rejects malformed envelopes and bounds messages and slow viewers", async t => {

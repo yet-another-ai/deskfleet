@@ -267,21 +267,26 @@ impl NativePeer {
             .map_err(native_error)
     }
 
+    /// Ordered writers can wait for send capacity. Other callers receive backpressure immediately.
     #[napi(ts_return_type = "Promise<void>")]
     pub fn send_data<'env>(
         &self,
         env: &'env Env,
         label: String,
         data: BufferSlice<'env>,
+        wait_for_capacity: Option<bool>,
     ) -> Result<PromiseRaw<'env, ()>> {
         // Snapshot on the JS thread before returning: callers may immediately reuse
         // their mutable Buffer. Only owned storage crosses into the async transport.
         let data = data.as_ref().to_vec();
         let peer = Arc::clone(&self.peer);
         env.spawn_future(async move {
-            peer.send_data(&label, data.into())
-                .await
-                .map_err(native_error)
+            if wait_for_capacity.unwrap_or(false) {
+                peer.send_data_when_writable(&label, data.into()).await
+            } else {
+                peer.send_data(&label, data.into()).await
+            }
+            .map_err(native_error)
         })
     }
 

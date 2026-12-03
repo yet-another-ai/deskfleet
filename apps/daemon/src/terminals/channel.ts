@@ -152,32 +152,26 @@ export class TerminalChannel {
   }
 
   async #sendMessage(message: string, lane: "terminal" | "bulk"): Promise<void> {
-    const deadline = Date.now() + 30_000
+    let retryUntil: number | undefined
     while (!this.#closed) {
-      let timer: ReturnType<typeof setTimeout> | undefined
-      let stopped: (() => void) | undefined
+      let stopped!: () => void
+      const closing = new Promise<void>(resolve => { stopped = () => resolve() })
+      this.#closing.signal.addEventListener("abort", stopped, { once: true })
       try {
-        const stopping = new Promise<never>((_, reject) => {
-          stopped = () => reject(new Error("Terminal channel closed"))
-          this.#closing.signal.addEventListener("abort", stopped, { once: true })
-        })
-        await Promise.race([
-          this.#send(message, lane),
-          stopping,
-          new Promise<never>((_, reject) => {
-            timer = setTimeout(() => reject(new Error("Terminal send buffer stalled")), Math.max(1, deadline - Date.now()))
-          }),
-        ])
+        await Promise.race([this.#send(message, lane), closing])
         return
       } catch (error) {
         if (this.#closed) return
         const detail = error instanceof Error ? error.message : String(error)
-        if (!/backpressure|send buffer is full/iu.test(detail) || Date.now() >= deadline) throw error
+        // The legacy RTC sender reports would-block before accepting a frame.
+        // Local and Mux sends can stay pending until their viewer frees credit.
+        if (!/backpressure|send buffer is full/iu.test(detail)) throw error
+        retryUntil ??= Date.now() + 30_000
+        if (Date.now() >= retryUntil) throw error
         try { await delay(10, undefined, { signal: this.#closing.signal }) }
         catch (error) { if (!this.#closed) throw error; return }
       } finally {
-        clearTimeout(timer)
-        if (stopped) this.#closing.signal.removeEventListener("abort", stopped)
+        this.#closing.signal.removeEventListener("abort", stopped)
       }
     }
   }

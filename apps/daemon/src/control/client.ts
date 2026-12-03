@@ -14,7 +14,7 @@ import {
 interface PendingRequest {
   resolve(value: unknown): void
   reject(error: Error): void
-  timeout: ReturnType<typeof setTimeout>
+  timeout: ReturnType<typeof setTimeout> | undefined
 }
 
 /** Peer loss arrives as a socket error before `close`. Report one disconnection. */
@@ -87,12 +87,18 @@ export class DaemonClient {
     if (Buffer.byteLength(line) > MAX_CONTROL_MESSAGE_BYTES) {
       return Promise.reject(new Error("Daemon request is too large"))
     }
+    if (method === "localAck") {
+      // Releasing renderer delivery credit is one-way. ACK bursts do not occupy
+      // request slots or impose a deadline on the control socket.
+      this.#socket.write(line)
+      return Promise.resolve(null as ControlMethods[M]["result"])
+    }
     if (method === "localSend" && (this.#pending.size >= 128 || this.#socket.writableLength + Buffer.byteLength(line) > MAX_CONTROL_MESSAGE_BYTES * 4)) {
       return Promise.reject(new Error("Local channel backpressure: send buffer is full"))
     }
     return new Promise((resolve, reject) => {
       // Startup can await video output for 30 seconds; closing also waits for that native startup lock.
-      const timeout = setTimeout(() => {
+      const timeout = method === "localSend" ? undefined : setTimeout(() => {
         // A timed-out mutation may still be running. Closing releases its peers.
         this.#end(new Error(`Daemon ${method} request timed out`))
       }, method === "workspaceSessionCreate" || method === "workspaceSessionDestroy" ? 120_000

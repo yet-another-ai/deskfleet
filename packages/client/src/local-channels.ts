@@ -1,11 +1,10 @@
+import { LOCAL_CHANNEL_BUFFER_BYTES, LOCAL_CHANNEL_BUFFER_MESSAGES, MAX_LOCAL_MESSAGE_BYTES as LOCAL_CHANNEL_MESSAGE_BYTES } from "@deskfleet/protocol/control"
 import { DataChannelErrorEvent, type DataChannel } from "./data-channel.ts"
 import { RelayConnectionError, type RelayDeniedReason } from "./relay.ts"
 
 export const LOCAL_CHANNEL = "deskfleet:local-channel"
 export const LOCAL_CHANNEL_EVENT = "deskfleet:local-channel-event"
-export const LOCAL_CHANNEL_MESSAGE_BYTES = 64 * 1024
-export const LOCAL_CHANNEL_BUFFER_BYTES = 1024 * 1024
-export const LOCAL_CHANNEL_BUFFER_MESSAGES = 1024
+export { LOCAL_CHANNEL_BUFFER_BYTES, LOCAL_CHANNEL_BUFFER_MESSAGES, LOCAL_CHANNEL_MESSAGE_BYTES }
 
 export interface LocalChannelOpen {
   connectionId: string

@@ -102,6 +102,26 @@ test("the final complete response is delivered before EOF rejects other pending 
   assert.equal(disconnected.length, 1)
 })
 
+test("local delivery ACKs use no response slots and a delayed data admission finishes on the same socket", { timeout: 5_000 }, async context => {
+  const methods: string[] = []
+  let onSend!: (request: ControlRequest) => void
+  const received = new Promise<ControlRequest>(resolve => { onSend = resolve })
+  const { client, remote } = await connectFixture(context, (_socket, request) => {
+    methods.push(request.method)
+    if (request.method === "localSend") onSend(request)
+  })
+  context.mock.timers.enable({ apis: ["setTimeout"] })
+  for (let sequence = 1; sequence <= 128; sequence++) await client.call("localAck", { peerId: "agent", sequence })
+  const pending = client.call("localSend", { peerId: "agent", isString: true, data: "input" })
+  const request = await received
+  assert.equal(methods.length, 129)
+  assert.equal(methods.at(-1), "localSend")
+  context.mock.timers.tick(60_000)
+  assert.equal(client.closed, false)
+  remote.write(`${JSON.stringify({ id: request.id, result: null })}\n`)
+  assert.equal(await pending, null)
+})
+
 for (const method of ["providerProbe", "providerLogin"] as const) {
   test(`${method} allows the bundled probe window while retaining a request deadline`, { timeout: 5_000 }, async context => {
     let receive!: (request: ControlRequest) => void

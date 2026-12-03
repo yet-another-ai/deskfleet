@@ -23,7 +23,11 @@ export const browserMuxPeer: MuxPeerFactory = async (iceServers, events) => {
   const channels = new Map<MuxLane, RTCDataChannel>()
   let closed = false
   const stop = new AbortController()
-  const failed = () => { if (!closed) events.fail(new Error("Machine data channel closed")) }
+  const failed = () => {
+    if (closed) return
+    stop.abort()
+    events.fail(new Error("Machine data channel closed"))
+  }
   try {
     for (const lane of Object.keys(MUX_LABELS) as MuxLane[]) {
       const channel = peer.createDataChannel(MUX_LABELS[lane], { ordered: true })
@@ -46,20 +50,19 @@ export const browserMuxPeer: MuxPeerFactory = async (iceServers, events) => {
       sdpMlineIndex: value.sdpMLineIndex ?? undefined, usernameFragment: value.usernameFragment ?? undefined })
   }
   function capacity(channel: RTCDataChannel): Promise<void> {
-    if (closed || channel.readyState !== "open") return Promise.reject(new Error("Mux connection closed"))
+    if (stop.signal.aborted || channel.readyState !== "open") return Promise.reject(new Error("Mux connection closed"))
     // Keep the transport queue shallow so a bulk producer cannot fill the association.
     if (channel.bufferedAmount <= 32 * 1024) return Promise.resolve()
     return new Promise((resolve, reject) => {
       const cleanup = () => {
-        clearTimeout(timer); channel.removeEventListener("bufferedamountlow", ready)
+        channel.removeEventListener("bufferedamountlow", ready)
         stop.signal.removeEventListener("abort", lost)
       }
       const ready = () => { cleanup(); resolve() }
       const lost = () => { cleanup(); reject(new Error("Mux send interrupted")) }
-      const timer = setTimeout(lost, 30_000)
       channel.addEventListener("bufferedamountlow", ready, { once: true })
       stop.signal.addEventListener("abort", lost, { once: true })
-      if (closed || channel.readyState !== "open") lost()
+      if (stop.signal.aborted || channel.readyState !== "open") lost()
       else if (channel.bufferedAmount <= channel.bufferedAmountLowThreshold) ready()
     })
   }

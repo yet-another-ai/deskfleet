@@ -120,6 +120,15 @@ pub(super) async fn send_data(channels: &Channels, label: &str, data: Bytes) -> 
         .map_err(send_error)
 }
 
+pub(super) async fn send_data_when_writable(
+    channels: &Channels,
+    label: &str,
+    data: Bytes,
+) -> Result<()> {
+    let channel = find(channels, label, data.len()).await?;
+    channel.send(BytesMut::from(data)).await.map_err(send_error)
+}
+
 pub(super) async fn send_text(channels: &Channels, label: &str, text: &str) -> Result<()> {
     let channel = find(channels, label, text.len()).await?;
     channel.try_send_text(text).await.map_err(send_error)

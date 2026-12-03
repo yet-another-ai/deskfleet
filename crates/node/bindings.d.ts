@@ -56,7 +56,8 @@ export declare class NativePeer {
   enablePortForwarding(expiresAtMs: number): Promise<void>
   /** Bind a loopback TCP listener and prepare its channel before creating an offer. */
   listenPortForward(localPort: number, targetHost: string, targetPort: number): Promise<number>
-  sendData(label: string, data: Buffer): Promise<void>
+  /** Ordered writers can wait for send capacity. Other callers receive backpressure immediately. */
+  sendData(label: string, data: Buffer, waitForCapacity?: boolean | undefined | null): Promise<void>
   sendText(label: string, text: string): Promise<void>
   /** Consume events from one daemon loop. Resolves with null after close. */
   nextEvent(): Promise<PeerEvent | null>

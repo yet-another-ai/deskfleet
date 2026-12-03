@@ -76,26 +76,19 @@ test("native Mux forwards the forced-relay policy and TURN credentials to the na
   await transport.close()
 })
 
-test("transient native backpressure retries one frame without creating another peer", async () => {
+test("native Mux submits each frame once and waits for native capacity", async () => {
   vi.useFakeTimers()
   const f = fixture(), transport = await nativeMuxPeer([], f.events)
-  f.peer.sendData.mockRejectedValueOnce(new Error("DataChannel backpressure: send buffer is full"))
-  f.peer.sendData.mockResolvedValueOnce()
-  const sending = transport.send("terminal", new Uint8Array([7]))
-  await vi.advanceTimersByTimeAsync(10)
+  let resume!: () => void
+  const writable = new Promise<void>(resolve => { resume = resolve })
+  f.peer.sendData.mockImplementationOnce(() => writable)
+  const bytes = new Uint8Array([7])
+  const sending = transport.send("agent", bytes)
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(f.peer.sendData).toHaveBeenCalledExactlyOnceWith(MUX_LABELS.agent, Buffer.from(bytes), true)
+  resume()
   await sending
-  expect(f.peer.sendData).toHaveBeenCalledTimes(2)
-  expect(native.createPeer).toHaveBeenCalledOnce()
   await transport.close()
-})
-
-test("closing a peer interrupts a pending native send promptly", async () => {
-  const f = fixture(), transport = await nativeMuxPeer([], f.events)
-  f.peer.sendData.mockRejectedValue(new Error("DataChannel backpressure: send buffer is full"))
-  const rejected = expect(transport.send("bulk", new Uint8Array([7]))).rejects.toThrow("Mux peer closed")
-  await Promise.resolve()
-  await transport.close()
-  await rejected
 })
 
 test("native file operations and renderer streams share one four-channel peer across renderer retirement", async () => {

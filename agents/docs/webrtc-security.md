@@ -319,9 +319,9 @@ or arbitrary daemon methods.
 
 `localSend`, `localAck`, and `localClose` affect only the claiming socket's
 channel. The daemon enforces existing Agent/terminal actions and verified audit
-actors. Outgoing frames require preload delivery acknowledgements, bounded byte
-budgets, and a five-second send deadline; ACKs remain separate from terminal
-consumption credit. Expiry, revocation, and periodic grant reconciliation close
+actors. Outgoing frames occupy a bounded delivery window until the owning
+socket acknowledges each frame for its peer. Terminal consumption has its
+own byte-offset credit. Expiry, revocation, and periodic grant reconciliation close
 both inbound and outbound access through the shared `AuthorizedPeers` lifecycle.
 
 Window closure, navigation, renderer failure, or account changes release its
