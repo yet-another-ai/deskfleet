@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { AppLocale } from "@deskfleet/client/i18n"
-import { computed, nextTick, onMounted, ref } from "vue"
+import { useElementVisibility } from "@vueuse/core"
+import { computed, nextTick, onMounted, ref, watch } from "vue"
 import { Bot, MonitorPlay, MousePointerClick, Users } from "@lucide/vue"
 import ProductDemo from "../demos/ProductDemo.vue"
 import type { ProductDemoOptions } from "../demos/product-demo-runtime.ts"
@@ -29,13 +30,19 @@ const chapters = computed(() => t.value.panels.map(panel => {
 }))
 
 const selected = ref(0)
-// Demos mount on first visit and then stay alive, so a reader's changes survive switching.
-// The first one waits for the viewport so its starting route never changes after mounting.
+// Demos mount when the showcase nears the viewport (or on tab click) and stay alive
+// afterward so reader changes survive switching without competing with the hero load.
 const opened = ref<boolean[]>([false, false, false])
+const nearby = useElementVisibility(root, { rootMargin: "300px", once: true })
 onMounted(() => {
   narrow.value = matchMedia("(max-width: 760px)").matches
-  opened.value[selected.value] = true
+  if (nearby.value) opened.value[selected.value] = true
 })
+watch(nearby, visible => {
+  if (!visible) return
+  narrow.value = matchMedia("(max-width: 760px)").matches
+  opened.value[selected.value] = true
+}, { once: true })
 const current = computed(() => chapters.value[selected.value]!)
 
 function select(index: number, focus = false) {

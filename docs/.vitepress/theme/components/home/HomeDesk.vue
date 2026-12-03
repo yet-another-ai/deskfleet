@@ -2,7 +2,7 @@
 import type { AppLocale } from "@deskfleet/client/i18n"
 import { trackMarketingEvent } from "@deskfleet/components/services/analytics.ts"
 import { computed, onBeforeUnmount, onMounted, ref } from "vue"
-import { deskWindows, type DeskWindow } from "./desk-scenario.ts"
+import { deskWindows } from "./desk-scenario.ts"
 import { usePrefersReducedMotion, useScrollProgress } from "./home-motion"
 import { useHeroMotion } from "./hero-motion.ts"
 import AppWindow from "./AppWindow.vue"
@@ -15,7 +15,10 @@ const reduced = usePrefersReducedMotion()
 const leave = useScrollProgress(hero, "leave")
 const { x, y, active } = useHeroMotion(hero, reduced)
 const assembled = ref(false)
+const readyWindows = new Set<string>()
+let arrivalScheduled = false
 let arrivalFrame = 0
+let arrivalTimer = 0
 
 const windows = [
   { key: "fleet", kind: "agents", route: "/", rect: deskWindows.fleet },
@@ -24,55 +27,97 @@ const windows = [
   { key: "session", kind: "session", route: "/sessions/301", rect: deskWindows.session },
 ] as const
 
-function slotStyle(rect: DeskWindow, index: number) {
-  return {
-    left: `${rect.x}%`, top: `${rect.y}%`, width: `${rect.w}%`, height: `${rect.h}%`,
-    "--i": index,
-    "--depth": `${rect.depth}px`,
-    "--pitch": `${rect.pitch}deg`,
-    "--yaw": `${rect.yaw}deg`,
-    "--roll": `${rect.roll}deg`,
-    "--parallax": `${rect.parallax}px`,
-    "--gather-x": `${50 - (rect.x + rect.w / 2)}cqw`,
-    "--gather-y": `${(48 - (rect.y + rect.h / 2)) * 0.48}cqw`,
-    "--exit-x": `${(rect.x + rect.w / 2 - 50) * 14}px`,
-    "--exit-y": `${(rect.y + rect.h / 2 - 50) * 7 - 100}px`,
-    "--exit-roll": `${rect.roll * 1.8}deg`,
-  }
-}
+const leaveProgress = computed(() => (reduced.value ? 0 : leave.value))
 
+// Bind non-inherited transform / translate styles directly on the moving layers
+// instead of mutating inherited custom properties on `.desk__stage`, which would
+// invalidate styles across all 4 embedded `<AppWindow>` subtrees every frame.
 const stageStyle = computed(() => {
-  const p = reduced.value ? 0 : leave.value
+  const p = leaveProgress.value
   return {
-    "--pointer-x": x.value,
-    "--pointer-y": y.value,
-    "--leave": p,
-    "--play-state": active.value ? "running" : "paused",
     opacity: 1 - p * 0.85,
-    filter: p > 0.01 ? `blur(${p * 6}px)` : "none",
+    filter: p > 0.01 ? `blur(${(p * 6).toFixed(3)}px)` : "none",
   }
 })
 
-onMounted(() => {
+const cameraStyle = computed(() => {
+  const p = leaveProgress.value
+  return {
+    transform: `rotateX(${(y.value * -3 + p * 12).toFixed(4)}deg) rotateY(${(x.value * 4).toFixed(4)}deg)`,
+  }
+})
+
+const floorStyle = computed(() => ({
+  transform: `perspective(600px) rotateX(68deg) translateY(${(y.value * 12).toFixed(3)}px)`,
+}))
+
+const slotStyles = computed(() => {
+  const p = leaveProgress.value
+  return windows.map(({ rect }, index) => {
+    const exitX = (rect.x + rect.w / 2 - 50) * 14
+    const exitY = (rect.y + rect.h / 2 - 50) * 7 - 100
+    const exitRoll = rect.roll * 1.8
+    return {
+      left: `${rect.x}%`, top: `${rect.y}%`, width: `${rect.w}%`, height: `${rect.h}%`,
+      "--i": index,
+      "--depth": `${rect.depth}px`,
+      "--pitch": `${rect.pitch}deg`,
+      "--yaw": `${rect.yaw}deg`,
+      "--roll": `${rect.roll}deg`,
+      "--gather-x": `${50 - (rect.x + rect.w / 2)}cqw`,
+      "--gather-y": `${(48 - (rect.y + rect.h / 2)) * 0.48}cqw`,
+      transform: `translate3d(${(p * exitX).toFixed(2)}px, ${(p * exitY).toFixed(2)}px, ${(p * 260).toFixed(2)}px) rotateZ(${(p * exitRoll).toFixed(3)}deg)`,
+    }
+  })
+})
+
+const poseStyles = computed(() =>
+  windows.map(({ rect }) => ({
+    translate: `${(x.value * rect.parallax).toFixed(3)}px ${(y.value * rect.parallax * 0.65).toFixed(3)}px`,
+  }))
+)
+
+function startArrival() {
+  if (arrivalScheduled) return
+  arrivalScheduled = true
+  clearTimeout(arrivalTimer)
+  // Wait two frames so the freshly mounted demo windows finish initial layout
+  // and paint before the arrival animation begins.
   arrivalFrame = requestAnimationFrame(() => {
     arrivalFrame = requestAnimationFrame(() => { assembled.value = true })
   })
+}
+
+function onWindowReady(key: string) {
+  readyWindows.add(key)
+  if (readyWindows.size >= windows.length) startArrival()
+}
+
+onMounted(() => {
+  if (reduced.value) {
+    assembled.value = true
+    return
+  }
+  arrivalTimer = window.setTimeout(startArrival, 1500)
 })
-onBeforeUnmount(() => cancelAnimationFrame(arrivalFrame))
+onBeforeUnmount(() => {
+  clearTimeout(arrivalTimer)
+  cancelAnimationFrame(arrivalFrame)
+})
 </script>
 
 <template>
-  <section ref="hero" class="desk" :class="{ 'is-assembled': assembled, 'is-reduced': reduced, 'desk--ja': locale === 'ja-JP' }">
+  <section ref="hero" class="desk" :class="{ 'is-assembled': assembled, 'is-active': active, 'is-reduced': reduced, 'desk--ja': locale === 'ja-JP' }">
     <div class="desk__viewport">
       <div class="desk__stage" role="img" :aria-label="t.deskLabel" :style="stageStyle">
         <div class="desk__light" aria-hidden="true" />
-        <div class="desk__floor" aria-hidden="true" />
-        <div class="desk__camera">
-          <div v-for="(win, i) in windows" :key="win.key" class="desk__slot" :class="`desk__slot--${win.key}`" :style="slotStyle(win.rect, i)">
+        <div class="desk__floor" aria-hidden="true" :style="floorStyle" />
+        <div class="desk__camera" :style="cameraStyle">
+          <div v-for="(win, i) in windows" :key="win.key" class="desk__slot" :class="`desk__slot--${win.key}`" :style="slotStyles[i]">
             <div class="desk__arrival">
-              <div class="desk__pose">
+              <div class="desk__pose" :style="poseStyles[i]">
                 <div class="desk__float" inert aria-hidden="true">
-                  <AppWindow :kind="win.kind" :initial-route="win.route" :locale="locale" />
+                  <AppWindow :kind="win.kind" :initial-route="win.route" :locale="locale" @ready="onWindowReady(win.key)" />
                 </div>
               </div>
             </div>
@@ -113,17 +158,28 @@ onBeforeUnmount(() => cancelAnimationFrame(arrivalFrame))
 .desk { position: relative; display: grid; grid-template-rows: minmax(180px, 1fr) auto; height: min(1040px, calc(100svh - var(--vp-nav-height) - var(--vp-layout-top-height, 0px))); min-height: min-content; padding-bottom: 24px; overflow: clip; }
 .desk__viewport { position: relative; min-height: 0; container-type: size; }
 .desk__stage { position: absolute; left: 50%; bottom: -40px; width: min(1600px, 130vw, calc((100cqh + 40px) * 1440 / 690)); transform: translateX(-50%); container-type: inline-size; aspect-ratio: 1440 / 690; perspective: 1100px; perspective-origin: 50% 42%; }
-.desk__camera { position: absolute; inset: 0; transform-style: preserve-3d; transform: rotateX(calc(var(--pointer-y) * -3deg + var(--leave) * 12deg)) rotateY(calc(var(--pointer-x) * 4deg)); }
+.desk__camera { position: absolute; inset: 0; transform-style: preserve-3d; transform: rotateX(0deg) rotateY(0deg); }
 .desk__light { position: absolute; inset: 0 -10% 8%; pointer-events: none; background: radial-gradient(ellipse at 53% 42%, color-mix(in srgb, var(--ui-color-text) 10%, transparent), transparent 62%); opacity: 0; transition: opacity 1.6s ease 0.3s; }
 .is-assembled .desk__light { opacity: 1; }
-.desk__floor { position: absolute; inset: 36% -15% -20%; background-image: linear-gradient(var(--ui-color-border) 1px, transparent 1px), linear-gradient(90deg, var(--ui-color-border) 1px, transparent 1px); background-size: 64px 64px; transform: perspective(600px) rotateX(68deg) translateY(calc(var(--pointer-y) * 12px)); mask-image: radial-gradient(ellipse, black, transparent 65%); opacity: 0.4; pointer-events: none; }
-.desk__slot { position: absolute; transform-style: preserve-3d; transform: translate3d(calc(var(--leave) * var(--exit-x)), calc(var(--leave) * var(--exit-y)), calc(var(--leave) * 260px)) rotateZ(calc(var(--leave) * var(--exit-roll))); }
+.desk__floor { position: absolute; inset: 36% -15% -20%; background-image: linear-gradient(var(--ui-color-border) 1px, transparent 1px), linear-gradient(90deg, var(--ui-color-border) 1px, transparent 1px); background-size: 64px 64px; transform: perspective(600px) rotateX(68deg); mask-image: radial-gradient(ellipse, black, transparent 65%); opacity: 0.4; pointer-events: none; }
+.desk__slot { position: absolute; transform-style: preserve-3d; transform: translate3d(0, 0, 0) rotateZ(0deg); }
 .desk__arrival, .desk__pose, .desk__float { width: 100%; height: 100%; transform-style: preserve-3d; }
 .desk__arrival { opacity: 0; }
 .is-assembled .desk__arrival { animation: desk-arrive 1.9s cubic-bezier(0.2, 0.8, 0.2, 1) calc(var(--i) * 110ms) both; }
-.desk__pose { transform: translate3d(calc(var(--pointer-x) * var(--parallax)), calc(var(--pointer-y) * var(--parallax) * 0.65), var(--depth)) rotateX(var(--pitch)) rotateY(var(--yaw)) rotateZ(var(--roll)); }
-.desk__float { animation: desk-float 8s ease-in-out calc(var(--i) * -1.9s) infinite alternate; animation-play-state: var(--play-state); }
+/* Keep blur on the flat 2D window frame so `.desk__arrival` stays pure transform/opacity on preserve-3d. */
+.is-assembled .desk__arrival :deep(.app-window__frame) { animation: desk-arrive-blur 1.9s cubic-bezier(0.2, 0.8, 0.2, 1) calc(var(--i) * 110ms) both; }
+.desk__pose { translate: 0px 0px; transform: translateZ(var(--depth)) rotateX(var(--pitch)) rotateY(var(--yaw)) rotateZ(var(--roll)); }
+.is-active .desk__camera, .is-active .desk__floor { will-change: transform; }
+.is-active .desk__pose { will-change: translate, transform; }
+.desk__float { animation: desk-float 8s ease-in-out calc(var(--i) * -1.9s) infinite alternate; animation-play-state: paused; }
+.is-active .desk__float { animation-play-state: running; }
 .desk__slot--session .desk__float { animation-duration: 10s; }
+/* Hero windows are decorative 0.3x previews; suppress inner demo animations
+   (especially paint-triggering background-position shimmers and box-shadow
+   pulses) so arrival and mouse parallax stay paint-free on the compositor. */
+.desk__float :deep(.app-window__content *),
+.desk__float :deep(.app-window__content *::before),
+.desk__float :deep(.app-window__content *::after) { animation: none !important; }
 .desk__copy { position: relative; z-index: 2; width: 100%; max-width: 1060px; margin: 0 auto; padding: 0 24px; text-align: center; }
 .desk__eyebrow { margin: 0 0 14px; color: var(--ui-color-text-muted); font-size: 12px; font-weight: 650; letter-spacing: 0.12em; text-transform: uppercase; }
 .desk__title { margin: 0 0 18px; color: var(--ui-color-text); font-size: clamp(48px, min(6.1vw, 8.5svh), 76px); font-weight: 800; letter-spacing: -0.05em; line-height: 0.98; }
@@ -140,11 +196,16 @@ onBeforeUnmount(() => cancelAnimationFrame(arrivalFrame))
 .desk__actions--social { margin-top: 10px; }
 
 @keyframes desk-arrive {
-  0% { opacity: 0; filter: blur(18px); transform: translate3d(var(--gather-x), calc(var(--gather-y) + 28cqw), -1100px) rotateX(70deg) rotateY(-35deg) rotateZ(-38deg) scale(0.35); }
-  35% { opacity: 1; filter: blur(2px); }
-  60% { opacity: 1; filter: none; transform: translate3d(calc(var(--gather-x) * 0.15), calc(var(--gather-y) * 0.15), -80px) rotateX(24deg) rotateZ(-12deg) scale(0.92); }
+  0% { opacity: 0; transform: translate3d(var(--gather-x), calc(var(--gather-y) + 28cqw), -1100px) rotateX(70deg) rotateY(-35deg) rotateZ(-38deg) scale(0.35); }
+  35% { opacity: 1; }
+  60% { opacity: 1; transform: translate3d(calc(var(--gather-x) * 0.15), calc(var(--gather-y) * 0.15), -80px) rotateX(24deg) rotateZ(-12deg) scale(0.92); }
   82% { transform: translate3d(0, -12px, 35px) rotateX(-2deg) rotateZ(1deg) scale(1.02); }
-  100% { opacity: 1; filter: none; transform: none; }
+  100% { opacity: 1; transform: none; }
+}
+@keyframes desk-arrive-blur {
+  0% { filter: blur(18px); }
+  35% { filter: blur(2px); }
+  60%, 100% { filter: none; }
 }
 @keyframes desk-float {
   from { transform: translate3d(0, -12px, -5px) rotateZ(-0.6deg); }
@@ -152,6 +213,7 @@ onBeforeUnmount(() => cancelAnimationFrame(arrivalFrame))
 }
 
 .is-reduced .desk__arrival { animation: none; opacity: 1; transform: none; }
+.is-reduced .desk__arrival :deep(.app-window__frame) { animation: none; filter: none; }
 .is-reduced .desk__float { animation: none; }
 .is-reduced .desk__light, .is-reduced .desk__copy * { transition: none; }
 @media (max-width: 959px) {

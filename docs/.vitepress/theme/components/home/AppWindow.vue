@@ -8,6 +8,7 @@ withDefaults(defineProps<{
   initialRoute: string
   locale?: AppLocale
 }>(), { locale: "en-US" })
+const emit = defineEmits<{ ready: [] }>()
 
 // The application renders at its normal desktop size. Only the presentation
 // layer scales it into a hero slot; the product components stay unchanged.
@@ -32,7 +33,7 @@ onBeforeUnmount(() => observer?.disconnect())
   <div ref="target" class="app-window">
     <div class="app-window__frame" :style="frameStyle">
       <div class="app-window__content" :style="contentStyle">
-        <ProductDemo :kind="kind" :initial-route="initialRoute" :locale="locale" />
+        <ProductDemo :kind="kind" :initial-route="initialRoute" :locale="locale" @ready="emit('ready')" />
       </div>
     </div>
   </div>

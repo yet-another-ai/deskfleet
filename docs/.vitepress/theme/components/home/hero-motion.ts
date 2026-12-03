@@ -8,12 +8,18 @@ export function useHeroMotion(target: Ref<HTMLElement | undefined>, reduced: Ref
   let element: HTMLElement | undefined
   let pointer: MediaQueryList | undefined
   let observer: IntersectionObserver | undefined
+  let resizeObserver: ResizeObserver | undefined
+  let rect: DOMRect | undefined
   let visible = false
   let mounted = false
   let goalX = 0
   let goalY = 0
   let frame = 0
   let last = 0
+
+  const invalidateRect = () => {
+    rect = undefined
+  }
 
   const stop = () => {
     cancelAnimationFrame(frame)
@@ -27,7 +33,10 @@ export function useHeroMotion(target: Ref<HTMLElement | undefined>, reduced: Ref
 
   const tick = (now: number) => {
     frame = 0
-    const amount = 1 - Math.exp(-Math.min(64, now - last) / 120)
+    // rAF timestamps represent frame start and can be earlier than a prior
+    // performance.now() call in an input handler; avoid negative dt on frame 1.
+    const dt = last ? Math.max(0, Math.min(64, now - last)) : 16.67
+    const amount = 1 - Math.exp(-dt / 120)
     last = now
     x.value += (goalX - x.value) * amount
     y.value += (goalY - y.value) * amount
@@ -41,16 +50,19 @@ export function useHeroMotion(target: Ref<HTMLElement | undefined>, reduced: Ref
 
   const settle = () => {
     if (frame || !active.value || !pointer?.matches) return
-    last = performance.now()
+    last = 0
     frame = requestAnimationFrame(tick)
   }
 
   const move = (event: PointerEvent) => {
     if (!active.value || !pointer?.matches || event.pointerType === "touch" || !element) return
-    const rect = element.getBoundingClientRect()
-    if (!rect.width || !rect.height) return
-    goalX = Math.max(-1, Math.min(1, (event.clientX - rect.left) / rect.width * 2 - 1))
-    goalY = Math.max(-1, Math.min(1, (event.clientY - rect.top) / rect.height * 2 - 1))
+    if (!rect) {
+      const next = element.getBoundingClientRect()
+      if (!next.width || !next.height) return
+      rect = next
+    }
+    goalX = Math.max(-1, Math.min(1, ((event.clientX - rect.left) / rect.width) * 2 - 1))
+    goalY = Math.max(-1, Math.min(1, ((event.clientY - rect.top) / rect.height) * 2 - 1))
     settle()
   }
 
@@ -73,6 +85,9 @@ export function useHeroMotion(target: Ref<HTMLElement | undefined>, reduced: Ref
     pointer = window.matchMedia("(hover: hover) and (pointer: fine)")
     pointer.addEventListener("change", sync)
     document.addEventListener("visibilitychange", sync)
+    window.addEventListener("scroll", invalidateRect, { passive: true })
+    window.addEventListener("resize", invalidateRect)
+    element?.addEventListener("pointerenter", invalidateRect)
     element?.addEventListener("pointermove", move, { passive: true })
     element?.addEventListener("pointerleave", leave)
     element?.addEventListener("pointercancel", leave)
@@ -80,14 +95,22 @@ export function useHeroMotion(target: Ref<HTMLElement | undefined>, reduced: Ref
       visible = entry?.isIntersecting ?? false
       sync()
     })
-    if (element) observer.observe(element)
+    resizeObserver = new ResizeObserver(invalidateRect)
+    if (element) {
+      observer.observe(element)
+      resizeObserver.observe(element)
+    }
   })
 
   onBeforeUnmount(() => {
     mounted = false
     observer?.disconnect()
+    resizeObserver?.disconnect()
     pointer?.removeEventListener("change", sync)
     document.removeEventListener("visibilitychange", sync)
+    window.removeEventListener("scroll", invalidateRect)
+    window.removeEventListener("resize", invalidateRect)
+    element?.removeEventListener("pointerenter", invalidateRect)
     element?.removeEventListener("pointermove", move)
     element?.removeEventListener("pointerleave", leave)
     element?.removeEventListener("pointercancel", leave)
