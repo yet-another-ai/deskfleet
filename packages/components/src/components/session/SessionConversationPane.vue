@@ -5,6 +5,7 @@ import { computed, nextTick, onBeforeUnmount, onScopeDispose, provide, ref, useT
 import { useI18n } from "vue-i18n"
 import { useRoute } from "vue-router"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
+import { useSessionSearch } from "../../composables/useSessionSearch.ts"
 import { conversationReadingKey, useConversationReadingStore } from "../../stores/conversation-reading.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
 import { focusedPreviewFromRoute, pendingPreviewLocate, performPreviewLocateDom } from "../../stores/previews.ts"
@@ -12,6 +13,7 @@ import { scrollSpring, type SpringScroll } from "../../services/spring-scroll.ts
 import FocusOverlay from "../common/FocusOverlay.vue"
 import UiButton from "../common/UiButton.vue"
 import UiScrollArea from "../common/UiScrollArea.vue"
+import UiSearchBar from "../common/UiSearchBar.vue"
 import WindowToolbar from "../chrome/WindowToolbar.vue"
 import PreviewViewer from "./PreviewViewer.vue"
 import ReadingSpotlight from "./ReadingSpotlight.vue"
@@ -35,6 +37,8 @@ const layout = useLayoutStore()
 const toolbarLeftInset = computed(() => platform === "darwin" && !layout.sidebarOpen ? "pl-20" : "pl-2")
 const reading = useConversationReadingStore()
 provide(conversationReadingKey, () => reading.session(props.readingId))
+const pane = useTemplateRef<HTMLElement>("pane")
+const searchBar = useTemplateRef<InstanceType<typeof UiSearchBar>>("searchBar")
 const scrollArea = useTemplateRef<InstanceType<typeof UiScrollArea>>("scrollArea")
 const scroller = computed(() => scrollArea.value?.viewportElement ?? undefined)
 const content = useTemplateRef<HTMLElement>("content")
@@ -172,10 +176,17 @@ watch([pendingLocate, () => props.loading, () => props.revision, focusedPreview]
   await nextTick()
   performPreviewLocateDom(target)
 }, { flush: "post" })
+const search = useSessionSearch({
+  pane, content, scroller,
+  readingId: () => props.readingId, revision: () => props.revision, loading: () => props.loading,
+  disabled: () => !!focusedPreview.value, onBeforeNavigate: () => { followBottom.value = false },
+  expandDisclosure: key => { reading.session(props.readingId).disclosures[key] = true },
+  focusSearchInput: () => { void searchBar.value?.focusInput() },
+})
 </script>
 
 <template>
-  <div class="relative flex min-h-0 min-w-0 flex-1">
+  <div ref="pane" data-session-conversation-pane class="relative flex min-h-0 min-w-0 flex-1">
     <UiScrollArea
       ref="scrollArea"
       fade="top"
@@ -189,6 +200,13 @@ watch([pendingLocate, () => props.loading, () => props.revision, focusedPreview]
       </div>
     </UiScrollArea>
     <ReadingSpotlight />
+    <UiSearchBar
+      ref="searchBar" data-session-search-bar class="absolute right-4 top-3 z-20" style="max-width: calc(100% - 2rem)"
+      v-model:query="search.query.value" v-model:case-sensitive="search.caseSensitive.value" v-model:whole-word="search.wholeWord.value" v-model:regex="search.regex.value"
+      :open="search.open.value" :label="t('agent.searchLabel')" :placeholder="t('agent.searchPlaceholder')" :pending="search.pending.value"
+      :match-count="search.result.value.matches.length" :active-index="search.activeIndex.value" :invalid-regex="search.result.value.invalidRegex" :capped="search.result.value.capped"
+      @next="search.next()" @previous="search.previous()" @close="search.closeSearch()"
+    />
     <slot v-if="!loading" name="outline" :active-entry="activeEntry" :locate-entry="locateEntry" />
     <div v-if="ready && !loading && !followBottom" class="pointer-events-none absolute inset-x-0 z-20 flex justify-center" :style="{ bottom: `${overlayHeight + 8}px` }">
       <div class="relative mx-auto flex w-full max-w-3xl justify-end px-6">

@@ -985,7 +985,19 @@
     "copyLabel": "{label} をコピー",
     "restartDeskFleet": "DeskFleet を完全に再起動",
     "showPassword": "パスワードを表示",
-    "hidePassword": "パスワードを非表示"
+    "hidePassword": "パスワードを非表示",
+    "search": {
+      "caseSensitive": "大文字と小文字を区別",
+      "wholeWord": "単語単位で検索",
+      "regex": "正規表現を使用",
+      "previous": "前の検索結果",
+      "next": "次の検索結果",
+      "close": "検索を閉じる",
+      "noResults": "一致する結果はありません",
+      "invalidRegex": "無効な正規表現です",
+      "results": "{count} 件中 {index} 件目",
+      "manyResults": "{count} 件以上の一致"
+    }
   },
   "toolbar": {
     "showSidebar": "サイドバーを表示",
@@ -1480,16 +1492,6 @@
     "searchLabel": "ターミナル内を検索",
     "searchShortcut": "ターミナル内を検索 (Ctrl/Cmd+F)",
     "searchPlaceholder": "ターミナル内を検索…",
-    "searchCaseSensitive": "大文字と小文字を区別",
-    "searchWholeWord": "単語単位で検索",
-    "searchRegex": "正規表現を使用",
-    "searchPrevious": "前の検索結果",
-    "searchNext": "次の検索結果",
-    "searchClose": "検索を閉じる",
-    "searchNoResults": "一致する結果はありません",
-    "searchInvalidRegex": "無効な正規表現です",
-    "searchResults": "{count} 件中 {index} 件目",
-    "searchManyResults": "{count} 件以上の一致",
     "copySelection": "選択範囲をコピー",
     "copyFailed": "コピーできませんでした。もう一度お試しください。",
     "clipboardRequest": "プログラムからのコピー要求:",
@@ -2073,7 +2075,9 @@
     "forkScope": "この返信は別のプロジェクト、マシン、またはチームに属しています。",
     "forkStale": "この Worker には新しいターンがあります。最新の返信から分岐してください。",
     "forkUnsupported": "この Worker のプロバイダーはセッションの分岐に対応していません。",
-    "forkUnavailable": "Worker の準備が整い、ターン、質問、承認、分岐操作が完了してから分岐してください。"
+    "forkUnavailable": "Worker の準備が整い、ターン、質問、承認、分岐操作が完了してから分岐してください。",
+    "searchLabel": "セッション内を検索",
+    "searchPlaceholder": "セッション内を検索…"
   },
   "providers": {
     "workspaceImport": {
