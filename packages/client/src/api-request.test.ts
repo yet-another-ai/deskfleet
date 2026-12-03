@@ -208,3 +208,21 @@ test("timeout aborts settle as CentralRequestError without unhandled rejections"
     process.off("unhandledRejection", onUnhandled)
   }
 })
+
+test("extracts allowlisted Chromium net::ERR_* codes and classifies Chromium timeouts", async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>()
+    .mockRejectedValueOnce(new Error("net::ERR_CONNECTION_RESET while connecting to private.host"))
+    .mockRejectedValueOnce(new Error("net::ERR_TIMED_OUT"))
+    .mockRejectedValueOnce(new Error("net::ERR_CONNECTION_TIMED_OUT"))
+    .mockRejectedValueOnce(new Error("net::ERR_UNKNOWN_PRIVATE_CODE"))
+  const reset = await apiRequest("https://fleet.example/api/teams/private-team/machines", { idempotent: false, fetch, transport: "electron_net" }).catch(error => error)
+  const timedOut = await apiRequest("https://fleet.example/api/teams/private-team/machines", { idempotent: false, fetch, transport: "electron_net" }).catch(error => error)
+  const connectTimedOut = await apiRequest("https://fleet.example/api/teams/private-team/machines", { idempotent: false, fetch, transport: "electron_net" }).catch(error => error)
+  const unknown = await apiRequest("https://fleet.example/api/teams/private-team/machines", { idempotent: false, fetch, transport: "electron_net" }).catch(error => error)
+  expect(reset).toMatchObject({ diagnostics: { kind: "network", transport: "electron_net", causes: [{ name: "Error", code: "net::ERR_CONNECTION_RESET" }] } })
+  expect(JSON.stringify(serializeCentralRequestError(reset)?.diagnostics)).not.toContain("private.host")
+  expect(timedOut).toMatchObject({ diagnostics: { kind: "timeout", transport: "electron_net", causes: [{ name: "Error", code: "net::ERR_TIMED_OUT" }] } })
+  expect(connectTimedOut).toMatchObject({ diagnostics: { kind: "timeout", transport: "electron_net", causes: [{ name: "Error", code: "net::ERR_CONNECTION_TIMED_OUT" }] } })
+  expect(unknown).toMatchObject({ diagnostics: { kind: "network", transport: "electron_net", causes: [{ name: "Error" }] } })
+  expect((unknown as CentralRequestError).diagnostics.causes[0]?.code).toBeUndefined()
+})

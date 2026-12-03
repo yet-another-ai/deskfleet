@@ -84,6 +84,19 @@ const errorCodes = new Set([
   "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT", "UND_ERR_SOCKET", "UND_ERR_CONNECT",
   "UND_ERR_DESTROYED", "UND_ERR_ABORTED",
 ])
+const chromiumNetErrorCodes = new Set([
+  "net::ERR_CONNECTION_RESET", "net::ERR_CONNECTION_CLOSED", "net::ERR_CONNECTION_REFUSED", "net::ERR_CONNECTION_ABORTED",
+  "net::ERR_CONNECTION_FAILED", "net::ERR_CONNECTION_TIMED_OUT", "net::ERR_TIMED_OUT", "net::ERR_SOCKET_NOT_CONNECTED",
+  "net::ERR_ADDRESS_UNREACHABLE", "net::ERR_EMPTY_RESPONSE", "net::ERR_ABORTED",
+  "net::ERR_INTERNET_DISCONNECTED", "net::ERR_NETWORK_CHANGED", "net::ERR_NETWORK_IO_SUSPENDED",
+  "net::ERR_NAME_NOT_RESOLVED", "net::ERR_NAME_RESOLUTION_FAILED",
+  "net::ERR_HTTP2_PROTOCOL_ERROR", "net::ERR_HTTP2_INADEQUATE_TRANSPORT_SECURITY", "net::ERR_QUIC_PROTOCOL_ERROR",
+  "net::ERR_INCOMPLETE_CHUNKED_ENCODING", "net::ERR_CONTENT_DECODING_FAILED", "net::ERR_CONTENT_LENGTH_MISMATCH",
+  "net::ERR_SSL_PROTOCOL_ERROR", "net::ERR_SSL_VERSION_OR_CIPHER_MISMATCH", "net::ERR_CERT_COMMON_NAME_INVALID",
+  "net::ERR_CERT_DATE_INVALID", "net::ERR_CERT_AUTHORITY_INVALID", "net::ERR_CERT_REVOKED", "net::ERR_CERT_INVALID",
+  "net::ERR_PROXY_CONNECTION_FAILED", "net::ERR_TUNNEL_CONNECTION_FAILED",
+])
+const chromiumNetErrorPattern = /\b(net::ERR_[A-Z0-9_]+)\b/u
 // Only fixed API failure codes belong in telemetry; response bodies may contain private values.
 const apiErrorCodes = new Set([
   "invalid_request", "unauthorized", "invalid_credentials", "forbidden", "internal", "not_found", "conflict", "rate_limited",
@@ -104,6 +117,15 @@ function errorName(value: unknown): string {
   return typeof value === "string" && errorNames.has(value) ? value : "Error"
 }
 
+function errorCode(value: { code?: unknown; message?: unknown }): string | undefined {
+  if (typeof value.code === "string" && errorCodes.has(value.code)) return value.code
+  if (typeof value.message === "string") {
+    const match = chromiumNetErrorPattern.exec(value.message)
+    if (match && chromiumNetErrorCodes.has(match[1]!)) return match[1]
+  }
+  return undefined
+}
+
 function causesOf(error: unknown): CentralRequestDiagnostics["causes"] {
   const pending = [error]
   const seen = new Set<unknown>()
@@ -112,8 +134,8 @@ function causesOf(error: unknown): CentralRequestDiagnostics["causes"] {
     const next = pending.shift()
     if (!next || typeof next !== "object" || seen.has(next)) continue
     seen.add(next)
-    const value = next as { name?: unknown; code?: unknown; syscall?: unknown; cause?: unknown }
-    const code = typeof value.code === "string" && errorCodes.has(value.code) ? value.code : undefined
+    const value = next as { name?: unknown; code?: unknown; message?: unknown; syscall?: unknown; cause?: unknown }
+    const code = errorCode(value)
     const syscall = typeof value.syscall === "string" && syscalls.has(value.syscall) ? value.syscall : undefined
     causes.push({ name: errorName(value.name), ...(code && { code }), ...(syscall && { syscall }) })
     if (value.cause) pending.push(value.cause)
@@ -164,7 +186,7 @@ export function requestDiagnostics(cause: unknown, request: RequestDetails): Cen
   const body = request.body && typeof request.body === "object" ? request.body as { method?: unknown } : undefined
   const rpcMethod = route === "/api/teams/:teamId/machines/:machineId/rpc" && typeof body?.method === "string" && rpcMethods.has(body.method) ? body.method : undefined
   const causes = causesOf(cause)
-  const timeout = request.signal?.reason?.name === "TimeoutError" || causes.some(value => value.name === "TimeoutError" || value.code === "ETIMEDOUT" || value.code?.endsWith("_TIMEOUT"))
+  const timeout = request.signal?.reason?.name === "TimeoutError" || causes.some(value => value.name === "TimeoutError" || value.code === "ETIMEDOUT" || value.code?.endsWith("_TIMEOUT") || value.code?.endsWith("_TIMED_OUT"))
   const kind = request.kind ?? (timeout ? "timeout" : request.signal?.aborted ? "cancelled" : request.phase === "response_body" && cause instanceof SyntaxError ? "decode" : "network")
   const requestId = sanitizeRequestId(request.requestId)
   return {

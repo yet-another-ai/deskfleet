@@ -102,3 +102,30 @@ test("pausing aborts the updater transfer and a resumed download gets a fresh to
   await driver.download(vi.fn(), new AbortController().signal)
   expect(mock.downloadUpdate.mock.calls[1]![0].cancelled).toBe(false)
 })
+
+test("sanitizes updater HTTP errors and signed download URLs across check, download, and error events", async () => {
+  const consoleError = vi.spyOn(console, "error").mockImplementation(() => {})
+  const { mock, api } = updater()
+  const driver = electronUpdateDriver(api)
+  const rawHttpError = Object.assign(
+    new Error(`618 \n"method: GET url: https://release-assets.githubusercontent.com/asset/latest.yml?sig=secret-sig&jwt=secret-jwt\n\nData:\n<html><title>618 jwt:expired</title></html>\n"\nHeaders: {"server":"Varnish"}`),
+    { statusCode: 618 },
+  )
+  mock.checkForUpdates.mockRejectedValueOnce(rawHttpError)
+  await expect(driver.check()).rejects.toThrow("Update server returned HTTP 618")
+
+  const rawUrlError = new Error("GET https://user:pass@release-assets.githubusercontent.com/asset/setup.exe?sig=secret-sig&jwt=secret-jwt failed\nData:\n<html>secret</html>")
+  mock.downloadUpdate.mockRejectedValueOnce(rawUrlError)
+  const downloadFailure = await driver.download(vi.fn()).catch(error => error)
+  expect(downloadFailure).toBeInstanceOf(Error)
+  if (!(downloadFailure instanceof Error)) throw new Error("Expected download failure")
+  expect(downloadFailure.message).toBe("GET https://release-assets.githubusercontent.com/asset/setup.exe failed")
+  expect(downloadFailure.message).not.toMatch(/secret-sig|secret-jwt|user:pass|<html>/)
+
+  const failed = vi.fn()
+  driver.install(failed)
+  mock.emit("error", rawHttpError)
+  expect(failed).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: "Update server returned HTTP 618" }))
+  expect(consoleError).toHaveBeenCalledWith("Application update failed", "Update server returned HTTP 618")
+  expect(JSON.stringify(consoleError.mock.calls)).not.toMatch(/secret-sig|secret-jwt|Varnish/)
+})

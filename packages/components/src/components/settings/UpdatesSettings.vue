@@ -25,7 +25,7 @@ const { isLoading: loading, error: loadError, executeImmediate: load } = useAsyn
   const requestedAt = revision
   const value = await api!.get()
   if (!disposed && revision === requestedAt) state.value = value
-}, undefined, { immediate: Boolean(api) })
+}, undefined, { immediate: Boolean(api), onError: () => {} })
 
 const { isLoading: checking, error: checkError, executeImmediate: check } = useAsyncState(async () => {
   checked.value = false
@@ -34,7 +34,7 @@ const { isLoading: checking, error: checkError, executeImmediate: check } = useA
   if (disposed) return
   if (revision === requestedAt) state.value = value
   checked.value = true
-}, undefined, { immediate: false })
+}, undefined, { immediate: false, onError: () => {} })
 
 const { isLoading: installing, executeImmediate: install } = useAsyncState(() => api!.install(), undefined, {
   immediate: false,

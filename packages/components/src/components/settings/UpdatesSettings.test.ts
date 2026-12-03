@@ -27,6 +27,7 @@ afterEach(() => {
   wrapper = undefined
   configureClient(host)
   i18n.global.locale.value = "en-US"
+  vi.unstubAllGlobals()
 })
 
 async function render() {
@@ -89,10 +90,13 @@ test("offers an available version and waits for install consent before showing d
 })
 
 test("a failed check can be retried without offering installation or claiming the app is up to date", async () => {
+  const reportError = vi.fn()
+  vi.stubGlobal("reportError", reportError)
   check.mockRejectedValueOnce(new Error("Offline"))
   const view = await render()
   await view.get("button").trigger("click")
   await flushPromises()
+  expect(reportError).not.toHaveBeenCalled()
   expect(view.get('[role="alert"]').text()).toBe(i18n.global.t("updatesSettings.checkFailed"))
   expect(view.get('[role="alert"]').attributes("title")).toBe("Offline")
   expect(view.get('[role="status"]').text()).toBe(i18n.global.t("updatesSettings.ready"))
@@ -106,6 +110,7 @@ test("a failed check can be retried without offering installation or claiming th
   check.mockRejectedValueOnce(new Error("Offline again"))
   await view.get("button").trigger("click")
   await flushPromises()
+  expect(reportError).not.toHaveBeenCalled()
   expect(view.get('[role="status"]').text()).toBe(i18n.global.t("updatesSettings.ready"))
   expect(view.get('[role="alert"]').attributes("title")).toBe("Offline again")
 })
@@ -158,8 +163,11 @@ test("reports disabled builds without allowing a check", async () => {
 })
 
 test("retries an unavailable initial snapshot without checking for or installing an update", async () => {
+  const reportError = vi.fn()
+  vi.stubGlobal("reportError", reportError)
   get.mockRejectedValueOnce(new Error("IPC interrupted"))
   const view = await render()
+  expect(reportError).not.toHaveBeenCalled()
   expect(view.get('[role="alert"]').text()).toBe("IPC interrupted")
   expect(view.get("button").text()).toBe("Reload settings")
   await view.get("button").trigger("click")

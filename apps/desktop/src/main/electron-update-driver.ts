@@ -1,5 +1,6 @@
 import { CancellationToken, type AppUpdater } from "electron-updater"
 import type { UpdateDriver } from "./update-controller.ts"
+import { sanitizeUpdateError } from "./update-error.ts"
 
 export function electronUpdateDriver(updater: AppUpdater, channel = "latest"): UpdateDriver {
   updater.autoDownload = false
@@ -14,15 +15,20 @@ export function electronUpdateDriver(updater: AppUpdater, channel = "latest"): U
   updater.disableDifferentialDownload = false
   let installFailed: ((error: Error) => void) | undefined
   updater.on("error", (error: Error) => {
-    console.error("Application update failed", error)
+    const sanitized = sanitizeUpdateError(error)
+    console.error("Application update failed", sanitized.message)
     const failed = installFailed
     installFailed = undefined
-    failed?.(error)
+    failed?.(sanitized)
   })
   return {
     async check() {
-      const result = await updater.checkForUpdates()
-      return result?.isUpdateAvailable ? result.updateInfo.version : null
+      try {
+        const result = await updater.checkForUpdates()
+        return result?.isUpdateAvailable ? result.updateInfo.version : null
+      } catch (error) {
+        throw sanitizeUpdateError(error)
+      }
     },
     async download(progress, signal) {
       signal?.throwIfAborted()
@@ -33,6 +39,8 @@ export function electronUpdateDriver(updater: AppUpdater, channel = "latest"): U
       updater.on("download-progress", listener)
       try {
         await updater.downloadUpdate(cancellation)
+      } catch (error) {
+        throw sanitizeUpdateError(error)
       } finally {
         signal?.removeEventListener("abort", abort)
         updater.removeListener("download-progress", listener)

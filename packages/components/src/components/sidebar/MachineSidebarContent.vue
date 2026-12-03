@@ -16,9 +16,9 @@ const providers = useProvidersStore()
 whenever(() => fleet.localDesktopTarget.online, () => { void terminals.refresh() })
 onMounted(() => {
   if (fleet.catalog || fleet.catalogLoading || fleet.catalogError) return
-  void fleet.refreshLocal().then(() => {
-    if (fleet.localDesktopTarget.online || platformClient.agent.history) void agents.refresh()
-    if (fleet.localDesktopTarget.online || platformClient.providers.display) void providers.refresh()
+  void fleet.refreshLocal({ background: true }).then(() => {
+    if (fleet.localDesktopTarget.online || platformClient.agent.history) void agents.refresh(undefined, { background: true })
+    if (fleet.localDesktopTarget.online || platformClient.providers.display) void providers.refresh({ background: true })
   })
 })
 </script>

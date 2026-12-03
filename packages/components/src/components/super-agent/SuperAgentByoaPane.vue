@@ -60,9 +60,9 @@ let disposed = false
 onBeforeUnmount(() => { disposed = true })
 
 const refreshMachine = () => {
-  void fleet.refreshLocal().then(() => {
-    if (fleet.localDesktopTarget.online || client.agent.history) void agents.refresh()
-    if (fleet.localDesktopTarget.online || client.providers.display) void providers.refresh()
+  void fleet.refreshLocal({ background: true }).then(() => {
+    if (fleet.localDesktopTarget.online || client.agent.history) void agents.refresh(undefined, { background: true })
+    if (fleet.localDesktopTarget.online || client.providers.display) void providers.refresh({ background: true })
   })
 }
 onMounted(refreshMachine)

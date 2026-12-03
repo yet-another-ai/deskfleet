@@ -191,6 +191,8 @@ test("manual check IPC returns the checked state without authorizing installatio
   expect(controller.install).not.toHaveBeenCalled()
   controller.check.mockRejectedValueOnce(new Error("Offline"))
   await expect(invoke(main.event, "check")).resolves.toEqual({ ok: false, error: "Offline" })
+  controller.check.mockRejectedValueOnce(new Error("618 \n\"method: GET url: https://release-assets.githubusercontent.com/asset/latest.yml?sig=secret&jwt=token\"\nHeaders: {\"server\":\"Varnish\"}"))
+  await expect(invoke(main.event, "check")).resolves.toEqual({ ok: false, error: "Update server returned HTTP 618" })
   expect(controller.install).not.toHaveBeenCalled()
 })
 
