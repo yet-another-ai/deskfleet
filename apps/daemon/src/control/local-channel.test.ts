@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import test, { type TestContext } from "node:test"
 import { openInMemoryCatalog, type NativeTerminal } from "@deskfleet/native"
 import { DaemonClient } from "./client.ts"
-import { MAX_LOCAL_MESSAGE_BYTES, type DaemonEvent } from "@deskfleet/protocol/control"
+import { LOCAL_CHANNEL_BUFFER_BYTES, MAX_LOCAL_MESSAGE_BYTES, type DaemonEvent } from "@deskfleet/protocol/control"
 import { startControlServer } from "./server.ts"
 import type { PeerAuthorization } from "@deskfleet/protocol/central"
 import { TerminalSessions } from "../terminals/terminals.ts"
@@ -287,20 +287,36 @@ test("authenticated IPC carries Agent and terminal messages with WebRTC disabled
   assert.equal(f.nativePeers(), 0)
 })
 
-test("local delivery waits for the owning socket's acknowledgement and revocation frees a stalled viewer", { timeout: 10_000 }, async context => {
+test("local Agent delivery resumes in order after its owner pauses acknowledgements", { timeout: 20_000 }, async context => {
   const f = await fixture(context)
   const a = await f.connect(false), b = await f.connect()
   await f.prepare("agent", "agent")
   await a.client.call("localOpen", { teamId: "team", machineId: "machine", peerId: "agent", token })
   await a.send("agent", { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1 } })
   await until(() => a.messages("agent").length === 1)
-  await a.send("agent", { jsonrpc: "2.0", id: 2, method: "_deskfleet/session/list", params: {} })
-  const first = a.messages("agent")[0]!
-  await b.client.call("localAck", { peerId: "agent", sequence: first.sequence })
-  await delay(20)
-  assert.equal(a.messages("agent").length, 1, "another discovery socket cannot release output credit")
-  await a.client.call("localAck", { peerId: "agent", sequence: first.sequence })
-  await until(() => a.messages("agent").length === 2)
+
+  // JSON-RPC echoes the string ID, letting one reply span the entire delivery window.
+  const id = "x".repeat(LOCAL_CHANNEL_BUFFER_BYTES)
+  const request = Buffer.from(JSON.stringify({ jsonrpc: "2.0", id, method: "_deskfleet/session/list", params: {} }) + "\n")
+  for (let offset = 0; offset < request.length; offset += MAX_LOCAL_MESSAGE_BYTES) {
+    const chunk = request.subarray(offset, offset + MAX_LOCAL_MESSAGE_BYTES)
+    await a.client.call("localSend", { peerId: "agent", isString: false, data: chunk.toString("base64") })
+  }
+  const wireBytes = (event: LocalMessage) => Buffer.byteLength(JSON.stringify({ event }) + "\n")
+  await until(() => {
+    const frames = a.messages("agent")
+    return frames.length > 1 && frames.reduce((bytes, event) => bytes + wireBytes(event), 0) + wireBytes(frames.at(-1)!) > LOCAL_CHANNEL_BUFFER_BYTES
+  })
+  const held = a.messages("agent")
+  assert.ok(held.reduce((bytes, event) => bytes + wireBytes(event), 0) <= LOCAL_CHANNEL_BUFFER_BYTES)
+  await b.client.call("localAck", { peerId: "agent", sequence: held.at(-1)!.sequence })
+  await delay(5_100)
+  assert.equal(a.events.some(event => event.kind === "localChannelClosed"), false)
+  assert.equal(a.messages("agent").length, held.length, "another discovery socket cannot release output credit")
+  for (const event of held) await a.client.call("localAck", { peerId: "agent", sequence: event.sequence })
+  await until(() => a.packets("agent").some(packet => packet.id === id))
+  assert.deepEqual(a.packets("agent").map(packet => packet.id), [1, id])
+  assert.deepEqual(a.packets("agent")[1]!.result, [])
   f.socket.receive({ type: "peerRevoked", peerId: "agent" })
   await until(() => a.events.some(event => event.kind === "localChannelClosed" && event.peerId === "agent"))
   await assert.rejects(a.send("agent", {}), /this connection/)

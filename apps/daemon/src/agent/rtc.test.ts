@@ -70,7 +70,7 @@ async function connect(sessions: Sessions, deviceId: string, register: (close: (
   const opened = [deferred<void>(), deferred<void>()]
   let buffer = Buffer.alloc(0)
   let closed = false
-  const channel = new AgentChannel(sessions, identity, bytes => daemon.sendData(AGENT_CHANNEL, Buffer.from(bytes)), error => errors.push(error))
+  const channel = new AgentChannel(sessions, identity, bytes => daemon.sendData(AGENT_CHANNEL, Buffer.from(bytes), true), error => errors.push(error))
   const pumps: Promise<void>[] = []
   async function close(): Promise<void> {
     if (closed) return

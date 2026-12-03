@@ -187,8 +187,11 @@ export class AuthorizedPeers {
         this.#signal(params.peerId, { kind: "error", error: error instanceof Error ? error.message : String(error) })
         void this.close(params.peerId).catch(cleanup => console.error("Peer cleanup failed", cleanup))
       }
-      Object.assign(owned, this.#channels(params.peerId, owned, (data, isString) => isString
-        ? peer.sendText(TERMINAL_CHANNEL, data.toString("utf8")) : peer.sendData(purpose === "files" ? FILES_CHANNEL : AGENT_CHANNEL, data), failure))
+      Object.assign(owned, this.#channels(params.peerId, owned, (data, isString) => {
+        if (isString) return peer.sendText(TERMINAL_CHANNEL, data.toString("utf8"))
+        if (purpose === "files") return peer.sendData(FILES_CHANNEL, data)
+        return peer.sendData(AGENT_CHANNEL, data, true)
+      }, failure))
       if (purpose === "mux") owned.mux = new AuthorizedMux({
         peer,
         authorize: () => { this.#live(params.peerId) },

@@ -13,6 +13,7 @@ import { daemonDiscoveryPath, readDaemonDiscovery } from "./discovery.ts"
 import { MAX_CONTROL_MESSAGE_BYTES, desktopErrorEvent, desktopErrorReason, desktopStartupCleanupFailure, desktopStartupFailure, type ControlMessage, type ControlRequest, type DaemonDiscovery, type DesktopCapabilities, type DesktopEvent } from "@deskfleet/protocol/control"
 import { parseControlRequest, readControlRequestId } from "./request.ts"
 import { endControlSocket } from "./socket.ts"
+import { LocalChannelWriter } from "./local-channel-writer.ts"
 import { TerminalChannel } from "../terminals/channel.ts"
 import { TERMINAL_CHANNEL } from "@deskfleet/protocol/terminal"
 import type { TerminalSessions } from "../terminals/terminals.ts"
@@ -53,11 +54,6 @@ interface OwnedPeer {
   desktopStart?: "starting" | "started"
 }
 
-interface LocalDelivery {
-  peerId: string
-  finish(error?: Error): void
-}
-
 class ControlConnection {
   readonly #socket: Socket
   readonly #token: string
@@ -76,9 +72,7 @@ class ControlConnection {
   readonly #closingSessions = new Map<string, Promise<void>>()
   readonly #desktopOperations = new Set<Promise<void>>()
   readonly #localPeers = new Map<string, CentralClient>()
-  readonly #localDeliveries = new Map<number, LocalDelivery>()
-  #nextLocalSequence = 0
-  #localDeliveryBytes = 0
+  readonly #localWriter: LocalChannelWriter
   readonly #dialed = new Set<string>()
   readonly #unsubscribe: () => void
   #authenticated = false
@@ -86,6 +80,7 @@ class ControlConnection {
 
   constructor(socket: Socket, token: string, peers: ControlPeers, capabilities: Capabilities, terminals: TerminalSessions, catalog: DaemonCatalog, permissions: DesktopPermissions, agents: () => AgentSessions, providers: AgentProviders, setup: ProviderSetup, machine: MachineRuntime, allowLocalControlForTests: boolean, onShutdownRequested?: () => void) {
     this.#socket = socket
+    this.#localWriter = new LocalChannelWriter(socket)
     this.#token = token
     this.#peers = peers
     this.#capabilities = capabilities
@@ -126,34 +121,6 @@ class ControlConnection {
       return
     }
     this.#socket.write(data)
-  }
-
-  #sendLocal(peerId: string, data: Buffer, isString: boolean): Promise<void> {
-    if (this.#closing || this.#socket.destroyed || this.#socket.writableEnded) return Promise.reject(new Error("Local channel connection closed"))
-    const sequence = ++this.#nextLocalSequence
-    const line = JSON.stringify({ event: { kind: "localChannelMessage", peerId, sequence, data: data.toString(isString ? "utf8" : "base64"), isString } }) + "\n"
-    const bytes = Buffer.byteLength(line)
-    if (this.#socket.writableLength + bytes > MAX_CONTROL_MESSAGE_BYTES * 4 || this.#localDeliveryBytes + bytes > MAX_CONTROL_MESSAGE_BYTES * 4) {
-      return Promise.reject(new Error("Local channel backpressure: send buffer is full"))
-    }
-    return new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => finish(new Error("Local channel delivery acknowledgement timed out")), 5_000)
-      const finish = (error?: Error) => {
-        if (!this.#localDeliveries.delete(sequence)) return
-        this.#localDeliveryBytes -= bytes
-        clearTimeout(timeout)
-        if (error) reject(error); else resolve()
-      }
-      this.#localDeliveryBytes += bytes
-      this.#localDeliveries.set(sequence, { peerId, finish })
-      this.#socket.write(line, error => { if (error) finish(error) })
-    })
-  }
-
-  #closeLocalDeliveries(peerId?: string): void {
-    for (const delivery of this.#localDeliveries.values()) {
-      if (peerId === undefined || delivery.peerId === peerId) delivery.finish(new Error("Local channel connection closed"))
-    }
   }
 
   async run(): Promise<void> {
@@ -197,7 +164,7 @@ class ControlConnection {
               this.#onShutdownRequested?.()
               return
             }
-            this.#send({ id: request.id, result })
+            if (request.method !== "localAck") this.#send({ id: request.id, result })
           } catch (error) {
             const reason = desktopErrorReason(error)
             this.#send({ id, error: message(error), ...(reason ? { reason } : {}) })
@@ -246,10 +213,10 @@ class ControlConnection {
         if (this.#localPeers.size >= 16) throw new Error("Too many local channels on this connection")
         const central = this.#machine.forLocalChannel(teamId, machineId)
         central.openLocal(peerId, token, this, {
-          send: (data, isString) => this.#sendLocal(peerId, data, isString),
+          send: (data, isString) => this.#localWriter.send(peerId, data, isString),
           close: error => {
             this.#localPeers.delete(peerId)
-            this.#closeLocalDeliveries(peerId)
+            this.#localWriter.close(peerId)
             this.#send({ event: { kind: "localChannelClosed", peerId, ...(error ? { error } : {}) } })
           },
         })
@@ -269,8 +236,7 @@ class ControlConnection {
         return null
       }
       case "localAck": {
-        const delivery = this.#localDeliveries.get(request.params.sequence)
-        if (delivery?.peerId === request.params.peerId) delivery.finish()
+        this.#localWriter.acknowledge(request.params.peerId, request.params.sequence)
         return null
       }
       case "providerList":
@@ -362,7 +328,7 @@ class ControlConnection {
           }
           if (request.method === "agentOffer") {
             const agents = this.#agents()
-            owned.agent = new AgentChannel(agents, agents.actor(), bytes => peer.sendData(AGENT_CHANNEL, Buffer.from(bytes)), error => {
+            owned.agent = new AgentChannel(agents, agents.actor(), bytes => peer.sendData(AGENT_CHANNEL, Buffer.from(bytes), true), error => {
               this.#send({ event: { sessionId, kind: "error", error: message(error) } })
               void this.#closeSession(sessionId).catch(cleanup => console.error("Agent peer cleanup failed", cleanup))
             })
@@ -483,7 +449,7 @@ class ControlConnection {
     this.#socket.destroy()
     this.#unsubscribe()
     this.#dialed.clear()
-    this.#closeLocalDeliveries()
+    this.#localWriter.close()
     this.#closing ??= Promise.allSettled([
       ...this.#desktopOperations,
       ...[...new Set([...this.#sessions.keys(), ...this.#closingSessions.keys()])].map(id => this.#closeSession(id)),

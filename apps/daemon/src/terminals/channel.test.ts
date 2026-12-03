@@ -232,24 +232,49 @@ test("terminal output survives six seconds of native backpressure without restar
   assert.equal(Buffer.from(f.output()[0]!.data, "base64").toString(), "buffered output")
 })
 
-test("terminal output that remains stalled for thirty seconds releases its viewer", async context => {
-  const failure = new Error("Terminal send buffer stalled")
-  const f = fixture(context, Buffer.from("blocked output"), [failure])
+test("terminal delivery resumes after a pending write waits for viewer credit", async context => {
+  const f = fixture(context, Buffer.from("replay"))
+  let grantCredit!: () => void
+  const credit = new Promise<void>(resolve => { grantCredit = resolve })
   f.onSend(async message => {
-    if ("event" in message && message.event.kind === "output") await new Promise(() => {})
+    if ("event" in message && message.event.kind === "output") await credit
   })
   context.mock.timers.enable({ apis: ["setTimeout", "Date"] })
   await f.attach(); await nextTurn()
-  context.mock.timers.tick(29_999)
+  context.mock.timers.tick(60_000)
+  f.append(Buffer.from("live"))
   await nextTurn()
   assert.deepEqual(f.errors, [])
-  context.mock.timers.tick(1)
-  await nextTurn()
-  assert.deepEqual(f.errors, [failure])
-  f.append(Buffer.from("later output"))
-  await nextTurn()
   assert.deepEqual(f.output(), [])
-  assert.equal(f.state.summary.status, "running")
+  grantCredit()
+  await nextTurn()
+  assert.deepEqual(f.output().map(event => event.offset), [6])
+  await f.ack(6); await nextTurn()
+  assert.deepEqual(f.events().map(event => event.kind), ["reset", "output", "ready", "output"])
+  assert.equal(Buffer.concat(f.output().map(event => Buffer.from(event.data, "base64"))).toString(), "replaylive")
+})
+
+test("closing releases queued requests while a terminal write is waiting for credit", async context => {
+  const f = fixture(context, Buffer.from("output"))
+  f.onSend(async () => new Promise(() => {}))
+  const first = f.attach(), second = f.attach()
+  await nextTurn()
+  f.close()
+  await Promise.all([first, second])
+  assert.deepEqual(f.messages, [])
+})
+
+test("terminal output rejected by the native sender for thirty seconds releases its viewer", async context => {
+  const failure = new Error("data channel send buffer is full")
+  const f = fixture(context, Buffer.from("blocked output"), [failure])
+  f.onSend(async message => {
+    if ("event" in message && message.event.kind === "output") throw failure
+  })
+  context.mock.timers.enable({ apis: ["Date"] })
+  await f.attach(); await nextTurn()
+  context.mock.timers.tick(30_000)
+  await until(() => f.errors.length === 1)
+  assert.deepEqual(f.output(), [])
 })
 
 test("non-backpressure send failures close the viewer without retrying or skipping output", async context => {

@@ -65,10 +65,13 @@ test("requests and decodes compressed history", async () => {
 test("sends serialized UTF-8 frames within negotiated size and resumes after backpressure", async () => {
   const { client } = setup(); const peer = await connect(client)
   expect(peer.createDataChannel).toHaveBeenCalledWith("deskfleet-acp", { ordered: true })
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
   peer.channel.bufferedAmount = 300 * 1024
   const first = client.call("first", { text: "你好".repeat(2000) })
   const second = client.call("second", {})
   await flushPromises(); expect(peer.channel.send).not.toHaveBeenCalled()
+  await vi.advanceTimersByTimeAsync(90_000)
+  expect(peer.close).not.toHaveBeenCalled()
   peer.channel.bufferedAmount = 0; peer.channel.dispatchEvent(new Event("bufferedamountlow"))
   await flushPromises()
   expect(peer.channel.send.mock.calls.every(([bytes]) => bytes.length <= 4096)).toBe(true)
@@ -77,6 +80,38 @@ test("sends serialized UTF-8 frames within negotiated size and resumes after bac
   expect(messages[0]!.params).toEqual({ text: "你好".repeat(2000) })
   peer.channel.message({ jsonrpc: "2.0", id: messages[0]!.id, result: 1 }); peer.channel.message({ jsonrpc: "2.0", id: messages[1]!.id, result: 2 })
   await expect(Promise.all([first, second])).resolves.toEqual([1, 2])
+})
+
+test("a late RPC reply leaves other requests and live notifications on the same connection", async () => {
+  const { client, notify } = setup(); const peer = await connect(client)
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+  const slow = client.call("slow", {})
+  const timeout = expect(slow).rejects.toThrow("Agent slow response timed out")
+  await vi.advanceTimersByTimeAsync(45_000)
+  const next = client.call("next", {})
+  await vi.advanceTimersByTimeAsync(15_000)
+  await timeout
+  const [first, second] = peer.channel.sent()
+  peer.channel.message({ jsonrpc: "2.0", id: first!.id, result: "late" })
+  peer.channel.message({ jsonrpc: "2.0", method: "_deskfleet/session/event", params: { seq: "1" } })
+  peer.channel.message({ jsonrpc: "2.0", id: second!.id, result: "on time" })
+  await expect(next).resolves.toBe("on time")
+  expect(notify).toHaveBeenCalledOnce()
+  expect(peer.close).not.toHaveBeenCalled()
+})
+
+test("an unanswered initialize can start a fresh handshake", async () => {
+  const { client } = setup(); const peer = await connect(client)
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+  const timeout = expect(client.call("initialize", { protocolVersion: 1 })).rejects.toThrow("initialize response timed out")
+  await vi.advanceTimersByTimeAsync(60_000)
+  await timeout
+  expect(peer.close).toHaveBeenCalledOnce()
+  const next = await connect(client)
+  const handshake = client.call("initialize", { protocolVersion: 1 })
+  await flushPromises()
+  next.channel.message({ jsonrpc: "2.0", id: next.channel.sent()[0]!.id, result: { protocolVersion: 1 } })
+  await expect(handshake).resolves.toEqual({ protocolVersion: 1 })
 })
 
 test("a pending permission callback does not block journal events or unrelated RPC responses", async () => {

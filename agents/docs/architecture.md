@@ -1503,12 +1503,13 @@ local and remote action checks, actor attribution, revocation, reconciliation,
 and maximum 24-hour grant expiry, including outgoing events. See
 [local authorization](webrtc-security.md#local-channel-authorization).
 
-Messages preserve string/binary form and ordering, with a 64 KiB frame limit,
-1 MiB byte budgets, and bounded pending-message counts. Daemon output waits for a
-preload delivery acknowledgement before the next frame; a five-second delivery
-deadline releases stalled viewers. The existing Agent and terminal service
-queues remain bounded, and terminal consumption acknowledgements still wait for
-xterm separately. One viewer cannot hold up another viewer or the Agent process.
+Messages preserve string/binary form and ordering, with a 64 KiB frame limit.
+The daemon pipelines up to 1 MiB of encoded output and 1,024 frames per control
+socket. Each one-way preload delivery acknowledgement releases the matching
+frame's credit. When the window fills, the writer waits for credit or socket
+drain. Closing the socket or revoking the grant releases pending writes.
+Agent and terminal service queues remain bounded. Terminal consumption credit
+advances separately when xterm consumes the bytes.
 
 Closing a channel, losing a renderer, or changing accounts releases
 its viewers while Agents and shells continue. Reconnection uses existing
@@ -1541,16 +1542,18 @@ sequences preserve order across lanes. A terminal attachment retains its existin
 output; ready and subsequent output use the terminal lane. Multiple embedded
 views retain separate replay and consumption state without extra physical peers.
 The lanes share SCTP congestion control and network bandwidth.
-Remote send-buffer backpressure allows up to 30 seconds for the current frame
-to drain while retaining the existing byte and message limits. A recovered
-sender continues in order; a permanently stalled transport still releases its
-resources. Transient peer disconnection has a separate 30-second recovery grace.
+When a Mux stream exhausts its receive credit, streams with credit can still
+use the same lane. Native writers await SCTP capacity and browser writers resume
+on the DataChannel's low-water event. Closing the peer releases waiting writers.
+Transient peer disconnection has a separate 30-second recovery grace.
 
 The [client registry](../../packages/client/src/mux-client.ts) shares pending
 negotiations and retains working peers independently of their individual views.
 The browser owns its registry with the authenticated central client. Electron
 owns its registry and native peers in the main process; renderer Agent/Terminal
 streams use a bounded, document-owned IPC bridge, and files use that same registry.
+Renderer delivery ACKs release IPC capacity. When that window fills, the bridge
+withholds further Mux credit for the affected stream until the renderer catches up.
 Closing a logical stream releases its handler without stopping a shell or Agent
 process, or closing sibling streams. Peer failure, grant expiry, revocation, and
 account changes release all streams. Business requests are never automatically

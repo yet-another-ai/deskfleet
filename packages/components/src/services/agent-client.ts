@@ -13,7 +13,7 @@ interface RpcRequest extends AgentNotification { id: RpcId }
 interface PendingRequest {
   resolve(result: unknown): void
   reject(error: Error): void
-  timeout: ReturnType<typeof setTimeout>
+  timeout?: ReturnType<typeof setTimeout>
 }
 interface PeerSession {
   id: string
@@ -189,16 +189,21 @@ export class AgentClient {
     const compressHistory = method === "_deskfleet/session/history" && object(params) && typeof DecompressionStream !== "undefined"
     const result = await new Promise<unknown>((resolve, reject) => {
       const id = ++this.#nextId
-      const timeout = setTimeout(() => {
-        if (this.#current) this.#fail(this.#current, new Error(`Agent ${method} response timed out; reconnect to check its result`))
-      }, 60_000)
-      this.#pending.set(id, { resolve, reject, timeout })
-      void this.#send({ jsonrpc: "2.0", id, method, params: compressHistory ? { ...params, responseEncoding: "gzip" } : params }).catch(error => {
-        const pending = this.#pending.get(id)
-        if (!pending) return
-        clearTimeout(pending.timeout)
+      const sending = this.#send({ jsonrpc: "2.0", id, method, params: compressHistory ? { ...params, responseEncoding: "gzip" } : params })
+      const pending: PendingRequest = { resolve, reject }
+      this.#pending.set(id, pending)
+      void sending.then(() => {
+        if (!this.#pending.has(id)) return
+        pending.timeout = setTimeout(() => {
+          this.#pending.delete(id)
+          const error = new Error(`Agent ${method} response timed out`)
+          reject(error)
+          // Initialization happens once per channel. A new handshake needs a fresh channel.
+          if (method === "initialize" && this.#current) this.#fail(this.#current, error)
+        }, 60_000)
+      }, error => {
         this.#pending.delete(id)
-        pending.reject(errorOf(error))
+        reject(errorOf(error))
       })
     })
     if (compressHistory && object(result) && result.encoding === "gzip" && typeof result.data === "string") {
@@ -245,14 +250,12 @@ export class AgentClient {
     if (channel.bufferedAmount <= 256 * 1024) return Promise.resolve()
     return new Promise((resolve, reject) => {
       const cleanup = () => {
-        clearTimeout(timeout)
         channel.removeEventListener("bufferedamountlow", ready)
         channel.removeEventListener("close", closed)
         channel.removeEventListener("error", closed)
       }
       const ready = () => { cleanup(); resolve() }
       const closed = () => { cleanup(); reject(new Error("Agent connection closed")) }
-      const timeout = setTimeout(() => { cleanup(); reject(new Error("Agent send buffer stalled")) }, 30_000)
       channel.addEventListener("bufferedamountlow", ready, { once: true })
       channel.addEventListener("close", closed, { once: true })
       channel.addEventListener("error", closed, { once: true })

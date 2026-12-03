@@ -22,14 +22,14 @@ async function fixture() {
   return { peer, events, channel: channels.get(MUX_LABELS.agent)! }
 }
 
-test("a Mux send waits through six seconds of congestion and sends the frame once capacity returns", async () => {
+test("a Mux send waits through a minute of congestion and sends the frame once capacity returns", async () => {
   vi.useFakeTimers()
   const { peer, channel, events } = await fixture()
   try {
     channel.bufferedAmount = 64 * 1024
     const bytes = new Uint8Array([1, 2, 3])
     const sending = peer.send("agent", bytes)
-    await vi.advanceTimersByTimeAsync(6_000)
+    await vi.advanceTimersByTimeAsync(60_000)
     expect(channel.send).not.toHaveBeenCalled()
     expect(events.fail).not.toHaveBeenCalled()
     channel.bufferedAmount = 0
@@ -40,22 +40,14 @@ test("a Mux send waits through six seconds of congestion and sends the frame onc
   } finally { await peer.close() }
 })
 
-test("a permanently stalled Mux send rejects at thirty seconds and removes its capacity listeners", async () => {
-  vi.useFakeTimers()
+test("closing the peer releases a waiting writer and its capacity listener", async () => {
   const { peer, channel } = await fixture()
-  try {
-    channel.bufferedAmount = 64 * 1024
-    const removed = vi.spyOn(channel, "removeEventListener")
-    let failed = false
-    const sending = peer.send("agent", new Uint8Array([1])).catch(error => { failed = true; throw error })
-    const rejected = expect(sending).rejects.toThrow("Mux send interrupted")
-    await vi.advanceTimersByTimeAsync(29_999)
-    expect(failed).toBe(false)
-    await vi.advanceTimersByTimeAsync(1)
-    await rejected
-    expect(removed).toHaveBeenCalledWith("bufferedamountlow", expect.any(Function))
-    channel.dispatchEvent(new Event("bufferedamountlow"))
-    expect(channel.send).not.toHaveBeenCalled()
-    expect(vi.getTimerCount()).toBe(0)
-  } finally { await peer.close() }
+  channel.bufferedAmount = 64 * 1024
+  const removed = vi.spyOn(channel, "removeEventListener")
+  const rejected = expect(peer.send("agent", new Uint8Array([1]))).rejects.toThrow("Mux send interrupted")
+  await peer.close()
+  await rejected
+  expect(removed).toHaveBeenCalledWith("bufferedamountlow", expect.any(Function))
+  channel.dispatchEvent(new Event("bufferedamountlow"))
+  expect(channel.send).not.toHaveBeenCalled()
 })

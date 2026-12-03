@@ -519,6 +519,12 @@ impl Peer {
         channels::send_data(&self.channels, label, data).await
     }
 
+    /// Wait for SCTP capacity on an ordered writer. Closing the peer wakes pending sends.
+    pub async fn send_data_when_writable(&self, label: &str, data: Bytes) -> Result<()> {
+        self.ensure_open()?;
+        channels::send_data_when_writable(&self.channels, label, data).await
+    }
+
     pub async fn send_text(&self, label: &str, text: &str) -> Result<()> {
         self.ensure_open()?;
         channels::send_text(&self.channels, label, text).await

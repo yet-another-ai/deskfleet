@@ -286,10 +286,10 @@ most 8 KiB, with up to 1 MiB of unacknowledged output bytes per attachment.
 The daemon pipelines chunks until that window is full. The client acknowledges
 the cumulative byte offset only after xterm consumes the output; acknowledgements
 release window capacity for more chunks. The window counts raw terminal bytes,
-before the transport's base64 encoding. Transient native send-buffer backpressure
-retries the same message in order, with the same 30-second send deadline used
-by the other data channels. Replay readiness and process exit are
-published only after their preceding output has been consumed.
+before the transport's base64 encoding. Local and Mux sends wait for delivery
+capacity or channel closure. A dedicated legacy terminal DataChannel retries
+an explicitly refused native write for up to 30 seconds. Replay readiness and
+process exit are published only after their preceding output has been consumed.
 The client's request-response deadline is 60 seconds, leaving room for that
 send-buffer wait and the remote reply without replaying accepted input.
 Input is chunked and waits for each PTY write; the
@@ -301,9 +301,9 @@ replay ordering, and input limits. Its separate preload delivery acknowledgement
 bounds messages still crossing Electron IPC; it does not replace xterm's consumed
 byte-offset acknowledgement. Incoming local requests enter the same
 `TerminalChannel`, whose pending-input budget is 256 KiB and whose ordered PTY
-operations do not block receipt of output acknowledgements. A blocked or closed
-viewer detaches without terminating the PTY. Reconnection attaches to the same
-terminal ID and transcript; transport selection never creates another shell.
+operations do not block receipt of output acknowledgements. A full delivery
+window pauses output. Closing the viewer detaches it while the PTY continues.
+Reconnection attaches to the same terminal ID and transcript.
 
 ## Inline images
 

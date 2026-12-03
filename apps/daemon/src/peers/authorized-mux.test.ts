@@ -3,7 +3,7 @@ import test, { type TestContext } from "node:test"
 import { setTimeout as delay } from "node:timers/promises"
 import type { NativePeer, PeerEvent } from "@deskfleet/native"
 import { MuxConnection, type MuxStream } from "@deskfleet/client/mux/connection"
-import { MUX_LABELS, type MuxLane, type MuxPurpose } from "@deskfleet/protocol/mux"
+import { MUX_LABELS, MUX_WINDOW_BYTES, type MuxLane, type MuxPurpose } from "@deskfleet/protocol/mux"
 import { AuthorizedPeers } from "./authorized-peers.ts"
 import type { AgentChannelSessions } from "../agent/channel.ts"
 import type { AgentActor } from "@deskfleet/protocol/agent"
@@ -20,8 +20,8 @@ async function until(predicate: () => boolean): Promise<void> {
   assert.equal(predicate(), true)
 }
 
-async function fixture(t: TestContext, permissions = actions) {
-  let now = Date.now(), closed = false, created = 0, backpressured = false
+async function fixture(t: TestContext, permissions = actions, agentResult?: unknown) {
+  let now = Date.now(), closed = false, created = 0
   const grant: PeerAuthorization = {
     peerId: "mux", serverId: "server", teamId: "team", purpose: "mux", transport: "webrtc",
     actor: { kind: "user", userId: "user", deviceId: "login" },
@@ -30,7 +30,6 @@ async function fixture(t: TestContext, permissions = actions) {
   }
   const pending: PeerEvent[] = [], calls: { method: string; actor: AgentActor }[] = []
   const lanes: MuxLane[] = [], signals: unknown[] = [], errors: Error[] = []
-  const blockedSends = new Map<MuxLane, number>()
   const agentListeners = new Set<unknown>(), terminalListeners = new Set<(change: TerminalChange) => void>()
   let waiting: ((event: PeerEvent | null) => void) | undefined
   const push = (event: PeerEvent) => {
@@ -43,10 +42,9 @@ async function fixture(t: TestContext, permissions = actions) {
   })
   const native = {
     answerOffer: async () => sdp,
-    sendData: async (label: string, bytes: Buffer) => {
+    sendData: async (label: string, bytes: Buffer, waitForCapacity: boolean) => {
+      assert.equal(waitForCapacity, true)
       const lane = (Object.keys(MUX_LABELS) as MuxLane[]).find(lane => MUX_LABELS[lane] === label)!
-      if (backpressured) { blockedSends.set(lane, Date.now()); throw new Error("send buffer is full") }
-      blockedSends.delete(lane)
       lanes.push(lane); client.receive(lane, bytes)
     },
     nextEvent: async () => pending.shift() ?? (closed ? null : new Promise<PeerEvent | null>(resolve => { waiting = resolve })),
@@ -54,7 +52,7 @@ async function fixture(t: TestContext, permissions = actions) {
   const agents: AgentChannelSessions = {
     journal: { identity: { originId: "origin", machineId: "1" } },
     onEvent: listener => { agentListeners.add(listener); return () => { agentListeners.delete(listener) } },
-    handle: async (method, _params, actor) => { calls.push({ method, actor }); return [{ deviceId: actor.deviceId }] },
+    handle: async (method, _params, actor) => { calls.push({ method, actor }); return agentResult ?? [{ deviceId: actor.deviceId }] },
   }
   let transcript = Buffer.from("previous output\r\n")
   const summary = { id: "shell", title: "Shell", cwd: "/", cols: 80, rows: 24, status: "running", kind: "acp" }
@@ -100,50 +98,42 @@ async function fixture(t: TestContext, permissions = actions) {
     await stream.send(stream.purpose === "agent" ? Buffer.from(text + "\n") : text)
   }
   return {
-    server, client, open, rpc, grant, calls, lanes, signals, errors, agentListeners, terminalListeners, blockedSends,
+    server, client, open, rpc, grant, calls, lanes, signals, errors, agentListeners, terminalListeners,
     created: () => created, closed: () => closed, expire: () => { now += 60_001 },
-    backpressure: (value: boolean) => { backpressured = value },
     append: (text: string) => { transcript = Buffer.concat([transcript, Buffer.from(text)]); for (const listener of terminalListeners) listener("output") },
   }
 }
 
-test("authorized Mux output recovers past five seconds and retires only a peer that stalls for thirty", { timeout: 5_000 }, async t => {
-  const slow = await fixture(t), healthy = await fixture(t)
-  const agent = slow.open("agent"), sibling = healthy.open("agent")
-  await Promise.all([agent.stream.ready, sibling.stream.ready])
-  await slow.rpc(agent.stream, 1, "initialize", { protocolVersion: 1 })
-  await healthy.rpc(sibling.stream, 1, "initialize", { protocolVersion: 1 })
-  await until(() => agent.messages.some(value => value.id === 1) && sibling.messages.some(value => value.id === 1))
-  t.mock.timers.enable({ apis: ["Date"] })
-  const bothLanesRetried = () => slow.blockedSends.get("agent") === Date.now() && slow.blockedSends.get("control") === Date.now()
-  slow.backpressure(true)
-  await slow.rpc(agent.stream, 2, "_deskfleet/session/list")
-  await until(() => slow.calls.length === 1)
-  await until(bothLanesRetried)
-  t.mock.timers.tick(6_000)
-  await until(bothLanesRetried)
-  assert.equal(slow.closed(), false)
-  slow.backpressure(false)
-  // Replies and credit frames retry independently. Drain both lanes before
-  // starting a new stall with its own thirty-second deadline.
-  await until(() => agent.messages.some(value => value.id === 2) && slow.blockedSends.size === 0)
-  assert.equal(agent.messages.filter(value => value.id === 2).length, 1)
-  assert.equal(slow.calls.length, 1)
-
-  slow.backpressure(true)
-  await slow.rpc(agent.stream, 3, "_deskfleet/session/list")
-  await until(() => slow.calls.length === 2)
-  await until(bothLanesRetried)
-  t.mock.timers.tick(29_999)
-  await until(bothLanesRetried)
-  assert.equal(slow.closed(), false)
-  t.mock.timers.tick(1)
-  await until(() => slow.closed())
-  assert.equal(slow.agentListeners.size, 0)
-  await healthy.rpc(sibling.stream, 2, "_deskfleet/session/list")
+test("Agent replies resume after a paused Mux consumer exhausts its receive window", async t => {
+  const result = "x".repeat(MUX_WINDOW_BYTES * 2)
+  const f = await fixture(t, actions, result)
+  const slow = f.open("agent"), sibling = f.open("agent")
+  await Promise.all([slow.stream.ready, sibling.stream.ready])
+  for (const { stream } of [slow, sibling]) await f.rpc(stream, 1, "initialize", { protocolVersion: 1 })
+  await until(() => slow.messages.length === 1 && sibling.messages.length === 1)
+  let started!: () => void, resume!: () => void
+  const first = new Promise<void>(resolve => { started = resolve })
+  const writable = new Promise<void>(resolve => { resume = resolve })
+  const receive = slow.stream.onData!
+  slow.stream.onData = async data => { started(); await writable; await receive(data) }
+  t.after(() => resume())
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] })
+  await f.rpc(slow.stream, 2, "_deskfleet/session/list")
+  await first
+  await new Promise<void>(resolve => setImmediate(resolve))
+  t.mock.timers.tick(45_000)
+  await new Promise<void>(resolve => setImmediate(resolve))
+  assert.equal(slow.stream.state, "open")
+  assert.equal(slow.messages.length, 1)
+  await f.rpc(sibling.stream, 2, "_deskfleet/session/list")
+  t.mock.timers.reset()
   await until(() => sibling.messages.some(value => value.id === 2))
-  assert.equal(healthy.closed(), false)
-  assert.deepEqual(healthy.errors, [])
+  resume()
+  await until(() => slow.messages.some(value => value.id === 2))
+  assert.deepEqual(slow.messages.filter(value => value.id === 2).map(value => value.result), [result])
+  assert.equal(f.calls.length, 2)
+  assert.equal(f.created(), 1)
+  assert.deepEqual(f.errors, [])
 })
 
 test("one authorized peer isolates Agent RPC IDs and terminal views while sharing four lanes", { timeout: 5_000 }, async t => {

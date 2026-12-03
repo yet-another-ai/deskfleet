@@ -4,11 +4,6 @@ import type { LocalChannelDelivery } from "./local-channels-controller.ts"
 import { RelayConnectionError } from "@deskfleet/client/relay"
 
 export type OpenMuxStream = (request: LocalChannelOpen) => Promise<MuxStream | undefined>
-interface Delivery {
-  resolve(): void
-  timer: ReturnType<typeof setTimeout>
-  bytes: number
-}
 interface Connection {
   id: string
   stream?: MuxStream
@@ -17,7 +12,8 @@ interface Connection {
   messages: number
   sequence: number
   deliveryBytes: number
-  deliveries: Map<number, Delivery>
+  deliveries: Map<number, number>
+  capacity?: PromiseWithResolvers<void>
   sending: Promise<void>
 }
 
@@ -79,12 +75,14 @@ export class WindowMuxChannels {
     const connection = this.#connections.get(id)
     // Delivery can precede resolution of open(); accept its ACK while opening.
     if (!connection || !this.#current(connection)) throw new Error("Mux channel is not open in this window")
-    const delivery = connection.deliveries.get(sequence)
-    if (!delivery) return
+    const bytes = connection.deliveries.get(sequence)
+    if (bytes === undefined) return
     connection.deliveries.delete(sequence)
-    connection.deliveryBytes -= delivery.bytes
-    clearTimeout(delivery.timer)
-    delivery.resolve()
+    connection.deliveryBytes -= bytes
+    if (connection.capacity && this.#hasCapacity(connection)) {
+      connection.capacity.resolve()
+      connection.capacity = undefined
+    }
   }
 
   async close(id: string): Promise<void> {
@@ -107,21 +105,27 @@ export class WindowMuxChannels {
     return connection
   }
 
-  #receive(connection: Connection, data: string | Uint8Array): Promise<void> {
-    if (!this.#current(connection)) return Promise.resolve()
+  #hasCapacity(connection: Connection): boolean {
+    return connection.deliveryBytes + LOCAL_CHANNEL_MESSAGE_BYTES <= LOCAL_CHANNEL_BUFFER_BYTES
+      && connection.deliveries.size < LOCAL_CHANNEL_BUFFER_MESSAGES
+  }
+
+  async #receive(connection: Connection, data: string | Uint8Array): Promise<void> {
+    if (!this.#current(connection)) return
     const bytes = typeof data === "string" ? Buffer.byteLength(data) : data.byteLength
     if (bytes > LOCAL_CHANNEL_MESSAGE_BYTES || connection.deliveryBytes + bytes > LOCAL_CHANNEL_BUFFER_BYTES || connection.deliveries.size >= LOCAL_CHANNEL_BUFFER_MESSAGES) {
       this.#retire(connection, "Mux channel receive buffer is full")
-      return Promise.resolve()
+      return
     }
     const sequence = ++connection.sequence
     connection.deliveryBytes += bytes
-    return new Promise(resolve => {
-      const timer = setTimeout(() => this.#retire(connection, "Mux renderer delivery timed out"), 5_000)
-      connection.deliveries.set(sequence, { resolve, timer, bytes })
-      try { this.#emit({ connectionId: connection.id, kind: "message", sequence, data }) }
-      catch (error) { this.#retire(connection, error instanceof Error ? error.message : String(error)) }
-    })
+    connection.deliveries.set(sequence, bytes)
+    // Mux returns wire credit when this receiver resolves. Keep room for its
+    // next message while already admitted deliveries wait for renderer ACKs.
+    if (!this.#hasCapacity(connection)) connection.capacity ??= Promise.withResolvers<void>()
+    try { this.#emit({ connectionId: connection.id, kind: "message", sequence, data }) }
+    catch (error) { this.#retire(connection, error) }
+    await connection.capacity?.promise
   }
 
   #retire(connection: Connection, reason?: unknown): void {
@@ -133,10 +137,7 @@ export class WindowMuxChannels {
       connection.stream.onData = undefined
       connection.stream.close()
     }
-    for (const delivery of connection.deliveries.values()) {
-      clearTimeout(delivery.timer)
-      delivery.resolve()
-    }
+    connection.capacity?.resolve()
     connection.deliveries.clear()
     connection.deliveryBytes = 0
     const error = reason instanceof Error ? reason.message : reason === undefined ? undefined : String(reason)

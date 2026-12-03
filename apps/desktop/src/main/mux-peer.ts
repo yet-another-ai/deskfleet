@@ -13,20 +13,11 @@ export async function nativeMuxPeer(
     username: server.username, credential: server.credential,
   })) })
   let closed = false
-  const stopping = new AbortController()
   const close = async () => {
     if (closed) return
     closed = true
-    stopping.abort()
     await peer.close()
   }
-  const capacity = () => new Promise<void>((resolve, reject) => {
-    const ready = () => { stopping.signal.removeEventListener("abort", stop); resolve() }
-    const timer = setTimeout(ready, 10)
-    const stop = () => { clearTimeout(timer); reject(new Error("Mux peer closed")) }
-    stopping.signal.addEventListener("abort", stop, { once: true })
-    if (closed) stop()
-  })
   void (async () => {
     try {
       while (!closed) {
@@ -53,16 +44,8 @@ export async function nativeMuxPeer(
   return {
     offer: () => peer.createOffer(), answer: sdp => peer.acceptAnswer(sdp), candidate: value => peer.addIceCandidate(value),
     async send(lane, bytes) {
-      const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength), deadline = Date.now() + 5_000
-      for (;;) {
-        if (closed) throw new Error("Mux peer closed")
-        try { await peer.sendData(MUX_LABELS[lane], data); return }
-        catch (error) {
-          if (!/backpressure|send buffer is full/iu.test(error instanceof Error ? error.message : String(error))) throw error
-          if (Date.now() >= deadline) throw new Error("Mux send buffer stalled", { cause: error })
-        }
-        await capacity()
-      }
+      if (closed) throw new Error("Mux peer closed")
+      await peer.sendData(MUX_LABELS[lane], Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength), true)
     },
     close,
   }

@@ -1,4 +1,3 @@
-import { setTimeout as delay } from "node:timers/promises"
 import type { NativePeer, PeerEvent } from "@deskfleet/native"
 import { MuxConnection, type MuxStream } from "@deskfleet/client/mux/connection"
 import { MUX_LABELS, type MuxLane } from "@deskfleet/protocol/mux"
@@ -23,7 +22,6 @@ export class AuthorizedMux {
   readonly #opened = new Map<MuxLane, ReturnType<typeof opened>>()
   readonly #handlers = new Map<number, MuxHandler>()
   readonly #closing = new Set<Promise<void>>()
-  readonly #stopping = new AbortController()
   #closed = false
 
   constructor(options: {
@@ -66,18 +64,9 @@ export class AuthorizedMux {
 
   async #send(lane: MuxLane, bytes: Uint8Array): Promise<void> {
     await this.#opened.get(lane)!.promise
-    const deadline = Date.now() + 30_000
-    while (!this.#closed) {
-      this.#authorize()
-      try {
-        await this.#peer.sendData(MUX_LABELS[lane], Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength))
-        return
-      } catch (error) {
-        if (!/backpressure|send buffer is full/iu.test(error instanceof Error ? error.message : String(error)) || Date.now() >= deadline) throw error
-        await delay(10, undefined, { signal: this.#stopping.signal })
-      }
-    }
-    throw new Error("Mux peer closed")
+    if (this.#closed) throw new Error("Mux peer closed")
+    this.#authorize()
+    await this.#peer.sendData(MUX_LABELS[lane], Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength), true)
   }
 
   #closeHandler(id: number): void {
@@ -96,7 +85,6 @@ export class AuthorizedMux {
   async close(): Promise<void> {
     if (!this.#closed) {
       this.#closed = true
-      this.#stopping.abort()
       const error = new Error("Mux peer closed")
       for (const ready of this.#opened.values()) ready.reject(error)
       this.#connection.close(error)

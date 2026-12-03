@@ -1104,9 +1104,9 @@ browser's negotiated SCTP limit when lower for WebRTC). Chunks are not JSON
 boundaries.
 Readers reconstruct split JSON and Unicode; writers finish a message before
 starting another. A reconstructed message has a 32 MiB limit, advertised at
-initialization. Viewer queues and outstanding requests are bounded. Native
-backpressure is retried within a bounded send deadline; a stalled viewer detaches
-without blocking the provider or other clients. Reconnection reads SQLite again.
+initialization. Viewer queues and outstanding requests are bounded. Each viewer's
+writer awaits transport capacity independently of the provider and other viewers.
+Reconnection reads SQLite again.
 
 The receive loop dispatches requests concurrently instead of waiting for one
 request to finish before accepting approvals and cancellation. Authentication is
@@ -1119,13 +1119,16 @@ use discovery credentials as Team authorization. Main claims a one-use secret
 from a centrally authorized local grant bound to the selected server, Team,
 Machine, and catalog origin. The host routes the claim to that registration;
 the renderer never receives the secret.
-Each binary frame waits for the preload delivery acknowledgement before the
-next frame, retaining the existing five-second send deadline.
+Local binary frames share a bounded delivery window. The owning renderer's ACKs
+replenish that window as it processes incoming messages.
 
 The Agent channel collects outgoing NDJSON bytes until the next event-loop turn
 and packs queued messages into frames of at most 16 KiB. A frame may contain
 several messages or a fragment of one; decoding preserves their byte order.
-Backpressure retries retain the same frame, and closing cancels pending delivery.
+The writer continues in order when capacity returns. The client starts a
+60-second RPC response deadline after submitting the full request to the
+channel. A late reply expires only that request. A timed-out initialization
+requires a fresh channel for the next handshake.
 
 | Operation | Contract |
 | --- | --- |

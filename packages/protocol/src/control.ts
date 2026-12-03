@@ -155,6 +155,7 @@ export interface ControlMethods extends CatalogMethods, FilesystemMethods, Provi
   centralEnroll: { params: MachineEnrollment; result: CentralStatus }
   localOpen: { params: { peerId: string; token: string; teamId: string; machineId: string }; result: null }
   localSend: { params: { peerId: string; data: string; isString: boolean }; result: null }
+  /** One-way credit release on the claiming control socket. */
   localAck: { params: { peerId: string; sequence: number }; result: null }
   localClose: { params: { peerId: string }; result: null }
   hello: { params: { token: string }; result: LocalDaemonInfo }
@@ -189,3 +190,5 @@ export interface DaemonDiscovery {
 export const MAX_CONTROL_MESSAGE_BYTES = 256 * 1024
 /** DataChannel messages are chunked before crossing the discovery IPC socket. */
 export const MAX_LOCAL_MESSAGE_BYTES = 64 * 1024
+export const LOCAL_CHANNEL_BUFFER_BYTES = 1024 * 1024
+export const LOCAL_CHANNEL_BUFFER_MESSAGES = 1024
