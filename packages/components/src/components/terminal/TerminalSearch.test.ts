@@ -42,20 +42,24 @@ function render(selection = "") {
     global: { plugins: [createI18n({
       legacy: false,
       locale: "en",
-      messages: { en: { terminal: {
-        searchLabel: "Find in terminal",
-        searchPlaceholder: "Find in terminal",
-        searchCaseSensitive: "Match case",
-        searchWholeWord: "Match whole word",
-        searchRegex: "Use regular expression",
-        searchPrevious: "Previous match",
-        searchNext: "Next match",
-        searchClose: "Close search",
-        searchNoResults: "No results",
-        searchInvalidRegex: "Invalid regular expression",
-        searchResults: "{index} of {count}",
-        searchManyResults: "{count}+ matches",
-      } } },
+      messages: { en: {
+        terminal: {
+          searchLabel: "Find in terminal",
+          searchPlaceholder: "Find in terminal",
+        },
+        common: { search: {
+          caseSensitive: "Match case",
+          wholeWord: "Match whole word",
+          regex: "Use regular expression",
+          previous: "Previous match",
+          next: "Next match",
+          close: "Close search",
+          noResults: "No results",
+          invalidRegex: "Invalid regular expression",
+          results: "{index} of {count}",
+          manyResults: "{count}+ matches",
+        } },
+      } },
     })] },
   })
   return { view: wrapper, terminal }

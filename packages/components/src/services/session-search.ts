@@ -1,0 +1,201 @@
+import type { AgentInput } from "@deskfleet/protocol/agent"
+import { readableValue, type ConversationStep, type TranscriptEntry } from "./agent-conversation.ts"
+import { isRemoteMcpTool } from "./remote-mcp-tool.ts"
+
+export interface SessionSearchOptions { caseSensitive: boolean; wholeWord: boolean; regex: boolean }
+export interface SessionSearchMatch { index: number; rowId: string; entryId: string; occurrenceInEntry: number; disclosureKey?: string; text: string }
+export interface SessionSearchResult { matches: SessionSearchMatch[]; invalidRegex: boolean; capped: boolean }
+export type CompiledSessionSearch = { regex: RegExp; invalid: false } | { regex: null; invalid: true } | null
+
+export const MAX_SESSION_SEARCH_MATCHES = 10_000
+export const SESSION_SEARCH_HIGHLIGHT_ALL = "session-search-results"
+export const SESSION_SEARCH_HIGHLIGHT_ACTIVE = "session-search-active"
+
+const REGEX_META = /[.*+?^${}()|[\]\\]/g
+const WORD_CHAR = /[\p{L}\p{N}_]/u
+const hasCustomHighlights = () => typeof CSS !== "undefined" && "highlights" in CSS && typeof Highlight !== "undefined"
+
+export function isWholeWordMatch(text: string, start: number, end: number): boolean {
+  if (start >= end) return false
+  const first = [...text.slice(start, start + 2)][0] ?? ""
+  const last = [...text.slice(Math.max(0, end - 2), end)].at(-1) ?? ""
+  const before = [...text.slice(Math.max(0, start - 2), start)].at(-1) ?? ""
+  const after = [...text.slice(end, end + 2)][0] ?? ""
+  return !(WORD_CHAR.test(first) && WORD_CHAR.test(before)) && !(WORD_CHAR.test(last) && WORD_CHAR.test(after))
+}
+
+export function compileSessionSearch(query: string, options: SessionSearchOptions): CompiledSessionSearch {
+  if (!query) return null
+  try { return { regex: new RegExp(options.regex ? query : query.replace(REGEX_META, "\\$&"), options.caseSensitive ? "g" : "gi"), invalid: false } }
+  catch { return { regex: null, invalid: true } }
+}
+
+function* iterateMatches(text: string, regex: RegExp, wholeWord: boolean): Generator<{ start: number; end: number; text: string }> {
+  const matcher = new RegExp(regex.source, regex.flags)
+  for (let hit = matcher.exec(text); hit !== null; hit = matcher.exec(text)) {
+    if (!hit[0]) { matcher.lastIndex += 1; continue }
+    const start = hit.index, end = start + hit[0].length
+    if (!wholeWord || isWholeWordMatch(text, start, end)) yield { start, end, text: hit[0] }
+  }
+}
+
+function visitEntryChunks(entry: TranscriptEntry, visit: (entryId: string, text: string, disclosureKey?: string) => void): void {
+  const push = (entryId: string, text?: string | null, disclosureKey?: string) => { if (text) visit(entryId, text, disclosureKey) }
+  const pushBlocks = (blocks: AgentInput["content"] | null | undefined, entryId: string, base?: string, parentKey?: string) => {
+    blocks?.forEach((block, i) => {
+      if (block.type === "text") push(entryId, block.text, parentKey)
+      else if (block.type === "resource" && "text" in block.resource) push(entryId, block.resource.text, parentKey ?? (base ? `pasted:${base}:${i}` : undefined))
+      else if (block.type === "resource_link") push(entryId, [block.name, block.uri].filter(Boolean).join(" "), parentKey)
+    })
+  }
+  const pushStep = (step: ConversationStep) => {
+    switch (step.kind) {
+      case "message": pushBlocks(step.content, step.id, step.id); return
+      case "tool": {
+        const key = isRemoteMcpTool(step.tool) ? `remote:${step.id}` : undefined
+        push(step.id, step.tool.title)
+        if (step.tool.locations?.length) push(step.id, step.tool.locations.map(l => l.line ? `${l.path}:${l.line}` : l.path).join("\n"), key)
+        if (step.tool.rawInput != null) push(step.id, readableValue(step.tool.rawInput), key)
+        if (step.tool.content?.length) {
+          step.tool.content.forEach((b, i) => {
+            if (b.type === "content") pushBlocks([b.content], step.id, `${step.id}:${i}`, key)
+            else if (b.type === "diff") push(step.id, [b.path, b.oldText, b.newText].filter(Boolean).join("\n"), key)
+            else if (b.type === "terminal") push(step.id, step.tool.terminals?.[b.terminalId]?.output, key)
+            else push(step.id, readableValue(b), key)
+          })
+        } else if (step.tool.rawOutput != null) push(step.id, readableValue(step.tool.rawOutput), key)
+        return
+      }
+      case "plan": for (const item of step.entries) push(step.id, item.content); return
+      case "structured_plan":
+        if (step.plan.type === "items") for (const item of step.plan.entries) push(step.id, item.content)
+        else if (step.plan.type === "markdown") push(step.id, step.plan.content)
+        return
+      case "compaction": pushBlocks(step.compaction.summary, step.id, step.id); push(step.id, step.compaction.error); return
+      case "session_message": pushBlocks(step.message.content, step.id, step.id); return
+      case "subagent": {
+        push(step.id, step.session.title); push(step.id, step.session.description)
+        const err = step.session.state && "error" in step.session.state ? step.session.state.error : undefined
+        if (err && typeof err === "object" && "message" in err && typeof err.message === "string") push(step.id, err.message)
+        for (const child of step.steps) pushStep(child)
+        return
+      }
+      case "elicitation": push(step.id, step.elicitation.request.message); return
+    }
+  }
+  if (entry.kind === "input") { pushBlocks(entry.input.content, entry.id, entry.id); return }
+  for (const step of entry.steps) pushStep(step)
+  if (entry.last && entry.turn?.error) push(entry.steps.at(-1)?.id ?? entry.id, entry.turn.error)
+}
+
+export function searchTranscript(
+  entries: readonly TranscriptEntry[],
+  query: string,
+  options: SessionSearchOptions,
+  precompiled?: CompiledSessionSearch,
+): SessionSearchResult {
+  const compiled = precompiled !== undefined ? precompiled : compileSessionSearch(query, options)
+  if (!compiled) return { matches: [], invalidRegex: false, capped: false }
+  if (compiled.invalid) return { matches: [], invalidRegex: true, capped: false }
+
+  const matches: SessionSearchMatch[] = []
+  const counts = new Map<string, number>()
+  let capped = false
+
+  for (const entry of entries) {
+    if (capped) break
+    visitEntryChunks(entry, (entryId, text, disclosureKey) => {
+      if (capped) return
+      for (const hit of iterateMatches(text, compiled.regex, options.wholeWord)) {
+        if (matches.length >= MAX_SESSION_SEARCH_MATCHES) { capped = true; return }
+        const occurrence = counts.get(entryId) ?? 0
+        counts.set(entryId, occurrence + 1)
+        matches.push({ index: matches.length, rowId: entry.id, entryId, occurrenceInEntry: occurrence, disclosureKey, text: hit.text })
+      }
+    })
+  }
+  return { matches, invalidRegex: false, capped }
+}
+
+export function clearSessionSearchHighlights(container?: HTMLElement | null): void {
+  for (const el of container?.querySelectorAll<HTMLElement>("[data-search-located]") ?? []) delete el.dataset.searchLocated
+  if (!hasCustomHighlights()) return
+  CSS.highlights.delete(SESSION_SEARCH_HIGHLIGHT_ALL)
+  CSS.highlights.delete(SESSION_SEARCH_HIGHLIGHT_ACTIVE)
+}
+
+function collectEntryRanges(el: HTMLElement, regex: RegExp, wholeWord: boolean): Range[] {
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+  const segments: { node: Text; start: number; end: number }[] = []
+  let buffer = ""
+  for (let current = walker.nextNode(); current; current = walker.nextNode()) {
+    const node = current as Text, parent = node.parentElement
+    if (!node.data.length || !parent || parent.closest("[data-message-actions], [aria-hidden='true'], script, style")) continue
+    const owner = parent.closest<HTMLElement>("[data-conversation-entry]")
+    if (owner && owner !== el) continue
+    segments.push({ node, start: buffer.length, end: (buffer += node.data).length })
+  }
+  if (!segments.length) return []
+
+  const locate = (offset: number, preferEnd: boolean) => {
+    const seg = segments.find(s => preferEnd ? offset <= s.end : offset < s.end) ?? segments.at(-1)!
+    return { node: seg.node, offset: Math.max(0, Math.min(offset - seg.start, seg.node.data.length)) }
+  }
+  const ranges: Range[] = []
+  for (const hit of iterateMatches(buffer, regex, wholeWord)) {
+    const start = locate(hit.start, false), end = locate(hit.end, true)
+    try {
+      const range = new Range()
+      range.setStart(start.node, start.offset)
+      range.setEnd(end.node, end.offset)
+      ranges.push(range)
+    } catch { /* DOM changed mid-walk */ }
+  }
+  return ranges
+}
+
+/** Applies CSS Custom Highlight API ranges (or fallback `[data-search-located]` outline) and optionally scrolls into view. */
+export function applySessionSearchHighlights(
+  container: HTMLElement,
+  regex: RegExp,
+  wholeWord: boolean,
+  activeMatch?: SessionSearchMatch,
+  scrollViewport?: HTMLElement,
+): void {
+  clearSessionSearchHighlights(container)
+  const allRanges: Range[] = []
+  let activeRange: Range | undefined
+  let activeElement: HTMLElement | undefined
+
+  const collect = (el: HTMLElement, isActive: boolean) => {
+    const ranges = collectEntryRanges(el, regex, wholeWord)
+    allRanges.push(...ranges)
+    if (isActive) {
+      activeElement = el
+      if (ranges.length && activeMatch) activeRange = ranges[Math.min(activeMatch.occurrenceInEntry, ranges.length - 1)]
+    }
+  }
+  for (const el of container.querySelectorAll<HTMLElement>("[data-conversation-entry]")) {
+    collect(el, !!activeMatch && el.dataset.conversationEntry === activeMatch.entryId)
+  }
+  if (activeMatch && !activeElement) {
+    const fallback = container.querySelector<HTMLElement>(`[data-conversation-row="${CSS.escape(activeMatch.rowId)}"]`)
+    if (fallback) collect(fallback, true)
+  }
+
+  const custom = hasCustomHighlights()
+  if (custom) {
+    if (allRanges.length) { const h = new Highlight(...allRanges); h.priority = 0; CSS.highlights.set(SESSION_SEARCH_HIGHLIGHT_ALL, h) }
+    if (activeRange) { const h = new Highlight(activeRange); h.priority = 1; CSS.highlights.set(SESSION_SEARCH_HIGHLIGHT_ACTIVE, h) }
+  }
+  if (activeElement && (!custom || !activeRange)) activeElement.dataset.searchLocated = "true"
+  if (!scrollViewport) return
+
+  const rect = activeRange?.getBoundingClientRect()
+  if (rect && (rect.height > 0 || rect.width > 0)) {
+    const top = rect.top - scrollViewport.getBoundingClientRect().top + scrollViewport.scrollTop
+    scrollViewport.scrollTo({ top: Math.max(0, top - scrollViewport.clientHeight / 2 + rect.height / 2), behavior: "instant" })
+  } else {
+    activeElement?.scrollIntoView({ block: "center", behavior: "instant" })
+  }
+}

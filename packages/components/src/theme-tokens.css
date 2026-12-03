@@ -38,6 +38,10 @@
   --ui-color-desktop: #15171d;
   --ui-color-scrim: rgb(17 20 30 / 32%);
   --ui-color-selection: color-mix(in srgb, var(--ui-color-accent) 24%, transparent);
+  --ui-search-match-bg: #fde68a;
+  --ui-search-match-text: #1b1f2b;
+  --ui-search-active-bg: #4a5bd4;
+  --ui-search-active-text: #ffffff;
   /* Second hue for decorative gradients only; never carries meaning. */
   --ui-color-accent-alt: #a24bd1;
   --ui-aurora-a: color-mix(in srgb, var(--ui-color-accent) 14%, transparent);
@@ -102,6 +106,10 @@
   --ui-color-danger: #f47c71;
   --ui-color-scrim: rgb(4 5 8 / 58%);
   --ui-color-selection: color-mix(in srgb, var(--ui-color-accent) 24%, transparent);
+  --ui-search-match-bg: #725c35;
+  --ui-search-match-text: #ffffff;
+  --ui-search-active-bg: #8e9bff;
+  --ui-search-active-text: #12141a;
   --ui-color-accent-alt: #c48cff;
   --ui-aurora-a: color-mix(in srgb, var(--ui-color-accent) 20%, transparent);
   --ui-aurora-b: color-mix(in srgb, var(--ui-color-accent-alt) 14%, transparent);

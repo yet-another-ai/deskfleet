@@ -985,7 +985,19 @@
     "copyLabel": "复制{label}",
     "restartDeskFleet": "完全重启 DeskFleet",
     "showPassword": "显示密码",
-    "hidePassword": "隐藏密码"
+    "hidePassword": "隐藏密码",
+    "search": {
+      "caseSensitive": "区分大小写",
+      "wholeWord": "全字匹配",
+      "regex": "使用正则表达式",
+      "previous": "上一个匹配",
+      "next": "下一个匹配",
+      "close": "关闭搜索",
+      "noResults": "无匹配结果",
+      "invalidRegex": "正则表达式无效",
+      "results": "第 {index} 项，共 {count} 项",
+      "manyResults": "{count}+ 项匹配"
+    }
   },
   "toolbar": {
     "showSidebar": "显示侧边栏",
@@ -1480,16 +1492,6 @@
     "searchLabel": "搜索终端",
     "searchShortcut": "搜索终端（Ctrl/Cmd+F）",
     "searchPlaceholder": "在终端中查找…",
-    "searchCaseSensitive": "区分大小写",
-    "searchWholeWord": "全字匹配",
-    "searchRegex": "使用正则表达式",
-    "searchPrevious": "上一个匹配",
-    "searchNext": "下一个匹配",
-    "searchClose": "关闭搜索",
-    "searchNoResults": "无匹配结果",
-    "searchInvalidRegex": "正则表达式无效",
-    "searchResults": "第 {index} 项，共 {count} 项",
-    "searchManyResults": "{count}+ 项匹配",
     "copySelection": "复制选中内容",
     "copyFailed": "复制失败，请重试。",
     "clipboardRequest": "程序请求复制：",
@@ -2075,7 +2077,9 @@
     "forkScope": "这条回复属于其他项目、机器或团队。",
     "forkStale": "这个 Worker 已有新一轮对话，请在最新回复下创建分支。",
     "forkUnsupported": "这个 Worker 的执行 Agent 不支持分支会话。",
-    "forkUnavailable": "请在 Worker 就绪、当前任务及待处理的问题、审批和分支操作结束后创建分支。"
+    "forkUnavailable": "请在 Worker 就绪、当前任务及待处理的问题、审批和分支操作结束后创建分支。",
+    "searchLabel": "在会话中搜索",
+    "searchPlaceholder": "在会话中查找…"
   },
   "providers": {
     "workspaceImport": {

@@ -985,7 +985,19 @@
     "copyLabel": "Copy {label}",
     "restartDeskFleet": "Restart DeskFleet",
     "showPassword": "Show password",
-    "hidePassword": "Hide password"
+    "hidePassword": "Hide password",
+    "search": {
+      "caseSensitive": "Match case",
+      "wholeWord": "Match whole word",
+      "regex": "Use regular expression",
+      "previous": "Previous match",
+      "next": "Next match",
+      "close": "Close search",
+      "noResults": "No matches",
+      "invalidRegex": "Invalid regular expression",
+      "results": "{index} of {count}",
+      "manyResults": "{count}+ matches"
+    }
   },
   "toolbar": {
     "showSidebar": "Show sidebar",
@@ -1480,16 +1492,6 @@
     "searchLabel": "Search terminal",
     "searchShortcut": "Search terminal (Ctrl/Cmd+F)",
     "searchPlaceholder": "Find in terminal…",
-    "searchCaseSensitive": "Match case",
-    "searchWholeWord": "Match whole word",
-    "searchRegex": "Use regular expression",
-    "searchPrevious": "Previous match",
-    "searchNext": "Next match",
-    "searchClose": "Close search",
-    "searchNoResults": "No matches",
-    "searchInvalidRegex": "Invalid regular expression",
-    "searchResults": "{index} of {count}",
-    "searchManyResults": "{count}+ matches",
     "copySelection": "Copy selection",
     "copyFailed": "Could not copy. Try again.",
     "clipboardRequest": "Program requests copying:",
@@ -2075,7 +2077,9 @@
     "forkScope": "That reply belongs to a different project, machine, or team.",
     "forkStale": "This Worker has a newer turn. Open its latest reply to fork.",
     "forkUnsupported": "This Worker’s provider does not support session forks.",
-    "forkUnavailable": "Wait until this Worker is ready and any turn, question, approval, or previous fork has finished."
+    "forkUnavailable": "Wait until this Worker is ready and any turn, question, approval, or previous fork has finished.",
+    "searchLabel": "Search session",
+    "searchPlaceholder": "Find in session…"
   },
   "providers": {
     "workspaceImport": {

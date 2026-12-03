@@ -1,15 +1,14 @@
 <script setup lang="ts">
-import { ArrowDown, ArrowUp, CaseSensitive, Regex, WholeWord, X } from "@lucide/vue"
-import { useDebounceFn, useFocus } from "@vueuse/core"
+import { useDebounceFn } from "@vueuse/core"
 import { SearchAddon, type ISearchOptions, type ISearchResultChangeEvent } from "@xterm/addon-search"
 import type { IDisposable, Terminal } from "@xterm/xterm"
-import { computed, nextTick, onBeforeUnmount, ref, useTemplateRef, watch } from "vue"
+import { computed, onBeforeUnmount, ref, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
+import UiSearchBar from "../common/UiSearchBar.vue"
 
 const props = defineProps<{ terminal: Terminal }>()
 const { t } = useI18n()
-const input = useTemplateRef<HTMLInputElement>("input")
-const { focused } = useFocus(input, { preventScroll: true })
+const bar = useTemplateRef<InstanceType<typeof UiSearchBar>>("bar")
 const isOpen = ref(false)
 const query = ref("")
 const caseSensitive = ref(false)
@@ -23,13 +22,6 @@ const invalidRegex = computed(() => {
   if (!regex.value || !query.value) return false
   try { new RegExp(query.value); return false }
   catch { return true }
-})
-const resultLabel = computed(() => {
-  if (invalidRegex.value) return t("terminal.searchInvalidRegex")
-  if (!query.value) return ""
-  if (!results.value.resultCount) return t("terminal.searchNoResults")
-  if (results.value.resultIndex < 0) return t("terminal.searchManyResults", { count: results.value.resultCount })
-  return t("terminal.searchResults", { index: results.value.resultIndex + 1, count: results.value.resultCount })
 })
 
 function clear(): void {
@@ -83,9 +75,7 @@ async function open(): Promise<void> {
   const selection = props.terminal.getSelection()
   if (selection && !/[\r\n]/.test(selection)) query.value = selection
   isOpen.value = true
-  await nextTick()
-  focused.value = true
-  input.value?.select()
+  await bar.value?.focusInput()
   find(false, true)
 }
 
@@ -103,21 +93,6 @@ function reset(): void {
   clear()
 }
 
-function keydown(event: KeyboardEvent): void {
-  if (event.isComposing) return
-  if (event.key === "Escape") {
-    event.preventDefault()
-    close()
-  } else if ((event.key === "Enter" && event.target === input.value) || event.key === "F3") {
-    event.preventDefault()
-    find(event.shiftKey)
-  } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
-    event.preventDefault()
-    focused.value = true
-    input.value?.select()
-  }
-}
-
 onBeforeUnmount(() => {
   delayedFind.cancel()
   subscription?.dispose()
@@ -128,36 +103,10 @@ defineExpose({ open, close, reset, isOpen })
 </script>
 
 <template>
-  <section
-    v-if="isOpen"
-    role="search"
-    :aria-label="t('terminal.searchLabel')"
-    class="w-88 max-w-full rounded-lg border border-ui-border bg-ui-surface p-2 text-xs text-ui-text shadow-ui-popover"
-    @keydown.stop="keydown"
-  >
-    <div class="flex min-w-0 items-center gap-1">
-      <input
-        ref="input"
-        v-model="query"
-        type="text"
-        :aria-label="t('terminal.searchLabel')"
-        :placeholder="t('terminal.searchPlaceholder')"
-        :aria-invalid="invalidRegex || undefined"
-        class="ui-input flex-1 py-1 text-xs"
-        :class="invalidRegex && 'border-ui-danger'"
-        autocomplete="off"
-        spellcheck="false"
-        @blur="addon?.clearActiveDecoration()"
-      >
-      <button type="button" :aria-label="t('terminal.searchClose')" :title="`${t('terminal.searchClose')} (Esc)`" class="ui-button-ghost h-7 w-7 shrink-0 p-0" @click="close"><X :size="14" aria-hidden="true" /></button>
-    </div>
-    <div class="mt-1 flex flex-wrap items-center gap-0.5">
-      <button type="button" :aria-label="t('terminal.searchCaseSensitive')" :title="t('terminal.searchCaseSensitive')" :aria-pressed="caseSensitive" class="ui-button-ghost h-7 w-7 p-0" :class="caseSensitive && 'ui-nav-active'" @click="caseSensitive = !caseSensitive"><CaseSensitive :size="15" aria-hidden="true" /></button>
-      <button type="button" :aria-label="t('terminal.searchWholeWord')" :title="t('terminal.searchWholeWord')" :aria-pressed="wholeWord" class="ui-button-ghost h-7 w-7 p-0" :class="wholeWord && 'ui-nav-active'" @click="wholeWord = !wholeWord"><WholeWord :size="15" aria-hidden="true" /></button>
-      <button type="button" :aria-label="t('terminal.searchRegex')" :title="t('terminal.searchRegex')" :aria-pressed="regex" class="ui-button-ghost h-7 w-7 p-0" :class="regex && 'ui-nav-active'" @click="regex = !regex"><Regex :size="15" aria-hidden="true" /></button>
-      <span role="status" aria-live="polite" class="min-w-0 flex-1 px-1 text-ui-text-muted" :class="invalidRegex && 'text-ui-danger'">{{ resultLabel }}</span>
-      <button type="button" :aria-label="t('terminal.searchPrevious')" :title="`${t('terminal.searchPrevious')} (Shift+Enter)`" :disabled="!query || invalidRegex" class="ui-button-ghost h-7 w-7 p-0" @click="find(true)"><ArrowUp :size="14" aria-hidden="true" /></button>
-      <button type="button" :aria-label="t('terminal.searchNext')" :title="`${t('terminal.searchNext')} (Enter)`" :disabled="!query || invalidRegex" class="ui-button-ghost h-7 w-7 p-0" @click="find()"><ArrowDown :size="14" aria-hidden="true" /></button>
-    </div>
-  </section>
+  <UiSearchBar
+    ref="bar" v-model:query="query" v-model:case-sensitive="caseSensitive" v-model:whole-word="wholeWord" v-model:regex="regex"
+    :open="isOpen" :label="t('terminal.searchLabel')" :placeholder="t('terminal.searchPlaceholder')"
+    :match-count="results.resultCount" :active-index="results.resultIndex" :invalid-regex="invalidRegex" allow-empty-navigation
+    @next="find()" @previous="find(true)" @close="close" @blur="addon?.clearActiveDecoration()"
+  />
 </template>

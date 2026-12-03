@@ -9,6 +9,7 @@ import { groupTranscript, liveTurnStates, type ConversationEntry, type Conversat
 import { useConversationProjection } from "../../composables/useConversationProjection.ts"
 import { useConversationViewport } from "../../composables/useConversationViewport.ts"
 import { useTranscriptLocate } from "../../composables/useTranscriptLocate.ts"
+import { sessionSearchKey } from "../../composables/useSessionSearch.ts"
 import { conversationReadingKey, createConversationReading } from "../../stores/conversation-reading.ts"
 import ConversationRowContent from "./ConversationRowContent.vue"
 import AgentResponse from "./AgentResponse.vue"
@@ -82,7 +83,10 @@ const startupStatus = computed(() => {
   return undefined
 })
 const located = useTranscriptLocate(displayedTranscript, sessionId, () => props.locateEntry)
-const { observe, printing } = useConversationViewport(() => props.locateEntry)
+const sessionSearch = inject(sessionSearchKey, undefined)
+const activeSearchMatch = computed(() => sessionSearch?.activeMatch.value)
+if (sessionSearch) onBeforeUnmount(sessionSearch.registerTranscript(displayedTranscript))
+const { observe, printing } = useConversationViewport(() => activeSearchMatch.value?.entryId ?? props.locateEntry)
 const reading = inject(conversationReadingKey, undefined)
 const fallbackReading = ref(createConversationReading())
 watch(sessionId, () => { fallbackReading.value = createConversationReading() })
@@ -102,11 +106,12 @@ defineExpose({ items })
   <ol :key="sessionId" class="flex flex-col gap-6 text-[15px] leading-[1.65]" :aria-label="t('agent.conversation')">
     <li v-for="entry in displayedTranscript" :key="entryKey(entry)" ref="items" class="scroll-mt-6"
       :class="{ 'ui-conversation-input': entry.kind === 'input' }"
+      :data-conversation-row="entry.id"
       :data-conversation-entry="entry.kind === 'input' ? entry.id : undefined">
       <ConversationRowContent :observe="canObserve ? observe : undefined" :eager="eager" :heights="readingState.rowHeights" :row-id="entryKey(entry)" :estimate="entry.kind === 'input' ? 80 : 384"
-        :pinned="printing || entry === displayedTranscript.at(-1) || (entry.kind === 'response' && entry.live) || located?.rowId === entry.id">
+        :pinned="printing || entry === displayedTranscript.at(-1) || (entry.kind === 'response' && entry.live) || located?.rowId === entry.id || activeSearchMatch?.rowId === entry.id">
         <AgentUserMessage v-if="entry.kind === 'input'" :input="entry.input" :entry-id="entry.id" :disclosure-id="entryKey(entry)" :animate-send="entry.id === lastInputId" :unattributed-label="unattributedUserLabel" />
-        <AgentResponse v-else :response="entry" :disabled="disabled" :can-fork="canFork && entry === displayedTranscript.at(-1)" :fork-disabled="forkDisabled" :locate-entry="located?.rowId === entry.id ? located.entryId : undefined" @fork="emit('fork')" />
+        <AgentResponse v-else :response="entry" :disabled="disabled" :can-fork="canFork && entry === displayedTranscript.at(-1)" :fork-disabled="forkDisabled" :locate-entry="activeSearchMatch?.rowId === entry.id ? activeSearchMatch.entryId : (located?.rowId === entry.id ? located.entryId : undefined)" @fork="emit('fork')" />
       </ConversationRowContent>
     </li>
     <li v-if="startupStatus" key="agent-startup-status" data-agent-startup-status class="scroll-mt-6">
