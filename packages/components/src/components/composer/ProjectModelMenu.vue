@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import { Check, ChevronDown, ChevronRight } from "@lucide/vue"
-import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuRoot, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "reka-ui"
+import { ChevronDown } from "@lucide/vue"
 import { computed, nextTick, onScopeDispose, ref, shallowRef, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { useRouter } from "vue-router"
@@ -15,8 +14,8 @@ import ProjectProviderUsageMenu from "./ProjectProviderUsageMenu.vue"
 import BottomSheet from "../common/BottomSheet.vue"
 import ConfirmDialog from "../common/ConfirmDialog.vue"
 import ProviderIcon from "../common/ProviderIcon.vue"
-import SpringSurface from "../common/SpringSurface.ts"
-import UiScrollArea from "../common/UiScrollArea.vue"
+import UiDropdownMenu from "../common/UiDropdownMenu.vue"
+import { UiMenuItem, UiMenuRadioGroup, UiMenuRadioItem, UiMenuSeparator, UiMenuSub } from "../common/ui-menu.ts"
 
 type Role = "coordinator" | "executor"
 type Field = "provider" | "model" | "effort" | "mode" | "approval"
@@ -55,7 +54,7 @@ const usageTargets = computed(() => resolveSuperAgentUsageTargets({
 }))
 const unselected = computed(() => t("superAgent.noSelection"))
 const active = ref<string>()
-const menu = useTemplateRef<{ $el: HTMLElement }>("menu")
+const menu = useTemplateRef<InstanceType<typeof UiDropdownMenu>>("menu")
 const configuration = shallowRef<AgentConfiguration>()
 const loading = ref(false)
 const error = ref("")
@@ -223,8 +222,8 @@ async function choose(role: Role, row: Row, value: string) {
   }
   active.value = undefined
   await nextTick()
-  const element = menu.value?.$el
-  if (open.value && element instanceof HTMLElement) element.querySelector<HTMLButtonElement>('[data-project-model-row="' + id + '"]')?.focus()
+  const element = menu.value?.contentElement
+  if (open.value && element) element.querySelector<HTMLButtonElement>('[data-project-model-row="' + id + '"]')?.focus()
 }
 async function enableAutoApprove() {
   if (!confirmAutoApprove.value || disposed) return
@@ -240,57 +239,42 @@ function selectOnTouch(role: Role, row: Row, event: Event) {
 </script>
 
 <template>
-  <DropdownMenuRoot :open="!touch && open" :modal="false" @update:open="open = $event">
-    <component :is="touch ? 'button' : DropdownMenuTrigger" type="button" data-project-model-trigger v-bind="touch ? { 'aria-haspopup': 'dialog', 'aria-expanded': open, onClick: () => open = true } : {}" :aria-label="t('superAgent.projectModels')" :title="t('superAgent.projectModels')" class="ui-text-button min-w-0 max-w-full cursor-pointer leading-5 hover:bg-ui-hover hover:text-ui-text">
-      <ProviderIcon :template="icon?.template ?? coordinator?.id" :icon="icon?.icon" :size="15" />
-      <span class="truncate">{{ t('superAgent.roleSummary', { coordinator: coordinator?.name ?? unselected, executor: executor?.name ?? unselected }) }}</span>
-      <ChevronDown :size="13" class="shrink-0" aria-hidden="true" />
-    </component>
-    <DropdownMenuPortal v-if="!touch">
-      <DropdownMenuContent ref="menu" :as="SpringSurface" data-project-model-menu :aria-label="t('superAgent.projectModels')" class="ui-menu z-50 flex max-h-[var(--reka-popper-available-height)] w-72 flex-col overflow-hidden p-0" side="top" align="start" :side-offset="8" :collision-padding="8" loop>
-        <UiScrollArea :focusable="false" fade-size="sm" class="min-h-0 flex-auto" content-class="p-1">
-          <template v-for="group in groups" :key="group.role">
-            <DropdownMenuSeparator v-if="group.role === 'executor'" class="-mx-1 my-1 h-px bg-ui-border" />
-            <DropdownMenuSub v-for="row in group.rows" :key="row.field" :open="active === group.role + '-' + row.field" @update:open="toggle(group.role + '-' + row.field, $event)">
-              <DropdownMenuSubTrigger as="button" type="button" :data-project-model-row="group.role + '-' + row.field" :disabled="busy || row.disabled" :title="t(group.role === 'coordinator' ? 'superAgent.coordinatorScope' : 'superAgent.workerScope')" class="ui-menu-item gap-3 focus:outline-none" :class="active === group.role + '-' + row.field && 'bg-ui-hover'">
-                <span class="shrink-0">{{ row.label }}</span>
-                <span class="ml-auto truncate text-ui-text-muted">{{ label(row) }}</span>
-                <ChevronRight :size="14" class="shrink-0 text-ui-text-faint" aria-hidden="true" />
-              </DropdownMenuSubTrigger>
-              <DropdownMenuPortal>
-                <DropdownMenuSubContent :as="SpringSurface" :aria-label="row.label" :side-offset="4" :collision-padding="8" class="ui-menu z-50 flex max-h-[min(20rem,var(--reka-popper-available-height))] min-w-44 max-w-[min(20rem,calc(100vw-16px))] flex-col overflow-hidden p-0" loop>
-                  <UiScrollArea :focusable="false" fade-size="sm" class="min-h-0 flex-auto" content-class="p-1">
-                    <DropdownMenuItem v-if="row.field === 'model' && isAntigravity(group.role)" as="button" type="button" class="ui-menu-item" :data-project-periodic-table="group.role" :disabled="busy || row.disabled" @select="showTable(group.role)">{{ t("composer.geminiPeriodicTable.trigger") }}</DropdownMenuItem>
-                    <DropdownMenuRadioGroup :model-value="row.value ?? ''">
-                      <DropdownMenuRadioItem v-for="choice in row.choices" :key="choice.id" as="button" type="button" :value="choice.id" :data-project-model-choice="choice.id || 'default'" :disabled="busy || !!choice.disabledReason" class="ui-menu-item focus:outline-none" @select.prevent="choose(group.role, row, choice.id)">
-                        <span class="min-w-0 flex-1 truncate text-left">{{ choice.name }}</span>
-                        <span v-if="choice.disabledReason" class="shrink-0 text-xs text-ui-text-muted">{{ choice.disabledReason }}</span>
-                        <Check v-if="(row.value ?? '') === choice.id" :size="15" class="shrink-0" aria-hidden="true" />
-                      </DropdownMenuRadioItem>
-                    </DropdownMenuRadioGroup>
-                    <p v-if="group.role === 'coordinator' && row.field === 'provider' && row.choices.some(choice => choice.disabledReason)" class="m-0 px-2.5 py-1.5 text-xs text-ui-text-muted">{{ t('superAgent.updateHostForProviders') }}</p>
-                    <DropdownMenuItem v-if="row.field === 'provider' && !row.choices.some(choice => !choice.disabledReason)" as="button" type="button" class="ui-menu-item" @select="router.push({ name: 'settings-agents' })">{{ t('providers.manage') }}</DropdownMenuItem>
-                    <template v-if="group.role === 'executor' && row.field !== 'provider' && row.field !== 'approval'">
-                      <p v-if="loading" role="status" class="m-0 px-2.5 py-1.5 text-xs text-ui-text-muted">{{ t('composer.loadingConfiguration') }}</p>
-                      <p v-if="error" role="alert" class="m-0 break-words px-2.5 py-1.5 text-xs text-ui-danger">{{ error }}</p>
-                      <DropdownMenuItem v-if="error" as="button" type="button" class="ui-menu-item" @select.prevent="epoch++">{{ t('composer.reloadConfiguration') }}</DropdownMenuItem>
-                    </template>
-                  </UiScrollArea>
-                </DropdownMenuSubContent>
-              </DropdownMenuPortal>
-            </DropdownMenuSub>
-          </template>
-          <DropdownMenuSeparator class="-mx-1 my-1 h-px bg-ui-border" />
-          <ProjectProviderUsageMenu
-            :targets="usageTargets"
-            :open="active === 'usage'"
-            :prefetch="open"
-            @update:open="toggle('usage', $event)"
-          />
-        </UiScrollArea>
-      </DropdownMenuContent>
-    </DropdownMenuPortal>
-  </DropdownMenuRoot>
+  <UiDropdownMenu ref="menu" :open="!touch && open" :label="t('superAgent.projectModels')" side="top" :side-offset="8" menu-class="w-72" :content-attrs="{ 'data-project-model-menu': '' }" scrollable :portal-disabled="touch" @update:open="open = $event">
+    <template #trigger-root="{ Trigger }">
+      <component :is="touch ? 'button' : Trigger" type="button" data-project-model-trigger v-bind="touch ? { 'aria-haspopup': 'dialog', 'aria-expanded': open, onClick: () => open = true } : {}" :aria-label="t('superAgent.projectModels')" :title="t('superAgent.projectModels')" class="ui-text-button min-w-0 max-w-full cursor-pointer leading-5 hover:bg-ui-hover hover:text-ui-text">
+        <ProviderIcon :template="icon?.template ?? coordinator?.id" :icon="icon?.icon" :size="15" />
+        <span class="truncate">{{ t('superAgent.roleSummary', { coordinator: coordinator?.name ?? unselected, executor: executor?.name ?? unselected }) }}</span>
+        <ChevronDown :size="13" class="shrink-0" aria-hidden="true" />
+      </component>
+    </template>
+    <template v-for="group in groups" :key="group.role">
+      <UiMenuSeparator v-if="group.role === 'executor'" />
+      <UiMenuSub v-for="row in group.rows" :key="row.field" :label="row.label" :summary="label(row)" :disabled="busy || row.disabled"
+        :title="t(group.role === 'coordinator' ? 'superAgent.coordinatorScope' : 'superAgent.workerScope')" :open="active === group.role + '-' + row.field"
+        :data-project-model-row="group.role + '-' + row.field" content-class="max-h-[min(20rem,var(--reka-popper-available-height))] min-w-44 max-w-[min(20rem,calc(100vw-16px))]"
+        @update:open="toggle(group.role + '-' + row.field, $event)"
+      >
+        <UiMenuItem v-if="row.field === 'model' && isAntigravity(group.role)" :data-project-periodic-table="group.role" :disabled="busy || row.disabled" @select="showTable(group.role)">{{ t("composer.geminiPeriodicTable.trigger") }}</UiMenuItem>
+        <UiMenuRadioGroup :model-value="row.value ?? ''">
+          <UiMenuRadioItem v-for="choice in row.choices" :key="choice.id" :value="choice.id" :data-project-model-choice="choice.id || 'default'" :disabled="busy" :disabled-reason="choice.disabledReason" prevent-close @select="choose(group.role, row, choice.id)">{{ choice.name }}</UiMenuRadioItem>
+        </UiMenuRadioGroup>
+        <p v-if="group.role === 'coordinator' && row.field === 'provider' && row.choices.some(choice => choice.disabledReason)" class="m-0 px-2.5 py-1.5 text-xs text-ui-text-muted">{{ t("superAgent.updateHostForProviders") }}</p>
+        <UiMenuItem v-if="row.field === 'provider' && !row.choices.some(choice => !choice.disabledReason)" @select="router.push({ name: 'settings-agents' })">{{ t("providers.manage") }}</UiMenuItem>
+        <template v-if="group.role === 'executor' && row.field !== 'provider' && row.field !== 'approval'">
+          <p v-if="loading" role="status" class="m-0 px-2.5 py-1.5 text-xs text-ui-text-muted">{{ t("composer.loadingConfiguration") }}</p>
+          <p v-if="error" role="alert" class="m-0 break-words px-2.5 py-1.5 text-xs text-ui-danger">{{ error }}</p>
+          <UiMenuItem v-if="error" prevent-close @select="epoch++">{{ t("composer.reloadConfiguration") }}</UiMenuItem>
+        </template>
+      </UiMenuSub>
+    </template>
+    <UiMenuSeparator />
+    <ProjectProviderUsageMenu
+      :targets="usageTargets"
+      :open="active === 'usage'"
+      :prefetch="open"
+      @update:open="toggle('usage', $event)"
+    />
+  </UiDropdownMenu>
   <BottomSheet v-if="touch" :open="open" :title="t('superAgent.projectModels')" @close="open = false">
     <div data-project-model-menu class="flex flex-col gap-3 px-4 pb-4">
       <fieldset v-for="group in groups" :key="group.role" class="m-0 min-w-0 border-0 border-b border-solid border-ui-border px-0 pb-2 last:border-b-0">

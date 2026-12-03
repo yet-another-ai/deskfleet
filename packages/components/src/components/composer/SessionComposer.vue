@@ -1,17 +1,16 @@
 <script setup lang="ts">
-import SpringSurface from "../common/SpringSurface.ts"
 import { vSpring, vSpringHover } from "../../directives/spring.ts"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { useScrollFade } from "../../composables/useScrollFade.ts"
 import UiButton from "../common/UiButton.vue"
-import UiScrollArea from "../common/UiScrollArea.vue"
+import UiDropdownMenu from "../common/UiDropdownMenu.vue"
+import { UiMenuItem, UiMenuRadioGroup, UiMenuRadioItem } from "../common/ui-menu.ts"
 import ConfirmDialog from "../common/ConfirmDialog.vue"
 import FilePickerDialog from "../common/FilePickerDialog.vue"
 import FolderPickerDialog from "../common/FolderPickerDialog.vue"
 import UiCheckbox from "../common/UiCheckbox.vue"
-import { ArrowUp, Check, ChevronDown, CircleAlert, CircleDot, CornerDownRight, File, FileText, Folder, FolderOpen, GitBranch, GitPullRequest, HardDrive, Laptop, MessageCircle, MessageSquare, Mic, Monitor, Plus, RotateCw, Sparkles, Square, Unplug, Upload, X, Zap } from "@lucide/vue"
+import { ArrowUp, ChevronDown, CircleAlert, CircleDot, CornerDownRight, File, FileText, Folder, FolderOpen, GitBranch, GitPullRequest, HardDrive, Laptop, MessageCircle, MessageSquare, Mic, Monitor, Plus, RotateCw, Sparkles, Square, Unplug, Upload, X, Zap } from "@lucide/vue"
 import { useConfirmDialog, useEventListener, useTextareaAutosize } from "@vueuse/core"
-import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuRoot, DropdownMenuTrigger } from "reka-ui"
 import { computed, onBeforeUnmount, reactive, ref, useId, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { RouterLink } from "vue-router"
@@ -479,52 +478,39 @@ onBeforeUnmount(() => {
 <template>
   <div class="session-composer mx-auto flex w-full max-w-3xl shrink-0 flex-col gap-2 px-6 pb-[calc(1.25rem+var(--safe-area-bottom,0px))]">
     <div v-if="location" class="composer-context flex min-h-9 min-w-0 items-center gap-2.5 squircle-xl border border-ui-border bg-ui-surface px-3 py-0.5 text-[13px] text-ui-text-muted" role="group" :aria-label="t('composer.context')">
-      <DropdownMenuRoot v-if="showTarget" :modal="false">
-        <DropdownMenuTrigger class="-mx-1 inline-flex min-h-7 min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-0.5 text-ui-text ui-motion hover:bg-ui-hover" :disabled="preparing || submitting" :title="location.machine.local ? t('machine.local') : undefined" :aria-label="t('composer.machineChoice', { machine: location.machine.name })" data-composer-context data-composer-machine>
+      <UiDropdownMenu v-if="showTarget" :label="t('composer.machineChoice', { machine: location.machine.name })" :menu-label="t('composer.machine')"
+        :title="location.machine.local ? t('machine.local') : undefined" :disabled="preparing || submitting" side="top" menu-class="max-h-64 w-64" scrollable
+        trigger-class="-mx-1 inline-flex min-h-7 min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-0.5 text-ui-text ui-motion hover:bg-ui-hover"
+        :trigger-attrs="{ 'data-composer-context': '', 'data-composer-machine': '' }"
+      >
+        <template #trigger>
           <component :is="location.machine.local ? Laptop : Monitor" :size="15" :stroke-width="1.75" class="shrink-0 text-ui-text-muted" aria-hidden="true" /><span class="truncate">{{ location.machine.name }}</span><span v-if="location.machine.local" class="sr-only">{{ t("machine.local") }}</span><ChevronDown :size="14" :stroke-width="2" class="shrink-0 text-ui-text-muted" aria-hidden="true" />
-        </DropdownMenuTrigger>
-        <DropdownMenuPortal>
-          <DropdownMenuContent :as="SpringSurface" side="top" align="start" :side-offset="4" :collision-padding="8" :aria-label="t('composer.machine')" class="ui-menu z-50 flex max-h-64 w-64 flex-col overflow-hidden p-0" loop>
-            <UiScrollArea :focusable="false" fade-size="sm" class="min-h-0 flex-auto" content-class="p-1">
-              <DropdownMenuRadioGroup :model-value="location.machine.id" @update:model-value="selectMachine">
-                <DropdownMenuRadioItem v-for="machine in availableMachines" :key="machine.id" as="button" type="button" :value="machine.id" class="ui-menu-item">
-                  <component :is="machine.local ? Laptop : Monitor" :size="15" :stroke-width="1.75" class="shrink-0 text-ui-text-muted" aria-hidden="true" />
-                  <span class="min-w-0 flex-1 truncate text-[13px] text-ui-text">{{ machine.name }}</span>
-                  <Unplug v-if="!machine.online" :size="14" :stroke-width="1.75" class="shrink-0 text-ui-warning" :title="t('machine.offline')" aria-hidden="true" />
-                  <span v-if="!machine.online" class="sr-only">{{ ` ${t("machine.offline")}` }}</span>
-                  <Check v-if="machine.id === location.machine.id" :size="15" :stroke-width="2" class="shrink-0" aria-hidden="true" />
-                </DropdownMenuRadioItem>
-              </DropdownMenuRadioGroup>
-            </UiScrollArea>
-          </DropdownMenuContent>
-        </DropdownMenuPortal>
-      </DropdownMenuRoot>
+        </template>
+        <UiMenuRadioGroup :model-value="location.machine.id">
+          <UiMenuRadioItem v-for="machine in availableMachines" :key="machine.id" :value="machine.id" :icon="machine.local ? Laptop : Monitor" @select="selectMachine(machine.id)">
+            {{ machine.name }}
+            <template v-if="!machine.online" #trailing>
+              <Unplug :size="14" :stroke-width="1.75" class="shrink-0 text-ui-warning" :title="t('machine.offline')" aria-hidden="true" /><span class="sr-only"> {{ t("machine.offline") }}</span>
+            </template>
+          </UiMenuRadioItem>
+        </UiMenuRadioGroup>
+      </UiDropdownMenu>
       <span v-else class="inline-flex min-w-0 items-center gap-1.5" :title="location.machine.local ? t('machine.local') : undefined" data-composer-context><component :is="location.machine.local ? Laptop : Monitor" :size="15" :stroke-width="1.75" class="shrink-0" aria-hidden="true" /><span class="truncate">{{ location.machine.name }}</span></span>
       <template v-if="showTarget ? location.workspace || availableWorkspaces.length : location.workspace">
         <span class="h-4 w-px shrink-0 bg-ui-border" aria-hidden="true" />
-        <DropdownMenuRoot v-if="showTarget" :modal="false">
-          <DropdownMenuTrigger class="-mx-1 inline-flex min-h-7 min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-0.5 text-ui-text ui-motion hover:bg-ui-hover" :disabled="preparing || submitting" :aria-label="t('composer.workspaceChoice', { workspace: location.workspace?.name ?? t('composer.noWorkspace') })" data-composer-context data-composer-workspace>
+        <UiDropdownMenu v-if="showTarget" :label="t('composer.workspaceChoice', { workspace: location.workspace?.name ?? t('composer.noWorkspace') })" :menu-label="t('composer.workspace')"
+          :disabled="preparing || submitting" side="top" menu-class="max-h-64 w-64" scrollable
+          trigger-class="-mx-1 inline-flex min-h-7 min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-0.5 text-ui-text ui-motion hover:bg-ui-hover"
+          :trigger-attrs="{ 'data-composer-context': '', 'data-composer-workspace': '' }"
+        >
+          <template #trigger>
             <component :is="location.workspace ? Folder : MessageCircle" :size="15" :stroke-width="1.75" class="shrink-0 text-ui-text-muted" aria-hidden="true" /><span class="truncate">{{ location.workspace?.name ?? t("composer.noWorkspace") }}</span><ChevronDown :size="14" :stroke-width="2" class="shrink-0 text-ui-text-muted" aria-hidden="true" />
-          </DropdownMenuTrigger>
-          <DropdownMenuPortal>
-            <DropdownMenuContent :as="SpringSurface" side="top" align="start" :side-offset="4" :collision-padding="8" :aria-label="t('composer.workspace')" class="ui-menu z-50 flex max-h-64 w-64 flex-col overflow-hidden p-0" loop>
-              <UiScrollArea :focusable="false" fade-size="sm" class="min-h-0 flex-auto" content-class="p-1">
-                <DropdownMenuRadioGroup :model-value="location.workspace?.id ?? noWorkspaceValue" @update:model-value="selectWorkspace">
-                  <DropdownMenuRadioItem v-for="workspace in availableWorkspaces" :key="workspace.id" as="button" type="button" :value="workspace.id" class="ui-menu-item">
-                    <Folder :size="15" :stroke-width="1.75" class="shrink-0 text-ui-text-muted" aria-hidden="true" />
-                    <span class="min-w-0 flex-1 truncate text-[13px] text-ui-text">{{ workspace.name }}</span>
-                    <Check v-if="workspace.id === location.workspace?.id" :size="15" :stroke-width="2" class="shrink-0" aria-hidden="true" />
-                  </DropdownMenuRadioItem>
-                  <DropdownMenuRadioItem as="button" type="button" :value="noWorkspaceValue" class="ui-menu-item">
-                    <MessageCircle :size="15" :stroke-width="1.75" class="shrink-0 text-ui-text-muted" aria-hidden="true" />
-                    <span class="min-w-0 flex-1 truncate text-[13px] text-ui-text">{{ t("composer.noWorkspace") }}</span>
-                    <Check v-if="!location.workspace" :size="15" :stroke-width="2" class="shrink-0" aria-hidden="true" />
-                  </DropdownMenuRadioItem>
-                </DropdownMenuRadioGroup>
-              </UiScrollArea>
-            </DropdownMenuContent>
-          </DropdownMenuPortal>
-        </DropdownMenuRoot>
+          </template>
+          <UiMenuRadioGroup :model-value="location.workspace?.id ?? noWorkspaceValue">
+            <UiMenuRadioItem v-for="workspace in availableWorkspaces" :key="workspace.id" :value="workspace.id" :icon="Folder" @select="selectWorkspace(workspace.id)">{{ workspace.name }}</UiMenuRadioItem>
+            <UiMenuRadioItem :value="noWorkspaceValue" :icon="MessageCircle" @select="selectWorkspace(noWorkspaceValue)">{{ t("composer.noWorkspace") }}</UiMenuRadioItem>
+          </UiMenuRadioGroup>
+        </UiDropdownMenu>
         <span v-else-if="location.workspace" class="inline-flex min-w-0 items-center gap-1.5" data-composer-context><Folder :size="15" :stroke-width="1.75" class="shrink-0" aria-hidden="true" /><span class="truncate">{{ location.workspace.name }}</span></span>
       </template>
       <template v-if="showTarget && location.workspace">
@@ -535,24 +521,16 @@ onBeforeUnmount(() => {
         </label>
         <template v-if="context === 'worktree' && branchLabel && (availableBranches.length || preparedBranches.length)">
           <span class="h-4 w-px shrink-0 bg-ui-border" aria-hidden="true" />
-          <DropdownMenuRoot :modal="false">
-            <DropdownMenuTrigger class="-mx-1 inline-flex min-h-7 min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-0.5 text-ui-text ui-motion hover:bg-ui-hover" :disabled="preparing || submitting" :aria-label="t('composer.baseBranchChoice', { branch: branchLabel })" data-composer-branch>
+          <UiDropdownMenu :label="t('composer.baseBranchChoice', { branch: branchLabel })" :menu-label="t('composer.baseBranch')" :disabled="preparing || submitting" side="top" menu-class="max-h-64 w-64" scrollable
+            trigger-class="-mx-1 inline-flex min-h-7 min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-0.5 text-ui-text ui-motion hover:bg-ui-hover" :trigger-attrs="{ 'data-composer-branch': '' }"
+          >
+            <template #trigger>
               <GitBranch :size="15" :stroke-width="1.75" class="shrink-0 text-ui-text-muted" aria-hidden="true" /><span class="truncate">{{ branchLabel }}</span><ChevronDown :size="14" :stroke-width="2" class="shrink-0 text-ui-text-muted" aria-hidden="true" />
-            </DropdownMenuTrigger>
-            <DropdownMenuPortal>
-            <DropdownMenuContent :as="SpringSurface" side="top" align="start" :side-offset="4" :collision-padding="8" :aria-label="t('composer.baseBranch')" class="ui-menu z-50 flex max-h-64 w-64 flex-col overflow-hidden p-0" loop>
-              <UiScrollArea :focusable="false" fade-size="sm" class="min-h-0 flex-auto" content-class="p-1">
-                <DropdownMenuRadioGroup v-model="baseBranch">
-                  <DropdownMenuRadioItem v-for="branch in availableBranches" :key="branch" as="button" type="button" :value="branch" class="ui-menu-item" @select="preparationButton?.reset()">
-                    <GitBranch :size="15" :stroke-width="1.75" class="shrink-0 text-ui-text-muted" aria-hidden="true" />
-                    <span class="min-w-0 flex-1 truncate text-[13px] text-ui-text">{{ branch }}</span>
-                    <Check v-if="!preparedBranches.length && branch === baseBranch" :size="15" :stroke-width="2" class="shrink-0" aria-hidden="true" />
-                  </DropdownMenuRadioItem>
-                </DropdownMenuRadioGroup>
-              </UiScrollArea>
-            </DropdownMenuContent>
-            </DropdownMenuPortal>
-          </DropdownMenuRoot>
+            </template>
+            <UiMenuRadioGroup :model-value="baseBranch">
+              <UiMenuRadioItem v-for="branch in availableBranches" :key="branch" :value="branch" :icon="GitBranch" :hide-check="preparedBranches.length > 0" @select="baseBranch = branch; preparationButton?.reset()">{{ branch }}</UiMenuRadioItem>
+            </UiMenuRadioGroup>
+          </UiDropdownMenu>
         </template>
       </template>
       <template v-if="showWorkingDirectory">
@@ -694,23 +672,11 @@ onBeforeUnmount(() => {
         <UiButton variant="ghost" size="icon" type="button" class="absolute right-2 h-7 w-7" :title="t('dictation.cancel')" :aria-label="t('dictation.cancel')" data-dictation-cancel @click="dictation.cancel"><X :size="14" aria-hidden="true" /></UiButton>
       </div>
       <div class="flex items-center gap-1 px-3 pb-2.5">
-        <DropdownMenuRoot v-if="canCompose" :modal="false">
-          <DropdownMenuTrigger class="ui-button-ghost h-7 w-7 shrink-0 p-0" :aria-label="t('composer.attach')" :title="t('composer.attach')" :disabled="disabled || submitting" data-composer-attach>
-            <Plus :size="16" :stroke-width="1.75" aria-hidden="true" />
-          </DropdownMenuTrigger>
-          <DropdownMenuPortal>
-            <DropdownMenuContent :as="SpringSurface" side="top" align="start" :side-offset="4" :collision-padding="8" :aria-label="t('composer.attach')" class="ui-menu z-50 flex min-w-52 flex-col" loop>
-              <DropdownMenuItem as="button" type="button" class="ui-menu-item" data-attach-local @select="fileInput?.click()">
-                <Upload :size="15" :stroke-width="1.75" class="shrink-0 text-ui-text-muted" aria-hidden="true" />
-                <span class="truncate text-[13px] text-ui-text">{{ t("composer.uploadLocalFiles") }}</span>
-              </DropdownMenuItem>
-              <DropdownMenuItem v-if="location" as="button" type="button" class="ui-menu-item" :disabled="!fileTarget || !filesApi" data-attach-machine @select="filePickerOpen = true">
-                <HardDrive :size="15" :stroke-width="1.75" class="shrink-0 text-ui-text-muted" aria-hidden="true" />
-                <span class="truncate text-[13px] text-ui-text">{{ t("composer.chooseMachineFiles") }}</span>
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenuPortal>
-        </DropdownMenuRoot>
+        <UiDropdownMenu v-if="canCompose" :label="t('composer.attach')" :title="t('composer.attach')" trigger-class="ui-button-ghost h-7 w-7 shrink-0 p-0" :trigger-attrs="{ 'data-composer-attach': '' }" :disabled="disabled || submitting" side="top" menu-class="min-w-52">
+          <template #trigger><Plus :size="16" :stroke-width="1.75" aria-hidden="true" /></template>
+          <UiMenuItem :icon="Upload" data-attach-local @select="fileInput?.click()">{{ t("composer.uploadLocalFiles") }}</UiMenuItem>
+          <UiMenuItem v-if="location" :icon="HardDrive" :disabled="!fileTarget || !filesApi" data-attach-machine @select="filePickerOpen = true">{{ t("composer.chooseMachineFiles") }}</UiMenuItem>
+        </UiDropdownMenu>
         <slot name="toolbar" />
         <AgentConfigurationSelector v-if="location && !workspaceAgent" ref="configurationSelector" :workspace-id="location.workspace?.id" :session-id="location.session?.id" :disabled="disabled || submitting || activeTurn" @loading="configurationLoading = $event" @configuration="configuration = $event" />
         <button

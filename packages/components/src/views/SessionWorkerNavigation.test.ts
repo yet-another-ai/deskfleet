@@ -12,7 +12,6 @@ import { useFleetStore } from "../stores/fleet.ts"
 import { agentSnapshot } from "../test/agent.ts"
 import { catalogFixture, workspaceId } from "../test/catalog.ts"
 import ForkSessionDialog from "../components/session/ForkSessionDialog.vue"
-import AgentSessionMenu from "../components/session/AgentSessionMenu.vue"
 import SessionView from "./SessionView.vue"
 
 test.each([
@@ -111,23 +110,27 @@ test.each([
   await router.push({ name: "session", params: { sessionId: "30" }, query: { superMachine: machine, superFrom, forkTurn } })
   const wrapper = mount(SessionView, { attachTo: document.body, props: { sessionId: "30" }, global: {
     plugins: [pinia, router, i18n], provide: { [platformClientKey as symbol]: client },
-    stubs: { AgentSessionMenu: true, SessionHeader: { template: "<header><slot name='actions'/></header>" } },
+    stubs: { SessionHeader: { template: "<header><slot name='actions'/></header>" } },
   } })
   try {
     await flushPromises()
     expect(wrapper.findComponent(ForkSessionDialog).exists()).toBe(false)
     agents.views["30"]!.syncing = false
     await flushPromises()
-    expect(wrapper.getComponent(AgentSessionMenu).props("canFork")).toBe(supported)
     expect(router.currentRoute.value.query.forkTurn).toBeUndefined()
     if (expected.startsWith("agent.")) {
+      await wrapper.get('[aria-label="Session actions"]').trigger("click")
+      await flushPromises()
+      expect(new DOMWrapper(document.body).findAll('[role="menuitem"]').some(item => item.text() === "Fork session")).toBe(supported)
       expect(wrapper.findComponent(ForkSessionDialog).exists()).toBe(false)
       expect(wrapper.text()).toContain(i18n.global.t(expected))
       expect(fork).not.toHaveBeenCalled()
       return
     }
     if (expected === "cancelWorker") {
-      wrapper.getComponent(AgentSessionMenu).vm.$emit("fork")
+      await wrapper.get('[aria-label="Session actions"]').trigger("click")
+      await flushPromises()
+      await new DOMWrapper(document.body).findAll('[role="menuitem"]').find(item => item.text() === "Fork session")!.trigger("click")
       await flushPromises()
     }
     expect(wrapper.getComponent(ForkSessionDialog).props("disabled")).toBe(false)
@@ -148,6 +151,51 @@ test.each([
     expect(fork).toHaveBeenCalledExactlyOnceWith("30", "directory", "70")
     expect(router.currentRoute.value.params.sessionId).toBe("31")
     expect(router.currentRoute.value.query).toEqual({ superFrom: workspaceId, superMachine: "pc" })
+  } finally { wrapper.unmount(); disposePinia(pinia) }
+})
+
+test("session action confirmations dispatch archive and restore and return focus to the menu trigger", async () => {
+  const pinia = createPinia()
+  const client = { ...getClient(), target: { id: "pc", local: false } }
+  const context = createApp({}).provide(platformClientKey, client).use(pinia)
+  const agents = context.runWithContext(() => useAgentSessionsStore())
+  const fleet = context.runWithContext(() => useFleetStore())
+  vi.spyOn(agents, "open").mockResolvedValue()
+  vi.spyOn(agents, "attend").mockResolvedValue(false)
+  const archive = vi.spyOn(agents, "archive").mockResolvedValue()
+  const restore = vi.spyOn(agents, "restore").mockResolvedValue()
+  agents.state = "connected"
+  const snapshot = agentSnapshot()
+  snapshot.session.workspaceId = workspaceId
+  snapshot.session.context = "worktree"
+  agents.sessions["30"] = snapshot.session
+  agents.views["30"] = { snapshot, events: [], loading: false, syncing: false, error: null, historySeq: "0", snapshotSeq: "0" }
+  fleet.catalog = catalogFixture()
+  fleet.localDesktopTarget.online = true
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: "/sessions/:sessionId", name: "session", component: SessionView }] })
+  await router.push({ name: "session", params: { sessionId: "30" } })
+  const wrapper = mount(SessionView, { attachTo: document.body, props: { sessionId: "30" }, global: {
+    plugins: [pinia, router, i18n], provide: { [platformClientKey as symbol]: client },
+    stubs: { SessionHeader: { template: "<header><slot name='actions'/></header>" }, SessionComposer: true },
+  } })
+  const page = new DOMWrapper(document.body)
+  try {
+    await flushPromises()
+    const trigger = wrapper.get('[aria-label="Session actions"]')
+    await trigger.trigger("click"); await flushPromises()
+    await page.findAll('[role="menuitem"]').find(item => item.text() === "Archive session")!.trigger("click"); await flushPromises()
+    expect(page.get('[role="dialog"]').text()).toContain("Archive this session?")
+    await page.get('[role="dialog"] .ui-button-danger').trigger("click"); await flushPromises()
+    expect(archive).toHaveBeenCalledExactlyOnceWith("30")
+    await vi.waitFor(() => expect(document.activeElement).toBe(trigger.element))
+
+    agents.views["30"]!.snapshot!.session.archiveState = "archived"
+    await flushPromises()
+    await trigger.trigger("click"); await flushPromises()
+    await page.findAll('[role="menuitem"]').find(item => item.text() === "Restore session")!.trigger("click"); await flushPromises()
+    expect(page.get('[role="dialog"]').text()).toContain("Restore this session?")
+    await page.get('[role="dialog"] .ui-button-primary').trigger("click"); await flushPromises()
+    expect(restore).toHaveBeenCalledExactlyOnceWith("30")
   } finally { wrapper.unmount(); disposePinia(pinia) }
 })
 

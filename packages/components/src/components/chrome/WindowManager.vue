@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import SpringSurface from "../common/SpringSurface.ts"
 import "dockview-vue/dist/styles/dockview.css"
 import { Globe, MonitorPlay, Plus, SquareTerminal } from "@lucide/vue"
 import { StorageSerializers, useLocalStorage, useTimeoutFn } from "@vueuse/core"
@@ -15,13 +14,8 @@ import {
   type SerializedDockview,
   themeLight,
 } from "dockview-vue"
-import {
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuPortal,
-  DropdownMenuRoot,
-  DropdownMenuTrigger,
-} from "reka-ui"
+import UiDropdownMenu from "../common/UiDropdownMenu.vue"
+import { UiMenuItem } from "../common/ui-menu.ts"
 import { truncateGeneratedTitle } from "@deskfleet/protocol/titles"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { useSessionLabel } from "../../composables/useSessionLabel.ts"
@@ -565,28 +559,14 @@ onScopeDispose(() => {
         </div>
       </template>
       <template #leftHeaderActions="{ group }">
-        <DropdownMenuRoot :modal="false">
-          <DropdownMenuTrigger :as="UiButton" variant="ghost" size="icon" :label="t('toolbar.addWindow')" class="app-no-drag mx-[3px]"><Plus :size="16" :stroke-width="1.75" aria-hidden="true" /></DropdownMenuTrigger>
-          <DropdownMenuPortal>
-            <DropdownMenuContent :as="SpringSurface" align="start" :side-offset="4" :collision-padding="8" :aria-label="t('toolbar.addWindow')" class="app-no-drag ui-menu z-50 flex w-44 flex-col" loop>
-              <DropdownMenuItem as="button" type="button" data-window-type="changes" class="ui-menu-item" :disabled="changesOpen" @select="openWindowTab('changes', group)">
-                <span class="text-xs font-semibold" aria-hidden="true">±</span>{{ t("panel.changes") }}
-              </DropdownMenuItem>
-              <DropdownMenuItem v-if="sessionLocation?.workspace?.githubRepositories?.length" as="button" type="button" data-window-type="github" class="ui-menu-item" :disabled="githubOpen" @select="openWindowTab('github', group)">
-                <GithubIcon :size="14" />{{ t("githubSettings.title") }}
-              </DropdownMenuItem>
-              <DropdownMenuItem as="button" type="button" data-window-type="desktops" class="ui-menu-item" :disabled="desktopsOpen" @select="openWindowTab('desktops', group)">
-                <MonitorPlay :size="14" aria-hidden="true" />{{ t("desktopOverview.title") }}
-              </DropdownMenuItem>
-              <DropdownMenuItem as="button" type="button" data-window-type="terminal" class="ui-menu-item" :disabled="!sessionWorktreeId" @select="openWindowTab('terminal', group)">
-                <SquareTerminal :size="14" aria-hidden="true" />{{ t("terminal.new") }}
-              </DropdownMenuItem>
-              <DropdownMenuItem v-if="webPreviewAvailable" as="button" type="button" data-window-type="web-preview" class="ui-menu-item" @select="openWindowTab('webPreview', group)">
-                <Globe :size="14" aria-hidden="true" />{{ t("webPreview.new") }}
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenuPortal>
-        </DropdownMenuRoot>
+        <UiDropdownMenu :label="t('toolbar.addWindow')" trigger-variant="icon" trigger-class="app-no-drag mx-[3px]" menu-class="app-no-drag w-44">
+          <template #trigger><Plus :size="16" :stroke-width="1.75" aria-hidden="true" /></template>
+          <UiMenuItem :disabled="changesOpen" data-window-type="changes" @select="openWindowTab('changes', group)"><template #icon><span class="text-xs font-semibold" aria-hidden="true">±</span></template>{{ t("panel.changes") }}</UiMenuItem>
+          <UiMenuItem v-if="sessionLocation?.workspace?.githubRepositories?.length" :icon="GithubIcon" :disabled="githubOpen" data-window-type="github" @select="openWindowTab('github', group)">{{ t("githubSettings.title") }}</UiMenuItem>
+          <UiMenuItem :icon="MonitorPlay" :disabled="desktopsOpen" data-window-type="desktops" @select="openWindowTab('desktops', group)">{{ t("desktopOverview.title") }}</UiMenuItem>
+          <UiMenuItem :icon="SquareTerminal" :disabled="!sessionWorktreeId" data-window-type="terminal" @select="openWindowTab('terminal', group)">{{ t("terminal.new") }}</UiMenuItem>
+          <UiMenuItem v-if="webPreviewAvailable" :icon="Globe" data-window-type="web-preview" @select="openWindowTab('webPreview', group)">{{ t("webPreview.new") }}</UiMenuItem>
+        </UiDropdownMenu>
       </template>
       <template #rightHeaderActions="{ group }">
         <div

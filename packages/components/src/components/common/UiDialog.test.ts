@@ -1,9 +1,9 @@
 import { DOMWrapper, flushPromises, mount, type VueWrapper } from "@vue/test-utils"
 import { defineComponent, nextTick, ref } from "vue"
-import { DropdownMenuItem } from "reka-ui"
 import { afterEach, expect, test, vi } from "vitest"
 import UiDialog from "./UiDialog.vue"
-import MenuPopover from "./MenuPopover.vue"
+import UiDropdownMenu from "./UiDropdownMenu.vue"
+import { UiMenuItem } from "./ui-menu.ts"
 
 let view: VueWrapper | undefined
 afterEach(async () => { view?.unmount(); view = undefined; await flushPromises(); vi.restoreAllMocks(); vi.useRealTimers() })
@@ -12,9 +12,9 @@ const content = () => new DOMWrapper(document.querySelector<HTMLElement>('[role=
 test("returns keyboard focus to the menu trigger after a selected action's dialog closes", async () => {
   vi.useFakeTimers()
   view = mount(defineComponent({
-    components: { UiDialog, MenuPopover, DropdownMenuItem },
+    components: { UiDialog, UiDropdownMenu, UiMenuItem },
     setup: () => ({ editing: ref(false) }),
-    template: '<MenuPopover label="Workspace actions"><template #trigger>Actions</template><template #default="{ openDialog }"><DropdownMenuItem as="button" @select="openDialog(() => { editing = true })">Edit</DropdownMenuItem></template></MenuPopover><UiDialog v-if="editing" title="Edit workspace" @close="editing = false"><input aria-label="Name" /></UiDialog>',
+    template: '<UiDropdownMenu label="Workspace actions" trigger-variant="row" scrollable><template #trigger>Actions</template><UiMenuItem opens-dialog @select="editing = true">Edit</UiMenuItem></UiDropdownMenu><UiDialog v-if="editing" title="Edit workspace" @close="editing = false"><input aria-label="Name" /></UiDialog>',
   }), { attachTo: document.body })
   const trigger = view.get<HTMLButtonElement>('button[aria-label="Workspace actions"]')
   trigger.element.focus()

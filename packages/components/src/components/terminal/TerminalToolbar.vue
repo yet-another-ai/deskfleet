@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import SpringSurface from "../common/SpringSurface.ts"
 import { vSpring } from "../../directives/spring.ts"
 import { Check, Copy, Download, Keyboard, Search, TextSelect, X } from "@lucide/vue"
 import { useMediaQuery, useTimeoutFn } from "@vueuse/core"
 import type { Terminal } from "@xterm/xterm"
-import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuTrigger } from "reka-ui"
 import { computed, onBeforeUnmount, ref, useTemplateRef } from "vue"
 import { useI18n } from "vue-i18n"
+import UiDropdownMenu from "../common/UiDropdownMenu.vue"
+import { UiMenuItem } from "../common/ui-menu.ts"
 import TerminalKeypad from "./TerminalKeypad.vue"
 import TerminalSearch from "./TerminalSearch.vue"
 import { useTerminalAddons } from "./useTerminalAddons.ts"
@@ -26,7 +26,6 @@ const { start: scheduleCopiedReset, stop: cancelCopiedReset } = useTimeoutFn(() 
 const hasSelection = ref(false)
 const selection = props.terminal.onSelectionChange(() => { hasSelection.value = props.terminal.hasSelection() })
 const error = ref(false)
-const menuOpen = ref(false)
 let downloadUrl: string | undefined
 const progressLabel = computed(() => {
   switch (progress.value.state) {
@@ -59,7 +58,6 @@ function download(format: "ansi" | "html"): void {
   link.href = downloadUrl
   link.download = `terminal-${new Date().toISOString().replaceAll(":", "-")}.${format === "html" ? "html" : "ans"}`
   link.click()
-  menuOpen.value = false
 }
 
 function reset(): void {
@@ -136,14 +134,10 @@ defineExpose({
     ><TextSelect :size="14" aria-hidden="true" /></button>
     <button type="button" class="inline-flex h-6 w-7 shrink-0 items-center justify-center rounded ui-motion hover:bg-ui-hover hover:text-ui-text" :aria-label="t('terminal.searchLabel')" :title="t('terminal.searchShortcut')" @click="search?.open()"><Search :size="14" aria-hidden="true" /></button>
     <button type="button" class="inline-flex h-6 w-7 shrink-0 items-center justify-center rounded ui-motion hover:bg-ui-hover hover:text-ui-text disabled:opacity-40" :aria-label="t('terminal.copySelection')" :title="t('terminal.copySelection')" :disabled="!hasSelection || !isSupported" @click="copyText(terminal.getSelection())"><component :is="copied ? Check : Copy" :size="14" aria-hidden="true" /></button>
-    <DropdownMenuRoot :open="menuOpen" :modal="false" @update:open="menuOpen = $event">
-      <DropdownMenuTrigger class="inline-flex h-6 w-7 shrink-0 items-center justify-center rounded ui-motion hover:bg-ui-hover hover:text-ui-text" :aria-label="t('terminal.exportBuffer')" :title="t('terminal.exportBuffer')"><Download :size="14" aria-hidden="true" /></DropdownMenuTrigger>
-      <DropdownMenuPortal>
-        <DropdownMenuContent :as="SpringSurface" align="end" side="top" :side-offset="4" class="ui-menu z-50 min-w-48">
-          <DropdownMenuItem as="button" type="button" class="ui-menu-item" @select="download('ansi')">{{ t('terminal.exportAnsi') }}</DropdownMenuItem>
-          <DropdownMenuItem as="button" type="button" class="ui-menu-item" @select="download('html')">{{ t('terminal.exportHtml') }}</DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenuPortal>
-    </DropdownMenuRoot>
+    <UiDropdownMenu :label="t('terminal.exportBuffer')" :title="t('terminal.exportBuffer')" trigger-class="inline-flex h-6 w-7 shrink-0 items-center justify-center rounded ui-motion hover:bg-ui-hover hover:text-ui-text" side="top" align="end" menu-class="min-w-48">
+      <template #trigger><Download :size="14" aria-hidden="true" /></template>
+      <UiMenuItem @select="download('ansi')">{{ t("terminal.exportAnsi") }}</UiMenuItem>
+      <UiMenuItem @select="download('html')">{{ t("terminal.exportHtml") }}</UiMenuItem>
+    </UiDropdownMenu>
   </div>
 </template>

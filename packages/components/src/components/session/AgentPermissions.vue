@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import SpringCollapse from "../common/SpringCollapse.vue"
-import SpringSurface from "../common/SpringSurface.ts"
 import UiButton from "../common/UiButton.vue"
+import UiDropdownMenu from "../common/UiDropdownMenu.vue"
+import { UiMenuItem } from "../common/ui-menu.ts"
 import { useResizeObserver } from "@vueuse/core"
 import { ArrowRightLeft, Bot, Brain, ChevronDown, ChevronLeft, ChevronRight, FilePen, FileText, Globe, Monitor, Repeat, Search, ShieldAlert, SquareTerminal, Trash2, Wrench } from "@lucide/vue"
-import { CollapsibleRoot, CollapsibleTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuTrigger } from "reka-ui"
+import { CollapsibleRoot, CollapsibleTrigger } from "reka-ui"
 import { computed, inject, nextTick, ref, useTemplateRef, watch, type Component } from "vue"
 import { useI18n } from "vue-i18n"
 import type { AgentPermission } from "@deskfleet/protocol/agent"
@@ -191,29 +192,10 @@ function respond(optionId: string): void {
             >
               {{ groupedOptions.primaryReject.name }}
             </button>
-            <DropdownMenuRoot :modal="false">
-              <DropdownMenuTrigger
-                type="button"
-                data-permission-more-reject
-                class="ui-button -ml-px h-7 rounded-l-none px-1.5"
-                :disabled="disabled"
-                :aria-label="t('agent.permissionMoreOptions')"
-              >
-                <ChevronDown :size="13" :stroke-width="2" aria-hidden="true" />
-              </DropdownMenuTrigger>
-              <DropdownMenuPortal>
-                <DropdownMenuContent :as="SpringSurface" side="top" align="end" :side-offset="6" :collision-padding="8" class="ui-menu z-50 min-w-44 max-w-[min(22rem,calc(100vw-2rem))]" loop>
-                  <DropdownMenuItem
-                    v-for="option in groupedOptions.extraReject"
-                    :key="option.optionId"
-                    class="ui-menu-item whitespace-normal leading-snug"
-                    @select="respond(option.optionId)"
-                  >
-                    {{ option.name }}
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenuPortal>
-            </DropdownMenuRoot>
+            <UiDropdownMenu :label="t('agent.permissionMoreOptions')" trigger-class="ui-button -ml-px h-7 rounded-l-none px-1.5" :trigger-attrs="{ 'data-permission-more-reject': '' }" :disabled="disabled" side="top" align="end" :side-offset="6" menu-class="min-w-44 max-w-[min(22rem,calc(100vw-2rem))]">
+              <template #trigger><ChevronDown :size="13" :stroke-width="2" aria-hidden="true" /></template>
+              <UiMenuItem v-for="option in groupedOptions.extraReject" :key="option.optionId" class="whitespace-normal leading-snug" @select="respond(option.optionId)">{{ option.name }}</UiMenuItem>
+            </UiDropdownMenu>
           </div>
           <UiButton
             v-else
@@ -235,29 +217,10 @@ function respond(optionId: string): void {
             >
               {{ groupedOptions.primaryAllow.name }}
             </button>
-            <DropdownMenuRoot :modal="false">
-              <DropdownMenuTrigger
-                type="button"
-                data-permission-more-allow
-                class="ui-button-primary h-7 rounded-l-none border-l border-l-ui-action-text/20 px-1.5"
-                :disabled="disabled"
-                :aria-label="t('agent.permissionMoreOptions')"
-              >
-                <ChevronDown :size="13" :stroke-width="2" aria-hidden="true" />
-              </DropdownMenuTrigger>
-              <DropdownMenuPortal>
-                <DropdownMenuContent :as="SpringSurface" side="top" align="end" :side-offset="6" :collision-padding="8" class="ui-menu z-50 min-w-48 max-w-[min(22rem,calc(100vw-2rem))]" loop>
-                  <DropdownMenuItem
-                    v-for="option in groupedOptions.extraAllow"
-                    :key="option.optionId"
-                    class="ui-menu-item whitespace-normal leading-snug"
-                    @select="respond(option.optionId)"
-                  >
-                    {{ option.name }}
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenuPortal>
-            </DropdownMenuRoot>
+            <UiDropdownMenu :label="t('agent.permissionMoreOptions')" trigger-class="ui-button-primary h-7 rounded-l-none border-l border-l-ui-action-text/20 px-1.5" :trigger-attrs="{ 'data-permission-more-allow': '' }" :disabled="disabled" side="top" align="end" :side-offset="6" menu-class="min-w-48 max-w-[min(22rem,calc(100vw-2rem))]">
+              <template #trigger><ChevronDown :size="13" :stroke-width="2" aria-hidden="true" /></template>
+              <UiMenuItem v-for="option in groupedOptions.extraAllow" :key="option.optionId" class="whitespace-normal leading-snug" @select="respond(option.optionId)">{{ option.name }}</UiMenuItem>
+            </UiDropdownMenu>
           </div>
           <UiButton
             v-else

@@ -1,11 +1,9 @@
 <script setup lang="ts">
-import SpringSurface from "../common/SpringSurface.ts"
-import { ChevronDown, ChevronRight, LoaderCircle } from "@lucide/vue"
-import { DropdownMenuPortal, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger } from "reka-ui"
+import { ChevronDown, LoaderCircle } from "@lucide/vue"
 import { computed, useId } from "vue"
 import { useI18n } from "vue-i18n"
 import type { SuperAgentUsageRole, SuperAgentUsageTarget } from "../../services/super-agent-usage.ts"
-import UiScrollArea from "../common/UiScrollArea.vue"
+import { UiMenuSub } from "../common/ui-menu.ts"
 import AgentProviderUsageBody, { type AgentProviderUsageOwner } from "./AgentProviderUsageBody.vue"
 import { useAgentProviderUsageMap, type AgentProviderUsageState } from "./useAgentProviderUsage.ts"
 
@@ -87,32 +85,15 @@ function cardState(target: SuperAgentUsageTarget): AgentProviderUsageState {
       </li>
     </ol>
   </div>
-  <DropdownMenuSub v-else :open="open" @update:open="emit('update:open', $event)">
-    <DropdownMenuSubTrigger as="button" type="button" data-agent-view-usage class="ui-menu-item gap-3 focus:outline-none" :class="open && 'bg-ui-hover'">
-      <span class="shrink-0">{{ t("composer.viewUsage") }}</span>
-      <span data-agent-usage-summary class="ml-auto truncate text-ui-text-muted">{{ targetSummary }}</span>
-      <LoaderCircle v-if="anyLoading" :size="13" class="shrink-0 animate-spin text-ui-text-muted" aria-hidden="true" />
-      <ChevronRight :size="14" class="shrink-0 text-ui-text-faint" aria-hidden="true" />
-    </DropdownMenuSubTrigger>
-    <DropdownMenuPortal>
-      <DropdownMenuSubContent :as="SpringSurface" data-agent-usage-menu :aria-label="t('composer.viewUsage')" :side-offset="4" :collision-padding="8" class="ui-menu z-50 flex max-h-[min(22rem,var(--reka-popper-available-height))] w-72 max-w-[calc(100vw-16px)] flex-col overflow-hidden p-0">
-        <UiScrollArea :focusable="false" fade-size="sm" class="min-h-0 flex-auto" content-class="p-3">
-          <ol role="list" class="m-0 flex list-none flex-col gap-3 p-0">
-            <li v-for="(target, index) in targets" :key="target.role" :class="index > 0 && 'border-t border-ui-border pt-3'">
-              <AgentProviderUsageBody
-                :provider-id="target.providerId"
-                :role="target.role"
-                :items="cardState(target).items"
-                :loading="cardState(target).loading"
-                :error="cardState(target).error"
-                :owner="ownerOf(target)"
-                unified-unavailable
-                in-menu
-              />
-            </li>
-          </ol>
-        </UiScrollArea>
-      </DropdownMenuSubContent>
-    </DropdownMenuPortal>
-  </DropdownMenuSub>
+  <UiMenuSub v-else :label="t('composer.viewUsage')" :open="open" :loading="anyLoading" data-agent-view-usage
+    content-class="max-h-[min(22rem,var(--reka-popper-available-height))] w-72 max-w-[calc(100vw-16px)]"
+    scroll-content-class="p-3" :content-attrs="{ 'data-agent-usage-menu': '' }" @update:open="emit('update:open', $event)"
+  >
+    <template #summary><span data-agent-usage-summary class="ml-auto truncate text-ui-text-muted">{{ targetSummary }}</span></template>
+    <ol role="list" class="m-0 flex list-none flex-col gap-3 p-0">
+      <li v-for="(target, index) in targets" :key="target.role" :class="index > 0 && 'border-t border-ui-border pt-3'">
+        <AgentProviderUsageBody :provider-id="target.providerId" :role="target.role" :items="cardState(target).items" :loading="cardState(target).loading" :error="cardState(target).error" :owner="ownerOf(target)" unified-unavailable in-menu />
+      </li>
+    </ol>
+  </UiMenuSub>
 </template>

@@ -6,7 +6,7 @@ import { accountSessionKey, createAccountSession, type AccountSession } from "..
 import { i18n } from "../../i18n/index.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
 import { fakeCentral, machineFixture } from "../../test/central.ts"
-import AccountMenu from "./AccountMenu.vue"
+import AccountFooter from "./AccountFooter.vue"
 import SidebarDesktopsPanel from "./SidebarDesktopsPanel.vue"
 import SidebarSchedulesPanel from "./SidebarSchedulesPanel.vue"
 import SuperAgentSection from "./SuperAgentSection.vue"
@@ -107,14 +107,14 @@ test("SidebarDesktopsPanel lists machines and opens remote desktop control tabs"
   expect(openMachineRoute).toHaveBeenCalledWith("m1", { name: "machine-control", params: { machineId: "m1" }, query: { tab: "desktop" } })
 })
 
-test("AccountMenu displays team name, plan badge, and user name in one bottom trigger", async () => {
+test("AccountFooter displays team name, plan badge, and user name in one bottom trigger", async () => {
   const fake = fakeCentral()
   fake.central.billing.mockResolvedValue({ ...(await fake.central.billing("team-1")), plan: "pro" })
   account = createAccountSession(fake.central)
   await flushPromises()
   const router = makeRouter()
   await router.push("/")
-  wrapper = mount(AccountMenu, {
+  wrapper = mount(AccountFooter, {
     attachTo: document.body,
     global: { plugins: [pinia, router, i18n], provide: { [accountSessionKey as symbol]: account } },
   })
