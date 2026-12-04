@@ -32,12 +32,16 @@ impl<B: Backend> Controller<B> {
         result
     }
 
-    pub(super) fn refresh_desktop(&mut self) -> Result<()> {
-        let desktop_changed = self.backend.prepare()?;
-        if desktop_changed {
+    fn prepare_desktop(&mut self) -> Result<()> {
+        if self.backend.prepare()? {
             self.last_clipboard = None;
+            self.desktop_reset_pending = true;
         }
-        self.desktop_reset_pending |= desktop_changed;
+        Ok(())
+    }
+
+    pub(super) fn refresh_desktop(&mut self) -> Result<()> {
+        self.prepare_desktop()?;
         if self.desktop_reset_pending {
             self.release_held()?;
             self.desktop_reset_pending = false;
@@ -132,7 +136,7 @@ impl<B: Backend> Controller<B> {
     }
 
     pub(super) fn release_all(&mut self) -> Result<()> {
-        let prepared = self.backend.prepare();
+        let prepared = self.prepare_desktop();
         // A failed rebind leaves the previous desktop selected. Still attempt
         // every release there, including during disconnect and Drop cleanup.
         let released = self.release_held();

@@ -16,8 +16,25 @@ export function invariantNames(source: string): string[] {
   return [...source.matchAll(/^\s*val\s+(inv_[A-Za-z0-9_]+)\s*(?::\s*bool\s*)?=/gmu)].map(match => match[1] ?? "")
 }
 
+// Six transitions cover the short lifecycles. Longer bounds include the
+// retry, replacement or rollback that completes the regression witness.
+const verificationBounds: Record<string, number> = {
+  "client_viewer_replacement.qnt": 11,
+  "daemon_terminal_attachment.qnt": 9,
+  "daemon_turn_dispatch.qnt": 8,
+  "daemon_worker_reply_style.qnt": 12,
+  "native_service_update.qnt": 9,
+  "native_viewer_input.qnt": 8,
+  "offer_revocation.qnt": 9,
+  "peer_creation_failure.qnt": 4,
+  "recovery_admission.qnt": 10,
+  "revocation_cleanup.qnt": 11,
+  "rpc_replacement.qnt": 10,
+}
+
 function run(args: string[]): number {
   const result = spawnSync("quint", args, { stdio: "inherit" })
+  if (result.error) console.error(result.error.message)
   return result.status ?? 1
 }
 
@@ -40,6 +57,13 @@ if (import.meta.main) {
     if (invariants.length === 0) {
       console.error(`${file} contains no inv_* state predicate`)
       process.exit(1)
+    }
+    if (process.argv.includes("--verify")) {
+      const bound = verificationBounds[name] ?? 6
+      console.log(`Verifying ${file} to ${bound} steps`)
+      status = run(["verify", file, "--max-steps", String(bound), "--invariants", ...invariants])
+      if (status !== 0) process.exit(status)
+      continue
     }
     status = run(["typecheck", file])
     if (status !== 0) process.exit(status)

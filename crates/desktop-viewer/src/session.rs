@@ -241,7 +241,7 @@ pub(crate) async fn run_peer(
                             } else { break; }
                         },
                         _ = tokio::time::sleep_until(configuration.deadline()), if configuration.pending() => {
-                            configuration.timeout()?;
+                            configuration.fail("Desktop settings update timed out")?;
                             deferred_configuration = None;
                             control = false;
                         },
@@ -272,11 +272,16 @@ pub(crate) async fn run_peer(
                                     peer.send_text("deskfleet-input", &message).await?;
                                 }
                             },
-                            Some(PeerEvent::DataChannelClosed { label }) if control && label == "deskfleet-input" => {
+                            Some(PeerEvent::DataChannelClosed { label }) if label == "deskfleet-input" => {
                                 input_open = false;
-                                return Err("desktop input channel closed".into());
+                                input_ready = false;
+                                if control {
+                                    return Err("desktop input channel closed".into());
+                                }
+                                deferred_configuration = None;
+                                configuration.fail("Desktop input channel closed")?;
                             },
-                            Some(PeerEvent::Data { label, data, is_string }) if label == "deskfleet-input" => {
+                            Some(PeerEvent::Data { label, data, is_string }) if input_open && label == "deskfleet-input" => {
                                 use crate::input_reply::Reply;
                                 match crate::input_reply::parse(&data, is_string)? {
                                     Reply::Ready => {

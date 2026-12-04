@@ -541,9 +541,15 @@ export class AgentRuntime {
   }
 
   async #permission(request: acp.RequestPermissionRequest, signal: AbortSignal, generation: number): Promise<acp.RequestPermissionResponse> {
+    const turnId = this.#active?.turn.id
+    const current = () => !signal.aborted && !this.#stopping && this.#run?.generation === generation
+      && (this.#run.state === "starting" || this.#run.state === "running")
+      && (turnId === undefined || this.#active?.turn.id === turnId)
+    const cancelled: acp.RequestPermissionResponse = { outcome: { outcome: "cancelled" } }
+    if (!current()) return cancelled
     const permission: AgentPermission = {
       id: await this.journal.id(), sessionId: this.sessionId, runGeneration: generation,
-      turnId: this.#active?.turn.id, request: this.#subagents.has(request.sessionId) ? subagentNotification(request) : request,
+      turnId, request: this.#subagents.has(request.sessionId) ? subagentNotification(request) : request,
       state: "pending", createdAt: timestamp(),
     }
     let resolve!: (response: acp.RequestPermissionResponse) => void
@@ -552,6 +558,7 @@ export class AgentRuntime {
     try {
       await this.journal.serial(this.sessionId, async () => {
         const session = await this.journal.session(this.sessionId)
+        if (!current()) { resolve(cancelled); return }
         const now = timestamp()
 
         let committed = permission
@@ -574,7 +581,10 @@ export class AgentRuntime {
       const abort = () => { void this.cancelPermissions(permission.id).catch(error => console.error("Permission cancellation failed", error)) }
       signal.addEventListener("abort", abort, { once: true })
       if (signal.aborted || this.#stopping) abort()
-      try { return await result } finally { signal.removeEventListener("abort", abort) }
+      try {
+        const response = await result
+        return current() ? response : cancelled
+      } finally { signal.removeEventListener("abort", abort) }
     } finally { this.#permissions.delete(permission.id) }
   }
 

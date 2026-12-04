@@ -73,6 +73,7 @@ export class AgentSessions {
   readonly #quotas: AgentQuotaAuthority
   readonly #admissions: SessionAdmissions
   readonly #presence = new SessionPresence()
+  readonly #pendingVisits = new Set<{ sessionId: string; connectionId: string }>()
   readonly #git = new GitInspection()
   readonly #references: ComposerReferences
   readonly #discovery: AgentDiscovery
@@ -173,14 +174,25 @@ export class AgentSessions {
 
   async attend(sessionId: string, connectionId: string, actor: AgentActor): Promise<void> {
     if (this.#closed || actor.kind !== "user" || !actor.userId) return
-    const session = await this.journal.session(recordId(sessionId, "Session ID"))
-    if (this.#closed) return
-    this.#presence.watch(session.id, connectionId, actor.userId)
-    await rememberSessionViewer(this.journal, session.id, actor.userId, this.#isClosed)
+    const visit = { sessionId: recordId(sessionId, "Session ID"), connectionId }
+    this.#pendingVisits.add(visit)
+    try {
+      await this.journal.session(sessionId)
+      if (this.#closed || !this.#pendingVisits.has(visit)) return
+      this.#presence.watch(sessionId, connectionId, actor.userId)
+    } finally { this.#pendingVisits.delete(visit) }
+    await rememberSessionViewer(this.journal, sessionId, actor.userId, this.#isClosed)
       .catch(error => console.error("Could not record a Session visitor", error))
   }
 
+  #cancelPendingVisits(connectionId: string, sessionId?: string): void {
+    for (const visit of this.#pendingVisits) {
+      if (visit.connectionId === connectionId && (sessionId === undefined || visit.sessionId === sessionId)) this.#pendingVisits.delete(visit)
+    }
+  }
+
   leave(sessionId: string, connectionId: string): void {
+    this.#cancelPendingVisits(connectionId, sessionId)
     for (const visit of this.#presence.visits(connectionId).filter(visit => visit.sessionId === sessionId)) {
       void rememberSessionViewer(this.journal, sessionId, visit.userId, this.#isClosed)
         .catch(error => console.error("Could not record Session activity", error))
@@ -189,6 +201,7 @@ export class AgentSessions {
   }
 
   leaveAll(connectionId: string): void {
+    this.#cancelPendingVisits(connectionId)
     for (const visit of this.#presence.visits(connectionId)) {
       void rememberSessionViewer(this.journal, visit.sessionId, visit.userId, this.#isClosed)
         .catch(error => console.error("Could not record Session activity", error))

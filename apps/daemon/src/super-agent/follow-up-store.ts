@@ -62,6 +62,7 @@ export function mergeRunRecordMonotonic(
     ...next,
     id: existing.id,
     createdAt: existing.createdAt,
+    updatedAt: existing.updatedAt >= next.updatedAt ? existing.updatedAt : next.updatedAt,
     sessionId: next.sessionId ?? existing.sessionId,
     inputId: next.inputId ?? existing.inputId,
     turnId: next.turnId ?? existing.turnId,
@@ -71,8 +72,8 @@ export function mergeRunRecordMonotonic(
     deliveredMessageId: next.deliveredMessageId ?? existing.deliveredMessageId,
     ticketId: next.ticketId ?? existing.ticketId,
     evidenceRefs: next.evidenceRefs ?? existing.evidenceRefs,
-    archiveState: next.archiveState ?? existing.archiveState,
-    archivedAt: next.archivedAt ?? existing.archivedAt,
+    archiveState: existing.archiveState,
+    archivedAt: existing.archivedAt,
   }
 }
 
@@ -326,7 +327,7 @@ export class LocalFollowUpStore implements FollowUpStore {
         updatedAt: record.updatedAt,
         recordJson: JSON.stringify(record),
       })
-      return { ...record, id: saved.id }
+      return { ...(JSON.parse(saved.recordJson) as FollowUpRunRecord), id: saved.id }
     })
   }
 

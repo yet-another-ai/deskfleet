@@ -57,9 +57,11 @@ impl Configuration {
         }
     }
 
-    pub(crate) fn timeout(&mut self) -> Result<(), Error> {
-        self.pending = None;
-        acknowledge(false, Some("Desktop settings update timed out".into()))
+    pub(crate) fn fail(&mut self, reason: &str) -> Result<(), Error> {
+        if self.pending.take().is_some() {
+            acknowledge(false, Some(reason.into()))?;
+        }
+        Ok(())
     }
 }
 
@@ -75,6 +77,17 @@ fn acknowledge(control: bool, error: Option<String>) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn channel_close_settles_the_request_before_its_late_reply() {
+        let mut state = Configuration::default();
+        state.request(true).unwrap();
+        state.fail("Desktop input channel closed").unwrap();
+        assert!(!state.pending());
+        state.request(true).unwrap();
+        assert!(!state.accept(1));
+        assert!(state.accept(2));
+    }
 
     #[test]
     fn late_configuration_reply_cannot_enable_a_new_request() {

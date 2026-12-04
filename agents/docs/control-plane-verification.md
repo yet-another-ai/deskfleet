@@ -1,6 +1,7 @@
 # Control-plane verification
 
 This document owns executable checks for the asynchronous peer control plane.
+The [command state machine inventory](command-state-machines.md) maps the other Quint modules to their implementation owners.
 [WebRTC security](webrtc-security.md) owns authorization decisions.
 [Architecture](architecture.md) owns component boundaries, multi-instance
 routing, and the remote transport. [Environment](environment.md) owns the
@@ -124,8 +125,9 @@ Quint's backend default. The 200 sampled traces of at most 20 transitions
 complement the named regressions; they do not exhaust all interleavings or
 replace the symbolic checks below.
 
-`mise run spec:verify` is local. Each module is listed explicitly and passes
-its invariants with `--invariants`, so a failure names the predicate:
+`mise run spec:verify` is local. The runner discovers every `specs/*.qnt` file and passes its
+`inv_*` predicates with `--invariants`. Each module defaults to six steps. The
+[runner](../../scripts/check-specs.ts) records the exceptions and prints the bound.
 
 ```sh
 quint verify specs/grant_lifecycle.qnt --max-steps 6 --invariants <names>

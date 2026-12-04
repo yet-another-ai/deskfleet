@@ -113,6 +113,8 @@ export function createAccountSession(central: CentralApi, initialNotice?: string
   })
   const canEnrollLocal = computed(() => !!central.enrollLocal && !!localStatus.value && (!enrollment.value?.configured || enrollment.value.revoked))
   // A slower response for a Team the user has already left must not replace the current list.
+  let accountRevision = 0
+  let accountGeneration = 0
   let machinesRevision = 0
   let membersRevision = 0
   let machineDestination: { teamId: string; machineId: string; route: RouteLocationRaw } | undefined
@@ -146,7 +148,9 @@ export function createAccountSession(central: CentralApi, initialNotice?: string
     try { await work(); notice.value = undefined } catch (reason) { notice.value = message(reason) }
   }
   async function loadEnrollment(api = automatic): Promise<void> {
-    localStatus.value = await api.localEnrollment?.().catch(() => undefined)
+    const revision = accountRevision
+    const status = await api.localEnrollment?.().catch(() => undefined)
+    if (revision === accountRevision) localStatus.value = status
   }
   async function loadMembers(api = automatic): Promise<void> {
     const revision = ++membersRevision
@@ -179,25 +183,34 @@ export function createAccountSession(central: CentralApi, initialNotice?: string
   function refreshMachines(): Promise<void> {
     return background(async () => { await loadEnrollment(); await loadMachines() })
   }
+  function clearAccountResources(): void {
+    ++machinesRevision
+    ++membersRevision
+    machineRosterVersion.value = undefined
+    teams.value = []; teamId.value = undefined; machines.value = []; machineId.value = undefined
+    members.value = []; localStatus.value = undefined
+    dialog.value = undefined
+    machineDestination = undefined
+    searchPath.value = "/search"
+    void refreshSuperAgentAvailability()
+  }
   async function reload(api = automatic): Promise<void> {
-    account.value = await api.status()
-    // Keep the last public site until a replacement arrives so focus refreshes do not
-    // blank the title, announcement, or create-team controls while site() is in flight.
-    const loadSite = api.site().then(value => { site.value = value })
-    if (!account.value.user) {
-      ++machinesRevision
-      machineRosterVersion.value = undefined
-      ++membersRevision
-      teams.value = []; teamId.value = undefined; machines.value = []; machineId.value = undefined
-      members.value = []
-      dialog.value = undefined
-      machineDestination = undefined
-      searchPath.value = "/search"
-      void refreshSuperAgentAvailability()
+    const revision = ++accountRevision
+    const status = await api.status()
+    if (revision !== accountRevision) return
+    const previous = account.value
+    account.value = status
+    if (!status.user || (previous.user && (status.user.id !== previous.user.id || status.serverUrl !== previous.serverUrl))) {
+      clearAccountResources()
+    }
+    // Keep the last public site visible while loading this revision.
+    const loadSite = api.site().then(value => { if (revision === accountRevision) site.value = value })
+    if (!status.user) {
       await loadSite
       return
     }
     const [list] = await Promise.all([api.teams(), loadEnrollment(api), loadSite])
+    if (revision !== accountRevision) return
     teams.value = list
     if (!list.some(value => value.id === teamId.value)) {
       searchPath.value = "/search"
@@ -290,8 +303,10 @@ export function createAccountSession(central: CentralApi, initialNotice?: string
   }
 
   const unsubscribe = central.onEvent(event => {
-    if (event.type === "accountChanged") void background(reload)
-    else if (event.type === "connection") {
+    if (event.type === "accountChanged") {
+      ++accountGeneration
+      void background(reload)
+    } else if (event.type === "connection") {
       // A response started before this connection change cannot repair missed presence.
       ++machinesRevision
       machineRosterVersion.value = undefined
@@ -313,9 +328,14 @@ export function createAccountSession(central: CentralApi, initialNotice?: string
     async signOut() {
       machineDestination = undefined
       const ctx = { serverUrl: account.value.serverUrl, userId: account.value.user?.id, teamId: teamId.value }
+      const generation = accountGeneration
+      const sameAccount = () => account.value.serverUrl === ctx.serverUrl && account.value.user?.id === ctx.userId
       await Promise.allSettled([...beforeSignOutListeners].map(listener => Promise.resolve(listener(ctx))))
+      if (accountGeneration !== generation || !sameAccount()) return
       await user.logout()
+      if (!sameAccount()) return
       account.value = { serverUrl: account.value.serverUrl, siteAdmin: false }
+      clearAccountResources()
       await reload(user)
     },
     onBeforeSignOut(listener) {
@@ -342,6 +362,7 @@ export function createAccountSession(central: CentralApi, initialNotice?: string
       await selectTeam(created.id)
     },
     async joinTeam(code) {
+      const scope = resourceScope()
       const track = captureAnalyticsContext()
       track("team_joined", { outcome: "attempt" })
       let joined: Team
@@ -352,7 +373,10 @@ export function createAccountSession(central: CentralApi, initialNotice?: string
         track("team_joined", { outcome: "failure" })
         throw reason
       }
-      teams.value = await user.teams()
+      if (resourceScope() !== scope) return
+      const list = await user.teams()
+      if (resourceScope() !== scope) return
+      teams.value = list
       await selectTeam(joined.id)
     },
     async deleteTeam() {
@@ -386,6 +410,9 @@ export function createAccountSession(central: CentralApi, initialNotice?: string
       teams.value = teams.value.map(value => value.id === renamed.id ? { ...value, name: renamed.name } : value)
     },
     enrollLocal, enrollHeadless, renameMachine, removeMachine, openSettings,
-    dispose: unsubscribe,
+    dispose() {
+      ++accountGeneration; ++accountRevision; ++machinesRevision; ++membersRevision; ++availabilityRevision
+      unsubscribe()
+    },
   }
 }
