@@ -124,6 +124,7 @@ export class CredentialBroker {
    */
   async environment(terminalId: string): Promise<Record<string, string>> {
     const endpoint = await this.#listen()
+    if (this.#closed) throw new Error("Credential broker is closed")
     const program = credentialProgramName(this.#terminals.get(terminalId)?.program)
     const token = randomBytes(32).toString("hex")
     this.#attachments.set(terminalId, { token, program })
@@ -146,18 +147,27 @@ export class CredentialBroker {
         return endpoint
       }
       const directory = await mkdtemp(join(tmpdir(), "df-askpass-"))
-      this.#directory = directory
       const endpoint = join(directory, "a.sock")
       const server = createServer(socket => this.#accept(socket))
+      try {
+        await new Promise<void>((resolve, reject) => {
+          server.once("error", reject)
+          server.listen(endpoint, resolve)
+        })
+        await chmod(endpoint, 0o600)
+      } catch (error) {
+        if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()))
+        await rm(directory, { recursive: true, force: true })
+        throw error
+      }
+      this.#directory = directory
       this.#server = server
-      await new Promise<void>((resolve, reject) => {
-        server.once("error", reject)
-        server.listen(endpoint, () => resolve())
-      })
-      await chmod(endpoint, 0o600)
       this.#endpoint = endpoint
       return endpoint
-    })()
+    })().catch(error => {
+      this.#starting = undefined
+      throw error
+    })
   }
 
   #accept(socket: Socket): void {

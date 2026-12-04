@@ -2,9 +2,10 @@ import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { promisify } from "node:util"
 import { fileURLToPath } from "node:url"
-import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises"
+import { connect, Server } from "node:net"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import test from "node:test"
 import type { AgentCommand, AgentElicitation, AgentEventDraft, AgentSnapshot } from "@deskfleet/protocol/agent"
 import { auditedElicitationResponse, hasSecretElicitationField, redactElicitationResponse } from "@deskfleet/protocol/agent-elicitation"
@@ -386,6 +387,51 @@ test("a client that disconnects while a prompt is open fails the helper immediat
     assert.ok(await instance.answer("1", SECRET) === false, "the abandoned question has no waiter left")
   } finally { await close() }
 })
+
+test("when the last askpass helper exits, the broker cancels its journaled question", async t => {
+  const { journal, broker: instance, env, close } = await broker()
+  t.after(close)
+  const helper = connect(env.DESKFLEET_ASKPASS_ENDPOINT)
+  t.after(() => { helper.destroy() })
+  helper.write(JSON.stringify({
+    terminalId: "term-1", token: env.DESKFLEET_ASKPASS_TOKEN, prompt: "Credential?",
+  }) + "\n")
+  const row = await pendingRow(journal)
+  assert.ok(row)
+  helper.destroy()
+  await t.waitFor(() => assert.equal(journal.snapshot.elicitations[0]?.state, "cancelled"))
+  assert.equal(await instance.answer(row.id, SECRET), false)
+  assert.deepEqual(journal.rows.map(row => row.state), ["pending", "cancelled"])
+})
+
+test("failed socket startup is cleaned up and a resumed broker retries once for concurrent terminals",
+  { skip: process.platform === "win32" }, async t => {
+    const journal = new FakeJournal()
+    const instance = new CredentialBroker(journal, new FakeClients())
+    t.after(() => instance.close())
+    let failedEndpoint = ""
+    const listen = t.mock.method(Server.prototype, "listen", (path: string) => {
+      failedEndpoint = path
+      throw new Error("fixture listen failure")
+    })
+    await Promise.all(["first", "second"].map(id => assert.rejects(instance.environment(id), /fixture listen failure/u)))
+    assert.equal(listen.mock.callCount(), 1)
+    listen.mock.restore()
+
+    instance.reset()
+    instance.register("term-1", session())
+    instance.register("term-2", session())
+    const [env, other] = await Promise.all([instance.environment("term-1"), instance.environment("term-2")])
+    assert.equal(env.DESKFLEET_ASKPASS_ENDPOINT, other.DESKFLEET_ASKPASS_ENDPOINT)
+    await assert.rejects(stat(dirname(failedEndpoint)), { code: "ENOENT" })
+    const io = streams()
+    const result = runAskpass(["Credential?"], io.streams, env)
+    const row = await pendingRow(journal)
+    assert.ok(row)
+    assert.ok(await instance.answer(row.id, SECRET))
+    assert.equal(await result, 0)
+    assert.equal(io.output.join(""), SECRET + "\n")
+  })
 
 test("a stale question whose answer reaches nothing is cancelled, not recorded as resolved", async () => {
   const { journal, broker: instance, close } = await broker()

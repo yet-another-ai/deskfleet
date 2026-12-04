@@ -12,6 +12,7 @@ export async function listenCredentialPipe(name: string, accept: (socket: Duplex
       next = await createCredentialPipe(name, false)
       if (closed) { pipe.close(); next.close(); break }
       const socket = new Duplex({
+        allowHalfOpen: false,
         read() {
           void pipe.read().then(bytes => this.push(bytes.length ? bytes : null), error => this.destroy(error))
         },
