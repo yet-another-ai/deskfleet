@@ -205,6 +205,47 @@ export interface DisplayInfo {
   refreshRateHz: number
 }
 
+export interface GitBranchConfig {
+  name: string
+  remote?: string
+  pushRemote?: string
+  merge?: string
+}
+
+export declare function gitExpandUserPath(raw: string): Promise<string>
+
+export declare function gitIgnoredPaths(root: string, paths: Array<string>): Promise<Array<string>>
+
+export declare function gitInspectPolicy(path: string, gitDirOnly?: boolean | undefined | null): Promise<GitPolicyPreflight>
+
+export interface GitPolicyPreflight {
+  workdir?: string
+  gitDirectory: string
+  commonDirectory: string
+  disabledFilters: Array<string>
+  remotes: Array<GitRemote>
+  refStorage: string
+  headRef?: string
+  remotePushDefault?: string
+  pushDefault?: string
+  branchConfigs: Array<GitBranchConfig>
+}
+
+export interface GitRemote {
+  name: string
+  url?: string
+  pushUrl?: string
+}
+
+export declare function gitWatchState(root: string): Promise<GitWatchState | null>
+
+export interface GitWatchState {
+  metadata: Array<string>
+  tracked: Array<string>
+  submodules: Array<string>
+  excludesFile?: string
+}
+
 export interface IceCandidate {
   candidate: string
   sdpMid?: string

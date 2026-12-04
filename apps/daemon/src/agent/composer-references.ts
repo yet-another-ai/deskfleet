@@ -1,4 +1,4 @@
-import { executeGit } from "../git/execution.ts"
+import { checkIgnoredPaths, resolveCheckoutRoot } from "../git/client.ts"
 import { opendir, realpath, stat } from "node:fs/promises"
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { pathToFileURL } from "node:url"
@@ -61,22 +61,11 @@ export function validateComposerReference(value: unknown): asserts value is Comp
   filePath(value.relativePath)
 }
 
-async function git(root: string, args: string[], input?: string): Promise<string> {
-  return (await executeGit(["-C", root, ...args], { optionalLocks: false, input,
-    maxBuffer: 2 * 1024 * 1024, timeout: SEARCH_TIME_MS, acceptExit: args[0] === "check-ignore" ? [1] : [],
-  })).stdout
-}
 async function repository(root: string): Promise<string | undefined> {
-  try { return (await git(root, ["rev-parse", "--show-toplevel"])).trimEnd() }
-  catch (error) {
-    if (error instanceof Error && error.message.includes("not a git repository")) return undefined
-    throw error
-  }
+  return (await resolveCheckoutRoot(root)) ?? undefined
 }
 async function ignored(root: string | undefined, paths: string[]): Promise<Set<string>> {
-  if (!root || !paths.length) return new Set()
-  const input = paths.map(path => "./" + key(relative(root, path))).join("\0") + "\0"
-  return new Set((await git(root, ["check-ignore", "--no-index", "-z", "--stdin"], input)).split("\0").filter(Boolean).map(path => resolve(root, path)))
+  return checkIgnoredPaths(root, paths)
 }
 
 /** Searches stay on the owning daemon and have no persistent index or watchers. */

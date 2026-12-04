@@ -436,3 +436,30 @@ test("base mode diffs merge-base to working tree, handles renames and untracked,
   assert.equal(fallback.repositories[0]!.baseBranch, null)
   assert.deepEqual(fallback.repositories[0]!.changes.map(file => [file.path, file.kind]), [["draft.txt", "untracked"]])
 })
+
+test("reftable and SHA-256 repositories support status, diffs, and branch listing", async context => {
+  const base = await fixture(context)
+  for (const [name, initArgs] of [
+    ["reftable", ["init", "--ref-format=reftable", "--initial-branch=main"]],
+    ["sha256", ["init", "--object-format=sha256", "--initial-branch=main"]],
+  ] as const) {
+    const root = join(base, name)
+    await mkdir(root, { recursive: true })
+    await git(root, ...initArgs)
+    await git(root, "config", "core.autocrlf", "false")
+    await git(root, "config", "user.name", "deskfleet test")
+    await git(root, "config", "user.email", "test@example.invalid")
+    await writeFile(join(root, "source.txt"), "first\n")
+    await git(root, "add", ".")
+    await git(root, "commit", "--no-gpg-sign", "-m", "initial")
+    await writeFile(join(root, "source.txt"), "first\nupdated\n")
+    const snapshot = await inspection.status(name, [root])
+    const checkout = snapshot.repositories[0]!
+    assert.equal(checkout.error, undefined)
+    assert.equal(checkout.branch, "main")
+    assert.equal(checkout.head, await git(root, "rev-parse", "HEAD"))
+    assert.deepEqual(checkout.changes, [{ path: "source.txt", kind: "unstaged", status: "modified", additions: 1, deletions: 0 }])
+    assert.match((await inspection.diff(request(snapshot, "source.txt", "unstaged"), [root])).patch, /\+updated/u)
+    assert.deepEqual(await inspection.branches("1", root), { workspaceId: "1", currentBranch: "main", branches: ["main"] })
+  }
+})

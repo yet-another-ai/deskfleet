@@ -1,13 +1,10 @@
-import { checkoutRoot, executeGit } from "./execution.ts"
 import { watch, type FSWatcher } from "node:fs"
 import { access, realpath } from "node:fs/promises"
-import { join, resolve } from "node:path"
+import { join } from "node:path"
+import type { GitPolicyPreflight } from "@deskfleet/native"
 import type { CatalogDirectory, CatalogSnapshot, GitHubBranch, SessionGitHubBranches } from "@deskfleet/protocol/catalog"
-
-
-async function git(root: string, args: string[]): Promise<string> {
-  return (await executeGit(["-C", root, ...args], { optionalLocks: false, maxBuffer: 1024 * 1024, timeout: 15_000 })).stdout.replace(/\r?\n$/u, "")
-}
+import { tryGitText } from "./client.ts"
+import { checkoutRoot, inspectGitPolicy } from "./execution.ts"
 
 /** Parse public GitHub remote syntax without retaining embedded credentials. */
 export function githubRepository(remote: string): string | undefined {
@@ -30,32 +27,30 @@ interface CheckoutMetadata {
   branches: GitHubBranch[]
 }
 
-async function readMetadata(root: string): Promise<CheckoutMetadata> {
-  const config = new Map<string, string>()
-  for (const entry of (await git(root, ["config", "--null", "--list"])).split("\0")) {
-    const end = entry.indexOf("\n")
-    if (end >= 0) config.set(entry.slice(0, end), entry.slice(end + 1))
-  }
+async function metadataFromPreflight(root: string, preflight: GitPolicyPreflight): Promise<CheckoutMetadata> {
   const remotes = new Map<string, string>()
   const pushRepositories = new Map<string, string>()
-  for (const [key, value] of config) {
-    const match = /^remote\.(.+)\.(url|pushurl)$/u.exec(key)
-    const remote = match?.[1]
-    const repository = remote && githubRepository(value)
-    if (remote && repository) (match?.[2] === "pushurl" ? pushRepositories : remotes).set(remote, repository)
+  for (const remote of preflight.remotes) {
+    const fetchRepo = remote.url ? githubRepository(remote.url) : undefined
+    const pushRepo = remote.pushUrl ? githubRepository(remote.pushUrl) : undefined
+    if (fetchRepo) remotes.set(remote.name, fetchRepo)
+    if (pushRepo) pushRepositories.set(remote.name, pushRepo)
   }
   const repositories = [...new Set([...remotes.values(), ...pushRepositories.values()])].sort()
-  const reference = await git(root, ["symbolic-ref", "--quiet", "HEAD"]).catch(() => "")
+  const reference = preflight.refStorage === "reftable"
+    ? (await tryGitText(root, ["symbolic-ref", "--quiet", "HEAD"])) ?? ""
+    : preflight.headRef ?? ""
   if (!reference.startsWith("refs/heads/")) return { repositories, branches: [] }
   const branch = reference.slice("refs/heads/".length)
-  const upstream = config.get(`branch.${branch}.remote`)
-  const pushRemote = config.get(`branch.${branch}.pushremote`) ?? config.get("remote.pushdefault")
+  const branchConfig = preflight.branchConfigs.find(entry => entry.name === branch)
+  const upstream = branchConfig?.remote
+  const pushRemote = branchConfig?.pushRemote ?? preflight.remotePushDefault
   const headRemote = pushRemote ?? (upstream && remotes.has(upstream) ? upstream : undefined)
     ?? (remotes.has("origin") ? "origin" : remotes.keys().next().value)
   const headRepository = headRemote && (pushRepositories.get(headRemote) ?? remotes.get(headRemote))
   if (!headRepository) return { repositories, branches: [] }
-  const merge = config.get(`branch.${branch}.merge`)
-  const pushesCurrentName = ["current", "matching"].includes(config.get("push.default") ?? "")
+  const merge = branchConfig?.merge
+  const pushesCurrentName = ["current", "matching"].includes(preflight.pushDefault ?? "")
   const headBranch = !pushesCurrentName && headRemote === upstream && merge?.startsWith("refs/heads/") ? merge.slice("refs/heads/".length) : branch
   return { repositories, branches: [...new Set(remotes.values())].sort().map(repository => ({ repository, headRepository, branch: headBranch })) }
 }
@@ -64,7 +59,10 @@ async function readMetadata(root: string): Promise<CheckoutMetadata> {
 export async function checkoutGithubBranches(paths: string[]): Promise<GitHubBranch[]> {
   const branches = new Map<string, GitHubBranch>()
   for (const path of paths) {
-    for (const branch of (await readMetadata(path)).branches) branches.set(JSON.stringify(branch), branch)
+    const preflight = await inspectGitPolicy(path)
+    for (const branch of (await metadataFromPreflight(preflight.workdir ?? path, preflight)).branches) {
+      branches.set(JSON.stringify(branch), branch)
+    }
   }
   return [...branches.values()]
 }
@@ -177,13 +175,14 @@ export class GitHubBranches {
       do {
         checkout.again = false
         const directories = new Set([checkout.root])
-        let gitCheckout = false
+        let preflight: GitPolicyPreflight | undefined
         try {
           // A plain Workspace directory only needs a watch for a future git init.
           await access(join(checkout.root, ".git"))
-          const paths = await git(checkout.root, ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"])
-          for (const path of paths.split("\n")) directories.add(resolve(checkout.root, path))
-          gitCheckout = true
+          preflight = await inspectGitPolicy(checkout.root)
+          directories.add(preflight.gitDirectory)
+          directories.add(preflight.commonDirectory)
+          if (preflight.refStorage === "reftable") directories.add(join(preflight.gitDirectory, "reftable"))
         } catch { /* A directory Session can acquire a repository later. */ }
         if (checkout.closed || this.#closed) return
         for (const [path, watcher] of checkout.watchers) if (!directories.has(path)) {
@@ -193,7 +192,9 @@ export class GitHubBranches {
           try {
             const watcher = watch(path, (_event, filename) => {
               const name = filename?.toString()
-              if (!name || (path === checkout.root ? name === ".git" : ["HEAD", "config", "config.worktree", "commondir"].includes(name))) this.#schedule(checkout)
+              if (!name || (path === checkout.root ? name === ".git" : path.endsWith("reftable") || ["HEAD", "config", "config.worktree", "commondir", "reftable"].includes(name))) {
+                this.#schedule(checkout)
+              }
             })
             watcher.on("error", () => {
               watcher.close(); checkout.watchers.delete(path)
@@ -202,7 +203,7 @@ export class GitHubBranches {
             checkout.watchers.set(path, watcher)
           } catch { /* Missing checkout metadata is represented by no locator. */ }
         }
-        const metadata = gitCheckout ? await readMetadata(checkout.root).catch(() => undefined) : undefined
+        const metadata = preflight ? await metadataFromPreflight(checkout.root, preflight).catch(() => undefined) : undefined
         const next = metadata ?? { repositories: [], branches: [] }
         if (checkout.closed || this.#closed) return
         if (JSON.stringify(next) !== JSON.stringify(checkout.metadata)) {

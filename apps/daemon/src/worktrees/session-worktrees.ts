@@ -1,4 +1,5 @@
-import { executeGit, GitPolicyError } from "../git/execution.ts"
+import { assertValidBranchName, resolveCommitRevision } from "../git/client.ts"
+import { executeGit, GitPolicyError, inspectGitPolicy } from "../git/execution.ts"
 import { randomUUID } from "node:crypto"
 import { mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises"
 import { createRequire } from "node:module"
@@ -56,18 +57,11 @@ function pathsMatch(left: string, right: string): boolean {
   return left.replaceAll("\\", "/").toLowerCase() === right.replaceAll("\\", "/").toLowerCase()
 }
 
-function validateBranchName(branch: string): void {
-  if (!branch || branch.startsWith("-") || branch === "HEAD" || branch.endsWith("/HEAD")
-    || branch.includes("..") || branch.includes("@{") || /[\0-\x20\x7f~^:?*[\\]/u.test(branch)) {
-    throw new Error(`Invalid base branch: ${branch}`)
-  }
-}
-
 async function resolveBranchRevision(root: string, branch: string): Promise<string | null> {
-  validateBranchName(branch)
+  assertValidBranchName(branch)
   for (const prefix of ["refs/heads/", "refs/remotes/"]) {
-    try { return await git(["-C", root, "rev-parse", "--verify", "--quiet", `${prefix}${branch}^{commit}`]) }
-    catch { /* try next ref namespace */ }
+    const resolved = await resolveCommitRevision(root, `${prefix}${branch}`)
+    if (resolved) return resolved
   }
   return null
 }
@@ -78,8 +72,10 @@ async function sourceDirectory(path: string, baseBranch?: string, primaryReposit
   let repository: string
   let head: string
   try {
-    root = await realpath(await git(["-C", directory, "rev-parse", "--show-toplevel"]))
-    repository = await realpath(await git(["-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"]))
+    const preflight = await inspectGitPolicy(directory)
+    if (!preflight.workdir) throw new Error("not a git worktree")
+    root = preflight.workdir
+    repository = preflight.commonDirectory
     head = await git(["-C", root, "rev-parse", "--verify", "HEAD"])
   } catch (error) {
     if (error instanceof GitPolicyError) throw error
