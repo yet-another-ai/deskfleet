@@ -27,7 +27,7 @@ beforeAll(async () => {
     import("./components/settings/CloudflareTurnSettings.vue"),
     import("./components/settings/EnterpriseTeams.vue"),
     import("./components/settings/SiteDeletionRequests.vue"),
-    import("./views/NewSessionView.vue"),
+    import("./views/SessionView.vue"),
     import("./components/account/MachineSurface.vue"),
   ])
 })

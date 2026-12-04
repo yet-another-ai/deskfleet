@@ -1,0 +1,87 @@
+import { computed, toValue, type MaybeRefOrGetter } from "vue"
+import type { FileTarget } from "@deskfleet/client/files"
+import type { AgentActor, AgentSessionRecord } from "@deskfleet/protocol/agent"
+import { useAccountSession } from "./useAccountSession.ts"
+import { usePlatformClient } from "./usePlatformClient.ts"
+import { hasIncompleteAttachmentUploads, hasSubmittableText, previewPromptContent, sessionTitleFromDraft, type ComposerAttachment } from "../services/composer-attachments.ts"
+import { commandDraft, type ComposerMention } from "../services/composer-mentions.ts"
+import { buildComposerPrompt } from "../services/composer-prompt.ts"
+import { useAgentSessionsStore } from "../stores/agent-sessions.ts"
+
+export interface CreatedDraftSession { id: string; provider: string; lifecycle?: AgentSessionRecord["lifecycle"] }
+export interface CreateWithDraftOptions {
+  machineId: string
+  create: (title: string) => Promise<CreatedDraftSession>
+  afterCreate?: (sessionId: string, title: string) => Promise<void>
+  onTransition?: (sessionId: string) => Promise<void> | void
+}
+
+export function useSessionDraft(key: MaybeRefOrGetter<string>, resourceTarget: MaybeRefOrGetter<FileTarget | undefined>) {
+  const client = usePlatformClient()
+  const account = useAccountSession()
+  const agents = useAgentSessionsStore()
+  const draft = computed({ get: () => agents.drafts[toValue(key)] ?? "", set: value => { agents.drafts[toValue(key)] = value } })
+  const attachments = computed({ get: () => agents.draftAttachments[toValue(key)] ?? [], set: value => { agents.draftAttachments[toValue(key)] = value } })
+  const mentions = computed({ get: () => agents.draftMentions[toValue(key)] ?? [], set: value => { agents.draftMentions[toValue(key)] = value } })
+
+  const canSubmitDraft = () => hasSubmittableText(draft.value, attachments.value) && !hasIncompleteAttachmentUploads(attachments.value, toValue(resourceTarget))
+  const resolvePrompt = (sessionId: string, providerId: string, text: string, items: ComposerAttachment[], refs: ComposerMention[], target: FileTarget | undefined) =>
+    items.length || refs.length
+      ? buildComposerPrompt({ draft: text, attachments: items, mentions: refs, providerId, sessionId, target, filesApi: client.files, resolveReferences: agents.resolveComposerReferences })
+      : Promise.resolve(text)
+
+  async function submitToSession(sessionId: string, delivery: "backlog" | "steer", turnId?: string, providerId?: string): Promise<boolean> {
+    const fileTarget = toValue(resourceTarget)
+    if (agents.preparingDrafts[sessionId] || hasIncompleteAttachmentUploads(attachments.value, fileTarget)) return false
+    delete agents.draftErrors[sessionId]
+    const currentDraft = draft.value, currentAttachments = attachments.value, currentMentions = mentions.value
+    const provider = providerId ?? agents.views[sessionId]?.snapshot?.session.provider ?? agents.sessions[sessionId]?.provider ?? ""
+    const content = await resolvePrompt(sessionId, provider, currentDraft, currentAttachments, currentMentions, fileTarget)
+    const intent = commandDraft(typeof content === "string" ? content : content.find(block => block.type === "text")?.text ?? "") ? "backlog" : delivery
+    await agents.submit(sessionId, content, intent, intent === "steer" ? turnId : undefined, currentDraft, { mentions: currentMentions, attachmentIds: currentAttachments.map(item => item.id) })
+    return true
+  }
+
+  async function createAndSubmit(options: CreateWithDraftOptions): Promise<void> {
+    const sourceKey = toValue(key), text = draft.value, currentAttachments = attachments.value, currentMentions = mentions.value, fileTarget = resourceTarget && toValue(resourceTarget)
+    if (!hasSubmittableText(text, currentAttachments) || hasIncompleteAttachmentUploads(currentAttachments, fileTarget)) return
+    const submittedDraft = { mentions: currentMentions, attachmentIds: currentAttachments.map(item => item.id) }
+    const title = sessionTitleFromDraft(text, currentAttachments)
+    let preparingSessionId: string | undefined
+    try {
+      const created = await options.create(title)
+      const id = created.id
+      preparingSessionId = id
+      agents.preparingDrafts[id] = true
+      await options.afterCreate?.(id, title)
+      const canStartPrompt = created.lifecycle === "ready" || created.lifecycle === "provisioning"
+      if (canStartPrompt) {
+        const userId = account?.account.value.user?.id
+        const author: AgentActor = userId ? { kind: "user", userId, sourceMachine: { originId: "", id: options.machineId } } : { kind: "local_token", sourceMachine: { originId: "", id: options.machineId } }
+        agents.optimisticInputs[id] = { id: "optimistic", sessionId: id, submissionCommandId: "", author, content: previewPromptContent(text, currentAttachments), acceptedSeq: "0", state: "pending", requestedDelivery: "backlog", createdAt: new Date().toISOString() }
+      } else {
+        agents.drafts[id] = text; agents.draftAttachments[id] = currentAttachments; agents.draftMentions[id] = currentMentions
+      }
+      if (agents.drafts[sourceKey] === text && JSON.stringify(agents.draftMentions[sourceKey] ?? []) === JSON.stringify(currentMentions)) agents.drafts[sourceKey] = ""
+      if (agents.draftAttachments[sourceKey] === currentAttachments) agents.draftAttachments[sourceKey] = []
+      if (agents.draftMentions[sourceKey] === currentMentions) agents.draftMentions[sourceKey] = []
+      await options.onTransition?.(id)
+      // A rejected or disconnected submission remains in the Session draft for reconciliation.
+      if (canStartPrompt) {
+        await resolvePrompt(id, created.provider, text, currentAttachments, currentMentions, fileTarget)
+          .then(content => agents.submit(id, content, "backlog", undefined, text, submittedDraft))
+          .catch(reason => {
+            delete agents.optimisticInputs[id]
+            if (!agents.drafts[id]) agents.drafts[id] = text
+            if (!agents.draftAttachments[id]?.length && currentAttachments.length) agents.draftAttachments[id] = currentAttachments
+            if (!agents.draftMentions[id]?.length && currentMentions.length) agents.draftMentions[id] = currentMentions
+            agents.draftErrors[id] = reason instanceof Error ? reason.message : String(reason)
+          })
+      }
+    } finally {
+      if (preparingSessionId) delete agents.preparingDrafts[preparingSessionId]
+    }
+  }
+
+  return { draft, attachments, mentions, canSubmitDraft, submitToSession, createAndSubmit }
+}

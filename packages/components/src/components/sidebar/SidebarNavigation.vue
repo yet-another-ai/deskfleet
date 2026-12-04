@@ -23,7 +23,7 @@ const activePanel = computed(() => sidebarPanel.panel.value)
 
 /** Machine-local conversation routes that belong under Conversations on initial deep links. */
 const conversationRouteNames = new Set([
-  "new-session", "new-project", "manual-session", "workspace-agent",
+  "new-session", "new-project", "workspace-agent",
   "session", "worktree", "machine-control", "terminal", "super-agent",
 ])
 

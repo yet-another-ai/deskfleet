@@ -58,10 +58,8 @@ const meta = {
       localStorage.removeItem(storageKey)
       const previousTerminals = terminals.sessions
       const previousSidebarOpen = layout.sidebarOpen
-      const previousTerminalPanelOpen = layout.terminalPanelOpen
       terminals.sessions = []
       layout.sidebarOpen = false
-      layout.terminalPanelOpen = false
 
       const ready = ref(false)
       let disposed = false
@@ -76,7 +74,6 @@ const meta = {
         router.addRoute({ path: "/sessions/:sessionId", name: "session", component: previousComponent ?? { template: "<div />" }, props: true })
         terminals.sessions = previousTerminals
         layout.sidebarOpen = previousSidebarOpen
-        layout.terminalPanelOpen = previousTerminalPanelOpen
         if (previousLayout === null) localStorage.removeItem(storageKey)
         else localStorage.setItem(storageKey, previousLayout)
       })

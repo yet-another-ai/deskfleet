@@ -1117,6 +1117,7 @@ test("scroll-to-bottom appears when reading history and restores follow on click
   emit("acp", { sessionId: "provider", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "After spring" } } })
   await flushPromises()
   await vi.waitFor(() => expect(scrollTo).toHaveBeenCalledWith({ top: 1600 }))
+  scrollTo.mockRestore()
 
   await router.push({ name: "new-session" })
   await flushPromises()
@@ -1124,6 +1125,7 @@ test("scroll-to-bottom appears when reading history and restores follow on click
   const returnScroll = vi.spyOn(HTMLElement.prototype, "scrollTo")
   await router.push({ name: "session", params: { sessionId: "30" } })
   await flushPromises()
+  expect(session.get("[data-session-scroll-viewport]").element).toBe(scroller.element)
   expect(returnScroll).toHaveBeenCalledWith({ top: 1600 })
 })
 

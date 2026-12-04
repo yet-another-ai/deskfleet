@@ -16,7 +16,7 @@ let pinia: ReturnType<typeof createPinia>
 let setWidth: (width: number) => void
 
 beforeAll(async () => {
-  await Promise.all([import("./views/NewSessionView.vue"), import("./views/SessionView.vue"), import("./views/ArchivedSessionsView.vue"), import("./components/terminal/TerminalShellWindow.vue")])
+  await Promise.all([import("./views/SessionView.vue"), import("./views/ArchivedSessionsView.vue"), import("./components/terminal/TerminalShellWindow.vue")])
 })
 beforeEach(() => {
   window.localStorage.clear()
