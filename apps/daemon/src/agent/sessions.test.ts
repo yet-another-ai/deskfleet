@@ -1211,11 +1211,13 @@ test("a signed-in desktop on the roster without a session subscription gets exit
   const controller = new AcpTerminals(f.provider.client.terminals!, () => {})
   const diagnostic = "deskfleet: could not obtain a credential (nobody is attached to answer)"
   // Check redirection independently: an answer belongs on stdout, diagnostics on stderr.
-  // Then exercise the real console inheritance path, where a GUI-subsystem shim loses stderr.
+  // OpenSSH pipes the answer but inherits stderr. Also cover a caller inheriting all streams.
   const script = `const {spawnSync} = require("node:child_process")
     const helper = process.env.GIT_ASKPASS
     const piped = spawnSync(helper, ["Credential?"], {encoding:"utf8", stdio:["ignore","pipe","pipe"]})
     if (piped.status !== 2 || piped.stdout !== "" || piped.stderr.trimEnd() !== process.argv[1]) process.exit(98)
+    const mixed = spawnSync(helper, ["Credential?"], {encoding:"utf8", stdio:["ignore","pipe","inherit"]})
+    if (mixed.status !== 2 || mixed.stdout !== "") process.exit(97)
     process.exit(spawnSync(helper, ["Credential?"], {stdio:"inherit"}).status ?? 99)`
   const sessionId = "provider-conversation"
   const terminal = { ...await controller.create({ sessionId, command: process.execPath, args: ["-e", script, diagnostic] }), sessionId }
@@ -1223,7 +1225,7 @@ test("a signed-in desktop on the roster without a session subscription gets exit
   const acp = (await controller.output(terminal)).output
   const transcript = await readFile(join(directory, terminal.terminalId, "output.bin"), "utf8")
   for (const [source, bytes] of [["ACP output", acp], ["persisted transcript", transcript]] as const) {
-    assert.deepEqual(stripVTControlCharacters(bytes).split(/\r?\n/u).filter(Boolean), [diagnostic], source)
+    assert.deepEqual(stripVTControlCharacters(bytes).split(/\r?\n/u).filter(Boolean), [diagnostic, diagnostic], source)
   }
   assert.deepEqual((await f.read()).elicitations, [])
   assert.ok(!(await f.service.journal.history(f.sessionId, "0", 200)).some(event => event.kind === "elicitation"))

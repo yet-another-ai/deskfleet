@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { promisify } from "node:util"
+import { fileURLToPath } from "node:url"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -14,7 +15,7 @@ import { MAX_TERMINAL_HISTORY_READ_BYTES } from "./history.ts"
 import { CredentialBroker, type CredentialClients, type CredentialJournal } from "./credential-broker.ts"
 import { agentCredentialContext } from "./credential-context.ts"
 import { ASKPASS_EXIT, runAskpass, type AskpassStreams } from "./askpass.ts"
-import { askpassLauncher } from "./askpass-launcher.ts"
+import { askpassLauncher, writeAskpassHelper } from "./askpass-launcher.ts"
 import { AcpTerminals } from "../acp/terminals.ts"
 import { AgentElicitations } from "../agent/elicitations.ts"
 import type { AgentJournal } from "../agent/store.ts"
@@ -558,6 +559,17 @@ test("the generated helpers preserve inherited and explicit helpers and fall bac
     await instance.close()
     await rm(directory, { recursive: true, force: true })
   }
+})
+
+test("a console-free caller can use askpass pipes without opening a console window", { skip: process.platform !== "win32" }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), "df-console-free-"))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const helper = await writeAskpassHelper(directory, "GIT_ASKPASS")
+  const probe = fileURLToPath(new URL("./fixtures/console-free-askpass.ps1", import.meta.url))
+  const result = await executeFile("pwsh", ["-NoProfile", "-NonInteractive", "-File", probe, helper, process.execPath])
+  const observation = JSON.parse(result.stdout)
+  t.diagnostic(result.stdout.trim())
+  assert.deepEqual(observation, { launcherConsole: false, hostWindow: false, stdout: "answer", stderr: "diagnostic", exit: 0 })
 })
 
 test("Windows broker pipe grants access exclusively to the current SID", { skip: process.platform !== "win32" }, async t => {
