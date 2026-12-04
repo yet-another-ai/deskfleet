@@ -607,3 +607,37 @@ test("an explicit decline reaches the helper with its own exit code", async () =
     assert.match(io.errors.join(""), /declined/u)
   } finally { await close() }
 })
+
+test("ACP launch preserves the daemon's inherited helper when params.env also supplies one", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "df-chain-env-"))
+  const journal = new FakeJournal()
+  const instance = new CredentialBroker(journal, new FakeClients())
+  const configs: TerminalConfig[] = []
+  const sessions = new TerminalSessions({ directory, factory: async config => {
+    configs.push(config)
+    return new FakeTerminal() as unknown as NativeTerminal
+  } })
+  const credentials = agentCredentialContext({ broker: instance, historyDirectory: directory, session: session() })
+  const controller = new AcpTerminals({ cwd: directory, sessions, credentials }, () => {})
+  const previous = process.env.GIT_ASKPASS
+  try {
+    process.env.GIT_ASKPASS = process.execPath
+    const before = { ...process.env }
+    await sessions.init()
+    await controller.create({ sessionId: "provider-1", command: "git", env: [{ name: "GIT_ASKPASS", value: "agent-choice" }] })
+    const env = configs[0]!.env!
+    assert.equal(env.DESKFLEET_ASKPASS_ORIGINAL_GIT_ASKPASS, process.execPath)
+    assert.equal(env.DESKFLEET_ASKPASS_PARAMS_GIT_ASKPASS, "agent-choice")
+    assert.notEqual(env.GIT_ASKPASS, "agent-choice")
+    await controller.close()
+    assert.deepEqual({ ...process.env }, before)
+    const sibling = await executeFile(process.execPath, ["-p", "process.env.GIT_ASKPASS"])
+    assert.equal(sibling.stdout.trim(), process.execPath)
+  } finally {
+    if (previous === undefined) delete process.env.GIT_ASKPASS
+    else process.env.GIT_ASKPASS = previous
+    await instance.close()
+    await sessions.close()
+    await rm(directory, { recursive: true, force: true })
+  }
+})

@@ -19,6 +19,7 @@ pub use catalog::{
     CatalogDirectory, CatalogSnapshot, CatalogWorkspace, CatalogWorkspaceSession, CatalogWorktree,
     NativeCatalog, open_catalog, open_in_memory_catalog,
 };
+pub use credential_pipe::{NativeCredentialPipe, create_credential_pipe, windows_askpass_launcher};
 pub use desktop_access::{
     LinuxDesktopAccess, check_linux_desktop_access, close_linux_desktop_access, desktop_supported,
     linux_desktop_backend, request_linux_desktop_access, secure_attention_supported,
