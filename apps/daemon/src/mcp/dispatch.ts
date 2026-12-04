@@ -12,6 +12,11 @@ import {
   archiveMcpSession, cancelMcpSessionTurn, deleteMcpSession, forkMcpSession,
   restoreMcpSession, stopMcpSession, validateSessionCancel, validateSessionFork, validateSessionLifecycleTarget,
 } from "./lifecycle.ts"
+import {
+  validateFileList, validateFileReadText, validateProviderTarget,
+  validateRemoteScheduleCreate, validateRemoteScheduleId, validateRemoteScheduleList,
+  validateRemoteScheduleUpdate, validateWorkspaceDelete, validateWorkspaceUpdate,
+} from "./inspection.ts"
 import { collectMachineRuntimeStatus, enrichSessionRecords, summarizeSessionSnapshot } from "./telemetry.ts"
 import type { ScheduledTask } from "@deskfleet/protocol/schedule"
 import type { RemoteMcpOperation, RemoteMcpRequest } from "@deskfleet/protocol/generated/central-control"
@@ -310,13 +315,14 @@ export async function dispatchMcp(
   }
   if (method.startsWith("remoteMcp/")) {
     const operation = method.slice("remoteMcp/".length)
-    if (!["machines", "machine", "providerConfiguration", "sessions", "session", "history", "sessionCreate", "sessionSend", "sessionCancel", "sessionStop", "sessionArchive", "sessionRestore", "sessionFork", "sessionDelete", "workspaceCreate", "gitBranches", "gitStatus", "gitDiff", "mcpServers", "mcpTools", "mcpCall", "files", "fileUpload", "fileDownload"].includes(operation)) throw new Error("Unsupported remote MCP operation")
+    if (!["machines", "machine", "providerConfiguration", "providerProbe", "agentUsage", "sessions", "session", "history", "sessionCreate", "sessionSend", "sessionCancel", "sessionStop", "sessionArchive", "sessionRestore", "sessionFork", "sessionDelete", "workspaceCreate", "workspaceUpdate", "workspaceDelete", "gitBranches", "gitStatus", "gitDiff", "fileList", "fileReadText", "schedules", "scheduleCreate", "scheduleUpdate", "scheduleDelete", "scheduleRun", "mcpServers", "mcpTools", "mcpCall", "files", "fileUpload", "fileDownload"].includes(operation)) throw new Error("Unsupported remote MCP operation")
     if (!remote || actor.kind !== "user" || !actor.userId || !actor.deviceId) throw new Error("Remote Agent delegation is unavailable")
     const { machineId, ...args } = params
     if (operation !== "machines" && (typeof machineId !== "string" || !machineId)) throw new Error("A target machine is required")
     if (operation === "machines" && machineId !== undefined) throw new Error("Machine discovery takes no target")
     let remoteArgs = args
     if (operation === "providerConfiguration") validateProviderConfiguration(args)
+    if (operation === "providerProbe" || operation === "agentUsage") remoteArgs = validateProviderTarget(args)
     const create = operation === "sessionCreate" ? validateSessionCreate(args) : undefined
     if (create) remoteArgs = create
     if (operation === "sessionSend") remoteArgs = validateSessionSend(args)
@@ -326,9 +332,17 @@ export async function dispatchMcp(
     }
     if (operation === "sessionFork") remoteArgs = validateSessionFork(args)
     if (operation === "workspaceCreate") validateWorkspaceCreate(args)
+    if (operation === "workspaceUpdate") remoteArgs = validateWorkspaceUpdate(args)
+    if (operation === "workspaceDelete") remoteArgs = validateWorkspaceDelete(args)
     if (operation === "gitBranches") remoteArgs = validateGitBranches(args)
     if (operation === "gitStatus") remoteArgs = validateGitStatus(args)
     if (operation === "gitDiff") remoteArgs = validateGitDiff(args)
+    if (operation === "fileList") remoteArgs = validateFileList(args)
+    if (operation === "fileReadText") remoteArgs = validateFileReadText(args)
+    if (operation === "schedules") remoteArgs = validateRemoteScheduleList(args)
+    if (operation === "scheduleCreate") remoteArgs = validateRemoteScheduleCreate(args)
+    if (operation === "scheduleUpdate") remoteArgs = validateRemoteScheduleUpdate(args)
+    if (operation === "scheduleDelete" || operation === "scheduleRun") remoteArgs = validateRemoteScheduleId(args)
     const { userId, deviceId } = actor
     const callRemote = (remoteOperation: RemoteMcpOperation, callArgs: Record<string, unknown>) =>
       remote({ userId, deviceId, sessionId: scope.sessionId, operation: remoteOperation, ...(typeof machineId === "string" ? { machineId } : {}), arguments: callArgs })
@@ -363,6 +377,14 @@ export async function dispatchMcp(
   if (method === "workspaceCreate") {
     if (!machineOrSuperScope) throw new Error("Workspace is outside this MCP delegation")
     return createMcpWorkspace(operations.catalog, params)
+  }
+  if (method === "workspaceUpdate") {
+    if (!machineOrSuperScope) throw new Error("Workspace is outside this MCP delegation")
+    return operations.catalog.handle({ method: "workspaceUpdate", params: validateWorkspaceUpdate(params) })
+  }
+  if (method === "workspaceDelete") {
+    if (!machineOrSuperScope) throw new Error("Workspace is outside this MCP delegation")
+    return operations.handle("workspaceDelete", validateWorkspaceDelete(params), actor)
   }
   if (method === "_deskfleet/session/list") {
     const visible = (await operations.agents.journal.list()).filter(session => sameDelegation(session, scope, crossWorkspace))
@@ -436,6 +458,15 @@ export async function dispatchMcp(
     return operations.agents.handle(method, validated, actor)
   }
   if (method === "providerList") return operations.providers.metadata()
+  if (method === "providerProbe") {
+    const { provider } = validateProviderTarget(params)
+    const config = operations.providers.get(provider)
+    return operations.setup.probe(config)
+  }
+  if (method === "_deskfleet/agent/usage") {
+    const { provider } = validateProviderTarget(params)
+    return operations.agents.handle("_deskfleet/agent/usage", { provider }, actor)
+  }
   if (method === "_deskfleet/agent/configuration") {
     if (!crossWorkspace && params.workspaceId !== undefined && params.workspaceId !== scope.workspaceId) {
       throw new Error("Workspace is outside this MCP delegation")

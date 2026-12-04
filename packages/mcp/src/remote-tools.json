@@ -875,6 +875,175 @@
     }
   },
   {
+    "name": "deskfleet_remote_workspace_update",
+    "operation": "workspaceUpdate",
+    "description": "Update a Workspace's name and ordered directories on another machine. Requires the target's workspace permission.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "machineId": { "type": "string", "minLength": 1 },
+        "workspaceId": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "directories": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": { "path": { "type": "string", "minLength": 1 } },
+            "required": ["path"],
+            "additionalProperties": false
+          },
+          "minItems": 1
+        }
+      },
+      "required": ["machineId", "workspaceId", "name", "directories"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "deskfleet_remote_workspace_delete",
+    "operation": "workspaceDelete",
+    "description": "Delete a Workspace catalog record on another machine (never deletes source directories on disk; remove its scheduled tasks first). Requires the target's workspace permission.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "machineId": { "type": "string", "minLength": 1 },
+        "workspaceId": { "type": "string", "minLength": 1 }
+      },
+      "required": ["machineId", "workspaceId"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "deskfleet_remote_file_list",
+    "operation": "fileList",
+    "description": "List entries in a directory on another machine without launching a worker Session. Omit path to inspect the remote machine's home directory and filesystem roots. Requires the target's read or operate permission.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "machineId": { "type": "string", "minLength": 1 },
+        "path": { "type": "string", "minLength": 1 }
+      },
+      "required": ["machineId"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "deskfleet_remote_file_read",
+    "operation": "fileReadText",
+    "description": "Read a bounded UTF-8 text excerpt from a file on another machine without launching a worker Session. Supports startLine (1-based) and maxLines (up to 400). Requires the target's read or operate permission.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "machineId": { "type": "string", "minLength": 1 },
+        "path": { "type": "string", "minLength": 1 },
+        "startLine": { "type": "integer", "minimum": 1 },
+        "maxLines": { "type": "integer", "minimum": 1, "maximum": 400 }
+      },
+      "required": ["machineId", "path"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "deskfleet_remote_schedules",
+    "operation": "schedules",
+    "description": "List scheduled tasks and recent runs on another machine, optionally filtered by Workspace. Requires the target's read or session permission.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "machineId": { "type": "string", "minLength": 1 },
+        "workspaceId": { "type": "string", "minLength": 1 }
+      },
+      "required": ["machineId"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "deskfleet_remote_schedule_create",
+    "operation": "scheduleCreate",
+    "description": "Create a scheduled task in a Workspace on another machine. Use an explicit IANA time zone for daily or weekly triggers. Requires the target's session permission.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "machineId": { "type": "string", "minLength": 1 },
+        "workspaceId": { "type": "string", "minLength": 1 },
+        "schedule": { "type": "object", "additionalProperties": true }
+      },
+      "required": ["machineId", "workspaceId", "schedule"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "deskfleet_remote_schedule_update",
+    "operation": "scheduleUpdate",
+    "description": "Update a scheduled task on another machine (set enabled=false to pause). Requires the target's session permission.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "machineId": { "type": "string", "minLength": 1 },
+        "scheduleId": { "type": "string", "minLength": 1 },
+        "changes": { "type": "object", "additionalProperties": true }
+      },
+      "required": ["machineId", "scheduleId", "changes"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "deskfleet_remote_schedule_delete",
+    "operation": "scheduleDelete",
+    "description": "Delete a scheduled task on another machine. Requires the target's session permission.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "machineId": { "type": "string", "minLength": 1 },
+        "scheduleId": { "type": "string", "minLength": 1 }
+      },
+      "required": ["machineId", "scheduleId"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "deskfleet_remote_schedule_run",
+    "operation": "scheduleRun",
+    "description": "Run a scheduled task now on another machine, including a manual task. Requires the target's session permission.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "machineId": { "type": "string", "minLength": 1 },
+        "scheduleId": { "type": "string", "minLength": 1 }
+      },
+      "required": ["machineId", "scheduleId"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "deskfleet_remote_provider_probe",
+    "operation": "providerProbe",
+    "description": "Probe an Agent provider's installation, executable resolution, and credential readiness on another machine before dispatching work. Requires the target's read or session permission.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "machineId": { "type": "string", "minLength": 1 },
+        "provider": { "type": "string", "minLength": 1 }
+      },
+      "required": ["machineId", "provider"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "deskfleet_remote_agent_usage",
+    "operation": "agentUsage",
+    "description": "Read current provider usage/quota status on another machine before dispatching work. Requires the target's read or session permission.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "machineId": { "type": "string", "minLength": 1 },
+        "provider": { "type": "string", "minLength": 1 }
+      },
+      "required": ["machineId", "provider"],
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "deskfleet_remote_git_branches",
     "operation": "gitBranches",
     "description": "List Git branches and default branch metadata for a Workspace on another machine before choosing a baseBranch for a worktree Session. Requires the target's read permission.",

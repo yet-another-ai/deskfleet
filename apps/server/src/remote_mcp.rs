@@ -220,6 +220,12 @@ pub(crate) async fn dispatch(
             | RemoteMcpOperation::SessionFork
             | RemoteMcpOperation::SessionDelete
             | RemoteMcpOperation::WorkspaceCreate
+            | RemoteMcpOperation::WorkspaceUpdate
+            | RemoteMcpOperation::WorkspaceDelete
+            | RemoteMcpOperation::ScheduleCreate
+            | RemoteMcpOperation::ScheduleUpdate
+            | RemoteMcpOperation::ScheduleDelete
+            | RemoteMcpOperation::ScheduleRun
             | RemoteMcpOperation::McpCall
             | RemoteMcpOperation::FilesWrite
     ) {

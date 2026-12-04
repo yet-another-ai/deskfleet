@@ -8,6 +8,11 @@ import { FilesService } from "../files/service.ts"
 import type { MachineOperations } from "../machine/operations.ts"
 import { createMcpSession, createMcpWorkspace, queryMcpProviderConfiguration, sendMcpSession, validateGitBranches, validateGitDiff, validateGitStatus } from "./dispatch.ts"
 import { archiveMcpSession, cancelMcpSessionTurn, deleteMcpSession, forkMcpSession, restoreMcpSession, stopMcpSession } from "./lifecycle.ts"
+import {
+  readBoundedTextFile, validateFileList, validateFileReadText, validateProviderTarget,
+  validateRemoteScheduleCreate, validateRemoteScheduleId, validateRemoteScheduleList,
+  validateRemoteScheduleUpdate, validateWorkspaceDelete, validateWorkspaceUpdate,
+} from "./inspection.ts"
 import { readRemoteAgentSettings } from "../machine/host-settings.ts"
 import { collectMachineRuntimeStatus, enrichSessionRecords } from "./telemetry.ts"
 
@@ -90,15 +95,17 @@ export class RemoteMcp {
       if (operation === "sessionCreate" || operation === "sessionSend"
         || operation === "sessionCancel" || operation === "sessionStop"
         || operation === "sessionArchive" || operation === "sessionRestore"
-        || operation === "sessionFork" || operation === "sessionDelete") {
+        || operation === "sessionFork" || operation === "sessionDelete"
+        || operation === "scheduleCreate" || operation === "scheduleUpdate"
+        || operation === "scheduleDelete" || operation === "scheduleRun") {
         if (!current.allowSessions) throw new Error("This machine does not allow remote Agents to start or message Sessions on it")
-      } else if (operation === "workspaceCreate") {
+      } else if (operation === "workspaceCreate" || operation === "workspaceUpdate" || operation === "workspaceDelete") {
         if (!current.allowWorkspaces) throw new Error("This machine does not allow remote Agents to create Workspaces on it")
       } else if (operation === "mcpCall" || operation === "filesWrite") {
         if (!current.allowOperate) throw new Error("This machine does not allow remote Agents to operate it")
-      } else if (operation === "mcpServers" || operation === "mcpTools" || operation === "filesRead") {
+      } else if (operation === "mcpServers" || operation === "mcpTools" || operation === "filesRead" || operation === "fileList" || operation === "fileReadText") {
         if (!current.allowRead && !current.allowOperate) throw new Error("This machine does not allow remote Agent access")
-      } else if (operation === "providerConfiguration") {
+      } else if (operation === "providerConfiguration" || operation === "providerProbe" || operation === "agentUsage" || operation === "schedules") {
         if (!current.allowRead && !current.allowSessions) throw new Error("This machine does not allow remote Agents to inspect Agent configurations")
       } else if (operation === "machine") {
         if (!current.allowRead && !current.allowSessions && !current.allowWorkspaces) throw new Error("This machine does not allow remote Agents to read it")
@@ -152,6 +159,42 @@ export class RemoteMcp {
         return deleteMcpSession(this.#operations.agents, params, actor, source)
       case "workspaceCreate":
         return createMcpWorkspace(this.#operations.catalog, params)
+      case "workspaceUpdate":
+        return this.#operations.catalog.handle({ method: "workspaceUpdate", params: validateWorkspaceUpdate(params) })
+      case "workspaceDelete":
+        return this.#operations.handle("workspaceDelete", validateWorkspaceDelete(params), actor)
+      case "fileList": {
+        const { path } = validateFileList(params)
+        return (await this.#files.call("list", path !== undefined ? { path } : {})).value
+      }
+      case "fileReadText":
+        return readBoundedTextFile(validateFileReadText(params))
+      case "schedules": {
+        const { workspaceId } = validateRemoteScheduleList(params)
+        const tasks = await this.#operations.handle("scheduleList", {}, actor) as { workspaceId: string }[]
+        return workspaceId === undefined ? tasks : tasks.filter(task => task.workspaceId === workspaceId)
+      }
+      case "scheduleCreate": {
+        const { workspaceId, schedule } = validateRemoteScheduleCreate(params)
+        return this.#operations.handle("scheduleCreate", { schedule: { ...schedule, workspaceId } }, actor)
+      }
+      case "scheduleUpdate": {
+        const { scheduleId, changes } = validateRemoteScheduleUpdate(params)
+        return this.#operations.handle("scheduleUpdate", { scheduleId, changes }, actor)
+      }
+      case "scheduleDelete":
+        return this.#operations.handle("scheduleDelete", validateRemoteScheduleId(params), actor)
+      case "scheduleRun":
+        return this.#operations.handle("scheduleRun", validateRemoteScheduleId(params), actor)
+      case "providerProbe": {
+        const { provider } = validateProviderTarget(params)
+        const config = this.#operations.providers.get(provider)
+        return this.#operations.setup.probe(config)
+      }
+      case "agentUsage": {
+        const { provider } = validateProviderTarget(params)
+        return this.#operations.agents.handle("_deskfleet/agent/usage", { provider }, actor)
+      }
       case "gitBranches":
         return this.#operations.agents.handle("_deskfleet/git/branches", validateGitBranches(params), actor)
       case "gitStatus":

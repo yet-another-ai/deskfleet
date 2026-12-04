@@ -247,7 +247,7 @@ test("remote requests cannot cross Teams, impersonate the source, or tunnel Agen
     await assert.rejects(f.service.handle("remoteMcpDiscover", changed, actor, target), /delegated user/)
   }
   await assert.rejects(f.service.handle("remoteMcpDiscover", source, undefined, target), /delegated user/)
-  for (const method of ["_deskfleet/input/submit", "scheduleRun", "remoteMcp/mcpCall"]) await assert.rejects(f.call(method), /Unsupported/)
+  for (const method of ["_deskfleet/input/submit", "providerRemove", "remoteMcp/mcpCall"]) await assert.rejects(f.call(method), /Unsupported/)
   await assert.rejects(f.call("mcpCall", { serverId: "deskfleet", name: "deskfleet_schedule_run", arguments: {} }), /not found/)
   await assert.rejects(f.call("history", { sessionId: "s", afterSeq: "0", limit: 201 }), /limit/)
   await assert.rejects(f.call("history", { sessionId: "s", afterSeq: "-1" }), /afterSeq/)
