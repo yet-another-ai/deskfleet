@@ -376,8 +376,10 @@ through the bundled ACP bridge; its default binary is `codex`. The Claude Code
 template runs the installed Claude Code CLI through the bundled
 [Claude Agent ACP adapter](https://github.com/agentclientprotocol/claude-agent-acp);
 its default binary is `claude`. The Cursor template runs the installed
-[Cursor CLI](https://cursor.com/docs/cli/acp) directly as `agent acp`; its default
-binary is `agent`. Each process starts in the Session worktree's first directory,
+[Cursor CLI](https://cursor.com/docs/cli/acp) directly as `<binary> acp`; its default
+binary is `agent`. Outside Cursor, discovery also tries `cursor-agent` and the
+Grok Build 2.x unified CLI alias `grok` (`grok acp`), while keeping legacy Grok
+0.x/1.x out of this template. Each process starts in the Session worktree's first directory,
 because Cursor ACP loads project skills, rules, and subagents from its launch
 directory. The `session/new` working directory still selects file tools. One
 process serves one project, and each run starts its own. Sign in with `agent login`,

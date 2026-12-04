@@ -24,6 +24,7 @@ test("extracts and compares SemVer, prerelease, and Cursor date-hash versions", 
   assert.equal(extractProviderVersion("codex", "rust-v0.167.2"), "0.167.2")
   assert.equal(extractProviderVersion("claude-code", "\x1b[32m2.1.200 (Claude Code)\x1b[0m"), "2.1.200")
   assert.equal(extractProviderVersion("cursor", "cursor-agent 2026.11.11-b912975"), "2026.11.11-b912975")
+  assert.equal(extractProviderVersion("cursor", "grok 2.0.9 (a43f92cc35ed, public 1.0.100) [unified]"), "2.0.9")
 
   assert.equal(isProviderVersionNewer("codex", "0.166.9", "0.167.0"), true)
   assert.equal(isProviderVersionNewer("codex", "0.167.0", "0.167.0"), false)

@@ -16,6 +16,17 @@ export {
 export const CURSOR_ACP_ARGUMENT = "acp"
 /** Auth method Cursor advertises during ACP initialization. */
 export const CURSOR_AUTH_METHOD = "cursor_login"
+/**
+ * Discovery names for the Cursor ACP CLI outside Cursor.
+ * `cursor-agent` and `agent` remain first; `grok` is the Grok Build 2.x unified CLI alias
+ * (`grok acp`). `grok-build` is the desktop app launcher, not an ACP entry point.
+ */
+export const CURSOR_DEFAULT_COMMANDS = ["cursor-agent", "agent", "grok"] as const
+/**
+ * Classic Cursor CLIs mention "cursor"; the unified Grok Build CLI reports `grok 2.x …`.
+ * Legacy Grok 0.x/1.x must stay rejected so DeskFleet does not treat `grok agent stdio` as Cursor ACP.
+ */
+export const CURSOR_IDENTITY_PATTERN = /\bcursor\b|\bgrok\s+2\./iu
 
 const CURSOR_VERSION = /(?:^|[^0-9A-Za-z.])(\d{4}\.\d{1,2}\.\d{1,2}-[0-9A-Za-z._-]+)(?![0-9A-Za-z._-])/u
 const CURSOR_DOWNLOAD_VERSION = /downloads\.cursor\.com\/(?:lab|versions)\/(\d{4}\.\d{1,2}\.\d{1,2}-[0-9A-Za-z._-]+)/u
@@ -25,6 +36,7 @@ const VERSION_COLLATOR = new Intl.Collator("en", { numeric: true, sensitivity: "
 export function cursorProcess(config: AgentConfig): AgentProcess {
   // Cursor ACP reads project skills, rules, and subagents from this process
   // directory. The session/new cwd selects file tools and does not replace it.
+  // Launch still uses `acp` for Cursor and for the Grok Build unified CLI alias.
   return {
     ...launchProviderCommand(config.binaryPath || "agent", [CURSOR_ACP_ARGUMENT], config.env),
     ...(config.cwd ? { cwd: config.cwd } : {}),
@@ -90,15 +102,20 @@ export const cursorPlugin: AgentProviderPlugin<"cursor"> = {
   template: { id: "cursor", name: "Cursor", defaultBinaryPath: "agent" },
   provider: cursorProvider,
   setup: {
-    defaultCommands: ["cursor-agent", "agent"],
+    defaultCommands: CURSOR_DEFAULT_COMMANDS,
     searchDirectories(ctx) {
-      if (ctx.platform !== "win32") return []
-      const local = ctx.env.LOCALAPPDATA ?? ctx.path.join(ctx.home, "AppData", "Local")
-      return [ctx.path.join(local, "cursor-agent")]
+      // Unified installs keep binaries under ~/.grok/bin; Windows also keeps legacy cursor-agent layouts.
+      const dirs = [ctx.path.join(ctx.home, ".grok", "bin")]
+      if (ctx.platform === "win32") {
+        const local = ctx.env.LOCALAPPDATA ?? ctx.path.join(ctx.home, "AppData", "Local")
+        dirs.push(ctx.path.join(local, "cursor-agent"))
+      }
+      return dirs
     },
-    identityPattern: /\bcursor\b/iu,
+    identityPattern: CURSOR_IDENTITY_PATTERN,
     async checkAuth(binary, ctx) {
       try {
+        // Cursor CLI `status` remains the probe; Grok Build compatibility also exposes `whoami`.
         const result = await ctx.run(binary, ["status", "--format", "json"], ctx.env, ctx.home)
         const value: unknown = JSON.parse(result.stdout)
         if (value && typeof value === "object") {
@@ -109,6 +126,8 @@ export const cursorPlugin: AgentProviderPlugin<"cursor"> = {
       return "unknown"
     },
     resolveInstaller: ctx => resolveStandardUrlInstaller(ctx, {
+      // Keep the Cursor install URLs: they still provision a CLI that answers `acp`.
+      // Unified Grok Build installs remain available via the separate Grok template / x.ai script.
       unixUrl: "https://cursor.com/install",
       unixShell: "bash",
       windowsUrl: "https://cursor.com/install?win32=true",

@@ -1275,8 +1275,9 @@ Code template connects Claude Code CLI through the bundled
 Both bundled adapters advertise strict steering with an idle `promptRequired`
 outcome, so the daemon retains ownership of any new turn. The Codex patch
 implements that boundary; the Claude patch advertises its existing implementation.
-The Cursor template launches the installed Cursor CLI directly as `agent acp`;
-Cursor speaks ACP and does not use a bundled adapter. The process starts in the
+The Cursor template launches the installed Cursor CLI directly as `<binary> acp`
+(`agent` by default; discovery also tries `cursor-agent` and the Grok Build 2.x
+`grok` alias). Cursor speaks ACP and does not use a bundled adapter. The process starts in the
 Session worktree's first directory. Cursor ACP loads project skills, rules, and
 subagents from that launch directory; the `session/new` working directory still
 selects file tools. After initialization it

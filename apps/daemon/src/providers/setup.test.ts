@@ -142,9 +142,12 @@ test("probe also finds an official user install outside the daemon PATH", async 
 })
 
 test("Cursor prefers its unique alias and validates its bare version with help", async () => {
-  const f = fixture({ files: ["/tools/agent", "/home/someone/.local/bin/cursor-agent", "/bin/bash"], answer: async (_command, args) =>
-    args[0] === "--version" ? result("2026.10.22-build") : args[0] === "--help" ? result("Start the Cursor Agent")
-      : result(JSON.stringify({ isAuthenticated: true, userInfo: { email: "private@example.test" } })) })
+  const f = fixture({
+    files: ["/tools/agent", "/tools/grok", "/home/someone/.local/bin/cursor-agent", "/bin/bash"],
+    answer: async (_command, args) =>
+      args[0] === "--version" ? result("2026.10.22-build") : args[0] === "--help" ? result("Start the Cursor Agent")
+        : result(JSON.stringify({ isAuthenticated: true, userInfo: { email: "private@example.test" } })),
+  })
   const value = await f.setup.probe(input("cursor"))
   assert.equal(value.binaryPath, "/home/someone/.local/bin/cursor-agent")
   assert.equal(value.auth, "authenticated")
@@ -158,6 +161,44 @@ test("Cursor does not mistake Grok's agent alias for Cursor", async () => {
   assert.equal(value.status, "invalid")
   assert.equal(value.loginAvailable, false)
   assert.deepEqual(f.calls.map(call => call.args), [["--version"], ["--help"]])
+})
+
+test("Cursor discovers the Grok Build CLI alias when cursor-agent is absent", async () => {
+  const f = fixture({
+    files: ["/tools/grok", "/bin/bash"],
+    answer: async (_command, args) =>
+      args[0] === "--version" ? result("grok 2.0.9 (a43f92cc35ed, public 1.0.100) [unified]")
+        : result(JSON.stringify({ isAuthenticated: false })),
+  })
+  const value = await f.setup.probe(input("cursor"))
+  assert.equal(value.status, "found")
+  assert.equal(value.binaryPath, "/tools/grok")
+  assert.equal(value.auth, "unauthenticated")
+  assert.ok(f.calls.every(call => call.command.endsWith("grok")))
+})
+
+test("Cursor accepts the unified Grok Build binary behind agent", async () => {
+  const f = fixture({
+    files: ["/tools/agent", "/bin/bash"],
+    answer: async (_command, args) =>
+      args[0] === "--version" ? result("grok 2.0.9 (a43f92cc35ed, public 1.0.100) [unified]")
+        : result(JSON.stringify({ isAuthenticated: true })),
+  })
+  const value = await f.setup.probe(input("cursor"))
+  assert.equal(value.status, "found")
+  assert.equal(value.binaryPath, "/tools/agent")
+  assert.equal(value.auth, "authenticated")
+})
+
+test("Cursor finds the unified CLI under the Grok install directory", async () => {
+  const f = fixture({
+    files: ["/home/someone/.grok/bin/grok", "/bin/bash"],
+    answer: async (_command, args) =>
+      args[0] === "--version" ? result("grok 2.0.9 (a43f92cc35ed, public 1.0.100) [unified]")
+        : result(JSON.stringify({ isAuthenticated: false })),
+  })
+  const value = await f.setup.probe(input("cursor"))
+  assert.equal(value.binaryPath, "/home/someone/.grok/bin/grok")
 })
 
 test("unrecognized or failed auth status stays unknown", async () => {
