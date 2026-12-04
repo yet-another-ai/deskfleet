@@ -34,6 +34,7 @@ const showUsage = computed(() => !!providerId.value && supportsProviderUsage(sel
 const session = computed(() => props.sessionId ? agents.sessions[props.sessionId] : undefined)
 const sessionReady = computed(() => session.value?.lifecycle === undefined || session.value.lifecycle === "ready")
 const pendingProvider = ref<string>()
+watch(() => props.sessionId, () => { pendingProvider.value = undefined })
 const pendingProviderName = computed(() => providers.providers.find(provider => provider.id === pendingProvider.value)?.name ?? pendingProvider.value)
 const currentProviderName = computed(() => selectedProvider.value?.name ?? providerId.value ?? "")
 const providerUnavailable = computed(() => !!(props.sessionId || props.providerId) && providers.loaded && !selectedProvider.value)

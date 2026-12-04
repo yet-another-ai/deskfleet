@@ -19,6 +19,10 @@ export function clearSentMessageOrigin(): void {
   pendingOrigin = undefined
 }
 
+export function hasPendingSentMessageOrigin(): boolean {
+  return !!pendingOrigin && performance.now() <= pendingOrigin.expiresAt
+}
+
 export function consumeSentMessageTransition(entry: HTMLElement | null | undefined, reducedMotion = false): SentMessageTransition[] {
   if (!pendingOrigin || performance.now() > pendingOrigin.expiresAt) {
     pendingOrigin = undefined

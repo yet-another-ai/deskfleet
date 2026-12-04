@@ -48,7 +48,6 @@ function panel(wrapper: VueWrapper) { return wrapper.get<HTMLElement>('aside[ari
 // test's deadline and complete during the following test (macOS CI Cluster B).
 beforeAll(async () => {
   await Promise.all([
-    import("./views/NewSessionView.vue"),
     import("./views/SessionView.vue"),
     import("./views/WorktreeView.vue"),
     import("./views/ArchivedSessionsView.vue"),
@@ -98,7 +97,7 @@ test("the app targets a workspace and waits for Session metadata without exposin
   expect(link(wrapper, `Session ${sessionId}`).attributes("href")).toBe(`#/sessions/${sessionId}`)
   expect(wrapper.find('a[href*="/worktrees/"]').exists()).toBe(false)
   expect(wrapper.text()).not.toContain("Main worktree")
-  expect(wrapper.find(".deskfleet-windows").exists()).toBe(false)
+  expect(wrapper.find('aside[aria-label="Changes"]').exists()).toBe(false)
 })
 
 test("Pinned sessions appear above Machines and are deduplicated from the workspace tree", async () => {
@@ -244,7 +243,7 @@ test("workspace creation opens a dialog, requires paths, supports choosing the f
   expect(wrapper.get("main").text()).not.toContain("Main worktree")
   expect(wrapper.get("main").find('a[href*="/worktrees/"]').exists()).toBe(false)
   expect(chips(wrapper)).toEqual(["test-hostThis machine", "notes", "New worktree", "code", "Codex"])
-  expect(wrapper.find(".deskfleet-windows").exists()).toBe(false)
+  expect(wrapper.find('aside[aria-label="Changes"]').exists()).toBe(false)
 })
 
 test("cancelling workspace creation closes its dialog without creating", async () => {
@@ -328,7 +327,7 @@ test("workspace New session chooses that workspace before opening the composer a
     await wrapper.findAll('[aria-label="Machine"] [role="menuitemradio"]').find(item => item.text().includes("build-server"))!.trigger("click")
     await flushPromises()
     expect(selectMachine).toHaveBeenCalledExactlyOnceWith("remote-1")
-    expect(wrapper.find(".deskfleet-windows").exists()).toBe(false)
+    expect(wrapper.find('aside[aria-label="Changes"]').exists()).toBe(false)
   } finally {
     account.dispose()
   }
@@ -628,8 +627,8 @@ test("fixed sidebar and tiled window controls retain their layout behavior", asy
   expect(window.localStorage.getItem("deskfleet.sidebar-open")).toBe("false")
   await router.push("/")
   await flushPromises()
-  expect(wrapper.find('.deskfleet-windows').exists()).toBe(false)
-  await wrapper.get('main [aria-label="Show sidebar"]').trigger("click")
+  expect(wrapper.find('.deskfleet-windows').exists()).toBe(true)
+  await wrapper.get('.deskfleet-windows [aria-label="Show sidebar"]').trigger("click")
   await router.push(`/sessions/${sessionId}`)
   await flushPromises()
   expect(sidebar().element.style.width).toBe("416px")
@@ -673,16 +672,19 @@ test("window headers prevent group drags while individual tabs remain draggable"
   }
 })
 
-test("only a selected Session uses tiled windows and offers new window tabs", async () => {
+test("only a selected Session opens companion windows and offers new window tabs", async () => {
   const pinia = createPinia()
   hydrateSession(pinia)
   const wrapper = await mountApp("/", pinia)
-  expect(wrapper.find(".deskfleet-windows").exists()).toBe(false)
+  const textarea = wrapper.get("textarea").element
+  expect(wrapper.find(".deskfleet-windows").exists()).toBe(true)
+  expect(wrapper.find('aside[aria-label="Changes"]').exists()).toBe(false)
   expect(wrapper.find('[aria-label="Add window"]').exists()).toBe(false)
   await link(wrapper, `Session ${sessionId}`).trigger("click")
   await vi.waitFor(() => expect(router.currentRoute.value.name).toBe("session"))
   await flushPromises()
-  expect(wrapper.find(".deskfleet-windows").exists()).toBe(true)
+  expect(wrapper.get("textarea").element).toBe(textarea)
+  expect(wrapper.find('aside[aria-label="Changes"]').exists()).toBe(true)
   await wrapper.get('[aria-label="Add window"]').trigger("click")
   await flushPromises()
   expect(wrapper.find('[data-window-type="terminal"]').exists()).toBe(true)
@@ -691,7 +693,8 @@ test("only a selected Session uses tiled windows and offers new window tabs", as
   await link(wrapper, "New session").trigger("click")
   await vi.waitFor(() => expect(router.currentRoute.value.name).toBe("new-session"))
   await flushPromises()
-  expect(wrapper.find(".deskfleet-windows").exists()).toBe(false)
+  expect(wrapper.get("textarea").element).toBe(textarea)
+  expect(wrapper.find('aside[aria-label="Changes"]').exists()).toBe(false)
   expect(wrapper.find('[aria-label="Add window"]').exists()).toBe(false)
 })
 
@@ -768,7 +771,7 @@ test.each(["/details", `/workspaces/${workspaceId}`])("removed page %s falls bac
   const wrapper = await mountApp(path)
   expect(router.currentRoute.value.name).toBe("new-session")
   expect(wrapper.find('a[href="#/details"]').exists()).toBe(false)
-  expect(wrapper.find(".deskfleet-windows").exists()).toBe(false)
+  expect(wrapper.find('aside[aria-label="Changes"]').exists()).toBe(false)
   await wrapper.get('[aria-label="Settings"]').trigger("click")
   await vi.waitFor(() => expect(router.currentRoute.value.name).toBe("settings-preferences"))
   await flushPromises()

@@ -10,7 +10,6 @@ import ResourcePath from "../components/chrome/ResourcePath.vue"
 import TerminalSurface from "../components/terminal/TerminalSurface.vue"
 import TerminalWorkspace from "../components/terminal/TerminalWorkspace.vue"
 import { useFleetStore } from "../stores/fleet.ts"
-import { useLayoutStore } from "../stores/layout.ts"
 import { useTerminalsStore } from "../stores/terminals.ts"
 import { useWorktreeLabel } from "../composables/useWorktreeLabel.ts"
 import { useSessionLabel } from "../composables/useSessionLabel.ts"
@@ -22,7 +21,6 @@ const worktreeLabel = useWorktreeLabel()
 const sessionLabel = useSessionLabel()
 const fleet = useFleetStore()
 const terminals = useTerminalsStore()
-const layout = useLayoutStore()
 const router = useRouter()
 const location = computed(() => props.terminalId ? fleet.findTerminal(props.terminalId) : null)
 // Loading the destination must not briefly attach a second viewer to the same shell.
@@ -34,7 +32,6 @@ const redirecting = computed(() => {
 whenever(location, (value) => {
   if (value.session && value.worktree) {
     terminals.selected[value.worktree.id] = value.terminal.id
-    layout.terminalPanelOpen = true
     void router.replace({ name: "session", params: { sessionId: value.session.id } })
   } else if (!value.workspace && !value.worktree) {
     void router.replace({

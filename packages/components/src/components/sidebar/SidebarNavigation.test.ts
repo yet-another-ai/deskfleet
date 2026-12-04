@@ -24,7 +24,6 @@ async function setup(path = "/", client?: DeskfleetDesktopApi, account?: ReturnT
     routes: [
       { path: "/", name: "new-session", component: {} },
       { path: "/projects/new", name: "new-project", component: {} },
-      { path: "/compose", name: "manual-session", component: {} },
       { path: "/search", name: "search", component: {} },
       { path: "/desktops", name: "remote-desktops", component: {} },
       { path: "/schedules/:scheduleId?", name: "schedules", component: {} },

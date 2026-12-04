@@ -7,7 +7,6 @@ import { useRouter } from "vue-router"
 import type { DirectoryBinding } from "../../stores/fleet-types.ts"
 import type { LocalApplicationsApi } from "@deskfleet/client/applications"
 import { useFleetStore } from "../../stores/fleet.ts"
-import { useLayoutStore } from "../../stores/layout.ts"
 import { useTerminalsStore } from "../../stores/terminals.ts"
 import OpenWithMenu from "./OpenWithMenu.vue"
 
@@ -19,7 +18,6 @@ const props = defineProps<{
   owner?: { sessionId: string; worktreeId: string }
   applicationTarget?: { api: LocalApplicationsApi; machineId: string; workspaceId: string }
 }>()
-const layout = useLayoutStore()
 const { t } = useI18n()
 const router = useRouter()
 const terminals = useTerminalsStore()
@@ -33,10 +31,8 @@ async function open(cwd?: string): Promise<void> {
   try {
     // The cwd only chooses a startup directory; the owner decides the terminal's scope.
     const terminal = await terminals.create({ cwd, worktreeId: props.owner?.worktreeId })
-    if (props.owner) {
-      layout.terminalPanelOpen = true
-      await router.push({ name: "session", params: { sessionId: props.owner.sessionId } })
-    } else await router.push({
+    if (props.owner) await router.push({ name: "session", params: { sessionId: props.owner.sessionId } })
+    else await router.push({
       name: "machine-control", params: { machineId: fleet.targetId },
       query: { tab: "terminal", terminal: terminal.id },
     })

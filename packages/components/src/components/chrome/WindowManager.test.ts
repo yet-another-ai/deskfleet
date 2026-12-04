@@ -45,7 +45,7 @@ async function setup(platformOrOptions: DeskfleetDesktopApi["platform"] | SetupO
   const wrapper = mount(WindowManager, {
     props: { sessionId }, attachTo: document.body,
     global: { plugins: [pinia, router, i18n], provide: { [platformClientKey as symbol]: { ...getClient(), platform, mobile: options.mobile, ports: options.ports ?? getClient().ports } }, stubs: {
-      AppMainWindow: true, ChangesPanel: true, GithubPanel: true, SessionPreviewWindow: true, WindowToolbar: true,
+      SessionView: true, ChangesPanel: true, GithubPanel: true, SessionPreviewWindow: true, WindowToolbar: true,
       SessionDesktopPanel: desktopStub,
       SessionWebPreviewPanel: webPreviewStub,
     } },

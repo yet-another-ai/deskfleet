@@ -4,7 +4,6 @@ import { afterEach, expect, test, vi } from "vitest"
 import { createMemoryHistory, createRouter } from "vue-router"
 import { i18n } from "../i18n/index.ts"
 import { useFleetStore, type TerminalLocation } from "../stores/fleet.ts"
-import { useLayoutStore } from "../stores/layout.ts"
 import { useTerminalsStore } from "../stores/terminals.ts"
 import TerminalView from "./TerminalView.vue"
 
@@ -21,8 +20,6 @@ async function setup(location: TerminalLocation | null, pendingRedirect = false)
   const fleet = useFleetStore()
   vi.spyOn(fleet, "findTerminal").mockReturnValue(location)
   const terminals = useTerminalsStore()
-  const layout = useLayoutStore()
-  layout.terminalPanelOpen = false
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: "/", component: { template: "<div />" } }] })
   await router.push("/")
   const navigate = vi.spyOn(router, "replace").mockResolvedValue()
@@ -33,23 +30,21 @@ async function setup(location: TerminalLocation | null, pendingRedirect = false)
   })
   cleanup.push(() => { wrapper.unmount(); disposePinia(pinia) })
   await flushPromises()
-  return { wrapper, navigate, terminals, layout }
+  return { wrapper, navigate, terminals }
 }
 
 test("a machine-owned terminal opens Remote Control even when its cwd is a workspace directory", async () => {
-  const { navigate, layout } = await setup({ machine, terminal })
+  const { navigate } = await setup({ machine, terminal })
   expect(navigate).toHaveBeenCalledExactlyOnceWith({
     name: "machine-control", params: { machineId: machine.id }, query: { tab: "terminal", terminal: terminal.id },
   })
-  expect(layout.terminalPanelOpen).toBe(false)
 })
 
 test("a Session-owned terminal opens its Session panel and selects the original shell", async () => {
   const session = { id: "session", worktree }
-  const { navigate, terminals, layout } = await setup({ machine, workspace, session, worktree, terminal })
+  const { navigate, terminals } = await setup({ machine, workspace, session, worktree, terminal })
   expect(navigate).toHaveBeenCalledExactlyOnceWith({ name: "session", params: { sessionId: session.id } })
   expect(terminals.selected[worktree.id]).toBe(terminal.id)
-  expect(layout.terminalPanelOpen).toBe(true)
 })
 
 test("a workspace-owned terminal keeps its existing route", async () => {

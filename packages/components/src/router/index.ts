@@ -76,7 +76,7 @@ export const router = createRouter({
       name: "new-session",
       // Only project-aware clients load the workspace entry bundle.
       component: () => supportsWorkspaceNavigation(client)
-        ? import("../views/WorkspaceEntryView.vue") : import("../views/NewSessionView.vue"),
+        ? import("../views/WorkspaceEntryView.vue") : import("../views/SessionView.vue"),
     },
     {
       path: "/workspaces/:workspaceId/agent",
@@ -93,10 +93,8 @@ export const router = createRouter({
     },
     {
       path: "/compose",
-      name: "manual-session",
-      // Old desktop bookmarks should enter the project flow as well.
-      beforeEnter: () => usesWorkspaceNavigation(client) ? { name: "new-project", replace: true } : true,
-      component: () => import("../views/NewSessionView.vue"),
+      // Old desktop bookmarks enter either the project flow or the unified session composer.
+      redirect: () => ({ name: usesWorkspaceNavigation(client) ? "new-project" : "new-session" }),
     },
     {
       path: "/super-agent",

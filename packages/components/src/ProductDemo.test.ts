@@ -12,7 +12,6 @@ const cleanups: (() => void)[] = []
 beforeAll(async () => {
   await Promise.all([
     import("./App.vue"),
-    import("./views/NewSessionView.vue"),
     import("./views/SessionView.vue"),
     import("./views/RemoteControlView.vue"),
     import("./views/DesktopView.vue"),
