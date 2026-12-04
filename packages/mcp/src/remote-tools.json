@@ -2,7 +2,7 @@
   {
     "name": "deskfleet_team_objective",
     "operation": "teamObjective",
-    "description": "Manage an objective in this Team coordinator conversation. Create takes objectiveId UUID, userRequest, criteria, verbatim sharedConstraints and ordered assignments (prefer context='worktree' with optional baseBranch for Git Workspaces to isolate parallel branches; optional configuration and yolo are supported per assignment). Advance after any worker result or reconnect. Dispatch each returned command verbatim with its stable requestId; on a lost tool response retry that command. Review gates use a different Session and the exact returned artifact. Inspect earlier reports by reportId or query; omit objectiveId to search this conversation. Clarify ambiguous candidates and attach the selected objectiveId, reportId and offset to the intended assignment’s sourceReports. Revise requires expectedRevision, updated userRequest/criteria/sharedConstraints. Stop freezes further coordination. Accept requires expectedRevision and a conclusion after all required evidence. Acceptance publishes the stored conclusion directly in the conversation. Let that entry stand as the final response, including after a retry. List identifies this conversation’s objectives.",
+    "description": "Manage an objective in this Team coordinator conversation. Create takes objectiveId UUID, userRequest, criteria, verbatim sharedConstraints and ordered assignments (prefer context='worktree' with optional baseBranch for Git Workspaces to isolate parallel branches; optional configuration and yolo are supported per assignment). Advance after any worker result or reconnect. Dispatch each returned command verbatim with its stable requestId; on a lost tool response retry that command. Use retry to re-run or re-route a single blocked/failed assignment (optionally to another machine, Workspace, provider, context, or configuration) without invalidating unrelated completed branches. Review gates use a different Session and the exact returned artifact. Inspect earlier reports by reportId or query; omit objectiveId to search this conversation. Clarify ambiguous candidates and attach the selected objectiveId, reportId and offset to the intended assignment’s sourceReports. Revise requires expectedRevision, updated userRequest/criteria/sharedConstraints (and optional affectedAssignments to avoid invalidating unrelated branches). Stop freezes further coordination. Accept requires expectedRevision and a conclusion after all required evidence. Acceptance publishes the stored conclusion directly in the conversation. Let that entry stand as the final response, including after a retry. List identifies this conversation’s objectives.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -11,6 +11,7 @@
             "create",
             "advance",
             "revise",
+            "retry",
             "report",
             "accept",
             "stop",
@@ -217,6 +218,58 @@
         "assignmentKey": {
           "type": "string",
           "minLength": 1
+        },
+        "affectedAssignments": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Optional list of assignment keys affected by a revise action; omitted invalidates all branches."
+        },
+        "feedback": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional corrective guidance passed to the retried assignment."
+        },
+        "machineId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional replacement target machineId when retrying an assignment."
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional replacement workspaceId when retrying an assignment."
+        },
+        "provider": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional replacement provider when retrying an assignment."
+        },
+        "context": {
+          "enum": [
+            "worktree",
+            "directory"
+          ],
+          "description": "Optional replacement execution context when retrying an assignment."
+        },
+        "baseBranch": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional replacement baseBranch when retrying an assignment."
+        },
+        "configuration": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Optional replacement provider configuration when retrying an assignment."
+        },
+        "yolo": {
+          "type": "boolean",
+          "description": "Optional replacement yolo flag when retrying an assignment."
+        },
+        "allowConcurrentDirectory": {
+          "type": "boolean"
         }
       },
       "required": [

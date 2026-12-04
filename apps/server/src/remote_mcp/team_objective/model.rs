@@ -140,6 +140,133 @@ pub fn valid_constraints(request: &str, constraints: &[String]) -> bool {
             .iter()
             .all(|s| !s.trim().is_empty() && request.contains(s))
 }
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RetryBranch {
+    pub assignment_key: String,
+    #[serde(default)]
+    pub feedback: Option<String>,
+    #[serde(default)]
+    pub machine_id: Option<String>,
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    #[serde(default)]
+    pub provider: Option<String>,
+    #[serde(default)]
+    pub context: Option<AssignmentContext>,
+    #[serde(default)]
+    pub base_branch: Option<String>,
+    #[serde(default)]
+    pub configuration: Option<Value>,
+    #[serde(default)]
+    pub yolo: Option<bool>,
+    #[serde(default)]
+    pub allow_concurrent_directory: Option<bool>,
+}
+
+fn validate_assignments(assignments: &[Assignment]) -> Result<()> {
+    let mut prior = HashSet::new();
+    for (idx, b) in assignments.iter().enumerate() {
+        if [
+            &b.key,
+            &b.scope,
+            &b.machine_id,
+            &b.workspace_id,
+            &b.provider,
+        ]
+        .iter()
+        .any(|s| s.trim().is_empty())
+            || b.depends_on.iter().any(|dep| !prior.contains(dep.as_str()))
+            || !prior.insert(b.key.as_str())
+            || b.role == Role::Verify
+                && assignments[..idx]
+                    .iter()
+                    .filter(|dep| dep.role == Role::Implement && b.depends_on.contains(&dep.key))
+                    .count()
+                    != 1
+        {
+            return Err(ApiError::bad(
+                "Use unique assignment keys and known earlier prerequisites. Each independent verification must depend on one implementation",
+            ));
+        }
+        if b.base_branch
+            .as_deref()
+            .is_some_and(|s| s.trim().is_empty())
+        {
+            return Err(ApiError::bad("baseBranch must be nonempty when provided"));
+        }
+        if b.base_branch.is_some() && b.context == Some(AssignmentContext::Directory) {
+            return Err(ApiError::bad("baseBranch requires context='worktree'"));
+        }
+        if b.configuration.as_ref().is_some_and(|v| !v.is_object()) {
+            return Err(ApiError::bad("configuration must be a JSON object"));
+        }
+    }
+    // Reject concurrent directory assignments on the same (machine, workspace)
+    // unless explicitly opted in, so parallel branches do not corrupt one checkout.
+    let mut ancestors: Vec<HashSet<&str>> = Vec::with_capacity(assignments.len());
+    for (idx, b) in assignments.iter().enumerate() {
+        let mut set = HashSet::new();
+        for dep in &b.depends_on {
+            set.insert(dep.as_str());
+            if let Some(pos) = assignments[..idx].iter().position(|p| p.key == *dep) {
+                set.extend(ancestors[pos].iter().copied());
+            }
+        }
+        ancestors.push(set);
+    }
+    for i in 0..assignments.len() {
+        let left = &assignments[i];
+        if left.effective_context() != AssignmentContext::Directory {
+            continue;
+        }
+        for j in (i + 1)..assignments.len() {
+            let right = &assignments[j];
+            if right.effective_context() != AssignmentContext::Directory
+                || left.machine_id != right.machine_id
+                || left.workspace_id != right.workspace_id
+            {
+                continue;
+            }
+            if ancestors[j].contains(left.key.as_str())
+                || (left.allow_concurrent_directory == Some(true)
+                    && right.allow_concurrent_directory == Some(true))
+            {
+                continue;
+            }
+            return Err(ApiError::bad(format!(
+                "Concurrent assignments '{}' and '{}' target the same machine and Workspace in directory mode; use context='worktree', separate machines, add a dependency, or set allowConcurrentDirectory=true",
+                left.key, right.key
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn extract_result_payload(envelope: &Value) -> Option<Value> {
+    if envelope["structuredResult"].is_object() {
+        return Some(envelope["structuredResult"].clone());
+    }
+    let body = envelope["result"].as_str().unwrap_or_default();
+    if let Some(parsed) = body
+        .rsplit_once("```deskfleet-result")
+        .and_then(|(_, tail)| tail.split_once("```"))
+        .and_then(|(v, _)| serde_json::from_str::<Value>(v.trim()).ok())
+    {
+        return Some(parsed);
+    }
+    // Fallback: accept a trailing fenced JSON block carrying all required structured fields.
+    body.rsplit_once("```json")
+        .and_then(|(_, tail)| tail.split_once("```"))
+        .and_then(|(v, _)| serde_json::from_str::<Value>(v.trim()).ok())
+        .filter(|v| {
+            v["verdict"].is_string()
+                && v["artifact"].is_string()
+                && v["conclusion"].is_string()
+                && v["references"].is_array()
+        })
+}
+
 impl Objective {
     pub fn start(plan: Plan) -> Result<Self> {
         if plan.criteria.trim().is_empty()
@@ -152,83 +279,7 @@ impl Objective {
                 "Give an acceptance criterion, verbatim shared constraints and required assignments",
             ));
         }
-        let mut prior = HashSet::new();
-        for (idx, b) in plan.assignments.iter().enumerate() {
-            if [
-                &b.key,
-                &b.scope,
-                &b.machine_id,
-                &b.workspace_id,
-                &b.provider,
-            ]
-            .iter()
-            .any(|s| s.trim().is_empty())
-                || b.depends_on.iter().any(|dep| !prior.contains(dep.as_str()))
-                || !prior.insert(b.key.as_str())
-                || b.role == Role::Verify
-                    && plan.assignments[..idx]
-                        .iter()
-                        .filter(|dep| {
-                            dep.role == Role::Implement && b.depends_on.contains(&dep.key)
-                        })
-                        .count()
-                        != 1
-            {
-                return Err(ApiError::bad(
-                    "Use unique assignment keys and known earlier prerequisites. Each independent verification must depend on one implementation",
-                ));
-            }
-            if b.base_branch
-                .as_deref()
-                .is_some_and(|s| s.trim().is_empty())
-            {
-                return Err(ApiError::bad("baseBranch must be nonempty when provided"));
-            }
-            if b.base_branch.is_some() && b.context == Some(AssignmentContext::Directory) {
-                return Err(ApiError::bad("baseBranch requires context='worktree'"));
-            }
-            if b.configuration.as_ref().is_some_and(|v| !v.is_object()) {
-                return Err(ApiError::bad("configuration must be a JSON object"));
-            }
-        }
-        // Reject concurrent directory assignments on the same (machine, workspace)
-        // unless explicitly opted in, so parallel branches do not corrupt one checkout.
-        let mut ancestors: Vec<HashSet<&str>> = Vec::with_capacity(plan.assignments.len());
-        for (idx, b) in plan.assignments.iter().enumerate() {
-            let mut set = HashSet::new();
-            for dep in &b.depends_on {
-                set.insert(dep.as_str());
-                if let Some(pos) = plan.assignments[..idx].iter().position(|p| p.key == *dep) {
-                    set.extend(ancestors[pos].iter().copied());
-                }
-            }
-            ancestors.push(set);
-        }
-        for i in 0..plan.assignments.len() {
-            let left = &plan.assignments[i];
-            if left.effective_context() != AssignmentContext::Directory {
-                continue;
-            }
-            for j in (i + 1)..plan.assignments.len() {
-                let right = &plan.assignments[j];
-                if right.effective_context() != AssignmentContext::Directory
-                    || left.machine_id != right.machine_id
-                    || left.workspace_id != right.workspace_id
-                {
-                    continue;
-                }
-                if ancestors[j].contains(left.key.as_str())
-                    || (left.allow_concurrent_directory == Some(true)
-                        && right.allow_concurrent_directory == Some(true))
-                {
-                    continue;
-                }
-                return Err(ApiError::bad(format!(
-                    "Concurrent assignments '{}' and '{}' target the same machine and Workspace in directory mode; use context='worktree', separate machines, add a dependency, or set allowConcurrentDirectory=true",
-                    left.key, right.key
-                )));
-            }
-        }
+        validate_assignments(&plan.assignments)?;
         Ok(Self {
             revision: 1,
             criteria: plan.criteria,
@@ -322,11 +373,7 @@ impl Objective {
         {
             return;
         }
-        let body = envelope["result"].as_str().unwrap_or_default();
-        let parsed = body
-            .rsplit_once("```deskfleet-result")
-            .and_then(|(_, tail)| tail.split_once("```"))
-            .and_then(|(v, _)| serde_json::from_str::<Value>(v.trim()).ok());
+        let parsed = extract_result_payload(envelope);
         let evidence = parsed.and_then(|v| {
             Some(Evidence {
                 worker: envelope["worker"].clone(),
@@ -400,6 +447,76 @@ impl Objective {
         }
         self.branches[i].attempts.last_mut().unwrap().evidence = Some(e);
     }
+    pub fn retry(&mut self, retry: RetryBranch) -> Result<()> {
+        if self.stopped || self.conclusion.is_some() {
+            return Err(ApiError::bad(
+                "A closed objective cannot retry an assignment",
+            ));
+        }
+        let Some(index) = self
+            .branches
+            .iter()
+            .position(|b| b.plan.key == retry.assignment_key)
+        else {
+            return Err(ApiError::bad("Unknown assignment to retry"));
+        };
+        let mut updated_plans: Vec<Assignment> =
+            self.branches.iter().map(|b| b.plan.clone()).collect();
+        let plan = &mut updated_plans[index];
+        if let Some(machine_id) = retry.machine_id {
+            plan.machine_id = machine_id;
+        }
+        if let Some(workspace_id) = retry.workspace_id {
+            plan.workspace_id = workspace_id;
+        }
+        if let Some(provider) = retry.provider {
+            plan.provider = provider;
+        }
+        if let Some(context) = retry.context {
+            plan.context = Some(context);
+            if context == AssignmentContext::Directory && retry.base_branch.is_none() {
+                plan.base_branch = None;
+            }
+        }
+        if let Some(base_branch) = retry.base_branch {
+            plan.base_branch = Some(base_branch);
+        }
+        if let Some(configuration) = retry.configuration {
+            plan.configuration = Some(configuration);
+        }
+        if let Some(yolo) = retry.yolo {
+            plan.yolo = Some(yolo);
+        }
+        if let Some(allow) = retry.allow_concurrent_directory {
+            plan.allow_concurrent_directory = Some(allow);
+        }
+        validate_assignments(&updated_plans)?;
+        self.branches[index].plan = updated_plans.swap_remove(index);
+        self.blocker = None;
+        let key = self.branches[index].plan.key.clone();
+        let mut invalidated = HashSet::from([key.clone()]);
+        for branch in &mut self.branches {
+            if branch.plan.key != key
+                && !branch
+                    .plan
+                    .depends_on
+                    .iter()
+                    .any(|d| invalidated.contains(d))
+            {
+                continue;
+            }
+            invalidated.insert(branch.plan.key.clone());
+            branch.stopped = false;
+            if let Some(last) = branch.attempts.last_mut() {
+                last.invalidate();
+                if branch.plan.key == key && retry.feedback.is_some() {
+                    last.feedback = retry.feedback.clone();
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn stop(&mut self, key: Option<&str>) -> Result<()> {
         if self.conclusion.is_some() {
             return Ok(());
@@ -456,19 +573,40 @@ impl Objective {
                 a.feedback.as_deref().unwrap_or("none")
             );
             let mut args = json!({"requestId":a.request_id,"prompt":prompt});
-            let prior = b
+            let prior_reusable = b.attempts.iter().rev().skip(1).find_map(|p| {
+                let e = p.evidence.as_ref()?;
+                let same_target = e.worker["machineId"] == b.plan.machine_id
+                    && p.command.as_ref().is_none_or(|c| {
+                        c["arguments"]["workspaceId"].is_null()
+                            || c["arguments"]["workspaceId"] == b.plan.workspace_id
+                    })
+                    && p.command.as_ref().is_none_or(|c| {
+                        c["arguments"]["provider"].is_null()
+                            || c["arguments"]["provider"] == b.plan.provider
+                    })
+                    && p.command.as_ref().is_none_or(|c| {
+                        c["arguments"]["context"].is_null()
+                            || c["arguments"]["context"] == json!(b.plan.effective_context())
+                    });
+                same_target.then_some((p, e))
+            });
+            let prior_request_id = b
                 .attempts
                 .iter()
                 .rev()
                 .skip(1)
-                .find_map(|p| p.evidence.as_ref().map(|e| (p, e)));
-            let op = if let Some((p, e)) = prior {
+                .find(|p| p.command.is_some())
+                .map(|p| p.request_id.clone());
+            let op = if let Some((p, e)) = prior_reusable {
                 args["sessionId"] = e.worker["sessionId"].clone();
                 args["supersedesRequestId"] = json!(p.request_id);
                 args["delivery"] = json!("backlog");
                 "send"
             } else {
                 let context = b.plan.effective_context();
+                if let Some(prev_id) = prior_request_id {
+                    args["supersedesRequestId"] = json!(prev_id);
+                }
                 args["provider"] = json!(b.plan.provider);
                 args["workspaceId"] = json!(b.plan.workspace_id);
                 args["title"] = json!(b.plan.key);

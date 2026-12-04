@@ -260,3 +260,111 @@ fn concurrent_directory_assignments_on_same_machine_and_workspace_are_rejected()
             .contains("baseBranch requires context='worktree'")
     );
 }
+
+#[test]
+fn retry_reroutes_single_branch_to_another_machine_and_preserves_unrelated_work() {
+    let mut obj = Objective::start(
+        read(&json!({
+            "userRequest": "Build frontend and backend",
+            "criteria": "Both modules ready",
+            "sharedConstraints": [],
+            "assignments": [
+                {"key": "frontend", "role": "work", "scope": "Build UI", "machineId": "m1", "workspaceId": "ws1", "provider": "codex", "dependsOn": [], "required": true, "context": "worktree"},
+                {"key": "backend", "role": "work", "scope": "Build API", "machineId": "m1", "workspaceId": "ws2", "provider": "codex", "dependsOn": [], "required": true, "context": "worktree"}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    advance(&mut obj);
+    // Frontend completes using a standard fenced json fallback block.
+    let json_fallback = json!({
+        "worker": {"machineId": "m1", "sessionId": "s-fe", "inputId": "in-1", "turnId": "t-1"},
+        "state": "completed",
+        "result": "Done!\n```json\n{\"verdict\":\"delivered\",\"artifact\":\"fe-commit-1\",\"conclusion\":\"UI built\",\"references\":[\"src/App.vue\"]}\n```"
+    });
+    obj.observe(0, &json_fallback);
+    assert!(obj.branches[0].evidence().is_some());
+    // Backend fails with malformed result, blocking the objective.
+    obj.observe(
+        1,
+        &json!({
+            "worker": {"machineId": "m1", "sessionId": "s-be", "inputId": "in-2", "turnId": "t-2"},
+            "state": "completed",
+            "result": "I ran into a build error on m1"
+        }),
+    );
+    assert_eq!(obj.status(), "blocked");
+
+    // Retry ONLY backend on an idle machine m2 without losing frontend's completed evidence!
+    let prev_be_req = obj.branches[1].attempts[0].request_id.clone();
+    obj.retry(
+        read(&json!({
+            "assignmentKey": "backend",
+            "machineId": "m2",
+            "workspaceId": "ws2-m2",
+            "feedback": "Build on m2 instead and include the structured result block"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    advance(&mut obj);
+    assert_eq!(obj.status(), "working");
+    assert_eq!(obj.branches[0].evidence().unwrap().artifact, "fe-commit-1");
+    let cmds = obj.commands();
+    assert_eq!(cmds.len(), 1);
+    assert_eq!(cmds[0]["assignment"], "backend");
+    assert_eq!(cmds[0]["tool"], "deskfleet_remote_session_create");
+    assert_eq!(cmds[0]["arguments"]["machineId"], "m2");
+    assert_eq!(cmds[0]["arguments"]["workspaceId"], "ws2-m2");
+    assert_eq!(cmds[0]["arguments"]["supersedesRequestId"], prev_be_req);
+
+    // Structured result payload also works directly without text scraping.
+    obj.observe(
+        1,
+        &json!({
+            "worker": {"machineId": "m2", "sessionId": "s-be-2", "inputId": "in-3", "turnId": "t-3"},
+            "state": "completed",
+            "result": "Completed on m2",
+            "structuredResult": {"verdict": "delivered", "artifact": "be-commit-2", "conclusion": "API built", "references": ["src/api.rs"]}
+        }),
+    );
+    advance(&mut obj);
+    assert_eq!(obj.status(), "awaiting_owner");
+}
+
+#[test]
+fn scoped_revise_preserves_unaffected_completed_branches() {
+    let mut obj = Objective::start(
+        read(&json!({
+            "userRequest": "Ship A and B",
+            "criteria": "A and B pass",
+            "sharedConstraints": [],
+            "assignments": [
+                {"key": "a", "role": "work", "scope": "Task A", "machineId": "m1", "workspaceId": "ws1", "provider": "codex", "dependsOn": [], "required": true},
+                {"key": "b", "role": "work", "scope": "Task B", "machineId": "m2", "workspaceId": "ws2", "provider": "codex", "dependsOn": [], "required": true}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    advance(&mut obj);
+    obj.observe(0, &report("m1", "rev-a", "delivered"));
+    obj.observe(1, &report("m2", "rev-b", "delivered"));
+    revise(
+        &mut obj,
+        &json!({
+            "expectedRevision": 1,
+            "userRequest": "Update B only",
+            "criteria": "A stays; B updated",
+            "sharedConstraints": [],
+            "affectedAssignments": ["b"]
+        }),
+    )
+    .unwrap();
+    advance(&mut obj);
+    assert_eq!(obj.branches[0].evidence().unwrap().artifact, "rev-a");
+    let cmds = obj.commands();
+    assert_eq!(cmds.len(), 1);
+    assert_eq!(cmds[0]["assignment"], "b");
+}

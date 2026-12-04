@@ -6,7 +6,7 @@ pub(crate) use published::published_conclusions;
 mod sources;
 #[cfg(test)]
 mod tests;
-use self::model::{Objective, Plan, valid_constraints};
+use self::model::{Objective, Plan, RetryBranch, valid_constraints};
 use super::{Source, exchanges};
 use crate::{
     AppState, cloud_agent,
@@ -40,6 +40,8 @@ struct Revision {
     shared_constraints: Vec<String>,
     #[serde(default)]
     retired_constraints: Vec<Retirement>,
+    #[serde(default)]
+    affected_assignments: Option<Vec<String>>,
 }
 #[derive(Deserialize)]
 struct Retirement {
@@ -59,6 +61,17 @@ fn revise(obj: &mut Objective, v: &Value) -> Result<()> {
     }
     if r.criteria.trim().is_empty() || !valid_constraints(&r.user_request, &r.shared_constraints) {
         return Err(ApiError::bad("Invalid criteria or shared user constraints"));
+    }
+    if let Some(affected) = &r.affected_assignments {
+        if affected.is_empty()
+            || affected
+                .iter()
+                .any(|key| !obj.branches.iter().any(|b| b.plan.key == *key))
+        {
+            return Err(ApiError::bad(
+                "affectedAssignments must name known assignment keys",
+            ));
+        }
     }
     for retired in r.retired_constraints {
         if retired.instruction.trim().is_empty()
@@ -81,8 +94,22 @@ fn revise(obj: &mut Objective, v: &Value) -> Result<()> {
     obj.criteria = r.criteria;
     obj.revision += 1;
     obj.blocker = None;
+    let mut invalidated: Option<std::collections::HashSet<String>> = r
+        .affected_assignments
+        .map(|keys| keys.into_iter().collect());
     for b in &mut obj.branches {
-        if let Some(a) = b.attempts.last_mut() {
+        let should_invalidate = match &mut invalidated {
+            None => true,
+            Some(set) => {
+                if set.contains(&b.plan.key) || b.plan.depends_on.iter().any(|d| set.contains(d)) {
+                    set.insert(b.plan.key.clone());
+                    true
+                } else {
+                    false
+                }
+            }
+        };
+        if should_invalidate && let Some(a) = b.attempts.last_mut() {
             a.invalidate();
         }
     }
@@ -427,6 +454,15 @@ pub(super) async fn handle(
     match action {
         "create" | "advance" => {}
         "revise" => revise(&mut obj, args)?,
+        "retry" => {
+            let mut retry_args = args.clone();
+            if let Some(map) = retry_args.as_object_mut() {
+                map.remove("action");
+                map.remove("objectiveId");
+            }
+            let retry: RetryBranch = read(&retry_args)?;
+            obj.retry(retry)?;
+        }
         "stop" => obj.stop(args["assignmentKey"].as_str())?,
         "accept" => {
             if args["expectedRevision"].as_u64() != Some(u64::from(obj.revision)) {
