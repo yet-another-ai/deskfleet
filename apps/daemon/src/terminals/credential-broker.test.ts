@@ -517,7 +517,8 @@ test("the generated helpers preserve inherited and explicit helpers and fall bac
   try {
     await writeFile(script, 'if (Object.keys(process.env).some(k => k.startsWith("DESKFLEET_ASKPASS_"))) process.exit(1); console.log("fixture-response")')
     const env = await makeEnv(process.execPath, "unused-second-choice")
-    const first = await executeFile(env.GIT_ASKPASS!, [script], { env })
+    // A broken chain would create an unanswered form. Bound the test child so that regression fails.
+    const first = await executeFile(env.GIT_ASKPASS!, [script], { env, timeout: 12000 })
     assert.equal(first.stdout, "fixture-response\n")
     assert.deepEqual(journal.rows, [])
     const direct = await makeEnv(undefined, process.execPath)
