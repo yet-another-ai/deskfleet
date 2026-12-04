@@ -71,6 +71,29 @@ test("assignment quote grounding rejects substring, empty, and unquoted boolean 
     actions: [{ kind: "answer_worker_question", ticketId: "T1", elicitationId: "q2", quote: "up to 10 retries", answers: [{ field: "retries", value: 10 }] }],
   }), {}, countForm, countAssigned, new AbortController().signal)
   assert.deepEqual(whole?.content, { retries: 10 })
+  const gluedAssigned = "Use ticket T10 with budget 10ms on the verifier branch."
+  const glued = await answerFromAssignment(async () => ({
+    reason: "10 is glued inside T10 / 10ms",
+    actions: [{ kind: "answer_worker_question", ticketId: "T1", elicitationId: "q2", quote: "ticket T10 with budget 10ms", answers: [{ field: "retries", value: 10 }] }],
+  }), {}, countForm, gluedAssigned, new AbortController().signal)
+  assert.equal(glued, undefined)
+  const sentenceAssigned = "Allow up to 10. retries on the verifier branch."
+  const sentence = await answerFromAssignment(async () => ({
+    reason: "sentence-final period still grounds 10",
+    actions: [{ kind: "answer_worker_question", ticketId: "T1", elicitationId: "q2", quote: "up to 10.", answers: [{ field: "retries", value: 10 }] }],
+  }), {}, countForm, sentenceAssigned, new AbortController().signal)
+  assert.deepEqual(sentence?.content, { retries: 10 })
+  const groupedAssigned = "Allow up to 10,000. retries on the verifier branch."
+  const groupedFragment = await answerFromAssignment(async () => ({
+    reason: "10 is only a fragment of 10,000.",
+    actions: [{ kind: "answer_worker_question", ticketId: "T1", elicitationId: "q2", quote: "up to 10,000.", answers: [{ field: "retries", value: 10 }] }],
+  }), {}, countForm, groupedAssigned, new AbortController().signal)
+  assert.equal(groupedFragment, undefined)
+  const grouped = await answerFromAssignment(async () => ({
+    reason: "10,000. grounds 10000",
+    actions: [{ kind: "answer_worker_question", ticketId: "T1", elicitationId: "q2", quote: "up to 10,000.", answers: [{ field: "retries", value: 10000 }] }],
+  }), {}, countForm, groupedAssigned, new AbortController().signal)
+  assert.deepEqual(grouped?.content, { retries: 10000 })
 
   const textForm: WorkerQuestion = {
     ticketId: "T1",

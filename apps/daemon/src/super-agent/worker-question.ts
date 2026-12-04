@@ -77,9 +77,9 @@ export function workerQuestionOwner(ticket: StoredSuperTicket | undefined, snaps
 function quoteGroundsValue(quote: string, part: string | number | boolean): boolean {
   if (typeof part === "number") {
     if (!Number.isFinite(part)) return false
-    // Whole numeric literals only (signed/unsigned, decimals, optional grouping commas), so
-    // 10 does not ground from fragments of 10.5, -10, or 1,000.
-    const literals = quote.match(/(?<![\d.])[+-]?(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?![\d.])/gu) ?? []
+    // Standalone numeric tokens only: not glued to letters (`T17`, `10ms`), not a fragment of
+    // a signed/decimal literal, and a trailing "." is decimal solely when digits follow.
+    const literals = quote.match(/(?<![\w.])(?<![+-])[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?!\w)/gu) ?? []
     return literals.some(literal => Number(literal.replaceAll(",", "")) === part)
   }
   const token = String(part)
