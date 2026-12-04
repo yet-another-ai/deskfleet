@@ -60,6 +60,17 @@ test("assignment quote grounding rejects substring, empty, and unquoted boolean 
     actions: [{ kind: "answer_worker_question", ticketId: "T1", elicitationId: "q2", quote: "up to 10 retries", answers: [{ field: "retries", value: 1 }] }],
   }), {}, countForm, countAssigned, new AbortController().signal)
   assert.equal(substring, undefined)
+  const decimalAssigned = "Cap latency at 10.5 ms for the verifier branch."
+  const fragment = await answerFromAssignment(async () => ({
+    reason: "10 is only a fragment of 10.5",
+    actions: [{ kind: "answer_worker_question", ticketId: "T1", elicitationId: "q2", quote: "Cap latency at 10.5 ms", answers: [{ field: "retries", value: 10 }] }],
+  }), {}, countForm, decimalAssigned, new AbortController().signal)
+  assert.equal(fragment, undefined)
+  const whole = await answerFromAssignment(async () => ({
+    reason: "10 is a complete literal",
+    actions: [{ kind: "answer_worker_question", ticketId: "T1", elicitationId: "q2", quote: "up to 10 retries", answers: [{ field: "retries", value: 10 }] }],
+  }), {}, countForm, countAssigned, new AbortController().signal)
+  assert.deepEqual(whole?.content, { retries: 10 })
 
   const textForm: WorkerQuestion = {
     ticketId: "T1",

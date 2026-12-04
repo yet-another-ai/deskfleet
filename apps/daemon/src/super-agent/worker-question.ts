@@ -73,8 +73,15 @@ export function workerQuestionOwner(ticket: StoredSuperTicket | undefined, snaps
   if (inspectTurnOwnership(snapshot, turn.id, parent.actor.userId).readable) return parent
 }
 
-/** Match a submitted value as its own token in the quote, not as a substring of another token. */
+/** Match a submitted value as its own token in the quote, not as a fragment of another token. */
 function quoteGroundsValue(quote: string, part: string | number | boolean): boolean {
+  if (typeof part === "number") {
+    if (!Number.isFinite(part)) return false
+    // Whole numeric literals only (signed/unsigned, decimals, optional grouping commas), so
+    // 10 does not ground from fragments of 10.5, -10, or 1,000.
+    const literals = quote.match(/(?<![\d.])[+-]?(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?![\d.])/gu) ?? []
+    return literals.some(literal => Number(literal.replaceAll(",", "")) === part)
+  }
   const token = String(part)
   if (!token) return false
   const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
