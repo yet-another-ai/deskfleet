@@ -12,7 +12,7 @@ mod service;
 pub use broker::{connect, send_secure_attention};
 pub use install::{run_cli, status};
 pub use maintenance::run_maintenance_cli;
-pub use pipe::Pipe;
+pub use pipe::{Pipe, current_user_pipe};
 pub use sas::secure_attention_available;
 
 use std::io;

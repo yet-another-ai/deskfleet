@@ -2,16 +2,55 @@ import { FILE_CHUNK_BYTES, FILE_PIPELINE_CHUNKS, type FileEndpoint, type FileEnt
 
 export { FILE_PIPELINE_CHUNKS } from "@deskfleet/protocol/files"
 
+export interface ChunkLimiter {
+  acquire(): void | Promise<void>
+  release(): void
+  abort(): void
+}
+
+export function createChunkLimiter(limit = FILE_PIPELINE_CHUNKS): ChunkLimiter {
+  let active = 0, aborted = false
+  const waiters: Array<() => void> = []
+  return {
+    acquire() {
+      if (aborted || active < limit) {
+        active++
+        return
+      }
+      return (async () => {
+        while (!aborted && active >= limit) {
+          await new Promise<void>(resolve => { waiters.push(resolve) })
+        }
+        active++
+      })()
+    },
+    release() {
+      active--
+      waiters.shift()?.()
+    },
+    abort() {
+      aborted = true
+      for (const wake of waiters.splice(0)) wake()
+    },
+  }
+}
+
 export async function copyFileChunks(options: {
   source: FileEndpoint; destination: FileEndpoint; file: FileEntry; transferId: string; path: string
-  check(): void; progress(bytes: number): void
+  limiter?: ChunkLimiter; check(): void; progress(bytes: number): void
 }): Promise<void> {
   const { source, destination, file, transferId, path } = options
+  const localLimiter = options.limiter ? undefined : createChunkLimiter()
+  const limiter = options.limiter ?? localLimiter!
   const active = new Set<Promise<void>>()
-  let available: (() => void) | undefined
   let submitting = Promise.resolve()
   let failure: { error: unknown } | undefined
-  const fail = (error: unknown) => { failure ??= { error } }
+  const fail = (error: unknown) => {
+    if (!failure) {
+      failure = { error }
+      localLimiter?.abort()
+    }
+  }
   const check = () => { options.check(); if (failure) throw failure.error }
   check()
   const { readId } = (await source.call("openRead", { path: file.path, modifiedAt: file.modifiedAt })).value
@@ -39,7 +78,7 @@ export async function copyFileChunks(options: {
       check(); options.progress(length)
     }).catch(fail).finally(() => {
       active.delete(completed)
-      available?.(); available = undefined
+      limiter.release()
     })
     active.add(completed)
   }
@@ -49,12 +88,15 @@ export async function copyFileChunks(options: {
     let offset = 0
     do {
       check()
+      const waiting = limiter.acquire()
+      if (waiting) {
+        await waiting
+        try { check() }
+        catch (error) { limiter.release(); throw error }
+      }
       const length = Math.min(FILE_CHUNK_BYTES, file.size - offset)
       queue(offset, length)
       offset += length
-      // A single capacity waiter avoids attaching a new handler to every
-      // outstanding chunk each time a pipeline slot becomes available.
-      if (active.size >= FILE_PIPELINE_CHUNKS) await new Promise<void>(resolve => { available = resolve })
     } while (offset < file.size)
     await Promise.all(active)
     check()

@@ -43,6 +43,7 @@ function setup(initial: AgentSessionSummary[] = [snapshot()]) {
     status: vi.fn(async () => structuredClone(state.account)),
     teams: vi.fn(async () => structuredClone(state.teams)),
     machines: vi.fn(async (id: string) => structuredClone(state.machines.filter(value => value.teamId === id))),
+    session: vi.fn(async (_teamId: string, _machineId: string, _sessionId: string) => ({ snapshot: snapshot(), lastObservedAt: timestamp, lastEventSeq: "1" })),
     sessions: vi.fn(async (_teamId: string, id: string, sessionId?: string) => structuredClone(
       (state.snapshots.get(id) ?? []).filter(value => sessionId === undefined || value.session.id === sessionId),
     )),
@@ -472,5 +473,112 @@ test("equal Machine, Session and turn IDs in two Teams have independent notifica
   await vi.waitFor(() => expect(f.source.sessions).toHaveBeenCalledTimes(2))
   expect(f.notify).toHaveBeenCalledTimes(3)
   expect(f.onError).not.toHaveBeenCalled()
+  f.monitor.close()
+})
+
+function credentialQuestion(id: string, requestId: string, state: AgentElicitation["state"] = "pending"): AgentElicitation {
+  return {
+    id, sessionId: "1", runGeneration: 0, state, createdAt: timestamp,
+    request: {
+      sessionId: "provider-session", mode: "form",
+      message: "Enter passphrase for key '/home/dev/.ssh/id_ed25519':",
+      requestedSchema: { type: "object", properties: { secret: { type: "string", _meta: { codex: { isSecret: true } } } }, required: ["secret"] },
+      _meta: { deskfleet: { credentialRequest: {
+        requestId, terminalId: "term-1", program: "ssh", operation: "git push origin main", turnId: "t1",
+        kind: "secret",
+      } } },
+    },
+  } as unknown as AgentElicitation
+}
+
+test("a credential prompt names the interrupted operation and deep-links to its machine and session", async () => {
+  const f = setup()
+  await f.monitor.start()
+  const updated = snapshot("1", 2)
+  updated.elicitations = [credentialQuestion("e1", "req-abc")]
+  const { id, state, createdAt } = updated.elicitations[0]!
+  f.state.snapshots.set("local", [{ ...updated, elicitations: [{ id, state, createdAt }] }])
+  f.source.session.mockResolvedValue({ snapshot: updated, lastObservedAt: timestamp, lastEventSeq: "2" })
+  await f.refresh()
+  expect(f.notify.mock.calls.map(([notice]) => notice)).toEqual([{
+    kind: "taskNeedsInput", teamId: "team", machineId: "local", sessionId: "1", title: "Task 1",
+    credential: { program: "ssh", operation: "git push origin main", promptSummary: "Enter passphrase for key '/home/dev/.ssh/id_ed25519':" },
+    detail: "ssh · git push origin main · Enter passphrase for key '/home/dev/.ssh/id_ed25519':",
+  }])
+  f.monitor.close()
+})
+
+test("a compact baseline deduplicates credential rows in either order and keeps unrelated form content out of notifications", async () => {
+  const f = setup()
+  const full = snapshot("1")
+  const original = credentialQuestion("e1", "req-abc")
+  full.elicitations = [original]
+  const project = () => ({ ...full, elicitations: full.elicitations.map(({ id, state, createdAt }) => ({ id, state, createdAt })) })
+  f.state.snapshots.set("local", [project()])
+  await f.monitor.start()
+  expect(f.source.session).not.toHaveBeenCalled()
+  full.session.lastEventSeq = "2"
+  full.elicitations = [credentialQuestion("dup", "req-abc"), original, question("ordinary")]
+  f.source.session.mockResolvedValue({ snapshot: full, lastObservedAt: timestamp, lastEventSeq: "2" })
+  f.state.snapshots.set("local", [project()])
+  await f.refresh()
+  expect(f.notify.mock.calls.map(([notice]) => notice)).toEqual([
+    { kind: "taskNeedsInput", teamId: "team", machineId: "local", sessionId: "1", title: "Task 1" },
+  ])
+  f.monitor.close()
+})
+
+test("concurrent duplicate credential prompts notify once, and a retry after a wrong answer notifies again", async () => {
+  const f = setup()
+  await f.monitor.start()
+  const first = snapshot("1", 2)
+  first.elicitations = [credentialQuestion("e1", "req-abc")]
+  f.state.snapshots.set("local", [first])
+  await f.refresh()
+  expect(f.notify).toHaveBeenCalledTimes(1)
+
+  // Two rows for one open question: the broker gives concurrent duplicate
+  // prompts the same request ID, so they are a single thing to answer.
+  const second = snapshot("1", 3)
+  second.elicitations = [credentialQuestion("e1", "req-abc"), credentialQuestion("e2", "req-abc")]
+  f.state.snapshots.set("local", [second])
+  await f.refresh()
+  expect(f.notify).toHaveBeenCalledTimes(1)
+
+  // The answer was wrong and the program re-prompted. The broker advances the
+  // attempt, so this is a new request ID and the user must be told again --
+  // otherwise a mistyped passphrase leaves the task silently stalled.
+  const third = snapshot("1", 4)
+  third.elicitations = [
+    credentialQuestion("e1", "req-abc", "cancelled"),
+    credentialQuestion("e2", "req-abc", "cancelled"),
+    credentialQuestion("e3", "req-abc:1"),
+  ]
+  f.state.snapshots.set("local", [third])
+  await f.refresh()
+  expect(f.notify).toHaveBeenCalledTimes(2)
+
+  // A genuinely different operation still notifies.
+  const fourth = snapshot("1", 5)
+  fourth.elicitations = [credentialQuestion("e3", "req-abc:1"), credentialQuestion("e4", "req-xyz")]
+  f.state.snapshots.set("local", [fourth])
+  await f.refresh()
+  expect(f.notify).toHaveBeenCalledTimes(3)
+  f.monitor.close()
+})
+
+test("unknown and historical elicitation payloads keep their existing behavior", async () => {
+  const f = setup()
+  await f.monitor.start()
+  const updated = snapshot("1", 2)
+  // A payload shaped like a future variant must not crash or be treated as a credential.
+  const unknown = question("future")
+  ;(unknown.request as Record<string, unknown>)._meta = { deskfleet: { somethingElse: { id: 1 } } }
+  updated.elicitations = [unknown]
+  f.state.snapshots.set("local", [updated])
+  await f.refresh()
+  expect(f.notify.mock.calls.map(([notice]) => notice)).toEqual([
+    { kind: "taskNeedsInput", teamId: "team", machineId: "local", sessionId: "1", title: "Task 1", detail: "Choose an approach" },
+  ])
   f.monitor.close()
 })

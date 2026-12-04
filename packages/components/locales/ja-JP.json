@@ -329,6 +329,8 @@
     "newWorker": "新しい Worker",
     "workerModels": "新しい Worker のモデルと推論強度",
     "thisWorker": "この Worker",
+    "workerBadge": "Worker",
+    "workerBadgeTitle": "Owner Agent が管理する Worker セッション",
     "attachmentsUnsupported": "添付ファイルを送るにはこのマシンの DeskFleet を更新してください。",
     "reselectAttachments": "前回の添付ファイルを再度追加するか、削除してテキストのみを送信してください。",
     "workerScope": "このワークスペースで新しい Worker セッションを作成するときに適用します。",
@@ -2077,7 +2079,24 @@
     "forkUnsupported": "この Worker のプロバイダーはセッションの分岐に対応していません。",
     "forkUnavailable": "Worker の準備が整い、ターン、質問、承認、分岐操作が完了してから分岐してください。",
     "searchLabel": "セッション内を検索",
-    "searchPlaceholder": "セッション内を検索…"
+    "searchPlaceholder": "セッション内を検索…",
+    "paneContextMenu": "会話の操作",
+    "contextMenu": {
+      "undo": "元に戻す",
+      "redo": "やり直し",
+      "cut": "切り取り",
+      "copy": "コピー",
+      "paste": "貼り付け",
+      "selectAll": "すべて選択",
+      "quoteSelection": "選択テキストを引用",
+      "openLink": "リンクを開く",
+      "copyLink": "リンクアドレスをコピー",
+      "copyCode": "コードをコピー",
+      "copyMessage": "メッセージをコピー",
+      "search": "セッション内を検索",
+      "searchSelection": "選択テキストをセッション内で検索",
+      "inspect": "要素を検証"
+    }
   },
   "providers": {
     "workspaceImport": {

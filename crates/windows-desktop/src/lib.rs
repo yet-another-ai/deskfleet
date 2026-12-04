@@ -31,6 +31,6 @@ pub mod desktop;
 mod platform;
 #[cfg(windows)]
 pub use platform::{
-    Pipe, connect, run_cli, run_maintenance_cli, secure_attention_available, send_secure_attention,
-    status,
+    Pipe, connect, current_user_pipe, run_cli, run_maintenance_cli, secure_attention_available,
+    send_secure_attention, status,
 };

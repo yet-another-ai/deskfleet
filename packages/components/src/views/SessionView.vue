@@ -6,7 +6,7 @@ import UiButton from "../components/common/UiButton.vue"
 import UiDropdownMenu from "../components/common/UiDropdownMenu.vue"
 import { UiMenuItem } from "../components/common/ui-menu.ts"
 import ErrorNotice from "../components/common/ErrorNotice.vue"
-import { Archive, ArchiveRestore, ArrowLeft, Ellipsis, ExternalLink, GitFork, LoaderCircle, Pencil, Square, SquareTerminal } from "@lucide/vue"
+import { Archive, ArchiveRestore, ArrowLeft, Bot, Ellipsis, ExternalLink, GitFork, LoaderCircle, Pencil, Square, SquareTerminal } from "@lucide/vue"
 import { storeToRefs } from "pinia"
 import { watchImmediate } from "@vueuse/core"
 import { computed, inject, onScopeDispose, ref, shallowRef, useTemplateRef } from "vue"
@@ -21,7 +21,6 @@ import FirstTaskGuide from "../components/session/FirstTaskGuide.vue"
 import ResourcePath from "../components/chrome/ResourcePath.vue"
 import { newTerminalWindowKey } from "../components/chrome/windowHeaderActions.ts"
 import OpenWithMenu from "../components/catalog/OpenWithMenu.vue"
-import WorkerControls from "../components/composer/WorkerControls.vue"
 import SessionComposer from "../components/composer/SessionComposer.vue"
 import SessionAllowance from "../components/session/SessionAllowance.vue"
 import AgentBacklog from "../components/session/AgentBacklog.vue"
@@ -51,6 +50,7 @@ import { useConversationProjection } from "../composables/useConversationProject
 import { createAgentUsageSelector } from "../services/agent-usage.ts"
 import { hasPendingSentMessageOrigin } from "../services/message-sent-transition.ts"
 import { useWorkspaceAgentMode, isPrivateAgentWorkspace, workspaceAgentRoute, workspaceSessionRoute } from "../services/workspace-agent-navigation.ts"
+import { useWorkspaceAgentSummary } from "../composables/useWorkspaceAgentSummary.ts"
 
 const client = usePlatformClient()
 const props = defineProps<{ sessionId?: string }>()
@@ -76,12 +76,21 @@ watchImmediate(
 const resourceTarget = useFileTarget(() => location.value?.machine.id)
 const view = computed(() => props.sessionId ? agents.views[props.sessionId] : undefined)
 const snapshot = computed(() => view.value?.snapshot)
-// A confirmed machine-only Session keeps its original composer.
-// Project Workers receive task instructions through the Super Agent.
 const workspaceMode = useWorkspaceAgentMode()
-const projectWorker = computed(() => !!props.sessionId && workspaceMode.value && !!client.superAgent && (
-  !snapshot.value || !!snapshot.value.session.workspaceId || !!location.value?.workspace || !fleet.catalog
-))
+const saSummaryStore = useWorkspaceAgentSummary()
+const summaryMachineId = computed(() => location.value?.machine.id ?? fleet.targetId)
+const isOwnerAgentWorker = computed(() => {
+  if (!props.sessionId || !workspaceMode.value || !summaryMachineId.value) return false
+  return saSummaryStore.isWorkerSession(summaryMachineId.value, props.sessionId)
+})
+watchImmediate(
+  () => [standaloneSession.value, workspaceMode.value, summaryMachineId.value, !!client.superAgent?.summary] as const,
+  ([standalone, enabled, machineId, hasSummary]) => {
+    if (!standalone || !enabled || !machineId || !hasSummary) return
+    if (saSummaryStore.machineState(machineId)?.status === "ready") return
+    void saSummaryStore.refreshMachine(machineId, { online: true, unopened: false, api: client.superAgent })
+  },
+)
 const returnToWorkspace = computed(() => {
   if (!props.sessionId || !workspaceMode.value) return
   const machineId = fleet.targetId
@@ -305,11 +314,18 @@ function restoreSessionMenuFocus(event: Event): void { event.preventDefault(); s
 </script>
 
 <template>
-  <SessionHeader :has-actions="!!sessionId && (!!returnToWorkspace || !!snapshot || faces.length > 0)">
+  <SessionHeader :has-actions="!!sessionId && (!!returnToWorkspace || isOwnerAgentWorker || !!snapshot || faces.length > 0)">
     <template v-if="sessionId && location?.session">{{ snapshot?.session.title || sessionLabel(location.session) }}<ResourcePath :segments="[location.machine.name, ...(location.workspace ? [location.workspace.name] : [])]" /></template>
     <template #actions>
-      <div v-if="sessionId && (returnToWorkspace || snapshot || faces.length)" data-session-window-actions class="app-no-drag flex items-center gap-1">
+      <div v-if="sessionId && (returnToWorkspace || isOwnerAgentWorker || snapshot || faces.length)" data-session-window-actions class="app-no-drag flex items-center gap-1">
         <UiButton v-if="returnToWorkspace" size="sm" variant="ghost" @click="router.push(returnToWorkspace)"><ArrowLeft :size="14" aria-hidden="true" />{{ t("superAgent.back") }}</UiButton>
+        <span
+          v-if="isOwnerAgentWorker && !snapshot?.session.createdBy?.via"
+          data-owner-agent-worker-badge
+          :title="t('superAgent.workerBadgeTitle')"
+          :aria-label="t('superAgent.workerBadgeTitle')"
+          class="inline-flex shrink-0 items-center gap-1 rounded-full bg-ui-accent/10 px-2 py-0.5 text-[11px] font-medium text-ui-accent"
+        ><Bot :size="12" :stroke-width="1.9" aria-hidden="true" /><span>{{ t("superAgent.workerBadge") }}</span></span>
         <template v-if="snapshot">
           <McpActorBadge v-if="snapshot.session.createdBy?.via" :actor="snapshot.session.createdBy" creator class="mr-1" />
           <OpenWithMenu v-if="applicationTarget" ref="openWithMenu" :key="applicationTarget.worktreeId" v-bind="applicationTarget" :disabled="!location?.machine.online" split hide-error />
@@ -385,11 +401,7 @@ function restoreSessionMenuFocus(event: Event): void { event.preventDefault(); s
       </template>
     </template>
     <template #composer>
-      <WorkerControls v-if="sessionId && projectWorker && snapshot && location" :key="sessionId" :location="location" :session-id="sessionId" :usage="usage" :active="active" :running="!!activeTurn" :disabled="!active || !connected || busy || !!view?.syncing || !!view?.error || snapshot.session.lifecycle !== 'ready'" />
-      <div v-if="sessionId && projectWorker && activeTurn && activeTurn.state !== 'cancelling' && active" class="px-6 pb-3">
-        <UiButton size="sm" :disabled="!connected || busy || !!view?.syncing || !!view?.error" @click="action(() => agents.cancel(sessionId!, activeTurn!.id))">{{ t('agent.cancelTurn') }}</UiButton>
-      </div>
-      <SessionComposer v-if="active && !projectWorker" ref="composer" v-model="draft" v-model:attachments="attachments" v-model:mentions="mentions" v-model:context="sessionContext" v-model:base-branch="baseBranch" v-model:base-revisions="baseRevisions" v-model:cwd="workingDirectory" :location="location" :usage="sessionId ? usage : undefined" :disabled="composerDisabled" :submitting="busy || (!!sessionId && !!agents.preparingDrafts[sessionId])" :show-target="!sessionId" :active-turn="!!activeTurn" :can-steer="canSteer" :can-cancel="!!sessionId && !!activeTurn && activeTurn.state !== 'cancelling' && connected && !busy && !view?.syncing && !view?.error" @submit="submit" @cancel="sessionId && activeTurn && action(() => agents.cancel(sessionId!, activeTurn!.id))" />
+      <SessionComposer v-if="active" ref="composer" v-model="draft" v-model:attachments="attachments" v-model:mentions="mentions" v-model:context="sessionContext" v-model:base-branch="baseBranch" v-model:base-revisions="baseRevisions" v-model:cwd="workingDirectory" :location="location" :usage="sessionId ? usage : undefined" :disabled="composerDisabled" :submitting="busy || (!!sessionId && !!agents.preparingDrafts[sessionId])" :show-target="!sessionId" :active-turn="!!activeTurn" :can-steer="canSteer" :can-cancel="!!sessionId && !!activeTurn && activeTurn.state !== 'cancelling' && connected && !busy && !view?.syncing && !view?.error" @submit="submit" @cancel="sessionId && activeTurn && action(() => agents.cancel(sessionId!, activeTurn!.id))" />
     </template>
   </SessionConversationPane>
   <RenameSessionDialog v-if="sessionId && renameOpen && snapshot" :key="sessionId" :title="snapshot.session.title" :disabled="!location?.machine.online" :confirm="title => agents.rename(sessionId!, title)" @close="renameOpen = false" />

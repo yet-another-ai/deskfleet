@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { AsyncLocalStorage } from "node:async_hooks"
 import { execFileSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
@@ -1050,52 +1051,46 @@ test("P2-7: polling project A main chat never reads project B session snapshots 
     Boolean,
   )
   await h.followUp.waitForTakeoverSync()
-  await delay(50)
 
-  // Instrument journal.read and journal.commands AFTER initial creation events have settled
-  const readCounts = new Map<string, number>()
-  const commandCounts = new Map<string, number>()
-  const origRead = h.agents.journal.read.bind(h.agents.journal)
-  const origCommands = h.agents.journal.commands.bind(h.agents.journal)
-  h.agents.journal.read = async id => {
-    readCounts.set(id, (readCounts.get(id) ?? 0) + 1)
-    return origRead(id)
-  }
-  h.agents.journal.commands = async id => {
-    commandCounts.set(id, (commandCounts.get(id) ?? 0) + 1)
-    return origCommands(id)
-  }
+  // A background catalog reconciliation can read B while a poll is running.
+  // Measure only journal calls made by the snapshot request and its async descendants.
+  const polling = new AsyncLocalStorage<boolean>()
+  const pollProjectA = () => polling.run(true, () =>
+    h.frontDesk.handle("_deskfleet/super-agent/snapshot", { workspaceId: wsA }, userA))
+  const reads = new Set<string>()
+  const commandReads = new Set<string>()
+  const journal = h.agents.journal
+  const originalRead = journal.read.bind(journal)
+  const originalCommands = journal.commands.bind(journal)
+  const readSpy = t.mock.method(journal, "read", (...args: Parameters<typeof journal.read>) => {
+    if (polling.getStore()) reads.add(args[0])
+    return originalRead(...args)
+  })
+  const commandsSpy = t.mock.method(journal, "commands", (...args: Parameters<typeof journal.commands>) => {
+    if (polling.getStore()) commandReads.add(args[0])
+    return originalCommands(...args)
+  })
 
-  // Poll Project A's main chat twice!
-  await h.frontDesk.handle("_deskfleet/super-agent/snapshot", { workspaceId: wsA }, userA)
-  await h.frontDesk.handle("_deskfleet/super-agent/snapshot", { workspaceId: wsA }, userA)
-
-  let bReads = 0
-  let bCmdReads = 0
+  await pollProjectA()
+  await pollProjectA()
   for (const id of sessBIds) {
-    bReads += readCounts.get(id) ?? 0
-    bCmdReads += commandCounts.get(id) ?? 0
+    assert.ok(!reads.has(id), "Polling Project A must NEVER read Project B session snapshots")
+    assert.ok(!commandReads.has(id), "Polling Project A must NEVER read Project B command history")
   }
-  assert.equal(bReads, 0, "Polling Project A must NEVER read Project B session snapshots")
-  assert.equal(bCmdReads, 0, "Polling Project A must NEVER read Project B command history")
 
   // Also test when Project B has an unsubscribed session (e.g., created while takeover was temporarily off)
   await h.setTakeover(userA, false)
   const unsubB = (await h.agents.handle("_deskfleet/session/create", {
     workspaceId: wsB, operationId: randomUUID(), provider, context: "directory", title: "Beta Unsubscribed",
   }, userA) as AgentSnapshot).session
-  await delay(50)
-  // Turn takeover flag on directly in store without reconciling B, then poll ONLY Project A!
+  // Enable takeover directly so this B session is still unsubscribed when A is polled.
   await h.followUpStore.updateAuth(userA.userId!, state => { state.takeoverAllSessions = true })
-  readCounts.clear()
-  commandCounts.clear()
-  await h.frontDesk.handle("_deskfleet/super-agent/snapshot", { workspaceId: wsA }, userA)
-  assert.equal(readCounts.get(unsubB.id) ?? 0, 0, "Polling Project A must NEVER read even an unsubscribed Project B session snapshot")
-  assert.equal(commandCounts.get(unsubB.id) ?? 0, 0, "Polling Project A must NEVER read even an unsubscribed Project B session's command history")
+  await pollProjectA()
+  assert.ok(!reads.has(unsubB.id), "Polling Project A must NEVER read even an unsubscribed Project B session snapshot")
+  assert.ok(!commandReads.has(unsubB.id), "Polling Project A must NEVER read even an unsubscribed Project B session's command history")
 
-  // Restore original journal methods and verify Project A's normal reminders remain 100% intact
-  h.agents.journal.read = origRead
-  h.agents.journal.commands = origCommands
+  readSpy.mock.restore()
+  commandsSpy.mock.restore()
   await h.agents.handle("_deskfleet/input/submit", {
     sessionId: sessA.id, operationId: randomUUID(), delivery: "backlog",
     content: [{ type: "text", text: "FAIL_IN_A" }],

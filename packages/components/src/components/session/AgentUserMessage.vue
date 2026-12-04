@@ -14,6 +14,7 @@ import AgentActor from "./AgentActor.vue"
 import McpActorBadge from "./McpActorBadge.vue"
 import AgentContent from "./AgentContent.vue"
 import AgentMessageActions from "./AgentMessageActions.vue"
+import { registerMessageCopyText } from "./SessionPaneContextMenu.vue"
 type DisplayInput = Pick<ConversationInput, "author" | "content" | "state" | "createdAt" | "deliveredAt" | "actualDelivery" | "dispatcher"> & { id?: string }
 const props = defineProps<{ input: DisplayInput; copyContent?: ConversationInput["content"]; entryId?: string; disclosureId?: string; animateSend?: boolean; unattributedLabel?: string; canQuote?: boolean; canLocatePrevious?: boolean; alwaysShowActions?: boolean }>()
 const emit = defineEmits<{ quote: []; avatarDblclick: []; locatePrevious: [] }>()
@@ -28,11 +29,14 @@ const text = computed(() => (props.copyContent ?? props.input.content).flatMap(b
 const root = useTemplateRef<HTMLElement>("root")
 const reducedMotion = usePreferredReducedMotion()
 let animations: SentMessageTransition[] = []
-onMounted(() => queueMicrotask(() => {
-  if (props.animateSend ?? !root.value?.parentElement?.nextElementSibling) {
-    animations = consumeSentMessageTransition(root.value, reducedMotion.value === "reduce")
-  }
-}))
+onMounted(() => {
+  registerMessageCopyText(root.value, () => text.value)
+  queueMicrotask(() => {
+    if (props.animateSend ?? !root.value?.parentElement?.nextElementSibling) {
+      animations = consumeSentMessageTransition(root.value, reducedMotion.value === "reduce")
+    }
+  })
+})
 onScopeDispose(() => { for (const anim of animations) anim.cancel() })
 </script>
 

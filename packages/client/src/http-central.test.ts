@@ -647,6 +647,130 @@ test("signing out notifies account-owned connections and retains the configured 
   expect(f.persist).toHaveBeenCalledExactlyOnceWith({ serverUrl: "https://fleet.example" })
 })
 
+test("a status response from before logout cannot restore the account or site administrator flag", async () => {
+  const f = setup()
+  const delayed = Promise.withResolvers<Response>()
+  f.fetch.mockReturnValueOnce(delayed.promise)
+  const previous = f.client.status()
+  await vi.waitFor(() => expect(f.fetch).toHaveBeenCalledOnce())
+  await f.client.logout()
+  delayed.resolve(Response.json({ user: { id: "old", name: "Former account" }, siteAdmin: true }))
+  expect(await previous).toEqual({ serverUrl: "https://fleet.example", user: undefined, siteAdmin: false })
+  expect(f.persist).toHaveBeenCalledExactlyOnceWith({ serverUrl: "https://fleet.example" })
+  expect(f.sockets).toHaveLength(0)
+  expect(await f.client.status()).toEqual({ serverUrl: "https://fleet.example", user: undefined, siteAdmin: false })
+})
+
+test("a late unauthorized status and open callback cannot affect the replacement login", async () => {
+  const f = setup()
+  f.client.onEvent(() => {})
+  const oldSocket = f.sockets[0]!
+  const delayed = Promise.withResolvers<Response>()
+  f.fetch.mockReturnValueOnce(delayed.promise)
+  const previous = f.client.status()
+  await vi.waitFor(() => expect(f.fetch).toHaveBeenCalledOnce())
+  const user = { id: "new", name: "New account" }
+  f.responses.push({ token: "replacement", user })
+  const stored = Promise.withResolvers<void>()
+  f.persist.mockReturnValueOnce(stored.promise)
+  const replacement = f.client.exchange("code", "verifier")
+  await vi.waitFor(() => expect(f.persist).toHaveBeenCalledOnce())
+  delayed.resolve(new Response("{}", { status: 401 }))
+  // Let the expired read settle while the replacement credential is still being stored.
+  await new Promise(resolve => setTimeout(resolve, 0))
+  expect(f.persist).toHaveBeenCalledTimes(1)
+  stored.resolve()
+  await replacement
+  oldSocket.onopen?.()
+  expect(oldSocket.send).not.toHaveBeenCalled()
+  expect((await previous).user).toEqual(user)
+  expect(f.sockets[1]!.close).not.toHaveBeenCalled()
+  expect(f.persist).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ token: "replacement" }))
+  f.responses.push([])
+  await f.client.teams()
+  await expectRequest(f.fetch, 3, "https://fleet.example/api/teams", { headers: { Authorization: "Bearer replacement" } })
+})
+
+test.each(["logout", "expired status"] as const)("a new exchange persists after an older %s has started clearing credentials", async action => {
+  const f = setup()
+  const stored = Promise.withResolvers<void>()
+  f.persist.mockReturnValueOnce(stored.promise)
+  f.fetch.mockResolvedValueOnce(action === "logout" ? new Response(null, { status: 204 }) : new Response("{}", { status: 401 }))
+  const clearing = action === "logout" ? f.client.logout() : f.client.status()
+  await vi.waitFor(() => expect(f.persist).toHaveBeenCalledWith({ serverUrl: "https://fleet.example" }))
+
+  const response = Promise.withResolvers<Response>()
+  f.fetch.mockReturnValueOnce(response.promise)
+  const replacement = f.client.exchange("code", "verifier")
+  stored.resolve()
+  await clearing
+  const user = { id: "new", name: "New account" }
+  response.resolve(Response.json({ token: "replacement", user }))
+  await replacement
+
+  expect(f.persist).toHaveBeenLastCalledWith({ serverUrl: "https://fleet.example", token: "replacement", user })
+  f.responses.push([])
+  await f.client.teams()
+  await expectRequest(f.fetch, 3, "https://fleet.example/api/teams", { headers: { Authorization: "Bearer replacement" } })
+})
+
+test("an exchange superseded by a later logout rejects and leaves the client signed out", async () => {
+  const f = setup()
+  const response = Promise.withResolvers<Response>()
+  f.fetch.mockReturnValueOnce(response.promise)
+  const replacement = f.client.exchange("code", "verifier")
+  await vi.waitFor(() => expect(f.fetch).toHaveBeenCalledOnce())
+  await f.client.logout()
+  response.resolve(Response.json({ token: "replacement", user: { id: "new", name: "New account" } }))
+  await expect(replacement).rejects.toThrow()
+  expect(f.persist).toHaveBeenCalledExactlyOnceWith({ serverUrl: "https://fleet.example" })
+  expect((await f.client.status()).user).toBeUndefined()
+})
+
+test.each(["active", "disposed"] as const)("logout during a replacement credential write revokes the newly persisted bearer when %s", async lifetime => {
+  const f = setup()
+  const events = vi.fn()
+  f.client.onEvent(events)
+  const user = { id: "new", name: "New account" }
+  const stored = Promise.withResolvers<void>()
+  f.persist.mockReturnValueOnce(stored.promise)
+  f.responses.push({ token: "replacement", user })
+  const replacement = f.client.exchange("code", "verifier")
+  await vi.waitFor(() => expect(f.persist).toHaveBeenCalledWith({ serverUrl: "https://fleet.example", token: "replacement", user }))
+
+  const logout = f.client.logout()
+  const results = Promise.allSettled([replacement, logout])
+  if (lifetime === "disposed") {
+    const cleared = Promise.withResolvers<void>()
+    f.persist.mockReturnValueOnce(cleared.promise)
+    const onDisposed = vi.fn()
+    const disposal = f.client.dispose().then(onDisposed)
+    stored.resolve()
+    try {
+      await vi.waitFor(() => expect(f.persist).toHaveBeenLastCalledWith({ serverUrl: "https://fleet.example" }))
+      expect(onDisposed).not.toHaveBeenCalled()
+    } finally {
+      cleared.resolve()
+    }
+    await disposal
+    expect(onDisposed).toHaveBeenCalledOnce()
+  } else {
+    stored.resolve()
+  }
+  const [exchangeResult, logoutResult] = await results
+  expect.soft(f.persist).toHaveBeenLastCalledWith({ serverUrl: "https://fleet.example" })
+  await expectRequest(f.fetch, 2, "https://fleet.example/api/auth/logout", { method: "POST", headers: { Authorization: "Bearer replacement" } })
+  expect(logoutResult.status).toBe("fulfilled")
+  expect(exchangeResult).toMatchObject({ status: "rejected", reason: { name: "AbortError" } })
+  if (lifetime === "disposed") {
+    expect(f.sockets).toHaveLength(1)
+    expect(f.sockets[0]!.close).toHaveBeenCalledOnce()
+    expect(events).not.toHaveBeenCalled()
+  } else {
+    expect((await f.client.status()).user).toBeUndefined()
+  }
+})
+
 test("an expired account notifies connections after clearing saved credentials", async () => {
   const f = setup(); const events = vi.fn()
   f.client.onEvent(events)
@@ -723,7 +847,10 @@ test("browser requests use cookie authentication and CSRF, with no bearer WebSoc
   const persist = vi.fn(async () => {})
   const client = new HttpCentralClient({ account: { serverUrl: "https://fleet.example" }, cookieAuth: true, persist, authorize: async () => {}, fetch: fetch as typeof globalThis.fetch, socket: () => socket as unknown as WebSocket })
   clients.push(client)
+  const listener = vi.fn()
+  client.onEvent(listener)
   await client.status()
+  expect(listener).not.toHaveBeenCalledWith({ type: "accountChanged" })
   socket.onopen!()
   expect(socket.send).not.toHaveBeenCalled()
   await client.createTeam("Team")
@@ -1169,4 +1296,34 @@ test("backgrounded native WebViews and non-foreground hosts skip heartbeat sessi
   hostSockets[0]!.onmessage!({ data: JSON.stringify({ type: "pong" }) })
   await vi.advanceTimersByTimeAsync(20_000)
   expect(hostFetch.mock.calls.filter(([input]) => (input as Request).url.endsWith("/api/auth/sessions/renew"))).toHaveLength(1)
+})
+
+test("a cookie-authenticated mutation stays bound to the account that began its CSRF preflight", async () => {
+  const stale = Promise.withResolvers<Response>()
+  const fetch = vi.fn<typeof globalThis.fetch>(async input => {
+    const { pathname } = new URL((input as Request).url)
+    if (pathname === "/api/me") return Response.json({ user: { id: "replacement", name: "Replacement" }, csrfToken: "replacement-csrf" })
+    if (pathname === "/api/auth/config") return Response.json({ csrfToken: "replacement-csrf" })
+    return Response.json({ id: "team", name: "Current", role: "admin" })
+  }).mockReturnValueOnce(stale.promise)
+  const client = new HttpCentralClient({
+    account: { serverUrl: "https://fleet.example", user: { id: "previous", name: "Previous" } },
+    cookieAuth: true, persist: async () => {}, authorize: async () => {}, fetch, socket: () => new Socket() as unknown as WebSocket,
+  })
+  clients.push(client)
+  const listener = vi.fn()
+  client.onEvent(listener)
+  const creating = client.createTeam("Previous")
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce())
+  expect(new URL((fetch.mock.calls[0]![0] as Request).url).pathname).toBe("/api/auth/config")
+  expect((await client.status()).user?.id).toBe("replacement")
+  expect(listener).toHaveBeenCalledWith({ type: "accountChanged" })
+  stale.resolve(Response.json({ csrfToken: "previous-csrf" }))
+  await expect(creating).rejects.toThrow()
+  expect(fetch.mock.calls.some(([input]) => (input as Request).method === "POST")).toBe(false)
+
+  await client.createTeam("Current")
+  const writes = fetch.mock.calls.map(([input]) => input as Request).filter(request => request.method === "POST")
+  expect(writes).toHaveLength(1)
+  expect(writes[0]!.headers.get("X-CSRF-Token")).toBe("replacement-csrf")
 })

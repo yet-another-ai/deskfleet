@@ -1,11 +1,27 @@
 import { FILE_CHUNK_BYTES, FILE_PREVIEW_BYTES, type FileEndpoint, type FileEntry, type FileMethods } from "@deskfleet/protocol/files"
 import { filePathToUri, type FileAttachmentUploadOptions, type FileAttachmentUploadRequest, type FileAttachmentUploadResult, type FileConflict, type FileListing, type FileReadResourceOptions, type FileResourceRequest, type FilesApi, type FileTarget, type FileTransfer, type FileTransferRequest } from "./files.ts"
-import { copyFileChunks, writeBufferChunks } from "./file-pipeline.ts"
+import { copyFileChunks, createChunkLimiter, writeBufferChunks } from "./file-pipeline.ts"
 
+const FOLDER_DIRECTORY_CONCURRENCY = 16
+const FOLDER_FILE_CONCURRENCY = 8
+const PREVIEW_PIPELINE_CHUNKS = 16
 const targetKey = (target: FileTarget) => target.kind === "local" ? `local/${target.grantId ?? ""}` : `${target.teamId}/${target.machineId}`
 const reasonOf = (error: unknown) => error instanceof Error ? error.message : String(error)
-interface Job { value: FileTransfer; conflict: FileConflict; cancelled: boolean; run?: Promise<void>; abort?: () => Promise<void> }
+interface Job { value: FileTransfer; conflict: FileConflict; cancelled: boolean; stop: AbortController; run?: Promise<void>; abort?: () => Promise<void> }
 interface ManifestEntry { file: FileEntry; relative: string }
+
+async function runBounded<T>(items: readonly T[], concurrency: number, worker: (item: T) => Promise<void>): Promise<void> {
+  if (!items.length) return
+  let next = 0, failure: { error: unknown } | undefined
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (!failure && next < items.length) {
+      const item = items[next++]!
+      try { await worker(item) }
+      catch (error) { failure ??= { error } }
+    }
+  }))
+  if (failure) throw failure.error
+}
 
 function mimeType(name: string): string {
   const extension = name.slice(name.lastIndexOf(".") + 1).toLowerCase()
@@ -70,7 +86,7 @@ export class FileTransferManager implements FilesApi {
     const name = request.source.path.split(/[\\/]/u).filter(Boolean).at(-1) ?? request.source.path
     const job: Job = {
       value: { id: crypto.randomUUID(), name, kind: request.kind ?? "file", source: structuredClone(request.source), destination: structuredClone(request.destination), state: "queued", transferredBytes: 0, totalBytes: null, bytesPerSecond: 0 },
-      conflict: request.conflict ?? "ask", cancelled: false,
+      conflict: request.conflict ?? "ask", cancelled: false, stop: new AbortController(),
     }
     this.#jobs.push(job)
     this.#emit()
@@ -87,6 +103,7 @@ export class FileTransferManager implements FilesApi {
     const job = this.#job(id)
     if (["completed", "cancelled"].includes(job.value.state)) return
     job.cancelled = true
+    job.stop.abort()
     job.value.state = "cancelled"
     job.value.bytesPerSecond = 0
     this.#emit()
@@ -100,6 +117,7 @@ export class FileTransferManager implements FilesApi {
     await job.run
     if (this.#closed) throw new Error("File transfers are closed")
     job.cancelled = false
+    job.stop = new AbortController()
     job.conflict = conflict ?? job.conflict
     Object.assign(job.value, { state: "queued", transferredBytes: 0, totalBytes: null, bytesPerSecond: 0, error: undefined })
     this.#emit()
@@ -119,16 +137,32 @@ export class FileTransferManager implements FilesApi {
   }
   #check(job: Job): void { if (job.cancelled || this.#closed) throw new Error("Transfer cancelled") }
 
-  async #scan(endpoint: FileEndpoint, file: FileEntry, relative: string, manifest: ManifestEntry[], job: Job): Promise<void> {
-    this.#check(job)
-    manifest.push({ file, relative })
-    if (file.kind === "file") return
-    const listing = (await endpoint.call("list", { path: file.path, strict: true })).value
-    this.#check(job)
-    for (const entry of listing.entries) {
-      if (!entry.name || /[\\/:]/u.test(entry.name) || entry.name === "." || entry.name === "..") throw new Error(`Cannot transfer this filename: ${entry.name}`)
-      await this.#scan(endpoint, entry, relative ? `${relative}/${entry.name}` : entry.name, manifest, job)
+  async #scan(endpoint: FileEndpoint, root: FileEntry, job: Job): Promise<ManifestEntry[]> {
+    const limiter = createChunkLimiter(FOLDER_DIRECTORY_CONCURRENCY)
+    const abortLimiter = () => limiter.abort()
+    job.stop.signal.addEventListener("abort", abortLimiter, { once: true })
+    const visit = async (file: FileEntry, relative: string): Promise<ManifestEntry[]> => {
+      this.#check(job)
+      if (file.kind === "file") return [{ file, relative }]
+      await limiter.acquire()
+      let listing: FileListing
+      try {
+        this.#check(job)
+        listing = (await endpoint.call("list", { path: file.path, strict: true })).value
+      } finally { limiter.release() }
+      this.#check(job)
+      for (const entry of listing.entries) {
+        if (!entry.name || /[\\/:]/u.test(entry.name) || entry.name === "." || entry.name === "..") {
+          throw new Error(`Cannot transfer this filename: ${entry.name}`)
+        }
+      }
+      const children = await Promise.all(listing.entries.map(entry =>
+        visit(entry, relative ? `${relative}/${entry.name}` : entry.name),
+      ))
+      return [{ file, relative }, ...children.flat()]
     }
+    try { return await visit(root, "") }
+    finally { job.stop.signal.removeEventListener("abort", abortLimiter) }
   }
 
   async #copy(job: Job): Promise<void> {
@@ -160,8 +194,7 @@ export class FileTransferManager implements FilesApi {
         const sourcePath = normalize(root.path), targetPath = normalize(directory)
         if (root.kind === "directory" ? targetPath === sourcePath || targetPath.startsWith(`${sourcePath}/`) : normalize(`${directory}/${root.name}`) === sourcePath) throw new Error("A file or folder cannot be copied into itself")
       }
-      const manifest: ManifestEntry[] = []
-      await this.#scan(source, root, "", manifest, job)
+      const manifest = await this.#scan(source, root, job)
       const total = manifest.reduce((total, entry) => total + (entry.file.kind === "file" ? entry.file.size : 0), 0)
       if (!Number.isSafeInteger(total)) throw new Error("Transfer size exceeds the supported range")
       job.value.totalBytes = total
@@ -178,19 +211,47 @@ export class FileTransferManager implements FilesApi {
       if (!transferId) throw new Error("Receiver did not open the transfer")
       job.value.state = "transferring"; this.#emit()
       lastTime = performance.now()
+      const receiver = destination, activeTransferId = transferId
+      const directoriesByDepth = new Map<number, ManifestEntry[]>()
+      const files: ManifestEntry[] = []
       for (const entry of manifest) {
-        this.#check(job)
         if (entry.file.kind === "directory") {
-          await destination.call("mkdir", { transferId, path: entry.relative })
-          continue
-        }
-        await copyFileChunks({
-          source, destination, transferId, file: entry.file, path: entry.relative,
-          check: () => this.#check(job),
-          progress: bytes => { job.value.transferredBytes += bytes; sample() },
+          const depth = entry.relative ? entry.relative.split("/").length : 0
+          let level = directoriesByDepth.get(depth)
+          if (!level) { level = []; directoriesByDepth.set(depth, level) }
+          level.push(entry)
+        } else files.push(entry)
+      }
+      for (const depth of [...directoriesByDepth.keys()].sort((a, b) => a - b)) {
+        await runBounded(directoriesByDepth.get(depth)!, FOLDER_DIRECTORY_CONCURRENCY, async entry => {
+          this.#check(job)
+          await receiver.call("mkdir", { transferId: activeTransferId, path: entry.relative })
         })
-        this.#check(job)
-        await destination.call("finish", { transferId, path: entry.relative, size: entry.file.size })
+      }
+      const limiter = createChunkLimiter()
+      const abortLimiter = () => limiter.abort()
+      job.stop.signal.addEventListener("abort", abortLimiter, { once: true })
+      let fileError: { error: unknown } | undefined
+      try {
+        await runBounded(files, FOLDER_FILE_CONCURRENCY, async entry => {
+          const check = () => { this.#check(job); if (fileError) throw fileError.error }
+          try {
+            check()
+            await copyFileChunks({
+              source, destination: receiver, transferId: activeTransferId, file: entry.file, path: entry.relative,
+              limiter, check,
+              progress: bytes => { job.value.transferredBytes += bytes; sample() },
+            })
+            check()
+            await receiver.call("finish", { transferId: activeTransferId, path: entry.relative, size: entry.file.size })
+          } catch (error) {
+            fileError ??= { error }
+            limiter.abort()
+            throw error
+          }
+        })
+      } finally {
+        job.stop.signal.removeEventListener("abort", abortLimiter)
       }
       this.#check(job)
       const committed = await destination.call("commit", { transferId })
@@ -237,13 +298,17 @@ export class FileTransferManager implements FilesApi {
     const { readId } = (await endpoint.call("openRead", { path: file.path, modifiedAt: file.modifiedAt })).value
     let readCompleted = false
     try {
-      for (let offset = 0; offset < file.size; offset += FILE_CHUNK_BYTES) {
+      const offsets: number[] = []
+      for (let offset = 0; offset < file.size; offset += FILE_CHUNK_BYTES) offsets.push(offset)
+      let transferredBytes = 0
+      await runBounded(offsets, PREVIEW_PIPELINE_CHUNKS, async offset => {
         const length = Math.min(FILE_CHUNK_BYTES, file.size - offset)
         const chunk = await endpoint.call("read", { path: file.path, offset, length, modifiedAt: file.modifiedAt, readId })
         if (!chunk.data || chunk.data.byteLength !== length) throw new Error("File changed while loading the preview")
         data.set(chunk.data, offset)
-        options?.onProgress?.({ transferredBytes: offset + length, totalBytes: file.size })
-      }
+        transferredBytes += length
+        options?.onProgress?.({ transferredBytes, totalBytes: file.size })
+      })
       readCompleted = true
     } finally {
       try { await endpoint.call("closeRead", { readId }) }
@@ -307,7 +372,7 @@ export class FileTransferManager implements FilesApi {
   async close(): Promise<void> {
     if (this.#closed) return
     this.#closed = true
-    for (const job of this.#jobs) if (["queued", "preparing", "transferring"].includes(job.value.state)) { job.cancelled = true; job.value.state = "cancelled" }
+    for (const job of this.#jobs) if (["queued", "preparing", "transferring"].includes(job.value.state)) { job.cancelled = true; job.stop.abort(); job.value.state = "cancelled" }
     this.#emit()
     await Promise.allSettled([...this.#endpoints.values()].map(async endpoint => (await endpoint).close()))
     await this.#draining

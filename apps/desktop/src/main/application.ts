@@ -1,9 +1,10 @@
 import { ipcMain, type BrowserWindow, type IpcMainInvokeEvent, type WebContents } from "electron"
-import { APPLICATION_DEVTOOLS_CHANGED_EVENT, APPLICATION_DEVTOOLS_CHANNEL, APPLICATION_RESTART_CHANNEL } from "@deskfleet/client/application"
+import { APPLICATION_DEVTOOLS_CHANGED_EVENT, APPLICATION_DEVTOOLS_CHANNEL, APPLICATION_EDIT_CHANNEL, APPLICATION_RESTART_CHANNEL, type ApplicationEditAction } from "@deskfleet/client/application"
 import type { BackgroundLifecycle } from "./lifecycle.ts"
 import { isMainRendererUrl } from "../shared/renderer-security.ts"
 
 const renderers = new Set<WebContents>()
+const EDIT_ACTIONS = new Set<ApplicationEditAction>(["undo", "redo", "cut", "copy", "paste", "selectAll"])
 
 function assertMainRenderer(event: IpcMainInvokeEvent): void {
   if (!renderers.has(event.sender) || event.senderFrame !== event.sender.mainFrame || !isMainRendererUrl(event.senderFrame.url)) {
@@ -30,15 +31,22 @@ export function installApplication(lifecycle: BackgroundLifecycle): void {
     assertMainRenderer(event)
     return lifecycle.restart()
   })
+  ipcMain.handle(APPLICATION_EDIT_CHANNEL, (event, action: unknown) => {
+    assertMainRenderer(event)
+    if (typeof action !== "string" || !EDIT_ACTIONS.has(action as ApplicationEditAction)) {
+      throw new Error("Unknown edit operation")
+    }
+    event.sender[action as ApplicationEditAction]()
+  })
   ipcMain.handle(APPLICATION_DEVTOOLS_CHANNEL, (event, method: unknown, point?: unknown) => {
     assertMainRenderer(event)
     if (method === "isOpen") return event.sender.isDevToolsOpened()
-    if (method !== "toggle") throw new Error("Unknown DevTools operation")
-    if (event.sender.isDevToolsOpened()) {
+    if (method !== "toggle" && method !== "inspect") throw new Error("Unknown DevTools operation")
+    if (method === "toggle" && event.sender.isDevToolsOpened()) {
       event.sender.closeDevTools()
       return false
     }
-    event.sender.openDevTools({ mode: "detach", activate: true })
+    if (!event.sender.isDevToolsOpened()) event.sender.openDevTools({ mode: "detach", activate: true })
     if (point && typeof point === "object" && !Array.isArray(point)) {
       const { x, y } = point as { x?: unknown; y?: unknown }
       if (typeof x === "number" && typeof y === "number" && Number.isFinite(x) && Number.isFinite(y)) {

@@ -46,6 +46,13 @@ export declare class NativeCatalog {
   close(): Promise<void>
 }
 
+export declare class NativeCredentialPipe {
+  connect(): Promise<void>
+  read(): Promise<Buffer>
+  write(bytes: Buffer): Promise<void>
+  close(): void
+}
+
 export declare class NativePeer {
   createOffer(): Promise<string>
   answerOffer(sdp: string): Promise<string>
@@ -159,6 +166,8 @@ export declare function checkScreenCaptureAccess(): Promise<boolean | null>
 
 /** Cancel pending Linux authorization and close shared resources on daemon shutdown. */
 export declare function closeLinuxDesktopAccess(): Promise<void>
+
+export declare function createCredentialPipe(name: string, first: boolean): Promise<NativeCredentialPipe>
 
 /** Create a transport without accessing a display or initializing an encoder. */
 export declare function createPeer(config: PeerConfig): Promise<NativePeer>
@@ -439,3 +448,5 @@ export type VideoCodec = 'h264' | 'h265' | 'av1' | 'pyrowave'
 
 /** Wait for Linux authorization changes; X11 has no retained Portal grant. */
 export declare function waitLinuxDesktopAccessChange(seen: number): Promise<number | null>
+
+export declare function windowsAskpassLauncher(): Buffer

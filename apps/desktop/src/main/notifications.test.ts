@@ -1,3 +1,6 @@
+import type { AgentSessionSummary } from "@deskfleet/client/central"
+import type { AgentSnapshot } from "@deskfleet/protocol/agent"
+import { buildCredentialRequest } from "@deskfleet/protocol/agent-credential"
 import type { Notification } from "electron"
 import { beforeEach, expect, test, vi } from "vitest"
 import type { NotificationSettings } from "@deskfleet/client/settings"
@@ -21,7 +24,7 @@ vi.mock("electron", async () => {
 })
 vi.mock("./i18n.ts", () => ({ t: (key: string) => `translated:${key}` }))
 import { DesktopNotifications } from "./notifications.ts"
-import type { TaskNotification } from "@deskfleet/client/task-notification-monitor"
+import { TaskNotificationMonitor, type TaskNotification } from "@deskfleet/client/task-notification-monitor"
 
 beforeEach(() => {
   vi.resetAllMocks()
@@ -174,4 +177,54 @@ test("a failed app activation is logged without leaving active notification list
   expect(() => notification.emit("click", {})).not.toThrow()
   expect(notification.eventNames()).toEqual([])
   expect(console.error).toHaveBeenCalledExactlyOnceWith("Could not open desktop notification", error)
+})
+
+test("a catalog-only credential row shows the operation in Electron and opens its machine and session", async () => {
+  const { controller, onClick } = fixture()
+  const createdAt = new Date().toISOString()
+  const snapshot: AgentSnapshot = {
+    session: { id: "1", workspaceId: "2", provider: "git", title: "Deploy", context: "directory", lifecycle: "ready", archiveState: "active", lastEventSeq: "0", createdAt, updatedAt: createdAt },
+    turns: [], runs: [], inputs: [], permissions: [], elicitations: [],
+  }
+  const source = {
+    status: async () => ({ siteAdmin: false, serverUrl: "local", user: { id: "user", name: "Ada" } }),
+    teams: async () => [{ id: "team", name: "Team", role: "member" as const }],
+    machines: async () => [{ id: "machine", teamId: "team", originId: "origin", localMachineId: "1", name: "Windows", online: true, capabilities: {} }],
+    sessions: async (): Promise<AgentSessionSummary[]> => [{ ...snapshot, elicitations: snapshot.elicitations.map(({ id, state, createdAt }) => ({ id, state, createdAt })) }],
+    session: vi.fn(async () => ({ snapshot, lastObservedAt: createdAt, lastEventSeq: snapshot.session.lastEventSeq })),
+    onEvent: () => () => {},
+  }
+  const monitor = new TaskNotificationMonitor(source, notice => controller.notify(notice), error => { throw error })
+  try {
+    await monitor.start()
+    for (const [i, operation] of ["git push origin main", "git fetch origin"].entries()) {
+      const id = String(i + 1)
+      const prompt = "Enter passphrase " + "x".repeat(200)
+      const request = buildCredentialRequest({ providerSessionId: "p", prompt, meta: {
+        requestId: id, terminalId: "term", program: "ssh", operation, kind: "secret", machineId: "machine",
+      } })
+      if (i === 0) snapshot.elicitations.push({
+        id: "old", sessionId: "1", runGeneration: 1, createdAt, state: "resolved",
+        request: buildCredentialRequest({ providerSessionId: "p", prompt: "Earlier question", meta: {
+          requestId: "old", terminalId: "term", program: "ssh", operation: "earlier", kind: "secret",
+        } }),
+        response: { action: "accept", content: { secret: "fixture-previous-answer" } },
+      })
+      snapshot.elicitations.push({ id, sessionId: "1", runGeneration: 1, createdAt, state: "pending", request })
+      snapshot.session.lastEventSeq = id
+      await monitor.start()
+      expect(source.session).toHaveBeenLastCalledWith("team", "machine", "1")
+      const notification = lastNotification()
+      expect(construct).toHaveBeenLastCalledWith(notification, {
+        title: "translated:notification.taskNeedsInput", body: `ssh · ${operation} · ${prompt.slice(0, 120)}…\nDeploy`,
+      })
+      expect(show).toHaveBeenCalledTimes(i + 1)
+      notification.emit("click", {})
+      expect(onClick).toHaveBeenLastCalledWith(expect.objectContaining({
+        teamId: "team", machineId: "machine", sessionId: "1",
+        credential: { program: "ssh", operation, promptSummary: prompt.slice(0, 120) + "…" },
+      }))
+      expect(JSON.stringify(onClick.mock.lastCall)).not.toContain("fixture-previous-answer")
+    }
+  } finally { monitor.close(); controller.close() }
 })

@@ -167,6 +167,7 @@ function toViewState(
       saActive: ws.saActive,
       activeDelegatedSessionIds: [...ws.activeDelegatedSessionIds],
       delegatedCompletedSeqs,
+      ...(ws.workerSessionIds?.length ? { workerSessionIds: [...ws.workerSessionIds] } : {}),
     },
     nextPersisted: {
       ...(latestVisible ? { latestVisible } : {}),
@@ -189,6 +190,7 @@ export interface ObserveMachineOptions {
 export interface WorkspaceAgentSummaryStore {
   machineState(machineId: string): MachineSaSummaryRecord | undefined
   isDelegatedWorkerSuperseded(machineId: string, sessionId: string, lastCompletedSeq?: string): boolean
+  isWorkerSession(machineId: string, sessionId: string): boolean
   observeSnapshot(machineId: string, snapshot: SuperSnapshot): void
   markVisibleSeen(
     machineId: string,
@@ -625,6 +627,22 @@ export function createWorkspaceAgentSummary(options: {
     return false
   }
 
+  function isWorkerSession(machineId: string, sessionId: string): boolean {
+    if (!workspaceMode.value || !machineId || !sessionId) return false
+    const record = machineState(machineId)
+    if (!record) return false
+    for (const ws of Object.values(record.workspaces)) {
+      if (
+        ws.workerSessionIds?.includes(sessionId)
+        || ws.activeDelegatedSessionIds.includes(sessionId)
+        || Object.prototype.hasOwnProperty.call(ws.delegatedCompletedSeqs, sessionId)
+      ) {
+        return true
+      }
+    }
+    return false
+  }
+
   function resetScope(): void {
     requestTokens.clear()
     machines.clear()
@@ -643,6 +661,7 @@ export function createWorkspaceAgentSummary(options: {
   return {
     machineState,
     isDelegatedWorkerSuperseded,
+    isWorkerSession,
     observeSnapshot,
     markVisibleSeen,
     refreshMachine,
