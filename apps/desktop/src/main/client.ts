@@ -226,6 +226,7 @@ function start(): void {
     const localChannels = installLocalChannels(central)
     const muxChannels = installMuxChannels(central)
     closers.push(
+      () => central.dispose(),
       () => files.close(),
       () => ports.close(),
       () => localChannels.close(),

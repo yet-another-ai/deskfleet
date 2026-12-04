@@ -727,8 +727,10 @@ test("an exchange superseded by a later logout rejects and leaves the client sig
   expect((await f.client.status()).user).toBeUndefined()
 })
 
-test("logout during a replacement credential write revokes the newly persisted bearer", async () => {
+test.each(["active", "disposed"] as const)("logout during a replacement credential write revokes the newly persisted bearer when %s", async lifetime => {
   const f = setup()
+  const events = vi.fn()
+  f.client.onEvent(events)
   const user = { id: "new", name: "New account" }
   const stored = Promise.withResolvers<void>()
   f.persist.mockReturnValueOnce(stored.promise)
@@ -737,13 +739,36 @@ test("logout during a replacement credential write revokes the newly persisted b
   await vi.waitFor(() => expect(f.persist).toHaveBeenCalledWith({ serverUrl: "https://fleet.example", token: "replacement", user }))
 
   const logout = f.client.logout()
-  stored.resolve()
-  const [exchangeResult, logoutResult] = await Promise.allSettled([replacement, logout])
+  const results = Promise.allSettled([replacement, logout])
+  if (lifetime === "disposed") {
+    const cleared = Promise.withResolvers<void>()
+    f.persist.mockReturnValueOnce(cleared.promise)
+    const onDisposed = vi.fn()
+    const disposal = f.client.dispose().then(onDisposed)
+    stored.resolve()
+    try {
+      await vi.waitFor(() => expect(f.persist).toHaveBeenLastCalledWith({ serverUrl: "https://fleet.example" }))
+      expect(onDisposed).not.toHaveBeenCalled()
+    } finally {
+      cleared.resolve()
+    }
+    await disposal
+    expect(onDisposed).toHaveBeenCalledOnce()
+  } else {
+    stored.resolve()
+  }
+  const [exchangeResult, logoutResult] = await results
+  expect.soft(f.persist).toHaveBeenLastCalledWith({ serverUrl: "https://fleet.example" })
   await expectRequest(f.fetch, 2, "https://fleet.example/api/auth/logout", { method: "POST", headers: { Authorization: "Bearer replacement" } })
   expect(logoutResult.status).toBe("fulfilled")
-  expect(exchangeResult.status).toBe("rejected")
-  expect(f.persist).toHaveBeenLastCalledWith({ serverUrl: "https://fleet.example" })
-  expect((await f.client.status()).user).toBeUndefined()
+  expect(exchangeResult).toMatchObject({ status: "rejected", reason: { name: "AbortError" } })
+  if (lifetime === "disposed") {
+    expect(f.sockets).toHaveLength(1)
+    expect(f.sockets[0]!.close).toHaveBeenCalledOnce()
+    expect(events).not.toHaveBeenCalled()
+  } else {
+    expect((await f.client.status()).user).toBeUndefined()
+  }
 })
 
 test("an expired account notifies connections after clearing saved credentials", async () => {

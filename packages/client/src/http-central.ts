@@ -87,6 +87,7 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
   #sessionExpiresAt: number | undefined
   #sessionGeneration = 0
   #authCommand = 0
+  readonly #logouts = new Set<Promise<void>>()
   #siteAdmin = false
   #accountWrite: Promise<unknown> = Promise.resolve()
   #renewing: Promise<void> | undefined
@@ -196,36 +197,45 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
   async exchange(code: string, loginVerifier: string): Promise<void> {
     // A 401 can retire the previous credential while this login is in flight.
     // Only a newer login exchange or an explicit logout supersedes this command.
-    const command = ++this.#authCommand
-    const current = () => command === this.#authCommand
+    const command = this.#beginAuthCommand()
+    const current = () => !this.#disposed && command === this.#authCommand
     const result = await this.request<{ token: string; user: AccountUser; expiresAt?: string }>("POST", "/api/auth/exchange", { code, loginVerifier })
     const saved = await this.#save({ ...this.#account, token: result.token, user: result.user }, current, result.expiresAt)
-    if (!saved || !current() || this.#disposed) throw new DOMException("Sign-in was superseded", "AbortError")
+    if (!saved || !current()) throw new DOMException("Sign-in was superseded", "AbortError")
   }
   async logout(): Promise<void> {
-    ++this.#authCommand
+    this.#beginAuthCommand()
+    const logout = this.#revokeAccount()
+    this.#logouts.add(logout)
+    try { await logout } finally { this.#logouts.delete(logout) }
+  }
+  #beginAuthCommand(): number {
+    if (this.#disposed) throw new DOMException("Account client was disposed", "AbortError")
+    return ++this.#authCommand
+  }
+  async #revokeAccount(): Promise<void> {
     // If a keyring write has already started, revoke the credential it commits.
     await this.#accountWrite
     const generation = this.#sessionGeneration
     if (this.#options.cookieAuth) {
       // Only the server can remove an HttpOnly cookie; a failed logout stays visible.
       await this.request("POST", "/api/auth/logout")
-      await this.#clearAccount(generation)
+      await this.#clearAccount(generation, "logout")
     } else {
       try { if (this.#account.token) await this.request("POST", "/api/auth/logout") }
-      finally { await this.#clearAccount(generation) }
+      finally { await this.#clearAccount(generation, "logout") }
     }
   }
-  #clearAccount(generation: number): Promise<boolean> {
-    return this.#save({ serverUrl: this.#account.serverUrl }, () => generation === this.#sessionGeneration)
+  #clearAccount(generation: number, reason: "expired" | "logout" = "expired"): Promise<boolean> {
+    return this.#save({ serverUrl: this.#account.serverUrl }, () =>
+      generation === this.#sessionGeneration && (reason === "logout" || !this.#disposed))
   }
   #save(account: SavedAccount, current: () => boolean, expiresAt?: string): Promise<boolean> {
     // Desktop persistence can await the OS keyring. Order writes and check the
     // owner inside that queue so an expired request cannot erase a newer login.
     const write = this.#accountWrite.then(async () => {
-      if (this.#disposed || !current()) return false
+      if (!current()) return false
       await this.#options.persist(account)
-      if (this.#disposed) return false
       const wasSignedIn = !!(this.#account.token || this.#account.user)
       const changed = this.#account.token !== account.token || this.#account.user?.id !== account.user?.id
       if (changed || !account.user) {
@@ -234,6 +244,9 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
         if (wasSignedIn) this.#disconnect()
       }
       this.#account = account
+      // A logout waiting on this write needs the committed credential even
+      // after disposal. The disposed client has no live state to publish.
+      if (this.#disposed) return true
       if (account.user) {
         this.#setSessionExpiry(expiresAt)
         this.#connect()
@@ -302,7 +315,7 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
       headers: { Accept: options.accept ?? "application/json", ...(this.#account.token ? { Authorization: `Bearer ${this.#account.token}` } : {}), ...(this.#options.cookieAuth && this.#csrf ? { "X-CSRF-Token": this.#csrf } : {}), ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
       json: body, signal, fetch: this.#options.fetch, transport: this.#options.transport, suspendEpoch: this.#options.suspendEpoch,
     })
-    if (result?.csrfToken && generation === this.#sessionGeneration) this.#csrf = result.csrfToken
+    if (result?.csrfToken && !this.#disposed && generation === this.#sessionGeneration) this.#csrf = result.csrfToken
     if (!path.startsWith("/api/auth/") && path !== "/api/me") this.#maybeRenewSession()
     return result as T
   }
@@ -635,9 +648,8 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
     this.#connected = false
     const socket = this.#socket; this.#socket = undefined; socket?.close()
   }
-  dispose(): void {
+  async dispose(): Promise<void> {
     this.#disposed = true
-    this.#resetSessionRenewal()
     if (typeof window !== "undefined" && typeof document !== "undefined") {
       window.removeEventListener("online", this.wake)
       window.removeEventListener("pageshow", this.#pageShow)
@@ -647,5 +659,6 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
     }
     this.#disconnect()
     this.#listeners.clear()
+    await Promise.allSettled(this.#logouts)
   }
 }
