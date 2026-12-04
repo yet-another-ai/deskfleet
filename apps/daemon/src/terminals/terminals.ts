@@ -71,6 +71,9 @@ export class TerminalSessions {
     this.#factory = options.factory ?? createTerminal
   }
 
+  /** Where transcripts and terminal helper executables live. */
+  get directory(): string { return this.#directory }
+
   init(): Promise<void> {
     if (this.#closed) return Promise.reject(new Error("Terminal sessions are closed"))
     return this.#initializing ??= (async () => {

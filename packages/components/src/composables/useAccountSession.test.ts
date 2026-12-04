@@ -53,6 +53,25 @@ test("automatic reload failures and explicit sign-in failures retain different t
   expect(report.mock.calls[1]![0].diagnostics.trigger).toBe("user")
 })
 
+test("a Team list captured before logout cannot reselect the old Team", async () => {
+  const fake = fakeCentral()
+  session = createAccountSession(fake.central)
+  await flushPromises()
+  const delayed = Promise.withResolvers<typeof fake.state.teams>()
+  fake.central.teams.mockReturnValueOnce(delayed.promise)
+  const refreshing = session.reload()
+  await flushPromises()
+  await session.signOut()
+  const rosterReads = fake.central.machines.mock.calls.length
+  delayed.resolve(fake.state.teams)
+  await refreshing
+  expect(session.account.value.user).toBeUndefined()
+  expect(session.teamId.value).toBeUndefined()
+  expect(session.teams.value).toEqual([])
+  expect(session.members.value).toEqual([])
+  expect(fake.central.machines).toHaveBeenCalledTimes(rosterReads)
+})
+
 test("opens this computer's Team and machine before any other", async () => {
   const fake = fakeCentral({
     teams: [{ id: "other", name: "Other", role: "member" }, { id: "home", name: "Home", role: "member" }],
@@ -651,4 +670,21 @@ test.each([
     await flushPromises()
     expect(session.machineId.value).toBe(expected)
   } finally { await router.replace(priorPath) }
+})
+
+test("a sign-out waiting for cleanup leaves a replacement account signed in", async () => {
+  const fake = fakeCentral()
+  session = createAccountSession(fake.central)
+  await flushPromises()
+  const cleanup = Promise.withResolvers<void>()
+  session.onBeforeSignOut?.(() => cleanup.promise)
+  const signingOut = session.signOut()
+  const replacement = { serverUrl: "https://fleet.example", siteAdmin: false, user: { id: "user-2", name: "Bea", email: "bea@example.test" } }
+  fake.central.status.mockResolvedValue(replacement)
+  fake.emit({ type: "accountChanged" })
+  await flushPromises()
+  cleanup.resolve()
+  await signingOut
+  expect(fake.central.logout).not.toHaveBeenCalled()
+  expect(session.account.value.user?.id).toBe("user-2")
 })

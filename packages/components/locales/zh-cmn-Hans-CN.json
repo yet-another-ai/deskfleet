@@ -329,6 +329,8 @@
     "newWorker": "新 Worker",
     "workerModels": "新 Worker 的模型与推理强度",
     "thisWorker": "当前 Worker",
+    "workerBadge": "Worker",
+    "workerBadgeTitle": "由 Owner Agent 托管的 Worker 会话",
     "attachmentsUnsupported": "请更新这台机器上的 DeskFleet 后再发送附件。",
     "reselectAttachments": "请重新添加上次的附件，或移除它们后只发送文字。",
     "workerScope": "在这个项目新建 Worker 会话时生效。",
@@ -2079,7 +2081,24 @@
     "forkUnsupported": "这个 Worker 的执行 Agent 不支持分支会话。",
     "forkUnavailable": "请在 Worker 就绪、当前任务及待处理的问题、审批和分支操作结束后创建分支。",
     "searchLabel": "在会话中搜索",
-    "searchPlaceholder": "在会话中查找…"
+    "searchPlaceholder": "在会话中查找…",
+    "paneContextMenu": "对话操作",
+    "contextMenu": {
+      "undo": "撤销",
+      "redo": "重做",
+      "cut": "剪切",
+      "copy": "复制",
+      "paste": "粘贴",
+      "selectAll": "全选",
+      "quoteSelection": "引用选中文本",
+      "openLink": "打开链接",
+      "copyLink": "复制链接地址",
+      "copyCode": "复制代码",
+      "copyMessage": "复制整条消息",
+      "search": "在会话中查找",
+      "searchSelection": "在会话中查找选中文本",
+      "inspect": "检查元素"
+    }
   },
   "providers": {
     "workspaceImport": {

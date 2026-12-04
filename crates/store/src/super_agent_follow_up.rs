@@ -7,7 +7,7 @@ use crate::{
 };
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect,
-    Set, sea_query::Expr,
+    Set, TransactionTrait, sea_query::Expr,
 };
 
 #[derive(Clone, Debug)]
@@ -257,26 +257,41 @@ fn merge_run_record_json_monotonic(
     existing_json: &str,
     incoming_json: &str,
     existing_id: &str,
-) -> (String, Option<String>) {
-    let (Ok(serde_json::Value::Object(mut existing)), Ok(serde_json::Value::Object(mut incoming))) = (
-        serde_json::from_str::<serde_json::Value>(existing_json),
-        serde_json::from_str::<serde_json::Value>(incoming_json),
-    ) else {
-        return (incoming_json.to_string(), None);
+) -> Result<(String, Option<String>), StoreError> {
+    let Ok(serde_json::Value::Object(mut incoming)) = serde_json::from_str(incoming_json) else {
+        return Err(StoreError::InvalidAgent(
+            "follow-up run must be a JSON object",
+        ));
     };
+    let Ok(serde_json::Value::Object(mut existing)) = serde_json::from_str(existing_json) else {
+        return Ok((incoming_json.to_string(), None));
+    };
+    // Only the archive command owns these fields. A queued progress update
+    // may contain a snapshot taken before either archive or restore.
+    for key in ["archiveState", "archivedAt"] {
+        incoming.remove(key);
+    }
+    copy_missing_json_fields(&mut incoming, &existing, &["archiveState", "archivedAt"]);
+    if let Some(saved_at) = existing.get("updatedAt").and_then(|value| value.as_str())
+        && incoming
+            .get("updatedAt")
+            .and_then(|value| value.as_str())
+            .is_none_or(|next| next < saved_at)
+    {
+        incoming.insert("updatedAt".into(), saved_at.into());
+    }
     let Some(existing_rank) = existing
         .get("status")
         .and_then(|v| v.as_str())
         .and_then(run_status_rank)
     else {
-        copy_missing_json_fields(&mut incoming, &existing, &["archiveState", "archivedAt"]);
         let updated = incoming
             .get("updatedAt")
             .and_then(|v| v.as_str())
             .map(str::to_string);
         let merged = serde_json::to_string(&serde_json::Value::Object(incoming))
             .unwrap_or_else(|_| incoming_json.to_string());
-        return (merged, updated);
+        return Ok((merged, updated));
     };
     let incoming_rank = incoming
         .get("status")
@@ -326,7 +341,7 @@ fn merge_run_record_json_monotonic(
         );
         let merged = serde_json::to_string(&serde_json::Value::Object(existing))
             .unwrap_or_else(|_| existing_json.to_string());
-        return (merged, chosen_updated);
+        return Ok((merged, chosen_updated));
     }
 
     incoming.insert(
@@ -346,8 +361,6 @@ fn merge_run_record_json_monotonic(
             "deliveredMessageId",
             "ticketId",
             "evidenceRefs",
-            "archiveState",
-            "archivedAt",
         ],
     );
     if existing_delivered {
@@ -359,7 +372,7 @@ fn merge_run_record_json_monotonic(
         .map(str::to_string);
     let merged = serde_json::to_string(&serde_json::Value::Object(incoming))
         .unwrap_or_else(|_| incoming_json.to_string());
-    (merged, updated)
+    Ok((merged, updated))
 }
 
 impl LocalCatalog {
@@ -385,18 +398,21 @@ impl LocalCatalog {
         &self,
         record: FollowUpRunWrite,
     ) -> Result<run::Model, StoreError> {
-        let db = self.catalog.database();
+        let tx = self.catalog.database().begin().await?;
         let existing = run::Entity::find()
             .filter(run::Column::UserId.eq(record.user_id.clone()))
             .filter(run::Column::WorkspaceId.eq(record.workspace_id.clone()))
             .filter(run::Column::SourceKind.eq(record.source_kind.clone()))
             .filter(run::Column::SourceId.eq(record.source_id.clone()))
             .filter(run::Column::RunKey.eq(record.run_key.clone()))
-            .one(db)
+            .one(&tx)
             .await?;
-        if let Some(saved) = existing {
-            let (merged_json, merged_updated) =
-                merge_run_record_json_monotonic(&saved.record_json, &record.record_json, &saved.id);
+        let saved = if let Some(saved) = existing {
+            let (merged_json, merged_updated) = merge_run_record_json_monotonic(
+                &saved.record_json,
+                &record.record_json,
+                &saved.id,
+            )?;
             let next_updated = merged_updated.unwrap_or_else(|| {
                 if saved.updated_at >= record.updated_at {
                     saved.updated_at.clone()
@@ -407,33 +423,36 @@ impl LocalCatalog {
             let mut active: run::ActiveModel = saved.into();
             active.updated_at = Set(next_updated);
             active.record_json = Set(merged_json);
-            return Ok(active.update(db).await?);
-        }
-        Ok(run::ActiveModel {
-            id: Set(record.id),
-            user_id: Set(record.user_id),
-            workspace_id: Set(record.workspace_id),
-            source_kind: Set(record.source_kind),
-            source_id: Set(record.source_id),
-            run_key: Set(record.run_key),
-            created_at: Set(record.created_at),
-            updated_at: Set(record.updated_at),
-            record_json: Set(record.record_json),
-        }
-        .insert(db)
-        .await?)
+            active.update(&tx).await?
+        } else {
+            run::ActiveModel {
+                id: Set(record.id),
+                user_id: Set(record.user_id),
+                workspace_id: Set(record.workspace_id),
+                source_kind: Set(record.source_kind),
+                source_id: Set(record.source_id),
+                run_key: Set(record.run_key),
+                created_at: Set(record.created_at),
+                updated_at: Set(record.updated_at),
+                record_json: Set(record.record_json),
+            }
+            .insert(&tx)
+            .await?
+        };
+        tx.commit().await?;
+        Ok(saved)
     }
 
     pub async fn set_super_agent_follow_up_run_archive(
         &self,
         write: FollowUpRunArchiveWrite,
     ) -> Result<Option<run::Model>, StoreError> {
-        let db = self.catalog.database();
+        let tx = self.catalog.database().begin().await?;
         let existing = run::Entity::find()
             .filter(run::Column::Id.eq(write.id))
             .filter(run::Column::UserId.eq(write.user_id))
             .filter(run::Column::WorkspaceId.eq(write.workspace_id))
-            .one(db)
+            .one(&tx)
             .await?;
         let Some(saved) = existing else {
             return Ok(None);
@@ -486,7 +505,9 @@ impl LocalCatalog {
         let mut active: run::ActiveModel = saved.into();
         active.updated_at = Set(write.updated_at);
         active.record_json = Set(next_json);
-        Ok(Some(active.update(db).await?))
+        let saved = active.update(&tx).await?;
+        tx.commit().await?;
+        Ok(Some(saved))
     }
 
     pub async fn super_agent_follow_up_actions(
@@ -959,6 +980,27 @@ mod tests {
             serde_json::from_str(&restored_one.record_json).unwrap();
         assert!(restored_one_json.get("archiveState").is_none());
         assert!(restored_one_json.get("archivedAt").is_none());
+
+        // A background worker finishes a write it prepared before restore.
+        let late = catalog
+            .upsert_super_agent_follow_up_run(FollowUpRunWrite {
+                id: upserted_archived.id,
+                user_id: upserted_archived.user_id,
+                workspace_id: upserted_archived.workspace_id,
+                source_kind: upserted_archived.source_kind,
+                source_id: upserted_archived.source_id,
+                run_key: upserted_archived.run_key,
+                created_at: upserted_archived.created_at,
+                updated_at: upserted_archived.updated_at,
+                record_json: upserted_archived.record_json,
+            })
+            .await
+            .unwrap();
+        let late_json: serde_json::Value = serde_json::from_str(&late.record_json).unwrap();
+        assert!(late_json.get("archiveState").is_none());
+        assert!(late_json.get("archivedAt").is_none());
+        assert_eq!(late_json["updatedAt"], restored_one_json["updatedAt"]);
+        assert_eq!(late.updated_at, restored_one.updated_at);
 
         catalog.close().await.unwrap();
     }

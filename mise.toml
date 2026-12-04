@@ -453,7 +453,7 @@ depends = ["native:debug"]
 # Both suites create many SQLite catalogs; avoid competing for runner storage.
 wait_for = ["rust:test"]
 # Node expands the quoted recursive pattern; POSIX shells would treat `**` as `*`.
-run = "node --test 'apps/daemon/src/**/*.test.ts' packages/agents/*/src/*.test.ts packages/mcp/src/*.test.ts packages/protocol/src/*.test.ts"
+run = 'node --test "apps/daemon/src/**/*.test.ts" packages/agents/*/src/*.test.ts packages/mcp/src/*.test.ts packages/protocol/src/*.test.ts'
 
 [tasks."check:desktop"]
 hide = true
@@ -482,48 +482,12 @@ depends = ["rust:test"]
 # CI splits `check:static` and the bundle builds by cost. Preflight needs no
 # Rust compilation and gates the platform tests; the rest runs beside them.
 [tasks."spec:test"]
-description = "Typecheck and simulate the Quint control-plane models"
+description = "Typecheck and simulate every Quint model"
 run = "node scripts/check-specs.ts"
 
 [tasks."spec:verify"]
-description = "Symbolically check each control-plane model to its recorded step bound"
-run = """
-set -eu
-quint verify specs/grant_lifecycle.qnt --max-steps 6 --invariants \
-  inv_binding_stable inv_outage_keeps_established inv_sealed_stays_closed \
-  inv_reservation_required inv_single_claim inv_transport_separation \
-  inv_expiry_not_extended inv_accepted_work_survives
-quint verify specs/route_fence.qnt --max-steps 6 --invariants \
-  inv_route_identity inv_authority_follows_lease inv_snapshot_before_grant \
-  inv_reconcile_closes_captured inv_one_snapshot inv_queue_bounded \
-  inv_offer_stable inv_route_survives inv_inbox
-quint verify specs/rpc_replacement.qnt --max-steps 10 --invariants \
-  inv_pending_on_current_socket inv_reply_matches_admission \
-  inv_forwarded_failure_belongs_to_displaced_socket inv_old_close_keeps_new_route
-quint verify specs/mux_streams.qnt --max-steps 6 --invariants \
-  inv_grant_stable inv_release_closes_streams inv_legacy_before_business \
-  inv_accepted_work_survives
-quint verify specs/link_liveness.qnt --max-steps 6 --invariants \
-  inv_client_identity inv_daemon_identity inv_link_phases \
-  inv_peer_close inv_expiry_fixed
-quint verify specs/credential_close.qnt --max-steps 6 --invariants \
-  inv_expiry_fixed inv_accepted_work_survives inv_close_cause \
-  inv_revoked_closes inv_reenrolled_stays_closed inv_credential_domain
-quint verify specs/local_claim.qnt --max-steps 6 --invariants \
-  inv_blank inv_local_spent inv_webrtc_unspent inv_prepared \
-  inv_claimed inv_sealed inv_domain
-quint verify specs/revocation_cleanup.qnt --max-steps 11 --invariants \
-  inv_healthy_enroll_succeeds inv_settles_after_both inv_resolved_is_clean \
-  inv_revoked_has_cleanup inv_closed_after_close inv_attempt inv_domain
-quint verify specs/offer_revocation.qnt --max-steps 9 --invariants \
-  inv_revocation_is_prompt inv_failed_setup_closes inv_failed_revokes \
-  inv_closed_after_revocation inv_one_offer inv_commit_follows_answer inv_domain
-quint verify specs/recovery_admission.qnt --max-steps 10 --invariants \
-  inv_current_roster_before_dispatch inv_existing_work_survives inv_domain
-quint verify specs/peer_creation_failure.qnt --max-steps 4 --invariants \
-  inv_primary_error_preserved inv_notification_follows_revoke \
-  inv_failed_notice_keeps_revocation inv_no_false_cleanup_success inv_domain
-"""
+description = "Symbolically check each Quint model to its recorded step bound"
+run = "node scripts/check-specs.ts --verify"
 
 [tasks."ci:preflight"]
 hide = true

@@ -19,11 +19,12 @@ Offer/answer operations begin trickle ICE. Consume `nextEvent()` and forward
 `iceCandidate` events through the signaling service. Apply remote candidates
 after installing the remote description. `iceGatheringComplete` marks local
 completion. Events also report state changes, channel open/close, binary/text
-messages, keyframe requests, and errors. The queue holds 256 events and reports
+messages, keyframe requests, and errors. The queue holds 4,096 events (with
+inbound DataChannel frames gated to 2,048 queued events) and reports
 an overrun when full. One consumer owns each peer's event loop.
 
-DataChannels are ordered and reliable. Messages are limited to 64 KiB and each
-channel has a 1 MiB buffered-send budget. A full buffer is an explicit error;
+DataChannels are ordered and reliable. Messages are limited to 64 KiB, each
+channel has an 8 MiB buffered-send budget, and SCTP advertises an 8 MiB receive window. A full buffer is an explicit error;
 callers must pace/chunk larger terminal or operation results. Default RTCP
 interceptors handle reports and retransmission. PLI/FIR requests and connection
 establishment request encoder keyframes.

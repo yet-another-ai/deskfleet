@@ -6,6 +6,7 @@ import { createApp } from "vue"
 import { beforeEach, afterEach, expect, test, vi } from "vitest"
 import { createMemoryHistory, createRouter } from "vue-router"
 import { platformClientKey } from "../composables/usePlatformClient.ts"
+import { createWorkspaceAgentSummary, workspaceAgentSummaryKey } from "../composables/useWorkspaceAgentSummary.ts"
 import { i18n } from "../i18n/index.ts"
 import { useAgentSessionsStore } from "../stores/agent-sessions.ts"
 import { useFleetStore } from "../stores/fleet.ts"
@@ -15,12 +16,12 @@ import ForkSessionDialog from "../components/session/ForkSessionDialog.vue"
 import SessionView from "./SessionView.vue"
 
 test.each([
-  { capable: true, project: true, composer: false, loading: true },
-  { capable: true, project: false, composer: true },
-  { capable: true, project: true, composer: false },
-  { capable: false, project: false, composer: true },
-  { capable: false, project: true, composer: true },
-])("legacy session on PC: capable=$capable, project=$project", async ({ capable, project, composer, loading }) => {
+  { capable: true, project: true, loading: true },
+  { capable: true, project: false },
+  { capable: true, project: true },
+  { capable: false, project: false },
+  { capable: false, project: true },
+])("session composer stays enabled on PC: capable=$capable, project=$project", async ({ capable, project, loading }) => {
   const pinia = createPinia()
   const client = {
     ...getClient(), target: { id: "pc", local: false }, platform: "darwin" as const,
@@ -49,19 +50,8 @@ test.each([
   } })
   try {
     await flushPromises()
-    expect(wrapper.find("session-composer-stub").exists()).toBe(composer)
-    expect(wrapper.find("[data-worker-controls]").exists()).toBe(!!(capable && project && !loading))
-    if (capable && project && !loading) {
-      expect(wrapper.find("[data-composer-yolo]").exists()).toBe(true)
-      const trigger = wrapper.get("[data-agent-configuration-trigger]")
-      await trigger.trigger("keydown", { key: "ArrowDown" })
-      await flushPromises()
-      const menu = new DOMWrapper(document.body).get("[data-agent-configuration-menu]")
-      expect(menu.findAll("[data-agent-control]").map(row => row.attributes("data-agent-control")))
-        .toEqual(["agent", "model", "reasoning", "mode"])
-      await menu.trigger("keydown", { key: "Escape" })
-      await flushPromises()
-    }
+    expect(wrapper.find("session-composer-stub").exists()).toBe(!loading)
+    expect(wrapper.find("[data-worker-controls]").exists()).toBe(false)
     await wrapper.findAll("button").find(item => item.text() === i18n.global.t("superAgent.back"))!.trigger("click")
     await flushPromises()
     expect(router.currentRoute.value.name).toBe(project ? "workspace-agent" : "new-session")
@@ -197,6 +187,72 @@ test("session action confirmations dispatch archive and restore and return focus
     await page.get('[role="dialog"] .ui-button-primary').trigger("click"); await flushPromises()
     expect(restore).toHaveBeenCalledExactlyOnceWith("30")
   } finally { wrapper.unmount(); disposePinia(pinia) }
+})
+
+test.each([
+  { name: "owner-agent worker", mode: true, bound: true, via: undefined, expectBadge: true },
+  { name: "ordinary project session", mode: true, bound: false, via: undefined, expectBadge: false },
+  { name: "classic mode", mode: false, bound: true, via: undefined, expectBadge: false },
+  { name: "mcp-created worker keeps McpActorBadge only", mode: true, bound: true, via: "super_agent_mcp" as const, expectBadge: false },
+])("session header worker badge: $name", async ({ mode, bound, via, expectBadge }) => {
+  useWorkspaceAgentMode().value = mode
+  const pinia = createPinia()
+  const client = {
+    ...getClient(),
+    target: { id: "pc", local: false },
+    superAgent: { snapshot: vi.fn(), send: vi.fn(), settings: vi.fn(), correct: vi.fn() },
+  }
+  const summaryStore = createWorkspaceAgentSummary()
+  summaryStore.observeSnapshot("pc", {
+    workspaceId,
+    coordinator: "claude",
+    provider: "claude",
+    messages: [],
+    tickets: bound ? [{ id: "t-1", title: "Fix login", scope: "Fix login flow", summary: "Investigating", sessionId: "30", provider: "claude", updatedAt: "2026-12-04T00:00:00Z" }] : [],
+    pendingRequests: [],
+  })
+  const context = createApp({})
+    .provide(platformClientKey, client)
+    .provide(workspaceAgentSummaryKey, summaryStore)
+    .use(pinia)
+  const agents = context.runWithContext(() => useAgentSessionsStore())
+  const fleet = context.runWithContext(() => useFleetStore())
+  vi.spyOn(agents, "open").mockResolvedValue()
+  const snapshot = agentSnapshot()
+  snapshot.session.workspaceId = workspaceId
+  if (via) snapshot.session.createdBy = { kind: "user", userId: "u-1", via }
+  agents.sessions["30"] = snapshot.session
+  agents.views["30"] = { snapshot, events: [], loading: false, error: null, historySeq: "0", snapshotSeq: "0" }
+  fleet.catalog = catalogFixture()
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: "/sessions/:sessionId", name: "session", component: SessionView },
+      { path: "/", name: "new-session", component: {} },
+      { path: "/workspaces/:workspaceId/agent", name: "workspace-agent", component: {} },
+    ],
+  })
+  await router.push({ name: "session", params: { sessionId: "30" } })
+  const wrapper = mount(SessionView, {
+    props: { sessionId: "30" },
+    global: {
+      plugins: [pinia, router, i18n],
+      provide: {
+        [platformClientKey as symbol]: client,
+        [workspaceAgentSummaryKey as symbol]: summaryStore,
+      },
+      stubs: { SessionHeader: { template: "<header><slot /><slot name='actions' /></header>" }, SessionComposer: true },
+    },
+  })
+  try {
+    await flushPromises()
+    expect(wrapper.find("[data-owner-agent-worker-badge]").exists()).toBe(expectBadge)
+    expect(wrapper.find("session-composer-stub").exists()).toBe(true)
+  } finally {
+    wrapper.unmount()
+    summaryStore.dispose()
+    disposePinia(pinia)
+  }
 })
 
 beforeEach(() => { useWorkspaceAgentMode().value = true })

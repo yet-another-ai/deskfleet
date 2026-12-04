@@ -11,7 +11,8 @@ const props = withDefaults(defineProps<{
   group: string
   id: string
   items: readonly { id: string }[]
-}>(), { as: "div" })
+  disabled?: boolean
+}>(), { as: "div", disabled: false })
 defineSlots<{ default: (props: { source: SourceAttrs }) => unknown }>()
 
 const { drag, move } = useSidebarOrder()
@@ -95,7 +96,7 @@ function keydown(event: KeyboardEvent): void {
   }
 }
 
-const source = computed<SourceAttrs>(() => props.items.length < 2 ? { draggable: false } : {
+const source = computed<SourceAttrs>(() => props.disabled || props.items.length < 2 ? { draggable: false } : {
   draggable: true,
   "data-sidebar-reorder-source": "",
   "aria-keyshortcuts": "Alt+ArrowUp Alt+ArrowDown",
@@ -109,12 +110,12 @@ const source = computed<SourceAttrs>(() => props.items.length < 2 ? { draggable:
   <component
     :is="as"
     class="sidebar-reorder-row relative"
-    :data-sidebar-reorder-group="group"
-    :data-sidebar-reorder-id="id"
-    :data-sidebar-reorder-edge="edge"
-    @dragover="dragOver"
-    @dragleave="dragLeave"
-    @drop="drop"
+    :data-sidebar-reorder-group="disabled ? undefined : group"
+    :data-sidebar-reorder-id="disabled ? undefined : id"
+    :data-sidebar-reorder-edge="disabled ? undefined : edge"
+    @dragover="!disabled && dragOver($event)"
+    @dragleave="!disabled && dragLeave($event)"
+    @drop="!disabled && drop($event)"
   >
     <slot :source="source" />
   </component>

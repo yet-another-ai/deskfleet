@@ -47,7 +47,7 @@ use rtc::interceptor::Slot;
 use rtc::media::Sample;
 use rtc::rtp_transceiver::rtp_sender::RtpCodecKind;
 use sample_track::SampleTrack;
-use tokio::sync::{Mutex, broadcast, watch};
+use tokio::sync::{Mutex, Semaphore, broadcast, watch};
 use tokio::task::JoinHandle;
 pub use types::{
     IceCandidate, IceServer, LanPathStatus, PeerConfig, PeerError, PeerEvent, PeerState, Result,
@@ -57,10 +57,12 @@ use webrtc::media_stream::track_local::{TrackLocal, TrackLocalEvent};
 use webrtc::peer_connection::{
     CongestionFeedback, PeerConnection, PeerConnectionBuilder, RTCConfigurationBuilder,
     RTCIceCandidateInit, RTCIceServer, RTCIceTransportPolicy, RTCSessionDescription, Registry,
-    configure_congestion_control, register_default_interceptors,
+    SettingEngineBuilder, configure_congestion_control, register_default_interceptors,
 };
 
-const EVENT_CAPACITY: usize = 256;
+const EVENT_CAPACITY: usize = 4_096;
+const SCTP_MAX_RECEIVE_BUFFER_BYTES: u32 = 8 * 1024 * 1024;
+const _: () = assert!(channels::DATA_EVENT_CAPACITY < EVENT_CAPACITY);
 
 /// One independently owned peer connection. Call [`close`](Self::close) when
 /// its session ends; dropping it schedules best-effort asynchronous cleanup.
@@ -77,6 +79,7 @@ pub struct Peer {
     probe_channel: lan::ProbeChannelSlot,
     events: broadcast::Sender<PeerEvent>,
     receiver: Mutex<broadcast::Receiver<PeerEvent>>,
+    data_permits: Arc<Semaphore>,
     keyframe_requested: Arc<AtomicBool>,
     /// TWCC/GCC target bitrate (bits/sec) for sending video peers; `None` otherwise.
     target_bitrate: StdMutex<Option<watch::Receiver<f64>>>,
@@ -189,6 +192,7 @@ impl Peer {
             })
             .build();
         let (events, receiver) = broadcast::channel(EVENT_CAPACITY);
+        let data_permits = Arc::new(Semaphore::new(channels::DATA_EVENT_CAPACITY));
         let (closed, _) = watch::channel(false);
         let (incoming_video, video_receiver) = match (receiving_video, config.video) {
             (true, Some(codec)) => {
@@ -205,12 +209,18 @@ impl Peer {
         let pc: Arc<dyn PeerConnection> = Arc::new(
             PeerConnectionBuilder::new()
                 .with_runtime(Arc::new(runtime::BufferedRuntime::default()))
+                .with_setting_engine(
+                    SettingEngineBuilder::new()
+                        .with_sctp_max_receive_buffer_size(SCTP_MAX_RECEIVE_BUFFER_BYTES)
+                        .build(),
+                )
                 .with_configuration(rtc_config)
                 .with_media_engine(media)
                 .with_interceptor_registry(interceptors)
                 .with_handler(Arc::new(events::Handler {
                     channels: Arc::clone(&channels),
                     events: events.clone(),
+                    data_permits: Arc::clone(&data_permits),
                     keyframe: Arc::clone(&keyframe_requested),
                     has_video: sending_video,
                     incoming_video,
@@ -237,6 +247,7 @@ impl Peer {
             probe_channel,
             events,
             receiver: Mutex::new(receiver),
+            data_permits,
             keyframe_requested,
             target_bitrate: StdMutex::new(target_bitrate),
             pacing,
@@ -437,8 +448,13 @@ impl Peer {
             return Err(PeerError::InvalidDataChannelLabel);
         }
         let channel = self.pc.create_data_channel(&label, None).await?;
-        if let Err(error) =
-            channels::register(Arc::clone(&channel), &self.channels, &self.events).await
+        if let Err(error) = channels::register(
+            Arc::clone(&channel),
+            &self.channels,
+            &self.events,
+            Arc::clone(&self.data_permits),
+        )
+        .await
         {
             channel.close().await?;
             return Err(error);
@@ -512,7 +528,7 @@ impl Peer {
         Ok(port)
     }
 
-    /// Reject messages above 64 KiB or writes that exceed the 1 MiB send budget.
+    /// Reject messages above 64 KiB or writes that exceed the 8 MiB send budget.
     /// A full send buffer is reported as [`PeerError::Backpressure`].
     pub async fn send_data(&self, label: &str, data: Bytes) -> Result<()> {
         self.ensure_open()?;
@@ -609,7 +625,8 @@ impl Peer {
         Ok(())
     }
 
-    /// Receive one event. The queue holds 256 events; an overrun is reported as
+    /// Receive one event. The queue holds 4,096 events (with DataChannel reads
+    /// gated to 2,048 queued frames); an overrun is reported as
     /// [`PeerError::EventsLagged`] so signaling cannot silently lose candidates.
     /// Returns `None` once close completes and queued events have been drained.
     pub async fn next_event(&self) -> Result<Option<PeerEvent>> {
@@ -617,7 +634,12 @@ impl Peer {
         let mut closed = self.closed.subscribe();
         if *closed.borrow() {
             return match receiver.try_recv() {
-                Ok(event) => Ok(Some(event)),
+                Ok(event) => {
+                    if matches!(event, PeerEvent::Data { .. }) {
+                        self.data_permits.add_permits(1);
+                    }
+                    Ok(Some(event))
+                }
                 Err(broadcast::error::TryRecvError::Lagged(count)) => {
                     Err(PeerError::EventsLagged(count))
                 }
@@ -627,7 +649,12 @@ impl Peer {
         tokio::select! {
             biased;
             event = receiver.recv() => match event {
-                Ok(event) => Ok(Some(event)),
+                Ok(event) => {
+                    if matches!(event, PeerEvent::Data { .. }) {
+                        self.data_permits.add_permits(1);
+                    }
+                    Ok(Some(event))
+                }
                 Err(broadcast::error::RecvError::Lagged(count)) => Err(PeerError::EventsLagged(count)),
                 Err(broadcast::error::RecvError::Closed) => Ok(None),
             },
@@ -643,6 +670,7 @@ impl Peer {
             return Ok(());
         }
         self.closing.store(true, Ordering::Release);
+        self.data_permits.close();
         self.ports.close().await;
         self.probe_channel.clear().await;
         let result = self.pc.close().await;
@@ -659,6 +687,7 @@ impl Peer {
 
 impl Drop for Peer {
     fn drop(&mut self) {
+        self.data_permits.close();
         for task in self.readers.get_mut().drain(..) {
             task.abort();
         }

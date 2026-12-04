@@ -114,8 +114,10 @@ export class SuperAttachmentStore {
       await writeFile(join(staging, "content.json"), JSON.stringify(saved), { mode: 0o600 })
       try { await rename(staging, destination) }
       catch (error) {
-        if (!["EEXIST", "ENOTEMPTY"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error
-        await access(join(destination, "content.json"))
+        // Windows reports EPERM when another writer has already published this directory.
+        const code = (error as NodeJS.ErrnoException).code
+        if (code !== "EEXIST" && code !== "ENOTEMPTY" && !(process.platform === "win32" && code === "EPERM")) throw error
+        await access(join(destination, "content.json")).catch(() => { throw error })
       }
     } finally { await rm(staging, { recursive: true, force: true }) }
   }

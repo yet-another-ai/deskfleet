@@ -25,8 +25,37 @@ use windows::Win32::System::Pipes::{
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::core::PCWSTR;
 
-use super::identity::{Identity, require_console};
+use super::identity::{Identity, current_token, require_console, token_identity};
 use super::{error, owned, raw, wide};
+
+/// Create one overlapped instance with a protected DACL before publishing the name.
+pub fn current_user_pipe(name: &str, first: bool) -> io::Result<OwnedHandle> {
+    let token = current_token(windows::Win32::Security::TOKEN_QUERY)?;
+    let sid = token_identity(raw(&token))?.sid;
+    let descriptor = SecurityDescriptor::new(&format!("D:P(A;;GA;;;{sid})"))?;
+    let name = wide(name);
+    let mut access = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
+    if first {
+        access |= FILE_FLAG_FIRST_PIPE_INSTANCE;
+    }
+    // SAFETY: The name and descriptor live through creation. No handle is inheritable.
+    let handle = unsafe {
+        CreateNamedPipeW(
+            PCWSTR(name.as_ptr()),
+            access,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_REJECT_REMOTE_CLIENTS,
+            255,
+            65536,
+            65536,
+            0,
+            Some(&descriptor.attributes()),
+        )
+    };
+    if handle.is_invalid() {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(owned(handle))
+}
 
 /// A cancellable local byte stream. Client operations have a ten-second deadline;
 /// workers may wait for commands indefinitely while monitoring their console owner.

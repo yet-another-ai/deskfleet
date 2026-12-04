@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ChevronRight, CircleAlert, CircleX, LoaderCircle } from "@lucide/vue"
 import { useIntervalFn, useNow, watchImmediate } from "@vueuse/core"
-import { computed, watch } from "vue"
+import { computed, onMounted, useTemplateRef, watch } from "vue"
 import { CollapsibleContent, CollapsibleRoot, CollapsibleTrigger } from "reka-ui"
 import { useI18n } from "vue-i18n"
 import type { ConversationResponse, ConversationStep } from "../../services/agent-conversation.ts"
@@ -16,6 +16,7 @@ import AgentActivityGroup from "./AgentActivityGroup.vue"
 import AgentMessageActions from "./AgentMessageActions.vue"
 import AgentProtocolActivity from "./AgentProtocolActivity.vue"
 import ConversationEntry from "./ConversationEntry.vue"
+import { registerMessageCopyText } from "./SessionPaneContextMenu.vue"
 import { useConversationDisclosure, useConversationDisclosures } from "../../stores/conversation-reading.ts"
 const disclosures = useConversationDisclosures()
 const props = defineProps<{ response: ConversationResponse; disabled?: boolean; canFork?: boolean; forkDisabled?: boolean; locateEntry?: string }>()
@@ -36,6 +37,8 @@ const text = computed(() => {
   const content = answer.value?.content ?? props.response.steps.flatMap(step => step.kind === "message" && step.role === "assistant" ? step.content : [])
   return content.flatMap(block => block.type === "text" ? [block.text] : block.type === "resource" && "text" in block.resource ? [block.resource.text] : []).join("\n\n")
 })
+const root = useTemplateRef<InstanceType<typeof CollapsibleRoot>>("root")
+onMounted(() => registerMessageCopyText(root.value, () => text.value))
 const steps = computed(() => answer.value ? props.response.steps.slice(0, -1) : props.response.steps)
 const groupedSteps = computed(() => groupResponseActivity(steps.value))
 const sessionLabels = computed(() => {
@@ -81,7 +84,7 @@ watchImmediate([() => props.locateEntry, steps], ([id, currentSteps]) => {
 </script>
 
 <template>
-  <CollapsibleRoot :open="open" class="group flex flex-col gap-3" @update:open="toggled = $event">
+  <CollapsibleRoot ref="root" :open="open" class="group flex flex-col gap-3" @update:open="toggled = $event">
     <template v-if="response.turn">
       <div v-if="response.live" class="flex items-center gap-2 text-ui-text-muted" role="status">
         <LoaderCircle :size="16" :stroke-width="2" class="shrink-0 animate-spin" aria-hidden="true" />

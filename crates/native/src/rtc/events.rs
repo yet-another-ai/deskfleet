@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rtc::rtp_transceiver::rtp_sender::RtpCodecKind;
-use tokio::sync::broadcast;
+use tokio::sync::{Semaphore, broadcast};
 use webrtc::data_channel::DataChannel;
 use webrtc::media_stream::track_remote::TrackRemote;
 use webrtc::peer_connection::{
@@ -15,6 +15,7 @@ use super::{IceCandidate, PeerEvent, PeerState, channels, lan, ports};
 pub(super) struct Handler {
     pub(super) channels: channels::Channels,
     pub(super) events: broadcast::Sender<PeerEvent>,
+    pub(super) data_permits: Arc<Semaphore>,
     pub(super) keyframe: Arc<AtomicBool>,
     pub(super) has_video: bool,
     pub(super) incoming_video: Option<super::receive::IncomingVideo>,
@@ -84,7 +85,15 @@ impl PeerConnectionEventHandler for Handler {
                 );
                 Ok(())
             }
-            Ok(_) => channels::register(Arc::clone(&channel), &self.channels, &self.events).await,
+            Ok(_) => {
+                channels::register(
+                    Arc::clone(&channel),
+                    &self.channels,
+                    &self.events,
+                    Arc::clone(&self.data_permits),
+                )
+                .await
+            }
             Err(error) => Err(error.into()),
         };
         if let Err(error) = result {

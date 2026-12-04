@@ -1,7 +1,9 @@
 import { FILE_CHUNK_BYTES, FILE_RPC_METADATA_BYTES, type FileMethod } from "./files.ts"
+import { MUX_FRAME_BYTES, MUX_HEADER_BYTES } from "./mux.ts"
 
-// Bound file wire fragments below the native DataChannel's 64 KiB message limit.
-export const FILE_WIRE_CHUNK_BYTES = 65_535
+// Fit four full Mux data frames (and stay under 64 KiB on legacy DataChannels)
+// while still carrying a 127 KiB file chunk + JSON header in two wire messages.
+export const FILE_WIRE_CHUNK_BYTES = 4 * (MUX_FRAME_BYTES - MUX_HEADER_BYTES)
 export interface FileFrameHeader {
   id: number; method?: FileMethod; params?: unknown; value?: unknown
   error?: { message: string; code?: string }

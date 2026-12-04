@@ -89,6 +89,38 @@ test("restores an encrypted account using the async decryption result", async ()
   expect(sentRequest(f.fetch).headers.get("authorization")).toBe("Bearer restored-token")
 })
 
+test("desktop shutdown drains an explicit logout while the replacement token is being encrypted", async () => {
+  const f = await setup({ encryptedToken: Buffer.from("previous-token").toString("base64"), user })
+  const client = await f.install()
+  const encryption = Promise.withResolvers<Buffer>()
+  vi.mocked(safeStorage.encryptStringAsync).mockReturnValueOnce(encryption.promise)
+  const exchange = client.exchange("code", "verifier")
+  await vi.waitFor(() => expect(safeStorage.encryptStringAsync).toHaveBeenCalledWith("new-token"))
+
+  const revoked = Promise.withResolvers<Response>()
+  f.fetch.mockReturnValueOnce(revoked.promise)
+  const logout = client.logout()
+  const results = Promise.allSettled([exchange, logout])
+  const closed = vi.fn()
+  const drain = client.dispose().then(closed)
+  const quitting = vi.mocked(app.once).mock.calls.find(([event]) => String(event) === "will-quit")![1]
+  quitting()
+
+  encryption.resolve(Buffer.from("encrypted-new-token"))
+  await vi.waitFor(() => expect(f.fetch).toHaveBeenCalledTimes(2))
+  const closedBeforeRevocation = closed.mock.calls.length
+  revoked.resolve(new Response(null, { status: 204 }))
+  await drain
+  const saved = JSON.parse(await readFile(f.path, "utf8"))
+  const [replaced, signedOut] = await results
+  expect(closedBeforeRevocation).toBe(0)
+  expect(replaced).toMatchObject({ status: "rejected", reason: { name: "AbortError" } })
+  expect(signedOut.status).toBe("fulfilled")
+  expect(sentRequest(f.fetch)).toMatchObject({ url: `${serverUrl}/api/auth/logout`, method: "POST" })
+  expect(sentRequest(f.fetch).headers.get("authorization")).toBe("Bearer new-token")
+  expect(saved).toEqual({ serverUrl })
+})
+
 test("the desktop account bridge forwards ownership transfer to the selected Team", async () => {
   const f = await setup({ encryptedToken: Buffer.from("saved-token").toString("base64"), user })
   await f.install()

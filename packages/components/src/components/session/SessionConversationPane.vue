@@ -17,6 +17,7 @@ import UiSearchBar from "../common/UiSearchBar.vue"
 import WindowToolbar from "../chrome/WindowToolbar.vue"
 import PreviewViewer from "./PreviewViewer.vue"
 import ReadingSpotlight from "./ReadingSpotlight.vue"
+import SessionPaneContextMenu from "./SessionPaneContextMenu.vue"
 
 const props = withDefaults(defineProps<{
   /** Reading progress is scoped to the owner of the conversation. */
@@ -29,7 +30,12 @@ const props = withDefaults(defineProps<{
   showComposer?: boolean
   composerActive?: boolean
   sidebar?: boolean
-}>(), { sidebar: true })
+  /** Pixels from the bottom that still count as anchored to the latest content. */
+  bottomThreshold?: number
+  /** Pause automatic bottom-following and reading-position persistence (e.g. during filtered ticket focus). */
+  pauseFollow?: boolean
+}>(), { sidebar: true, bottomThreshold: 0, pauseFollow: false })
+const emit = defineEmits<{ scroll: [] }>()
 const { t } = useI18n()
 const route = useRoute()
 const { platform } = usePlatformClient()
@@ -66,17 +72,28 @@ onScopeDispose(() => {
 })
 
 function saveReading(id: string): void {
-  if (scroller.value?.isConnected && !restoringScroll) reading.session(id).scroll = { top: scroller.value.scrollTop, bottom: followBottom.value }
+  if (scroller.value?.isConnected && !restoringScroll && !props.pauseFollow) {
+    reading.session(id).scroll = { top: scroller.value.scrollTop, bottom: followBottom.value }
+  }
 }
 onBeforeUnmount(() => saveReading(props.readingId))
 const { arrivedState } = useScroll(scroller, {
+  offset: { bottom: props.bottomThreshold },
   onScroll() {
     if (restoringScroll || followingSpring) return
-    followBottom.value = arrivedState.bottom
-    saveReading(props.readingId)
+    if (!props.pauseFollow) {
+      followBottom.value = arrivedState.bottom
+      saveReading(props.readingId)
+    }
     updateOutline()
+    emit("scroll")
   },
 })
+
+function cancelSpring(): void {
+  followingSpring?.cancel()
+  followingSpring = undefined
+}
 
 function followSpringToBottom(el: HTMLElement): void {
   const spring = scrollSpring(el, el.scrollHeight)
@@ -84,9 +101,10 @@ function followSpringToBottom(el: HTMLElement): void {
   void spring.finished.then(completed => {
     if (followingSpring !== spring) return
     followingSpring = undefined
-    if (!completed && el.isConnected) followBottom.value = arrivedState.bottom
+    if (!completed && el.isConnected && !props.pauseFollow) followBottom.value = arrivedState.bottom
     saveReading(props.readingId)
     updateOutline()
+    emit("scroll")
   })
 }
 
@@ -141,7 +159,7 @@ watchImmediate(() => props.readingId, (id, previous) => {
 })
 function followLatest() {
   const el = scroller.value
-  if (!el || restoringScroll || props.loading || !followBottom.value || pendingLocate.value) return
+  if (!el || restoringScroll || props.loading || props.pauseFollow || !followBottom.value || pendingLocate.value) return
   if (followingSpring) followSpringToBottom(el)
   else el.scrollTo({ top: el.scrollHeight })
 }
@@ -183,47 +201,64 @@ const search = useSessionSearch({
   expandDisclosure: key => { reading.session(props.readingId).disclosures[key] = true },
   focusSearchInput: () => { void searchBar.value?.focusInput() },
 })
+
+defineExpose({
+  viewport: scroller,
+  content,
+  followBottom,
+  scrollToBottom,
+  cancelSpring,
+  followLatest,
+})
 </script>
 
 <template>
   <div ref="pane" data-session-conversation-pane class="relative flex min-h-0 min-w-0 flex-1">
-    <UiScrollArea
-      ref="scrollArea"
-      fade="top"
-      class="min-h-0 min-w-0 flex-1"
-      content-class="flex min-h-full flex-col"
-      data-session-scroll-area
-      :viewport-attrs="{ 'data-session-scroll-viewport': '' }"
+    <SessionPaneContextMenu
+      :get-content-element="() => content ?? undefined"
+      :get-pane-element="() => pane ?? undefined"
+      :can-scroll-to-bottom="ready && !loading && !followBottom"
+      @search="search.openSearch"
+      @scroll-to-bottom="scrollToBottom"
     >
-      <div ref="content" class="mx-auto flex min-h-full w-full max-w-3xl flex-1 flex-col px-6 pt-6" :style="{ paddingBottom: `${overlayHeight + 24}px` }">
-        <slot :focused-entry="focusedEntry" />
-      </div>
-    </UiScrollArea>
-    <ReadingSpotlight />
-    <UiSearchBar
-      ref="searchBar" data-session-search-bar class="absolute right-4 top-3 z-20" style="max-width: calc(100% - 2rem)"
-      v-model:query="search.query.value" v-model:case-sensitive="search.caseSensitive.value" v-model:whole-word="search.wholeWord.value" v-model:regex="search.regex.value"
-      :open="search.open.value" :label="t('agent.searchLabel')" :placeholder="t('agent.searchPlaceholder')" :pending="search.pending.value"
-      :match-count="search.result.value.matches.length" :active-index="search.activeIndex.value" :invalid-regex="search.result.value.invalidRegex" :capped="search.result.value.capped"
-      @next="search.next()" @previous="search.previous()" @close="search.closeSearch()"
-    />
-    <slot v-if="!loading" name="outline" :active-entry="activeEntry" :locate-entry="locateEntry" />
-    <div v-if="ready && !loading && !followBottom" class="pointer-events-none absolute inset-x-0 z-20 flex justify-center" :style="{ bottom: `${overlayHeight + 8}px` }">
-      <div class="relative mx-auto flex w-full max-w-3xl justify-end px-6">
-        <UiButton type="button" size="icon" class="pointer-events-auto h-8 w-8 rounded-full border border-ui-border bg-ui-surface text-ui-text shadow-ui-popover" :label="t('agent.scrollToBottom')" data-scroll-to-bottom @click="scrollToBottom">
-          <ArrowDown :size="16" :stroke-width="1.75" aria-hidden="true" />
-        </UiButton>
-      </div>
-    </div>
-    <div v-if="showComposer" ref="overlay" class="pointer-events-none absolute inset-x-0 bottom-0 z-10">
-      <div class="pointer-events-auto relative mx-auto flex w-full max-w-3xl flex-col bg-ui-canvas">
-        <div aria-hidden="true" class="pointer-events-none absolute inset-x-0 -top-6 h-6 [background:linear-gradient(to_bottom,transparent,var(--ui-color-canvas))]" />
-        <div class="flex w-full shrink-0 flex-col gap-2 px-6 empty:hidden" :class="composerActive ? 'pb-2' : 'pb-5'">
-          <slot name="notices" />
+      <UiScrollArea
+        ref="scrollArea"
+        fade="top"
+        class="min-h-0 min-w-0 flex-1"
+        content-class="flex min-h-full flex-col"
+        data-session-scroll-area
+        :viewport-attrs="{ 'data-session-scroll-viewport': '' }"
+      >
+        <div ref="content" class="mx-auto flex min-h-full w-full max-w-3xl flex-1 flex-col px-6 pt-6" :style="{ paddingBottom: `${overlayHeight + 24}px` }">
+          <slot :focused-entry="focusedEntry" />
         </div>
-        <slot name="composer" />
+      </UiScrollArea>
+      <ReadingSpotlight />
+      <UiSearchBar
+        ref="searchBar" data-session-search-bar class="absolute right-4 top-3 z-20" style="max-width: calc(100% - 2rem)"
+        v-model:query="search.query.value" v-model:case-sensitive="search.caseSensitive.value" v-model:whole-word="search.wholeWord.value" v-model:regex="search.regex.value"
+        :open="search.open.value" :label="t('agent.searchLabel')" :placeholder="t('agent.searchPlaceholder')" :pending="search.pending.value"
+        :match-count="search.result.value.matches.length" :active-index="search.activeIndex.value" :invalid-regex="search.result.value.invalidRegex" :capped="search.result.value.capped"
+        @next="search.next()" @previous="search.previous()" @close="search.closeSearch()"
+      />
+      <slot v-if="!loading" name="outline" :active-entry="activeEntry" :locate-entry="locateEntry" />
+      <div v-if="ready && !loading && !followBottom" class="pointer-events-none absolute inset-x-0 z-20 flex justify-center" :style="{ bottom: `${overlayHeight + 8}px` }">
+        <div class="relative mx-auto flex w-full max-w-3xl justify-end px-6">
+          <UiButton type="button" size="icon" class="pointer-events-auto h-8 w-8 rounded-full border border-ui-border bg-ui-surface text-ui-text shadow-ui-popover" :label="t('agent.scrollToBottom')" data-scroll-to-bottom @click="scrollToBottom">
+            <ArrowDown :size="16" :stroke-width="1.75" aria-hidden="true" />
+          </UiButton>
+        </div>
       </div>
-    </div>
+      <div v-if="showComposer" ref="overlay" class="pointer-events-none absolute inset-x-0 bottom-0 z-10">
+        <div class="pointer-events-auto relative mx-auto flex w-full max-w-3xl flex-col bg-ui-canvas">
+          <div aria-hidden="true" class="pointer-events-none absolute inset-x-0 -top-6 h-6 [background:linear-gradient(to_bottom,transparent,var(--ui-color-canvas))]" />
+          <div class="flex w-full shrink-0 flex-col gap-2 px-6 empty:hidden" :class="composerActive ? 'pb-2' : 'pb-5'">
+            <slot name="notices" />
+          </div>
+          <slot name="composer" />
+        </div>
+      </div>
+    </SessionPaneContextMenu>
     <FocusOverlay :content="focusedPreview" data-preview-focus-view class="absolute inset-0 z-20 flex flex-col bg-ui-canvas" @after-leave="performPreviewLocateDom()" v-slot="{ content }">
       <div class="app-drag flex h-9 shrink-0 items-center pr-[var(--window-controls-width,0px)]" :class="toolbarLeftInset"><WindowToolbar :sidebar="sidebar" /></div>
       <PreviewViewer :key="content.content ?? content.text" v-bind="content" mode="focus" class="min-h-0 flex-1 rounded-none border-0" />

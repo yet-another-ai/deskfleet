@@ -598,7 +598,9 @@ test("an explicit request for uncommitted local work uses its current directory;
   const directory = await mkdtemp(join(tmpdir(), "df-super-agent-directory-"))
   const project = join(directory, "project"); await mkdir(project)
   const git = (...args: string[]) => promisify(execFile)("git", ["-C", project, ...args])
-  await git("init"); await writeFile(join(project, "README.md"), "committed\n")
+  await git("init")
+  await git("config", "core.autocrlf", "false")
+  await writeFile(join(project, "README.md"), "committed\n")
   await git("add","README.md"); await git("-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-m","initial")
   await writeFile(join(project, "README.md"), "uncommitted\n")
   const machine = await open(directory, new BackendAgent(), async ctx => ({ reason:"fixture", actions:[{

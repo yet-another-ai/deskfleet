@@ -357,3 +357,47 @@ test("uploadAttachment pipelines chunks to draftId or sessionId, reports acknowl
   expect(await readdir(join(attachmentsRoot, "42"))).toEqual([])
 })
 
+test("folder transfers overlap sibling directory scans and small-file copies within open-read limits", async () => {
+  let activeLists = 0, maxActiveLists = 0, activeReads = 0, maxActiveReads = 0
+  const localService = new FilesService()
+  const slowSource: FileEndpoint = {
+    close: () => localService.close(),
+    async call(method, params, data) {
+      if (method === "list") {
+        activeLists++; maxActiveLists = Math.max(maxActiveLists, activeLists)
+        await new Promise(resolve => setTimeout(resolve, 10))
+        try { return await localService.call(method, params, data) }
+        finally { activeLists-- }
+      }
+      if (method === "openRead") {
+        activeReads++; maxActiveReads = Math.max(maxActiveReads, activeReads)
+        await new Promise(resolve => setTimeout(resolve, 10))
+      }
+      if (method === "closeRead") activeReads--
+      return localService.call(method, params, data)
+    },
+  }
+  const directory = await mkdtemp(join(tmpdir(), "deskfleet-folder-concurrency-"))
+  cleanups.push(() => rm(directory, { recursive: true, force: true }))
+  const source = join(directory, "bundle"), destination = join(directory, "destination")
+  await mkdir(source); await mkdir(destination)
+  for (let dir = 0; dir < 6; dir++) {
+    const sub = join(source, `dir-${dir}`)
+    await mkdir(sub)
+    for (let file = 0; file < 3; file++) await writeFile(join(sub, `file-${file}.txt`), `content-${dir}-${file}`)
+  }
+  const receiver = new FilesService()
+  const manager = new FileTransferManager({
+    endpoint: async target => target.kind === "local" ? slowSource : receiver,
+    chooseLocalDirectory: async () => null,
+  })
+  cleanups.push(() => manager.close())
+  const id = await manager.enqueue({ source: { target: { kind: "local" }, path: source }, destination: { target: remote, path: destination }, kind: "directory" })
+  await settled(manager, id, "completed")
+  expect(maxActiveLists).toBeGreaterThan(1)
+  expect(maxActiveLists).toBeLessThanOrEqual(16)
+  expect(maxActiveReads).toBeGreaterThan(1)
+  expect(maxActiveReads).toBeLessThanOrEqual(8)
+  expect(await readFile(join(destination, "bundle", "dir-5", "file-2.txt"), "utf8")).toBe("content-5-2")
+})
+

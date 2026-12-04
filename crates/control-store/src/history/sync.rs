@@ -1,7 +1,7 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::entities::{cp_commands as commands, cp_events as events, cp_sessions as sessions};
-use crate::push::{SessionTaskNotification, extract_session_notifications};
+use crate::push::{SessionTaskNotification, credential_request_id, extract_session_notifications};
 use crate::{ControlStore, Error, MachineAuth, Result, now_ms, one_query, resource_id};
 use sea_orm::{
     ConnectionTrait, EntityTrait, Set, TransactionTrait,
@@ -258,6 +258,37 @@ impl ControlStore {
             watermark = seq;
         }
         let terminal_seq = crate::search::terminal_sequence(&insertions);
+        // The session lock above serializes overlapping syncs. Only consult prior
+        // events for request IDs present in this page's newly inserted questions.
+        let candidates: BTreeSet<_> = insertions
+            .iter()
+            .filter_map(credential_request_id)
+            .collect();
+        let mut seen = BTreeSet::new();
+        if !candidates.is_empty() {
+            let record = Expr::col(events::Column::Record);
+            let payload = record.clone().get_json_field("payload");
+            let request_id = payload
+                .clone()
+                .get_json_field("request")
+                .get_json_field("_meta")
+                .get_json_field("deskfleet")
+                .get_json_field("credentialRequest")
+                .cast_json_field("requestId");
+            let query = Query::select()
+                .distinct()
+                .expr_as(request_id.clone(), Alias::new("request_id"))
+                .from(events::Entity)
+                .and_where(Expr::col(events::Column::RegistrationId).eq(machine))
+                .and_where(Expr::col(events::Column::SessionId).eq(session_id))
+                .and_where(record.cast_json_field("kind").eq("elicitation"))
+                .and_where(payload.cast_json_field("state").eq("pending"))
+                .and_where(request_id.is_in(candidates))
+                .to_owned();
+            for row in tx.query_all(&query).await? {
+                seen.insert(row.try_get("", "request_id")?);
+            }
+        }
         let notifications = extract_session_notifications(
             session_id,
             snapshot
@@ -265,6 +296,7 @@ impl ControlStore {
                 .filter(|_| bound >= current_snapshot_seq)
                 .unwrap_or(&stored_snapshot),
             &insertions,
+            seen,
         );
         if !insertions.is_empty() {
             let stored: Vec<Value> = insertions.into_iter().map(event_storage::encode).collect();
