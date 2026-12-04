@@ -106,6 +106,9 @@ export class SuperAgentService {
   readonly #workerSessions = new Map<string, AgentSessionRecord>()
   readonly #replays = new Map<string, { dirty: boolean }>()
   readonly #pendingRequests = new Map<string, { ticketId: string; requests: SuperWorkerRequest[]; questions: WorkerQuestion[] }>()
+  /** Forms that already received a settled automatic attempt (answered or left with the user). Failures stay out so a later replay can retry. */
+  readonly #settledWorkerAnswers = new Set<string>()
+  readonly #inflightWorkerAnswers = new Set<string>()
   readonly #failedReplays = new Set<string>()
   readonly #stop = new AbortController()
   readonly #routes = new Map<string, ActiveRoute>()
@@ -1906,7 +1909,7 @@ export class SuperAgentService {
     const overrides = this.#coordinatorOverrides(uid, state, coordinator.id, this.#deps.providers())
     const selection = effectiveCoordinatorProfile(coordinator.template ?? coordinator.id, overrides,
       await this.#deps.coordinatorOptions(coordinator.id, overrides.model))
-    const answer = await answerFromAssignment(this.#deps.coordinatorModel(coordinator.id), selection, question, superTaskText(source), parent.prompt, this.#stop.signal)
+    const answer = await answerFromAssignment(this.#deps.coordinatorModel(coordinator.id), selection, question, parent.prompt, this.#stop.signal)
     if (!answer) return
     const workers = await projectWorkers(this.#deps, uid)
     const authorized = await this.#deps.authorize(actor)
@@ -1946,9 +1949,23 @@ export class SuperAgentService {
           const pendingChanged = !isDeepStrictEqual(prevPending, nextPending)
           if (nextPending) this.#pendingRequests.set(key, nextPending)
           else this.#pendingRequests.delete(key)
-          if (pendingChanged) for (const { question, parent } of assignedQuestions) {
-            if (prevPending?.questions.some(prev => prev.elicitationId === question.elicitationId)) continue
-            this.#track(this.#answerFromAssignment(uid, room, question, parent))
+          const liveForms = new Set(assignedQuestions.map(item => JSON.stringify([uid, sessionId, item.question.elicitationId])))
+          for (const settled of this.#settledWorkerAnswers) {
+            const [settledUid, settledSession] = JSON.parse(settled) as [string, string, string]
+            if (settledUid === uid && settledSession === sessionId && !liveForms.has(settled)) this.#settledWorkerAnswers.delete(settled)
+          }
+          for (const { question, parent } of assignedQuestions) {
+            const formKey = JSON.stringify([uid, sessionId, question.elicitationId])
+            if (this.#settledWorkerAnswers.has(formKey) || this.#inflightWorkerAnswers.has(formKey)) continue
+            this.#inflightWorkerAnswers.add(formKey)
+            this.#track((async () => {
+              try {
+                await this.#answerFromAssignment(uid, room, question, parent)
+                this.#settledWorkerAnswers.add(formKey)
+              } finally {
+                this.#inflightWorkerAnswers.delete(formKey)
+              }
+            })())
           }
           let from = bound.lastEventSeq || "0"
           const through = BigInt(snapshot.session.lastEventSeq)

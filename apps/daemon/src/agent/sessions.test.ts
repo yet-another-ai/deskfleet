@@ -2353,6 +2353,30 @@ test("same-machine stop cancels only the named active delegation and fences its 
   assert.equal((await f.read()).inputs.length, 1)
 })
 
+test("a superseding assignment cancels the replaced turn's open form so the replacement can start", async t => {
+  const { sendMcpSession } = await import("../mcp/dispatch.ts")
+  const f = await setup(t)
+  const actor = { ...f.actor, deviceId: "device" }
+  const owner = { sessionId: "owner", kind: "superAgent" as const }
+  const first = randomUUID()
+  await sendMcpSession(f.service, { sessionId: f.sessionId, requestId: first, prompt: "check revision one" }, actor, owner)
+  await until(f.read, () => f.provider.prompts.length === 1)
+  const pendingAnswer = f.provider.askQuestion()
+  const waiting = await until(f.read, s => s.elicitations.some(q => q.state === "pending"))
+  const formId = waiting.elicitations[0]!.id
+  const replacement = randomUUID()
+  await sendMcpSession(f.service, {
+    sessionId: f.sessionId, requestId: replacement, supersedesRequestId: first, prompt: "check revision two",
+  }, actor, owner)
+  const cancelled = await until(f.read, s => s.elicitations.find(q => q.id === formId)?.state === "cancelled")
+  assert.equal(cancelled.elicitations[0]?.state, "cancelled")
+  assert.deepEqual(await pendingAnswer, { action: "cancel" })
+  f.provider.finish()
+  await until(f.read, s => s.turns[0]?.state === "cancelled")
+  await until(f.read, () => f.provider.prompts.length === 2)
+  assert.deepEqual(f.provider.prompts, ["check revision one", "check revision two"])
+})
+
 for (const departure of ["leave", "disconnect"] as const) {
   test(`a pending attendance lookup cannot republish a viewer after ${departure}`, async t => {
     const f = await setup(t)

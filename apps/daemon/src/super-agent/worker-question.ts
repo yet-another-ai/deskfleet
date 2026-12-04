@@ -3,6 +3,7 @@ import { CreateElicitationResponse, type ElicitationContentValue } from "@agentc
 import { turnSteering, type AgentActor, type AgentElicitation, type AgentSnapshot } from "@deskfleet/protocol/agent"
 import { isSuperAgentAnswerableForm, validateElicitationResponse } from "@deskfleet/protocol/agent-elicitation"
 import type { SuperModelSelection, SuperWorkerRequest, SuperWorkspaceId } from "@deskfleet/protocol/super-agent"
+import { canonicalJson } from "../agent/params.ts"
 import type { DispatchIntent, StoredSuperTicket, SuperUserState } from "./state.ts"
 import { correlateTicketTurn, type SuperWorkers } from "./worker.ts"
 import { deterministicScheduleUuid } from "./schedule.ts"
@@ -73,14 +74,21 @@ export function workerQuestionOwner(ticket: StoredSuperTicket | undefined, snaps
 }
 
 export async function answerFromAssignment(
-  model: SuperDecisionModel, selection: SuperModelSelection, question: WorkerQuestion, instruction: string, assignedPrompt: string, signal: AbortSignal,
+  model: SuperDecisionModel, selection: SuperModelSelection, question: WorkerQuestion, assignedPrompt: string, signal: AbortSignal,
 ): Promise<WorkerQuestionAnswer | undefined> {
   const decision = await model({ purpose: "worker_question", message: assignedPrompt, workerQuestions: [question] }, signal, [], { selection })
   if (!decision || typeof decision !== "object" || !("actions" in decision) || !Array.isArray(decision.actions) || decision.actions.length !== 1) return
   const action = decision.actions[0]
-  // One message can split into private assignments. Forward only instructions that this worker received.
+  // The model only sees this assignment's prompt. Quote checks use that same text so
+  // scoped assignment wording that is not a literal substring of the original user
+  // message still counts, while quotes outside the assignment stay rejected.
   if (action?.kind !== "answer_worker_question" || typeof action.quote !== "string" || !assignedPrompt.includes(action.quote)) return
-  return parseWorkerAnswer(action, [question], instruction)
+  try {
+    return parseWorkerAnswer(action, [question], assignedPrompt)
+  } catch {
+    // Leave the form pending when the model returns a malformed or unquoted answer.
+    return
+  }
 }
 
 export async function submitWorkerAnswer(
@@ -93,8 +101,12 @@ export async function submitWorkerAnswer(
   const { ticket, intents } = current()
   if (!workerQuestionOwner(ticket, snapshot, intents, answer.elicitationId)) throw new Error("Worker question is no longer pending on this assignment")
   signal.throwIfAborted()
+  // Include the answer body so a corrected retry after a failed submit gets a new
+  // operation id, matching deskfleet_session_answer. Identical retries still replay.
+  const operationId = deterministicScheduleUuid("workspace-worker-answer", actor.userId, operationKey, sessionId,
+    answer.elicitationId, canonicalJson(answer.content))
   const result = await workers.handle("_deskfleet/elicitation/respond", {
-    sessionId, elicitationId: answer.elicitationId, operationId: deterministicScheduleUuid("workspace-worker-answer", actor.userId, operationKey, sessionId, answer.elicitationId),
+    sessionId, elicitationId: answer.elicitationId, operationId,
     requireUnshared: true, response: { action: "accept", content: answer.content },
   }, { ...actor, deviceId: "workspace-agent" }) as AgentElicitation
   if (result.state !== "resolved" || !isDeepStrictEqual(result.response, { action: "accept", content: answer.content }) || result.actor?.deviceId !== "workspace-agent") {

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto"
+import { stopSessionAssignment } from "./assignment-stop.ts"
 import { waitingAssignment } from "./results.ts"
 import { assignmentStopped, delegationOperationId, dispatchAssignment, type DelegationSource } from "./delegation.ts"
 import { z } from "zod"
@@ -158,9 +159,19 @@ export async function answerMcpSession(agents: MachineOperations["agents"], para
   return { sessionId, elicitationId, turnId: result.turnId, state: result.state }
 }
 
+async function releaseSupersededAssignment(
+  agents: MachineOperations["agents"], source: DelegationSource, actor: AgentActor, previous: string | undefined,
+) {
+  if (!previous) return
+  // Cancel the replaced turn's open form so a backlog replacement can start. A
+  // shared turn may remain unconfirmed; the replacement still proceeds.
+  await stopSessionAssignment(agents, source, !source.teamId, actor, { requestId: previous }).catch(() => {})
+}
+
 export async function createMcpSession(agents: MachineOperations["agents"], params: Record<string, unknown>, actor: AgentActor, source: DelegationSource): Promise<unknown> {
-  const { requestId, workspaceId, provider, context, title, prompt, baseBranch, yolo, configuration } = validateSessionCreate(params)
+  const { requestId, supersedesRequestId, workspaceId, provider, context, title, prompt, baseBranch, yolo, configuration } = validateSessionCreate(params)
   if (await assignmentStopped(agents.journal, source, actor, requestId)) throw new Error("This assignment has been stopped")
+  await releaseSupersededAssignment(agents, source, actor, supersedesRequestId)
   const sender = mcpSender(actor, source.kind === "superAgent")
   const step = (name: string) => delegationOperationId(source, actor, requestId, name)
   // Always pass an explicit boolean so MCP child creation obeys resolveChildYolo
@@ -178,8 +189,9 @@ export async function createMcpSession(agents: MachineOperations["agents"], para
 }
 
 export async function sendMcpSession(agents: MachineOperations["agents"], params: Record<string, unknown>, actor: AgentActor, source: DelegationSource): Promise<unknown> {
-  const { requestId, sessionId, prompt, delivery, turnId, provider, configuration } = validateSessionSend(params)
+  const { requestId, supersedesRequestId, sessionId, prompt, delivery, turnId, provider, configuration } = validateSessionSend(params)
   if (await assignmentStopped(agents.journal, source, actor, requestId)) throw new Error("This assignment has been stopped")
+  await releaseSupersededAssignment(agents, source, actor, supersedesRequestId)
   const sender = mcpSender(actor, source.kind === "superAgent")
   const step = (name: string) => delegationOperationId(source, actor, requestId, name)
   if (provider !== undefined) {
