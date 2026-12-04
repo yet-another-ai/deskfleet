@@ -4,6 +4,12 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use spki::{ObjectIdentifier, SubjectPublicKeyInfoRef};
+
+// RFC 9881 identifies ML-DSA-65 SPKI keys by this OID with absent parameters.
+const ML_DSA_65_OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.18");
 const ENV_VAR: &str = "DESKFLEET_WINDOWS_SERVICE_PUBLIC_KEYS";
 
 fn main() {
@@ -12,10 +18,9 @@ fn main() {
     let keys = parse_public_keys(&raw).unwrap_or_else(|message| {
         panic!("invalid {ENV_VAR}: {message}");
     });
-    let mut output =
-        String::from("pub(crate) const TRUSTED_PUBLIC_KEYS: &[(&str, [u8; 32])] = &[\n");
+    let mut output = String::from("pub(crate) const TRUSTED_PUBLIC_KEYS: &[(&str, &[u8])] = &[\n");
     for (id, bytes) in keys {
-        let _ = writeln!(output, "    ({id:?}, {bytes:?}),");
+        let _ = writeln!(output, "    ({id:?}, &{bytes:?}),");
     }
     output.push_str("];\n");
     let destination =
@@ -23,7 +28,7 @@ fn main() {
     fs::write(destination, output).expect("write trusted_keys.rs");
 }
 
-fn parse_public_keys(raw: &str) -> Result<Vec<(String, [u8; 32])>, String> {
+fn parse_public_keys(raw: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Ok(Vec::new());
@@ -36,7 +41,7 @@ fn parse_public_keys(raw: &str) -> Result<Vec<(String, [u8; 32])>, String> {
             return Err("empty entry in key list".into());
         }
         let Some((id, encoded)) = entry.split_once(':') else {
-            return Err(format!("entry '{entry}' must have '<keyId>:<base64>' form"));
+            return Err("entry must have '<keyId>:<base64>' form".into());
         };
         let id = id.trim();
         let encoded = encoded.trim();
@@ -51,56 +56,18 @@ fn parse_public_keys(raw: &str) -> Result<Vec<(String, [u8; 32])>, String> {
         if !seen.insert(id.to_owned()) {
             return Err(format!("duplicate key id '{id}'"));
         }
-        let decoded = decode_base64(encoded).map_err(|reason| format!("key '{id}': {reason}"))?;
-        let bytes: [u8; 32] = decoded.try_into().map_err(|actual: Vec<u8>| {
-            format!(
-                "key '{id}': expected 32 raw Ed25519 bytes, got {}",
-                actual.len()
-            )
-        })?;
+        let bytes = STANDARD
+            .decode(encoded)
+            .map_err(|error| format!("key '{id}': {error}"))?;
+        let spki = SubjectPublicKeyInfoRef::try_from(bytes.as_slice())
+            .map_err(|_| format!("key '{id}': expected a DER SubjectPublicKeyInfo"))?;
+        if spki.algorithm.oid != ML_DSA_65_OID
+            || spki.algorithm.parameters.is_some()
+            || spki.subject_public_key.as_bytes().map(<[u8]>::len) != Some(1952)
+        {
+            return Err(format!("key '{id}': expected an ML-DSA-65 public key"));
+        }
         keys.push((id.to_owned(), bytes));
     }
     Ok(keys)
-}
-
-fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
-    if input.is_empty() || !input.len().is_multiple_of(4) {
-        return Err("invalid base64 length".into());
-    }
-    let bytes = input.as_bytes();
-    let mut output = Vec::with_capacity(bytes.len() / 4 * 3);
-    for (chunk_index, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
-        let is_last = (chunk_index + 1) * 4 == bytes.len();
-        let a = decode_sextet(chunk[0])?;
-        let b = decode_sextet(chunk[1])?;
-        output.push((a << 2) | (b >> 4));
-        if chunk[2] == b'=' {
-            if !is_last || chunk[3] != b'=' || (b & 0x0f) != 0 {
-                return Err("invalid base64 padding".into());
-            }
-        } else {
-            let c = decode_sextet(chunk[2])?;
-            output.push((b << 4) | (c >> 2));
-            if chunk[3] == b'=' {
-                if !is_last || (c & 0x03) != 0 {
-                    return Err("invalid base64 padding".into());
-                }
-            } else {
-                let d = decode_sextet(chunk[3])?;
-                output.push((c << 6) | d);
-            }
-        }
-    }
-    Ok(output)
-}
-
-fn decode_sextet(byte: u8) -> Result<u8, String> {
-    match byte {
-        b'A'..=b'Z' => Ok(byte - b'A'),
-        b'a'..=b'z' => Ok(byte - b'a' + 26),
-        b'0'..=b'9' => Ok(byte - b'0' + 52),
-        b'+' => Ok(62),
-        b'/' => Ok(63),
-        _ => Err(format!("invalid base64 character '{}'", byte as char)),
-    }
 }

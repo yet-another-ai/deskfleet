@@ -6,9 +6,9 @@ use std::io::{self, Read};
 use std::path::Path;
 use std::str::FromStr;
 
+use aws_lc_rs::signature::{ML_DSA_65, UnparsedPublicKey};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use ed25519_dalek::{Signature, VerifyingKey};
 use sha2::{Digest as _, Sha256};
 
 include!(concat!(env!("OUT_DIR"), "/trusted_keys.rs"));
@@ -16,8 +16,8 @@ include!(concat!(env!("OUT_DIR"), "/trusted_keys.rs"));
 /// Maximum accepted `deskfleet-desktop-service.exe` payload size (64 MiB).
 pub const MAX_SERVICE_BINARY_SIZE: u64 = 64 * 1024 * 1024;
 /// Current signed manifest schema version.
-pub const MANIFEST_FORMAT_VERSION: u32 = 1;
-const SIGNING_DOMAIN: &str = "deskfleet-windows-desktop-service-v1";
+pub const MANIFEST_FORMAT_VERSION: u32 = 2;
+const SIGNING_DOMAIN: &str = "deskfleet-windows-desktop-service-v2";
 
 /// Signed metadata accompanying a packaged `deskfleet-desktop-service.exe`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -154,15 +154,15 @@ fn parse_numeric_identifier(segment: Option<&str>) -> io::Result<u64> {
         .map_err(|_| invalid("numeric version segment overflow"))
 }
 
-/// Returns the canonical UTF-8 payload signed by the release Ed25519 key.
+/// Returns the canonical UTF-8 payload signed by the release ML-DSA-65 key.
 #[must_use]
 pub fn canonical_signing_message(version: &str, sha256: &str, size: u64) -> String {
     format!("{SIGNING_DOMAIN}\n{version}\n{sha256}\n{size}\n")
 }
 
-/// Returns the compile-time trusted Ed25519 public keys.
+/// Returns the compile-time trusted ML-DSA-65 public keys.
 #[must_use]
-pub fn trusted_public_keys() -> &'static [(&'static str, [u8; 32])] {
+pub fn trusted_public_keys() -> &'static [(&'static str, &'static [u8])] {
     TRUSTED_PUBLIC_KEYS
 }
 
@@ -214,7 +214,7 @@ pub fn sha256_file(path: &Path) -> io::Result<(String, u64)> {
 }
 
 /// Verifies a signed service manifest against the actual binary hash, size, and
-/// trusted Ed25519 public keys.
+/// trusted ML-DSA-65 public keys.
 ///
 /// # Errors
 /// Returns an `InvalidData` or `PermissionDenied` error when the manifest is
@@ -223,7 +223,7 @@ pub fn verify_manifest(
     manifest: &ServiceManifest,
     actual_sha256: &str,
     actual_size: u64,
-    trusted_keys: &[(&str, [u8; 32])],
+    trusted_keys: &[(&str, &[u8])],
 ) -> io::Result<SemVer> {
     if manifest.format_version != MANIFEST_FORMAT_VERSION {
         return Err(invalid("unsupported desktop service manifest format"));
@@ -254,16 +254,12 @@ pub fn verify_manifest(
         .iter()
         .find(|(id, _)| *id == manifest.key_id)
         .ok_or_else(|| denied("desktop service manifest uses an untrusted signing key"))?;
-    let verifying_key = VerifyingKey::from_bytes(key_bytes)
-        .map_err(|_| denied("trusted desktop service signing key is invalid"))?;
     let signature_bytes = STANDARD
         .decode(&manifest.signature)
         .map_err(|_| invalid("desktop service manifest signature is not valid base64"))?;
-    let signature = Signature::from_slice(&signature_bytes)
-        .map_err(|_| invalid("desktop service manifest signature must be 64 bytes"))?;
     let message = canonical_signing_message(&manifest.version, &manifest.sha256, manifest.size);
-    verifying_key
-        .verify_strict(message.as_bytes(), &signature)
+    UnparsedPublicKey::new(&ML_DSA_65, *key_bytes)
+        .verify(message.as_bytes(), &signature_bytes)
         .map_err(|_| denied("desktop service manifest signature verification failed"))?;
     Ok(version)
 }
@@ -324,12 +320,12 @@ fn denied(message: &str) -> io::Error {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod test_support {
     use super::*;
-    use ed25519_dalek::{Signer as _, SigningKey};
+    use aws_lc_rs::signature::{ML_DSA_65_SIGNING, PqdsaKeyPair};
 
-    fn signed_manifest(
-        signing_key: &SigningKey,
+    pub(crate) fn signed_manifest(
+        signing_key: &PqdsaKeyPair,
         key_id: &str,
         version: &str,
         payload: &[u8],
@@ -337,7 +333,10 @@ mod tests {
         let digest = encode_hex(&Sha256::digest(payload));
         let size = payload.len() as u64;
         let message = canonical_signing_message(version, &digest, size);
-        let signature = signing_key.sign(message.as_bytes());
+        let mut signature = vec![0; ML_DSA_65_SIGNING.signature_len()];
+        let len = signing_key
+            .sign(message.as_bytes(), &mut signature)
+            .unwrap();
         (
             ServiceManifest {
                 format_version: MANIFEST_FORMAT_VERSION,
@@ -345,21 +344,28 @@ mod tests {
                 sha256: digest.clone(),
                 size,
                 key_id: key_id.to_owned(),
-                signature: STANDARD.encode(signature.to_bytes()),
+                signature: STANDARD.encode(&signature[..len]),
             },
             digest,
             size,
         )
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::signed_manifest;
+    use super::*;
+    use aws_lc_rs::encoding::AsDer as _;
+    use aws_lc_rs::signature::{KeyPair as _, ML_DSA_65_SIGNING, PqdsaKeyPair};
 
     #[test]
-    fn valid_ed25519_manifest_verifies_and_supports_key_rotation() {
-        let old_key = SigningKey::from_bytes(&[1u8; 32]);
-        let new_key = SigningKey::from_bytes(&[2u8; 32]);
-        let trusted = [
-            ("v1", old_key.verifying_key().to_bytes()),
-            ("v2", new_key.verifying_key().to_bytes()),
-        ];
+    fn ml_dsa_65_manifest_verifies_and_supports_key_rotation() {
+        let old_key = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        let new_key = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        let old_public = old_key.public_key().as_der().unwrap();
+        let new_public = new_key.public_key().as_der().unwrap();
+        let trusted = [("v1", old_public.as_ref()), ("v2", new_public.as_ref())];
         let (manifest, digest, size) = signed_manifest(&new_key, "v2", "0.20.0", b"binary-bytes");
         let parsed = verify_manifest(&manifest, &digest, size, &trusted).unwrap();
         assert_eq!(parsed, SemVer::from_str("0.20.0").unwrap());
@@ -367,9 +373,10 @@ mod tests {
 
     #[test]
     fn tampered_payload_wrong_key_or_missing_keys_are_rejected() {
-        let key = SigningKey::from_bytes(&[7u8; 32]);
-        let other = SigningKey::from_bytes(&[8u8; 32]);
-        let trusted = [("v1", key.verifying_key().to_bytes())];
+        let key = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        let other = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        let public = key.public_key().as_der().unwrap();
+        let trusted = [("v1", public.as_ref())];
         let (mut manifest, digest, size) = signed_manifest(&key, "v1", "0.20.0", b"original");
 
         // No trusted keys configured.
@@ -405,6 +412,14 @@ mod tests {
                 .kind(),
             io::ErrorKind::PermissionDenied
         );
+
+        // A v1 manifest or a legacy-length signature relabeled as v2 must fail.
+        let mut legacy = manifest.clone();
+        legacy.format_version = 1;
+        assert!(verify_manifest(&legacy, &digest, size, &trusted).is_err());
+        legacy.format_version = MANIFEST_FORMAT_VERSION;
+        legacy.signature = STANDARD.encode([0u8; 64]);
+        assert!(verify_manifest(&legacy, &digest, size, &trusted).is_err());
 
         // Unknown key id.
         manifest.key_id = "unknown".to_owned();

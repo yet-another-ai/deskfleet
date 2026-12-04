@@ -2,11 +2,11 @@ import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sig
 import { readFileSync, writeFileSync } from "node:fs"
 import { resolve } from "node:path"
 
-export const MANIFEST_FORMAT_VERSION = 1
+export const MANIFEST_FORMAT_VERSION = 2
 export const MAX_SERVICE_BINARY_SIZE = 64 * 1024 * 1024
-const SIGNING_DOMAIN = "deskfleet-windows-desktop-service-v1"
-// RFC 8410 SubjectPublicKeyInfo prefix for a 32-byte raw Ed25519 public key.
-const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex")
+const SIGNING_DOMAIN = "deskfleet-windows-desktop-service-v2"
+const SIGNING_ALGORITHM = "ml-dsa-65"
+const SIGNATURE_SIZE = 3309 // FIPS 204, ML-DSA-65
 const KEY_ID_PATTERN = /^[A-Za-z0-9._-]{1,64}$/u
 const SHA256_PATTERN = /^[0-9a-f]{64}$/u
 const SEMVER_CORE = "(?:0|[1-9][0-9]*)"
@@ -45,13 +45,8 @@ export function parsePrivateKey(encoded: string): KeyObject {
   return createPrivateKey({ key: decoded, format: "der", type: "pkcs8" })
 }
 
-export function rawPublicKeyFromKeyObject(key: KeyObject): Buffer {
-  const pub = key.type === "public" ? key : createPublicKey(key)
-  const spki = pub.export({ format: "der", type: "spki" }) as Buffer
-  if (spki.length !== ED25519_SPKI_PREFIX.length + 32 || !spki.subarray(0, ED25519_SPKI_PREFIX.length).equals(ED25519_SPKI_PREFIX)) {
-    throw new Error("Expected an Ed25519 key")
-  }
-  return spki.subarray(ED25519_SPKI_PREFIX.length)
+function publicKeyBase64(key: KeyObject): string {
+  return key.export({ format: "der", type: "spki" }).toString("base64")
 }
 
 export function parsePublicKeys(raw: string): Map<string, KeyObject> {
@@ -61,30 +56,28 @@ export function parsePublicKeys(raw: string): Map<string, KeyObject> {
   for (const entry of trimmed.split(",")) {
     const item = entry.trim()
     const separator = item.indexOf(":")
-    if (separator <= 0) throw new Error(`Invalid public key entry '${item}'; expected '<keyId>:<base64>'`)
+    if (separator <= 0) throw new Error("Invalid public key entry; expected '<keyId>:<base64>'")
     const keyId = item.slice(0, separator).trim()
     const encoded = item.slice(separator + 1).trim()
     if (!KEY_ID_PATTERN.test(keyId)) throw new Error(`Invalid key id '${keyId}'`)
     if (result.has(keyId)) throw new Error(`Duplicate key id '${keyId}'`)
-    const bytes = Buffer.from(encoded, "base64")
-    if (bytes.length !== 32 || bytes.toString("base64") !== encoded) {
-      throw new Error(`Public key '${keyId}' must be base64-encoded 32 raw Ed25519 bytes`)
+    const key = createPublicKey({ key: Buffer.from(encoded, "base64"), format: "der", type: "spki" })
+    if (key.asymmetricKeyType !== SIGNING_ALGORITHM || publicKeyBase64(key) !== encoded) {
+      throw new Error(`Public key '${keyId}' must be a base64-encoded ML-DSA-65 SPKI`)
     }
-    const spki = Buffer.concat([ED25519_SPKI_PREFIX, bytes])
-    result.set(keyId, createPublicKey({ key: spki, format: "der", type: "spki" }))
+    result.set(keyId, key)
   }
   return result
 }
 
 export function generateSigningKeyPair(keyId = "v1"): GeneratedKeyPair {
   if (!KEY_ID_PATTERN.test(keyId)) throw new Error(`Invalid key id '${keyId}'`)
-  const { privateKey, publicKey } = generateKeyPairSync("ed25519")
-  const pkcs8 = privateKey.export({ format: "der", type: "pkcs8" }) as Buffer
-  const rawPub = rawPublicKeyFromKeyObject(publicKey)
+  const { privateKey, publicKey } = generateKeyPairSync(SIGNING_ALGORITHM)
+  const pkcs8 = privateKey.export({ format: "der", type: "pkcs8" })
   return {
     keyId,
     privateKeyBase64: pkcs8.toString("base64"),
-    publicKeyEntry: `${keyId}:${rawPub.toString("base64")}`,
+    publicKeyEntry: `${keyId}:${publicKeyBase64(publicKey)}`,
   }
 }
 
@@ -100,8 +93,8 @@ export function signServiceBytes(
     throw new Error(`Desktop service binary size ${bytes.length} is out of bounds`)
   }
   const privateKey = parsePrivateKey(privateKeyInput)
-  if (privateKey.asymmetricKeyType !== "ed25519") {
-    throw new Error(`Expected an Ed25519 private key, got ${privateKey.asymmetricKeyType ?? "unknown"}`)
+  if (privateKey.asymmetricKeyType !== SIGNING_ALGORITHM) {
+    throw new Error(`Expected an ML-DSA-65 private key, got ${privateKey.asymmetricKeyType ?? "unknown"}`)
   }
   const sha256 = createHash("sha256").update(bytes).digest("hex")
   const message = canonicalSigningMessage(version, sha256, bytes.length)
@@ -143,12 +136,12 @@ export function verifyServiceBytes(
     throw new Error(`Manifest keyId '${manifest.keyId}' is not present in trusted public keys`)
   }
   const signature = Buffer.from(manifest.signature, "base64")
-  if (signature.length !== 64) {
-    throw new Error("Manifest signature must be 64 bytes")
+  if (signature.length !== SIGNATURE_SIZE || signature.toString("base64") !== manifest.signature) {
+    throw new Error(`Manifest signature must be ${SIGNATURE_SIZE} base64-encoded bytes`)
   }
   const message = canonicalSigningMessage(manifest.version, manifest.sha256, manifest.size)
   if (!verify(null, Buffer.from(message, "utf8"), publicKey, signature)) {
-    throw new Error("Ed25519 signature verification failed")
+    throw new Error("ML-DSA-65 signature verification failed")
   }
 }
 
@@ -162,8 +155,8 @@ export function signServiceFile(
 ): ServiceManifest {
   const bytes = readFileSync(exePath)
   const manifest = signServiceBytes(bytes, version, privateKeyInput, keyId)
-  const derivedPublic = `${keyId}:${rawPublicKeyFromKeyObject(parsePrivateKey(privateKeyInput)).toString("base64")}`
-  verifyServiceBytes(bytes, manifest, trustedPublicKeysRaw?.trim() ? trustedPublicKeysRaw : derivedPublic)
+  const trustedKeys = trustedPublicKeysRaw?.trim() || `${keyId}:${publicKeyBase64(createPublicKey(parsePrivateKey(privateKeyInput)))}`
+  verifyServiceBytes(bytes, manifest, trustedKeys)
   writeFileSync(outputManifestPath, JSON.stringify(manifest, null, 2) + "\n", "utf8")
   return manifest
 }

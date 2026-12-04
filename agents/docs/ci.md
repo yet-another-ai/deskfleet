@@ -61,6 +61,10 @@ DEB/RPM validation also runs after packaging builds in `ci.yml`.
   script, and desktop main/shared/client checks, without repeating the happy-dom renderer
   project. Windows tests have a 45-minute job deadline to accommodate cold Rust
   builds and cache upload. Linux and macOS tests have a 30-minute deadline.
+  The Windows job exercises the release key generator and signer with a
+  temporary ML-DSA-65 key. Rust verifies the resulting desktop service manifest
+  and checks that tampering is rejected. Run it locally with
+  `mise exec -- cargo test --locked -p deskfleet-windows-desktop --test ml_dsa_interop -- --ignored`.
   Each platform also runs `mise run desktop:smoke-dsh` against Electron's Node
   host, plus `mise run desktop:smoke-proxy` to verify backend sign-in, bearer HTTP,
   and WebSocket events through an isolated session proxy with direct access refused
@@ -253,7 +257,7 @@ Configure these environment variables:
 | `SENTRY_URL` | Optional self-hosted Sentry URL; defaults to `https://sentry.io/`. |
 | `IOS_APP_PROFILE_NAME` | Exact name of the existing App Store Connect provisioning profile for `ai.yetanother.deskfleet`. |
 | `IOS_BROADCAST_PROFILE_NAME` | Exact name of the existing App Store Connect provisioning profile for `ai.yetanother.deskfleet.BroadcastUpload`. |
-| `DESKFLEET_WINDOWS_SERVICE_PUBLIC_KEYS` | Optional comma-separated `<keyId>:<base64>` Ed25519 public keys compiled into `deskfleet-maintenance-service.exe` for verifying silent Windows desktop service updates. Generate with `node scripts/windows-service-signing.ts keygen`. |
+| `DESKFLEET_WINDOWS_SERVICE_PUBLIC_KEYS` | Comma-separated `<keyId>:<base64 DER SPKI>` ML-DSA-65 public keys compiled into the maintenance service. Required when signing Windows desktop service updates. |
 | `WINDOWS_SERVICE_SIGNING_KEY_ID` | Optional key ID matching `WINDOWS_SERVICE_SIGNING_KEY` (defaults to `v1`). |
 
 The reusable Build workflow binds its packaging job to `production` only when
@@ -295,7 +299,7 @@ Configure these secrets in the same environment:
 | `ANDROID_GOOGLE_SERVICES_JSON` | Optional `google-services.json` (plain JSON or base64) staged into `apps/web/android/app/google-services.json` during production Android builds and removed afterward. |
 | `IOS_GOOGLE_SERVICE_INFO_PLIST` | Optional `GoogleService-Info.plist` (plain XML or base64) staged into `apps/web/ios/App/App/GoogleService-Info.plist` during signed iOS builds and removed afterward. |
 | `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON` | Google Play Developer API service account JSON credentials for publishing to the `internal` track. |
-| `WINDOWS_SERVICE_SIGNING_KEY` | Optional base64-encoded PKCS#8 Ed25519 private key used during Windows packaging to sign `deskfleet-desktop-service.manifest.json` for silent `DeskFleetMaintenance` updates. |
+| `WINDOWS_SERVICE_SIGNING_KEY` | Optional base64-encoded PKCS#8 ML-DSA-65 private key used during Windows packaging to sign `deskfleet-desktop-service.manifest.json`. |
 
 The release overlay requires signing and notarization; missing credentials or a
 failure prevents publication. PR, main, and ordinary manual Build runs package
@@ -359,6 +363,41 @@ GitHub release assets. Neither Homebrew nor AUR displays GitHub's release
 version as its own. Headless downloads remain separate server/daemon archives
 (`deskfleet-macos-{arm64,x64}.tar.gz` on macOS). English, Chinese, and Japanese
 pages share the same selection logic and localized instructions.
+
+### Windows service signing key
+
+To enable signed updates for the Windows desktop service, run the following
+from the repository root with the locked Node toolchain. This creates a private
+key file outside the checkout. Keep a protected backup for future releases.
+
+```sh
+(
+  umask 077
+  set -C
+  mise exec -- node scripts/windows-service-signing.ts keygen v1 > "$HOME/deskfleet-windows-signing.env"
+)
+```
+
+Set the public key as a GitHub Actions variable and the private key as a secret
+in the `production` environment. The following commands configure the first key
+with the default ID `v1`. When choosing another ID, also set the environment
+variable `WINDOWS_SERVICE_SIGNING_KEY_ID` to that ID.
+
+```sh
+(
+  set -eu
+  . "$HOME/deskfleet-windows-signing.env"
+  printf '%s' "$DESKFLEET_WINDOWS_SERVICE_PUBLIC_KEYS" |
+    gh variable set DESKFLEET_WINDOWS_SERVICE_PUBLIC_KEYS --env production --repo yet-another-ai/deskfleet
+  printf '%s' "$WINDOWS_SERVICE_SIGNING_KEY" |
+    gh secret set WINDOWS_SERVICE_SIGNING_KEY --env production --repo yet-another-ai/deskfleet
+)
+```
+
+The release compiles the public key into the maintenance service and signs the
+desktop service manifest during Windows packaging. Installed maintenance
+services gain the new trust key through the administrator-approved **Update**
+action in Settings.
 
 ### iOS distribution signing and TestFlight
 
