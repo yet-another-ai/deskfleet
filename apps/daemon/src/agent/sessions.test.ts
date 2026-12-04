@@ -1057,6 +1057,12 @@ test("steering consumes a selected candidate once and keeps its author separate 
   assert.deepEqual(f.provider.steers, ["change direction"])
   assert.equal(state.turns.filter(turn => turn.consumed).length, 1, "current-turn steering does not consume another turn")
   await assert.rejects(f.service.handle("_deskfleet/turn/cancel", { sessionId: f.sessionId, operationId: randomUUID(), turnId: turn.id, requireUnshared: true }, f.actor), /sharing this turn/)
+  const answer = f.provider.askQuestion()
+  const pending = await until(f.read, s => s.elicitations.some(q => q.state === "pending"))
+  const form = { sessionId: f.sessionId, elicitationId: pending.elicitations[0]!.id, response: { action: "accept", content: { direction: "left" } } }
+  await assert.rejects(f.service.handle("_deskfleet/elicitation/respond", { ...form, operationId: randomUUID(), requireUnshared: true }, f.actor), /sharing this turn/)
+  await f.service.handle("_deskfleet/elicitation/respond", { ...form, operationId: randomUUID() }, f.actor)
+  assert.deepEqual(await answer, form.response)
   assert.equal(f.provider.cancelCount, 0)
   f.provider.finish()
   await until(f.read, state => state.turns.every(turn => turn.state === "completed"))
@@ -2209,6 +2215,63 @@ test("delegated terminal output reaches its bound owner after reconnect and retr
   } finally {await outbox.close()}
 })
 
+test("a coordinator recovers outstanding worker forms and retries each notification with its original identity", async t => {
+  const { sendMcpSession } = await import("../mcp/dispatch.ts")
+  const { SessionResultDelivery, verifyResult } = await import("../mcp/results.ts")
+  const f = await setup(t)
+  const owner = { teamId: "team", sessionId: "coordinator", kind: "superAgent" as const }
+  const actor = { ...f.actor, deviceId: "browser" }
+  const requestId = randomUUID()
+  const receipt = await sendMcpSession(f.service, { sessionId: f.sessionId, requestId, prompt: "check the fixture" }, actor, owner) as AgentReceipt
+  await until(f.read, () => f.provider.prompts.length === 1)
+  const first = f.provider.askQuestion()
+  const pending = await until(f.read, s => s.elicitations.length === 1)
+  const row = pending.elicitations[0]!
+  const proof = { elicitationId: row.id, requestId, inputId: receipt.inputId!, turnId: row.turnId! }
+  const verify = (snapshot: AgentSnapshot, source = owner) => verifyResult(f.service.journal, snapshot, actor.userId!, source, false, proof)
+  assert.ok(await verify(pending))
+  assert.equal(await verify(pending, { ...owner, sessionId: "other" }), false)
+  const { deliverSessionExchange } = await import("../mcp/exchanges.ts")
+  const readForm = () => deliverSessionExchange(f.service, owner, false, false, {
+    sessionId: f.sessionId, exchangeId: "bound-assignment", returning: false, text: null, proof,
+  }, actor)
+  assert.deepEqual(await readForm(), { message: questionRequest.message, requestedSchema: questionRequest.requestedSchema })
+  const attempts: Record<string, unknown>[] = []
+  const outbox = new SessionResultDelivery(f.service.journal, async message => {
+    attempts.push(message.arguments)
+    if (attempts.length === 1) throw new Error("lost acknowledgement")
+    return {}
+  })
+  try {
+    await outbox.recover()
+    await until(f.read, () => attempts.length === 1)
+    await outbox.recover()
+    const delivered = (id: string) => until(() => f.service.journal.commands(f.sessionId), commands =>
+      commands.some(c => c.method === "_deskfleet/mcp/result" && c.params.elicitationId === id))
+    await delivered(row.id)
+    assert.deepEqual(attempts[0], { owner, ...proof })
+    assert.deepEqual(attempts[1], attempts[0])
+    const second = f.provider.askQuestion()
+    const both = await until(f.read, s => s.elicitations.length === 2)
+    const next = both.elicitations.find(q => q.id !== row.id)!
+    await delivered(next.id)
+    assert.deepEqual(attempts.map(a => a.elicitationId), [row.id, row.id, next.id])
+    for (const id of [row.id, next.id]) {
+      await f.service.handle("_deskfleet/elicitation/respond", {
+        sessionId: f.sessionId, operationId: randomUUID(), elicitationId: id, response: { action: "accept", content: { direction: "right" } },
+      }, actor)
+    }
+    await Promise.all([first, second])
+    assert.equal(await verify(await f.read()), false)
+    await assert.rejects(readForm(), /do not match/)
+    f.provider.finish()
+    await until(f.read, () => attempts.some(a => a.completedInputId === receipt.inputId))
+    assert.equal(attempts.length, 4)
+  } finally {
+    await outbox.close()
+  }
+})
+
 test("a delegated worker proves its latest answer before returning the continuation", async t => {
   const { sendMcpSession } = await import("../mcp/dispatch.ts")
   const { deliverSessionExchange } = await import("../mcp/exchanges.ts")
@@ -2288,6 +2351,30 @@ test("same-machine stop cancels only the named active delegation and fences its 
     { sessionId: f.sessionId, exchangeId: "late-answer", text: "revision", returning: true, continueInputId: direct.inputId }, actor)
   assert.deepEqual(reply, { retained: true })
   assert.equal((await f.read()).inputs.length, 1)
+})
+
+test("a superseding assignment cancels the replaced turn's open form so the replacement can start", async t => {
+  const { sendMcpSession } = await import("../mcp/dispatch.ts")
+  const f = await setup(t)
+  const actor = { ...f.actor, deviceId: "device" }
+  const owner = { sessionId: "owner", kind: "superAgent" as const }
+  const first = randomUUID()
+  await sendMcpSession(f.service, { sessionId: f.sessionId, requestId: first, prompt: "check revision one" }, actor, owner)
+  await until(f.read, () => f.provider.prompts.length === 1)
+  const pendingAnswer = f.provider.askQuestion()
+  const waiting = await until(f.read, s => s.elicitations.some(q => q.state === "pending"))
+  const formId = waiting.elicitations[0]!.id
+  const replacement = randomUUID()
+  await sendMcpSession(f.service, {
+    sessionId: f.sessionId, requestId: replacement, supersedesRequestId: first, prompt: "check revision two",
+  }, actor, owner)
+  const cancelled = await until(f.read, s => s.elicitations.find(q => q.id === formId)?.state === "cancelled")
+  assert.equal(cancelled.elicitations[0]?.state, "cancelled")
+  assert.deepEqual(await pendingAnswer, { action: "cancel" })
+  f.provider.finish()
+  await until(f.read, s => s.turns[0]?.state === "cancelled")
+  await until(f.read, () => f.provider.prompts.length === 2)
+  assert.deepEqual(f.provider.prompts, ["check revision one", "check revision two"])
 })
 
 for (const departure of ["leave", "disconnect"] as const) {

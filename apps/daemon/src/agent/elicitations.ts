@@ -1,6 +1,9 @@
 import * as acp from "@agentclientprotocol/sdk/unstable"
-import type { AgentCommand, AgentElicitation, AgentSnapshot } from "@deskfleet/protocol/agent"
+import { turnSteering, type AgentCommand, type AgentElicitation, type AgentSnapshot } from "@deskfleet/protocol/agent"
 import { AgentJournal, requireActiveSession, timestamp } from "./store.ts"
+import { canonicalJson } from "./params.ts"
+import { assignedQuestion } from "../mcp/results.ts"
+import { isCurrentMcpAssignment } from "../mcp/delegation.ts"
 import { elicitationUrl, redactElicitationRequest, redactElicitationResponse, validateElicitationResponse } from "@deskfleet/protocol/agent-elicitation"
 import { credentialAnswer, isCredentialRequest } from "@deskfleet/protocol/agent-credential"
 
@@ -113,6 +116,17 @@ export class AgentElicitations {
       requireActiveSession(snapshot.session)
       const previous = snapshot.elicitations.find(row => row.id === command.params.elicitationId)
       if (!previous) throw new Error("Question was not found")
+      if (command.params.requireUnshared === true && previous.turnId && turnSteering(snapshot.inputs, previous.turnId)) {
+        throw new Error("Another input is joining or sharing this turn")
+      }
+      if (command.actor?.via === "super_agent_mcp") {
+        const assignment = command.actor.userId && await assignedQuestion(this.#journal, snapshot, previous, command.actor.userId)
+        if (!assignment || assignment.meta.requestId !== command.params.assignmentRequestId ||
+          canonicalJson(assignment.meta.source) !== canonicalJson(command.params.delegationSource) ||
+          (!assignment.meta.source.teamId && !await isCurrentMcpAssignment(this.#journal, assignment.meta.source.sessionId, command.actor, assignment.meta.requestId))) {
+          throw new Error("This pending question does not belong to the Super Agent's current assignment")
+        }
+      }
       const response = validateElicitationResponse(previous.request, value)
       // Credential questions are owned by the broker, not by a provider RPC
       // waiter, so their liveness is whether delivery actually reached a

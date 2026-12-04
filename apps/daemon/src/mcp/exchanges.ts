@@ -11,7 +11,7 @@ const reportPage = z.strictObject({
 })
 const delivery = z.strictObject({
   sessionId: z.string().min(1), exchangeId: z.string().min(1), text: z.string().min(1).nullable(),
-  proof: z.object({ requestId: z.uuid(), inputId: z.string(), turnId: z.string(), question: z.boolean().optional(), answerReceiptId: z.string().nullish(), reportPage: reportPage.optional() }).nullish(),
+  proof: z.object({ requestId: z.uuid(), inputId: z.string(), turnId: z.string(), question: z.boolean().optional(), elicitationId: z.string().min(1).optional(), answerReceiptId: z.string().nullish(), reportPage: reportPage.optional() }).nullish(),
   assignmentRequestId: z.uuid().nullish(),
   returning: z.boolean(),
   continueInputId: z.string().nullish(),
@@ -66,6 +66,11 @@ export async function deliverSessionExchange(agents: AgentSessions, from: Delega
   }
   if (message.proof && !await verifyResult(agents.journal, snapshot, actor.userId!, from, local, message.proof)) {
     throw new Error("The supplied input and turn do not match this Session’s delegation")
+  }
+  if (message.proof?.elicitationId && message.text === null) {
+    const request = snapshot.elicitations.find(item => item.id === message.proof?.elicitationId)?.request
+    if (!request || !("requestedSchema" in request)) throw new Error("Worker question was not found")
+    return { message: request.message, requestedSchema: request.requestedSchema }
   }
   if (message.proof?.reportPage && message.text === null) {
     const { terms, offset } = message.proof.reportPage

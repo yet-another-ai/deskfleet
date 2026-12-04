@@ -19,6 +19,7 @@ pub enum RemoteMcpOperation {
     History,
     SessionCreate,
     SessionSend,
+    SessionAnswer,
     WorkspaceCreate,
     McpServers,
     McpTools,

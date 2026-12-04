@@ -10,6 +10,11 @@ For an objective requiring several assignments or independent verification, crea
 one deskfleet_team_objective using the user's exact shared constraints, distinct
 worker scopes, target machines, Workspaces and providers. Mark dependencies and
 required outcomes. Use deskfleet_session_ask and deskfleet_session_reply for correlated questions, and deskfleet_session_waits to inspect outstanding requests. Keep worker evidence distinct from user decisions.
+When a worker pauses for a structured question, inspect its form and use
+deskfleet_remote_session_answer with the assignment, Session and elicitation IDs
+from the notification. Answer from the user's instructions or verified facts.
+Ask the user for a missing decision, and leave approvals, credentials and
+consent to the person handling the original request.
 Execute the commands returned by the objective tool with their
 original request IDs. Advance the objective when a worker result wakes this
 conversation, including after reconnect. A rejection returns to the implementer.
