@@ -1899,21 +1899,31 @@ export class SuperAgentService {
     })
   }
 
-  async #answerFromAssignment(uid: string, room: SuperRoom, question: WorkerQuestion, parent: DispatchIntent) {
+  /**
+   * `answered` / `skipped` settle the form. `unavailable` keeps it unsettled so a
+   * later replay can try again once the coordinator or source actor is ready.
+   * A later user message that already owns this ticket is a deliberate skip:
+   * chat routing answers the form, and retrying here would loop forever.
+   */
+  async #answerFromAssignment(uid: string, room: SuperRoom, question: WorkerQuestion, parent: DispatchIntent): Promise<"answered" | "skipped" | "unavailable"> {
     const source = room.messages.find(m => m.id === parent.messageId && m.role === "user" && m.state !== "stopped")
-    if (!source?.actor) return
+    if (!source?.actor) return "unavailable"
     const state = this.#deps.store.get(uid)
     const coordinator = this.#coordinator(uid, state)
-    if (!coordinator) return
+    if (!coordinator) return "unavailable"
+    const live = () => questionAssignment(this.#deps.store.get(uid), room.workspaceId, question.ticketId, source.id)
+    if (!live().ticket) return "skipped"
     const actor = await this.#deps.authorize(source.actor)
     const overrides = this.#coordinatorOverrides(uid, state, coordinator.id, this.#deps.providers())
     const selection = effectiveCoordinatorProfile(coordinator.template ?? coordinator.id, overrides,
       await this.#deps.coordinatorOptions(coordinator.id, overrides.model))
     const answer = await answerFromAssignment(this.#deps.coordinatorModel(coordinator.id), selection, question, parent.prompt, this.#stop.signal)
-    if (!answer) return
+    if (!answer) return "skipped"
+    if (!live().ticket) return "skipped"
     const workers = await projectWorkers(this.#deps, uid)
     const authorized = await this.#deps.authorize(actor)
-    await submitWorkerAnswer(workers, () => questionAssignment(this.#deps.store.get(uid), room.workspaceId, question.ticketId, source.id), answer, authorized, source.id, this.#stop.signal)
+    await submitWorkerAnswer(workers, live, answer, authorized, source.id, this.#stop.signal)
+    return "answered"
   }
 
   #replay(uid: string, sessionId: string) {
@@ -1960,8 +1970,8 @@ export class SuperAgentService {
             this.#inflightWorkerAnswers.add(formKey)
             this.#track((async () => {
               try {
-                await this.#answerFromAssignment(uid, room, question, parent)
-                this.#settledWorkerAnswers.add(formKey)
+                const outcome = await this.#answerFromAssignment(uid, room, question, parent)
+                if (outcome !== "unavailable") this.#settledWorkerAnswers.add(formKey)
               } finally {
                 this.#inflightWorkerAnswers.delete(formKey)
               }

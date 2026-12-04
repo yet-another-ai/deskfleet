@@ -33,6 +33,20 @@ test("a malformed assignment answer leaves the form pending instead of throwing"
   assert.equal(answer, undefined)
 })
 
+test("assignment answers must place submitted values inside the quoted excerpt", async () => {
+  const assigned = "Prefer CSV, though JSON is also available for the verifier branch."
+  const invented = await answerFromAssignment(async () => ({
+    reason: "quote does not establish JSON",
+    actions: [{ kind: "answer_worker_question", ticketId: "T1", elicitationId: "q1", quote: "Prefer CSV", answers: [{ field: "format", value: "JSON" }] }],
+  }), {}, form, assigned, new AbortController().signal)
+  assert.equal(invented, undefined)
+  const matched = await answerFromAssignment(async () => ({
+    reason: "quote establishes CSV",
+    actions: [{ kind: "answer_worker_question", ticketId: "T1", elicitationId: "q1", quote: "Prefer CSV", answers: [{ field: "format", value: "CSV" }] }],
+  }), {}, form, assigned, new AbortController().signal)
+  assert.deepEqual(matched?.content, { format: "CSV" })
+})
+
 test("workspace worker answer operation ids include the answer body so corrections get a fresh id", () => {
   const userId = "user-1"
   const messageId = "msg-1"

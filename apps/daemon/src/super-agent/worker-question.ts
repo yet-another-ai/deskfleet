@@ -73,6 +73,14 @@ export function workerQuestionOwner(ticket: StoredSuperTicket | undefined, snaps
   if (inspectTurnOwnership(snapshot, turn.id, parent.actor.userId).readable) return parent
 }
 
+/** Assignment answers must cite values that appear in the quoted excerpt. Chat replies may use option indices, so this check stays here. */
+function assignmentValuesInQuote(quote: string, content: Record<string, ElicitationContentValue>): boolean {
+  return Object.values(content).every(value => {
+    const parts = Array.isArray(value) ? value : [value]
+    return parts.every(part => typeof part === "boolean" || quote.includes(String(part)))
+  })
+}
+
 export async function answerFromAssignment(
   model: SuperDecisionModel, selection: SuperModelSelection, question: WorkerQuestion, assignedPrompt: string, signal: AbortSignal,
 ): Promise<WorkerQuestionAnswer | undefined> {
@@ -84,7 +92,9 @@ export async function answerFromAssignment(
   // message still counts, while quotes outside the assignment stay rejected.
   if (action?.kind !== "answer_worker_question" || typeof action.quote !== "string" || !assignedPrompt.includes(action.quote)) return
   try {
-    return parseWorkerAnswer(action, [question], assignedPrompt)
+    const answer = parseWorkerAnswer(action, [question], assignedPrompt)
+    if (!assignmentValuesInQuote(action.quote, answer.content)) return
+    return answer
   } catch {
     // Leave the form pending when the model returns a malformed or unquoted answer.
     return
