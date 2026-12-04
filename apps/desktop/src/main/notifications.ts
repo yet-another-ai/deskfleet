@@ -1,7 +1,7 @@
 import { Notification } from "electron"
 import type { NotificationSettings } from "@deskfleet/client/settings"
 import { t } from "./i18n.ts"
-import type { TaskNotification } from "@deskfleet/client/task-notification-monitor"
+import { taskNotificationBody, type TaskNotification } from "@deskfleet/client/task-notification-monitor"
 
 export class DesktopNotifications {
   readonly #settings: { get(): NotificationSettings }
@@ -20,7 +20,7 @@ export class DesktopNotifications {
     try {
       const settings = this.#settings.get()
       if (!settings.enabled || !settings[event.kind] || !Notification.isSupported()) return
-      const body = event.detail && event.title ? `${event.title}\n${event.detail}` : (event.detail ?? event.title)
+      const body = taskNotificationBody(event)
       notification = new Notification({ title: t(`notification.${event.kind}`), body })
       const current = notification
       this.#notifications.add(current)

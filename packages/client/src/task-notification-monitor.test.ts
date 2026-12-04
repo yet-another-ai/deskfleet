@@ -43,6 +43,7 @@ function setup(initial: AgentSessionSummary[] = [snapshot()]) {
     status: vi.fn(async () => structuredClone(state.account)),
     teams: vi.fn(async () => structuredClone(state.teams)),
     machines: vi.fn(async (id: string) => structuredClone(state.machines.filter(value => value.teamId === id))),
+    session: vi.fn(async (_teamId: string, _machineId: string, _sessionId: string) => ({ snapshot: snapshot(), lastObservedAt: timestamp, lastEventSeq: "1" })),
     sessions: vi.fn(async (_teamId: string, id: string, sessionId?: string) => structuredClone(
       (state.snapshots.get(id) ?? []).filter(value => sessionId === undefined || value.session.id === sessionId),
     )),
@@ -495,12 +496,35 @@ test("a credential prompt names the interrupted operation and deep-links to its 
   await f.monitor.start()
   const updated = snapshot("1", 2)
   updated.elicitations = [credentialQuestion("e1", "req-abc")]
-  f.state.snapshots.set("local", [updated])
+  const { id, state, createdAt } = updated.elicitations[0]!
+  f.state.snapshots.set("local", [{ ...updated, elicitations: [{ id, state, createdAt }] }])
+  f.source.session.mockResolvedValue({ snapshot: updated, lastObservedAt: timestamp, lastEventSeq: "2" })
   await f.refresh()
   expect(f.notify.mock.calls.map(([notice]) => notice)).toEqual([{
     kind: "taskNeedsInput", teamId: "team", machineId: "local", sessionId: "1", title: "Task 1",
-    detail: "git push origin main: Enter passphrase for key '/home/dev/.ssh/id_ed25519':",
+    credential: { program: "ssh", operation: "git push origin main", promptSummary: "Enter passphrase for key '/home/dev/.ssh/id_ed25519':" },
+    detail: "ssh · git push origin main · Enter passphrase for key '/home/dev/.ssh/id_ed25519':",
   }])
+  f.monitor.close()
+})
+
+test("a compact baseline deduplicates credential rows in either order and keeps unrelated form content out of notifications", async () => {
+  const f = setup()
+  const full = snapshot("1")
+  const original = credentialQuestion("e1", "req-abc")
+  full.elicitations = [original]
+  const project = () => ({ ...full, elicitations: full.elicitations.map(({ id, state, createdAt }) => ({ id, state, createdAt })) })
+  f.state.snapshots.set("local", [project()])
+  await f.monitor.start()
+  expect(f.source.session).not.toHaveBeenCalled()
+  full.session.lastEventSeq = "2"
+  full.elicitations = [credentialQuestion("dup", "req-abc"), original, question("ordinary")]
+  f.source.session.mockResolvedValue({ snapshot: full, lastObservedAt: timestamp, lastEventSeq: "2" })
+  f.state.snapshots.set("local", [project()])
+  await f.refresh()
+  expect(f.notify.mock.calls.map(([notice]) => notice)).toEqual([
+    { kind: "taskNeedsInput", teamId: "team", machineId: "local", sessionId: "1", title: "Task 1" },
+  ])
   f.monitor.close()
 })
 

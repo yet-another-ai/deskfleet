@@ -85,7 +85,34 @@ pub enum TaskNotificationKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CredentialNotification {
+    pub program: String,
+    pub operation: String,
+    pub prompt_summary: String,
+}
+
+impl CredentialNotification {
+    fn detail(&self) -> String {
+        let program = if self.operation.split_whitespace().next() == Some(self.program.as_str()) {
+            ""
+        } else {
+            &self.program
+        };
+        [
+            program,
+            self.operation.as_str(),
+            self.prompt_summary.as_str(),
+        ]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionTaskNotification {
+    pub credential: Option<CredentialNotification>,
     pub kind: TaskNotificationKind,
     pub session_id: String,
     pub title: String,
@@ -94,17 +121,31 @@ pub struct SessionTaskNotification {
 }
 
 fn compact_snippet(raw: &str) -> Option<String> {
+    bounded_snippet(raw, MAX_SNIPPET_CHARS)
+}
+
+fn bounded_snippet(raw: &str, limit: usize) -> Option<String> {
     let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
     if collapsed.is_empty() {
         return None;
     }
     let mut chars = collapsed.chars();
-    let head: String = chars.by_ref().take(MAX_SNIPPET_CHARS).collect();
+    let head: String = chars.by_ref().take(limit).collect();
     Some(if chars.next().is_some() {
         format!("{head}…")
     } else {
         head
     })
+}
+
+fn operation_label(raw: &str) -> String {
+    let label = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if label.chars().take(81).count() <= 80 {
+        return label;
+    }
+    let head: String = label.chars().take(79).collect();
+    head.rsplit_once(' ')
+        .map_or_else(|| "…".into(), |(words, _)| format!("{words} …"))
 }
 
 fn session_participant_ids(snapshot: &Value, events: &[Value]) -> Vec<String> {
@@ -180,18 +221,17 @@ pub(super) fn credential_request_id(event: &Value) -> Option<&str> {
 
 /// Names the interrupted operation for a credential prompt raised by the
 /// askpass broker. The prompt text never contains the secret itself.
-fn credential_detail(payload: &Value) -> Option<String> {
-    let meta = payload.pointer("/request/_meta/deskfleet/credentialRequest")?;
-    let operation = meta["operation"]
-        .as_str()
-        .filter(|value| !value.is_empty())
-        .or_else(|| meta["program"].as_str())
-        .unwrap_or_default();
-    let message = payload
-        .pointer("/request/message")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    compact_snippet(&format!("{operation}: {message}"))
+fn credential_notification(payload: &Value) -> Option<CredentialNotification> {
+    let request = &payload["request"];
+    let meta = request.pointer("/_meta/deskfleet/credentialRequest")?;
+    Some(CredentialNotification {
+        program: bounded_snippet(meta["program"].as_str()?, 40).unwrap_or_default(),
+        operation: operation_label(meta["operation"].as_str()?),
+        prompt_summary: request["message"]
+            .as_str()
+            .and_then(compact_snippet)
+            .unwrap_or_default(),
+    })
 }
 
 pub(crate) fn extract_session_notifications(
@@ -219,11 +259,14 @@ pub(crate) fn extract_session_notifications(
         .iter()
         .filter_map(|event| {
             let payload = &event["payload"];
-            if let Some(request_id) = credential_request_id(event)
-                && !seen_credentials.insert(request_id.to_owned())
-            {
-                return None;
-            }
+            let credential = if let Some(request_id) = credential_request_id(event) {
+                if !seen_credentials.insert(request_id.to_owned()) {
+                    return None;
+                }
+                credential_notification(payload)
+            } else {
+                None
+            };
             let (kind, detail) = match (event["kind"].as_str(), payload["state"].as_str()) {
                 (Some("turn"), Some("completed")) => (
                     TaskNotificationKind::TaskCompleted,
@@ -239,17 +282,21 @@ pub(crate) fn extract_session_notifications(
                 ),
                 (Some("elicitation"), Some("pending")) => (
                     TaskNotificationKind::TaskNeedsInput,
-                    credential_detail(payload).or_else(|| {
-                        payload
-                            .pointer("/request/message")
-                            .and_then(Value::as_str)
-                            .and_then(compact_snippet)
-                    }),
+                    credential
+                        .as_ref()
+                        .map(CredentialNotification::detail)
+                        .or_else(|| {
+                            payload
+                                .pointer("/request/message")
+                                .and_then(Value::as_str)
+                                .and_then(compact_snippet)
+                        }),
                 ),
                 _ => return None,
             };
             Some(SessionTaskNotification {
                 kind,
+                credential,
                 session_id: session_id.to_owned(),
                 title: title.to_owned(),
                 detail,
@@ -438,7 +485,7 @@ mod tests {
             },
             "inputs": [{"id": "i1", "author": {"kind": "user", "userId": "u1"}}]
         });
-        let events = vec![json!({"kind": "elicitation", "payload": {
+        let mut events = vec![json!({"kind": "elicitation", "payload": {
             "state": "pending",
             "request": {
                 "mode": "form",
@@ -459,12 +506,34 @@ mod tests {
                 kind: TaskNotificationKind::TaskNeedsInput,
                 session_id: "12".into(),
                 title: "Deploy".into(),
+                credential: Some(CredentialNotification { program: "ssh".into(), operation: "git push origin main".into(),
+                    prompt_summary: "Enter passphrase for key '/home/dev/.ssh/id_ed25519':".into() }),
                 detail: Some(
-                    "git push origin main: Enter passphrase for key '/home/dev/.ssh/id_ed25519':"
+                    "ssh · git push origin main · Enter passphrase for key '/home/dev/.ssh/id_ed25519':"
                         .into()
                 ),
                 user_ids: vec!["u1".into()],
             }]
+        );
+        events[0]["payload"]["request"]["_meta"]["deskfleet"]["credentialRequest"]["operation"] =
+            json!("git fetch origin");
+        events[0]["payload"]["request"]["message"] = json!("x".repeat(200));
+        events[0]["payload"]["response"] = json!({"content": {"secret": "never publish this"}});
+        let changed = extract_session_notifications("12", &snap, &events, Default::default());
+        assert_eq!(changed[0].session_id, "12");
+        assert_eq!(
+            changed[0].detail,
+            Some(format!("ssh · git fetch origin · {}…", "x".repeat(120)))
+        );
+        events[0]["payload"]["request"]["_meta"]["deskfleet"]["credentialRequest"]["program"] =
+            json!("git");
+        events[0]["payload"]["request"]["_meta"]["deskfleet"]["credentialRequest"]["operation"] =
+            json!(format!("git ls-remote {}", "x".repeat(100)));
+        let repeated_program =
+            extract_session_notifications("12", &snap, &events, Default::default());
+        assert_eq!(
+            repeated_program[0].detail,
+            Some(format!("git ls-remote … · {}…", "x".repeat(120)))
         );
     }
 
@@ -581,6 +650,7 @@ mod tests {
                     kind: TaskNotificationKind::TaskCompleted,
                     session_id: "12".into(),
                     title: "Fix push".into(),
+                    credential: None,
                     detail: Some("All tests passed.".into()),
                     user_ids: vec!["u1".into(), "u2".into()],
                 },
@@ -588,6 +658,7 @@ mod tests {
                     kind: TaskNotificationKind::TaskNeedsInput,
                     session_id: "12".into(),
                     title: "Fix push".into(),
+                    credential: None,
                     detail: Some("cargo test".into()),
                     user_ids: vec!["u1".into(), "u2".into()],
                 },
@@ -595,6 +666,7 @@ mod tests {
                     kind: TaskNotificationKind::TaskNeedsInput,
                     session_id: "12".into(),
                     title: "Fix push".into(),
+                    credential: None,
                     detail: Some("Which channel?".into()),
                     user_ids: vec!["u1".into(), "u2".into()],
                 },

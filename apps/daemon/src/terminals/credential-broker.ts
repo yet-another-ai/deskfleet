@@ -2,9 +2,10 @@ import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto"
 import { chmod, mkdtemp, rm } from "node:fs/promises"
 import { createServer, type Server } from "node:net"
 import type { Duplex as Socket } from "node:stream"
+import { credentialProgramName } from "./credential-operation.ts"
 import { listenCredentialPipe } from "./credential-pipe.ts"
 import { tmpdir } from "node:os"
-import { basename, join } from "node:path"
+import { join } from "node:path"
 import type { AgentElicitation, AgentEventDraft, AgentSnapshot } from "@deskfleet/protocol/agent"
 import { buildCredentialRequest, classifyCredentialPrompt, type CredentialRequestMeta } from "@deskfleet/protocol/agent-credential"
 import { ASKPASS_MAX_BYTES, type AskpassRefusal } from "./askpass.ts"
@@ -63,12 +64,6 @@ interface Pending {
 interface Attachment {
   token: string
   program: string
-}
-
-/** A display name for the program that prompted, from the spawned command. */
-export function credentialProgramName(command: string | undefined): string {
-  const name = basename(command ?? "").replace(/\.(?:exe|cmd|bat)$/iu, "")
-  return name || "unknown"
 }
 
 /** Credential prompts from a program are durable questions, never auto-answered. */

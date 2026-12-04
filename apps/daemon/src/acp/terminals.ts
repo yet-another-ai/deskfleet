@@ -7,6 +7,7 @@ import { commandEnvironment } from "./command-path.ts"
 import { MAX_TERMINAL_HISTORY_READ_BYTES } from "../terminals/history.ts"
 import type { TerminalSummary } from "@deskfleet/protocol/terminal"
 import type { TerminalSessions } from "../terminals/terminals.ts"
+import { credentialOperation } from "../terminals/credential-operation.ts"
 import { truncateGeneratedTitle } from "@deskfleet/protocol/titles"
 
 export interface AgentTerminalContext {
@@ -101,7 +102,7 @@ export class AcpTerminals {
       throw acp.RequestError.invalidParams({ details: "Terminal output byte limit must be a nonnegative integer" })
     }
     const terminalId = randomUUID()
-    const operation = truncateGeneratedTitle([params.command, ...params.args ?? []].join(" "))
+    const title = truncateGeneratedTitle([params.command, ...params.args ?? []].join(" "))
     // Route interactive credential prompts to a durable question before the
     // program starts, so a prompt becomes a notification instead of a stall.
     const supplied = Object.fromEntries((params.env ?? []).map(({ name, value }) => [name, value]))
@@ -110,7 +111,9 @@ export class AcpTerminals {
     let askpass: Record<string, string> = {}
     if (credentials) {
       try {
-        askpass = await credentials.attach(terminalId, { operation, program: params.command, inherited, supplied })
+        askpass = await credentials.attach(terminalId, {
+          operation: credentialOperation(params.command, params.args ?? []), program: params.command, inherited, supplied,
+        })
       } catch (error) {
         // A broker failure must not stop the agent's command from running.
         console.error("Could not install the credential broker for this terminal", error)
@@ -129,7 +132,7 @@ export class AcpTerminals {
       }
     }
     const ready = this.#context.sessions.run({
-      terminalId, title: operation,
+      terminalId, title,
       command: params.command, args: params.args,
       env: commandEnvironment(
         { ...overrides, ...askpass },

@@ -197,7 +197,7 @@ test("a program's credential prompt becomes a pending question and the answer re
  * any link in that chain -- the context on the terminal handler, the sink on
  * the elicitations, or the adapter itself -- fails this test.
  */
-test("the wired stack carries an answer from respond() to the helper without touching the PTY", async () => {
+test("the wired stack journals a readable Windows operation and delivers the answer without touching the PTY", async () => {
   const directory = await mkdtemp(join(tmpdir(), "df-askpass-wired-"))
   const journal = new FakeJournal()
   const clients = new FakeClients()
@@ -233,12 +233,16 @@ test("the wired stack carries an answer from respond() to the helper without tou
       () => {},
     )
 
-    const created = await terminals.create({ sessionId: "provider-1", command: "ssh", args: ["git@example.com"] } as never)
+    const created = await terminals.create({
+      sessionId: "provider-1",
+      command: String.raw`C:\Program Files\Git\a very long installation directory\cmd\git.exe`,
+      args: ["remote", "set-url", "origin", "ssh://example.invalid/" + "x".repeat(100)],
+    })
     assert.ok(created.terminalId, "the terminal was created")
     const env = configs[0]?.env ?? {}
     assert.ok(env.SSH_ASKPASS, "create() must inject the askpass helper into the child environment")
     assert.equal(env.SSH_ASKPASS_REQUIRE, "force")
-    assert.equal(env.DESKFLEET_ASKPASS_PROGRAM, "ssh", "the program identity comes from the spawned command")
+    assert.equal(env.DESKFLEET_ASKPASS_PROGRAM, "git", "the program identity is the executable basename")
     assert.ok(env.DESKFLEET_ASKPASS_TOKEN && env.DESKFLEET_ASKPASS_ENDPOINT)
 
     // The program prompts. Its helper reaches the broker over the real socket.
@@ -246,6 +250,9 @@ test("the wired stack carries an answer from respond() to the helper without tou
     const running = runAskpass(["Enter passphrase for key:"], io, env)
     const row = await pendingRow(journal)
     assert.ok(row, "the helper invocation must raise a durable question")
+    const meta = credentialRequestMeta(row.request)
+    assert.equal(meta?.program, "git")
+    assert.equal(meta.operation, "git remote set-url origin …", "keep the multi-word operation and truncate only between words")
 
     // Answer the way a client does, through the elicitation command path.
     const command = { id: "c1", params: { elicitationId: row.id }, actor: { kind: "user", userId: "u1" } } as unknown as AgentCommand

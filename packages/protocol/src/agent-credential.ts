@@ -56,6 +56,16 @@ export function classifyCredentialPrompt(prompt: string): CredentialRequestKind 
   return "secret"
 }
 
+/** Keep command words intact when an operation is displayed in a notification. */
+export function credentialOperationLabel(raw: string): string {
+  const label = raw.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim()
+  const chars = Array.from(label)
+  if (chars.length <= 80) return label
+  const head = chars.slice(0, 79).join("")
+  const boundary = head.lastIndexOf(" ")
+  return boundary > 0 ? head.slice(0, boundary) + " …" : "…"
+}
+
 /** Prompts can echo arbitrary program output; keep them short and single-line. */
 export function sanitizeCredentialPrompt(raw: string, limit = 200): string {
   const collapsed = raw.replace(/[\p{Cc}\p{Cf}]+/gu, " ").replace(/\s+/gu, " ").trim()

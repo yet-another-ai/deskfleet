@@ -40,8 +40,8 @@ pub use identity::{LOGIN_SESSION_LIFETIME_DAYS, LOGIN_SESSION_LIFETIME_MS, norma
 pub use machines::MachineRegistration;
 pub use peer_negotiations::{PeerCandidateState, PeerOfferState};
 pub use push::{
-    PushChannel, PushNotificationSettings, PushSubscriptionInput, PushSubscriptionTarget,
-    SessionTaskNotification, TaskNotificationKind,
+    CredentialNotification, PushChannel, PushNotificationSettings, PushSubscriptionInput,
+    PushSubscriptionTarget, SessionTaskNotification, TaskNotificationKind,
 };
 pub use realtime::RealtimeRoute;
 pub use super_agent::{

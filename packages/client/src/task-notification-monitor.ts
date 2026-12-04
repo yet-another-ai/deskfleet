@@ -1,5 +1,5 @@
 import type { AgentSessionSummary, CentralApi, CentralEvent } from "./central.ts"
-import { credentialRequestMeta } from "@deskfleet/protocol/agent-credential"
+import { credentialOperationLabel, credentialRequestMeta } from "@deskfleet/protocol/agent-credential"
 
 export interface TaskNotification {
   kind: "taskCompleted" | "taskNeedsInput"
@@ -8,15 +8,22 @@ export interface TaskNotification {
   sessionId: string
   title: string
   detail?: string
+  credential?: { program: string; operation: string; promptSummary: string }
 }
 
-function compactSnippet(raw: string | null | undefined): string | undefined {
+export function taskNotificationBody(notice: TaskNotification): string {
+  const lines = notice.credential ? [notice.detail, notice.title] : [notice.title, notice.detail]
+  return lines.filter(Boolean).join("\n")
+}
+
+function compactSnippet(raw: string | null | undefined, limit = 120): string | undefined {
   const collapsed = raw?.trim().replace(/\s+/gu, " ")
   if (!collapsed) return undefined
-  return collapsed.length > 120 ? `${collapsed.slice(0, 120)}…` : collapsed
+  const chars = Array.from(collapsed)
+  return chars.length > limit ? `${chars.slice(0, limit).join("")}…` : collapsed
 }
 
-type NotificationSource = Pick<CentralApi, "status" | "teams" | "machines" | "sessions" | "onEvent">
+type NotificationSource = Pick<CentralApi, "status" | "teams" | "machines" | "sessions" | "session" | "onEvent">
 interface SeenSession {
   sequence: bigint
   completedTurns: Set<string>
@@ -185,7 +192,33 @@ export class TaskNotificationMonitor {
     // after the watch. A failed, discarded, or slow read must still surface work
     // that happened after observation began.
     const silentBaseline = !machine.initialized && !machine.missedBaseline && Date.now() <= machine.watchStartedAt
-    for (const snapshot of snapshots) this.#observe(machine, snapshot, silentBaseline)
+    for (let snapshot of snapshots) {
+      const previous = machine.sessions.get(snapshot.session.id)
+      // Central catalog rows deliberately omit request payloads. Read one scoped
+      // snapshot only when a new pending row could actually produce a notice.
+      if (!silentBaseline && snapshot.session.archiveState === "active" && snapshot.session.lifecycle === "ready"
+        && (!previous || BigInt(snapshot.session.lastEventSeq) > previous.sequence)
+        && snapshot.elicitations.some(row => row.state === "pending" && !row.request
+          && !previous?.requests.has(`elicitation:${row.id}`)
+          && (previous || Date.parse(row.createdAt) >= machine.watchStartedAt))) {
+        try {
+          const detail = (await this.#source.session(machine.teamId, machine.machineId, snapshot.session.id)).snapshot
+          const questions = new Map(detail.elicitations.map(row => [row.id, row]))
+          // Keep ordinary catalog notifications content-free. Only credential requests
+          // need their program and operation, and a question may already have settled.
+          snapshot = { ...snapshot, elicitations: snapshot.elicitations.map(row => {
+            const question = questions.get(row.id)
+            return question && credentialRequestMeta(question.request)
+              ? { ...row, state: question.state, request: question.request } : row
+          }) }
+        } catch (error) {
+          machine.refreshAll = true
+          throw error
+        }
+        if (!this.#current(epoch)) return
+      }
+      this.#observe(machine, snapshot, silentBaseline)
+    }
     machine.initialized = true
     if (full) machine.refreshAll = false
   }
@@ -200,7 +233,7 @@ export class TaskNotificationMonitor {
     // Only new sessions need a time boundary; observed sessions use durable IDs.
     const eligible = (timestamp: string | undefined) => previous !== undefined
       || (timestamp !== undefined && Date.parse(timestamp) >= machine.watchStartedAt)
-    const notices: Array<{ kind: TaskNotification["kind"]; detail?: string }> = []
+    const notices: Array<Pick<TaskNotification, "kind" | "detail" | "credential">> = []
     for (const turn of snapshot.turns) {
       if (turn.state !== "completed") continue
       if (!seen.completedTurns.has(turn.id) && eligible(turn.endedAt)) notices.push({ kind: "taskCompleted" })
@@ -215,6 +248,13 @@ export class TaskNotificationMonitor {
       // Remember resolved requests too: replay must never make an old question new.
       seen.requests.add(id)
     }
+    // A hydrated catalog baseline can reveal that a newly observed row duplicates
+    // an older one. Seed those request IDs independently of the snapshot row order.
+    for (const row of snapshot.elicitations) {
+      if (!seen.requests.has(`elicitation:${row.id}`)) continue
+      const meta = credentialRequestMeta(row.request)
+      if (meta) seen.requests.add(`credential:${meta.requestId}`)
+    }
     for (const request of snapshot.elicitations) {
       const credential = credentialRequestMeta(request.request)
       // Key on the broker's request ID, which identifies one open question:
@@ -222,13 +262,21 @@ export class TaskNotificationMonitor {
       // notify once, while a retry after a wrong answer carries a new ID and
       // notifies again. Keying on the row ID instead would notify twice for
       // the first case; keying on the operation would stay silent for the second.
-      const id = credential ? `credential:${credential.requestId}` : `elicitation:${request.id}`
-      if (request.state === "pending" && !seen.requests.has(id) && eligible(request.createdAt)) {
-        const detail = compactSnippet(credential
-          ? `${credential.operation || credential.program}: ${request.request?.message ?? ""}`
-          : request.request?.message)
-        notices.push({ kind: "taskNeedsInput", ...(detail ? { detail } : {}) })
+      const rowId = `elicitation:${request.id}`
+      const id = credential ? `credential:${credential.requestId}` : rowId
+      if (request.state === "pending" && !seen.requests.has(rowId) && !seen.requests.has(id) && eligible(request.createdAt)) {
+        const prompt = compactSnippet(request.request?.message)
+        if (credential) {
+          const program = compactSnippet(credential.program, 40) ?? ""
+          const operation = credentialOperationLabel(credential.operation)
+          const includesProgram = operation === program || operation.startsWith(program + " ")
+          const detail = [includesProgram ? undefined : program, operation, prompt].filter(Boolean).join(" · ")
+          notices.push({
+            kind: "taskNeedsInput", credential: { program, operation, promptSummary: prompt ?? "" }, detail,
+          })
+        } else notices.push({ kind: "taskNeedsInput", ...(prompt ? { detail: prompt } : {}) })
       }
+      seen.requests.add(rowId)
       seen.requests.add(id)
     }
     seen.sequence = sequence
@@ -238,12 +286,11 @@ export class TaskNotificationMonitor {
     if (this.#userId && viewers.length > 0 && !viewers.includes(this.#userId) && session.yoloActor?.userId !== this.#userId) return
     for (const notice of notices) {
       this.#notify({
-        kind: notice.kind,
+        ...notice,
         teamId: machine.teamId,
         machineId: machine.machineId,
         sessionId: session.id,
         title: session.title,
-        ...(notice.detail ? { detail: notice.detail } : {}),
       })
     }
   }

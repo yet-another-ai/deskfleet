@@ -18,6 +18,7 @@ import { HistorySync } from "../central/history-sync.ts"
 import { canonicalJson } from "./params.ts"
 import { AgentProviders } from "../providers/providers.ts"
 import { DaemonCatalog } from "../machine/catalog.ts"
+import { AgentChannel } from "./channel.ts"
 import { AgentSessions } from "./sessions.ts"
 import { CentralSync } from "../central/sync.ts"
 import type { AgentConfiguration, AgentConfigurationSelection } from "@deskfleet/protocol/agent-configuration"
@@ -1191,6 +1192,32 @@ test("questions persist before response and concurrent viewers share the first v
   assert.equal(events.length, 2)
   assert.equal((events[0]!.payload as AgentElicitation).state, "pending")
   assert.equal((events[1]!.payload as AgentElicitation).state, "resolved")
+})
+
+test("a signed-in desktop on the roster without a session subscription gets exit 2 and creates no question", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "df-credential-roster-"))
+  const sessions = new TerminalSessions({ directory })
+  await sessions.init()
+  t.after(async () => { await sessions.close(); await rm(directory, { recursive: true, force: true }) })
+  const f = await setup(t, {}, false, sessions)
+  let wire = ""
+  const channel = new AgentChannel(f.service, f.actor, async chunk => { wire += Buffer.from(chunk).toString("utf8") }, error => { throw error })
+  t.after(() => channel.close())
+  channel.receive(Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {} } }) + "\n"))
+  await until(f.read, () => wire.includes('"id":1'))
+  assert.deepEqual(f.service.presence(), [])
+  await f.submit("hold").result
+  await until(f.read, () => f.provider.prompts.length === 1)
+  const controller = new AcpTerminals(f.provider.client.terminals!, () => {})
+  const script = `const {spawnSync} = require("node:child_process")
+    process.exit(spawnSync(process.env.GIT_ASKPASS, ["Credential?"], {stdio:"inherit"}).status ?? 99)`
+  const sessionId = "provider-conversation"
+  const terminal = { ...await controller.create({ sessionId, command: process.execPath, args: ["-e", script] }), sessionId }
+  assert.equal((await controller.waitForExit(terminal, AbortSignal.timeout(10000))).exitCode, 2)
+  assert.match((await controller.output(terminal)).output, /nobody is attached to answer/u)
+  assert.deepEqual((await f.read()).elicitations, [])
+  assert.ok(!(await f.service.journal.history(f.sessionId, "0", 200)).some(event => event.kind === "elicitation"))
+  await controller.close()
 })
 
 test("runtime credential wiring delivers to a real ACP child and redacts the history upload", async t => {
