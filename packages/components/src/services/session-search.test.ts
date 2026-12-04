@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest"
 import { agentInput } from "../test/agent.ts"
 import type { TranscriptEntry } from "./agent-conversation.ts"
-import { isWholeWordMatch, searchTranscript } from "./session-search.ts"
+import { computeSessionSearchMarkers, isWholeWordMatch, searchTranscript, SESSION_SEARCH_MARKER_BUCKETS } from "./session-search.ts"
 
 const defaults = { caseSensitive: false, wholeWord: false, regex: false }
 
@@ -57,5 +57,50 @@ describe("searchTranscript", () => {
     expect(searchTranscript(entries, "[", { ...defaults, regex: true })).toEqual({ matches: [], invalidRegex: true, capped: false })
     expect(searchTranscript(entries, "^", { ...defaults, regex: true })).toEqual({ matches: [], invalidRegex: false, capped: false })
     expect([isWholeWordMatch("中 foo bar", 2, 5), isWholeWordMatch("food", 0, 3), isWholeWordMatch("use C++ now", 4, 7), isWholeWordMatch("foo-bar", 0, 3), isWholeWordMatch("foo_bar", 0, 3)]).toEqual([true, false, true, true, false])
+  })
+})
+
+describe("computeSessionSearchMarkers", () => {
+  test("estimates vertical positions from default and cached row heights and preserves active match", () => {
+    const entries = sampleTranscript()
+    const matches = [
+      { index: 0, rowId: "input-1", entryId: "input-1", occurrenceInEntry: 0, text: "foo" },
+      { index: 1, rowId: "response-1", entryId: "thought-1", occurrenceInEntry: 0, text: "foo" },
+      { index: 2, rowId: "response-1", entryId: "answer-1", occurrenceInEntry: 0, text: "foo" },
+    ]
+    expect(computeSessionSearchMarkers([], matches, 0)).toEqual([])
+    expect(computeSessionSearchMarkers(entries, [], 0)).toEqual([])
+
+    // Default estimates: input = 80, response = 384 (total 464); centers at 40 (8.62%) and 272 (58.62%).
+    expect(computeSessionSearchMarkers(entries, matches, 2)).toEqual([
+      { position: 8.62, active: false, matchIndex: 0 },
+      { position: 58.62, active: true, matchIndex: 2 },
+    ])
+
+    // Cached row heights override defaults; non-positive values fall back to estimates.
+    const heights = new Map([["input-1", 200], ["response-1", 600]])
+    expect(computeSessionSearchMarkers(entries, matches, 0, heights)).toEqual([
+      { position: 12.5, active: true, matchIndex: 0 },
+      { position: 62.5, active: false, matchIndex: 1 },
+    ])
+    expect(computeSessionSearchMarkers(entries, matches, 1, new Map([["input-1", 0], ["response-1", -10]]))).toEqual([
+      { position: 8.62, active: false, matchIndex: 0 },
+      { position: 58.62, active: true, matchIndex: 1 },
+    ])
+  })
+
+  test("buckets dense matches to cap rendered markers while keeping the active match", () => {
+    const entries: TranscriptEntry[] = Array.from({ length: 400 }, (_, i) => ({
+      id: `input-${i}`,
+      kind: "input",
+      input: agentInput({ id: String(i), content: [{ type: "text", text: `needle ${i}` }] }),
+    }))
+    const { matches } = searchTranscript(entries, "needle", defaults)
+    expect(matches).toHaveLength(400)
+
+    const markers = computeSessionSearchMarkers(entries, matches, 253)
+    expect(markers.length).toBeLessThanOrEqual(SESSION_SEARCH_MARKER_BUCKETS)
+    expect(markers.filter(m => m.active)).toHaveLength(1)
+    expect(markers.find(m => m.active)?.matchIndex).toBe(253)
   })
 })

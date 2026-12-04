@@ -202,6 +202,7 @@ const search = useSessionSearch({
   disabled: () => !!focusedPreview.value, onBeforeNavigate: () => { followBottom.value = false },
   expandDisclosure: key => { reading.session(props.readingId).disclosures[key] = true },
   focusSearchInput: () => { void searchBar.value?.focusInput() },
+  rowHeights: () => reading.session(props.readingId).rowHeights,
 })
 
 defineExpose({
@@ -238,6 +239,23 @@ defineExpose({
           <slot :focused-entry="focusedEntry" />
         </div>
       </UiScrollArea>
+      <div
+        v-if="search.markers.value.length"
+        data-session-search-markers
+        aria-hidden="true"
+        class="pointer-events-none absolute right-0.5 top-1.5 z-10 w-2"
+        :style="{ bottom: showComposer ? `${overlayHeight + 6}px` : '0.375rem' }"
+      >
+        <span
+          v-for="(marker, index) in search.markers.value"
+          :key="index"
+          data-session-search-marker
+          :data-active="marker.active ? 'true' : undefined"
+          class="absolute -translate-y-1/2 rounded-full"
+          :class="marker.active ? 'inset-x-0 z-10 h-[3px] bg-[var(--ui-search-active-bg)]' : 'inset-x-0.5 h-[2px] bg-[var(--ui-search-match-bg)]'"
+          :style="{ top: `${marker.position}%` }"
+        />
+      </div>
       <ReadingSpotlight />
       <UiSearchBar
         ref="searchBar" data-session-search-bar class="absolute right-4 top-3 z-20" style="max-width: calc(100% - 2rem)"
