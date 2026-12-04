@@ -248,7 +248,7 @@
   {
     "name": "deskfleet_remote_machines",
     "operation": "machines",
-    "description": "List other online machines in this Session's Team that permit remote Agent access. Returns their IDs and current read/operate/session/workspace permissions.",
+    "description": "List other online machines in this Session's Team that permit remote Agent access, along with unavailableMachines (offline, access_denied, or discovery_timeout). Returns each available machine's ID, permissions, and live runtime status (OS/CPU/memory/battery, active turns, pending requests, active terminals, and busy directory Workspaces).",
     "inputSchema": {
       "type": "object",
       "properties": {},
@@ -259,7 +259,7 @@
   {
     "name": "deskfleet_remote_machine",
     "operation": "machine",
-    "description": "Read a remote machine's Workspaces, directories and public Agent provider information. Use deskfleet_remote_provider_configuration to inspect a provider's available models, reasoning efforts, modes, and configuration options. Requires the target's read, session or workspace permission.",
+    "description": "Read a remote machine's Workspaces, directories, public Agent provider information, live system status, active terminals, and workload summary. Use deskfleet_remote_provider_configuration to inspect a provider's available models, reasoning efforts, modes, and configuration options. Requires the target's read, session or workspace permission.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -338,7 +338,7 @@
   {
     "name": "deskfleet_remote_sessions",
     "operation": "sessions",
-    "description": "List Agent Sessions on another machine, optionally filtered by Workspace. Requires the target's read permission.",
+    "description": "List Agent Sessions on another machine, optionally filtered by Workspace, including live runtime state (runState, busy, activeTurnId, pending inputs/permissions/elicitations, and worktreePaths). Requires the target's read permission.",
     "inputSchema": {
       "type": "object",
       "properties": {

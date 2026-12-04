@@ -8,6 +8,7 @@ import { validateCatalogParams } from "@deskfleet/protocol/catalog"
 import { validateProviderId } from "@deskfleet/protocol/provider"
 import type { MachineOperations } from "../machine/operations.ts"
 import { dispatchRemoteFiles, dispatchRemoteFileTransfer } from "./files.ts"
+import { collectMachineRuntimeStatus, enrichSessionRecords } from "./telemetry.ts"
 import type { ScheduledTask } from "@deskfleet/protocol/schedule"
 import type { RemoteMcpOperation, RemoteMcpRequest } from "@deskfleet/protocol/generated/central-control"
 
@@ -264,6 +265,9 @@ export async function dispatchMcp(
   }
   if (method === "catalogList") {
     const catalog = await operations.catalog.native.snapshot()
+    const runtimeStatus = machineOrSuperScope
+      ? await collectMachineRuntimeStatus(operations, { includeTerminals: true })
+      : undefined
     return {
       ...catalog,
       sessionId: scope.sessionId,
@@ -273,6 +277,7 @@ export async function dispatchMcp(
         : catalog.workspaces.filter(workspace => workspace.id === scope.workspaceId),
       // Machine-scoped worktrees live here; never leak other Sessions' checkouts.
       sessions: catalog.sessions.filter(worktree => worktree.sessionId === scope.sessionId),
+      ...(runtimeStatus ? { runtimeStatus } : {}),
     }
   }
   if (method === "workspaceCreate") {
@@ -280,7 +285,8 @@ export async function dispatchMcp(
     return createMcpWorkspace(operations.catalog, params)
   }
   if (method === "_deskfleet/session/list") {
-    return (await operations.agents.journal.list()).filter(session => sameDelegation(session, scope, crossWorkspace))
+    const visible = (await operations.agents.journal.list()).filter(session => sameDelegation(session, scope, crossWorkspace))
+    return enrichSessionRecords(operations, visible, { includeWorktreePaths: crossWorkspace })
   }
   if (method === "_deskfleet/session/subscribe" || method === "_deskfleet/session/history" || method === "_deskfleet/input/submit") {
     if (typeof params.sessionId !== "string") throw new Error("A Session ID is required")

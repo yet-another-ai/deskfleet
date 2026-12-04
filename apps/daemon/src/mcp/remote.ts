@@ -8,6 +8,7 @@ import { FilesService } from "../files/service.ts"
 import type { MachineOperations } from "../machine/operations.ts"
 import { createMcpSession, createMcpWorkspace, queryMcpProviderConfiguration, sendMcpSession } from "./dispatch.ts"
 import { readRemoteAgentSettings } from "../machine/host-settings.ts"
+import { collectMachineRuntimeStatus, enrichSessionRecords } from "./telemetry.ts"
 
 const nonEmpty = z.string().refine(v => v.trim().length > 0)
 const record = z.record(z.string(), z.unknown())
@@ -60,7 +61,13 @@ export class RemoteMcp {
       }
       return { allowRead: allowSuperAgent, allowOperate: allowSuperAgent, allowSessions: allowSuperAgent, allowWorkspaces: allowSuperAgent }
     }
-    if (method === "remoteMcpDiscover") return readAccess()
+    if (method === "remoteMcpDiscover") {
+      const discovered = await readAccess()
+      const hasAnyAccess = discovered.allowRead || discovered.allowOperate || discovered.allowSessions || discovered.allowWorkspaces
+      if (!hasAnyAccess) return discovered
+      const status = await collectMachineRuntimeStatus(this.#operations, { includeTerminals: false })
+      return status ? { ...discovered, status } : discovered
+    }
     if (stopping || exchange) {
       const sameMachine = "machineId" in source && source.machineId === target.machineId
       if (!sameMachine && !(await readAccess()).allowSessions) throw new Error("Session collaboration access was withdrawn")
@@ -96,14 +103,24 @@ export class RemoteMcp {
     }
     const access = isFileCleanup ? undefined : await authorize()
     switch (operation) {
-      case "machine":
+      case "machine": {
         z.strictObject({}).parse(params)
-        return { catalog: await this.#operations.catalog.native.snapshot(), providers: this.#operations.providers.metadata(), access }
+        const runtimeStatus = (access?.allowRead || access?.allowSessions)
+          ? await collectMachineRuntimeStatus(this.#operations, { includeTerminals: true })
+          : undefined
+        return {
+          catalog: await this.#operations.catalog.native.snapshot(),
+          providers: this.#operations.providers.metadata(),
+          access,
+          ...(runtimeStatus ? { runtimeStatus } : {}),
+        }
+      }
       case "providerConfiguration":
         return queryMcpProviderConfiguration(this.#operations.agents, params, actor)
       case "sessions": {
         const { workspaceId } = z.strictObject({ workspaceId: nonEmpty.optional() }).parse(params)
-        return (await this.#operations.agents.journal.list()).filter(session => workspaceId === undefined || session.workspaceId === workspaceId)
+        const list = (await this.#operations.agents.journal.list()).filter(session => workspaceId === undefined || session.workspaceId === workspaceId)
+        return enrichSessionRecords(this.#operations, list, { includeWorktreePaths: true })
       }
       case "session":
         return this.#operations.agents.handle("_deskfleet/session/subscribe", z.strictObject({ sessionId: nonEmpty }).parse(params), actor)
