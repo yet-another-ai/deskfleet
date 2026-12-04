@@ -86,6 +86,8 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
   #csrf: string | undefined
   #sessionExpiresAt: number | undefined
   #sessionGeneration = 0
+  #siteAdmin = false
+  #accountWrite: Promise<unknown> = Promise.resolve()
   #renewing: Promise<void> | undefined
   #renewRetryAt = 0
   #backgrounded = false
@@ -159,28 +161,31 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
     }
   }
   async status(): Promise<AccountState> {
-    let siteAdmin = false
+    const generation = this.#sessionGeneration
     if (this.#account.token || this.#options.cookieAuth) {
       try {
-        const result = await this.request<{ user: AccountUser; siteAdmin: boolean; expiresAt?: string }>("GET", "/api/me")
-        if (this.#account.user && this.#account.user.id !== result.user.id) {
-          this.#resetSessionRenewal()
-          this.#disconnect()
+        const result = await this.request<{ user: AccountUser; siteAdmin: boolean; expiresAt?: string; csrfToken?: string }>("GET", "/api/me")
+        await this.#accountWrite
+        if (generation === this.#sessionGeneration && !this.#disposed) {
+          const previousUser = this.#account.user?.id
+          if (previousUser !== result.user.id) {
+            this.#resetSessionRenewal()
+            this.#disconnect()
+            this.#csrf = result.csrfToken
+          }
+          this.#account.user = result.user
+          this.#siteAdmin = result.siteAdmin === true
+          this.#setSessionExpiry(result.expiresAt)
+          this.#connect()
+          this.#maybeRenewSession()
+          if (previousUser !== undefined && previousUser !== result.user.id) this.#emit({ type: "accountChanged" })
         }
-        this.#account.user = result.user
-        siteAdmin = result.siteAdmin === true
-        this.#setSessionExpiry(result.expiresAt)
-        this.#connect()
-        this.#maybeRenewSession()
       } catch (error) {
         if (!(error instanceof HttpError) || error.status !== 401) throw error
-        const wasSignedIn = !!(this.#account.user || this.#account.token)
-        this.#disconnect()
-        await this.#save({ serverUrl: this.#account.serverUrl })
-        if (wasSignedIn) this.#emit({ type: "accountChanged" })
+        await this.#clearAccount(generation)
       }
     }
-    return { serverUrl: this.#account.serverUrl, user: this.#account.user, siteAdmin }
+    return { serverUrl: this.#account.serverUrl, user: this.#account.user, siteAdmin: this.#siteAdmin }
   }
   async login(): Promise<void> { await this.#options.authorize(this) }
   async authorizationUrl(returnTo: string): Promise<{ authorizationUrl: string; loginVerifier: string }> {
@@ -188,27 +193,46 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
     return result
   }
   async exchange(code: string, loginVerifier: string): Promise<void> {
+    const generation = this.#sessionGeneration
     const result = await this.request<{ token: string; user: AccountUser; expiresAt?: string }>("POST", "/api/auth/exchange", { code, loginVerifier })
-    await this.#save({ ...this.#account, token: result.token, user: result.user })
+    if (!await this.#save({ ...this.#account, token: result.token, user: result.user }, generation)) return
     this.#setSessionExpiry(result.expiresAt)
     this.#connect(); this.#emit({ type: "accountChanged" })
   }
   async logout(): Promise<void> {
+    const generation = this.#sessionGeneration
     if (this.#options.cookieAuth) {
       // Only the server can remove an HttpOnly cookie; a failed logout stays visible.
       await this.request("POST", "/api/auth/logout")
-      this.#disconnect(); await this.#save({ serverUrl: this.#account.serverUrl }); this.#emit({ type: "accountChanged" })
+      await this.#clearAccount(generation)
     } else {
       try { if (this.#account.token) await this.request("POST", "/api/auth/logout") }
-      finally { this.#disconnect(); await this.#save({ serverUrl: this.#account.serverUrl }); this.#emit({ type: "accountChanged" }) }
+      finally { await this.#clearAccount(generation) }
     }
   }
-  async #save(account: SavedAccount): Promise<void> {
-    await this.#options.persist(account)
-    const changed = this.#account.token !== account.token || this.#account.user?.id !== account.user?.id
-    if (changed) this.#resetSessionRenewal()
-    if ((this.#account.token || this.#account.user) && changed) this.#disconnect()
-    this.#account = account
+  async #clearAccount(generation: number): Promise<void> {
+    const wasSignedIn = !!(this.#account.token || this.#account.user)
+    if (await this.#save({ serverUrl: this.#account.serverUrl }, generation) && wasSignedIn) {
+      this.#emit({ type: "accountChanged" })
+    }
+  }
+  #save(account: SavedAccount, generation: number): Promise<boolean> {
+    // Desktop persistence can await the OS keyring. Order writes and check the
+    // owner inside that queue so an expired request cannot erase a newer login.
+    const write = this.#accountWrite.then(async () => {
+      if (this.#disposed || generation !== this.#sessionGeneration) return false
+      await this.#options.persist(account)
+      const changed = this.#account.token !== account.token || this.#account.user?.id !== account.user?.id
+      if (changed || !account.user) {
+        this.#resetSessionRenewal()
+        this.#siteAdmin = false
+        if (this.#account.token || this.#account.user) this.#disconnect()
+      }
+      this.#account = account
+      return true
+    })
+    this.#accountWrite = write.catch(() => {})
+    return write
   }
   #isSignedIn(): boolean {
     return !!(this.#account.token || (this.#options.cookieAuth && this.#account.user))
@@ -219,6 +243,7 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
   }
   #resetSessionRenewal(): void {
     this.#sessionGeneration++
+    this.#csrf = undefined
     this.#sessionExpiresAt = undefined
     this.#renewRetryAt = 0
   }
@@ -243,10 +268,7 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
       }, async error => {
         if (this.#disposed || generation !== this.#sessionGeneration) return
         if (error instanceof HttpError && error.status === 401) {
-          const wasSignedIn = !!(this.#account.user || this.#account.token)
-          this.#disconnect()
-          try { await this.#save({ serverUrl: this.#account.serverUrl }) } catch { /* ignore persistence failure on forced logout */ }
-          if (wasSignedIn) this.#emit({ type: "accountChanged" })
+          await this.#clearAccount(generation).catch(() => {})
           return
         }
         this.#renewRetryAt = Date.now() + SESSION_RENEW_RETRY_MS
@@ -255,16 +277,22 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
     this.#renewing = task
   }
   async request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, options: Pick<ApiRequestOptions, "timeoutMs" | "totalTimeoutMs" | "retryStatusCodes" | "beforeFetch" | "decodeBody"> & { accept?: string } = {}): Promise<T> {
-    if (this.#options.cookieAuth && !["GET", "HEAD"].includes(method) && !this.#csrf) {
+    const generation = this.#sessionGeneration
+    const cookieWrite = this.#options.cookieAuth && !["GET", "HEAD"].includes(method)
+    if (cookieWrite && !this.#csrf) {
       await this.request("GET", "/api/auth/config", undefined, signal)
     }
     const result = await apiRequest<{ csrfToken?: string }>(`${this.#account.serverUrl}${path}`, {
       ...options,
+      beforeFetch: cookieWrite ? () => {
+        if (this.#disposed || generation !== this.#sessionGeneration) throw new DOMException("Account changed before request", "AbortError")
+        options.beforeFetch?.()
+      } : options.beforeFetch,
       method, credentials: this.#options.cookieAuth ? "include" : "omit",
       headers: { Accept: options.accept ?? "application/json", ...(this.#account.token ? { Authorization: `Bearer ${this.#account.token}` } : {}), ...(this.#options.cookieAuth && this.#csrf ? { "X-CSRF-Token": this.#csrf } : {}), ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
       json: body, signal, fetch: this.#options.fetch, transport: this.#options.transport, suspendEpoch: this.#options.suspendEpoch,
     })
-    if (result?.csrfToken) this.#csrf = result.csrfToken
+    if (result?.csrfToken && generation === this.#sessionGeneration) this.#csrf = result.csrfToken
     if (!path.startsWith("/api/auth/") && path !== "/api/me") this.#maybeRenewSession()
     return result as T
   }
@@ -525,7 +553,7 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
     this.#socket = socket
     let authenticated = false
     this.#lastReceived = Date.now()
-    socket.onopen = () => { if (!this.#options.cookieAuth) socket.send(JSON.stringify({ type: "authenticate", token: this.#account.token })) }
+    socket.onopen = () => { if (this.#socket === socket && !this.#options.cookieAuth) socket.send(JSON.stringify({ type: "authenticate", token: this.#account.token })) }
     socket.onmessage = ({ data }) => {
       if (this.#socket !== socket) return
       let event: SocketMessage
@@ -549,7 +577,7 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
       // A signaling outage is not a peer revocation. Existing DataChannels keep running.
       this.#recover()
       if (event.code === 4401) {
-        void this.#save({ serverUrl: this.#account.serverUrl }).then(() => this.#emit({ type: "accountChanged" }))
+        void this.#clearAccount(this.#sessionGeneration)
       } else this.#schedule()
     }
     this.#heartbeat = setInterval(() => {

@@ -25,19 +25,24 @@ export class FilesService implements FileEndpoint {
     this.#uploads = new FileUploads(sessionAttachmentDirectory, draftAttachmentDirectory)
   }
 
-  call<M extends FileMethod>(method: M, params: FileMethods[M]["params"], data?: Uint8Array): Promise<FileReply<FileMethods[M]["result"]>> {
+  ownsCleanup(method: unknown, params: Record<string, unknown> | undefined, owner: string): boolean {
+    return (method === "closeRead" && this.#reads.owns(params?.readId, owner))
+      || (method === "abort" && this.#uploads.owns(params?.transferId, owner))
+  }
+
+  call<M extends FileMethod>(method: M, params: FileMethods[M]["params"], data?: Uint8Array, owner?: string): Promise<FileReply<FileMethods[M]["result"]>> {
     if (this.#closed) return Promise.reject(fileError("File connection is closed", "closed"))
     const next = this.#running.then(async () => {
       if (this.#closed) throw fileError("File connection is closed", "closed")
       if (!params || typeof params !== "object" || Array.isArray(params)) throw fileError("Invalid file request", "invalid")
       if (method !== "write" && data?.byteLength) throw fileError("Unexpected file data", "invalid")
-      return this.#call(method, params, data)
+      return this.#call(method, params, data, owner)
     })
     this.#running = next.catch(() => {})
     return next as Promise<FileReply<FileMethods[M]["result"]>>
   }
 
-  async #call(method: FileMethod, params: FileMethods[FileMethod]["params"], data?: Uint8Array): Promise<FileReply<unknown>> {
+  async #call(method: FileMethod, params: FileMethods[FileMethod]["params"], data?: Uint8Array, owner?: string): Promise<FileReply<unknown>> {
     switch (method) {
       case "list": {
         const request = params as FileMethods["list"]["params"]
@@ -67,19 +72,19 @@ export class FilesService implements FileEndpoint {
         const request = params as FileMethods["resolve"]["params"]
         return { value: await fileEntry(await sessionResourcePath(request.sessionId, request.uri, this.#sessionDirectory, request.basePath)) }
       }
-      case "openRead": return { value: await this.#reads.open(params as FileMethods["openRead"]["params"]) }
-      case "read": return this.#reads.read(params as FileMethods["read"]["params"])
-      case "closeRead": return { value: await this.#reads.release(params as FileMethods["closeRead"]["params"]) }
-      case "begin": return { value: await this.#uploads.begin(params as FileMethods["begin"]["params"]) }
-      case "mkdir": return { value: await this.#uploads.mkdir(params as FileMethods["mkdir"]["params"]) }
-      case "write": return { value: await this.#uploads.write(params as FileMethods["write"]["params"], data) }
-      case "finish": return { value: await this.#uploads.finish(params as FileMethods["finish"]["params"]) }
+      case "openRead": return { value: await this.#reads.open(params as FileMethods["openRead"]["params"], owner) }
+      case "read": return this.#reads.read(params as FileMethods["read"]["params"], owner)
+      case "closeRead": return { value: await this.#reads.release(params as FileMethods["closeRead"]["params"], owner) }
+      case "begin": return { value: await this.#uploads.begin(params as FileMethods["begin"]["params"], owner) }
+      case "mkdir": return { value: await this.#uploads.mkdir(params as FileMethods["mkdir"]["params"], owner) }
+      case "write": return { value: await this.#uploads.write(params as FileMethods["write"]["params"], data, owner) }
+      case "finish": return { value: await this.#uploads.finish(params as FileMethods["finish"]["params"], owner) }
       case "commit": {
-        const value = await this.#uploads.commit(params as FileMethods["commit"]["params"])
+        const value = await this.#uploads.commit(params as FileMethods["commit"]["params"], owner)
         if (this.#attachmentGrant && !value.skipped) value.attachmentGrant = this.#attachmentGrant(value.path)
         return { value }
       }
-      case "abort": return { value: await this.#uploads.abort(params as FileMethods["abort"]["params"]) }
+      case "abort": return { value: await this.#uploads.abort(params as FileMethods["abort"]["params"], owner) }
       default: throw fileError("Unknown file operation", "invalid")
     }
   }

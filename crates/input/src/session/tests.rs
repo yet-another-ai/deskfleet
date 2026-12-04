@@ -543,6 +543,21 @@ fn exclusive_lease_is_reusable_after_drop() {
 }
 
 #[test]
+fn cleanup_on_a_new_desktop_forgets_the_previous_clipboard() {
+    let fake = Fake::default();
+    let mut controller = Controller::new(fake.clone());
+    let copy = InputEvent::Clipboard {
+        text: "same text".into(),
+    };
+    controller.handle(copy.clone()).unwrap();
+    fake.desktop_changed.set(true);
+    *fake.clipboard.borrow_mut() = None;
+    controller.release_all().unwrap();
+    controller.handle(copy).unwrap();
+    assert_eq!(fake.clipboard.borrow().as_deref(), Some("same text"));
+}
+
+#[test]
 fn clipboard_deduplicates_echoes_and_ignores_unsupported_backends_without_releasing_keys() {
     let fake = Fake::default();
     let mut controller = Controller::new(fake.clone());

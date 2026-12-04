@@ -107,11 +107,11 @@ class Provider implements AgentProvider {
   finish(stopReason: acp.PromptResponse["stopReason"] = "end_turn", usage?: acp.Usage | null): void {
     const active = this.active; this.active = undefined; active?.resolve({ stopReason, usage })
   }
-  askPermission(): Promise<acp.RequestPermissionResponse> {
-    return this.client.requestPermission!({
+  askPermission(signal = new AbortController().signal, client = this.client): Promise<acp.RequestPermissionResponse> {
+    return client.requestPermission!({
       sessionId: "provider-conversation", toolCall: { toolCallId: "tool-1", title: "Write file" },
       options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "reject", name: "Reject", kind: "reject_once" }],
-    }, new AbortController().signal)
+    }, signal)
   }
   askQuestion(request = questionRequest, signal = new AbortController().signal): Promise<acp.CreateElicitationResponse> {
     return this.client.requestElicitation!(request, signal)
@@ -2177,4 +2177,36 @@ test("same-machine stop cancels only the named active delegation and fences its 
     { sessionId: f.sessionId, exchangeId: "late-answer", text: "revision", returning: true, continueInputId: direct.inputId }, actor)
   assert.deepEqual(reply, { retained: true })
   assert.equal((await f.read()).inputs.length, 1)
+})
+
+for (const departure of ["leave", "disconnect"] as const) {
+  test(`a pending attendance lookup cannot republish a viewer after ${departure}`, async t => {
+    const f = await setup(t)
+    const session = await f.service.journal.session(f.sessionId)
+    let finish!: (record: typeof session) => void
+    const lookup = new Promise<typeof session>(resolve => { finish = resolve })
+    t.mock.method(f.service.journal, "session", () => lookup)
+    const pending = f.service.attend(f.sessionId, "browser", f.bob)
+    if (departure === "leave") f.service.leave(f.sessionId, "browser")
+    else f.service.leaveAll("browser")
+    finish(session)
+    await pending
+    assert.deepEqual(f.service.presence(), [])
+    assert.equal((await f.read()).session.viewers, undefined)
+  })
+}
+
+test("cancelled and replaced provider callbacks cannot select a Session permission", async t => {
+  const f = await setup(t)
+  await f.service.handle("_deskfleet/session/yolo", { sessionId: f.sessionId, operationId: randomUUID(), enabled: true }, f.actor)
+  const previous = f.provider.client
+  const cancelled = new AbortController()
+  cancelled.abort()
+  assert.equal((await f.provider.askPermission(cancelled.signal)).outcome.outcome, "cancelled")
+  await f.service.handle("_deskfleet/session/stop", { sessionId: f.sessionId, operationId: randomUUID() }, f.actor)
+  await f.service.handle("_deskfleet/session/resume", { sessionId: f.sessionId, operationId: randomUUID() }, f.actor)
+  assert.notEqual(previous, f.provider.client)
+  assert.equal((await f.provider.askPermission(new AbortController().signal, previous)).outcome.outcome, "cancelled")
+  assert.equal((await f.read()).permissions.length, 0)
+  assert.equal((await f.provider.askPermission()).outcome.outcome, "selected")
 })

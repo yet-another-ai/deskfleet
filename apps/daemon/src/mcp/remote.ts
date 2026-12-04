@@ -23,8 +23,6 @@ export class RemoteMcp {
   readonly #closing = new AbortController()
   readonly #invoke: typeof invokeMcp
   readonly #files = new FilesService()
-  readonly #reads = new Set<string>()
-  readonly #transfers = new Set<string>()
 
   constructor(directory: string, operations: MachineOperations, invoke: typeof invokeMcp = invokeMcp) {
     this.#directory = directory; this.#operations = operations; this.#invoke = invoke
@@ -73,8 +71,11 @@ export class RemoteMcp {
     const operation = envelope.operation as RemoteMcpOperation
     const params = record.parse(envelope.arguments)
     const rawFileParams = record.safeParse(params.params).data
-    const isFileCleanup = (operation === "filesRead" && params.method === "closeRead" && typeof rawFileParams?.readId === "string" && this.#reads.has(rawFileParams.readId))
-      || (operation === "filesWrite" && params.method === "abort" && typeof rawFileParams?.transferId === "string" && this.#transfers.has(rawFileParams.transferId))
+    // The backend authenticates the source registration and stamps the delegated actor.
+    const fileOwner = JSON.stringify([source.teamId, actor.sourceMachine?.originId, actor.sourceMachine?.id,
+      source.kind, source.sessionId, actor.userId, actor.deviceId])
+    const isFileCleanup = ((operation === "filesRead" && params.method === "closeRead")
+      || (operation === "filesWrite" && params.method === "abort")) && this.#files.ownsCleanup(params.method, rawFileParams, fileOwner)
     const authorize = async () => {
       this.#closing.signal.throwIfAborted()
       const current = await readAccess()
@@ -148,9 +149,7 @@ export class RemoteMcp {
           method: z.enum(["list", "stat", "openRead", "read", "closeRead"]),
           params: record.default({}),
         }).parse(params)
-        const reply = await this.#files.call(fileMethod, fileParams as never)
-        if (fileMethod === "openRead") this.#reads.add((reply.value as { readId: string }).readId)
-        if (fileMethod === "closeRead" && typeof fileParams.readId === "string") this.#reads.delete(fileParams.readId)
+        const reply = await this.#files.call(fileMethod, fileParams as never, undefined, fileOwner)
         return reply.data ? { value: reply.value, data: Buffer.from(reply.data).toString("base64") } : { value: reply.value }
       }
       case "filesWrite": {
@@ -160,9 +159,7 @@ export class RemoteMcp {
           data: z.string().optional(),
         }).parse(params)
         if (fileMethod === "begin" && "sessionId" in fileParams) throw new Error("Session attachment uploads are not supported over remote MCP")
-        const reply = await this.#files.call(fileMethod, fileParams as never, data !== undefined ? Buffer.from(data, "base64") : undefined)
-        if (fileMethod === "begin" && (reply.value as { transferId: string }).transferId) this.#transfers.add((reply.value as { transferId: string }).transferId)
-        if ((fileMethod === "commit" || fileMethod === "abort") && typeof fileParams.transferId === "string") this.#transfers.delete(fileParams.transferId)
+        const reply = await this.#files.call(fileMethod, fileParams as never, data !== undefined ? Buffer.from(data, "base64") : undefined, fileOwner)
         return { value: reply.value }
       }
       default: throw new Error("Unsupported remote MCP operation")

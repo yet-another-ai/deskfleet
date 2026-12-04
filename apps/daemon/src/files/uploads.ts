@@ -6,6 +6,7 @@ import { directoryPath, exists, fileError, text, uploadPath, whole } from "./pat
 
 interface UploadFile { handle?: FileHandle; bytes: number; finished: boolean }
 interface Upload {
+  owner?: string
   directory: string; name: string; kind: FileKind; conflict: FileConflict
   staging: string; root: string; files: Map<string, UploadFile>; directories: Set<string>
 }
@@ -64,7 +65,11 @@ export class FileUploads {
     return directoryPath(dir)
   }
 
-  async begin(params: FileMethods["begin"]["params"]): Promise<FileMethods["begin"]["result"]> {
+  owns(id: unknown, owner: string): boolean {
+    return typeof id === "string" && this.#uploads.get(id)?.owner === owner
+  }
+
+  async begin(params: FileMethods["begin"]["params"], owner?: string): Promise<FileMethods["begin"]["result"]> {
     const targets = [params.directory, params.sessionId, params.draftId].filter(value => value !== undefined)
     if (targets.length !== 1) throw fileError("Specify exactly one destination directory or attachment target", "invalid")
     const directory = params.sessionId !== undefined
@@ -87,13 +92,13 @@ export class FileUploads {
     try { if (params.kind === "directory") await mkdir(root) }
     catch (error) { await rm(staging, { recursive: true, force: true }); throw error }
     const transferId = randomUUID()
-    this.#uploads.set(transferId, { directory, name, kind: params.kind, conflict: params.conflict, staging, root, files: new Map(), directories: new Set([""]) })
+    this.#uploads.set(transferId, { owner, directory, name, kind: params.kind, conflict: params.conflict, staging, root, files: new Map(), directories: new Set([""]) })
     return { transferId, skipped: false }
   }
 
-  #get(id: unknown): Upload {
+  #get(id: unknown, owner?: string): Upload {
     const upload = this.#uploads.get(text(id, "transfer ID"))
-    if (!upload) throw fileError("Transfer was not found", "not_found")
+    if (!upload || upload.owner !== owner) throw fileError("Transfer was not found", "not_found")
     return upload
   }
 
@@ -104,8 +109,8 @@ export class FileUploads {
     return { key, path: join(upload.root, ...parts), parent: parts.slice(0, -1).join("/") }
   }
 
-  async mkdir(params: FileMethods["mkdir"]["params"]): Promise<null> {
-    const upload = this.#get(params.transferId)
+  async mkdir(params: FileMethods["mkdir"]["params"], owner?: string): Promise<null> {
+    const upload = this.#get(params.transferId, owner)
     if (upload.kind !== "directory") throw fileError("Transfer is not a directory", "invalid")
     const { key, path, parent } = this.#path(upload, params.path)
     if (upload.directories.has(key)) return null
@@ -128,8 +133,8 @@ export class FileUploads {
     return file
   }
 
-  async write(params: FileMethods["write"]["params"], data?: Uint8Array): Promise<{ bytes: number }> {
-    const upload = this.#get(params.transferId)
+  async write(params: FileMethods["write"]["params"], data?: Uint8Array, owner?: string): Promise<{ bytes: number }> {
+    const upload = this.#get(params.transferId, owner)
     const offset = whole(params.offset, "write offset")
     if (!data || data.byteLength > FILE_CHUNK_BYTES) throw fileError("Invalid file chunk size", "invalid")
     const file = await this.#file(upload, params.path)
@@ -145,9 +150,9 @@ export class FileUploads {
     return { bytes: written }
   }
 
-  async finish(params: FileMethods["finish"]["params"]): Promise<null> {
+  async finish(params: FileMethods["finish"]["params"], owner?: string): Promise<null> {
     const size = whole(params.size, "file size")
-    const file = await this.#file(this.#get(params.transferId), params.path)
+    const file = await this.#file(this.#get(params.transferId, owner), params.path)
     if (file.bytes !== size) throw fileError("File size does not match received data", "invalid")
     await file.handle?.close()
     file.handle = undefined
@@ -155,8 +160,8 @@ export class FileUploads {
     return null
   }
 
-  async commit(params: FileMethods["commit"]["params"]): Promise<FileMethods["commit"]["result"]> {
-    const upload = this.#get(params.transferId)
+  async commit(params: FileMethods["commit"]["params"], owner?: string): Promise<FileMethods["commit"]["result"]> {
+    const upload = this.#get(params.transferId, owner)
     if ((upload.kind === "file" && !upload.files.has("")) || [...upload.files.values()].some(file => !file.finished)) {
       throw fileError("Finish all files before completing the transfer", "invalid")
     }
@@ -189,7 +194,7 @@ export class FileUploads {
         catch (error) {
           if (!conflicting(error)) throw error
           if (upload.conflict === "rename") continue
-          if (upload.conflict === "skip") { await this.abort(params); return { path, skipped: true } }
+          if (upload.conflict === "skip") { await this.abort(params, owner); return { path, skipped: true } }
           throw fileError("An item with this name already exists", "conflict")
         }
       }
@@ -199,15 +204,15 @@ export class FileUploads {
     return { path }
   }
 
-  async abort(params: FileMethods["abort"]["params"]): Promise<null> {
+  async abort(params: FileMethods["abort"]["params"], owner?: string): Promise<null> {
     const id = text(params.transferId, "transfer ID")
     const upload = this.#uploads.get(id)
-    if (!upload) return null
+    if (!upload || upload.owner !== owner) return null
     this.#uploads.delete(id)
     await Promise.all([...upload.files.values()].map(file => file.handle?.close()))
     await rm(upload.staging, { recursive: true, force: true })
     return null
   }
 
-  async close(): Promise<void> { await Promise.all([...this.#uploads.keys()].map(transferId => this.abort({ transferId }))) }
+  async close(): Promise<void> { await Promise.all([...this.#uploads].map(([transferId, upload]) => this.abort({ transferId }, upload.owner))) }
 }

@@ -220,8 +220,7 @@ class DeskFleetBridge : Plugin() {
 
     @PluginMethod
     fun openExternal(call: PluginCall) {
-        val url = call.getString("url")?.takeIf { it.isNotEmpty() }
-            ?: return call.reject("Missing URL")
+        val url = externalWebUrl(call.getString("url")) ?: return call.reject("Invalid external URL")
         val currentActivity = activity ?: return call.reject("Activity unavailable")
         runCatching {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
