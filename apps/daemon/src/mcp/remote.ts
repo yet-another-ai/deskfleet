@@ -7,6 +7,7 @@ import type { AgentActor } from "@deskfleet/protocol/agent"
 import { FilesService } from "../files/service.ts"
 import type { MachineOperations } from "../machine/operations.ts"
 import { createMcpSession, createMcpWorkspace, queryMcpProviderConfiguration, sendMcpSession, validateGitBranches, validateGitDiff, validateGitStatus } from "./dispatch.ts"
+import { archiveMcpSession, cancelMcpSessionTurn, deleteMcpSession, forkMcpSession, restoreMcpSession, stopMcpSession } from "./lifecycle.ts"
 import { readRemoteAgentSettings } from "../machine/host-settings.ts"
 import { collectMachineRuntimeStatus, enrichSessionRecords } from "./telemetry.ts"
 
@@ -86,7 +87,10 @@ export class RemoteMcp {
     const authorize = async () => {
       this.#closing.signal.throwIfAborted()
       const current = await readAccess()
-      if (operation === "sessionCreate" || operation === "sessionSend") {
+      if (operation === "sessionCreate" || operation === "sessionSend"
+        || operation === "sessionCancel" || operation === "sessionStop"
+        || operation === "sessionArchive" || operation === "sessionRestore"
+        || operation === "sessionFork" || operation === "sessionDelete") {
         if (!current.allowSessions) throw new Error("This machine does not allow remote Agents to start or message Sessions on it")
       } else if (operation === "workspaceCreate") {
         if (!current.allowWorkspaces) throw new Error("This machine does not allow remote Agents to create Workspaces on it")
@@ -134,6 +138,18 @@ export class RemoteMcp {
         return createMcpSession(this.#operations.agents, params, actor, source)
       case "sessionSend":
         return sendMcpSession(this.#operations.agents, params, actor, source)
+      case "sessionCancel":
+        return cancelMcpSessionTurn(this.#operations.agents, params, actor, source)
+      case "sessionStop":
+        return stopMcpSession(this.#operations.agents, params, actor, source)
+      case "sessionArchive":
+        return archiveMcpSession(this.#operations.agents, params, actor, source)
+      case "sessionRestore":
+        return restoreMcpSession(this.#operations.agents, params, actor, source)
+      case "sessionFork":
+        return forkMcpSession(this.#operations.agents, params, actor, source)
+      case "sessionDelete":
+        return deleteMcpSession(this.#operations.agents, params, actor, source)
       case "workspaceCreate":
         return createMcpWorkspace(this.#operations.catalog, params)
       case "gitBranches":

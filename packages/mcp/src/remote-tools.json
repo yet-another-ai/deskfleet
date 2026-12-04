@@ -650,6 +650,189 @@
     }
   },
   {
+    "name": "deskfleet_remote_session_cancel",
+    "operation": "sessionCancel",
+    "description": "Cancel an active turn in an Agent Session on another machine. Omit turnId to cancel the Session's currently active turn. Requires the target's session permission.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "format": "uuid",
+          "description": "Choose a fresh UUID for this cancellation request; reuse on retry."
+        },
+        "machineId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "turnId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "requestId",
+        "machineId",
+        "sessionId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "deskfleet_remote_session_stop",
+    "operation": "sessionStop",
+    "description": "Stop the running provider process for an Agent Session on another machine while preserving its history and files. Requires the target's session permission.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "machineId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "requestId",
+        "machineId",
+        "sessionId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "deskfleet_remote_session_archive",
+    "operation": "sessionArchive",
+    "description": "Archive an Agent Session on another machine, stopping its provider/terminals and applying host worktree cleanup while preserving history and committed HEAD refs for restore. Requires the target's session permission.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "machineId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "requestId",
+        "machineId",
+        "sessionId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "deskfleet_remote_session_restore",
+    "operation": "sessionRestore",
+    "description": "Restore an archived Agent Session on another machine, recreating cleaned worktrees at their saved committed HEADs without starting the provider. Requires the target's session permission.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "machineId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "requestId",
+        "machineId",
+        "sessionId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "deskfleet_remote_session_fork",
+    "operation": "sessionFork",
+    "description": "Fork an idle Agent Session on another machine into a new Session inheriting its conversation history in a fresh worktree (default) or directory context. Requires the target's session permission.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "machineId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "context": {
+          "enum": [
+            "worktree",
+            "directory"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "requestId",
+        "machineId",
+        "sessionId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "deskfleet_remote_session_delete",
+    "operation": "sessionDelete",
+    "description": "Permanently delete an Agent Session and its disposable worktree checkouts on another machine (never deletes Workspace source directories). Requires the target's session permission.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "machineId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "requestId",
+        "machineId",
+        "sessionId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "deskfleet_remote_workspace_create",
     "operation": "workspaceCreate",
     "description": "Create a Workspace on another machine from one or more existing remote absolute directory paths; the first path is the default directory. Requires the target's workspace permission.",
