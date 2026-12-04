@@ -56,6 +56,7 @@ export async function runAskpass(argv: string[], streams: AskpassStreams, env: N
       const helper = env[`DESKFLEET_ASKPASS_${source}_${channel}`]
       if (!helper) continue
       const result = await originalAnswer(helper, argv[0]!, env, env[channel] ?? "")
+        .catch(() => ({ reason: "unavailable" }))
       if ("answer" in result) {
         streams.output.write(result.answer + "\n")
         return 0

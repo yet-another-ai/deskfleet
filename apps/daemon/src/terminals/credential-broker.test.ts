@@ -642,3 +642,29 @@ test("ACP launch preserves the daemon's inherited helper when params.env also su
     await rm(directory, { recursive: true, force: true })
   }
 })
+
+test("an original helper that cannot launch falls back to one DeskFleet question", async () => {
+  const { journal, broker: instance, env, close } = await broker()
+  const directory = await mkdtemp(join(tmpdir(), "df-helper-launch-"))
+  try {
+    const original = process.platform === "win32" ? join(directory, "batch-only.cmd") : process.execPath
+    if (process.platform === "win32") await writeFile(original, "@exit /b 1\r\n")
+    const childEnv = { ...process.env, ...env, GIT_ASKPASS: join(directory, "wrapper"),
+      DESKFLEET_ASKPASS_ORIGINAL_GIT_ASKPASS: original,
+      // Exceed the POSIX exec environment limit to exercise a synchronous spawn error.
+      ...(process.platform !== "win32" ? { FIXTURE_PAYLOAD: "x".repeat(3 * 1024 * 1024) } : {}),
+    }
+    const io = streams()
+    const running = runAskpass(["GIT_ASKPASS", "prompt"], io.streams, childEnv)
+    const row = await pendingRow(journal)
+    assert.ok(row)
+    assert.equal(journal.rows.length, 1)
+    assert.ok(await instance.answer(row.id, SECRET))
+    assert.equal(await running, 0)
+    assert.deepEqual(io.output, [SECRET + "\n"])
+    assert.match(io.errors.join(""), /original helper unavailable/u)
+  } finally {
+    await close()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
