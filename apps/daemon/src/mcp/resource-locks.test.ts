@@ -8,7 +8,7 @@ import type { AgentSessionRecord, AgentSnapshot } from "@deskfleet/protocol/agen
 import type { MachineOperations } from "../machine/operations.ts"
 import { writeRemoteAgentSettings } from "../machine/host-settings.ts"
 import { RemoteMcp } from "./remote.ts"
-import { activeResourceLocks } from "./resource-locks.ts"
+import { activeResourceLocks, beginResourceLockClaim } from "./resource-locks.ts"
 
 const actor = { kind: "user" as const, userId: "alice", deviceId: "dev-1" }
 
@@ -196,6 +196,17 @@ test("resource locks survive discovery polls during in-flight submission and tra
   failReads = true
   assert.deepEqual(await activeResourceLocks(operations.agents), [{ lock: "desktop", sessionId: "s-inflight" }])
   failReads = false
+  turnStateBySession.set("s-inflight", "completed")
+  assert.deepEqual(await activeResourceLocks(operations.agents), [])
+
+  // Overlapping in-flight claims on the same session keep the lock held when the first claim rolls back.
+  const firstClaim = beginResourceLockClaim(operations.agents, "s-inflight", ["desktop"])
+  const secondClaim = beginResourceLockClaim(operations.agents, "s-inflight", ["desktop"])
+  firstClaim.rollback()
+  assert.deepEqual(await activeResourceLocks(operations.agents), [{ lock: "desktop", sessionId: "s-inflight" }])
+  turnStateBySession.set("s-inflight", "running")
+  secondClaim.commit()
+  assert.deepEqual(await activeResourceLocks(operations.agents), [{ lock: "desktop", sessionId: "s-inflight" }])
   turnStateBySession.set("s-inflight", "completed")
   assert.deepEqual(await activeResourceLocks(operations.agents), [])
 })

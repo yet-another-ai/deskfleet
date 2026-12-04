@@ -567,3 +567,53 @@ fn retry_after_session_send_does_not_reuse_old_session_when_spec_changes() {
     );
     assert_eq!(cmd["arguments"]["yolo"], true);
 }
+
+#[test]
+fn legacy_attempt_without_session_spec_reuses_worker_and_unscoped_blocker_survives_partial_retry() {
+    let mut obj = Objective::start(
+        read(&json!({
+            "userRequest": "Legacy objective",
+            "criteria": "Both branches complete",
+            "sharedConstraints": [],
+            "assignments": [
+                {"key": "a", "role": "work", "scope": "Task A", "machineId": "m1", "workspaceId": "ws1", "provider": "codex", "dependsOn": [], "required": true},
+                {"key": "b", "role": "work", "scope": "Task B", "machineId": "m2", "workspaceId": "ws2", "provider": "codex", "dependsOn": [], "required": true}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    advance(&mut obj);
+    // Simulate a legacy persisted attempt created before session_spec/context existed (with yolo: false persisted).
+    obj.branches[0].attempts[0].session_spec = None;
+    if let Some(cmd) = obj.branches[0].attempts[0].command.as_mut() {
+        cmd["arguments"].as_object_mut().unwrap().remove("context");
+        cmd["arguments"]["yolo"] = json!(false);
+    }
+    obj.observe(
+        0,
+        &json!({
+            "worker": {"machineId": "m1", "sessionId": "s-legacy", "inputId": "in-1", "turnId": "t-1"},
+            "state": "completed",
+            "result": "```deskfleet-result\n{\"verdict\":\"delivered\",\"artifact\":\"rev1\",\"conclusion\":\"v1\",\"references\":[\"a.rs\"]}\n```"
+        }),
+    );
+
+    // An unscoped legacy blocker (blocker_branch = None) must NOT be cleared by a partial single-branch retry.
+    obj.blocker = Some("Legacy unscoped blocker".into());
+    obj.blocker_branch = None;
+    obj.retry(read(&json!({"assignmentKey": "a", "feedback": "Continue legacy session"})).unwrap())
+        .unwrap();
+    assert_eq!(obj.blocker.as_deref(), Some("Legacy unscoped blocker"));
+
+    // Once cleared, scheduling branch a reuses the existing legacy worker session via session_send.
+    obj.blocker = None;
+    advance(&mut obj);
+    let cmd = obj
+        .commands()
+        .into_iter()
+        .find(|c| c["assignment"] == "a")
+        .unwrap();
+    assert_eq!(cmd["tool"], "deskfleet_remote_session_send");
+    assert_eq!(cmd["arguments"]["sessionId"], "s-legacy");
+}

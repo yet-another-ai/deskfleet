@@ -15,12 +15,13 @@ export const resourceLocksSchema = z
   .transform(locks => [...new Set(locks)])
 
 interface SessionLockEntry {
-  locks: Set<string>
-  pendingSubmissions: number
+  committed: Set<string>
+  pending: Map<string, number>
 }
 
 // Registration-scoped in-memory lock table keyed by the registration's AgentSessions instance.
-// Claims stay active while a submission is in flight and auto-expire once the holding Session is idle.
+// Per-lock pending reference counts protect overlapping in-flight submissions, while committed
+// locks auto-expire once the holding Session is idle.
 const claimsByAgents = new WeakMap<object, Map<string, SessionLockEntry>>()
 
 function tableFor(agents: MachineOperations["agents"]): Map<string, SessionLockEntry> {
@@ -45,25 +46,29 @@ export async function activeResourceLocks(agents: MachineOperations["agents"]): 
   if (!table || table.size === 0) return []
   const active: ActiveResourceLock[] = []
   for (const [sessionId, entry] of [...table.entries()]) {
-    let busy = entry.pendingSubmissions > 0
-    if (!busy && typeof agents.journal?.read === "function") {
-      try {
-        const snapshot = await agents.journal.read(sessionId)
-        if (snapshot?.session?.archiveState !== "archived" && snapshot?.session?.lifecycle !== "deleting") {
-          // Treat sessions with explicit runtime turns/inputs via summarizeSessionSnapshot;
-          // for minimal stubs without turns arrays, keep the claim until overwritten/cleared.
-          busy = Array.isArray(snapshot.turns) ? summarizeSessionSnapshot(snapshot).busy : true
+    if (entry.committed.size > 0) {
+      let busy = false
+      if (typeof agents.journal?.read === "function") {
+        try {
+          const snapshot = await agents.journal.read(sessionId)
+          if (snapshot?.session?.archiveState !== "archived" && snapshot?.session?.lifecycle !== "deleting") {
+            // Treat sessions with explicit runtime turns/inputs via summarizeSessionSnapshot;
+            // for minimal stubs without turns arrays, keep the claim until overwritten/cleared.
+            busy = Array.isArray(snapshot.turns) ? summarizeSessionSnapshot(snapshot).busy : true
+          }
+        } catch (error) {
+          // Only prune on definitive missing/deleted session errors; preserve claims across transient read failures.
+          busy = !isMissingSessionError(error)
         }
-      } catch (error) {
-        // Only prune on definitive missing/deleted session errors; preserve claims across transient read failures.
-        busy = !isMissingSessionError(error)
       }
+      if (!busy) entry.committed.clear()
     }
-    if (!busy && entry.pendingSubmissions === 0) {
+    const held = new Set<string>([...entry.committed, ...entry.pending.keys()])
+    if (held.size === 0) {
       table.delete(sessionId)
       continue
     }
-    for (const lock of entry.locks) active.push({ lock, sessionId })
+    for (const lock of held) active.push({ lock, sessionId })
   }
   active.sort((a, b) => a.lock.localeCompare(b.lock) || a.sessionId.localeCompare(b.sessionId))
   return active
@@ -89,30 +94,35 @@ export function beginResourceLockClaim(
   const table = tableFor(agents)
   let entry = table.get(sessionId)
   if (!entry) {
-    entry = { locks: new Set(), pendingSubmissions: 0 }
+    entry = { committed: new Set(), pending: new Map() }
     table.set(sessionId, entry)
   }
-  const added: string[] = []
-  for (const lock of locks) {
-    if (!entry.locks.has(lock)) {
-      entry.locks.add(lock)
-      added.push(lock)
+  const uniqueLocks = [...new Set(locks)]
+  for (const lock of uniqueLocks) {
+    entry.pending.set(lock, (entry.pending.get(lock) ?? 0) + 1)
+  }
+  const decrementPending = () => {
+    for (const lock of uniqueLocks) {
+      const next = (entry.pending.get(lock) ?? 0) - 1
+      if (next > 0) entry.pending.set(lock, next)
+      else entry.pending.delete(lock)
     }
   }
-  entry.pendingSubmissions += 1
   let settled = false
   return {
     commit() {
       if (settled) return
       settled = true
-      entry.pendingSubmissions = Math.max(0, entry.pendingSubmissions - 1)
+      if (table.get(sessionId) !== entry) return
+      for (const lock of uniqueLocks) entry.committed.add(lock)
+      decrementPending()
     },
     rollback() {
       if (settled) return
       settled = true
-      entry.pendingSubmissions = Math.max(0, entry.pendingSubmissions - 1)
-      for (const lock of added) entry.locks.delete(lock)
-      if (entry.locks.size === 0 && entry.pendingSubmissions === 0) table.delete(sessionId)
+      if (table.get(sessionId) !== entry) return
+      decrementPending()
+      if (entry.committed.size === 0 && entry.pending.size === 0) table.delete(sessionId)
     },
   }
 }
@@ -126,10 +136,10 @@ export function recordResourceLocks(
   const table = tableFor(agents)
   let entry = table.get(sessionId)
   if (!entry) {
-    entry = { locks: new Set(), pendingSubmissions: 0 }
+    entry = { committed: new Set(), pending: new Map() }
     table.set(sessionId, entry)
   }
-  for (const lock of locks) entry.locks.add(lock)
+  for (const lock of locks) entry.committed.add(lock)
 }
 
 export function releaseResourceLocks(
@@ -145,11 +155,15 @@ export function releaseResourceLocks(
   }
   const entry = table.get(sessionId)
   if (!entry) return
-  for (const lock of locks) entry.locks.delete(lock)
-  if (entry.locks.size === 0 && entry.pendingSubmissions === 0) table.delete(sessionId)
+  for (const lock of locks) {
+    entry.committed.delete(lock)
+    entry.pending.delete(lock)
+  }
+  if (entry.committed.size === 0 && entry.pending.size === 0) table.delete(sessionId)
 }
 
 export function sessionResourceLocks(agents: MachineOperations["agents"], sessionId: string): string[] {
   const entry = claimsByAgents.get(agents as object)?.get(sessionId)
-  return entry ? [...entry.locks].sort() : []
+  if (!entry) return []
+  return [...new Set([...entry.committed, ...entry.pending.keys()])].sort()
 }

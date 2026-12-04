@@ -86,8 +86,8 @@ pub struct AttemptSessionSpec {
     pub base_branch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub configuration: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub yolo: Option<bool>,
+    #[serde(default)]
+    pub yolo: bool,
 }
 impl AttemptSessionSpec {
     pub fn from_plan(plan: &Assignment) -> Self {
@@ -98,7 +98,7 @@ impl AttemptSessionSpec {
             context: plan.effective_context(),
             base_branch: plan.base_branch.clone(),
             configuration: plan.configuration.clone(),
-            yolo: plan.yolo,
+            yolo: plan.yolo.unwrap_or(false),
         }
     }
 }
@@ -599,10 +599,11 @@ impl Objective {
                 }
             }
         }
-        if self
-            .blocker_branch
-            .as_deref()
-            .is_none_or(|blocked_key| invalidated.contains(blocked_key))
+        if invalidated.len() == self.branches.len()
+            || self
+                .blocker_branch
+                .as_deref()
+                .is_some_and(|blocked_key| invalidated.contains(blocked_key))
         {
             self.blocker = None;
             self.blocker_branch = None;
@@ -667,6 +668,10 @@ impl Objective {
             );
             let mut args = json!({"requestId":a.request_id,"prompt":prompt});
             let desired_spec = AttemptSessionSpec::from_plan(&b.plan);
+            let desired_context_str = match desired_spec.context {
+                AssignmentContext::Directory => "directory",
+                AssignmentContext::Worktree => "worktree",
+            };
             let prior_reusable = b.attempts.iter().rev().skip(1).find_map(|p| {
                 let e = p.evidence.as_ref()?;
                 if e.worker["machineId"] != b.plan.machine_id {
@@ -675,15 +680,41 @@ impl Objective {
                 let matches_spec = if let Some(spec) = &p.session_spec {
                     spec == &desired_spec
                 } else {
-                    p.command.as_ref().is_some_and(|c| {
-                        c["tool"].as_str().is_some_and(|t| t.ends_with("_create"))
-                            && c["arguments"]["workspaceId"] == b.plan.workspace_id
+                    // Legacy persisted attempt before session_spec existed: locate the
+                    // create command for this worker session and compare normalized fields.
+                    let create_cmd = p
+                        .command
+                        .as_ref()
+                        .filter(|c| c["tool"].as_str().is_some_and(|t| t.ends_with("_create")))
+                        .or_else(|| {
+                            b.attempts.iter().find_map(|older| {
+                                let same_session = older.evidence.as_ref().is_some_and(|oe| {
+                                    oe.worker["sessionId"] == e.worker["sessionId"]
+                                });
+                                if !same_session {
+                                    return None;
+                                }
+                                older.command.as_ref().filter(|c| {
+                                    c["tool"].as_str().is_some_and(|t| t.ends_with("_create"))
+                                })
+                            })
+                        });
+                    create_cmd.is_some_and(|c| {
+                        let c_ctx = c["arguments"]
+                            .get("context")
+                            .and_then(Value::as_str)
+                            .unwrap_or("directory");
+                        let c_yolo = c["arguments"]
+                            .get("yolo")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        c["arguments"]["workspaceId"] == b.plan.workspace_id
                             && c["arguments"]["provider"] == b.plan.provider
-                            && c["arguments"]["context"] == json!(b.plan.effective_context())
-                            && c["arguments"].get("baseBranch")
-                                == b.plan.base_branch.as_ref().map(|v| json!(v)).as_ref()
+                            && c_ctx == desired_context_str
+                            && c["arguments"].get("baseBranch").and_then(Value::as_str)
+                                == b.plan.base_branch.as_deref()
                             && c["arguments"].get("configuration") == b.plan.configuration.as_ref()
-                            && c["arguments"].get("yolo") == b.plan.yolo.map(|v| json!(v)).as_ref()
+                            && c_yolo == desired_spec.yolo
                     })
                 };
                 matches_spec.then_some((p, e))

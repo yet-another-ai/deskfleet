@@ -112,9 +112,11 @@ fn revise(obj: &mut Objective, v: &Value) -> Result<()> {
         }
     }
     if invalidated.as_ref().is_none_or(|set| {
-        obj.blocker_branch
-            .as_deref()
-            .is_none_or(|key| set.contains(key))
+        set.len() == obj.branches.len()
+            || obj
+                .blocker_branch
+                .as_deref()
+                .is_some_and(|key| set.contains(key))
     }) {
         obj.blocker = None;
         obj.blocker_branch = None;
@@ -218,6 +220,7 @@ async fn reconcile(
                         "Input did not match the authorized {} assignment",
                         b.plan.key
                     ));
+                    obj.blocker_branch = Some(b.plan.key.clone());
                 }
                 a.outcome = Some(json!({"status":"mismatched_input"}));
                 continue;
@@ -257,6 +260,7 @@ async fn reconcile(
                 if a.active {
                     obj.blocker =
                         Some("Returned result did not match the assigned worker input".into());
+                    obj.blocker_branch = Some(b.plan.key.clone());
                 }
                 continue;
             }
