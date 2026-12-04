@@ -1,0 +1,103 @@
+import { isDeepStrictEqual } from "node:util"
+import { CreateElicitationResponse, type ElicitationContentValue } from "@agentclientprotocol/sdk/unstable"
+import { turnSteering, type AgentActor, type AgentElicitation, type AgentSnapshot } from "@deskfleet/protocol/agent"
+import { isSuperAgentAnswerableForm, validateElicitationResponse } from "@deskfleet/protocol/agent-elicitation"
+import type { SuperModelSelection, SuperWorkerRequest, SuperWorkspaceId } from "@deskfleet/protocol/super-agent"
+import type { DispatchIntent, StoredSuperTicket, SuperUserState } from "./state.ts"
+import { correlateTicketTurn, type SuperWorkers } from "./worker.ts"
+import { deterministicScheduleUuid } from "./schedule.ts"
+import { inspectTurnOwnership } from "./follow-up-evidence.ts"
+import type { SuperDecisionModel } from "./router.ts"
+
+export interface WorkerQuestion {
+  ticketId: string
+  elicitationId: string
+  message: string
+  requestedSchema: Extract<AgentElicitation["request"], { mode: "form" }>["requestedSchema"]
+}
+
+export interface WorkerQuestionAnswer {
+  kind: "answer_worker_question"
+  ticketId: string
+  elicitationId: string
+  content: Record<string, ElicitationContentValue>
+}
+
+export function workerQuestion(ticketId: string, request: SuperWorkerRequest): WorkerQuestion | undefined {
+  if (request.kind !== "elicitation" || request.item.state !== "pending" || !isSuperAgentAnswerableForm(request.item.request)) return
+  const { message, requestedSchema } = request.item.request
+  return { ticketId, elicitationId: request.item.id, message, requestedSchema }
+}
+
+/** The model translates a user's stated answer into ACP fields. Only the requesting turn receives it. */
+export function parseWorkerAnswer(raw: Record<string, unknown>, questions: WorkerQuestion[], instruction: string): WorkerQuestionAnswer {
+  const form = questions.find(q => q.ticketId === raw.ticketId && q.elicitationId === raw.elicitationId)
+  if (!form) throw new Error("Select a pending worker question from this ticket")
+  if (typeof raw.quote !== "string" || !raw.quote.trim() || !instruction.includes(raw.quote)) throw new Error("Quote the user's instruction that answers this question")
+  if (!Array.isArray(raw.answers) || !raw.answers.length) throw new Error("Supply the requested answer fields")
+  const fields = new Map<string, unknown>()
+  for (const item of raw.answers) {
+    if (!item || typeof item.field !== "string" || fields.has(item.field)) throw new Error("Invalid question answer field")
+    fields.set(item.field, item.value)
+  }
+  const response = validateElicitationResponse({ mode: "form", sessionId: "", message: form.message, requestedSchema: form.requestedSchema },
+    { action: "accept", content: Object.fromEntries(fields) })
+  if (!CreateElicitationResponse.isAccept(response) || !response.content) throw new Error("Invalid worker question answer")
+  return { kind: "answer_worker_question", ticketId: form.ticketId, elicitationId: form.elicitationId, content: response.content }
+}
+
+export function questionAssignment(state: SuperUserState | undefined, workspaceId: SuperWorkspaceId, ticketId: string, originalMessageId?: string) {
+  const room = state?.rooms.find(room => room.workspaceId === workspaceId)
+  const ticket = room?.tickets.find(t => t.id === ticketId)
+  if (!state || !room || !ticket) return { intents: [] }
+  if (originalMessageId) {
+    const source = room.messages.findIndex(m => m.id === originalMessageId)
+    if (source < 0 || room.messages.slice(source + 1).some(m => m.role === "user" && (m.state === "routing" || m.ticketId === ticketId))) return { intents: [] }
+  }
+  if (!ticket.objectiveId) return { ticket, intents: state.intents }
+  const parent = room.tickets.find(t => t.id === ticket.objectiveId)
+  const assignment = parent?.objective?.assignments.find(a => a.ticketId === ticket.id)
+  if (parent?.archiveState || assignment?.state !== "running") return { intents: [] }
+  return { ticket, intents: state.intents.filter(i => i.id === assignment.intentId && i.objectiveVersion === parent?.objective?.criteriaVersion) }
+}
+
+export function workerQuestionOwner(ticket: StoredSuperTicket | undefined, snapshot: AgentSnapshot, intents: DispatchIntent[], questionId: string) {
+  if (!ticket || ticket.sessionId !== snapshot.session.id || snapshot.session.workspaceId !== ticket.executionWorkspaceId
+    || ticket.archiveState || ticket.status === "stopped" || snapshot.session.lifecycle !== "ready" || snapshot.session.archiveState !== "active") return
+  const item = snapshot.elicitations.find(q => q.id === questionId)
+  if (!item || item.state !== "pending" || !item.turnId || !isSuperAgentAnswerableForm(item.request)) return
+  const { parent, turn } = correlateTicketTurn(ticket, snapshot, intents, { turnId: item.turnId })
+  if (!parent?.actor.userId || parent.stop || !turn || !["starting", "running"].includes(turn.state)
+    || turn.runGeneration !== item.runGeneration || parent.inputId !== turn.initialInputId || turnSteering(snapshot.inputs, turn.id)) return
+  if (inspectTurnOwnership(snapshot, turn.id, parent.actor.userId).readable) return parent
+}
+
+export async function answerFromAssignment(
+  model: SuperDecisionModel, selection: SuperModelSelection, question: WorkerQuestion, instruction: string, assignedPrompt: string, signal: AbortSignal,
+): Promise<WorkerQuestionAnswer | undefined> {
+  const decision = await model({ purpose: "worker_question", message: assignedPrompt, workerQuestions: [question] }, signal, [], { selection })
+  if (!decision || typeof decision !== "object" || !("actions" in decision) || !Array.isArray(decision.actions) || decision.actions.length !== 1) return
+  const action = decision.actions[0]
+  // One message can split into private assignments. Forward only instructions that this worker received.
+  if (action?.kind !== "answer_worker_question" || typeof action.quote !== "string" || !assignedPrompt.includes(action.quote)) return
+  return parseWorkerAnswer(action, [question], instruction)
+}
+
+export async function submitWorkerAnswer(
+  workers: SuperWorkers, current: () => { ticket?: StoredSuperTicket; intents: DispatchIntent[] },
+  answer: WorkerQuestionAnswer, actor: AgentActor, operationKey: string, signal: AbortSignal,
+): Promise<void> {
+  const sessionId = current().ticket?.sessionId
+  if (!sessionId) throw new Error("Worker question is no longer available")
+  const snapshot = await workers.journal.read(sessionId)
+  const { ticket, intents } = current()
+  if (!workerQuestionOwner(ticket, snapshot, intents, answer.elicitationId)) throw new Error("Worker question is no longer pending on this assignment")
+  signal.throwIfAborted()
+  const result = await workers.handle("_deskfleet/elicitation/respond", {
+    sessionId, elicitationId: answer.elicitationId, operationId: deterministicScheduleUuid("workspace-worker-answer", actor.userId, operationKey, sessionId, answer.elicitationId),
+    requireUnshared: true, response: { action: "accept", content: answer.content },
+  }, { ...actor, deviceId: "workspace-agent" }) as AgentElicitation
+  if (result.state !== "resolved" || !isDeepStrictEqual(result.response, { action: "accept", content: answer.content }) || result.actor?.deviceId !== "workspace-agent") {
+    throw new Error("The worker question was already closed")
+  }
+}

@@ -3,6 +3,7 @@ import { parseObjectiveRoute, parseObjectiveRevision, type ObjectiveRoute, type 
 import type { AgentSessionRecord } from "@deskfleet/protocol/agent"
 import { superTaskText, type StoredSuperMessage, type SuperRoom } from "./state.ts"
 import { resolveRoomMessageLinks } from "./message-links.ts"
+import { parseWorkerAnswer, type WorkerQuestion, type WorkerQuestionAnswer } from "./worker-question.ts"
 import { adhdReplyInstructions } from "../agent/adhd-skill.ts"
 import type { SuperWorkspace } from "@deskfleet/protocol/super-agent"
 import { basename, dirname } from "node:path"
@@ -59,6 +60,7 @@ export interface SuperRouteSchedule {
   lastRun?: { runId: string; state: string; startedAt: string; finishedAt?: string; sessionId?: string; error?: string }
 }
 export interface SuperRouteContext {
+  workerQuestions?: WorkerQuestion[]
   reportSelection?: ReportSelection
   reports?: { id: string; ticketId: string; excerpt: string; truncated?: boolean }[]
   workspaceId: string | null
@@ -81,7 +83,7 @@ export interface SuperRouteContext {
   followUp?: { authorized: boolean; adoptAllSchedules: boolean; pendingAuthScheduleCount: number }
 }
 export type SuperRouteAction =
-  | ObjectiveRoute | ObjectiveRevision
+  | ObjectiveRoute | ObjectiveRevision | WorkerQuestionAnswer
   | { kind: "answer" | "clarify"; text: string; ticketId?: string; options?: string[]; optionDisposition?: "continue" }
   | { kind: "create"; title: string; scope: string; prompt: string; ticketId?: string; sessionId?: string; provider?: string; context?: "directory"; readOnly?: boolean; quoteRole?: "source" | "background"; sourceDiscussionMessageIds?: string[] }
   | { kind: "continue"; ticketId: string; prompt: string; acceptanceUpdate?: string; delivery?: "backlog" | "steer"; resumeStopped?: boolean }
@@ -217,6 +219,7 @@ function parseAction(value: unknown, ctx: SuperRouteContext, readSessions: Set<s
   const obj = record(value)
   const ticketId = obj.ticketId === undefined ? undefined : known(obj.ticketId, ctx.tickets, "ticket")
   switch (obj.kind) {
+    case "answer_worker_question": return parseWorkerAnswer(obj, ctx.workerQuestions ?? [], ctx.text)
     case "objective": return parseObjectiveRoute(obj, ctx.text, ctx.providers ?? [])
     case "revise_objective": return parseObjectiveRevision(obj, ctx.text, ticketId)
     case "evidence": return { kind: "evidence", request: requestFor(obj.request, ctx) }
@@ -371,7 +374,8 @@ function exactOption(ctx: SuperRouteContext): SuperRouteResult | undefined {
   const question = ctx.pendingQuestion
   const ticket = question ? ctx.tickets.find(item => item.id === question.ticketId) : undefined
   if (!question || question.optionDisposition !== "continue" || !question.options.length || question.ticketId !== ctx.focusTicketId
-    || ctx.quote && ctx.quote.ticketId !== question.ticketId || !ticket || ticket.status === "stopped") return
+    || ctx.quote && ctx.quote.ticketId !== question.ticketId || !ticket || ticket.status === "stopped"
+    || ctx.workerQuestions?.some(form => form.ticketId === ticket.id)) return
   const selected = matchPendingOption(question, ctx.text)
   if (selected === undefined) return
   return { reason: "The user selected an option from the foreground question.", actions: [{
@@ -391,6 +395,7 @@ export async function routeSuperMessage(ctx: SuperRouteContext, options: SuperRo
   if (exact) return exact
   const resolvedClientTimeZone = validTimeZone(ctx.clientTimeZone) ?? hostTimeZone()
   const packet = {
+    ...(ctx.workerQuestions?.length && { workerQuestions: ctx.workerQuestions }),
     ...(ctx.adhdEnabled && { replyStyle: adhdReplyInstructions() }),
     workspaceId: ctx.workspaceId, clientTimeZone: resolvedClientTimeZone, message: ctx.text, attachments: ctx.attachments?.previews, quote: ctx.quote, workspaces: ctx.workspaces, providers: ctx.providers,
     focusTicketId: ctx.focusTicketId, pendingQuestion: ctx.pendingQuestion, recent: ctx.recent.filter(message => message.role !== "worker").slice(-12)
@@ -450,7 +455,7 @@ export async function routeSuperMessage(ctx: SuperRouteContext, options: SuperRo
       const actions = data.actions.map(item => parseAction(item, ctx, readSessions))
       const reads = actions.filter(action => action.kind === "evidence")
       if (!reads.length) {
-        if (actions.length > 1 && actions.some(a => ["handoff", "clarify"].includes(a.kind))) throw new Error("Clarifications and handoffs must be decided before any dispatch")
+        if (actions.length > 1 && actions.some(a => ["handoff", "clarify", "answer_worker_question"].includes(a.kind))) throw new Error("Clarifications and handoffs, like worker question answers, must be decided before any dispatch")
         if (ctx.reportSelection?.targetsReport && actions.some(a => a.kind === "continue" && a.ticketId !== ctx.reportSelection!.report?.ticketId)) throw new Error("Continue the assignment that owns the selected report")
         const ownedTargets = actions.flatMap(a => a.kind === "continue" || a.kind === "stop" ? [a.ticketId] : [])
         if (new Set(ownedTargets).size !== ownedTargets.length) throw new Error("Combine instructions to the same ticket")

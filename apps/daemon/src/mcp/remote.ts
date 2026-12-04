@@ -6,7 +6,7 @@ import type { RemoteMcpOperation } from "@deskfleet/protocol/generated/central-c
 import type { AgentActor } from "@deskfleet/protocol/agent"
 import { FilesService } from "../files/service.ts"
 import type { MachineOperations } from "../machine/operations.ts"
-import { createMcpSession, createMcpWorkspace, queryMcpProviderConfiguration, sendMcpSession } from "./dispatch.ts"
+import { answerMcpSession, createMcpSession, createMcpWorkspace, queryMcpProviderConfiguration, sendMcpSession } from "./dispatch.ts"
 import { readRemoteAgentSettings } from "../machine/host-settings.ts"
 
 const nonEmpty = z.string().refine(v => v.trim().length > 0)
@@ -78,7 +78,7 @@ export class RemoteMcp {
     const authorize = async () => {
       this.#closing.signal.throwIfAborted()
       const current = await readAccess()
-      if (operation === "sessionCreate" || operation === "sessionSend") {
+      if (operation === "sessionCreate" || operation === "sessionSend" || operation === "sessionAnswer") {
         if (!current.allowSessions) throw new Error("This machine does not allow remote Agents to start or message Sessions on it")
       } else if (operation === "workspaceCreate") {
         if (!current.allowWorkspaces) throw new Error("This machine does not allow remote Agents to create Workspaces on it")
@@ -116,6 +116,8 @@ export class RemoteMcp {
         return createMcpSession(this.#operations.agents, params, actor, source)
       case "sessionSend":
         return sendMcpSession(this.#operations.agents, params, actor, source)
+      case "sessionAnswer":
+        return answerMcpSession(this.#operations.agents, params, actor, source)
       case "workspaceCreate":
         return createMcpWorkspace(this.#operations.catalog, params)
       case "mcpServers":

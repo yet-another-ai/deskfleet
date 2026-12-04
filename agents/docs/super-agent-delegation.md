@@ -37,6 +37,21 @@ Unanswered and undeliverable questions remain visible with their destination
 and the action needed. Existing backlog and steer remain available for
 ordinary prompts.
 
+When a delegated provider pauses on a structured question, the worker daemon
+sends the assigning Team coordinator the form, its Session and elicitation IDs,
+and the assignment request ID. The notification can wake an idle hosted or
+BYOA coordinator. It leaves the assignment open. The coordinator submits the
+field values with `deskfleet_session_answer` on the same Machine or
+`deskfleet_remote_session_answer` on another Machine. The worker validates the
+values against the live form and resumes the waiting provider call in its
+original turn. Duplicate delivery of the same answer reuses its receipt.
+
+For a Workspace ticket, the Workspace Agent can fill the worker's form from
+an answer in the user's assignment instructions or a later chat reply. When
+the available instructions leave a choice open, the pending form stays
+available to the user. Permission prompts, URL consent, provider approval
+dialogs and secret fields continue through their human interaction paths.
+
 | Acceptance case | Observable outcome |
 | --- | --- |
 | Q1. B asks A two questions and A replies in reverse order while B is busy. | Each answer appears against its own question. Only the associated wait is released. A duplicate answer causes no second continuation. |
@@ -44,6 +59,7 @@ ordinary prompts.
 | Q3. A followed ordinary Session awaits a factual ACP form answer. | With authorized evidence and a valid answer for that form, the daemon resolves the exact live elicitation and the waiting provider proceeds. Otherwise the question remains actionable for a person. Verify the request state and the next provider action. |
 | Q4. A worker asks for tool approval, consent or a product choice. | The authorized human sees the original request. Peer evidence can inform the decision. Only a human decision resolves it through the existing approval or consent path. |
 | Q5. Access is revoked before delivery, or the same local Session ID exists in another Team. | The original wait shows that delivery failed or access is unavailable. No message content reaches the other registration. |
+| Q6. A delegated worker opens a form after its coordinator's turn ends. | The coordinator receives the form and can submit the typed values to the exact worker turn. A stale or conflicting answer cannot resume a different request. The worker's final report still returns to its owner. |
 
 ## Give one owner responsibility for the whole objective
 

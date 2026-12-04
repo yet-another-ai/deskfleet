@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import type * as acp from "@agentclientprotocol/sdk/unstable"
-import { elicitationUrl, validateElicitationResponse } from "./agent-elicitation.ts"
+import { elicitationUrl, isSuperAgentAnswerableForm, validateElicitationResponse } from "./agent-elicitation.ts"
 
 const request: acp.CreateElicitationRequest = {
   mode: "form", sessionId: "provider", message: "Answer the questions", requestedSchema: {
@@ -22,6 +22,21 @@ const request: acp.CreateElicitationRequest = {
   },
 }
 const content = { choice: "Other", note: "custom", confirmed: false, count: 0, ratio: 0.5, formats: ["json"], days: ["Monday"], color: "blue", code: "OK", date: "2026-10-25", url: "https://example.invalid", email: "person@example.invalid" }
+
+test("coordinators may answer ordinary typed forms including Codex notes, but special forms stay with the user", () => {
+  assert.ok(isSuperAgentAnswerableForm(request))
+  for (const humanRequest of [
+    { ...request, requestedSchema: { type: "object", properties: {} } },
+    { ...request, requestedSchema: { type: "object", properties: { ...request.requestedSchema.properties, password: { type: "string", _meta: { codex: { isSecret: true } } } } } },
+    { ...request, _meta: { deskfleet: { cursorPlan: { plan: "Apply changes", todos: [] } } } },
+    { ...request, _meta: { deskfleet: { grokPlanInterview: true } } },
+    { ...request, toolCallId: "confirm_00000000-0000-0000-0000-000000000001" },
+    { ...request, requestedSchema: { type: "object", properties: { choice: { type: "string", oneOf: [
+      { const: "retry_fallback", title: "Retry with a different model" }, { const: "cancelled", title: "Keep the refusal" },
+    ] } } } },
+    { mode: "url", sessionId: "provider", message: "Sign in", elicitationId: "consent", url: "https://example.invalid" },
+  ] satisfies acp.CreateElicitationRequest[]) assert.equal(isSuperAgentAnswerableForm(humanRequest), false)
+})
 
 test("URL elicitation accepts consent without form content and permits only HTTP(S) links", () => {
   const url: acp.CreateElicitationRequest = { mode: "url", sessionId: "provider", elicitationId: "login", message: "Sign in", url: "https://example.invalid/login" }

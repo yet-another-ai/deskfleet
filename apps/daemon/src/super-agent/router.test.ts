@@ -38,6 +38,22 @@ test("only an exact foreground choice bypasses model routing, with or without a 
   assert.equal(implementation.actions[0]?.kind, "create")
 })
 
+test("an exact foreground option on a ticket with a live form routes the reply to the form", async () => {
+  const ctx = context("2")
+  const form = { ticketId: "T17", elicitationId: "q", message: "选哪一个？", requestedSchema: {
+    type: "object" as const, properties: { method: { type: "string" as const, enum: ["cache", "lazy"] } },
+  } }
+  ctx.workerQuestions = [form]
+  const result = await routeSuperMessage(ctx, { model: async packet => {
+    assert.deepEqual(packet.workerQuestions, [form])
+    return decide([{ kind: "answer_worker_question", ticketId: "T17", elicitationId: "q", quote: "2", answers: [{ field: "method", value: "lazy" }] }])
+  } })
+  assert.deepEqual(result.actions, [{ kind: "answer_worker_question", ticketId: "T17", elicitationId: "q", content: { method: "lazy" } }])
+  ctx.workerQuestions = [{ ...form, ticketId: "T23" }]
+  const other = await routeSuperMessage(ctx, { model: async () => { throw new Error("unexpected call") } })
+  assert.equal(other.actions[0]?.kind, "continue")
+})
+
 test("free text retains all ticket titles including old synonyms without making a worker notification foreground", async () => {
   const ctx = context("上个月苹果公证用的哪个证书？")
   ctx.tickets.push(...Array.from({ length: 40 }, (_, n) => ({ id: `old${n}`, title: `安装包事项 ${n}`, scope: "打包" })))

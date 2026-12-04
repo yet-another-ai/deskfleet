@@ -14,7 +14,8 @@ import type { AgentActor, AgentPermission, AgentSnapshot } from "@deskfleet/prot
 import { AgentSessions } from "../agent/sessions.ts"
 import { DaemonCatalog } from "../machine/catalog.ts"
 import { TestAgentQuotas } from "../fixtures/agent-quotas.ts"
-import type { routeSuperMessage } from "./router.ts"
+import { routeSuperMessage, type SuperDecisionModel } from "./router.ts"
+import type { WorkerQuestion } from "./worker-question.ts"
 import type { SuperHistory, SuperSnapshot } from "@deskfleet/protocol/super-agent"
 import { organizeHistory } from "./history.ts"
 import { SuperAgentService, type SuperUserState } from "./service.ts"
@@ -48,7 +49,7 @@ function withRejectOption(backend: BackendAgent): BackendAgent {
   return backend
 }
 
-async function open(directory: string, backend: BackendAgent, choose?: typeof routeSuperMessage, quotas = new TestAgentQuotas()) {
+async function open(directory: string, backend: BackendAgent, choose?: typeof routeSuperMessage, quotas = new TestAgentQuotas(), model?: SuperDecisionModel) {
   withRejectOption(backend)
   const catalog = new DaemonCatalog(directory)
   await catalog.init()
@@ -60,7 +61,7 @@ async function open(directory: string, backend: BackendAgent, choose?: typeof ro
   const createService = () => new SuperAgentService({
     registration: () => ({ teamId: "team", machineId: "machine" }),
     coordinatorOptions: async () => ({ models: [], defaultReasoningEfforts: [] }),
-    coordinatorModel: () => async () => { throw new Error("The integration fixture supplies its own route") },
+    coordinatorModel: () => model ?? (async () => { throw new Error("The integration fixture supplies its own route") }),
     agents: workers, store, providers: () => providers.metadata().providers, ...superWorkspaces(catalog, directory),
     authorize: async who => { assert.deepEqual(who, actor); return who },
     route: choose || (async ctx => ({ reason: "fixture assignment", actions: ctx.focusTicketId ? [{kind: "continue", ticketId:ctx.focusTicketId, prompt:ctx.text}] : [{kind: "create", title: "Read README", scope: "Read only", prompt: ctx.text}] })),
@@ -360,6 +361,59 @@ test("an outstanding default-workspace question survives a front desk restart an
   assert.match(done.messages.find(message => message.workerEvent === "question")!.text, /^Answered ·/u)
   assert.ok(!JSON.stringify(done).includes(response.content.value))
   assert.ok(!JSON.stringify(machine.store.get(actor.userId!)).includes(response.content.value))
+})
+
+test("an objective worker resumes from the original instruction and a later foreground answer in the same turn", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "df-worker-question-"))
+  const backend = new BackendAgent()
+  const connect = backend.connect.bind(backend)
+  const replies: unknown[] = []
+  backend.connect = async (config, client) => {
+    const connection = await connect(config, client)
+    connection.prompt = async params => {
+      for (const field of ["format", "encoding"]) {
+        replies.push(await client.requestElicitation!({ sessionId: params.sessionId, toolCallId: field, mode: "form", message: field,
+          requestedSchema: { type: "object", required: [field], properties: { [field]: { type: "string" } } },
+        }, new AbortController().signal))
+      }
+      return { stopReason: "end_turn" }
+    }
+    return connection
+  }
+  const instruction = "Use CSV and verify the export. The verifier alone should inspect the ledger."
+  const model: SuperDecisionModel = async packet => {
+    const questions = packet.workerQuestions as WorkerQuestion[] | undefined
+    const form = questions?.[0]
+    if (!form) return { reason: "Implement and verify", actions: [{
+      kind: "objective", title: "Export", criteria: "Export data", sharedConstraints: ["Use CSV"],
+      assignments: [
+        { key: "build", role: "implement", title: "Build", scope: "Implement the export", dependsOn: [], required: true },
+        { key: "test", role: "verify", title: "Verify", scope: "Check the export against the ledger", dependsOn: ["build"], required: true },
+      ],
+    }] }
+    if (packet.purpose === "worker_question") {
+      assert.ok(!JSON.stringify(packet).includes("ledger"))
+      if (form.message === "encoding") return { reason: "User choice", actions: [{ kind: "clarify", text: "Which encoding?" }] }
+    }
+    const value = form.message === "format" ? "CSV" : "UTF-8"
+    assert.ok(String(packet.message).includes(value))
+    return { reason: "User supplied the value", actions: [{ kind: "answer_worker_question", ticketId: form.ticketId,
+      elicitationId: form.elicitationId, quote: value, answers: [{ field: form.message, value }] }] }
+  }
+  const machine = await open(directory, backend, routeSuperMessage, undefined, model)
+  t.after(async () => { try { await machine.close() } finally { await rm(directory, { recursive: true, force: true }) } })
+  await machine.providers.create({ template: "codex", name: "Fixture", env: {}, inheritShellEnvironment: false })
+  const snap = () => machine.call<SuperSnapshot>("_deskfleet/super-agent/snapshot", { workspaceId: null })
+  await machine.call("_deskfleet/super-agent/send", { workspaceId: null, messageId: "start", text: instruction })
+  const waiting = await eventually(snap, room => room.pendingRequests?.some(q => q.kind === "elicitation" && q.item.request.message === "encoding") === true)
+  const sessionId = waiting.pendingRequests![0]!.item.sessionId
+  assert.deepEqual(replies, [{ action: "accept", content: { format: "CSV" } }])
+  await machine.call("_deskfleet/super-agent/send", { workspaceId: null, messageId: "reply", text: "Use UTF-8." })
+  const finished = await eventually(() => machine.workers.journal.read(sessionId), s => s.turns[0]?.state === "completed")
+  assert.deepEqual(replies[1], { action: "accept", content: { encoding: "UTF-8" } })
+  assert.equal(finished.inputs.length, 1)
+  assert.equal(finished.turns.length, 1)
+  assert.ok(finished.elicitations.every(q => q.actor?.deviceId === "workspace-agent" && q.state === "resolved"))
 })
 
 test("new Workers inherit this project's native mode and tool approval while existing Workers retain their settings", async t => {

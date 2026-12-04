@@ -198,6 +198,37 @@ pub(super) async fn bind_assignment(
     Ok(())
 }
 
+pub(super) async fn authorize_worker_answer(
+    state: &AppState,
+    source: &Source<'_>,
+    actor: &PeerActor,
+    target: &MachineRegistration,
+    args: &Value,
+) -> Result<()> {
+    if !source.super_agent {
+        return Err(ApiError::forbidden());
+    }
+    let owner = source_address(state, source, actor).await?;
+    let request = uuid::Uuid::parse_str(field(args, "assignmentRequestId")?)
+        .map_err(|_| ApiError::bad("assignmentRequestId must be a UUID"))?;
+    let key = exchange_id(source.team_id, &actor.user_id, &owner, &request.to_string());
+    let row = state
+        .store
+        .session_exchange(source.team_id, &actor.user_id, &key)
+        .await?;
+    let binding: Binding = serde_json::from_value(row.binding).map_err(|_| ApiError::internal())?;
+    if binding.kind != "assignment"
+        || binding.owner != owner
+        || row.superseded_by.is_some()
+        || binding.recipient.registration_id.as_deref() != Some(target.id.as_str())
+        || (!binding.recipient.session_id.is_empty()
+            && binding.recipient.session_id != field(args, "sessionId")?)
+    {
+        return Err(ApiError::forbidden());
+    }
+    Ok(())
+}
+
 /// Called only for attempts owned by a persisted Team objective. First fence
 /// dispatch and owner wakes in the database, then ask the exact registration
 /// to withdraw/cancel by the original creator's authenticated request ID.
@@ -660,6 +691,52 @@ pub(super) async fn handle(
             }
             let input_id = field(args, "inputId")?;
             let turn_id = field(args, "turnId")?;
+            if args.get("elicitationId").is_some() {
+                if row.superseded_by.is_some() || row.answer.is_some() {
+                    return Ok(json!({"retained":true}));
+                }
+                let elicitation = field(args, "elicitationId")?;
+                let verify = Delivery {
+                    team,
+                    user: &actor.user_id,
+                    binding: &b,
+                    from: &b.owner,
+                    to: &addr,
+                    proof: Some(json!({
+                        "requestId":b.request_id, "inputId":input_id, "turnId":turn_id, "elicitationId":elicitation,
+                    })),
+                };
+                let form = verify.machine(state, &row.id, None).await?;
+                let question = form["message"]
+                    .as_str()
+                    .ok_or_else(|| ApiError::bad("missing worker question"))?;
+                let schema = form
+                    .get("requestedSchema")
+                    .filter(|s| s.is_object())
+                    .ok_or_else(|| ApiError::bad("missing worker question schema"))?;
+                let answer_tool = if local {
+                    "deskfleet_session_answer"
+                } else {
+                    "deskfleet_remote_session_answer"
+                };
+                let machine = addr.machine_id.as_deref().ok_or_else(ApiError::forbidden)?;
+                let session = &addr.session_id;
+                let assignment = &b.request_id;
+                let text = format!(
+                    "Worker Session {session} is waiting for an answer in turn {turn_id}. To answer within the user's instructions, call {answer_tool} for machine {machine} with assignmentRequestId {assignment}, sessionId {session}, and elicitationId {elicitation}.\n\n{question}\nRequested fields: {schema}"
+                );
+                let receipt = cloud_agent::hash(&["elicitation", &row.id, elicitation]);
+                // Keep the assignment open. The answer resumes this same provider
+                // turn, which must still be able to publish its terminal result.
+                return Delivery {
+                    from: &addr,
+                    to: &b.owner,
+                    proof: None,
+                    ..verify
+                }
+                .deliver(state, &row.id, &receipt, &text)
+                .await;
+            }
             let answer_receipt = args["answerReceiptId"].as_str();
             let waits = state
                 .store
