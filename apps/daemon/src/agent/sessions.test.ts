@@ -408,7 +408,7 @@ test("finished turns stay unread until a person acknowledges them, shared across
 test("restart recovery marks an interrupted active turn unread without starting a provider", async t => {
   const f = await setup(t)
   await f.submit("interrupted work").result
-  const active = await until(f.read, snapshot => snapshot.turns[0]?.state === "running")
+  const active = await until(f.read, snapshot => snapshot.turns[0]?.state === "running" && snapshot.turns[0].consumed === true)
   await f.service.handle("_deskfleet/session/read", {
     sessionId: f.sessionId, operationId: randomUUID(), throughSeq: active.session.lastEventSeq,
   }, f.bob)
