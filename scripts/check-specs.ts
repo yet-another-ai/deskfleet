@@ -20,6 +20,8 @@ export function invariantNames(source: string): string[] {
 // retry, replacement or rollback that completes the regression witness.
 const verificationBounds: Record<string, number> = {
   "client_viewer_replacement.qnt": 11,
+  "daemon_mcp_conflict_guard.qnt": 8,
+  "daemon_mcp_session_lifecycle.qnt": 8,
   "daemon_terminal_attachment.qnt": 9,
   "daemon_turn_dispatch.qnt": 8,
   "daemon_worker_reply_style.qnt": 12,
@@ -30,6 +32,8 @@ const verificationBounds: Record<string, number> = {
   "recovery_admission.qnt": 10,
   "revocation_cleanup.qnt": 11,
   "rpc_replacement.qnt": 10,
+  "server_remote_discovery.qnt": 8,
+  "server_team_objective.qnt": 10,
 }
 
 function run(args: string[]): number {

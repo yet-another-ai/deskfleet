@@ -6,7 +6,7 @@ pub(crate) use published::published_conclusions;
 mod sources;
 #[cfg(test)]
 mod tests;
-use self::model::{Objective, Plan, valid_constraints};
+use self::model::{Objective, Plan, RetryBranch, valid_constraints};
 use super::{Source, exchanges};
 use crate::{
     AppState, cloud_agent,
@@ -40,6 +40,8 @@ struct Revision {
     shared_constraints: Vec<String>,
     #[serde(default)]
     retired_constraints: Vec<Retirement>,
+    #[serde(default)]
+    affected_assignments: Option<Vec<String>>,
 }
 #[derive(Deserialize)]
 struct Retirement {
@@ -59,6 +61,31 @@ fn revise(obj: &mut Objective, v: &Value) -> Result<()> {
     }
     if r.criteria.trim().is_empty() || !valid_constraints(&r.user_request, &r.shared_constraints) {
         return Err(ApiError::bad("Invalid criteria or shared user constraints"));
+    }
+    if let Some(affected) = &r.affected_assignments
+        && (affected.is_empty()
+            || affected
+                .iter()
+                .any(|key| !obj.branches.iter().any(|b| b.plan.key == *key)))
+    {
+        return Err(ApiError::bad(
+            "affectedAssignments must name known assignment keys",
+        ));
+    }
+    let mut invalidated: Option<std::collections::HashSet<String>> = r
+        .affected_assignments
+        .map(|keys| keys.into_iter().collect());
+    if let Some(set) = &mut invalidated {
+        for b in &obj.branches {
+            if set.contains(&b.plan.key) || b.plan.depends_on.iter().any(|d| set.contains(d)) {
+                set.insert(b.plan.key.clone());
+            }
+        }
+        if obj.blocker.is_some() && obj.blocker_branch.is_none() && set.len() < obj.branches.len() {
+            return Err(ApiError::bad(
+                "This objective has an unscoped blocker; run a full revise (without affectedAssignments) to clear it",
+            ));
+        }
     }
     for retired in r.retired_constraints {
         if retired.instruction.trim().is_empty()
@@ -80,11 +107,23 @@ fn revise(obj: &mut Objective, v: &Value) -> Result<()> {
     obj.revision_edit = Some(v.clone());
     obj.criteria = r.criteria;
     obj.revision += 1;
-    obj.blocker = None;
     for b in &mut obj.branches {
-        if let Some(a) = b.attempts.last_mut() {
+        let should_invalidate = invalidated
+            .as_ref()
+            .is_none_or(|set| set.contains(&b.plan.key));
+        if should_invalidate && let Some(a) = b.attempts.last_mut() {
             a.invalidate();
         }
+    }
+    if invalidated.as_ref().is_none_or(|set| {
+        set.len() == obj.branches.len()
+            || obj
+                .blocker_branch
+                .as_deref()
+                .is_some_and(|key| set.contains(key))
+    }) {
+        obj.blocker = None;
+        obj.blocker_branch = None;
     }
     Ok(())
 }
@@ -157,14 +196,16 @@ async fn reconcile(
             if row.owner_key != owner {
                 return Err(ApiError::forbidden());
             }
+            let attempt_machine = a.machine_id(&b.plan.machine_id);
             if row.binding["kind"] != "assignment"
-                || row.binding["recipient"]["machineId"] != b.plan.machine_id
+                || row.binding["recipient"]["machineId"] != attempt_machine
             {
                 if a.active {
                     obj.blocker = Some(format!(
                         "Dispatch did not reach the assigned target for {}",
                         b.plan.key
                     ));
+                    obj.blocker_branch = Some(b.plan.key.clone());
                 }
                 a.outcome = Some(json!({"status":"mismatched_target"}));
                 continue;
@@ -183,6 +224,7 @@ async fn reconcile(
                         "Input did not match the authorized {} assignment",
                         b.plan.key
                     ));
+                    obj.blocker_branch = Some(b.plan.key.clone());
                 }
                 a.outcome = Some(json!({"status":"mismatched_input"}));
                 continue;
@@ -222,6 +264,7 @@ async fn reconcile(
                 if a.active {
                     obj.blocker =
                         Some("Returned result did not match the assigned worker input".into());
+                    obj.blocker_branch = Some(b.plan.key.clone());
                 }
                 continue;
             }
@@ -427,6 +470,15 @@ pub(super) async fn handle(
     match action {
         "create" | "advance" => {}
         "revise" => revise(&mut obj, args)?,
+        "retry" => {
+            let mut retry_args = args.clone();
+            if let Some(map) = retry_args.as_object_mut() {
+                map.remove("action");
+                map.remove("objectiveId");
+            }
+            let retry: RetryBranch = read(&retry_args)?;
+            obj.retry(retry)?;
+        }
         "stop" => obj.stop(args["assignmentKey"].as_str())?,
         "accept" => {
             if args["expectedRevision"].as_u64() != Some(u64::from(obj.revision)) {
@@ -475,7 +527,7 @@ pub(super) async fn handle(
                 state,
                 src,
                 actor,
-                &b.plan.machine_id,
+                a.machine_id(&b.plan.machine_id),
                 &a.request_id,
             )
             .await;

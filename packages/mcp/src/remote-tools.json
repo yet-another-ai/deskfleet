@@ -2,7 +2,7 @@
   {
     "name": "deskfleet_team_objective",
     "operation": "teamObjective",
-    "description": "Manage an objective in this Team coordinator conversation. Create takes objectiveId UUID, userRequest, criteria, verbatim sharedConstraints and ordered assignments. Advance after any worker result or reconnect. Dispatch each returned command verbatim with its stable requestId; on a lost tool response retry that command. Review gates use a different Session and the exact returned artifact. Inspect earlier reports by reportId or query; omit objectiveId to search this conversation. Clarify ambiguous candidates and attach the selected objectiveId, reportId and offset to the intended assignment’s sourceReports. Revise requires expectedRevision, updated userRequest/criteria/sharedConstraints. Stop freezes further coordination. Accept requires expectedRevision and a conclusion after all required evidence. Acceptance publishes the stored conclusion directly in the conversation. Let that entry stand as the final response, including after a retry. List identifies this conversation’s objectives.",
+    "description": "Manage an objective in this Team coordinator conversation. Create takes objectiveId UUID, userRequest, criteria, verbatim sharedConstraints and ordered assignments (prefer context='worktree' with optional baseBranch for Git Workspaces to isolate parallel branches; optional configuration and yolo are supported per assignment). Advance after any worker result or reconnect. Dispatch each returned command verbatim with its stable requestId; on a lost tool response retry that command. Use retry to re-run or re-route a single blocked/failed assignment (optionally to another machine, Workspace, provider, context, or configuration) without invalidating unrelated completed branches. Review gates use a different Session and the exact returned artifact. Inspect earlier reports by reportId or query; omit objectiveId to search this conversation. Clarify ambiguous candidates and attach the selected objectiveId, reportId and offset to the intended assignment’s sourceReports. Revise requires expectedRevision, updated userRequest/criteria/sharedConstraints (and optional affectedAssignments to avoid invalidating unrelated branches). Stop freezes further coordination. Accept requires expectedRevision and a conclusion after all required evidence. Acceptance publishes the stored conclusion directly in the conversation. Let that entry stand as the final response, including after a retry. List identifies this conversation’s objectives.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -11,6 +11,7 @@
             "create",
             "advance",
             "revise",
+            "retry",
             "report",
             "accept",
             "stop",
@@ -77,6 +78,63 @@
               },
               "required": {
                 "type": "boolean"
+              },
+              "context": {
+                "enum": [
+                  "worktree",
+                  "directory"
+                ],
+                "description": "Execution context for the worker Session. Prefer 'worktree' for Git Workspaces so concurrent assignments do not collide on the same checkout."
+              },
+              "baseBranch": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Optional starting Git branch for a worktree assignment. Implies context='worktree'."
+              },
+              "configuration": {
+                "type": "object",
+                "properties": {
+                  "model": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "reasoningEffort": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "mode": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "configValues": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "oneOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        {
+                          "type": "boolean"
+                        }
+                      ]
+                    }
+                  }
+                },
+                "required": [],
+                "additionalProperties": false
+              },
+              "yolo": {
+                "type": "boolean"
+              },
+              "allowConcurrentDirectory": {
+                "type": "boolean"
+              },
+              "resourceLocks": {
+                "type": "array",
+                "maxItems": 8,
+                "items": { "type": "string", "minLength": 1 },
+                "description": "Optional mutually exclusive resource labels on the target machine (e.g. 'desktop', 'port:3000', 'heavy-build', 'gpu'). Concurrent assignments claiming the same lock on the same machine are rejected."
               },
               "sourceReports": {
                 "type": "array",
@@ -166,6 +224,64 @@
         "assignmentKey": {
           "type": "string",
           "minLength": 1
+        },
+        "affectedAssignments": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Optional list of assignment keys affected by a revise action; omitted invalidates all branches."
+        },
+        "feedback": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional corrective guidance passed to the retried assignment."
+        },
+        "machineId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional replacement target machineId when retrying an assignment."
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional replacement workspaceId when retrying an assignment."
+        },
+        "provider": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional replacement provider when retrying an assignment."
+        },
+        "context": {
+          "enum": [
+            "worktree",
+            "directory"
+          ],
+          "description": "Optional replacement execution context when retrying an assignment."
+        },
+        "baseBranch": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional replacement baseBranch when retrying an assignment."
+        },
+        "configuration": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Optional replacement provider configuration when retrying an assignment."
+        },
+        "yolo": {
+          "type": "boolean",
+          "description": "Optional replacement yolo flag when retrying an assignment."
+        },
+        "allowConcurrentDirectory": {
+          "type": "boolean"
+        },
+        "resourceLocks": {
+          "type": "array",
+          "maxItems": 8,
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Optional replacement resourceLocks when retrying an assignment."
         }
       },
       "required": [
@@ -248,7 +364,7 @@
   {
     "name": "deskfleet_remote_machines",
     "operation": "machines",
-    "description": "List other online machines in this Session's Team that permit remote Agent access. Returns their IDs and current read/operate/session/workspace permissions.",
+    "description": "List other online machines in this Session's Team that permit remote Agent access, along with unavailableMachines (offline, access_denied, or discovery_timeout). Returns each available machine's ID, permissions, and live runtime status (OS/CPU/memory/battery, active turns, pending requests, active terminals, and busy directory Workspaces).",
     "inputSchema": {
       "type": "object",
       "properties": {},
@@ -259,7 +375,7 @@
   {
     "name": "deskfleet_remote_machine",
     "operation": "machine",
-    "description": "Read a remote machine's Workspaces, directories and public Agent provider information. Use deskfleet_remote_provider_configuration to inspect a provider's available models, reasoning efforts, modes, and configuration options. Requires the target's read, session or workspace permission.",
+    "description": "Read a remote machine's Workspaces, directories, public Agent provider information, live system status, active terminals, and workload summary. Use deskfleet_remote_provider_configuration to inspect a provider's available models, reasoning efforts, modes, and configuration options. Requires the target's read, session or workspace permission.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -338,7 +454,7 @@
   {
     "name": "deskfleet_remote_sessions",
     "operation": "sessions",
-    "description": "List Agent Sessions on another machine, optionally filtered by Workspace. Requires the target's read permission.",
+    "description": "List Agent Sessions on another machine, optionally filtered by Workspace, including live runtime state (runState, busy, activeTurnId, pending inputs/permissions/elicitations, and worktreePaths). Requires the target's read permission.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -416,7 +532,7 @@
   {
     "name": "deskfleet_remote_session_create",
     "operation": "sessionCreate",
-    "description": "Create an Agent Session on another machine for task orchestration (not lightweight in-task subagent work) and optionally submit its first prompt. Select an Agent provider from deskfleet_remote_machine and optional model/reasoningEffort/mode/configValues from deskfleet_remote_provider_configuration. Omit workspaceId to start a machine-scoped Session in the remote home directory. Requires the target's session permission.",
+    "description": "Create an Agent Session on another machine for task orchestration (not lightweight in-task subagent work) and optionally submit its first prompt. Select an Agent provider from deskfleet_remote_machine and optional model/reasoningEffort/mode/configValues from deskfleet_remote_provider_configuration. Prefer context='worktree' (with optional baseBranch) for Git Workspaces to avoid conflicts with concurrent tasks. Omit workspaceId to start a machine-scoped Session in the remote home directory. Requires the target's session permission.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -454,6 +570,20 @@
         "baseBranch": {
           "type": "string",
           "minLength": 1
+        },
+        "allowConcurrentDirectory": {
+          "type": "boolean",
+          "description": "Override the concurrent directory conflict guard when another active directory Session is already running in the same Workspace. Prefer context='worktree' for Git Workspaces."
+        },
+        "resourceLocks": {
+          "type": "array",
+          "maxItems": 8,
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Optional exclusive machine resource labels held while this Session is busy (e.g. 'desktop', 'port:3000', 'heavy-build', 'gpu')."
+        },
+        "forceResourceLock": {
+          "type": "boolean",
+          "description": "Override a resource lock conflict on the target machine."
         },
         "yolo": {
           "type": "boolean",
@@ -583,6 +713,20 @@
           "type": "string",
           "format": "uuid",
           "description": "For an intentional reassignment, identify the previous request whose results should no longer advance the objective."
+        },
+        "allowConcurrentDirectory": {
+          "type": "boolean",
+          "description": "Override the concurrent directory conflict guard when sending a prompt to a directory Session while another directory Session in the same Workspace is busy."
+        },
+        "resourceLocks": {
+          "type": "array",
+          "maxItems": 8,
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Optional exclusive machine resource labels held while this Session is busy."
+        },
+        "forceResourceLock": {
+          "type": "boolean",
+          "description": "Override a resource lock conflict on the target machine."
         }
       },
       "required": [
@@ -590,6 +734,189 @@
         "machineId",
         "sessionId",
         "prompt"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "deskfleet_remote_session_cancel",
+    "operation": "sessionCancel",
+    "description": "Cancel an active turn in an Agent Session on another machine. Omit turnId to cancel the Session's currently active turn. Requires the target's session permission.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "format": "uuid",
+          "description": "Choose a fresh UUID for this cancellation request; reuse on retry."
+        },
+        "machineId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "turnId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "requestId",
+        "machineId",
+        "sessionId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "deskfleet_remote_session_stop",
+    "operation": "sessionStop",
+    "description": "Stop the running provider process for an Agent Session on another machine while preserving its history and files. Requires the target's session permission.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "machineId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "requestId",
+        "machineId",
+        "sessionId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "deskfleet_remote_session_archive",
+    "operation": "sessionArchive",
+    "description": "Archive an Agent Session on another machine, stopping its provider/terminals and applying host worktree cleanup while preserving history and committed HEAD refs for restore. Requires the target's session permission.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "machineId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "requestId",
+        "machineId",
+        "sessionId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "deskfleet_remote_session_restore",
+    "operation": "sessionRestore",
+    "description": "Restore an archived Agent Session on another machine, recreating cleaned worktrees at their saved committed HEADs without starting the provider. Requires the target's session permission.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "machineId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "requestId",
+        "machineId",
+        "sessionId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "deskfleet_remote_session_fork",
+    "operation": "sessionFork",
+    "description": "Fork an idle Agent Session on another machine into a new Session inheriting its conversation history in a fresh worktree (default) or directory context. Requires the target's session permission.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "machineId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "context": {
+          "enum": [
+            "worktree",
+            "directory"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "requestId",
+        "machineId",
+        "sessionId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "deskfleet_remote_session_delete",
+    "operation": "sessionDelete",
+    "description": "Permanently delete an Agent Session and its disposable worktree checkouts on another machine (never deletes Workspace source directories). Requires the target's session permission.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "machineId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "requestId",
+        "machineId",
+        "sessionId"
       ],
       "additionalProperties": false
     }
@@ -657,6 +984,278 @@
         "machineId",
         "name",
         "directories"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "deskfleet_remote_workspace_update",
+    "operation": "workspaceUpdate",
+    "description": "Update a Workspace's name and ordered directories on another machine. Requires the target's workspace permission.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "machineId": { "type": "string", "minLength": 1 },
+        "workspaceId": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "directories": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": { "path": { "type": "string", "minLength": 1 } },
+            "required": ["path"],
+            "additionalProperties": false
+          },
+          "minItems": 1
+        }
+      },
+      "required": ["machineId", "workspaceId", "name", "directories"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "deskfleet_remote_workspace_delete",
+    "operation": "workspaceDelete",
+    "description": "Delete a Workspace catalog record on another machine (never deletes source directories on disk; remove its scheduled tasks first). Requires the target's workspace permission.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "machineId": { "type": "string", "minLength": 1 },
+        "workspaceId": { "type": "string", "minLength": 1 }
+      },
+      "required": ["machineId", "workspaceId"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "deskfleet_remote_file_list",
+    "operation": "fileList",
+    "description": "List entries in a directory on another machine without launching a worker Session. Omit path to inspect the remote machine's home directory and filesystem roots. Requires the target's read or operate permission.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "machineId": { "type": "string", "minLength": 1 },
+        "path": { "type": "string", "minLength": 1 }
+      },
+      "required": ["machineId"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "deskfleet_remote_file_read",
+    "operation": "fileReadText",
+    "description": "Read a bounded UTF-8 text excerpt from a file on another machine without launching a worker Session. Supports startLine (1-based) and maxLines (up to 400). Requires the target's read or operate permission.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "machineId": { "type": "string", "minLength": 1 },
+        "path": { "type": "string", "minLength": 1 },
+        "startLine": { "type": "integer", "minimum": 1 },
+        "maxLines": { "type": "integer", "minimum": 1, "maximum": 400 }
+      },
+      "required": ["machineId", "path"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "deskfleet_remote_schedules",
+    "operation": "schedules",
+    "description": "List scheduled tasks and recent runs on another machine, optionally filtered by Workspace. Requires the target's read or session permission.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "machineId": { "type": "string", "minLength": 1 },
+        "workspaceId": { "type": "string", "minLength": 1 }
+      },
+      "required": ["machineId"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "deskfleet_remote_schedule_create",
+    "operation": "scheduleCreate",
+    "description": "Create a scheduled task in a Workspace on another machine. Use an explicit IANA time zone for daily or weekly triggers. Requires the target's session permission.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "machineId": { "type": "string", "minLength": 1 },
+        "workspaceId": { "type": "string", "minLength": 1 },
+        "schedule": { "type": "object", "additionalProperties": true }
+      },
+      "required": ["machineId", "workspaceId", "schedule"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "deskfleet_remote_schedule_update",
+    "operation": "scheduleUpdate",
+    "description": "Update a scheduled task on another machine (set enabled=false to pause). Requires the target's session permission.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "machineId": { "type": "string", "minLength": 1 },
+        "scheduleId": { "type": "string", "minLength": 1 },
+        "changes": { "type": "object", "additionalProperties": true }
+      },
+      "required": ["machineId", "scheduleId", "changes"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "deskfleet_remote_schedule_delete",
+    "operation": "scheduleDelete",
+    "description": "Delete a scheduled task on another machine. Requires the target's session permission.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "machineId": { "type": "string", "minLength": 1 },
+        "scheduleId": { "type": "string", "minLength": 1 }
+      },
+      "required": ["machineId", "scheduleId"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "deskfleet_remote_schedule_run",
+    "operation": "scheduleRun",
+    "description": "Run a scheduled task now on another machine, including a manual task. Requires the target's session permission.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "machineId": { "type": "string", "minLength": 1 },
+        "scheduleId": { "type": "string", "minLength": 1 }
+      },
+      "required": ["machineId", "scheduleId"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "deskfleet_remote_provider_probe",
+    "operation": "providerProbe",
+    "description": "Probe an Agent provider's installation, executable resolution, and credential readiness on another machine before dispatching work. Requires the target's read or session permission.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "machineId": { "type": "string", "minLength": 1 },
+        "provider": { "type": "string", "minLength": 1 }
+      },
+      "required": ["machineId", "provider"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "deskfleet_remote_agent_usage",
+    "operation": "agentUsage",
+    "description": "Read current provider usage/quota status on another machine before dispatching work. Requires the target's read or session permission.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "machineId": { "type": "string", "minLength": 1 },
+        "provider": { "type": "string", "minLength": 1 }
+      },
+      "required": ["machineId", "provider"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "deskfleet_remote_git_branches",
+    "operation": "gitBranches",
+    "description": "List Git branches and default branch metadata for a Workspace on another machine before choosing a baseBranch for a worktree Session. Requires the target's read permission.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "machineId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "machineId",
+        "workspaceId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "deskfleet_remote_git_status",
+    "operation": "gitStatus",
+    "description": "Inspect Git repository branch, staged/unstaged/untracked changes, or branch diff summary for a Session's worktree or directory on another machine. Requires the target's read permission.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "machineId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mode": {
+          "enum": [
+            "uncommitted",
+            "base"
+          ]
+        },
+        "force": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "machineId",
+        "sessionId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "deskfleet_remote_git_diff",
+    "operation": "gitDiff",
+    "description": "Read a file diff from a Session's Git repository on another machine using a repositoryId and path returned by deskfleet_remote_git_status. Requires the target's read permission.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "machineId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "repositoryId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "enum": [
+            "branch",
+            "staged",
+            "unstaged",
+            "untracked"
+          ]
+        },
+        "mode": {
+          "enum": [
+            "uncommitted",
+            "base"
+          ]
+        }
+      },
+      "required": [
+        "machineId",
+        "sessionId",
+        "repositoryId",
+        "path",
+        "kind"
       ],
       "additionalProperties": false
     }

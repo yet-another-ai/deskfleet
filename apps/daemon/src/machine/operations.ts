@@ -58,6 +58,10 @@ export class MachineOperations {
     this.#systemStatus = options.systemStatus ?? readSystemStatus
   }
 
+  systemStatus(): Promise<SystemStatus> {
+    return this.#systemStatus()
+  }
+
   async dial(params: TerminalDial): Promise<TerminalSummary> {
     if (params.mode !== "create" || params.worktreeId === undefined) return this.terminals.dial(params)
     const worktree = await this.catalog.sessionWorktreeById(params.worktreeId)

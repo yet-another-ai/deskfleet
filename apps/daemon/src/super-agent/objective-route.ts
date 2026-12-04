@@ -7,7 +7,7 @@ const field = z.string().trim().min(1).max(6000)
 const attachmentIndices = z.array(z.number().int().nonnegative()).max(64)
 const assignment = z.object({
   key, role: z.enum(["implement", "verify", "work"]), title: field, scope: field,
-  attachmentIndices: attachmentIndices.optional(), provider: field.optional(), dependsOn: z.array(key).max(12), required: z.boolean(),
+  attachmentIndices: attachmentIndices.optional(), provider: field.optional(), baseBranch: field.optional(), dependsOn: z.array(key).max(12), required: z.boolean(),
 })
 export interface ObjectiveRoute {
   kind: "objective"

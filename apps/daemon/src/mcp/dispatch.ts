@@ -10,6 +10,19 @@ import { validateCatalogParams } from "@deskfleet/protocol/catalog"
 import { validateProviderId } from "@deskfleet/protocol/provider"
 import type { MachineOperations } from "../machine/operations.ts"
 import { dispatchRemoteFiles, dispatchRemoteFileTransfer } from "./files.ts"
+import {
+  archiveMcpSession, cancelMcpSessionTurn, deleteMcpSession, forkMcpSession,
+  restoreMcpSession, stopMcpSession, validateSessionCancel, validateSessionFork, validateSessionLifecycleTarget,
+} from "./lifecycle.ts"
+import {
+  validateFileList, validateFileReadText, validateProviderTarget,
+  validateRemoteScheduleCreate, validateRemoteScheduleId, validateRemoteScheduleList,
+  validateRemoteScheduleUpdate, validateWorkspaceDelete, validateWorkspaceUpdate,
+} from "./inspection.ts"
+import { collectMachineRuntimeStatus, enrichSessionRecords, summarizeSessionSnapshot } from "./telemetry.ts"
+import {
+  beginResourceLockClaim, findResourceLockConflicts, resourceLocksSchema,
+} from "./resource-locks.ts"
 import type { ScheduledTask } from "@deskfleet/protocol/schedule"
 import type { RemoteMcpOperation, RemoteMcpRequest } from "@deskfleet/protocol/generated/central-control"
 
@@ -48,14 +61,33 @@ const sessionCreateSchema = z.strictObject({
   requestId: requestIdSchema, supersedesRequestId: requestIdSchema.optional(),
   workspaceId: nonEmpty.optional(), provider: nonEmpty, context: z.enum(["worktree", "directory"]).default("directory"),
   title: nonEmpty.optional(), prompt: nonEmpty.optional(), baseBranch: nonEmpty.optional(),
+  allowConcurrentDirectory: z.boolean().optional(),
+  resourceLocks: resourceLocksSchema.optional(),
+  forceResourceLock: z.boolean().optional(),
   yolo: z.boolean().optional(),
   configuration: configurationSchema.optional(),
+})
+const gitBranchesSchema = z.strictObject({ workspaceId: nonEmpty })
+const gitStatusSchema = z.strictObject({
+  sessionId: nonEmpty,
+  mode: z.enum(["uncommitted", "base"]).optional(),
+  force: z.boolean().optional(),
+})
+const gitDiffSchema = z.strictObject({
+  sessionId: nonEmpty,
+  repositoryId: nonEmpty,
+  path: nonEmpty,
+  kind: z.enum(["branch", "staged", "unstaged", "untracked"]),
+  mode: z.enum(["uncommitted", "base"]).optional(),
 })
 const sessionSendSchema = z.strictObject({
   requestId: requestIdSchema, supersedesRequestId: requestIdSchema.optional(),
   sessionId: nonEmpty, prompt: nonEmpty, delivery: z.enum(["backlog", "steer"]).default("backlog"), turnId: nonEmpty.optional(),
   provider: nonEmpty.optional(),
   configuration: configurationSchema.optional(),
+  allowConcurrentDirectory: z.boolean().optional(),
+  resourceLocks: resourceLocksSchema.optional(),
+  forceResourceLock: z.boolean().optional(),
 })
 const workspaceCreateSchema = z.strictObject({
   name: nonEmpty,
@@ -107,6 +139,20 @@ function validateWorkspaceCreate(params: Record<string, unknown>) {
   return parsed
 }
 
+export function validateGitBranches(params: Record<string, unknown>) {
+  return gitBranchesSchema.parse(params)
+}
+
+export function validateGitStatus(params: Record<string, unknown>) {
+  return gitStatusSchema.parse(params)
+}
+
+export function validateGitDiff(params: Record<string, unknown>) {
+  const parsed = gitDiffSchema.parse(params)
+  if (parsed.kind === "branch" && parsed.mode !== "base") throw new Error("Branch diff requires mode='base'")
+  return parsed
+}
+
 function formatMcpProviderConfiguration(configuration: AgentConfiguration | null) {
   if (!configuration) return null
   const primary = new Set([configuration.models?.id, configuration.reasoningEfforts?.id, configuration.modes?.id])
@@ -147,6 +193,33 @@ function mcpSender(actor: AgentActor, sourceSuperAgent: boolean | undefined): Ag
   return { ...actor, via: sourceSuperAgent ? "super_agent_mcp" : "mcp" }
 }
 
+async function findBusyDirectoryConflicts(
+  agents: MachineOperations["agents"],
+  workspaceId: string,
+  excludeSessionId?: string,
+): Promise<string[]> {
+  if (typeof agents.journal?.list !== "function" || typeof agents.journal?.read !== "function") return []
+  const sessions = await agents.journal.list()
+  const candidates = sessions.filter(session =>
+    session.workspaceId === workspaceId
+    && session.context === "directory"
+    && !session.superAgent
+    && session.archiveState !== "archived"
+    && session.lifecycle !== "deleting"
+    && session.id !== excludeSessionId,
+  )
+  const conflicts: string[] = []
+  for (const session of candidates) {
+    try {
+      const snapshot = await agents.journal.read(session.id)
+      if (snapshot && Array.isArray(snapshot.turns) && summarizeSessionSnapshot(snapshot).busy) {
+        conflicts.push(session.id)
+      }
+    } catch { /* Ignore unreadable records while scanning for conflicts. */ }
+  }
+  return conflicts
+}
+
 export async function answerMcpSession(agents: MachineOperations["agents"], params: Record<string, unknown>, actor: AgentActor, source: DelegationSource) {
   if (source.kind !== "superAgent" || actor.kind !== "user" || !actor.userId || !actor.deviceId) throw new Error("A Team coordinator is required")
   const { sessionId, elicitationId, assignmentRequestId, content } = sessionAnswerSchema.parse(params)
@@ -169,11 +242,35 @@ async function releaseSupersededAssignment(
 }
 
 export async function createMcpSession(agents: MachineOperations["agents"], params: Record<string, unknown>, actor: AgentActor, source: DelegationSource): Promise<unknown> {
-  const { requestId, supersedesRequestId, workspaceId, provider, context, title, prompt, baseBranch, yolo, configuration } = validateSessionCreate(params)
+  const { requestId, supersedesRequestId, workspaceId, provider, context, title, prompt, baseBranch, allowConcurrentDirectory, resourceLocks, forceResourceLock, yolo, configuration } = validateSessionCreate(params)
   if (await assignmentStopped(agents.journal, source, actor, requestId)) throw new Error("This assignment has been stopped")
   await releaseSupersededAssignment(agents, source, actor, supersedesRequestId)
   const sender = mcpSender(actor, source.kind === "superAgent")
   const step = (name: string) => delegationOperationId(source, actor, requestId, name)
+  const hasPrompt = prompt !== undefined
+  const needsPrecheck = hasPrompt && (
+    (context === "directory" && Boolean(workspaceId) && allowConcurrentDirectory !== true)
+    || (Boolean(resourceLocks?.length) && forceResourceLock !== true)
+  )
+  const existingCreate = needsPrecheck ? await agents.journal.command?.(step("create")) : undefined
+  if (hasPrompt && context === "directory" && workspaceId && allowConcurrentDirectory !== true && !existingCreate) {
+    const conflicts = await findBusyDirectoryConflicts(agents, workspaceId)
+    if (conflicts.length > 0) {
+      throw new Error(
+        `Directory Workspace ${workspaceId} already has active directory Session(s): ${conflicts.join(", ")}. `
+        + `Use context="worktree" for isolated Git work, choose another machine, or pass allowConcurrentDirectory=true to override.`,
+      )
+    }
+  }
+  if (hasPrompt && resourceLocks?.length && forceResourceLock !== true && !existingCreate) {
+    const lockConflicts = await findResourceLockConflicts(agents, resourceLocks)
+    if (lockConflicts.length > 0) {
+      const detail = lockConflicts.map(c => `${c.lock} (held by Session ${c.sessionId})`).join(", ")
+      throw new Error(
+        `Resource lock conflict on this machine: ${detail}. Choose another idle machine, wait for the holding Session to finish, or pass forceResourceLock=true to override.`,
+      )
+    }
+  }
   // Always pass an explicit boolean so MCP child creation obeys resolveChildYolo
   // and never silently inherits interactive new-session auto-approval defaults.
   const snapshot = await agents.handle("_deskfleet/session/create", {
@@ -183,17 +280,54 @@ export async function createMcpSession(agents: MachineOperations["agents"], para
   if (snapshot.session?.lifecycle && snapshot.session.lifecycle !== "ready") throw new Error(snapshot.session.error ?? "Session provisioning failed")
   if (snapshot.session?.error) throw new Error(snapshot.session.error)
   if (prompt === undefined) return snapshot
-  const receipt = await submitDelegatedInput(agents, snapshot.session.id, prompt, "backlog", undefined, sender, source, requestId, step("submit"))
+  const lockClaim = snapshot.session?.id ? beginResourceLockClaim(agents, snapshot.session.id, resourceLocks) : undefined
+  let receipt: AgentReceipt
+  try {
+    receipt = await submitDelegatedInput(agents, snapshot.session.id, prompt, "backlog", undefined, sender, source, requestId, step("submit"))
+    lockClaim?.commit()
+  } catch (error) {
+    lockClaim?.rollback()
+    throw error
+  }
   const current = await agents.handle("_deskfleet/session/subscribe", { sessionId: snapshot.session.id }, actor) as AgentSnapshot
   return { ...current, delegationReceipt: receipt }
 }
 
 export async function sendMcpSession(agents: MachineOperations["agents"], params: Record<string, unknown>, actor: AgentActor, source: DelegationSource): Promise<unknown> {
-  const { requestId, supersedesRequestId, sessionId, prompt, delivery, turnId, provider, configuration } = validateSessionSend(params)
+  const { requestId, supersedesRequestId, sessionId, prompt, delivery, turnId, provider, configuration, allowConcurrentDirectory, resourceLocks, forceResourceLock } = validateSessionSend(params)
   if (await assignmentStopped(agents.journal, source, actor, requestId)) throw new Error("This assignment has been stopped")
   await releaseSupersededAssignment(agents, source, actor, supersedesRequestId)
   const sender = mcpSender(actor, source.kind === "superAgent")
   const step = (name: string) => delegationOperationId(source, actor, requestId, name)
+  const existingSubmit = await agents.journal.command?.(step("submit"))
+  if (!existingSubmit) {
+    if (allowConcurrentDirectory !== true && typeof agents.journal?.read === "function") {
+      try {
+        const targetSnapshot = await agents.journal.read(sessionId)
+        const targetSession = targetSnapshot?.session
+        if (targetSession?.context === "directory" && targetSession.workspaceId && !targetSession.superAgent) {
+          const conflicts = await findBusyDirectoryConflicts(agents, targetSession.workspaceId, sessionId)
+          if (conflicts.length > 0) {
+            throw new Error(
+              `Directory Workspace ${targetSession.workspaceId} already has active directory Session(s): ${conflicts.join(", ")}. `
+              + `Use context="worktree" for isolated Git work, choose another machine, or pass allowConcurrentDirectory=true to override.`,
+            )
+          }
+        }
+      } catch (error) {
+        if (error instanceof Error && error.message.includes("already has active directory Session")) throw error
+      }
+    }
+    if (resourceLocks?.length && forceResourceLock !== true) {
+      const lockConflicts = await findResourceLockConflicts(agents, resourceLocks, sessionId)
+      if (lockConflicts.length > 0) {
+        const detail = lockConflicts.map(c => `${c.lock} (held by Session ${c.sessionId})`).join(", ")
+        throw new Error(
+          `Resource lock conflict on this machine: ${detail}. Choose another idle machine, wait for the holding Session to finish, or pass forceResourceLock=true to override.`,
+        )
+      }
+    }
+  }
   if (provider !== undefined) {
     const switched = await agents.handle("_deskfleet/session/switch-agent", { sessionId, operationId: step("switch"), provider }, sender) as AgentSnapshot | undefined
     if (switched?.session?.error) throw new Error(switched.session.error)
@@ -201,7 +335,15 @@ export async function sendMcpSession(agents: MachineOperations["agents"], params
   if (hasConfigurationSelection(configuration)) {
     await agents.handle("_deskfleet/session/configure", { sessionId, operationId: step("configure"), ...configuration }, sender)
   }
-  return submitDelegatedInput(agents, sessionId, prompt, delivery, turnId, sender, source, requestId, step("submit"))
+  const lockClaim = beginResourceLockClaim(agents, sessionId, resourceLocks)
+  try {
+    const receipt = await submitDelegatedInput(agents, sessionId, prompt, delivery, turnId, sender, source, requestId, step("submit"))
+    lockClaim.commit()
+    return receipt
+  } catch (error) {
+    lockClaim.rollback()
+    throw error
+  }
 }
 
 function submitDelegatedInput(
@@ -269,21 +411,38 @@ export async function dispatchMcp(
   }
   if (method.startsWith("remoteMcp/")) {
     const operation = method.slice("remoteMcp/".length)
-    if (!["machines", "machine", "providerConfiguration", "sessions", "session", "history", "sessionCreate", "sessionSend", "sessionAnswer", "workspaceCreate", "mcpServers", "mcpTools", "mcpCall", "files", "fileUpload", "fileDownload"].includes(operation)) throw new Error("Unsupported remote MCP operation")
+    if (!["machines", "machine", "providerConfiguration", "providerProbe", "agentUsage", "sessions", "session", "history", "sessionCreate", "sessionSend", "sessionCancel", "sessionStop", "sessionArchive", "sessionRestore", "sessionFork", "sessionDelete", "sessionAnswer", "workspaceCreate", "workspaceUpdate", "workspaceDelete", "gitBranches", "gitStatus", "gitDiff", "fileList", "fileReadText", "schedules", "scheduleCreate", "scheduleUpdate", "scheduleDelete", "scheduleRun", "mcpServers", "mcpTools", "mcpCall", "files", "fileUpload", "fileDownload"].includes(operation)) throw new Error("Unsupported remote MCP operation")
     if (!remote || actor.kind !== "user" || !actor.userId || !actor.deviceId) throw new Error("Remote Agent delegation is unavailable")
     const { machineId, ...args } = params
     if (operation !== "machines" && (typeof machineId !== "string" || !machineId)) throw new Error("A target machine is required")
     if (operation === "machines" && machineId !== undefined) throw new Error("Machine discovery takes no target")
     let remoteArgs = args
     if (operation === "providerConfiguration") validateProviderConfiguration(args)
+    if (operation === "providerProbe" || operation === "agentUsage") remoteArgs = validateProviderTarget(args)
     const create = operation === "sessionCreate" ? validateSessionCreate(args) : undefined
     if (create) remoteArgs = create
     if (operation === "sessionSend") remoteArgs = validateSessionSend(args)
+    if (operation === "sessionCancel") remoteArgs = validateSessionCancel(args)
+    if (operation === "sessionStop" || operation === "sessionArchive" || operation === "sessionRestore" || operation === "sessionDelete") {
+      remoteArgs = validateSessionLifecycleTarget(args)
+    }
+    if (operation === "sessionFork") remoteArgs = validateSessionFork(args)
     if (operation === "sessionAnswer") {
       if (!scope.superAgent) throw new Error("A Team coordinator is required")
       remoteArgs = sessionAnswerSchema.parse(args)
     }
     if (operation === "workspaceCreate") validateWorkspaceCreate(args)
+    if (operation === "workspaceUpdate") remoteArgs = validateWorkspaceUpdate(args)
+    if (operation === "workspaceDelete") remoteArgs = validateWorkspaceDelete(args)
+    if (operation === "gitBranches") remoteArgs = validateGitBranches(args)
+    if (operation === "gitStatus") remoteArgs = validateGitStatus(args)
+    if (operation === "gitDiff") remoteArgs = validateGitDiff(args)
+    if (operation === "fileList") remoteArgs = validateFileList(args)
+    if (operation === "fileReadText") remoteArgs = validateFileReadText(args)
+    if (operation === "schedules") remoteArgs = validateRemoteScheduleList(args)
+    if (operation === "scheduleCreate") remoteArgs = validateRemoteScheduleCreate(args)
+    if (operation === "scheduleUpdate") remoteArgs = validateRemoteScheduleUpdate(args)
+    if (operation === "scheduleDelete" || operation === "scheduleRun") remoteArgs = validateRemoteScheduleId(args)
     const { userId, deviceId } = actor
     const callRemote = (remoteOperation: RemoteMcpOperation, callArgs: Record<string, unknown>) =>
       remote({ userId, deviceId, sessionId: scope.sessionId, operation: remoteOperation, ...(typeof machineId === "string" ? { machineId } : {}), arguments: callArgs })
@@ -300,6 +459,9 @@ export async function dispatchMcp(
   }
   if (method === "catalogList") {
     const catalog = await operations.catalog.native.snapshot()
+    const runtimeStatus = machineOrSuperScope
+      ? await collectMachineRuntimeStatus(operations, { includeTerminals: true })
+      : undefined
     return {
       ...catalog,
       sessionId: scope.sessionId,
@@ -309,14 +471,24 @@ export async function dispatchMcp(
         : catalog.workspaces.filter(workspace => workspace.id === scope.workspaceId),
       // Machine-scoped worktrees live here; never leak other Sessions' checkouts.
       sessions: catalog.sessions.filter(worktree => worktree.sessionId === scope.sessionId),
+      ...(runtimeStatus ? { runtimeStatus } : {}),
     }
   }
   if (method === "workspaceCreate") {
     if (!machineOrSuperScope) throw new Error("Workspace is outside this MCP delegation")
     return createMcpWorkspace(operations.catalog, params)
   }
+  if (method === "workspaceUpdate") {
+    if (!machineOrSuperScope) throw new Error("Workspace is outside this MCP delegation")
+    return operations.catalog.handle({ method: "workspaceUpdate", params: validateWorkspaceUpdate(params) })
+  }
+  if (method === "workspaceDelete") {
+    if (!machineOrSuperScope) throw new Error("Workspace is outside this MCP delegation")
+    return operations.handle("workspaceDelete", validateWorkspaceDelete(params), actor)
+  }
   if (method === "_deskfleet/session/list") {
-    return (await operations.agents.journal.list()).filter(session => sameDelegation(session, scope, crossWorkspace))
+    const visible = (await operations.agents.journal.list()).filter(session => sameDelegation(session, scope, crossWorkspace))
+    return enrichSessionRecords(operations, visible, { includeWorktreePaths: crossWorkspace })
   }
   if (method === "_deskfleet/session/subscribe" || method === "_deskfleet/session/history" || method === "_deskfleet/input/submit") {
     if (typeof params.sessionId !== "string") throw new Error("A Session ID is required")
@@ -346,7 +518,55 @@ export async function dispatchMcp(
       bound => createMcpSession(operations.agents, bound, actor, { sessionId: scope.sessionId, ...(scope.superAgent && { kind: "superAgent" }) }),
       () => ({ yolo: resolveChildYolo(parsed.yolo, source.session.yolo) === true }))
   }
+  if (method === "_deskfleet/turn/cancel"
+    || method === "_deskfleet/session/stop"
+    || method === "_deskfleet/session/archive"
+    || method === "_deskfleet/session/restore"
+    || method === "_deskfleet/session/fork"
+    || method === "_deskfleet/session/delete") {
+    if (typeof params.sessionId !== "string") throw new Error("A Session ID is required")
+    if (params.sessionId === scope.sessionId && method !== "_deskfleet/session/fork") {
+      throw new Error("A Session cannot cancel, stop, archive, restore, or delete itself through MCP")
+    }
+    const snapshot = await operations.agents.journal.read(params.sessionId)
+    if (!sameDelegation(snapshot.session, scope, crossWorkspace)) throw new Error("Session is outside this MCP delegation")
+    const localSource: DelegationSource = { sessionId: scope.sessionId, ...(scope.superAgent && { kind: "superAgent" }) }
+    if (method === "_deskfleet/turn/cancel") return cancelMcpSessionTurn(operations.agents, params, actor, localSource)
+    if (method === "_deskfleet/session/stop") return stopMcpSession(operations.agents, params, actor, localSource)
+    if (method === "_deskfleet/session/archive") return archiveMcpSession(operations.agents, params, actor, localSource)
+    if (method === "_deskfleet/session/restore") return restoreMcpSession(operations.agents, params, actor, localSource)
+    if (method === "_deskfleet/session/fork") return forkMcpSession(operations.agents, params, actor, localSource)
+    return deleteMcpSession(operations.agents, params, actor, localSource)
+  }
+  if (method === "_deskfleet/git/branches") {
+    const workspaceId = !machineOrSuperScope && params.workspaceId === undefined ? scope.workspaceId : params.workspaceId
+    if (typeof workspaceId !== "string" || !workspaceId.trim()) throw new Error("A Workspace ID is required")
+    if (!crossWorkspace && workspaceId !== scope.workspaceId) throw new Error("Workspace is outside this MCP delegation")
+    const validated = validateGitBranches({ workspaceId })
+    if (crossWorkspace) {
+      const catalog = await operations.catalog.native.snapshot()
+      if (!catalog.workspaces.some(workspace => workspace.id === validated.workspaceId)) {
+        throw new Error(`Unknown Workspace: ${validated.workspaceId}`)
+      }
+    }
+    return operations.agents.handle("_deskfleet/git/branches", validated, actor)
+  }
+  if (method === "_deskfleet/git/status" || method === "_deskfleet/git/diff") {
+    const validated = method === "_deskfleet/git/status" ? validateGitStatus(params) : validateGitDiff(params)
+    const snapshot = await operations.agents.journal.read(validated.sessionId)
+    if (!sameDelegation(snapshot.session, scope, crossWorkspace)) throw new Error("Session is outside this MCP delegation")
+    return operations.agents.handle(method, validated, actor)
+  }
   if (method === "providerList") return operations.providers.metadata()
+  if (method === "providerProbe") {
+    const { provider } = validateProviderTarget(params)
+    const config = operations.providers.get(provider)
+    return operations.setup.probe(config)
+  }
+  if (method === "_deskfleet/agent/usage") {
+    const { provider } = validateProviderTarget(params)
+    return operations.agents.handle("_deskfleet/agent/usage", { provider }, actor)
+  }
   if (method === "_deskfleet/agent/configuration") {
     if (!crossWorkspace && params.workspaceId !== undefined && params.workspaceId !== scope.workspaceId) {
       throw new Error("Workspace is outside this MCP delegation")

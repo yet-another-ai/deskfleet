@@ -81,11 +81,12 @@ export interface SuperRouteContext {
   providers?: { id: string; name: string }[]
   schedules?: SuperRouteSchedule[]
   followUp?: { authorized: boolean; adoptAllSchedules: boolean; pendingAuthScheduleCount: number }
+  machineStatus?: { os?: string; arch?: string; cpuUsagePercent?: number; activeTurnCount?: number; activeDirectoryWorkspaces?: string[] }
 }
 export type SuperRouteAction =
   | ObjectiveRoute | ObjectiveRevision | WorkerQuestionAnswer
   | { kind: "answer" | "clarify"; text: string; ticketId?: string; options?: string[]; optionDisposition?: "continue" }
-  | { kind: "create"; title: string; scope: string; prompt: string; ticketId?: string; sessionId?: string; provider?: string; context?: "directory"; readOnly?: boolean; quoteRole?: "source" | "background"; sourceDiscussionMessageIds?: string[] }
+  | { kind: "create"; title: string; scope: string; prompt: string; ticketId?: string; sessionId?: string; provider?: string; context?: "directory"; baseBranch?: string; readOnly?: boolean; quoteRole?: "source" | "background"; sourceDiscussionMessageIds?: string[] }
   | { kind: "continue"; ticketId: string; prompt: string; acceptanceUpdate?: string; delivery?: "backlog" | "steer"; resumeStopped?: boolean }
   | { kind: "stop"; ticketId: string; prompt: string }
   | { kind: "handoff"; workspaceId: string; prompt: string; context: string }
@@ -149,6 +150,16 @@ function requestFor(value: unknown, ctx: SuperRouteContext): SuperEvidenceReques
     if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1 || limit > 50)) throw new Error("Invalid schedule run limit")
     return { kind: "scheduleRuns", scheduleId, ...(runId ? { runId } : {}), ...(limit !== undefined ? { limit } : {}) }
   }
+  if (obj.kind === "gitBranches") {
+    return { kind: "gitBranches", workspaceId: known(obj.workspaceId, ctx.workspaces, "workspace") }
+  }
+  if (obj.kind === "gitStatus") {
+    const ids = [...ctx.history ?? [], ...ctx.tickets.flatMap(ticket => ticket.sessionId ? [{ id: ticket.sessionId }] : [])]
+    const sessionId = known(obj.sessionId, ids, "session")
+    const mode = obj.mode === undefined ? undefined : obj.mode
+    if (mode !== undefined && mode !== "uncommitted" && mode !== "base") throw new Error("Invalid git mode")
+    return { kind: "gitStatus", sessionId, ...(mode ? { mode } : {}) }
+  }
   if (obj.kind === "history") {
     const scheduleSessions = (ctx.schedules ?? []).flatMap(s => [
       ...(s.sessionId ? [{ id: s.sessionId }] : []),
@@ -163,13 +174,18 @@ function requestFor(value: unknown, ctx: SuperRouteContext): SuperEvidenceReques
   const { kind, rootIndex } = obj
   if (kind !== "search" && kind !== "list" && kind !== "read") throw new Error("Unknown evidence kind")
   const workspaceId = known(obj.workspaceId, ctx.workspaces, "workspace")
+  let sessionId: string | undefined
+  if (obj.sessionId !== undefined) {
+    const ids = [...ctx.history ?? [], ...ctx.tickets.flatMap(ticket => ticket.sessionId ? [{ id: ticket.sessionId }] : [])]
+    sessionId = known(obj.sessionId, ids, "session")
+  }
   if (typeof rootIndex !== "number" || !Number.isSafeInteger(rootIndex) || rootIndex < 0) throw new Error("Invalid root index")
   const path = obj.path === undefined ? undefined : string(obj.path, "path", 4096)
   if (kind === "read" && !path) throw new Error("Path required for reading")
   const query = kind === "search" ? string(obj.query, "search", 256) : undefined
   const line = obj.line
   if (line !== undefined && (typeof line !== "number" || !Number.isSafeInteger(line) || line < 1)) throw new Error("Invalid line")
-  return { kind, workspaceId, rootIndex, path, query, line: line as number | undefined }
+  return { kind, workspaceId, ...(sessionId ? { sessionId } : {}), rootIndex, path, query, line: line as number | undefined }
 }
 
 export const stoppedTicketContinuationError = "This ticket was stopped. Explicitly ask to resume or rerun it before continuing."
@@ -237,6 +253,8 @@ function parseAction(value: unknown, ctx: SuperRouteContext, readSessions: Set<s
       if (sessionId && !readSessions.has(sessionId)) throw new Error("Read the history evidence before attaching this session")
       const provider = obj.provider === undefined ? undefined : known(obj.provider, ctx.providers ?? [], "provider")
       if (obj.context !== undefined && obj.context !== "directory") throw new Error("Unknown execution context")
+      const baseBranch = obj.baseBranch === undefined ? undefined : string(obj.baseBranch, "baseBranch", 256)
+      if (baseBranch !== undefined && obj.context === "directory") throw new Error("baseBranch cannot be combined with directory context")
       if (obj.readOnly !== undefined && typeof obj.readOnly !== "boolean") throw new Error("Invalid readOnly flag")
       if (obj.quoteRole !== undefined && obj.quoteRole !== "source" && obj.quoteRole !== "background") throw new Error("Unknown quote role")
       let sourceDiscussionMessageIds: string[] | undefined
@@ -255,7 +273,7 @@ function parseAction(value: unknown, ctx: SuperRouteContext, readSessions: Set<s
         }
       }
       return {
-        kind: "create", context: obj.context, title: string(obj.title, "title", 200), scope: string(obj.scope, "scope", 6000), prompt: string(obj.prompt, "worker prompt"), ticketId, sessionId, provider,
+        kind: "create", context: obj.context, ...(baseBranch ? { baseBranch } : {}), title: string(obj.title, "title", 200), scope: string(obj.scope, "scope", 6000), prompt: string(obj.prompt, "worker prompt"), ticketId, sessionId, provider,
         ...(obj.readOnly === true ? { readOnly: true } : {}),
         ...(obj.quoteRole !== undefined ? { quoteRole: obj.quoteRole } : {}),
         ...(sourceDiscussionMessageIds !== undefined ? { sourceDiscussionMessageIds } : {}),
@@ -407,6 +425,7 @@ export async function routeSuperMessage(ctx: SuperRouteContext, options: SuperRo
     })),
     reports: ctx.reports, cards: superCandidateCards(ctx), historyDirectory: ctx.history ?? [], schedules: ctx.schedules ?? [],
     ...(ctx.followUp ? { followUp: ctx.followUp } : {}),
+    ...(ctx.machineStatus ? { machineStatus: ctx.machineStatus } : {}),
   }
   const evidence: SuperEvidenceEntry[] = []
   const readSessions = new Set<string>()

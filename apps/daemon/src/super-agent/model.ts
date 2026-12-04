@@ -21,7 +21,7 @@ const attachmentIndices = { type: "array", items: { type: "integer", minimum: 0 
 const strings = { type: "array", items: str }
 const actionSchema = { anyOf: [
   object({ kind: id("objective"), title: str, criteria: str, sharedConstraints: strings, assignments: { type: "array", items: object({
-    key: str, attachmentIndices, role: { enum: ["implement", "verify", "work"] }, title: str, scope: str, dependsOn: strings, required: { type: "boolean" }, provider: str,
+    key: str, attachmentIndices, role: { enum: ["implement", "verify", "work"] }, title: str, scope: str, dependsOn: strings, required: { type: "boolean" }, provider: str, baseBranch: str,
   }, ["key", "role", "title", "scope", "dependsOn", "required"]) } }, ["kind", "title", "criteria", "sharedConstraints", "assignments"]),
   object({ kind: id("revise_objective"), ticketId: str, criteria: str, sharedConstraints: strings, retiredConstraints: { type: "array", items: object({ constraint: str, instruction: str }, ["constraint", "instruction"]) }, assignmentAttachments: { type: "array", items: object({ key: str, attachmentIndices }, ["key", "attachmentIndices"]) } }, ["kind", "ticketId", "criteria", "sharedConstraints"]),
   object({ kind: id("owner_decision"), disposition: { enum: ["accept", "revise", "blocked"] }, text: str, assignmentKey: str }, ["kind","disposition","text"]),
@@ -30,7 +30,7 @@ const actionSchema = { anyOf: [
     answers: { type: "array", items: object({ field: str, value: { anyOf: [str, { type: "boolean" }, { type: "number" }, strings] } }, ["field", "value"]) },
   }, ["kind", "ticketId", "elicitationId", "quote", "answers"]),
   object({
-    kind: id("create"), title: str, scope: str, prompt: str, ticketId: str, sessionId: str, provider: str, context: id("directory"),
+    kind: id("create"), title: str, scope: str, prompt: str, ticketId: str, sessionId: str, provider: str, context: id("directory"), baseBranch: str,
     readOnly: { type: "boolean" },
     quoteRole: { enum: ["source", "background"] },
     sourceDiscussionMessageIds: { type: "array", items: str },
@@ -51,7 +51,9 @@ const actionSchema = { anyOf: [
     confirmationRequired: { type: "boolean" },
   }, ["kind", "operation"]),
   object({ kind: id("evidence"), request: { anyOf: [
-    object({ kind: { enum: ["list", "search", "read"] }, workspaceId: str, rootIndex: { type: "integer" }, path: str, query: str, line: { type: "integer" } }, ["kind", "workspaceId", "rootIndex"]),
+    object({ kind: { enum: ["list", "search", "read"] }, workspaceId: str, sessionId: str, rootIndex: { type: "integer" }, path: str, query: str, line: { type: "integer" } }, ["kind", "workspaceId", "rootIndex"]),
+    object({ kind: id("gitBranches"), workspaceId: str }, ["kind", "workspaceId"]),
+    object({ kind: id("gitStatus"), sessionId: str, mode: { enum: ["uncommitted", "base"] } }, ["kind", "sessionId"]),
     object({ kind: id("report"), messageId: str, offset: { type: "integer", minimum: 0 } }, ["kind", "messageId"]),
     object({ kind: id("history"), sessionId: str, afterSeq: str }, ["kind", "sessionId"]),
     object({ kind: id("ticket"), ticketId: str }, ["kind", "ticketId"]),

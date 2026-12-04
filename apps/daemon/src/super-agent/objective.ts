@@ -145,7 +145,7 @@ export function advanceObjective(state: SuperUserState, room: SuperRoom, parent:
       id: randomUUID(), roomId: room.workspaceId, messageId: obj.sourceMessageId, ticketId: a.ticketId, actor,
       provider: ticket.provider, objectiveVersion: obj.criteriaVersion,
       workerSelection: effectiveWorkerSelection(room, ticket.provider, readOnly), ...(readOnly && { readOnly }),
-      sessionId: ticket.sessionId, workspaceId: ticket.executionWorkspaceId, prompt: reportPrompt(obj, a), operation: "submit",
+      sessionId: ticket.sessionId, workspaceId: ticket.executionWorkspaceId, ...(a.baseBranch && { baseBranch: a.baseBranch }), prompt: reportPrompt(obj, a), operation: "submit",
       createId: randomUUID(), submitId: randomUUID(), phase: "planned",
     }
     a.state = "running"

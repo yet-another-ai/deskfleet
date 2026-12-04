@@ -191,3 +191,44 @@ both coordinator entry points. The
 a worker result after the human turns have ended and counts admissions in the
 actual conversation stream. CI runs the first test with `mise run backend:test`
 and the second against the built Super Agent image.
+
+## Machine telemetry, worktree isolation, and conflict-aware scheduling
+
+Coordinators need live machine state, Git/worktree visibility, and worker
+lifecycle controls to schedule multi-machine work without collisions:
+
+- **Runtime telemetry & discovery.** `remoteMcpDiscover` (for authorized
+  callers only), `deskfleet_remote_machine`, and machine-scoped
+  `deskfleet_context` surface live `SystemStatus` (OS/arch, CPU, memory,
+  battery), active turn/session/terminal/permission counts, busy directory
+  Workspaces, and active resource locks. `deskfleet_remote_machines` derives a
+  `scheduling` summary (`idle`, `busyScore`, `os`, `arch`, `activeLocks`,
+  `busyDirectoryWorkspaces`) for each available machine and reports
+  `unavailableMachines` (`offline`, `access_denied`, `discovery_timeout`)
+  without leaking private catalog or transcript state. Session list tools
+  (`deskfleet_sessions` / `deskfleet_remote_sessions`) include per-Session live
+  `runtime` summaries (`runState`, `busy`, `activeTurnId`, pending input and
+  approval counts, `worktreePaths`, `resourceLocks`).
+- **Git/worktree orchestration & conflict guards.** Local and remote MCP expose
+  read-only `git_branches`, `git_status`, and `git_diff` backed by the daemon's
+  existing Git policy layer. `deskfleet_team_objective` assignments support
+  `context` (`worktree` or `directory`), `baseBranch`, `configuration`, `yolo`,
+  and `resourceLocks`. Both `deskfleet_team_objective` planning and daemon
+  `sessionCreate` reject colliding concurrent `directory` dispatches on the same
+  `(machine, Workspace)` unless explicitly overridden with
+  `allowConcurrentDirectory: true`, and reject overlapping `resourceLocks`
+  (auto-released when the holding Session becomes idle, stops, archives, or
+  deletes) unless overridden with `forceResourceLock: true`.
+- **Full lifecycle, unified inspection, and branch recovery.** Local and remote
+  MCP expose Session lifecycle controls (`session_cancel`, `session_stop`,
+  `session_archive`, `session_restore`, `session_fork`, `session_delete`),
+  bounded read-only remote file listing/reading (`file_list`, `file_read`),
+  remote Schedule management, Workspace update/delete, and provider
+  `provider_probe` / `agent_usage`. `deskfleet_team_objective` adds branch-level
+  `retry` (supporting re-routing a single blocked/failed branch to an idle
+  machine without invalidating unrelated completed branches), scoped `revise`
+  via `affectedAssignments`, and resilient structured result extraction.
+- **Workspace Super Agent parity.** The local Workspace Super Agent supports
+  `baseBranch` on `create` and `objective` assignments, `gitBranches` and
+  `gitStatus` evidence lookups, and inspecting files inside a worker Session's
+  isolated worktree via `sessionId`.

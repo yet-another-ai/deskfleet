@@ -51,7 +51,11 @@ export async function deliverSuperIntent(ctx: DispatchContext): Promise<void> {
     const actor = await ctx.authorize(operation.actor)
     const workspace = await ctx.workspace()
     if (ctx.suspended?.() || ctx.current()?.stop || ctx.current()?.phase === "withdrawn") return
-    await ctx.checkpoint({ phase: "working", workspaceId: workspace.id, context: operation.context || workspace.context })
+    const effectiveContext = operation.context || workspace.context
+    if (operation.baseBranch && effectiveContext !== "worktree") {
+      throw new Error("baseBranch requires a Git worktree workspace")
+    }
+    await ctx.checkpoint({ phase: "working", workspaceId: workspace.id, context: effectiveContext })
     let sessionId = operation.sessionId
     if (!sessionId) {
       if (operation.operation !== "submit") throw new Error("No worker session to interrupt")
@@ -86,12 +90,14 @@ export async function deliverSuperIntent(ctx: DispatchContext): Promise<void> {
             selection = { ...selection, mode: config.modes.currentValue }
           }
         }
+        const effectiveContext = operation.context || workspace.context
         snapshot = await workers.handle("_deskfleet/session/create", {
           operationId: operation.createId, workspaceId: workspace.id, provider: operation.provider,
           ...selection,
           ...(readOnly && { readOnly: true }),
           ...(explicitYolo !== undefined ? { yolo: explicitYolo } : {}),
-          title: operation.prompt.split("\n")[0]!.slice(0, 100), context: operation.context || workspace.context,
+          ...(effectiveContext === "worktree" && operation.baseBranch ? { baseBranch: operation.baseBranch } : {}),
+          title: operation.prompt.split("\n")[0]!.slice(0, 100), context: effectiveContext,
         }, actor) as AgentSnapshot
       }
       if (snapshot.session.workspaceId !== workspace.id) throw new Error("Worker is outside the ticket workspace")

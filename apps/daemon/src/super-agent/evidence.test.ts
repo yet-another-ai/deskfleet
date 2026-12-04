@@ -53,3 +53,28 @@ test("history pagination preserves repeated user messages with distinct IDs and 
   const next = JSON.parse(superHistoryExcerpt(inputs.filter(event => Number(event.seq) > Number(page.nextAfterSeq))))
   assert.equal(Number(next.messages[0].seq), Number(page.nextAfterSeq) + 1)
 })
+
+test("evidence supports gitBranches, gitStatus, and worker worktree file inspection via sessionId", async t => {
+  const base = await mkdtemp(join(tmpdir(), "deskfleet-super-wt-evidence-"))
+  t.after(() => rm(base, { recursive: true, force: true }))
+  const mainDir = join(base, "main")
+  const wtDir = join(base, "worktree")
+  await mkdir(mainDir)
+  await mkdir(wtDir)
+  await writeFile(join(mainDir, "index.ts"), "export const v = 1\n")
+  await writeFile(join(wtDir, "index.ts"), "export const v = 2 // worktree edit\n")
+
+  const read = createSuperEvidence({
+    listRoots: async () => [mainDir],
+    listSessionRoots: async sessionId => sessionId === "s-wt" ? [wtDir] : [],
+    readGitBranches: async workspaceId => JSON.stringify({ workspaceId, defaultBranch: "main", branches: ["main", "feat/wt"] }),
+    readGitStatus: async (sessionId, mode) => JSON.stringify({ sessionId, mode: mode ?? "uncommitted", dirty: true }),
+  })
+
+  const wtFile = JSON.parse(await read({ kind: "read", workspaceId: "ws-1", sessionId: "s-wt", rootIndex: 0, path: "index.ts" }))
+  assert.match(wtFile.text, /worktree edit/u)
+  const branches = JSON.parse(await read({ kind: "gitBranches", workspaceId: "ws-1" }))
+  assert.deepEqual(branches.branches, ["main", "feat/wt"])
+  const status = JSON.parse(await read({ kind: "gitStatus", sessionId: "s-wt", mode: "base" }))
+  assert.deepEqual(status, { sessionId: "s-wt", mode: "base", dirty: true })
+})
