@@ -317,7 +317,14 @@ fn retry_reroutes_single_branch_to_another_machine_and_preserves_unrelated_work(
     assert_eq!(cmds[0]["tool"], "deskfleet_remote_session_create");
     assert_eq!(cmds[0]["arguments"]["machineId"], "m2");
     assert_eq!(cmds[0]["arguments"]["workspaceId"], "ws2-m2");
-    assert_eq!(cmds[0]["arguments"]["supersedesRequestId"], prev_be_req);
+    // Prior attempt had no evidence and was marked stop-pending, so the replacement
+    // create must not supersede it (dispatch rejects superseding a stopped assignment).
+    assert!(cmds[0]["arguments"].get("supersedesRequestId").is_none());
+    assert_eq!(
+        obj.branches[1].attempts[0].stop_status.as_deref(),
+        Some("pending")
+    );
+    assert_eq!(obj.branches[1].attempts[0].request_id, prev_be_req);
 
     // Structured result payload also works directly without text scraping.
     obj.observe(
@@ -545,6 +552,8 @@ fn retry_after_session_send_does_not_reuse_old_session_when_spec_changes() {
     );
 
     // Subsequent retry changing provider or baseBranch MUST create a fresh session, not reuse s1.
+    // Prior attempt still has evidence (not stop-pending), so create may supersede it.
+    let prior_send_req = obj.branches[0].attempts[1].request_id.clone();
     obj.retry(
         read(&json!({
             "assignmentKey": "impl",
@@ -556,6 +565,7 @@ fn retry_after_session_send_does_not_reuse_old_session_when_spec_changes() {
         .unwrap(),
     )
     .unwrap();
+    assert!(obj.branches[0].attempts[1].stop_status.is_none());
     advance(&mut obj);
     let cmd = &obj.commands()[0];
     assert_eq!(cmd["tool"], "deskfleet_remote_session_create");
@@ -566,6 +576,129 @@ fn retry_after_session_send_does_not_reuse_old_session_when_spec_changes() {
         "claude-sonnet-4-5"
     );
     assert_eq!(cmd["arguments"]["yolo"], true);
+    assert_eq!(cmd["arguments"]["supersedesRequestId"], prior_send_req);
+}
+
+#[test]
+fn in_flight_retry_create_omits_supersedes_when_prior_is_stop_pending() {
+    let mut obj = Objective::start(
+        read(&json!({
+            "userRequest": "Build feature on idle machine",
+            "criteria": "Feature works",
+            "sharedConstraints": [],
+            "assignments": [
+                {"key": "impl", "role": "work", "scope": "Build", "machineId": "m1", "workspaceId": "ws1", "provider": "codex", "dependsOn": [], "required": true, "context": "worktree"}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    advance(&mut obj);
+    let prior_req = obj.branches[0].attempts[0].request_id.clone();
+    // Reroute while the first attempt is still in flight (no evidence/outcome).
+    obj.retry(
+        read(&json!({
+            "assignmentKey": "impl",
+            "machineId": "m2",
+            "workspaceId": "ws1-m2",
+            "feedback": "m1 is busy"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        obj.branches[0].attempts[0].stop_status.as_deref(),
+        Some("pending")
+    );
+    advance(&mut obj);
+    let cmd = &obj.commands()[0];
+    assert_eq!(cmd["tool"], "deskfleet_remote_session_create");
+    assert_eq!(cmd["arguments"]["machineId"], "m2");
+    assert!(cmd["arguments"].get("supersedesRequestId").is_none());
+    assert_eq!(obj.branches[0].attempts[0].request_id, prior_req);
+}
+
+#[test]
+fn session_send_forwards_allow_concurrent_directory_override() {
+    let mut obj = Objective::start(
+        read(&json!({
+            "userRequest": "Edit shared checkout",
+            "criteria": "Edit lands",
+            "sharedConstraints": [],
+            "assignments": [
+                {"key": "edit", "role": "work", "scope": "Edit files", "machineId": "m1", "workspaceId": "ws1", "provider": "codex", "dependsOn": [], "required": true, "context": "directory", "allowConcurrentDirectory": true}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    advance(&mut obj);
+    let create = &obj.commands()[0];
+    assert_eq!(create["tool"], "deskfleet_remote_session_create");
+    assert_eq!(create["arguments"]["allowConcurrentDirectory"], true);
+    obj.observe(
+        0,
+        &json!({
+            "worker": {"machineId": "m1", "sessionId": "s-dir", "inputId": "in-1", "turnId": "t-1"},
+            "state": "completed",
+            "result": "```deskfleet-result\n{\"verdict\":\"delivered\",\"artifact\":\"rev1\",\"conclusion\":\"v1\",\"references\":[\"a.rs\"]}\n```"
+        }),
+    );
+    obj.retry(read(&json!({"assignmentKey": "edit", "feedback": "Polish the edit"})).unwrap())
+        .unwrap();
+    advance(&mut obj);
+    let send = &obj.commands()[0];
+    assert_eq!(send["tool"], "deskfleet_remote_session_send");
+    assert_eq!(send["arguments"]["sessionId"], "s-dir");
+    assert_eq!(send["arguments"]["allowConcurrentDirectory"], true);
+}
+
+#[test]
+fn legacy_in_flight_reroute_preserves_original_machine_for_stop() {
+    let mut obj = Objective::start(
+        read(&json!({
+            "userRequest": "Legacy reroute",
+            "criteria": "Done",
+            "sharedConstraints": [],
+            "assignments": [
+                {"key": "impl", "role": "work", "scope": "Build", "machineId": "m1", "workspaceId": "ws1", "provider": "codex", "dependsOn": [], "required": true}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    advance(&mut obj);
+    // Simulate a persisted in-flight attempt from before session_spec existed.
+    obj.branches[0].attempts[0].session_spec = None;
+    obj.retry(
+        read(&json!({
+            "assignmentKey": "impl",
+            "machineId": "m2",
+            "workspaceId": "ws1-m2",
+            "feedback": "Move to m2"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    // Cancellation must still target m1 even though the plan now points at m2.
+    assert_eq!(
+        obj.branches[0].attempts[0].machine_id(&obj.branches[0].plan.machine_id),
+        "m1"
+    );
+    assert_eq!(obj.branches[0].plan.machine_id, "m2");
+    assert_eq!(
+        obj.branches[0].attempts[0].stop_status.as_deref(),
+        Some("pending")
+    );
+    advance(&mut obj);
+    assert_eq!(
+        obj.branches[0].attempts[1].machine_id(&obj.branches[0].plan.machine_id),
+        "m2"
+    );
+    let cmd = &obj.commands()[0];
+    assert_eq!(cmd["tool"], "deskfleet_remote_session_create");
+    assert_eq!(cmd["arguments"]["machineId"], "m2");
+    assert!(cmd["arguments"].get("supersedesRequestId").is_none());
 }
 
 #[test]

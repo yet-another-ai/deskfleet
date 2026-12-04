@@ -595,6 +595,14 @@ impl Objective {
                 "This objective has an unscoped blocker; run a full revise (without affectedAssignments) to clear it before partial retry",
             ));
         }
+        // Freeze historical attempt targeting before mutating the plan so legacy
+        // attempts without session_spec still cancel on the original machine.
+        let prior_plan = self.branches[index].plan.clone();
+        for attempt in &mut self.branches[index].attempts {
+            if attempt.session_spec.is_none() {
+                attempt.session_spec = Some(AttemptSessionSpec::from_plan(&prior_plan));
+            }
+        }
         self.branches[index].plan = updated_plans.swap_remove(index);
         for branch in &mut self.branches {
             if !invalidated.contains(&branch.plan.key) {
@@ -731,17 +739,16 @@ impl Objective {
                 };
                 matches_spec.then_some((p, e))
             });
-            let prior_request_id = b
-                .attempts
-                .iter()
-                .rev()
-                .skip(1)
-                .find(|p| p.command.is_some())
-                .map(|p| p.request_id.clone());
             let op = if let Some((p, e)) = prior_reusable {
                 args["sessionId"] = e.worker["sessionId"].clone();
                 args["supersedesRequestId"] = json!(p.request_id);
                 args["delivery"] = json!("backlog");
+                // session_send also enforces the directory guard; keep the override.
+                if b.plan.allow_concurrent_directory == Some(true)
+                    && b.plan.effective_context() == AssignmentContext::Directory
+                {
+                    args["allowConcurrentDirectory"] = json!(true);
+                }
                 if let Some(locks) = &b.plan.resource_locks
                     && !locks.is_empty()
                 {
@@ -750,8 +757,19 @@ impl Objective {
                 "send"
             } else {
                 let context = b.plan.effective_context();
-                if let Some(prev_id) = prior_request_id {
-                    args["supersedesRequestId"] = json!(prev_id);
+                // Only supersede via the create command when the prior attempt remains
+                // current (completed with evidence/outcome). In-flight priors are
+                // stopped via stop_status before this command returns;
+                // dispatchAssignment rejects superseding an already-stopped assignment.
+                if let Some(prev) = b
+                    .attempts
+                    .iter()
+                    .rev()
+                    .skip(1)
+                    .find(|p| p.command.is_some())
+                    && prev.stop_status.is_none()
+                {
+                    args["supersedesRequestId"] = json!(prev.request_id);
                 }
                 args["provider"] = json!(b.plan.provider);
                 args["workspaceId"] = json!(b.plan.workspace_id);
