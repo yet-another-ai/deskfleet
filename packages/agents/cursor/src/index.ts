@@ -29,9 +29,15 @@ export const CURSOR_DEFAULT_COMMANDS = ["cursor-agent", "agent", "grok"] as cons
 export const CURSOR_IDENTITY_PATTERN = /\bcursor\b|\bgrok\s+2\./iu
 
 const CURSOR_VERSION = /(?:^|[^0-9A-Za-z.])(\d{4}\.\d{1,2}\.\d{1,2}-[0-9A-Za-z._-]+)(?![0-9A-Za-z._-])/u
+const CURSOR_DATE_HASH_VERSION = /^\d{4}\.\d{1,2}\.\d{1,2}-[0-9A-Za-z._-]+$/u
 const CURSOR_DOWNLOAD_VERSION = /downloads\.cursor\.com\/(?:lab|versions)\/(\d{4}\.\d{1,2}\.\d{1,2}-[0-9A-Za-z._-]+)/u
 const CURSOR_WINDOWS_VERSION = /\$version\s*=\s*['"](\d{4}\.\d{1,2}\.\d{1,2}-[0-9A-Za-z._-]+)['"]/u
 const VERSION_COLLATOR = new Intl.Collator("en", { numeric: true, sensitivity: "base" })
+
+/** Cursor CLI date-hash builds only; unified Grok Build SemVer is a different channel. */
+export function isCursorDateHashVersion(version: string): boolean {
+  return CURSOR_DATE_HASH_VERSION.test(version)
+}
 
 export function cursorProcess(config: AgentConfig): AgentProcess {
   // Cursor ACP reads project skills, rules, and subagents from this process
@@ -146,10 +152,16 @@ export const cursorPlugin: AgentProviderPlugin<"cursor"> = {
       return CURSOR_VERSION.exec(cleaned)?.[1] ?? extractSemverVersion(cleaned)
     },
     compareVersions(current, latest) {
+      // Do not order unified SemVer against Cursor date-hash feeds; they are different channels.
+      if (!isCursorDateHashVersion(current) || !isCursorDateHashVersion(latest)) return 0
       return VERSION_COLLATOR.compare(splitCursorDate(current), splitCursorDate(latest))
     },
     isVersionNewer(current, latest) {
       if (current === latest) return false
+      // Unified Grok Build reports SemVer (e.g. 2.0.9). cursor.com still publishes date-hash
+      // builds; treating 2.0.9 as older than 2026.* would keep an update available and then
+      // stop sessions for an install that cannot move onto that channel.
+      if (!isCursorDateHashVersion(current) || !isCursorDateHashVersion(latest)) return false
       const diff = VERSION_COLLATOR.compare(splitCursorDate(current), splitCursorDate(latest))
       // Cursor builds share a date and differ only by commit hash.
       return diff <= 0

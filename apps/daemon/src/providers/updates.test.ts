@@ -37,6 +37,9 @@ test("extracts and compares SemVer, prerelease, and Cursor date-hash versions", 
   assert.equal(isProviderVersionNewer("cursor", "2026.11.11-aaaaaaa", "2026.11.11-bbbbbbb"), true)
   assert.equal(isProviderVersionNewer("cursor", "2026.11.11-bbbbbbb", "2026.11.11-bbbbbbb"), false)
   assert.equal(isProviderVersionNewer("cursor", "2026.11.12-aaaaaaa", "2026.11.11-bbbbbbb"), false)
+  // Unified Grok Build SemVer must not look outdated against Cursor date-hash feeds.
+  assert.equal(isProviderVersionNewer("cursor", "2.0.9", "2026.11.11-bbbbbbb"), false)
+  assert.equal(isProviderVersionNewer("cursor", "2026.11.11-aaaaaaa", "2.0.9"), false)
 })
 
 test("reads upstream release versions and rejects failed responses", async () => {
