@@ -119,7 +119,7 @@ export class AgentElicitations {
       if (command.params.requireUnshared === true && previous.turnId && turnSteering(snapshot.inputs, previous.turnId)) {
         throw new Error("Another input is joining or sharing this turn")
       }
-      if (command.actor.via === "super_agent_mcp") {
+      if (command.actor?.via === "super_agent_mcp") {
         const assignment = command.actor.userId && await assignedQuestion(this.#journal, snapshot, previous, command.actor.userId)
         if (!assignment || assignment.meta.requestId !== command.params.assignmentRequestId ||
           canonicalJson(assignment.meta.source) !== canonicalJson(command.params.delegationSource) ||
