@@ -609,6 +609,47 @@ async fn bounded_event_queue_reports_lag_and_close_finishes_pending_receive() {
 }
 
 #[tokio::test]
+async fn data_channel_burst_exceeding_permit_budget_applies_backpressure_without_lag() {
+    let left = Peer::new_loopback_for_test(PeerConfig::default(), false)
+        .await
+        .unwrap();
+    let right = Peer::new_loopback_for_test(PeerConfig::default(), false)
+        .await
+        .unwrap();
+    connect(&left, &right).await;
+
+    let total = channels::DATA_EVENT_CAPACITY + 256;
+    let sender = async {
+        for index in 0..total {
+            let mut payload = vec![0u8; 256];
+            payload[..8].copy_from_slice(&(index as u64).to_be_bytes());
+            left.send_data_when_writable("operations", Bytes::from(payload))
+                .await
+                .unwrap();
+        }
+    };
+    let receiver = async {
+        // Pause briefly so the reader saturates DATA_EVENT_CAPACITY before draining.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        for expected in 0..total {
+            let (_, data, is_string) = next_data(&right).await;
+            assert!(!is_string);
+            let mut header = [0u8; 8];
+            header.copy_from_slice(&data[..8]);
+            assert_eq!(u64::from_be_bytes(header) as usize, expected);
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::join!(sender, receiver);
+    })
+    .await
+    .expect("data channel burst should drain without lagging the event queue");
+    let (a, b) = tokio::join!(left.close(), right.close());
+    a.unwrap();
+    b.unwrap();
+}
+
+#[tokio::test]
 async fn h264_negotiation_rejects_high_profile_but_accepts_browser_level_31() {
     let config = PeerConfig {
         video: Some(VideoCodec::H264),

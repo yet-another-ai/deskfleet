@@ -1535,7 +1535,8 @@ Team, and Machine. Four reliable, ordered DataChannels are negotiated once:
 | Bulk | File frames and terminal history replay |
 
 The [Mux engine](../../packages/client/src/mux/connection.ts) supplies independent
-logical streams with bounded queues, receive credits, and fair scheduling within
+logical streams with bounded queues, receive credits (128 KiB for Agent and
+terminal streams; 8 MiB with coalesced credit updates for `files` streams), and fair scheduling within
 each lane. Frames are at most 16 KiB, including their header. Per-stream message
 sequences preserve order across lanes. A terminal attachment retains its existing
 `replayEnd` acknowledgement barrier before switching from bulk replay to live
@@ -1544,7 +1545,8 @@ views retain separate replay and consumption state without extra physical peers.
 The lanes share SCTP congestion control and network bandwidth.
 When a Mux stream exhausts its receive credit, streams with credit can still
 use the same lane. Native writers await SCTP capacity and browser writers resume
-on the DataChannel's low-water event. Closing the peer releases waiting writers.
+on the DataChannel's low-water event (16 KiB / 32 KiB on interactive lanes;
+4 MiB / 8 MiB on the bulk lane). Closing the peer releases waiting writers.
 Transient peer disconnection has a separate 30-second recovery grace.
 
 The [client registry](../../packages/client/src/mux-client.ts) shares pending

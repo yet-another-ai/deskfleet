@@ -7,30 +7,36 @@ import { basename, join, resolve } from "node:path"
 import { monitorEventLoopDelay, performance } from "node:perf_hooks"
 import { pathToFileURL } from "node:url"
 import { parseArgs } from "node:util"
-import { createPeer, type NativePeer } from "../crates/node/index.ts"
+import { createPeer, type NativePeer, type PeerEvent } from "../crates/node/index.ts"
 import { createNativeFileEndpoint } from "../apps/desktop/src/main/files-peer.ts"
+import { nativeMuxPeer } from "../apps/desktop/src/main/mux-peer.ts"
 import { FilesChannel } from "../apps/daemon/src/files/channel.ts"
-import { FILES_CHANNEL, type FileEndpoint } from "../packages/protocol/src/files.ts"
 import { FilesService } from "../apps/daemon/src/files/service.ts"
+import { AuthorizedMux } from "../apps/daemon/src/peers/authorized-mux.ts"
+import { FILES_CHANNEL, type FileEndpoint } from "../packages/protocol/src/files.ts"
+import { MUX_LABELS, MUX_PROFILE } from "../packages/protocol/src/mux.ts"
 import type { CentralApi, CentralEvent } from "../packages/client/src/central.ts"
 import { FileTransferManager } from "../packages/client/src/file-transfers.ts"
 import type { FileTransfer, FileTransferRequest } from "../packages/client/src/files.ts"
+import { getMachineMux, type MuxPeerFactory } from "../packages/client/src/mux-client.ts"
 
 const { values } = parseArgs({ options: {
   "size-mib": { type: "string", default: "32" }, rounds: { type: "string", default: "3" },
+  "rtt-ms": { type: "string", default: "0" },
   implementation: { type: "string" }, label: { type: "string", default: "working-tree" },
   transport: { type: "string", default: "native" }, addon: { type: "string" },
   profile: { type: "boolean", default: false },
   help: { type: "boolean", default: false },
 } })
 if (values.help) {
-  console.log("Usage: mise exec -- node scripts/benchmark-files.ts [--size-mib 32] [--rounds 3] [--label name] [--transport native|direct] [--addon /absolute/deskfleet.node] [--profile] [--implementation /absolute/snapshot.mjs]\nMeasures native WebRTC uploads/downloads on this machine after connecting, then verifies SHA-256. Direct mode keeps the same transfer manager and separate filesystem endpoints, bypassing WebRTC and wire framing. --addon selects a build without replacing the installed addon. --profile adds process CPU, event-loop, filesystem RPC call latency (including its serialized queue), and native send metrics. File generation, connection setup, and hashing are excluded. JSON lines contain each result and medians; no throughput threshold is asserted.")
+  console.log("Usage: mise exec -- node scripts/benchmark-files.ts [--size-mib 32] [--rounds 3] [--rtt-ms 0] [--label name] [--transport native|mux|legacy|direct] [--addon /absolute/deskfleet.node] [--profile] [--implementation /absolute/snapshot.mjs]\nMeasures native WebRTC uploads/downloads on this machine after connecting, then verifies SHA-256. native/mux exercises the fixed4-v1 Mux transport; legacy exercises the pre-Mux dedicated DataChannel; direct bypasses WebRTC and wire framing. --rtt-ms adds symmetric simulated network RTT on DataChannel frames. --addon selects a build without replacing the installed addon. --profile adds process CPU, event-loop, filesystem RPC call latency (including its serialized queue), and native send metrics. File generation, connection setup, and hashing are excluded. JSON lines contain each result and medians; no throughput threshold is asserted.")
   process.exit(0)
 }
-const sizeMiB = Number(values["size-mib"]), rounds = Number(values.rounds)
+const sizeMiB = Number(values["size-mib"]), rounds = Number(values.rounds), rttMs = Number(values["rtt-ms"])
 assert.ok(Number.isSafeInteger(sizeMiB) && sizeMiB >= 1 && sizeMiB <= 1024, "--size-mib must be an integer from 1 to 1024")
 assert.ok(Number.isSafeInteger(rounds) && rounds >= 1 && rounds <= 20, "--rounds must be an integer from 1 to 20")
-assert.ok(values.transport === "native" || values.transport === "direct", "--transport must be native or direct")
+assert.ok(Number.isSafeInteger(rttMs) && rttMs >= 0 && rttMs <= 2000, "--rtt-ms must be an integer from 0 to 2000")
+assert.ok(["native", "mux", "legacy", "direct"].includes(values.transport), "--transport must be native, mux, legacy, or direct")
 
 interface CallMetric { calls: number; bytes: number; totalCallMs: number; maxCallMs: number; errors: number; backpressure: number }
 let metrics: Record<string, CallMetric> = {}
@@ -74,7 +80,8 @@ if (values.addon || values.profile) {
       holder.exports = { ...native, async createPeer(config: Parameters<typeof createPeer>[0]): Promise<NativePeer> {
         const peer = await native.createPeer(config ?? {}), name = `peer${++peerCount}`
         const send = peer.sendData.bind(peer)
-        const sendData: NativePeer["sendData"] = (label, data) => profiled(`${name}.sendData`, data.byteLength, () => send(label, data))
+        const sendData: NativePeer["sendData"] = (label, data, waitForCapacity) =>
+          profiled(`${name}.sendData`, data.byteLength, () => send(label, data, waitForCapacity))
         return new Proxy(peer, { get(target, key) {
           if (key === "sendData") return sendData
           const value: unknown = Reflect.get(target, key, target)
@@ -97,8 +104,20 @@ const failures: unknown[] = []
 let stopped = false
 let daemon: Awaited<ReturnType<typeof createPeer>> | undefined
 let channel: FilesChannel | undefined
+let mux: AuthorizedMux | undefined
+let muxClient: ReturnType<typeof getMachineMux> | undefined
 let pumping: Promise<void> | undefined
 let manager: FileTransferManager | undefined
+const timers = new Set<ReturnType<typeof setTimeout>>()
+const oneWayMs = rttMs / 2
+function scheduleDelivery(work: () => void): void {
+  if (oneWayMs <= 0) { work(); return }
+  const timer = setTimeout(() => {
+    timers.delete(timer)
+    if (!stopped) work()
+  }, oneWayMs)
+  timers.add(timer)
+}
 const results: Array<{ direction: "upload" | "download"; round: number; seconds: number; mibPerSecond: number; mbPerSecond: number }> = []
 
 async function hash(path: string): Promise<string> {
@@ -109,7 +128,9 @@ async function hash(path: string): Promise<string> {
 async function closePeer(): Promise<void> {
   if (stopped) return
   stopped = true
-  await Promise.all([channel?.close(), daemon?.close()])
+  for (const timer of timers) clearTimeout(timer)
+  timers.clear()
+  await Promise.all([mux?.close(), channel?.close(), daemon?.close()])
   await pumping
 }
 async function complete(id: string): Promise<FileTransfer> {
@@ -151,7 +172,7 @@ async function measure(direction: "upload" | "download", round: number, request:
   assert.equal(await hash(destination), expected, "Transferred file SHA-256 differs")
   const measurement = { direction, round, seconds, mibPerSecond: sizeMiB / seconds, mbPerSecond: bytes / 1_000_000 / seconds }
   results.push(measurement)
-  console.log(JSON.stringify({ event: "result", label: values.label, transport: values.transport, sizeMiB, ...measurement, sha256: expected, profile }))
+  console.log(JSON.stringify({ event: "result", label: values.label, transport: values.transport, rttMs, sizeMiB, ...measurement, sha256: expected, profile }))
 }
 
 try {
@@ -173,27 +194,74 @@ try {
   const target = { kind: "machine", teamId: "benchmark", machineId: "loopback" } as const
   const remoteService = profileEndpoint(new implementation.FilesService(), "remoteService")
   let remote: FileEndpoint = remoteService
-  if (values.transport === "native") {
+  if (values.transport !== "direct") {
+    const useMux = values.transport !== "legacy"
+    const peerId = useMux ? "benchmark-mux" : "benchmark-files"
     daemon = await implementation.createPeer({})
     const peer = daemon
-    channel = new implementation.FilesChannel(remoteService, data => peer.sendData(implementation.FILES_CHANNEL, Buffer.from(data.buffer, data.byteOffset, data.byteLength)), () => {}, error => failures.push(error))
-    const receiver = channel
+    if (useMux) {
+      mux = new AuthorizedMux({
+        peer,
+        authorize() {},
+        failed: error => { if (!stopped) failures.push(error) },
+        create(stream) {
+          assert.equal(stream.purpose, "files")
+          const streamChannel = new implementation.FilesChannel(
+            remoteService,
+            data => stream.send(data),
+            () => {},
+            error => { if (!stopped) failures.push(error); stream.close(error instanceof Error ? error : new Error(String(error))) },
+          )
+          return {
+            receive(data) {
+              if (typeof data === "string") throw new Error("Files require binary frames")
+              streamChannel.receive(data, false)
+            },
+            close: () => streamChannel.close(),
+          }
+        },
+      })
+    } else {
+      channel = new implementation.FilesChannel(
+        remoteService,
+        data => peer.sendData(implementation.FILES_CHANNEL, Buffer.from(data.buffer, data.byteOffset, data.byteLength), true),
+        () => {},
+        error => { if (!stopped) failures.push(error) },
+      )
+    }
+    const receiver = channel, muxServer = mux
+    const muxLabels = new Set<string>(Object.values(MUX_LABELS))
     pumping = (async () => {
       while (!stopped) {
-        const event = await peer.nextEvent()
+        const event: PeerEvent | null = await peer.nextEvent()
         if (!event || stopped) return
         if (event.kind === "iceCandidate" && event.candidate) {
           candidates.add(event.candidate.candidate)
           const candidate = { kind: "iceCandidate" as const, candidate: event.candidate }
-          for (const listener of listeners) listener({ type: "peerEvent", peerId: "benchmark-files", event: candidate })
-        } else if (event.kind === "data" && event.label === implementation.FILES_CHANNEL) receiver.receive(event.data!, event.isString)
-        else if (event.kind === "error") throw new Error(event.error)
+          for (const listener of listeners) listener({ type: "peerEvent", peerId, event: candidate })
+        } else if (useMux && event.label && muxLabels.has(event.label)) {
+          if (event.kind === "data") {
+            const copy: PeerEvent = { ...event, data: Buffer.from(event.data!) }
+            scheduleDelivery(() => muxServer!.receive(copy))
+          } else muxServer!.receive(event)
+        } else if (!useMux && event.kind === "data" && event.label === implementation.FILES_CHANNEL) {
+          const copy = Buffer.from(event.data!)
+          const delayMs = rttMs
+          if (delayMs > 0) {
+            const timer = setTimeout(() => { timers.delete(timer); if (!stopped) receiver!.receive(copy, event.isString) }, delayMs)
+            timers.add(timer)
+          } else receiver!.receive(copy, event.isString)
+        } else if (event.kind === "error") throw new Error(event.error)
       }
     })().catch(error => { if (!stopped) failures.push(error) })
     const central = {
+      async machines(teamId: string) {
+        assert.equal(teamId, target.teamId)
+        return useMux ? [{ id: target.machineId, teamId: target.teamId, name: "loopback", online: true, capabilities: { mux: MUX_PROFILE, muxServer: MUX_PROFILE } }] : []
+      },
       async createPeer(_team: string, _machine: string, purpose: string) {
-        assert.equal(purpose, "files")
-        return { peerId: "benchmark-files", authorization: { expiresAt: new Date(Date.now() + 30 * 60_000).toISOString() }, iceServers: [] }
+        assert.equal(purpose, useMux ? "mux" : "files")
+        return { peerId, authorization: { expiresAt: new Date(Date.now() + 30 * 60_000).toISOString() }, iceServers: [] }
       },
       onEvent(listener: (event: CentralEvent) => void) { listeners.add(listener); return () => { listeners.delete(listener) } },
       offerPeer: async (_id: string, sdp: string) => ({ sdp: await peer.answerOffer(sdp) }),
@@ -203,6 +271,18 @@ try {
       },
       closePeer,
     } as unknown as CentralApi
+    if (useMux) {
+      const peerFactory: MuxPeerFactory = oneWayMs > 0
+        ? (iceServers, events) => nativeMuxPeer(iceServers, {
+            ...events,
+            data(lane, data) {
+              const copy = data.slice()
+              scheduleDelivery(() => events.data(lane, copy))
+            },
+          })
+        : nativeMuxPeer
+      muxClient = getMachineMux(central, peerFactory)
+    }
     remote = implementation.createNativeFileEndpoint(central, target)
   }
   const local = profileEndpoint(new implementation.FilesService(), "localService")
@@ -210,7 +290,7 @@ try {
   // Both endpoint creation and the ICE/DTLS/DataChannel handshake finish before timing.
   await manager.list({ kind: "local" }, sourceDirectory)
   await manager.list(target, remoteDirectory)
-  console.log(JSON.stringify({ event: "ready", label: values.label, implementation: values.implementation ?? "working-tree", sizeMiB, rounds, node: process.versions.node, platform: process.platform, architecture: process.arch, transport: values.transport, addon: loadedAddon ?? values.addon ?? "installed", nativePeers: values.profile ? peerCount : undefined, candidates: values.profile ? [...candidates] : undefined, includes: "enqueue through destination commit; excludes setup and hash", callLatency: values.profile ? "includes FilesService queue wait; totals overlap and are not CPU time" : undefined }))
+  console.log(JSON.stringify({ event: "ready", label: values.label, implementation: values.implementation ?? "working-tree", sizeMiB, rounds, rttMs, node: process.versions.node, platform: process.platform, architecture: process.arch, transport: values.transport, addon: loadedAddon ?? values.addon ?? "installed", nativePeers: values.profile ? peerCount : undefined, candidates: values.profile ? [...candidates] : undefined, includes: "enqueue through destination commit; excludes setup and hash", callLatency: values.profile ? "includes FilesService queue wait; totals overlap and are not CPU time" : undefined }))
   for (let round = 1; round <= rounds; round++) {
     const uploaded = join(remoteDirectory, String(round)), downloaded = join(backDirectory, String(round))
     await Promise.all([mkdir(uploaded), mkdir(downloaded)])
@@ -223,11 +303,14 @@ try {
     const middle = Math.floor(rates.length / 2)
     return rates.length % 2 ? rates[middle]! : (rates[middle - 1]! + rates[middle]!) / 2
   }
-  console.log(JSON.stringify({ event: "summary", label: values.label, transport: values.transport, sizeMiB, rounds, uploadMiBPerSecond: median("upload"), downloadMiBPerSecond: median("download") }))
+  console.log(JSON.stringify({ event: "summary", label: values.label, transport: values.transport, rttMs, sizeMiB, rounds, uploadMiBPerSecond: median("upload"), downloadMiBPerSecond: median("download") }))
 } finally {
   try { await manager?.close() }
   finally {
-    try { await closePeer() }
-    finally { process.dlopen = originalDlopen; await rm(directory, { recursive: true, force: true }) }
+    try { await muxClient?.close() }
+    finally {
+      try { await closePeer() }
+      finally { process.dlopen = originalDlopen; await rm(directory, { recursive: true, force: true }) }
+    }
   }
 }

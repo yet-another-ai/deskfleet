@@ -2,7 +2,7 @@ import {
   MUX_CONNECTION_QUEUE_BYTES, MUX_FRAME_BYTES, MUX_HEADER_BYTES, MUX_MAX_STREAMS,
   MUX_MESSAGE_BYTES, MUX_STREAM_QUEUE_BYTES, MUX_WINDOW_BYTES,
   decodeMuxControl, decodeMuxFrame, encodeMuxControl, encodeMuxFrame,
-  muxDefaultLane, muxFrameCost, muxLaneAllowed, muxPurpose,
+  muxDefaultLane, muxFrameCost, muxLaneAllowed, muxPurpose, muxStreamWindow,
   type MuxControl, type MuxDataLane, type MuxLane, type MuxPurpose,
 } from "@deskfleet/protocol/mux"
 
@@ -34,6 +34,9 @@ interface Incoming {
 interface StreamState {
   stream: MuxStream
   local: boolean
+  sendWindow: number
+  receiveWindow: number
+  maxCredit: number
   nextSend: number
   nextReceive: number
   credit: number
@@ -41,6 +44,10 @@ interface StreamState {
   outgoing: Outgoing[]
   incoming: Map<number, Incoming>
   delivering: boolean
+}
+interface ControlEntry {
+  value: MuxControl
+  bytes: Uint8Array
 }
 const encoder = new TextEncoder()
 const decoder = new TextDecoder("utf-8", { fatal: true })
@@ -101,7 +108,7 @@ export class MuxConnection {
   readonly #streams = new Map<number, StreamState>()
   readonly #pumping = new Set<MuxDataLane>()
   readonly #last = new Map<MuxDataLane, number>()
-  readonly #control: Uint8Array[] = []
+  readonly #control: ControlEntry[] = []
   #controlBytes = 0
   #controlSending = false
   #nextId: number
@@ -123,15 +130,16 @@ export class MuxConnection {
     if (this.#streams.size >= MUX_MAX_STREAMS) throw new Error("Too many Mux streams")
     if (this.#nextId > 0xffffffff) throw new Error("Mux stream IDs exhausted")
     const id = this.#nextId; this.#nextId += 2
-    const stream = this.#add(id, purpose, true)
-    this.#enqueueControl({ type: "open", id, purpose })
+    const desired = muxStreamWindow(purpose)
+    const stream = this.#add(id, purpose, true, MUX_WINDOW_BYTES, desired)
+    this.#enqueueControl({ type: "open", id, purpose, ...(desired > MUX_WINDOW_BYTES ? { window: desired } : {}) })
     return stream
   }
 
-  #add(id: number, purpose: MuxPurpose, local: boolean): MuxStream {
+  #add(id: number, purpose: MuxPurpose, local: boolean, sendWindow: number, receiveWindow: number): MuxStream {
     const stream = new MuxStream(this, id, purpose)
-    this.#streams.set(id, { stream, local, nextSend: 0, nextReceive: 0, credit: MUX_WINDOW_BYTES,
-      receiveCredit: MUX_WINDOW_BYTES, outgoing: [], incoming: new Map(), delivering: false })
+    this.#streams.set(id, { stream, local, sendWindow, receiveWindow, maxCredit: sendWindow, nextSend: 0, nextReceive: 0, credit: sendWindow,
+      receiveCredit: receiveWindow, outgoing: [], incoming: new Map(), delivering: false })
     return stream
   }
 
@@ -156,11 +164,14 @@ export class MuxConnection {
       if (this.#streams.size >= MUX_MAX_STREAMS || !this.#options.accept) {
         this.#enqueueControl({ type: "close", id: value.id, error: "Mux stream is not accepted" }); return
       }
-      const stream = this.#add(value.id, value.purpose, false)
+      const negotiated = Math.min(muxStreamWindow(value.purpose), value.window ?? MUX_WINDOW_BYTES)
+      const stream = this.#add(value.id, value.purpose, false, negotiated, negotiated)
       stream.opened()
       try { this.#options.accept(stream) }
       catch (error) { stream.close(errorOf(error)); return }
-      if (stream.state !== "closed") this.#enqueueControl({ type: "opened", id: value.id })
+      if (stream.state !== "closed") {
+        this.#enqueueControl({ type: "opened", id: value.id, ...(negotiated > MUX_WINDOW_BYTES ? { window: negotiated } : {}) })
+      }
       return
     }
     const state = this.#streams.get(value.id)
@@ -171,9 +182,13 @@ export class MuxConnection {
     if (value.type === "close") { this.#finish(state, value.error ? new Error(value.error) : undefined); return }
     if (value.type === "opened") {
       if (!state.local || state.stream.state !== "connecting") throw new Error("Unexpected Mux opened response")
+      const negotiated = Math.min(state.receiveWindow, value.window ?? MUX_WINDOW_BYTES)
+      state.credit += negotiated - state.sendWindow
+      state.sendWindow = negotiated
+      state.maxCredit = negotiated
       state.stream.opened(); this.#kickAll(); return
     }
-    if (state.credit + value.bytes > MUX_WINDOW_BYTES) throw new Error("Invalid Mux receive credit")
+    if (state.credit + value.bytes > state.sendWindow) throw new Error("Invalid Mux receive credit")
     state.credit += value.bytes
     this.#kickAll()
   }
@@ -186,7 +201,7 @@ export class MuxConnection {
       throw new Error("Unknown Mux data stream")
     }
     if (!muxLaneAllowed(state.stream.purpose, lane)) throw new Error("Mux data arrived on the wrong lane")
-    if (frame.sequence < state.nextReceive || frame.sequence - state.nextReceive >= MUX_WINDOW_BYTES / 1024) throw new Error("Invalid Mux message sequence")
+    if (frame.sequence < state.nextReceive || frame.sequence - state.nextReceive >= state.receiveWindow / 1024) throw new Error("Invalid Mux message sequence")
     const cost = muxFrameCost(bytes.length)
     if (cost > state.receiveCredit) throw new Error("Mux receive window exceeded")
     let message = state.incoming.get(frame.sequence)
@@ -296,9 +311,23 @@ export class MuxConnection {
 
   #enqueueControl(value: MuxControl): void {
     if (this.#closed) return
+    if (value.type === "credit") {
+      const max = this.#streams.get(value.id)?.maxCredit ?? MUX_WINDOW_BYTES
+      for (let index = this.#control.length - 1; index >= 0; index--) {
+        const entry = this.#control[index]!
+        if (entry.value.id !== value.id) continue
+        if (entry.value.type !== "credit" || entry.value.bytes + value.bytes > max) break
+        const merged: MuxControl = { type: "credit", id: value.id, bytes: entry.value.bytes + value.bytes }
+        const bytes = encodeMuxControl(merged)
+        if (this.#controlBytes - entry.bytes.length + bytes.length > 64 * 1024) { this.#fail(new Error("Mux control queue is full")); return }
+        this.#controlBytes += bytes.length - entry.bytes.length
+        entry.value = merged; entry.bytes = bytes
+        return
+      }
+    }
     const bytes = encodeMuxControl(value)
     if (this.#controlBytes + bytes.length > 64 * 1024) { this.#fail(new Error("Mux control queue is full")); return }
-    this.#controlBytes += bytes.length; this.#control.push(bytes)
+    this.#controlBytes += bytes.length; this.#control.push({ value, bytes })
     this.#flushControl()
   }
 
@@ -308,10 +337,9 @@ export class MuxConnection {
     this.#controlSending = true
     void (async () => {
       while (!this.#closed && this.#control.length) {
-        const frame = this.#control[0]!
-        await this.#options.send("control", frame)
-        if (this.#closed) return
-        this.#control.shift(); this.#controlBytes -= frame.length
+        const entry = this.#control.shift()!
+        try { await this.#options.send("control", entry.bytes) }
+        finally { if (!this.#closed) this.#controlBytes -= entry.bytes.length }
       }
     })().catch(error => this.#fail(errorOf(error))).finally(() => {
       this.#controlSending = false

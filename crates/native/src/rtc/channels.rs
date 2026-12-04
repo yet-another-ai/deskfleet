@@ -2,14 +2,15 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use bytes::{Bytes, BytesMut};
-use tokio::sync::{Mutex, broadcast};
+use tokio::sync::{Mutex, Semaphore, broadcast};
 use tokio::task::JoinHandle;
 use webrtc::data_channel::{DataChannel, DataChannelEvent, RTCDataChannelState};
 
 use super::{PeerError, PeerEvent, Result};
 
 pub const MAX_DATA_MESSAGE_SIZE: usize = 65_536;
-pub(super) const MAX_BUFFERED_AMOUNT: usize = 1_048_576;
+pub(super) const MAX_BUFFERED_AMOUNT: usize = 8 * 1024 * 1024;
+pub(super) const DATA_EVENT_CAPACITY: usize = 2_048;
 
 pub(super) struct Channel {
     pub(super) rtc: Arc<dyn DataChannel>,
@@ -28,6 +29,7 @@ pub(super) async fn register(
     channel: Arc<dyn DataChannel>,
     channels: &Channels,
     events: &broadcast::Sender<PeerEvent>,
+    data_permits: Arc<Semaphore>,
 ) -> Result<()> {
     let label = channel.label().await?;
     let mut map = channels.lock().await;
@@ -58,11 +60,22 @@ pub(super) async fn register(
                     if message.data.len() > MAX_DATA_MESSAGE_SIZE {
                         PeerEvent::error(PeerError::MessageTooLarge.to_string())
                     } else {
-                        PeerEvent::Data {
-                            label: reader_label.clone(),
-                            data: message.data.freeze(),
-                            is_string: message.is_string,
+                        let Ok(permit) = data_permits.acquire().await else {
+                            break;
+                        };
+                        permit.forget();
+                        if events
+                            .send(PeerEvent::Data {
+                                label: reader_label.clone(),
+                                data: message.data.freeze(),
+                                is_string: message.is_string,
+                            })
+                            .is_err()
+                        {
+                            data_permits.add_permits(1);
+                            break;
                         }
+                        continue;
                     }
                 }
                 DataChannelEvent::OnError => {
@@ -112,7 +125,7 @@ fn send_error(error: webrtc::error::Error) -> PeerError {
 
 pub(super) async fn send_data(channels: &Channels, label: &str, data: Bytes) -> Result<()> {
     let channel = find(channels, label, data.len()).await?;
-    // Upstream checks the configured 1 MiB budget and enqueues under one lock,
+    // Upstream checks the configured 8 MiB budget and enqueues under one lock,
     // including sends from concurrent callers.
     channel
         .try_send(BytesMut::from(data))

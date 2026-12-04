@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest"
 import { MuxConnection, type MuxStream } from "./connection.ts"
-import { MUX_FRAME_BYTES, MUX_HEADER_BYTES, MUX_LABELS, MUX_MAX_STREAMS, MUX_STREAM_QUEUE_BYTES, MUX_WINDOW_BYTES, decodeMuxFrame, encodeMuxControl, encodeMuxFrame, muxFrameCost, type MuxLane } from "@deskfleet/protocol/mux"
+import { MUX_BULK_WINDOW_BYTES, MUX_FRAME_BYTES, MUX_HEADER_BYTES, MUX_LABELS, MUX_MAX_STREAMS, MUX_STREAM_QUEUE_BYTES, MUX_WINDOW_BYTES, decodeMuxControl, decodeMuxFrame, encodeMuxControl, encodeMuxFrame, muxFrameCost, type MuxLane } from "@deskfleet/protocol/mux"
 
 const connections: MuxConnection[] = []
 afterEach(() => { for (const connection of connections.splice(0)) connection.close() })
@@ -80,28 +80,98 @@ test("cross-lane replay and live frames are delivered in stream order", async ()
   expect(fixture.serverFailure).not.toHaveBeenCalled()
 })
 
-test("consumer ACK pressure stalls one stream while siblings remain usable", async () => {
+test("consumer ACK pressure stalls interactive and bulk streams at their respective windows while siblings remain usable", async () => {
   const consumed = deferred(), delivered: number[] = [], echoed: (string | Uint8Array)[] = []
   const fixture = pair({ accept: stream => {
     stream.onData = async data => {
-      if (stream.purpose === "files") { delivered.push((data as Uint8Array).length); await consumed.promise }
-      else await stream.send(data)
+      if (stream.purpose === "terminal") await stream.send(data)
+      else { delivered.push((data as Uint8Array).length); await consumed.promise }
     }
   } })
-  const files = fixture.client.open("files"), terminal = fixture.client.open("terminal")
-  await Promise.all([files.ready, terminal.ready])
+  const agent = fixture.client.open("agent"), files = fixture.client.open("files"), terminal = fixture.client.open("terminal")
+  await Promise.all([agent.ready, files.ready, terminal.ready])
   terminal.onData = data => { echoed.push(data) }
-  const sending = Array.from({ length: 8 }, () => files.send(new Uint8Array(32768)))
+  const agentSending = Array.from({ length: 8 }, () => agent.send(new Uint8Array(32768)))
+  let filesSent = 0
+  const filesLoop = (async () => {
+    for (let index = 0; index < 130; index++) {
+      await files.send(new Uint8Array(65468))
+      filesSent++
+    }
+  })()
   await settle()
-  const bulk = fixture.packets.filter(packet => packet.from === "client" && packet.lane === "bulk")
-  expect(bulk.reduce((sum, packet) => sum + muxFrameCost(packet.data.length), 0)).toBeLessThanOrEqual(MUX_WINDOW_BYTES)
+  await vi.waitFor(() => expect(filesSent).toBe(128))
+  const agentFrames = fixture.packets.filter(packet => packet.from === "client" && packet.lane === "agent")
+  const bulkFrames = fixture.packets.filter(packet => packet.from === "client" && packet.lane === "bulk")
+  expect(agentFrames.reduce((sum, packet) => sum + muxFrameCost(packet.data.length), 0)).toBeLessThanOrEqual(MUX_WINDOW_BYTES)
+  expect(bulkFrames.reduce((sum, packet) => sum + muxFrameCost(packet.data.length), 0)).toBe(MUX_BULK_WINDOW_BYTES)
+  expect(agent.bufferedAmount).toBeGreaterThan(0)
   expect(files.bufferedAmount).toBeGreaterThan(0)
   await terminal.send("responsive")
   await vi.waitFor(() => expect(echoed).toEqual(["responsive"]))
   consumed.resolve()
-  await Promise.all(sending)
-  await vi.waitFor(() => expect(delivered).toHaveLength(8))
+  await Promise.all([...agentSending, filesLoop])
+  await vi.waitFor(() => expect(delivered).toHaveLength(138))
+  expect(agent.bufferedAmount).toBe(0)
   expect(files.bufferedAmount).toBe(0)
+})
+
+test("coalesces queued receive credits while a control frame is in flight", async () => {
+  let blockServerControl = false
+  const unblockControl = deferred()
+  const fixture = pair({
+    accept: stream => { stream.onData = () => {} },
+    send: async (packet, deliver) => {
+      if (packet.from === "server" && packet.lane === "control" && blockServerControl) await unblockControl.promise
+      deliver()
+    },
+  })
+  const files = fixture.client.open("files")
+  await files.ready
+  blockServerControl = true
+  for (let index = 0; index < 16; index++) await files.send(new Uint8Array(65468))
+  await settle()
+  blockServerControl = false
+  unblockControl.resolve()
+  await settle()
+  const credits = fixture.packets
+    .filter(packet => packet.from === "server" && packet.lane === "control")
+    .map(packet => decodeMuxControl(packet.data))
+    .filter(control => control.type === "credit")
+  expect(credits).toHaveLength(2)
+  expect(credits.reduce((sum, credit) => sum + credit.bytes, 0)).toBe(16 * 65536)
+})
+
+test("falls back to the 128 KiB window when a peer omits bulk window negotiation", async () => {
+  const consumed = deferred()
+  const fixture = pair({
+    accept: stream => { stream.onData = async () => { await consumed.promise } },
+    send: (packet, deliver) => {
+      if (packet.from === "server" && packet.lane === "control") {
+        const control = decodeMuxControl(packet.data)
+        if (control.type === "opened") {
+          fixture.client.receive("control", encodeMuxControl({ type: "opened", id: control.id }))
+          return
+        }
+      }
+      deliver()
+    },
+  })
+  const files = fixture.client.open("files")
+  await files.ready
+  let sent = 0
+  const loop = (async () => {
+    for (let index = 0; index < 4; index++) {
+      await files.send(new Uint8Array(65468))
+      sent++
+    }
+  })()
+  await settle()
+  expect(sent).toBe(2)
+  const bulk = fixture.packets.filter(packet => packet.from === "client" && packet.lane === "bulk")
+  expect(bulk.reduce((sum, packet) => sum + muxFrameCost(packet.data.length), 0)).toBe(MUX_WINDOW_BYTES)
+  consumed.resolve()
+  await loop
 })
 
 test("a delayed small message does not exhaust reassembly by later declared message sizes", async () => {

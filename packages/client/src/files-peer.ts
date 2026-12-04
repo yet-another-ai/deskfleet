@@ -5,11 +5,14 @@ import { FilesRpcClient } from "./files-rpc.ts"
 import { connectFilePeer, type FilePeerFactory, type MachineFileTarget } from "./files-signaling.ts"
 import { getMachineMux } from "./mux-client.ts"
 
+const FILE_LOW_WATER_BYTES = 4 * 1024 * 1024
+const FILE_HIGH_WATER_BYTES = 8 * 1024 * 1024
+
 const browserPeer: FilePeerFactory = async (iceServers, events) => {
   const peer = new RTCPeerConnection({ iceServers })
   const channel = peer.createDataChannel(FILES_CHANNEL, { ordered: true })
   channel.binaryType = "arraybuffer"
-  channel.bufferedAmountLowThreshold = 64 * 1024
+  channel.bufferedAmountLowThreshold = FILE_LOW_WATER_BYTES
   let closed = false
   const failed = () => { if (!closed) events.fail(new Error("File DataChannel closed")) }
   channel.onopen = () => events.open()
@@ -26,7 +29,7 @@ const browserPeer: FilePeerFactory = async (iceServers, events) => {
   }
   function capacity(): Promise<void> {
     if (channel.readyState !== "open") return Promise.reject(new Error("File DataChannel is not open"))
-    if (channel.bufferedAmount <= 256 * 1024) return Promise.resolve()
+    if (channel.bufferedAmount <= FILE_HIGH_WATER_BYTES) return Promise.resolve()
     return new Promise((resolve, reject) => {
       const cleanup = () => {
         clearTimeout(timeout); channel.removeEventListener("bufferedamountlow", done)
@@ -38,7 +41,7 @@ const browserPeer: FilePeerFactory = async (iceServers, events) => {
       channel.addEventListener("bufferedamountlow", done, { once: true })
       channel.addEventListener("close", lost, { once: true }); channel.addEventListener("error", lost, { once: true })
       if (channel.readyState !== "open") lost()
-      else if (channel.bufferedAmount <= 64 * 1024) done()
+      else if (channel.bufferedAmount <= FILE_LOW_WATER_BYTES) done()
     })
   }
   return {

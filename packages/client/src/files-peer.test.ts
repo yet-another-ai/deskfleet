@@ -20,7 +20,7 @@ function fixture(maxMessageSize: number, stallAfter?: number) {
     onmessage?: (event: { data: ArrayBuffer }) => void
     send(bytes: Uint8Array) {
       packets.push(bytes)
-      if (packets.length === stallAfter) this.bufferedAmount = 1024 * 1024
+      if (packets.length === stallAfter) this.bufferedAmount = 16 * 1024 * 1024
       for (const frame of decoder.push(bytes)) {
         received.push(frame.data)
         const reply = encodeFileFrame({ id: frame.header.id, value: { bytes: frame.data.length } })
