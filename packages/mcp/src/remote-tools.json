@@ -416,7 +416,7 @@
   {
     "name": "deskfleet_remote_session_create",
     "operation": "sessionCreate",
-    "description": "Create an Agent Session on another machine for task orchestration (not lightweight in-task subagent work) and optionally submit its first prompt. Select an Agent provider from deskfleet_remote_machine and optional model/reasoningEffort/mode/configValues from deskfleet_remote_provider_configuration. Omit workspaceId to start a machine-scoped Session in the remote home directory. Requires the target's session permission.",
+    "description": "Create an Agent Session on another machine for task orchestration (not lightweight in-task subagent work) and optionally submit its first prompt. Select an Agent provider from deskfleet_remote_machine and optional model/reasoningEffort/mode/configValues from deskfleet_remote_provider_configuration. Prefer context='worktree' (with optional baseBranch) for Git Workspaces to avoid conflicts with concurrent tasks. Omit workspaceId to start a machine-scoped Session in the remote home directory. Requires the target's session permission.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -454,6 +454,10 @@
         "baseBranch": {
           "type": "string",
           "minLength": 1
+        },
+        "allowConcurrentDirectory": {
+          "type": "boolean",
+          "description": "Override the concurrent directory conflict guard when another active directory Session is already running in the same Workspace. Prefer context='worktree' for Git Workspaces."
         },
         "yolo": {
           "type": "boolean",
@@ -632,6 +636,109 @@
         "machineId",
         "name",
         "directories"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "deskfleet_remote_git_branches",
+    "operation": "gitBranches",
+    "description": "List Git branches and default branch metadata for a Workspace on another machine before choosing a baseBranch for a worktree Session. Requires the target's read permission.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "machineId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "machineId",
+        "workspaceId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "deskfleet_remote_git_status",
+    "operation": "gitStatus",
+    "description": "Inspect Git repository branch, staged/unstaged/untracked changes, or branch diff summary for a Session's worktree or directory on another machine. Requires the target's read permission.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "machineId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mode": {
+          "enum": [
+            "uncommitted",
+            "base"
+          ]
+        },
+        "force": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "machineId",
+        "sessionId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "deskfleet_remote_git_diff",
+    "operation": "gitDiff",
+    "description": "Read a file diff from a Session's Git repository on another machine using a repositoryId and path returned by deskfleet_remote_git_status. Requires the target's read permission.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "machineId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "repositoryId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "enum": [
+            "branch",
+            "staged",
+            "unstaged",
+            "untracked"
+          ]
+        },
+        "mode": {
+          "enum": [
+            "uncommitted",
+            "base"
+          ]
+        }
+      },
+      "required": [
+        "machineId",
+        "sessionId",
+        "repositoryId",
+        "path",
+        "kind"
       ],
       "additionalProperties": false
     }

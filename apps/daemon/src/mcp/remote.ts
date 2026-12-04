@@ -6,7 +6,7 @@ import type { RemoteMcpOperation } from "@deskfleet/protocol/generated/central-c
 import type { AgentActor } from "@deskfleet/protocol/agent"
 import { FilesService } from "../files/service.ts"
 import type { MachineOperations } from "../machine/operations.ts"
-import { createMcpSession, createMcpWorkspace, queryMcpProviderConfiguration, sendMcpSession } from "./dispatch.ts"
+import { createMcpSession, createMcpWorkspace, queryMcpProviderConfiguration, sendMcpSession, validateGitBranches, validateGitDiff, validateGitStatus } from "./dispatch.ts"
 import { readRemoteAgentSettings } from "../machine/host-settings.ts"
 import { collectMachineRuntimeStatus, enrichSessionRecords } from "./telemetry.ts"
 
@@ -136,6 +136,12 @@ export class RemoteMcp {
         return sendMcpSession(this.#operations.agents, params, actor, source)
       case "workspaceCreate":
         return createMcpWorkspace(this.#operations.catalog, params)
+      case "gitBranches":
+        return this.#operations.agents.handle("_deskfleet/git/branches", validateGitBranches(params), actor)
+      case "gitStatus":
+        return this.#operations.agents.handle("_deskfleet/git/status", validateGitStatus(params), actor)
+      case "gitDiff":
+        return this.#operations.agents.handle("_deskfleet/git/diff", validateGitDiff(params), actor)
       case "mcpServers":
         z.strictObject({}).parse(params)
         return this.#operations.mcpServers?.snapshot().servers.filter(server => server.enabled).map(({ id, name, transport }) => ({ id, name, transport })) ?? []
