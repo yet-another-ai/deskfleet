@@ -453,7 +453,7 @@ depends = ["native:debug"]
 # Both suites create many SQLite catalogs; avoid competing for runner storage.
 wait_for = ["rust:test"]
 # Node expands the quoted recursive pattern; POSIX shells would treat `**` as `*`.
-run = "node --test 'apps/daemon/src/**/*.test.ts' packages/agents/*/src/*.test.ts packages/mcp/src/*.test.ts packages/protocol/src/*.test.ts"
+run = 'node --test "apps/daemon/src/**/*.test.ts" packages/agents/*/src/*.test.ts packages/mcp/src/*.test.ts packages/protocol/src/*.test.ts'
 
 [tasks."check:desktop"]
 hide = true

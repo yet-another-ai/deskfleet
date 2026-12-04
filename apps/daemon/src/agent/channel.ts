@@ -32,6 +32,8 @@ export interface AgentChannelSessions {
   attend?(sessionId: string, connectionId: string, actor: AgentActor): Promise<void>
   leave?(sessionId: string, connectionId: string): void
   leaveAll?(connectionId: string): void
+  subscribed?(sessionId: string, connectionId: string): void
+  unsubscribed?(sessionId: string, connectionId: string): void
   onPresence?(listener: (update: { sessionId: string; userIds: string[] }) => void): () => void
   presence?(): { sessionId: string; userIds: string[] }[]
 }
@@ -280,6 +282,9 @@ export class AgentChannel {
         const subscription: Subscription = { ready: false, events: [] }
         this.#subscriptions.set(params.sessionId, subscription)
         subscribing = { sessionId: params.sessionId, subscription }
+        // This channel can now carry a pending question to a client, which is
+        // what lets the credential broker hold a prompt open.
+        this.#sessions.subscribed?.(params.sessionId, this.#connectionId)
       }
       const result = await this.#sessions.handle(method as AgentMethod, params, this.#actor)
       if (this.#closed) return
@@ -325,6 +330,8 @@ export class AgentChannel {
     } catch (error) {
       if (subscribing) {
         this.#subscriptions.delete(subscribing.sessionId)
+        // A subscription that never came up cannot deliver a question.
+        this.#sessions.unsubscribed?.(subscribing.sessionId, this.#connectionId)
         for (const item of subscribing.subscription.events) this.#queuedBytes -= item.bytes
       }
       this.#error(id, -32000, errorMessage(error))

@@ -16,6 +16,38 @@ export function isSecretElicitationField(property: acp.ElicitationPropertySchema
   return typeof codex === "object" && codex !== null && "isSecret" in codex && codex.isSecret === true
 }
 
+/**
+ * True when answers to this request can carry secret material.
+ *
+ * Callers must not store any value *derived* from such an answer. An unsalted
+ * digest of a user-chosen passphrase or sudo password is recoverable with an
+ * offline dictionary attack, and audit records sync upstream, so a fingerprint
+ * would carry crackable secret material off the machine.
+ */
+export function hasSecretElicitationField(request: acp.CreateElicitationRequest): boolean {
+  if (!acp.CreateElicitationRequest.isForm(request)) return false
+  return Object.values(request.requestedSchema.properties ?? {}).some(isSecretElicitationField)
+}
+
+/**
+ * What a command audit may record in place of an elicitation answer.
+ *
+ * `digest` is supplied by the caller so this stays free of crypto imports. It
+ * is consulted only when the answer carries no secret material: for a secret
+ * answer this returns a constant marker, because audit commands sync upstream
+ * and an unsalted digest of a user-chosen passphrase is offline-crackable.
+ */
+export function auditedElicitationResponse(
+  request: acp.CreateElicitationRequest | undefined,
+  response: unknown,
+  digest: (value: unknown) => string,
+): Record<string, unknown> {
+  // An unknown request is treated as secret-bearing: failing closed here costs
+  // only conflict detection, where failing open would leak a crackable digest.
+  if (!request || hasSecretElicitationField(request)) return { secret: true }
+  return { fingerprint: digest(response) }
+}
+
 function validFormat(value: string, format: acp.StringFormat): boolean {
   if (format === "email") return /^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(value)
   if (format === "uri") {

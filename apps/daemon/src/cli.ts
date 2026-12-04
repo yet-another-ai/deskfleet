@@ -1,13 +1,6 @@
 import { parseArgs } from "node:util"
-import { configureExternalDeepSeekHarness } from "@deskfleet/agent-deepseek-harness"
-import { nativeInfo } from "@deskfleet/native"
-import { startDaemon } from "./daemon.ts"
-import { daemonControlDirectory } from "./control/discovery.ts"
-import { runAgent } from "./agent/cli.ts"
-import { bundledAdapter, configureAdapterHost } from "./acp/adapters.ts"
-import { runMachineCli } from "./machine/cli.ts"
-import { runSettingsCli } from "./machine/settings-cli.ts"
 import { ICAT_ARGUMENT, runIcat } from "./terminals/images.ts"
+import { ASKPASS_ARGUMENT, runAskpass } from "./terminals/askpass.ts"
 
 interface DaemonCliRuntime {
   name: "node" | "bun"
@@ -15,9 +8,7 @@ interface DaemonCliRuntime {
 }
 
 export function runDaemonCli(runtime: DaemonCliRuntime, args: string[]): void {
-  configureAdapterHost({ command: process.execPath, args })
-  configureExternalDeepSeekHarness()
-  void main(runtime).catch(fail)
+  void main(runtime, args).catch(fail)
 }
 
 function fail(error: unknown) {
@@ -25,25 +16,36 @@ function fail(error: unknown) {
   process.exitCode = 1
 }
 
-async function main(runtime: DaemonCliRuntime) {
+async function main(runtime: DaemonCliRuntime, args: string[]) {
   if (process.argv[2] === ICAT_ARGUMENT) {
     process.exitCode = await runIcat(process.argv.slice(3))
     return
   }
+  if (process.argv[2] === ASKPASS_ARGUMENT) {
+    process.exitCode = await runAskpass(process.argv.slice(3), { output: process.stdout, error: process.stderr })
+    return
+  }
+  const { bundledAdapter, configureAdapterHost } = await import("./acp/adapters.ts")
+  const { configureExternalDeepSeekHarness } = await import("@deskfleet/agent-deepseek-harness")
+  configureAdapterHost({ command: process.execPath, args })
+  configureExternalDeepSeekHarness()
   const adapter = bundledAdapter(process.argv.slice(2, 3))
   if (adapter) {
     await adapter()
     return
   }
   if (process.argv[2] === "agent") {
+    const { runAgent } = await import("./agent/cli.ts")
     await runAgent(process.argv.slice(3))
     return
   }
   if (process.argv[2] === "status" || process.argv[2] === "prepare-enrollment" || process.argv[2] === "enroll") {
+    const { runMachineCli } = await import("./machine/cli.ts")
     await runMachineCli(process.argv[2], process.argv.slice(3))
     return
   }
   if (process.argv[2] === "settings") {
+    const { runSettingsCli } = await import("./machine/settings-cli.ts")
     await runSettingsCli(process.argv.slice(3))
     return
   }
@@ -64,6 +66,7 @@ async function main(runtime: DaemonCliRuntime) {
     return
   }
   if (values.info) {
+    const { nativeInfo } = await import("@deskfleet/native")
     console.log(JSON.stringify({
       native: nativeInfo(),
       runtime,
@@ -75,6 +78,8 @@ async function main(runtime: DaemonCliRuntime) {
     throw new Error("--port must be an integer from 0 to 65535")
   }
 
+  const { startDaemon } = await import("./daemon.ts")
+  const { daemonControlDirectory } = await import("./control/discovery.ts")
   const daemon = await startDaemon(port, { controlDirectory: daemonControlDirectory() })
   const shutdown = () => { void daemon.close() }
   process.once("SIGINT", shutdown)

@@ -2,6 +2,7 @@ import * as acp from "@agentclientprotocol/sdk/unstable"
 import type { AgentCommand, AgentElicitation, AgentSnapshot } from "@deskfleet/protocol/agent"
 import { AgentJournal, requireActiveSession, timestamp } from "./store.ts"
 import { elicitationUrl, redactElicitationRequest, redactElicitationResponse, validateElicitationResponse } from "@deskfleet/protocol/agent-elicitation"
+import { credentialAnswer, isCredentialRequest } from "@deskfleet/protocol/agent-credential"
 
 interface RuntimeState {
   generation?: number
@@ -13,6 +14,10 @@ interface RuntimeState {
 interface PendingElicitation {
   signal: AbortSignal
   resolve(response: acp.CreateElicitationResponse): void
+}
+/** Receives the plaintext answer for live delivery; it is never journaled. */
+export interface CredentialSink {
+  answer(elicitationId: string, secret: string | undefined): Promise<boolean>
 }
 interface UrlElicitation {
   generation: number
@@ -27,11 +32,13 @@ export class AgentElicitations {
   readonly #state: () => RuntimeState
   readonly #pending = new Map<string, PendingElicitation>()
   readonly #urls = new Map<string, UrlElicitation>()
+  readonly #credentials: CredentialSink | undefined
 
-  constructor(journal: AgentJournal, sessionId: string, state: () => RuntimeState) {
+  constructor(journal: AgentJournal, sessionId: string, state: () => RuntimeState, credentials?: CredentialSink) {
     this.#journal = journal
     this.#sessionId = sessionId
     this.#state = state
+    this.#credentials = credentials
   }
 
   async request(request: acp.CreateElicitationRequest, signal: AbortSignal, generation: number): Promise<acp.CreateElicitationResponse> {
@@ -107,10 +114,19 @@ export class AgentElicitations {
       const previous = snapshot.elicitations.find(row => row.id === command.params.elicitationId)
       if (!previous) throw new Error("Question was not found")
       const response = validateElicitationResponse(previous.request, value)
+      // Credential questions are owned by the broker, not by a provider RPC
+      // waiter, so their liveness is whether delivery actually reached a
+      // waiting helper. Delivering before the commit is deliberate: a question
+      // journaled as resolved whose answer reached nothing would be a lie, and
+      // that is the failure the ordering below rules out.
+      const credential = isCredentialRequest(previous.request)
       let result = previous
       if (previous.state === "pending") {
         const { completedAt: _completedAt, ...uncompleted } = previous
-        result = this.#isLive(previous, snapshot)
+        const live = credential
+          ? await this.#credentials?.answer(previous.id, response.action === "accept" ? credentialAnswer(response) : undefined) === true
+          : this.#isLive(previous, snapshot)
+        result = live
           ? { ...(response.action === "accept" ? previous : uncompleted), state: "resolved", response: redactElicitationResponse(previous.request, response),
               decisionCommandId: command.id, actor: command.actor, resolvedAt: timestamp() }
           : { ...uncompleted, state: "cancelled", response: { action: "cancel" }, resolvedAt: timestamp() }
@@ -139,6 +155,7 @@ export class AgentElicitations {
         events: elicitations.map(row => this.#journal.event(this.#sessionId, "elicitation", row)),
       })
       for (const row of elicitations) {
+        if (isCredentialRequest(row.request)) await this.#credentials?.answer(row.id, undefined)
         this.#pending.get(row.id)?.resolve({ action: "cancel" })
         this.#pending.delete(row.id)
         if (acp.CreateElicitationRequest.isUrl(row.request)) this.#urls.delete(row.request.elicitationId)

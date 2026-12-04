@@ -14,6 +14,8 @@ import { withRestoredSessionMode } from "@deskfleet/agent-core"
 import { AgentElicitations } from "./elicitations.ts"
 import type { AgentMcp, AgentMcpLease } from "./mcp.ts"
 import type { TerminalSessions } from "../terminals/terminals.ts"
+import { CredentialBroker, type CredentialClients } from "../terminals/credential-broker.ts"
+import { agentCredentialContext } from "../terminals/credential-context.ts"
 import { consumeTurn, settleUndispatchedTurn, unavailableAgentQuotas, type AgentQuotaAuthority } from "./quotas.ts"
 import { truncateGeneratedTitle } from "@deskfleet/protocol/titles"
 import { subagentNotification } from "@deskfleet/protocol/agent-session-scope"
@@ -38,6 +40,8 @@ export class AgentRuntime {
   readonly #mcp?: AgentMcp
   readonly #terminals?: TerminalSessions
   readonly #quotas: AgentQuotaAuthority
+  readonly #credentials?: CredentialBroker
+  #providerSessionId?: string
   #mcpLease?: AgentMcpLease
   #providerName?: string
   #providerKind?: string
@@ -66,7 +70,7 @@ export class AgentRuntime {
   readonly #subagents = new Set<string>()
   readonly #discoveries = new Set<{ controller: AbortController; signal: AbortSignal; pending: Promise<AgentConfiguration> }>()
 
-  constructor(journal: AgentJournal, catalog: DaemonCatalog, resolveProvider: ResolveAgentProvider, sessionId: string, mcp?: AgentMcp, terminals?: TerminalSessions, quotas: AgentQuotaAuthority = unavailableAgentQuotas) {
+  constructor(journal: AgentJournal, catalog: DaemonCatalog, resolveProvider: ResolveAgentProvider, sessionId: string, mcp?: AgentMcp, terminals?: TerminalSessions, quotas: AgentQuotaAuthority = unavailableAgentQuotas, clients?: CredentialClients) {
     this.journal = journal
     this.#catalog = catalog
     this.#resolveProvider = resolveProvider
@@ -74,12 +78,19 @@ export class AgentRuntime {
     this.#terminals = terminals
     this.#quotas = quotas
     this.sessionId = sessionId
+    // The broker owns interactive credential prompts raised inside this
+    // Session's terminals. It needs a client-attachment signal to decide
+    // whether a prompt can reach anybody, so without one there is no broker
+    // and terminals keep their previous behavior.
+    this.#credentials = clients && terminals
+      ? new CredentialBroker(journal, clients)
+      : undefined
     this.elicitations = new AgentElicitations(journal, sessionId, () => ({
       generation: this.#run?.generation, turnId: this.#active?.turn.id,
       running: this.running && (!this.#active || this.#endingTurn !== this.#active.turn.id),
       connected: this.running,
       ownsSession: id => this.#subagents.has(id),
-    }))
+    }), this.#credentials)
   }
 
   get running(): boolean { return !!this.#connection && !this.#stopping && this.#run?.state === "running" }
@@ -309,6 +320,17 @@ export class AgentRuntime {
         ...(this.#terminals ? { terminals: {
           sessions: this.#terminals, cwd: worktree.directories[0].path, worktreeId: worktree.id,
           ...(config.commandDirectory ? { commandDirectory: config.commandDirectory, path: commandPath(config.env ?? {}) } : {}),
+          ...(this.#credentials ? { credentials: agentCredentialContext({
+            broker: this.#credentials,
+            historyDirectory: this.#terminals.directory,
+            session: {
+              sessionId: this.sessionId,
+              providerSessionId: () => this.#providerSessionId,
+              turnId: () => this.running && this.#active?.turn.runGeneration === run.generation && this.#active.turn.id !== this.#endingTurn
+                ? this.#active.turn.id : undefined,
+              machineId: () => this.journal.identity?.machineId,
+            },
+          }) } : {}),
         } } : {}),
         onUpdate: params => this.#update(params, run.generation),
         onSubagentSession: id => {
@@ -414,6 +436,9 @@ export class AgentRuntime {
       await this.#recordConfiguration(providerSessionId, configOptions)
       if (this.#stopping) throw new Error("Agent startup was stopped")
       run.state = "running"
+      // Credential prompts are raised from a terminal, not from a provider RPC,
+      // so the broker needs the live provider Session ID without a journal read.
+      this.#providerSessionId = providerSessionId
       const promptCapabilities = agentPromptCapabilities(capabilities?.promptCapabilities)
       await this.journal.serial(this.sessionId, async () => {
         const current = await this.journal.session(this.sessionId)
@@ -860,6 +885,11 @@ export class AgentRuntime {
       catch (error) { if (error !== discovery.signal.reason) throw error }
     }))
     await this.#recovering
+    // Reset the broker before cancelling questions: its pending prompts must
+    // fail their helpers rather than outlive the run that spawned them. The
+    // listener survives, so resuming this Session needs no new broker.
+    this.#credentials?.reset()
+    this.#providerSessionId = undefined
     await this.cancelPermissions()
     await this.elicitations.cancel()
     const connection = this.#connection
@@ -874,6 +904,11 @@ export class AgentRuntime {
       this.#run = { ...this.#run, state: "stopped", endedAt: timestamp() }
       await this.journal.commit(session, { runs: [this.#run], events: [this.journal.event(this.sessionId, "run", this.#run)] })
     })
+  }
+
+  /** Releases resources this runtime owns beyond one run. */
+  async dispose(): Promise<void> {
+    await this.#credentials?.close().catch(error => console.error("Could not close the credential broker", error))
   }
 
   #releaseMcp(): void {
