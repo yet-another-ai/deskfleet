@@ -5,6 +5,7 @@ export interface ObjectiveAssignmentPlan {
   title: string
   scope: string
   provider?: string
+  baseBranch?: string
   /** Zero-based indices into this assignment’s explicitly selected message attachments. */
   attachmentIndices?: number[]
   dependsOn: string[]

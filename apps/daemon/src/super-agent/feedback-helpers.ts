@@ -50,6 +50,8 @@ export function buildEvidenceFallbackAck(
       pushLabel(lang === "zh" ? "相关会话历史" : lang === "ja" ? "関連セッション履歴" : "related session history")
     } else if (req.kind === "schedule" || req.kind === "scheduleRuns") {
       pushLabel(lang === "zh" ? "计划任务记录" : lang === "ja" ? "スケジュール記録" : "schedule records")
+    } else if (req.kind === "gitBranches" || req.kind === "gitStatus") {
+      pushLabel(lang === "zh" ? "Git 分支与状态" : lang === "ja" ? "Git ブランチ・状態" : "Git branches and status")
     }
   }
   const targetList = labels.slice(0, 2).map(item => lang === "en" ? `"${item}"` : `「${item}」`).join(lang === "zh" ? "、" : lang === "ja" ? "・" : " and ")
@@ -93,5 +95,9 @@ export function describeEvidenceActivity(request: SuperEvidenceRequest, userText
       return lang === "zh" ? "查看计划任务配置" : lang === "ja" ? "スケジュール設定を確認" : "Checking schedule configuration"
     case "scheduleRuns":
       return lang === "zh" ? "查看计划运行记录" : lang === "ja" ? "スケジュール実行履歴を確認" : "Checking schedule run history"
+    case "gitBranches":
+      return lang === "zh" ? "查看 Git 分支列表" : lang === "ja" ? "Git ブランチを確認" : "Checking Git branches"
+    case "gitStatus":
+      return lang === "zh" ? "查看 Git 变更状态" : lang === "ja" ? "Git 状態を確認" : "Checking Git status"
   }
 }

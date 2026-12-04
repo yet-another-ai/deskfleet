@@ -79,6 +79,10 @@ function formatEvidenceHeader(request: SuperEvidenceRequest): string {
       return `[schedule ${request.scheduleId}]`
     case "scheduleRuns":
       return `[scheduleRuns ${request.scheduleId}${request.runId ? `:${request.runId}` : ""}]`
+    case "gitBranches":
+      return `[gitBranches workspace:${request.workspaceId}]`
+    case "gitStatus":
+      return `[gitStatus session:${request.sessionId}${request.mode ? `:${request.mode}` : ""}]`
   }
 }
 

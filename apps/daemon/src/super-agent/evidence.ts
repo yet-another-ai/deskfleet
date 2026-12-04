@@ -6,7 +6,9 @@ import { isSubagentNotification } from "@deskfleet/protocol/agent-session-scope"
 import type { AgentEvent } from "@deskfleet/protocol/agent"
 
 export type SuperEvidenceRequest =
-  | { kind: "read" | "list" | "search"; workspaceId: string; rootIndex: number; path?: string; query?: string; line?: number }
+  | { kind: "read" | "list" | "search"; workspaceId: string; sessionId?: string; rootIndex: number; path?: string; query?: string; line?: number }
+  | { kind: "gitBranches"; workspaceId: string }
+  | { kind: "gitStatus"; sessionId: string; mode?: "uncommitted" | "base" }
   | { kind: "history"; sessionId: string; afterSeq?: string }
   | { kind: "report"; messageId: string; offset?: number }
   | { kind: "ticket"; ticketId: string }
@@ -16,6 +18,9 @@ export type SuperEvidenceRequest =
 export interface SuperEvidenceSources {
   /** Resolve from the authenticated registration's current catalog on every call. */
   listRoots: (workspaceId: string) => Promise<string[]>
+  listSessionRoots?: (sessionId: string) => Promise<string[]>
+  readGitBranches?: (workspaceId: string) => Promise<string>
+  readGitStatus?: (sessionId: string, mode?: "uncommitted" | "base") => Promise<string>
   readHistory?: (sessionId: string, afterSeq?: string) => Promise<string>
   readReport?: (messageId: string, offset: number) => Promise<string>
   readTicket?: (ticketId: string) => Promise<string>
@@ -128,7 +133,17 @@ export function createSuperEvidence(sources: SuperEvidenceSources): (request: Su
       if (!sources.readScheduleRuns) throw new Error("Schedule run history is unavailable")
       return (await sources.readScheduleRuns(request.scheduleId, request.limit, request.runId)).slice(0, maxExcerpt)
     }
-    const roots = await sources.listRoots(request.workspaceId)
+    if (request.kind === "gitBranches") {
+      if (!sources.readGitBranches) throw new Error("Git branch information is unavailable")
+      return (await sources.readGitBranches(request.workspaceId)).slice(0, maxExcerpt)
+    }
+    if (request.kind === "gitStatus") {
+      if (!sources.readGitStatus) throw new Error("Git status information is unavailable")
+      return (await sources.readGitStatus(request.sessionId, request.mode)).slice(0, maxExcerpt)
+    }
+    const roots = request.sessionId
+      ? await (sources.listSessionRoots ? sources.listSessionRoots(request.sessionId) : Promise.reject(new Error("Session worktree roots unavailable")))
+      : await sources.listRoots(request.workspaceId)
     if (!Number.isSafeInteger(request.rootIndex) || request.rootIndex < 0 || !roots[request.rootIndex]) throw new Error("Unknown workspace directory")
     const root = await realpath(roots[request.rootIndex]!)
     const name = request.path ?? "."

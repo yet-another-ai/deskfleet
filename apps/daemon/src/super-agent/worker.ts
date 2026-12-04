@@ -86,12 +86,14 @@ export async function deliverSuperIntent(ctx: DispatchContext): Promise<void> {
             selection = { ...selection, mode: config.modes.currentValue }
           }
         }
+        const effectiveContext = operation.context || workspace.context
         snapshot = await workers.handle("_deskfleet/session/create", {
           operationId: operation.createId, workspaceId: workspace.id, provider: operation.provider,
           ...selection,
           ...(readOnly && { readOnly: true }),
           ...(explicitYolo !== undefined ? { yolo: explicitYolo } : {}),
-          title: operation.prompt.split("\n")[0]!.slice(0, 100), context: operation.context || workspace.context,
+          ...(effectiveContext === "worktree" && operation.baseBranch ? { baseBranch: operation.baseBranch } : {}),
+          title: operation.prompt.split("\n")[0]!.slice(0, 100), context: effectiveContext,
         }, actor) as AgentSnapshot
       }
       if (snapshot.session.workspaceId !== workspace.id) throw new Error("Worker is outside the ticket workspace")

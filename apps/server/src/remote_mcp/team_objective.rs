@@ -62,16 +62,15 @@ fn revise(obj: &mut Objective, v: &Value) -> Result<()> {
     if r.criteria.trim().is_empty() || !valid_constraints(&r.user_request, &r.shared_constraints) {
         return Err(ApiError::bad("Invalid criteria or shared user constraints"));
     }
-    if let Some(affected) = &r.affected_assignments {
-        if affected.is_empty()
+    if let Some(affected) = &r.affected_assignments
+        && (affected.is_empty()
             || affected
                 .iter()
-                .any(|key| !obj.branches.iter().any(|b| b.plan.key == *key))
-        {
-            return Err(ApiError::bad(
-                "affectedAssignments must name known assignment keys",
-            ));
-        }
+                .any(|key| !obj.branches.iter().any(|b| b.plan.key == *key)))
+    {
+        return Err(ApiError::bad(
+            "affectedAssignments must name known assignment keys",
+        ));
     }
     for retired in r.retired_constraints {
         if retired.instruction.trim().is_empty()

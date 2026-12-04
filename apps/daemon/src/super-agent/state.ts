@@ -90,6 +90,7 @@ export interface DispatchIntent {
   sessionId?: string
   workspaceId?: string
   context?: "directory" | "worktree"
+  baseBranch?: string
   turnId?: string
   inputId?: string
   deliveredTurnId?: string

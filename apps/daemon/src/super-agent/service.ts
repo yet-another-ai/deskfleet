@@ -1274,6 +1274,24 @@ export class SuperAgentService {
           await this.#deps.coordinatorOptions(front.id, overrides.model))
         const evidence = createSuperEvidence({
           listRoots: async id => knownWorkspace(await this.#deps.workspaces(uid), id).roots,
+          listSessionRoots: async sessionId => {
+            const catalog = await this.#deps.historyCatalog?.()
+            if (!catalog) throw new Error("Catalog unavailable")
+            const tree = catalog.workspaces.flatMap(w => w.worktrees).find(wt => wt.sessionId === sessionId)
+              ?? catalog.sessions.find(wt => wt.sessionId === sessionId)
+            if (!tree?.directories.length) throw new Error("Session worktree unavailable")
+            return tree.directories.map(d => d.path)
+          },
+          readGitBranches: async id => {
+            knownWorkspace(await this.#deps.workspaces(uid), id)
+            return JSON.stringify(await workers.handle("_deskfleet/git/branches", { workspaceId: id }, actor))
+          },
+          readGitStatus: async (id, mode) => {
+            const snapshot = await workers.journal.read(id)
+            const expected = workspaceId ?? room.tickets.find(t => t.sessionId === id)?.executionWorkspaceId
+            if (!expected || snapshot.session.workspaceId !== expected) throw new Error("Session is outside this workspace")
+            return JSON.stringify(await workers.handle("_deskfleet/git/status", { sessionId: id, ...(mode ? { mode } : {}) }, actor))
+          },
           readReport: async (id, offset) => {
             await this.#deps.authorize(actor)
             return readReportPage(workers.journal, uid, this.#room(uid, workspaceId), messageId, id, offset)
@@ -1598,7 +1616,8 @@ export class SuperAgentService {
           operation: action.kind === "stop" ? "stop" : action.kind === "continue" && action.delivery === "steer" ? "steer" : "submit",
           adoptHistory: action.kind === "create" && action.sessionId ? true : undefined,
           priorTicketStatus: action.kind === "create" ? undefined : ticket.status ?? null, priorAcceptance, priorAcceptanceMessageId,
-          turnId: turns.get(ticket.id), context: action.kind === "create" ? action.context : undefined, phase: "planned",
+          turnId: turns.get(ticket.id), context: action.kind === "create" ? action.context : undefined,
+          ...(action.kind === "create" && action.baseBranch ? { baseBranch: action.baseBranch } : {}), phase: "planned",
         }
         state.intents.push(intent); schedule.intents.push(intent)
         ticket.updatedAt = new Date().toISOString()
