@@ -47,6 +47,52 @@ test("assignment answers must place submitted values inside the quoted excerpt",
   assert.deepEqual(matched?.content, { format: "CSV" })
 })
 
+test("assignment quote grounding rejects substring, empty, and unquoted boolean values", async () => {
+  const countForm: WorkerQuestion = {
+    ticketId: "T1",
+    elicitationId: "q2",
+    message: "How many retries?",
+    requestedSchema: { type: "object", required: ["retries"], properties: { retries: { type: "number" } } },
+  }
+  const countAssigned = "Allow up to 10 retries on the verifier branch."
+  const substring = await answerFromAssignment(async () => ({
+    reason: "1 is only a substring of 10",
+    actions: [{ kind: "answer_worker_question", ticketId: "T1", elicitationId: "q2", quote: "up to 10 retries", answers: [{ field: "retries", value: 1 }] }],
+  }), {}, countForm, countAssigned, new AbortController().signal)
+  assert.equal(substring, undefined)
+
+  const textForm: WorkerQuestion = {
+    ticketId: "T1",
+    elicitationId: "q3",
+    message: "Which label?",
+    requestedSchema: { type: "object", required: ["label"], properties: { label: { type: "string" } } },
+  }
+  const textAssigned = "Use any label for the verifier branch."
+  const empty = await answerFromAssignment(async () => ({
+    reason: "empty string is not grounded",
+    actions: [{ kind: "answer_worker_question", ticketId: "T1", elicitationId: "q3", quote: "any label", answers: [{ field: "label", value: "" }] }],
+  }), {}, textForm, textAssigned, new AbortController().signal)
+  assert.equal(empty, undefined)
+
+  const flagForm: WorkerQuestion = {
+    ticketId: "T1",
+    elicitationId: "q4",
+    message: "Enable dry run?",
+    requestedSchema: { type: "object", required: ["dryRun"], properties: { dryRun: { type: "boolean" } } },
+  }
+  const flagAssigned = "Enable dry run when true is written here for the verifier branch."
+  const unquoted = await answerFromAssignment(async () => ({
+    reason: "boolean is not in the quote",
+    actions: [{ kind: "answer_worker_question", ticketId: "T1", elicitationId: "q4", quote: "Enable dry run", answers: [{ field: "dryRun", value: true }] }],
+  }), {}, flagForm, flagAssigned, new AbortController().signal)
+  assert.equal(unquoted, undefined)
+  const grounded = await answerFromAssignment(async () => ({
+    reason: "quote states true",
+    actions: [{ kind: "answer_worker_question", ticketId: "T1", elicitationId: "q4", quote: "when true is written", answers: [{ field: "dryRun", value: true }] }],
+  }), {}, flagForm, flagAssigned, new AbortController().signal)
+  assert.deepEqual(grounded?.content, { dryRun: true })
+})
+
 test("workspace worker answer operation ids include the answer body so corrections get a fresh id", () => {
   const userId = "user-1"
   const messageId = "msg-1"

@@ -73,11 +73,19 @@ export function workerQuestionOwner(ticket: StoredSuperTicket | undefined, snaps
   if (inspectTurnOwnership(snapshot, turn.id, parent.actor.userId).readable) return parent
 }
 
+/** Match a submitted value as its own token in the quote, not as a substring of another token. */
+function quoteGroundsValue(quote: string, part: string | number | boolean): boolean {
+  const token = String(part)
+  if (!token) return false
+  const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  return new RegExp(`(?<!\\w)${escaped}(?!\\w)`, "u").test(quote)
+}
+
 /** Assignment answers must cite values that appear in the quoted excerpt. Chat replies may use option indices, so this check stays here. */
 function assignmentValuesInQuote(quote: string, content: Record<string, ElicitationContentValue>): boolean {
   return Object.values(content).every(value => {
     const parts = Array.isArray(value) ? value : [value]
-    return parts.every(part => typeof part === "boolean" || quote.includes(String(part)))
+    return parts.every(part => quoteGroundsValue(quote, part))
   })
 }
 
