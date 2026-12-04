@@ -377,8 +377,8 @@ fn concurrent_resource_locks_on_same_machine_are_rejected_while_sequential_locks
             "criteria": "Both complete",
             "sharedConstraints": [],
             "assignments": [
-                {"key": "gui1", "role": "work", "scope": "GUI 1", "machineId": "m1", "workspaceId": "ws1", "provider": "codex", "dependsOn": [], "required": true, "context": "worktree", "resourceLocks": ["desktop"]},
-                {"key": "gui2", "role": "work", "scope": "GUI 2", "machineId": "m1", "workspaceId": "ws2", "provider": "codex", "dependsOn": [], "required": true, "context": "worktree", "resourceLocks": ["desktop"]}
+                {"key": "gui1", "role": "work", "scope": "GUI 1", "machineId": "m1", "workspaceId": "ws1", "provider": "codex", "dependsOn": [], "required": true, "context": "worktree", "resourceLocks": ["Desktop"]},
+                {"key": "gui2", "role": "work", "scope": "GUI 2", "machineId": "m1", "workspaceId": "ws2", "provider": "codex", "dependsOn": [], "required": true, "context": "worktree", "resourceLocks": [" desktop "]}
             ]
         }))
         .unwrap(),
@@ -404,4 +404,166 @@ fn concurrent_resource_locks_on_same_machine_are_rejected_while_sequential_locks
         sequential.commands()[0]["arguments"]["resourceLocks"],
         json!(["desktop"])
     );
+}
+
+#[test]
+fn retry_preserves_prior_attempt_machine_id_and_blocks_retry_with_stopped_prerequisite() {
+    let mut obj = Objective::start(
+        read(&json!({
+            "userRequest": "Build and verify feature Y",
+            "criteria": "Feature Y verified",
+            "sharedConstraints": [],
+            "assignments": [
+                {"key": "impl", "role": "implement", "scope": "Build Y", "machineId": "m1", "workspaceId": "ws1", "provider": "codex", "dependsOn": [], "required": true, "context": "worktree"},
+                {"key": "verify", "role": "verify", "scope": "Verify Y", "machineId": "m2", "workspaceId": "ws2", "provider": "claude", "dependsOn": ["impl"], "required": true, "context": "worktree"}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    advance(&mut obj);
+    assert_eq!(
+        obj.branches[0].attempts[0].machine_id(&obj.branches[0].plan.machine_id),
+        "m1"
+    );
+
+    // Reroute impl from m1 to m3 while attempt 0 is still pending.
+    obj.retry(
+        read(&json!({
+            "assignmentKey": "impl",
+            "machineId": "m3",
+            "workspaceId": "ws1-m3",
+            "feedback": "Move off busy m1"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    // Attempt 0 must still record m1 so cancellation targets m1, not m3.
+    assert_eq!(
+        obj.branches[0].attempts[0].machine_id(&obj.branches[0].plan.machine_id),
+        "m1"
+    );
+    assert_eq!(
+        obj.branches[0].attempts[0].stop_status.as_deref(),
+        Some("pending")
+    );
+    advance(&mut obj);
+    assert_eq!(
+        obj.branches[0].attempts[1].machine_id(&obj.branches[0].plan.machine_id),
+        "m3"
+    );
+
+    // Stopping impl prevents retrying dependent verify until impl is retried.
+    obj.stop(Some("impl")).unwrap();
+    let err = obj
+        .retry(read(&json!({"assignmentKey": "verify"})).unwrap())
+        .unwrap_err();
+    assert!(err.message.contains("prerequisite 'impl' is stopped"));
+}
+
+#[test]
+fn retrying_unrelated_branch_does_not_clear_another_branch_blocker() {
+    let mut obj = Objective::start(
+        read(&json!({
+            "userRequest": "Build A and B",
+            "criteria": "Both done",
+            "sharedConstraints": [],
+            "assignments": [
+                {"key": "a", "role": "work", "scope": "Task A", "machineId": "m1", "workspaceId": "ws1", "provider": "codex", "dependsOn": [], "required": true, "context": "worktree"},
+                {"key": "b", "role": "work", "scope": "Task B", "machineId": "m2", "workspaceId": "ws2", "provider": "codex", "dependsOn": [], "required": true, "context": "worktree"}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    advance(&mut obj);
+    // Branch a produces a malformed report -> sets blocker owned by branch a.
+    obj.observe(
+        0,
+        &json!({
+            "worker": {"machineId": "m1", "sessionId": "s-a", "inputId": "in-1", "turnId": "t-1"},
+            "state": "completed",
+            "result": "no structured block here"
+        }),
+    );
+    assert_eq!(obj.status(), "blocked");
+    assert_eq!(obj.blocker_branch.as_deref(), Some("a"));
+
+    // Retrying unrelated branch b must NOT clear branch a's blocker.
+    obj.retry(read(&json!({"assignmentKey": "b"})).unwrap())
+        .unwrap();
+    assert_eq!(obj.status(), "blocked");
+    assert_eq!(obj.blocker_branch.as_deref(), Some("a"));
+
+    // Retrying branch a itself clears the blocker cleanly.
+    obj.retry(read(&json!({"assignmentKey": "a", "feedback": "Include JSON block"})).unwrap())
+        .unwrap();
+    assert_eq!(obj.status(), "working");
+    assert!(obj.blocker.is_none());
+}
+
+#[test]
+fn retry_after_session_send_does_not_reuse_old_session_when_spec_changes() {
+    let mut obj = Objective::start(
+        read(&json!({
+            "userRequest": "Build feature Z",
+            "criteria": "Feature Z works",
+            "sharedConstraints": [],
+            "assignments": [
+                {"key": "impl", "role": "work", "scope": "Build Z", "machineId": "m1", "workspaceId": "ws1", "provider": "codex", "dependsOn": [], "required": true, "context": "worktree", "baseBranch": "main"}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    advance(&mut obj);
+    // First attempt delivers on m1 / s1.
+    obj.observe(
+        0,
+        &json!({
+            "worker": {"machineId": "m1", "sessionId": "s1", "inputId": "in-1", "turnId": "t-1"},
+            "state": "completed",
+            "result": "```deskfleet-result\n{\"verdict\":\"delivered\",\"artifact\":\"rev1\",\"conclusion\":\"v1\",\"references\":[\"a.rs\"]}\n```"
+        }),
+    );
+
+    // Retry with identical spec reuses s1 via session_send.
+    obj.retry(read(&json!({"assignmentKey": "impl", "feedback": "Polish v1"})).unwrap())
+        .unwrap();
+    advance(&mut obj);
+    assert_eq!(obj.commands()[0]["tool"], "deskfleet_remote_session_send");
+    assert_eq!(obj.commands()[0]["arguments"]["sessionId"], "s1");
+
+    // Second attempt delivers via that session_send.
+    obj.observe(
+        0,
+        &json!({
+            "worker": {"machineId": "m1", "sessionId": "s1", "inputId": "in-2", "turnId": "t-2"},
+            "state": "completed",
+            "result": "```deskfleet-result\n{\"verdict\":\"delivered\",\"artifact\":\"rev2\",\"conclusion\":\"v2\",\"references\":[\"a.rs\"]}\n```"
+        }),
+    );
+
+    // Subsequent retry changing provider or baseBranch MUST create a fresh session, not reuse s1.
+    obj.retry(
+        read(&json!({
+            "assignmentKey": "impl",
+            "provider": "claude",
+            "baseBranch": "release/2.0",
+            "configuration": {"model": "claude-sonnet-4-5"},
+            "yolo": true
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    advance(&mut obj);
+    let cmd = &obj.commands()[0];
+    assert_eq!(cmd["tool"], "deskfleet_remote_session_create");
+    assert_eq!(cmd["arguments"]["provider"], "claude");
+    assert_eq!(cmd["arguments"]["baseBranch"], "release/2.0");
+    assert_eq!(
+        cmd["arguments"]["configuration"]["model"],
+        "claude-sonnet-4-5"
+    );
+    assert_eq!(cmd["arguments"]["yolo"], true);
 }

@@ -64,11 +64,12 @@ export function summarizeSessionSnapshot(
   const runState = snapshot.session?.archiveState === "archived"
     ? "archived"
     : latestRun?.state ?? (activeTurn ? "running" : "idle")
+  // An ACP provider run stays "running" while warm and idle between turns, so
+  // busyness tracks active turns, pending/dispatching inputs, or pending prompts.
   const busy = Boolean(activeTurn)
     || pendingInputCount > 0
-    || runState === "starting"
-    || runState === "running"
-    || runState === "stopping"
+    || pendingPermissionCount > 0
+    || pendingElicitationCount > 0
   return {
     runState,
     busy,

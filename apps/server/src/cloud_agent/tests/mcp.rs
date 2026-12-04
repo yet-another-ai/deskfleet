@@ -55,7 +55,10 @@ async fn tool_calls_require_the_current_senders_active_login_and_bound_team() {
         test::call_and_read_body_json(&app, call("fixture-secret", &owner_principal)).await;
     let discovery: Value =
         serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(discovery, json!({"machines":[], "teamId":team.id}));
+    assert_eq!(
+        discovery,
+        json!({"machines":[], "unavailableMachines":[], "teamId":team.id})
+    );
     let outside = principal(
         &outsider.id,
         outside_login["sessionId"].as_str().unwrap(),

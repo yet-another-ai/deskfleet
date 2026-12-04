@@ -88,4 +88,19 @@ test("remote read-only file list/read, schedules, workspace update/delete, and p
   assert.deepEqual(await dispatchMcp(operations, "providerProbe", { provider: "codex" }, actor, localScope), { status: "ready", provider: "codex" })
   assert.deepEqual(await dispatchMcp(operations, "_deskfleet/agent/usage", { provider: "codex" }, actor, localScope), [{ label: "5h", remainingPercent: 85 }])
   assert.deepEqual(await dispatchMcp(operations, "workspaceUpdate", { workspaceId: "10", name: "LocalRenamed", directories: [{ path: "/repo" }] }, actor, localScope), { updated: true })
+
+  // Large file paging past 256 KiB reads later lines and reports accurate totalLines.
+  const largePath = join(dir, "large.log")
+  const totalLines = 5_000
+  const lines = Array.from({ length: totalLines }, (_, idx) => `line-${idx + 1}-${"x".repeat(60)}`)
+  await writeFile(largePath, lines.join("\n"))
+  const tailRead = await call("fileReadText", { path: largePath, startLine: 4_998, maxLines: 5 }) as {
+    startLine: number; endLine: number; totalLines: number; truncated: boolean; text: string
+  }
+  assert.equal(tailRead.startLine, 4_998)
+  assert.equal(tailRead.endLine, 5_000)
+  assert.equal(tailRead.totalLines, totalLines)
+  assert.equal(tailRead.truncated, false)
+  assert.match(tailRead.text, /^line-4998-/)
+  assert.match(tailRead.text, /line-5000-/)
 })

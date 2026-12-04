@@ -82,7 +82,12 @@ function makeFixture() {
       handle: async (method: string, params: Record<string, unknown>, ...rest: unknown[]) => {
         calls.push([method, params, ...rest])
         if (method === "_deskfleet/session/create") {
-          return { session: { id: "s-new", workspaceId: params.workspaceId, context: params.context, lifecycle: "ready" } }
+          const snap = { session: { id: "s-new", workspaceId: params.workspaceId, context: params.context, lifecycle: "ready" } }
+          snapshots.set("s-new", snap as unknown as AgentSnapshot)
+          return snap
+        }
+        if (method === "_deskfleet/session/subscribe") {
+          return snapshots.get(String(params.sessionId)) ?? { session: { id: params.sessionId, lifecycle: "ready" } }
         }
         if (method === "_deskfleet/git/branches") return { workspaceId: params.workspaceId, defaultBranch: "main", branches: ["main", "feat/x"] }
         if (method === "_deskfleet/git/status") return { sessionId: params.sessionId, repositories: [{ id: "r1", branch: "main", dirty: true }] }
@@ -143,14 +148,21 @@ test("concurrent directory conflict guard blocks colliding directory dispatches 
   const hosted = { kind: "superAgent" as const, teamId: "team-1", sessionId: "cloud-1" }
   const target = { teamId: "team-1", machineId: "m-1" }
 
-  // Busy directory session s-dir-busy blocks another directory session on ws-1.
+  // Busy directory session s-dir-busy blocks another directory session dispatch on ws-1.
   await assert.rejects(
     remote.handle("remoteMcp", {
       source: hosted, operation: "sessionCreate",
-      arguments: { requestId: randomUUID(), workspaceId: "ws-1", provider: "codex", context: "directory" },
+      arguments: { requestId: randomUUID(), workspaceId: "ws-1", provider: "codex", context: "directory", prompt: "Edit files" },
     }, actor, target),
     /already has active directory Session\(s\): s-dir-busy.*worktree/,
   )
+
+  // Promptless idle directory session creation is allowed; dispatching to it later is still guarded by sessionSend.
+  const idleDir = await remote.handle("remoteMcp", {
+    source: hosted, operation: "sessionCreate",
+    arguments: { requestId: randomUUID(), workspaceId: "ws-1", provider: "codex", context: "directory" },
+  }, actor, target) as { session: { id: string; context: string } }
+  assert.equal(idleDir.session.context, "directory")
 
   // Worktree context succeeds without conflict.
   const wtCreated = await remote.handle("remoteMcp", {
@@ -162,7 +174,7 @@ test("concurrent directory conflict guard blocks colliding directory dispatches 
   // Explicit allowConcurrentDirectory=true overrides the guard.
   const forced = await remote.handle("remoteMcp", {
     source: hosted, operation: "sessionCreate",
-    arguments: { requestId: randomUUID(), workspaceId: "ws-1", provider: "codex", context: "directory", allowConcurrentDirectory: true },
+    arguments: { requestId: randomUUID(), workspaceId: "ws-1", provider: "codex", context: "directory", prompt: "Override edit", allowConcurrentDirectory: true },
   }, actor, target) as { session: { id: string; context: string } }
   assert.equal(forced.session.context, "directory")
 
@@ -172,4 +184,28 @@ test("concurrent directory conflict guard blocks colliding directory dispatches 
     arguments: { requestId: randomUUID(), workspaceId: "ws-2", provider: "codex", context: "directory" },
   }, actor, target) as { session: { id: string; workspaceId: string } }
   assert.equal(otherWs.session.workspaceId, "ws-2")
+
+  // Sending a prompt to another directory session on ws-1 while s-dir-busy is running is also blocked.
+  const dirSessions = await operations.agents.journal.list()
+  ;(dirSessions as AgentSessionRecord[]).push({
+    id: "s-dir-idle", workspaceId: "ws-1", provider: "codex", title: "Idle Dir",
+    context: "directory", lifecycle: "ready", archiveState: "active",
+    lastEventSeq: "1", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z",
+  })
+  const origRead = operations.agents.journal.read
+  operations.agents.journal.read = async (id: string) => id === "s-dir-idle"
+    ? ({ session: dirSessions.find(s => s.id === "s-dir-idle")!, runs: [], turns: [], inputs: [], permissions: [], elicitations: [], commands: [] } as unknown as AgentSnapshot)
+    : origRead(id)
+  await assert.rejects(
+    remote.handle("remoteMcp", {
+      source: hosted, operation: "sessionSend",
+      arguments: { requestId: randomUUID(), sessionId: "s-dir-idle", prompt: "Edit files" },
+    }, actor, target),
+    /already has active directory Session\(s\): s-dir-busy/,
+  )
+  // Explicit allowConcurrentDirectory=true permits the send.
+  await remote.handle("remoteMcp", {
+    source: hosted, operation: "sessionSend",
+    arguments: { requestId: randomUUID(), sessionId: "s-dir-idle", prompt: "Edit files", allowConcurrentDirectory: true },
+  }, actor, target)
 })

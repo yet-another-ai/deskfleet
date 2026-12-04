@@ -75,11 +75,40 @@ pub struct Plan {
     pub shared_constraints: Vec<String>,
     pub assignments: Vec<Assignment>,
 }
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttemptSessionSpec {
+    pub machine_id: String,
+    pub workspace_id: String,
+    pub provider: String,
+    pub context: AssignmentContext,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configuration: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yolo: Option<bool>,
+}
+impl AttemptSessionSpec {
+    pub fn from_plan(plan: &Assignment) -> Self {
+        Self {
+            machine_id: plan.machine_id.clone(),
+            workspace_id: plan.workspace_id.clone(),
+            provider: plan.provider.clone(),
+            context: plan.effective_context(),
+            base_branch: plan.base_branch.clone(),
+            configuration: plan.configuration.clone(),
+            yolo: plan.yolo,
+        }
+    }
+}
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Attempt {
     pub request_id: String,
     pub revision: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_spec: Option<AttemptSessionSpec>,
     pub prerequisites: Vec<String>,
     pub feedback: Option<String>,
     pub evidence: Option<Evidence>,
@@ -91,6 +120,12 @@ pub struct Attempt {
     pub stop_status: Option<String>,
 }
 impl Attempt {
+    pub fn machine_id<'a>(&'a self, fallback: &'a str) -> &'a str {
+        self.session_spec
+            .as_ref()
+            .map(|spec| spec.machine_id.as_str())
+            .unwrap_or(fallback)
+    }
     pub fn invalidate(&mut self) {
         self.active = false;
         if self.evidence.is_none() && self.outcome.is_none() && self.stop_status.is_none() {
@@ -112,6 +147,8 @@ pub struct Branch {
     pub plan: Assignment,
     #[serde(default)]
     pub stopped: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_feedback: Option<String>,
     pub attempts: Vec<Attempt>,
 }
 impl Branch {
@@ -134,6 +171,8 @@ pub struct Objective {
     pub accepted_at: Option<i64>,
     pub revision_edit: Option<Value>,
     pub blocker: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocker_branch: Option<String>,
 }
 pub fn valid_constraints(request: &str, constraints: &[String]) -> bool {
     !request.trim().is_empty()
@@ -228,12 +267,22 @@ fn validate_assignments(assignments: &[Assignment]) -> Result<()> {
             }
             if let (Some(left_locks), Some(right_locks)) =
                 (&left.resource_locks, &right.resource_locks)
-                && let Some(overlap) = left_locks.iter().find(|lock| right_locks.contains(lock))
             {
-                return Err(ApiError::bad(format!(
-                    "Concurrent assignments '{}' and '{}' both claim resource lock '{}' on machine '{}'; schedule them on different machines or add a dependency",
-                    left.key, right.key, overlap, left.machine_id
-                )));
+                let right_normalized: HashSet<String> = right_locks
+                    .iter()
+                    .map(|lock| lock.trim().to_ascii_lowercase())
+                    .filter(|lock| !lock.is_empty())
+                    .collect();
+                if let Some(overlap) = left_locks
+                    .iter()
+                    .map(|lock| lock.trim().to_ascii_lowercase())
+                    .find(|lock| !lock.is_empty() && right_normalized.contains(lock))
+                {
+                    return Err(ApiError::bad(format!(
+                        "Concurrent assignments '{}' and '{}' both claim resource lock '{}' on machine '{}'; schedule them on different machines or add a dependency",
+                        left.key, right.key, overlap, left.machine_id
+                    )));
+                }
             }
             if left.effective_context() != AssignmentContext::Directory
                 || right.effective_context() != AssignmentContext::Directory
@@ -301,11 +350,13 @@ impl Objective {
             accepted_at: None,
             revision_edit: None,
             blocker: None,
+            blocker_branch: None,
             branches: plan
                 .assignments
                 .into_iter()
                 .map(|plan| Branch {
                     stopped: false,
+                    pending_feedback: None,
                     plan,
                     attempts: vec![],
                 })
@@ -358,13 +409,17 @@ impl Objective {
                 })
                 .collect();
             if let Some(prerequisites) = prerequisites {
-                let feedback = self.branches[i]
-                    .attempts
-                    .last()
-                    .and_then(|a| a.feedback.clone());
+                let feedback = self.branches[i].pending_feedback.take().or_else(|| {
+                    self.branches[i]
+                        .attempts
+                        .last()
+                        .and_then(|a| a.feedback.clone())
+                });
+                let session_spec = Some(AttemptSessionSpec::from_plan(&self.branches[i].plan));
                 self.branches[i].attempts.push(Attempt {
                     request_id: Uuid::new_v4().to_string(),
                     revision: self.revision,
+                    session_spec,
                     prerequisites,
                     evidence: None,
                     active: true,
@@ -409,6 +464,7 @@ impl Objective {
                 "Assignment {} needs a completed, attributable artifact report",
                 self.branches[i].plan.key
             ));
+            self.blocker_branch = Some(self.branches[i].plan.key.clone());
             return;
         };
         if self.branches[i].plan.role == Role::Verify {
@@ -426,6 +482,7 @@ impl Objective {
             if !ok || !matches!(e.verdict.as_str(), "verified" | "rejected") {
                 self.blocker =
                     Some("Independent review must identify the exact delivered revision".into());
+                self.blocker_branch = Some(self.branches[i].plan.key.clone());
                 return;
             }
             if e.verdict == "rejected" {
@@ -455,6 +512,7 @@ impl Objective {
             }
         } else if e.verdict != "delivered" {
             self.blocker = Some("The worker did not deliver its assigned artifact".into());
+            self.blocker_branch = Some(self.branches[i].plan.key.clone());
             return;
         }
         self.branches[i].attempts.last_mut().unwrap().evidence = Some(e);
@@ -505,9 +563,18 @@ impl Objective {
         if let Some(locks) = retry.resource_locks {
             plan.resource_locks = Some(locks);
         }
+        if let Some(stopped_dep) = self.branches[index].plan.depends_on.iter().find(|dep| {
+            self.branches
+                .iter()
+                .any(|b| b.plan.key == **dep && b.stopped)
+        }) {
+            return Err(ApiError::bad(format!(
+                "Cannot retry assignment '{}' while prerequisite '{}' is stopped",
+                self.branches[index].plan.key, stopped_dep
+            )));
+        }
         validate_assignments(&updated_plans)?;
         self.branches[index].plan = updated_plans.swap_remove(index);
-        self.blocker = None;
         let key = self.branches[index].plan.key.clone();
         let mut invalidated = HashSet::from([key.clone()]);
         for branch in &mut self.branches {
@@ -522,12 +589,23 @@ impl Objective {
             }
             invalidated.insert(branch.plan.key.clone());
             branch.stopped = false;
+            if branch.plan.key == key && retry.feedback.is_some() {
+                branch.pending_feedback = retry.feedback.clone();
+            }
             if let Some(last) = branch.attempts.last_mut() {
                 last.invalidate();
                 if branch.plan.key == key && retry.feedback.is_some() {
                     last.feedback = retry.feedback.clone();
                 }
             }
+        }
+        if self
+            .blocker_branch
+            .as_deref()
+            .is_none_or(|blocked_key| invalidated.contains(blocked_key))
+        {
+            self.blocker = None;
+            self.blocker_branch = None;
         }
         Ok(())
     }
@@ -588,22 +666,27 @@ impl Objective {
                 a.feedback.as_deref().unwrap_or("none")
             );
             let mut args = json!({"requestId":a.request_id,"prompt":prompt});
+            let desired_spec = AttemptSessionSpec::from_plan(&b.plan);
             let prior_reusable = b.attempts.iter().rev().skip(1).find_map(|p| {
                 let e = p.evidence.as_ref()?;
-                let same_target = e.worker["machineId"] == b.plan.machine_id
-                    && p.command.as_ref().is_none_or(|c| {
-                        c["arguments"]["workspaceId"].is_null()
-                            || c["arguments"]["workspaceId"] == b.plan.workspace_id
+                if e.worker["machineId"] != b.plan.machine_id {
+                    return None;
+                }
+                let matches_spec = if let Some(spec) = &p.session_spec {
+                    spec == &desired_spec
+                } else {
+                    p.command.as_ref().is_some_and(|c| {
+                        c["tool"].as_str().is_some_and(|t| t.ends_with("_create"))
+                            && c["arguments"]["workspaceId"] == b.plan.workspace_id
+                            && c["arguments"]["provider"] == b.plan.provider
+                            && c["arguments"]["context"] == json!(b.plan.effective_context())
+                            && c["arguments"].get("baseBranch")
+                                == b.plan.base_branch.as_ref().map(|v| json!(v)).as_ref()
+                            && c["arguments"].get("configuration") == b.plan.configuration.as_ref()
+                            && c["arguments"].get("yolo") == b.plan.yolo.map(|v| json!(v)).as_ref()
                     })
-                    && p.command.as_ref().is_none_or(|c| {
-                        c["arguments"]["provider"].is_null()
-                            || c["arguments"]["provider"] == b.plan.provider
-                    })
-                    && p.command.as_ref().is_none_or(|c| {
-                        c["arguments"]["context"].is_null()
-                            || c["arguments"]["context"] == json!(b.plan.effective_context())
-                    });
-                same_target.then_some((p, e))
+                };
+                matches_spec.then_some((p, e))
             });
             let prior_request_id = b
                 .attempts

@@ -18,7 +18,9 @@ import {
   validateRemoteScheduleUpdate, validateWorkspaceDelete, validateWorkspaceUpdate,
 } from "./inspection.ts"
 import { collectMachineRuntimeStatus, enrichSessionRecords, summarizeSessionSnapshot } from "./telemetry.ts"
-import { findResourceLockConflicts, recordResourceLocks, resourceLocksSchema } from "./resource-locks.ts"
+import {
+  beginResourceLockClaim, findResourceLockConflicts, resourceLocksSchema,
+} from "./resource-locks.ts"
 import type { ScheduledTask } from "@deskfleet/protocol/schedule"
 import type { RemoteMcpOperation, RemoteMcpRequest } from "@deskfleet/protocol/generated/central-control"
 
@@ -77,6 +79,7 @@ const sessionSendSchema = z.strictObject({
   sessionId: nonEmpty, prompt: nonEmpty, delivery: z.enum(["backlog", "steer"]).default("backlog"), turnId: nonEmpty.optional(),
   provider: nonEmpty.optional(),
   configuration: configurationSchema.optional(),
+  allowConcurrentDirectory: z.boolean().optional(),
   resourceLocks: resourceLocksSchema.optional(),
   forceResourceLock: z.boolean().optional(),
 })
@@ -216,12 +219,14 @@ export async function createMcpSession(agents: MachineOperations["agents"], para
   if (await assignmentStopped(agents.journal, source, actor, requestId)) throw new Error("This assignment has been stopped")
   const sender = mcpSender(actor, source.kind === "superAgent")
   const step = (name: string) => delegationOperationId(source, actor, requestId, name)
-  const localSourceId = "teamId" in source ? undefined : source.sessionId
-  const needsPrecheck = (context === "directory" && workspaceId && allowConcurrentDirectory !== true)
+  const hasPrompt = prompt !== undefined
+  const needsPrecheck = hasPrompt && (
+    (context === "directory" && Boolean(workspaceId) && allowConcurrentDirectory !== true)
     || (Boolean(resourceLocks?.length) && forceResourceLock !== true)
+  )
   const existingCreate = needsPrecheck ? await agents.journal.command?.(step("create")) : undefined
-  if (context === "directory" && workspaceId && allowConcurrentDirectory !== true && !existingCreate) {
-    const conflicts = await findBusyDirectoryConflicts(agents, workspaceId, localSourceId)
+  if (hasPrompt && context === "directory" && workspaceId && allowConcurrentDirectory !== true && !existingCreate) {
+    const conflicts = await findBusyDirectoryConflicts(agents, workspaceId)
     if (conflicts.length > 0) {
       throw new Error(
         `Directory Workspace ${workspaceId} already has active directory Session(s): ${conflicts.join(", ")}. `
@@ -229,8 +234,8 @@ export async function createMcpSession(agents: MachineOperations["agents"], para
       )
     }
   }
-  if (resourceLocks?.length && forceResourceLock !== true && !existingCreate) {
-    const lockConflicts = await findResourceLockConflicts(agents, resourceLocks, localSourceId)
+  if (hasPrompt && resourceLocks?.length && forceResourceLock !== true && !existingCreate) {
+    const lockConflicts = await findResourceLockConflicts(agents, resourceLocks)
     if (lockConflicts.length > 0) {
       const detail = lockConflicts.map(c => `${c.lock} (held by Session ${c.sessionId})`).join(", ")
       throw new Error(
@@ -246,21 +251,45 @@ export async function createMcpSession(agents: MachineOperations["agents"], para
   }, sender) as AgentSnapshot
   if (snapshot.session?.lifecycle && snapshot.session.lifecycle !== "ready") throw new Error(snapshot.session.error ?? "Session provisioning failed")
   if (snapshot.session?.error) throw new Error(snapshot.session.error)
-  if (resourceLocks?.length && snapshot.session?.id) recordResourceLocks(agents, snapshot.session.id, resourceLocks)
   if (prompt === undefined) return snapshot
-  const receipt = await submitDelegatedInput(agents, snapshot.session.id, prompt, "backlog", undefined, sender, source, requestId, step("submit"))
+  const lockClaim = snapshot.session?.id ? beginResourceLockClaim(agents, snapshot.session.id, resourceLocks) : undefined
+  let receipt: AgentReceipt
+  try {
+    receipt = await submitDelegatedInput(agents, snapshot.session.id, prompt, "backlog", undefined, sender, source, requestId, step("submit"))
+    lockClaim?.commit()
+  } catch (error) {
+    lockClaim?.rollback()
+    throw error
+  }
   const current = await agents.handle("_deskfleet/session/subscribe", { sessionId: snapshot.session.id }, actor) as AgentSnapshot
   return { ...current, delegationReceipt: receipt }
 }
 
 export async function sendMcpSession(agents: MachineOperations["agents"], params: Record<string, unknown>, actor: AgentActor, source: DelegationSource): Promise<unknown> {
-  const { requestId, sessionId, prompt, delivery, turnId, provider, configuration, resourceLocks, forceResourceLock } = validateSessionSend(params)
+  const { requestId, sessionId, prompt, delivery, turnId, provider, configuration, allowConcurrentDirectory, resourceLocks, forceResourceLock } = validateSessionSend(params)
   if (await assignmentStopped(agents.journal, source, actor, requestId)) throw new Error("This assignment has been stopped")
   const sender = mcpSender(actor, source.kind === "superAgent")
   const step = (name: string) => delegationOperationId(source, actor, requestId, name)
-  if (resourceLocks?.length && forceResourceLock !== true) {
-    const existingSubmit = await agents.journal.command?.(step("submit"))
-    if (!existingSubmit) {
+  const existingSubmit = await agents.journal.command?.(step("submit"))
+  if (!existingSubmit) {
+    if (allowConcurrentDirectory !== true && typeof agents.journal?.read === "function") {
+      try {
+        const targetSnapshot = await agents.journal.read(sessionId)
+        const targetSession = targetSnapshot?.session
+        if (targetSession?.context === "directory" && targetSession.workspaceId && !targetSession.superAgent) {
+          const conflicts = await findBusyDirectoryConflicts(agents, targetSession.workspaceId, sessionId)
+          if (conflicts.length > 0) {
+            throw new Error(
+              `Directory Workspace ${targetSession.workspaceId} already has active directory Session(s): ${conflicts.join(", ")}. `
+              + `Use context="worktree" for isolated Git work, choose another machine, or pass allowConcurrentDirectory=true to override.`,
+            )
+          }
+        }
+      } catch (error) {
+        if (error instanceof Error && error.message.includes("already has active directory Session")) throw error
+      }
+    }
+    if (resourceLocks?.length && forceResourceLock !== true) {
       const lockConflicts = await findResourceLockConflicts(agents, resourceLocks, sessionId)
       if (lockConflicts.length > 0) {
         const detail = lockConflicts.map(c => `${c.lock} (held by Session ${c.sessionId})`).join(", ")
@@ -277,8 +306,15 @@ export async function sendMcpSession(agents: MachineOperations["agents"], params
   if (hasConfigurationSelection(configuration)) {
     await agents.handle("_deskfleet/session/configure", { sessionId, operationId: step("configure"), ...configuration }, sender)
   }
-  if (resourceLocks?.length) recordResourceLocks(agents, sessionId, resourceLocks)
-  return submitDelegatedInput(agents, sessionId, prompt, delivery, turnId, sender, source, requestId, step("submit"))
+  const lockClaim = beginResourceLockClaim(agents, sessionId, resourceLocks)
+  try {
+    const receipt = await submitDelegatedInput(agents, sessionId, prompt, delivery, turnId, sender, source, requestId, step("submit"))
+    lockClaim.commit()
+    return receipt
+  } catch (error) {
+    lockClaim.rollback()
+    throw error
+  }
 }
 
 function submitDelegatedInput(

@@ -13,20 +13,21 @@ import { activeResourceLocks } from "./resource-locks.ts"
 const actor = { kind: "user" as const, userId: "alice", deviceId: "dev-1" }
 
 test("resource locks prevent conflicting non-filesystem claims, surface in telemetry, and auto-release when idle or stopped", async t => {
-  let turnState: "running" | "completed" = "running"
-  const sessions: AgentSessionRecord[] = [
-    {
-      id: "s-1", workspaceId: "ws-1", provider: "codex", title: "GUI task",
-      context: "worktree", lifecycle: "ready", archiveState: "active",
-      lastEventSeq: "1", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z",
-    },
-  ]
-  const snapshotFor = (id: string): AgentSnapshot => ({
-    session: sessions.find(s => s.id === id) ?? { ...sessions[0]!, id },
-    runs: [],
-    turns: [{ id: "t-1", sessionId: id, state: turnState, initialInputId: "in-1", startedAt: "2026-01-01T00:00:00Z" }],
-    inputs: [], permissions: [], elicitations: [], commands: [],
-  }) as unknown as AgentSnapshot
+  const turnStateBySession = new Map<string, "running" | "completed">()
+  const sessions: AgentSessionRecord[] = []
+  const snapshotFor = (id: string): AgentSnapshot => {
+    const state = turnStateBySession.get(id)
+    return {
+      session: sessions.find(s => s.id === id) ?? {
+        id, workspaceId: "ws-1", provider: "codex", title: id,
+        context: "worktree", lifecycle: "ready", archiveState: "active",
+        lastEventSeq: "1", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z",
+      },
+      runs: [],
+      turns: state ? [{ id: `t-${id}`, sessionId: id, state, initialInputId: "in-1", startedAt: "2026-01-01T00:00:00Z" }] : [],
+      inputs: [], permissions: [], elicitations: [], commands: [],
+    } as unknown as AgentSnapshot
+  }
 
   let nextId = 1
   const operations = {
@@ -42,10 +43,20 @@ test("resource locks prevent conflicting non-filesystem claims, surface in telem
       handle: async (method: string, params: Record<string, unknown>) => {
         if (method === "_deskfleet/session/create") {
           const id = `s-${nextId++}`
-          if (!sessions.some(s => s.id === id)) {
-            sessions.push({ ...sessions[0]!, id, title: String(params.title ?? id) })
-          }
+          sessions.push({
+            id, workspaceId: "ws-1", provider: "codex", title: String(params.title ?? id),
+            context: "worktree", lifecycle: "ready", archiveState: "active",
+            lastEventSeq: "1", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z",
+          })
           return snapshotFor(id)
+        }
+        if (method === "_deskfleet/input/submit") {
+          const id = String(params.sessionId)
+          turnStateBySession.set(id, "running")
+          return { operationId: params.operationId, sessionId: id }
+        }
+        if (method === "_deskfleet/session/subscribe") {
+          return snapshotFor(String(params.sessionId))
         }
         return { sessionId: params.sessionId }
       },
@@ -61,14 +72,21 @@ test("resource locks prevent conflicting non-filesystem claims, surface in telem
   const call = (operation: string, args: Record<string, unknown> = {}) =>
     remote.handle("remoteMcp", { source: hosted, operation, arguments: args }, actor, target)
 
-  // First session claims desktop and port:3000 locks.
+  // Promptless idle session does not retain resource locks until work is submitted.
   await call("sessionCreate", {
     requestId: randomUUID(), workspaceId: "ws-1", provider: "codex", context: "worktree",
-    resourceLocks: ["Desktop", "port:3000"],
+    resourceLocks: ["desktop"],
+  })
+  assert.deepEqual(await activeResourceLocks(operations.agents), [])
+
+  // First active session claims desktop and port:3000 locks.
+  await call("sessionCreate", {
+    requestId: randomUUID(), workspaceId: "ws-1", provider: "codex", context: "worktree",
+    prompt: "Run GUI task", resourceLocks: ["Desktop", "port:3000"],
   })
   assert.deepEqual(await activeResourceLocks(operations.agents), [
-    { lock: "desktop", sessionId: "s-1" },
-    { lock: "port:3000", sessionId: "s-1" },
+    { lock: "desktop", sessionId: "s-2" },
+    { lock: "port:3000", sessionId: "s-2" },
   ])
 
   // Discovery telemetry surfaces active resource locks.
@@ -79,19 +97,105 @@ test("resource locks prevent conflicting non-filesystem claims, surface in telem
   await assert.rejects(
     call("sessionCreate", {
       requestId: randomUUID(), workspaceId: "ws-1", provider: "codex", context: "worktree",
-      resourceLocks: ["desktop"],
+      prompt: "Conflicting GUI task", resourceLocks: ["desktop"],
     }),
-    /Resource lock conflict.*desktop \(held by Session s-1\)/,
+    /Resource lock conflict.*desktop \(held by Session s-2\)/,
   )
 
   // Explicit forceResourceLock overrides the conflict.
   await call("sessionCreate", {
     requestId: randomUUID(), workspaceId: "ws-1", provider: "codex", context: "worktree",
-    resourceLocks: ["desktop"], forceResourceLock: true,
+    prompt: "Forced GUI task", resourceLocks: ["desktop"], forceResourceLock: true,
   })
 
-  // Stopping s-2 releases its lock; completing turns auto-releases remaining locks.
-  await call("sessionStop", { requestId: randomUUID(), sessionId: "s-2" })
-  turnState = "completed"
+  // Stopping s-3 releases its lock; completing turns auto-releases remaining locks.
+  await call("sessionStop", { requestId: randomUUID(), sessionId: "s-3" })
+  turnStateBySession.set("s-2", "completed")
+  assert.deepEqual(await activeResourceLocks(operations.agents), [])
+})
+
+test("resource locks survive discovery polls during in-flight submission and transient journal read errors", async t => {
+  let failReads = false
+  let releaseSubmit!: () => void
+  let markSubmitStarted!: () => void
+  const inFlightStarted = new Promise<void>(resolve => { markSubmitStarted = resolve })
+  const submitGate = new Promise<void>(resolve => { releaseSubmit = resolve })
+  const turnStateBySession = new Map<string, "running" | "completed">()
+  const sessions: AgentSessionRecord[] = []
+  const snapshotFor = (id: string): AgentSnapshot => {
+    const state = turnStateBySession.get(id)
+    return {
+      session: sessions.find(s => s.id === id) ?? {
+        id, workspaceId: "ws-1", provider: "codex", title: id,
+        context: "worktree", lifecycle: "ready", archiveState: "active",
+        lastEventSeq: "1", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z",
+      },
+      runs: [],
+      turns: state ? [{ id: `t-${id}`, sessionId: id, state, initialInputId: "in-1", startedAt: "2026-01-01T00:00:00Z" }] : [],
+      inputs: [], permissions: [], elicitations: [], commands: [],
+    } as unknown as AgentSnapshot
+  }
+  const operations = {
+    terminals: { list: () => [] },
+    providers: { metadata: () => ({ providers: [{ id: "codex", name: "Codex" }] }) },
+    catalog: { native: { snapshot: async () => ({ teamId: "team-1", machineId: "m-1", machineName: "host", workspaces: [{ id: "ws-1" }], sessions: [] }) } },
+    agents: {
+      journal: {
+        list: async () => sessions,
+        read: async (id: string) => {
+          if (failReads) throw new Error("EBUSY transient read failure")
+          return snapshotFor(id)
+        },
+        command: async () => null,
+      },
+      handle: async (method: string, params: Record<string, unknown>) => {
+        if (method === "_deskfleet/session/create") {
+          const id = "s-inflight"
+          sessions.push({
+            id, workspaceId: "ws-1", provider: "codex", title: id,
+            context: "worktree", lifecycle: "ready", archiveState: "active",
+            lastEventSeq: "1", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z",
+          })
+          return snapshotFor(id)
+        }
+        if (method === "_deskfleet/input/submit") {
+          markSubmitStarted()
+          await submitGate
+          turnStateBySession.set(String(params.sessionId), "running")
+          return { operationId: params.operationId, sessionId: String(params.sessionId) }
+        }
+        if (method === "_deskfleet/session/subscribe") return snapshotFor(String(params.sessionId))
+        return { sessionId: params.sessionId }
+      },
+    },
+  } as unknown as MachineOperations
+
+  const dir = await mkdtemp(join(tmpdir(), "df-locks-race-"))
+  const remote = new RemoteMcp(dir, operations)
+  t.after(async () => { remote.close(); await rm(dir, { recursive: true, force: true }) })
+  await writeRemoteAgentSettings(dir, { allowRead: false, allowOperate: false, allowSuperAgent: true })
+  const hosted = { kind: "superAgent" as const, teamId: "team-1", sessionId: "cloud-1" }
+  const target = { teamId: "team-1", machineId: "m-1" }
+
+  const pendingCreate = remote.handle("remoteMcp", {
+    source: hosted,
+    operation: "sessionCreate",
+    arguments: {
+      requestId: randomUUID(), workspaceId: "ws-1", provider: "codex", context: "worktree",
+      prompt: "Slow submit", resourceLocks: ["desktop"],
+    },
+  }, actor, target)
+  await inFlightStarted
+
+  // Even before the turn exists in the journal, discovery polling must NOT drop the lock.
+  assert.deepEqual(await activeResourceLocks(operations.agents), [{ lock: "desktop", sessionId: "s-inflight" }])
+  releaseSubmit()
+  await pendingCreate
+
+  // A transient journal read failure must NOT drop an active lock either.
+  failReads = true
+  assert.deepEqual(await activeResourceLocks(operations.agents), [{ lock: "desktop", sessionId: "s-inflight" }])
+  failReads = false
+  turnStateBySession.set("s-inflight", "completed")
   assert.deepEqual(await activeResourceLocks(operations.agents), [])
 })

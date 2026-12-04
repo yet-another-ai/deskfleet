@@ -67,6 +67,7 @@ function makeOperations() {
     } as unknown as AgentSnapshot],
     ["s-idle-wt", {
       session: sessions[1]!,
+      runs: [{ sessionId: "s-idle-wt", generation: 1, state: "running", startedAt: "2026-01-01T00:00:00Z" }],
       turns: [{ id: "turn-old", sessionId: "s-idle-wt", state: "completed", initialInputId: "in-0", startedAt: "2026-01-01T00:00:00Z" }],
       inputs: [],
       permissions: [],

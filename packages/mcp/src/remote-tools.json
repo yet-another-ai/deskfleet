@@ -714,6 +714,10 @@
           "format": "uuid",
           "description": "For an intentional reassignment, identify the previous request whose results should no longer advance the objective."
         },
+        "allowConcurrentDirectory": {
+          "type": "boolean",
+          "description": "Override the concurrent directory conflict guard when sending a prompt to a directory Session while another directory Session in the same Workspace is busy."
+        },
         "resourceLocks": {
           "type": "array",
           "maxItems": 8,

@@ -92,7 +92,6 @@ fn revise(obj: &mut Objective, v: &Value) -> Result<()> {
     obj.revision_edit = Some(v.clone());
     obj.criteria = r.criteria;
     obj.revision += 1;
-    obj.blocker = None;
     let mut invalidated: Option<std::collections::HashSet<String>> = r
         .affected_assignments
         .map(|keys| keys.into_iter().collect());
@@ -111,6 +110,14 @@ fn revise(obj: &mut Objective, v: &Value) -> Result<()> {
         if should_invalidate && let Some(a) = b.attempts.last_mut() {
             a.invalidate();
         }
+    }
+    if invalidated.as_ref().is_none_or(|set| {
+        obj.blocker_branch
+            .as_deref()
+            .is_none_or(|key| set.contains(key))
+    }) {
+        obj.blocker = None;
+        obj.blocker_branch = None;
     }
     Ok(())
 }
@@ -183,14 +190,16 @@ async fn reconcile(
             if row.owner_key != owner {
                 return Err(ApiError::forbidden());
             }
+            let attempt_machine = a.machine_id(&b.plan.machine_id);
             if row.binding["kind"] != "assignment"
-                || row.binding["recipient"]["machineId"] != b.plan.machine_id
+                || row.binding["recipient"]["machineId"] != attempt_machine
             {
                 if a.active {
                     obj.blocker = Some(format!(
                         "Dispatch did not reach the assigned target for {}",
                         b.plan.key
                     ));
+                    obj.blocker_branch = Some(b.plan.key.clone());
                 }
                 a.outcome = Some(json!({"status":"mismatched_target"}));
                 continue;
@@ -510,7 +519,7 @@ pub(super) async fn handle(
                 state,
                 src,
                 actor,
-                &b.plan.machine_id,
+                a.machine_id(&b.plan.machine_id),
                 &a.request_id,
             )
             .await;

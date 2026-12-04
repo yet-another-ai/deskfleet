@@ -51,7 +51,11 @@ export async function deliverSuperIntent(ctx: DispatchContext): Promise<void> {
     const actor = await ctx.authorize(operation.actor)
     const workspace = await ctx.workspace()
     if (ctx.suspended?.() || ctx.current()?.stop || ctx.current()?.phase === "withdrawn") return
-    await ctx.checkpoint({ phase: "working", workspaceId: workspace.id, context: operation.context || workspace.context })
+    const effectiveContext = operation.context || workspace.context
+    if (operation.baseBranch && effectiveContext !== "worktree") {
+      throw new Error("baseBranch requires a Git worktree workspace")
+    }
+    await ctx.checkpoint({ phase: "working", workspaceId: workspace.id, context: effectiveContext })
     let sessionId = operation.sessionId
     if (!sessionId) {
       if (operation.operation !== "submit") throw new Error("No worker session to interrupt")

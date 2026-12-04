@@ -7,7 +7,8 @@ import { validateCatalogParams } from "@deskfleet/protocol/catalog"
 import { validateProviderId } from "@deskfleet/protocol/provider"
 
 const nonEmpty = z.string().refine(v => v.trim().length > 0)
-const MAX_READ_BYTES = 256 * 1024
+const MAX_SCAN_BYTES = 16 * 1024 * 1024
+const READ_CHUNK_BYTES = 64 * 1024
 const MAX_EXCERPT_CHARS = 32_000
 const DEFAULT_MAX_LINES = 150
 const MAX_LINES_LIMIT = 400
@@ -116,41 +117,81 @@ export async function readBoundedTextFile(params: {
   if (!info.isFile()) throw new Error("Path is not a regular file")
   const handle = await open(params.path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
   try {
-    const byteBudget = params.startLine > 1 ? 2 * 1024 * 1024 : MAX_READ_BYTES
-    const length = Math.min(info.size, byteBudget)
-    const buffer = Buffer.alloc(length)
-    const { bytesRead } = await handle.read(buffer, 0, length, 0)
-    const slice = buffer.subarray(0, bytesRead)
-    if (slice.includes(0)) throw new Error("Binary files cannot be read with fileReadText")
-    const byteTruncated = info.size > bytesRead
-    const decoded = new TextDecoder("utf-8", { fatal: true }).decode(slice, { stream: byteTruncated })
-    const lines = decoded.split(/\r?\n/u)
-    const startIdx = params.startLine - 1
-    if (startIdx >= lines.length && lines.length > 0) {
+    const buffer = Buffer.allocUnsafe(READ_CHUNK_BYTES)
+    const decoder = new TextDecoder("utf-8", { fatal: true })
+    const endTarget = params.startLine + params.maxLines - 1
+
+    let position = 0
+    let byteTruncated = false
+    let carry = ""
+    let lineNo = 0
+    let charCount = 0
+    let charTruncated = false
+    const selected: string[] = []
+
+    const pushLine = (rawLine: string) => {
+      lineNo += 1
+      const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine
+      if (lineNo < params.startLine || lineNo > endTarget || charTruncated) return
+      const prefixLen = selected.length > 0 ? 1 : 0
+      const remaining = MAX_EXCERPT_CHARS - charCount - prefixLen
+      if (remaining <= 0) {
+        charTruncated = true
+        return
+      }
+      if (line.length > remaining) {
+        selected.push(line.slice(0, remaining))
+        charCount = MAX_EXCERPT_CHARS
+        charTruncated = true
+      } else {
+        selected.push(line)
+        charCount += prefixLen + line.length
+      }
+    }
+
+    while (position < info.size) {
+      const remainingBudget = MAX_SCAN_BYTES - position
+      if (remainingBudget <= 0) {
+        byteTruncated = true
+        break
+      }
+      const toRead = Math.min(READ_CHUNK_BYTES, remainingBudget, info.size - position)
+      const { bytesRead } = await handle.read(buffer, 0, toRead, position)
+      if (bytesRead === 0) break
+      position += bytesRead
+      const chunk = buffer.subarray(0, bytesRead)
+      if (chunk.includes(0)) throw new Error("Binary files cannot be read with fileReadText")
+      const isFinalChunk = position >= info.size
+      const textChunk = decoder.decode(chunk, { stream: !isFinalChunk })
+      const combined = carry + textChunk
+      const parts = combined.split("\n")
+      carry = parts.pop() ?? ""
+      for (const part of parts) pushLine(part)
+    }
+    if (!byteTruncated && (carry.length > 0 || lineNo === 0)) {
+      pushLine(carry)
+    } else if (byteTruncated && carry.length > 0) {
+      pushLine(carry)
+    }
+
+    if (params.startLine > lineNo && lineNo > 0) {
       return {
         path: params.path,
         startLine: params.startLine,
-        endLine: lines.length,
-        totalLines: lines.length,
+        endLine: lineNo,
+        totalLines: lineNo,
         truncated: byteTruncated,
         text: "",
       }
     }
-    const selected = lines.slice(startIdx, startIdx + params.maxLines)
-    let text = selected.join("\n")
-    let charTruncated = false
-    if (text.length > MAX_EXCERPT_CHARS) {
-      text = text.slice(0, MAX_EXCERPT_CHARS)
-      charTruncated = true
-    }
-    const endLine = startIdx + selected.length
+    const endLine = selected.length > 0 ? params.startLine + selected.length - 1 : params.startLine - 1
     return {
       path: params.path,
       startLine: params.startLine,
       endLine,
-      totalLines: lines.length,
-      truncated: byteTruncated || charTruncated || endLine < lines.length,
-      text,
+      totalLines: lineNo,
+      truncated: byteTruncated || charTruncated || endLine < lineNo,
+      text: selected.join("\n"),
     }
   } finally {
     await handle.close()
