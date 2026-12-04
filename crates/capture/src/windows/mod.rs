@@ -18,6 +18,8 @@ use crate::frame::Frame;
 use crate::surface::windows::TexturePool;
 use crate::types::{CaptureConfig, Display};
 
+mod audio;
+pub use audio::windows_audio_supported;
 mod device;
 mod display_metadata;
 mod frames;
@@ -107,17 +109,12 @@ pub struct WindowsStream {
     resources: Mutex<Option<CaptureResources>>,
     start_time: Instant,
     video_rx: mpsc::Receiver<(u64, Frame)>,
-    capture_audio: bool,
+    audio: Option<audio::SystemAudio>,
     generation: Arc<AtomicU64>,
 }
 
 impl WindowsStream {
     pub fn new(display: &Display, config: &CaptureConfig) -> Result<Self, CaptureError> {
-        if config.capture_audio {
-            return Err(CaptureError::Unsupported(
-                "audio capture is not implemented on Windows",
-            ));
-        }
         if config.width.is_some_and(|width| width != display.width)
             || config.height.is_some_and(|height| height != display.height)
         {
@@ -162,12 +159,15 @@ impl WindowsStream {
             })),
             start_time: Instant::now(),
             video_rx,
-            capture_audio: config.capture_audio,
+            audio: config
+                .capture_audio
+                .then(|| audio::SystemAudio::new(config.audio_sample_rate, config.audio_channels)),
             generation,
         })
     }
 
     pub fn start(&self) -> Result<(), CaptureError> {
+        self.start_audio()?;
         let res = self
             .resources
             .lock()
@@ -196,6 +196,7 @@ impl WindowsStream {
     /// Returns `Ok(None)` when no new desktop content is available.
     /// Must not be used after [`start()`](Self::start).
     pub fn poll_frame(&self) -> Result<Option<Frame>, CaptureError> {
+        self.start_audio()?;
         let mut guard = self
             .resources
             .lock()
@@ -268,6 +269,9 @@ impl WindowsStream {
 
     pub fn stop(&self) -> Result<(), CaptureError> {
         self.stop_flag.store(true, Ordering::Release);
+        if let Some(audio) = &self.audio {
+            audio.stop();
+        }
         if let Some(handle) = self
             .thread
             .lock()
@@ -331,24 +335,34 @@ impl WindowsStream {
     }
 
     pub fn next_audio_frame(&self) -> Result<AudioFrame, CaptureError> {
-        Err(CaptureError::Unsupported(if self.capture_audio {
-            "audio capture not implemented on windows backend"
-        } else {
-            "audio capture not enabled"
-        }))
+        self.start_audio()?;
+        self.audio
+            .as_ref()
+            .ok_or(CaptureError::Unsupported("audio capture not enabled"))?
+            .next()
     }
 
     pub fn try_next_audio_frame(&self) -> Result<Option<AudioFrame>, CaptureError> {
-        Err(CaptureError::Unsupported(if self.capture_audio {
-            "audio capture not implemented on windows backend"
-        } else {
-            "audio capture not enabled"
-        }))
+        self.start_audio()?;
+        self.audio
+            .as_ref()
+            .ok_or(CaptureError::Unsupported("audio capture not enabled"))?
+            .try_next()
     }
 
     #[must_use]
     pub fn has_audio(&self) -> bool {
-        self.capture_audio
+        self.audio.is_some()
+    }
+
+    fn start_audio(&self) -> Result<(), CaptureError> {
+        if self.stop_flag.load(Ordering::Acquire) {
+            return Err(CaptureError::StreamEnded);
+        }
+        if let Some(audio) = &self.audio {
+            audio.start()?;
+        }
+        Ok(())
     }
 
     pub fn desktop_generation(&self) -> u64 {

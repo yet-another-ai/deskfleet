@@ -47,10 +47,25 @@ impl Client {
         }
     }
 
-    pub(crate) fn start(&mut self, config: DesktopConfig, codec: Codec) -> Result<(), MediaError> {
+    pub(crate) fn audio_supported(&mut self) -> Result<bool, MediaError> {
+        match self.call(Request::AudioSupported)? {
+            Reply::AudioSupported { supported } => Ok(supported),
+            _ => Err(failure(
+                "unexpected system audio response from desktop helper",
+            )),
+        }
+    }
+
+    pub(crate) fn start(
+        &mut self,
+        config: DesktopConfig,
+        codec: Codec,
+        audio: bool,
+    ) -> Result<(), MediaError> {
         self.ready(Request::Start {
             config,
             codec: codec.into(),
+            audio,
         })
     }
 

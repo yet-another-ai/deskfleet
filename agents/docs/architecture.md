@@ -1957,7 +1957,7 @@ The Rust workspace contains:
 | `deskfleet-server` | Actix Web application in `apps/server` |
 | `deskfleet-desktop-service` | Thin Windows service executable in `apps/desktop-service`, hosting native desktop workers |
 | `deskfleet-viewer-controls` | Rust nshm defining viewer actions, input gates, and ordered host effects |
-| `deskfleet-desktop-viewer` | Native H.264/HEVC/AV1 receive/decode, bounded decoded-frame queue, NSH/GPUI desktop presentation, and remote input; thin viewer executable |
+| `deskfleet-desktop-viewer` | Native H.264/HEVC/AV1 receive/decode, Opus audio playback, bounded decoded-frame queue, NSH/GPUI desktop presentation, and remote input; thin viewer executable |
 
 Dependencies flow `server -> protocol -> model`, `server -> control-store -> protocol`,
 `node -> store -> model/migration` for local catalog persistence,
@@ -2017,9 +2017,9 @@ and open a terminal. Work continues after closing the client, reconnecting
 restores the Session view, and synchronized history remains available while the
 machine is offline. Validate direct and TURN-relayed connections.
 
-Cross-machine MCP coordination follows that workflow. Bundling provider binaries,
-additional terminal backends, and Linux system audio remain separate follow-up
-work. Linux Wayland and X11 capture share the existing GStreamer encoding path.
+Cross-machine MCP coordination follows that workflow. Bundling provider binaries and additional terminal backends remain separate follow-up
+work. Linux Wayland and X11 share GStreamer video encoding and optional
+PulseAudio-compatible output monitor capture.
 
 ## References
 

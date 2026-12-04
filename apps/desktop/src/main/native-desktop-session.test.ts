@@ -57,7 +57,7 @@ test("native signaling buffers early ICE and starts H264 capture only after answ
   f.central.offerPeer.mockReturnValueOnce(answer.promise)
   const session = f.open()
   await vi.waitFor(() => expect(f.child.send).toHaveBeenCalledWith({
-    type: "start", title: "Workstation", control: true, relayOnly: false,
+    type: "start", title: "Workstation", control: true, audio: true, audioMuted: false, relayOnly: false,
     codec: "h264", width: 1920, height: 1080,
     iceServers: [{ urls: ["turn:example.test"], username: "user", credential: "secret" }],
   }))
@@ -69,7 +69,7 @@ test("native signaling buffers early ICE and starts H264 capture only after answ
   expect(f.central.startPeer).not.toHaveBeenCalled()
   expect(f.central.candidatePeer).not.toHaveBeenCalled()
   expect(f.child.send).not.toHaveBeenCalledWith({ type: "candidate", candidate: remote })
-  expect(f.central.offerPeer).toHaveBeenCalledWith("peer", "offer", { codec: "h264", audio: false })
+  expect(f.central.offerPeer).toHaveBeenCalledWith("peer", "offer", { codec: "h264", audio: true })
   answer.resolve({ sdp: "answer" })
   await session.ready
   expect(f.child.send.mock.calls.filter(([command]) => ["answer", "candidate"].includes(command.type))).toEqual([[{ type: "answer", sdp: "answer" }], [{ type: "candidate", candidate: remote }]])
@@ -368,7 +368,7 @@ test.each(["av1", "h265", "h264"] as const)("negotiates %s from actual native de
   f.receive({ type: "offer", sdp: `${codec} offer` })
   f.receive({ type: "connected" })
   await session.ready
-  expect(f.central.offerPeer).toHaveBeenCalledWith("peer", `${codec} offer`, { codec, audio: false })
+  expect(f.central.offerPeer).toHaveBeenCalledWith("peer", `${codec} offer`, { codec, audio: true })
 })
 
 test("decoder fallback waits for old peer cleanup and fences old events", async () => {
@@ -659,7 +659,23 @@ test.each([["linux", true], ["darwin", true], ["win32", true], ["win32", false]]
     displays: [{ id: 7, name: "Dell U2723QE (DP-1)", displayNumber: 2, width: 1920, height: 1080 }], displayId: 7,
     secureAttention: platform === "win32" && secureAttention, locale: "zh-CN", theme: "light",
   }) })
-  expect(f.central.offerPeer).toHaveBeenCalledWith("peer", "offer-1", { codec: "h264", audio: false })
+  expect(f.central.offerPeer).toHaveBeenCalledWith("peer", "offer-1", { codec: "h264", audio: true })
+})
+
+test("a view-only window can mute playback and retain its preference across a display change", async () => {
+  const f = fixture({ control: false })
+  const session = f.open()
+  await connect(f)
+  await session.ready
+  f.receive({ type: "setAudioMuted", muted: true })
+  expect(f.child.send).toHaveBeenLastCalledWith({
+    type: "ui", state: expect.objectContaining({ audioAvailable: true, audioMuted: true, control: false }),
+  })
+  expect(f.central.createPeer).toHaveBeenCalledOnce()
+  f.receive({ type: "selectDisplay", displayId: 8 })
+  await vi.waitFor(() => expect(f.child.send).toHaveBeenCalledWith(expect.objectContaining({
+    type: "start", width: 2560, audio: true, audioMuted: true,
+  })))
 })
 
 test("initial authorization failure is shown in the opened window and retry can recover", async () => {

@@ -150,23 +150,29 @@ pub(super) fn panel(state: &ToolbarState, p: Palette) -> impl IntoElement + use<
     if !ui.available_codecs.is_empty() {
         body = body.child(codec(state, p));
     }
-    body = body.child(
-        view()
-            .child(toggle_row(
-                label(locale, "control"),
-                ui.control,
-                false,
-                ToolbarAction::SetControl,
-                p,
-            ))
-            .child(toggle_row(
-                label(locale, "fullscreen"),
-                state.fullscreen,
-                false,
-                |_| ToolbarAction::ToggleFullscreen,
-                p,
-            )),
-    );
+    let mut settings = view().child(toggle_row(
+        label(locale, "control"),
+        ui.control,
+        false,
+        ToolbarAction::SetControl,
+        p,
+    ));
+    if ui.audio_available {
+        settings = settings.child(toggle_row(
+            label(locale, "audio"),
+            !ui.audio_muted,
+            ui.status != crate::protocol::Status::Connected,
+            |on| ToolbarAction::SetAudioMuted(!on),
+            p,
+        ));
+    }
+    body = body.child(settings.child(toggle_row(
+        label(locale, "fullscreen"),
+        state.fullscreen,
+        false,
+        |_| ToolbarAction::ToggleFullscreen,
+        p,
+    )));
     body = body.child(session(state, p));
     if let Some(error) = &ui.settings_error {
         body = body.child(note(error.clone(), p.danger));

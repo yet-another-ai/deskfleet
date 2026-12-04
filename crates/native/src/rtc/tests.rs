@@ -110,20 +110,60 @@ async fn video_receiver_shutdown_cancels_waiting_for_the_first_track() {
 }
 
 #[tokio::test]
-async fn video_receiver_requires_video_and_rejects_unsupported_audio() {
+async fn video_receiver_requires_video() {
     assert!(matches!(
         Peer::new_video_receiver(PeerConfig::default()).await,
         Err(PeerError::VideoReceive(_))
     ));
-    assert!(matches!(
-        Peer::new_video_receiver(PeerConfig {
-            video: Some(VideoCodec::H264),
-            audio: true,
-            ..Default::default()
-        })
-        .await,
-        Err(PeerError::VideoReceive(_))
-    ));
+}
+
+#[tokio::test]
+async fn negotiated_audio_reaches_receive_only_native_viewer() {
+    let config = PeerConfig {
+        video: Some(VideoCodec::H264),
+        audio: true,
+        ..Default::default()
+    };
+    let viewer = Peer::new_video_receiver(config.clone()).await.unwrap();
+    let sender = Peer::new(config).await.unwrap();
+    assert!(!viewer.has_audio()); // No sending audio track on the native viewer.
+    let mut audio = viewer.take_audio_receiver().unwrap();
+    assert!(viewer.take_audio_receiver().is_err());
+    connect(&viewer, &sender).await;
+    let silence = Bytes::from_static(&[0xf8, 0xff, 0xfe]);
+    let duration = Duration::from_millis(20);
+    sender
+        .write_audio_at(silence.clone(), duration, Some(0))
+        .await
+        .unwrap();
+    let packet = tokio::time::timeout(Duration::from_secs(5), audio.next_packet())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(packet.payload, silence);
+    let first_timestamp = packet.header.timestamp;
+    sender.set_audio_enabled(false).unwrap();
+    sender
+        .write_audio_at(silence.clone(), duration, Some(2_000_000_000))
+        .await
+        .unwrap();
+    sender.set_audio_enabled(true).unwrap();
+    for (timestamp_ns, ticks) in [(2_020_000_000, 96_960), (2_040_000_000, 97_920)] {
+        sender
+            .write_audio_at(silence.clone(), duration, Some(timestamp_ns))
+            .await
+            .unwrap();
+        let packet = tokio::time::timeout(Duration::from_secs(5), audio.next_packet())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(packet.header.timestamp.wrapping_sub(first_timestamp), ticks);
+    }
+    viewer.close().await.unwrap();
+    assert!(audio.next_packet().await.unwrap().is_none());
+    sender.close().await.unwrap();
 }
 
 #[tokio::test]

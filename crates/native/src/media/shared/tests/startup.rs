@@ -156,6 +156,7 @@ async fn audio_warmup_backlog_does_not_fail_first_video_startup() {
             commands.push_back(Ok(vec![Packet::Audio(
                 Bytes::from(vec![value]),
                 Duration::from_millis(20),
+                u64::from(value) * 20_000_000,
             )]));
         }
     }
@@ -184,6 +185,7 @@ async fn audio_warmup_backlog_does_not_fail_first_video_startup() {
         .push_back(Ok(vec![Packet::Audio(
             Bytes::from_static(&[99]),
             Duration::from_millis(20),
+            240_000_000,
         )]));
     until(|| {
         viewer
@@ -191,7 +193,7 @@ async fn audio_warmup_backlog_does_not_fail_first_video_startup() {
             .lock()
             .unwrap()
             .iter()
-            .any(|packet| matches!(packet, Packet::Audio(data, _) if data.as_ref() == [99]))
+            .any(|packet| matches!(packet, Packet::Audio(data, ..) if data.as_ref() == [99]))
     })
     .await;
     assert!(viewer.errors.lock().unwrap().is_empty());

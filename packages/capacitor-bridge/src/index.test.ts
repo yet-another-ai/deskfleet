@@ -49,6 +49,8 @@ test("spawnCapacitorDesktopViewer registers viewerEvent listener before opening 
     width: 1920,
     height: 1080,
     control: true,
+    audio: true,
+    audioMuted: false,
     relayOnly: false,
     iceServers: [],
   })

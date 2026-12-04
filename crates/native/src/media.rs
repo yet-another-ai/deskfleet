@@ -76,7 +76,26 @@ pub async fn audio_supported() -> bool {
     if matches!(crate::screen_bridge::supported().await, Ok(Some(_))) {
         return false;
     }
-    cfg!(target_os = "macos")
+    #[cfg(target_os = "linux")]
+    {
+        tokio::task::spawn_blocking(deskfleet_capture::linux_audio_supported)
+            .await
+            .unwrap_or(false)
+    }
+    #[cfg(windows)]
+    {
+        tokio::task::spawn_blocking(|| match crate::windows_desktop::Client::connect() {
+            Ok(Some(mut client)) => client.audio_supported().unwrap_or(false),
+            Ok(None) => deskfleet_capture::windows_audio_supported(),
+            Err(_) => false,
+        })
+        .await
+        .unwrap_or(false)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        cfg!(target_os = "macos")
+    }
 }
 
 /// Video codec support is probed only when explicitly requested.
@@ -247,7 +266,8 @@ impl DesktopConfig {
 pub(crate) enum Packet {
     /// Encoded access unit, duration, capture timestamp, and decoder entry-point flag.
     Video(bytes::Bytes, Duration, u64, bool),
-    Audio(bytes::Bytes, Duration),
+    /// Opus payload, PCM duration, and timestamp on the source's audio clock.
+    Audio(bytes::Bytes, Duration, u64),
 }
 
 enum CaptureSource {
@@ -274,12 +294,7 @@ impl CaptureSource {
         }
         #[cfg(windows)]
         if let Some(mut client) = crate::windows_desktop::Client::connect()? {
-            if audio {
-                return Err(MediaError::InvalidConfig(
-                    "Windows system audio is unavailable",
-                ));
-            }
-            client.start(config, codec)?;
+            client.start(config, codec, audio)?;
             return Ok(Self::Service(client));
         }
         Ok(Self::Local(Box::new(CapturePipeline::new(

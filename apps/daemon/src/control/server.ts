@@ -303,7 +303,6 @@ class ControlConnection {
         if (this.#sessions.has(sessionId) || this.#closingSessions.has(sessionId)) throw new Error("Desktop session already exists")
         if (this.#sessions.size >= 8) throw new Error("Too many desktop sessions")
         const config: PeerConfig = request.method === "offer" ? { video: request.params.codec, audio: request.params.audio } : {}
-        if (config.audio && process.platform !== "darwin") throw new Error("System audio capture is unavailable on this platform")
         const nativeId = randomUUID()
         const owned: OwnedPeer = { nativeId, peer: this.#peers.create(nativeId, config) }
         this.#sessions.set(sessionId, owned)

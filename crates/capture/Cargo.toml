@@ -55,9 +55,17 @@ tracing = { workspace = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 deskfleet-windows-desktop.workspace = true
-windows = { workspace = true }
+windows = { workspace = true, features = [
+    "Win32_Media_Audio",
+    "Win32_Media_Multimedia",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+libloading.workspace = true
 deskfleet-linux-desktop.workspace = true
 deskfleet-x11.workspace = true
 deskfleet-gstreamer-media.workspace = true

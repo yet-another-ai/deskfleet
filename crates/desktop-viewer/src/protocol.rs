@@ -15,6 +15,10 @@ pub(crate) enum Command {
         #[serde(rename = "relayOnly")]
         relay_only: bool,
         control: bool,
+        #[serde(default)]
+        audio: bool,
+        #[serde(default, rename = "audioMuted")]
+        audio_muted: bool,
         codec: Codec,
         #[serde(default, rename = "forceCodec")]
         force_codec: bool,
@@ -89,6 +93,10 @@ pub(crate) struct UiState {
     pub(crate) displays: Vec<Display>,
     pub(crate) display_id: u32,
     pub(crate) control: bool,
+    #[serde(default)]
+    pub(crate) audio_available: bool,
+    #[serde(default)]
+    pub(crate) audio_muted: bool,
     pub(crate) input_ready: bool,
     pub(crate) secure_attention: bool,
     pub(crate) error: Option<String>,

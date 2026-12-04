@@ -268,7 +268,10 @@ impl Viewer for Peer {
             Packet::Video(data, duration, timestamp_ns, _) => {
                 self.write_video_at(data, duration, timestamp_ns).await
             }
-            Packet::Audio(data, duration) => self.write_audio(data, duration).await,
+            Packet::Audio(data, duration, timestamp_ns) => {
+                self.write_audio_at(data, duration, Some(timestamp_ns))
+                    .await
+            }
         }
         .map_err(|error| MediaError::Transport(error.to_string()))
     }
@@ -424,7 +427,7 @@ impl Source {
                     .store(batch.encoder_started, Ordering::Relaxed);
                 for packet in batch.packets {
                     let empty = match &packet {
-                        Packet::Video(data, ..) | Packet::Audio(data, _) => data.is_empty(),
+                        Packet::Video(data, ..) | Packet::Audio(data, ..) => data.is_empty(),
                     };
                     if empty {
                         continue;

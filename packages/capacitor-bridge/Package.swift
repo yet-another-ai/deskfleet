@@ -30,6 +30,7 @@ let package = Package(
             path: "ios/Sources/DeskFleetBridge",
             resources: [.process("PrivacyInfo.xcprivacy")],
             linkerSettings: [
+                .linkedFramework("AVFAudio"),
                 .linkedFramework("AVFoundation"),
                 .linkedFramework("AudioToolbox"),
                 .linkedFramework("AuthenticationServices"),

@@ -124,11 +124,11 @@ impl SampleTrack {
     }
 
     /// Muting suppresses packets while preserving their place in the RTP clock.
-    pub(super) async fn skip_sample(&self, duration: Duration) {
+    pub(super) async fn skip_sample(&self, duration: Duration, timestamp_ns: Option<u64>) {
         let mut packetizer = self.packetizer.lock().await;
         let advance = packetizer
             .clock
-            .advance(None, duration, self.codec.clock_rate);
+            .advance(timestamp_ns, duration, self.codec.clock_rate);
         packetizer.inner.skip_samples(advance);
     }
 }

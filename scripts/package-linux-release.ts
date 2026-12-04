@@ -86,6 +86,7 @@ const debRecommends = [
   "gstreamer1.0-plugins-bad",
   "gstreamer1.0-pipewire",
   "libnotify4",
+  "libpulse0",
   "libsecret-1-0",
   "xdg-desktop-portal",
 ]
@@ -131,6 +132,7 @@ const rpmRecommends = [
   "libnotify",
   "libsecret",
   "pipewire-gstreamer",
+  "pulseaudio-libs",
   "xdg-desktop-portal",
 ]
 

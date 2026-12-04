@@ -44,6 +44,7 @@ pub enum HostEvent {
     SelectDisplay { display_id: u32 },
     SelectCodec { codec: CodecPreference },
     SetControl { control: bool },
+    SetAudioMuted { muted: bool },
     Reconnect,
     Disconnect,
 }
@@ -177,6 +178,9 @@ impl ControlState {
                 }
             }
             Action::ResetZoom if self.mobile => vec![E::ResetZoom],
+            Action::SetAudioMuted(muted) => {
+                vec![E::Emit(HostEvent::SetAudioMuted { muted: *muted })]
+            }
             Action::SelectDisplay(id) => vec![
                 E::Release(false),
                 E::Emit(HostEvent::SelectDisplay { display_id: *id }),
