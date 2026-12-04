@@ -57,9 +57,9 @@ export function classifyCredentialPrompt(prompt: string): CredentialRequestKind 
 }
 
 /** Prompts can echo arbitrary program output; keep them short and single-line. */
-export function sanitizeCredentialPrompt(raw: string): string {
+export function sanitizeCredentialPrompt(raw: string, limit = 200): string {
   const collapsed = raw.replace(/[\p{Cc}\p{Cf}]+/gu, " ").replace(/\s+/gu, " ").trim()
-  return collapsed.length > 200 ? `${collapsed.slice(0, 200)}…` : collapsed
+  return collapsed.length > limit ? `${collapsed.slice(0, limit)}…` : collapsed
 }
 
 export function credentialRequestMeta(request: unknown): CredentialRequestMeta | undefined {
@@ -93,8 +93,8 @@ export function buildCredentialRequest(options: {
   prompt: string
   meta: CredentialRequestMeta
 }): acp.CreateElicitationRequest {
-  const prompt = sanitizeCredentialPrompt(options.prompt)
   const confirmation = options.meta.kind === "confirmation"
+  const prompt = sanitizeCredentialPrompt(options.prompt, confirmation ? 4096 : 200)
   const properties = confirmation
     ? {
         // A visible choice: no `isSecret`, so the user reads what they approve

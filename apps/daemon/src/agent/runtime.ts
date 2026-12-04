@@ -326,7 +326,8 @@ export class AgentRuntime {
             session: {
               sessionId: this.sessionId,
               providerSessionId: () => this.#providerSessionId,
-              turnId: () => this.#active?.turn.id,
+              turnId: () => this.running && this.#active?.turn.runGeneration === run.generation && this.#active.turn.id !== this.#endingTurn
+                ? this.#active.turn.id : undefined,
               machineId: () => this.journal.identity?.machineId,
             },
           }) } : {}),

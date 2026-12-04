@@ -1,10 +1,12 @@
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto"
+import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto"
 import { chmod, mkdtemp, rm } from "node:fs/promises"
-import { createServer, type Server, type Socket } from "node:net"
+import { createServer, type Server } from "node:net"
+import type { Duplex as Socket } from "node:stream"
+import { listenCredentialPipe } from "./credential-pipe.ts"
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 import type { AgentElicitation, AgentEventDraft, AgentSnapshot } from "@deskfleet/protocol/agent"
-import { buildCredentialRequest, classifyCredentialPrompt, sanitizeCredentialPrompt, type CredentialRequestMeta } from "@deskfleet/protocol/agent-credential"
+import { buildCredentialRequest, classifyCredentialPrompt, type CredentialRequestMeta } from "@deskfleet/protocol/agent-credential"
 import { ASKPASS_MAX_BYTES, type AskpassRefusal } from "./askpass.ts"
 
 /** The subset of the Agent journal the broker needs, so tests need no native store. */
@@ -52,14 +54,10 @@ export interface CredentialResult {
 
 interface Pending {
   elicitationId: string
-  requestId: string
-  /** Groups concurrent duplicate prompts; survives settle so attempts advance. */
   identity: string
-  attempt: number
   sessionId: string
-  waiters: Set<(result: CredentialResult) => void>
-  /** Set once decided, so a waiter attaching afterwards never blocks. */
-  settled?: CredentialResult
+  sockets: Set<Socket>
+  settled: boolean
 }
 
 interface Attachment {
@@ -67,14 +65,9 @@ interface Attachment {
   program: string
 }
 
-function stableIdentity(parts: (string | undefined)[]): string {
-  return createHash("sha256").update(parts.map(part => part ?? "").join("\u0000")).digest("hex").slice(0, 32)
-}
-
 /** A display name for the program that prompted, from the spawned command. */
 export function credentialProgramName(command: string | undefined): string {
-  const first = (command ?? "").trim().split(/\s+/u)[0] ?? ""
-  const name = basename(first).replace(/\.(?:exe|cmd|bat)$/iu, "")
+  const name = basename(command ?? "").replace(/\.(?:exe|cmd|bat)$/iu, "")
   return name || "unknown"
 }
 
@@ -86,10 +79,10 @@ export class CredentialBroker {
   readonly #attachments = new Map<string, Attachment>()
   readonly #pending = new Map<string, Pending>()
   readonly #byElicitation = new Map<string, Pending>()
-  readonly #attempts = new Map<string, number>()
   readonly #sockets = new Set<Socket>()
   readonly #unsubscribe: () => void
   #server: Server | undefined
+  #closePipe?: () => Promise<void>
   #directory: string | undefined
   #endpoint: string | undefined
   #starting: Promise<string> | undefined
@@ -110,17 +103,14 @@ export class CredentialBroker {
   unregister(terminalId: string): void {
     this.#terminals.delete(terminalId)
     this.#attachments.delete(terminalId)
-    for (const pending of new Set(this.#pending.values())) {
+    for (const pending of [...this.#pending.values()]) {
       if (pending.identity.startsWith(`${terminalId}\u0000`)) this.#settle(pending, { refusal: "refused" })
-    }
-    for (const key of [...this.#attempts.keys()]) {
-      if (key.startsWith(`${terminalId}\u0000`)) this.#attempts.delete(key)
     }
   }
 
   #clientsChanged(sessionId: string): void {
     if (this.#clients.attached(sessionId)) return
-    for (const pending of new Set(this.#pending.values())) {
+    for (const pending of [...this.#pending.values()]) {
       if (pending.sessionId === sessionId) this.#settle(pending, { refusal: "disconnected" })
     }
   }
@@ -137,16 +127,13 @@ export class CredentialBroker {
    * answer: a DeskFleet client is the UI. Without an attached client the helper
    * exits non-zero, so programs fail fast rather than hang on a TTY.
    */
-  async environment(terminalId: string, helperPath: string): Promise<Record<string, string>> {
+  async environment(terminalId: string): Promise<Record<string, string>> {
     const endpoint = await this.#listen()
     const program = credentialProgramName(this.#terminals.get(terminalId)?.program)
     const token = randomBytes(32).toString("hex")
     this.#attachments.set(terminalId, { token, program })
     return {
-      SUDO_ASKPASS: helperPath,
-      SSH_ASKPASS: helperPath,
       SSH_ASKPASS_REQUIRE: "force",
-      GIT_ASKPASS: helperPath,
       DESKFLEET_ASKPASS_ENDPOINT: endpoint,
       DESKFLEET_ASKPASS_TOKEN: token,
       DESKFLEET_ASKPASS_TERMINAL: terminalId,
@@ -157,16 +144,22 @@ export class CredentialBroker {
   #listen(): Promise<string> {
     return this.#starting ??= (async () => {
       if (this.#closed) throw new Error("Credential broker is closed")
+      if (process.platform === "win32") {
+        const endpoint = String.raw`\\.\pipe\deskfleet-askpass-${randomUUID()}`
+        this.#closePipe = await listenCredentialPipe(endpoint, socket => this.#accept(socket))
+        this.#endpoint = endpoint
+        return endpoint
+      }
       const directory = await mkdtemp(join(tmpdir(), "df-askpass-"))
       this.#directory = directory
-      const endpoint = process.platform === "win32" ? `\\\\.\\pipe\\deskfleet-askpass-${randomUUID()}` : join(directory, "a.sock")
+      const endpoint = join(directory, "a.sock")
       const server = createServer(socket => this.#accept(socket))
       this.#server = server
       await new Promise<void>((resolve, reject) => {
         server.once("error", reject)
         server.listen(endpoint, () => resolve())
       })
-      if (process.platform !== "win32") await chmod(endpoint, 0o600)
+      await chmod(endpoint, 0o600)
       this.#endpoint = endpoint
       return endpoint
     })()
@@ -178,9 +171,10 @@ export class CredentialBroker {
     socket.on("error", () => {})
     socket.on("close", () => this.#sockets.delete(socket))
     let buffer = ""
+    socket.setEncoding("utf8")
     socket.on("data", chunk => {
-      buffer += chunk.toString("utf8")
-      if (buffer.length > ASKPASS_MAX_BYTES) { socket.destroy(); return }
+      buffer += chunk
+      if (Buffer.byteLength(buffer) > ASKPASS_MAX_BYTES) { socket.destroy(); return }
       const end = buffer.indexOf("\n")
       if (end < 0) return
       const line = buffer.slice(0, end)
@@ -203,15 +197,14 @@ export class CredentialBroker {
     // child cannot raise questions in the name of another.
     const token = typeof record.token === "string" ? Buffer.from(record.token) : undefined
     const expected = attachment ? Buffer.from(attachment.token) : undefined
-    if (!token || !attachment || !expected || token.length !== expected.length || !timingSafeEqual(token, expected)) { socket.destroy(); return }
+    if (!token || !attachment || !expected || token.length !== expected.length || !timingSafeEqual(token, expected)) {
+      this.#refuse(socket, "refused")
+      return
+    }
     if (!context) { this.#refuse(socket, "refused"); return }
-    const prompt = sanitizeCredentialPrompt(typeof record.prompt === "string" ? record.prompt : "")
+    const prompt = typeof record.prompt === "string" ? record.prompt : ""
     try {
-      const result = await this.#request(terminalId, context, prompt, attachment.program)
-      if (result.secret === undefined) { this.#refuse(socket, result.refusal ?? "declined"); return }
-      // The plaintext leaves memory only over this local socket, to the helper's
-      // stdout. It is never written to the PTY, the journal, or any log.
-      socket.end(`${JSON.stringify({ secret: result.secret })}\n`)
+      await this.#request(socket, terminalId, context, prompt, attachment.program)
     } catch {
       this.#refuse(socket, "refused")
     }
@@ -221,21 +214,16 @@ export class CredentialBroker {
     socket.end(`${JSON.stringify({ declined: true, reason })}\n`)
   }
 
-  async #request(terminalId: string, context: CredentialTerminalContext, prompt: string, program: string): Promise<CredentialResult> {
+  async #request(socket: Socket, terminalId: string, context: CredentialTerminalContext, prompt: string, program: string): Promise<void> {
     const turnId = context.turnId()
-    const identity = `${terminalId}\u0000${stableIdentity([program, prompt, turnId])}`
-    // Concurrent duplicate prompts join the open question, so one operation
-    // raises one notification. The attempt counter advances once that question
-    // settles, so a retry after a wrong answer is a genuinely new question.
+    if (!turnId || !/^[1-9]\d*$/u.test(turnId)) return this.#refuse(socket, "no-turn")
+    const identity = `${terminalId}\u0000${JSON.stringify([program, prompt.trim(), turnId])}`
     const existing = this.#pending.get(identity)
-    if (existing) return this.#await(existing)
-    // Refuse before journaling when nobody could answer: a prompt that cannot
-    // reach a human must fail the program, not hold its PTY open.
-    if (!this.#clients.attached(context.sessionId)) return { refusal: "unattended" }
+    if (existing) return this.#join(existing, socket)
+    if (!this.#clients.attached(context.sessionId)) return this.#refuse(socket, "unattended")
     const providerSessionId = context.providerSessionId()
-    if (!providerSessionId) return { refusal: "refused" }
-    const attempt = this.#attempts.get(identity) ?? 0
-    const requestId = `${stableIdentity([identity])}:${attempt}`
+    if (!providerSessionId) return this.#refuse(socket, "no-turn")
+    const requestId = randomUUID()
     const meta: CredentialRequestMeta = {
       requestId,
       terminalId,
@@ -248,69 +236,90 @@ export class CredentialBroker {
       ...(context.teamId?.() ? { teamId: context.teamId()! } : {}),
     }
     const request = buildCredentialRequest({ providerSessionId, prompt, meta })
-    const elicitationId = await this.#journal.id()
-    const pending: Pending = { elicitationId, requestId, identity, attempt, sessionId: context.sessionId, waiters: new Set() }
+    // Reserve the identity before allocating an asynchronous journal ID.
+    const pending: Pending = { elicitationId: "", identity, sessionId: context.sessionId, sockets: new Set(), settled: false }
     this.#pending.set(identity, pending)
-    this.#byElicitation.set(elicitationId, pending)
-    const saved = await this.#journal.serial(context.sessionId, async () => {
-      const snapshot = await this.#journal.read(context.sessionId)
-      if (snapshot.session.lifecycle !== "ready" || snapshot.session.archiveState !== "active") return false
-      const row: AgentElicitation = {
-        id: elicitationId, sessionId: context.sessionId, runGeneration: 0,
-        ...(turnId ? { turnId } : {}),
-        request, state: "pending", createdAt: new Date().toISOString(),
-      } as AgentElicitation
-      await this.#journal.commit(snapshot, {
-        elicitations: [row],
-        events: [this.#journal.event(context.sessionId, "elicitation", row, turnId ? { turnId } : {})],
+    this.#join(pending, socket)
+    try {
+      await this.#journal.serial(context.sessionId, async () => {
+        const snapshot = await this.#journal.read(context.sessionId)
+        const turn = snapshot.turns.find(row => row.id === turnId)
+        if (pending.settled) return
+        if (context.turnId() !== turnId || !turn || !["starting", "running"].includes(turn.state)
+          || !Number.isSafeInteger(turn.runGeneration) || turn.runGeneration <= 0
+          || snapshot.session.lifecycle !== "ready" || snapshot.session.archiveState !== "active") {
+          this.#settle(pending, { refusal: "no-turn" })
+          return
+        }
+        const elicitationId = await this.#journal.id()
+        if (pending.settled) return
+        pending.elicitationId = elicitationId
+        this.#byElicitation.set(elicitationId, pending)
+        const row: AgentElicitation = {
+          id: elicitationId, sessionId: context.sessionId, runGeneration: turn.runGeneration,
+          turnId, request, state: "pending", createdAt: new Date().toISOString(),
+        }
+        await this.#journal.commit(snapshot, {
+          elicitations: [row],
+          events: [this.#journal.event(context.sessionId, "elicitation", row, { turnId, runGeneration: turn.runGeneration })],
+        })
       })
-      return true
-    }).catch(() => false)
-    if (!saved) {
-      this.#pending.delete(identity)
-      this.#byElicitation.delete(elicitationId)
-      return { refusal: "refused" }
+    } catch {
+      this.#settle(pending, { refusal: "refused" })
     }
     // A client may have gone away while the question was being journaled.
     if (!this.#clients.attached(context.sessionId)) this.#settle(pending, { refusal: "disconnected" })
-    return this.#await(pending)
   }
 
-  #await(pending: Pending): Promise<CredentialResult> {
-    const settled = pending.settled
-    if (settled) return Promise.resolve(settled)
-    return new Promise(resolve => {
-      if (pending.settled) { resolve(pending.settled); return }
-      pending.waiters.add(resolve)
+  #join(pending: Pending, socket: Socket): void {
+    pending.sockets.add(socket)
+    socket.once("close", () => {
+      pending.sockets.delete(socket)
+      if (!pending.sockets.size) void this.#settle(pending, { refusal: "disconnected" })
     })
   }
 
-  /**
-   * Called with the unredacted answer; the journal only ever stores `[redacted]`.
-   *
-   * Returns whether a waiting helper actually received it. A caller that
-   * journals the question as resolved must check this: a question left over
-   * from a previous daemon process has no waiter, and claiming it was answered
-   * would record an answer that reached nothing.
-   */
-  answer(elicitationId: string, secret: string | undefined): boolean {
+  async answer(elicitationId: string, secret: string | undefined): Promise<boolean> {
     const pending = this.#byElicitation.get(elicitationId)
     if (!pending) return false
-    const delivered = pending.waiters.size > 0
-    this.#settle(pending, secret === undefined ? { refusal: "declined" } : { secret })
-    return delivered
+    return this.#settle(pending, secret === undefined ? { refusal: "declined" } : { secret }, true)
   }
 
-  #settle(pending: Pending, result: CredentialResult): void {
-    if (pending.settled) return
-    pending.settled = result
-    for (const [key, value] of this.#pending) if (value === pending) this.#pending.delete(key)
+  async #settle(pending: Pending, result: CredentialResult, acknowledge = false): Promise<boolean> {
+    if (pending.settled) return false
+    pending.settled = true
+    this.#pending.delete(pending.identity)
     this.#byElicitation.delete(pending.elicitationId)
-    // The next prompt for this operation is a new question, so it notifies.
-    this.#attempts.set(pending.identity, pending.attempt + 1)
-    const waiters = [...pending.waiters]
-    pending.waiters.clear()
-    for (const waiter of waiters) waiter(result)
+    if (!acknowledge && pending.elicitationId) {
+      // A disconnect may race the initial commit. Queue cancellation behind it.
+      void this.#journal.serial(pending.sessionId, async () => {
+        const snapshot = await this.#journal.read(pending.sessionId)
+        const previous = snapshot.elicitations.find(row => row.id === pending.elicitationId)
+        if (previous?.state !== "pending") return
+        const row: AgentElicitation = { ...previous, state: "cancelled", response: { action: "cancel" }, resolvedAt: new Date().toISOString() }
+        await this.#journal.commit(snapshot, {
+          elicitations: [row], events: [this.#journal.event(pending.sessionId, "elicitation", row)],
+        })
+      }).catch(error => console.error("Could not cancel a credential question", error))
+    }
+    const line = JSON.stringify(result.secret === undefined ? { declined: true, reason: result.refusal } : result) + "\n"
+    const deliveries = [...pending.sockets].map(socket => {
+      if (socket.destroyed || !socket.writable) return false
+      if (!acknowledge) { socket.end(line); return false }
+      return new Promise<boolean>(resolve => {
+        // This bounds only the local receipt handshake after the human has answered.
+        const deadline = setTimeout(() => socket.destroy(), 3000).unref()
+        let receipt = ""
+        socket.on("data", bytes => {
+          receipt += bytes.toString("ascii")
+          if (receipt === "received\n") resolve(true)
+          if (receipt.includes("\n") || receipt.length >= 9) socket.end()
+        })
+        socket.once("close", () => { clearTimeout(deadline); resolve(false) })
+        socket.write(line)
+      })
+    })
+    return (await Promise.all(deliveries)).some(Boolean)
   }
 
   get endpoint(): string | undefined { return this.#endpoint }
@@ -321,10 +330,9 @@ export class CredentialBroker {
    * the same broker stays usable if that Session is resumed.
    */
   reset(): void {
-    for (const pending of new Set(this.#byElicitation.values())) this.#settle(pending, { refusal: "disconnected" })
+    for (const pending of [...this.#pending.values()]) this.#settle(pending, { refusal: "disconnected" })
     this.#terminals.clear()
     this.#attachments.clear()
-    this.#attempts.clear()
     for (const socket of this.#sockets) socket.destroy()
     this.#sockets.clear()
   }
@@ -332,9 +340,11 @@ export class CredentialBroker {
   async close(): Promise<void> {
     this.#closed = true
     this.#unsubscribe()
-    for (const pending of new Set(this.#byElicitation.values())) this.#settle(pending, { refusal: "disconnected" })
+    for (const pending of [...this.#pending.values()]) this.#settle(pending, { refusal: "disconnected" })
     for (const socket of this.#sockets) socket.destroy()
     this.#sockets.clear()
+    await this.#starting?.catch(() => {})
+    await this.#closePipe?.()
     const server = this.#server
     if (server?.listening) await new Promise<void>(resolve => server.close(() => resolve()))
     if (this.#directory) await rm(this.#directory, { recursive: true, force: true }).catch(() => {})

@@ -29,7 +29,7 @@ export interface AgentTerminalContext {
  * two cannot be wired in the wrong order or one be left out.
  */
 export interface AgentCredentialContext {
-  attach(terminalId: string, operation: { operation: string; program: string }): Promise<Record<string, string>>
+  attach(terminalId: string, operation: { operation: string; program: string; inherited: NodeJS.ProcessEnv; supplied: Record<string, string> }): Promise<Record<string, string>>
   detach(terminalId: string): void
 }
 
@@ -104,22 +104,35 @@ export class AcpTerminals {
     const operation = truncateGeneratedTitle([params.command, ...params.args ?? []].join(" "))
     // Route interactive credential prompts to a durable question before the
     // program starts, so a prompt becomes a notification instead of a stall.
+    const supplied = Object.fromEntries((params.env ?? []).map(({ name, value }) => [name, value]))
+    const inherited = { ...process.env, ...this.#context.env }
     const credentials = this.#context.credentials
     let askpass: Record<string, string> = {}
     if (credentials) {
       try {
-        askpass = await credentials.attach(terminalId, { operation, program: params.command })
+        askpass = await credentials.attach(terminalId, { operation, program: params.command, inherited, supplied })
       } catch (error) {
         // A broker failure must not stop the agent's command from running.
         console.error("Could not install the credential broker for this terminal", error)
         askpass = {}
       }
     }
+    if (this.#closed || signal?.aborted) {
+      credentials?.detach(terminalId)
+      signal?.throwIfAborted()
+      throw acp.RequestError.invalidParams({ details: "ACP terminals are closed" })
+    }
+    const overrides = { ...this.#context.env, ...supplied }
+    if (process.platform === "win32") {
+      for (const name of Object.keys(overrides)) {
+        if (Object.hasOwn(askpass, name.toUpperCase())) delete overrides[name]
+      }
+    }
     const ready = this.#context.sessions.run({
       terminalId, title: operation,
       command: params.command, args: params.args,
       env: commandEnvironment(
-        { ...this.#context.env, ...askpass, ...Object.fromEntries((params.env ?? []).map(({ name, value }) => [name, value])) },
+        { ...overrides, ...askpass },
         this.#context.commandDirectory,
         this.#context.path === undefined ? process.env : { PATH: this.#context.path },
       ),
@@ -128,11 +141,13 @@ export class AcpTerminals {
     // Publish the pending launch before yielding, so close/rollback owns it too.
     this.#handles.set(terminalId, { sessionId: params.sessionId, outputByteLimit, ready })
     try { await ready } catch (error) {
+      credentials?.detach(terminalId)
       this.#handles.delete(terminalId)
       throw error
     }
     if (this.#closed || signal?.aborted) {
       await this.#context.sessions.stop(terminalId)
+      credentials?.detach(terminalId)
       this.#handles.delete(terminalId)
       signal?.throwIfAborted()
       throw acp.RequestError.invalidParams({ details: "ACP terminals are closed" })

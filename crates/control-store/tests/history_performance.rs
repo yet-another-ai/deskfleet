@@ -894,3 +894,36 @@ async fn deleted_sessions_stay_out_of_catalog_reads_when_old_history_is_uploaded
     );
     fixture.close().await;
 }
+
+#[tokio::test]
+#[ignore = "requires a real PostgreSQL TEST_DATABASE_URL"]
+async fn credential_notifications_deduplicate_across_sync_transactions() {
+    let f = Fixture::new().await;
+    for (seq, request_id, expected) in [
+        ("1", "pending-a", 1),
+        ("2", "pending-a", 0),
+        ("3", "retry-b", 1),
+    ] {
+        let mut snap = snapshot("1", seq, "active");
+        snap["inputs"] = json!([{"author":{"kind":"user","userId":"1"}}]);
+        let question = json!({"sessionId":"1","seq":seq,"kind":"elicitation","payload":{
+            "id":seq, "state":"pending","request":{"_meta":{"deskfleet":{"credentialRequest":{
+                "program":"ssh","requestId":request_id
+            }}}}
+        }});
+        let (_, notices) = f
+            .store
+            .sync_history_batch_with_notifications(
+                &f.machine,
+                "1",
+                Some(snap),
+                None,
+                vec![question],
+                vec![],
+            )
+            .await
+            .unwrap();
+        assert_eq!(notices.len(), expected, "seq {seq}");
+    }
+    f.close().await;
+}

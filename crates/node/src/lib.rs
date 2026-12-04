@@ -3,6 +3,7 @@
 use napi_derive::napi;
 
 mod catalog;
+mod credential_pipe;
 mod desktop_access;
 mod local_applications;
 mod media;

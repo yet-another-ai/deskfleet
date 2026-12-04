@@ -1,5 +1,6 @@
+import { ASKPASS_VARIABLES, originalAnswer, type AskpassVariable } from "./askpass-chain.ts"
 import { connect } from "node:net"
-import type { Readable, Writable } from "node:stream"
+import type { Writable } from "node:stream"
 
 export const ASKPASS_ARGUMENT = "--deskfleet-askpass"
 /** The helper only ever carries one short line in each direction. */
@@ -12,15 +13,17 @@ export const ASKPASS_MAX_BYTES = 64 * 1024
  * answer, so a timer would cancel legitimate prompts; instead the broker
  * reports *that nobody is there to answer*, which is a deterministic state.
  */
-export type AskpassRefusal = "declined" | "unattended" | "disconnected" | "refused"
+export type AskpassRefusal = "declined" | "unattended" | "disconnected" | "refused" | "no-turn"
 
 export const ASKPASS_EXIT = {
-  /** The user declined, or the broker refused this terminal. */
+  /** The user declined the DeskFleet question. */
   declined: 1,
   /** No broker in the environment, or no client was attached to answer. */
   unattended: 2,
   /** A client was attached, then disconnected while the prompt was open. */
   disconnected: 3,
+  "no-turn": 4,
+  refused: 5,
 } as const
 
 export interface AskpassStreams {
@@ -31,8 +34,6 @@ export interface AskpassStreams {
 export interface AskpassRequest {
   terminalId: string
   prompt: string
-  program: string
-  argv: string[]
 }
 
 function endpointFrom(env: NodeJS.ProcessEnv): string | undefined {
@@ -48,6 +49,20 @@ function endpointFrom(env: NodeJS.ProcessEnv): string | undefined {
  * that is the required behavior when no client is attached to answer.
  */
 export async function runAskpass(argv: string[], streams: AskpassStreams, env: NodeJS.ProcessEnv = process.env): Promise<number> {
+  const channel = argv[0] as AskpassVariable
+  if (ASKPASS_VARIABLES.includes(channel) && argv.length > 1) {
+    argv = argv.slice(1)
+    for (const source of ["ORIGINAL", "PARAMS"]) {
+      const helper = env[`DESKFLEET_ASKPASS_${source}_${channel}`]
+      if (!helper) continue
+      const result = await originalAnswer(helper, argv[0]!, env, env[channel] ?? "")
+      if ("answer" in result) {
+        streams.output.write(result.answer + "\n")
+        return 0
+      }
+      streams.error.write(`deskfleet: ${source.toLowerCase()} helper ${result.reason}\n`)
+    }
+  }
   const endpoint = endpointFrom(env)
   const terminalId = env.DESKFLEET_ASKPASS_TERMINAL
   const token = env.DESKFLEET_ASKPASS_TOKEN
@@ -58,12 +73,11 @@ export async function runAskpass(argv: string[], streams: AskpassStreams, env: N
   const request: AskpassRequest = {
     terminalId,
     prompt: argv.join(" "),
-    program: env.DESKFLEET_ASKPASS_PROGRAM || "",
-    argv,
   }
-  let secret: string
   try {
-    secret = await exchange(endpoint, token, request)
+    await exchange(endpoint, token, request, secret => new Promise<void>((resolve, reject) => {
+      streams.output.write(secret + "\n", error => error ? reject(error) : resolve())
+    }))
   } catch (error) {
     const refusal = error instanceof Error ? error.message as AskpassRefusal : "refused"
     // Never echo the daemon's error detail into the program's stderr verbatim;
@@ -71,28 +85,25 @@ export async function runAskpass(argv: string[], streams: AskpassStreams, env: N
     const message = refusal === "declined" ? "declined"
       : refusal === "unattended" ? "nobody is attached to answer"
       : refusal === "disconnected" ? "the client disconnected"
+      : refusal === "no-turn" ? "no live agent turn"
       : "unavailable"
     streams.error.write(`deskfleet: could not obtain a credential (${message})\n`)
-    return refusal === "unattended" ? ASKPASS_EXIT.unattended
-      : refusal === "disconnected" ? ASKPASS_EXIT.disconnected
-      : ASKPASS_EXIT.declined
+    return Object.hasOwn(ASKPASS_EXIT, refusal) ? ASKPASS_EXIT[refusal] : ASKPASS_EXIT.refused
   }
-  // A credential consumer reads one line from stdout; the newline terminates it.
-  streams.output.write(`${secret}\n`)
   return 0
 }
 
-function exchange(endpoint: string, token: string, request: AskpassRequest): Promise<string> {
-  return new Promise<string>((resolve, reject) => {
+function exchange(endpoint: string, token: string, request: AskpassRequest, deliver: (secret: string) => Promise<void>): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
     const socket = connect(endpoint)
     let received = ""
     let settled = false
-    const finish = (error?: Error, value?: string) => {
+    const finish = (error?: Error) => {
       if (settled) return
       settled = true
       socket.destroy()
       if (error) reject(error)
-      else resolve(value!)
+      else resolve()
     }
     // No idle timeout on purpose: answering is a human action that may take
     // minutes. "Nobody is there" arrives as an explicit refusal from the
@@ -102,9 +113,10 @@ function exchange(endpoint: string, token: string, request: AskpassRequest): Pro
     socket.on("connect", () => {
       socket.write(`${JSON.stringify({ token, ...request })}\n`)
     })
+    socket.setEncoding("utf8")
     socket.on("data", chunk => {
-      received += chunk.toString("utf8")
-      if (received.length > ASKPASS_MAX_BYTES) { finish(new Error("refused")); return }
+      received += chunk
+      if (Buffer.byteLength(received) > ASKPASS_MAX_BYTES) { finish(new Error("refused")); return }
       const end = received.indexOf("\n")
       if (end < 0) return
       let message: unknown
@@ -113,15 +125,15 @@ function exchange(endpoint: string, token: string, request: AskpassRequest): Pro
       const record = message as { secret?: unknown; declined?: unknown; reason?: unknown }
       if (record.declined === true) {
         const reason = typeof record.reason === "string" ? record.reason : "declined"
-        finish(new Error(reason))
+        if (reason === "declined") socket.end("received\n", () => finish(new Error(reason)))
+        else finish(new Error(reason))
         return
       }
       if (typeof record.secret !== "string") { finish(new Error("refused")); return }
-      finish(undefined, record.secret)
+      socket.removeAllListeners("data")
+      void deliver(record.secret).then(() => socket.end("received\n", () => finish()), () => finish(new Error("refused")))
     })
     // A broker that vanishes without a verdict is still "nobody is there".
     socket.on("close", () => finish(new Error("disconnected")))
   })
 }
-
-export type { Readable }

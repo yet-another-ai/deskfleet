@@ -164,14 +164,18 @@ fn assistant_turn_snippet(events: &[Value], turn_id: Option<&str>) -> Option<Str
 
 /// The request ID of a *pending* credential prompt, which is the unit a
 /// notification is owed for. Settled states carry no claim on it.
-fn credential_request_id(payload: &Value) -> Option<&str> {
+pub(super) fn credential_request_id(event: &Value) -> Option<&str> {
+    if event["kind"] != "elicitation" {
+        return None;
+    }
+    let payload = &event["payload"];
     if payload["state"].as_str() != Some("pending") {
         return None;
     }
     payload
         .pointer("/request/_meta/deskfleet/credentialRequest/requestId")
         .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
+        .filter(|value| !value.is_empty() && !value.contains('\0'))
 }
 
 /// Names the interrupted operation for a credential prompt raised by the
@@ -194,6 +198,7 @@ pub(crate) fn extract_session_notifications(
     session_id: &str,
     snapshot: &Value,
     events: &[Value],
+    mut seen_credentials: BTreeSet<String>,
 ) -> Vec<SessionTaskNotification> {
     let session = &snapshot["session"];
     if session["archiveState"].as_str() != Some("active")
@@ -210,12 +215,11 @@ pub(crate) fn extract_session_notifications(
     // so concurrent duplicates raise one notification. This mirrors the client
     // derivation exactly: a retry after a wrong answer carries a new request
     // ID and is meant to notify again.
-    let mut seen_credentials = BTreeSet::new();
     events
         .iter()
         .filter_map(|event| {
             let payload = &event["payload"];
-            if let Some(request_id) = credential_request_id(payload)
+            if let Some(request_id) = credential_request_id(event)
                 && !seen_credentials.insert(request_id.to_owned())
             {
                 return None;
@@ -448,7 +452,7 @@ mod tests {
                 }}}
             }
         }})];
-        let notifications = extract_session_notifications("12", &snap, &events);
+        let notifications = extract_session_notifications("12", &snap, &events, Default::default());
         assert_eq!(
             notifications,
             vec![SessionTaskNotification {
@@ -496,9 +500,20 @@ mod tests {
             credential_event("req-abc", "pending"),
         ];
         assert_eq!(
-            extract_session_notifications("12", &snap, &concurrent).len(),
+            extract_session_notifications("12", &snap, &concurrent, Default::default()).len(),
             1,
             "concurrent duplicates of one question must notify once"
+        );
+
+        assert!(
+            extract_session_notifications(
+                "12",
+                &snap,
+                &concurrent,
+                ["req-abc".to_owned()].into_iter().collect()
+            )
+            .is_empty(),
+            "an earlier sync page already notified this request"
         );
 
         // A retry after a wrong answer carries a new request ID, and the user
@@ -508,7 +523,7 @@ mod tests {
             credential_event("req-abc:1", "pending"),
         ];
         assert_eq!(
-            extract_session_notifications("12", &snap, &retried).len(),
+            extract_session_notifications("12", &snap, &retried, Default::default()).len(),
             1,
             "a retry with a new request ID must notify"
         );
@@ -519,7 +534,7 @@ mod tests {
             credential_event("req-xyz", "pending"),
         ];
         assert_eq!(
-            extract_session_notifications("12", &snap, &distinct).len(),
+            extract_session_notifications("12", &snap, &distinct, Default::default()).len(),
             2,
             "different questions each notify"
         );
@@ -536,7 +551,7 @@ mod tests {
             "state": "pending",
             "request": {"message": "Which channel?", "_meta": {"deskfleet": {"somethingElse": {"id": 1}}}}
         }})];
-        let notifications = extract_session_notifications("12", &snap, &events);
+        let notifications = extract_session_notifications("12", &snap, &events, Default::default());
         assert_eq!(notifications.len(), 1);
         assert_eq!(notifications[0].detail.as_deref(), Some("Which channel?"));
     }
@@ -560,7 +575,7 @@ mod tests {
             json!({"kind": "elicitation", "payload": {"state": "pending", "request": {"message": "Which channel?"}}}),
         ];
         assert_eq!(
-            extract_session_notifications("12", &snap, &events),
+            extract_session_notifications("12", &snap, &events, Default::default()),
             vec![
                 SessionTaskNotification {
                     kind: TaskNotificationKind::TaskCompleted,
@@ -586,7 +601,9 @@ mod tests {
             ]
         );
         let no_users = json!({"session": {"id": "12", "title": "Local", "archiveState": "active", "lifecycle": "ready"}});
-        assert!(extract_session_notifications("12", &no_users, &events).is_empty());
+        assert!(
+            extract_session_notifications("12", &no_users, &events, Default::default()).is_empty()
+        );
     }
 
     #[test]

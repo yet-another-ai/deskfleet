@@ -17,7 +17,7 @@ interface PendingElicitation {
 }
 /** Receives the plaintext answer for live delivery; it is never journaled. */
 export interface CredentialSink {
-  answer(elicitationId: string, secret: string | undefined): boolean
+  answer(elicitationId: string, secret: string | undefined): Promise<boolean>
 }
 interface UrlElicitation {
   generation: number
@@ -124,7 +124,7 @@ export class AgentElicitations {
       if (previous.state === "pending") {
         const { completedAt: _completedAt, ...uncompleted } = previous
         const live = credential
-          ? this.#credentials?.answer(previous.id, response.action === "accept" ? credentialAnswer(response) : undefined) === true
+          ? await this.#credentials?.answer(previous.id, response.action === "accept" ? credentialAnswer(response) : undefined) === true
           : this.#isLive(previous, snapshot)
         result = live
           ? { ...(response.action === "accept" ? previous : uncompleted), state: "resolved", response: redactElicitationResponse(previous.request, response),
@@ -155,6 +155,7 @@ export class AgentElicitations {
         events: elicitations.map(row => this.#journal.event(this.#sessionId, "elicitation", row)),
       })
       for (const row of elicitations) {
+        if (isCredentialRequest(row.request)) await this.#credentials?.answer(row.id, undefined)
         this.#pending.get(row.id)?.resolve({ action: "cancel" })
         this.#pending.delete(row.id)
         if (acp.CreateElicitationRequest.isUrl(row.request)) this.#urls.delete(row.request.elicitationId)

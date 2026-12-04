@@ -2,6 +2,7 @@
 
 #[cfg(any(target_os = "linux", test))]
 pub(crate) mod android_scrcpy;
+pub mod credential_pipe;
 pub mod desktop_access;
 pub mod filesystem_permissions;
 pub mod input;

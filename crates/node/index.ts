@@ -182,3 +182,11 @@ export function desktopSupported(): Promise<boolean> {
 export function secureAttentionSupported(): Promise<boolean> {
   return (bindings ??= loadBindings()).secureAttentionSupported()
 }
+
+export function createCredentialPipe(name: string, first: boolean) {
+  return (bindings ??= loadBindings()).createCredentialPipe(name, first)
+}
+
+export function windowsAskpassLauncher(): Buffer {
+  return (bindings ??= loadBindings()).windowsAskpassLauncher()
+}

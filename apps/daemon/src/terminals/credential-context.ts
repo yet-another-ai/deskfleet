@@ -1,8 +1,14 @@
 import type { AgentCredentialContext } from "../acp/terminals.ts"
-import { writeAskpassHelper } from "./askpass-launcher.ts"
+import { ASKPASS_VARIABLES } from "./askpass-chain.ts"
+import { windowsAskpassEnvironment, writeAskpassHelper } from "./askpass-launcher.ts"
 import type { CredentialBroker, CredentialTerminalContext } from "./credential-broker.ts"
 
 export type CredentialSessionContext = Omit<CredentialTerminalContext, "operation" | "program">
+
+function environmentValue(values: NodeJS.ProcessEnv, name: string): string | undefined {
+  if (process.platform !== "win32") return values[name]
+  return Object.entries(values).findLast(([key]) => key.toUpperCase() === name)?.[1]
+}
 
 /**
  * Adapts a broker to the terminal handler's view of it.
@@ -17,13 +23,21 @@ export function agentCredentialContext(options: {
   session: CredentialSessionContext
 }): AgentCredentialContext {
   return {
-    async attach(terminalId, { operation, program }): Promise<Record<string, string>> {
-      const helper = await writeAskpassHelper(options.historyDirectory)
+    async attach(terminalId, { operation, program, inherited, supplied }): Promise<Record<string, string>> {
       // Register first: the broker takes this terminal's program identity from
       // its registration, never from the helper's own claim.
       options.broker.register(terminalId, { ...options.session, operation, program })
       try {
-        return await options.broker.environment(terminalId, helper)
+        const env = await options.broker.environment(terminalId)
+        for (const variable of ASKPASS_VARIABLES) {
+          const original = environmentValue(inherited, variable)
+          const explicit = environmentValue(supplied, variable)
+          env[`DESKFLEET_ASKPASS_ORIGINAL_${variable}`] = original ?? ""
+          env[`DESKFLEET_ASKPASS_PARAMS_${variable}`] = explicit ?? ""
+          env[variable] = !original && explicit !== undefined ? explicit
+            : await writeAskpassHelper(options.historyDirectory, variable)
+        }
+        return process.platform === "win32" ? { ...env, ...windowsAskpassEnvironment() } : env
       } catch (error) {
         options.broker.unregister(terminalId)
         throw error

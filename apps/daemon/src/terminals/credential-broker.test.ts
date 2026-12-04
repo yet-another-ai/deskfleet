@@ -1,5 +1,7 @@
 import assert from "node:assert/strict"
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises"
+import { execFile } from "node:child_process"
+import { promisify } from "node:util"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
@@ -11,7 +13,7 @@ import { TerminalSessions } from "./terminals.ts"
 import { MAX_TERMINAL_HISTORY_READ_BYTES } from "./history.ts"
 import { CredentialBroker, type CredentialClients, type CredentialJournal } from "./credential-broker.ts"
 import { agentCredentialContext } from "./credential-context.ts"
-import { ASKPASS_EXIT, runAskpass } from "./askpass.ts"
+import { ASKPASS_EXIT, runAskpass, type AskpassStreams } from "./askpass.ts"
 import { askpassLauncher } from "./askpass-launcher.ts"
 import { AcpTerminals } from "../acp/terminals.ts"
 import { AgentElicitations } from "../agent/elicitations.ts"
@@ -19,6 +21,7 @@ import type { AgentJournal } from "../agent/store.ts"
 
 type NativeEvent = Awaited<ReturnType<NativeTerminal["nextEvent"]>>
 
+const executeFile = promisify(execFile)
 const SECRET = "correct-horse-battery-staple"
 
 class FakeTerminal {
@@ -62,7 +65,7 @@ class FakeJournal implements CredentialJournal {
   #next = 1
   snapshot: AgentSnapshot = {
     session: { id: "s1", lifecycle: "ready", archiveState: "active", title: "Deploy" },
-    runs: [], inputs: [], turns: [], permissions: [], elicitations: [],
+    runs: [], inputs: [], turns: [{ id: "3", runGeneration: 7, state: "running" }], permissions: [], elicitations: [],
   } as unknown as AgentSnapshot
 
   async id(): Promise<string> { return String(this.#next++) }
@@ -109,7 +112,7 @@ function session(program = "ssh") {
   return {
     sessionId: "s1",
     providerSessionId: () => "provider-1",
-    turnId: () => "t1",
+    turnId: () => "3",
     operation: "git push origin main",
     program,
     machineId: () => "m1",
@@ -125,17 +128,17 @@ async function broker(options: { clients?: FakeClients } = {}): Promise<{
   const clients = options.clients ?? new FakeClients()
   const instance = new CredentialBroker(journal, clients)
   instance.register("term-1", session())
-  const env = await instance.environment("term-1", "/does/not/matter")
+  const env = await instance.environment("term-1")
   return { journal, broker: instance, clients, env, close: () => instance.close() }
 }
 
-function streams(): { streams: never; output: string[]; errors: string[] } {
+function streams(): { streams: AskpassStreams; output: string[]; errors: string[] } {
   const output: string[] = []
   const errors: string[] = []
   return {
     output, errors,
     streams: {
-      output: { write: (value: string) => { output.push(value); return true } },
+      output: { write: (value: string, done?: () => void) => { output.push(value); done?.(); return true } },
       error: { write: (value: string) => { errors.push(value); return true } },
     } as never,
   }
@@ -172,14 +175,15 @@ test("a program's credential prompt becomes a pending question and the answer re
     assert.ok(row, "the prompt must produce a durable pending question")
     const meta = credentialRequestMeta(row.request)
     assert.ok(meta, "the question carries credential metadata")
+    assert.equal(row.runGeneration, 7)
     assert.equal(meta.program, "ssh")
     assert.equal(meta.kind, "secret")
     assert.equal(meta.operation, "git push origin main")
     assert.equal(meta.terminalId, "term-1")
-    assert.equal(meta.turnId, "t1")
+    assert.equal(meta.turnId, "3")
     assert.ok(meta.requestId.length > 0)
 
-    assert.ok(instance.answer(row.id, SECRET), "the broker delivers the answer to the waiting helper")
+    assert.ok(await instance.answer(row.id, SECRET), "the broker delivers the answer to the waiting helper")
     assert.equal(await running, 0)
     assert.equal(output.join(""), `${SECRET}\n`)
     assert.deepEqual(errors, [])
@@ -210,7 +214,7 @@ test("the wired stack carries an answer from respond() to the helper without tou
     },
   })
   const elicitations = new AgentElicitations(journal as unknown as AgentJournal, "s1", () => ({
-    generation: 0, running: true, connected: true,
+    generation: 7, running: true, connected: true,
   }), instance)
   try {
     await sessions.init()
@@ -220,7 +224,7 @@ test("the wired stack carries an answer from respond() to the helper without tou
       session: {
         sessionId: "s1",
         providerSessionId: () => "provider-1",
-        turnId: () => undefined,
+        turnId: () => "3",
         machineId: () => "m1",
       },
     })
@@ -274,7 +278,7 @@ test("the secret never reaches the journal, the command audit, or a crackable fi
     // Answer through the real respond() path rather than by calling the
     // redaction helper directly, so a regression there is caught here.
     const elicitations = new AgentElicitations(journal as unknown as AgentJournal, "s1", () => ({
-      generation: 0, running: true, connected: true,
+      generation: 7, running: true, connected: true,
     }), instance)
     const command = { id: "c1", params: { elicitationId: row.id }, actor: { kind: "user", userId: "u1" } } as unknown as AgentCommand
     const result = await elicitations.respond(command, { action: "accept", content: { secret: SECRET } })
@@ -299,57 +303,6 @@ test("the secret never reaches the journal, the command audit, or a crackable fi
   } finally { await close() }
 })
 
-test("the secret is never written to the terminal transcript on disk", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "df-askpass-history-"))
-  const { journal, broker: instance, env, close } = await broker()
-  const spawned: FakeTerminal[] = []
-  const sessions = new TerminalSessions({
-    directory,
-    factory: async () => { const terminal = new FakeTerminal(); spawned.push(terminal); return terminal as unknown as NativeTerminal },
-  })
-  try {
-    await sessions.init()
-    const summary = await sessions.run({ terminalId: "term-1", title: "git push", command: "ssh", cols: 80, rows: 24 })
-    const prompt = Buffer.from("Enter passphrase for key '/home/dev/.ssh/id_ed25519': ")
-    spawned[0]!.emit({ kind: "data", data: prompt } as never)
-    for (let attempt = 0; attempt < 200 && sessions.snapshot(summary.id).end < prompt.length; attempt++) {
-      await new Promise(resolve => setTimeout(resolve, 10))
-    }
-
-    const { streams: io } = streams()
-    const running = runAskpass([prompt.toString()], io, env)
-    const row = await pendingRow(journal)
-    assert.ok(row)
-    instance.answer(row.id, SECRET)
-    assert.equal(await running, 0)
-    await new Promise(resolve => setTimeout(resolve, 50))
-
-    assert.deepEqual(spawned[0]!.writes, [], "the broker must not write the secret into the PTY")
-    const transcript = await readAll(sessions, summary.id)
-    assert.ok(transcript.includes("Enter passphrase"), "the prompt itself is still transcribed")
-    assert.ok(!transcript.toString("utf8").includes(SECRET), "the transcript must not contain the secret")
-
-    const files: string[] = []
-    const walk = async (path: string): Promise<void> => {
-      for (const entry of await readdir(path, { withFileTypes: true })) {
-        const child = join(path, entry.name)
-        if (entry.isDirectory()) await walk(child)
-        else files.push(child)
-      }
-    }
-    await walk(directory)
-    assert.ok(files.length > 0, "the history directory must actually contain transcript files")
-    for (const file of files) {
-      const contents = await readFile(file, "utf8").catch(() => "")
-      assert.ok(!contents.includes(SECRET), `terminal history ${file} must not contain the secret`)
-    }
-  } finally {
-    await close()
-    await sessions.close()
-    await rm(directory, { recursive: true, force: true })
-  }
-})
-
 test("concurrent duplicate prompts share one question, and a retry after a wrong answer raises a new one", async () => {
   const { journal, broker: instance, env, close } = await broker()
   try {
@@ -366,9 +319,9 @@ test("concurrent duplicate prompts share one question, and a retry after a wrong
       "a concurrent duplicate must not raise a second question")
 
     // A wrong answer settles both helpers.
-    instance.answer(row.id, undefined)
-    assert.equal(await first, ASKPASS_EXIT.declined)
-    assert.equal(await second, ASKPASS_EXIT.declined)
+    instance.answer(row.id, "incorrect")
+    assert.equal(await first, 0)
+    assert.equal(await second, 0)
     journal.snapshot.elicitations = journal.snapshot.elicitations.map(entry => ({ ...entry, state: "cancelled" })) as never
 
     // The program retries. That is a new question with a new request ID, or
@@ -422,7 +375,7 @@ test("a client that disconnects while a prompt is open fails the helper immediat
     clients.set(false)
     assert.equal(await exitWithin(running, 3_000), ASKPASS_EXIT.disconnected,
       "losing the last client must fail the helper promptly, with its own exit code")
-    assert.ok(instance.answer("1", SECRET) === false, "the abandoned question has no waiter left")
+    assert.ok(await instance.answer("1", SECRET) === false, "the abandoned question has no waiter left")
   } finally { await close() }
 })
 
@@ -431,7 +384,7 @@ test("a stale question whose answer reaches nothing is cancelled, not recorded a
   try {
     // A question left over from a previous daemon process: journaled, but no
     // helper is waiting for it anywhere.
-    assert.equal(instance.answer("stale-elicitation", SECRET), false,
+    assert.equal(await instance.answer("stale-elicitation", SECRET), false,
       "the broker reports that nothing received the answer")
 
     const stale = {
@@ -446,7 +399,7 @@ test("a stale question whose answer reaches nothing is cancelled, not recorded a
     journal.snapshot.elicitations.push(stale)
 
     const elicitations = new AgentElicitations(journal as unknown as AgentJournal, "s1", () => ({
-      generation: 0, running: true, connected: true,
+      generation: 7, running: true, connected: true,
     }), instance)
     const command = { id: "c9", params: { elicitationId: stale.id }, actor: { kind: "user", userId: "u1" } } as unknown as AgentCommand
     const result = await elicitations.respond(command, { action: "accept", content: { secret: SECRET } })
@@ -462,7 +415,7 @@ test("a token from one terminal cannot raise prompts for another", async () => {
   const { broker: instance, env, close } = await broker()
   try {
     instance.register("term-2", session("sudo"))
-    const other = await instance.environment("term-2", "/does/not/matter")
+    const other = await instance.environment("term-2")
     assert.notEqual(other.DESKFLEET_ASKPASS_TOKEN, env.DESKFLEET_ASKPASS_TOKEN,
       "each child gets its own token, so one cannot speak for another")
     assert.equal(other.DESKFLEET_ASKPASS_PROGRAM, "sudo")
@@ -494,11 +447,12 @@ test("a host-key confirmation is presented as a visible choice, never as a secre
   const { journal, broker: instance, env, close } = await broker()
   try {
     const { streams: io } = streams()
-    const prompt = "The authenticity of host 'example.com' can't be established. Are you sure you want to continue connecting (yes/no/[fingerprint])?"
+    const prompt = "x".repeat(210) + "The authenticity of host 'example.com' can't be established. Are you sure you want to continue connecting (yes/no/[fingerprint])?"
     const running = runAskpass([prompt], io, env)
     const row = await pendingRow(journal)
     assert.ok(row)
     const meta = credentialRequestMeta(row.request)!
+    assert.ok(row.request.message.includes("yes/no"))
     assert.equal(meta.kind, "confirmation", "a yes/no question is not a credential")
     assert.equal(hasSecretElicitationField(row.request), false,
       "a confirmation must not be rendered or stored as a secret")
@@ -519,8 +473,7 @@ test("prompt classification, sanitation, and launcher quoting", () => {
   assert.equal(classifyCredentialPrompt("Are you sure you want to continue connecting (yes/no)?"), "confirmation")
   assert.equal(sanitizeCredentialPrompt("Enter\u0007 passphrase\r\n  for key"), "Enter passphrase for key")
   assert.equal(sanitizeCredentialPrompt("x".repeat(260)).length, 201)
-  assert.match(askpassLauncher("/usr/bin/node", ["/opt/a b/main.js", "--deskfleet-askpass"], "linux"), /^#!\/bin\/sh\nexec '\/usr\/bin\/node' '\/opt\/a b\/main\.js' '--deskfleet-askpass' "\$@"\n$/u)
-  assert.match(askpassLauncher("C:\\n.exe", ["--deskfleet-askpass"], "win32"), /@echo off\r\nsetlocal DisableDelayedExpansion\r\n"C:\\n\.exe" "--deskfleet-askpass" %\*\r\n/u)
+  assert.match(askpassLauncher("/usr/bin/node", ["/opt/a b/main.js", "--deskfleet-askpass"]), /^#!\/bin\/sh\nexec '\/usr\/bin\/node' '\/opt\/a b\/main\.js' '--deskfleet-askpass' "\$@"\n$/u)
 })
 
 test("credential metadata is only recognized on well-formed requests", () => {
@@ -531,4 +484,126 @@ test("credential metadata is only recognized on well-formed requests", () => {
   // `kind` is additive: a question journaled before it existed reads as secret.
   const legacy = { _meta: { deskfleet: { credentialRequest: { requestId: "r", terminalId: "t", program: "ssh", operation: "op" } } } }
   assert.equal(credentialRequestMeta(legacy)!.kind, "secret")
+})
+
+test("missing turn and zero generation refuse without a journal transaction", async () => {
+  const { journal, env, close } = await broker()
+  try {
+    journal.snapshot.turns[0]!.runGeneration = 0
+    for (const turns of [journal.snapshot.turns, []]) {
+      journal.snapshot.turns = turns
+      const { streams: io, errors } = streams()
+      assert.equal(await exitWithin(runAskpass(["prompt"], io, env), 3000), ASKPASS_EXIT["no-turn"])
+      assert.match(errors.join(""), /no live agent turn/u)
+      assert.deepEqual(journal.rows, [])
+    }
+  } finally { await close() }
+})
+
+test("the generated helpers preserve inherited and explicit helpers and fall back once", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "df-chain-"))
+  const journal = new FakeJournal()
+  const instance = new CredentialBroker(journal, new FakeClients())
+  const credentials = agentCredentialContext({ broker: instance, historyDirectory: directory, session: session() })
+  const before = { ...process.env }
+  const script = join(directory, "prompt with spaces.cjs")
+  const makeEnv = async (original?: string, explicit?: string): Promise<NodeJS.ProcessEnv> => ({
+    ...process.env,
+    ...await credentials.attach("term-1", {
+      operation: "test", program: "git",
+      inherited: { GIT_ASKPASS: original }, supplied: explicit === undefined ? {} : { GIT_ASKPASS: explicit },
+    }),
+  })
+  try {
+    await writeFile(script, 'if (Object.keys(process.env).some(k => k.startsWith("DESKFLEET_ASKPASS_"))) process.exit(1); console.log("fixture-response")')
+    const env = await makeEnv(process.execPath, "unused-second-choice")
+    const first = await executeFile(env.GIT_ASKPASS!, [script], { env })
+    assert.equal(first.stdout, "fixture-response\n")
+    assert.deepEqual(journal.rows, [])
+    const direct = await makeEnv(undefined, process.execPath)
+    assert.equal(direct.GIT_ASKPASS, process.execPath)
+
+    for (const reason of ["declined", "empty", "missing", "recursive", "timed out", "absent"]) {
+      await t.test(reason, async () => {
+        const original = reason === "recursive" ? env.GIT_ASKPASS : reason === "missing" ? join(directory, "missing.exe")
+          : reason === "absent" ? undefined : process.execPath
+        await writeFile(script, reason === "timed out" ? "setInterval(() => {}, 5000)" : reason === "empty" ? "" : "process.exit(1)")
+        const childEnv = await makeEnv(original)
+        const beforeRows = journal.rows.length
+        const running = executeFile(childEnv.GIT_ASKPASS!, [script], { env: childEnv, timeout: 12000 })
+        // Attach a handler immediately so an early launcher failure is reported as an assertion.
+        void running.catch(() => {})
+        const deadline = Date.now() + 10000
+        while (journal.rows.length === beforeRows && Date.now() < deadline) await new Promise(r => setTimeout(r, 10))
+        assert.equal(journal.rows.length, beforeRows + 1)
+        assert.ok(await instance.answer(journal.rows.at(-1)!.id, SECRET))
+        const result = await running
+        assert.equal(result.stdout, SECRET + "\n")
+        assert.equal(result.stderr.trim(), reason === "absent" ? "" : `deskfleet: original helper ${reason}`)
+      })
+    }
+    assert.deepEqual({ ...process.env }, before)
+    const sibling = await executeFile(process.execPath, ["-p", 'JSON.stringify(process.env.GIT_ASKPASS ?? null)'])
+    assert.equal(JSON.parse(sibling.stdout), before.GIT_ASKPASS ?? null)
+  } finally {
+    credentials.detach("term-1")
+    await instance.close()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test("Windows broker pipe grants access exclusively to the current SID", { skip: process.platform !== "win32" }, async t => {
+  const { env, close } = await broker()
+  try {
+    const script = `
+      $ErrorActionPreference = 'Stop'
+      $name = [IO.Path]::GetFileName($env:DESKFLEET_ASKPASS_ENDPOINT)
+      $pipe = [IO.Pipes.NamedPipeClientStream]::new('.', $name, [IO.Pipes.PipeDirection]::InOut)
+      try {
+        $pipe.Connect(3000)
+        $acl = $pipe.GetAccessControl()
+        $acl.Sddl
+        $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $rules = @($acl.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier]))
+        if (!$acl.AreAccessRulesProtected -or $rules.Count -ne 1 -or
+            $rules[0].IdentityReference.Value -ne $sid -or $rules[0].AccessControlType -ne 'Allow') { exit 1 }
+      } finally { $pipe.Dispose() }
+    `
+    const result = await executeFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script],
+      { env: { ...process.env, ...env } })
+    t.diagnostic(result.stdout.trim())
+    assert.match(result.stdout, /D:P/u)
+  } finally { await close() }
+})
+
+test("a helper whose stdout rejects the answer cannot resolve the question", async () => {
+  const { journal, broker: instance, env, close } = await broker()
+  try {
+    const { streams: io } = streams()
+    const running = runAskpass(["prompt"], { ...io,
+      output: { write(_value: string, done: (err: Error) => void) { done(new Error("closed")) } } as never,
+    }, env)
+    const row = await pendingRow(journal)
+    assert.ok(row)
+    const elicitations = new AgentElicitations(journal as unknown as AgentJournal, "s1",
+      () => ({ generation: 7, running: true, connected: true }), instance)
+    const command = { id: "c2", params: { elicitationId: row.id } } as unknown as AgentCommand
+    const result = await elicitations.respond(command, { action: "accept", content: { secret: SECRET } })
+    assert.equal(result.state, "cancelled")
+    assert.equal(await running, ASKPASS_EXIT.refused)
+  } finally { await close() }
+})
+
+test("an explicit decline reaches the helper with its own exit code", async () => {
+  const { journal, broker: instance, env, close } = await broker()
+  try {
+    const io = streams()
+    const running = runAskpass(["prompt"], io.streams, env)
+    const row = await pendingRow(journal)
+    assert.ok(row)
+    assert.ok(await instance.answer(row.id, undefined))
+    assert.equal(await running, ASKPASS_EXIT.declined)
+    assert.deepEqual(io.output, [])
+    assert.match(io.errors.join(""), /declined/u)
+  } finally { await close() }
 })

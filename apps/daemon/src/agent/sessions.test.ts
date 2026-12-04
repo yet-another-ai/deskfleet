@@ -10,8 +10,11 @@ import { promisify } from "node:util"
 import { setTimeout as delay } from "node:timers/promises"
 import { test } from "node:test"
 import type * as acp from "@agentclientprotocol/sdk/unstable"
-import { openInMemoryCatalog } from "@deskfleet/native"
+import { createTerminal, openInMemoryCatalog } from "@deskfleet/native"
 import type { AgentClient, AgentConfig, AgentConnection, AgentProvider } from "../acp/connection.ts"
+import { TerminalSessions } from "../terminals/terminals.ts"
+import { AcpTerminals } from "../acp/terminals.ts"
+import { HistorySync } from "../central/history-sync.ts"
 import { canonicalJson } from "./params.ts"
 import { AgentProviders } from "../providers/providers.ts"
 import { DaemonCatalog } from "../machine/catalog.ts"
@@ -128,7 +131,7 @@ async function until<T>(read: () => Promise<T>, predicate: (value: T) => boolean
   throw new Error("Timed out waiting for Agent state")
 }
 
-async function setup(t: { after(callback: () => Promise<void>): void }, selection: AgentConfigurationSelection = {}, failConfiguration = false) {
+async function setup(t: { after(callback: () => Promise<void>): void }, selection: AgentConfigurationSelection = {}, failConfiguration = false, terminals?: TerminalSessions) {
   const directory = await mkdtemp(join(tmpdir(), "df-agent-session-"))
   const repository = join(directory, "repository")
   await mkdir(repository)
@@ -148,7 +151,7 @@ async function setup(t: { after(callback: () => Promise<void>): void }, selectio
   const providers = new AgentProviders(daemon, provider)
   await providers.init()
   const configured = await providers.create({ template: "codex", name: "Codex", inheritShellEnvironment: false, env: {} })
-  const service = new AgentSessions(catalog, catalog.native, provider, providers, undefined, undefined, new TestAgentQuotas())
+  const service = new AgentSessions(catalog, catalog.native, provider, providers, undefined, terminals, new TestAgentQuotas())
   await service.init()
   const actor: AgentActor = { ...service.actor(), kind: "user", userId: "alice" }
   const bob: AgentActor = { ...actor, userId: "bob", sourceMachine: { originId: "other-origin", id: "2" } }
@@ -1188,6 +1191,57 @@ test("questions persist before response and concurrent viewers share the first v
   assert.equal(events.length, 2)
   assert.equal((events[0]!.payload as AgentElicitation).state, "pending")
   assert.equal((events[1]!.payload as AgentElicitation).state, "resolved")
+})
+
+test("runtime credential wiring delivers to a real ACP child and redacts the history upload", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "df-runtime-askpass-"))
+  let inputBytes = 0
+  const sessions = new TerminalSessions({ directory, factory: async config => {
+    const pty = await createTerminal(config)
+    const write = pty.write.bind(pty)
+    pty.write = bytes => { inputBytes += bytes.length; return write(bytes) }
+    return pty
+  } })
+  await sessions.init()
+  t.after(async () => { await sessions.close(); await rm(directory, { recursive: true, force: true }) })
+  const f = await setup(t, {}, false, sessions)
+  f.service.subscribed(f.sessionId, "test-client")
+  await f.submit("hold").result
+  await until(f.read, () => f.provider.prompts.length === 1)
+  const controller = new AcpTerminals(f.provider.client.terminals!, () => {})
+  const secret = randomUUID()
+  const digest = (value: string) => createHash("sha256").update(value).digest("hex")
+  const script = `const {execFileSync} = require("node:child_process")
+    const answer = execFileSync(process.env.GIT_ASKPASS, ["Credential?"], {encoding:"utf8"}).trimEnd()
+    console.log(require("node:crypto").createHash("sha256").update(answer).digest("hex"))`
+  const handle = await controller.create({ sessionId: "provider-conversation", command: process.execPath, args: ["-e", script] })
+  const state = await until(f.read, snap => snap.elicitations.some(row => row.state === "pending"))
+  const question = state.elicitations[0]!
+  assert.equal(question.runGeneration, state.turns[0]!.runGeneration)
+  const response = { action: "accept", content: { secret } }
+  const operationId = randomUUID()
+  const result = await f.service.handle("_deskfleet/elicitation/respond", {
+    sessionId: f.sessionId, operationId, elicitationId: question.id, response,
+  }, f.actor) as AgentElicitation
+  assert.equal(result.state, "resolved")
+  const terminal = { ...handle, sessionId: "provider-conversation" }
+  assert.equal((await controller.waitForExit(terminal, AbortSignal.timeout(10000))).exitCode, 0)
+  const transcript = (await controller.output(terminal)).output
+  assert.ok(transcript.includes(digest(secret)), "the child hashed the bytes it received on helper stdout")
+  assert.ok(!transcript.includes(secret))
+  assert.equal(inputBytes, 0)
+  const snapshot = await f.read()
+  let uploads = 0
+  await new HistorySync(f.service.journal, async (_route, body) => {
+    uploads++
+    const command = (body as { commands: AgentCommand[] }).commands.find(row => row.operationId === operationId)
+    assert.deepEqual(command?.params.response, { secret: true })
+    assert.ok(!JSON.stringify(body).includes(secret))
+    assert.ok(!JSON.stringify(body).includes(digest(canonicalJson(response))))
+    return { lastEventSeq: snapshot.session.lastEventSeq }
+  }, () => true).flush([snapshot.session])
+  assert.equal(uploads, 1)
+  await controller.close()
 })
 
 test("secret answers reach the provider but never enter the journal or command audit", async t => {
