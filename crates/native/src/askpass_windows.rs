@@ -1,5 +1,7 @@
 //! Small standalone executable for Windows programs that launch askpass via CreateProcess.
-#![windows_subsystem = "windows"]
+// Inherit the caller's console (including ConPTY) when stderr is a console handle.
+// A GUI-subsystem launcher starts detached and loses that stream on the hop to Node.
+#![windows_subsystem = "console"]
 
 use std::{env, io, process::Command};
 
