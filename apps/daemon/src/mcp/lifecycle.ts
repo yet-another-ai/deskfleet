@@ -2,6 +2,7 @@ import { z } from "zod"
 import type { AgentActor, AgentTurn } from "@deskfleet/protocol/agent"
 import type { MachineOperations } from "../machine/operations.ts"
 import { delegationOperationId, type DelegationSource } from "./delegation.ts"
+import { releaseResourceLocks } from "./resource-locks.ts"
 
 const nonEmpty = z.string().refine(v => v.trim().length > 0)
 const requestIdSchema = z.uuid().transform(id => id.toLowerCase())
@@ -71,7 +72,9 @@ export async function stopMcpSession(
   const { requestId, sessionId } = validateSessionLifecycleTarget(params)
   const sender = mcpSender(actor, source.kind === "superAgent")
   const operationId = delegationOperationId(source, actor, requestId, "stop")
-  return agents.handle("_deskfleet/session/stop", { sessionId, operationId }, sender)
+  const result = await agents.handle("_deskfleet/session/stop", { sessionId, operationId }, sender)
+  releaseResourceLocks(agents, sessionId)
+  return result
 }
 
 export async function archiveMcpSession(
@@ -83,7 +86,9 @@ export async function archiveMcpSession(
   const { requestId, sessionId } = validateSessionLifecycleTarget(params)
   const sender = mcpSender(actor, source.kind === "superAgent")
   const operationId = delegationOperationId(source, actor, requestId, "archive")
-  return agents.handle("_deskfleet/session/archive", { sessionId, operationId }, sender)
+  const result = await agents.handle("_deskfleet/session/archive", { sessionId, operationId }, sender)
+  releaseResourceLocks(agents, sessionId)
+  return result
 }
 
 export async function restoreMcpSession(
@@ -124,5 +129,7 @@ export async function deleteMcpSession(
   const { requestId, sessionId } = validateSessionLifecycleTarget(params)
   const sender = mcpSender(actor, source.kind === "superAgent")
   const operationId = delegationOperationId(source, actor, requestId, "delete")
-  return agents.handle("_deskfleet/session/delete", { sessionId, operationId }, sender)
+  const result = await agents.handle("_deskfleet/session/delete", { sessionId, operationId }, sender)
+  releaseResourceLocks(agents, sessionId)
+  return result
 }

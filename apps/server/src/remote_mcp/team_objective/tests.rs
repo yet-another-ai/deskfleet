@@ -368,3 +368,40 @@ fn scoped_revise_preserves_unaffected_completed_branches() {
     assert_eq!(cmds.len(), 1);
     assert_eq!(cmds[0]["assignment"], "b");
 }
+
+#[test]
+fn concurrent_resource_locks_on_same_machine_are_rejected_while_sequential_locks_pass() {
+    let conflict = Objective::start(
+        read(&json!({
+            "userRequest": "Run two desktop automation jobs",
+            "criteria": "Both complete",
+            "sharedConstraints": [],
+            "assignments": [
+                {"key": "gui1", "role": "work", "scope": "GUI 1", "machineId": "m1", "workspaceId": "ws1", "provider": "codex", "dependsOn": [], "required": true, "context": "worktree", "resourceLocks": ["desktop"]},
+                {"key": "gui2", "role": "work", "scope": "GUI 2", "machineId": "m1", "workspaceId": "ws2", "provider": "codex", "dependsOn": [], "required": true, "context": "worktree", "resourceLocks": ["desktop"]}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap_err();
+    assert!(conflict.message.contains("resource lock 'desktop'"));
+
+    let mut sequential = Objective::start(
+        read(&json!({
+            "userRequest": "Run two desktop jobs sequentially",
+            "criteria": "Both complete",
+            "sharedConstraints": [],
+            "assignments": [
+                {"key": "gui1", "role": "work", "scope": "GUI 1", "machineId": "m1", "workspaceId": "ws1", "provider": "codex", "dependsOn": [], "required": true, "context": "worktree", "resourceLocks": ["desktop"]},
+                {"key": "gui2", "role": "work", "scope": "GUI 2", "machineId": "m1", "workspaceId": "ws2", "provider": "codex", "dependsOn": ["gui1"], "required": true, "context": "worktree", "resourceLocks": ["desktop"]}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    advance(&mut sequential);
+    assert_eq!(
+        sequential.commands()[0]["arguments"]["resourceLocks"],
+        json!(["desktop"])
+    );
+}

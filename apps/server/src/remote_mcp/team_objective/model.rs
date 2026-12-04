@@ -45,6 +45,8 @@ pub struct Assignment {
     pub yolo: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_concurrent_directory: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_locks: Option<Vec<String>>,
 }
 
 impl Assignment {
@@ -162,6 +164,8 @@ pub struct RetryBranch {
     pub yolo: Option<bool>,
     #[serde(default)]
     pub allow_concurrent_directory: Option<bool>,
+    #[serde(default)]
+    pub resource_locks: Option<Vec<String>>,
 }
 
 fn validate_assignments(assignments: &[Assignment]) -> Result<()> {
@@ -217,20 +221,28 @@ fn validate_assignments(assignments: &[Assignment]) -> Result<()> {
     }
     for i in 0..assignments.len() {
         let left = &assignments[i];
-        if left.effective_context() != AssignmentContext::Directory {
-            continue;
-        }
         for j in (i + 1)..assignments.len() {
             let right = &assignments[j];
-            if right.effective_context() != AssignmentContext::Directory
-                || left.machine_id != right.machine_id
+            if left.machine_id != right.machine_id || ancestors[j].contains(left.key.as_str()) {
+                continue;
+            }
+            if let (Some(left_locks), Some(right_locks)) =
+                (&left.resource_locks, &right.resource_locks)
+                && let Some(overlap) = left_locks.iter().find(|lock| right_locks.contains(lock))
+            {
+                return Err(ApiError::bad(format!(
+                    "Concurrent assignments '{}' and '{}' both claim resource lock '{}' on machine '{}'; schedule them on different machines or add a dependency",
+                    left.key, right.key, overlap, left.machine_id
+                )));
+            }
+            if left.effective_context() != AssignmentContext::Directory
+                || right.effective_context() != AssignmentContext::Directory
                 || left.workspace_id != right.workspace_id
             {
                 continue;
             }
-            if ancestors[j].contains(left.key.as_str())
-                || (left.allow_concurrent_directory == Some(true)
-                    && right.allow_concurrent_directory == Some(true))
+            if left.allow_concurrent_directory == Some(true)
+                && right.allow_concurrent_directory == Some(true)
             {
                 continue;
             }
@@ -490,6 +502,9 @@ impl Objective {
         if let Some(allow) = retry.allow_concurrent_directory {
             plan.allow_concurrent_directory = Some(allow);
         }
+        if let Some(locks) = retry.resource_locks {
+            plan.resource_locks = Some(locks);
+        }
         validate_assignments(&updated_plans)?;
         self.branches[index].plan = updated_plans.swap_remove(index);
         self.blocker = None;
@@ -601,6 +616,11 @@ impl Objective {
                 args["sessionId"] = e.worker["sessionId"].clone();
                 args["supersedesRequestId"] = json!(p.request_id);
                 args["delivery"] = json!("backlog");
+                if let Some(locks) = &b.plan.resource_locks
+                    && !locks.is_empty()
+                {
+                    args["resourceLocks"] = json!(locks);
+                }
                 "send"
             } else {
                 let context = b.plan.effective_context();
@@ -621,6 +641,11 @@ impl Objective {
                     && context == AssignmentContext::Directory
                 {
                     args["allowConcurrentDirectory"] = json!(true);
+                }
+                if let Some(locks) = &b.plan.resource_locks
+                    && !locks.is_empty()
+                {
+                    args["resourceLocks"] = json!(locks);
                 }
                 args["yolo"] = json!(b.plan.yolo.unwrap_or(false));
                 "create"

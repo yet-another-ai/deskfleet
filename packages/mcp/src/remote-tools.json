@@ -130,6 +130,12 @@
               "allowConcurrentDirectory": {
                 "type": "boolean"
               },
+              "resourceLocks": {
+                "type": "array",
+                "maxItems": 8,
+                "items": { "type": "string", "minLength": 1 },
+                "description": "Optional mutually exclusive resource labels on the target machine (e.g. 'desktop', 'port:3000', 'heavy-build', 'gpu'). Concurrent assignments claiming the same lock on the same machine are rejected."
+              },
               "sourceReports": {
                 "type": "array",
                 "maxItems": 6,
@@ -270,6 +276,12 @@
         },
         "allowConcurrentDirectory": {
           "type": "boolean"
+        },
+        "resourceLocks": {
+          "type": "array",
+          "maxItems": 8,
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Optional replacement resourceLocks when retrying an assignment."
         }
       },
       "required": [
@@ -563,6 +575,16 @@
           "type": "boolean",
           "description": "Override the concurrent directory conflict guard when another active directory Session is already running in the same Workspace. Prefer context='worktree' for Git Workspaces."
         },
+        "resourceLocks": {
+          "type": "array",
+          "maxItems": 8,
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Optional exclusive machine resource labels held while this Session is busy (e.g. 'desktop', 'port:3000', 'heavy-build', 'gpu')."
+        },
+        "forceResourceLock": {
+          "type": "boolean",
+          "description": "Override a resource lock conflict on the target machine."
+        },
         "yolo": {
           "type": "boolean",
           "description": "Auto-approve permission requests in the created Session. Defaults to true when the parent Session is YOLO (pass false to opt down); rejected when the parent Session is not YOLO."
@@ -691,6 +713,16 @@
           "type": "string",
           "format": "uuid",
           "description": "For an intentional reassignment, identify the previous request whose results should no longer advance the objective."
+        },
+        "resourceLocks": {
+          "type": "array",
+          "maxItems": 8,
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Optional exclusive machine resource labels held while this Session is busy."
+        },
+        "forceResourceLock": {
+          "type": "boolean",
+          "description": "Override a resource lock conflict on the target machine."
         }
       },
       "required": [

@@ -11,6 +11,47 @@ use std::time::Duration;
 
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(5);
 
+fn scheduling_summary(status: &Value) -> Value {
+    let active_turns = status["activeTurnCount"].as_u64().unwrap_or(0);
+    let busy_sessions = status["busySessionCount"].as_u64().unwrap_or(0);
+    let active_terminals = status["activeTerminalCount"].as_u64().unwrap_or(0);
+    let pending_permissions = status["pendingPermissionCount"].as_u64().unwrap_or(0);
+    let cpu = status["system"]["cpuUsagePercent"].as_f64();
+    let cpu_penalty = cpu.map_or(0, |pct| (pct.clamp(0.0, 100.0) / 10.0).round() as u64);
+    let active_locks: Vec<String> = status["activeResourceLocks"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item["lock"].as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    let busy_score = active_turns * 10
+        + busy_sessions * 5
+        + active_terminals * 2
+        + pending_permissions * 3
+        + (active_locks.len() as u64) * 8
+        + cpu_penalty;
+    let memory_available = match (
+        status["system"]["memoryTotalBytes"].as_u64(),
+        status["system"]["memoryUsedBytes"].as_u64(),
+    ) {
+        (Some(total), Some(used)) => Some(total.saturating_sub(used)),
+        _ => None,
+    };
+    json!({
+        "idle": active_turns == 0 && busy_sessions == 0 && active_locks.is_empty(),
+        "busyScore": busy_score,
+        "os": status["system"]["os"],
+        "arch": status["system"]["arch"],
+        "cpuUsagePercent": cpu,
+        "memoryAvailableBytes": memory_available,
+        "activeLocks": active_locks,
+        "busyDirectoryWorkspaces": status["activeDirectoryWorkspaces"],
+    })
+}
+
 mod exchanges;
 mod team_objective;
 pub(crate) use team_objective::published_conclusions;
@@ -179,6 +220,7 @@ pub(crate) async fn dispatch(
                 let status = access.as_object_mut().and_then(|map| map.remove("status"));
                 let mut entry = json!({"machine": machine.into_public(), "access": access});
                 if let Some(status) = status {
+                    entry["scheduling"] = scheduling_summary(&status);
                     entry["status"] = status;
                 }
                 Ok(entry)

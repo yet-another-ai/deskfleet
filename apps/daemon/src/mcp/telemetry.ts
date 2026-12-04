@@ -3,6 +3,7 @@ import type { CatalogSnapshot } from "@deskfleet/native"
 import type { SystemStatus } from "@deskfleet/protocol/system"
 import type { TerminalSummary } from "@deskfleet/protocol/terminal"
 import type { MachineOperations } from "../machine/operations.ts"
+import { activeResourceLocks, sessionResourceLocks, type ActiveResourceLock } from "./resource-locks.ts"
 
 export interface SessionRuntimeSummary {
   runState: string
@@ -12,6 +13,7 @@ export interface SessionRuntimeSummary {
   pendingPermissionCount: number
   pendingElicitationCount: number
   worktreePaths?: string[]
+  resourceLocks?: string[]
 }
 
 export type EnrichedSessionRecord = AgentSessionRecord & {
@@ -27,6 +29,7 @@ export interface MachineRuntimeStatus {
   pendingPermissionCount: number
   pendingElicitationCount: number
   activeDirectoryWorkspaces: string[]
+  activeResourceLocks?: ActiveResourceLock[]
   activeTerminalCount: number
   terminals?: TerminalSummary[]
 }
@@ -118,9 +121,13 @@ export async function enrichSessionRecords(
     try {
       const snapshot = await read.call(operations.agents.journal, session.id)
       if (!hasLiveSnapshotShape(snapshot)) return session
+      const locks = sessionResourceLocks(operations.agents, session.id)
       return {
         ...session,
-        runtime: summarizeSessionSnapshot(snapshot, paths?.get(session.id)),
+        runtime: {
+          ...summarizeSessionSnapshot(snapshot, paths?.get(session.id)),
+          ...(locks.length ? { resourceLocks: locks } : {}),
+        },
       }
     } catch {
       return session
@@ -175,6 +182,7 @@ export async function collectMachineRuntimeStatus(
     }
   }
   const activeTerminalCount = terminals.filter(t => t.status === "running").length
+  const locks = operations.agents ? await activeResourceLocks(operations.agents) : []
   return {
     ...(system ? { system } : {}),
     activeSessionCount: activeSessions.length,
@@ -184,6 +192,7 @@ export async function collectMachineRuntimeStatus(
     pendingPermissionCount,
     pendingElicitationCount,
     activeDirectoryWorkspaces: [...activeDirectoryWorkspaces].sort(),
+    ...(locks.length ? { activeResourceLocks: locks } : {}),
     activeTerminalCount,
     ...(options.includeTerminals ? { terminals } : {}),
   }

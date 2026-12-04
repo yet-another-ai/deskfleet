@@ -18,6 +18,7 @@ import {
   validateRemoteScheduleUpdate, validateWorkspaceDelete, validateWorkspaceUpdate,
 } from "./inspection.ts"
 import { collectMachineRuntimeStatus, enrichSessionRecords, summarizeSessionSnapshot } from "./telemetry.ts"
+import { findResourceLockConflicts, recordResourceLocks, resourceLocksSchema } from "./resource-locks.ts"
 import type { ScheduledTask } from "@deskfleet/protocol/schedule"
 import type { RemoteMcpOperation, RemoteMcpRequest } from "@deskfleet/protocol/generated/central-control"
 
@@ -53,6 +54,8 @@ const sessionCreateSchema = z.strictObject({
   workspaceId: nonEmpty.optional(), provider: nonEmpty, context: z.enum(["worktree", "directory"]).default("directory"),
   title: nonEmpty.optional(), prompt: nonEmpty.optional(), baseBranch: nonEmpty.optional(),
   allowConcurrentDirectory: z.boolean().optional(),
+  resourceLocks: resourceLocksSchema.optional(),
+  forceResourceLock: z.boolean().optional(),
   yolo: z.boolean().optional(),
   configuration: configurationSchema.optional(),
 })
@@ -74,6 +77,8 @@ const sessionSendSchema = z.strictObject({
   sessionId: nonEmpty, prompt: nonEmpty, delivery: z.enum(["backlog", "steer"]).default("backlog"), turnId: nonEmpty.optional(),
   provider: nonEmpty.optional(),
   configuration: configurationSchema.optional(),
+  resourceLocks: resourceLocksSchema.optional(),
+  forceResourceLock: z.boolean().optional(),
 })
 const workspaceCreateSchema = z.strictObject({
   name: nonEmpty,
@@ -207,21 +212,30 @@ async function findBusyDirectoryConflicts(
 }
 
 export async function createMcpSession(agents: MachineOperations["agents"], params: Record<string, unknown>, actor: AgentActor, source: DelegationSource): Promise<unknown> {
-  const { requestId, workspaceId, provider, context, title, prompt, baseBranch, allowConcurrentDirectory, yolo, configuration } = validateSessionCreate(params)
+  const { requestId, workspaceId, provider, context, title, prompt, baseBranch, allowConcurrentDirectory, resourceLocks, forceResourceLock, yolo, configuration } = validateSessionCreate(params)
   if (await assignmentStopped(agents.journal, source, actor, requestId)) throw new Error("This assignment has been stopped")
   const sender = mcpSender(actor, source.kind === "superAgent")
   const step = (name: string) => delegationOperationId(source, actor, requestId, name)
-  if (context === "directory" && workspaceId && allowConcurrentDirectory !== true) {
-    const existing = await agents.journal.command?.(step("create"))
-    if (!existing) {
-      const localSourceId = "teamId" in source ? undefined : source.sessionId
-      const conflicts = await findBusyDirectoryConflicts(agents, workspaceId, localSourceId)
-      if (conflicts.length > 0) {
-        throw new Error(
-          `Directory Workspace ${workspaceId} already has active directory Session(s): ${conflicts.join(", ")}. `
-          + `Use context="worktree" for isolated Git work, choose another machine, or pass allowConcurrentDirectory=true to override.`,
-        )
-      }
+  const localSourceId = "teamId" in source ? undefined : source.sessionId
+  const needsPrecheck = (context === "directory" && workspaceId && allowConcurrentDirectory !== true)
+    || (Boolean(resourceLocks?.length) && forceResourceLock !== true)
+  const existingCreate = needsPrecheck ? await agents.journal.command?.(step("create")) : undefined
+  if (context === "directory" && workspaceId && allowConcurrentDirectory !== true && !existingCreate) {
+    const conflicts = await findBusyDirectoryConflicts(agents, workspaceId, localSourceId)
+    if (conflicts.length > 0) {
+      throw new Error(
+        `Directory Workspace ${workspaceId} already has active directory Session(s): ${conflicts.join(", ")}. `
+        + `Use context="worktree" for isolated Git work, choose another machine, or pass allowConcurrentDirectory=true to override.`,
+      )
+    }
+  }
+  if (resourceLocks?.length && forceResourceLock !== true && !existingCreate) {
+    const lockConflicts = await findResourceLockConflicts(agents, resourceLocks, localSourceId)
+    if (lockConflicts.length > 0) {
+      const detail = lockConflicts.map(c => `${c.lock} (held by Session ${c.sessionId})`).join(", ")
+      throw new Error(
+        `Resource lock conflict on this machine: ${detail}. Choose another idle machine, wait for the holding Session to finish, or pass forceResourceLock=true to override.`,
+      )
     }
   }
   // Always pass an explicit boolean so MCP child creation obeys resolveChildYolo
@@ -232,6 +246,7 @@ export async function createMcpSession(agents: MachineOperations["agents"], para
   }, sender) as AgentSnapshot
   if (snapshot.session?.lifecycle && snapshot.session.lifecycle !== "ready") throw new Error(snapshot.session.error ?? "Session provisioning failed")
   if (snapshot.session?.error) throw new Error(snapshot.session.error)
+  if (resourceLocks?.length && snapshot.session?.id) recordResourceLocks(agents, snapshot.session.id, resourceLocks)
   if (prompt === undefined) return snapshot
   const receipt = await submitDelegatedInput(agents, snapshot.session.id, prompt, "backlog", undefined, sender, source, requestId, step("submit"))
   const current = await agents.handle("_deskfleet/session/subscribe", { sessionId: snapshot.session.id }, actor) as AgentSnapshot
@@ -239,10 +254,22 @@ export async function createMcpSession(agents: MachineOperations["agents"], para
 }
 
 export async function sendMcpSession(agents: MachineOperations["agents"], params: Record<string, unknown>, actor: AgentActor, source: DelegationSource): Promise<unknown> {
-  const { requestId, sessionId, prompt, delivery, turnId, provider, configuration } = validateSessionSend(params)
+  const { requestId, sessionId, prompt, delivery, turnId, provider, configuration, resourceLocks, forceResourceLock } = validateSessionSend(params)
   if (await assignmentStopped(agents.journal, source, actor, requestId)) throw new Error("This assignment has been stopped")
   const sender = mcpSender(actor, source.kind === "superAgent")
   const step = (name: string) => delegationOperationId(source, actor, requestId, name)
+  if (resourceLocks?.length && forceResourceLock !== true) {
+    const existingSubmit = await agents.journal.command?.(step("submit"))
+    if (!existingSubmit) {
+      const lockConflicts = await findResourceLockConflicts(agents, resourceLocks, sessionId)
+      if (lockConflicts.length > 0) {
+        const detail = lockConflicts.map(c => `${c.lock} (held by Session ${c.sessionId})`).join(", ")
+        throw new Error(
+          `Resource lock conflict on this machine: ${detail}. Choose another idle machine, wait for the holding Session to finish, or pass forceResourceLock=true to override.`,
+        )
+      }
+    }
+  }
   if (provider !== undefined) {
     const switched = await agents.handle("_deskfleet/session/switch-agent", { sessionId, operationId: step("switch"), provider }, sender) as AgentSnapshot | undefined
     if (switched?.session?.error) throw new Error(switched.session.error)
@@ -250,6 +277,7 @@ export async function sendMcpSession(agents: MachineOperations["agents"], params
   if (hasConfigurationSelection(configuration)) {
     await agents.handle("_deskfleet/session/configure", { sessionId, operationId: step("configure"), ...configuration }, sender)
   }
+  if (resourceLocks?.length) recordResourceLocks(agents, sessionId, resourceLocks)
   return submitDelegatedInput(agents, sessionId, prompt, delivery, turnId, sender, source, requestId, step("submit"))
 }
 
