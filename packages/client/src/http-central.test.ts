@@ -691,6 +691,61 @@ test("a late unauthorized status and open callback cannot affect the replacement
   await expectRequest(f.fetch, 3, "https://fleet.example/api/teams", { headers: { Authorization: "Bearer replacement" } })
 })
 
+test.each(["logout", "expired status"] as const)("a new exchange persists after an older %s has started clearing credentials", async action => {
+  const f = setup()
+  const stored = Promise.withResolvers<void>()
+  f.persist.mockReturnValueOnce(stored.promise)
+  f.fetch.mockResolvedValueOnce(action === "logout" ? new Response(null, { status: 204 }) : new Response("{}", { status: 401 }))
+  const clearing = action === "logout" ? f.client.logout() : f.client.status()
+  await vi.waitFor(() => expect(f.persist).toHaveBeenCalledWith({ serverUrl: "https://fleet.example" }))
+
+  const response = Promise.withResolvers<Response>()
+  f.fetch.mockReturnValueOnce(response.promise)
+  const replacement = f.client.exchange("code", "verifier")
+  stored.resolve()
+  await clearing
+  const user = { id: "new", name: "New account" }
+  response.resolve(Response.json({ token: "replacement", user }))
+  await replacement
+
+  expect(f.persist).toHaveBeenLastCalledWith({ serverUrl: "https://fleet.example", token: "replacement", user })
+  f.responses.push([])
+  await f.client.teams()
+  await expectRequest(f.fetch, 3, "https://fleet.example/api/teams", { headers: { Authorization: "Bearer replacement" } })
+})
+
+test("an exchange superseded by a later logout rejects and leaves the client signed out", async () => {
+  const f = setup()
+  const response = Promise.withResolvers<Response>()
+  f.fetch.mockReturnValueOnce(response.promise)
+  const replacement = f.client.exchange("code", "verifier")
+  await vi.waitFor(() => expect(f.fetch).toHaveBeenCalledOnce())
+  await f.client.logout()
+  response.resolve(Response.json({ token: "replacement", user: { id: "new", name: "New account" } }))
+  await expect(replacement).rejects.toThrow()
+  expect(f.persist).toHaveBeenCalledExactlyOnceWith({ serverUrl: "https://fleet.example" })
+  expect((await f.client.status()).user).toBeUndefined()
+})
+
+test("logout during a replacement credential write revokes the newly persisted bearer", async () => {
+  const f = setup()
+  const user = { id: "new", name: "New account" }
+  const stored = Promise.withResolvers<void>()
+  f.persist.mockReturnValueOnce(stored.promise)
+  f.responses.push({ token: "replacement", user })
+  const replacement = f.client.exchange("code", "verifier")
+  await vi.waitFor(() => expect(f.persist).toHaveBeenCalledWith({ serverUrl: "https://fleet.example", token: "replacement", user }))
+
+  const logout = f.client.logout()
+  stored.resolve()
+  const [exchangeResult, logoutResult] = await Promise.allSettled([replacement, logout])
+  await expectRequest(f.fetch, 2, "https://fleet.example/api/auth/logout", { method: "POST", headers: { Authorization: "Bearer replacement" } })
+  expect(logoutResult.status).toBe("fulfilled")
+  expect(exchangeResult.status).toBe("rejected")
+  expect(f.persist).toHaveBeenLastCalledWith({ serverUrl: "https://fleet.example" })
+  expect((await f.client.status()).user).toBeUndefined()
+})
+
 test("an expired account notifies connections after clearing saved credentials", async () => {
   const f = setup(); const events = vi.fn()
   f.client.onEvent(events)

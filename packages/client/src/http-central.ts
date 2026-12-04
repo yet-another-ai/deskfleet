@@ -86,6 +86,7 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
   #csrf: string | undefined
   #sessionExpiresAt: number | undefined
   #sessionGeneration = 0
+  #authCommand = 0
   #siteAdmin = false
   #accountWrite: Promise<unknown> = Promise.resolve()
   #renewing: Promise<void> | undefined
@@ -193,13 +194,18 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
     return result
   }
   async exchange(code: string, loginVerifier: string): Promise<void> {
-    const generation = this.#sessionGeneration
+    // A 401 can retire the previous credential while this login is in flight.
+    // Only a newer login exchange or an explicit logout supersedes this command.
+    const command = ++this.#authCommand
+    const current = () => command === this.#authCommand
     const result = await this.request<{ token: string; user: AccountUser; expiresAt?: string }>("POST", "/api/auth/exchange", { code, loginVerifier })
-    if (!await this.#save({ ...this.#account, token: result.token, user: result.user }, generation)) return
-    this.#setSessionExpiry(result.expiresAt)
-    this.#connect(); this.#emit({ type: "accountChanged" })
+    const saved = await this.#save({ ...this.#account, token: result.token, user: result.user }, current, result.expiresAt)
+    if (!saved || !current() || this.#disposed) throw new DOMException("Sign-in was superseded", "AbortError")
   }
   async logout(): Promise<void> {
+    ++this.#authCommand
+    // If a keyring write has already started, revoke the credential it commits.
+    await this.#accountWrite
     const generation = this.#sessionGeneration
     if (this.#options.cookieAuth) {
       // Only the server can remove an HttpOnly cookie; a failed logout stays visible.
@@ -210,25 +216,29 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
       finally { await this.#clearAccount(generation) }
     }
   }
-  async #clearAccount(generation: number): Promise<void> {
-    const wasSignedIn = !!(this.#account.token || this.#account.user)
-    if (await this.#save({ serverUrl: this.#account.serverUrl }, generation) && wasSignedIn) {
-      this.#emit({ type: "accountChanged" })
-    }
+  #clearAccount(generation: number): Promise<boolean> {
+    return this.#save({ serverUrl: this.#account.serverUrl }, () => generation === this.#sessionGeneration)
   }
-  #save(account: SavedAccount, generation: number): Promise<boolean> {
+  #save(account: SavedAccount, current: () => boolean, expiresAt?: string): Promise<boolean> {
     // Desktop persistence can await the OS keyring. Order writes and check the
     // owner inside that queue so an expired request cannot erase a newer login.
     const write = this.#accountWrite.then(async () => {
-      if (this.#disposed || generation !== this.#sessionGeneration) return false
+      if (this.#disposed || !current()) return false
       await this.#options.persist(account)
+      if (this.#disposed) return false
+      const wasSignedIn = !!(this.#account.token || this.#account.user)
       const changed = this.#account.token !== account.token || this.#account.user?.id !== account.user?.id
       if (changed || !account.user) {
         this.#resetSessionRenewal()
         this.#siteAdmin = false
-        if (this.#account.token || this.#account.user) this.#disconnect()
+        if (wasSignedIn) this.#disconnect()
       }
       this.#account = account
+      if (account.user) {
+        this.#setSessionExpiry(expiresAt)
+        this.#connect()
+      }
+      if (account.user || wasSignedIn) this.#emit({ type: "accountChanged" })
       return true
     })
     this.#accountWrite = write.catch(() => {})
