@@ -26,6 +26,8 @@ if (process.platform === "win32") {
   const manifestPath = join(output, "deskfleet-desktop-service.manifest.json")
   const signingKey = process.env.WINDOWS_SERVICE_SIGNING_KEY?.trim()
   if (signingKey) {
+    const publicKeys = process.env.DESKFLEET_WINDOWS_SERVICE_PUBLIC_KEYS?.trim()
+    if (!publicKeys) throw new Error("Set DESKFLEET_WINDOWS_SERVICE_PUBLIC_KEYS when signing Windows service updates")
     const [{ readReleaseVersions }, { signServiceFile }] = await Promise.all([
       import("../../../scripts/release-version.ts"),
       import("../../../scripts/windows-service-signing.ts"),
@@ -38,7 +40,7 @@ if (process.platform === "win32") {
       manifestPath,
       signingKey,
       keyId,
-      process.env.DESKFLEET_WINDOWS_SERVICE_PUBLIC_KEYS,
+      publicKeys,
     )
   } else {
     await rm(manifestPath, { force: true })

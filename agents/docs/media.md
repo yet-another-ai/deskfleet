@@ -256,14 +256,15 @@ startup (or from Settings), the updated app streams a newer bundled
 local named pipe (`\\.\pipe\deskfleet-maintenance-service`) directly into the
 protected staging directory without passing any caller filesystem paths to
 `LocalSystem`. `DeskFleetMaintenance` verifies the SHA-256 digest, checks the
-Ed25519 signature against its compile-time trusted public keys
+format 2 manifest's ML-DSA-65 signature against its compile-time trusted public keys
 (`DESKFLEET_WINDOWS_SERVICE_PUBLIC_KEYS`), enforces a monotonic SemVer floor
 against `desktop-service.installed.json` and its own version to prevent
 downgrades, atomically swaps and restarts `DeskFleetDesktop` with recovery
-rollback, and exits. Unsigned development builds and legacy installations that
-predate `DeskFleetMaintenance` never elevate automatically on startup; instead,
-Settings offers an online **Update** action that runs while DeskFleet remains
-connected so remote users can approve UAC directly.
+rollback, and exits. For unsigned builds and installations with a missing or
+older maintenance service, Settings offers an online **Update** action. The
+user approves UAC to install both current services while DeskFleet remains
+connected. This also provisions the trusted ML-DSA-65 keys on hosts upgrading
+from the original maintenance service.
 
 When installed, display discovery, codec probing, capture/encoding, and input use
 the service. A missing service preserves the user-process backend. A stopped or

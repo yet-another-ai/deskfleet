@@ -699,8 +699,9 @@ approval. The application remains a per-user install; merely opening Settings
 does not request elevation. NSIS updates do not prompt for UAC or block
 restarting the updated app. After restart, the app automatically applies signed
 updates to an already-installed `DeskFleetDesktop` service through
-`DeskFleetMaintenance` without UAC; unsigned builds and legacy installations
-without `DeskFleetMaintenance` expose an online **Update** button in Settings.
+`DeskFleetMaintenance` without UAC. Existing installations with an older
+maintenance service use **Update** in Settings once to install the ML-DSA-65
+verifier with administrator approval. Unsigned builds also use this action.
 An ordinary uninstall removes both services, while the uninstall phase of an
 application update preserves them. Service updates stage a protected recovery
 copy before stopping the previous process and restore it if the replacement
@@ -749,7 +750,7 @@ Configure these secrets in the same environment:
 | `APPLE_API_KEY_P8` | Base64-encoded App Store Connect API `.p8` private key. |
 | `APPLE_API_KEY_ID` | App Store Connect API key ID. |
 | `APPLE_API_ISSUER` | App Store Connect API issuer ID. |
-| `WINDOWS_SERVICE_SIGNING_KEY` | Optional base64-encoded PKCS#8 Ed25519 private key used to sign `deskfleet-desktop-service.manifest.json` during Windows packaging (paired with the `DESKFLEET_WINDOWS_SERVICE_PUBLIC_KEYS` variable). |
+| `WINDOWS_SERVICE_SIGNING_KEY` | Optional base64-encoded PKCS#8 ML-DSA-65 private key for signing `deskfleet-desktop-service.manifest.json`. Configure it together with `DESKFLEET_WINDOWS_SERVICE_PUBLIC_KEYS` using the [release key setup](../../agents/docs/ci.md#windows-service-signing-key). |
 
 The release workflow decodes the API key into a temporary runner file and passes
 it as `APPLE_API_KEY`, alongside `APPLE_API_KEY_ID` and `APPLE_API_ISSUER`.

@@ -177,6 +177,10 @@ jobs:
       - name: Run tests
         run: mise run ${{ matrix.test-task }}
 
+      - name: Verify Windows service ML-DSA-65 signing interoperability
+        if: runner.os == 'Windows'
+        run: mise exec -- cargo test --locked -p deskfleet-windows-desktop --test ml_dsa_interop -- --ignored
+
       - name: Verify DeepSeek Harness on Electron
         run: mise run desktop:smoke-dsh
 

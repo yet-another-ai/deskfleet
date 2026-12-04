@@ -4,7 +4,7 @@
 //! starts it through SCM. Instead of opening any caller-supplied filesystem path
 //! as `LocalSystem`, the caller streams the binary bytes over an authenticated
 //! local named pipe directly into the protected staging file, where the service
-//! verifies SHA-256, Ed25519 signature, and anti-downgrade version rules before
+//! verifies SHA-256, ML-DSA-65 signature, and anti-downgrade version rules before
 //! atomically replacing `deskfleet-desktop-service.exe`.
 
 use std::fs::{self, File};
@@ -554,9 +554,11 @@ fn write_json(pipe: &mut Pipe, value: &impl serde::Serialize) -> io::Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::manifest::test_support::signed_manifest;
     use crate::platform::identity::{current_token, token_identity};
     use crate::platform::raw;
-    use ed25519_dalek::{Signer as _, SigningKey};
+    use aws_lc_rs::encoding::AsDer as _;
+    use aws_lc_rs::signature::{KeyPair as _, ML_DSA_65_SIGNING, PqdsaKeyPair};
     use std::path::PathBuf;
     use windows::Win32::Security::TOKEN_QUERY;
     use windows::Win32::System::Threading::GetCurrentProcessId;
@@ -610,22 +612,8 @@ mod tests {
         server.accept(&AtomicBool::new(false)).unwrap();
 
         let payload: Vec<u8> = (0..180_000).map(|i| (i % 251) as u8).collect();
-        let key = SigningKey::from_bytes(&[9u8; 32]);
-        let digest = encode_hex(&Sha256::digest(&payload));
-        let size = payload.len() as u64;
-        let msg = crate::manifest::canonical_signing_message("0.20.0", &digest, size);
-        let signature = base64::Engine::encode(
-            &base64::engine::general_purpose::STANDARD,
-            key.sign(msg.as_bytes()).to_bytes(),
-        );
-        let manifest = ServiceManifest {
-            format_version: crate::manifest::MANIFEST_FORMAT_VERSION,
-            version: "0.20.0".to_owned(),
-            sha256: digest,
-            size,
-            key_id: "v1".to_owned(),
-            signature,
-        };
+        let key = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        let (manifest, _, _) = signed_manifest(&key, "v1", "0.20.0", &payload);
 
         let request = MaintenanceRequest {
             manifest: manifest.clone(),
@@ -664,7 +652,8 @@ mod tests {
         sender.join().unwrap();
 
         let actual_digest = encode_hex(&hasher.finalize());
-        let trusted = [("v1", key.verifying_key().to_bytes())];
+        let public = key.public_key().as_der().unwrap();
+        let trusted = [("v1", public.as_ref())];
         verify_manifest(
             &received_request.manifest,
             &actual_digest,
