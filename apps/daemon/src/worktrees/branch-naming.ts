@@ -1,7 +1,7 @@
 import type { ContentBlock } from "@agentclientprotocol/sdk/unstable"
 import { adhdToggleOnly } from "@deskfleet/protocol/adhd-command"
 import type { AgentSnapshot } from "@deskfleet/protocol/agent"
-import { executeGit } from "../git/execution.ts"
+import { executeGit, inspectGitPolicy } from "../git/execution.ts"
 import type { WorktreePreferences } from "@deskfleet/protocol/worktree-preferences"
 
 const providerMarker = "deskfleet/composerProvider"
@@ -42,8 +42,10 @@ export async function prepareWorktreeBranchPrompt(
   }
   const roots = new Set<string>()
   for (const directory of directories) {
-    const result = await executeGit(["-C", directory.path, "rev-parse", "--show-toplevel"])
-    roots.add(result.stdout.trimEnd())
+    const preflight = await inspectGitPolicy(directory.path)
+    if (!preflight.workdir) throw new Error(`${directory.path}: not a git working tree`)
+    // Match `git rev-parse --show-toplevel` slash formatting on Windows.
+    roots.add(preflight.workdir.replaceAll("\\", "/"))
   }
   const unnamed: string[] = []
   for (const [index, root] of [...roots].entries()) {

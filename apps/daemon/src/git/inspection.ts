@@ -1,10 +1,10 @@
-import { executeGit } from "./execution.ts"
 import { createHash } from "node:crypto"
 import { lstat, open, readlink, realpath, stat } from "node:fs/promises"
-import { homedir } from "node:os"
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path"
 import type { GitBranchesSnapshot, GitChangesMode, GitDiffRequest, GitFileChange, GitFileDiff, GitFileStatus, GitRepositoryStatus, GitStatusSnapshot } from "@deskfleet/protocol/git"
-import { GitWatch } from "./watch.ts"
+import { isProtectedRoot, parsePorcelainV2Status, resolveBaseRevision, resolveCheckoutRoot, tryGitText } from "./client.ts"
+import { executeGit } from "./execution.ts"
+import { GitWatch, type GitWatchHooks } from "./watch.ts"
 
 const STATUS_BYTES = 2 * 1024 * 1024
 const PATCH_BYTES = 1024 * 1024
@@ -13,15 +13,6 @@ const MAX_FILES = 10_000
 const MAX_UNTRACKED_COUNTS = 512
 const message = (error: unknown) => error instanceof Error ? error.message : String(error)
 type CommandError = Error & { code?: string | number; stdout?: string; stderr?: string; gitCommandOutput?: boolean }
-
-// Accidental git init in $HOME or / turns both machine-scoped Sessions and any
-// non-Git child directory into a full-disk status scan and FSEvents storm.
-// Refuse those toplevel roots while keeping real child repositories inside $HOME usable.
-async function isProtectedRoot(root: string): Promise<boolean> {
-  if (dirname(root) === root) return true
-  const home = await realpath(homedir()).catch(() => resolve(homedir()))
-  return root === home
-}
 
 async function git(root: string, args: string[], limit = STATUS_BYTES, allowTruncation = false): Promise<{ text: string; truncated: boolean }> {
   try {
@@ -40,31 +31,8 @@ async function git(root: string, args: string[], limit = STATUS_BYTES, allowTrun
 
 const repositoryId = (root: string) => createHash("sha256").update(root).digest("hex")
 const within = (root: string, path: string) => { const rel = relative(root, path); return rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel) }
-const conflicts = new Set(["DD", "AU", "UD", "UA", "DU", "AA", "UU"])
 const statuses: Record<string, GitFileStatus> = { M: "modified", A: "added", D: "deleted", R: "renamed", C: "copied", T: "typeChanged", U: "conflicted" }
-const isValidBranchName = (branch: string) => Boolean(branch) && !branch.startsWith("-") && branch !== "HEAD" && !branch.endsWith("/HEAD")
-  && !branch.includes("..") && !branch.includes("@{") && !/[\0-\x20\x7f~^:?*[\\]/u.test(branch)
-const optionalGit = (root: string, args: string[]) => git(root, args).then(v => v.text.replace(/\r?\n$/u, ""), () => undefined)
-
-async function resolveBase(root: string, head: string | null, baseBranch?: string): Promise<{ branch: string; revision: string } | null> {
-  if (!head) return null
-  const candidates: [string, string][] = baseBranch && isValidBranchName(baseBranch)
-    ? [[baseBranch, `refs/heads/${baseBranch}`], [baseBranch, `refs/remotes/${baseBranch}`]] : []
-  const remotes = (await optionalGit(root, ["remote"]))?.split(/\r?\n/u).filter(Boolean) ?? []
-  const remote = remotes.includes("origin") ? "origin" : remotes.length === 1 ? remotes[0] : undefined
-  if (remote && !remote.startsWith("-")) {
-    const symbolic = await optionalGit(root, ["symbolic-ref", "--quiet", `refs/remotes/${remote}/HEAD`])
-    if (symbolic?.startsWith("refs/remotes/")) candidates.push([symbolic.slice("refs/remotes/".length), symbolic])
-    candidates.push([`${remote}/main`, `refs/remotes/${remote}/main`], [`${remote}/master`, `refs/remotes/${remote}/master`])
-  }
-  candidates.push(["main", "refs/heads/main"], ["master", "refs/heads/master"])
-  for (const [branch, ref] of candidates) {
-    const target = await optionalGit(root, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`])
-    const revision = target && await optionalGit(root, ["merge-base", target, head])
-    if (revision) return { branch, revision }
-  }
-  return null
-}
+const diffOptions = ["--no-ext-diff", "--no-textconv", "--no-color", "--find-renames", "--ignore-submodules=none"]
 
 function parseNameStatus(text: string, truncated = false): GitFileChange[] {
   const fields = text.split("\0")
@@ -79,34 +47,6 @@ function parseNameStatus(text: string, truncated = false): GitFileChange[] {
     result.push({ path, ...(previousPath ? { previousPath } : {}), kind: "branch", status: statuses[code] ?? "modified", additions: null, deletions: null })
   }
   return result
-}
-
-function parseStatus(text: string, truncated = false): GitFileChange[] {
-  const fields = text.split("\0")
-  if (truncated) fields.pop()
-  const changes: GitFileChange[] = []
-  for (let index = 0; index < fields.length; index++) {
-    const field = fields[index]!
-    if (!field) continue
-    const xy = field.slice(0, 2)
-    const path = field.slice(3)
-    const previousPath = /[RC]/u.test(xy) ? fields[++index] : undefined
-    if (/[RC]/u.test(xy) && previousPath === undefined) break
-    const base = { path, additions: null, deletions: null }
-    if (xy === "??") { changes.push({ ...base, kind: "untracked", status: "untracked" }); continue }
-    if (conflicts.has(xy)) { changes.push({ ...base, kind: "unstaged", status: "conflicted" }); continue }
-    for (const [position, kind] of [[0, "staged"], [1, "unstaged"]] as const) {
-      const code = xy[position]!
-      if (code === " " || code === "!") continue
-      changes.push({ ...base, kind, status: statuses[code] ?? "modified", ...(/[RC]/u.test(code) && previousPath ? { previousPath } : {}) })
-    }
-  }
-  return changes
-}
-
-async function changes(root: string, path?: string): Promise<{ files: GitFileChange[]; truncated: boolean }> {
-  const output = await git(root, ["status", "--porcelain=v1", "-z", "--find-renames", "--untracked-files=all", "--ignore-submodules=none", ...(path ? ["--", path] : [])], STATUS_BYTES, true)
-  return { files: parseStatus(output.text, output.truncated), truncated: output.truncated }
 }
 
 function parseCounts(text: string, truncated = false): Map<string, { additions: number | null; deletions: number | null }> {
@@ -128,7 +68,15 @@ function parseCounts(text: string, truncated = false): Map<string, { additions: 
   return counts
 }
 
-const diffOptions = ["--no-ext-diff", "--no-textconv", "--no-color", "--find-renames", "--ignore-submodules=none"]
+async function readStatus(root: string, path?: string) {
+  const output = await git(
+    root,
+    ["status", "--porcelain=v2", "--branch", "-z", "--find-renames", "--untracked-files=all", "--ignore-submodules=none", ...(path ? ["--", path] : [])],
+    STATUS_BYTES,
+    true,
+  )
+  return { ...parsePorcelainV2Status(output.text, output.truncated), truncated: output.truncated }
+}
 
 async function branchChanges(root: string, baseRevision: string, path?: string): Promise<{ files: GitFileChange[]; truncated: boolean }> {
   const output = await git(root, ["diff", ...diffOptions, "--name-status", "-z", baseRevision, "--", ...(path ? [path] : [])], STATUS_BYTES, true)
@@ -160,18 +108,14 @@ const lineCount = (data: Buffer) => {
 async function inspect(root: string, mode: GitChangesMode = "uncommitted", baseBranch?: string): Promise<GitRepositoryStatus> {
   const result: GitRepositoryStatus = { id: repositoryId(root), root, branch: null, head: null, changes: [] }
   try {
-    const [files, branch, head] = await Promise.all([
-      changes(root),
-      optionalGit(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]).then(v => v ?? null),
-      optionalGit(root, ["rev-parse", "--verify", "HEAD"]).then(v => v?.trim() ?? null),
-    ])
-    result.branch = branch
-    result.head = head
-    const base = mode === "base" ? await resolveBase(root, head, baseBranch) : undefined
+    const status = await readStatus(root)
+    result.branch = status.branch
+    result.head = status.head
+    const base = mode === "base" ? await resolveBaseRevision(root, status.head, baseBranch) : undefined
     if (mode === "base") result.baseBranch = base?.branch ?? null
 
     let list: GitFileChange[]
-    let truncated = files.truncated
+    let truncated = status.truncated
     let countsTruncated = false
     let counts: Record<string, Map<string, { additions: number | null; deletions: number | null }>>
     if (base) {
@@ -179,7 +123,7 @@ async function inspect(root: string, mode: GitChangesMode = "uncommitted", baseB
         branchChanges(root, base.revision),
         git(root, ["diff", ...diffOptions, "--numstat", "-z", base.revision, "--"], STATUS_BYTES, true),
       ])
-      list = [...diffFiles.files, ...files.files.filter(file => file.kind === "untracked")]
+      list = [...diffFiles.files, ...status.files.filter(file => file.kind === "untracked")]
       truncated ||= diffFiles.truncated
       countsTruncated = numstat.truncated
       counts = { branch: parseCounts(numstat.text, numstat.truncated) }
@@ -188,7 +132,7 @@ async function inspect(root: string, mode: GitChangesMode = "uncommitted", baseB
         git(root, ["diff", ...diffOptions, "--cached", "--numstat", "-z", "--"], STATUS_BYTES, true),
         git(root, ["diff", ...diffOptions, "--numstat", "-z", "--"], STATUS_BYTES, true),
       ])
-      list = files.files
+      list = status.files
       countsTruncated = staged.truncated || unstaged.truncated
       counts = { staged: parseCounts(staged.text, staged.truncated), unstaged: parseCounts(unstaged.text, unstaged.truncated) }
     }
@@ -220,8 +164,11 @@ async function resolveDirectories(paths: string[]): Promise<{ directories: GitSt
   for (const path of paths) {
     try {
       if (!(await stat(path)).isDirectory()) throw new Error("Session path is not a directory")
-      const output = (await git(path, ["rev-parse", "--show-toplevel"])).text.replace(/\n$/u, "")
-      const root = await realpath(output)
+      const root = await resolveCheckoutRoot(path)
+      if (!root) {
+        directories.push({ path, repositoryId: null })
+        continue
+      }
       if (await isProtectedRoot(root)) {
         directories.push({ path, repositoryId: null, error: "Refusing to inspect the home or root directory as a Git repository" })
         continue
@@ -230,9 +177,7 @@ async function resolveDirectories(paths: string[]): Promise<{ directories: GitSt
       roots.set(id, root)
       directories.push({ path, repositoryId: id })
     } catch (error) {
-      const detail = message(error)
-      const notGit = /not a git repository|must be run in a work tree/u.test(detail)
-      directories.push({ path, repositoryId: null, ...(!notGit ? { error: detail } : {}) })
+      directories.push({ path, repositoryId: null, error: message(error) })
     }
   }
   return { directories, roots }
@@ -267,10 +212,12 @@ interface WatchedCheckout {
 export class GitInspection {
   readonly #watched = new Map<string, WatchedCheckout>()
   readonly #maxWatchedDirectories: number | undefined
+  readonly #watchHooks: GitWatchHooks | undefined
   #closed = false
 
-  constructor(maxWatchedDirectories?: number) {
+  constructor(maxWatchedDirectories?: number, watchHooks?: GitWatchHooks) {
     this.#maxWatchedDirectories = maxWatchedDirectories
+    this.#watchHooks = watchHooks
   }
 
   async watch(paths: string[], listener: (error?: string) => void): Promise<() => void> {
@@ -309,7 +256,7 @@ export class GitInspection {
             entry!.version++
             entry!.cached.clear()
             for (const changed of entry!.listeners) changed(error)
-          }, this.#maxWatchedDirectories)
+          }, this.#maxWatchedDirectories, this.#watchHooks)
           entry = { watcher, ready: Promise.resolve(), listeners: new Set([subscriber]), version: 0, cached: new Map(), pending: new Map() }
           this.#watched.set(root, entry)
           entry.ready = watcher.start()
@@ -368,11 +315,10 @@ export class GitInspection {
   async branches(workspaceId: string, path: string): Promise<GitBranchesSnapshot> {
     try {
       if (!(await stat(path)).isDirectory()) return { workspaceId, currentBranch: null, branches: [] }
-      const output = (await git(path, ["rev-parse", "--show-toplevel"])).text.replace(/\n$/u, "")
-      const root = await realpath(output)
-      if (await isProtectedRoot(root)) return { workspaceId, currentBranch: null, branches: [] }
+      const root = await resolveCheckoutRoot(path)
+      if (!root || await isProtectedRoot(root)) return { workspaceId, currentBranch: null, branches: [] }
       const [symbolic, refs] = await Promise.all([
-        git(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]).then(value => value.text.replace(/\n$/u, "")).catch(() => null),
+        tryGitText(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]).then(value => value ?? null),
         git(root, ["for-each-ref", "--format=%(refname)%00%(symref)", "refs/heads", "refs/remotes"]),
       ])
       const localBranches: string[] = []
@@ -409,14 +355,14 @@ export class GitInspection {
     let baseRevision: string | undefined
     if (request.kind === "branch") {
       if (request.mode !== "base") throw new Error("Invalid Git diff kind")
-      const base = await resolveBase(root, await optionalGit(root, ["rev-parse", "--verify", "HEAD"]) ?? null, baseBranch)
+      const base = await resolveBaseRevision(root, await tryGitText(root, ["rev-parse", "--verify", "HEAD"]) ?? null, baseBranch)
       if (!base) throw new Error("Base branch is unavailable; refresh the changes list")
       baseRevision = base.revision
     }
-    const list = baseRevision ? await branchChanges(root, baseRevision) : await changes(root)
+    const list = baseRevision ? await branchChanges(root, baseRevision) : await readStatus(root)
     let change = list.files.find(file => file.path === request.path && file.kind === request.kind)
     if (!change && list.truncated) {
-      const filtered = baseRevision ? await branchChanges(root, baseRevision, request.path) : await changes(root, request.path)
+      const filtered = baseRevision ? await branchChanges(root, baseRevision, request.path) : await readStatus(root, request.path)
       change = filtered.files.find(file => file.path === request.path && file.kind === request.kind)
     }
     if (!change) throw new Error("This file change is no longer present; refresh the changes list")

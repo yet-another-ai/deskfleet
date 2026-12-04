@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import childProcess, { execFile } from "node:child_process"
+import { execFile } from "node:child_process"
 import fs, { type FSWatcher } from "node:fs"
 import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
@@ -8,7 +8,10 @@ import { join } from "node:path"
 import test, { type TestContext } from "node:test"
 import { setTimeout as delay } from "node:timers/promises"
 import { promisify } from "node:util"
+import { gitWatchState } from "@deskfleet/native"
+import { checkIgnoredPaths } from "./client.ts"
 import { GitInspection } from "./inspection.ts"
+import type { GitWatchHooks } from "./watch.ts"
 
 const execute = promisify(execFile)
 const git = async (root: string, ...args: string[]) => (await execute("git", ["-C", root, ...args], { encoding: "utf8" })).stdout.trimEnd()
@@ -47,9 +50,9 @@ async function repository(root: string): Promise<void> {
   await git(root, "commit", "--no-gpg-sign", "-m", "initial")
 }
 
-async function fixture(context: TestContext, initialize = true) {
+async function fixture(context: TestContext, initialize = true, hooks?: GitWatchHooks) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "deskfleet-git-watch-")))
-  const inspection = new GitInspection()
+  const inspection = new GitInspection(undefined, hooks)
   const releases: Array<() => void> = []
   context.after(async () => {
     for (const release of releases.splice(0)) release()
@@ -134,15 +137,13 @@ test("watched checkouts share cached and concurrent reads until invalidated, for
 test("ignored events preserve the cached snapshot and ignored trees have no subscriptions", async context => {
   const callbacks = controlledWatches(context)
   let classified = 0
-  const originalExecFile = childProcess.execFile
-  const execMock = context.mock.method(childProcess, "execFile", (...args: Parameters<typeof childProcess.execFile>) => {
-    const child = originalExecFile(...args)
-    if (args[1]?.includes("check-ignore")) child.once("close", () => { classified++ })
-    return child
+  const f = await fixture(context, true, {
+    ignoredPaths: async (root, paths) => {
+      const result = await checkIgnoredPaths(root, paths)
+      classified++
+      return result
+    },
   })
-  syncBuiltinESMExports()
-  context.after(() => { execMock.mock.restore(); syncBuiltinESMExports() })
-  const f = await fixture(context)
   f.stop()
   await mkdir(join(f.root, "generated", "deep"), { recursive: true })
   await mkdir(join(f.root, "mixed"))
@@ -244,37 +245,35 @@ test("linked worktrees observe their separate index and HEAD plus common refs", 
 })
 
 test("a plain directory watches only its root until it becomes a repository", async context => {
-  const watched = new Set<string>()
-  const original = fs.watch
-  const mock = context.mock.method(fs, "watch", (...args: Parameters<typeof fs.watch>) => {
-    watched.add(String(args[0]))
-    return original(...args)
-  })
-  syncBuiltinESMExports()
-  context.after(() => { mock.mock.restore(); syncBuiltinESMExports() })
+  const callbacks = controlledWatches(context)
   const f = await fixture(context, false)
   f.stop()
   const nested = join(f.root, "nested", "deeper")
   await mkdir(nested, { recursive: true })
-  watched.clear()
+  callbacks.clear()
   let events = 0
   const errors: string[] = []
   await f.watch([f.root], error => { events++; if (error) errors.push(error) })
-  assert.deepEqual([...watched], [f.root])
+  assert.deepEqual([...callbacks.keys()], [f.root])
   assert.equal((await f.inspection.status("1", [f.root])).repositories.length, 0)
   await mkdir(join(f.root, "another"))
+  callbacks.get(f.root)!("rename", "another")
   await writeFile(join(f.root, "unrelated.txt"), "plain file\n")
-  await delay(150)
+  callbacks.get(f.root)!("change", "unrelated.txt")
   assert.equal(events, 0)
-  assert.deepEqual([...watched], [f.root])
+  assert.deepEqual([...callbacks.keys()], [f.root])
   // Simulate git init creating .git/ before writing HEAD past the scan debounce.
-  await mkdir(join(f.root, ".git"))
-  await delay(100)
+  const gitDir = join(f.root, ".git")
+  await mkdir(gitDir)
+  callbacks.get(f.root)!("rename", ".git")
+  await eventually(() => callbacks.has(gitDir), "incomplete .git directory was not watched")
   await repository(f.root)
-  await eventually(() => events > 0 && watched.has(nested), "initialized repository did not watch its existing subdirectories")
+  callbacks.get(gitDir)!("change", "HEAD")
+  await eventually(() => events > 0 && callbacks.has(nested), "initialized repository did not watch its existing subdirectories")
   assert.equal((await f.inspection.status("1", [f.root])).repositories.length, 1)
   const before = events
   await writeFile(join(f.root, "source.txt"), "initialized\n")
+  callbacks.get(f.root)!("change", "source.txt")
   await eventually(() => events > before, "initialized repository did not observe tracked file edit")
   assert.equal((await f.inspection.status("1", [f.root])).repositories[0]!.changes.length, 1)
   assert.deepEqual(errors, [])
@@ -302,25 +301,15 @@ test("replacing a watched directory rebinds its watch and refreshes cached edits
 })
 
 test("transient .git/config permission errors are retried without a sticky failure", async context => {
-  let revParse = 0
-  const original = childProcess.execFile
-  const lock = "warning: unable to access '.git/config': Permission denied\nfatal: unknown error occurred while reading the configuration files"
-  const mock = context.mock.method(childProcess, "execFile", (...args: Parameters<typeof childProcess.execFile>) => {
-    const argv = args[1]
-    const callback = args.find(argument => typeof argument === "function") as ((error: Error | null, stdout: string, stderr: string) => void) | undefined
-    // Inject into watcher discovery, after GitInspection's initial resolution.
-    // Both paths now use the same Git execution boundary.
-    if (Array.isArray(argv) && argv.includes("rev-parse") && argv.includes("--git-common-dir") && revParse++ === 0 && callback) {
-      const error = Object.assign(new Error("Command failed: git"), { code: 128 })
-      queueMicrotask(() => callback(error, "", `${lock}\n`))
-      return { stdin: { on() { return this }, end() { return this } }, stdout: { on() { return this } }, stderr: { on() { return this } }, on() { return this }, once() { return this } } as unknown as ReturnType<typeof childProcess.execFile>
-    }
-    return original(...args)
+  let watchCalls = 0
+  const lock = "unable to access '.git/config': Permission denied"
+  const f = await fixture(context, true, {
+    watchState: async root => {
+      if (watchCalls++ === 0) throw new Error(lock)
+      return gitWatchState(root)
+    },
   })
-  syncBuiltinESMExports()
-  context.after(() => { mock.mock.restore(); syncBuiltinESMExports() })
-  const f = await fixture(context)
-  assert.ok(revParse > 1, "rev-parse should retry after the injected lock")
+  assert.ok(watchCalls > 1, "watchState should retry after the injected lock")
   assert.deepEqual(f.errors, [])
   assert.equal((await f.inspection.status("1", [f.root])).repositories.length, 1)
   await f.changed(() => writeFile(join(f.root, "source.txt"), "after transient lock\n"))
@@ -328,35 +317,30 @@ test("transient .git/config permission errors are retried without a sticky failu
 
 test("a classify config-lock retry still rebinds a replaced directory watch", async context => {
   const callbacks = controlledWatches(context)
-  const f = await fixture(context)
+  const lock = "unable to access '.git/config': Permission denied"
+  let failNextIgnore = false
+  let ignoreCalls = 0
+  const f = await fixture(context, true, {
+    ignoredPaths: async (root, paths) => {
+      if (failNextIgnore) {
+        ignoreCalls++
+        if (ignoreCalls === 1) throw new Error(lock)
+      }
+      return checkIgnoredPaths(root, paths)
+    },
+  })
   const nested = join(f.root, "nested")
   await mkdir(nested)
   callbacks.get(f.root)!("rename", "nested")
   await eventually(() => callbacks.has(nested), "new directory was not watched")
   const originalWatch = callbacks.get(nested)!
-  // Fail the first check-ignore that classifies the replacement rename so the
-  // retry path must call topology itself instead of relying on a later scan.
-  let checkIgnoreLocks = 0
-  const original = childProcess.execFile
-  const lock = "warning: unable to access '.git/config': Permission denied\nfatal: unknown error occurred while reading the configuration files"
-  const mock = context.mock.method(childProcess, "execFile", (...args: Parameters<typeof childProcess.execFile>) => {
-    const argv = args[1]
-    const callback = args.find(argument => typeof argument === "function") as ((error: Error | null, stdout: string, stderr: string) => void) | undefined
-    if (Array.isArray(argv) && argv.includes("check-ignore") && checkIgnoreLocks++ === 0 && callback) {
-      const error = Object.assign(new Error("Command failed: git"), { code: 128 })
-      queueMicrotask(() => callback(error, "", `${lock}\n`))
-      return { stdin: { on() { return this }, end() { return this } }, stdout: { on() { return this } }, stderr: { on() { return this } }, on() { return this }, once() { return this } } as unknown as ReturnType<typeof childProcess.execFile>
-    }
-    return original(...args)
-  })
-  syncBuiltinESMExports()
-  context.after(() => { mock.mock.restore(); syncBuiltinESMExports() })
+  failNextIgnore = true
   await rename(nested, join(f.root, "old"))
   await mkdir(nested)
   await writeFile(join(nested, "new.txt"), "replacement\n")
   callbacks.get(f.root)!("rename", "nested")
   await eventually(() => callbacks.get(nested) !== originalWatch, "config-lock retry did not rebind the replaced directory watch")
-  assert.ok(checkIgnoreLocks > 1, "check-ignore should retry after the injected lock")
+  assert.ok(ignoreCalls > 1, "ignoredPaths should retry after the injected lock")
   assert.deepEqual(f.errors, [])
 })
 
@@ -366,36 +350,33 @@ test("a successful classify config-lock retry restores the full rebuild retry bu
   // `#configLockStreak` itself; otherwise a leftover streak of 1 makes the
   // CONFIG_LOCK_RETRIES-th rebuild lock raise `#failure`.
   const callbacks = controlledWatches(context)
-  const f = await fixture(context)
-  const lock = "warning: unable to access '.git/config': Permission denied\nfatal: unknown error occurred while reading the configuration files"
+  const lock = "unable to access '.git/config': Permission denied"
   const rebuildLocks = 40
-  let checkIgnoreLocks = 0
-  let revParseLocks = 0
-  const original = childProcess.execFile
-  const mock = context.mock.method(childProcess, "execFile", (...args: Parameters<typeof childProcess.execFile>) => {
-    const argv = args[1]
-    const callback = args.find(argument => typeof argument === "function") as ((error: Error | null, stdout: string, stderr: string) => void) | undefined
-    const fail = () => {
-      const error = Object.assign(new Error("Command failed: git"), { code: 128 })
-      queueMicrotask(() => callback!(error, "", `${lock}\n`))
-      return { stdin: { on() { return this }, end() { return this } }, stdout: { on() { return this } }, stderr: { on() { return this } }, on() { return this }, once() { return this } } as unknown as ReturnType<typeof childProcess.execFile>
-    }
-    if (Array.isArray(argv) && argv.includes("check-ignore") && checkIgnoreLocks++ === 0 && callback) return fail()
-    // Inject rebuild locks, not the execution boundary's preflight discovery.
-    if (Array.isArray(argv) && argv.includes("rev-parse") && argv.includes("--git-common-dir") && revParseLocks++ < rebuildLocks && callback) return fail()
-    return original(...args)
+  let injectClassifyLock = false
+  let classifyCalls = 0
+  let injectRebuildLocks = false
+  let rebuildCalls = 0
+  const f = await fixture(context, true, {
+    watchState: async root => {
+      if (injectRebuildLocks && rebuildCalls++ < rebuildLocks) throw new Error(lock)
+      return gitWatchState(root)
+    },
+    ignoredPaths: async (root, paths) => {
+      if (injectClassifyLock && classifyCalls++ === 0) throw new Error(lock)
+      return checkIgnoredPaths(root, paths)
+    },
   })
-  syncBuiltinESMExports()
-  context.after(() => { mock.mock.restore(); syncBuiltinESMExports() })
+  injectClassifyLock = true
   await writeFile(join(f.root, "scratch.txt"), "untracked\n")
   callbacks.get(f.root)!("rename", "scratch.txt")
-  await eventually(() => checkIgnoreLocks > 1, "classify did not retry after the injected lock")
+  await eventually(() => classifyCalls > 1, "classify did not retry after the injected lock")
+  injectRebuildLocks = true
   await writeFile(join(f.root, ".gitignore"), "scratch.txt\n")
   callbacks.get(f.root)!("change", ".gitignore")
   // Backoff for 40 rebuild locks is capped at 500ms each (~20s); allow headroom.
   const deadline = Date.now() + 30_000
-  while (revParseLocks <= rebuildLocks && Date.now() < deadline) await delay(50)
-  assert.ok(revParseLocks > rebuildLocks, "rebuild did not consume the full config-lock retry budget")
+  while (rebuildCalls <= rebuildLocks && Date.now() < deadline) await delay(50)
+  assert.ok(rebuildCalls > rebuildLocks, "rebuild did not consume the full config-lock retry budget")
   assert.deepEqual(f.errors, [])
 })
 

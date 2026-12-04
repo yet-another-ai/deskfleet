@@ -1643,7 +1643,13 @@ shell. The UI supports local machine-scoped terminals. See
 [terminal integration](terminals.md) for dial/hangup, durable history, and flow
 control.
 
-Git inspection uses the Git CLI's machine-readable output on the owning daemon.
+Git inspection uses system Git's machine-readable output (`status --porcelain=v2 --branch -z`,
+`diff`, `for-each-ref`) on the owning daemon while offloading repository discovery,
+untrusted-repository config policy preflight, index reads, and `.gitignore`
+matching to pure-Rust `gix-*` sub-crates inside `@deskfleet/native`. Keeping
+status, diffs, refs, network access, and worktree mutations on system Git avoids
+maintaining a second diff engine and preserves full `reftable`, SHA-256, and
+combined conflict diff support under the [Git automation policy](agent-sessions.md#git-automation-policy).
 Session-scoped queries resolve the captured directories to their checkouts and
 retrieve branch, HEAD, staged/unstaged/untracked status, and file diffs. Several
 bindings in one checkout share its result; non-Git directories remain usable and

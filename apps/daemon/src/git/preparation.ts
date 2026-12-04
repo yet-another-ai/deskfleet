@@ -1,4 +1,5 @@
-import { executeGit, GitPolicyError } from "./execution.ts"
+import { resolveCheckoutRoot, selectDefaultRemote } from "./client.ts"
+import { executeGit, GitPolicyError, inspectGitPolicy } from "./execution.ts"
 import { createHash } from "node:crypto"
 import { realpath, stat } from "node:fs/promises"
 import { relative, resolve, sep } from "node:path"
@@ -48,8 +49,8 @@ function changedPaths(status: string): string[] {
 }
 
 async function fetchDefault(root: string): Promise<Repository> {
-  const remotes = (await git(root, ["remote"])).split(/\r?\n/u).filter(Boolean)
-  const remote = remotes.includes("origin") ? "origin" : remotes.length === 1 ? remotes[0]! : undefined
+  const preflight = await inspectGitPolicy(root)
+  const remote = selectDefaultRemote(preflight.remotes.map(entry => entry.name))
   if (!remote || remote.startsWith("-")) throw new Error(`${root}: choose an origin remote or configure exactly one remote to prepare the default branch`)
   const advertised = await git(root, ["ls-remote", "--symref", "--", remote, "HEAD"])
   const branch = /^ref: refs\/heads\/(.+)\tHEAD$/mu.exec(advertised)?.[1]
@@ -131,10 +132,14 @@ async function prepare(workspaceId: string, directories: { path: string }[], con
   const roots = new Map<string, Repository>()
   const bindings: { path: string; root: string }[] = []
   for (const directory of directories) {
-    let root: string
-    try { root = await realpath(await git(directory.path, ["rev-parse", "--show-toplevel"])) }
+    let root: string | null
+    try { root = await resolveCheckoutRoot(directory.path) }
     catch (error) {
       if (context === "worktree" || error instanceof GitPolicyError) throw error
+      continue
+    }
+    if (!root) {
+      if (context === "worktree") throw new Error(`${directory.path}: not a git repository`)
       continue
     }
     if (!roots.has(root)) roots.set(root, await fetchDefault(root))

@@ -8,6 +8,15 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+git = [
+    "dep:dunce",
+    "dep:gix-config",
+    "dep:gix-discover",
+    "dep:gix-path",
+    "dep:gix-worktree",
+]
+
 [dependencies]
 deskfleet-capture.workspace = true
 deskfleet-encoder.workspace = true
@@ -15,6 +24,11 @@ deskfleet-input.workspace = true
 pyrowave.workspace = true
 async-trait.workspace = true
 bytes.workspace = true
+dunce = { workspace = true, optional = true }
+gix-config = { workspace = true, optional = true }
+gix-discover = { workspace = true, optional = true }
+gix-path = { workspace = true, optional = true }
+gix-worktree = { workspace = true, optional = true }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["net", "io-util"] }
 tracing.workspace = true

@@ -60,16 +60,22 @@ Workspace is selected and remembers the last choice on that device.
 ### Git automation policy
 
 Daemon Git preparation, inspection, watchers, file-reference discovery, branch
-discovery, and generated-checkout lifecycle share the daemon's `git/execution.ts`. Inherited
-`GIT_*` overrides are removed. Every invocation disables repository hooks and
-fsmonitor; diffs disable external commands and text conversion, and checkouts
-disable all discovered filter drivers. Only HTTPS, SSH, and local-file transports
-are allowed. Private remotes use trusted host system/global credentials and SSH
-configuration, never repository-selected credential or SSH helpers.
-Fetch does not recurse into submodules, whose remote targets have not been
-inspected. Policy preflight, submodule inspection, and the final command share
-the caller's timeout budget. Local `~` and `~user` remote paths use Git's own
-home expansion before inspecting their metadata.
+discovery, and generated-checkout lifecycle share the daemon's `git/execution.ts`
+and `git/client.ts`. Repository discovery, local/worktree config policy validation,
+index tracking/submodule reads, and `.gitignore` matching run in-process through
+pure-Rust `gix-*` sub-crates in `@deskfleet/native` without spawning preflight
+or `check-ignore` subprocesses. Status, diffs, refs, network operations, and
+worktree mutations remain on system Git so DeskFleet preserves single-engine
+parity across `reftable`, SHA-256, combined conflict diffs (`--cc`), and
+worktree writes. Inherited `GIT_*` overrides are removed. Every invocation
+disables repository hooks and fsmonitor; diffs disable external commands and
+text conversion, and checkouts disable all discovered filter drivers. Only HTTPS,
+SSH, and local-file transports are allowed. Private remotes use trusted host
+system/global credentials and SSH configuration, never repository-selected
+credential or SSH helpers. Fetch does not recurse into submodules, whose remote
+targets have not been inspected. Policy preflight and the final command share
+the caller's timeout budget. Local `~` and `~user` remote paths use Git's path
+interpolation rules before inspecting their metadata.
 
 Repository-local and enabled worktree config allow unrelated tool metadata and
 other unknown keys. The wrapper rejects known executable helpers, includes,

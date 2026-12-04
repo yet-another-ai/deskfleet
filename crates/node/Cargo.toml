@@ -15,7 +15,7 @@ doctest = false
 
 [dependencies]
 deskfleet-model.workspace = true
-deskfleet-native.workspace = true
+deskfleet-native = { workspace = true, features = ["git"] }
 deskfleet-store.workspace = true
 napi.workspace = true
 napi-derive.workspace = true

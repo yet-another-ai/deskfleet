@@ -187,6 +187,17 @@ test("Git blocks ext remote helpers and checks metadata at local fetch targets",
   await git(remote, "config", "core.alternateRefsCommand", "echo executed")
   await git(root, "remote", "set-url", "origin", remote)
   await assert.rejects(executeGit(["-C", root, "ls-remote", "--", "origin", "HEAD"]), /core.alternaterefscommand/)
+
+  // Host url.*.insteadOf rewrites to a local repository must also be inspected.
+  const globalConfig = join(directory, ".gitconfig")
+  await git(root, "config", "--file", globalConfig, `url.${remote.replaceAll("\\", "/")}/.insteadOf`, "https://rewrite.invalid/")
+  await git(root, "remote", "set-url", "origin", "https://rewrite.invalid/")
+  for (const key of ["HOME", "USERPROFILE", "XDG_CONFIG_HOME"]) {
+    const previous = process.env[key]
+    process.env[key] = directory
+    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous })
+  }
+  await assert.rejects(executeGit(["-C", root, "ls-remote", "--", "origin", "HEAD"]), /core.alternaterefscommand/)
 })
 
 test("Git neutralizes host-configured filters selected by untrusted attributes", async t => {
@@ -220,54 +231,74 @@ test("Git checks submodule policy even when the Workspace binding is a sibling s
   await assert.rejects(readFile(marker), { code: "ENOENT" })
 })
 
-test("Git preflight shares the caller's deadline and never starts the operation after expiry", async t => {
+test("Git preflight runs in-process and enforces the caller's deadline before spawning Git", async t => {
   const { root } = await fixture(t)
-  let elapsed = 0, startedOperation = false
+  let elapsed = 0, spawns = 0
   const timeouts: number[] = []
-  const clock = t.mock.method(performance, "now", () => elapsed)
+  const clock = t.mock.method(performance, "now", () => {
+    const current = elapsed
+    elapsed += 30
+    return current
+  })
   const processMock = t.mock.method(childProcess, "execFile", (...args: Parameters<typeof childProcess.execFile>) => {
-    const argv = args[1] as string[]
+    spawns++
     const options = args[2] as { timeout: number }
     const callback = args[3] as (error: Error | null, stdout: string, stderr: string) => void
     timeouts.push(options.timeout)
-    elapsed += 40
-    if (argv.includes("status")) startedOperation = true
-    const stdout = argv.includes("rev-parse") ? root + "\n" : ""
-    queueMicrotask(() => callback(null, stdout, ""))
+    queueMicrotask(() => callback(null, "", ""))
     return { stdin: { on() {}, end() {} } } as unknown as ReturnType<typeof childProcess.execFile>
   })
   syncBuiltinESMExports()
   t.after(() => { processMock.mock.restore(); clock.mock.restore(); syncBuiltinESMExports() })
-  await assert.rejects(executeGit(["-C", root, "status", "--porcelain"], { timeout: 100 }), { code: "ETIMEDOUT" })
-  assert.equal(timeouts[0], 100)
-  assert.ok(timeouts.slice(1).every((timeout, index) => timeout > 0 && timeout < timeouts[index]!))
-  assert.equal(startedOperation, false)
+  await executeGit(["-C", root, "status", "--porcelain"], { timeout: 100 })
+  assert.equal(spawns, 1, "preflight must not spawn extra git subprocesses")
+  assert.equal(timeouts[0], 40)
+
+  elapsed = 0
+  spawns = 0
+  await assert.rejects(executeGit(["-C", root, "status", "--porcelain"], { timeout: 50 }), { code: "ETIMEDOUT" })
+  assert.equal(spawns, 0, "expired deadline must prevent starting the git command")
+
+  // Already-expired budget must reject before starting native preflight and leave no unhandled rejection.
+  const missingRepo = join(root, "does-not-exist")
+  elapsed = 0
+  await assert.rejects(executeGit(["-C", missingRepo, "status", "--porcelain"], { timeout: 0 }), { code: "ETIMEDOUT" })
 })
 
-test("only requested command overflows are marked as its output", async t => {
+test("requested command overflows are marked as its output", async t => {
   const { root } = await fixture(t)
-  let overflowPreflight = true
   const processMock = t.mock.method(childProcess, "execFile", (...args: Parameters<typeof childProcess.execFile>) => {
-    const argv = args[1] as string[]
     const callback = args[3] as (error: Error | null, stdout: string, stderr: string) => void
-    const overflow = overflowPreflight ? argv.includes("ls-files") : argv.includes("status")
-    const error = overflow ? Object.assign(new Error("stdout maxBuffer exceeded"), { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" }) : null
-    const stdout = overflow ? "partial output" : argv.includes("rev-parse") ? root + "\n" : ""
-    queueMicrotask(() => callback(error, stdout, ""))
+    const error = Object.assign(new Error("stdout maxBuffer exceeded"), { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" })
+    queueMicrotask(() => callback(error, "partial output", ""))
     return { stdin: { on() {}, end() {} } } as unknown as ReturnType<typeof childProcess.execFile>
   })
   syncBuiltinESMExports()
   t.after(() => { processMock.mock.restore(); syncBuiltinESMExports() })
   await assert.rejects(executeGit(["-C", root, "status", "--porcelain"]), error => {
-    assert.equal((error as { gitCommandOutput?: boolean }).gitCommandOutput, undefined)
-    return true
-  })
-  overflowPreflight = false
-  await assert.rejects(executeGit(["-C", root, "status", "--porcelain"]), error => {
     assert.equal((error as { gitCommandOutput?: boolean }).gitCommandOutput, true)
     assert.equal((error as { stdout?: string }).stdout, "partial output")
     return true
   })
+})
+
+test("safe Git supports reftable and SHA-256 repositories without falling back", async t => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "deskfleet-git-formats-")))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  for (const [name, args] of [
+    ["reftable", ["init", "--ref-format=reftable", "--initial-branch=main"]],
+    ["sha256", ["init", "--object-format=sha256", "--initial-branch=main"]],
+  ] as const) {
+    const root = join(directory, name)
+    await mkdir(root)
+    await git(root, ...args)
+    await writeFile(join(root, "file.txt"), `${name}\n`)
+    await git(root, "add", ".")
+    await git(root, "-c", "user.name=Test", "-c", "user.email=test@fixture.invalid", "commit", "--no-gpg-sign", "-m", "initial")
+    assert.equal((await executeGit(["-C", root, "status", "--porcelain"])).stdout, "")
+    await git(root, "config", "core.fsmonitor", "echo blocked")
+    await assert.rejects(executeGit(["-C", root, "status", "--porcelain"]), /core\.fsmonitor/)
+  }
 })
 
 test("Git expands tilde local remotes before inspecting and fetching them", async t => {

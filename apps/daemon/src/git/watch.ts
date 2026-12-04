@@ -1,7 +1,8 @@
-import { executeGit } from "./execution.ts"
 import { watch, type FSWatcher } from "node:fs"
 import { lstat, readdir, realpath } from "node:fs/promises"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
+import { gitWatchState, type GitWatchState } from "@deskfleet/native"
+import { checkIgnoredPaths } from "./client.ts"
 
 const detail = (error: unknown) => error instanceof Error ? error.message : String(error)
 const missing = (error: unknown) => ["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")
@@ -18,12 +19,9 @@ const transientGitConfigLock = (error: unknown) => {
   return /unable to access .+config['"]?: Permission denied/iu.test(text)
 }
 
-async function git(root: string, args: string[], input?: string): Promise<string> {
-  // check-ignore does not support literal pathspec magic. Its stdin paths are
-  // prefixed with ./ instead, which also handles filenames beginning with :.
-  return (await executeGit(["-C", root, ...args], { optionalLocks: false, input,
-    maxBuffer: 32 * 1024 * 1024, timeout: 15_000, acceptExit: ["check-ignore", "config"].includes(args[0]!) ? [1] : [],
-  })).stdout
+export interface GitWatchHooks {
+  watchState?: (root: string) => Promise<GitWatchState | null>
+  ignoredPaths?: (root: string, paths: string[]) => Promise<Set<string>>
 }
 
 interface DirectoryWatch { watcher: FSWatcher; metadata: boolean }
@@ -33,6 +31,8 @@ export class GitWatch {
   readonly root: string
   readonly #changed: (error?: string) => void
   readonly #maxDirectories: number
+  readonly #watchState: (root: string) => Promise<GitWatchState | null>
+  readonly #ignoredPaths: (root: string, paths: string[]) => Promise<Set<string>>
   readonly #directories = new Map<string, DirectoryWatch>()
   readonly #submodules = new Map<string, GitWatch>()
   #ignored = new Set<string>()
@@ -51,10 +51,12 @@ export class GitWatch {
   #configLockStreak = 0
   healthy = true
 
-  constructor(root: string, changed: (error?: string) => void, maxDirectories = MAX_DIRECTORIES) {
+  constructor(root: string, changed: (error?: string) => void, maxDirectories = MAX_DIRECTORIES, hooks: GitWatchHooks = {}) {
     this.root = root
     this.#changed = changed
     this.#maxDirectories = maxDirectories
+    this.#watchState = hooks.watchState ?? gitWatchState
+    this.#ignoredPaths = hooks.ignoredPaths ?? checkIgnoredPaths
   }
 
   get error(): string | undefined { return this.#error }
@@ -100,10 +102,6 @@ export class GitWatch {
       return false
     }
     const delayMs = Math.min(50 * this.#configLockStreak, 500)
-    // Always wait: inside an active rebuild `#schedule` would only set `#again`
-    // and a tight continue loop would spin on the still-locked config file.
-    // Keep the timer referenced so `await start()` cannot finish while a retry
-    // is owed (unref would let the event loop drain under test).
     await new Promise<void>(resolve => { setTimeout(resolve, delayMs) })
     return !this.#closed
   }
@@ -120,7 +118,7 @@ export class GitWatch {
       const rel = key(relative(directory, path))
       if (filename !== null && rel.endsWith(".lock")) return
       const pattern = this.#gitDirectories.has(directory)
-        ? /^(HEAD|index|packed-refs|config|config\.worktree|commondir|refs|info)(\/|$)/u
+        ? /^(HEAD|index|packed-refs|config|config\.worktree|commondir|refs|reftable|info)(\/|$)/u
         : /^(HEAD|objects|refs|reftable|config|commondir)(\/|$)/u
       if (filename !== null && !pattern.test(rel)) return
     } else {
@@ -183,8 +181,7 @@ export class GitWatch {
         const candidates = new Map(this.#candidates)
         this.#candidates.clear()
         try {
-          const input = [...candidates.keys()].map(path => "./" + key(relative(this.root, path))).join("\0") + "\0"
-          const ignored = new Set((await git(this.root, ["check-ignore", "--no-index", "-z", "--stdin"], input)).split("\0").filter(Boolean).map(path => resolve(this.root, path)))
+          const ignored = await this.#ignoredPaths(this.root, [...candidates.keys()])
           if (this.#closed) return
           // Classify retries no longer always schedule a `#scan`, so clear the
           // streak here; otherwise a recovered lock reduces the next budget.
@@ -251,52 +248,38 @@ export class GitWatch {
     try { await pending } finally { this.#rebuilding = undefined }
   }
 
-  async #probe(): Promise<{ repository: boolean; metadata: string[] }> {
-    try {
-      const [root, ...directories] = (await git(this.root, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"])).trimEnd().split("\n")
-      const repository = await realpath(root!) === this.root
-      return { repository, metadata: repository ? directories : [] }
-    } catch (error) {
-      if (!/not a git repository/u.test(detail(error))) throw error
-      return { repository: false, metadata: [] }
-    }
-  }
-
   async #scan(): Promise<void> {
     const wanted = new Set<string>()
     // Subscribe before discovery so a concurrent git init/file creation causes
     // another pass instead of disappearing in the initial snapshot race.
     this.#watch(this.root, false, wanted)
-    let { repository, metadata } = await this.#probe()
+    let state = await this.#watchState(this.root)
     let pendingGit: string | undefined
-    if (!repository) {
+    if (!state) {
       // Non-recursive root watches only see mkdir(".git"), not the later HEAD
       // write that completes git init. Watch an incomplete .git directory too.
       const candidate = await realpath(join(this.root, ".git")).catch(() => undefined)
       if (candidate && await lstat(candidate).then(entry => entry.isDirectory(), () => false)) {
         pendingGit = candidate
         this.#watch(pendingGit, true, new Set())
-        const recheck = await this.#probe()
-        repository = recheck.repository
-        metadata = recheck.metadata
+        state = await this.#watchState(this.root)
       }
     }
+    const repository = state !== null
     this.#repository = repository
     if (this.#closed) return
     this.#tracked = new Set()
     const submodules = new Set<string>()
-    if (repository) {
-      for (const entry of (await git(this.root, ["ls-files", "--stage", "-z"])).split("\0")) {
-        if (!entry) continue
-        const path = entry.slice(entry.indexOf("\t") + 1)
-        if (entry.startsWith("160000 ")) submodules.add(resolve(this.root, path))
+    if (state) {
+      for (const path of state.submodules) submodules.add(resolve(this.root, path))
+      for (const path of state.tracked) {
         this.#tracked.add(path)
         let parent = path
         while (parent.includes("/")) { parent = parent.slice(0, parent.lastIndexOf("/")); this.#tracked.add(parent) }
       }
     }
     const ignored = new Set<string>()
-    // Never walk subdirectories of a non-repository: without git check-ignore,
+    // Never walk subdirectories of a non-repository: without ignore rules,
     // a broad directory (such as $HOME) would attach watches to every folder on disk.
     let queue = repository ? [this.root] : []
     while (queue.length && !this.#closed) {
@@ -329,10 +312,7 @@ export class GitWatch {
       }
       const candidates = entries.filter(entry => !this.#tracked.has(key(relative(this.root, entry.path))))
       if (candidates.length) {
-        const input = candidates.map(entry => "./" + key(relative(this.root, entry.path))).join("\0") + "\0"
-        for (const path of (await git(this.root, ["check-ignore", "--no-index", "-z", "--stdin"], input)).split("\0")) {
-          if (path) ignored.add(resolve(this.root, path))
-        }
+        for (const path of await this.#ignoredPaths(this.root, candidates.map(entry => entry.path))) ignored.add(path)
       }
       queue = entries.filter(entry => entry.directory && !ignored.has(entry.path) && !submodules.has(entry.path)).map(entry => entry.path)
     }
@@ -347,17 +327,17 @@ export class GitWatch {
           if (error) { this.healthy = false; this.#error = error }
           else if (this.#error) this.#schedule()
           this.#notify()
-        }, this.#maxDirectories)
+        }, this.#maxDirectories, { watchState: this.#watchState, ignoredPaths: this.#ignoredPaths })
         this.#submodules.set(path, watcher)
         await watcher.start()
       } catch (error) { if (!missing(error)) throw error }
     }
     for (const [path, watcher] of this.#submodules) if (!submodules.has(path)) { watcher.close(); this.#submodules.delete(path) }
     if (!repository && pendingGit) wanted.add(pendingGit)
-    this.#gitDirectories = new Set(await Promise.all(metadata.map(path => realpath(path))))
+    this.#gitDirectories = new Set(await Promise.all((state?.metadata ?? []).map(path => realpath(path))))
     for (const directory of this.#gitDirectories) {
       this.#watch(directory, true, wanted)
-      const queue = [join(directory, "refs"), join(directory, "info")]
+      const queue = [join(directory, "refs"), join(directory, "reftable"), join(directory, "info")]
       while (queue.length && !this.#closed) {
         const nested = queue.shift()!
         try {
@@ -367,12 +347,9 @@ export class GitWatch {
       }
     }
     this.#externalIgnore = undefined
-    if (repository) {
-      const path = (await git(this.root, ["config", "--path", "--get", "core.excludesFile"])).trimEnd()
-      if (path) {
-        this.#externalIgnore = isAbsolute(path) ? path : resolve(this.root, path)
-        try { this.#watch(dirname(this.#externalIgnore), false, wanted) } catch (error) { if (!missing(error)) throw error }
-      }
+    if (state?.excludesFile) {
+      this.#externalIgnore = isAbsolute(state.excludesFile) ? state.excludesFile : resolve(this.root, state.excludesFile)
+      try { this.#watch(dirname(this.#externalIgnore), false, wanted) } catch (error) { if (!missing(error)) throw error }
     }
     for (const [directory, { watcher }] of this.#directories) {
       if (!wanted.has(directory)) { watcher.close(); this.#directories.delete(directory) }

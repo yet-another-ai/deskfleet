@@ -5,6 +5,8 @@ pub(crate) mod android_scrcpy;
 pub mod credential_pipe;
 pub mod desktop_access;
 pub mod filesystem_permissions;
+#[cfg(feature = "git")]
+pub mod git;
 pub mod input;
 pub mod local_applications;
 pub mod local_network;

@@ -170,3 +170,16 @@ test("detached managed worktrees gain a locator only after creating a branch and
   await delay(200)
   assert.equal(f.notifications(), released)
 })
+
+test("reftable repositories project GitHub branches and remotes", async context => {
+  const f = await fixture(context)
+  const reftable = join(f.directory, "reftable")
+  await mkdir(reftable)
+  await git(reftable, "init", "--ref-format=reftable", "--initial-branch=main")
+  await git(reftable, "remote", "add", "origin", "git@github.com:acme/reftable.git")
+  await git(reftable, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "initial")
+  f.catalog.workspaces[0]!.worktrees[0]!.directories = [{ path: reftable }]
+  assert.deepEqual(await f.sessionBranches(), [
+    { sessionId: "3", repositories: [{ repository: "acme/reftable", headRepository: "acme/reftable", branch: "main" }] },
+  ])
+})
