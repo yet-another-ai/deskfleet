@@ -94,8 +94,6 @@ export const router = createRouter({
     {
       path: "/compose",
       name: "manual-session",
-      // Old desktop bookmarks should enter the project flow as well.
-      beforeEnter: () => usesWorkspaceNavigation(client) ? { name: "new-project", replace: true } : true,
       component: () => import("../views/NewSessionView.vue"),
     },
     {

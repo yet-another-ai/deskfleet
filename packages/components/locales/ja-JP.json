@@ -329,6 +329,8 @@
     "newWorker": "新しい Worker",
     "workerModels": "新しい Worker のモデルと推論強度",
     "thisWorker": "この Worker",
+    "workerBadge": "Worker",
+    "workerBadgeTitle": "Owner Agent が管理する Worker セッション",
     "attachmentsUnsupported": "添付ファイルを送るにはこのマシンの DeskFleet を更新してください。",
     "reselectAttachments": "前回の添付ファイルを再度追加するか、削除してテキストのみを送信してください。",
     "workerScope": "このワークスペースで新しい Worker セッションを作成するときに適用します。",

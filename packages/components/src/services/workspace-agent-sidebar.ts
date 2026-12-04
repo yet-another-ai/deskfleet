@@ -33,6 +33,7 @@ export interface WorkspaceSaViewState {
   saActive: boolean
   activeDelegatedSessionIds: string[]
   delegatedCompletedSeqs: Record<string, string>
+  workerSessionIds?: string[]
 }
 
 export interface UnopenedSessionSummary {

@@ -10,7 +10,7 @@ import { storeToRefs } from "pinia"
 import { ToggleGroupItem, ToggleGroupRoot } from "reka-ui"
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef } from "vue"
 import { useI18n } from "vue-i18n"
-import { useRoute } from "vue-router"
+import { useRoute, useRouter } from "vue-router"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
 import { useMachineRuntimes } from "../../composables/useMachineRuntimes.ts"
 import { useSidebarFilter, type SidebarSessionFilter } from "../../composables/useSidebarFilter.ts"
@@ -41,6 +41,7 @@ import SuperAgentSection from "./SuperAgentSection.vue"
 
 const { t } = useI18n()
 const route = useRoute()
+const router = useRouter()
 const platformClient = usePlatformClient()
 const fleet = useFleetStore()
 const pins = usePinnedSessionsStore()
@@ -280,8 +281,8 @@ function refresh(): void {
       data-sidebar-panel="conversations"
       class="flex min-h-0 flex-1 flex-col"
     >
-      <div v-if="!projectHome" class="app-no-drag shrink-0 px-2 pb-1">
-        <SidebarLink :to="{ name: 'new-session' }" :icon="SquarePen" :label="t('nav.newSession')" />
+      <div class="app-no-drag shrink-0 px-2 pb-1">
+        <SidebarLink :to="projectHome && router.hasRoute('manual-session') ? { name: 'manual-session' } : { name: 'new-session' }" :icon="SquarePen" :label="t('nav.newSession')" />
       </div>
 
       <div class="app-no-drag shrink-0 border-b border-ui-border px-4 pt-1.5">

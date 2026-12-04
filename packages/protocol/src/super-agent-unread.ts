@@ -28,6 +28,8 @@ export interface SuperWorkspaceSummary {
   activeDelegatedSessionIds: string[]
   /** Highest Worker completion sequence already represented by an SA reply/result in this workspace. */
   delegatedCompletedSeqs: Record<string, string>
+  /** All Worker session IDs bound to Owner Agent tickets or active dispatches in this workspace. */
+  workerSessionIds?: string[]
 }
 
 export interface SuperSessionArchiveState {
@@ -300,6 +302,16 @@ export function computeSaWorkspaceSummary(input: ComputeSaWorkspaceSummaryInput)
     if (next) delegatedCompletedSeqs[sessionId] = next
   }
 
+  const workerSessions = new Set<string>()
+  for (const ticket of input.tickets) {
+    if (ticket.sessionId) workerSessions.add(ticket.sessionId)
+  }
+  for (const intent of input.activeIntents ?? []) {
+    if (!intent.stop && intent.operation !== "stop" && intent.sessionId) workerSessions.add(intent.sessionId)
+  }
+  for (const sessionId of activeDelegated) workerSessions.add(sessionId)
+  for (const sessionId of Object.keys(delegatedCompletedSeqs)) workerSessions.add(sessionId)
+
   return {
     workspaceId: input.workspaceId,
     ...(latestVisible ? { latestVisible } : {}),
@@ -310,6 +322,7 @@ export function computeSaWorkspaceSummary(input: ComputeSaWorkspaceSummaryInput)
     saActive,
     activeDelegatedSessionIds: [...activeDelegated],
     delegatedCompletedSeqs,
+    ...(workerSessions.size ? { workerSessionIds: [...workerSessions] } : {}),
   }
 }
 

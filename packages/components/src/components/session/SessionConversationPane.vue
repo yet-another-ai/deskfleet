@@ -29,7 +29,12 @@ const props = withDefaults(defineProps<{
   showComposer?: boolean
   composerActive?: boolean
   sidebar?: boolean
-}>(), { sidebar: true })
+  /** Pixels from the bottom that still count as anchored to the latest content. */
+  bottomThreshold?: number
+  /** Pause automatic bottom-following and reading-position persistence (e.g. during filtered ticket focus). */
+  pauseFollow?: boolean
+}>(), { sidebar: true, bottomThreshold: 0, pauseFollow: false })
+const emit = defineEmits<{ scroll: [] }>()
 const { t } = useI18n()
 const route = useRoute()
 const { platform } = usePlatformClient()
@@ -66,17 +71,28 @@ onScopeDispose(() => {
 })
 
 function saveReading(id: string): void {
-  if (scroller.value?.isConnected && !restoringScroll) reading.session(id).scroll = { top: scroller.value.scrollTop, bottom: followBottom.value }
+  if (scroller.value?.isConnected && !restoringScroll && !props.pauseFollow) {
+    reading.session(id).scroll = { top: scroller.value.scrollTop, bottom: followBottom.value }
+  }
 }
 onBeforeUnmount(() => saveReading(props.readingId))
 const { arrivedState } = useScroll(scroller, {
+  offset: { bottom: props.bottomThreshold },
   onScroll() {
     if (restoringScroll || followingSpring) return
-    followBottom.value = arrivedState.bottom
-    saveReading(props.readingId)
+    if (!props.pauseFollow) {
+      followBottom.value = arrivedState.bottom
+      saveReading(props.readingId)
+    }
     updateOutline()
+    emit("scroll")
   },
 })
+
+function cancelSpring(): void {
+  followingSpring?.cancel()
+  followingSpring = undefined
+}
 
 function followSpringToBottom(el: HTMLElement): void {
   const spring = scrollSpring(el, el.scrollHeight)
@@ -84,9 +100,10 @@ function followSpringToBottom(el: HTMLElement): void {
   void spring.finished.then(completed => {
     if (followingSpring !== spring) return
     followingSpring = undefined
-    if (!completed && el.isConnected) followBottom.value = arrivedState.bottom
+    if (!completed && el.isConnected && !props.pauseFollow) followBottom.value = arrivedState.bottom
     saveReading(props.readingId)
     updateOutline()
+    emit("scroll")
   })
 }
 
@@ -141,7 +158,7 @@ watchImmediate(() => props.readingId, (id, previous) => {
 })
 function followLatest() {
   const el = scroller.value
-  if (!el || restoringScroll || props.loading || !followBottom.value || pendingLocate.value) return
+  if (!el || restoringScroll || props.loading || props.pauseFollow || !followBottom.value || pendingLocate.value) return
   if (followingSpring) followSpringToBottom(el)
   else el.scrollTo({ top: el.scrollHeight })
 }
@@ -182,6 +199,15 @@ const search = useSessionSearch({
   disabled: () => !!focusedPreview.value, onBeforeNavigate: () => { followBottom.value = false },
   expandDisclosure: key => { reading.session(props.readingId).disclosures[key] = true },
   focusSearchInput: () => { void searchBar.value?.focusInput() },
+})
+
+defineExpose({
+  viewport: scroller,
+  content,
+  followBottom,
+  scrollToBottom,
+  cancelSpring,
+  followLatest,
 })
 </script>
 
