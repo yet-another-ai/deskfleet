@@ -8,6 +8,7 @@ import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import test from "node:test"
 import { BackendAgent } from "../../../../scripts/fixtures/backend-agent.ts"
+import { openInMemoryCatalog, type openCatalog as openNativeCatalog } from "@deskfleet/native"
 import { AgentChannel } from "../agent/channel.ts"
 import { AgentProviders } from "../providers/providers.ts"
 import type { AgentActor, AgentPermission, AgentSnapshot } from "@deskfleet/protocol/agent"
@@ -49,10 +50,17 @@ function withRejectOption(backend: BackendAgent): BackendAgent {
   return backend
 }
 
-async function open(directory: string, backend: BackendAgent, choose?: typeof routeSuperMessage, quotas = new TestAgentQuotas(), model?: SuperDecisionModel) {
+interface FixtureOptions {
+  quotas?: TestAgentQuotas
+  model?: SuperDecisionModel
+  openCatalog?: typeof openNativeCatalog
+}
+
+async function open(directory: string, backend: BackendAgent, choose?: typeof routeSuperMessage, options: FixtureOptions = {}) {
+  const { quotas = new TestAgentQuotas(), model, openCatalog } = options
   withRejectOption(backend)
   const catalog = new DaemonCatalog(directory)
-  await catalog.init()
+  await catalog.init(openCatalog)
   const store = new LocalSuperStore<SuperUserState>(catalog.native)
   await store.init()
   const providers = new AgentProviders(directory, backend); await providers.init()
@@ -272,7 +280,7 @@ test("stopping one branch and then its whole request leaves an independent Worke
   const machine = await open(directory, new BackendAgent(), async ctx => ({
     reason: "independent tasks",
     actions: (ctx.text === "split" ? ["left", "right"] : [ctx.text]).map(title => ({ kind: "create", title, prompt: title, scope: title })),
-  }))
+  }), { openCatalog: (_path, name) => openInMemoryCatalog(name) })
   t.after(async () => { try { await machine.close() } finally { await rm(directory, { recursive: true, force: true }) } })
   const workspaceId = (await machine.catalog.native.createWorkspace("Project", [{ path: directory }])).id
   await machine.providers.create({ template: "codex", name: "Fixture", env: {}, inheritShellEnvironment: false })
@@ -299,7 +307,7 @@ test("stopping after a Worker claims an input but before provider dispatch withd
   let release!: () => void
   const gate = new Promise<void>(resolve => { release = resolve })
   quotas.turnLimit = async () => { await gate; return null }
-  const machine = await open(directory, backend, undefined, quotas)
+  const machine = await open(directory, backend, undefined, { quotas })
   t.after(async () => { release(); try { await machine.close() } finally { await rm(directory, { recursive: true, force: true }) } })
   const workspaceId = (await machine.catalog.native.createWorkspace("Project", [{ path: directory }])).id
   await machine.providers.create({ template: "codex", name: "Fixture", env: {}, inheritShellEnvironment: false })
@@ -400,7 +408,7 @@ test("an objective worker resumes from the original instruction and a later fore
     return { reason: "User supplied the value", actions: [{ kind: "answer_worker_question", ticketId: form.ticketId,
       elicitationId: form.elicitationId, quote: value, answers: [{ field: form.message, value }] }] }
   }
-  const machine = await open(directory, backend, routeSuperMessage, undefined, model)
+  const machine = await open(directory, backend, routeSuperMessage, { model })
   t.after(async () => { try { await machine.close() } finally { await rm(directory, { recursive: true, force: true }) } })
   await machine.providers.create({ template: "codex", name: "Fixture", env: {}, inheritShellEnvironment: false })
   const snap = () => machine.call<SuperSnapshot>("_deskfleet/super-agent/snapshot", { workspaceId: null })
@@ -577,7 +585,7 @@ test("a confirmed Team capacity refusal preserves the ticket and a later explici
   const machine = await open(directory, backend, async ctx => ({
     reason: "fixture", actions: ctx.tickets.length ? [{ kind:"continue", ticketId:ctx.tickets[0]!.id, prompt:ctx.text }]
       : [{kind:"create", title:"Review ticket", scope:"Read only", prompt:ctx.text}],
-  }), quotas)
+  }), { quotas })
   t.after(async () => { try { await machine.close() } finally { await rm(directory, {recursive:true, force:true}) } })
   const workspaceId = (await machine.catalog.native.createWorkspace("Quota", [{path:project}])).id
   await machine.providers.create({template:"codex", name:"Fixture", env:{}})

@@ -42,7 +42,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 pub use channels::MAX_DATA_MESSAGE_SIZE;
-pub use receive::{ReceivedVideoPacket, VideoReceiver};
+pub use receive::{AudioReceiver, ReceivedVideoPacket, VideoReceiver};
 use rtc::interceptor::Slot;
 use rtc::media::Sample;
 use rtc::rtp_transceiver::rtp_sender::RtpCodecKind;
@@ -74,6 +74,7 @@ pub struct Peer {
     video_codec: Option<VideoCodec>,
     receiving_video: bool,
     video_receiver: StdMutex<Option<VideoReceiver>>,
+    audio_receiver: StdMutex<Option<AudioReceiver>>,
     channels: channels::Channels,
     ports: ports::Forwarding,
     probe_channel: lan::ProbeChannelSlot,
@@ -111,11 +112,11 @@ impl Peer {
     /// is advertised in the offer, and no local media track is created.
     ///
     /// Take the single packet consumer with [`Self::take_video_receiver`].
-    /// Audio is not supported by this video-only receive path.
+    /// When requested, an independent receive-only Opus track is also negotiated.
     pub async fn new_video_receiver(config: PeerConfig) -> Result<Self> {
-        if config.video.is_none() || config.audio {
+        if config.video.is_none() {
             return Err(PeerError::VideoReceive(
-                "video reception requires a video codec and audio disabled",
+                "video reception requires a video codec",
             ));
         }
         let media = codecs::media_engine(&config)?;
@@ -201,6 +202,9 @@ impl Peer {
             }
             _ => (None, None),
         };
+        let (incoming_audio, audio_receiver) = (receiving_video && config.audio)
+            .then(|| receive::audio_channel(closed.subscribe()))
+            .unzip();
         let keyframe_requested = Arc::new(AtomicBool::new(sending_video));
         let channels = Arc::new(Mutex::new(HashMap::new()));
         let ports = ports::Forwarding::default();
@@ -224,6 +228,7 @@ impl Peer {
                     keyframe: Arc::clone(&keyframe_requested),
                     has_video: sending_video,
                     incoming_video,
+                    incoming_audio,
                     ports: ports.clone(),
                     pc_slot: pc_slot.clone(),
                     closed: closed.subscribe(),
@@ -242,6 +247,7 @@ impl Peer {
             video_codec: config.video,
             receiving_video,
             video_receiver: StdMutex::new(video_receiver),
+            audio_receiver: StdMutex::new(audio_receiver),
             channels,
             ports,
             probe_channel,
@@ -260,15 +266,19 @@ impl Peer {
         };
         if receiving_video {
             use rtc::rtp_transceiver::{RTCRtpTransceiverDirection, RTCRtpTransceiverInit};
-            peer.pc
-                .add_transceiver_from_kind(
-                    RtpCodecKind::Video,
-                    Some(RTCRtpTransceiverInit {
-                        direction: RTCRtpTransceiverDirection::Recvonly,
-                        ..Default::default()
-                    }),
-                )
-                .await?;
+            for kind in std::iter::once(RtpCodecKind::Video)
+                .chain(config.audio.then_some(RtpCodecKind::Audio))
+            {
+                peer.pc
+                    .add_transceiver_from_kind(
+                        kind,
+                        Some(RTCRtpTransceiverInit {
+                            direction: RTCRtpTransceiverDirection::Recvonly,
+                            ..Default::default()
+                        }),
+                    )
+                    .await?;
+            }
         } else if let Some(codec) = config.video {
             let track = Arc::new(
                 SampleTrack::new(
@@ -287,7 +297,7 @@ impl Peer {
             ));
             peer.video = Some(track);
         }
-        if config.audio {
+        if config.audio && !receiving_video {
             peer.audio = Some(Arc::new(
                 SampleTrack::new(
                     peer.pc.as_ref(),
@@ -325,6 +335,16 @@ impl Peer {
             .ok_or(PeerError::VideoReceive(
                 "video receiver is unavailable or already taken",
             ))
+    }
+
+    /// Take the single Opus consumer for a receiver configured with audio.
+    pub fn take_audio_receiver(&self) -> Result<AudioReceiver> {
+        self.ensure_open()?;
+        self.audio_receiver
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take()
+            .ok_or(PeerError::MissingTrack("received audio"))
     }
 
     pub fn has_audio(&self) -> bool {
@@ -572,6 +592,15 @@ impl Peer {
 
     /// Send one Opus packet, with the duration of the encoded PCM frames.
     pub async fn write_audio(&self, data: Bytes, duration: Duration) -> Result<()> {
+        self.write_audio_at(data, duration, None).await
+    }
+
+    pub(crate) async fn write_audio_at(
+        &self,
+        data: Bytes,
+        duration: Duration,
+        timestamp_ns: Option<u64>,
+    ) -> Result<()> {
         if !self.audio_enabled.load(Ordering::Relaxed) {
             self.ensure_open()?;
             let track = self
@@ -581,10 +610,10 @@ impl Peer {
             if data.is_empty() || duration.is_zero() {
                 return Err(PeerError::InvalidSample);
             }
-            track.skip_sample(duration).await;
+            track.skip_sample(duration, timestamp_ns).await;
             return Ok(());
         }
-        self.write_sample(self.audio.as_deref(), "audio", data, duration, None)
+        self.write_sample(self.audio.as_deref(), "audio", data, duration, timestamp_ns)
             .await
     }
 

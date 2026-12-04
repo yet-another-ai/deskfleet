@@ -17,6 +17,8 @@ export interface ViewerUiState {
   displays: { id: number; name?: string; displayNumber?: number; width: number; height: number }[]
   displayId: number
   control: boolean
+  audioAvailable: boolean
+  audioMuted: boolean
   inputReady: boolean
   secureAttention: boolean
   error?: string
@@ -27,7 +29,7 @@ export interface ViewerUiState {
 }
 
 export type ViewerCommand =
-  | { type: "start"; title: string; codec: VideoCodec; width: number; height: number; iceServers: { urls: string[]; username?: string; credential?: string }[]; relayOnly: boolean; control: boolean; pyrowaveProbeDelayMs?: number; forceCodec?: true }
+  | { type: "start"; title: string; codec: VideoCodec; width: number; height: number; iceServers: { urls: string[]; username?: string; credential?: string }[]; relayOnly: boolean; control: boolean; audio: boolean; audioMuted: boolean; pyrowaveProbeDelayMs?: number; forceCodec?: true }
   | { type: "answer"; sdp: string }
   | { type: "candidate"; candidate: IceCandidate }
   | { type: "ui"; state: ViewerUiState }
@@ -45,6 +47,7 @@ export type ViewerEvent =
   | { type: "answerApplied" | "inputReady" | "videoReady" | "connected" | "disconnected" | "stopped" | "closeRequested" | "closed" | "reconnect" | "disconnect" }
   | { type: "selectDisplay"; displayId: number }
   | { type: "selectCodec"; codec: CodecPreference }
+  | { type: "setAudioMuted"; muted: boolean }
   | { type: "setControl"; control: boolean }
   | { type: "controlConfigured"; control: boolean; error?: string }
   | { type: "inputError"; error: string }
@@ -79,11 +82,11 @@ export function openNativeDesktopSession(
   let pyrowaveCooldownUntil = 0
   let selectionError: string | undefined
   let controlError: string | undefined
-  let options = { ...request }
+  let options = { ...request, audioMuted: false }
   let state: ViewerUiState = {
     status: "connecting", title: "", displays: [], codecPreference: "auto", availableCodecs: [],
     displayId: request.displayId, control: request.control,
-    inputReady: false, secureAttention: false,
+    inputReady: false, secureAttention: false, audioAvailable: false, audioMuted: false,
     ...(request.locale ? { locale: request.locale } : {}),
     ...(request.theme ? { theme: request.theme } : {}),
   }
@@ -157,6 +160,7 @@ export function openNativeDesktopSession(
       error: failure?.message,
       settingsError: undefined,
       inputError: undefined,
+      audioAvailable: false,
       ...(connect ? { codec: undefined, secureAttention: false } : {}),
     })
     if (failure) report(failure)
@@ -250,6 +254,11 @@ export function openNativeDesktopSession(
           if (event.codec === state.codecPreference) { update({}); break }
           update({ codecPreference: event.codec })
           if (state.status !== "disconnected") reconnect()
+          break
+        case "setAudioMuted":
+          if (!state.audioAvailable || state.status !== "connected") break
+          options = { ...options, audioMuted: event.muted }
+          update({ audioMuted: event.muted })
           break
         case "setControl":
           if (event.control === options.control) break

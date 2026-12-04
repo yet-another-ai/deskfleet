@@ -27,9 +27,6 @@ pub(crate) struct X11Stream {
 
 impl X11Stream {
     pub(super) fn new(display: &Display, config: &CaptureConfig) -> Result<Self, CaptureError> {
-        if config.capture_audio {
-            return Err(CaptureError::Unsupported("Linux system audio capture"));
-        }
         if config.width.is_some() || config.height.is_some() {
             return Err(CaptureError::Unsupported("resizing X11 capture"));
         }

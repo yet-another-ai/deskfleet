@@ -18,7 +18,8 @@ pub(super) struct Handler {
     pub(super) data_permits: Arc<Semaphore>,
     pub(super) keyframe: Arc<AtomicBool>,
     pub(super) has_video: bool,
-    pub(super) incoming_video: Option<super::receive::IncomingVideo>,
+    pub(super) incoming_video: Option<super::receive::IncomingTrack>,
+    pub(super) incoming_audio: Option<super::receive::IncomingTrack>,
     pub(super) ports: ports::Forwarding,
     pub(super) pc_slot: lan::PeerConnectionSlot,
     pub(super) closed: tokio::sync::watch::Receiver<bool>,
@@ -27,9 +28,12 @@ pub(super) struct Handler {
 #[async_trait::async_trait]
 impl PeerConnectionEventHandler for Handler {
     async fn on_track(&self, track: Arc<dyn TrackRemote>) {
-        if let Some(incoming) = &self.incoming_video
-            && track.kind().await == RtpCodecKind::Video
-        {
+        let incoming = match track.kind().await {
+            RtpCodecKind::Video => self.incoming_video.as_ref(),
+            RtpCodecKind::Audio => self.incoming_audio.as_ref(),
+            _ => None,
+        };
+        if let Some(incoming) = incoming {
             incoming.accept(track);
         }
     }

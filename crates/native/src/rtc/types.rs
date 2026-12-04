@@ -128,6 +128,8 @@ pub enum PeerError {
     InvalidSample,
     #[error("remote SDP does not accept the configured video codec profile")]
     IncompatibleVideoCodec,
+    #[error("remote media track failed")]
+    TrackFailed,
     #[error("video reception: {0}")]
     VideoReceive(&'static str),
 }

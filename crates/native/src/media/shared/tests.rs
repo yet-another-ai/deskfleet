@@ -711,7 +711,7 @@ async fn empty_packets_and_audio_do_not_resolve_video_startup() {
     until(|| capture.opened.load(Ordering::Relaxed) == 1).await;
     capture.commands.lock().unwrap().push_back(Ok(vec![
         Packet::Video(Bytes::new(), Duration::ZERO, 0, true),
-        Packet::Audio(Bytes::from_static(&[1]), Duration::from_millis(20)),
+        Packet::Audio(Bytes::from_static(&[1]), Duration::from_millis(20), 0),
         video(2, false),
     ]));
     until(|| capture.commands.lock().unwrap().is_empty()).await;

@@ -30,9 +30,6 @@ pub(crate) struct WaylandStream {
 
 impl WaylandStream {
     pub(super) fn new(display: &Display, config: &CaptureConfig) -> Result<Self, CaptureError> {
-        if config.capture_audio {
-            return Err(CaptureError::Unsupported("Linux system audio capture"));
-        }
         if !config.show_cursor {
             return Err(CaptureError::Unsupported(
                 "hiding the authorized Wayland cursor",

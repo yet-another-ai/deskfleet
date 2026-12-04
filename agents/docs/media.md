@@ -121,9 +121,24 @@ the output name. Changing ports or docks may therefore assign a new number.
 | Platform | Capture | Video encoder | System audio |
 | --- | --- | --- | --- |
 | macOS | ScreenCaptureKit / IOSurface | VideoToolbox hardware H.264/H.265/AV1, subject to runtime support; optional x264 H.264 fallback | ScreenCaptureKit → Opus |
-| Windows | DXGI Desktop Duplication / D3D11 | NVENC, then Media Foundation hardware H.264/H.265/AV1, subject to GPU/driver support; optional x264 H.264 fallback | Unsupported |
-| Linux Wayland | RemoteDesktop + ScreenCast portal / PipeWire | GStreamer VA-API or NVENC H.264/H.265/AV1, subject to GPU/driver support; optional x264 H.264 software fallback | Unsupported |
-| Linux X11 | RandR / GetImage with XFixes cursor | Same GStreamer encoders as Wayland | Unsupported |
+| Windows | DXGI Desktop Duplication / D3D11 | NVENC, then Media Foundation hardware H.264/H.265/AV1, subject to GPU/driver support; optional x264 H.264 fallback | WASAPI default playback endpoint → Opus |
+| Linux Wayland | RemoteDesktop + ScreenCast portal / PipeWire | GStreamer VA-API or NVENC H.264/H.265/AV1, subject to GPU/driver support; optional x264 H.264 software fallback | Default output monitor → Opus |
+| Linux X11 | RandR / GetImage with XFixes cursor | Same GStreamer encoders as Wayland | Default output monitor → Opus |
+
+Windows captures the shared mix from the default multimedia playback endpoint through
+WASAPI in the active console session. Both the user daemon and the optional desktop
+service use the system API without installing a virtual audio device. Windows mixes
+all streams routed to that endpoint, which can include streams from other logon
+sessions. A live capture releases its playback endpoint when its session loses the
+console and can reopen it when the same session returns. The service continues to
+check ownership of the active console. An audio failure leaves video capture running.
+
+Linux X11 and Wayland load `libpulse.so.0` on demand and capture the default sink’s
+monitor through the logged-in user’s PulseAudio or pipewire-pulse service. Capture
+follows changes to the default output and pins each recording to the selected
+monitor so unplugging a device cannot redirect capture to a microphone. Both
+platforms convert the output mix to 48 kHz stereo float PCM for the existing
+20 ms Opus encoder. Display previews stay silent.
 
 WebRTC DataChannels and Opus encoding work without a display. Loading the addon,
 creating a peer does not enumerate displays or probe video encoders. On Linux,
@@ -363,8 +378,8 @@ support keyboard and pointer access and monitor capture; a ScreenCast-only
 backend is insufficient. GNOME and KDE provide these interfaces. When the portal
 implements `org.freedesktop.portal.Clipboard`, the session requests clipboard
 access before `RemoteDesktop.Start` so plain-text clipboard updates can flow in
-both directions while remote control is active. Login-screen
-access, remote unlock, and system audio are outside this backend.
+both directions while remote control is active. The portal requires an unlocked
+desktop. System audio comes from the user’s audio server independently of the portal.
 
 After discovery and local IPC are ready, both standalone and Electron-hosted
 daemons request screen and input access together. This runs asynchronously so a
@@ -488,8 +503,7 @@ hold the input worker's shutdown indefinitely. Release is best-effort if the
 server stops responding or the connection is lost.
 
 Run the daemon inside the user's X11 session with its display credentials.
-This backend does not create an X server, provide remote login/unlock, or capture
-system audio. Desktop streaming still requires one of the GStreamer encoders above.
+Desktop streaming requires an existing X server and one of the GStreamer encoders above.
 
 ### Android Termux (`scrcpy-server`)
 
@@ -758,12 +772,13 @@ point calls the reusable `deskfleet-desktop-viewer` library. The desktop UI uses
 a GPUI Fast window with a pure-Rust NSH floating toolbar.
 The viewer owns its window, receive-only WebRTC peer, decoder, and GPU
 presentation. The native receive path supports AV1 Main, HEVC Main,
-H.264 constrained baseline, PyroWave and optional mouse/keyboard control.
-Electron's embedded launch page omits its floating controls. Display, codec
+H.264 constrained baseline, PyroWave, optional mouse/keyboard control, and a receive-only Opus track
+when the host advertises system audio.
+Electron's embedded launch page omits its floating controls. Display, codec, audio
 and control settings belong to the native window.
 Android/iOS expose display and control selection in their native floating
-controls as well as their explicit launch page. The native receive path
-carries video only.
+controls as well as their explicit launch page. The native viewer decodes Opus and plays it through the default
+local output using cpal. An unavailable audio output leaves video and control usable.
 
 The toolbar follows the embedded desktop viewer's layout, color tokens, and
 English, Chinese, and Japanese translations. Electron supplies the selected
@@ -803,8 +818,9 @@ stream running and shows a settings error. Control-setting changes configure
 the current peer, while pause only gates local input.
 The Ctrl+Alt+Del action appears when the target Windows machine advertises
 secure-attention support. A view-only session keeps input disabled until control
-is enabled through an acknowledged, authorized settings change. System audio
-remains unavailable in the native receive contract. Toolbar interactions are
+is enabled through an acknowledged, authorized settings change. The Config panel
+can mute playback in a view-only or control session. Mute belongs to the window
+and persists across reconnects and display changes. Toolbar interactions are
 handled locally before remote input; entering the controls, pausing control,
 losing window focus, or closing the
 window releases remote keys and mouse buttons. Video coordinates exclude
@@ -1418,6 +1434,27 @@ xvfb-run -a env -u WAYLAND_DISPLAY XDG_SESSION_TYPE=x11 mise exec -- cargo test 
 These checks validate real X protocol capture, input, and stream cleanup. Real
 Xorg multi-monitor layouts, display changes, cursor rendering, and GPU encoding
 still need acceptance checks on the target desktop.
+
+The Linux audio integration tests can run against a private PulseAudio-compatible
+server with a stereo virtual sink named `deskfleet_test`. Set `PULSE_SERVER` to
+its socket, select that sink as the server default, and point `ALSA_CONFIG_PATH`
+at a configuration that routes the default PCM to that server through the Pulse
+plugin. With the tests prebuilt, run them concurrently. The viewer plays a 440 Hz
+Opus tone for two seconds and the host checks its frequency on the sink monitor.
+
+```sh
+export PULSE_SINK=deskfleet_test
+mise exec -- cargo test -p deskfleet-desktop-viewer --lib runtime_plays_opus_tone_on_private_output -- --ignored &
+mise exec -- cargo test -p deskfleet-capture runtime_records_stereo_tone_from_default_monitor -- --ignored
+wait
+```
+
+On a Windows console with a working default playback device, the following test
+plays a tone and checks its frequency and channel format through WASAPI loopback.
+
+```powershell
+mise exec -- cargo test -p deskfleet-capture captures_playback_at_requested_rate_and_channels -- --ignored
+```
 
 `mise run desktop:smoke-media` uses a test-only native sender and a small generated
 H.264 fixture to exercise Chromium negotiation and video decoding without screen

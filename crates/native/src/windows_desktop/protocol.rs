@@ -19,12 +19,15 @@ const MAX_PACKETS: usize = 256;
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub(super) enum Request {
     Displays,
+    AudioSupported,
     Codecs {
         display_id: u32,
     },
     Start {
         config: DesktopConfig,
         codec: VideoCodec,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        audio: bool,
     },
     Poll {
         keyframe: bool,
@@ -121,6 +124,9 @@ pub(super) enum Reply {
     Displays {
         displays: Vec<DisplayInfo>,
     },
+    AudioSupported {
+        supported: bool,
+    },
     Codecs {
         codecs: Vec<String>,
     },
@@ -200,7 +206,9 @@ pub(super) fn write_batch(
                 Packet::Video(data, duration, timestamp_ns, keyframe) => {
                     (true, data, duration, *timestamp_ns, *keyframe)
                 }
-                Packet::Audio(data, duration) => (false, data, duration, 0, false),
+                Packet::Audio(data, duration, timestamp_ns) => {
+                    (false, data, duration, *timestamp_ns, false)
+                }
             };
             Ok(PacketInfo {
                 video,
@@ -222,7 +230,7 @@ pub(super) fn write_batch(
         },
     )?;
     for packet in packets {
-        let (Packet::Video(data, ..) | Packet::Audio(data, _)) = packet;
+        let (Packet::Video(data, ..) | Packet::Audio(data, ..)) = packet;
         writer.write_all(&data)?;
     }
     writer.flush()
@@ -242,7 +250,7 @@ pub(super) fn read_packets(
             Ok(if packet.video {
                 Packet::Video(data.into(), duration, packet.timestamp_ns, packet.keyframe)
             } else {
-                Packet::Audio(data.into(), duration)
+                Packet::Audio(data.into(), duration, packet.timestamp_ns)
             })
         })
         .collect()
@@ -258,23 +266,25 @@ mod tests {
     use std::io::Cursor;
 
     #[test]
-    fn binary_packets_roundtrip_without_json_encoding_video() {
+    fn binary_video_and_audio_roundtrip_in_playback_order() {
         let bytes = vec![0, 0, 0, 1, 0xff, 0x65];
         let duration = Duration::from_millis(33);
         let timestamp_ns = 7_000_000_000;
         let mut wire = Vec::new();
         write_batch(
             &mut wire,
-            vec![Packet::Video(
-                bytes.clone().into(),
-                duration,
-                timestamp_ns,
-                true,
-            )],
+            vec![
+                Packet::Video(bytes.clone().into(), duration, timestamp_ns, true),
+                Packet::Audio(
+                    vec![0xfc, 0xff, 0xfe].into(),
+                    Duration::from_millis(20),
+                    123_000_000,
+                ),
+            ],
             true,
         )
         .unwrap();
-        assert!(wire.ends_with(&bytes));
+        assert!(wire.ends_with(&[0xfc, 0xff, 0xfe]));
         let mut reader = Cursor::new(wire);
         let Reply::Batch {
             packets,
@@ -292,6 +302,12 @@ mod tests {
         assert_eq!(*actual_duration, duration);
         assert_eq!(*actual_timestamp, timestamp_ns);
         assert!(*keyframe);
+        let Packet::Audio(data, duration, capture_time) = &packets[1] else {
+            panic!("expected audio")
+        };
+        assert_eq!(data.as_ref(), &[0xfc, 0xff, 0xfe]);
+        assert_eq!(*duration, Duration::from_millis(20));
+        assert_eq!(*capture_time, 123_000_000);
     }
 
     #[test]

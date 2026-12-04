@@ -8,6 +8,7 @@ mod android_decoder;
 mod android_keyboard;
 #[cfg(target_os = "android")]
 mod android_window;
+mod audio;
 #[cfg(any(target_os = "macos", target_os = "ios", test))]
 mod av1_config;
 mod clipboard;

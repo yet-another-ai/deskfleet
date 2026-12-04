@@ -80,10 +80,20 @@ fn execute(request: Request, activity: &mut Activity, pipe: &mut Pipe) -> Result
                     .collect(),
             }
         }
-        Request::Start { config, codec } => {
+        Request::AudioSupported => {
+            activity.require_idle()?;
+            Reply::AudioSupported {
+                supported: deskfleet_capture::windows_audio_supported(),
+            }
+        }
+        Request::Start {
+            config,
+            codec,
+            audio,
+        } => {
             activity.require_idle()?;
             *activity =
-                Activity::Capture(Box::new(CapturePipeline::new(config, codec.into(), false)?));
+                Activity::Capture(Box::new(CapturePipeline::new(config, codec.into(), audio)?));
             Reply::Ready { clipboard: None }
         }
         Request::Poll {

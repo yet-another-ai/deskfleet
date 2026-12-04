@@ -6,6 +6,8 @@ use deskfleet_linux_desktop::{Backend, backend};
 
 use crate::{AudioFrame, CaptureConfig, CaptureError, Display, Frame};
 
+mod audio;
+mod pulse;
 mod wayland;
 mod x11;
 
@@ -17,45 +19,71 @@ pub(crate) fn displays() -> Result<Vec<Display>, CaptureError> {
     }
 }
 
-pub(crate) enum LinuxStream {
+/// Inspect the current user's default output monitor without recording.
+#[must_use]
+pub fn system_audio_supported() -> bool {
+    backend() != Backend::Unavailable && audio::supported()
+}
+
+pub(crate) struct LinuxStream {
+    video: DesktopVideo,
+    audio: Option<audio::Capture>,
+}
+
+enum DesktopVideo {
     Wayland(wayland::WaylandStream),
     X11(x11::X11Stream),
 }
 
 impl LinuxStream {
     pub(crate) fn new(display: &Display, config: &CaptureConfig) -> Result<Self, CaptureError> {
-        match backend() {
-            Backend::Wayland => wayland::WaylandStream::new(display, config).map(Self::Wayland),
-            Backend::X11 => x11::X11Stream::new(display, config).map(Self::X11),
+        let video = match backend() {
+            Backend::Wayland => {
+                wayland::WaylandStream::new(display, config).map(DesktopVideo::Wayland)
+            }
+            Backend::X11 => x11::X11Stream::new(display, config).map(DesktopVideo::X11),
             Backend::Unavailable => Err(CaptureError::Unsupported("no Linux desktop session")),
-        }
+        }?;
+        Ok(Self {
+            video,
+            audio: config
+                .capture_audio
+                .then(|| audio::Capture::new(config.audio_sample_rate, config.audio_channels)),
+        })
     }
 
     pub(crate) fn start(&self) -> Result<(), CaptureError> {
-        match self {
-            Self::Wayland(stream) => stream.start(),
-            Self::X11(stream) => stream.start(),
+        match &self.video {
+            DesktopVideo::Wayland(stream) => stream.start(),
+            DesktopVideo::X11(stream) => stream.start(),
+        }?;
+        if let Some(audio) = &self.audio {
+            audio.start();
         }
+        Ok(())
     }
 
     pub(crate) fn stop(&self) -> Result<(), CaptureError> {
-        match self {
-            Self::Wayland(stream) => stream.stop(),
-            Self::X11(stream) => stream.stop(),
+        if let Some(audio) = &self.audio {
+            audio.stop();
+        }
+        match &self.video {
+            DesktopVideo::Wayland(stream) => stream.stop(),
+            DesktopVideo::X11(stream) => stream.stop(),
         }
     }
 
     pub(crate) fn poll_frame(&self) -> Result<Option<Frame>, CaptureError> {
-        match self {
-            Self::Wayland(stream) => stream.poll_frame(),
-            Self::X11(stream) => stream.poll_frame(),
+        match &self.video {
+            DesktopVideo::Wayland(stream) => stream.poll_frame(),
+            DesktopVideo::X11(stream) => stream.poll_frame(),
         }
     }
 
     pub(crate) fn next_frame(&self) -> Result<Frame, CaptureError> {
-        match self {
-            Self::Wayland(stream) => stream.next_frame(),
-            Self::X11(stream) => stream.next_frame(),
+        match &self.video {
+            DesktopVideo::Wayland(stream) => stream.next_frame(),
+            DesktopVideo::X11(stream) => stream.next_frame(),
         }
     }
 
@@ -67,21 +95,27 @@ impl LinuxStream {
         &self,
         timeout: Duration,
     ) -> Result<Option<Frame>, CaptureError> {
-        match self {
-            Self::Wayland(stream) => stream.next_frame_timeout(timeout),
-            Self::X11(stream) => stream.next_frame_timeout(timeout),
+        match &self.video {
+            DesktopVideo::Wayland(stream) => stream.next_frame_timeout(timeout),
+            DesktopVideo::X11(stream) => stream.next_frame_timeout(timeout),
         }
     }
 
     pub(crate) fn next_audio_frame(&self) -> Result<AudioFrame, CaptureError> {
-        Err(CaptureError::Unsupported("Linux system audio capture"))
+        self.audio
+            .as_ref()
+            .ok_or(CaptureError::Unsupported("audio capture is disabled"))?
+            .next()
     }
 
     pub(crate) fn try_next_audio_frame(&self) -> Result<Option<AudioFrame>, CaptureError> {
-        Err(CaptureError::Unsupported("Linux system audio capture"))
+        self.audio
+            .as_ref()
+            .ok_or(CaptureError::Unsupported("audio capture is disabled"))?
+            .try_next()
     }
 
     pub(crate) fn has_audio(&self) -> bool {
-        false
+        self.audio.is_some()
     }
 }

@@ -57,6 +57,7 @@ pub enum Action<Key, Chord> {
     SelectDisplay(u32),
     SelectCodec(CodecPreference),
     SetControl(bool),
+    SetAudioMuted(bool),
     SetReverseScroll(bool),
     SetClipboardSharing(bool),
     SetPinchZoom(bool),

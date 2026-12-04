@@ -82,6 +82,9 @@ export function spawnDesktopViewer(executable: string, receive: (event: ViewerEv
         case "selectCodec":
           if (typeof value.codec !== "string" || !["auto", "h264", "h265", "av1", "pyrowave"].includes(value.codec)) throw new Error("Invalid native desktop codec selection")
           break
+        case "setAudioMuted":
+          if (typeof value.muted !== "boolean") throw new Error("Invalid native desktop mute option")
+          break
         case "setControl":
           if (typeof value.control !== "boolean") throw new Error("Invalid native desktop control option")
           break

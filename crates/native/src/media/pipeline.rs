@@ -2,10 +2,12 @@
 
 use std::time::{Duration, Instant};
 
-use deskfleet_capture::{CaptureConfig, CaptureStream, Frame, FrameScaler};
+use deskfleet_capture::{
+    AudioFrame, CaptureConfig, CaptureError, CaptureStream, Frame, FrameScaler,
+};
 use deskfleet_encoder::{
     Codec, EncodedPacket, Encoder, EncoderConfig, EncoderError, H264Profile, OpusEncoder,
-    OpusEncoderConfig,
+    OpusEncoderConfig, OpusPacket,
 };
 
 use crate::rtc::BitrateController;
@@ -24,6 +26,7 @@ pub(crate) struct CapturePipeline {
     scaler: FrameScaler,
     capture: Option<CaptureStream>,
     opus: Option<OpusEncoder>,
+    audio_clock: AudioClock,
     config: DesktopConfig,
     codec: Codec,
     fps: f64,
@@ -80,6 +83,7 @@ impl CapturePipeline {
             encoder: None,
             retained: RetainedVideoFrame::new(),
             scaler: FrameScaler::default(),
+            audio_clock: AudioClock::new(),
             capture: Some(capture),
             opus: audio
                 .then(|| OpusEncoder::new(&OpusEncoderConfig::default()))
@@ -208,16 +212,9 @@ impl CapturePipeline {
                 self.fps,
             );
         }
-        if let Some(opus) = self.opus.as_mut() {
-            while let Some(frame) = capture.try_next_audio_frame()? {
-                for packet in opus.encode(&frame.samples)? {
-                    packets.push(Packet::Audio(
-                        packet.data.into(),
-                        Duration::from_nanos(packet.duration_ns),
-                    ));
-                }
-            }
-        }
+        append_audio(&mut packets, &mut self.opus, &mut self.audio_clock, || {
+            capture.try_next_audio_frame()
+        });
         Ok(CaptureBatch {
             packets,
             encoder_started: self.encoder.is_some(),
@@ -237,6 +234,65 @@ impl CapturePipeline {
             capture.stop()?;
         }
         Ok(())
+    }
+}
+
+/// Audio can end independently of the display. Deliver everything encoded so
+/// far and stop polling a failed audio stream on subsequent video ticks.
+fn append_audio(
+    packets: &mut Vec<Packet>,
+    opus: &mut Option<OpusEncoder>,
+    clock: &mut AudioClock,
+    mut next_frame: impl FnMut() -> Result<Option<AudioFrame>, CaptureError>,
+) {
+    let Some(encoder) = opus.as_mut() else { return };
+    let mut encoded = Vec::new();
+    let result = (|| -> Result<(), MediaError> {
+        while let Some(frame) = next_frame()? {
+            encoded.extend(encoder.encode(&frame.samples)?);
+        }
+        Ok(())
+    })();
+    clock.append(packets, encoded, Instant::now());
+    if let Err(error) = result {
+        tracing::warn!(%error, "desktop audio stopped while video continues");
+        *opus = None;
+    }
+}
+
+/// Use PCM durations within each capture batch and retain gaps when the endpoint
+/// stops supplying samples, without synthesizing or transmitting silence.
+struct AudioClock {
+    origin: Instant,
+    next: u64,
+}
+
+impl AudioClock {
+    fn new() -> Self {
+        Self {
+            origin: Instant::now(),
+            next: 0,
+        }
+    }
+
+    fn append(&mut self, packets: &mut Vec<Packet>, encoded: Vec<OpusPacket>, now: Instant) {
+        let Some(first) = encoded.first() else { return };
+        let elapsed = u64::try_from(now.duration_since(self.origin).as_nanos()).unwrap_or(u64::MAX);
+        let batch_duration = encoded.iter().map(|packet| packet.duration_ns).sum();
+        let start = elapsed.saturating_sub(batch_duration);
+        // The encoder can still hold a partial Opus frame. Sub-frame capture
+        // and encoder scheduling jitter must not introduce gaps in continuous PCM.
+        if start.saturating_sub(self.next) > first.duration_ns {
+            self.next = start;
+        }
+        for packet in encoded {
+            packets.push(Packet::Audio(
+                packet.data.into(),
+                Duration::from_nanos(packet.duration_ns),
+                self.next,
+            ));
+            self.next += packet.duration_ns;
+        }
     }
 }
 
@@ -362,6 +418,62 @@ impl<T> RetainedVideoFrame<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audio_exit_keeps_already_encoded_video_and_audio_and_stops_audio_polling() {
+        let mut opus = Some(OpusEncoder::new(&OpusEncoderConfig::default()).unwrap());
+        let mut clock = AudioClock::new();
+        let video = || Packet::Video(vec![1].into(), Duration::from_millis(16), 0, true);
+        let mut packets = vec![video()];
+        let frame = AudioFrame {
+            samples: vec![0.1; 960 * 2],
+            sample_rate: 48_000,
+            channels: 2,
+            timestamp_ns: 0,
+        };
+        let mut frames = [Ok(Some(frame)), Err(CaptureError::StreamEnded)].into_iter();
+        append_audio(&mut packets, &mut opus, &mut clock, || {
+            frames.next().unwrap()
+        });
+        assert!(matches!(
+            packets.as_slice(),
+            [Packet::Video(..), Packet::Audio(..)]
+        ));
+
+        let mut next_batch = vec![video()];
+        append_audio(&mut next_batch, &mut opus, &mut clock, || {
+            panic!("polled ended audio")
+        });
+        assert!(matches!(next_batch.as_slice(), [Packet::Video(..)]));
+    }
+
+    #[test]
+    fn opus_clock_preserves_sample_spacing_batches_and_idle_gaps() {
+        let mut clock = AudioClock::new();
+        let mut packets = Vec::new();
+        for (batch_end_ms, count) in [(44, 2), (61, 1), (140, 4), (2_100, 0), (2_140, 2)] {
+            let encoded = (0..count)
+                .map(|_| OpusPacket {
+                    data: vec![1],
+                    duration_ns: 20_000_000,
+                })
+                .collect();
+            clock.append(
+                &mut packets,
+                encoded,
+                clock.origin + Duration::from_millis(batch_end_ms),
+            );
+        }
+        let times_ms: Vec<_> = packets
+            .iter()
+            .map(|packet| match packet {
+                Packet::Audio(_, _, pts) => pts / 1_000_000,
+                Packet::Video(..) => panic!("expected audio"),
+            })
+            .collect();
+        assert_eq!(times_ms, [0, 20, 40, 60, 80, 100, 120, 2100, 2120]);
+    }
+
     #[test]
     #[ignore = "requires an interactive desktop and hardware H.264 encoder"]
     fn preview_capture_encodes_bounded_frames() {

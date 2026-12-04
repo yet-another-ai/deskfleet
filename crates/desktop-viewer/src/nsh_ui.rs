@@ -259,6 +259,7 @@ mod tests {
                 "displayOption",
                 "displayName",
                 "control",
+                "audio",
                 "reverseScroll",
                 "clipboard",
                 "disconnect",

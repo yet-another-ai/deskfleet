@@ -345,21 +345,12 @@ authorized remote signaling.
 
 ## Desktop playback
 
-With the local Agent running, open **Remote control → Desktop** under the real
-local machine. Select a display, then connect. The viewer uses the first of AV1,
-HEVC, and H.264 that both the display's encoder and Chromium support, shows that
-codec as status text, and opens a new peer for the next codec only when the
-encoder fails. System audio is optional and defaults off.
-The video surface hides Chromium's playback controls; the page provides its own
-fullscreen toggle, keeping the floating toolbar available in fullscreen.
-Switching away from the Desktop tab disconnects capture while preserving its
-display and stream settings. Returning to Desktop requires reconnecting manually.
-Leaving the Remote control page also releases capture. The daemon keeps running.
-
-Electron's main process discovers the local daemon through
-`<userData>/daemon/daemon.json`, using the app's existing Electron profile.
-The preload carries signaling and control only;
-Chromium's `RTCPeerConnection` and `<video>` handle incoming media. Remote signaling goes through the backend; keyboard/mouse control remains separate work.
+Open **Remote control → Desktop** for a remote machine and select a display.
+The native viewer opens a separate window. When the host advertises system audio,
+the viewer receives an Opus track and plays it through the local default output.
+Switch **System audio** in the window’s Config panel to mute or unmute playback.
+The window retains that setting when changing displays or reconnecting.
+Display preview cards are silent.
 
 See [media integration](../../agents/docs/media.md) for supported capture
 platforms, permissions, ownership, and the native pipeline.

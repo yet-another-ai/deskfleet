@@ -17,6 +17,7 @@ depends=(
 )
 optdepends=(
   'libnotify: desktop notifications'
+  'libpulse: remote desktop system audio capture'
   'libsecret: credential storage through a Secret Service provider'
   'gst-plugins-base-libs: remote desktop capture and video conversion'
   'gst-plugins-bad-libs: remote desktop video parsers and NVIDIA encoding'

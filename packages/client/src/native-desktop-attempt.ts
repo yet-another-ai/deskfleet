@@ -14,7 +14,7 @@ export interface AttemptCodecPolicy {
 /** One peer lifetime; the outer session owns the window and ordered replacement. */
 export function openNativeDesktopAttempt(
   central: CentralApi,
-  request: NativeDesktopRequest,
+  request: NativeDesktopRequest & { audioMuted: boolean },
   viewer: ViewerProcess,
   viewerCodecs: VideoCodec[],
   excluded: Set<VideoCodec>,
@@ -34,6 +34,7 @@ export function openNativeDesktopAttempt(
   let configuring: boolean | undefined
   let configurationFailed = false
   let displays: DesktopCapabilities["displays"] = []
+  let audio = false
   let videoReady = false
   let readyResolved = false
   let startPending = false
@@ -162,7 +163,7 @@ export function openNativeDesktopAttempt(
     if (offered) throw new Error("Native desktop sent a second offer")
     offered = true
     if (!selectedCodec) throw new Error("Native desktop offered before codec selection")
-    const answer = await central.offerPeer(peerId!, sdp, { codec: selectedCodec, audio: false })
+    const answer = await central.offerPeer(peerId!, sdp, { codec: selectedCodec, audio })
     if (closed) return
     answered = true
     viewer.send({ type: "answer", sdp: answer.sdp })
@@ -239,10 +240,12 @@ export function openNativeDesktopAttempt(
     const capabilities = await central.rpc<DesktopCapabilities>(request.target.teamId, machine.id, "capabilities", {})
     if (closed) return
     displays = capabilities.displays
+    audio = capabilities.audio === true
     const display = displays.find(display => display.id === request.displayId)
     const availableCodecs = viewerCodecs.filter(codec => display?.codecs.includes(codec))
     update({
       title: machine.name,
+      audioAvailable: audio,
       platform: typeof machine.capabilities?.platform === "string" ? machine.capabilities.platform : undefined,
       displays: capabilities.displays.map(({ id, name, displayNumber, width, height }) => ({ id, name, displayNumber, width, height })),
       availableCodecs,
@@ -271,6 +274,7 @@ export function openNativeDesktopAttempt(
     expires = setTimeout(() => fail(new Error("Desktop authorization has expired. Reconnect to continue.")), expiry - Date.now())
     viewer.send({
       type: "start", title: machine.name, codec: selectedCodec, control: request.control, relayOnly: false,
+      audio, audioMuted: request.audioMuted,
       width: display.width, height: display.height,
       ...(policy.codecPreference !== "auto" ? { forceCodec: true } : {}),
       ...(pyrowaveEligible ? { pyrowaveProbeDelayMs: Math.max(0, (policy.pyrowaveCooldownUntil ?? 0) - Date.now()) } : {}),

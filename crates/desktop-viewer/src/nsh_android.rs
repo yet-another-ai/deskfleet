@@ -31,6 +31,10 @@ struct ControlsHost {
     alive: Arc<AtomicBool>,
 }
 
+// NshView sets ndk-context during construction. Audio negotiation can finish
+// before the first Activity finishes building its overlay.
+pub(crate) static ANDROID_CONTEXT_READY: AtomicBool = AtomicBool::new(false);
+
 static HOSTS: OnceLock<Mutex<HashMap<jlong, ControlsHost>>> = OnceLock::new();
 
 fn hosts() -> &'static Mutex<HashMap<jlong, ControlsHost>> {
@@ -48,6 +52,7 @@ pub extern "system" fn Java_io_github_yet_1another_1ai_deskfleet_nativedesktop_D
     callback: JObject<'local>,
     state_json: JString<'local>,
 ) -> jlong {
+    ANDROID_CONTEXT_READY.store(true, Ordering::Release);
     unowned_env
         .with_env(|env| -> Result<jlong, jni::errors::Error> {
             let handle = env
