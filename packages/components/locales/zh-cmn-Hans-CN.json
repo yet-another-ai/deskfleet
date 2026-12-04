@@ -329,6 +329,8 @@
     "newWorker": "新 Worker",
     "workerModels": "新 Worker 的模型与推理强度",
     "thisWorker": "当前 Worker",
+    "workerBadge": "Worker",
+    "workerBadgeTitle": "由 Owner Agent 托管的 Worker 会话",
     "attachmentsUnsupported": "请更新这台机器上的 DeskFleet 后再发送附件。",
     "reselectAttachments": "请重新添加上次的附件，或移除它们后只发送文字。",
     "workerScope": "在这个项目新建 Worker 会话时生效。",

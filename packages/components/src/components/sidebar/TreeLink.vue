@@ -34,8 +34,15 @@ function open(event: MouseEvent, navigate: (event?: MouseEvent) => unknown): voi
     custom
   >
     <div
-      class="group flex items-center rounded-lg ui-motion"
-      :class="[compact ? 'h-7 w-7 justify-center' : 'min-h-8', selected && isActive ? 'ui-nav-active hover:bg-ui-accent/20' : 'text-ui-text hover:bg-ui-hover']"
+      class="group flex items-center ui-motion"
+      :class="[
+        compact ? 'h-6 w-6 justify-center rounded-md' : 'min-h-8 rounded-lg',
+        selected && isActive
+          ? 'ui-nav-active hover:bg-ui-accent/20'
+          : compact
+            ? 'text-ui-text-faint hover:bg-ui-text/8 hover:text-ui-text'
+            : 'text-ui-text hover:bg-ui-hover',
+      ]"
     >
       <a
         v-bind="dragSource"
@@ -46,7 +53,7 @@ function open(event: MouseEvent, navigate: (event?: MouseEvent) => unknown): voi
         :aria-current="selected && isExactActive ? 'page' : undefined"
         @click="open($event, navigate)"
       >
-        <slot name="icon"><component v-if="icon" :is="icon" :size="15" :stroke-width="1.75" class="shrink-0" aria-hidden="true" /></slot>
+        <slot name="icon"><component v-if="icon" :is="icon" :size="compact ? 14 : 15" :stroke-width="1.75" class="shrink-0" aria-hidden="true" /></slot>
         <span :class="compact ? 'sr-only' : 'min-w-0 flex-1 truncate'">{{ label }}</span>
         <span
           v-if="$slots.trailing"
