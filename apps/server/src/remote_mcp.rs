@@ -261,6 +261,7 @@ pub(crate) async fn dispatch(
             | RemoteMcpOperation::SessionRestore
             | RemoteMcpOperation::SessionFork
             | RemoteMcpOperation::SessionDelete
+            | RemoteMcpOperation::SessionAnswer
             | RemoteMcpOperation::WorkspaceCreate
             | RemoteMcpOperation::WorkspaceUpdate
             | RemoteMcpOperation::WorkspaceDelete
@@ -279,6 +280,9 @@ pub(crate) async fn dispatch(
         .store
         .authorize_registration(&actor.user_id, source.team_id, machine_id, action)
         .await?;
+    if operation == RemoteMcpOperation::SessionAnswer {
+        exchanges::authorize_worker_answer(state, &source, &actor, &target, arguments).await?;
+    }
     if matches!(
         operation,
         RemoteMcpOperation::SessionCreate | RemoteMcpOperation::SessionSend

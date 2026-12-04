@@ -1,4 +1,5 @@
 import * as acp from "@agentclientprotocol/sdk/unstable"
+import { cursorPlanApproval } from "./agents/cursor.ts"
 import { grokPlanInterview, grokPlanOutcome } from "./agents/grok.ts"
 
 /** Browser flows are opened only by the user, and only for web URLs. */
@@ -14,6 +15,20 @@ export function isSecretElicitationField(property: acp.ElicitationPropertySchema
   const meta = property._meta
   const codex = typeof meta === "object" && meta !== null && "codex" in meta ? meta.codex : undefined
   return typeof codex === "object" && codex !== null && "isSecret" in codex && codex.isSecret === true
+}
+
+/** Ordinary questions a coordinator can answer from the user's instructions or known facts. */
+export function isSuperAgentAnswerableForm(request: acp.CreateElicitationRequest): request is Extract<acp.CreateElicitationRequest, { mode: "form" }> {
+  if (!acp.CreateElicitationRequest.isForm(request) || cursorPlanApproval(request) || grokPlanInterview(request)) return false
+  // Claude's confirmWithUser uses AskUserQuestion with this reserved ID prefix for consent.
+  if ("toolCallId" in request && typeof request.toolCallId === "string" && request.toolCallId.startsWith("confirm_")) return false
+  const properties = request.requestedSchema.properties ?? {}
+  // claude-agent-acp represents consent to retry a refusal with a different model as a normal choice.
+  const choice = properties.choice
+  if (choice && acp.ElicitationPropertySchema.isString(choice) && choice.oneOf?.some(option => option.const === "retry_fallback")
+    && choice.oneOf.some(option => option.const === "cancelled")) return false
+  const fields = Object.values(properties)
+  return fields.length > 0 && fields.every(field => !isSecretElicitationField(field))
 }
 
 /**

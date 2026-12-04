@@ -1,21 +1,19 @@
 <script setup lang="ts">
 import { Cpu, ExternalLink, Layers3, ListTree, LoaderCircle } from "@lucide/vue"
 import { watchImmediate } from "@vueuse/core"
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from "vue"
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import type { Machine } from "@deskfleet/client/central"
 import type { SuperAgentByoaTarget, SuperAgentSession } from "@deskfleet/client/super-agent"
-import type { AgentActor } from "@deskfleet/protocol/agent"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
 import { useAgentSessionRecovery } from "../../composables/useAgentSessionRecovery.ts"
 import { useConversationProjection } from "../../composables/useConversationProjection.ts"
 import { useFileTarget } from "../../composables/useFileTarget.ts"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
+import { useSessionDraft } from "../../composables/useSessionDraft.ts"
 import { liveTurnStates, promotedPendingInputs } from "../../services/agent-conversation.ts"
 import { createAgentUsageSelector } from "../../services/agent-usage.ts"
-import { hasIncompleteAttachmentUploads, hasSubmittableText, previewPromptContent, sessionTitleFromDraft, type ComposerAttachment } from "../../services/composer-attachments.ts"
-import { commandDraft, type ComposerMention } from "../../services/composer-mentions.ts"
-import { buildComposerPrompt } from "../../services/composer-prompt.ts"
+import { sessionTitleFromDraft } from "../../services/composer-attachments.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
 import { useFleetStore, type SessionTarget } from "../../stores/fleet.ts"
 import { useProvidersStore } from "../../stores/providers.ts"
@@ -118,18 +116,7 @@ const promotedInputIds = computed(() => promotedPendingInputs(snapshot.value, vi
 const readingId = computed(() => JSON.stringify(["super-agent-byoa", props.teamId, props.machine.id, props.sessionId ?? "new"]))
 
 const draftKey = computed(() => props.sessionId ?? `super-agent-new:${props.machine.id}`)
-const draft = computed({
-  get: () => agents.drafts[draftKey.value] ?? "",
-  set: value => { agents.drafts[draftKey.value] = value },
-})
-const attachments = computed<ComposerAttachment[]>({
-  get: () => agents.draftAttachments[draftKey.value] ?? [],
-  set: value => { agents.draftAttachments[draftKey.value] = value },
-})
-const mentions = computed<ComposerMention[]>({
-  get: () => agents.draftMentions[draftKey.value] ?? [],
-  set: value => { agents.draftMentions[draftKey.value] = value },
-})
+const { draft, attachments, mentions, canSubmitDraft, submitToSession, createAndSubmit } = useSessionDraft(draftKey, resourceTarget)
 
 interface PendingByoaSession {
   sessionId: string
@@ -138,17 +125,16 @@ interface PendingByoaSession {
 
 const busy = ref(false)
 const actionError = shallowRef<unknown>()
+const draftError = computed(() => actionError.value ?? (props.sessionId ? agents.draftErrors[props.sessionId] : undefined))
 const pendingCreation = shallowRef<PendingByoaSession>()
 const byoaDraftYolo = ref(!!props.target?.yolo)
-let transitioningSessionId: string | undefined
 
 watch(() => props.target?.yolo, value => {
   if (!props.sessionId && !pendingCreation.value) byoaDraftYolo.value = !!value
 })
 
 watchImmediate(() => props.sessionId, id => {
-  const transitioning = !!id && id === transitioningSessionId
-  if (!transitioning) actionError.value = undefined
+  actionError.value = undefined
   if (id) {
     pendingCreation.value = undefined
     byoaDraftYolo.value = !!props.target?.yolo
@@ -177,136 +163,63 @@ async function runAction(operation: () => Promise<unknown>): Promise<void> {
 }
 
 async function submit(delivery: "backlog" | "steer"): Promise<void> {
-  if (busy.value || hasIncompleteAttachmentUploads(attachments.value, resourceTarget.value)) return
-  if (!hasSubmittableText(draft.value, attachments.value)) return
+  if (busy.value || !canSubmitDraft()) return
   if (!props.sessionId) {
-    await createAndSubmit()
+    const providerId = props.target?.providerId
+    if (!providerId || !props.machine.online) return
+    const cwd = props.target?.cwd ?? undefined
+    const enableYolo = byoaDraftYolo.value
+    const targetKey = JSON.stringify([props.machine.id, providerId, cwd ?? null])
+    let registered: SuperAgentSession | undefined
+    await runAction(() => createAndSubmit({
+      machineId: props.machine.id,
+      async create(title) {
+        const pending = pendingCreation.value
+        const existing = pending?.targetKey === targetKey ? agents.sessions[pending.sessionId] : undefined
+        const reusable = pending?.targetKey === targetKey
+          && (!existing || (existing.lifecycle !== "provision_failed" && existing.lifecycle !== "deleting" && existing.archiveState === "active"))
+        if (reusable) {
+          if (existing && !!existing.yolo !== enableYolo) await agents.setYolo(pending.sessionId, enableYolo)
+          return { id: pending.sessionId, provider: providerId, lifecycle: existing?.lifecycle ?? "provisioning" }
+        }
+        const snapshot = await agents.create(undefined, title, "directory", providerId, undefined, undefined, enableYolo, { deferStartup: true, superAgent: true, ...(cwd ? { cwd } : {}) })
+        pendingCreation.value = { sessionId: snapshot.session.id, targetKey }
+        return { id: snapshot.session.id, provider: providerId, lifecycle: snapshot.session.lifecycle }
+      },
+      async afterCreate(id, title) {
+        registered = account
+          ? await account.central.registerSuperAgentMachineSession(props.teamId, {
+            machineId: props.machine.id, sessionId: id, providerId, providerName: effectiveProviderName.value || null, title, lastActiveAt: Date.now(),
+          })
+          : {
+            sessionId: id, title, lastActiveAt: Date.now(), engine: "byoa",
+            machineId: props.machine.id, machineName: props.machine.name, providerId, providerName: effectiveProviderName.value || null,
+          }
+        if (pendingCreation.value?.sessionId === id) pendingCreation.value = undefined
+      },
+      onTransition() {
+        if (!disposed && registered) {
+          byoaDraftYolo.value = !!props.target?.yolo
+          props.onSessionChange(registered, true)
+        }
+      },
+    }))
     return
   }
   const sessionId = props.sessionId
   await runAction(async () => {
-    delete agents.draftErrors[sessionId]
     const currentDraft = draft.value
     const currentAttachments = attachments.value
-    const currentMentions = mentions.value
-    const submittedDraft = { mentions: currentMentions, attachmentIds: currentAttachments.map(item => item.id) }
-    const turnId = activeTurn.value?.id
     const providerId = snapshot.value?.session.provider ?? effectiveProviderId.value
-    const content = currentAttachments.length || currentMentions.length
-      ? await buildComposerPrompt({
-        draft: currentDraft, attachments: currentAttachments, mentions: currentMentions,
-        providerId, sessionId, target: resourceTarget.value, filesApi: client.files,
-        resolveReferences: agents.resolveComposerReferences,
-      })
-      : currentDraft
-    const command = commandDraft(typeof content === "string" ? content : content.find(block => block.type === "text")?.text ?? "")
-    const intent = command ? "backlog" : delivery
-    await agents.submit(sessionId, content, intent, intent === "steer" ? turnId : undefined, currentDraft, submittedDraft)
+    if (!await submitToSession(sessionId, delivery, activeTurn.value?.id, providerId)) return
     if (account && providerId) {
       const updated = await account.central.registerSuperAgentMachineSession(props.teamId, {
-        machineId: props.machine.id,
-        sessionId,
-        providerId,
-        providerName: effectiveProviderName.value || null,
+        machineId: props.machine.id, sessionId, providerId, providerName: effectiveProviderName.value || null,
         title: snapshot.value?.session.title || props.sessionMeta?.title || sessionTitleFromDraft(currentDraft, currentAttachments),
         lastActiveAt: Date.now(),
       }).catch(() => undefined)
       if (updated && !disposed && props.sessionId === sessionId) {
         props.onSessionChange({ ...updated, archived: archiveState.value === "archived" }, false)
-      }
-    }
-  })
-}
-
-async function createAndSubmit(): Promise<void> {
-  const providerId = props.target?.providerId
-  if (!providerId || !props.machine.online) return
-  const key = draftKey.value
-  const text = draft.value
-  const currentAttachments = attachments.value
-  const currentMentions = mentions.value
-  const submittedDraft = { mentions: currentMentions, attachmentIds: currentAttachments.map(item => item.id) }
-  const title = sessionTitleFromDraft(text, currentAttachments)
-  const cwd = props.target?.cwd ?? undefined
-  const enableYolo = byoaDraftYolo.value
-  const targetKey = JSON.stringify([props.machine.id, providerId, cwd ?? null])
-  await runAction(async () => {
-    const pending = pendingCreation.value
-    const existingSession = pending?.targetKey === targetKey ? agents.sessions[pending.sessionId] : undefined
-    const reusablePending = pending?.targetKey === targetKey
-      && (!existingSession || (existingSession.lifecycle !== "provision_failed" && existingSession.lifecycle !== "deleting" && existingSession.archiveState === "active"))
-      ? pending
-      : undefined
-    const id = reusablePending
-      ? reusablePending.sessionId
-      : (await agents.create(
-        undefined, title, "directory", providerId, undefined, undefined, enableYolo,
-        { deferStartup: true, superAgent: true, ...(cwd ? { cwd } : {}) },
-      )).session.id
-    if (!reusablePending) pendingCreation.value = { sessionId: id, targetKey }
-    else if (existingSession && !!existingSession.yolo !== enableYolo) await agents.setYolo(id, enableYolo)
-    agents.preparingDrafts[id] = true
-    try {
-      const userId = account?.account.value.user?.id
-      const author: AgentActor = userId
-        ? { kind: "user", userId, sourceMachine: { originId: "", id: props.machine.id } }
-        : { kind: "local_token", sourceMachine: { originId: "", id: props.machine.id } }
-      agents.optimisticInputs[id] = {
-        id: "optimistic",
-        sessionId: id,
-        submissionCommandId: "",
-        author,
-        content: previewPromptContent(text, currentAttachments),
-        acceptedSeq: "0",
-        state: "pending",
-        requestedDelivery: "backlog",
-        createdAt: new Date().toISOString(),
-      }
-      const registered: SuperAgentSession = account
-        ? await account.central.registerSuperAgentMachineSession(props.teamId, {
-          machineId: props.machine.id,
-          sessionId: id,
-          providerId,
-          providerName: effectiveProviderName.value || null,
-          title,
-          lastActiveAt: Date.now(),
-        })
-        : {
-          sessionId: id, title, lastActiveAt: Date.now(), engine: "byoa",
-          machineId: props.machine.id, machineName: props.machine.name,
-          providerId, providerName: effectiveProviderName.value || null,
-        }
-      if (pendingCreation.value?.sessionId === id) pendingCreation.value = undefined
-      if (!disposed) {
-        agents.drafts[id] = text
-        if (currentAttachments.length) agents.draftAttachments[id] = currentAttachments
-        if (currentMentions.length) agents.draftMentions[id] = currentMentions
-        delete agents.drafts[key]
-        delete agents.draftAttachments[key]
-        delete agents.draftMentions[key]
-        byoaDraftYolo.value = !!props.target?.yolo
-        transitioningSessionId = id
-        props.onSessionChange(registered, true)
-      }
-      const content = currentAttachments.length || currentMentions.length
-        ? await buildComposerPrompt({
-          draft: text, attachments: currentAttachments, mentions: currentMentions,
-          providerId, sessionId: id, target: resourceTarget.value, filesApi: client.files,
-          resolveReferences: agents.resolveComposerReferences,
-        })
-        : text
-      await agents.submit(id, content, "backlog", undefined, text, submittedDraft)
-      if (!disposed) {
-        if (agents.drafts[id] === text) delete agents.drafts[id]
-        if (agents.draftAttachments[id] === currentAttachments) delete agents.draftAttachments[id]
-        if (agents.draftMentions[id] === currentMentions) delete agents.draftMentions[id]
-      }
-    } finally {
-      delete agents.preparingDrafts[id]
-      delete agents.optimisticInputs[id]
-      if (transitioningSessionId === id) {
-        await nextTick()
-        if (transitioningSessionId === id) transitioningSessionId = undefined
       }
     }
   })
@@ -377,7 +290,7 @@ const composerDisabled = computed(() => {
         <UiButton v-if="canConfigure" size="sm" @click="onOpenConfig">{{ t("superAgent.configure") }}</UiButton>
         <UiButton v-if="canConfigure && hostedConfigured" size="sm" @click="onSwitchToCloud">{{ t("superAgent.switchToCloud") }}</UiButton>
       </AgentNotice>
-      <ErrorNotice v-if="actionError" :error="actionError" />
+      <ErrorNotice v-if="draftError" :error="draftError" />
       <ErrorNotice v-if="sessionId && !view?.syncing && !view?.loading && machine.online && (!connected || view?.error)" :title="t('agent.disconnected')" :error="view?.error || agents.error" :relay-denied-reason="view?.error ? view.relayDeniedReason : agents.error ? agents.relayDeniedReason : undefined">
         <UiButton type="button" size="sm" :disabled="agents.state === 'connecting'" @click="runAction(() => agents.open(sessionId!))">{{ t("agent.reconnect") }}</UiButton>
       </ErrorNotice>

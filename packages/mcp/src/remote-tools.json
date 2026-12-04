@@ -922,6 +922,31 @@
     }
   },
   {
+    "name": "deskfleet_remote_session_answer",
+    "operation": "sessionAnswer",
+    "description": "As the assigning Super Agent, answer a pending form on another machine using the user's instructions or verified facts. Use the IDs from the worker question and supply values keyed by the original form's field names. Ask the user about unresolved choices. Permissions, consent and credentials require the original human interaction.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "machineId": { "type": "string", "minLength": 1 },
+        "sessionId": { "type": "string", "minLength": 1 },
+        "assignmentRequestId": { "type": "string", "format": "uuid" },
+        "elicitationId": { "type": "string", "minLength": 1 },
+        "content": {
+          "type": "object",
+          "additionalProperties": {
+            "anyOf": [
+              { "type": "string" }, { "type": "number" }, { "type": "boolean" },
+              { "type": "array", "items": { "type": "string" } }
+            ]
+          }
+        }
+      },
+      "required": ["machineId", "sessionId", "assignmentRequestId", "elicitationId", "content"],
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "deskfleet_remote_workspace_create",
     "operation": "workspaceCreate",
     "description": "Create a Workspace on another machine from one or more existing remote absolute directory paths; the first path is the default directory. Requires the target's workspace permission.",

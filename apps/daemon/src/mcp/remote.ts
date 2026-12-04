@@ -6,7 +6,7 @@ import type { RemoteMcpOperation } from "@deskfleet/protocol/generated/central-c
 import type { AgentActor } from "@deskfleet/protocol/agent"
 import { FilesService } from "../files/service.ts"
 import type { MachineOperations } from "../machine/operations.ts"
-import { createMcpSession, createMcpWorkspace, queryMcpProviderConfiguration, sendMcpSession, validateGitBranches, validateGitDiff, validateGitStatus } from "./dispatch.ts"
+import { answerMcpSession, createMcpSession, createMcpWorkspace, queryMcpProviderConfiguration, sendMcpSession, validateGitBranches, validateGitDiff, validateGitStatus } from "./dispatch.ts"
 import { archiveMcpSession, cancelMcpSessionTurn, deleteMcpSession, forkMcpSession, restoreMcpSession, stopMcpSession } from "./lifecycle.ts"
 import {
   readBoundedTextFile, validateFileList, validateFileReadText, validateProviderTarget,
@@ -96,6 +96,7 @@ export class RemoteMcp {
         || operation === "sessionCancel" || operation === "sessionStop"
         || operation === "sessionArchive" || operation === "sessionRestore"
         || operation === "sessionFork" || operation === "sessionDelete"
+        || operation === "sessionAnswer"
         || operation === "scheduleCreate" || operation === "scheduleUpdate"
         || operation === "scheduleDelete" || operation === "scheduleRun") {
         if (!current.allowSessions) throw new Error("This machine does not allow remote Agents to start or message Sessions on it")
@@ -157,6 +158,8 @@ export class RemoteMcp {
         return forkMcpSession(this.#operations.agents, params, actor, source)
       case "sessionDelete":
         return deleteMcpSession(this.#operations.agents, params, actor, source)
+      case "sessionAnswer":
+        return answerMcpSession(this.#operations.agents, params, actor, source)
       case "workspaceCreate":
         return createMcpWorkspace(this.#operations.catalog, params)
       case "workspaceUpdate":

@@ -25,6 +25,7 @@ pub enum RemoteMcpOperation {
     SessionRestore,
     SessionFork,
     SessionDelete,
+    SessionAnswer,
     WorkspaceCreate,
     WorkspaceUpdate,
     WorkspaceDelete,

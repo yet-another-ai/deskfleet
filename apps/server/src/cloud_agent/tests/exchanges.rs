@@ -50,7 +50,13 @@ pub(super) async fn daemon(
                     if params["arguments"]["text"].is_string() {
                         messages.lock().unwrap().push(params.clone());
                     }
-                    Ok(json!({"session":{"id":"worker"}}))
+                    if params["arguments"]["proof"]["elicitationId"].is_string() {
+                        Ok(
+                            json!({"message":"Which fixture?", "requestedSchema":{"type":"object", "properties":{"fixture":{"type":"string"}}}}),
+                        )
+                    } else {
+                        Ok(json!({"session":{"id":"worker"}}))
+                    }
                 } else {
                     Err(ApiError::forbidden())
                 };
@@ -289,6 +295,80 @@ async fn postgres_cross_session_exchanges_return_once_to_hosted_and_byoa() {
             owner["machineId"] = json!(&byoa.machine_id);
         }
         let input_id = if hosted { "5" } else { "15" };
+        let pending = json!({"requestId":request_id, "owner":owner, "inputId":input_id, "turnId":"6", "elicitationId":"form-1"});
+        consent.store(false, Ordering::SeqCst);
+        assert!(
+            dispatch(
+                &state,
+                source(),
+                actor.clone(),
+                Op::SessionResult,
+                None,
+                &pending
+            )
+            .await
+            .is_err()
+        );
+        consent.store(true, Ordering::SeqCst);
+        dispatch(
+            &state,
+            source(),
+            actor.clone(),
+            Op::SessionResult,
+            None,
+            &pending,
+        )
+        .await
+        .unwrap();
+        if hosted {
+            // A lost worker acknowledgement reuses the original Eve delivery.
+            dispatch(
+                &state,
+                source(),
+                actor.clone(),
+                Op::SessionResult,
+                None,
+                &pending,
+            )
+            .await
+            .unwrap();
+            let messages = received.lock().unwrap();
+            let notice = messages.last().unwrap()["message"].as_str().unwrap();
+            assert!(
+                notice.contains("deskfleet_remote_session_answer")
+                    && notice.contains(&request_id)
+                    && notice.contains("form-1")
+            );
+            assert!(
+                notice.contains("Which fixture?")
+                    && notice.contains(r#""fixture":{"type":"string"}"#)
+            );
+        }
+        let form_answer = json!({"assignmentRequestId":request_id,"sessionId":"worker",
+            "elicitationId":"form-1","content":{"fixture":"orders.csv"}});
+        let other_origin = if hosted { coordinator() } else { cloud() };
+        assert!(
+            dispatch(
+                &state,
+                other_origin,
+                actor.clone(),
+                Op::SessionAnswer,
+                Some(&worker.machine_id),
+                &form_answer
+            )
+            .await
+            .is_err()
+        );
+        dispatch(
+            &state,
+            origin(),
+            actor.clone(),
+            Op::SessionAnswer,
+            Some(&worker.machine_id),
+            &form_answer,
+        )
+        .await
+        .unwrap();
         let ask=dispatch(&state,source(),actor.clone(),Op::SessionAsk,None,&json!({
             "requestId":uuid::Uuid::new_v4(),"question":"Which artifact is current?",
             "waitContext":{"inputId":input_id,"turnId":"6","assignmentId":request_id,"origin":owner}
@@ -362,8 +442,32 @@ async fn postgres_cross_session_exchanges_return_once_to_hosted_and_byoa() {
             .await
             .unwrap();
         }
+        let replacement = json!({"requestId":uuid::Uuid::new_v4(), "supersedesRequestId": request_id,
+            "sessionId":"worker", "prompt":"Check the new revision"});
+        dispatch(
+            &state,
+            origin(),
+            actor.clone(),
+            Op::SessionSend,
+            Some(&worker.machine_id),
+            &replacement,
+        )
+        .await
+        .unwrap();
+        assert!(
+            dispatch(
+                &state,
+                origin(),
+                actor.clone(),
+                Op::SessionAnswer,
+                Some(&worker.machine_id),
+                &form_answer
+            )
+            .await
+            .is_err()
+        );
     }
-    assert_eq!(received.lock().unwrap().len(), 4);
+    assert_eq!(received.lock().unwrap().len(), 5);
     assert_eq!(
         deliveries
             .lock()
@@ -371,7 +475,7 @@ async fn postgres_cross_session_exchanges_return_once_to_hosted_and_byoa() {
             .iter()
             .filter(|v| v["arguments"]["sessionId"] == "coordinator")
             .count(),
-        2
+        3
     );
     worker_task.abort();
     coordinator_task.abort();

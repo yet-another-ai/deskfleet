@@ -7,7 +7,7 @@ import PaneHeader from "../components/chrome/PaneHeader.vue"
 import { useAccountSession } from "../composables/useAccountSession.ts"
 import { usePlatformClient } from "../composables/usePlatformClient.ts"
 import { useWorkspaceAgentMode } from "../services/workspace-agent-navigation.ts"
-import NewSessionView from "./NewSessionView.vue"
+import SessionView from "./SessionView.vue"
 import WorkspaceAgentSetupView from "./WorkspaceAgentSetupView.vue"
 const WorkspaceAgentView = defineAsyncComponent(() => import("./WorkspaceAgentView.vue"))
 const NewProjectView = defineAsyncComponent(() => import("./NewProjectView.vue"))
@@ -57,7 +57,7 @@ async function checkAgain() {
 </script>
 
 <template>
-  <NewSessionView v-if="!enabled" />
+  <SessionView v-if="!enabled" />
   <template v-else-if="missing">
     <PaneHeader />
     <p role="alert" class="m-auto px-6 text-sm text-ui-text-muted">{{ t("superAgent.machineNav.missing") }}</p>
@@ -84,6 +84,6 @@ async function checkAgain() {
         <UiButton :loading="checking" @click="checkAgain">{{ t("superAgent.setup.checkAgain") }}</UiButton>
       </section>
     </template>
-    <NewSessionView v-else />
+    <SessionView v-else />
   </template>
 </template>

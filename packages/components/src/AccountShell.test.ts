@@ -24,7 +24,6 @@ beforeEach(() => { pinia = createPinia() })
 beforeAll(async () => {
   await Promise.all([
     import("./components/account/MachineSurface.vue"),
-    import("./views/NewSessionView.vue"),
     import("./views/SessionView.vue"),
     import("./views/ArchivedSessionsView.vue"),
     import("./views/SettingsView.vue"),

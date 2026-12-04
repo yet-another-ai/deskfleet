@@ -1,8 +1,9 @@
 import { z } from "zod"
-import type { AgentCommand, AgentEvent, AgentInput, AgentSnapshot, AgentTurn } from "@deskfleet/protocol/agent"
+import { turnSteering, type AgentCommand, type AgentElicitation, type AgentEvent, type AgentInput, type AgentSnapshot, type AgentTurn } from "@deskfleet/protocol/agent"
+import { isSuperAgentAnswerableForm } from "@deskfleet/protocol/agent-elicitation"
 import type { RemoteMcpRequest } from "@deskfleet/protocol/generated/central-control"
 import { classifyJournalReadError, inspectTurnOwnership, readTurnAssistantOutput } from "../super-agent/follow-up-evidence.ts"
-import { delegationOperationId } from "./delegation.ts"
+import { assignmentStopped, delegationOperationId } from "./delegation.ts"
 import type { AgentJournal } from "../agent/store.ts"
 
 const delegation = z.object({
@@ -43,6 +44,20 @@ export async function delegatedInput(journal: Pick<AgentJournal, "command">, sna
   if (meta) return { input: original, meta }
 }
 
+/** Only the coordinator that owns the active worker turn may act on its form. */
+export async function assignedQuestion(journal: Pick<AgentJournal, "command">, snapshot: AgentSnapshot, row: AgentElicitation, actorUserId: string) {
+  if (row.state !== "pending" || snapshot.session.archiveState !== "active" || snapshot.session.lifecycle !== "ready" ||
+      !isSuperAgentAnswerableForm(row.request)) return
+  const turn = snapshot.turns.find(t => t.id === row.turnId && t.runGeneration === row.runGeneration && (t.state === "running" || t.state === "starting"))
+  if (!turn || turnSteering(snapshot.inputs, turn.id) || !inspectTurnOwnership(snapshot, turn.id, actorUserId).readable) return
+  const initial = snapshot.inputs.find(i => i.id === turn.initialInputId)
+  if (!initial) return
+  const origin = await delegatedInput(journal, snapshot, initial)
+  if (origin?.meta.source.kind !== "superAgent" || origin.input.author.via !== "super_agent_mcp" ||
+      await assignmentStopped(journal, origin.meta.source, origin.input.author, origin.meta.requestId)) return
+  return origin
+}
+
 /** A later queued reply to this same assignment has its own provider turn. Only
  * the worker turn that has consumed the latest addressed answer can conclude it. */
 async function hasLaterAnswer(journal: AgentJournal, snapshot: AgentSnapshot, input: AgentInput, originalId: string) {
@@ -60,7 +75,14 @@ async function hasLaterAnswer(journal: AgentJournal, snapshot: AgentSnapshot, in
  * result delivery needs a terminal turn, including one continued by a peer answer. */
 export async function verifyResult(journal: AgentJournal, snapshot: AgentSnapshot, actorId: string,
   source: { sessionId: string; machineId?: string; teamId?: string }, local: boolean,
-  proof: { requestId: string; inputId: string; turnId: string; question?: boolean; answerReceiptId?: string | null }) {
+  proof: { requestId: string; inputId: string; turnId: string; question?: boolean; elicitationId?: string; answerReceiptId?: string | null }) {
+  const matchesSource = (address: typeof source) => address.sessionId === source.sessionId &&
+    (local && !address.teamId || address.teamId === source.teamId && address.machineId === source.machineId)
+  if (proof.elicitationId) {
+    const row = snapshot.elicitations.find(e => e.id === proof.elicitationId && e.turnId === proof.turnId)
+    const origin = row && await assignedQuestion(journal, snapshot, row, actorId)
+    return !!origin && origin.input.id === proof.inputId && origin.meta.requestId === proof.requestId && matchesSource(origin.meta.source)
+  }
   const turn = snapshot.turns.find(candidate => candidate.id === proof.turnId && (proof.question || isTerminal(candidate)))
   if (!turn) return false
   for (const input of snapshot.inputs) {
@@ -72,8 +94,7 @@ export async function verifyResult(journal: AgentJournal, snapshot: AgentSnapsho
       const receipt = receiptMeta.safeParse(input.content[0]?._meta?.["deskfleet/sessionExchange"])
       if (input.id === origin.input.id || !receipt.success || receipt.data.exchangeId !== proof.answerReceiptId) continue
     }
-    const address = origin.meta.source
-    if (address.sessionId === source.sessionId && (local && !address.teamId || address.teamId === source.teamId && address.machineId === source.machineId)) return true
+    if (matchesSource(origin.meta.source)) return true
   }
   return false
 }
@@ -109,10 +130,12 @@ export class SessionResultDelivery {
   }
   async recover(): Promise<void> {
     for (const session of await this.#journal.list()) if (session.lastCompletedSeq) this.#dirty.add(session.id)
+    for (const id of await this.#journal.recoveryIds()) this.#dirty.add(id)
     this.#start()
   }
   #event(event: AgentEvent) {
-    if (event.kind !== "turn" || !isTerminal(event.payload as AgentTurn)) return
+    if (!(event.kind === "turn" && isTerminal(event.payload as AgentTurn)) &&
+        !(event.kind === "elicitation" && (event.payload as AgentElicitation).state === "pending")) return
     this.#dirty.add(event.sessionId)
     this.#start()
   }
@@ -152,7 +175,18 @@ export class SessionResultDelivery {
   async #report(snapshot: AgentSnapshot, input: AgentInput) {
     if (!input.turnId) return
     const turn = snapshot.turns.find(item => item.id === input.turnId)
-    if (!turn || !isTerminal(turn)) return
+    if (!turn) return
+    if (!isTerminal(turn)) {
+      if (input.id !== turn.initialInputId || !input.author.userId) return
+      for (const row of snapshot.elicitations.filter(e => e.turnId === turn.id && e.state === "pending")) {
+        const original = await assignedQuestion(this.#journal, snapshot, row, input.author.userId)
+        if (!original) continue
+        const receiptId = delegationOperationId(original.meta.source, input.author, original.meta.requestId, `elicitation:${row.id}`)
+        if ((await this.#journal.command(receiptId))?.status === "completed") continue
+        await this.#deliver(input, original, receiptId, { elicitationId: row.id })
+      }
+      return
+    }
     const original = await delegatedInput(this.#journal, snapshot, input)
     if (!original || await hasLaterAnswer(this.#journal, snapshot, input, original.input.id)) return
     const meta = original.meta
@@ -172,6 +206,15 @@ export class SessionResultDelivery {
     const result = history && finalText
       ? `Full report in Session ${input.sessionId}, turn ${turn.id}. Page Session history from afterSeq ${history.afterSeq} through ${history.throughSeq}. Report ending:\n\n${finalText}`
       : finalText || (output && turn.error) || fallback
+    const continuation = input.id !== original.input.id && receiptMeta.safeParse(input.content[0]?._meta?.["deskfleet/sessionExchange"])
+    await this.#deliver(input, original, receiptId, {
+      completedInputId: input.id, turnState, result, ...(history && { history }),
+      ...(continuation && continuation.success && { answerReceiptId: continuation.data.exchangeId }),
+    })
+  }
+  async #deliver(input: AgentInput, original: NonNullable<Awaited<ReturnType<typeof delegatedInput>>>, receiptId: string, args: Record<string, unknown>) {
+    const { meta } = original
+    const actor = input.author
     let localDispatch: AgentCommand["params"] | undefined
     if (!meta.source.teamId) {
       const dispatchId = delegationOperationId(meta.source, actor, meta.requestId, "dispatch")
@@ -181,20 +224,18 @@ export class SessionResultDelivery {
         localDispatch = dispatch.params
       }
     }
-    const continuation = input.id !== original.input.id && receiptMeta.safeParse(input.content[0]?._meta?.["deskfleet/sessionExchange"])
     const remoteReceipt = await this.#remote({
       sessionId: input.sessionId, userId: actor.userId!, deviceId: actor.deviceId!, operation: "sessionResult",
       arguments: {
-        owner: meta.source, requestId: meta.requestId, inputId: original.input.id,
-        completedInputId: input.id, turnId: turn.id, turnState, result,
-        ...(history && { history }),
+        owner: meta.source, requestId: meta.requestId, inputId: original.input.id, turnId: input.turnId,
         ...(localDispatch && { localDispatch }),
-        ...(continuation && continuation.success && { answerReceiptId: continuation.data.exchangeId }),
+        ...args,
       },
     })
     const command: AgentCommand = {
       id: await this.#journal.id(), operationId: receiptId, method: "_deskfleet/mcp/result", sessionId: input.sessionId, actor,
-      params: { requestId: meta.requestId, inputId: input.id, turnId: turn.id }, isCanonical: true, status: "completed",
+      params: { requestId: meta.requestId, inputId: input.id, turnId: input.turnId, ...(typeof args.elicitationId === "string" && { elicitationId: args.elicitationId }) },
+      isCanonical: true, status: "completed",
       receivedAt: new Date().toISOString(), completedAt: new Date().toISOString(), result: remoteReceipt,
     }
     await this.#journal.saveCommand(command)

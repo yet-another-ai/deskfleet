@@ -449,7 +449,7 @@ test("device with SA disabled stays in classic UI and never calls SA snapshot or
         },
       },
       stubs: {
-        NewSessionView: { template: '<div data-classic-view="true">Classic Session UI</div>' },
+        SessionView: { template: '<div data-classic-view="true">Classic Session UI</div>' },
         PaneHeader: { template: "<header/>" },
       },
     },
@@ -549,7 +549,7 @@ test("Mac SA ON and iPhone SA OFF follow independent device choices; toggling of
           superAgent: { snapshot: iosSnapshot, subscribeFeedback: iosSubscribe, send: vi.fn(), correct: vi.fn(), settings: vi.fn() },
         },
       },
-      stubs: { NewSessionView: { template: '<div data-ios-classic="true">iOS Classic</div>' }, PaneHeader: { template: "<header/>" } },
+      stubs: { SessionView: { template: '<div data-ios-classic="true">iOS Classic</div>' }, PaneHeader: { template: "<header/>" } },
     },
   })
   wrappers.push(iosEntry)

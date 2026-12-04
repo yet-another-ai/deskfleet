@@ -19,6 +19,7 @@ import { isCurrentMcpAssignment } from "../mcp/delegation.ts"
 import type { MachineOperations } from "../machine/operations.ts"
 import { writeRemoteAgentSettings } from "../machine/host-settings.ts"
 import { RemoteMcp } from "../mcp/remote.ts"
+import { SessionResultDelivery } from "../mcp/results.ts"
 import { AgentProviders } from "../providers/providers.ts"
 import type { AgentConfiguration } from "@deskfleet/protocol/agent-configuration"
 
@@ -92,6 +93,106 @@ class Provider implements AgentProvider {
       steer: async () => ({ outcome: "inactive" }), cancel: async () => {}, close: async () => {},
     }
   }
+}
+
+for (const path of ["local", "remote", "hosted"] as const) {
+  test(`the ${path} Super Agent answers its worker's live form and receives the finished turn`, { timeout: 15_000 }, async t => {
+    const directory = await mkdtemp(join(tmpdir(), "deskfleet-mcp-answers-"))
+    const catalog = new DaemonCatalog(directory)
+    await catalog.init((_, name) => openInMemoryCatalog(name))
+    const workspaceId = (await catalog.native.createWorkspace("Project", [{ path: directory }])).id
+    const provider = new Provider()
+    const connect = provider.connect.bind(provider)
+    let providerAnswer: acp.CreateElicitationResponse | undefined
+    provider.connect = async (config, client) => {
+      const connection = await connect(config, client)
+      connection.prompt = async ({ sessionId }) => {
+        providerAnswer = await client.requestElicitation!({
+          sessionId, mode: "form", message: "Which engine and how many workers did the test use?",
+          requestedSchema: { type: "object", required: ["engine", "workers"], properties: {
+            engine: { type: "string", enum: ["sqlite", "postgres"] }, workers: { type: "integer" },
+          } },
+        }, new AbortController().signal)
+        await client.onUpdate({ sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Fixture checks completed." } } })
+        return { stopReason: "end_turn" }
+      }
+      return connection
+    }
+    const target = { teamId: "team", machineId: "2" }
+    const gateway = new AgentMcp({
+      async authorize() {},
+      dispatch: (method, params, user, scope) => dispatchMcp(operations, method, params, user, scope, request => remote.handle("remoteMcp", {
+        source: { teamId: target.teamId, machineId: "1", sessionId: scope.sessionId, ...(scope.superAgent && { kind: "superAgent" }) },
+        operation: request.operation, arguments: request.arguments,
+      }, { ...user, sourceMachine: { id: "1", originId: "origin-id" } }, target)),
+    })
+    await gateway.init()
+    const agents = new AgentSessions(catalog, catalog.native, provider, undefined, gateway, undefined, new TestAgentQuotas())
+    await agents.init()
+    const operations = { agents, catalog } as MachineOperations
+    const remote = new RemoteMcp(directory, operations)
+    let receiveQuestion!: (args: Record<string, unknown>) => void
+    let receiveResult!: (args: Record<string, unknown>) => void
+    const pending = new Promise<Record<string, unknown>>(resolve => { receiveQuestion = resolve })
+    const completed = new Promise<Record<string, unknown>>(resolve => { receiveResult = resolve })
+    const delivery = new SessionResultDelivery(agents.journal, async request => {
+      const notice = request.arguments
+      if (notice.elicitationId) receiveQuestion(notice)
+      else receiveResult(notice)
+      return { delivered: true }
+    })
+    t.after(async () => {
+      await delivery.close(); remote.close(); await agents.close(); await gateway.close(); await catalog.close()
+      await rm(directory, { recursive: true, force: true, maxRetries: 5 })
+    })
+    const caller = async (superAgent = true) => {
+      const { session } = await agents.handle("_deskfleet/session/create", {
+        workspaceId, operationId: randomUUID(), provider: "codex", context: "directory", superAgent,
+      }, actor) as AgentSnapshot
+      const mcp = invoke({ servers: provider.servers.at(-1)!, close() {} })
+      return (operation: "create" | "answer", args: Record<string, unknown>) => {
+        if (path === "hosted") return remote.handle("remoteMcp", {
+          source: { teamId: target.teamId, kind: "superAgent", sessionId: session.id },
+          operation: operation === "answer" ? "sessionAnswer" : "sessionCreate", arguments: args,
+        }, actor, target)
+        return path === "remote" ? mcp(`deskfleet_remote_session_${operation}`, { machineId: target.machineId, ...args }) : mcp(`deskfleet_session_${operation}`, args)
+      }
+    }
+    const owner = await caller(), other = await caller()
+    const consent = (allowSuperAgent: boolean) => writeRemoteAgentSettings(directory, { allowRead: false, allowOperate: false, allowSessions: false, allowSuperAgent })
+    await consent(true)
+    const requestId = randomUUID()
+    const { session } = await owner("create", { requestId, workspaceId, provider: "codex", prompt: "Reproduce the fixture." }) as AgentSnapshot
+    const notice = await pending
+    assert.equal(notice.requestId, requestId)
+    const content = { engine: "postgres", workers: 4 }
+    const args = { sessionId: session.id, assignmentRequestId: requestId, elicitationId: notice.elicitationId, content }
+    await assert.rejects(other("answer", args), /does not belong/)
+    if (path !== "hosted") {
+      const peer = await caller(false)
+      await assert.rejects(peer("answer", args), /coordinator is required/)
+    }
+    await assert.rejects(owner("answer", { ...args, assignmentRequestId: randomUUID() }), /does not belong/)
+    await assert.rejects(owner("answer", { ...args, content: { ...content, workers: "four" } }), /Invalid answer/)
+    if (path !== "local") {
+      await consent(false)
+      await assert.rejects(owner("answer", args), /does not allow/)
+      await consent(true)
+    }
+    assert.equal((await agents.journal.read(session.id)).elicitations[0]?.state, "pending")
+    const receipt = await owner("answer", args)
+    assert.deepEqual(receipt, { sessionId: session.id, elicitationId: args.elicitationId, turnId: notice.turnId, state: "resolved" })
+    const result = await completed
+    assert.deepEqual(providerAnswer, { action: "accept", content })
+    assert.equal(result.turnId, notice.turnId)
+    assert.equal(result.turnState, "completed")
+    assert.equal(result.result, "Fixture checks completed.")
+    assert.deepEqual(await owner("answer", args), receipt)
+    await assert.rejects(owner("answer", { ...args, content: { ...content, workers: 2 } }), /does not belong/)
+    const snapshot = await agents.journal.read(session.id)
+    assert.equal(snapshot.inputs.length, 1)
+    assert.equal(snapshot.elicitations[0]?.actor?.via, "super_agent_mcp")
+  })
 }
 
 test("Session reference capability follows the initiating actor's MCP delegation while drafts use the current viewer", async t => {

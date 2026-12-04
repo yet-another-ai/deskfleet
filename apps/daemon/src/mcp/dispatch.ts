@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto"
+import { stopSessionAssignment } from "./assignment-stop.ts"
 import { waitingAssignment } from "./results.ts"
 import { assignmentStopped, delegationOperationId, dispatchAssignment, type DelegationSource } from "./delegation.ts"
 import { z } from "zod"
-import type { AgentActor, AgentReceipt, AgentSnapshot } from "@deskfleet/protocol/agent"
+import type { AgentActor, AgentElicitation, AgentReceipt, AgentSnapshot } from "@deskfleet/protocol/agent"
+import { canonicalJson } from "../agent/params.ts"
 import { validateAgentConfigurationSelection, type AgentConfiguration, type AgentConfigurationSelection } from "@deskfleet/protocol/agent-configuration"
 import { validateCatalogParams } from "@deskfleet/protocol/catalog"
 import { validateProviderId } from "@deskfleet/protocol/provider"
@@ -51,6 +53,10 @@ const providerConfigurationSchema = z.strictObject({
   configuration: configurationSchema.optional(),
 })
 const requestIdSchema = z.uuid().transform(id => id.toLowerCase())
+const sessionAnswerSchema = z.strictObject({
+  sessionId: nonEmpty, elicitationId: nonEmpty, assignmentRequestId: requestIdSchema,
+  content: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string())])),
+})
 const sessionCreateSchema = z.strictObject({
   requestId: requestIdSchema, supersedesRequestId: requestIdSchema.optional(),
   workspaceId: nonEmpty.optional(), provider: nonEmpty, context: z.enum(["worktree", "directory"]).default("directory"),
@@ -214,9 +220,31 @@ async function findBusyDirectoryConflicts(
   return conflicts
 }
 
+export async function answerMcpSession(agents: MachineOperations["agents"], params: Record<string, unknown>, actor: AgentActor, source: DelegationSource) {
+  if (source.kind !== "superAgent" || actor.kind !== "user" || !actor.userId || !actor.deviceId) throw new Error("A Team coordinator is required")
+  const { sessionId, elicitationId, assignmentRequestId, content } = sessionAnswerSchema.parse(params)
+  // A corrected answer can follow a validation error. Replaying the same answer returns its original receipt.
+  const operationId = delegationOperationId(source, actor, assignmentRequestId, canonicalJson(["answer", sessionId, elicitationId, content]))
+  const result = await agents.handle("_deskfleet/elicitation/respond", {
+    sessionId, elicitationId, operationId, assignmentRequestId, delegationSource: source, response: { action: "accept", content },
+  }, mcpSender(actor, true)) as AgentElicitation
+  if (result.state !== "resolved") throw new Error("The question is no longer pending")
+  return { sessionId, elicitationId, turnId: result.turnId, state: result.state }
+}
+
+async function releaseSupersededAssignment(
+  agents: MachineOperations["agents"], source: DelegationSource, actor: AgentActor, previous: string | undefined,
+) {
+  if (!previous) return
+  // Cancel the replaced turn's open form so a backlog replacement can start. A
+  // shared turn may remain unconfirmed; the replacement still proceeds.
+  await stopSessionAssignment(agents, source, !source.teamId, actor, { requestId: previous }).catch(() => {})
+}
+
 export async function createMcpSession(agents: MachineOperations["agents"], params: Record<string, unknown>, actor: AgentActor, source: DelegationSource): Promise<unknown> {
-  const { requestId, workspaceId, provider, context, title, prompt, baseBranch, allowConcurrentDirectory, resourceLocks, forceResourceLock, yolo, configuration } = validateSessionCreate(params)
+  const { requestId, supersedesRequestId, workspaceId, provider, context, title, prompt, baseBranch, allowConcurrentDirectory, resourceLocks, forceResourceLock, yolo, configuration } = validateSessionCreate(params)
   if (await assignmentStopped(agents.journal, source, actor, requestId)) throw new Error("This assignment has been stopped")
+  await releaseSupersededAssignment(agents, source, actor, supersedesRequestId)
   const sender = mcpSender(actor, source.kind === "superAgent")
   const step = (name: string) => delegationOperationId(source, actor, requestId, name)
   const hasPrompt = prompt !== undefined
@@ -266,8 +294,9 @@ export async function createMcpSession(agents: MachineOperations["agents"], para
 }
 
 export async function sendMcpSession(agents: MachineOperations["agents"], params: Record<string, unknown>, actor: AgentActor, source: DelegationSource): Promise<unknown> {
-  const { requestId, sessionId, prompt, delivery, turnId, provider, configuration, allowConcurrentDirectory, resourceLocks, forceResourceLock } = validateSessionSend(params)
+  const { requestId, supersedesRequestId, sessionId, prompt, delivery, turnId, provider, configuration, allowConcurrentDirectory, resourceLocks, forceResourceLock } = validateSessionSend(params)
   if (await assignmentStopped(agents.journal, source, actor, requestId)) throw new Error("This assignment has been stopped")
+  await releaseSupersededAssignment(agents, source, actor, supersedesRequestId)
   const sender = mcpSender(actor, source.kind === "superAgent")
   const step = (name: string) => delegationOperationId(source, actor, requestId, name)
   const existingSubmit = await agents.journal.command?.(step("submit"))
@@ -354,6 +383,9 @@ export async function dispatchMcp(
   }
   const machineOrSuperScope = scope.workspaceId === undefined || scope.superAgent === true
   const crossWorkspace = machineOrSuperScope || Boolean(await allowLocalCrossWorkspace?.())
+  if (method === "mcp/sessionAnswer") {
+    return answerMcpSession(operations.agents, params, actor, { sessionId: scope.sessionId, ...(scope.superAgent && { kind: "superAgent" }) })
+  }
   if (method === "remoteMcp/teamObjective") {
     if (!scope.superAgent || !remote || actor.kind !== "user" || !actor.userId || !actor.deviceId) throw new Error("A Team coordinator is required")
     const { trustedUserRequestHash: _untrusted, ...args } = params
@@ -379,7 +411,7 @@ export async function dispatchMcp(
   }
   if (method.startsWith("remoteMcp/")) {
     const operation = method.slice("remoteMcp/".length)
-    if (!["machines", "machine", "providerConfiguration", "providerProbe", "agentUsage", "sessions", "session", "history", "sessionCreate", "sessionSend", "sessionCancel", "sessionStop", "sessionArchive", "sessionRestore", "sessionFork", "sessionDelete", "workspaceCreate", "workspaceUpdate", "workspaceDelete", "gitBranches", "gitStatus", "gitDiff", "fileList", "fileReadText", "schedules", "scheduleCreate", "scheduleUpdate", "scheduleDelete", "scheduleRun", "mcpServers", "mcpTools", "mcpCall", "files", "fileUpload", "fileDownload"].includes(operation)) throw new Error("Unsupported remote MCP operation")
+    if (!["machines", "machine", "providerConfiguration", "providerProbe", "agentUsage", "sessions", "session", "history", "sessionCreate", "sessionSend", "sessionCancel", "sessionStop", "sessionArchive", "sessionRestore", "sessionFork", "sessionDelete", "sessionAnswer", "workspaceCreate", "workspaceUpdate", "workspaceDelete", "gitBranches", "gitStatus", "gitDiff", "fileList", "fileReadText", "schedules", "scheduleCreate", "scheduleUpdate", "scheduleDelete", "scheduleRun", "mcpServers", "mcpTools", "mcpCall", "files", "fileUpload", "fileDownload"].includes(operation)) throw new Error("Unsupported remote MCP operation")
     if (!remote || actor.kind !== "user" || !actor.userId || !actor.deviceId) throw new Error("Remote Agent delegation is unavailable")
     const { machineId, ...args } = params
     if (operation !== "machines" && (typeof machineId !== "string" || !machineId)) throw new Error("A target machine is required")
@@ -395,6 +427,10 @@ export async function dispatchMcp(
       remoteArgs = validateSessionLifecycleTarget(args)
     }
     if (operation === "sessionFork") remoteArgs = validateSessionFork(args)
+    if (operation === "sessionAnswer") {
+      if (!scope.superAgent) throw new Error("A Team coordinator is required")
+      remoteArgs = sessionAnswerSchema.parse(args)
+    }
     if (operation === "workspaceCreate") validateWorkspaceCreate(args)
     if (operation === "workspaceUpdate") remoteArgs = validateWorkspaceUpdate(args)
     if (operation === "workspaceDelete") remoteArgs = validateWorkspaceDelete(args)

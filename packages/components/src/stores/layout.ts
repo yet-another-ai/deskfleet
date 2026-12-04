@@ -58,9 +58,6 @@ export const useLayoutStore = defineStore("layout", () => {
   const conversationPath = usePlatformClient().target ? ref("/") : useLocalStorage("deskfleet.conversation-path", "/")
   /** The execution context a new Session uses; the last choice is remembered. */
   const sessionContext = useLocalStorage<AgentSessionContext>("deskfleet.session-context", "directory")
-  /** The Session terminal panel below the conversation. */
-  const terminalPanelOpen = useLocalStorage("deskfleet.terminal-panel-open", false)
-  const terminalPanelHeight = useLocalStorage("deskfleet.terminal-panel-height", 280)
   /** Non-persistent filter shared in local-only mode when MachineRuntimes is absent. */
   const sidebarFilter = markRaw(createSidebarFilter())
   /** Active sidebar panel in local-only mode when MachineRuntimes is absent. */
@@ -99,8 +96,6 @@ export const useLayoutStore = defineStore("layout", () => {
     sessionWindowRequest,
     conversationPath,
     sessionContext,
-    terminalPanelOpen,
-    terminalPanelHeight,
     sidebarFilter,
     sidebarOrder,
     hiddenWorkspaces,

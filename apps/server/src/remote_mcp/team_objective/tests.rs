@@ -599,15 +599,20 @@ fn legacy_attempt_without_session_spec_reuses_worker_and_unscoped_blocker_surviv
         }),
     );
 
-    // An unscoped legacy blocker (blocker_branch = None) must NOT be cleared by a partial single-branch retry.
+    // An unscoped legacy blocker (blocker_branch = None) rejects partial retry before mutating any attempt.
     obj.blocker = Some("Legacy unscoped blocker".into());
     obj.blocker_branch = None;
+    let err = obj
+        .retry(read(&json!({"assignmentKey": "a", "feedback": "Continue legacy session"})).unwrap())
+        .unwrap_err();
+    assert!(err.message.contains("unscoped blocker"));
+    assert_eq!(obj.blocker.as_deref(), Some("Legacy unscoped blocker"));
+    assert!(obj.branches[0].attempts[0].active);
+
+    // Once cleared, retrying branch a reuses the existing legacy worker session via session_send.
+    obj.blocker = None;
     obj.retry(read(&json!({"assignmentKey": "a", "feedback": "Continue legacy session"})).unwrap())
         .unwrap();
-    assert_eq!(obj.blocker.as_deref(), Some("Legacy unscoped blocker"));
-
-    // Once cleared, scheduling branch a reuses the existing legacy worker session via session_send.
-    obj.blocker = None;
     advance(&mut obj);
     let cmd = obj
         .commands()

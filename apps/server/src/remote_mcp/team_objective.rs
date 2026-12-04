@@ -72,6 +72,21 @@ fn revise(obj: &mut Objective, v: &Value) -> Result<()> {
             "affectedAssignments must name known assignment keys",
         ));
     }
+    let mut invalidated: Option<std::collections::HashSet<String>> = r
+        .affected_assignments
+        .map(|keys| keys.into_iter().collect());
+    if let Some(set) = &mut invalidated {
+        for b in &obj.branches {
+            if set.contains(&b.plan.key) || b.plan.depends_on.iter().any(|d| set.contains(d)) {
+                set.insert(b.plan.key.clone());
+            }
+        }
+        if obj.blocker.is_some() && obj.blocker_branch.is_none() && set.len() < obj.branches.len() {
+            return Err(ApiError::bad(
+                "This objective has an unscoped blocker; run a full revise (without affectedAssignments) to clear it",
+            ));
+        }
+    }
     for retired in r.retired_constraints {
         if retired.instruction.trim().is_empty()
             || !r.user_request.contains(&retired.instruction)
@@ -92,21 +107,10 @@ fn revise(obj: &mut Objective, v: &Value) -> Result<()> {
     obj.revision_edit = Some(v.clone());
     obj.criteria = r.criteria;
     obj.revision += 1;
-    let mut invalidated: Option<std::collections::HashSet<String>> = r
-        .affected_assignments
-        .map(|keys| keys.into_iter().collect());
     for b in &mut obj.branches {
-        let should_invalidate = match &mut invalidated {
-            None => true,
-            Some(set) => {
-                if set.contains(&b.plan.key) || b.plan.depends_on.iter().any(|d| set.contains(d)) {
-                    set.insert(b.plan.key.clone());
-                    true
-                } else {
-                    false
-                }
-            }
-        };
+        let should_invalidate = invalidated
+            .as_ref()
+            .is_none_or(|set| set.contains(&b.plan.key));
         if should_invalidate && let Some(a) = b.attempts.last_mut() {
             a.invalidate();
         }

@@ -574,20 +574,32 @@ impl Objective {
             )));
         }
         validate_assignments(&updated_plans)?;
-        self.branches[index].plan = updated_plans.swap_remove(index);
         let key = self.branches[index].plan.key.clone();
         let mut invalidated = HashSet::from([key.clone()]);
-        for branch in &mut self.branches {
+        for branch in &self.branches {
             if branch.plan.key != key
-                && !branch
+                && branch
                     .plan
                     .depends_on
                     .iter()
                     .any(|d| invalidated.contains(d))
             {
+                invalidated.insert(branch.plan.key.clone());
+            }
+        }
+        if self.blocker.is_some()
+            && self.blocker_branch.is_none()
+            && invalidated.len() < self.branches.len()
+        {
+            return Err(ApiError::bad(
+                "This objective has an unscoped blocker; run a full revise (without affectedAssignments) to clear it before partial retry",
+            ));
+        }
+        self.branches[index].plan = updated_plans.swap_remove(index);
+        for branch in &mut self.branches {
+            if !invalidated.contains(&branch.plan.key) {
                 continue;
             }
-            invalidated.insert(branch.plan.key.clone());
             branch.stopped = false;
             if branch.plan.key == key && retry.feedback.is_some() {
                 branch.pending_feedback = retry.feedback.clone();
