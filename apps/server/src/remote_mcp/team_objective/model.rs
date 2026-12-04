@@ -15,6 +15,13 @@ pub struct ReportSource {
     pub offset: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AssignmentContext {
+    Worktree,
+    Directory,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Assignment {
@@ -28,6 +35,28 @@ pub struct Assignment {
     pub required: bool,
     #[serde(default)]
     pub source_reports: Vec<ReportSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<AssignmentContext>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configuration: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yolo: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_concurrent_directory: Option<bool>,
+}
+
+impl Assignment {
+    pub fn effective_context(&self) -> AssignmentContext {
+        if let Some(context) = self.context {
+            context
+        } else if self.base_branch.is_some() {
+            AssignmentContext::Worktree
+        } else {
+            AssignmentContext::Directory
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -148,6 +177,56 @@ impl Objective {
                 return Err(ApiError::bad(
                     "Use unique assignment keys and known earlier prerequisites. Each independent verification must depend on one implementation",
                 ));
+            }
+            if b.base_branch
+                .as_deref()
+                .is_some_and(|s| s.trim().is_empty())
+            {
+                return Err(ApiError::bad("baseBranch must be nonempty when provided"));
+            }
+            if b.base_branch.is_some() && b.context == Some(AssignmentContext::Directory) {
+                return Err(ApiError::bad("baseBranch requires context='worktree'"));
+            }
+            if b.configuration.as_ref().is_some_and(|v| !v.is_object()) {
+                return Err(ApiError::bad("configuration must be a JSON object"));
+            }
+        }
+        // Reject concurrent directory assignments on the same (machine, workspace)
+        // unless explicitly opted in, so parallel branches do not corrupt one checkout.
+        let mut ancestors: Vec<HashSet<&str>> = Vec::with_capacity(plan.assignments.len());
+        for (idx, b) in plan.assignments.iter().enumerate() {
+            let mut set = HashSet::new();
+            for dep in &b.depends_on {
+                set.insert(dep.as_str());
+                if let Some(pos) = plan.assignments[..idx].iter().position(|p| p.key == *dep) {
+                    set.extend(ancestors[pos].iter().copied());
+                }
+            }
+            ancestors.push(set);
+        }
+        for i in 0..plan.assignments.len() {
+            let left = &plan.assignments[i];
+            if left.effective_context() != AssignmentContext::Directory {
+                continue;
+            }
+            for j in (i + 1)..plan.assignments.len() {
+                let right = &plan.assignments[j];
+                if right.effective_context() != AssignmentContext::Directory
+                    || left.machine_id != right.machine_id
+                    || left.workspace_id != right.workspace_id
+                {
+                    continue;
+                }
+                if ancestors[j].contains(left.key.as_str())
+                    || (left.allow_concurrent_directory == Some(true)
+                        && right.allow_concurrent_directory == Some(true))
+                {
+                    continue;
+                }
+                return Err(ApiError::bad(format!(
+                    "Concurrent assignments '{}' and '{}' target the same machine and Workspace in directory mode; use context='worktree', separate machines, add a dependency, or set allowConcurrentDirectory=true",
+                    left.key, right.key
+                )));
             }
         }
         Ok(Self {
@@ -389,11 +468,23 @@ impl Objective {
                 args["delivery"] = json!("backlog");
                 "send"
             } else {
+                let context = b.plan.effective_context();
                 args["provider"] = json!(b.plan.provider);
                 args["workspaceId"] = json!(b.plan.workspace_id);
                 args["title"] = json!(b.plan.key);
-                args["context"] = json!("directory");
-                args["yolo"] = json!(false);
+                args["context"] = json!(context);
+                if let Some(base_branch) = &b.plan.base_branch {
+                    args["baseBranch"] = json!(base_branch);
+                }
+                if let Some(configuration) = &b.plan.configuration {
+                    args["configuration"] = configuration.clone();
+                }
+                if b.plan.allow_concurrent_directory == Some(true)
+                    && context == AssignmentContext::Directory
+                {
+                    args["allowConcurrentDirectory"] = json!(true);
+                }
+                args["yolo"] = json!(b.plan.yolo.unwrap_or(false));
                 "create"
             };
             let prefix = if local == Some(&b.plan.machine_id) {
@@ -452,6 +543,8 @@ impl Objective {
                     "key": b.plan.key, "role": b.plan.role, "required": b.plan.required,
                     "scope": b.plan.scope, "sourceReports": b.plan.source_reports,
                     "stopped": b.stopped, "machineId": b.plan.machine_id,
+                    "workspaceId": b.plan.workspace_id, "provider": b.plan.provider,
+                    "context": b.plan.effective_context(), "baseBranch": b.plan.base_branch,
                     "dependsOn": b.plan.depends_on, "requestId": b.current().map(|a| &a.request_id),
                     "attempts": attempts, "reports": reports,
                 })

@@ -174,3 +174,89 @@ fn stopping_one_branch_fences_its_dependants_and_keeps_unrelated_work_runnable()
     assert_eq!(obj.status(), "blocked");
     assert!(obj.commands().is_empty());
 }
+
+#[test]
+fn worktree_configuration_and_yolo_bind_into_objective_commands() {
+    let mut obj = Objective::start(
+        read(&json!({
+            "userRequest": "Build feature X in worktree",
+            "criteria": "Feature X verified",
+            "sharedConstraints": [],
+            "assignments": [
+                {
+                    "key": "impl",
+                    "role": "implement",
+                    "scope": "Implement feature X",
+                    "machineId": "a",
+                    "workspaceId": "1",
+                    "provider": "codex",
+                    "dependsOn": [],
+                    "required": true,
+                    "context": "worktree",
+                    "baseBranch": "main",
+                    "configuration": {"model": "gpt-5", "reasoningEffort": "high"},
+                    "yolo": true
+                },
+                {
+                    "key": "parallel_work",
+                    "role": "work",
+                    "scope": "Parallel docs update in worktree",
+                    "machineId": "a",
+                    "workspaceId": "1",
+                    "provider": "claude",
+                    "dependsOn": [],
+                    "required": false,
+                    "baseBranch": "main"
+                }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    advance(&mut obj);
+    let commands = obj.commands();
+    assert_eq!(commands.len(), 2);
+    assert_eq!(commands[0]["arguments"]["context"], "worktree");
+    assert_eq!(commands[0]["arguments"]["baseBranch"], "main");
+    assert_eq!(commands[0]["arguments"]["configuration"]["model"], "gpt-5");
+    assert_eq!(commands[0]["arguments"]["yolo"], true);
+    // Providing baseBranch without explicit context defaults to worktree, allowing parallel execution on the same workspace.
+    assert_eq!(commands[1]["arguments"]["context"], "worktree");
+    assert_eq!(commands[1]["arguments"]["baseBranch"], "main");
+}
+
+#[test]
+fn concurrent_directory_assignments_on_same_machine_and_workspace_are_rejected() {
+    let err = Objective::start(
+        read(&json!({
+            "userRequest": "Do two things",
+            "criteria": "Both done",
+            "sharedConstraints": [],
+            "assignments": [
+                {"key": "a", "role": "work", "scope": "Task A", "machineId": "m1", "workspaceId": "ws1", "provider": "codex", "dependsOn": [], "required": true},
+                {"key": "b", "role": "work", "scope": "Task B", "machineId": "m1", "workspaceId": "ws1", "provider": "codex", "dependsOn": [], "required": true}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap_err();
+    assert!(err.message.contains("directory mode"));
+
+    let bad_branch = Objective::start(
+        read(&json!({
+            "userRequest": "Do one thing",
+            "criteria": "Done",
+            "sharedConstraints": [],
+            "assignments": [
+                {"key": "a", "role": "work", "scope": "Task A", "machineId": "m1", "workspaceId": "ws1", "provider": "codex", "dependsOn": [], "required": true, "context": "directory", "baseBranch": "main"}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap_err();
+    assert!(
+        bad_branch
+            .message
+            .contains("baseBranch requires context='worktree'")
+    );
+}

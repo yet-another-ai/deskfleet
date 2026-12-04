@@ -2,7 +2,7 @@
   {
     "name": "deskfleet_team_objective",
     "operation": "teamObjective",
-    "description": "Manage an objective in this Team coordinator conversation. Create takes objectiveId UUID, userRequest, criteria, verbatim sharedConstraints and ordered assignments. Advance after any worker result or reconnect. Dispatch each returned command verbatim with its stable requestId; on a lost tool response retry that command. Review gates use a different Session and the exact returned artifact. Inspect earlier reports by reportId or query; omit objectiveId to search this conversation. Clarify ambiguous candidates and attach the selected objectiveId, reportId and offset to the intended assignment’s sourceReports. Revise requires expectedRevision, updated userRequest/criteria/sharedConstraints. Stop freezes further coordination. Accept requires expectedRevision and a conclusion after all required evidence. Acceptance publishes the stored conclusion directly in the conversation. Let that entry stand as the final response, including after a retry. List identifies this conversation’s objectives.",
+    "description": "Manage an objective in this Team coordinator conversation. Create takes objectiveId UUID, userRequest, criteria, verbatim sharedConstraints and ordered assignments (prefer context='worktree' with optional baseBranch for Git Workspaces to isolate parallel branches; optional configuration and yolo are supported per assignment). Advance after any worker result or reconnect. Dispatch each returned command verbatim with its stable requestId; on a lost tool response retry that command. Review gates use a different Session and the exact returned artifact. Inspect earlier reports by reportId or query; omit objectiveId to search this conversation. Clarify ambiguous candidates and attach the selected objectiveId, reportId and offset to the intended assignment’s sourceReports. Revise requires expectedRevision, updated userRequest/criteria/sharedConstraints. Stop freezes further coordination. Accept requires expectedRevision and a conclusion after all required evidence. Acceptance publishes the stored conclusion directly in the conversation. Let that entry stand as the final response, including after a retry. List identifies this conversation’s objectives.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -76,6 +76,57 @@
                 }
               },
               "required": {
+                "type": "boolean"
+              },
+              "context": {
+                "enum": [
+                  "worktree",
+                  "directory"
+                ],
+                "description": "Execution context for the worker Session. Prefer 'worktree' for Git Workspaces so concurrent assignments do not collide on the same checkout."
+              },
+              "baseBranch": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Optional starting Git branch for a worktree assignment. Implies context='worktree'."
+              },
+              "configuration": {
+                "type": "object",
+                "properties": {
+                  "model": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "reasoningEffort": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "mode": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "configValues": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "oneOf": [
+                        {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        {
+                          "type": "boolean"
+                        }
+                      ]
+                    }
+                  }
+                },
+                "required": [],
+                "additionalProperties": false
+              },
+              "yolo": {
+                "type": "boolean"
+              },
+              "allowConcurrentDirectory": {
                 "type": "boolean"
               },
               "sourceReports": {
