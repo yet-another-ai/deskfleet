@@ -102,10 +102,16 @@ by raw binary file bytes. It uses the shared Mux bulk lane or the legacy
 `deskfleet-files` DataChannel. File operations carry at most
 127 KiB; this reserves 1 KiB for ordinary frame metadata so a full read or write
 fits two wire messages instead of leaving a tiny third message. Larger metadata
-still uses the same fragmentation. File wire fragments are at most 65,535 bytes
+still uses the same fragmentation. File wire fragments are at most 65,468 bytes
+(four full 16 KiB Mux data frames, avoiding trailing runt frames)
 and respect a smaller negotiated transport limit. Mux divides those fragments
 into frames of at most 16 KiB, including its header, with per-stream credits and
-fair scheduling. These are application message sizes, not UDP packet sizes;
+fair scheduling: interactive Agent and terminal streams retain a 128 KiB window,
+while `files` streams negotiate an 8 MiB window on `open`/`opened` (falling back
+to 128 KiB with older peers) and coalesce queued credit updates on
+the control lane. Browser Mux peers keep interactive lane send buffers at
+16 KiB / 32 KiB low/high water and give the bulk lane (and legacy `deskfleet-files`
+DataChannel) 4 MiB / 8 MiB low/high water. These are application message sizes, not UDP packet sizes;
 WebRTC owns SCTP/DTLS fragmentation. See [remote WebRTC transport](architecture.md#remote-webrtc-transport)
 for shared peer ownership and capability selection.
 Metadata frames have an 8 MiB limit. Each peer allows 580 pending requests,
@@ -118,7 +124,11 @@ window can drain normally on slower links without an absolute request deadline.
 The provisional protocol remains version 1.
 
 Bulk file copies pipeline up to 516 chunks across source
-reads and destination writes. Writes enter the channel in offset order without
+reads and destination writes. Folder transfers scan up to 16 directories in
+parallel while preserving deterministic manifest order, create destination
+directories by depth (up to 16 per level), and copy up to 8 files concurrently
+within that shared 516-chunk (64 MiB) payload budget; remote previews pipeline
+up to 16 read chunks per file. Writes enter the channel in offset order without
 waiting for each preceding acknowledgement, so network round trips overlap with
 disk work. The slot count is derived from a fixed 64 MiB file-content budget, so
 larger operations do not increase the in-flight payload limit. This is a payload
@@ -162,8 +172,10 @@ for each read. Standalone reads without a session open and release their own han
 
 All native WebRTC peers request a 4 MiB UDP receive buffer when each socket is
 wrapped, including after ICE rebinding. The runtime keeps larger existing buffers
-and accepts OS limits without changing system-wide settings. This provides burst
-headroom independently of the unchanged 1 MiB DataChannel send budget. Native
+and accepts OS limits without changing system-wide settings. Native DataChannels
+enforce an 8 MiB buffered-send budget, SCTP advertises an 8 MiB receive window,
+and inbound DataChannel reads gate at 2,048 queued frames inside the 4,096-event
+peer queue so bulk bursts apply SCTP backpressure without dropping signaling events. Native
 file transports pass Buffer views over owned wire frames; NAPI takes one snapshot
 on the JavaScript thread before dispatching asynchronous work. Rust then transfers
 owned storage into the channel and back into Node buffers where possible. Shared
@@ -413,7 +425,8 @@ outstanding send calls, not the transport's internal buffering.
 run `mise run native:release`, then invoke either benchmark script directly so
 the task does not rebuild debug. Both scripts accept `--addon /absolute/path`
 to select a separately built native addon without replacing the installed one.
-The file harness also accepts `--transport direct` to retain the transfer queue
-and filesystem endpoints while bypassing WebRTC, and `--profile` to include
+The file harness also accepts `--transport mux|legacy|direct` (`native` aliases
+`mux`) to compare Mux, legacy DataChannel, and WebRTC-bypassed runs, `--rtt-ms`
+to inject symmetric simulated latency, and `--profile` to include
 process, filesystem RPC, and native send metrics. RPC latency includes time in
 the endpoint's serialized queue; it is not a measure of disk service time alone.

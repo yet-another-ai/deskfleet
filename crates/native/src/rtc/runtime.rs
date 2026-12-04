@@ -14,8 +14,8 @@ use webrtc::runtime::{
 };
 
 // A 64 KiB DataChannel message becomes many SCTP/DTLS datagrams. Windows' 64 KiB
-// socket default cannot absorb their bursts while the peer reactor is busy.
-// Keep headroom beyond the 1 MiB DataChannel send budget without growing it.
+// socket default cannot absorb their bursts while the peer reactor is busy;
+// 4 MiB fits within default macOS `kern.ipc.maxsockbuf` limits without privilege.
 const UDP_RECEIVE_BYTES: usize = 4 * 1024 * 1024;
 
 // macOS defaults UDP sends to 9216 bytes, about eight full-MTU packets. One
