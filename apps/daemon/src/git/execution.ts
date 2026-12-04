@@ -72,8 +72,12 @@ function timeoutError(): Error {
   return Object.assign(new Error("Git automation timed out"), { code: "ETIMEDOUT" })
 }
 
-async function withDeadline<T>(work: Promise<T>, remaining: () => number): Promise<T> {
+async function withDeadline<T>(start: () => Promise<T>, remaining: () => number): Promise<T> {
   const ms = remaining()
+  const work = start()
+  // Attach a no-op rejection handler so a later native failure after ETIMEDOUT
+  // cannot become an unhandled rejection.
+  work.catch(() => {})
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     return await Promise.race([
@@ -101,7 +105,7 @@ export async function executeGit(args: string[], options: GitExecutionOptions = 
   const context = args[0] === "-C" || args[0] === "--git-dir" ? args.slice(0, 2) : undefined
   if (!context || !context[1]) throw new Error("Git automation requires an explicit repository")
 
-  const preflight = await withDeadline(inspectGitPolicy(context[1], context[0] === "--git-dir"), remaining)
+  const preflight = await withDeadline(() => inspectGitPolicy(context[1]!, context[0] === "--git-dir"), remaining)
   const flags = ["--no-pager", "-c", `core.hooksPath=${await hooks}`, "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false", "-c", "maintenance.auto=false", "-c", "gc.auto=0"]
   // A committed attribute may select any host-configured filter. Disable every
   // discovered driver, including process filters, rather than assuming a name.
@@ -117,13 +121,13 @@ export async function executeGit(args: string[], options: GitExecutionOptions = 
     const remote = args[separator + 1]!
     // Use `git remote get-url` so host `url.*.insteadOf` rewrites are resolved before local-target inspection.
     let url = (await run([...flags, ...context, "remote", "get-url", remote], { timeout: remaining() }, env)).stdout.trimEnd()
-    if (url.startsWith("~")) url = await withDeadline(gitExpandUserPath(url), remaining)
+    if (url.startsWith("~")) url = await withDeadline(() => gitExpandUserPath(url), remaining)
     // Local transports execute upload-pack as this OS user. Validate that
     // repository's metadata as well as the source repository's policy.
     const local = url.startsWith("file:") ? fileURLToPath(url)
       : isAbsolute(url) || !/^[a-z][a-z0-9+.-]*:|^[^/]+:/iu.test(url) ? resolve(context[0] === "-C" ? context[1] : dirname(context[1]), url)
       : undefined
-    if (local) await withDeadline(inspectGitPolicy(local, true), remaining)
+    if (local) await withDeadline(() => inspectGitPolicy(local, true), remaining)
   }
 
   const invocation = args.slice()

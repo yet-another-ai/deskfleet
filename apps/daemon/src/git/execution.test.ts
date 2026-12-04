@@ -258,6 +258,11 @@ test("Git preflight runs in-process and enforces the caller's deadline before sp
   spawns = 0
   await assert.rejects(executeGit(["-C", root, "status", "--porcelain"], { timeout: 50 }), { code: "ETIMEDOUT" })
   assert.equal(spawns, 0, "expired deadline must prevent starting the git command")
+
+  // Already-expired budget must reject before starting native preflight and leave no unhandled rejection.
+  const missingRepo = join(root, "does-not-exist")
+  elapsed = 0
+  await assert.rejects(executeGit(["-C", missingRepo, "status", "--porcelain"], { timeout: 0 }), { code: "ETIMEDOUT" })
 })
 
 test("requested command overflows are marked as its output", async t => {
