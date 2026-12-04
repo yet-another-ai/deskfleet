@@ -187,6 +187,17 @@ test("Git blocks ext remote helpers and checks metadata at local fetch targets",
   await git(remote, "config", "core.alternateRefsCommand", "echo executed")
   await git(root, "remote", "set-url", "origin", remote)
   await assert.rejects(executeGit(["-C", root, "ls-remote", "--", "origin", "HEAD"]), /core.alternaterefscommand/)
+
+  // Host url.*.insteadOf rewrites to a local repository must also be inspected.
+  const globalConfig = join(directory, ".gitconfig")
+  await git(root, "config", "--file", globalConfig, `url.${remote.replaceAll("\\", "/")}/.insteadOf`, "https://rewrite.invalid/")
+  await git(root, "remote", "set-url", "origin", "https://rewrite.invalid/")
+  for (const key of ["HOME", "USERPROFILE", "XDG_CONFIG_HOME"]) {
+    const previous = process.env[key]
+    process.env[key] = directory
+    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous })
+  }
+  await assert.rejects(executeGit(["-C", root, "ls-remote", "--", "origin", "HEAD"]), /core.alternaterefscommand/)
 })
 
 test("Git neutralizes host-configured filters selected by untrusted attributes", async t => {
@@ -226,7 +237,7 @@ test("Git preflight runs in-process and enforces the caller's deadline before sp
   const timeouts: number[] = []
   const clock = t.mock.method(performance, "now", () => {
     const current = elapsed
-    elapsed += 60
+    elapsed += 30
     return current
   })
   const processMock = t.mock.method(childProcess, "execFile", (...args: Parameters<typeof childProcess.execFile>) => {

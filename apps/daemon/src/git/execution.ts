@@ -68,12 +68,32 @@ export async function inspectGitPolicy(path: string, gitDirOnly = false): Promis
   }
 }
 
+function timeoutError(): Error {
+  return Object.assign(new Error("Git automation timed out"), { code: "ETIMEDOUT" })
+}
+
+async function withDeadline<T>(work: Promise<T>, remaining: () => number): Promise<T> {
+  const ms = remaining()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(timeoutError()), ms)
+        timer.unref()
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /** System Git used by daemon automation, guarded by native in-process policy preflight. */
 export async function executeGit(args: string[], options: GitExecutionOptions = {}): Promise<{ stdout: string; stderr: string }> {
   const deadline = performance.now() + (options.timeout ?? 20_000)
   const remaining = () => {
     const ms = Math.ceil(deadline - performance.now())
-    if (ms <= 0) throw Object.assign(new Error("Git automation timed out"), { code: "ETIMEDOUT" })
+    if (ms <= 0) throw timeoutError()
     return ms
   }
   const env = environment(options)
@@ -81,7 +101,7 @@ export async function executeGit(args: string[], options: GitExecutionOptions = 
   const context = args[0] === "-C" || args[0] === "--git-dir" ? args.slice(0, 2) : undefined
   if (!context || !context[1]) throw new Error("Git automation requires an explicit repository")
 
-  const preflight = await inspectGitPolicy(context[1], context[0] === "--git-dir")
+  const preflight = await withDeadline(inspectGitPolicy(context[1], context[0] === "--git-dir"), remaining)
   const flags = ["--no-pager", "-c", `core.hooksPath=${await hooks}`, "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false", "-c", "maintenance.auto=false", "-c", "gc.auto=0"]
   // A committed attribute may select any host-configured filter. Disable every
   // discovered driver, including process filters, rather than assuming a name.
@@ -95,15 +115,15 @@ export async function executeGit(args: string[], options: GitExecutionOptions = 
     const separator = args.indexOf("--", 3)
     if (separator < 0 || !args[separator + 1]) throw new Error("Git remote must follow --")
     const remote = args[separator + 1]!
-    let url = preflight.remotes.find(entry => entry.name === remote)?.url
-      ?? (await run([...flags, ...context, "remote", "get-url", remote], { timeout: remaining() }, env)).stdout.trimEnd()
-    if (url.startsWith("~")) url = await gitExpandUserPath(url)
+    // Use `git remote get-url` so host `url.*.insteadOf` rewrites are resolved before local-target inspection.
+    let url = (await run([...flags, ...context, "remote", "get-url", remote], { timeout: remaining() }, env)).stdout.trimEnd()
+    if (url.startsWith("~")) url = await withDeadline(gitExpandUserPath(url), remaining)
     // Local transports execute upload-pack as this OS user. Validate that
     // repository's metadata as well as the source repository's policy.
     const local = url.startsWith("file:") ? fileURLToPath(url)
       : isAbsolute(url) || !/^[a-z][a-z0-9+.-]*:|^[^/]+:/iu.test(url) ? resolve(context[0] === "-C" ? context[1] : dirname(context[1]), url)
       : undefined
-    if (local) await inspectGitPolicy(local, true)
+    if (local) await withDeadline(inspectGitPolicy(local, true), remaining)
   }
 
   const invocation = args.slice()

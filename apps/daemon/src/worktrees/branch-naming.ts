@@ -44,7 +44,8 @@ export async function prepareWorktreeBranchPrompt(
   for (const directory of directories) {
     const preflight = await inspectGitPolicy(directory.path)
     if (!preflight.workdir) throw new Error(`${directory.path}: not a git working tree`)
-    roots.add(preflight.workdir)
+    // Match `git rev-parse --show-toplevel` slash formatting on Windows.
+    roots.add(preflight.workdir.replaceAll("\\", "/"))
   }
   const unnamed: string[] = []
   for (const [index, root] of [...roots].entries()) {
