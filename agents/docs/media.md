@@ -129,7 +129,9 @@ Windows captures the shared mix from the default multimedia playback endpoint th
 WASAPI in the active console session. Both the user daemon and the optional desktop
 service use the system API without installing a virtual audio device. Windows mixes
 all streams routed to that endpoint, which can include streams from other logon
-sessions. The service continues to check ownership of the active console.
+sessions. A live capture releases its playback endpoint when its session loses the
+console and can reopen it when the same session returns. The service continues to
+check ownership of the active console. An audio failure leaves video capture running.
 
 Linux X11 and Wayland load `libpulse.so.0` on demand and capture the default sink’s
 monitor through the logged-in user’s PulseAudio or pipewire-pulse service. Capture

@@ -2,7 +2,9 @@
 
 use std::time::{Duration, Instant};
 
-use deskfleet_capture::{CaptureConfig, CaptureStream, Frame, FrameScaler};
+use deskfleet_capture::{
+    AudioFrame, CaptureConfig, CaptureError, CaptureStream, Frame, FrameScaler,
+};
 use deskfleet_encoder::{
     Codec, EncodedPacket, Encoder, EncoderConfig, EncoderError, H264Profile, OpusEncoder,
     OpusEncoderConfig, OpusPacket,
@@ -210,14 +212,9 @@ impl CapturePipeline {
                 self.fps,
             );
         }
-        if let Some(opus) = self.opus.as_mut() {
-            let mut encoded = Vec::new();
-            while let Some(frame) = capture.try_next_audio_frame()? {
-                encoded.extend(opus.encode(&frame.samples)?);
-            }
-            self.audio_clock
-                .append(&mut packets, encoded, Instant::now());
-        }
+        append_audio(&mut packets, &mut self.opus, &mut self.audio_clock, || {
+            capture.try_next_audio_frame()
+        });
         Ok(CaptureBatch {
             packets,
             encoder_started: self.encoder.is_some(),
@@ -237,6 +234,29 @@ impl CapturePipeline {
             capture.stop()?;
         }
         Ok(())
+    }
+}
+
+/// Audio can end independently of the display. Deliver everything encoded so
+/// far and stop polling a failed audio stream on subsequent video ticks.
+fn append_audio(
+    packets: &mut Vec<Packet>,
+    opus: &mut Option<OpusEncoder>,
+    clock: &mut AudioClock,
+    mut next_frame: impl FnMut() -> Result<Option<AudioFrame>, CaptureError>,
+) {
+    let Some(encoder) = opus.as_mut() else { return };
+    let mut encoded = Vec::new();
+    let result = (|| -> Result<(), MediaError> {
+        while let Some(frame) = next_frame()? {
+            encoded.extend(encoder.encode(&frame.samples)?);
+        }
+        Ok(())
+    })();
+    clock.append(packets, encoded, Instant::now());
+    if let Err(error) = result {
+        tracing::warn!(%error, "desktop audio stopped while video continues");
+        *opus = None;
     }
 }
 
@@ -398,6 +418,34 @@ impl<T> RetainedVideoFrame<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audio_exit_keeps_already_encoded_video_and_audio_and_stops_audio_polling() {
+        let mut opus = Some(OpusEncoder::new(&OpusEncoderConfig::default()).unwrap());
+        let mut clock = AudioClock::new();
+        let video = || Packet::Video(vec![1].into(), Duration::from_millis(16), 0, true);
+        let mut packets = vec![video()];
+        let frame = AudioFrame {
+            samples: vec![0.1; 960 * 2],
+            sample_rate: 48_000,
+            channels: 2,
+            timestamp_ns: 0,
+        };
+        let mut frames = [Ok(Some(frame)), Err(CaptureError::StreamEnded)].into_iter();
+        append_audio(&mut packets, &mut opus, &mut clock, || {
+            frames.next().unwrap()
+        });
+        assert!(matches!(
+            packets.as_slice(),
+            [Packet::Video(..), Packet::Audio(..)]
+        ));
+
+        let mut next_batch = vec![video()];
+        append_audio(&mut next_batch, &mut opus, &mut clock, || {
+            panic!("polled ended audio")
+        });
+        assert!(matches!(next_batch.as_slice(), [Packet::Video(..)]));
+    }
 
     #[test]
     fn opus_clock_preserves_sample_spacing_batches_and_idle_gaps() {

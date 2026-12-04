@@ -167,7 +167,6 @@ impl WindowsStream {
     }
 
     pub fn start(&self) -> Result<(), CaptureError> {
-        self.start_audio()?;
         let res = self
             .resources
             .lock()
@@ -188,6 +187,9 @@ impl WindowsStream {
             .thread
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Some(handle);
+        if let Err(error) = self.start_audio() {
+            tracing::debug!(%error, "Windows capture started without system audio");
+        }
         Ok(())
     }
 
@@ -196,7 +198,9 @@ impl WindowsStream {
     /// Returns `Ok(None)` when no new desktop content is available.
     /// Must not be used after [`start()`](Self::start).
     pub fn poll_frame(&self) -> Result<Option<Frame>, CaptureError> {
-        self.start_audio()?;
+        if self.stop_flag.load(Ordering::Acquire) {
+            return Err(CaptureError::StreamEnded);
+        }
         let mut guard = self
             .resources
             .lock()

@@ -3,6 +3,26 @@ use windows::Win32::Media::Audio::{PlaySoundW, SND_MEMORY, SND_NODEFAULT, SND_SY
 use windows::core::PCWSTR;
 
 #[test]
+fn console_loss_releases_the_endpoint_and_resumes_in_the_same_worker() {
+    let (_stop, stopping) = mpsc::channel();
+    let mut console = [true, true, false, false, true].into_iter();
+    let mut opens = Vec::new();
+    poll_console(
+        &stopping,
+        || console.next().expect("worker should have stopped"),
+        |endpoint| {
+            opens.push(endpoint.replace(()).is_none());
+            if opens.len() == 3 {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        },
+    );
+    assert_eq!(opens, [true, false, true]);
+}
+
+#[test]
 #[ignore = "plays a short test tone on the Windows console's default playback endpoint"]
 fn captures_playback_at_requested_rate_and_channels() {
     // Play mono 44.1 kHz PCM and request stereo 48 kHz output for Opus.

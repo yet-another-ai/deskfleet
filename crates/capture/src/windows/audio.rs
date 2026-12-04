@@ -2,6 +2,7 @@
 //! WASAPI owns the channel matrix and sample-rate conversion.
 
 use std::cell::RefCell;
+use std::ops::ControlFlow;
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -23,6 +24,8 @@ use windows::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSGetActiveCo
 use windows::Win32::System::Threading::GetCurrentProcessId;
 
 use crate::{AudioFrame, CaptureError};
+
+mod queue;
 
 struct Com(bool);
 
@@ -53,18 +56,11 @@ fn enumerator() -> windows::core::Result<IMMDeviceEnumerator> {
     unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_INPROC_SERVER) }
 }
 
-fn console_session() -> windows::core::Result<u32> {
+fn process_session() -> windows::core::Result<u32> {
     let mut session = 0;
     // SAFETY: the process ID is ours and session is writable DWORD storage.
     unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session)? };
-    if in_console(session) {
-        Ok(session)
-    } else {
-        Err(windows::core::Error::new(
-            windows::Win32::Foundation::E_ACCESSDENIED,
-            "system audio requires the active console session",
-        ))
-    }
+    Ok(session)
 }
 
 fn in_console(session: u32) -> bool {
@@ -76,7 +72,7 @@ fn in_console(session: u32) -> bool {
 #[must_use]
 pub fn windows_audio_supported() -> bool {
     let Ok(_com) = Com::enter() else { return false };
-    console_session().is_ok()
+    process_session().is_ok_and(in_console)
         && enumerator()
             .and_then(|devices| {
                 // SAFETY: this queries an endpoint, without activating its audio client.
@@ -91,6 +87,7 @@ struct EndpointStream {
     capture: IAudioCaptureClient,
     rate: u32,
     channels: u16,
+    pending: Option<AudioFrame>,
 }
 
 impl EndpointStream {
@@ -133,6 +130,7 @@ impl EndpointStream {
                 capture,
                 rate,
                 channels,
+                pending: None,
             })
         }
     }
@@ -174,6 +172,16 @@ impl EndpointStream {
                 timestamp_ns: timestamp.saturating_mul(100),
             }))
         }
+    }
+
+    fn deliver(
+        &mut self,
+        samples: &mpsc::SyncSender<AudioFrame>,
+    ) -> windows::core::Result<ControlFlow<()>> {
+        let mut pending = self.pending.take();
+        let result = queue::deliver(samples, &mut pending, || self.packet());
+        self.pending = pending;
+        result
     }
 }
 
@@ -219,9 +227,15 @@ impl SystemAudio {
     }
 
     pub(super) fn start(&self) -> Result<(), CaptureError> {
-        if self.worker.borrow().is_some() {
+        if self
+            .worker
+            .borrow()
+            .as_ref()
+            .is_some_and(|worker| !worker.thread.is_finished())
+        {
             return Ok(());
         }
+        self.stop();
         let (samples, frames) = mpsc::sync_channel(128);
         let (stop, stopping) = mpsc::channel();
         let (ready, started) = mpsc::sync_channel(1);
@@ -272,7 +286,8 @@ impl SystemAudio {
         {
             Ok(frame) => Ok(Some(frame)),
             Err(mpsc::TryRecvError::Empty) => Ok(None),
-            Err(mpsc::TryRecvError::Disconnected) => Err(CaptureError::StreamEnded),
+            // start() reaps a finished worker on the next poll.
+            Err(mpsc::TryRecvError::Disconnected) => Ok(None),
         }
     }
 }
@@ -285,55 +300,68 @@ fn capture(
     ready: &mpsc::SyncSender<Result<(), CaptureError>>,
 ) -> windows::core::Result<()> {
     let _com = Com::enter()?;
-    let session = console_session()?;
-    let devices = enumerator()?;
-    let mut stream: Option<EndpointStream> = None;
+    let session = process_session()?;
     if ready.send(Ok(())).is_err() {
         return Ok(());
     }
     let mut check_endpoint = Instant::now();
-    while let Err(mpsc::RecvTimeoutError::Timeout) = stopping.recv_timeout(Duration::from_millis(8))
-    {
-        if !in_console(session) {
-            break;
-        }
-        if Instant::now() >= check_endpoint {
-            check_endpoint = Instant::now() + Duration::from_secs(1);
-            // The worker remains scoped to the original console on every poll.
-            // Revalidate desktop access before opening/reopening its playback endpoint.
-            if bind_input_desktop().is_err() {
-                stream = None;
-                continue;
-            }
-            match default_endpoint(&devices) {
-                Ok((endpoint, id)) if !stream.as_ref().is_some_and(|active| active.id == id) => {
-                    stream = EndpointStream::open(&endpoint, id, rate, channels)
-                        .inspect_err(|error| tracing::debug!(%error, "waiting for Windows playback endpoint"))
-                        .ok();
+    poll_console(
+        &stopping,
+        || in_console(session),
+        |stream: &mut Option<EndpointStream>| {
+            if Instant::now() >= check_endpoint {
+                check_endpoint = Instant::now() + Duration::from_secs(1);
+                // The worker remains scoped to the original console on every poll.
+                // Revalidate desktop access before opening/reopening its playback endpoint.
+                if bind_input_desktop().is_err() {
+                    *stream = None;
+                    return ControlFlow::Continue(());
                 }
-                Err(_) => stream = None,
-                Ok(_) => {}
-            }
-        }
-        if let Some(source) = &stream {
-            loop {
-                match source.packet() {
-                    Ok(Some(frame)) => {
-                        if let Err(mpsc::TrySendError::Disconnected(_)) = samples.try_send(frame) {
-                            return Ok(());
-                        }
+                match enumerator().and_then(|devices| default_endpoint(&devices)) {
+                    Ok((endpoint, id))
+                        if !stream.as_ref().is_some_and(|active| active.id == id) =>
+                    {
+                        *stream = EndpointStream::open(&endpoint, id, rate, channels)
+                            .inspect_err(|error| {
+                                tracing::debug!(%error, "waiting for Windows playback endpoint");
+                            })
+                            .ok();
                     }
-                    Ok(None) => break,
+                    Err(_) => *stream = None,
+                    Ok(_) => {}
+                }
+            }
+            if let Some(source) = stream {
+                match source.deliver(&samples) {
+                    Ok(flow) => return flow,
                     Err(error) => {
                         tracing::debug!(%error, "reopening Windows playback endpoint");
-                        stream = None;
-                        break;
+                        *stream = None;
                     }
                 }
             }
+            ControlFlow::Continue(())
+        },
+    );
+    Ok(())
+}
+
+/// Release the playback endpoint while another session owns the console.
+/// Keep the worker and its receiver alive until our session returns or capture stops.
+fn poll_console<T>(
+    stopping: &mpsc::Receiver<()>,
+    mut active: impl FnMut() -> bool,
+    mut poll: impl FnMut(&mut Option<T>) -> ControlFlow<()>,
+) {
+    let mut endpoint = None;
+    while let Err(mpsc::RecvTimeoutError::Timeout) = stopping.recv_timeout(Duration::from_millis(8))
+    {
+        if !active() {
+            endpoint = None;
+        } else if poll(&mut endpoint).is_break() {
+            break;
         }
     }
-    Ok(())
 }
 
 #[cfg(test)]
