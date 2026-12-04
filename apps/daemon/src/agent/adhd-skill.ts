@@ -30,7 +30,7 @@ export function adhdReplyInstructions(): string {
   if (!rules) {
     const source = typeof __DESKFLEET_ADHD_SKILL__ === "string" ? __DESKFLEET_ADHD_SKILL__
       : readFileSync(new URL("../../../../.agents/skills/i-have-adhd/SKILL.md", import.meta.url), "utf8")
-    const start = source.indexOf("## Rules\n")
+    const start = source.search(/^## Rules\r?$/mu)
     if (start < 0) throw new Error("Missing reply rules in the bundled i-have-adhd skill")
     rules = "DeskFleet reply style for this response only. Apply the following rules to user-visible prose in the user's language. Preserve the task, required output format and permissions. DeskFleet manages the mode across turns.\n\n" + source.slice(start).trim()
   }
