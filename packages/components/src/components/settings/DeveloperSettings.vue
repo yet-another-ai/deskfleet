@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { ChevronRight, Network } from "@lucide/vue"
-import { useLocalStorage } from "@vueuse/core"
+import { useLocalStorage, useMediaQuery } from "@vueuse/core"
 import { useI18n } from "vue-i18n"
 import { RouterLink } from "vue-router"
+import { COMPACT_SETTINGS_QUERY } from "../../services/navigation-motion.ts"
 import UiSwitch from "../common/UiSwitch.vue"
 import SettingsRow from "./SettingsRow.vue"
 
 const { t } = useI18n()
+const compact = useMediaQuery(COMPACT_SETTINGS_QUERY)
 const developerMode = useLocalStorage("deskfleet.developer-mode", false)
 </script>
 
@@ -24,7 +26,7 @@ const developerMode = useLocalStorage("deskfleet.developer-mode", false)
       />
     </SettingsRow>
   </div>
-  <RouterLink :to="{ name: 'settings-developer-nat' }" replace class="ui-card flex items-center gap-3 p-4 text-ui-text no-underline ui-motion hover:bg-ui-hover">
+  <RouterLink :to="{ name: 'settings-developer-nat' }" :replace="!compact" class="ui-card flex items-center gap-3 p-4 text-ui-text no-underline ui-motion hover:bg-ui-hover">
     <Network :size="18" :stroke-width="1.75" class="shrink-0 text-ui-text-muted" aria-hidden="true" />
     <div class="min-w-0 flex-1">
       <h2 class="m-0 text-sm font-medium">{{ t("developerSettings.natTitle") }}</h2>

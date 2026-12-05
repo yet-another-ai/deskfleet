@@ -1205,6 +1205,7 @@ export function createStorybookRouter() {
       { path: "/settings/agents", name: "settings-agents", component: { template: "<div />" } },
       { path: "/settings/mcp-servers", name: "settings-mcp-servers", component: { template: "<div />" } },
       { path: "/team/settings", name: "team-settings", component: { template: "<div />" } },
+      { path: "/team/settings/general", name: "team-settings-general", component: { template: "<div />" } },
       { path: "/team/settings/plans", name: "team-settings-plans", component: { template: "<div />" } },
       { path: "/team/settings/ai-usage", name: "team-settings-ai-usage", component: { template: "<div />" } },
       { path: "/:pathMatch(.*)*", redirect: "/" },

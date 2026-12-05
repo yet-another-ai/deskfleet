@@ -64,6 +64,15 @@ function applyThemeHueTokens(style: CSSStyleDeclaration, hue: number | null, dar
   style.setProperty("--ui-color-accent-alt", chromaticShadeCss(dark ? 400 : 600, hue + 40, undefined, dark ? DARK_CHROMA_SCALE : LIGHT_CHROMA_SCALE))
 }
 
+/** Keeps browser/PWA status-bar `theme-color` aligned with active theme and mobile Settings chrome. */
+export function syncThemeColor(): void {
+  if (typeof document === "undefined") return
+  const dark = document.documentElement.dataset.theme === "dark"
+  const sidebar = Boolean(document.querySelector("[data-mobile-settings]"))
+  const color = sidebar ? (dark ? "#121419" : "#f3f4f8") : (dark ? "#17191f" : "#fbfbfd")
+  for (const meta of document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')) meta.content = color
+}
+
 const defineAppearanceStore = defineStore("appearance", () => {
   // Appearance belongs to the viewing client, even while its machine adapter changes.
   const host = getClient()
@@ -151,6 +160,7 @@ const defineAppearanceStore = defineStore("appearance", () => {
           document.documentElement.style.colorScheme = settings.value.theme === "system" ? "light dark" : settings.value.theme
           const hue = settings.value.themeHueDynamic ? currentDynamicHue : (previewHue.value ?? settings.value.themeHue)
           applyThemeHueTokens(document.documentElement.style, hue, isDark.value)
+          syncThemeColor()
         }, { immediate: true, flush: "sync" }),
 
         watch([() => settings.value.themeHue, previewHue], () => {

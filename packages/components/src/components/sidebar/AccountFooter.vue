@@ -72,6 +72,6 @@ function signOut(): void { session.signOut().catch((reason: unknown) => { sessio
       </UiDropdownMenu>
     </div>
     <slot />
-    <UiButton variant="ghost" size="icon" :label="t('nav.settings')" @click="session.openSettings('preferences')"><Settings :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
+    <UiButton variant="ghost" size="icon" :label="t('nav.settings')" @click="session.openSettings()"><Settings :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
   </footer>
 </template>

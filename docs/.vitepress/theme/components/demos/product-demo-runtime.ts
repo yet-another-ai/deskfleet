@@ -13,6 +13,7 @@ import type { TerminalListener } from "@deskfleet/components/services/terminal-c
 import en from "@deskfleet/components/locales/en-US.json"
 import ja from "@deskfleet/components/locales/ja-JP.json"
 import zh from "@deskfleet/components/locales/zh-cmn-Hans-CN.json"
+import { isCompactSettingsViewport } from "@deskfleet/components/services/navigation-motion.ts"
 import { configuration, demoPatch, demoProviders, fixtures, input } from "./product-demo-fixtures.ts"
 
 export interface ProductDemoOptions {
@@ -46,7 +47,7 @@ export async function mountProductDemoApp(target: HTMLElement, options: ProductD
     { path: "/machines/:machineId/terminals", name: "machine-terminals", redirect: to => ({ name: "machine-control", params: { machineId: to.params.machineId }, query: { tab: "terminal" } }) },
     { path: "/terminals/:terminalId", name: "terminal", component: () => import("@deskfleet/components/views/TerminalView.vue"), props: true },
     { path: "/settings", component: () => import("@deskfleet/components/views/SettingsView.vue"), meta: { fullWindow: true }, children: [
-      { path: "", name: "settings", redirect: { name: "settings-preferences" } },
+      { path: "", name: "settings", beforeEnter: () => isCompactSettingsViewport() ? true : { name: "settings-preferences" }, component: { render: () => null } },
       { path: "preferences", name: "settings-preferences", component: () => import("@deskfleet/components/components/settings/PreferencesSettings.vue") },
       { path: "worktrees", name: "settings-worktrees", component: () => import("@deskfleet/components/components/settings/WorktreeSettings.vue") },
       { path: "appearance", name: "settings-appearance", component: () => import("@deskfleet/components/components/settings/AppearanceSettings.vue") },
