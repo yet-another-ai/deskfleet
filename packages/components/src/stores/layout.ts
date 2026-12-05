@@ -1,6 +1,6 @@
-import { useBreakpoints, useLocalStorage, useMutationObserver } from "@vueuse/core"
+import { useBreakpoints, useLocalStorage } from "@vueuse/core"
 import { defineStore } from "pinia"
-import { computed, markRaw, nextTick, onScopeDispose, ref, shallowRef, watch } from "vue"
+import { computed, markRaw, onScopeDispose, ref, shallowRef, watch } from "vue"
 import type { AgentSessionContext } from "@deskfleet/protocol/agent"
 import type { FileResourceRequest } from "@deskfleet/client/files"
 import { parseSessionWindowHash } from "@deskfleet/client/session-window"
@@ -44,17 +44,6 @@ export const useLayoutStore = defineStore("layout", () => {
   const desktopSidebarOpen = useLocalStorage("deskfleet.sidebar-open", true)
   const sidebarWidth = useLocalStorage("deskfleet.sidebar-width", 260)
   const compact = useBreakpoints({ desktop: 1024 }).smaller("desktop")
-  const readKeyboardOpen = () => typeof document !== "undefined" && (
-    document.documentElement.dataset.keyboardOpen === "true"
-    || document.documentElement.dataset.visualKeyboardOpen === "true"
-  )
-  const keyboardOpen = ref(readKeyboardOpen())
-  useMutationObserver(
-    () => typeof document !== "undefined" ? document.documentElement : null,
-    () => { keyboardOpen.value = readKeyboardOpen() },
-    { attributes: true, attributeFilter: ["data-keyboard-open", "data-visual-keyboard-open"] },
-  )
-  void nextTick(() => { keyboardOpen.value = readKeyboardOpen() })
   const compactPanel = ref<"sidebar" | "details" | null>(null)
   const detailsOpenRequest = ref(0)
   const sessionWindowRequest = shallowRef<SessionWindowRequest>()
@@ -106,7 +95,6 @@ export const useLayoutStore = defineStore("layout", () => {
 
   return {
     compact,
-    keyboardOpen,
     closeCompactPanel,
     standaloneSession,
     sidebarOpen,

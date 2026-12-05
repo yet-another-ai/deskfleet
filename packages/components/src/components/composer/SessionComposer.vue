@@ -39,7 +39,6 @@ import { commandDraft, type ComposerMention } from "../../services/composer-ment
 import { previewKindFromMime, previewKindFromUri, type PreviewDescriptor } from "../../services/preview.ts"
 import type { AgentConfiguration } from "@deskfleet/client/agent-configuration"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
-import { useAppearanceStore } from "../../stores/appearance.ts"
 import { useFleetStore, type SessionTarget } from "../../stores/fleet.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
 import { focusPreview } from "../../stores/previews.ts"
@@ -138,9 +137,7 @@ const { t, locale } = useI18n()
 const account = useAccountSession()
 const agents = useAgentSessionsStore()
 const fleet = useFleetStore()
-const appearance = useAppearanceStore()
 const layout = useLayoutStore()
-const mobileBottomBar = computed(() => layout.compact && appearance.settings.mobileBottomBar)
 const availableMachines = computed(() => {
   const current = props.location?.machine
   const list = (account?.machines.value.length ? account.machines.value : fleet.machines).map(machine => ({
@@ -479,7 +476,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="session-composer mx-auto flex w-full max-w-3xl shrink-0 flex-col gap-2 px-6" :class="mobileBottomBar ? 'pb-2.5' : 'pb-[calc(1.25rem+var(--safe-area-bottom,0px))]'">
+  <div class="session-composer mx-auto flex w-full max-w-3xl shrink-0 flex-col gap-2 px-6 pb-[calc(1.25rem+var(--safe-area-bottom,0px))]">
     <div v-if="location" class="composer-context flex min-h-9 min-w-0 items-center gap-2.5 squircle-xl border border-ui-border bg-ui-surface px-3 py-0.5 text-[13px] text-ui-text-muted" role="group" :aria-label="t('composer.context')">
       <UiDropdownMenu v-if="showTarget" :label="t('composer.machineChoice', { machine: location.machine.name })" :menu-label="t('composer.machine')"
         :title="location.machine.local ? t('machine.local') : undefined" :disabled="preparing || submitting" side="top" menu-class="max-h-64 w-64" scrollable

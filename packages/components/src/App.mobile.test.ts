@@ -5,7 +5,6 @@ import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest"
 import App from "./App.vue"
 import { i18n } from "./i18n/index.ts"
 import { router } from "./router/index.ts"
-import { useAppearanceStore } from "./stores/appearance.ts"
 import { useLayoutStore } from "./stores/layout.ts"
 import { useAgentSessionsStore } from "./stores/agent-sessions.ts"
 import { useTerminalsStore } from "./stores/terminals.ts"
@@ -50,8 +49,6 @@ afterEach(async () => {
   wrapper?.unmount()
   wrapper = undefined
   disposePinia(pinia)
-  delete document.documentElement.dataset.keyboardOpen
-  delete document.documentElement.dataset.visualKeyboardOpen
   await router.replace("/")
   vi.restoreAllMocks()
 })
@@ -257,41 +254,14 @@ test("content swipes navigate horizontally, clamp at boundaries, and defer lazy 
   expect(view.find('[data-terminal][data-id="shell-1"]').exists()).toBe(true)
 })
 
-test("keeps PaneHeader at the top by default and moves it to the bottom on compact viewports when mobileBottomBar is enabled", async () => {
+test("uses the bottom-sheet sidebar icon on compact viewports and switches to the left-sidebar icon on desktop", async () => {
   const view = await mountApp("/sessions/archived")
-  const appearance = useAppearanceStore(pinia)
-  const header = () => view.get<HTMLElement>("main header[data-pane-header]").element
-  const content = () => view.get<HTMLElement>("main [data-ui-scroll-area]").element
-
-  // Default off: PaneHeader remains above the page content on compact viewports, using the bottom-sheet icon.
-  expect(header().compareDocumentPosition(content()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   expect(view.find('main [aria-label="Show sidebar"] [data-sidebar-icon="bottom"]').exists()).toBe(true)
 
-  // Enabled in Appearance: moves below the page content and hides while the soft keyboard is open.
-  appearance.settings.mobileBottomBar = true
-  await flushPromises()
-  expect(content().compareDocumentPosition(header()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-  expect(header().style.display).not.toBe("none")
-
-  document.documentElement.dataset.keyboardOpen = "true"
-  await flushPromises()
-  expect(header().style.display).toBe("none")
-
-  delete document.documentElement.dataset.keyboardOpen
-  await flushPromises()
-  expect(header().style.display).not.toBe("none")
-
-  // Expanding to desktop (>= 1024px) moves the header back above the content and restores the left-sidebar icon.
   setWidth(1280)
   useLayoutStore(pinia).toggleSidebar()
   await flushPromises()
-  expect(header().compareDocumentPosition(content()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   expect(view.find('main [aria-label="Show sidebar"] [data-sidebar-icon="left"]').exists()).toBe(true)
-
-  // Returning to compact moves the header back below the content.
-  setWidth(390)
-  await flushPromises()
-  expect(content().compareDocumentPosition(header()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 })
 
 test("mobile settings drills down through developer NAT diagnostics and steps back out", async () => {

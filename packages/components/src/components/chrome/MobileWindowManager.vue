@@ -15,7 +15,6 @@ import {
   normalizeWebPreviewUrl,
   parseWebPreviewInput,
 } from "../../services/web-preview.ts"
-import { useAppearanceStore } from "../../stores/appearance.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
 import { useLayoutStore, type ContentSessionWindowRequest } from "../../stores/layout.ts"
 import { pendingPreviewLocate } from "../../stores/previews.ts"
@@ -30,7 +29,7 @@ import SessionWebPreviewPanel from "../preview/SessionWebPreviewPanel.vue"
 import SessionPreviewWindow from "../session/SessionPreviewWindow.vue"
 import WindowToolbar from "./WindowToolbar.vue"
 import MobileViewFrame from "./MobileViewFrame.vue"
-import { allocatePaneBottomBarId, windowHeaderActionsId, windowHeaderActionsTarget, windowHeaderActionsTargetKey } from "./windowHeaderActions.ts"
+import { windowHeaderActionsId, windowHeaderActionsTarget, windowHeaderActionsTargetKey } from "./windowHeaderActions.ts"
 
 interface StoredMobileWebPreview {
   id: string
@@ -62,11 +61,8 @@ const { t } = useI18n()
 const platformClient = usePlatformClient()
 const platform = platformClient.platform
 const webPreviewAvailable = isWebPreviewSupported(platformClient)
-const appearance = useAppearanceStore()
 const fleet = useFleetStore()
 const layout = useLayoutStore()
-const mobileBottomBar = computed(() => layout.compact && appearance.settings.mobileBottomBar)
-const mainId = allocatePaneBottomBarId()
 const terminals = useTerminalsStore()
 const sessionLabel = useSessionLabel()
 const SessionView = defineAsyncComponent(() => import("../../views/SessionView.vue"))
@@ -293,22 +289,13 @@ const { scrolling } = useMobileViewportSwipe({
 </script>
 
 <template>
-  <main :id="mainId" data-mobile-windows class="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-ui-canvas" @keydown.esc="dismissOverview">
-    <Teleport :disabled="!mobileBottomBar" defer :to="`#${mainId}`">
-      <header
-        v-show="!mobileBottomBar || !layout.keyboardOpen || overviewOpen"
-        :data-mobile-bottom-bar="mobileBottomBar ? '' : undefined"
-        class="box-content flex h-12 shrink-0 items-center gap-2 px-3"
-        :class="mobileBottomBar
-          ? 'mobile-bottom-bar border-t border-ui-border bg-ui-canvas pb-[var(--safe-area-bottom,0px)]'
-          : { 'titlebar-overlay-inset': platform === 'win32' || platform === 'linux' }"
-      >
-        <WindowToolbar :history="false" />
-        <h1 class="m-0 min-w-0 flex-1 truncate text-sm font-medium">{{ overviewOpen ? t('mobileViews.overview') : activeView.title }}</h1>
-        <div :id="headerId" v-show="activeId === 'chat' && !overviewOpen" />
-        <UiButton v-if="sessionId" variant="ghost" size="icon" :label="overviewOpen ? t('common.close') : t('mobileViews.overview')" :aria-expanded="overviewOpen" data-open-overview @click="toggleOverview"><component :is="overviewOpen ? X : Grid3x3" :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
-      </header>
-    </Teleport>
+  <main data-mobile-windows class="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-ui-canvas" @keydown.esc="dismissOverview">
+    <header class="box-content flex h-12 shrink-0 items-center gap-2 px-3" :class="{ 'titlebar-overlay-inset': platform === 'win32' || platform === 'linux' }">
+      <WindowToolbar :history="false" />
+      <h1 class="m-0 min-w-0 flex-1 truncate text-sm font-medium">{{ overviewOpen ? t('mobileViews.overview') : activeView.title }}</h1>
+      <div :id="headerId" v-show="activeId === 'chat' && !overviewOpen" />
+      <UiButton v-if="sessionId" variant="ghost" size="icon" :label="overviewOpen ? t('common.close') : t('mobileViews.overview')" :aria-expanded="overviewOpen" data-open-overview @click="toggleOverview"><component :is="overviewOpen ? X : Grid3x3" :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
+    </header>
     <ErrorNotice v-if="error" :error="error" />
     <div ref="viewport" data-mobile-viewport class="relative min-h-0 flex-1 overflow-hidden" :class="{ dragging: scrolling, zooming }">
       <div

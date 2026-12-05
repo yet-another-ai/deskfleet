@@ -1092,8 +1092,6 @@
     "readingSpotlightStyleHint": "Under 为底色高亮，Aside 为左侧色条。",
     "readingSpotlightUnder": "Under",
     "readingSpotlightAside": "Aside",
-    "mobileBottomBar": "底部导航栏",
-    "mobileBottomBarHint": "在窄屏与移动端将顶部栏移至底部，并在软键盘展开时自动隐藏。",
     "outlineAudio": "音乐律动",
     "outlineAudioHint": "大纲随当前播放的声音律动。",
     "outlineAudioWebHint": "共享带音频的标签页或屏幕，让大纲随声音律动。",

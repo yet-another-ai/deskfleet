@@ -1092,8 +1092,6 @@
     "readingSpotlightStyleHint": "Under は背景のハイライト、Aside は左のアクセントバーです。",
     "readingSpotlightUnder": "Under",
     "readingSpotlightAside": "Aside",
-    "mobileBottomBar": "下部ナビゲーションバー",
-    "mobileBottomBarHint": "狭い画面やモバイルで上部バーを画面下部に移動し、ソフトキーボード表示中は自動的に隠します。",
     "outlineAudio": "オーディオ連動",
     "outlineAudioHint": "再生中の音声に合わせてアウトラインを動かします。",
     "outlineAudioWebHint": "音声付きのタブや画面を共有してアウトラインを動かします。",

@@ -42,8 +42,6 @@ export interface AppearanceSettings {
   readingSpotlight: boolean
   /** Spotlight visual style; defaults to Aside to match Nólëbase `defaultStyle`. */
   readingSpotlightStyle: ReadingSpotlightStyle
-  /** Move the navigation bar to the bottom on compact/mobile viewports. */
-  mobileBottomBar: boolean
 }
 
 export const DEFAULT_APPEARANCE_SETTINGS: AppearanceSettings = {
@@ -65,7 +63,6 @@ export const DEFAULT_APPEARANCE_SETTINGS: AppearanceSettings = {
   outlineAudioDecayMs: 140,
   readingSpotlight: false,
   readingSpotlightStyle: "aside",
-  mobileBottomBar: false,
 }
 
 export const DEFAULT_INTERFACE_FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif'
@@ -102,8 +99,7 @@ export function validateAppearanceSettings(value: unknown): AppearanceSettings {
     || ("outlineAudioMaxWidth" in value && !isNonNegativeNumber(value.outlineAudioMaxWidth))
     || ("outlineAudioDecayMs" in value && !isNonNegativeNumber(value.outlineAudioDecayMs))
     || ("readingSpotlight" in value && typeof value.readingSpotlight !== "boolean")
-    || ("readingSpotlightStyle" in value && !isReadingSpotlightStyle(value.readingSpotlightStyle))
-    || ("mobileBottomBar" in value && typeof value.mobileBottomBar !== "boolean")) {
+    || ("readingSpotlightStyle" in value && !isReadingSpotlightStyle(value.readingSpotlightStyle))) {
     throw new Error("Invalid appearance settings")
   }
   return {
@@ -133,7 +129,6 @@ export function validateAppearanceSettings(value: unknown): AppearanceSettings {
     readingSpotlightStyle: "readingSpotlightStyle" in value && isReadingSpotlightStyle(value.readingSpotlightStyle)
       ? value.readingSpotlightStyle
       : DEFAULT_APPEARANCE_SETTINGS.readingSpotlightStyle,
-    mobileBottomBar: "mobileBottomBar" in value && value.mobileBottomBar === true,
   }
 }
 

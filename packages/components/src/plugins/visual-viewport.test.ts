@@ -8,7 +8,6 @@ const originalInnerHeight = Object.getOwnPropertyDescriptor(window, "innerHeight
 const style = document.documentElement.style
 const height = () => style.getPropertyValue("--app-viewport-height")
 const top = () => style.getPropertyValue("--app-viewport-top")
-const keyboardOpen = () => document.documentElement.dataset.visualKeyboardOpen
 
 afterEach(() => {
   for (const app of apps) app.unmount()
@@ -19,7 +18,6 @@ afterEach(() => {
   }
   style.removeProperty("--app-viewport-height")
   style.removeProperty("--app-viewport-top")
-  delete document.documentElement.dataset.visualKeyboardOpen
 })
 
 function viewport(initialHeight = 844) {
@@ -44,19 +42,16 @@ test("reserves the visible height as the keyboard opens and closes without a win
   await mount()
   expect(height()).toBe("844px")
   expect(top()).toBe("0px")
-  expect(keyboardOpen()).toBeUndefined()
 
   screen.height = 420
   screen.dispatchEvent(new Event("resize"))
   expect(window.innerHeight).toBe(844)
   expect(height()).toBe("420px")
-  expect(keyboardOpen()).toBe("true")
 
   screen.height = 844
   screen.dispatchEvent(new Event("resize"))
   expect(window.innerHeight).toBe(844)
   expect(height()).toBe("844px")
-  expect(keyboardOpen()).toBeUndefined()
 })
 
 test("uses the visible viewport immediately when mounting with the keyboard already open", async () => {
@@ -64,7 +59,6 @@ test("uses the visible viewport immediately when mounting with the keyboard alre
   await mount()
   expect(height()).toBe("420px")
   expect(top()).toBe("0px")
-  expect(keyboardOpen()).toBe("true")
 })
 
 test("follows focus panning and resets the offset when the viewport returns", async () => {
@@ -89,7 +83,6 @@ test("pinch zoom and zoom panning do not shrink or reposition the application", 
   screen.dispatchEvent(new Event("resize"))
   expect(height()).toBe("844px")
   expect(top()).toBe("0px")
-  expect(keyboardOpen()).toBeUndefined()
 
   screen.offsetTop = 150
   screen.dispatchEvent(new Event("scroll"))
@@ -100,12 +93,10 @@ test("pinch zoom and zoom panning do not shrink or reposition the application", 
 test("unmount removes sizing and stops viewport events from restoring it", async () => {
   const screen = viewport(420)
   const app = await mount()
-  expect(keyboardOpen()).toBe("true")
   apps.delete(app)
   app.unmount()
   expect(height()).toBe("")
   expect(top()).toBe("")
-  expect(keyboardOpen()).toBeUndefined()
 
   Object.assign(screen, { height: 844, offsetTop: 76 })
   screen.dispatchEvent(new Event("resize"))
