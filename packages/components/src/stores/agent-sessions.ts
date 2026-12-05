@@ -147,7 +147,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   }
   const configurations = ref<Record<string, AgentConfiguration>>({})
   const configurationReads = new Map<string, Promise<AgentConfiguration>>()
-  const agentConfigurationReads = new Map<string, Promise<AgentConfiguration>>()
+  const agentConfigurationReads = new Map<string, { provider: string; workspaceId?: string; reading: Promise<AgentConfiguration> }>()
   const configurationSequences = new Map<string, string>()
   // A provider switch invalidates reads and merges started for the previous Agent.
   const configurationEpochs = new Map<string, number>()
@@ -914,14 +914,22 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
       if (!result) throw new Error("Agent configuration is unavailable")
       return result
     }
-    if (params.probeId || params.refresh) return run()
+    if (params.refresh) {
+      for (const [entryKey, entry] of agentConfigurationReads) {
+        if (entry.provider === params.provider && entry.workspaceId === params.workspaceId) {
+          agentConfigurationReads.delete(entryKey)
+        }
+      }
+      return run()
+    }
+    if (params.probeId) return run()
     const key = agentConfigurationReadKey(params)
     const current = agentConfigurationReads.get(key)
-    if (current) return current
+    if (current) return current.reading
     const reading = run().finally(() => {
-      if (agentConfigurationReads.get(key) === reading) agentConfigurationReads.delete(key)
+      if (agentConfigurationReads.get(key)?.reading === reading) agentConfigurationReads.delete(key)
     })
-    agentConfigurationReads.set(key, reading)
+    agentConfigurationReads.set(key, { provider: params.provider, workspaceId: params.workspaceId, reading })
     return reading
   }
   async function releaseAgentConfiguration(params: { provider: string; workspaceId?: string; probeId: string }): Promise<void> {
