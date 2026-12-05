@@ -2,14 +2,8 @@ import { flushPromises, mount, type VueWrapper } from "@vue/test-utils"
 import { nextTick, ref } from "vue"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { i18n } from "../../i18n/index.ts"
+import { finishFakeAnim, mockElementAnimate, type FakeAnim } from "../../test/waapi-animate.ts"
 import BottomSheet from "./BottomSheet.vue"
-
-interface FakeAnim {
-  keyframes: PropertyIndexedKeyframes
-  options: KeyframeAnimationOptions
-  onfinish: (() => void) | null
-  cancel: ReturnType<typeof vi.fn>
-}
 
 let wrapper: VueWrapper
 let created: FakeAnim[]
@@ -17,16 +11,7 @@ let created: FakeAnim[]
 beforeEach(() => {
   vi.useFakeTimers()
   created = []
-  vi.spyOn(HTMLElement.prototype, "animate").mockImplementation((keyframes, options) => {
-    const anim: FakeAnim = {
-      keyframes: (keyframes && !Array.isArray(keyframes) ? keyframes : {}) as PropertyIndexedKeyframes,
-      options: (typeof options === "object" && options ? options : {}) as KeyframeAnimationOptions,
-      onfinish: null,
-      cancel: vi.fn(),
-    }
-    created.push(anim)
-    return anim as unknown as Animation
-  })
+  mockElementAnimate(created)
   wrapper = mount(BottomSheet, { props: { open: false, title: "Workspaces" }, attachTo: document.body, global: { plugins: [i18n] } })
 })
 afterEach(() => { wrapper.unmount(); vi.restoreAllMocks(); vi.useRealTimers() })
@@ -73,7 +58,7 @@ test("opens via animejs WAAPI spring with overshoot, hands off to scroll-snap, a
     // Spring overshoot curve exceeds 1.0 before settling at 1.
     expect(easing.slice(7, -1).split(",").map(Number).some(v => v > 1)).toBe(true)
 
-    created[0]!.onfinish?.()
+    finishFakeAnim(created[0]!)
     expect(liveStage.style.transform).toBe("")
     expect(liveOverlay.style.backdropFilter).toBe("blur(3.00px)")
 
@@ -113,7 +98,7 @@ test("native swipe-down to scrollTop 0 and backdrop tap both emit close", async 
       template: `<BottomSheet :open="open" title="Workspaces" @close="open = false" />`,
     }, { attachTo: document.body, global: { plugins: [i18n] } })
     await flushPromises()
-    created.at(-1)!.onfinish?.()
+    finishFakeAnim(created.at(-1)!)
 
     const liveScroller = scroller()!
     liveScroller.scrollTop = 0
@@ -124,7 +109,7 @@ test("native swipe-down to scrollTop 0 and backdrop tap both emit close", async 
 
     open.value = true
     await flushPromises()
-    created.at(-1)!.onfinish?.()
+    finishFakeAnim(created.at(-1)!)
     document.querySelector<HTMLElement>(".bottom-sheet-closed-slot")!.click()
     await nextTick()
     expect(open.value).toBe(false)
@@ -155,7 +140,8 @@ test("spring-tail touch keeps native scroll-snap; mid-flight drag restores snap 
     await flushPromises()
     const liveScroller = scroller()!
     liveScroller.dispatchEvent(new Event("touchstart"))
-    expect(created.at(-1)!.cancel).toHaveBeenCalledTimes(1)
+    // animejs 5 composition cancel → oncancel → remove re-enters cancel once on the same effect.
+    expect(created.at(-1)!.cancel).toHaveBeenCalledTimes(2)
     expect(liveScroller.style.scrollSnapType).toBe("")
     expect(liveScroller.scrollTop).toBe(geo.maxScroll)
 

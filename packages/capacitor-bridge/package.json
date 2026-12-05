@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "capacitor:sync:before": "node ../../scripts/build-android-viewer.ts && node ../../scripts/build-ios-viewer.ts"
+    "capacitor:sync:before": "node ../../scripts/build-android-viewer.ts && node ../../scripts/build-ios-viewer.ts",
+    "capacitor:sync:after": "node ../../scripts/fix-capacitor-bridge-package-swift.ts"
   },
   "exports": {
     ".": "./src/index.ts",
@@ -19,8 +20,8 @@
     }
   },
   "dependencies": {
-    "@capacitor/core": "8.6.3",
-    "@capacitor/push-notifications": "8.1.3",
+    "@capacitor/core": "9.0.0",
+    "@capacitor/push-notifications": "9.0.2",
     "@capawesome/capacitor-app-update": "8.1.1",
     "@deskfleet/client": "workspace:*",
     "@deskfleet/protocol": "workspace:*"

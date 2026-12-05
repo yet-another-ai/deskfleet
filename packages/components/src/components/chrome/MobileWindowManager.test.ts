@@ -10,6 +10,7 @@ import { useFleetStore } from "../../stores/fleet.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
 import { useTerminalsStore } from "../../stores/terminals.ts"
 import { catalogFixture, sessionId, workspaceId } from "../../test/catalog.ts"
+import { finishFakeAnim, mockElementAnimate, type FakeAnim } from "../../test/waapi-animate.ts"
 import MobileWindowManager from "./MobileWindowManager.vue"
 
 let wrapper: VueWrapper | undefined
@@ -184,12 +185,8 @@ test("mobile overview creates, persists lazily, activates, and closes web previe
 
 test("selecting a non-first view from animated overview aligns pager scrollLeft after overflow-x-auto is restored", async () => {
   vi.spyOn(window, "matchMedia").mockImplementation(query => Object.assign(new EventTarget(), { matches: query.includes("max-width"), media: query }) as MediaQueryList)
-  const anims: Array<{ onfinish: (() => void) | null; cancel: ReturnType<typeof vi.fn> }> = []
-  const animSpy = vi.spyOn(HTMLElement.prototype, "animate").mockImplementation(() => {
-    const anim = { onfinish: null as (() => void) | null, cancel: vi.fn() }
-    anims.push(anim)
-    return anim as unknown as Animation
-  })
+  const anims: FakeAnim[] = []
+  const animSpy = mockElementAnimate(anims)
   const origClientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth")
   Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get() { return 390 } })
   try {
@@ -206,13 +203,13 @@ test("selecting a non-first view from animated overview aligns pager scrollLeft 
     await view.get("[data-open-overview]").trigger("click")
     await flushPromises()
     expect(anims.length).toBeGreaterThan(0)
-    anims.splice(0).forEach(a => a.onfinish?.())
+    anims.splice(0).forEach(finishFakeAnim)
     await flushPromises()
 
     await view.get('[data-view-overview] [aria-label="Changes"]').trigger("click")
     await flushPromises()
     expect(anims.length).toBeGreaterThan(0)
-    anims.splice(0).forEach(a => a.onfinish?.())
+    anims.splice(0).forEach(finishFakeAnim)
     await flushPromises()
 
     expect(pager.classList.contains("overflow-x-auto")).toBe(true)

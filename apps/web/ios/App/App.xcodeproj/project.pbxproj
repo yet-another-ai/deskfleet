@@ -15,6 +15,9 @@
 		504EC3121FED79650016851F /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 504EC3101FED79650016851F /* LaunchScreen.storyboard */; };
 		50B271D11FEDC1A000F3C39B /* public in Resources */ = {isa = PBXBuildFile; fileRef = 50B271D01FEDC1A000F3C39B /* public */; };
 		9582B6832FE993A70072D4E8 /* SceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9582B6822FE993A50072D4E8 /* SceneDelegate.swift */; };
+		A11C0F012F00000100CAP901 /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11C0F002F00000100CAP901 /* App.swift */; };
+		A11C0F032F00000100CAP901 /* CapacitorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11C0F022F00000100CAP901 /* CapacitorView.swift */; };
+		A11C0F052F00000100CAP901 /* RootViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11C0F042F00000100CAP901 /* RootViewController.swift */; };
 		DF4770012F00000100477001 /* SampleHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF4770022F00000100477001 /* SampleHandler.swift */; };
 		DF4770032F00000100477001 /* OutlineAudioShared.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF4770042F00000100477001 /* OutlineAudioShared.swift */; };
 		DF4770052F00000100477001 /* ReplayKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = DF4770062F00000100477001 /* ReplayKit.framework */; };
@@ -57,7 +60,9 @@
 		504EC3131FED79650016851F /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		50B271D01FEDC1A000F3C39B /* public */ = {isa = PBXFileReference; lastKnownFileType = folder; path = public; sourceTree = "<group>"; };
 		9582B6822FE993A50072D4E8 /* SceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneDelegate.swift; sourceTree = "<group>"; };
-		958DCC722DB07C7200EA8C5F /* debug.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = debug.xcconfig; path = ../debug.xcconfig; sourceTree = SOURCE_ROOT; };
+		A11C0F002F00000100CAP901 /* App.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App.swift; sourceTree = "<group>"; };
+		A11C0F022F00000100CAP901 /* CapacitorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CapacitorView.swift; sourceTree = "<group>"; };
+		A11C0F042F00000100CAP901 /* RootViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootViewController.swift; sourceTree = "<group>"; };
 		DF4770022F00000100477001 /* SampleHandler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SampleHandler.swift; sourceTree = "<group>"; };
 		DF4770042F00000100477001 /* OutlineAudioShared.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = OutlineAudioShared.swift; path = "../../../../packages/capacitor-bridge/ios/Sources/DeskFleetBridge/OutlineAudioShared.swift"; sourceTree = SOURCE_ROOT; };
 		DF4770062F00000100477001 /* ReplayKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = ReplayKit.framework; path = System/Library/Frameworks/ReplayKit.framework; sourceTree = SDKROOT; };
@@ -94,7 +99,6 @@
 		504EC2FB1FED79650016851F = {
 			isa = PBXGroup;
 			children = (
-				958DCC722DB07C7200EA8C5F /* debug.xcconfig */,
 				504EC3061FED79650016851F /* App */,
 				DF4770142F00000100477001 /* BroadcastUpload */,
 				DF4770152F00000100477001 /* Frameworks */,
@@ -114,6 +118,9 @@
 		504EC3061FED79650016851F /* App */ = {
 			isa = PBXGroup;
 			children = (
+				A11C0F002F00000100CAP901 /* App.swift */,
+				A11C0F022F00000100CAP901 /* CapacitorView.swift */,
+				A11C0F042F00000100CAP901 /* RootViewController.swift */,
 				9582B6822FE993A50072D4E8 /* SceneDelegate.swift */,
 				50379B222058CBB4000EE86E /* capacitor.config.json */,
 				504EC3071FED79650016851F /* AppDelegate.swift */,
@@ -282,6 +289,9 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A11C0F012F00000100CAP901 /* App.swift in Sources */,
+				A11C0F032F00000100CAP901 /* CapacitorView.swift in Sources */,
+				A11C0F052F00000100CAP901 /* RootViewController.swift in Sources */,
 				504EC3081FED79650016851F /* AppDelegate.swift in Sources */,
 				9582B6832FE993A70072D4E8 /* SceneDelegate.swift in Sources */,
 			);
@@ -320,7 +330,6 @@
 /* Begin XCBuildConfiguration section */
 		504EC3141FED79650016851F /* Debug */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 958DCC722DB07C7200EA8C5F /* debug.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				DESKFLEET_IOS_APP_ID = ai.yetanother.deskfleet;
@@ -435,7 +444,6 @@
 		};
 		504EC3171FED79650016851F /* Debug */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 958DCC722DB07C7200EA8C5F /* debug.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = App/App.entitlements;
@@ -483,7 +491,6 @@
 		};
 		DF47701A2F00000100477001 /* Debug */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = 958DCC722DB07C7200EA8C5F /* debug.xcconfig */;
 			buildSettings = {
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ENTITLEMENTS = BroadcastUpload/BroadcastUpload.entitlements;

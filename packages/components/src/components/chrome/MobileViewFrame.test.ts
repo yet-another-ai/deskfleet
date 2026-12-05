@@ -1,30 +1,15 @@
 import { mount, type VueWrapper } from "@vue/test-utils"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { i18n } from "../../i18n/index.ts"
+import { finishFakeAnim, mockElementAnimate, type FakeAnim } from "../../test/waapi-animate.ts"
 import MobileViewFrame from "./MobileViewFrame.vue"
-
-interface FakeAnim {
-  keyframes: PropertyIndexedKeyframes
-  options: KeyframeAnimationOptions
-  onfinish: (() => void) | null
-  cancel: ReturnType<typeof vi.fn>
-}
 
 let wrapper: VueWrapper
 let created: FakeAnim[]
 
 beforeEach(() => {
   created = []
-  vi.spyOn(HTMLElement.prototype, "animate").mockImplementation((keyframes, options) => {
-    const anim: FakeAnim = {
-      keyframes: (keyframes && !Array.isArray(keyframes) ? keyframes : {}) as PropertyIndexedKeyframes,
-      options: (typeof options === "object" && options ? options : {}) as KeyframeAnimationOptions,
-      onfinish: null,
-      cancel: vi.fn(),
-    }
-    created.push(anim)
-    return anim as unknown as Animation
-  })
+  mockElementAnimate(created)
   wrapper = mount(MobileViewFrame, { props: {
     title: "Chat", active: true, preview: false, sourceWidth: 390, sourceHeight: 800,
     x: 0, y: 0, scale: 1, closable: false, busy: false, direct: false, scrollOrigin: 0,
@@ -48,7 +33,7 @@ test("drives both surface and label via animejs WAAPI linear() spring and handle
   expect(created[0]!.cancel).toHaveBeenCalled()
   expect(created[2]!.keyframes.transform).toEqual([expect.any(String), "translate3d(0px, 0px, 0) scale(1)"])
 
-  created[2]!.onfinish?.()
+  finishFakeAnim(created[2]!)
   expect(transform()).toBe("translate3d(0px, 0px, 0) scale(1)")
   expect(wrapper.emitted("motion")?.at(-1)).toEqual([false])
 })

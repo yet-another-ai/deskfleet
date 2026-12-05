@@ -11,7 +11,7 @@ let package = Package(
         )
     ],
     dependencies: [
-        .package(url: "https://github.com/ionic-team/capacitor-swift-pm.git", from: "8.6.3"),
+        .package(name: "capacitor-ios", path: "../../apps/web/node_modules/@capacitor/ios"),
         .package(url: "https://github.com/firebase/firebase-ios-sdk.git", exact: "13.2.0")
     ],
     targets: [
@@ -22,8 +22,7 @@ let package = Package(
         .target(
             name: "DeskFleetBridge",
             dependencies: [
-                .product(name: "Capacitor", package: "capacitor-swift-pm"),
-                .product(name: "Cordova", package: "capacitor-swift-pm"),
+                .product(name: "Capacitor", package: "capacitor-ios"),
                 .product(name: "FirebaseAnalytics", package: "firebase-ios-sdk"),
                 "DeskfleetDesktopViewerFFI"
             ],
