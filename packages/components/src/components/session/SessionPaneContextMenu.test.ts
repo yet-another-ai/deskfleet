@@ -305,3 +305,14 @@ test("readOnly and non-text inputs omit mutating actions and prevented contextme
   await flushPromises()
   expect(page().find('[role="menu"]').exists()).toBe(false)
 })
+
+test("touch-originated contextmenu events leave the native mobile selection toolbar intact", async () => {
+  const { view } = render()
+  const userBubble = view.get("[data-user-message-bubble]").element
+  const touchEvent = new MouseEvent("contextmenu", { bubbles: true, cancelable: true })
+  Object.defineProperty(touchEvent, "pointerType", { value: "touch" })
+  userBubble.dispatchEvent(touchEvent)
+  await flushPromises()
+  expect(touchEvent.defaultPrevented).toBe(false)
+  expect(page().find('[role="menu"]').exists()).toBe(false)
+})
