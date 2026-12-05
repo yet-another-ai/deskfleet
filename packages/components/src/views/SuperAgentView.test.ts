@@ -462,3 +462,27 @@ test("reopening a hosted conversation restores a lost acceptance and preserves o
   expect(wrapper.text().split(outcome.conclusion)).toHaveLength(2)
   expect(rows()[0]!.text()).toContain("commit-a01")
 })
+
+test("opens in-session search from the top bar even for an archived hosted conversation", async () => {
+  const { wrapper } = await setup(central => {
+    central.superAgentSessions.mockResolvedValue([{ sessionId: "archived-1", title: "Old plan", lastActiveAt: Date.parse(at), archived: true }])
+    central.superAgentHistory.mockResolvedValue({
+      nextIndex: 1,
+      status: "idle",
+      messages: [{ id: "m1", role: "assistant", text: "Archived searchable needle", at }],
+    })
+  }, { route: "/super-agent?session=hosted:archived-1" })
+  vi.useRealTimers()
+
+  const searchButton = wrapper.get('[data-session-action="search"]')
+  expect(searchButton.attributes("disabled")).toBeUndefined()
+  await searchButton.trigger("click")
+  await flushPromises()
+
+  const searchBar = wrapper.get("[data-session-search-bar]")
+  const input = searchBar.get("input")
+  await input.setValue("needle")
+  await input.trigger("keydown", { key: "Enter" })
+  await flushPromises()
+  expect(searchBar.get("[role=status]").text()).toBe("1 of 1")
+})

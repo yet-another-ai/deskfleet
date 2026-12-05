@@ -52,6 +52,7 @@ const fleet = useFleetStore()
 const agents = useAgentSessionsStore()
 const providers = useProvidersStore()
 const composer = useTemplateRef<InstanceType<typeof SessionComposer>>("composer")
+const conversationPane = useTemplateRef<InstanceType<typeof SessionConversationPane>>("conversationPane")
 const selectUsage = createAgentUsageSelector()
 
 let disposed = false
@@ -235,10 +236,15 @@ const composerDisabled = computed(() => {
   }
   return !props.target?.providerId
 })
+
+defineExpose({
+  openSearch: (initialQuery?: string) => conversationPane.value?.openSearch(initialQuery),
+})
 </script>
 
 <template>
   <SessionConversationPane
+    ref="conversationPane"
     :reading-id="readingId"
     :session-id="sessionId"
     :loading="!!sessionId && !!view?.loading"
