@@ -57,8 +57,10 @@ test("the first user opening animates, closing retains content, and reopening pr
   expect(parseFloat(surface().element.style.height)).toBeLessThan(120)
   await tick(2000)
   expect(surface().element.style.height).toBe("auto")
+  expect(surface().attributes("data-settled")).toBe("true")
   open.value = false
   await nextTick()
+  expect(surface().attributes("data-settled")).toBeUndefined()
   expect(surface().element.style.height).toBe("120px")
   expect(wrapper.find("[data-inner-content]").exists()).toBe(true)
   expect(surface().attributes("inert")).toBeDefined()

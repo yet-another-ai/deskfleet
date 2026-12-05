@@ -1,3 +1,6 @@
+<script lang="ts">
+export const instantSpringClose = new WeakSet<object>()
+</script>
 <script setup lang="ts">
 import { useResizeObserver } from "@vueuse/core"
 import { CollapsibleContent, injectCollapsibleRootContext } from "reka-ui"
@@ -22,9 +25,18 @@ function measure(): void {
   } else height.setTarget(measured)
 }
 watch(context.open, async open => {
-  if (open) { mounted.value = true; await nextTick(); measure() }
-  else {
+  if (open) {
+    instantSpringClose.delete(context)
+    mounted.value = true
+    await nextTick()
+    measure()
+  } else {
     initializeOpenHeight.value = false
+    if (instantSpringClose.delete(context)) {
+      height.jump(0)
+      mounted.value = false
+      return
+    }
     height.setTarget(0)
     if (!height.isActive.value) mounted.value = false
   }
@@ -34,7 +46,7 @@ useResizeObserver(content, measure)
 </script>
 
 <template>
-  <CollapsibleContent force-mount class="ui-collapsible" :hidden="!mounted" :inert="!context.open.value" :style="{ height: settledOpen ? 'auto' : `${height.position.value}px` }">
+  <CollapsibleContent force-mount class="ui-collapsible" :data-settled="settledOpen ? 'true' : undefined" :hidden="!mounted" :inert="!context.open.value" :style="{ height: settledOpen ? 'auto' : `${height.position.value}px` }">
     <div v-if="mounted" ref="content" v-bind="$attrs" class="flow-root"><slot /></div>
   </CollapsibleContent>
 </template>

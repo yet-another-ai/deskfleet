@@ -53,7 +53,7 @@ defineExpose({ viewportElement, measure })
     :type="type"
     data-ui-scroll-area=""
     :data-orientation="orientation"
-    class="relative flex flex-col overflow-hidden"
+    class="relative isolate flex flex-col overflow-hidden"
   >
     <div class="ui-scroll-mask flex min-h-0 min-w-0 w-full flex-auto flex-col" :style="fadeStyle">
       <ScrollAreaViewport
