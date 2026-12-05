@@ -40,9 +40,39 @@ class DeskFleetBridge : Plugin() {
     private var speechInput: SpeechInput? = null
     private var nativeFiles: NativeFilesBridge? = null
     private var firebaseTelemetry: FirebaseTelemetryBridge? = null
+    private val selectionMenuController = WebViewSelectionMenuController()
     private val portsExecutor = Executors.newCachedThreadPool()
     private val portsLock = Any()
     @Volatile private var portsInitialized = false
+
+    override fun load() {
+        super.load()
+        Handler(Looper.getMainLooper()).post {
+            (bridge?.webView as? DeskFleetWebView)?.let { webView ->
+                selectionMenuController.attach(webView) { action, selectedText ->
+                    val data = JSObject().put("action", action.wireName)
+                    if (!selectedText.isNullOrBlank()) {
+                        data.put("selectedText", selectedText)
+                    }
+                    notifyListeners("selectionMenuAction", data)
+                }
+            }
+        }
+    }
+
+    @PluginMethod
+    fun setSelectionMenu(call: PluginCall) {
+        val config = SelectionMenuConfig(
+            canSearch = call.getBoolean("canSearch") ?: false,
+            canQuote = call.getBoolean("canQuote") ?: false,
+            searchLabel = call.getString("searchLabel") ?: "",
+            quoteLabel = call.getString("quoteLabel") ?: "",
+        )
+        Handler(Looper.getMainLooper()).post {
+            selectionMenuController.update(config)
+            call.resolve()
+        }
+    }
 
     private fun files(): NativeFilesBridge = nativeFiles ?: NativeFilesBridge(context).also { nativeFiles = it }
     private fun telemetry(): FirebaseTelemetryBridge =
@@ -354,7 +384,10 @@ class DeskFleetBridge : Plugin() {
     }
 
     override fun handleOnDestroy() {
-        Handler(Looper.getMainLooper()).post { speechInput?.dispose() }
+        Handler(Looper.getMainLooper()).post {
+            speechInput?.dispose()
+            selectionMenuController.detach()
+        }
         nativeFiles?.dispose()
         stopSession()
         runCatching { nativePortsCloseAll() }
