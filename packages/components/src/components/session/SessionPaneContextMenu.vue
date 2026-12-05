@@ -10,9 +10,10 @@ export function registerMessageCopyText(target: Element | { $el?: unknown } | nu
 <script setup lang="ts">
 import type { ApplicationEditAction } from "@deskfleet/client/application"
 import { ArrowDown, Clipboard, Code2, Copy, CornerUpLeft, ExternalLink, FileText, Link2, Redo2, Scissors, Search, SquareCode, TextSelect, Undo2 } from "@lucide/vue"
-import { computed, shallowRef } from "vue"
+import { computed, inject, shallowRef } from "vue"
 import { useI18n } from "vue-i18n"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
+import { sessionLoopbackLinkKey } from "../../services/web-preview.ts"
 import UiContextMenu from "../common/UiContextMenu.vue"
 import { UiMenuItem, UiMenuSeparator } from "../common/ui-menu.ts"
 
@@ -40,6 +41,7 @@ const emit = defineEmits<{ search: [initialQuery?: string]; scrollToBottom: [] }
 
 const { t } = useI18n()
 const client = usePlatformClient()
+const openLoopbackLink = inject(sessionLoopbackLinkKey, undefined)
 const snapshot = shallowRef<ContextSnapshot>({ selectedText: "", point: { x: 0, y: 0 }, canWriteClipboard: false })
 let skipCloseFocus = false
 
@@ -171,6 +173,10 @@ function openLink(): void {
   const { link } = snapshot.value
   if (!link) return
   if (link.external) {
+    if (openLoopbackLink?.(link.href)) {
+      skipCloseFocus = true
+      return
+    }
     if (client.openExternal) void client.openExternal(link.href).catch(() => {})
     else window.open(link.href, "_blank", "noopener,noreferrer")
     return

@@ -9,13 +9,15 @@ import { useSessionLabel } from "../../composables/useSessionLabel.ts"
 import { useMobileViewportSwipe } from "../../composables/useMobileViewportSwipe.ts"
 import { previewDefaultTitle } from "../../services/preview.ts"
 import {
+  findReusableWebPreview,
   formatWebPreviewTabTitle,
   isWebPreviewSupported,
   normalizeWebPreviewUrl,
+  parseWebPreviewInput,
 } from "../../services/web-preview.ts"
 import { useAppearanceStore } from "../../stores/appearance.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
-import { useLayoutStore, type SessionWindowRequest } from "../../stores/layout.ts"
+import { useLayoutStore, type ContentSessionWindowRequest } from "../../stores/layout.ts"
 import { pendingPreviewLocate } from "../../stores/previews.ts"
 import { useTerminalsStore } from "../../stores/terminals.ts"
 import ErrorNotice from "../common/ErrorNotice.vue"
@@ -38,7 +40,7 @@ interface StoredMobileWebPreview {
 type MobileView =
   | { id: string; title: string; kind: "chat" | "changes" | "desktops" | "github" }
   | { id: string; title: string; kind: "terminal"; terminalId: string }
-  | { id: string; title: string; kind: "preview"; request: SessionWindowRequest }
+  | { id: string; title: string; kind: "preview"; request: ContentSessionWindowRequest }
   | { id: string; title: string; kind: "webPreview"; previewId: string; url: string | null }
 
 function parseStoredMobileWebPreviews(raw: string): StoredMobileWebPreview[] {
@@ -79,6 +81,7 @@ const storedWebPreviews = useLocalStorage<StoredMobileWebPreview[]>(
   [],
   { serializer: { read: parseStoredMobileWebPreviews, write: JSON.stringify } },
 )
+const webPreviewNavigationIds = reactive<Record<string, number>>({})
 const activeId = ref("chat")
 const visited = ref(new Set(["chat"]))
 const overviewOpen = ref(false)
@@ -136,6 +139,7 @@ watch(() => props.sessionId, () => {
   activeId.value = "chat"
   visited.value = new Set(["chat"])
   previews.value = []
+  for (const key of Object.keys(webPreviewNavigationIds)) delete webPreviewNavigationIds[key]
   overviewOpen.value = false
 })
 watch(views, next => {
@@ -147,6 +151,10 @@ watch(() => layout.detailsOpen, open => {
 })
 watch(() => layout.sessionWindowRequest, request => {
   if (!request || !props.sessionId) return
+  if (request.kind === "webPreview") {
+    openWebPreviewForUrl(request.item.url, request.id)
+    return
+  }
   const title = request.kind === "resource"
     ? (request.item.title || request.item.request.uri.replace(/[?#].*$/u, "").split(/[\\/]/u).filter(Boolean).at(-1) || request.item.request.uri)
     : request.item.title || previewDefaultTitle(request.item.kind, t)
@@ -165,6 +173,19 @@ function updateWebPreviewUrl(previewId: string, url: string): void {
   storedWebPreviews.value = storedWebPreviews.value.map(entry =>
     entry.id === previewId ? { id: previewId, url: canonical } : entry,
   )
+}
+function openWebPreviewForUrl(rawUrl: string, navigationId: number): void {
+  const normalized = normalizeWebPreviewUrl(rawUrl)
+  const target = normalized ? parseWebPreviewInput(normalized) : null
+  if (!webPreviewAvailable || !normalized || !target) return
+  const reusable = findReusableWebPreview(storedWebPreviews.value, entry => entry.url, target)
+  const id = reusable?.id ?? crypto.randomUUID()
+  webPreviewNavigationIds[id] = navigationId
+  if (!reusable) storedWebPreviews.value = [...storedWebPreviews.value, { id, url: normalized }]
+  else if (reusable.url !== normalized) {
+    storedWebPreviews.value = storedWebPreviews.value.map(entry => entry.id === id ? { id, url: normalized } : entry)
+  }
+  selectId(`web-preview:${id}`)
 }
 function newWebPreview(): void {
   if (!webPreviewAvailable || busy.value) return
@@ -192,6 +213,7 @@ async function closeView(view: MobileView): Promise<void> {
     else if (view.kind === "preview") previews.value = previews.value.filter(preview => preview.id !== view.id)
     else if (view.kind === "webPreview") {
       storedWebPreviews.value = storedWebPreviews.value.filter(entry => entry.id !== view.previewId)
+      delete webPreviewNavigationIds[view.previewId]
       visited.value.delete(view.id)
     }
   } catch (reason) { error.value = reason instanceof Error ? reason.message : String(reason) }
@@ -315,7 +337,7 @@ const { scrolling } = useMobileViewportSwipe({
               <SessionDesktopPanel v-else-if="sessionId && view.kind === 'desktops'" :session-id="sessionId" :active="activeId === view.id && !overviewOpen && !zooming && !layout.sidebarOpen" class="h-full" />
               <TerminalShellWindow v-else-if="view.kind === 'terminal'" :terminal-id="view.terminalId" @title="terminals.titles[view.terminalId] = truncateGeneratedTitle($event)" />
               <SessionPreviewWindow v-else-if="view.kind === 'preview'" :request="view.request" />
-              <SessionWebPreviewPanel v-else-if="sessionId && view.kind === 'webPreview'" :session-id="sessionId" :initial-url="view.url" class="h-full" @change="updateWebPreviewUrl(view.previewId, $event)" />
+              <SessionWebPreviewPanel v-else-if="sessionId && view.kind === 'webPreview'" :session-id="sessionId" :initial-url="view.url" :navigation-id="webPreviewNavigationIds[view.previewId]" class="h-full" @change="updateWebPreviewUrl(view.previewId, $event)" />
             </template>
             <div v-else-if="view.kind === 'terminal'" data-unopened-terminal class="flex h-full flex-col items-center justify-center gap-6 px-8 text-center text-ui-text-muted">
               <SquareTerminal :size="80" :stroke-width="1.25" aria-hidden="true" />
