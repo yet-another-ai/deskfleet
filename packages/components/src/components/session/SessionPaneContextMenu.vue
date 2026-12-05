@@ -13,12 +13,19 @@ import { ArrowDown, Clipboard, Code2, Copy, CornerUpLeft, ExternalLink, FileText
 import { computed, inject, shallowRef } from "vue"
 import { useI18n } from "vue-i18n"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
+import {
+  findActiveComposer,
+  quoteTextIntoComposer,
+  resolveEditableTextElement,
+  singleLineSelectionText,
+  targetElement,
+  type EditableTextElement,
+} from "../../services/session-selection.ts"
 import { sessionLoopbackLinkKey } from "../../services/web-preview.ts"
 import UiContextMenu from "../common/UiContextMenu.vue"
 import { UiMenuItem, UiMenuSeparator } from "../common/ui-menu.ts"
 
-type EditableElement = HTMLTextAreaElement | HTMLInputElement
-interface EditableSnapshot { element: EditableElement; start: number; end: number; readOnly: boolean }
+interface EditableSnapshot { element: EditableTextElement; start: number; end: number; readOnly: boolean }
 interface LinkSnapshot { element: HTMLAnchorElement; href: string; external: boolean }
 interface ContextSnapshot {
   editable?: EditableSnapshot
@@ -45,16 +52,9 @@ const openLoopbackLink = inject(sessionLoopbackLinkKey, undefined)
 const snapshot = shallowRef<ContextSnapshot>({ selectedText: "", point: { x: 0, y: 0 }, canWriteClipboard: false })
 let skipCloseFocus = false
 
-const TEXT_INPUT_TYPES = new Set(["text", "search", "url", "tel", "password"])
-
-function targetElement(target: EventTarget | null): Element | null {
-  return target instanceof Element ? target : target instanceof Node ? target.parentElement : null
-}
-
 function resolveEditable(target: EventTarget | null): EditableSnapshot | undefined {
-  const el = targetElement(target)?.closest<HTMLElement>("textarea, input") ?? null
-  if (!(el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) || el.disabled) return undefined
-  if (el instanceof HTMLInputElement && !TEXT_INPUT_TYPES.has(el.type.toLowerCase())) return undefined
+  const el = resolveEditableTextElement(target)
+  if (!el) return undefined
   return { element: el, start: el.selectionStart ?? el.value.length, end: el.selectionEnd ?? el.value.length, readOnly: el.readOnly }
 }
 
@@ -84,14 +84,8 @@ function findMessageCopyText(target: EventTarget | null): string | undefined {
   }
 }
 
-function findActiveComposer(): HTMLTextAreaElement | undefined {
-  const textarea = props.getPaneElement?.()?.querySelector<HTMLTextAreaElement>("textarea[data-composer-input]")
-  return textarea && !textarea.disabled && !textarea.readOnly ? textarea : undefined
-}
-
-function singleLineOf(text: string): string | undefined {
-  const trimmed = text.trim()
-  return trimmed && !/[\r\n]/u.test(trimmed) ? trimmed : undefined
+function findComposer(): HTMLTextAreaElement | undefined {
+  return findActiveComposer(props.getPaneElement?.())
 }
 
 function prepareMenu(event: Event): boolean | void {
@@ -107,7 +101,7 @@ function prepareMenu(event: Event): boolean | void {
     link: editable ? undefined : findLink(event.target),
     codeText: editable ? undefined : findCodeText(event.target),
     messageText: editable ? undefined : findMessageCopyText(event.target),
-    composer: editable ? undefined : findActiveComposer(),
+    composer: editable ? undefined : findComposer(),
     point,
     returnFocusTo: editable?.element ?? active,
     canWriteClipboard: typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function",
@@ -118,7 +112,7 @@ function prepareMenu(event: Event): boolean | void {
 const isEditable = computed(() => !!snapshot.value.editable && !snapshot.value.editable.readOnly)
 const hasSelection = computed(() => snapshot.value.selectedText.length > 0)
 const canQuote = computed(() => !snapshot.value.editable && !!snapshot.value.selectedText.trim() && !!snapshot.value.composer)
-const singleLineSelection = computed(() => singleLineOf(snapshot.value.selectedText))
+const singleLineSelection = computed(() => singleLineSelectionText(snapshot.value.selectedText))
 const canInspect = computed(() => typeof client.application?.devtools?.inspect === "function")
 
 function runEdit(action: ApplicationEditAction): void {
@@ -144,19 +138,7 @@ function copySelection(): void {
 
 function quoteSelection(): void {
   const { composer, selectedText } = snapshot.value
-  const raw = selectedText.trim()
-  if (!composer || !raw || composer.disabled || composer.readOnly) return
-  skipCloseFocus = true
-  const quoted = `${raw.split(/\r?\n/u).map(line => `> ${line}`).join("\n")}\n\n`
-  const prefix = !composer.value ? "" : composer.value.endsWith("\n\n") ? "" : composer.value.endsWith("\n") ? "\n" : "\n\n"
-  const insertion = prefix + quoted
-  const end = composer.value.length
-  composer.focus({ preventScroll: true })
-  composer.setSelectionRange(end, end)
-  if (!document.execCommand?.("insertText", false, insertion)) {
-    composer.setRangeText(insertion, end, end, "end")
-    composer.dispatchEvent(new Event("input", { bubbles: true }))
-  }
+  if (quoteTextIntoComposer(composer, selectedText)) skipCloseFocus = true
 }
 
 function selectAll(): void {
