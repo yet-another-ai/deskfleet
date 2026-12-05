@@ -316,3 +316,32 @@ test.each([false, true])("remote operations remain visible between folded activi
   expect(view.find("[data-remote-mcp-card]").exists()).toBe(false)
   expect(view.get('[data-conversation-entry="answer"]').text()).toBe("The remote operation finished.")
 })
+
+test("collapsing a stuck disclosure aligns scroll and skips the close animation", async () => {
+  const viewport = Object.assign(document.createElement("div"), { scrollTop: 900 })
+  viewport.dataset.sessionScrollViewport = ""
+  const view = render(response([tool("read-1"), message("thought-1", "thought")]))
+  viewport.append(view.element)
+  document.body.append(viewport)
+  try {
+    const trigger = view.get("[data-activity-trigger]")
+    const group = view.get<HTMLElement>("[data-activity-group]").element
+    const header = trigger.element.parentElement!
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this === viewport) return new DOMRect(0, 100, 600, 500)
+      if (this === group) return new DOMRect(0, 400 - viewport.scrollTop, 600, 32)
+      if (this === header) return new DOMRect(0, 100, 600, 32)
+      return new DOMRect(0, 0, 600, 200)
+    })
+    await trigger.trigger("click")
+    await flushPromises()
+
+    await trigger.trigger("click")
+    await flushPromises()
+    expect(viewport.scrollTop).toBe(300)
+    expect(view.find('[data-conversation-entry="thought-1"]').exists()).toBe(false)
+  } finally {
+    viewport.remove()
+    vi.restoreAllMocks()
+  }
+})

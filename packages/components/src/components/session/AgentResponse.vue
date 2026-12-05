@@ -17,6 +17,7 @@ import AgentMessageActions from "./AgentMessageActions.vue"
 import AgentProtocolActivity from "./AgentProtocolActivity.vue"
 import ConversationEntry from "./ConversationEntry.vue"
 import { registerMessageCopyText } from "./SessionPaneContextMenu.vue"
+import SessionStickyHeader from "./SessionStickyHeader.vue"
 import { useConversationDisclosure, useConversationDisclosures } from "../../stores/conversation-reading.ts"
 const disclosures = useConversationDisclosures()
 const props = defineProps<{ response: ConversationResponse; disabled?: boolean; canFork?: boolean; forkDisabled?: boolean; locateEntry?: string }>()
@@ -37,7 +38,7 @@ const text = computed(() => {
   const content = answer.value?.content ?? props.response.steps.flatMap(step => step.kind === "message" && step.role === "assistant" ? step.content : [])
   return content.flatMap(block => block.type === "text" ? [block.text] : block.type === "resource" && "text" in block.resource ? [block.resource.text] : []).join("\n\n")
 })
-const root = useTemplateRef<InstanceType<typeof CollapsibleRoot>>("root")
+const root = useTemplateRef<HTMLElement>("root")
 onMounted(() => registerMessageCopyText(root.value, () => text.value))
 const steps = computed(() => answer.value ? props.response.steps.slice(0, -1) : props.response.steps)
 const groupedSteps = computed(() => groupResponseActivity(steps.value))
@@ -84,34 +85,40 @@ watchImmediate([() => props.locateEntry, steps], ([id, currentSteps]) => {
 </script>
 
 <template>
-  <CollapsibleRoot ref="root" :open="open" class="group flex flex-col gap-3" @update:open="toggled = $event">
-    <template v-if="response.turn">
-      <div v-if="response.live" class="flex items-center gap-2 text-ui-text-muted" role="status">
-        <LoaderCircle :size="16" :stroke-width="2" class="shrink-0 animate-spin" aria-hidden="true" />
-        <span class="ui-shimmer-text">{{ duration ? t('agent.workingFor', { duration }) : t('agent.working') }}</span>
-      </div>
-      <CollapsibleTrigger v-else-if="steps.length" type="button" data-turn-work class="group/worked inline-flex cursor-pointer items-center gap-1 self-start rounded-sm outline-offset-2 text-ui-text-muted ui-motion hover:text-ui-text">
-        <span>{{ duration ? t('agent.workedFor', { duration }) : t('agent.worked') }}</span>
-        <ChevronRight :size="15" :stroke-width="2" class="opacity-0 ui-motion group-hover/worked:opacity-100 group-focus-visible/worked:opacity-100" :class="open && 'rotate-90 opacity-100'" aria-hidden="true" />
-      </CollapsibleTrigger>
-      <p v-else-if="duration" class="m-0 text-ui-text-muted">{{ t('agent.workedFor', { duration }) }}</p>
-    </template>
-    <CollapsibleContent v-if="steps.length" class="flex flex-col gap-2" :class="response.turn && !response.live && 'border-l border-ui-border pl-4'">
-      <ConversationEntry v-for="step in groupedSteps" :key="step.id" :id="step.kind === 'activity' ? undefined : step.id">
-        <AgentActivityGroup v-if="step.kind === 'activity'" :steps="step.steps" :live="response.live" :last-step-id="steps.at(-1)?.id" :expanded-tool-id="endingToolId" :open="activities.get(step.id) ?? step.steps.some(item => item.id === endingToolId)" @update:open="activities.set(step.id, $event)" />
-        <AgentToolCall v-else-if="step.kind === 'tool'" :tool="step.tool" :disclosure-id="step.id" :permission="step.permission" :live="response.live" :default-open="step.id === endingToolId" />
-        <AgentPlan v-else-if="step.kind === 'plan'" :entries="step.entries" />
-        <AgentElicitation v-else-if="step.kind === 'elicitation'" :elicitation="step.elicitation" :disabled="disabled" />
-        <AgentProtocolActivity v-else-if="step.kind !== 'message'" :step="step" :live="response.live" :disabled="disabled" :session-labels="sessionLabels" :locate-entry="locateEntry" />
-        <CollapsibleRoot v-else-if="step.role === 'thought'" :open="thoughts.has(step.id)" class="text-sm text-ui-text-muted" @update:open="toggleThought(step.id)">
-          <CollapsibleTrigger type="button" class="group/thought inline-flex cursor-pointer items-center gap-1 rounded-sm outline-offset-2 ui-motion hover:text-ui-text">
-            {{ t('agent.thinking') }}<ChevronRight :size="14" :stroke-width="2" class="opacity-0 ui-motion group-hover/thought:opacity-100 group-focus-visible/thought:opacity-100" :class="thoughts.has(step.id) && 'rotate-90 opacity-100'" aria-hidden="true" />
+  <div ref="root" class="group flex flex-col gap-3">
+    <CollapsibleRoot v-if="(response.turn && (response.live || steps.length || duration)) || steps.length" :open="open" class="[overflow-anchor:none]" @update:open="toggled = $event">
+      <template v-if="response.turn">
+        <div v-if="response.live" class="flex items-center gap-2 text-ui-text-muted" role="status">
+          <LoaderCircle :size="16" :stroke-width="2" class="shrink-0 animate-spin" aria-hidden="true" />
+          <span class="ui-shimmer-text">{{ duration ? t('agent.workingFor', { duration }) : t('agent.working') }}</span>
+        </div>
+        <SessionStickyHeader v-else-if="steps.length" top="var(--session-top-pad, 0px)" height="var(--session-turn-h, 2.375rem)" class="z-15">
+          <CollapsibleTrigger type="button" data-turn-work class="group/worked -mx-2 flex w-[calc(100%+1rem)] cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-left text-ui-text-muted ui-motion hover:bg-ui-hover hover:text-ui-text">
+            <span class="min-w-0 truncate">{{ duration ? t('agent.workedFor', { duration }) : t('agent.worked') }}</span>
+            <ChevronRight :size="15" :stroke-width="2" class="shrink-0 opacity-0 ui-motion group-hover/worked:opacity-100 group-focus-visible/worked:opacity-100" :class="open && 'rotate-90 opacity-100'" aria-hidden="true" />
           </CollapsibleTrigger>
-          <CollapsibleContent><AgentContent :content="step.content" :disclosure-id="step.id" markdown :final="!response.live || step.id !== steps.at(-1)?.id" class="mt-1" /></CollapsibleContent>
-        </CollapsibleRoot>
-        <AgentContent v-else :content="step.content" :disclosure-id="step.id" markdown :final="!response.live || step.id !== steps.at(-1)?.id" class="py-1" />
-      </ConversationEntry>
-    </CollapsibleContent>
+        </SessionStickyHeader>
+        <p v-else-if="duration" class="m-0 text-ui-text-muted">{{ t('agent.workedFor', { duration }) }}</p>
+      </template>
+      <CollapsibleContent v-if="steps.length" class="flex flex-col gap-2" :class="[response.turn && (response.live || steps.length || duration) && 'mt-3', response.turn && !response.live && 'border-l border-ui-border pl-4 [--session-sticky-top:calc(var(--session-top-pad,0px)+var(--session-turn-h,2.375rem))]']">
+        <ConversationEntry v-for="step in groupedSteps" :key="step.id" :id="step.kind === 'activity' ? undefined : step.id">
+          <AgentActivityGroup v-if="step.kind === 'activity'" :steps="step.steps" :live="response.live" :last-step-id="steps.at(-1)?.id" :expanded-tool-id="endingToolId" :open="activities.get(step.id) ?? step.steps.some(item => item.id === endingToolId)" @update:open="activities.set(step.id, $event)" />
+          <AgentToolCall v-else-if="step.kind === 'tool'" :tool="step.tool" :disclosure-id="step.id" :permission="step.permission" :live="response.live" :default-open="step.id === endingToolId" />
+          <AgentPlan v-else-if="step.kind === 'plan'" :entries="step.entries" />
+          <AgentElicitation v-else-if="step.kind === 'elicitation'" :elicitation="step.elicitation" :disabled="disabled" />
+          <AgentProtocolActivity v-else-if="step.kind !== 'message'" :step="step" :live="response.live" :disabled="disabled" :session-labels="sessionLabels" :locate-entry="locateEntry" />
+          <CollapsibleRoot v-else-if="step.role === 'thought'" :open="thoughts.has(step.id)" class="text-sm text-ui-text-muted [overflow-anchor:none]" @update:open="toggleThought(step.id)">
+            <SessionStickyHeader class="z-10">
+              <CollapsibleTrigger type="button" class="group/thought -mx-2 flex min-h-8 w-[calc(100%+1rem)] cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-left ui-motion hover:bg-ui-hover hover:text-ui-text">
+                <span class="min-w-0 truncate">{{ t('agent.thinking') }}</span><ChevronRight :size="14" :stroke-width="2" class="shrink-0 opacity-0 ui-motion group-hover/thought:opacity-100 group-focus-visible/thought:opacity-100" :class="thoughts.has(step.id) && 'rotate-90 opacity-100'" aria-hidden="true" />
+              </CollapsibleTrigger>
+            </SessionStickyHeader>
+            <CollapsibleContent><AgentContent :content="step.content" :disclosure-id="step.id" markdown :final="!response.live || step.id !== steps.at(-1)?.id" class="mt-1.5" /></CollapsibleContent>
+          </CollapsibleRoot>
+          <AgentContent v-else :content="step.content" :disclosure-id="step.id" markdown :final="!response.live || step.id !== steps.at(-1)?.id" class="py-1" />
+        </ConversationEntry>
+      </CollapsibleContent>
+    </CollapsibleRoot>
     <ConversationEntry v-if="answer" :id="answer.id">
       <AgentContent :content="answer.content" :disclosure-id="answer.id" markdown :final="true" />
     </ConversationEntry>
@@ -122,5 +129,5 @@ watchImmediate([() => props.locateEntry, steps], ([id, currentSteps]) => {
       <span class="min-w-0 break-words">{{ t(`agent.turnState.${outcome.state}`) }}<template v-if="outcome.error">: {{ outcome.error }}</template></span>
     </div>
     <AgentMessageActions v-if="!response.live" :text="text" :can-fork="canFork" :fork-disabled="forkDisabled || disabled" @fork="emit('fork')" />
-  </CollapsibleRoot>
+  </div>
 </template>

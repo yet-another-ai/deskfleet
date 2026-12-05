@@ -204,7 +204,7 @@ async function run(mountedAt: number) {
             const expandingAt = performance.now()
             button.click()
             await disclosureFrame()
-            const response = button.parentElement!
+            const response = rows[1]!
             const activity = response.querySelector<HTMLButtonElement>('[data-activity-trigger]')
             if (!activity) throw new Error("Historical activity group failed to mount")
             if (activity.getAttribute("aria-expanded") === "false") activity.click()

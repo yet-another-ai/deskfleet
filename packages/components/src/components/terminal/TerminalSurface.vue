@@ -303,7 +303,7 @@ defineExpose({
 </script>
 
 <template>
-  <div data-terminal-surface class="relative flex h-full min-h-0 w-full flex-col overflow-clip" :style="{ backgroundColor: theme.background, color: theme.foreground }">
+  <div data-terminal-surface class="relative isolate flex h-full min-h-0 w-full flex-col overflow-clip" :style="{ backgroundColor: theme.background, color: theme.foreground }">
     <!-- FitAddon measures this inner host; keep the padding on its wrapper. -->
     <div
       class="relative min-h-0 flex-1 overflow-clip p-3"

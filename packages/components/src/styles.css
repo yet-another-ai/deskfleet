@@ -433,7 +433,7 @@ textarea {
  * its own padding and border, and its margins would jump when it unmounts. Put
  * spacing, borders, and backgrounds on a child.
  */
-.ui-collapsible { overflow: hidden; }
+.ui-collapsible:not([data-settled="true"]) { overflow: hidden; }
 /* Live status text: a band of light sweeps across while work continues. */
 .ui-shimmer-text {
   background-image: linear-gradient(
@@ -690,6 +690,15 @@ span[style*="--shiki-light"] {
   scroll-padding-bottom: 0.75rem;
 }
 
+[data-session-scroll-viewport] {
+  --ui-sticky-fade-bg: var(--ui-color-canvas);
+  --session-top-pad: 0.75rem;
+  --session-sticky-top: var(--session-top-pad);
+  --session-turn-h: calc(max(2rem, 1.5625rem * var(--ui-text-scale, 1) + 0.5rem) + 0.375rem);
+  --session-row-h: calc(max(2rem, 1.25rem * var(--ui-text-scale, 1) + 0.5rem) + 0.375rem);
+  scroll-padding-top: 2.25rem;
+}
+
 :is(.sidebar-pinned-section, .sidebar-super-agent-section, .sidebar-machines-section, .sidebar-machine-group, .sidebar-folder-group) {
   overflow-anchor: none;
 }
@@ -710,32 +719,32 @@ span[style*="--shiki-light"] {
 .sidebar-sticky-machine { top: var(--sidebar-machines-h, 0px); z-index: 10; }
 .sidebar-sticky-folder { top: calc(var(--sidebar-machines-h, 0px) + var(--sidebar-machine-h, 2rem)); z-index: 5; }
 
-.sidebar-sticky-fade {
+:is(.ui-sticky-fade, .sidebar-sticky-fade) {
   position: sticky;
   z-index: 2;
   height: 1.25rem;
-  margin-inline: calc(var(--sidebar-sticky-bleed, 0px) * -1);
   margin-bottom: -1.25rem;
   pointer-events: none;
   container-type: scroll-state;
-  container-name: sidebar-sticky-fade;
+  container-name: ui-sticky-fade;
 }
+.sidebar-sticky-fade { margin-inline: calc(var(--sidebar-sticky-bleed, 0px) * -1); }
 .sidebar-sticky-fade-pinned { top: calc(1.75rem + var(--sidebar-sticky-top-pad, 0px)); }
 .sidebar-sticky-fade-super-agent { top: calc(var(--sidebar-machine-h, 2rem) + var(--sidebar-sticky-top-pad, 0px)); }
 .sidebar-sticky-fade-machines { top: var(--sidebar-machines-h, 0px); }
 .sidebar-sticky-fade-machine { top: calc(var(--sidebar-machines-h, 0px) + var(--sidebar-machine-h, 2rem)); }
 .sidebar-sticky-fade-folder { top: calc(var(--sidebar-machines-h, 0px) + var(--sidebar-machine-h, 2rem) + var(--sidebar-folder-h, 2rem)); }
-.sidebar-sticky-fade::after {
+:is(.ui-sticky-fade, .sidebar-sticky-fade)::after {
   content: "";
   display: block;
   width: 100%;
   height: 100%;
-  background: linear-gradient(to bottom, var(--ui-color-sidebar), transparent);
+  background: linear-gradient(to bottom, var(--ui-sticky-fade-bg, var(--ui-color-sidebar)), transparent);
   opacity: 0;
   transition: opacity var(--ui-duration-fast) var(--ui-ease-out);
 }
-@container sidebar-sticky-fade scroll-state(stuck: top) {
-  .sidebar-sticky-fade::after { opacity: 1; }
+@container ui-sticky-fade scroll-state(stuck: top) {
+  :is(.ui-sticky-fade, .sidebar-sticky-fade)::after { opacity: 1; }
 }
 
 .sidebar-session-row { scroll-margin-top: calc(var(--sidebar-sticky-offset, 6.25rem) + 0.5rem); scroll-margin-bottom: 0.75rem; }

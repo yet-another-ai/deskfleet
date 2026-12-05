@@ -12,6 +12,7 @@ import { useConversationDisclosure } from "../../stores/conversation-reading.ts"
 import AgentActor from "./AgentActor.vue"
 import AgentRemoteMcpCall from "./AgentRemoteMcpCall.vue"
 import AgentToolDetails from "./AgentToolDetails.vue"
+import SessionStickyHeader from "./SessionStickyHeader.vue"
 const props = defineProps<{ tool: ConversationTool; permission?: AgentPermission; live?: boolean; defaultOpen?: boolean; disclosureId?: string }>()
 const { t } = useI18n()
 const remote = computed(() => remoteMcpTool(props.tool))
@@ -29,18 +30,20 @@ const open = computed(() => hasDetails.value && (toggled.value ?? props.defaultO
 
 <template>
   <AgentRemoteMcpCall v-if="remote" :tool="tool" :disclosure-id="disclosureId" :remote="remote" :permission="permission" :live="live" />
-  <CollapsibleRoot v-else :open="open" :disabled="!hasDetails" class="text-sm" :data-permission-id="permission?.id" @update:open="toggled = $event">
-    <CollapsibleTrigger type="button" class="group/tool -mx-2 flex w-[calc(100%+1rem)] min-w-0 items-center gap-2 rounded-md px-2 py-1 text-left text-ui-text-muted ui-motion" :class="hasDetails ? 'cursor-pointer hover:bg-ui-hover hover:text-ui-text' : 'cursor-default'">
-      <component :is="icon" :size="15" :stroke-width="1.75" class="shrink-0" aria-hidden="true" />
-      <span class="min-w-0 flex-1 truncate" :title="label">{{ label }}</span>
-      <span v-if="permission?.state === 'pending'" class="ui-badge shrink-0 text-ui-warning">{{ t('agent.awaitingApproval') }}</span>
-      <span v-else-if="decision" class="shrink-0 text-xs">{{ decision }}<template v-if="permission?.actor?.userId"> · <AgentActor :actor="permission.actor" /></template></span>
-      <LoaderCircle v-if="running" :size="14" :stroke-width="2" class="shrink-0 animate-spin" :aria-label="t(`agent.toolStatus.${tool.status}`)" />
-      <span v-else-if="tool.status === 'failed'" class="inline-flex shrink-0 items-center gap-1 text-xs text-ui-danger"><CircleX :size="14" :stroke-width="2" aria-hidden="true" />{{ t('agent.toolStatus.failed') }}</span>
-      <ChevronRight v-if="hasDetails" :size="14" :stroke-width="2" class="shrink-0 opacity-0 ui-motion group-hover/tool:opacity-100" :class="open && 'rotate-90 opacity-100'" aria-hidden="true" />
-    </CollapsibleTrigger>
-    <SpringCollapse class="ui-collapsible">
-      <AgentToolDetails :tool="tool" :disclosure-id="disclosureId" :live="live" class="mt-1 mb-2 ml-6 rounded-lg border border-ui-border bg-ui-surface p-3" />
+  <CollapsibleRoot v-else :open="open" :disabled="!hasDetails" class="text-sm [overflow-anchor:none]" :data-permission-id="permission?.id" @update:open="toggled = $event">
+    <SessionStickyHeader top="var(--session-tool-top, var(--session-sticky-top, 0px))" class="z-5">
+      <CollapsibleTrigger type="button" class="group/tool -mx-2 flex min-h-8 w-[calc(100%+1rem)] min-w-0 items-center gap-2 rounded-md px-2 py-1 text-left text-ui-text-muted ui-motion" :class="hasDetails ? 'cursor-pointer hover:bg-ui-hover hover:text-ui-text' : 'cursor-default'">
+        <component :is="icon" :size="15" :stroke-width="1.75" class="shrink-0" aria-hidden="true" />
+        <span class="min-w-0 flex-1 truncate" :title="label">{{ label }}</span>
+        <span v-if="permission?.state === 'pending'" class="ui-badge shrink-0 text-ui-warning">{{ t('agent.awaitingApproval') }}</span>
+        <span v-else-if="decision" class="shrink-0 text-xs">{{ decision }}<template v-if="permission?.actor?.userId"> · <AgentActor :actor="permission.actor" /></template></span>
+        <LoaderCircle v-if="running" :size="14" :stroke-width="2" class="shrink-0 animate-spin" :aria-label="t(`agent.toolStatus.${tool.status}`)" />
+        <span v-else-if="tool.status === 'failed'" class="inline-flex shrink-0 items-center gap-1 text-xs text-ui-danger"><CircleX :size="14" :stroke-width="2" aria-hidden="true" />{{ t('agent.toolStatus.failed') }}</span>
+        <ChevronRight v-if="hasDetails" :size="14" :stroke-width="2" class="shrink-0 opacity-0 ui-motion group-hover/tool:opacity-100" :class="open && 'rotate-90 opacity-100'" aria-hidden="true" />
+      </CollapsibleTrigger>
+    </SessionStickyHeader>
+    <SpringCollapse>
+      <AgentToolDetails :tool="tool" :disclosure-id="disclosureId" :live="live" class="mt-1.5 mb-2 ml-6 rounded-lg border border-ui-border bg-ui-surface p-3" />
     </SpringCollapse>
   </CollapsibleRoot>
 </template>

@@ -5,6 +5,7 @@ import { computed, nextTick, onBeforeUnmount, onScopeDispose, provide, ref, useT
 import { useI18n } from "vue-i18n"
 import { useRoute } from "vue-router"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
+import { useScrollFade } from "../../composables/useScrollFade.ts"
 import { useSessionSearch } from "../../composables/useSessionSearch.ts"
 import { conversationReadingKey, useConversationReadingStore } from "../../stores/conversation-reading.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
@@ -47,6 +48,7 @@ const pane = useTemplateRef<HTMLElement>("pane")
 const searchBar = useTemplateRef<InstanceType<typeof UiSearchBar>>("searchBar")
 const scrollArea = useTemplateRef<InstanceType<typeof UiScrollArea>>("scrollArea")
 const scroller = computed(() => scrollArea.value?.viewportElement ?? undefined)
+const { top: showTopFade } = useScrollFade(scroller, { fade: "top" })
 const content = useTemplateRef<HTMLElement>("content")
 const overlay = useTemplateRef<HTMLElement>("overlay")
 const { height: overlayHeight } = useElementSize(overlay, { width: 0, height: 140 }, { box: "border-box" })
@@ -223,12 +225,14 @@ defineExpose({
     >
       <UiScrollArea
         ref="scrollArea"
-        fade="top"
+        :fade="false"
         class="min-h-0 min-w-0 flex-1"
         content-class="flex min-h-full flex-col"
         data-session-scroll-area
         :viewport-attrs="{ 'data-session-scroll-viewport': '' }"
       >
+        <div aria-hidden="true" class="pointer-events-none sticky top-0 z-16 -mb-3 h-3 bg-ui-canvas" />
+        <div aria-hidden="true" class="pointer-events-none sticky top-3 z-2 -mb-6 h-6 op-0 ui-motion data-[scrolled=true]:op-100 [background:linear-gradient(to_bottom,var(--ui-color-canvas),transparent)]" :data-scrolled="showTopFade ? 'true' : undefined" />
         <div ref="content" class="mx-auto flex min-h-full w-full max-w-3xl flex-1 flex-col px-6 pt-6" :style="{ paddingBottom: `${overlayHeight + 24}px` }">
           <slot :focused-entry="focusedEntry" />
         </div>
