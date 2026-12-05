@@ -17,22 +17,29 @@ let pinia: ReturnType<typeof createPinia>
 let setWidth: (width: number) => void
 
 beforeAll(async () => {
-  await Promise.all([import("./views/SessionView.vue"), import("./views/ArchivedSessionsView.vue"), import("./components/terminal/TerminalShellWindow.vue")])
+  await Promise.all([
+    import("./views/SessionView.vue"), import("./views/ArchivedSessionsView.vue"), import("./components/terminal/TerminalShellWindow.vue"),
+    import("./views/SettingsView.vue"), import("./components/settings/DeveloperSettings.vue"), import("./components/settings/NatSettings.vue"),
+  ])
 })
 beforeEach(() => {
   window.localStorage.clear()
   pinia = createPinia()
   let width = 390
+  const matchesWidth = (query: string) => {
+    const max = query.match(/max-width:\s*([\d.]+)px/u)
+    return max ? width <= Number(max[1]) : false
+  }
   const queries: (EventTarget & { matches: boolean; media: string })[] = []
   vi.spyOn(window, "matchMedia").mockImplementation(query => {
-    const media = Object.assign(new EventTarget(), { matches: query.includes("max-width") && width < 1024, media: query })
+    const media = Object.assign(new EventTarget(), { matches: matchesWidth(query), media: query })
     queries.push(media)
     return media as MediaQueryList
   })
   setWidth = value => {
     width = value
     for (const media of queries) {
-      media.matches = media.media.includes("max-width") && width < 1024
+      media.matches = matchesWidth(media.media)
       media.dispatchEvent(Object.assign(new Event("change"), { matches: media.matches }))
     }
   }
@@ -285,4 +292,30 @@ test("keeps PaneHeader at the top by default and moves it to the bottom on compa
   setWidth(390)
   await flushPromises()
   expect(content().compareDocumentPosition(header()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+})
+
+test("mobile settings drills down through developer NAT diagnostics and steps back out", async () => {
+  const view = await mountApp(`/sessions/${sessionId}`)
+  await view.get('main [aria-label="Show sidebar"]').trigger("click")
+  await view.get('[role="dialog"] button[aria-label="Settings"]').trigger("click")
+  await vi.waitFor(() => expect(router.currentRoute.value.name).toBe("settings"))
+  await flushPromises()
+  expect(view.get("main h1").text()).toBe("Settings")
+
+  await view.get('main a[href="#/settings/developer"]').trigger("click")
+  await vi.waitFor(() => expect(router.currentRoute.value.name).toBe("settings-developer"))
+  await flushPromises()
+  expect(view.get("[data-settings-back]").text()).toBe("Settings")
+
+  await view.get('main a[href="#/settings/developer/nat"]').trigger("click")
+  await vi.waitFor(() => expect(router.currentRoute.value.name).toBe("settings-developer-nat"))
+  await flushPromises()
+  expect(view.get("[data-settings-back]").text()).toBe("Developer settings")
+
+  for (const expected of ["settings-developer", "settings"]) {
+    await view.get("[data-settings-back]").trigger("click")
+    await vi.waitFor(() => expect(router.currentRoute.value.name).toBe(expected))
+  }
+  await view.get("[data-settings-back]").trigger("click")
+  await vi.waitFor(() => expect(router.currentRoute.value.path).toBe(`/sessions/${sessionId}`))
 })

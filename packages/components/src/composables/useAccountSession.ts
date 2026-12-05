@@ -5,6 +5,7 @@ import type { AccountState, CentralApi, LocalEnrollment, LocalMachineStatus, Mac
 import { parseSessionWindowHash } from "@deskfleet/client/session-window"
 import { withCentralRequestTrigger } from "@deskfleet/client/reporting-central"
 import { workspaceRouteMachine } from "../services/workspace-agent-navigation.ts"
+import { isCompactSettingsViewport } from "../services/navigation-motion.ts"
 import { router } from "../router/index.ts"
 import { captureAnalyticsContext, identifyAnalytics, trackEvent } from "../services/analytics.ts"
 
@@ -75,7 +76,7 @@ export interface AccountSession {
   enrollHeadless(machine: HeadlessMachine): Promise<{ machine: Machine; token: string }>
   renameMachine(id: string, name: string): Promise<void>
   removeMachine(id: string): Promise<void>
-  openSettings(section: AccountSettingsSection): void
+  openSettings(section?: AccountSettingsSection): void
   dispose(): void
 }
 
@@ -297,7 +298,11 @@ export function createAccountSession(central: CentralApi, initialNotice?: string
     if (machineId.value === id) machineId.value = undefined
     await Promise.all([loadEnrollment(user), loadMachines(undefined, user)])
   }
-  function openSettings(section: AccountSettingsSection): void {
+  function openSettings(section?: AccountSettingsSection): void {
+    if (!section) {
+      void router.push({ name: isCompactSettingsViewport() ? "settings" : "settings-preferences" })
+      return
+    }
     const name = section === "team" ? "team-settings" : section === "plans" ? "team-settings-plans" : `settings-${section}`
     void router.push({ name })
   }

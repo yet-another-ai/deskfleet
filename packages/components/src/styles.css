@@ -88,6 +88,11 @@ body {
   user-select: none;
 }
 
+/* Match #root's status-bar safe-area inset to mobile Settings' grouped surface. */
+:where(html, body, #root):has([data-mobile-settings]) {
+  background: var(--ui-color-sidebar);
+}
+
 /* Keep iOS/iPadOS native link callouts from competing with custom context menu triggers. */
 .ui-context-trigger,
 .ui-context-trigger a,
