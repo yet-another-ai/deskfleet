@@ -5,12 +5,14 @@ import { computed, nextTick, onBeforeUnmount, onScopeDispose, provide, ref, useT
 import { useI18n } from "vue-i18n"
 import { useRoute } from "vue-router"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
+import { useNativeSelectionMenu } from "../../composables/useNativeSelectionMenu.ts"
 import { useScrollFade } from "../../composables/useScrollFade.ts"
 import { useSessionSearch } from "../../composables/useSessionSearch.ts"
 import { conversationReadingKey, useConversationReadingStore } from "../../stores/conversation-reading.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
 import { focusedPreviewFromRoute, pendingPreviewLocate, performPreviewLocateDom } from "../../stores/previews.ts"
 import { scrollSpring, type SpringScroll } from "../../services/spring-scroll.ts"
+import { findActiveComposer, quoteTextIntoComposer, readSelectionInsideContent } from "../../services/session-selection.ts"
 import FocusOverlay from "../common/FocusOverlay.vue"
 import UiButton from "../common/UiButton.vue"
 import UiScrollArea from "../common/UiScrollArea.vue"
@@ -204,6 +206,21 @@ const search = useSessionSearch({
   focusSearchInput: () => { void searchBar.value?.focusInput() },
 })
 
+function quoteSelection(selectedText?: string): boolean {
+  const text = selectedText ?? readSelectionInsideContent(content.value)
+  if (!text) return false
+  return quoteTextIntoComposer(findActiveComposer(pane.value), text)
+}
+
+useNativeSelectionMenu({
+  pane,
+  content,
+  disabled: () => !props.ready || !!props.loading || !!focusedPreview.value,
+  composerActive: () => Boolean(props.showComposer && props.composerActive),
+  onSearch: initialQuery => search.openSearch(initialQuery),
+  onQuote: selectedText => { quoteSelection(selectedText) },
+})
+
 defineExpose({
   viewport: scroller,
   content,
@@ -212,6 +229,7 @@ defineExpose({
   cancelSpring,
   followLatest,
   openSearch: search.openSearch,
+  quoteSelection,
 })
 </script>
 

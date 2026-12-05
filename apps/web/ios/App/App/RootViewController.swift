@@ -1,4 +1,5 @@
 import Capacitor
+import DeskFleetBridge
 import UIKit
 
 final class RootViewController: UIViewController {
@@ -8,7 +9,7 @@ final class RootViewController: UIViewController {
             : UIColor(red: 251.0 / 255.0, green: 251.0 / 255.0, blue: 253.0 / 255.0, alpha: 1.0)
     }
 
-    private let bridgeViewController = CAPBridgeViewController()
+    private let bridgeViewController = DeskFleetBridgeViewController()
 
     override func viewDidLoad() {
         super.viewDidLoad()

@@ -18,6 +18,10 @@ import type { OutlineAudioApi, OutlineAudioStatus } from "@deskfleet/client/outl
 import { createBrowserFiles } from "@deskfleet/client/browser-files"
 import { CapacitorFilesEndpoint, type FilesBridgePlugin } from "./files.ts"
 import { createCapacitorPortsApi as portsApi, type PortsBridgePlugin } from "./ports.ts"
+import {
+  createCapacitorSelectionMenuApi as selectionMenuApi,
+  type SelectionMenuBridgePlugin,
+} from "./selection-menu.ts"
 import { createCapacitorSpeechApi as speechApi, type SpeechBridgePlugin } from "./speech.ts"
 export {
   ANDROID_TASK_NOTIFICATION_CHANNEL_ID,
@@ -38,7 +42,7 @@ export interface TelemetryBridgePlugin {
   }): Promise<{ configured: boolean }>
 }
 
-export interface DeskFleetBridgeCapacitorPlugin extends SpeechBridgePlugin, FilesBridgePlugin, PortsBridgePlugin, TelemetryBridgePlugin {
+export interface DeskFleetBridgeCapacitorPlugin extends SpeechBridgePlugin, FilesBridgePlugin, PortsBridgePlugin, TelemetryBridgePlugin, SelectionMenuBridgePlugin {
   authenticate(options: { url: string; callbackScheme: string }): Promise<{ url: string }>
   getInstallSource?(): Promise<{ installerPackageName: string | null }>
   /** Android's metered status for the active network. */
@@ -72,6 +76,10 @@ export interface DeskFleetBridgeCapacitorPlugin extends SpeechBridgePlugin, File
     eventName: "portsEvent",
     listenerFunc: Parameters<PortsBridgePlugin["addListener"]>[1],
   ): Promise<PluginListenerHandle>
+  addListener(
+    eventName: "selectionMenuAction",
+    listenerFunc: Parameters<SelectionMenuBridgePlugin["addListener"]>[1],
+  ): Promise<PluginListenerHandle>
 }
 
 export type ViewerBridgePlugin = Pick<
@@ -97,6 +105,12 @@ export function createCapacitorPortsApi(central: CentralApi, plugin: PortsBridge
 export function createCapacitorSpeechApi(plugin: SpeechBridgePlugin = DeskFleetBridge) {
   return speechApi(plugin)
 }
+
+export function createCapacitorSelectionMenuApi(plugin: SelectionMenuBridgePlugin = DeskFleetBridge) {
+  return selectionMenuApi(plugin)
+}
+
+export type { SelectionMenuBridgePayload, SelectionMenuBridgePlugin } from "./selection-menu.ts"
 
 export function createCapacitorTelemetrySink(
   plugin: TelemetryBridgePlugin = DeskFleetBridge,
