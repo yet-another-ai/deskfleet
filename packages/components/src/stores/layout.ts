@@ -17,12 +17,19 @@ export interface ResourceWindowItem {
   title?: string
   source?: PreviewSource
 }
+export interface WebPreviewWindowItem {
+  url: string
+  sessionId?: string
+}
 export type SessionWindowRequest =
   | { id: number; kind: "preview"; item: PreviewDescriptor }
   | { id: number; kind: "resource"; item: ResourceWindowItem }
+  | { id: number; kind: "webPreview"; item: WebPreviewWindowItem }
+export type ContentSessionWindowRequest = Extract<SessionWindowRequest, { kind: "preview" | "resource" }>
 type NewSessionWindowRequest =
   | { kind: "preview"; item: PreviewDescriptor }
   | { kind: "resource"; item: ResourceWindowItem }
+  | { kind: "webPreview"; item: WebPreviewWindowItem }
 
 let nextWindowRequestId = 1
 
@@ -77,8 +84,10 @@ export const useLayoutStore = defineStore("layout", () => {
   function requestSessionWindow(request: NewSessionWindowRequest): boolean {
     if (!sessionWindowsAvailable.value) return false
     const routeSessionId = router.currentRoute.value.params.sessionId
-    const sourceSessionId = request.item.source?.sessionId
-      ?? (request.kind === "resource" ? request.item.request.sessionId : undefined)
+    const sourceSessionId = request.kind === "webPreview"
+      ? request.item.sessionId
+      : request.item.source?.sessionId
+        ?? (request.kind === "resource" ? request.item.request.sessionId : undefined)
     if (sourceSessionId && sourceSessionId !== routeSessionId) return false
     sessionWindowRequest.value = { id: nextWindowRequestId++, ...request } as SessionWindowRequest
     return true

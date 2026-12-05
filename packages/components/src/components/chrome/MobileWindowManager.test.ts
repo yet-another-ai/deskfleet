@@ -182,6 +182,38 @@ test("mobile overview creates, persists lazily, activates, and closes web previe
   expect(JSON.parse(window.localStorage.getItem(`deskfleet.mobile-web-previews:${sessionId}`)!)).toEqual([])
 })
 
+test("mobile webPreview window requests reuse blank or matching host:port entries and create new entries for distinct ports", async () => {
+  const view = await setup({ platform: "web", mobile: true })
+  const layout = useLayoutStore(pinia)
+
+  await view.get("[data-open-overview]").trigger("click")
+  await flushPromises()
+  await view.get("[data-new-web-preview]").trigger("click")
+  await flushPromises()
+
+  // Reuses the blank entry.
+  expect(layout.requestSessionWindow({ kind: "webPreview", item: { url: "http://localhost:5173/first", sessionId } })).toBe(true)
+  await flushPromises()
+  let stored = JSON.parse(window.localStorage.getItem(`deskfleet.mobile-web-previews:${sessionId}`)!)
+  expect(stored).toHaveLength(1)
+  expect(stored[0].url).toBe("http://localhost:5173/first")
+  expect(view.get("[data-session-web-preview]").attributes("data-url")).toBe("http://localhost:5173/first")
+
+  // Reuses the same host:port entry and updates its path.
+  expect(layout.requestSessionWindow({ kind: "webPreview", item: { url: "http://localhost:5173/updated", sessionId } })).toBe(true)
+  await flushPromises()
+  stored = JSON.parse(window.localStorage.getItem(`deskfleet.mobile-web-previews:${sessionId}`)!)
+  expect(stored).toHaveLength(1)
+  expect(stored[0].url).toBe("http://localhost:5173/updated")
+
+  // Creates a second entry for a different port.
+  expect(layout.requestSessionWindow({ kind: "webPreview", item: { url: "http://localhost:8080/api", sessionId } })).toBe(true)
+  await flushPromises()
+  stored = JSON.parse(window.localStorage.getItem(`deskfleet.mobile-web-previews:${sessionId}`)!)
+  expect(stored).toHaveLength(2)
+  expect(stored[1].url).toBe("http://localhost:8080/api")
+})
+
 test("selecting a non-first view from animated overview aligns pager scrollLeft after overflow-x-auto is restored", async () => {
   vi.spyOn(window, "matchMedia").mockImplementation(query => Object.assign(new EventTarget(), { matches: query.includes("max-width"), media: query }) as MediaQueryList)
   const anims: Array<{ onfinish: (() => void) | null; cancel: ReturnType<typeof vi.fn> }> = []

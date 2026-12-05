@@ -23,7 +23,7 @@ import WebPreviewViewportMenu from "./WebPreviewViewportMenu.vue"
 
 const QUICK_PORTS = [3000, 5173, 8080] as const
 
-const props = defineProps<{ sessionId: string; initialUrl?: string | null }>()
+const props = defineProps<{ sessionId: string; initialUrl?: string | null; navigationId?: number }>()
 const emit = defineEmits<{ change: [url: string] }>()
 
 const { t } = useI18n()
@@ -200,6 +200,29 @@ async function applyTarget(raw: string): Promise<void> {
 
   if (sameOrigin && await ensureForwardAlive() && samePath) iframeKey.value++
 }
+
+watch(
+  () => [props.initialUrl, props.navigationId] as const,
+  async ([nextUrl, nextNavId], [, prevNavId]) => {
+    const parsed = nextUrl ? parseWebPreviewInput(nextUrl) : null
+    if (!parsed) return
+    const previous = committedTarget.value
+    const sameOrigin = previous?.host === parsed.host && previous?.port === parsed.port
+    const samePath = previous?.path === parsed.path
+    const explicitNavigation = nextNavId !== undefined && nextNavId !== prevNavId
+    if (sameOrigin && samePath && !explicitNavigation) return
+
+    const logicalUrl = formatWebPreviewUrl(parsed)
+    committedTarget.value = parsed
+    addressInput.value = logicalUrl
+    addressError.value = null
+
+    if (sameOrigin) {
+      if (connectError.value) { retryNonce.value++; return }
+      if (await ensureForwardAlive() && samePath) iframeKey.value++
+    }
+  },
+)
 
 async function reload(): Promise<void> {
   if (addressDirty.value && addressInput.value.trim()) return applyTarget(addressInput.value)
