@@ -11,6 +11,10 @@
 -keep class io.github.yet_another_ai.deskfleet.nativedesktop.DeskFleetBridge$Companion {
     native <methods>;
 }
+-keep class io.github.yet_another_ai.deskfleet.nativedesktop.DeskFleetWebView {
+    public <init>(android.content.Context);
+    public <init>(android.content.Context, android.util.AttributeSet);
+}
 -keep class io.github.yet_another_ai.deskfleet.nativedesktop.NativeClipboard {
     native <methods>;
 }
