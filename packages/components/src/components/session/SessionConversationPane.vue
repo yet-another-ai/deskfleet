@@ -202,6 +202,7 @@ const search = useSessionSearch({
   disabled: () => !!focusedPreview.value, onBeforeNavigate: () => { followBottom.value = false },
   expandDisclosure: key => { reading.session(props.readingId).disclosures[key] = true },
   focusSearchInput: () => { void searchBar.value?.focusInput() },
+  rowHeights: () => reading.session(props.readingId).rowHeights,
 })
 
 defineExpose({
@@ -227,6 +228,7 @@ defineExpose({
       <UiScrollArea
         ref="scrollArea"
         :fade="false"
+        :type="search.markers.value.length ? 'always' : 'auto'"
         class="min-h-0 min-w-0 flex-1"
         content-class="flex min-h-full flex-col"
         data-session-scroll-area
@@ -238,6 +240,24 @@ defineExpose({
           <slot :focused-entry="focusedEntry" />
         </div>
       </UiScrollArea>
+      <div
+        v-if="search.markers.value.length"
+        data-session-search-markers
+        aria-hidden="true"
+        class="pointer-events-none absolute inset-y-0 right-0 z-[18] w-2.5 border-l border-ui-border/80 bg-ui-sidebar/75 py-1.5"
+      >
+        <div class="relative h-full w-full">
+          <span
+            v-for="(marker, index) in search.markers.value"
+            :key="index"
+            data-session-search-marker
+            :data-active="marker.active ? 'true' : undefined"
+            class="absolute -translate-y-1/2 rounded-[0.5px]"
+            :class="marker.active ? 'inset-x-0 z-10 h-[3px] bg-[var(--ui-search-active-bg)] shadow-[0_0_0_1px_var(--ui-color-canvas)]' : 'inset-x-[1px] h-[3px] [background:color-mix(in_srgb,var(--ui-search-match-bg)_55%,var(--ui-color-warning))] [box-shadow:inset_0_0_0_0.5px_color-mix(in_srgb,var(--ui-color-warning)_75%,transparent)]'"
+            :style="{ top: `${marker.position}%` }"
+          />
+        </div>
+      </div>
       <ReadingSpotlight />
       <UiSearchBar
         ref="searchBar" data-session-search-bar class="absolute right-4 top-3 z-20" style="max-width: calc(100% - 2rem)"

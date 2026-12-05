@@ -5,6 +5,7 @@ import {
   applySessionSearchHighlights,
   clearSessionSearchHighlights,
   compileSessionSearch,
+  computeSessionSearchMarkers,
   searchTranscript,
   type SessionSearchMatch,
 } from "../services/session-search.ts"
@@ -20,6 +21,7 @@ export interface UseSessionSearchOptions {
   pane: Readonly<Ref<HTMLElement | null>>; content: Readonly<Ref<HTMLElement | null>>; scroller: Readonly<Ref<HTMLElement | undefined>>
   readingId: () => string; revision: () => unknown; loading: () => boolean | undefined; disabled: () => boolean
   onBeforeNavigate: () => void; expandDisclosure: (key: string) => void; focusSearchInput: () => void
+  rowHeights?: () => ReadonlyMap<string, number>
 }
 
 export function useSessionSearch(options: UseSessionSearchOptions) {
@@ -36,6 +38,9 @@ export function useSessionSearch(options: UseSessionSearchOptions) {
     const list = result.value.matches
     return open.value && list.length && activeIndex.value >= 0 ? list[Math.min(activeIndex.value, list.length - 1)] : undefined
   })
+  const markers = computed(() => (open.value && !options.loading() && !result.value.invalidRegex && result.value.matches.length
+    ? computeSessionSearchMarkers(transcriptSource.value?.value ?? [], result.value.matches, activeIndex.value, options.rowHeights?.())
+    : []))
   const pending = computed(() => open.value && query.value !== appliedQuery.value)
 
   let syncToken = 0, scrollingSync = false, scrollFrame: number | undefined
@@ -152,7 +157,7 @@ export function useSessionSearch(options: UseSessionSearchOptions) {
   })
 
   return {
-    open, query, pending, caseSensitive, wholeWord, regex, activeIndex, activeMatch, result,
+    open, query, pending, caseSensitive, wholeWord, regex, activeIndex, activeMatch, result, markers,
     openSearch, closeSearch, next: () => step(1), previous: () => step(-1),
   }
 }
