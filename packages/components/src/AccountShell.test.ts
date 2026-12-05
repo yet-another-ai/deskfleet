@@ -859,3 +859,38 @@ test("full AccountShell sidebar round-trip hides, persists across reopen, reveal
     i18n.global.locale.value = "en-US"
   }
 })
+
+test("narrow account shells use two-level settings for application, Team, and site administration", async () => {
+  vi.spyOn(window, "matchMedia").mockImplementation(q => Object.assign(new EventTarget(), { matches: q.includes("max-width"), media: q, addListener: () => {}, removeListener: () => {} }) as unknown as MediaQueryList)
+  const fake = fakeCentral({ siteAdmin: true, machines: [machineFixture("m1", "team-1", "Build server")] })
+  withEmptyCatalogs(fake)
+  const api = { ...host, platform: "web" as const, mobile: true, central: fake.central, siteAdministration: fake.central }
+  configureClient(api)
+  view = mount(AccountShell, { props: { host: api }, attachTo: document.body, global: { plugins: [pinia, i18n, router] } })
+  await settled(() => expect(page().find('main [aria-label="Show sidebar"]').exists()).toBe(true))
+  await router.push("/?from=mobile-shell")
+
+  await page().get('main [aria-label="Show sidebar"]').trigger("click")
+  await page().get('[role="dialog"] button[aria-label="Settings"]').trigger("click")
+  await settled(() => expect(router.currentRoute.value.name).toBe("settings"))
+  await page().get('a[href="#/team/settings"]').trigger("click")
+  await settled(() => expect(router.currentRoute.value.name).toBe("team-settings"))
+  expect(page().findAll("[data-settings-index] [data-settings-label]").map(l => l.text())).toEqual(["General", "Usage", "AI usage"])
+  await page().findAll("[data-settings-index] a")[0]!.trigger("click")
+  await settled(() => expect(router.currentRoute.value.name).toBe("team-settings-general"))
+  await settled(() => expect(page().get("h1").text()).toBe("Design team"))
+  for (const expected of ["team-settings", "settings"]) {
+    await page().get("[data-settings-back]").trigger("click")
+    await settled(() => expect(router.currentRoute.value.name).toBe(expected))
+  }
+  await page().get("[data-settings-back]").trigger("click")
+  await settled(() => expect(router.currentRoute.value.fullPath).toBe("/?from=mobile-shell"))
+
+  await router.push("/admin")
+  await settled(() => expect(router.currentRoute.value.name).toBe("site-admin"))
+  expect(fake.central.siteSettings).not.toHaveBeenCalled()
+  await page().findAll("[data-settings-index] a")[0]!.trigger("click")
+  await settled(() => expect(router.currentRoute.value.name).toBe("site-admin-settings"))
+  await page().get("[data-settings-back]").trigger("click")
+  await settled(() => expect(router.currentRoute.value.name).toBe("site-admin"))
+})
