@@ -147,7 +147,14 @@ entries because browsers cannot bind or tunnel loopback ports safely.
 
 Preview inputs accept loopback port shorthands (`5173`, `:5173/docs`) or HTTP
 loopback URLs (`localhost`, `127.0.0.1`, `[::1]`) and reject credentials or
-non-`http:` schemes. The toolbar always shows the logical loopback URL while the
+non-`http:` schemes. Clicking or opening an `http://` loopback link inside a
+Session conversation pane prompts for confirmation before opening: the primary
+action opens (or reuses an existing matching `host:port` or blank) Session Web
+Preview tab/view, while a secondary action opens the target in the system
+browser—connecting directly on local Desktop machines or reusing/starting an
+app-owned `ports.start()` forward on remote machines and Capacitor mobile
+clients. Non-session views and terminal surfaces keep ordinary external link
+handling. The toolbar always shows the logical loopback URL while the
 underlying transport connects directly on local Desktop machines or opens an
 ephemeral `ports.start()` forward (`127.0.0.1:<localPort>`) on remote machines
 and Capacitor mobile clients.

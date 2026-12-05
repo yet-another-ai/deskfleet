@@ -100,12 +100,18 @@ async function setup(options: SetupOptions = {}) {
   }
 
   let fleet!: ReturnType<typeof useFleetStore>
+  const urlRef = ref<string | null>(options.initialUrl ?? null)
+  const navigationIdRef = ref<number | undefined>(undefined)
   const Host = defineComponent({
     setup() {
       fleet = useFleetStore(pinia)
       fleet.catalog = { ...catalogFixture(), machineId }
       fleet.localDesktopTarget = { id: machineId, name: local ? "local-box" : "remote-box", online, desktop: true }
-      return () => h(SessionWebPreviewPanel, { sessionId, initialUrl: options.initialUrl ?? null })
+      return () => h(SessionWebPreviewPanel, {
+        sessionId,
+        initialUrl: urlRef.value,
+        navigationId: navigationIdRef.value,
+      })
     },
   })
 
@@ -115,6 +121,10 @@ async function setup(options: SetupOptions = {}) {
   return {
     wrapper,
     panel: () => wrapper.getComponent(SessionWebPreviewPanel),
+    navigateFromHost: (url: string, navigationId?: number) => {
+      urlRef.value = url
+      if (navigationId !== undefined) navigationIdRef.value = navigationId
+    },
     retireForward: (id: string) => activeForwards.delete(id),
     fleet,
     startMock,
@@ -306,4 +316,26 @@ test("toggles Electron DevTools on desktop and hides button when unavailable", a
 
   const mobile = await setup({ platform: "web", mobile: true, local: false, initialUrl: "http://localhost:5173" })
   expect(mobile.wrapper.find("[data-web-preview-devtools]").exists()).toBe(false)
+})
+
+test("reused panel navigates same-origin paths without restarting tunnel and reloads on explicit repeat navigation", async () => {
+  const remote = await setup({ local: false, initialUrl: "http://localhost:5173/old" })
+  expect(remote.startMock).toHaveBeenCalledTimes(1)
+  const firstIframe = remote.wrapper.get("[data-web-preview-iframe]").element
+  expect(firstIframe.getAttribute("src")).toBe("http://127.0.0.1:41234/old")
+
+  remote.navigateFromHost("http://localhost:5173/docs?tab=api", 1)
+  await flushPromises()
+  expect(remote.startMock).toHaveBeenCalledTimes(1)
+  expect(remote.stopMock).not.toHaveBeenCalled()
+  const updatedIframe = remote.wrapper.get("[data-web-preview-iframe]").element
+  expect(updatedIframe).toBe(firstIframe)
+  expect(updatedIframe.getAttribute("src")).toBe("http://127.0.0.1:41234/docs?tab=api")
+  expect((remote.wrapper.get("[data-web-preview-address]").element as HTMLInputElement).value).toBe("http://localhost:5173/docs?tab=api")
+
+  // Clicking the exact same link again increments navigationId and reloads the iframe in place.
+  remote.navigateFromHost("http://localhost:5173/docs?tab=api", 2)
+  await flushPromises()
+  expect(remote.startMock).toHaveBeenCalledTimes(1)
+  expect(remote.wrapper.get("[data-web-preview-iframe]").element).not.toBe(firstIframe)
 })
