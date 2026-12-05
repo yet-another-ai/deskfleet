@@ -9,6 +9,7 @@ import {
   createCapacitorOutlineAudioApi,
   createCapacitorPortsApi,
   createCapacitorPushNotifications,
+  createCapacitorSelectionMenuApi,
   createCapacitorSpeechApi,
   createCapacitorTelemetrySink,
 } from "@deskfleet/capacitor-bridge"
@@ -37,6 +38,7 @@ if (Capacitor.isNativePlatform()) {
   void listenForNativeResume((event, listener) => CapApp.addListener(event, listener))
   void listenForNativeBackground((event, listener) => CapApp.addListener(event, listener))
   setNativeTelemetrySink(createCapacitorTelemetrySink())
+  adapter.selectionMenu = createCapacitorSelectionMenuApi()
   adapter.speech = createCapacitorSpeechApi()
   adapter.haptic = kind => { void DeskFleetBridge.haptic({ kind }) }
   adapter.openExternal = url => DeskFleetBridge.openExternal({ url })

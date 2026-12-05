@@ -69,7 +69,8 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
         CAPPluginMethod(name: "setTelemetryConsent", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setTelemetryUserId", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "logTelemetryEvent", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "haptic", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "haptic", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setSelectionMenu", returnType: CAPPluginReturnPromise)
     ]
 
     nonisolated(unsafe) internal static weak var activePlugin: DeskFleetBridge?
@@ -83,12 +84,34 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
     private lazy var selectionFeedback = UISelectionFeedbackGenerator()
     private let localFiles = LocalFilesBridge()
     private let secondaryClickBridge = WebViewSecondaryClickBridge()
+    private let selectionMenuController = WebViewSelectionMenuController()
 
     public override func load() {
         super.load()
         DispatchQueue.main.async { [weak self] in
             guard let self, let webView = self.bridge?.webView else { return }
             self.secondaryClickBridge.install(on: webView)
+            if let deskfleetWebView = webView as? DeskFleetWebView {
+                self.selectionMenuController.install(on: deskfleetWebView) { [weak self] action, selectedText in
+                    self?.notifyListeners(
+                        "selectionMenuAction",
+                        data: selectionMenuEventPayload(action: action, selectedText: selectedText)
+                    )
+                }
+            }
+        }
+    }
+
+    @objc func setSelectionMenu(_ call: CAPPluginCall) {
+        let config = SelectionMenuConfig(
+            canSearch: call.getBool("canSearch") ?? false,
+            canQuote: call.getBool("canQuote") ?? false,
+            searchLabel: call.getString("searchLabel") ?? "",
+            quoteLabel: call.getString("quoteLabel") ?? ""
+        )
+        DispatchQueue.main.async { [weak self] in
+            self?.selectionMenuController.update(config: config)
+            call.resolve()
         }
     }
 
@@ -483,10 +506,15 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
     deinit {
         localFiles.dispose()
         let secondaryClick = secondaryClickBridge
+        let selectionMenu = selectionMenuController
         if Thread.isMainThread {
             secondaryClick.remove()
+            selectionMenu.remove()
         } else {
-            DispatchQueue.main.async { secondaryClick.remove() }
+            DispatchQueue.main.async {
+                secondaryClick.remove()
+                selectionMenu.remove()
+            }
         }
         let speech = speechInput
         DispatchQueue.main.async { speech?.dispose() }
