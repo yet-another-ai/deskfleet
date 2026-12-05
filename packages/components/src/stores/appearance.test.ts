@@ -99,6 +99,7 @@ test("existing browser preferences retain their values when new terminal setting
   expect(appearance.settings).toEqual({ ...DEFAULT_APPEARANCE_SETTINGS, ...saved })
   expect(appearance.terminalLigatures).toBe(false)
   expect(appearance.settings.readingSpotlight).toBe(false)
+  expect(appearance.settings.mobileBottomBar).toBe(false)
   await appearance.set({ terminalLigatures: true })
   expect(JSON.parse(localStorage.getItem(APPEARANCE_STORAGE_KEY)!)).toEqual({ ...DEFAULT_APPEARANCE_SETTINGS, ...saved, terminalLigatures: true })
 })

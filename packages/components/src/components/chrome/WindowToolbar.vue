@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowLeft, ArrowRight, PanelLeft } from "@lucide/vue"
+import { ArrowLeft, ArrowRight, PanelBottom, PanelLeft } from "@lucide/vue"
 import { storeToRefs } from "pinia"
 import { computed } from "vue"
 import { useI18n } from "vue-i18n"
@@ -13,7 +13,7 @@ const props = withDefaults(defineProps<{ sidebar?: boolean; history?: boolean }>
   history: true,
 })
 const layout = useLayoutStore()
-const { sidebarOpen, standaloneSession } = storeToRefs(layout)
+const { compact, sidebarOpen, standaloneSession } = storeToRefs(layout)
 const showSidebar = computed(() => props.sidebar && !standaloneSession.value)
 const router = useRouter()
 const route = useRoute()
@@ -36,7 +36,10 @@ const canGoForward = computed(() => historyEntry("forward"))
       size="icon"
       :label="sidebarOpen ? t('toolbar.hideSidebar') : t('toolbar.showSidebar')"
       @click="layout.toggleSidebar()"
-    ><PanelLeft :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
+    >
+      <PanelBottom v-if="compact" data-sidebar-icon="bottom" :size="16" :stroke-width="1.75" aria-hidden="true" />
+      <PanelLeft v-else data-sidebar-icon="left" :size="16" :stroke-width="1.75" aria-hidden="true" />
+    </UiButton>
     <UiButton
       v-if="history"
       variant="ghost"
