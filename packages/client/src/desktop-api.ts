@@ -21,6 +21,7 @@ import type { NativeDesktopApi } from "./native-desktop.ts"
 import type { NetworkDiagnosticsApi } from "./network-diagnostics.ts"
 import type { OutlineAudioApi } from "./outline-audio.ts"
 import type { ApplicationApi } from "./application.ts"
+import type { SelectionMenuApi } from "./selection-menu.ts"
 import type { SpeechApi } from "./speech.ts"
 import type {
   SuperFeedbackProcessParams,
@@ -84,6 +85,7 @@ export interface DeskfleetDesktopApi {
   networkDiagnostics?: NetworkDiagnosticsApi
   outlineAudio?: OutlineAudioApi
   application?: ApplicationApi
+  selectionMenu?: SelectionMenuApi
   speech?: SpeechApi
   haptic?: (kind: "activate" | "tick") => void
   openExternal?: (url: string) => Promise<void>
