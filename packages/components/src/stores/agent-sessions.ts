@@ -147,6 +147,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   }
   const configurations = ref<Record<string, AgentConfiguration>>({})
   const configurationReads = new Map<string, Promise<AgentConfiguration>>()
+  const agentConfigurationReads = new Map<string, Promise<AgentConfiguration>>()
   const configurationSequences = new Map<string, string>()
   // A provider switch invalidates reads and merges started for the previous Agent.
   const configurationEpochs = new Map<string, number>()
@@ -213,7 +214,10 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     if (sessionDefaults.value) applySessionDefaultsToDraft(sessionDefaults.value)
   })
   watch(() => providers.revision, (current, previous) => {
-    if (previous !== undefined && current !== previous) clearUsageCache()
+    if (previous !== undefined && current !== previous) {
+      clearUsageCache()
+      agentConfigurationReads.clear()
+    }
   })
 
   function view(id: string): AgentSessionView {
@@ -890,10 +894,35 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     }
   }
 
-  async function agentConfiguration(params: Omit<AgentConfigurationParams, "release">): Promise<AgentConfiguration> {
-    const result = await call("_deskfleet/agent/configuration", params)
-    if (!result) throw new Error("Agent configuration is unavailable")
-    return result
+  function agentConfigurationReadKey(params: Omit<AgentConfigurationParams, "release">): string {
+    const selectionKey = (selection?: { model?: string; reasoningEffort?: string; mode?: string; configValues?: Record<string, string | boolean> }) => {
+      if (!selection) return null
+      const configValues = selection.configValues
+        ? Object.entries(selection.configValues).sort(([a], [b]) => a.localeCompare(b))
+        : null
+      return [selection.model ?? null, selection.reasoningEffort ?? null, selection.mode ?? null, configValues]
+    }
+    return JSON.stringify([
+      params.provider, params.workspaceId ?? null, Boolean(params.composer),
+      Boolean(params.cache), params.includeMatrix !== false,
+      selectionKey(params), selectionKey(params.restore),
+    ])
+  }
+  function agentConfiguration(params: Omit<AgentConfigurationParams, "release">): Promise<AgentConfiguration> {
+    const run = async (): Promise<AgentConfiguration> => {
+      const result = await call("_deskfleet/agent/configuration", params)
+      if (!result) throw new Error("Agent configuration is unavailable")
+      return result
+    }
+    if (params.probeId || params.refresh) return run()
+    const key = agentConfigurationReadKey(params)
+    const current = agentConfigurationReads.get(key)
+    if (current) return current
+    const reading = run().finally(() => {
+      if (agentConfigurationReads.get(key) === reading) agentConfigurationReads.delete(key)
+    })
+    agentConfigurationReads.set(key, reading)
+    return reading
   }
   async function releaseAgentConfiguration(params: { provider: string; workspaceId?: string; probeId: string }): Promise<void> {
     await call("_deskfleet/agent/configuration", { ...params, release: true })

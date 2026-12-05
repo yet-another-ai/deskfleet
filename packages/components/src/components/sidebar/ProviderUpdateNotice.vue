@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { ProviderUpdate } from "@deskfleet/client/providers"
+import { isMachineUnreachableError } from "@deskfleet/client/request-diagnostics"
 import { Check, Download, LoaderCircle, X } from "@lucide/vue"
 import { computed, onScopeDispose, ref, shallowRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
@@ -167,6 +168,7 @@ async function upgradeChosen(): Promise<void> {
         const name = AGENT_PROVIDER_TEMPLATES.find(value => value.id === row.template)?.name ?? row.template
         const error = reason instanceof Error ? reason.message : String(reason)
         failures.push(t("providerUpdates.machineFailed", { name, machine: row.machine.name, error }))
+        if (isMachineUnreachableError(reason)) break
       }
     }
     return failures

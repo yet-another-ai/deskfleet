@@ -3,6 +3,7 @@ import { createPinia, disposePinia, setActivePinia } from "pinia"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import type { AgentConfiguration } from "@deskfleet/client/agent-configuration"
 import { client as platformClient } from "@deskfleet/client/platform"
+import { HttpError, requestDiagnostics } from "@deskfleet/client/request-diagnostics"
 import { i18n } from "../../i18n/index.ts"
 import { AgentClient } from "../../services/agent-client.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
@@ -940,4 +941,27 @@ test("useAgentSessionsStore caches and deduplicates agentUsage until provider re
   useProvidersStore().revision = "registry-2"
   await flushPromises()
   expect(agents.cachedAgentUsage("codex")).toBeNull()
+})
+
+test("skips releasing a draft probe after a machine-unreachable configuration failure", async () => {
+  const gatewayTimeout = () => new HttpError(504, "Gateway Timeout", undefined, undefined,
+    requestDiagnostics(undefined, { method: "POST", path: "/api/teams/team-1/machines/m1/rpc", body: { method: "_deskfleet/agent/configuration" }, elapsedMs: 55_300, kind: "http", phase: "response_body", status: 504 }))
+  const first = deferredConfiguration()
+  const api = vi.mocked(agents.agentConfiguration).mockReturnValueOnce(first.promise)
+  const view = render()
+  await trigger(view).trigger("click")
+  first.reject(gatewayTimeout())
+  await flushPromises()
+  expect(agents.releaseAgentConfiguration).not.toHaveBeenCalled()
+  expect(content(view).get('[role="alert"]').text()).toBe("Gateway Timeout")
+
+  // Unmounting while a second unreachable probe is still pending also skips release once it rejects.
+  const second = deferredConfiguration()
+  api.mockReturnValueOnce(second.promise)
+  await content(view).findAll("button").find(button => button.text() === "Reload from agent")!.trigger("click")
+  view.unmount()
+  wrappers.splice(wrappers.indexOf(view), 1)
+  second.reject(gatewayTimeout())
+  await flushPromises()
+  expect(agents.releaseAgentConfiguration).not.toHaveBeenCalled()
 })

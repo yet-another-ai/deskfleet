@@ -154,6 +154,16 @@ export class CentralRequestError extends Error {
   }
 }
 
+/** Transport, gateway, and offline/busy failures indicate the target machine cannot accept follow-up RPCs right now. */
+export function isMachineUnreachableError(error: unknown): boolean {
+  if (!(error instanceof CentralRequestError)) return false
+  const { kind, status, apiErrorCode } = error.diagnostics
+  if (kind === "network" || kind === "timeout") return true
+  if (kind !== "http") return false
+  return status === 502 || status === 503 || status === 504
+    || apiErrorCode === "machine_offline" || apiErrorCode === "machine_busy" || apiErrorCode === "daemon_timeout"
+}
+
 export class HttpError extends CentralRequestError {
   readonly status: number
   readonly reason?: DesktopErrorReason

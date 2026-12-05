@@ -1,5 +1,6 @@
 import type { CentralApi, CentralEvent, Machine } from "@deskfleet/client/central"
 import type { ProviderTemplateUpdates } from "@deskfleet/client/providers"
+import { HttpError, requestDiagnostics } from "@deskfleet/client/request-diagnostics"
 import { DOMWrapper, flushPromises, mount, type VueWrapper } from "@vue/test-utils"
 import { ref } from "vue"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
@@ -292,4 +293,64 @@ test("allows an available tool to be selected while another tool is updating", a
   await dialogButton("Install 1 update").trigger("click")
   await flushPromises()
   expect(team.central.rpc).toHaveBeenCalledExactlyOnceWith("team-1", "m1", "providerUpgrade", { template: "claude-code" })
+})
+
+test("stops remaining upgrades on an unreachable machine while still updating other machines", async () => {
+  const team = teamFixture({
+    m1: {
+      codex: codex("0.160.0"),
+      "claude-code": { currentVersion: "2.1.190", latestVersion: "2.1.200", status: "available" },
+      antigravity: { currentVersion: "0.30.0", latestVersion: "0.31.0", status: "available" },
+    },
+    m2: { codex: codex("0.165.1") },
+  }, [machineFixture("m1", "team-1", "MacBook"), machineFixture("m2", "team-1", "Build")])
+  team.central.rpc.mockImplementation(async (...args: unknown[]) => {
+    if (args[1] === "m1") {
+      throw new HttpError(504, "Gateway Timeout", undefined, undefined,
+        requestDiagnostics(undefined, { method: "POST", path: "/api/teams/team-1/machines/m1/rpc", body: { method: "providerUpgrade" }, elapsedMs: 55_300, kind: "http", phase: "response_body", status: 504 }))
+    }
+    return null
+  })
+  await renderTeam(team.session)
+
+  await card().get("[data-provider-update-action]").trigger("click")
+  await flushPromises()
+  await dialogButton("Install 4 updates").trigger("click")
+  await flushPromises()
+
+  // Only the first tool on m1 is attempted; m2 still proceeds independently.
+  expect(team.central.rpc).toHaveBeenCalledTimes(2)
+  expect(team.central.rpc).toHaveBeenCalledWith("team-1", "m1", "providerUpgrade", { template: "codex" })
+  expect(team.central.rpc).toHaveBeenCalledWith("team-1", "m2", "providerUpgrade", { template: "codex" })
+  expect(dialog().text()).toContain("Codex · MacBook: Gateway Timeout")
+  expect(machineRow("Build").text()).toContain("Updating…")
+})
+
+test("continues remaining upgrades on the same machine after a per-template business error", async () => {
+  const team = teamFixture({
+    m1: {
+      codex: codex("0.160.0"),
+      "claude-code": { currentVersion: "2.1.190", latestVersion: "2.1.200", status: "available" },
+    },
+  }, [machineFixture("m1", "team-1", "MacBook")])
+  team.central.rpc.mockImplementation(async (...args: unknown[]) => {
+    const params = args[3] as { template?: string } | undefined
+    if (params?.template === "codex") {
+      throw new HttpError(422, "No update is available for this CLI", undefined, "daemon_error",
+        requestDiagnostics(undefined, { method: "POST", path: "/api/teams/team-1/machines/m1/rpc", body: { method: "providerUpgrade" }, elapsedMs: 42, kind: "http", phase: "response_body", status: 422 }))
+    }
+    return null
+  })
+  await renderTeam(team.session)
+
+  await card().get("[data-provider-update-action]").trigger("click")
+  await flushPromises()
+  await dialogButton("Install 2 updates").trigger("click")
+  await flushPromises()
+
+  expect(team.central.rpc).toHaveBeenCalledTimes(2)
+  expect(team.central.rpc).toHaveBeenNthCalledWith(1, "team-1", "m1", "providerUpgrade", { template: "codex" })
+  expect(team.central.rpc).toHaveBeenNthCalledWith(2, "team-1", "m1", "providerUpgrade", { template: "claude-code" })
+  expect(dialog().text()).toContain("Codex · MacBook: No update is available for this CLI")
+  expect(machineRow("MacBook", "claude-code").text()).toContain("Updating…")
 })

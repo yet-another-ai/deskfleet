@@ -148,7 +148,8 @@ export function remoteMachineClient(host: DeskfleetDesktopApi, central: CentralA
     // Read project menu choices over the selected local registration's granted Agent channel.
     if (local && host.localChannels && method === "_deskfleet/agent/configuration"
       && "includeMatrix" in params && params.includeMatrix === false) return undefined
-    const api = method === "_deskfleet/session/read" || method === "_deskfleet/session/list" ? automatic : managementReads.has(method) ? central : user
+    const backgroundRelease = method === "_deskfleet/agent/configuration" && "release" in params && params.release === true
+    const api = method === "_deskfleet/session/read" || method === "_deskfleet/session/list" || backgroundRelease ? automatic : managementReads.has(method) ? central : user
     return api.rpc<AgentMethods[M]["result"]>(machine.teamId, machine.id, method, params)
   }
   const api: DeskfleetDesktopApi = {
