@@ -1214,6 +1214,104 @@ test("configuration reads require metadata while releasing a draft probe accepts
   expect(mock.call).toHaveBeenLastCalledWith("_deskfleet/agent/configuration", { ...params, release: true })
 })
 
+test("deduplicates concurrent stateless agentConfiguration reads without coalescing probes or refreshes", async () => {
+  const store = useAgentSessionsStore()
+  const config = { provider: { id: "codex", name: "Codex" }, models: null, reasoningEfforts: null, modes: null }
+  const first = deferred<typeof config>()
+  let configCallCount = 0
+  mock.call.mockImplementation(async (method: string) => {
+    if (method === "initialize") return { _meta: { deskfleet: { identity: actor } } }
+    if (method === "_deskfleet/agent/configuration") {
+      return ++configCallCount === 1 ? first.promise : config
+    }
+    return null
+  })
+
+  const a = store.agentConfiguration({ provider: "codex", cache: true, includeMatrix: false, configValues: { b: "2", a: "1" } })
+  const b = store.agentConfiguration({ provider: "codex", cache: true, includeMatrix: false, configValues: { a: "1", b: "2" } })
+  await flushPromises()
+  const configCalls = () => mock.call.mock.calls.filter(([method]) => method === "_deskfleet/agent/configuration")
+  expect(configCalls()).toHaveLength(1)
+
+  // Explicit refresh and stateful probeId reads are not coalesced with stateless reads.
+  const refreshed = store.agentConfiguration({ provider: "codex", cache: true, includeMatrix: false, refresh: true })
+  const probed = store.agentConfiguration({ provider: "codex", probeId: "11111111-1111-4111-8111-111111111111", cache: true })
+  first.resolve(config)
+  expect(await Promise.all([a, b, refreshed, probed])).toEqual([config, config, config, config])
+  expect(configCalls()).toHaveLength(3)
+
+  // Settled reads are removed so a subsequent stateless read issues a fresh call.
+  await expect(store.agentConfiguration({ provider: "codex", cache: true, includeMatrix: false })).resolves.toEqual(config)
+  expect(configCalls()).toHaveLength(4)
+
+  // Changing providers.revision clears in-flight stateless reads so post-edit callers do not attach to stale results.
+  const providers = useProvidersStore()
+  providers.revision = "rev-1"
+  await flushPromises()
+  const stale = deferred<typeof config>()
+  mock.call.mockImplementation(async (method: string) => {
+    if (method === "initialize") return { _meta: { deskfleet: { identity: actor } } }
+    if (method === "_deskfleet/agent/configuration") return configCalls().length === 4 ? stale.promise : config
+    return null
+  })
+  const beforeRevision = store.agentConfiguration({ provider: "codex", cache: true, includeMatrix: false })
+  await flushPromises()
+  providers.revision = "rev-2"
+  await flushPromises()
+  const afterRevision = store.agentConfiguration({ provider: "codex", cache: true, includeMatrix: false })
+  await flushPromises()
+  expect(configCalls()).toHaveLength(6)
+  stale.resolve(config)
+  expect(await Promise.all([beforeRevision, afterRevision])).toEqual([config, config])
+})
+
+test("refresh drops matching in-flight stateless agentConfiguration reads without disturbing other workspaces", async () => {
+  const store = useAgentSessionsStore()
+  const staleConfig = { provider: { id: "codex", name: "Stale" }, models: null, reasoningEfforts: null, modes: null }
+  const freshConfig = { provider: { id: "codex", name: "Fresh" }, models: null, reasoningEfforts: null, modes: null }
+  const otherWorkspaceConfig = { provider: { id: "codex", name: "Other" }, models: null, reasoningEfforts: null, modes: null }
+  const staleRead = deferred<typeof staleConfig>()
+  const refreshedRead = deferred<typeof freshConfig>()
+  const postRefreshRead = deferred<typeof freshConfig>()
+  const otherWorkspaceRead = deferred<typeof otherWorkspaceConfig>()
+
+  let callIndex = 0
+  mock.call.mockImplementation(async (method: string) => {
+    if (method === "initialize") return { _meta: { deskfleet: { identity: actor } } }
+    if (method === "_deskfleet/agent/configuration") {
+      return [staleRead.promise, otherWorkspaceRead.promise, refreshedRead.promise, postRefreshRead.promise][callIndex++] ?? freshConfig
+    }
+    return null
+  })
+  const configCalls = () => mock.call.mock.calls.filter(([method]) => method === "_deskfleet/agent/configuration")
+
+  const beforeRefresh = store.agentConfiguration({ provider: "codex", workspaceId: "ws-1", cache: true, includeMatrix: false })
+  const otherFirst = store.agentConfiguration({ provider: "codex", workspaceId: "ws-2", cache: true, includeMatrix: false })
+  await flushPromises()
+  expect(configCalls()).toHaveLength(2)
+
+  // Refresh for ws-1 (even with a probeId) drops ws-1's in-flight stateless read but keeps ws-2's.
+  const refresh = store.agentConfiguration({ provider: "codex", workspaceId: "ws-1", probeId: "11111111-1111-4111-8111-111111111111", cache: true, refresh: true })
+  const afterRefreshFirst = store.agentConfiguration({ provider: "codex", workspaceId: "ws-1", cache: true, includeMatrix: false })
+  const otherSecond = store.agentConfiguration({ provider: "codex", workspaceId: "ws-2", cache: true, includeMatrix: false })
+  await flushPromises()
+  expect(configCalls()).toHaveLength(4)
+
+  // Settling the pre-refresh read does not evict the newer post-refresh in-flight entry.
+  staleRead.resolve(staleConfig)
+  await flushPromises()
+  const afterRefreshSecond = store.agentConfiguration({ provider: "codex", workspaceId: "ws-1", cache: true, includeMatrix: false })
+  await flushPromises()
+  expect(configCalls()).toHaveLength(4)
+
+  refreshedRead.resolve(freshConfig)
+  postRefreshRead.resolve(freshConfig)
+  otherWorkspaceRead.resolve(otherWorkspaceConfig)
+  expect(await beforeRefresh).toEqual(staleConfig)
+  expect(await Promise.all([refresh, afterRefreshFirst, afterRefreshSecond])).toEqual([freshConfig, freshConfig, freshConfig])
+  expect(await Promise.all([otherFirst, otherSecond])).toEqual([otherWorkspaceConfig, otherWorkspaceConfig])
+})
+
 
 test("catalog activity updates unopened sessions and yields only to newer live snapshots", async () => {
   const previous = platformClient.agent.history

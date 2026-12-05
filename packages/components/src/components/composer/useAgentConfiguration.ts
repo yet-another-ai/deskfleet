@@ -1,5 +1,6 @@
 import { computed, onScopeDispose, ref, toRef, watch, type Ref } from "vue"
 import { agentConfigurationSelection, type AgentConfiguration } from "@deskfleet/client/agent-configuration"
+import { isMachineUnreachableError } from "@deskfleet/client/request-diagnostics"
 import { useAgentSessionsStore, type AgentSelection } from "../../stores/agent-sessions.ts"
 import { useProvidersStore } from "../../stores/providers.ts"
 import { useAgentConfigurationCacheStore } from "../../stores/agent-configuration-cache.ts"
@@ -49,8 +50,12 @@ export function useAgentConfiguration(target: () => { workspaceId?: string; sess
     current.next = undefined
     if (probe === current) probe = undefined
     // HTTP requests can arrive out of order. Release only after this probe's
-    // submitted request settles; the daemon bounds cleanup if the client leaves.
-    void (current.pending ?? Promise.resolve()).catch(() => {}).then(() => agents.releaseAgentConfiguration(current.params)).catch(() => {})
+    // submitted request settles; skip releasing when the machine is already
+    // unreachable since the daemon bounds probe cleanup on its own.
+    void (current.pending ?? Promise.resolve()).then(
+      () => agents.releaseAgentConfiguration(current.params),
+      cause => isMachineUnreachableError(cause) ? undefined : agents.releaseAgentConfiguration(current.params),
+    ).catch(() => {})
   }
   function newProbe(): ConfigurationProbe {
     const { workspaceId, providerId } = target()

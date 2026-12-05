@@ -4,6 +4,7 @@ import type { DeskfleetDesktopApi } from "./desktop-api.ts"
 import { remoteMachineClient } from "./remote.ts"
 import { HttpCentralClient } from "./http-central.ts"
 import { centralRequestFailure } from "./request-diagnostics.ts"
+import { reportingCentral } from "./reporting-central.ts"
 import { setPeerTelemetrySink } from "./peer-telemetry.ts"
 import type { LocalChannelEvent, LocalChannelsApi } from "./local-channels.ts"
 const disposers: (() => void)[] = []
@@ -481,4 +482,24 @@ test("background live catalog read waits for roster and uses automatic trigger w
   await expect(f.remote.api.catalog.list({ live: true })).rejects.toBe(fg)
   expect(bg.diagnostics.trigger).toBe("background")
   expect(fg.diagnostics.trigger).toBe("user")
+})
+
+test("draft configuration probe releases use background trigger while configuration reads stay unknown", async () => {
+  const f = fixture()
+  const reported = remoteMachineClient(
+    { platform: "web", locale: "en-US" } as DeskfleetDesktopApi,
+    reportingCentral(f.central, () => {}),
+    f.machine,
+  )
+  disposers.push(reported.dispose)
+  const failure = () => centralRequestFailure(new TypeError("fetch failed"), {
+    method: "POST", path: "/api/teams/team2/machines/central7/rpc",
+    body: { method: "_deskfleet/agent/configuration", params: { provider: "codex" } }, elapsedMs: 10,
+  })
+  const releaseError = failure(), readError = failure()
+  vi.mocked(f.central.rpc).mockRejectedValueOnce(releaseError).mockRejectedValueOnce(readError)
+  await expect(reported.api.agent.control!("_deskfleet/agent/configuration", { provider: "codex", probeId: "11111111-1111-4111-8111-111111111111", release: true })).rejects.toBe(releaseError)
+  await expect(reported.api.agent.control!("_deskfleet/agent/configuration", { provider: "codex", cache: true })).rejects.toBe(readError)
+  expect(releaseError.diagnostics.trigger).toBe("background")
+  expect(readError.diagnostics.trigger).toBe("unknown")
 })

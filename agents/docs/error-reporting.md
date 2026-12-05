@@ -144,8 +144,9 @@ This reporting path does not retry requests or change proxy/network selection.
 or `unknown` attribution; concurrent requests do not share mutable trigger state.
 Automatic account/startup/reconnect loads, GitHub status polling, pinned-session
 metadata, task-notification monitoring, terminal list refreshes, scheduled-task
-polling, automatic catalog/provider/session-list push and focus refreshes, and
-session-read acknowledgements opt into `background`. Account actions,
+polling, automatic catalog/provider/session-list push and focus refreshes,
+session-read acknowledgements, and draft configuration probe releases opt into
+`background`. Account actions,
 machine/workspace/provider/session mutations, terminal actions, and manual
 scheduled-task refreshes opt into `user`. Calls that can serve both automatic
 and interactive reads keep `unknown`; a GET or RPC name alone does not establish

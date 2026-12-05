@@ -1,5 +1,5 @@
 import { expect, test } from "vitest"
-import { CentralRequestError, centralRequestFailure, deserializeCentralRequestError, serializeCentralRequestError } from "./request-diagnostics.ts"
+import { CentralRequestError, HttpError, centralRequestFailure, deserializeCentralRequestError, isMachineUnreachableError, requestDiagnostics, serializeCentralRequestError } from "./request-diagnostics.ts"
 
 test("summarizes nested network and aggregate causes without their addresses or messages", () => {
   const denied = Object.assign(new Error("connect ECONNREFUSED 192.0.2.10:443"), { code: "ECONNREFUSED", syscall: "connect", address: "192.0.2.10" })
@@ -136,4 +136,27 @@ test.each([
   ].join("\n"))
   expect(serialized.stack).not.toContain("alice")
   expect(error.stack).toContain(location)
+})
+
+test("isMachineUnreachableError distinguishes transport/gateway failures from business errors", () => {
+  const rpcPath = "/api/teams/team-1/machines/m1/rpc"
+  const network = centralRequestFailure(new TypeError("fetch failed"), { method: "POST", path: rpcPath, elapsedMs: 100 })
+  const timeout = centralRequestFailure(Object.assign(new Error("timed out"), { name: "TimeoutError" }), { method: "POST", path: rpcPath, elapsedMs: 15_000 })
+  const http = (status: number, code?: string) => new HttpError(status, `HTTP ${status}`, undefined, code,
+    requestDiagnostics(undefined, { method: "POST", path: rpcPath, elapsedMs: 55_000, kind: "http", phase: "response_body", status }))
+  const ipc504 = deserializeCentralRequestError(serializeCentralRequestError(http(504))!)
+
+  expect(isMachineUnreachableError(network)).toBe(true)
+  expect(isMachineUnreachableError(timeout)).toBe(true)
+  expect(isMachineUnreachableError(http(502))).toBe(true)
+  expect(isMachineUnreachableError(http(503, "machine_offline"))).toBe(true)
+  expect(isMachineUnreachableError(http(503, "machine_busy"))).toBe(true)
+  expect(isMachineUnreachableError(http(504))).toBe(true)
+  expect(isMachineUnreachableError(http(504, "daemon_timeout"))).toBe(true)
+  expect(isMachineUnreachableError(ipc504)).toBe(true)
+
+  expect(isMachineUnreachableError(http(422, "daemon_error"))).toBe(false)
+  expect(isMachineUnreachableError(http(400, "invalid_request"))).toBe(false)
+  expect(isMachineUnreachableError(http(500, "internal"))).toBe(false)
+  expect(isMachineUnreachableError(new Error("No update is available"))).toBe(false)
 })
