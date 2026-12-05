@@ -6,12 +6,13 @@ import UiButton from "./UiButton.vue"
 import UiScrollArea from "./UiScrollArea.vue"
 import { uiMenuKey } from "./ui-menu.ts"
 
-withDefaults(defineProps<{
+const props = withDefaults(defineProps<{
   label: string; menuLabel?: string; title?: string; disabled?: boolean
   triggerVariant?: "button" | "icon" | "row"; triggerClass?: string; triggerAttrs?: Record<string, unknown>
   side?: "top" | "bottom" | "left" | "right"; align?: "start" | "center" | "end"; sideOffset?: number
   menuClass?: string; contentAttrs?: Record<string, unknown>; scrollable?: boolean
   portalDisabled?: boolean; preventOutsideDismiss?: boolean
+  closeAutoFocus?: (event: Event) => void
 }>(), { triggerVariant: "button", side: "bottom", align: "start", sideOffset: 4, menuClass: "min-w-48" })
 
 const open = defineModel<boolean>("open", { default: false })
@@ -29,6 +30,11 @@ function openDialog(show?: () => void): void {
   open.value = false
   focusTrigger()
   show?.()
+}
+
+function onCloseAutoFocus(event: Event): void {
+  if (openingDialog.value || props.preventOutsideDismiss) { event.preventDefault(); return }
+  props.closeAutoFocus?.(event)
 }
 
 provide(uiMenuKey, { openDialog, close })
@@ -51,7 +57,7 @@ defineExpose({ open, close, openDialog, focusTrigger, contentElement })
     <DropdownMenuPortal v-if="!portalDisabled">
       <DropdownMenuContent ref="content" :as="SpringSurface" :aria-label="menuLabel ?? label" :side="side" :align="align" :side-offset="sideOffset" :collision-padding="8"
         class="ui-menu z-50 flex flex-col" :class="[scrollable && 'max-h-[var(--reka-popper-available-height)] overflow-hidden p-0', menuClass]" v-bind="contentAttrs" loop
-        @close-auto-focus="(openingDialog || preventOutsideDismiss) && $event.preventDefault()"
+        @close-auto-focus="onCloseAutoFocus"
         @interact-outside="(openingDialog || preventOutsideDismiss) && $event.preventDefault()"
       >
         <UiScrollArea v-if="scrollable" :focusable="false" fade-size="sm" class="min-h-0 flex-auto" content-class="p-1">

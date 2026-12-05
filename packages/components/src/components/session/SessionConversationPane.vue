@@ -211,6 +211,7 @@ defineExpose({
   scrollToBottom,
   cancelSpring,
   followLatest,
+  openSearch: search.openSearch,
 })
 </script>
 

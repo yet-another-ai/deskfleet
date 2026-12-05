@@ -64,7 +64,7 @@ async function exercise(context: BackendClientsContext, offline = false): Promis
     await until(() => {
       const menu = document.querySelector('[role="menu"]')
       action = menu ? findButton(label, menu) : undefined
-      return !!action
+      return !!action && !action.disabled && action.getAttribute("aria-disabled") !== "true"
     }, `${label} menu item`)
     return action!
   }
