@@ -1,5 +1,17 @@
-// AGP 9 bundles the Kotlin Gradle Plugin. Do not declare a standalone
-// kotlin-gradle-plugin classpath here — it duplicates the built-in plugin.
+// AGP 9's built-in Kotlin stays on 2.2.x. Force KGP resolution so Firebase
+// Analytics 24's Kotlin 2.4 metadata can compile. Keep this classpath version
+// identical to `kotlin` in gradle/libs.versions.toml (catalogs are not visible
+// inside buildscript). Do not bump this past 2.4.x for Cap 9 — 2.5.0 is out of scope.
+buildscript {
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath("org.jetbrains.kotlin:kotlin-gradle-plugin:2.4.21")
+    }
+}
+
 plugins {
     alias(libs.plugins.android.application) apply false
     alias(libs.plugins.android.library) apply false
