@@ -103,7 +103,6 @@ android {
 
 dependencies {
     implementation(project(":capacitor-android"))
-    implementation(project(":capacitor-cordova-android-plugins"))
     implementation(libs.androidx.activity.ktx)
     implementation(libs.androidx.appcompat)
     implementation(libs.androidx.coordinatorlayout)

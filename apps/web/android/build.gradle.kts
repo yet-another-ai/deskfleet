@@ -1,7 +1,7 @@
 // AGP 9's built-in Kotlin stays on 2.2.x. Force KGP resolution so Firebase
 // Analytics 24's Kotlin 2.4 metadata can compile. Keep this classpath version
 // identical to `kotlin` in gradle/libs.versions.toml (catalogs are not visible
-// inside buildscript).
+// inside buildscript). Do not bump this past 2.4.x for Cap 9 — 2.5.0 is out of scope.
 buildscript {
     repositories {
         google()
@@ -21,5 +21,3 @@ plugins {
 extra["minSdkVersion"] = libs.versions.minSdk.get().toInt()
 extra["compileSdkVersion"] = libs.versions.compileSdk.get().toInt()
 extra["targetSdkVersion"] = libs.versions.targetSdk.get().toInt()
-
-

@@ -30,6 +30,11 @@ async function mountDesktop(machineId = "local-daemon", openSettings?: (section:
 function button(wrapper: VueWrapper, label: string) {
   return wrapper.findAll("button").find((entry) => entry.text() === label)!
 }
+/** reka-ui 2.12 loads PopoverContent through defineAsyncComponent — flush before querying it. */
+async function openStreamSettings(wrapper: VueWrapper): Promise<void> {
+  await wrapper.get('[aria-label="Stream settings"]').trigger("click")
+  await flushPromises()
+}
 async function connectDesktop() {
   const wrapper = await mountDesktop()
   await button(wrapper, "Connect").trigger("click")
@@ -109,7 +114,7 @@ test.each([[65537, 65539], [3, 4]])("display labels use list numbers while selec
     audio: false,
   })
   const wrapper = await mountDesktop()
-  await wrapper.get('[aria-label="Stream settings"]').trigger("click")
+  await openStreamSettings(wrapper)
   expect(wrapper.get('[role="combobox"][aria-label="Display"]').text()).toContain("Display 1 · 1920 × 1080")
   await selectOption(wrapper, '[role="combobox"][aria-label="Display"]', "Display 2 · 1920 × 1080")
   await button(wrapper, "Connect").trigger("click")
@@ -125,7 +130,7 @@ test("display options show the host's number and monitor name", async () => {
     width: 3840, height: 2160, refreshRateHz: 60, codecs: ["h264"],
   }], audio: false })
   const wrapper = await mountDesktop()
-  await wrapper.get('[aria-label="Stream settings"]').trigger("click")
+  await openStreamSettings(wrapper)
   expect(wrapper.get('[role="combobox"][aria-label="Display"]').text()).toContain("Display 2 · Dell U2723QE (DP-1) · 3840 × 2160")
 })
 
@@ -137,7 +142,7 @@ test.each(["darwin", "win32", "linux", "web"] as const)("Connect opens the selec
   expect(wrapper.find("[data-native-desktop]").exists()).toBe(false)
   expect(wrapper.find('[aria-label="Stream settings"]').exists()).toBe(platform === "web")
   expect(wrapper.find("[data-move-controls]").exists()).toBe(platform === "web")
-  if (platform === "web") await wrapper.get('[aria-label="Stream settings"]').trigger("click")
+  if (platform === "web") await openStreamSettings(wrapper)
   expect(wrapper.find("[data-desktop-codec]").exists()).toBe(false)
   expect(wrapper.find("[data-desktop-audio]").exists()).toBe(false)
   expect(wrapper.find("[data-desktop-reverse-scroll]").exists()).toBe(false)
@@ -167,7 +172,7 @@ test("native mobile retains display and control selection before launching its s
   const openNative = vi.fn(async () => {})
   platformClient.desktop.openNative = openNative
   const wrapper = await mountDesktop()
-  await wrapper.get('[aria-label="Stream settings"]').trigger("click")
+  await openStreamSettings(wrapper)
   await selectOption(wrapper, '[role="combobox"][aria-label="Display"]', "Display 2 · 2560 × 1440")
   await wrapper.get("[data-desktop-control]").trigger("click")
   await button(wrapper, "Connect").trigger("click")
@@ -253,7 +258,7 @@ test("opening an overview preview opens its selected display in the native viewe
 test("discovers displays without capturing, then connects with the automatic codec", async () => {
   const wrapper = await mountDesktop()
   expect(wrapper.get('[role="status"]').text()).toBe("Choose a display and connect to start sharing.")
-  await wrapper.get('[aria-label="Stream settings"]').trigger("click")
+  await openStreamSettings(wrapper)
   await flushPromises()
   expect(wrapper.findAll('[role="combobox"]')).toHaveLength(1)
   const display = wrapper.get('[role="combobox"][aria-label="Display"]')
@@ -291,7 +296,7 @@ test("selects HEVC ahead of H264 when the display has no AV1 encoder", async () 
     audio: false,
   })
   const wrapper = await mountDesktop()
-  await wrapper.get('[aria-label="Stream settings"]').trigger("click")
+  await openStreamSettings(wrapper)
   await flushPromises()
   expect(wrapper.get("[data-desktop-codec]").text()).toBe("Video codec: HEVC")
   await button(wrapper, "Connect").trigger("click")
@@ -304,7 +309,7 @@ test("audio follows capability support without losing the enabled default after 
   const supported = await mock.api.capabilities()
   mock.api.capabilities.mockResolvedValueOnce({ ...supported, audio: false })
   const wrapper = await mountDesktop()
-  await wrapper.get('[aria-label="Stream settings"]').trigger("click")
+  await openStreamSettings(wrapper)
   expect(wrapper.find("[data-desktop-audio]").exists()).toBe(false)
   await button(wrapper, "Connect").trigger("click")
   await flushPromises()
@@ -329,7 +334,7 @@ test("audio switches on the existing peer without interrupting video, fullscreen
   const { exit } = mockFullscreen(stage)
   const media = (wrapper.get("video").element as HTMLVideoElement).srcObject
   await wrapper.get('[aria-label="Full screen"]').trigger("click")
-  await wrapper.get('[aria-label="Stream settings"]').trigger("click")
+  await openStreamSettings(wrapper)
   await wrapper.get("[data-desktop-audio]").trigger("click")
   await flushPromises()
   const muted = JSON.parse(peer.input.send.mock.calls.at(-1)![0])
@@ -355,7 +360,7 @@ test("control switches on the existing peer, releasing held keys and waiting for
   const { wrapper, peer } = await connectDesktop()
   peer.input.ready()
   await flushPromises()
-  await wrapper.get('[aria-label="Stream settings"]').trigger("click")
+  await openStreamSettings(wrapper)
   await wrapper.get("video").trigger("keydown", { code: "ControlLeft" })
   await wrapper.get("[data-desktop-control]").trigger("click")
   await flushPromises()
@@ -381,7 +386,7 @@ test("a rejected live setting remains retryable while the video keeps playing", 
   const { wrapper, peer } = await connectDesktop()
   peer.input.ready()
   await flushPromises()
-  await wrapper.get('[aria-label="Stream settings"]').trigger("click")
+  await openStreamSettings(wrapper)
   await wrapper.get("[data-desktop-control]").trigger("click")
   await flushPromises()
   const request = JSON.parse(peer.input.send.mock.calls.at(-1)![0])
@@ -406,7 +411,7 @@ test("changing displays while connected automatically negotiates the new display
   capabilities.displays[1]!.codecs = ["h264"]
   mock.api.capabilities.mockResolvedValue(capabilities)
   const { wrapper, peer } = await connectDesktop()
-  await wrapper.get('[aria-label="Stream settings"]').trigger("click")
+  await openStreamSettings(wrapper)
   await selectOption(wrapper, '[role="combobox"][aria-label="Display"]', "Display 2 · 2560 × 1440")
   await flushPromises()
   expect(peer.close).toHaveBeenCalledOnce()
@@ -425,7 +430,7 @@ test("an incompatible display keeps the current stream and a valid selection can
   peer.input.ready()
   await flushPromises()
   const media = (wrapper.get("video").element as HTMLVideoElement).srcObject
-  await wrapper.get('[aria-label="Stream settings"]').trigger("click")
+  await openStreamSettings(wrapper)
   await wrapper.get("[data-desktop-audio]").trigger("click")
   await flushPromises()
   const pending = JSON.parse(peer.input.send.mock.calls.at(-1)![0])
@@ -633,7 +638,7 @@ test("switching displays selects a codec supported by that display's GPU", async
     audio: false,
   })
   const wrapper = await mountDesktop()
-  await wrapper.get('[aria-label="Stream settings"]').trigger("click")
+  await openStreamSettings(wrapper)
   await flushPromises()
   expect(wrapper.get("[data-desktop-codec]").text()).toBe("Video codec: AV1")
   await selectOption(wrapper, '[role="combobox"][aria-label="Display"]', "Display 2 · 2560 × 1440")
@@ -744,7 +749,7 @@ test("an Accessibility failure explains the host fix and offers view-only fallba
   const error = Object.assign(new Error("desktop control needs Accessibility permission on the remote Mac"), { reason: "accessibility" as const })
   mock.api.start.mockRejectedValueOnce(error)
   const wrapper = await mountDesktop()
-  await wrapper.get('[aria-label="Stream settings"]').trigger("click")
+  await openStreamSettings(wrapper)
   await flushPromises()
   await button(wrapper, "Connect").trigger("click")
   await flushPromises()
@@ -855,14 +860,14 @@ test("the floating toolbar moves by keyboard and drag, stays inside the stage, a
   await handle.trigger("pointermove", { pointerId: 1, clientX: 300, clientY: 300 })
   expect(toolbar.style.left).toBe("12px")
 
-  await wrapper.get('[aria-label="Stream settings"]').trigger("click")
+  await openStreamSettings(wrapper)
   await flushPromises()
   expect(wrapper.get('[role="dialog"]').attributes("data-align")).toBe("start")
 })
 
 test("control is enabled by default and can pause with held keys released while video stays connected", async () => {
   const wrapper = await mountDesktop()
-  await wrapper.get('[aria-label="Stream settings"]').trigger("click")
+  await openStreamSettings(wrapper)
   await flushPromises()
   const checkbox = wrapper.get("[data-desktop-control]")
   expect(checkbox.attributes("aria-checked")).toBe("true")
@@ -890,7 +895,7 @@ test("Windows secure attention uses the authorized input channel only when contr
   mock.api.target.mockResolvedValue({ id: "local-daemon", name: "windows-host", online: true, desktop: true, platform: "win32" })
   const wrapper = await mountDesktop()
   expect(wrapper.find("[data-desktop-secure-attention]").exists()).toBe(false)
-  await wrapper.get('[aria-label="Stream settings"]').trigger("click")
+  await openStreamSettings(wrapper)
   await flushPromises()
   await button(wrapper, "Connect").trigger("click")
   await flushPromises()
@@ -927,7 +932,7 @@ test("a Windows view-only connection never exposes secure attention", async () =
   mock.api.capabilities.mockResolvedValue({ ...await mock.api.capabilities(), secureAttention: true })
   mock.api.target.mockResolvedValue({ id: "local-daemon", name: "windows-host", online: true, desktop: true, platform: "win32" })
   const wrapper = await mountDesktop()
-  await wrapper.get('[aria-label="Stream settings"]').trigger("click")
+  await openStreamSettings(wrapper)
   await wrapper.get("[data-desktop-control]").trigger("click")
   await button(wrapper, "Connect").trigger("click")
   await flushPromises()
@@ -942,7 +947,7 @@ test.each(["linux", "darwin", undefined])("secure attention is unavailable for t
   mock.api.capabilities.mockResolvedValue({ ...await mock.api.capabilities(), secureAttention: true })
   mock.api.target.mockResolvedValue({ id: "local-daemon", name: "other-host", online: true, desktop: true, platform })
   const wrapper = await mountDesktop()
-  await wrapper.get('[aria-label="Stream settings"]').trigger("click")
+  await openStreamSettings(wrapper)
   await flushPromises()
   await button(wrapper, "Connect").trigger("click")
   await flushPromises()
@@ -958,7 +963,7 @@ test.each([false, undefined])("Windows hides secure attention when the service c
   mock.api.target.mockResolvedValue({ id: "local-daemon", name: "windows-host", online: true, desktop: true, platform: "win32" })
   mock.api.capabilities.mockResolvedValue({ ...await mock.api.capabilities(), secureAttention })
   const wrapper = await mountDesktop()
-  await wrapper.get('[aria-label="Stream settings"]').trigger("click")
+  await openStreamSettings(wrapper)
   await flushPromises()
   await button(wrapper, "Connect").trigger("click")
   await flushPromises()
@@ -986,7 +991,7 @@ test("reverse mouse scrolling flips wheel deltas without reconnecting", async ()
   wheel(12, -24)
   expect(JSON.parse(peer.input.send.mock.calls.at(-1)![0])).toEqual({ type: "wheel", deltaX: 12, deltaY: -24 })
 
-  await wrapper.get('[aria-label="Stream settings"]').trigger("click")
+  await openStreamSettings(wrapper)
   const checkbox = wrapper.get("[data-desktop-reverse-scroll]")
   expect(checkbox.attributes("aria-checked")).toBe("false")
   await checkbox.trigger("click")
@@ -1018,7 +1023,7 @@ test("clipboard sharing syncs in both directions when control is active and can 
   await flushPromises()
   expect(writeText).toHaveBeenCalledExactlyOnceWith("from remote host")
 
-  await wrapper.get('[aria-label="Stream settings"]').trigger("click")
+  await openStreamSettings(wrapper)
   const checkbox = wrapper.get("[data-desktop-clipboard]")
   expect(checkbox.attributes("aria-checked")).toBe("true")
   await checkbox.trigger("click")
