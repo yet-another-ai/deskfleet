@@ -10,10 +10,10 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@ai-sdk/openai-compatible": "3.0.96",
-    "@workflow/world-postgres": "5.5.0",
-    "ai": "7.0.183",
-    "eve": "1.5.0"
+    "@ai-sdk/openai-compatible": "3.0.98",
+    "@workflow/world-postgres": "5.5.2",
+    "ai": "7.0.187",
+    "eve": "1.6.1"
   },
   "devDependencies": {
     "@types/node": "24.19.4",
