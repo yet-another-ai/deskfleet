@@ -59,7 +59,7 @@ body,
   padding-left: var(--safe-area-inset-left, env(safe-area-inset-left, 0px));
 }
 
-html:is([data-keyboard-open="true"], [data-visual-keyboard-open="true"]) #root {
+html[data-keyboard-open="true"] #root {
   --safe-area-bottom: 0px;
 }
 
@@ -86,6 +86,11 @@ body {
   -webkit-font-smoothing: antialiased;
   /* Application chrome is not selectable text; inputs and content opt back in. */
   user-select: none;
+}
+
+/* Match #root's status-bar safe-area inset to mobile Settings' grouped surface. */
+:where(html, body, #root):has([data-mobile-settings]) {
+  background: var(--ui-color-sidebar);
 }
 
 /* Keep iOS/iPadOS native link callouts from competing with custom context menu triggers. */
@@ -786,13 +791,6 @@ span[style*="--shiki-light"] {
 }
 
 /* Mobile navigation owns gestures; the browser may scroll but must not zoom the page. */
-@media (pointer: coarse) {
-  .mobile-bottom-bar :where(button, a) {
-    min-block-size: 2.75rem;
-    min-inline-size: 2.75rem;
-  }
-}
-
 @media (width < 1024px) {
   :where(html, body, body *) { touch-action: pan-x pan-y; }
   [data-mobile-viewport] { overscroll-behavior-x: none; }

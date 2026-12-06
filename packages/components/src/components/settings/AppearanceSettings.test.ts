@@ -228,23 +228,6 @@ test("reading spotlight switch defaults off and persists when enabled", async ()
   expect(useAppearanceStore(pinia).settings.readingSpotlight).toBe(false)
 })
 
-test("bottom navigation bar switch defaults off and persists when toggled", async () => {
-  const wrapper = await render()
-  const toggle = wrapper.get('[role="switch"][aria-labelledby="appearance-mobile-bottom-bar-label"]')
-  expect(wrapper.get("#appearance-mobile-bottom-bar-label").text()).toBe("Bottom navigation bar")
-  expect(toggle.attributes("aria-checked")).toBe("false")
-  expect(useAppearanceStore(pinia).settings.mobileBottomBar).toBe(false)
-  await toggle.trigger("click")
-  await flushPromises()
-  expect(set).toHaveBeenLastCalledWith({ ...DEFAULT_APPEARANCE_SETTINGS, mobileBottomBar: true })
-  expect(useAppearanceStore(pinia).settings.mobileBottomBar).toBe(true)
-  expect(toggle.attributes("aria-checked")).toBe("true")
-  await toggle.trigger("click")
-  await flushPromises()
-  expect(set).toHaveBeenLastCalledWith(DEFAULT_APPEARANCE_SETTINGS)
-  expect(useAppearanceStore(pinia).settings.mobileBottomBar).toBe(false)
-})
-
 test("adjusts theme hue slider with live shade preview, toggles RGB cycling, and resets to default", async () => {
   const wrapper = await render()
   const appearance = useAppearanceStore(pinia)

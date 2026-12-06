@@ -1,5 +1,8 @@
+import type { InjectionKey } from "vue"
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
-import type { PortForwardHost } from "@deskfleet/client/ports"
+import type { PortForwardHost, PortForwardTarget, PortsApi } from "@deskfleet/client/ports"
+
+export const sessionLoopbackLinkKey: InjectionKey<(rawUrl: string) => boolean> = Symbol("Session loopback link")
 
 export interface WebPreviewTarget {
   host: PortForwardHost
@@ -109,4 +112,61 @@ export function formatWebPreviewTabTitle(
 ): string {
   const resolved = typeof target === "string" ? parseWebPreviewInput(target) : target
   return resolved ? formatLoopbackHostPort(resolved.host, resolved.port) : fallback
+}
+
+/** Parses an explicit `http://` loopback URL (`localhost`, `127.0.0.1`, `[::1]`). */
+export function parseLoopbackHttpUrl(raw: string): WebPreviewTarget | null {
+  return typeof raw === "string" && /^http:\/\//iu.test(raw.trim()) ? parseWebPreviewInput(raw) : null
+}
+
+/** Picks an existing entry matching `host:port` first, falling back to the first blank entry. */
+export function findReusableWebPreview<T>(
+  items: Iterable<T>,
+  getUrl: (item: T) => unknown,
+  target: WebPreviewTarget,
+): T | undefined {
+  let blank: T | undefined
+  for (const item of items) {
+    const url = getUrl(item)
+    const existing = typeof url === "string" ? parseWebPreviewInput(url) : null
+    if (existing) {
+      if (existing.host === target.host && existing.port === target.port) return item
+    } else if (!blank) blank = item
+  }
+  return blank
+}
+
+const externalForwardIds = new WeakMap<PortsApi, Map<string, string>>()
+
+async function openExternalUrl(client: Pick<DeskfleetDesktopApi, "openExternal">, url: string): Promise<string> {
+  if (client.openExternal) await client.openExternal(url)
+  else window.open(url, "_blank", "noopener,noreferrer")
+  return url
+}
+
+/** Opens a loopback target in the system browser, reusing or starting an app-owned forward on remote machines. */
+export async function openLoopbackTargetExternally(options: {
+  client: Pick<DeskfleetDesktopApi, "openExternal" | "ports">
+  target: WebPreviewTarget
+  local: boolean
+  portTarget?: PortForwardTarget
+  unavailableMessage?: string
+}): Promise<string> {
+  if (options.local) return openExternalUrl(options.client, formatWebPreviewUrl(options.target, true))
+  const { ports } = options.client
+  const { portTarget, target } = options
+  if (!ports || !portTarget) throw new Error(options.unavailableMessage ?? "Port forwarding is unavailable")
+  let cache = externalForwardIds.get(ports)
+  if (!cache) externalForwardIds.set(ports, cache = new Map())
+  const key = JSON.stringify([portTarget.teamId, portTarget.machineId, target.host, target.port])
+  const cachedId = cache.get(key)
+  const active = cachedId ? (await ports.list().catch(() => [])).find(entry => entry.id === cachedId) : undefined
+  if (cachedId && !active) cache.delete(key)
+  let localPort = active?.localPort
+  if (localPort === undefined) {
+    const started = await ports.start({ target: portTarget, targetHost: target.host, targetPort: target.port })
+    cache.set(key, started.id)
+    localPort = started.localPort
+  }
+  return openExternalUrl(options.client, formatWebPreviewUrl({ host: "127.0.0.1", port: localPort, path: target.path }, true))
 }

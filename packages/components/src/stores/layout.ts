@@ -1,6 +1,6 @@
-import { useBreakpoints, useLocalStorage, useMutationObserver } from "@vueuse/core"
+import { useBreakpoints, useLocalStorage } from "@vueuse/core"
 import { defineStore } from "pinia"
-import { computed, markRaw, nextTick, onScopeDispose, ref, shallowRef, watch } from "vue"
+import { computed, markRaw, onScopeDispose, ref, shallowRef, watch } from "vue"
 import type { AgentSessionContext } from "@deskfleet/protocol/agent"
 import type { FileResourceRequest } from "@deskfleet/client/files"
 import { parseSessionWindowHash } from "@deskfleet/client/session-window"
@@ -17,12 +17,19 @@ export interface ResourceWindowItem {
   title?: string
   source?: PreviewSource
 }
+export interface WebPreviewWindowItem {
+  url: string
+  sessionId?: string
+}
 export type SessionWindowRequest =
   | { id: number; kind: "preview"; item: PreviewDescriptor }
   | { id: number; kind: "resource"; item: ResourceWindowItem }
+  | { id: number; kind: "webPreview"; item: WebPreviewWindowItem }
+export type ContentSessionWindowRequest = Extract<SessionWindowRequest, { kind: "preview" | "resource" }>
 type NewSessionWindowRequest =
   | { kind: "preview"; item: PreviewDescriptor }
   | { kind: "resource"; item: ResourceWindowItem }
+  | { kind: "webPreview"; item: WebPreviewWindowItem }
 
 let nextWindowRequestId = 1
 
@@ -37,17 +44,6 @@ export const useLayoutStore = defineStore("layout", () => {
   const desktopSidebarOpen = useLocalStorage("deskfleet.sidebar-open", true)
   const sidebarWidth = useLocalStorage("deskfleet.sidebar-width", 260)
   const compact = useBreakpoints({ desktop: 1024 }).smaller("desktop")
-  const readKeyboardOpen = () => typeof document !== "undefined" && (
-    document.documentElement.dataset.keyboardOpen === "true"
-    || document.documentElement.dataset.visualKeyboardOpen === "true"
-  )
-  const keyboardOpen = ref(readKeyboardOpen())
-  useMutationObserver(
-    () => typeof document !== "undefined" ? document.documentElement : null,
-    () => { keyboardOpen.value = readKeyboardOpen() },
-    { attributes: true, attributeFilter: ["data-keyboard-open", "data-visual-keyboard-open"] },
-  )
-  void nextTick(() => { keyboardOpen.value = readKeyboardOpen() })
   const compactPanel = ref<"sidebar" | "details" | null>(null)
   const detailsOpenRequest = ref(0)
   const sessionWindowRequest = shallowRef<SessionWindowRequest>()
@@ -88,8 +84,10 @@ export const useLayoutStore = defineStore("layout", () => {
   function requestSessionWindow(request: NewSessionWindowRequest): boolean {
     if (!sessionWindowsAvailable.value) return false
     const routeSessionId = router.currentRoute.value.params.sessionId
-    const sourceSessionId = request.item.source?.sessionId
-      ?? (request.kind === "resource" ? request.item.request.sessionId : undefined)
+    const sourceSessionId = request.kind === "webPreview"
+      ? request.item.sessionId
+      : request.item.source?.sessionId
+        ?? (request.kind === "resource" ? request.item.request.sessionId : undefined)
     if (sourceSessionId && sourceSessionId !== routeSessionId) return false
     sessionWindowRequest.value = { id: nextWindowRequestId++, ...request } as SessionWindowRequest
     return true
@@ -97,7 +95,6 @@ export const useLayoutStore = defineStore("layout", () => {
 
   return {
     compact,
-    keyboardOpen,
     closeCompactPanel,
     standaloneSession,
     sidebarOpen,

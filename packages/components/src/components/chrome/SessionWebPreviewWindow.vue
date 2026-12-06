@@ -9,6 +9,7 @@ const props = defineProps<{
   sessionId: string
   panelApi: DockviewPanelApi
   initialUrl?: string | null
+  navigationId?: number
 }>()
 const emit = defineEmits<{ change: [url: string] }>()
 
@@ -24,6 +25,7 @@ if (!activated.value) {
     v-if="activated"
     :session-id="sessionId"
     :initial-url="initialUrl"
+    :navigation-id="navigationId"
     class="h-full"
     @change="emit('change', $event)"
   />

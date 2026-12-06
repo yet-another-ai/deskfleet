@@ -278,3 +278,48 @@ test("opens multiple web previews, persists URLs lazily across reload, and close
   await flushPromises()
   expect(second.api.panels.filter(panel => panel.id.startsWith("web-preview:"))).toHaveLength(1)
 })
+
+test("webPreview window requests reuse matching host:port or blank tabs and open new tabs for distinct origins", async () => {
+  const { wrapper, api, pinia } = await setup("linux")
+  const layout = useLayoutStore(pinia)
+  const webPanels = () => api.panels.filter(panel => panel.id.startsWith("web-preview:"))
+
+  // Create a blank web preview tab from the + menu.
+  const group = wrapper.get('[data-window-tab-id="changes"]').element.closest(".dv-groupview")!
+  ;(group.querySelector('[aria-label="Add window"]') as HTMLButtonElement).click()
+  await flushPromises()
+  await new DOMWrapper(document.body).get('[data-window-type="web-preview"]').trigger("click")
+  await flushPromises()
+  expect(webPanels()).toHaveLength(1)
+  const firstId = webPanels()[0]!.id
+
+  // First request reuses the blank tab.
+  expect(layout.requestSessionWindow({ kind: "webPreview", item: { url: "http://localhost:5173/start", sessionId } })).toBe(true)
+  await flushPromises()
+  expect(webPanels()).toHaveLength(1)
+  expect(webPanels()[0]!.id).toBe(firstId)
+  expect(webPanels()[0]!.api.title).toBe("localhost:5173")
+  expect(wrapper.get("[data-session-web-preview]").attributes("data-url")).toBe("http://localhost:5173/start")
+
+  // Different port opens a second tab.
+  expect(layout.requestSessionWindow({ kind: "webPreview", item: { url: "http://localhost:3000/admin", sessionId } })).toBe(true)
+  await flushPromises()
+  expect(webPanels()).toHaveLength(2)
+
+  // Add another blank tab, then request a new path on localhost:5173: matching host:port wins over blank.
+  ;(group.querySelector('[aria-label="Add window"]') as HTMLButtonElement).click()
+  await flushPromises()
+  await new DOMWrapper(document.body).get('[data-window-type="web-preview"]').trigger("click")
+  await flushPromises()
+  expect(webPanels()).toHaveLength(3)
+
+  expect(layout.requestSessionWindow({ kind: "webPreview", item: { url: "http://localhost:5173/docs", sessionId } })).toBe(true)
+  await flushPromises()
+  expect(webPanels()).toHaveLength(3)
+  expect(api.getPanel(firstId)!.params?.url).toBe("http://localhost:5173/docs")
+  expect(api.activePanel?.id).toBe(firstId)
+
+  const persisted = window.localStorage.getItem(`deskfleet.window-layout-v4:${sessionId}`)!
+  expect(persisted).toContain("http://localhost:5173/docs")
+  expect(persisted).not.toContain("navigationId")
+})
