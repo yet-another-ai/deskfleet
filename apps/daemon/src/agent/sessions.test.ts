@@ -2043,7 +2043,7 @@ test("a person opening a Session is remembered, and live attendance ends when th
   assert.deepEqual(f.service.presence(), [])
 })
 
-test("deferStartup creates a provisioning Session immediately, adopts staged draft attachments on submit, and respects stop during provisioning", async t => {
+test("deferStartup creates a provisioning Session immediately and adopts staged draft attachments on submit", async t => {
   const f = await setup(t)
   f.provider.finishImmediately = true
   const draftId = randomUUID()
@@ -2082,28 +2082,36 @@ test("deferStartup creates a provisioning Session immediately, adopts staged dra
   assert.deepEqual(await readFile(adoptedPath), stagedBytes)
   await assert.rejects(readdir(draftDir), { code: "ENOENT" })
   assert.deepEqual(f.provider.promptConfigurations.at(-1), { model: "second", effort: "low" })
+})
 
-  // Stopping a deferred Session before provisioning finishes prevents starting the provider run.
+test("stopping a deferred Session during provisioning keeps queued input pending without starting the provider", async t => {
+  const f = await setup(t)
   const runsBeforeStopCase = f.provider.cwds.length
-  const stoppedCreate = await f.service.handle("_deskfleet/session/create", {
-    workspaceId: f.create.workspaceId,
-    operationId: randomUUID(),
-    provider: f.create.provider,
-    context: "worktree",
-    deferStartup: true,
-  }, f.actor) as AgentSnapshot
-  assert.equal(stoppedCreate.session.lifecycle, "provisioning")
-  await f.service.handle("_deskfleet/input/submit", {
-    sessionId: stoppedCreate.session.id,
-    operationId: randomUUID(),
-    delivery: "backlog",
-    content: [{ type: "text", text: "Do not auto-start after stop" }],
-  }, f.actor)
-  await f.service.handle("_deskfleet/session/stop", {
-    sessionId: stoppedCreate.session.id,
-    operationId: randomUUID(),
-  }, f.actor)
-  const readyWithoutRun = await until(() => f.service.journal.read(stoppedCreate.session.id), current => current.session.lifecycle === "ready")
+  let releaseProvisioning!: () => void
+  const pending = new Promise<void>(resolve => { releaseProvisioning = resolve })
+  const provision = f.catalog.provisionSession.bind(f.catalog)
+  t.mock.method(f.catalog, "provisionSession", async (...args: Parameters<typeof provision>) => {
+    await pending
+    return provision(...args)
+  })
+  let sessionId: string
+  try {
+    const created = await f.service.handle("_deskfleet/session/create", {
+      ...f.create, operationId: randomUUID(), deferStartup: true,
+    }, f.actor) as AgentSnapshot
+    sessionId = created.session.id
+    await f.service.handle("_deskfleet/input/submit", {
+      sessionId, operationId: randomUUID(), delivery: "backlog",
+      content: [{ type: "text", text: "Do not auto-start after stop" }],
+    }, f.actor)
+    const stopped = await f.service.handle("_deskfleet/session/stop", { sessionId, operationId: randomUUID() }, f.actor) as AgentSnapshot
+    assert.equal(stopped.session.lifecycle, "provisioning")
+  } finally {
+    releaseProvisioning()
+  }
+  await f.service.sessionDirectory(sessionId)
+  const readyWithoutRun = await f.service.journal.read(sessionId)
+  assert.equal(readyWithoutRun.session.lifecycle, "ready")
   assert.equal(readyWithoutRun.runs.length, 0)
   assert.equal(readyWithoutRun.inputs[0]?.state, "pending")
   assert.equal(f.provider.cwds.length, runsBeforeStopCase)
