@@ -134,7 +134,8 @@ impl Renderer {
             .get_default_config(&adapter, size.width.max(1), size.height.max(1))
             .ok_or("no compatible window surface")?;
         config.present_mode = wgpu::PresentMode::Fifo;
-        config.desired_maximum_frame_latency = 1;
+        // Keep CAMetalLayer's default 3-drawable pool on iOS so scanout retirement never stalls 60-120 Hz frames.
+        config.desired_maximum_frame_latency = if cfg!(target_os = "ios") { 2 } else { 1 };
         config.format = surface
             .get_capabilities(&adapter)
             .formats

@@ -3,6 +3,7 @@
 #![allow(unsafe_code)]
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
@@ -26,7 +27,9 @@ use crate::error::CaptureError;
 use crate::surface::windows::TexturePool;
 use crate::types::Display;
 
-use super::display_metadata::DisplayNames;
+use super::display_metadata::{ClockTarget, DisplayMetadata};
+use super::refresh::RefreshCadence;
+use super::vblank::OutputVBlank;
 
 /// Enumerate displays using the Win32 GDI API.
 pub fn displays() -> Result<Vec<Display>, CaptureError> {
@@ -35,11 +38,11 @@ pub fn displays() -> Result<Vec<Display>, CaptureError> {
     })?;
     struct Enumeration {
         monitors: Vec<Display>,
-        names: DisplayNames,
+        metadata: DisplayMetadata,
     }
     let mut enumeration = Enumeration {
         monitors: Vec::new(),
-        names: DisplayNames::query(),
+        metadata: DisplayMetadata::query(),
     };
 
     // SAFETY: Enumeration is synchronous; LPARAM points to the live context.
@@ -90,8 +93,12 @@ pub fn displays() -> Result<Vec<Display>, CaptureError> {
                     }
                 }
                 let (name, display_number) = enumeration
-                    .names
+                    .metadata
                     .for_display(&info.szDevice, enumeration.monitors.len());
+                let refresh_rate_hz = enumeration
+                    .metadata
+                    .refresh_rate(&info.szDevice)
+                    .unwrap_or(refresh_rate_hz);
                 enumeration.monitors.push(Display {
                     id: hmon.0 as usize as u32,
                     name,
@@ -230,15 +237,54 @@ fn find_adapter_output(
     }
 }
 
+/// Keep the vertical blank source and duplicated bitmap on the same output.
+pub(super) struct DuplicatedOutput {
+    clock_target: Option<ClockTarget>,
+    clock: std::cell::OnceCell<Option<OutputVBlank>>,
+    pub duplication: IDXGIOutputDuplication,
+    pub cadence: RefreshCadence,
+    pub pending: Option<crate::Frame>,
+    pub next_fallback_sample: Instant,
+}
+
+impl DuplicatedOutput {
+    // Only synchronous video streaming needs a refresh fence. Open it on
+    // the polling thread after it has bound the input desktop.
+    pub fn clock(&mut self, device: &ID3D11Device) -> &mut Option<OutputVBlank> {
+        self.clock.get_or_init(|| {
+            let target = self.clock_target?;
+            OutputVBlank::new(device, target.adapter, target.id).inspect_err(|error| {
+                tracing::debug!(%error, "display refresh fence unavailable; sampling desktop updates");
+            }).ok()
+        });
+        self.clock.get_mut().expect("initialized above")
+    }
+}
+
 /// Create a DXGI output duplication for the given monitor.
 pub(super) fn create_duplication(
     device: &ID3D11Device,
     display_id: u32,
-) -> Result<IDXGIOutputDuplication, CaptureError> {
-    let output1 = find_dxgi_output(device, display_id)?;
+    target_fps: f64,
+) -> Result<DuplicatedOutput, CaptureError> {
+    let output = find_dxgi_output(device, display_id)?;
     // SAFETY: This output was found on the supplied D3D11 device's adapter.
-    unsafe { output1.DuplicateOutput(device) }
-        .map_err(|e| CaptureError::Platform(format!("DuplicateOutput: {e}")))
+    let duplication = unsafe { output.DuplicateOutput(device) }
+        .map_err(|e| CaptureError::Platform(format!("DuplicateOutput: {e}")))?;
+    // SAFETY: GetDesc reads the GDI source name of the live DXGI output.
+    let clock_target = unsafe { output.GetDesc() }
+        .ok()
+        .and_then(|desc| DisplayMetadata::query().active_target(&desc.DeviceName));
+    // A target with no reported rate calibrates from its own fence signals.
+    let refresh_hz = clock_target.map_or(0.0, |target| target.refresh_hz);
+    Ok(DuplicatedOutput {
+        clock_target,
+        clock: Default::default(),
+        duplication,
+        cadence: RefreshCadence::new(target_fps, refresh_hz),
+        pending: None,
+        next_fallback_sample: Instant::now(),
+    })
 }
 
 /// Recreate the output duplication after `DXGI_ERROR_ACCESS_LOST`.
@@ -247,13 +293,14 @@ pub(super) fn create_duplication(
 pub(super) fn try_recreate_duplication(
     device: &ID3D11Device,
     display_id: u32,
+    target_fps: f64,
     width: &mut u32,
     height: &mut u32,
     texture_pool: &mut Arc<TexturePool>,
-) -> Result<IDXGIOutputDuplication, CaptureError> {
-    let dup = create_duplication(device, display_id)?;
+) -> Result<DuplicatedOutput, CaptureError> {
+    let dup = create_duplication(device, display_id, target_fps)?;
     // SAFETY: dup is a live duplication interface and returns its mode description by value.
-    let dup_desc = unsafe { dup.GetDesc() };
+    let dup_desc = unsafe { dup.duplication.GetDesc() };
     let new_w = dup_desc.ModeDesc.Width;
     let new_h = dup_desc.ModeDesc.Height;
 

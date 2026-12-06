@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Archive, ArchiveRestore, Cloud, Cpu, History, Layers3, ListTree, LoaderCircle, Settings2, SquarePen, Trash2, UsersRound } from "@lucide/vue"
+import { Archive, ArchiveRestore, Cloud, Cpu, History, Layers3, ListTree, LoaderCircle, Search, Settings2, SquarePen, Trash2, UsersRound } from "@lucide/vue"
 import { computed, nextTick, ref, shallowRef, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { useRoute, useRouter } from "vue-router"
@@ -38,6 +38,8 @@ const {
 } = useSuperAgent(() => route.query.new === "1" ? null : typeof route.query.session === "string" ? route.query.session : undefined)
 
 const composer = useTemplateRef<InstanceType<typeof SessionComposer>>("composer")
+const conversationPane = useTemplateRef<InstanceType<typeof SessionConversationPane>>("conversationPane")
+const byoaHost = useTemplateRef<InstanceType<typeof SuperAgentByoaHost>>("byoaHost")
 const configOpen = ref(false)
 const switchingCloud = ref(false)
 
@@ -78,6 +80,11 @@ const canConfigure = computed(() => !!config.value?.canConfigure)
 const hasMachines = computed(() => (account?.machines.value.length ?? 0) > 0)
 const includeActiveHistory = computed(() => !account?.machine.value)
 const sessionActionsDisabled = computed(() => selectedSession.value?.engine === "byoa" && !activeByoaMachine.value?.online)
+const canSearch = computed(() => !!selected.value && (activeEngine.value !== "byoa" || (!!account?.teamId.value && !!activeByoaMachine.value)))
+function openSearch(): void {
+  if (activeEngine.value === "byoa") byoaHost.value?.openSearch()
+  else conversationPane.value?.openSearch()
+}
 const historyGroups = computed(() => {
   const activeItems = includeActiveHistory.value ? sessions.value.filter(item => !item.archived) : []
   const archivedItems = sessions.value.filter(item => item.archived)
@@ -188,6 +195,7 @@ async function switchToCloud(): Promise<void> {
             <UiMenuItem v-for="item in group.items" :key="superAgentSessionKey(item)" class="truncate" @select="select(item)">{{ item.title || t("superAgent.untitled") }}</UiMenuItem>
           </template>
         </UiDropdownMenu>
+        <UiButton v-if="canSearch" variant="ghost" size="icon" :label="t('agent.contextMenu.search')" data-session-action="search" @click="openSearch"><Search :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
         <template v-if="selectedSession?.archived">
           <UiButton variant="ghost" size="icon" :label="t('agent.restore')" :disabled="sessionActionsDisabled" @click="sessionAction = 'restore'"><ArchiveRestore :size="16" aria-hidden="true" /></UiButton>
           <UiButton variant="ghost" size="icon" :label="t('agent.delete')" :disabled="sessionActionsDisabled" @click="sessionAction = 'delete'"><Trash2 :size="16" aria-hidden="true" /></UiButton>
@@ -201,6 +209,7 @@ async function switchToCloud(): Promise<void> {
   <template v-if="activeEngine === 'byoa'">
     <SuperAgentByoaHost
       v-if="account?.teamId.value && activeByoaMachine"
+      ref="byoaHost"
       :key="`${account.teamId.value}:${activeByoaMachine.id}`"
       :team-id="account.teamId.value"
       :machine="activeByoaMachine"
@@ -221,7 +230,7 @@ async function switchToCloud(): Promise<void> {
     </div>
   </template>
 
-  <SessionConversationPane v-else :reading-id="readingId" :loading="loading" :revision="readingRevision" :ready="!!selected" :sidebar="!!account?.machine.value" show-composer :composer-active="!selectedSession?.archived">
+  <SessionConversationPane v-else ref="conversationPane" :reading-id="readingId" :loading="loading" :revision="readingRevision" :ready="!!selected" :sidebar="!!account?.machine.value" show-composer :composer-active="!selectedSession?.archived">
     <template #default="{ focusedEntry }">
       <p v-if="loading" class="m-auto flex items-center gap-2 text-sm text-ui-text-muted" role="status"><LoaderCircle :size="16" :stroke-width="2" class="animate-spin" aria-hidden="true" />{{ t('agent.loading') }}</p>
       <AgentConversation v-else-if="projection.length || startupStatus" :session-id="selected" :projection="projection" :turns="turns" :startup-status="startupStatus" :unattributed-user-label="t('superAgent.teamMember')" :locate-entry="focusedEntry" />

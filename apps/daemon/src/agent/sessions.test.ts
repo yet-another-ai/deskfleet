@@ -2088,10 +2088,10 @@ test("stopping a deferred Session during provisioning keeps queued input pending
   const f = await setup(t)
   const runsBeforeStopCase = f.provider.cwds.length
   let releaseProvisioning!: () => void
-  const pending = new Promise<void>(resolve => { releaseProvisioning = resolve })
+  const provisioning = new Promise<void>(resolve => { releaseProvisioning = resolve })
   const provision = f.catalog.provisionSession.bind(f.catalog)
   t.mock.method(f.catalog, "provisionSession", async (...args: Parameters<typeof provision>) => {
-    await pending
+    await provisioning
     return provision(...args)
   })
   let sessionId: string
@@ -2099,6 +2099,7 @@ test("stopping a deferred Session during provisioning keeps queued input pending
     const created = await f.service.handle("_deskfleet/session/create", {
       ...f.create, operationId: randomUUID(), deferStartup: true,
     }, f.actor) as AgentSnapshot
+    assert.equal(created.session.lifecycle, "provisioning")
     sessionId = created.session.id
     await f.service.handle("_deskfleet/input/submit", {
       sessionId, operationId: randomUUID(), delivery: "backlog",
