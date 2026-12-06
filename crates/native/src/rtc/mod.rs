@@ -62,6 +62,10 @@ use webrtc::peer_connection::{
 
 const EVENT_CAPACITY: usize = 4_096;
 const SCTP_MAX_RECEIVE_BUFFER_BYTES: u32 = 8 * 1024 * 1024;
+// Allow about five seconds of checks at rtc-ice's default 200 ms cadence.
+// Give a signaled host candidate a head start over a working peer-reflexive pair.
+const ICE_MAX_BINDING_REQUESTS: u16 = 25;
+const ICE_PRFLX_ACCEPTANCE_MIN_WAIT: Duration = Duration::from_millis(100);
 const _: () = assert!(channels::DATA_EVENT_CAPACITY < EVENT_CAPACITY);
 
 /// One independently owned peer connection. Call [`close`](Self::close) when
@@ -216,6 +220,8 @@ impl Peer {
                 .with_setting_engine(
                     SettingEngineBuilder::new()
                         .with_sctp_max_receive_buffer_size(SCTP_MAX_RECEIVE_BUFFER_BYTES)
+                        .with_ice_connection_attempts(None, Some(ICE_MAX_BINDING_REQUESTS))
+                        .with_prflx_acceptance_min_wait(Some(ICE_PRFLX_ACCEPTANCE_MIN_WAIT))
                         .build(),
                 )
                 .with_configuration(rtc_config)

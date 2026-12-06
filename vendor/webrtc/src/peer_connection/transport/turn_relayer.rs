@@ -3,7 +3,7 @@
 use crate::runtime::Runtime;
 use log::{debug, error, trace, warn};
 use rtc::crypto::RTCCryptoProvider;
-use rtc::ice::url::SchemeType;
+use rtc::ice::url::{ProtoType, SchemeType, Url};
 use rtc::peer_connection::configuration::{RTCIceServer, RTCIceTransportPolicy};
 use rtc::peer_connection::state::RTCIceGatheringState;
 use rtc::peer_connection::transport::{
@@ -95,6 +95,8 @@ pub(crate) struct RTCTurnRelayer {
     retirement_wouts: VecDeque<TaggedBytesMut>,
     /// TCP connects the host is working on, by id.
     pending_tcp: HashMap<u64, PendingTcpConnect>,
+    /// TURN URLs waiting on asynchronous hostname resolution, keyed by `host:port`.
+    pending_dns: HashMap<String, Vec<Url>>,
     /// TCP connections whose client is gone, for the host to close.
     released_tcp: Vec<FourTuple>,
     wouts: VecDeque<TaggedBytesMut>,
@@ -126,6 +128,7 @@ impl RTCTurnRelayer {
             pending_packets: HashMap::new(),
             retirement_wouts: VecDeque::new(),
             pending_tcp: HashMap::new(),
+            pending_dns: HashMap::new(),
             released_tcp: Vec::new(),
             wouts: VecDeque::new(),
             routs: VecDeque::new(),
@@ -133,7 +136,8 @@ impl RTCTurnRelayer {
         }
     }
 
-    pub(crate) fn state(&self) -> RTCIceGatheringState {
+    #[cfg(test)]
+    fn state(&self) -> RTCIceGatheringState {
         self.state
     }
 
@@ -161,6 +165,7 @@ impl RTCTurnRelayer {
         // A connect still in flight answers to an id nobody holds any more, and its
         // stream is dropped when it arrives.
         self.pending_tcp.clear();
+        self.pending_dns.clear();
         self.wouts.clear();
         self.routs.clear();
         self.events.clear();
@@ -189,6 +194,7 @@ impl RTCTurnRelayer {
         // mid-Allocate has no allocation to keep. A TCP connect still in flight is one of
         // those too — its client does not exist yet, and would come up on the old password.
         if !self.pending_tcp.is_empty()
+            || !self.pending_dns.is_empty()
             || self
                 .clients
                 .values()
@@ -330,156 +336,185 @@ impl RTCTurnRelayer {
         self.relay_addrs.contains_key(&local_addr)
     }
 
-    pub(crate) async fn gather(&mut self) -> Result<()> {
+    /// Start TURN gathering synchronously without awaiting DNS.
+    ///
+    /// IP-literal TURN URLs start immediately; hostnames are queued in `pending_dns` and
+    /// returned as unique `host:port` strings for concurrent resolution off the driver loop.
+    pub(crate) fn start_gathering(&mut self) -> Result<Vec<String>> {
         if self.state == RTCIceGatheringState::Gathering {
-            return Ok(());
+            return Ok(Vec::new());
         }
 
         if self.state == RTCIceGatheringState::Complete {
             self.emit_existing_candidates()?;
             self.events
                 .push_back(RTCTurnRelayEventOut::TurnGatheringComplete);
-            return Ok(());
+            return Ok(Vec::new());
         }
 
         self.state = RTCIceGatheringState::Gathering;
 
-        // Clone the handle up front so the per-server borrows below stay disjoint.
-        let runtime = Arc::clone(&self.runtime);
+        let mut ready = Vec::new();
 
         for ice_server in &self.ice_servers {
-            let urls = ice_server.urls()?;
-
+            let urls = match ice_server.urls() {
+                Ok(urls) => urls,
+                Err(err) => {
+                    warn!("Skipping invalid TURN server: {err}");
+                    continue;
+                }
+            };
             for url in urls {
                 if !matches!(url.scheme, SchemeType::Turn | SchemeType::Turns) {
                     continue;
                 }
-
                 if url.is_secure() {
                     warn!("Skipping unsupported secure TURN url {}", url);
                     continue;
                 }
 
-                let over_tcp = match url.proto.to_string().as_str() {
-                    "udp" => false,
-                    "tcp" => true,
-                    other => {
-                        warn!(
-                            "Skipping TURN url {} with unsupported transport {}",
-                            url, other
-                        );
-                        continue;
-                    }
-                };
-
-                let turn_server_addr = super::ice_server_addr(&url);
-                let resolved_addrs = match runtime.resolve_host(&turn_server_addr).await {
-                    Ok(addrs) => addrs,
-                    Err(err) => {
-                        error!(
-                            "Failed to resolve TURN server {}: {}",
-                            turn_server_addr, err
-                        );
-                        continue;
-                    }
-                };
-
-                if over_tcp {
-                    // One connection per server and address family: its source address is
-                    // the kernel's choice and has nothing to do with the UDP sockets. They
-                    // still say which families this host has, so dial those — unless there
-                    // are none, as on a peer built with `with_tcp_addrs` alone, and then
-                    // the server's own addresses are the only word on what to try.
-                    let mut families: Vec<bool> = if self.local_addrs.is_empty() {
-                        resolved_addrs.iter().map(SocketAddr::is_ipv4).collect()
-                    } else {
-                        self.local_addrs.iter().map(SocketAddr::is_ipv4).collect()
-                    };
-                    families.sort_unstable();
-                    families.dedup();
-                    for is_ipv4 in families {
-                        let Some(server) = resolved_addrs
-                            .iter()
-                            .copied()
-                            .find(|addr| addr.is_ipv4() == is_ipv4)
-                        else {
-                            continue;
-                        };
-                        let id =
-                            NEXT_TCP_CONNECT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        self.pending_tcp.insert(
-                            id,
-                            PendingTcpConnect {
-                                url: url.to_string(),
-                                username: url.username.clone(),
-                                password: url.password.clone(),
-                            },
-                        );
-                        self.events
-                            .push_back(RTCTurnRelayEventOut::ConnectTcp { id, server });
-                    }
+                if !matches!(url.proto, ProtoType::Udp | ProtoType::Tcp) {
+                    warn!(
+                        "Skipping TURN url {url} with unsupported transport {}",
+                        url.proto
+                    );
                     continue;
                 }
 
-                for local_addr in &self.local_addrs {
-                    let Some(peer_addr) = resolved_addrs
-                        .iter()
-                        .copied()
-                        .find(|addr| addr.is_ipv4() == local_addr.is_ipv4())
-                    else {
-                        continue;
-                    };
-
-                    let four_tuple = FourTuple {
-                        local_addr: *local_addr,
-                        peer_addr,
-                    };
-                    if self.clients.contains_key(&four_tuple) {
-                        continue;
-                    }
-
-                    let mut client = TurnClient::new(
-                        TurnClientConfig {
-                            stun_serv_addr: peer_addr.to_string(),
-                            turn_serv_addr: peer_addr.to_string(),
-                            local_addr: *local_addr,
-                            transport_protocol: TransportProtocol::UDP,
-                            username: url.username.clone(),
-                            password: url.password.clone(),
-                            realm: String::new(),
-                            software: String::new(),
-                            rto_in_ms: 0,
-                            allocation_refresh_interval_cap: self.allocation_refresh_interval_cap,
-                        },
-                        Arc::clone(&self.crypto_provider),
-                    )?;
-
-                    let allocate_tid = client.allocate(self.runtime.now())?;
-                    debug!(
-                        "TURN allocation started from {} to {} via {}",
-                        local_addr, peer_addr, url
-                    );
-
-                    self.clients.insert(
-                        four_tuple,
-                        ManagedTurnClient {
-                            client,
-                            transport: TransportProtocol::UDP,
-                            url: url.to_string(),
-                            allocate_tid,
-                            local_addr: *local_addr,
-                            relay_addr: None,
-                            gather_finished: false,
-                        },
-                    );
+                let server_addr = super::ice_server_addr(&url);
+                if let Ok(addr) = server_addr.parse::<SocketAddr>() {
+                    ready.push((url, addr));
+                } else {
+                    self.pending_dns.entry(server_addr).or_default().push(url);
                 }
             }
         }
 
-        if self.clients.is_empty() && self.pending_tcp.is_empty() {
-            self.state = RTCIceGatheringState::Complete;
-            self.events
-                .push_back(RTCTurnRelayEventOut::TurnGatheringComplete);
+        for (url, addr) in ready {
+            self.start_resolved_turn_url(&url, &[addr]);
+        }
+
+        self.maybe_emit_gathering_complete();
+
+        Ok(self.pending_dns.keys().cloned().collect())
+    }
+
+    /// Apply the outcome of resolving a TURN server `host:port` requested by
+    /// [`start_gathering`](Self::start_gathering).
+    pub(crate) fn on_host_resolved(&mut self, server_addr: &str, addrs: &[SocketAddr]) {
+        if let Some(urls) = self.pending_dns.remove(server_addr) {
+            for url in urls {
+                self.start_resolved_turn_url(&url, addrs);
+            }
+            self.maybe_emit_gathering_complete();
+        }
+    }
+
+    #[cfg(test)]
+    async fn gather(&mut self) -> Result<()> {
+        let to_resolve = self.start_gathering()?;
+        let runtime = Arc::clone(&self.runtime);
+        for server_addr in to_resolve {
+            let resolved = runtime.resolve_host(&server_addr).await.unwrap_or_default();
+            self.on_host_resolved(&server_addr, &resolved);
+        }
+        Ok(())
+    }
+
+    fn start_resolved_turn_url(&mut self, url: &Url, resolved_addrs: &[SocketAddr]) {
+        if let Err(err) = self.start_turn_clients(url, resolved_addrs) {
+            error!("TURN allocation for {url} failed to start: {err}");
+        }
+    }
+
+    fn start_turn_clients(&mut self, url: &Url, resolved_addrs: &[SocketAddr]) -> Result<()> {
+        if url.proto == ProtoType::Tcp {
+            // One connection per server and address family: its source address is
+            // the kernel's choice and has nothing to do with the UDP sockets. They
+            // still say which families this host has, so dial those — unless there
+            // are none, as on a peer built with `with_tcp_addrs` alone, and then
+            // the server's own addresses are the only word on what to try.
+            let mut families: Vec<bool> = if self.local_addrs.is_empty() {
+                resolved_addrs.iter().map(SocketAddr::is_ipv4).collect()
+            } else {
+                self.local_addrs.iter().map(SocketAddr::is_ipv4).collect()
+            };
+            families.sort_unstable();
+            families.dedup();
+            for is_ipv4 in families {
+                let Some(server) = resolved_addrs
+                    .iter()
+                    .copied()
+                    .find(|addr| addr.is_ipv4() == is_ipv4)
+                else {
+                    continue;
+                };
+                let id = NEXT_TCP_CONNECT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                self.pending_tcp.insert(
+                    id,
+                    PendingTcpConnect {
+                        url: url.to_string(),
+                        username: url.username.clone(),
+                        password: url.password.clone(),
+                    },
+                );
+                self.events
+                    .push_back(RTCTurnRelayEventOut::ConnectTcp { id, server });
+            }
+            return Ok(());
+        }
+
+        for local_addr in &self.local_addrs {
+            let Some(peer_addr) = resolved_addrs
+                .iter()
+                .copied()
+                .find(|addr| addr.is_ipv4() == local_addr.is_ipv4())
+            else {
+                continue;
+            };
+
+            let four_tuple = FourTuple {
+                local_addr: *local_addr,
+                peer_addr,
+            };
+            if self.clients.contains_key(&four_tuple) {
+                continue;
+            }
+
+            let mut client = TurnClient::new(
+                TurnClientConfig {
+                    stun_serv_addr: peer_addr.to_string(),
+                    turn_serv_addr: peer_addr.to_string(),
+                    local_addr: *local_addr,
+                    transport_protocol: TransportProtocol::UDP,
+                    username: url.username.clone(),
+                    password: url.password.clone(),
+                    realm: String::new(),
+                    software: String::new(),
+                    rto_in_ms: 0,
+                    allocation_refresh_interval_cap: self.allocation_refresh_interval_cap,
+                },
+                Arc::clone(&self.crypto_provider),
+            )?;
+
+            let allocate_tid = client.allocate(self.runtime.now())?;
+            debug!(
+                "TURN allocation started from {} to {} via {}",
+                local_addr, peer_addr, url
+            );
+
+            self.clients.insert(
+                four_tuple,
+                ManagedTurnClient {
+                    client,
+                    transport: TransportProtocol::UDP,
+                    url: url.to_string(),
+                    allocate_tid,
+                    local_addr: *local_addr,
+                    relay_addr: None,
+                    gather_finished: false,
+                },
+            );
         }
 
         Ok(())
@@ -529,6 +564,7 @@ impl RTCTurnRelayer {
     fn maybe_emit_gathering_complete(&mut self) {
         if self.state == RTCIceGatheringState::Gathering
             && self.pending_tcp.is_empty()
+            && self.pending_dns.is_empty()
             && self.clients.values().all(|client| client.gather_finished)
         {
             self.state = RTCIceGatheringState::Complete;
@@ -982,7 +1018,7 @@ impl Protocol<TaggedBytesMut, TaggedBytesMut, RTCTurnRelayEventIn> for RTCTurnRe
 // resolves a provider. The no-built-in configuration is exercised by the provider tests in
 // `tests/`, which supply their own.
 #[cfg(all(test, any(feature = "crypto-ring", feature = "crypto-aws-lc-rs")))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use bytes::BytesMut;
     use rtc::peer_connection::configuration::RTCIceServer;
@@ -1758,6 +1794,29 @@ mod tests {
         })
     }
 
+    pub(crate) fn allocated_relayer_with_data_indication(
+        payload: &[u8],
+    ) -> (RTCTurnRelayer, TaggedBytesMut) {
+        use rtc::stun::message::{CLASS_INDICATION, METHOD_DATA};
+        use rtc::turn::proto::{data::Data, peeraddr::PeerAddress};
+
+        let (relayer, _) = relayer_with_active_udp_and_pending_tcp();
+        let mut indication = StunMessage::new();
+        indication
+            .build(&[
+                Box::new(TransactionId::new()),
+                Box::new(MessageType::new(METHOD_DATA, CLASS_INDICATION)),
+                Box::new(PeerAddress {
+                    ip: Ipv4Addr::LOCALHOST.into(),
+                    port: 51000,
+                }),
+                Box::new(Data(payload.to_vec())),
+            ])
+            .unwrap();
+        let packet = tagged(relayer.local_addrs[0], turn_server(), &indication.raw);
+        (relayer, packet)
+    }
+
     /// Established allocations retain their credentials. A TCP connection still in flight
     /// has no allocation yet and must not come up on the old password.
     #[test]
@@ -1878,5 +1937,21 @@ mod tests {
             assert_eq!(FourTuple::from(&sent.transport), tcp_tuple());
             assert_eq!(relayer.take_released_tcp_streams(), vec![tcp_tuple()]);
         });
+    }
+
+    #[test]
+    fn start_gathering_defers_hostname_dns_and_starts_after_resolution() {
+        let mut relayer = tcp_relayer("turn:slow.example:3478?transport=udp");
+        let unresolved = relayer.start_gathering().unwrap();
+        assert_eq!(unresolved, vec!["slow.example:3478".to_owned()]);
+        assert_eq!(relayer.state(), RTCIceGatheringState::Gathering);
+        assert!(relayer.poll_event().is_none());
+
+        relayer.on_host_resolved("slow.example:3478", &[turn_server()]);
+        assert!(
+            relayer.poll_write().is_some(),
+            "UDP TURN Allocate should be queued once hostname resolves"
+        );
+        assert_eq!(relayer.state(), RTCIceGatheringState::Gathering);
     }
 }

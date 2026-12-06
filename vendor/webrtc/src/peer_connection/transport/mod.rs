@@ -165,6 +165,17 @@ pub(crate) fn is_retryable_socket_recv_error(err: &io::Error) -> bool {
     )
 }
 
+pub(crate) fn is_retryable_udp_recv_error(err: &io::Error) -> bool {
+    // An ICMP error from a previous probe or an oversized datagram applies to
+    // one path. Other remote candidates still share this local socket.
+    is_retryable_socket_recv_error(err)
+        || matches!(
+            err.kind(),
+            io::ErrorKind::HostUnreachable | io::ErrorKind::NetworkUnreachable
+        )
+        || quinn_udp::is_msg_size_err(err)
+}
+
 #[cfg(test)]
 mod gro_buf_tests {
     use super::{GRO_RECV_SEGMENT_LEN, MAX_GRO_SEGMENTS, UDP_RECV_BUF_LEN, gro_recv_buf_len};
@@ -181,6 +192,30 @@ mod gro_buf_tests {
         );
         // GRO unavailable (max_gro <= 1): plain single-datagram buffer.
         assert_eq!(gro_recv_buf_len(1), UDP_RECV_BUF_LEN);
+    }
+
+    #[test]
+    fn retryable_socket_recv_errors_preserve_sockets_on_icmp_unreachable() {
+        use super::is_retryable_udp_recv_error;
+        use std::io::{Error, ErrorKind};
+
+        for kind in [
+            ErrorKind::Interrupted,
+            ErrorKind::WouldBlock,
+            ErrorKind::ConnectionRefused,
+            ErrorKind::ConnectionReset,
+            ErrorKind::TimedOut,
+            ErrorKind::HostUnreachable,
+            ErrorKind::NetworkUnreachable,
+        ] {
+            assert!(
+                is_retryable_udp_recv_error(&Error::from(kind)),
+                "{kind:?} must remain retryable so probing unreachable subnets does not drop the UDP socket"
+            );
+        }
+        assert!(!is_retryable_udp_recv_error(&Error::from(
+            ErrorKind::PermissionDenied
+        )));
     }
 }
 

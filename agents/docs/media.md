@@ -36,10 +36,12 @@ callers must pace/chunk larger terminal or operation results. Default RTCP
 interceptors handle reports and retransmission. PLI/FIR requests and connection
 establishment request encoder keyframes.
 
-The 0.21 transport resolves mDNS candidates before matching incoming STUN
-responses and keeps receiving after recoverable UDP errors, including Windows
-`WSAECONNRESET` during ICE checks. These fixes replace the legacy 0.17 transport;
-no local ICE dependency patch is required.
+Native peers can exchange host candidates while STUN and TURN hostnames
+resolve. Each lookup has a five-second deadline. ICE allows 25 binding
+requests per pair at the default 200 ms check interval and can nominate a
+working peer-reflexive endpoint after 100 ms. The driver also wakes for
+signaled UDP and mDNS candidates and keeps the UDP socket available after an
+unreachable-path or oversized-datagram error.
 
 The H.265 RTP payloader is carried over from the old project to support mixed
 three- and four-byte Annex B start codes. The sample track uses the negotiated
@@ -947,9 +949,12 @@ Electron treats this user action as immediate cancellation even after a deferred
 transport failure; the final process `closed` notification remains separate.
 
 Capture startup waits for both the native peer's connection and its explicit
-acknowledgement that the SDP answer was applied. Local ICE candidates wait for
-the signaling answer; remote candidates remain ordered behind that answer on
-the viewer pipe. Control input is sent only after the remote `deskfleet-input`
+acknowledgement that the SDP answer was applied. After the signaling answer,
+native and browser viewers upload up to six local candidates concurrently.
+Queued IPv4 UDP host candidates go first, followed by other host candidates,
+reflexive candidates, and relays. An end-of-candidates marker waits for preceding
+uploads. Remote candidates remain ordered behind the answer on the native
+viewer pipe. Control input is sent only after the remote `deskfleet-input`
 channel returns `ready`; an error or channel closure ends the session. Opening
 a control window waits for capture startup, the first decoded frame, and this readiness acknowledgement,
 with a 10-second input readiness deadline after capture starts. View-only windows
@@ -1445,7 +1450,14 @@ local WebRTC peers, binary/text DataChannel delivery, SDP profile and H.265
 packetization checks, and Opus encode/decode roundtrips. Capture tests requiring
 a screen or recording permission are ignored in ordinary runs.
 
-Run the slow desktop connection test locally with
+To measure loopback handshake latency, run
+
+```sh
+mise exec -- cargo test --locked -p deskfleet-native --lib measure_local_handshake -- --ignored --nocapture
+```
+
+Each of the ten samples starts with data channel creation and ends when both
+peers report an open channel. Run the slow desktop connection test with
 
 ```sh
 mise exec -- cargo test --locked -p deskfleet-native --lib weak_network

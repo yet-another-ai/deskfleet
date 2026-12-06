@@ -26,16 +26,17 @@ Database constraints also bound options, SDP, and pending bytes. Migration 24
 revokes and discards oversized existing negotiations; those clients reconnect.
 
 Daemon peer events accept only ICE candidates, known connection states, and
-bounded errors. Admission precedes asynchronous work and cross-instance fan-out:
-64 events per socket per second, 128 per registration per second across replicas,
-16 concurrent tasks per socket, and 256 per API process. Socket overload closes
-the connection without blocking its reader on a negotiation or queued permit.
-The registration budget survives reconnects. Error text is limited to 2 KiB;
-events to 24 KiB and their complete wire messages to 32 KiB. Other control
-messages retain their existing limits.
-The daemon truncates outgoing peer errors at a UTF-8 boundary. An invalid or
-oversized peer event is dropped without disconnecting the Machine; it still
-consumes the socket rate budget, so sustained invalid traffic closes the socket.
+bounded errors. Each socket buffers up to 256 validated events and processes
+up to 16 at once, with 256 active handlers per API process. Each registration
+has a delivery budget of 128 events per second across replicas and reconnects.
+When a window is full, workers retain their events and retry in the next
+window. The socket reader remains available for RPC responses and heartbeats.
+If the socket queue fills, bounded cleanup targets the overflowing event's
+peer after verifying its registration and the current socket.
+
+The daemon truncates outgoing peer errors at a UTF-8 boundary. The server
+limits error text to 2 KiB, events to 24 KiB and complete event messages to
+32 KiB. It discards malformed or oversized events before queueing them.
 
 ## Peer allocation budgets
 

@@ -8,11 +8,11 @@ use std::{
     future::Future,
     sync::{Arc, Mutex},
 };
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::mpsc;
 
-const PENDING_EVENTS: usize = 128;
+// Buffer two windows of the registration's 128 events/s delivery budget.
+const PENDING_EVENTS: usize = 256;
 const IN_FLIGHT_EVENTS: usize = 16;
-static EVENT_WORK: Semaphore = Semaphore::const_new(256);
 
 #[derive(Debug)]
 pub(super) struct PeerEvent {
@@ -69,12 +69,6 @@ impl PeerEvents {
             let machine = machine.clone();
             let connection = connection.clone();
             async move {
-                // Waiting for global capacity consumes only this socket's bounded
-                // task budget, never its heartbeat/RPC-response reader.
-                let _permit = EVENT_WORK
-                    .acquire()
-                    .await
-                    .expect("static semaphore stays open");
                 if let Err(error) = peers::daemon_event(
                     &state,
                     &machine,
@@ -86,7 +80,7 @@ impl PeerEvents {
                 {
                     tracing::debug!(registration_id = %machine, code = %error.code,
                         "peer signaling event failed");
-                    // Rate limits and temporary storage failures do not revoke
+                    // Temporary storage failures do not revoke
                     // the authorization of an otherwise healthy peer. Explicit
                     // peer closure and bounded queue overload own revocation.
                 }
