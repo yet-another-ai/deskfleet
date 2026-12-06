@@ -191,16 +191,7 @@ impl RTCStunGatherer {
                     _ => continue,
                 }
 
-                // `Url` supplies RFC 7064's default port, so a `stun:host` URL with the
-                // port omitted resolves instead of reaching `resolve_host` without one.
-                // `parse_url` strips the brackets from an IPv6 literal, so put them back:
-                // a bare `2001:db8::2:3478` is not a parseable socket address. A host
-                // containing `:` can only be an IPv6 literal — DNS names never do.
-                let server_addr = if url.host.contains(':') {
-                    format!("[{}]:{}", url.host, url.port)
-                } else {
-                    format!("{}:{}", url.host, url.port)
-                };
+                let server_addr = super::ice_server_addr(&url);
 
                 // Resolve once per URL, then only create clients for matching families.
                 debug!("Resolving STUN server: {}", server_addr);

@@ -372,7 +372,7 @@ impl RTCTurnRelayer {
                     }
                 };
 
-                let turn_server_addr = format!("{}:{}", url.host, url.port);
+                let turn_server_addr = super::ice_server_addr(&url);
                 let resolved_addrs = match runtime.resolve_host(&turn_server_addr).await {
                     Ok(addrs) => addrs,
                     Err(err) => {
@@ -871,8 +871,8 @@ impl Protocol<TaggedBytesMut, TaggedBytesMut, RTCTurnRelayEventIn> for RTCTurnRe
                                 "TURN allocation failed from {} to {}: {}",
                                 four_tuple.local_addr, four_tuple.peer_addr, err
                             );
-                            managed_client.gather_finished = true;
                             gathered_complete = true;
+                            break;
                         }
                         TurnEvent::CreatePermissionResponse(tid, peer_addr) => {
                             if let Some(pending) = self.pending_permissions.remove(&tid) {
@@ -910,8 +910,8 @@ impl Protocol<TaggedBytesMut, TaggedBytesMut, RTCTurnRelayEventIn> for RTCTurnRe
                                     .remove(&(pending.relay_addr, pending.peer_addr));
                                 pending_drop.push((pending.relay_addr, pending.peer_addr));
                             } else if tid == managed_client.allocate_tid {
-                                managed_client.gather_finished = true;
                                 gathered_complete = true;
+                                break;
                             }
                         }
                         TurnEvent::BindingResponse(_, _) | TurnEvent::BindingError(_, _) => {}
@@ -931,19 +931,20 @@ impl Protocol<TaggedBytesMut, TaggedBytesMut, RTCTurnRelayEventIn> for RTCTurnRe
             for msg in read_msgs {
                 self.routs.push_back(msg);
             }
-            if let Some(candidate_result) = local_candidate {
-                match candidate_result {
-                    Ok(candidate) => {
+            if gathered_complete {
+                match local_candidate {
+                    Some(Ok(candidate)) => {
                         trace!("LocalRelayCandidate {:?}", candidate);
                         self.events
                             .push_back(RTCTurnRelayEventOut::LocalIceCandidate(candidate));
                     }
-                    Err(err) => {
+                    Some(Err(err)) => {
                         error!("failed to build relay candidate after allocation: {}", err);
                     }
+                    // A rejected or timed-out Allocate owns no relay. Release
+                    // its client and let the driver close its TCP stream.
+                    None => self.remove_client(four_tuple, false),
                 }
-            }
-            if gathered_complete {
                 self.maybe_emit_gathering_complete();
             }
         }
@@ -1430,6 +1431,33 @@ mod tests {
         )
     }
 
+    #[cfg(feature = "runtime-mock")]
+    #[test]
+    fn ipv6_literal_turn_server_gathers_for_udp_and_tcp() {
+        let server: SocketAddr = "[2001:db8::2]:3490".parse().unwrap();
+        let mut relayer = RTCTurnRelayer::new(
+            vec!["[2001:db8::1]:50000".parse().unwrap()],
+            vec![RTCIceServer {
+                urls: vec![
+                    format!("turn:{server}?transport=udp"),
+                    format!("turn:{server}?transport=tcp"),
+                ],
+                username: "user".into(),
+                credential: "pass".into(),
+            }],
+            RTCIceTransportPolicy::Relay,
+            None,
+            Arc::new(crate::runtime::MockRuntime::new()),
+            rtc::crypto::default_provider().unwrap(),
+        );
+        futures::executor::block_on(relayer.gather()).unwrap();
+        let allocate = relayer.poll_write().expect("UDP Allocate for IPv6 server");
+        assert_eq!(allocate.transport.peer_addr, server);
+        assert!(events(&mut relayer).iter().any(|event| matches!(
+            event, RTCTurnRelayEventOut::ConnectTcp { server: addr, .. } if *addr == server
+        )));
+    }
+
     fn turn_server() -> SocketAddr {
         SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 3478)
     }
@@ -1650,26 +1678,20 @@ mod tests {
         });
     }
 
-    /// Established allocations retain their credentials. A TCP connection still in flight
-    /// has no allocation yet and must not come up on the old password.
-    #[test]
-    fn a_credential_change_during_a_tcp_connect_is_not_applied_to_the_old_credentials() {
+    fn relayer_with_active_udp_and_pending_tcp() -> (RTCTurnRelayer, u64) {
         use rtc::stun::integrity::MessageIntegrity;
 
         futures::executor::block_on(async {
             let udp_url = format!("turn:{}?transport=udp", turn_server());
             let tcp_url = format!("turn:{}?transport=tcp", turn_server());
-            let servers = |credential: &str| {
-                vec![RTCIceServer {
-                    urls: vec![udp_url.clone(), tcp_url.clone()],
-                    username: "user".to_owned(),
-                    credential: credential.to_owned(),
-                }]
-            };
             let local_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 50000);
             let mut relayer = RTCTurnRelayer::new(
                 vec![local_addr],
-                servers("pass"),
+                vec![RTCIceServer {
+                    urls: vec![udp_url, tcp_url],
+                    username: "user".to_owned(),
+                    credential: "pass".to_owned(),
+                }],
                 RTCIceTransportPolicy::Relay,
                 None,
                 crate::runtime::default_runtime().expect("test requires a runtime feature"),
@@ -1732,13 +1754,88 @@ mod tests {
                     .contains_local_addr(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 49999))
             );
 
-            relayer.update_configuration(servers("rotated"), RTCIceTransportPolicy::Relay);
-            assert_eq!(
-                relayer.on_tcp_connected(id, Ok(tcp_tuple())).unwrap(),
-                None,
-                "a client built from that connect would carry the old password"
+            (relayer, id)
+        })
+    }
+
+    /// Established allocations retain their credentials. A TCP connection still in flight
+    /// has no allocation yet and must not come up on the old password.
+    #[test]
+    fn a_credential_change_during_a_tcp_connect_is_not_applied_to_the_old_credentials() {
+        let (mut relayer, id) = relayer_with_active_udp_and_pending_tcp();
+        let mut servers = relayer.ice_servers.clone();
+        servers[0].credential = "rotated".to_owned();
+        relayer.update_configuration(servers, RTCIceTransportPolicy::Relay);
+        assert_eq!(
+            relayer.on_tcp_connected(id, Ok(tcp_tuple())).unwrap(),
+            None,
+            "a client built from that connect would carry the old password"
+        );
+    }
+
+    #[test]
+    fn rejected_and_timed_out_tcp_allocations_release_only_the_failed_stream() {
+        use rtc::stun::error_code::CODE_ALLOC_QUOTA_REACHED;
+        use rtc::stun::integrity::MessageIntegrity;
+        use rtc::stun::message::METHOD_ALLOCATE;
+
+        for timeout in [false, true] {
+            let (mut relayer, id) = relayer_with_active_udp_and_pending_tcp();
+            let udp_allocations = relayer.relay_addrs.clone();
+            let tcp = tcp_tuple();
+            relayer.on_tcp_connected(id, Ok(tcp)).unwrap();
+            let request_id = |relayer: &mut RTCTurnRelayer| {
+                let outgoing = relayer.poll_write().expect("TCP Allocate request");
+                assert_eq!(FourTuple::from(&outgoing.transport), tcp);
+                let mut message = StunMessage::new();
+                message.raw = outgoing.message.to_vec();
+                message.decode().unwrap();
+                message.transaction_id
+            };
+            let reply = |relayer: &mut RTCTurnRelayer, response: StunMessage| {
+                let mut packet = tagged(tcp.local_addr, tcp.peer_addr, &response.raw);
+                packet.transport.transport_protocol = TransportProtocol::TCP;
+                relayer.handle_read(packet).unwrap();
+            };
+            let initial = request_id(&mut relayer);
+            reply(&mut relayer, build_turn_allocate_unauthorized(initial));
+            let authenticated = request_id(&mut relayer);
+            if timeout {
+                let deadline = relayer.poll_timeout().expect("Allocate deadline");
+                relayer.handle_timeout(deadline).unwrap();
+            } else {
+                let integrity = MessageIntegrity::new_long_term_integrity_with_provider(
+                    "user".into(),
+                    "webrtc.rs".into(),
+                    "pass".into(),
+                    relayer.crypto_provider.crypto(),
+                )
+                .unwrap();
+                let mut rejected = StunMessage::new();
+                rejected
+                    .build(&[
+                        Box::new(authenticated),
+                        Box::new(MessageType::new(METHOD_ALLOCATE, CLASS_ERROR_RESPONSE)),
+                        Box::new(CODE_ALLOC_QUOTA_REACHED),
+                        Box::new(integrity),
+                    ])
+                    .unwrap();
+                reply(&mut relayer, rejected);
+            }
+            assert!(matches!(
+                events(&mut relayer).as_slice(),
+                [RTCTurnRelayEventOut::TurnGatheringComplete]
+            ));
+            assert_eq!(relayer.take_released_tcp_streams(), vec![tcp]);
+            assert!(relayer.take_released_tcp_streams().is_empty());
+            assert!(!relayer.clients.contains_key(&tcp));
+            assert_eq!(relayer.relay_addrs, udp_allocations);
+            assert!(
+                udp_allocations
+                    .values()
+                    .all(|udp| relayer.clients.contains_key(udp))
             );
-        });
+        }
     }
 
     /// Reconfiguring away from a server lets go of its connection, for the host to close.

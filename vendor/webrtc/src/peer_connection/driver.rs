@@ -2188,8 +2188,7 @@ where
             self.handle_stun_gather_event(event).await;
         }
 
-        // TURN connections: a loss ends the client using it, and a client the relayer let go
-        // of gives its connection back. Before 2.b, so what follows is handled in this pass.
+        // A lost TURN stream must reach the relayer before it polls client events.
         for four_tuple in self.tcp_transport.take_closed_turn_streams() {
             if let Err(err) = self
                 .turn_relayer
@@ -2198,13 +2197,14 @@ where
                 error!("TURN relayer could not drop {:?}: {}", four_tuple, err);
             }
         }
-        for four_tuple in self.turn_relayer.take_released_tcp_streams() {
-            self.tcp_transport.release_turn_stream(&four_tuple);
-        }
-
         // 2.b turn_relayer poll_event()
         while let Some(event) = self.turn_relayer.poll_event() {
             self.handle_turn_relay_event(event).await;
+        }
+        // An Allocate error or timeout can release its stream during poll_event.
+        // Close it before the driver waits for more socket activity.
+        for four_tuple in self.turn_relayer.take_released_tcp_streams() {
+            self.tcp_transport.release_turn_stream(&four_tuple);
         }
 
         // 2.c peer_connection poll_event() - Process all events

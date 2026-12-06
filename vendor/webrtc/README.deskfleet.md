@@ -15,6 +15,7 @@ The credential-rotation unit fixture signs its TURN Allocate success response
 for the 0.21.2 core's message-integrity checks.
 The ICE client can reach the TURN server over a TCP stream and request a UDP
 relay allocation. Stream framing uses the decoder in `rtc-shared` 0.21.2.
+TURN gathering retains the brackets around IPv6 literals when resolving a server.
 Encrypted `turns:` endpoints need additional transport support.
 [Upstream TURN/TCP change](https://github.com/webrtc-rs/webrtc/pull/907)
 
@@ -22,8 +23,11 @@ DeskFleet bounds TURN stream writes to five seconds and retires the stream on
 a timed-out write because part of a frame may already be on the wire. Retiring
 an allocation also cancels its pending read so the socket can close. Peer
 shutdown signals the driver without waiting for space in a full event queue.
-Unit tests in `peer_connection/transport/tcp_transport.rs` and
-`peer_connection/mod.rs` cover these lifecycle changes.
+If an Allocate request fails or times out, the driver closes that TCP stream
+while other candidates continue gathering.
+Unit tests in `peer_connection/transport/turn_relayer.rs` cover IPv6 endpoints
+and failed allocations. `peer_connection/transport/tcp_transport.rs` and
+`peer_connection/mod.rs` cover stream retirement and peer shutdown.
 
 The desktop regression in
 [turn_relay.rs](../../crates/native/src/rtc/tests/turn_relay.rs) verifies
