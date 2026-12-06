@@ -1,3 +1,4 @@
+import QuartzCore
 import UIKit
 
 @_silgen_name("deskfleet_ios_mount_window")
@@ -18,6 +19,10 @@ private func syncClipboard(_ video: UnsafeMutableRawPointer)
 private func installPointer(_ video: UnsafeMutableRawPointer) -> UnsafeMutableRawPointer?
 @_silgen_name("deskfleet_ios_pointer_configure")
 private func configurePointer(_ pointer: UnsafeMutableRawPointer, _ enabled: Bool, _ reverseScroll: Bool)
+
+private final class DisplayLinkTarget {
+    @objc func tick(_ link: CADisplayLink) {}
+}
 
 final class RemoteDesktopViewController: UIViewController, UIGestureRecognizerDelegate {
     private var metalView: UIView!
@@ -44,6 +49,15 @@ final class RemoteDesktopViewController: UIViewController, UIGestureRecognizerDe
     private var viewerVisible = false
     private var closeSent = false
     private var stopped = false
+    private var displaySync = RemoteDesktopDisplaySync()
+    private var displayLink: CADisplayLink?
+    private var inForeground = true
+
+    deinit {
+        let link = displayLink
+        if Thread.isMainThread { link?.invalidate() }
+        else if let link { DispatchQueue.main.async { link.invalidate() } }
+    }
 
     private var connected: Bool { state["status"] as? String == "connected" }
 
@@ -102,8 +116,11 @@ final class RemoteDesktopViewController: UIViewController, UIGestureRecognizerDe
         pinch.delegate = self
         metalView.addGestureRecognizer(pinch)
 
+        inForeground = UIApplication.shared.applicationState != .background
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(handleFocusLost), name: UIApplication.willResignActiveNotification, object: nil)
+        center.addObserver(self, selector: #selector(handleDidEnterBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        center.addObserver(self, selector: #selector(handleWillEnterForeground), name: UIApplication.willEnterForegroundNotification, object: nil)
         center.addObserver(self, selector: #selector(handleDidBecomeActive), name: UIApplication.didBecomeActiveNotification, object: nil)
         center.addObserver(self, selector: #selector(windowFocusChanged(_:)), name: UIWindow.didResignKeyNotification, object: nil)
         center.addObserver(self, selector: #selector(windowFocusChanged(_:)), name: UIWindow.didBecomeKeyNotification, object: nil)
@@ -113,13 +130,16 @@ final class RemoteDesktopViewController: UIViewController, UIGestureRecognizerDe
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         viewerVisible = true
+        inForeground = (view.window?.windowScene?.activationState ?? .foregroundActive) != .background
         updateHardwareFocus()
+        updateDisplayLink()
         UIApplication.shared.isIdleTimerDisabled = true
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         viewerVisible = false
+        updateDisplayLink()
         UIApplication.shared.isIdleTimerDisabled = false
         if isBeingDismissed && !closeSent {
             state["inputReady"] = false
@@ -138,6 +158,8 @@ final class RemoteDesktopViewController: UIViewController, UIGestureRecognizerDe
     private func detachWindow() {
         guard !stopped else { return }
         stopped = true
+        displayLink?.invalidate()
+        displayLink = nil
         NotificationCenter.default.removeObserver(self)
         if let metalView { stopVideo(Unmanaged.passUnretained(metalView).toOpaque()) }
         pointer = nil
@@ -159,6 +181,7 @@ final class RemoteDesktopViewController: UIViewController, UIGestureRecognizerDe
 
     func applyViewerCommand(_ command: [String: Any]) {
         precondition(Thread.isMainThread)
+        displaySync.apply(command)
         if command["type"] as? String == "ui", let next = command["state"] as? [String: Any] {
             let wasEnabled = inputEnabled
             let wasConnected = connected
@@ -182,6 +205,7 @@ final class RemoteDesktopViewController: UIViewController, UIGestureRecognizerDe
             keyboard.resignFirstResponder()
             updateControls()
         }
+        updateDisplayLink()
     }
 
     private func updateHardwareFocus() {
@@ -273,6 +297,17 @@ final class RemoteDesktopViewController: UIViewController, UIGestureRecognizerDe
         releaseInput(forTyping: true)
         sendKey(code, modifiers: selected)
         updateControls()
+    }
+
+    @objc private func handleDidEnterBackground() {
+        inForeground = false
+        updateDisplayLink()
+        handleFocusLost()
+    }
+
+    @objc private func handleWillEnterForeground() {
+        inForeground = true
+        updateDisplayLink()
     }
 
     @objc private func handleFocusLost() {
@@ -416,7 +451,31 @@ final class RemoteDesktopViewController: UIViewController, UIGestureRecognizerDe
     }
 
     @objc private func handleDidBecomeActive() {
+        inForeground = true
         updateHardwareFocus()
+        updateDisplayLink()
+    }
+
+    private func updateDisplayLink() {
+        guard !stopped else {
+            displayLink?.invalidate()
+            displayLink = nil
+            return
+        }
+        guard displaySync.isRunning(visible: viewerVisible, active: inForeground, stopped: stopped),
+              let screen = viewIfLoaded?.window?.windowScene?.screen else {
+            displayLink?.isPaused = true
+            return
+        }
+        let link = displayLink ?? {
+            let created = CADisplayLink(target: DisplayLinkTarget(), selector: #selector(DisplayLinkTarget.tick(_:)))
+            created.add(to: .main, forMode: .common)
+            displayLink = created
+            return created
+        }()
+        let range = RemoteDesktopDisplaySync.frameRateRange(maximumFramesPerSecond: screen.maximumFramesPerSecond)
+        if link.preferredFrameRateRange != range { link.preferredFrameRateRange = range }
+        link.isPaused = false
     }
 
     private func resetSession() {

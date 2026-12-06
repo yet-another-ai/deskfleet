@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ArrowDown } from "@lucide/vue"
 import { useElementSize, useResizeObserver, useScroll, watchImmediate } from "@vueuse/core"
-import { computed, nextTick, onBeforeUnmount, onScopeDispose, provide, ref, useTemplateRef, watch } from "vue"
+import { computed, nextTick, onBeforeUnmount, onScopeDispose, provide, ref, shallowRef, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { useRoute } from "vue-router"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
@@ -11,9 +11,11 @@ import { useSessionSearch } from "../../composables/useSessionSearch.ts"
 import { conversationReadingKey, useConversationReadingStore } from "../../stores/conversation-reading.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
 import { focusedPreviewFromRoute, pendingPreviewLocate, performPreviewLocateDom } from "../../stores/previews.ts"
+import { isWebPreviewSupported, parseLoopbackHttpUrl, sessionLoopbackLinkKey, type WebPreviewTarget } from "../../services/web-preview.ts"
 import { scrollSpring, type SpringScroll } from "../../services/spring-scroll.ts"
 import { findActiveComposer, quoteTextIntoComposer, readSelectionInsideContent } from "../../services/session-selection.ts"
 import FocusOverlay from "../common/FocusOverlay.vue"
+import SessionLoopbackLinkDialog from "../preview/SessionLoopbackLinkDialog.vue"
 import UiButton from "../common/UiButton.vue"
 import UiScrollArea from "../common/UiScrollArea.vue"
 import UiSearchBar from "../common/UiSearchBar.vue"
@@ -41,8 +43,20 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{ scroll: [] }>()
 const { t } = useI18n()
 const route = useRoute()
-const { platform } = usePlatformClient()
+const platformClient = usePlatformClient()
+const { platform } = platformClient
 const layout = useLayoutStore()
+const webPreviewSupported = isWebPreviewSupported(platformClient)
+let loopbackDialogSeq = 0
+const loopbackDialog = shallowRef<{ id: number; target: WebPreviewTarget }>()
+watch(() => props.sessionId, () => { loopbackDialog.value = undefined })
+provide(sessionLoopbackLinkKey, (rawUrl: string): boolean => {
+  if (!props.sessionId || !webPreviewSupported || !layout.sessionWindowsAvailable) return false
+  const target = parseLoopbackHttpUrl(rawUrl)
+  if (!target) return false
+  loopbackDialog.value = { id: ++loopbackDialogSeq, target }
+  return true
+})
 const toolbarLeftInset = computed(() => platform === "darwin" && !layout.sidebarOpen ? "pl-20" : "pl-2")
 const reading = useConversationReadingStore()
 provide(conversationReadingKey, () => reading.session(props.readingId))
@@ -286,5 +300,12 @@ defineExpose({
       <div class="app-drag flex h-9 shrink-0 items-center pr-[var(--window-controls-width,0px)]" :class="toolbarLeftInset"><WindowToolbar :sidebar="sidebar" /></div>
       <PreviewViewer :key="content.content ?? content.text" v-bind="content" mode="focus" class="min-h-0 flex-1 rounded-none border-0" />
     </FocusOverlay>
+    <SessionLoopbackLinkDialog
+      v-if="sessionId && loopbackDialog"
+      :key="loopbackDialog.id"
+      :session-id="sessionId"
+      :target="loopbackDialog.target"
+      @close="loopbackDialog = undefined"
+    />
   </div>
 </template>

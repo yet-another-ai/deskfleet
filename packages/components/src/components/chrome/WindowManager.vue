@@ -24,9 +24,11 @@ import { useLayoutStore, type SessionWindowRequest } from "../../stores/layout.t
 import { useTerminalsStore } from "../../stores/terminals.ts"
 import { previewDefaultTitle } from "../../services/preview.ts"
 import {
+  findReusableWebPreview,
   formatWebPreviewTabTitle,
   isWebPreviewSupported,
   normalizeWebPreviewUrl,
+  parseWebPreviewInput,
 } from "../../services/web-preview.ts"
 import ErrorNotice from "../common/ErrorNotice.vue"
 import UiButton from "../common/UiButton.vue"
@@ -186,6 +188,10 @@ function resourceWindowTitle(request: Extract<SessionWindowRequest, { kind: "res
 }
 
 function openSessionWindow(request: SessionWindowRequest): void {
+  if (request.kind === "webPreview") {
+    openWebPreviewForUrl(request.item.url, request.id)
+    return
+  }
   const current = api.value
   if (!current) return
   const contentRequest = structuredClone(toRaw(request))
@@ -237,6 +243,7 @@ function saveLayout(): void {
   const serialized = current.toJSON()
   for (const [panelId, panel] of Object.entries(serialized.panels)) {
     if (isPreviewPanel(panelId)) delete panel.params
+    else if (isWebPreviewPanel(panelId) && panel.params) delete panel.params.navigationId
   }
   window.localStorage.setItem(`deskfleet.window-layout-v4:${props.sessionId}`, JSON.stringify(serialized))
 }
@@ -316,7 +323,10 @@ function applySessionLayout(current: DockviewApi, id: string | undefined): void 
           if (!webPreviewAvailable) { current.removePanel(panel); updatedStoredPanels = true }
           else {
             const url = normalizeWebPreviewUrl(panel.params?.url)
-            if (panel.params?.url !== url) { panel.api.updateParameters({ url }); updatedStoredPanels = true }
+            if (panel.params?.url !== url || panel.params?.navigationId !== undefined) {
+              panel.api.updateParameters({ url, navigationId: undefined })
+              updatedStoredPanels = true
+            }
             panel.api.setTitle(formatWebPreviewTabTitle(url, t("webPreview.title")))
             panel.api.setRenderer("always")
           }
@@ -423,16 +433,34 @@ async function openTerminalTab(group: DockviewGroupPanel, direction: "within" | 
   }
 }
 
-function openWebPreviewTab(group?: DockviewGroupPanel): void {
+function openWebPreviewForUrl(rawUrl: string, navigationId: number): void {
+  const current = api.value
+  const normalized = normalizeWebPreviewUrl(rawUrl)
+  const target = normalized ? parseWebPreviewInput(normalized) : null
+  if (!current || !webPreviewAvailable || !normalized || !target) return
+  const reusable = findReusableWebPreview(current.panels.filter(p => isWebPreviewPanel(p.id)), p => p.params?.url, target)?.api
+  if (reusable) {
+    reusable.updateParameters({ url: normalized, navigationId })
+    reusable.setTitle(formatWebPreviewTabTitle(target, t("webPreview.title")))
+    reusable.group.api.setVisible(true)
+    reusable.setActive()
+    saveLayout()
+    return
+  }
+  openWebPreviewTab(undefined, normalized, navigationId)
+}
+
+function openWebPreviewTab(group?: DockviewGroupPanel, initialUrl: string | null = null, navigationId?: number): void {
   const current = api.value
   if (!current || !webPreviewAvailable) return
+  const url = normalizeWebPreviewUrl(initialUrl)
   const targetGroup = group ?? rightWindowGroup(current)
   const windowId = `web-preview:${crypto.randomUUID()}`
   current.addPanel({
     id: windowId,
     component: "webPreview",
-    title: t("webPreview.title"),
-    params: { url: null },
+    title: formatWebPreviewTabTitle(url, t("webPreview.title")),
+    params: { url, ...(navigationId !== undefined ? { navigationId } : {}) },
     renderer: "always",
     position: targetGroup
       ? { referenceGroup: targetGroup, direction: "within" }
@@ -559,6 +587,7 @@ onScopeDispose(() => {
           :session-id="sessionId"
           :panel-api="panelApi"
           :initial-url="typeof params?.url === 'string' ? params.url : null"
+          :navigation-id="typeof params?.navigationId === 'number' ? params.navigationId : undefined"
           @change="updateWebPreviewParams(panelApi, $event)"
         />
       </template>

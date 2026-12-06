@@ -1028,6 +1028,12 @@ does not establish the depth of GPUI's or the compositor's presentation queues.
 Latency, frame pacing, and resource use still require measurements
 on each supported desktop platform.
 
+On iOS, `Info.plist` enables `CADisableMinimumFrameDurationOnPhone`, the Metal
+surface keeps `CAMetalLayer`'s 3-drawable pool, and `RemoteDesktopViewController`
+runs a main-run-loop `CADisplayLink` with a 60–120 Hz `CAFrameRateRange` while
+a visible foreground session is connecting, starting, or connected, pausing it
+when idle or backgrounded and invalidating it when closed.
+
 Status distinguishes decoded, submitted, and candidate-drop counts.
 The ready-to-submit measurement starts after decoding and excludes transport,
 decoder delay, and scanout. These measurements do not establish end-to-end

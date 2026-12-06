@@ -9,17 +9,32 @@ const router = createRouter({ history: createMemoryHistory(), routes: [
   { path: "/schedules/:scheduleId?", name: "schedules", component: page },
   { path: "/sessions/:sessionId", name: "session", component: page },
   { path: "/machines/:machineId/control", name: "machine-control", component: page },
+  { path: "/settings", name: "settings", component: page },
   { path: "/settings/appearance", name: "settings-appearance", component: page },
   { path: "/settings/developer", name: "settings-developer", component: page },
   { path: "/settings/developer/nat", name: "settings-developer-nat", component: page },
+  { path: "/team/settings", name: "team-settings", component: page },
+  { path: "/team/settings/general", name: "team-settings-general", component: page },
+  { path: "/team/settings/plans", name: "team-settings-plans", component: page },
+  { path: "/admin", name: "site-admin", component: page },
+  { path: "/admin/settings", name: "site-admin-settings", component: page },
   { path: "/:pathMatch(.*)*", component: page },
 ] })
 
-test.each<[string, string, NavigationMotion]>([
+test.each<[string, string, NavigationMotion, boolean?]>([
   ["/", "/search", "peer"],
+  ["/settings", "/settings/appearance", "enter"],
+  ["/settings/appearance", "/settings", "return"],
   ["/settings/appearance", "/settings/developer", "peer"],
   ["/settings/developer", "/settings/developer/nat", "enter"],
   ["/settings/developer/nat", "/settings/developer", "return"],
+  ["/admin", "/admin/settings", "enter"],
+  ["/admin/settings", "/admin", "return"],
+  ["/team/settings", "/team/settings/general", "enter"],
+  ["/team/settings/general", "/team/settings", "return"],
+  ["/team/settings", "/team/settings/plans", "peer", false],
+  ["/team/settings", "/team/settings/plans", "enter", true],
+  ["/team/settings/plans", "/team/settings", "return", true],
   ["/schedules", "/schedules/new", "enter"],
   ["/schedules", "/schedules/task-1", "enter"],
   ["/schedules/new", "/schedules", "return"],
@@ -33,8 +48,8 @@ test.each<[string, string, NavigationMotion]>([
   ["/machines/a/control?tab=terminal", "/machines/a/control?tab=desktop", "none"],
   ["/schedules/task-1", "/schedules/task-1#details", "none"],
   ["/unknown/one", "/unknown/two", "peer"],
-])("%s → %s uses %s motion", (from, to, motion) => {
-  expect(resolveNavigationMotion(router.resolve(to), router.resolve(from))).toBe(motion)
+])("%s → %s uses %s motion (compact: %s)", (from, to, motion, compact = false) => {
+  expect(resolveNavigationMotion(router.resolve(to), router.resolve(from), compact)).toBe(motion)
 })
 
 test("animation keys sort parameter names and retain array order without including query or hash", () => {
