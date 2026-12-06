@@ -44,6 +44,31 @@ class DeskFleetBridge : Plugin() {
     private val portsLock = Any()
     @Volatile private var portsInitialized = false
 
+    override fun load() {
+        super.load()
+        Handler(Looper.getMainLooper()).post {
+            (bridge?.webView as? DeskFleetWebView)?.onSelectionMenuAction = { action, selectedText ->
+                val data = JSObject().put("action", action)
+                if (!selectedText.isNullOrBlank()) data.put("selectedText", selectedText)
+                notifyListeners("selectionMenuAction", data)
+            }
+        }
+    }
+
+    @PluginMethod
+    fun setSelectionMenu(call: PluginCall) {
+        val config = SelectionMenuConfig(
+            canSearch = call.getBoolean("canSearch") ?: false,
+            canQuote = call.getBoolean("canQuote") ?: false,
+            searchLabel = call.getString("searchLabel") ?: "",
+            quoteLabel = call.getString("quoteLabel") ?: "",
+        )
+        Handler(Looper.getMainLooper()).post {
+            (bridge?.webView as? DeskFleetWebView)?.selectionMenuConfig = config
+            call.resolve()
+        }
+    }
+
     private fun files(): NativeFilesBridge = nativeFiles ?: NativeFilesBridge(context).also { nativeFiles = it }
     private fun telemetry(): FirebaseTelemetryBridge =
         firebaseTelemetry ?: FirebaseTelemetryBridge(context).also { firebaseTelemetry = it }
@@ -354,7 +379,13 @@ class DeskFleetBridge : Plugin() {
     }
 
     override fun handleOnDestroy() {
-        Handler(Looper.getMainLooper()).post { speechInput?.dispose() }
+        Handler(Looper.getMainLooper()).post {
+            speechInput?.dispose()
+            (bridge?.webView as? DeskFleetWebView)?.apply {
+                selectionMenuConfig = SelectionMenuConfig.DISABLED
+                onSelectionMenuAction = null
+            }
+        }
         nativeFiles?.dispose()
         stopSession()
         runCatching { nativePortsCloseAll() }
