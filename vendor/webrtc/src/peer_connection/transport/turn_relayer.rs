@@ -1018,7 +1018,7 @@ impl Protocol<TaggedBytesMut, TaggedBytesMut, RTCTurnRelayEventIn> for RTCTurnRe
 // resolves a provider. The no-built-in configuration is exercised by the provider tests in
 // `tests/`, which supply their own.
 #[cfg(all(test, any(feature = "crypto-ring", feature = "crypto-aws-lc-rs")))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use bytes::BytesMut;
     use rtc::peer_connection::configuration::RTCIceServer;
@@ -1792,6 +1792,29 @@ mod tests {
 
             (relayer, id)
         })
+    }
+
+    pub(crate) fn allocated_relayer_with_data_indication(
+        payload: &[u8],
+    ) -> (RTCTurnRelayer, TaggedBytesMut) {
+        use rtc::stun::message::{CLASS_INDICATION, METHOD_DATA};
+        use rtc::turn::proto::{data::Data, peeraddr::PeerAddress};
+
+        let (relayer, _) = relayer_with_active_udp_and_pending_tcp();
+        let mut indication = StunMessage::new();
+        indication
+            .build(&[
+                Box::new(TransactionId::new()),
+                Box::new(MessageType::new(METHOD_DATA, CLASS_INDICATION)),
+                Box::new(PeerAddress {
+                    ip: Ipv4Addr::LOCALHOST.into(),
+                    port: 51000,
+                }),
+                Box::new(Data(payload.to_vec())),
+            ])
+            .unwrap();
+        let packet = tagged(relayer.local_addrs[0], turn_server(), &indication.raw);
+        (relayer, packet)
     }
 
     /// Established allocations retain their credentials. A TCP connection still in flight
