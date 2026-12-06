@@ -94,7 +94,7 @@ impl CaptureResources {
         }
         let now = Instant::now();
         output.next_fallback_sample = now + Duration::from_secs_f64(1.0 / self.target_fps);
-        output.sampled_without_fence = true;
+        output.cadence.resume_at(output.next_fallback_sample);
         Ok(Some(DisplayTick {
             timestamp_ns: (now - start).as_nanos() as u64,
             frame,
@@ -366,9 +366,7 @@ impl WindowsStream {
                 }
             }
             let tick = Instant::now();
-            // If scanout just resumed, a changed image may already have filled this slot.
-            let selected = duplicated.cadence.select(tick)
-                && (!duplicated.sampled_without_fence || tick >= duplicated.next_fallback_sample);
+            let selected = duplicated.cadence.select(tick);
             if !selected && deadline.is_none() {
                 return Ok(None);
             }
@@ -383,7 +381,6 @@ impl WindowsStream {
             };
             Ok(selected.then(|| {
                 duplicated.next_fallback_sample = tick + Duration::from_secs_f64(1.0 / res.target_fps);
-                duplicated.sampled_without_fence = false;
                 let mut frame = duplicated.pending.take();
                 if let Some(frame) = &mut frame {
                     frame.timestamp_ns = timestamp_ns;

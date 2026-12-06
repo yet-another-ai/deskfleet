@@ -7,6 +7,7 @@ pub(super) struct RefreshCadence {
     refresh_hz: f64,
     phase: f64,
     previous_tick: Option<Instant>,
+    resume_at: Option<Instant>,
     measured_periods: Vec<Duration>,
 }
 
@@ -31,12 +32,28 @@ impl RefreshCadence {
             // Round to the nearest physical refresh when subsampling.
             phase: fps.min(refresh_hz) / 2.0,
             previous_tick: None,
+            resume_at: None,
             measured_periods: Vec::new(),
         }
     }
 
+    /// A fallback image filled a slot between vblanks. Anchor the cadence to
+    /// the first physical refresh eligible to carry the next image.
+    pub(super) fn resume_at(&mut self, earliest: Instant) {
+        self.resume_at = Some(earliest);
+    }
+
     pub(super) fn select(&mut self, tick: Instant) -> bool {
-        let Some(previous) = self.previous_tick.replace(tick) else {
+        let previous = self.previous_tick.replace(tick);
+        if let Some(earliest) = self.resume_at {
+            if tick < earliest {
+                return false;
+            }
+            self.resume_at = None;
+            self.phase = self.fps.min(self.refresh_hz) / 2.0;
+            return true;
+        }
+        let Some(previous) = previous else {
             return true;
         };
         let elapsed = tick - previous;
@@ -102,10 +119,17 @@ impl RefreshCadence {
     /// quantum) to arm the real vertical blank wait.
     pub(super) fn collection_deadline(&self) -> Option<Instant> {
         let previous = self.previous_tick?;
-        if self.refresh_hz <= 0.0 || self.phase + 2.0 * self.fps < self.refresh_hz {
+        if self.refresh_hz <= 0.0 {
             return None;
         }
         let period = Duration::from_secs_f64(1.0 / self.refresh_hz);
+        let collect = match self.resume_at {
+            Some(earliest) => previous + 2 * period >= earliest,
+            None => self.phase + 2.0 * self.fps >= self.refresh_hz,
+        };
+        if !collect {
+            return None;
+        }
         let guard = (period / 4).max(Duration::from_millis(1));
         Some(previous + period.saturating_sub(guard))
     }
@@ -196,5 +220,24 @@ mod tests {
         let resumed = start + Duration::from_secs(37);
         assert!(worker.select(resumed));
         assert!(!worker.select(resumed + Duration::from_secs_f64(1.0 / 144.0)));
+    }
+
+    #[test]
+    fn fallback_resumes_on_the_first_eligible_edge_then_every_second_refresh() {
+        let start = Instant::now();
+        let hz = 60_000.0 / 1_001.0;
+        let edge = |i: u32| start + Duration::from_secs_f64(f64::from(i) / hz);
+        let mut cadence = RefreshCadence::new(30.0, hz);
+        assert!(cadence.select(edge(0)));
+        assert!(!cadence.select(edge(1)));
+
+        // A fallback just before edge 6 fills the slot through just before edge 8.
+        let fallback = edge(6) - Duration::from_millis(2);
+        cadence.resume_at(fallback + Duration::from_secs_f64(1.0 / 30.0));
+        assert!(!cadence.select(edge(7)));
+        assert!(cadence.collection_deadline().is_some());
+        for i in 8..20 {
+            assert_eq!(cadence.select(edge(i)), i % 2 == 0, "vblank {i}");
+        }
     }
 }

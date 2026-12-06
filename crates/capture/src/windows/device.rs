@@ -27,7 +27,7 @@ use crate::error::CaptureError;
 use crate::surface::windows::TexturePool;
 use crate::types::Display;
 
-use super::display_metadata::DisplayMetadata;
+use super::display_metadata::{ClockTarget, DisplayMetadata};
 use super::refresh::RefreshCadence;
 use super::vblank::OutputVBlank;
 
@@ -239,13 +239,12 @@ fn find_adapter_output(
 
 /// Keep the vertical blank source and duplicated bitmap on the same output.
 pub(super) struct DuplicatedOutput {
-    output: IDXGIOutput1,
+    clock_target: Option<ClockTarget>,
     clock: std::cell::OnceCell<Option<OutputVBlank>>,
     pub duplication: IDXGIOutputDuplication,
     pub cadence: RefreshCadence,
     pub pending: Option<crate::Frame>,
     pub next_fallback_sample: Instant,
-    pub sampled_without_fence: bool,
 }
 
 impl DuplicatedOutput {
@@ -253,10 +252,8 @@ impl DuplicatedOutput {
     // the polling thread after it has bound the input desktop.
     pub fn clock(&mut self, device: &ID3D11Device) -> &mut Option<OutputVBlank> {
         self.clock.get_or_init(|| {
-            // SAFETY: The output is retained alongside this duplication session.
-            let desc = unsafe { self.output.GetDesc() }.ok()?;
-            let (adapter, target) = DisplayMetadata::query().active_target(&desc.DeviceName)?;
-            OutputVBlank::new(device, adapter, target).inspect_err(|error| {
+            let target = self.clock_target?;
+            OutputVBlank::new(device, target.adapter, target.id).inspect_err(|error| {
                 tracing::debug!(%error, "display refresh fence unavailable; sampling desktop updates");
             }).ok()
         });
@@ -274,30 +271,19 @@ pub(super) fn create_duplication(
     // SAFETY: This output was found on the supplied D3D11 device's adapter.
     let duplication = unsafe { output.DuplicateOutput(device) }
         .map_err(|e| CaptureError::Platform(format!("DuplicateOutput: {e}")))?;
-    // SAFETY: GetDesc reads the mode of this live duplication object.
-    let rate = unsafe { duplication.GetDesc() }.ModeDesc.RefreshRate;
-    let refresh_hz = if rate.Numerator > 0 && rate.Denominator > 0 {
-        f64::from(rate.Numerator) / f64::from(rate.Denominator)
-    } else {
-        // Some drivers omit the duplication mode's rate. Re-query the current
-        // display mode on rebind; the previous desktop can have a different rate.
-        displays()
-            .ok()
-            .and_then(|displays| {
-                displays
-                    .into_iter()
-                    .find(|display| display.id == display_id)
-            })
-            .map_or(0.0, |display| display.refresh_rate_hz)
-    };
+    // SAFETY: GetDesc reads the GDI source name of the live DXGI output.
+    let clock_target = unsafe { output.GetDesc() }
+        .ok()
+        .and_then(|desc| DisplayMetadata::query().active_target(&desc.DeviceName));
+    // A target with no reported rate calibrates from its own fence signals.
+    let refresh_hz = clock_target.map_or(0.0, |target| target.refresh_hz);
     Ok(DuplicatedOutput {
-        output,
+        clock_target,
         clock: Default::default(),
         duplication,
         cadence: RefreshCadence::new(target_fps, refresh_hz),
         pending: None,
         next_fallback_sample: Instant::now(),
-        sampled_without_fence: false,
     })
 }
 

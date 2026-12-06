@@ -600,15 +600,19 @@ The native pipeline preserves the display's aspect ratio, rounds down to even
 encoder dimensions, and never upscales. Windows resizes BGRA surfaces on the GPU
 before encoding, macOS requests smaller ScreenCaptureKit surfaces, and Linux
 downsamples the captured BGRA buffer. On Windows, the capture worker waits on a
-periodic GPU fence for vertical blank on the display it duplicates. For lower requested rates
-it selects a fraction of that output's refreshes. For example, a 30 fps request
+periodic GPU fence for vertical blank on the display it duplicates. For a cloned
+desktop, the highest-priority active target supplies both the fence and its
+refresh rate. For lower requested rates the worker selects a fraction of that
+target's refreshes. For example, a 30 fps request
 on a 59.94 Hz output uses every second refresh, yielding 29.97 fps. The worker
 collects DXGI updates during the last two refresh intervals before a scheduled
 sample. It checks once more at vertical blank, then submits the latest image
 with the timestamp of that edge. An idle desktop reuses its last image. The
 worker limits each wait to 40 ms so audio, startup deadlines, and shutdown can
 progress when scanout stops. A timeout or unavailable fence allows delivery
-of fresh DXGI images and requested keyframes at the configured cap.
+of fresh DXGI images and requested keyframes at the configured cap. After a
+fallback sample, the first vertical blank allowed by that cap starts the next
+sampling sequence.
 A desktop switch discards the retained image before capture resumes.
 The other backends pace acquisition at the selected frame rate.
 Keyframe requests coalesce until the next admitted video tick. The
