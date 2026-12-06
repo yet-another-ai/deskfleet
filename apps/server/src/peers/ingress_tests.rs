@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 #[actix_web::test]
 #[ignore = "requires a real PostgreSQL TEST_DATABASE_URL"]
-async fn postgres_shared_event_rate_limit_preserves_the_healthy_peer_and_machine() {
+async fn postgres_shared_event_rate_limit_defers_delivery_and_preserves_the_peer() {
     let mut fixture = Fixture::new().await;
     let peer = fixture.peer().await;
     let key =
@@ -13,7 +13,7 @@ async fn postgres_shared_event_rate_limit_preserves_the_healthy_peer_and_machine
     let period = now_ms() / 1000 * 1000;
     // Another instance already admitted this registration's 128 events. Seed
     // adjacent buckets too so crossing a second cannot invalidate the fixture.
-    for offset in 0..=5 {
+    for offset in 0..=1 {
         fixture
             .a
             .store
@@ -65,9 +65,13 @@ async fn postgres_shared_event_rate_limit_preserves_the_healthy_peer_and_machine
         fixture.requests.try_recv().is_err(),
         "no revocation reaches the daemon"
     );
+    let delivered = tokio::time::timeout(Duration::from_secs(2), fixture.events.recv())
+        .await
+        .unwrap()
+        .unwrap();
     assert!(
-        fixture.events.try_recv().is_err(),
-        "the rate-limited event was dropped"
+        matches!(delivered, ControlMessage::PeerEvent { peer_id, event }
+        if peer_id == peer && event["state"] == "connected")
     );
     fixture.close().await;
 }
@@ -181,9 +185,9 @@ async fn postgres_early_ice_burst_preserves_machine_and_delivers_every_candidate
         fixture.registration.clone(),
         "daemon-b".into(),
     );
-    // Two desktop thumbnails can easily emit more than the old 16-task /64Hz
-    // socket limits while the native SDP answer has not yet been returned.
-    for port in 10_000..10_080 {
+    // Exercise a burst larger than one registration rate window while the
+    // daemon's answer is still pending on the same control socket.
+    for port in 10_000..10_160 {
         incoming.push(
             peer.clone(),
             json!({"kind":"iceCandidate","candidate":candidate_value(port)}),
@@ -206,7 +210,7 @@ async fn postgres_early_ice_burst_preserves_machine_and_delivers_every_candidate
     assert_eq!(creating.await.unwrap().unwrap()["sdp"], answer);
     let mut received = HashSet::new();
     tokio::time::timeout(Duration::from_secs(10), async {
-        while received.len() < 80 {
+        while received.len() < 160 {
             match fixture.events.recv().await.unwrap() {
                 ControlMessage::PeerEvent { peer_id, event } => {
                     assert_eq!(peer_id, peer);

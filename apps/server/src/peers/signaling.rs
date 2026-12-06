@@ -14,8 +14,11 @@ use deskfleet_protocol::control::{ControlMessage, PeerAuthorization};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::Duration;
+use tokio::sync::Semaphore;
 
 const NEGOTIATION_TIMEOUT: Duration = Duration::from_secs(60);
+const EVENT_WINDOW_MS: i64 = 1_000;
+static EVENT_WORK: Semaphore = Semaphore::const_new(256);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -144,11 +147,14 @@ async fn exchange_offer(
 }
 
 async fn wait_answer(s: &AppState, peer_id: &str) -> Result<String> {
+    let mut delay = Duration::from_millis(10);
+    let max_delay = Duration::from_millis(100);
     loop {
         if let Some(answer) = s.store.peer_answer(peer_id).await? {
             return Ok(answer);
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::sleep(delay).await;
+        delay = (delay * 2).min(max_delay);
     }
 }
 
@@ -210,13 +216,28 @@ pub(crate) async fn daemon_event(
     mut event: Value,
 ) -> Result<()> {
     super::events::validate(&event)?;
-    if !s
-        .store
-        .auth_rate_limit(&format!("peer-events:{machine}"), 128, 1000)
-        .await?
-    {
-        return Err(ApiError::bad("peer event rate exceeded"));
-    }
+    let budget = format!("peer-events:{machine}");
+    let _permit = loop {
+        let permit = EVENT_WORK
+            .acquire()
+            .await
+            .expect("static semaphore stays open");
+        if s.store
+            .auth_rate_limit(&budget, 128, EVENT_WINDOW_MS)
+            .await?
+        {
+            break permit;
+        }
+        if !s.hub.is_current(machine, connection).await {
+            return Err(ApiError::unavailable());
+        }
+        // Waiting consumes one of this socket's bounded slots. Other
+        // registrations can use the process-wide permit immediately.
+        drop(permit);
+        let remaining_ms =
+            EVENT_WINDOW_MS - deskfleet_control_store::now_ms().rem_euclid(EVENT_WINDOW_MS);
+        tokio::time::sleep(Duration::from_millis(remaining_ms as u64)).await;
+    };
     s.store.peer_login(&peer_id, machine).await?;
     if !s.hub.is_current(machine, connection).await {
         return Err(ApiError::unavailable());
