@@ -2121,8 +2121,7 @@ test("stopping a deferred Session during provisioning keeps queued input pending
 test("the DeskFleet skill reaches a Worker through ACP and preserves its raw journal inputs", async t => {
   const f = await setup(t)
   f.provider.finishImmediately = true
-  const config = await f.service.handle("_deskfleet/session/configuration", { sessionId: f.sessionId }, f.actor) as AgentConfiguration
-  assert.equal(config.supportsAdhdSkill, true)
+  await f.service.handle("_deskfleet/session/configuration", { sessionId: f.sessionId }, f.actor)
   async function run(text: string) {
     const i = f.provider.prompts.length
     await f.submit(text).result

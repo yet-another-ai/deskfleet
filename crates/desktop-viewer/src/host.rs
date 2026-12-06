@@ -1,8 +1,10 @@
 //! The viewer process owns ordered peer lifetimes behind one persistent UI.
 
 use std::io::{self, BufRead};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
+
+use parking_lot::Mutex;
 
 use serde_json::json;
 use tokio::sync::{mpsc, watch};

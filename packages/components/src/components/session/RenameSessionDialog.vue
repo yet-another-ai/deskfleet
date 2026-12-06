@@ -14,7 +14,10 @@ const title = ref(props.title)
 const input = useTemplateRef<HTMLInputElement>("input")
 const pending = ref(false)
 const error = ref<string>()
-const valid = computed(() => !!title.value.trim() && title.value.trim().length <= 200)
+const valid = computed(() => {
+  const trimmed = title.value.trim()
+  return !!trimmed && trimmed.length <= 200
+})
 
 function focus(event: Event): void {
   event.preventDefault()

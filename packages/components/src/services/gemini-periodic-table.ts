@@ -199,9 +199,9 @@ export function findGemini4ElementById(options: readonly AgentChoice[], modelId?
 
 /** Derives a short variant label when one element has multiple model entries (e.g. "(High)" -> "High"). */
 export function extractGeminiVariantLabel(option: Pick<AgentChoice, "id" | "name">, element: PeriodicElement): string {
-  const paren = /\(([^)]+)\)\s*$/u.exec(option.name)
-  if (paren?.[1]?.trim()) return paren[1].trim()
-  const afterElement = new RegExp(`\\b${element.name}\\b[\\s\\-–—:/]+(.+)$`, "iu").exec(option.name)
-  if (afterElement?.[1]?.trim()) return afterElement[1].trim()
+  const paren = /\(([^)]+)\)\s*$/u.exec(option.name)?.[1]?.trim()
+  if (paren) return paren
+  const afterElement = new RegExp(`\\b${element.name}\\b[\\s\\-–—:/]+(.+)$`, "iu").exec(option.name)?.[1]?.trim()
+  if (afterElement) return afterElement
   return option.name
 }

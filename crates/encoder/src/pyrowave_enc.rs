@@ -17,7 +17,6 @@ pub(crate) struct PyroWaveVideoEncoder {
     encoder: PyroWaveEncoder,
     fps: f64,
     bitrate_bps: u32,
-    packed_scratch: Vec<u8>,
 }
 
 impl PyroWaveVideoEncoder {
@@ -39,7 +38,6 @@ impl PyroWaveVideoEncoder {
             encoder,
             fps: config.fps,
             bitrate_bps: config.bitrate_bps,
-            packed_scratch: Vec::new(),
         })
     }
 
@@ -80,13 +78,14 @@ impl PyroWaveVideoEncoder {
     }
 
     /// Pack one encoded frame into the single `EncodedPacket` the pipeline sends.
-    fn finish(&mut self, encoded: pyrowave::EncodedFrame, timestamp_ns: u64) -> Vec<EncodedPacket> {
+    fn finish(&self, encoded: pyrowave::EncodedFrame, timestamp_ns: u64) -> Vec<EncodedPacket> {
         if encoded.packets.is_empty() {
             return Vec::new();
         }
-        encoded.pack_into(&mut self.packed_scratch);
+        let mut data = Vec::new();
+        encoded.pack_into(&mut data);
         vec![EncodedPacket {
-            data: self.packed_scratch.clone(),
+            data,
             timestamp_ns,
             duration_ns: (1_000_000_000.0 / self.fps) as u64,
             // PyroWave is intra-only: every frame is independently decodable.

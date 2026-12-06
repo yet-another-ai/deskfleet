@@ -1,7 +1,6 @@
+import { mockSuperAgentApi } from "../../test/super-agent.ts"
 import { DOMWrapper, flushPromises, mount, type VueWrapper } from "@vue/test-utils"
 import { configureClient, getClient } from "@deskfleet/client/platform"
-import { remoteMachineClient } from "@deskfleet/client/remote"
-import type { CentralApi, CentralEvent, Machine } from "@deskfleet/client/central"
 import type { DeskfleetDesktopApi, SuperAgentApi } from "@deskfleet/client/desktop-api"
 import { computeSaSummaryFromSnapshot, type SuperSnapshot } from "@deskfleet/protocol/super-agent"
 import { createPinia, disposePinia, setActivePinia } from "pinia"
@@ -75,9 +74,7 @@ test("archiving a busy unopened Worker via project ticket archive updates sideba
 
   const saSnapshot = ref<SuperSnapshot>({
     workspaceId,
-    provider: "codex",
-    supportsTicketArchive: true,
-    tickets: [{
+    provider: "codex",    tickets: [{
       id: ticketId,
       title: "Fix sidebar bug",
       scope: "Fix sidebar bug",
@@ -104,7 +101,7 @@ test("archiving a busy unopened Worker via project ticket archive updates sideba
   let archiveStarted!: () => void
   const archiveBegan = new Promise<void>(resolve => { archiveStarted = resolve })
 
-  const saApi: SuperAgentApi = {
+  const saApi: SuperAgentApi = mockSuperAgentApi({
     snapshot: vi.fn(async () => saSnapshot.value),
     summary: vi.fn(async () => ({
       workspaces: [computeSaSummaryFromSnapshot(saSnapshot.value)],
@@ -131,7 +128,7 @@ test("archiving a busy unopened Worker via project ticket archive updates sideba
     send: vi.fn(),
     correct: vi.fn(),
     settings: vi.fn(),
-  }
+  })
 
   const client: DeskfleetDesktopApi = {
     ...originalClient,
@@ -298,9 +295,7 @@ test("archiving one Worker keeps collapsed project spinning while a sibling Work
 
   const saSnapshot = ref<SuperSnapshot>({
     workspaceId,
-    provider: "codex",
-    supportsTicketArchive: true,
-    tickets: [
+    provider: "codex",    tickets: [
       {
         id: "ticket-1",
         title: "First task",
@@ -327,7 +322,7 @@ test("archiving one Worker keeps collapsed project spinning while a sibling Work
     messages: [],
   })
 
-  const saApi: SuperAgentApi = {
+  const saApi: SuperAgentApi = mockSuperAgentApi({
     snapshot: vi.fn(async () => saSnapshot.value),
     summary: vi.fn(async () => ({
       workspaces: [computeSaSummaryFromSnapshot(saSnapshot.value)],
@@ -354,7 +349,7 @@ test("archiving one Worker keeps collapsed project spinning while a sibling Work
     send: vi.fn(),
     correct: vi.fn(),
     settings: vi.fn(),
-  }
+  })
 
   const client: DeskfleetDesktopApi = {
     ...originalClient,
@@ -499,13 +494,13 @@ test("archiving a busy unopened Worker via sidebar context menu updates sidebar 
   const client: DeskfleetDesktopApi = {
     ...originalClient,
     platform: "darwin",
-    superAgent: {
+    superAgent: mockSuperAgentApi({
       snapshot: vi.fn(),
       summary: vi.fn(async () => ({ workspaces: [], generatedAt: "2026-11-27T10:00:05.000Z" })),
       send: vi.fn(),
       correct: vi.fn(),
       settings: vi.fn(),
-    },
+    }),
     agent: {
       ...originalClient.agent,
       control: vi.fn(async (method: string) => {
@@ -652,7 +647,7 @@ test("restart recovery reconciles stale active/busy Central summary against auth
     let resolveSummary!: () => void
     const summaryGate = new Promise<void>(resolve => { resolveSummary = resolve })
 
-    const saApi: SuperAgentApi = {
+    const saApi: SuperAgentApi = mockSuperAgentApi({
       snapshot: vi.fn(),
       summary: vi.fn(async () => {
         if (order === "history-first") await summaryGate
@@ -675,7 +670,7 @@ test("restart recovery reconciles stale active/busy Central summary against auth
       send: vi.fn(),
       correct: vi.fn(),
       settings: vi.fn(),
-    }
+    })
 
     const client: DeskfleetDesktopApi = {
       ...originalClient,
@@ -943,12 +938,10 @@ test("older daemon fallback: WorkspaceAgentView snapshot reconciles already-arch
   const archivedId = "85"
   const workspaceId = "7"
 
-  const saApi: SuperAgentApi = {
+  const saApi: SuperAgentApi = mockSuperAgentApi({
     snapshot: vi.fn(async () => ({
       workspaceId,
-      provider: "codex",
-      supportsTicketArchive: true,
-      tickets: [{
+      provider: "codex",      tickets: [{
         id: "ticket-85",
         title: "「撤回」与「停止」",
         scope: "Check",
@@ -975,7 +968,7 @@ test("older daemon fallback: WorkspaceAgentView snapshot reconciles already-arch
     send: vi.fn(),
     correct: vi.fn(),
     settings: vi.fn(),
-  }
+  })
 
   let controlListAttempts = 0
   const client: DeskfleetDesktopApi = {
@@ -1141,7 +1134,7 @@ test("reconciliation preserves archiving progress on active machine and isolates
   let archiveState: "archiving" | "archived" = "archiving"
   let archiveSeq = "110"
 
-  const saApi: SuperAgentApi = {
+  const saApi: SuperAgentApi = mockSuperAgentApi({
     snapshot: vi.fn(),
     summary: vi.fn(async () => ({
       workspaces: [{
@@ -1160,7 +1153,7 @@ test("reconciliation preserves archiving progress on active machine and isolates
     send: vi.fn(),
     correct: vi.fn(),
     settings: vi.fn(),
-  }
+  })
 
   const client: DeskfleetDesktopApi = {
     ...originalClient,
@@ -1210,7 +1203,7 @@ test("reconciliation preserves archiving progress on active machine and isolates
   await agents.refresh()
 
   // Seed a peer machine (id "73") with a colliding session ID "85" already archived at higher seq "999".
-  const peerSaApi: SuperAgentApi = {
+  const peerSaApi: SuperAgentApi = mockSuperAgentApi({
     snapshot: vi.fn(),
     summary: vi.fn(async () => ({
       workspaces: [],
@@ -1220,7 +1213,7 @@ test("reconciliation preserves archiving progress on active machine and isolates
     send: vi.fn(),
     correct: vi.fn(),
     settings: vi.fn(),
-  }
+  })
   await summaryStore.refreshMachine("73", { online: true, unopened: false, api: peerSaApi })
 
   const peerMachine = {
@@ -1284,7 +1277,7 @@ test("cold-start and persistent summary failure: archived 85 never renders or sp
       activePinia = createPinia()
       setActivePinia(activePinia)
       useWorkspaceAgentMode().value = true
-      const seedSa: SuperAgentApi = {
+      const seedSa: SuperAgentApi = mockSuperAgentApi({
         snapshot: vi.fn(),
         summary: vi.fn(async () => ({
           workspaces: [{ workspaceId, unread: false, working: false as const, saActive: false, activeDelegatedSessionIds: [], delegatedCompletedSeqs: {} }],
@@ -1294,7 +1287,7 @@ test("cold-start and persistent summary failure: archived 85 never renders or sp
         send: vi.fn(),
         correct: vi.fn(),
         settings: vi.fn(),
-      }
+      })
       const seedSummary = createWorkspaceAgentSummary({ host: originalClient })
       await seedSummary.refreshMachine("72", { online: true, unopened: false, api: seedSa })
       seedSummary.dispose()
@@ -1307,13 +1300,13 @@ test("cold-start and persistent summary failure: archived 85 never renders or sp
     useWorkspaceAgentMode().value = true
 
     let siblingWorking: "working" | false = false
-    const failingSaApi: SuperAgentApi = {
+    const failingSaApi: SuperAgentApi = mockSuperAgentApi({
       snapshot: vi.fn(),
       summary: vi.fn(async () => { throw new Error("daemon summary persistently unavailable") }),
       send: vi.fn(),
       correct: vi.fn(),
       settings: vi.fn(),
-    }
+    })
 
     const client: DeskfleetDesktopApi = {
       ...originalClient,
@@ -1455,14 +1448,12 @@ test("archive regression guard (snapshot entry): late seq-less legacy WorkspaceA
   let resolveStaleSnapshot!: () => void
   const snapshotGate = new Promise<void>(resolve => { resolveStaleSnapshot = resolve })
 
-  const saApi: SuperAgentApi = {
+  const saApi: SuperAgentApi = mockSuperAgentApi({
     snapshot: vi.fn(async () => {
       await snapshotGate
       return {
         workspaceId,
-        provider: "codex",
-        supportsTicketArchive: true,
-        // Older daemon omits sessionArchiveStates; ticket carries seq-less stale archived.
+        provider: "codex",        // Older daemon omits sessionArchiveStates; ticket carries seq-less stale archived.
         tickets: [{
           id: "ticket-85",
           title: "「撤回」与「停止」",
@@ -1484,7 +1475,7 @@ test("archive regression guard (snapshot entry): late seq-less legacy WorkspaceA
     send: vi.fn(),
     correct: vi.fn(),
     settings: vi.fn(),
-  }
+  })
 
   const restoredRecord = {
     ...agentSnapshot().session,
@@ -1606,9 +1597,7 @@ test("archive regression guard (confirmArchive entry): late archive confirmation
 
     const saSnapshot = ref<SuperSnapshot>({
       workspaceId,
-      provider: "codex",
-      supportsTicketArchive: true,
-      tickets: [{
+      provider: "codex",      tickets: [{
         id: ticketId,
         title: "「撤回」与「停止」",
         scope: "Check",
@@ -1627,7 +1616,7 @@ test("archive regression guard (confirmArchive entry): late archive confirmation
     let archiveCalled!: () => void
     const archiveStarted = new Promise<void>(resolve => { archiveCalled = resolve })
 
-    const saApi: SuperAgentApi = {
+    const saApi: SuperAgentApi = mockSuperAgentApi({
       snapshot: vi.fn(async () => saSnapshot.value),
       summary: vi.fn(async () => ({
         workspaces: [{ workspaceId, unread: false, working: false as const, saActive: false, activeDelegatedSessionIds: [], delegatedCompletedSeqs: {} }],
@@ -1649,7 +1638,7 @@ test("archive regression guard (confirmArchive entry): late archive confirmation
       send: vi.fn(),
       correct: vi.fn(),
       settings: vi.fn(),
-    }
+    })
 
     const client: DeskfleetDesktopApi = {
       ...originalClient,
@@ -1756,255 +1745,6 @@ test("archive regression guard (confirmArchive entry): late archive confirmation
   }
 })
 
-test("cold-start when Central rejects _deskfleet/session/list (400 unsupported management method), cached catalog lacks archive states, and SA summary is delayed or failing", async () => {
-  const archivedId = "85"
-  const siblingId = "114"
-  const workspaceId = "7"
-
-  for (const fallback of ["live-catalog", "direct-channel"] as const) {
-    for (const summaryMode of ["delayed", "failing"] as const) {
-      window.localStorage.clear()
-      activePinia = createPinia()
-      setActivePinia(activePinia)
-      useWorkspaceAgentMode().value = true
-
-      let siblingWorking: "working" | false = false
-      let resolveSummary!: () => void
-      const summaryGate = new Promise<void>(resolve => { resolveSummary = resolve })
-      let controlListCalls = 0
-      const channelMethods: string[] = []
-
-      const saApi: SuperAgentApi = {
-        snapshot: vi.fn(),
-        summary: vi.fn(async () => {
-          if (summaryMode === "failing") throw new Error("SA summary unavailable")
-          await summaryGate
-          return {
-            workspaces: [{ workspaceId, unread: false, working: false as const, saActive: false, activeDelegatedSessionIds: [], delegatedCompletedSeqs: {} }],
-            sessionArchiveStates: {
-              [archivedId]: { archiveState: "archived" as const, lastEventSeq: "494" },
-              [siblingId]: { archiveState: "active" as const, lastEventSeq: "982" },
-            },
-            generatedAt: "2026-12-02T04:40:00.000Z",
-          }
-        }),
-        send: vi.fn(),
-        correct: vi.fn(),
-        settings: vi.fn(),
-      }
-
-      const cachedCatalog = {
-        ...catalogFixture(),
-        machineId: "72",
-        machineName: "Studio Mac",
-        workspaces: [{
-          id: workspaceId,
-          name: "deskfleet-app",
-          worktrees: [
-            { id: "wt-main", workspaceId, directories: [{ path: "/code/deskfleet-app" }] },
-            { id: "wt-114", workspaceId, sessionId: siblingId, directories: [{ path: "/code/deskfleet-app/wt-114" }] },
-          ],
-        }],
-        sessions: [],
-        sessionIds: [archivedId, siblingId],
-      }
-
-      const liveCatalog = fallback === "live-catalog"
-        ? {
-            ...cachedCatalog,
-            sessionArchiveStates: {
-              [archivedId]: { archiveState: "archived" as const, lastEventSeq: "494" },
-              [siblingId]: { archiveState: "active" as const, lastEventSeq: "982" },
-            },
-          }
-        : cachedCatalog
-
-      const makeDirectChannel = () => {
-        const listeners = new Map<string, Set<(event: unknown) => void>>()
-        const channel = {
-          readyState: "connecting" as "connecting" | "open" | "closed",
-          binaryType: "arraybuffer",
-          bufferedAmount: 0,
-          bufferedAmountLowThreshold: 0,
-          onopen: null as ((event: unknown) => void) | null,
-          onmessage: null as ((event: { data: ArrayBuffer }) => void) | null,
-          onclose: null as ((event: unknown) => void) | null,
-          onerror: null as ((event: unknown) => void) | null,
-          addEventListener(type: string, listener: (event: unknown) => void, options?: { once?: boolean }) {
-            const wrapped = options?.once
-              ? (event: unknown) => { listeners.get(type)?.delete(wrapped); listener(event) }
-              : listener
-            const bucket = listeners.get(type) ?? new Set()
-            bucket.add(wrapped)
-            listeners.set(type, bucket)
-          },
-          removeEventListener(type: string, listener: (event: unknown) => void) {
-            listeners.get(type)?.delete(listener)
-          },
-          send(data: string | Uint8Array | ArrayBuffer) {
-            const bytes = typeof data === "string"
-              ? new TextEncoder().encode(data)
-              : data instanceof ArrayBuffer
-                ? new Uint8Array(data)
-                : data
-            const text = new TextDecoder().decode(bytes)
-            for (const line of text.split("\n").filter(Boolean)) {
-              const req = JSON.parse(line) as { id: number; method: string }
-              channelMethods.push(req.method)
-              const result = req.method === "initialize"
-                ? { protocolVersion: 1 }
-                : req.method === "_deskfleet/session/list"
-                  ? [
-                      { ...agentSnapshot().session, id: archivedId, workspaceId, title: "「撤回」与「停止」的区别与源码对比：", context: "directory", archiveState: "archived", lastEventSeq: "494" },
-                      { ...agentSnapshot().session, id: siblingId, workspaceId, title: "Active sibling worker", context: "worktree", archiveState: "active", lastEventSeq: "982" },
-                    ]
-                  : null
-              queueMicrotask(() => {
-                const payload = new TextEncoder().encode(`${JSON.stringify({ jsonrpc: "2.0", id: req.id, result })}\n`)
-                const event = { data: payload.buffer }
-                channel.onmessage?.(event)
-                for (const listener of [...(listeners.get("message") ?? [])]) listener(event)
-              })
-            }
-          },
-          close() {
-            if (channel.readyState === "closed") return
-            channel.readyState = "closed"
-            channel.onclose?.({})
-            for (const listener of [...(listeners.get("close") ?? [])]) listener({})
-          },
-        }
-        queueMicrotask(() => {
-          if (channel.readyState !== "closed") {
-            channel.readyState = "open"
-            channel.onopen?.({})
-            for (const listener of [...(listeners.get("open") ?? [])]) listener({})
-          }
-        })
-        return channel
-      }
-
-      const client: DeskfleetDesktopApi = {
-        ...originalClient,
-        platform: "darwin",
-        target: { id: "72", local: true },
-        superAgent: saApi,
-        catalog: {
-          ...originalClient.catalog,
-          list: vi.fn(async (options?: { live?: boolean; background?: boolean }) =>
-            options?.live ? structuredClone(liveCatalog) : structuredClone(cachedCatalog),
-          ),
-        },
-        agent: {
-          ...originalClient.agent,
-          control: vi.fn(async (method: string) => {
-            if (method === "_deskfleet/session/list") {
-              controlListCalls++
-              throw new Error("unsupported management method")
-            }
-            return undefined
-          }) as DeskfleetDesktopApi["agent"]["control"],
-          ...(fallback === "direct-channel" ? { connectChannel: vi.fn(() => makeDirectChannel() as never) } : {}),
-          history: {
-            available: () => true,
-            list: vi.fn(async () => [
-              {
-                ...agentSnapshot().session,
-                id: archivedId,
-                workspaceId,
-                title: "「撤回」与「停止」的区别与源码对比：",
-                context: "directory" as const,
-                archiveState: "active" as const,
-                lastEventSeq: "150",
-                working: "working" as const,
-              },
-              {
-                ...agentSnapshot().session,
-                id: siblingId,
-                workspaceId,
-                title: "Active sibling worker",
-                context: "worktree" as const,
-                archiveState: "active" as const,
-                lastEventSeq: "982",
-                working: siblingWorking,
-              },
-            ]),
-            snapshot: vi.fn(async () => agentSnapshot()),
-            events: vi.fn(async () => []),
-          },
-        },
-      }
-      configureClient(client)
-
-      const summaryStore = createWorkspaceAgentSummary({ host: client })
-      const router = createTestRouter()
-      await router.push({ name: "new-session" })
-
-      const fleet = useFleetStore(activePinia)
-      const agents = useAgentSessionsStore(activePinia)
-      fleet.localDesktopTarget = { id: "72", name: "Studio Mac", online: true, desktop: false }
-      // Cached catalog has NO sessionArchiveStates yet.
-      fleet.catalog = structuredClone(cachedCatalog)
-
-      await agents.refresh()
-
-      const Host = defineComponent({
-        setup() {
-          return () => h(MachineSection, { machine: fleet.machines[0]! })
-        },
-      })
-      const wrapper = mount(Host, {
-        attachTo: document.body,
-        global: {
-          plugins: [activePinia, router, i18n],
-          provide: {
-            [platformClientKey as symbol]: client,
-            [workspaceAgentSummaryKey as symbol]: summaryStore,
-          },
-        },
-      })
-      wrappers.push(wrapper)
-      await flushPromises()
-
-      const projectRow = () => wrapper.get(`[data-project-workspace="${workspaceId}"]`)
-      const toggleWorkers = () => projectRow().get('button[aria-label="Sessions in deskfleet-app"]')
-
-      // FIRST RENDER while summary is STILL delayed (summaryGate unresolved) OR failing:
-      // 85 must be archived/hidden/idle and collapsed project must NOT spin when no sibling runs.
-      expect(agents.views[archivedId]).toBeUndefined()
-      expect(agents.sessions[archivedId]?.archiveState).toBe("archived")
-      expect(agents.isWorking(archivedId)).toBe(false)
-      expect(agents.error).toBeNull()
-      expect(projectRow().find("[data-open-project] [data-session-working]").exists()).toBe(false)
-      await toggleWorkers().trigger("click")
-      await flushPromises()
-      expect(projectRow().find(`a[href^="/sessions/${archivedId}"]`).exists()).toBe(false)
-
-      // Sibling 114 starts running while summary is STILL delayed/failing: collapsed project MUST spin,
-      // proving we did not suppress running states, and rejected _deskfleet/session/list is not spammed again.
-      siblingWorking = "working"
-      await agents.refresh()
-      await flushPromises()
-      expect(controlListCalls).toBe(1)
-      expect(agents.isWorking(siblingId)).toBe("working")
-      expect(projectRow().get(`a[href^="/sessions/${siblingId}"] [data-session-working]`).attributes("data-session-working")).toBe("working")
-      expect(projectRow().find(`a[href^="/sessions/${archivedId}"]`).exists()).toBe(false)
-      await toggleWorkers().trigger("click")
-      await flushPromises()
-      expect(projectRow().get("[data-open-project] [data-session-working]").attributes("data-session-working")).toBe("working")
-      expect(channelMethods).not.toContain("_deskfleet/session/subscribe")
-
-      resolveSummary()
-      await flushPromises()
-      wrapper.unmount()
-      wrappers.pop()
-      summaryStore.dispose()
-      disposePinia(activePinia)
-      activePinia = undefined
-    }
-  }
-})
-
 test("unopened machine refresh keeps Central active@500 and clears stale archiving@492 even when SA summary fails, while preserving genuine archiving", async () => {
   window.localStorage.clear()
   activePinia = createPinia()
@@ -2059,7 +1799,7 @@ test("unopened machine refresh keeps Central active@500 and clears stale archivi
   const summaryStore = createWorkspaceAgentSummary({ host, session: accountSession as never })
 
   // Seed ready state where machine previously observed archiving@492 via SA summary.
-  const seedSa: SuperAgentApi = {
+  const seedSa: SuperAgentApi = mockSuperAgentApi({
     snapshot: vi.fn(),
     summary: vi.fn(async () => ({
       workspaces: [],
@@ -2069,7 +1809,7 @@ test("unopened machine refresh keeps Central active@500 and clears stale archivi
     send: vi.fn(),
     correct: vi.fn(),
     settings: vi.fn(),
-  }
+  })
   await summaryStore.refreshMachine(machine.id, { online: true, unopened: false, api: seedSa })
 
   // Poll 1 (unopened): first refresh succeeds (without SA capability yet) with Central archiving@492 -> archiving shown.
@@ -2142,143 +1882,4 @@ test("unopened machine refresh keeps Central active@500 and clears stale archivi
   expect(withGenuineArchiving.workerWorkingById.get("87")).toBe("archiving")
 
   summaryStore.dispose()
-})
-
-test("after caching 400 unsupported management method, reconnecting before roster stays off connectChannel and does not block Central active@500", async () => {
-  const machine: Machine = {
-    id: "m-reconnect",
-    teamId: "t-reconnect",
-    name: "Studio Mac",
-    originId: "origin-reconnect",
-    localMachineId: "1",
-    online: true,
-    capabilities: {},
-  }
-  const workerId = "85"
-  const snapshotRows = (
-    archiveState: "active" | "archiving" | "archived",
-    lastEventSeq: string,
-    turns: Array<{ id: string; state: "running" }> = [],
-  ) => [{
-    session: {
-      ...agentSnapshot().session,
-      id: workerId,
-      workspaceId: "7",
-      title: "「撤回」与「停止」的区别与源码对比：",
-      archiveState,
-      lastEventSeq,
-    },
-    turns,
-    permissions: [],
-    elicitations: [],
-  }]
-
-  let centralRows = snapshotRows("archiving", "492")
-  let liveArchiveStates: Record<string, { archiveState: "active" | "archiving" | "archived"; lastEventSeq: string }> = {
-    [workerId]: { archiveState: "archiving", lastEventSeq: "492" },
-  }
-  let rpcCalls = 0
-  let controlListCalls = 0
-  let liveCatalogCalls = 0
-  let localOpens = 0
-  let centralEvent: ((event: CentralEvent) => void) | undefined
-  let releasePeer: (() => void) | undefined
-  const peerGate = new Promise<void>(resolve => { releasePeer = resolve })
-
-  const cachedCatalog = {
-    machineName: machine.name,
-    workspaces: [],
-    worktrees: [],
-    sessions: [],
-    sessionIds: [workerId],
-  }
-  const central = {
-    onEvent(listener: (event: CentralEvent) => void) {
-      centralEvent = listener
-      return () => {}
-    },
-    async rpc(_teamId: string, _machineId: string, method: string) {
-      rpcCalls++
-      if (method === "_deskfleet/session/list") {
-        controlListCalls++
-        throw new Error("unsupported management method")
-      }
-      if (method === "catalogList") {
-        liveCatalogCalls++
-        return { ...cachedCatalog, sessionArchiveStates: liveArchiveStates }
-      }
-      throw new Error(`unexpected rpc: ${method}`)
-    },
-    async catalog() {
-      return { snapshot: cachedCatalog }
-    },
-    async sessions() {
-      return centralRows
-    },
-  } as unknown as CentralApi
-
-  const host = {
-    ...originalClient,
-    platform: "darwin" as const,
-    localChannels: {
-      async open() {
-        localOpens++
-        await peerGate
-      },
-      async close() {},
-      async send() {},
-      onEvent() { return () => {} },
-    },
-  } as unknown as DeskfleetDesktopApi
-
-  const runtime = remoteMachineClient(host, central, machine, { local: true, rosterReady: true })
-  const pinia = createPinia()
-  activePinia = pinia
-  setActivePinia(pinia)
-  configureClient(runtime.api)
-
-  try {
-    const store = useAgentSessionsStore(pinia)
-    // 1. Cold start: Central rejects _deskfleet/session/list (caches controlUnsupported),
-    // live catalogList resolves archiving@492 without opening localChannels.
-    await store.refresh()
-    expect(controlListCalls).toBe(1)
-    expect(liveCatalogCalls).toBe(1)
-    expect(localOpens).toBe(0)
-    expect(store.sessions[workerId]?.archiveState).toBe("archiving")
-    expect(resolveSessionIndicator(store.sessions[workerId]!, store.isWorking)).toBe("archiving")
-
-    // 2. Signaling reconnect sets awaitingRoster=true; Central already has restored active@500.
-    // Refresh MUST NOT open localChannels or block waiting on peerGate before roster settles.
-    centralEvent?.({ type: "connection", connected: true })
-    expect(runtime.api.agent.control!("_deskfleet/session/list", {})).toBeUndefined()
-    centralRows = snapshotRows("active", "500")
-
-    const refreshResult = await Promise.race([
-      store.refresh(undefined, { background: true }).then(() => "settled" as const),
-      new Promise<"blocked">(resolve => setTimeout(() => resolve("blocked"), 100)),
-    ])
-    expect(refreshResult).toBe("settled")
-    expect(localOpens).toBe(0)
-    expect(rpcCalls).toBe(2)
-    expect(store.sessions[workerId]?.archiveState).toBe("active")
-    expect(store.sessions[workerId]?.lastEventSeq).toBe("500")
-    expect(resolveSessionIndicator(store.sessions[workerId]!, store.isWorking)).toBe(false)
-    expect(store.views[workerId]).toBeUndefined()
-
-    // 3. Once roster refreshes, live catalogList fallback resumes cleanly and reconciles
-    // a stale Central active@150+working record to archived@504 without opening localChannels.
-    centralRows = snapshotRows("active", "150", [{ id: "t-stale", state: "running" }])
-    liveArchiveStates = { [workerId]: { archiveState: "archived", lastEventSeq: "504" } }
-    runtime.updateMachine({ ...machine, online: true }, true)
-    await store.refresh(undefined, { background: true })
-    expect(controlListCalls).toBe(1)
-    expect(liveCatalogCalls).toBe(2)
-    expect(localOpens).toBe(0)
-    expect(store.sessions[workerId]?.archiveState).toBe("archived")
-    expect(resolveSessionIndicator(store.sessions[workerId]!, store.isWorking)).toBe(false)
-  } finally {
-    releasePeer?.()
-    runtime.dispose()
-  }
 })

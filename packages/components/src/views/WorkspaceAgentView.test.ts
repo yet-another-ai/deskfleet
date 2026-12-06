@@ -16,6 +16,7 @@ import { catalogFixture, sessionId, workspaceId } from "../test/catalog.ts"
 import { agentElicitation, agentPermission, agentPlanApproval } from "../test/agent.ts"
 import { useFleetStore } from "../stores/fleet.ts"
 import { useAgentSessionsStore } from "../stores/agent-sessions.ts"
+import { mockSuperAgentApi } from "../test/super-agent.ts"
 import WorkspaceAgentView from "./WorkspaceAgentView.vue"
 import AgentOutline from "../components/session/AgentOutline.vue"
 
@@ -27,7 +28,7 @@ let pinia: ReturnType<typeof createPinia>
 async function setup(initial: SuperSnapshot, teamId?: string, ios = false, sharedPinia = createPinia(), userId = "signed-in", githubItem?: GithubRepositoryItem) {
   let state = initial
   const machines = ref([{ id: "local-daemon", teamId, name: "Studio Mac", online: true }])
-  const api = {
+  const api = mockSuperAgentApi({
     snapshot: vi.fn<SuperAgentApi["snapshot"]>(async () => state),
     stop: vi.fn<NonNullable<SuperAgentApi["stop"]>>(async () => state),
     archiveTicket: vi.fn<NonNullable<SuperAgentApi["archiveTicket"]>>(async ({ ticketId, archived }) => {
@@ -39,6 +40,7 @@ async function setup(initial: SuperSnapshot, teamId?: string, ios = false, share
       return state
     }),
     correct: vi.fn<SuperAgentApi["correct"]>(async () => state),
+    linkMessage: vi.fn<SuperAgentApi["linkMessage"]>(async () => state),
     settings: vi.fn<SuperAgentApi["settings"]>(async ({ coordinator, provider, coordinatorSelection, workerSelection, workerMode, workerAutoApprove }) => {
       state = { ...state, ...(coordinator && { coordinator }), ...(provider && { provider }),
         ...(coordinatorSelection && { coordinatorOverrides: { model: coordinatorSelection.model, reasoningEffort: coordinatorSelection.reasoningEffort }, coordinatorSelection }),
@@ -47,7 +49,7 @@ async function setup(initial: SuperSnapshot, teamId?: string, ios = false, share
         ...(workerAutoApprove !== undefined && { workerAutoApprove }) }
       return state
     }),
-  }
+  })
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: "/", name: "new-session", component: {} },
     { path: "/workspaces/:workspaceId/agent", name: "workspace-agent", component: {} },
@@ -299,7 +301,7 @@ async function setupProgress(initial: SuperSnapshot, ios = false) {
   const { update } = await setup(initial, undefined, ios)
   return async (snapshot: SuperSnapshot) => {
     update(snapshot)
-    await vi.advanceTimersByTimeAsync(2000)
+    await vi.advanceTimersByTimeAsync(14_000)
     await flushPromises()
   }
 }
@@ -307,7 +309,7 @@ async function setupProgress(initial: SuperSnapshot, ios = false) {
 const progressFor = (userId: string) => wrapper.find(`[data-agent-progress-for="${userId}"]`)
 
 test.each([false, true])("stops routing from the empty composer and keeps the inline stop available with a draft (mobile=%s)", async ios => {
-  const initial = room({ supportsStop: true, messages: [message("request", { state: "routing", revision: 2 })] })
+  const initial = room({ messages: [message("request", { state: "routing", revision: 2 })] })
   const { api } = await setup(initial, "team", ios)
   const label = i18n.global.t("superAgent.stop.request")
   const selector = `button[aria-label="${label}"]`
@@ -319,7 +321,7 @@ test.each([false, true])("stops routing from the empty composer and keeps the in
   await composer.get("textarea").setValue("A separate draft")
   expect(composer.find(selector).exists()).toBe(false)
   expect(composer.find(".composer-send").exists()).toBe(true)
-  api.stop.mockResolvedValueOnce(room({ supportsStop: true, messages: [message("request", { state: "stopped", revision: 2 })] }))
+  api.stop.mockResolvedValueOnce(room({ messages: [message("request", { state: "stopped", revision: 2 })] }))
   await progressFor("request").get(selector).trigger("click")
   await flushPromises()
   expect(api.stop).toHaveBeenLastCalledWith({ workspaceId: "A", messageId: "request", revision: 2 })
@@ -333,7 +335,7 @@ test.each([false, true])("the stop chooser addresses a request and an expanded s
   const one = ticket("Tests"), two = ticket("Docs")
   const branch = (job: SuperTicket) => message(job.id, { role: "assistant", kind: "dispatch", sourceMessageId: "split",
     ticketId: job.id, canStop: true, sharedTurn: job === two, turnId: job === two ? "shared" : undefined })
-  const { api } = await setup(room({ supportsStop: true, tickets: [one, two], messages: [
+  const { api } = await setup(room({ tickets: [one, two], messages: [
     message("split", { state: "assigned" }), branch(one), branch(two), message("independent", { state: "routing" }),
   ] }), "team", ios)
   await wrapper.get(`.composer-shell button[aria-label="${i18n.global.t("superAgent.stop.choose")}"]`).trigger("click")
@@ -351,10 +353,10 @@ test.each([false, true])("the stop chooser addresses a request and an expanded s
   expect(api.stop).toHaveBeenLastCalledWith({ workspaceId: "A", messageId: "split", ticketId: "Docs", revision: 0, sharedTurns: [{ ticketId: "Docs", turnId: "shared" }] })
 })
 
-test.each([false, true])("collapses seven legacy tool requests and retains their quoting actions (mobile=%s)", async ios => {
+test.each([false, true])("collapses seven tool requests and retains their quoting actions (mobile=%s)", async ios => {
   const owner = { sessionId: "worker", ticketId: "verify" }
   const receipts = Array.from({ length: 7 }, (_, i) => message(`request-${i}`, {
-    ...owner, role: "worker", workerEvent: "permission", text: `Permission requested\ncommand ${i}\nOpen the worker session to respond.`,
+    ...owner, role: "worker", workerEvent: "permission", text: `command ${i}`,
   }))
   const done = message("done", { ...owner, role: "worker", workerEvent: "result", sourceMessageId: "ask", turnId: "turn-1" })
   const { api } = await setup(room({ tickets: [ticket(owner.ticketId)], messages: [
@@ -369,7 +371,6 @@ test.each([false, true])("collapses seven legacy tool requests and retains their
   expect(wrapper.findAll("[data-super-message]")).toHaveLength(9)
   const fifth = wrapper.get('[data-super-message="request-4"]')
   expect(fifth.text()).toContain("command 4")
-  expect(fifth.text()).not.toContain("Permission requested")
   await fifth.get('button[aria-label="Quote"]').trigger("click")
   await summary.trigger("click")
   const input = wrapper.get("textarea")
@@ -423,12 +424,13 @@ async function typeCommand(value: string) {
 }
 
 test.each([{ workspaceId: "A", ios: false }, { workspaceId: null, ios: true }])("project and default conversation discover and send real Worker commands ($workspaceId)", async ({ workspaceId, ios }) => {
-  const { api } = await setup(room({ workspaceId, supportsWorkerCommands: true, coordinatorProviders: [] }), undefined, ios)
+  const { api } = await setup(room({ workspaceId, coordinatorProviders: [] }), undefined, ios)
   const discover = vi.spyOn(useAgentSessionsStore(pinia), "agentConfiguration").mockResolvedValue(workerCommandCatalog)
   expect(discover).not.toHaveBeenCalled()
   const input = await typeCommand("/")
   expect(discover).toHaveBeenCalledExactlyOnceWith({ provider: "codex", workspaceId: workspaceId ?? undefined, composer: true, cache: true, includeMatrix: false })
-  expect(wrapper.get('[role="option"]').text()).toContain("/status")
+  expect(wrapper.findAll('[role="option"]').map(o => o.text()).join(" ")).toContain("/status")
+  await input.trigger("keydown", { key: "ArrowDown" })
   await input.trigger("keydown", { key: "ArrowDown" })
   await input.trigger("keydown", { key: "Tab" })
   expect(input.element.value).toBe("/review ")
@@ -441,7 +443,7 @@ test.each([{ workspaceId: "A", ios: false }, { workspaceId: null, ios: true }])(
 
 test("a quoted Worker's command uses its current Agent and keeps the same destination on a lost receipt", async () => {
   const own = { ...ticket("first"), sessionId: "101" }, other = { ...ticket("second"), sessionId: "102" }
-  const { api } = await setup(room({ supportsWorkerCommands: true, tickets: [own, other], focusTicketId: other.id,
+  const { api } = await setup(room({ tickets: [own, other], focusTicketId: other.id,
     messages: [message("reply", { role: "worker", ticketId: own.id })] }))
   const discover = vi.spyOn(useAgentSessionsStore(pinia), "sessionConfiguration").mockResolvedValue({
     ...workerCommandCatalog, provider: { id: "custom", name: "Custom provider" } })
@@ -461,7 +463,7 @@ test("a quoted Worker's command uses its current Agent and keeps the same destin
 test("a selected command never moves to a different Worker when foreground focus changes", async () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] })
   const first = { ...ticket("first"), sessionId: "101" }, next = { ...ticket("next"), sessionId: "102" }
-  const state = room({ supportsWorkerCommands: true, focusTicketId: first.id, tickets: [first, next] })
+  const state = room({ focusTicketId: first.id, tickets: [first, next] })
   const { api, update } = await setup(state)
   const discover = vi.spyOn(useAgentSessionsStore(pinia), "sessionConfiguration").mockResolvedValue(workerCommandCatalog)
   const input = await typeCommand("/stat")
@@ -483,7 +485,7 @@ test("a selected command never moves to a different Worker when foreground focus
 })
 
 test("unknown command-like text requires an explicit literal send, while absolute paths route normally", async () => {
-  const { api } = await setup(room({ supportsWorkerCommands: true }))
+  const { api } = await setup(room({}))
   const discover = vi.spyOn(useAgentSessionsStore(pinia), "agentConfiguration").mockResolvedValue(workerCommandCatalog)
   const input = await typeCommand("/tmp")
   await input.trigger("keydown", { key: "Enter" })
@@ -502,7 +504,7 @@ test("unknown command-like text requires an explicit literal send, while absolut
 test.each([{ workspaceId: "A", expected: { workspaceId: "A" } }, { workspaceId: null, expected: { sessionId: "101" } }])("project mentions retain their identity and use the available directory scope ($workspaceId)", async ({ workspaceId, expected }) => {
   vi.useFakeTimers()
   const own = { ...ticket("a"), sessionId: "101" }
-  const { api } = await setup(room({ workspaceId, supportsComposerMentions: true, tickets: [own], focusTicketId: own.id }))
+  const { api } = await setup(room({ workspaceId, tickets: [own], focusTicketId: own.id }))
   const reference = { kind: "session" as const, originId: "origin", workspaceId: "A", sessionId: "202" }
   const lookup = vi.spyOn(useAgentSessionsStore(pinia), "composerReferences").mockImplementation(async params =>
     ({ truncated: false, items: params.kind === "session" ? [{ name: "Prior work", description: "Session", reference }] : [] }))
@@ -521,7 +523,7 @@ test.each([{ workspaceId: "A", expected: { workspaceId: "A" } }, { workspaceId: 
 })
 
 test("the default conversation does not search files without a Worker, and a selected skill binds the execution Agent", async () => {
-  const { api } = await setup(room({ workspaceId: null, supportsComposerMentions: true, supportsWorkerCommands: true, coordinatorProviders: [] }))
+  const { api } = await setup(room({ workspaceId: null, coordinatorProviders: [] }))
   const agents = useAgentSessionsStore(pinia)
   const lookup = vi.spyOn(agents, "composerReferences")
   const skill = { id: "skill:notes", name: "notes", description: "Summarize notes", invocation: "/skill:notes" }
@@ -676,12 +678,11 @@ test("a single terminal turn retires its steer and stop requests while the next 
 })
 
 test.each([
-  [false, "@worker[team/host/12] review the latest change", "workerReferenceUnsupported"],
-  [true, "@worker[team/host/12]", "workerReferenceNeedsTask"],
-  [true, "@worker[team/host] review the latest change", "invalidWorkerReference"],
-  [true, "@worker[team/host/12] @worker[team/host/13] continue", "invalidWorkerReference"],
-] as const)("keeps an unusable worker address in the draft (%s, %s)", async (supported, draft, key) => {
-  const { api } = await setup(room({ supportsWorkerReferences: supported }))
+  ["@worker[team/host/12]", "workerReferenceNeedsTask"],
+  ["@worker[team/host] review the latest change", "invalidWorkerReference"],
+  ["@worker[team/host/12] @worker[team/host/13] continue", "invalidWorkerReference"],
+] as const)("keeps an unusable worker address in the draft (%s)", async (draft, key) => {
+  const { api } = await setup(room())
   const input = wrapper.get("textarea")
   await input.setValue(draft)
   await input.trigger("keydown", { key: "Enter" })
@@ -692,7 +693,7 @@ test.each([
 })
 
 test("sends a supported worker address and task together for host validation", async () => {
-  const { api } = await setup(room({ supportsWorkerReferences: true }))
+  const { api } = await setup(room())
   const input = wrapper.get("textarea")
   const draft = "@worker[team/host/12] continue the tests"
   await input.setValue(draft)
@@ -830,10 +831,11 @@ test.each([false, true])("stored history ranges stay hidden and Worker actions t
   expect(wrapper.find('a[href^="/sessions/90?"]').exists()).toBe(false)
   expect(wrapper.text()).not.toContain("after event 90, through 97")
   await result.findAll("button").find(x => x.text() === "Change ticket")!.trigger("click")
-  await result.get("select").setValue("install")
-  api.correct.mockRejectedValueOnce(new Error("Already delivered; inspect Session"))
+  await result.get('[data-link-ticket-option="login"]').setValue(false)
+  await result.get('[data-link-ticket-option="install"]').setValue(true)
+  api.linkMessage.mockRejectedValueOnce(new Error("Already delivered; inspect Session"))
   await result.get("form").trigger("submit"); await flushPromises()
-  expect(api.correct).toHaveBeenCalledExactlyOnceWith({ workspaceId: "A", messageId: "request", ticketId: "install" })
+  expect(api.linkMessage).toHaveBeenCalledExactlyOnceWith({ workspaceId: "A", messageId: "result", ticketIds: ["install"] })
   expect(wrapper.get('[role="alert"]').text()).toContain("Already delivered")
   expect(result.text()).toContain("login")
   await toggle.trigger("click")
@@ -842,15 +844,15 @@ test.each([false, true])("stored history ranges stay hidden and Worker actions t
   expect(result.find("form").exists()).toBe(false)
 })
 
-test("an unassigned message can still be linked from its collapsed entry on legacy hosts", async () => {
+test("an unassigned message can be linked from its collapsed entry", async () => {
   const { api } = await setup(room({ tickets: [ticket("owner")], messages: [message("ask", { state: "answered" })] }))
   const row = wrapper.get('[data-super-message="ask"]')
   expect(row.get("button[aria-expanded]").text()).toContain("Link to ticket…")
   expect(row.text()).not.toContain("Change ticket")
   await row.get("button[aria-expanded]").trigger("click")
-  await row.get("select").setValue("owner")
+  await row.get('[data-link-ticket-option="owner"]').setValue(true)
   await row.get("form").trigger("submit")
-  expect(api.correct).toHaveBeenCalledExactlyOnceWith({ workspaceId: "A", messageId: "ask", ticketId: "owner" })
+  expect(api.linkMessage).toHaveBeenCalledExactlyOnceWith({ workspaceId: "A", messageId: "ask", ticketIds: ["owner"] })
 })
 
 test.each([false, true])("only the latest idle Worker answer links to its native fork dialog (iOS %s)", async ios => {
@@ -906,7 +908,7 @@ test("a delayed receipt clears only the acknowledged draft and a background resu
 test("the header opens ticket details outside the scrolling conversation and toggles them closed", async () => {
   await setup(room({
     tickets: [
-      { ...ticket("fix"), title: "Repair export", status: undefined, scope: "Only the Markdown exporter", summary: "Regression test passed", sessionId: "4" },
+      { ...ticket("fix"), title: "Repair export", status: undefined, scope: "Only the Markdown exporter", summary: "Regression test passed", sessionId: "4", workerContext: "directory" },
       ticket("docs"),
     ],
     messages: [message("latest")],
@@ -1005,7 +1007,7 @@ test("locating archived history reveals the latest message inside its collapsed 
 
 test.each([false, true])("archives from ticket details and restores from an empty active list (mobile=%s)", async mobile => {
   const job = { ...ticket("Inspect export"), sessionId: "4", workerContext: "worktree" as const }
-  const { api } = await setup(room({ supportsTicketArchive: true, tickets: [job], messages: [message("Original request", { ticketId: job.id })] }), "team", mobile)
+  const { api } = await setup(room({ tickets: [job], messages: [message("Original request", { ticketId: job.id })] }), "team", mobile)
   const doc = new DOMWrapper(document.body)
   const header = wrapper.get("header button")
   const choose = async (item: Pick<DOMWrapper<Element>, "get">) => {
@@ -1050,7 +1052,7 @@ test.each([false, true])("archives from ticket details and restores from an empt
 test.each([false, true])("archives the chosen collapsed ticket from its own button (mobile=%s)", async mobile => {
   const first = ticket("First task")
   const second = { ...ticket("Second task with a long title"), sessionId: "7", workerContext: "directory" as const }
-  const { api } = await setup(room({ supportsTicketArchive: true, tickets: [first, second] }), "team", mobile)
+  const { api } = await setup(room({ tickets: [first, second] }), "team", mobile)
   const panel = await openTicketList()
   const label = i18n.global.t("superAgent.archiveTicket")
   const archiveSelector = `button[aria-label^="${label} · "]`
@@ -1069,25 +1071,6 @@ test.each([false, true])("archives the chosen collapsed ticket from its own butt
   await flushPromises()
   expect(api.archiveTicket).toHaveBeenCalledExactlyOnceWith({ workspaceId: "A", ticketId: second.id, sessionId: "7", archived: true, operationId: expect.any(String) })
   expect((await openTicketList()).findAll(archiveSelector).map(button => button.attributes("aria-label"))).toEqual([`${label} · ${first.title}`])
-})
-
-test("a result from an older machine has no review badge and its Worker details still open", async () => {
-  const job = { ...ticket("repair"), sessionId: "4" }
-  Reflect.set(job, "status", "review") // Old daemon wire value.
-  const result = message("result", { role: "worker", workerEvent: "result", ticketId: job.id })
-  await setup(room({ tickets: [job], messages: [result] }))
-  const row = wrapper.get('[data-super-message="result"]')
-  await row.get('button[aria-expanded]').trigger("click")
-  expect(row.text()).toContain("codex")
-  expect(row.text()).not.toMatch(/review|·/i)
-  expect(row.get("a").attributes("href")).toContain("/sessions/4")
-  const trigger = wrapper.get("header button")
-  await trigger.trigger("click")
-  await flushPromises()
-  const panel = new DOMWrapper(document.getElementById(trigger.attributes("aria-controls")!)!)
-  expect(panel.get("summary").text()).toBe("repair")
-  expect(panel.find(`button[aria-label^="${i18n.global.t("superAgent.archiveTicket")} · "]`).exists()).toBe(false)
-  expect(locateButton(panel, job).attributes("aria-disabled")).toBeUndefined()
 })
 
 async function projectRow(id: string) {
@@ -1351,8 +1334,9 @@ test("a late response cannot replace the newly selected executor, and its failed
   expect(body.find('[data-project-model-choice="other"]').exists()).toBe(true)
   expect(request.mock.calls.map(([params]) => params.provider)).toEqual([codex.id, other.id, other.id])
 })
-test("switches providers independently and older machines keep unsupported overrides read-only", async () => {
+test("switches providers independently and keeps unsupported coordinator overrides read-only", async () => {
   const { api } = await setup(room({ provider: "worker-1", coordinator: "codex", coordinatorSelection: { model: "legacy" },
+    coordinatorProviders: [{ id: "codex", name: "Codex" }, { id: "claude-code", name: "Claude" }],
     workerProviders: [{ id: "codex", name: "Codex" }, { id: "claude-code", name: "Claude" }, { id: "worker-1", name: "One" }, { id: "worker-2", name: "Two" }],
     messages: [message("failed", { state: "failed", retryable: true })] }))
   expect(wrapper.get("[data-coordinator-usage]").text()).toBe("—")
@@ -1422,7 +1406,7 @@ test.each(["A", null])("both provider menus track this machine’s registered in
 })
 
 test("an empty coordinator catalog guides setup and still accepts a direct Worker address", async () => {
-  const { api } = await setup(room({ coordinatorProviders: [], workerProviders: [], provider: "", supportsWorkerReferences: true }))
+  const { api } = await setup(room({ coordinatorProviders: [], workerProviders: [], provider: "" }))
   await wrapper.get("[data-project-model-trigger]").trigger("click")
   await (await projectRow("coordinator-provider")).trigger("click")
   await flushPromises()
@@ -1441,14 +1425,14 @@ test("an empty coordinator catalog guides setup and still accepts a direct Worke
   expect(api.send).toHaveBeenCalledExactlyOnceWith({ workspaceId: "A", messageId: expect.any(String), text: "@worker[team-a/host/42] continue" })
 })
 
-test("old dispatch records become one execution status while the Super Agent reply keeps its own copy and quote", async () => {
+test("dispatch records become one execution status while the Super Agent reply keeps its own copy and quote", async () => {
   const reason = "No configured worker provider is available for this ticket."
   const answer = "Initial assessment in **Markdown**."
   const { api } = await setup(room({ tickets: [{ ...ticket("translate"), provider: "", status: "blocked", summary: reason }], messages: [
-    message("source", { ticketId: "translate", state: "failed", reason, retryable: true }),
+    message("source", { ticketId: "translate", state: "failed", failureCode: "worker_unconfigured", reason, retryable: true }),
     message("answer", { role: "assistant", text: answer, sourceMessageId: "source" }),
-    message("route", { role: "assistant", ticketId: "translate", text: "translate", reason: "Hand off for verification", sourceMessageId: "source" }),
-    message("delivery", { role: "worker", ticketId: "translate", text: reason, sourceMessageId: "source" }),
+    message("route", { role: "assistant", kind: "dispatch", ticketId: "translate", text: "translate", reason: "Hand off for verification", sourceMessageId: "source" }),
+    message("delivery", { role: "worker", kind: "delivery", failureCode: "worker_unconfigured", ticketId: "translate", text: reason, sourceMessageId: "source" }),
     message("journal-error", { role: "worker", workerEvent: "error", ticketId: "translate", text: reason, sourceMessageId: "source" }),
   ] }))
   expect(wrapper.findAll("[data-super-message]").map(row => row.attributes("data-super-message"))).toEqual(["source", "answer"])
@@ -1551,18 +1535,18 @@ test("progress reports dispatched only after worker delivery succeeds, not while
   const job = { ...ticket("verify"), status: "queued" as const }
   const source = message("ask", { state: "assigned", ticketId: job.id })
   const dispatching = message("dispatch", { role: "assistant", kind: "dispatch", sourceMessageId: source.id, ticketId: job.id, canStop: true, dispatching: true })
-  const poll = await setupProgress(room({ supportsStop: true, tickets: [job], messages: [source, dispatching] }))
+  const poll = await setupProgress(room({ tickets: [job], messages: [source, dispatching] }))
   expect(progressFor(source.id).text()).toContain(i18n.global.t("superAgent.progress.dispatching"))
   expect(progressFor(source.id).text()).not.toContain(i18n.global.t("superAgent.progress.queued"))
   expect(progressFor(source.id).find(`button[aria-label="${i18n.global.t("superAgent.stop.request")}"]`).exists()).toBe(true)
 
   const sent = { ...dispatching, dispatching: undefined, inputId: "input-1" }
-  await poll(room({ supportsStop: true, tickets: [job], messages: [source, sent] }))
+  await poll(room({ tickets: [job], messages: [source, sent] }))
   expect(progressFor(source.id).text()).toContain(i18n.global.t("superAgent.progress.queued"))
 
   const failedSource = { ...source, state: "failed" as const, reason: "Worker unavailable" }
   const delivery = message("fail", { role: "worker", kind: "delivery", sourceMessageId: source.id, ticketId: job.id, text: "Worker unavailable" })
-  await poll(room({ supportsStop: true, tickets: [{ ...job, status: "blocked" }], messages: [failedSource, { ...dispatching, dispatching: undefined, canStop: false }, delivery] }))
+  await poll(room({ tickets: [{ ...job, status: "blocked" }], messages: [failedSource, { ...dispatching, dispatching: undefined, canStop: false }, delivery] }))
   expect(progressFor(source.id).exists()).toBe(false)
   expect(wrapper.get('[data-super-message="ask"]').text()).toContain(i18n.global.t("superAgent.actions.workerFailed"))
 })
@@ -1681,7 +1665,7 @@ test("long Chinese quote preview stays constrained across ui-conversation-histor
 })
 
 test.each([{ prefix: "$", workspaceId: "A" }, { prefix: "/", workspaceId: null }])("the built-in $prefix ADHD entry works without a Worker catalog in $workspaceId", async ({ prefix, workspaceId }) => {
-  const { api } = await setup(room({ workspaceId, provider: "antigravity", supportsWorkerCommands: true, supportsComposerMentions: true, supportsAdhdSkill: true, coordinatorProviders: [] }))
+  const { api } = await setup(room({ workspaceId, provider: "antigravity", coordinatorProviders: [] }))
   const catalog = vi.spyOn(useAgentSessionsStore(pinia), "agentConfiguration").mockRejectedValue(new Error("unavailable"))
   const input = await typeCommand(prefix + "adhd")
   const item = wrapper.get('[role="option"]')

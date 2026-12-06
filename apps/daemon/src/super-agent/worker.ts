@@ -516,7 +516,7 @@ export function projectSuperEvents(
     const info = correlation(event)
     if (info.parent && info.turnId && ticket.sessionId && (event.kind === "acp" || event.kind === "permission" || event.kind === "elicitation")) {
       ticket.updatedAt = event.createdAt
-      const turnState = ensureTurnOutput(ticket.turnOutput, ticket.output, info.turnId, event.seq, event.createdAt)
+      const turnState = ensureTurnOutput(ticket.turnOutput, info.turnId, event.seq, event.createdAt)
       ticket.turnOutput = turnState
       const hasRequestAck = !!info.sourceMessageId && (room.feedbackItems ?? []).some(item =>
         item.kind === "ack" && item.sourceMessageId === info.sourceMessageId && item.revision === info.revision)
@@ -598,10 +598,8 @@ export function projectSuperEvents(
         ticket.status = turn.state === "completed" ? undefined : turn.state === "cancelled" ? "stopped" : "blocked"
         if (ticket.status === "stopped" && room.pendingQuestion?.ticketId === ticket.id) room.pendingQuestion = undefined
         const turnState = ticket.turnOutput?.turnId === turn.id ? ticket.turnOutput : undefined
-        const legacyText = ticket.output?.turnId === turn.id ? ticket.output.text : ""
         const finalized = finalizeWorkerTurnOutput({
           state: turnState,
-          legacyText,
           turn,
           ticketId: ticket.id,
           sessionId: ticket.sessionId ?? "",
@@ -633,7 +631,6 @@ export function projectSuperEvents(
         if (finalized.unboundedOutcome) result.unboundedOutcome = true
         if (turn.state === "cancelled") result.stopState = "stopped"
         ticket.lastDeliveredSeq = event.seq
-        ticket.output = undefined
         ticket.turnOutput = undefined
       }
     }

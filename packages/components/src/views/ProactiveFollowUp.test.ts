@@ -1,3 +1,4 @@
+import { mockSuperAgentApi } from "../test/super-agent.ts"
 import { client as platformClient, getClient } from "@deskfleet/client/platform"
 import type { CentralApi } from "@deskfleet/client/central"
 import type { SuperAgentApi } from "@deskfleet/client/desktop-api"
@@ -119,7 +120,7 @@ test("Unified Settings Switch & Copy: renders '自动跟进会话与定时任务
           summary: {
             authorized: activeDevices > 0, authVersion, globalDisabled: false, activeDeviceCount: activeDevices,
             devices: [], autoEnrollOrdinarySessions: true, ordinarySessionRuleMode: "active" as const,
-            takeoverAllSessions: false, adoptAllSchedules: false, pendingAuthScheduleCount: 0,
+            takeoverAllSessions: false, pendingAuthScheduleCount: 0,
             needsConsent: false, subscribedScheduleCount: 0, subscribedSessionCount: 0, pendingTriageCount: 0,
           },
         }
@@ -140,7 +141,7 @@ test("Unified Settings Switch & Copy: renders '自动跟进会话与定时任务
       summary: {
         authorized: activeDevices > 0, authVersion, globalDisabled: activeDevices === 0, activeDeviceCount: activeDevices,
         devices: [], autoEnrollOrdinarySessions: true, ordinarySessionRuleMode: "active" as const,
-        takeoverAllSessions, adoptAllSchedules: takeoverAllSessions, pendingAuthScheduleCount: 0,
+        takeoverAllSessions, pendingAuthScheduleCount: 0,
         needsConsent: false, subscribedScheduleCount: takeoverAllSessions ? 2 : 0, subscribedSessionCount: takeoverAllSessions ? 1 : 0, pendingTriageCount: 0,
       },
     }
@@ -360,7 +361,7 @@ test("A8/M5 WorkspaceAgentView shows upgraded consent banner without auto-enabli
     snap.followUp!.takeoverAllSessions = authorized && params.takeoverAllSessions !== false
     return { status: "applied" as const, authVersion: snap.followUp!.authVersion, authorized, activeDeviceCount: authorized ? 1 : 0, stoppedAllBackground: !authorized, summary: snap.followUp! }
   })
-  const superApi: SuperAgentApi = {
+  const superApi: SuperAgentApi = mockSuperAgentApi({
     snapshot: vi.fn(async () => makeSnapshot()),
     send: vi.fn(async () => makeSnapshot()),
     correct: vi.fn(async () => makeSnapshot()),
@@ -369,7 +370,7 @@ test("A8/M5 WorkspaceAgentView shows upgraded consent banner without auto-enabli
     followUpSources: vi.fn(async () => ({ workspaceId: "ws-1", auth: makeSnapshot().followUp!, sources: [], adoptableSchedules: [], adoptableSessions: [] })),
     followUpUpdateSource: vi.fn(),
     followUpRuns: vi.fn(async () => ({ runs: [] })),
-  }
+  })
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -407,9 +408,7 @@ test("A8/M5 WorkspaceAgentView shows upgraded consent banner without auto-enabli
 test("Phase 1 UI: WorkspaceAgentView shows pending-auth auto-attach banner for SA-created schedules and exposes unified adoptAllSchedules", async () => {
   const pinia = createPinia()
   setActivePinia(pinia)
-  let authorized = false
-  let adoptAllSchedules = false
-  const makeSnapshot = (): SuperSnapshot => ({
+  let authorized = false  const makeSnapshot = (): SuperSnapshot => ({
     workspaceId: "ws-1",
     provider: "codex",
     supportsProactiveFollowUp: true,
@@ -417,7 +416,7 @@ test("Phase 1 UI: WorkspaceAgentView shows pending-auth auto-attach banner for S
     followUp: {
       authorized, authVersion: authorized ? 2 : 1, globalDisabled: false,
       activeDeviceCount: authorized ? 1 : 0, devices: [], autoEnrollOrdinarySessions: true,
-      ordinarySessionRuleMode: "active", takeoverAllSessions: authorized, adoptAllSchedules,
+      ordinarySessionRuleMode: "active", takeoverAllSessions: authorized,
       pendingAuthScheduleCount: authorized ? 0 : 1,
       needsConsent: false,
       subscribedScheduleCount: authorized ? 1 : 0, subscribedSessionCount: 0, pendingTriageCount: 0,
@@ -426,12 +425,10 @@ test("Phase 1 UI: WorkspaceAgentView shows pending-auth auto-attach banner for S
     messages: [],
   })
   const followUpAuth = vi.fn(async (params: { action: string; adoptAllSchedules?: boolean }) => {
-    if (params.action === "enable") authorized = true
-    if (params.action === "configure" && params.adoptAllSchedules !== undefined) adoptAllSchedules = params.adoptAllSchedules
-    const snap = makeSnapshot()
+    if (params.action === "enable") authorized = true    const snap = makeSnapshot()
     return { status: "applied" as const, authVersion: snap.followUp!.authVersion, authorized, activeDeviceCount: authorized ? 1 : 0, stoppedAllBackground: !authorized, summary: snap.followUp! }
   })
-  const superApi: SuperAgentApi = {
+  const superApi: SuperAgentApi = mockSuperAgentApi({
     snapshot: vi.fn(async () => makeSnapshot()),
     send: vi.fn(async () => makeSnapshot()),
     correct: vi.fn(async () => makeSnapshot()),
@@ -456,7 +453,7 @@ test("Phase 1 UI: WorkspaceAgentView shows pending-auth auto-attach banner for S
     })),
     followUpUpdateSource: vi.fn(),
     followUpRuns: vi.fn(async () => ({ runs: [] })),
-  }
+  })
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -488,31 +485,6 @@ test("Phase 1 UI: WorkspaceAgentView shows pending-auth auto-attach banner for S
   expect(authorized).toBe(true)
   expect(followUpAuth).toHaveBeenCalledWith(expect.objectContaining({ action: "enable" }))
   expect(wrapper.find("[data-follow-up-consent-banner]").exists()).toBe(false)
-})
-
-test("A8 mixed-version compatibility: new client against old daemon degrades gracefully without breaking classic UX", async () => {
-  const pinia = createPinia()
-  setActivePinia(pinia)
-  useWorkspaceAgentMode().value = true
-
-  // Old daemon: snapshot lacks supportsProactiveFollowUp & supportsScheduleCommands, and followUp* RPCs are absent
-  const oldSuperApi: SuperAgentApi = {
-    snapshot: vi.fn(async () => ({ workspaceId: "ws-1", provider: "codex", tickets: [], messages: [] })),
-    send: vi.fn(async () => ({ workspaceId: "ws-1", provider: "codex", tickets: [], messages: [] })),
-    correct: vi.fn(async () => ({ workspaceId: "ws-1", provider: "codex", tickets: [], messages: [] })),
-    settings: vi.fn(async () => ({ workspaceId: "ws-1", provider: "codex", tickets: [], messages: [] })),
-  }
-  const settingsWrapper = mount(WorkspaceAgentSettings, {
-    global: {
-      plugins: [pinia, i18n],
-      provide: { [platformClientKey as symbol]: { ...getClient(), superAgent: oldSuperApi } },
-    },
-  })
-  cleanup.push(() => { settingsWrapper.unmount(); disposePinia(pinia) })
-  await flushPromises()
-  // Settings clearly informs user that execution machine needs an update for proactive follow-up!
-  expect(settingsWrapper.text()).toContain("Update DeskFleet on localhost to enable proactive follow-up and chat scheduling.")
-  expect(settingsWrapper.find("[data-follow-up-stop-all]").exists()).toBe(false)
 })
 
 test("P1-3 client store: classic mode omits followUpInstallationId while SA-authorized device sends it on create and fork", async () => {
@@ -741,11 +713,11 @@ test("P1-4 WorkspaceAgentSettings switch-off revokes all authorized machines acr
       needsConsent: false, subscribedScheduleCount: 0, subscribedSessionCount: 0, pendingTriageCount: 0,
     },
   }))
-  const m1Super: SuperAgentApi = {
+  const m1Super: SuperAgentApi = mockSuperAgentApi({
     snapshot: vi.fn(), send: vi.fn(), correct: vi.fn(), settings: vi.fn(),
     followUpAuth: m1Auth, followUpSources: vi.fn(async () => ({ workspaceId: null, auth: (await m1Auth({ action: "status" })).summary, sources: [], adoptableSchedules: [], adoptableSessions: [] })),
     followUpUpdateSource: vi.fn(), followUpRuns: vi.fn(),
-  }
+  })
 
   // Record grants on BOTH m1 (open/online) and m2 (never opened & currently offline!)
   await enableFollowUpOnMachine(m1Super, scopeM1)
@@ -831,14 +803,14 @@ test("R2 14-P1 client AccountShell: classic device that never enabled SA sends Z
   })
   const offlineFollowUpAuth = vi.fn(async () => { throw new Error("Offline") })
 
-  const macSuper: SuperAgentApi = {
+  const macSuper: SuperAgentApi = mockSuperAgentApi({
     snapshot: vi.fn(), send: vi.fn(), correct: vi.fn(), settings: vi.fn(),
     followUpAuth: macFollowUpAuth, followUpSources: vi.fn(), followUpUpdateSource: vi.fn(), followUpRuns: vi.fn(),
-  }
-  const offlineSuper: SuperAgentApi = {
+  })
+  const offlineSuper: SuperAgentApi = mockSuperAgentApi({
     snapshot: vi.fn(), send: vi.fn(), correct: vi.fn(), settings: vi.fn(),
     followUpAuth: offlineFollowUpAuth, followUpSources: vi.fn(), followUpUpdateSource: vi.fn(), followUpRuns: vi.fn(),
-  }
+  })
 
   let capturedSession!: AccountSession
   const realCreateSession = accountSessionModule.createAccountSession
@@ -924,14 +896,14 @@ test("D5a copy: WorkspaceAgentView main-chat consent and pending-auth banners us
       followUp: {
         authorized: false, authVersion: 1, globalDisabled: false,
         activeDeviceCount: 0, devices: [], autoEnrollOrdinarySessions: true,
-        ordinarySessionRuleMode: "active", takeoverAllSessions: false, adoptAllSchedules: false,
+        ordinarySessionRuleMode: "active", takeoverAllSessions: false,
         pendingAuthScheduleCount, needsConsent: pendingAuthScheduleCount === 0,
         subscribedScheduleCount: 0, subscribedSessionCount: 0, pendingTriageCount: 0,
       },
       tickets: [],
       messages: [],
     }
-    const superApi: SuperAgentApi = {
+    const superApi: SuperAgentApi = mockSuperAgentApi({
       snapshot: vi.fn(async () => snap),
       send: vi.fn(async () => snap),
       correct: vi.fn(async () => snap),
@@ -940,7 +912,7 @@ test("D5a copy: WorkspaceAgentView main-chat consent and pending-auth banners us
       followUpSources: vi.fn(async () => ({ workspaceId: "ws-1", auth: snap.followUp!, sources: [], adoptableSchedules: [], adoptableSessions: [] })),
       followUpUpdateSource: vi.fn(),
       followUpRuns: vi.fn(async () => ({ runs: [] })),
-    }
+    })
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [
@@ -993,7 +965,7 @@ test("Follow-up UI redesign: top bar removes standalone panel, integrates runs i
     followUp: {
       authorized: true, authVersion: 2, globalDisabled: false,
       activeDeviceCount: 1, devices: [], autoEnrollOrdinarySessions: true,
-      ordinarySessionRuleMode: "active", takeoverAllSessions: true, adoptAllSchedules: true,
+      ordinarySessionRuleMode: "active", takeoverAllSessions: true,
       pendingAuthScheduleCount: 0, needsConsent: false,
       subscribedScheduleCount: 2, subscribedSessionCount: 0, pendingTriageCount: 0,
     },
@@ -1152,7 +1124,7 @@ test("Follow-up UI redesign: top bar removes standalone panel, integrates runs i
     ],
   }
 
-  const superApi: SuperAgentApi = {
+  const superApi: SuperAgentApi = mockSuperAgentApi({
     snapshot: vi.fn(async () => snap),
     send: vi.fn(async () => snap),
     correct: vi.fn(async () => snap),
@@ -1161,7 +1133,7 @@ test("Follow-up UI redesign: top bar removes standalone panel, integrates runs i
     followUpSources: vi.fn(),
     followUpUpdateSource: vi.fn(),
     followUpRuns: vi.fn(async () => ({ runs: [] })),
-  }
+  })
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [

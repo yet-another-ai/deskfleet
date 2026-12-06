@@ -177,8 +177,12 @@ impl PushService {
             }
         }
         let users: Vec<_> = by_user.keys().copied().collect();
-        let Ok(targets) = store.team_push_targets(team_id, &users).await else {
-            return;
+        let targets = match store.team_push_targets(team_id, &users).await {
+            Ok(targets) => targets,
+            Err(error) => {
+                tracing::warn!(%error, team_id, "failed to load push targets");
+                return;
+            }
         };
         for target in targets {
             for event in &by_user[target.user_id.as_str()] {
@@ -194,9 +198,16 @@ impl PushService {
                     .await
                 {
                     if error.should_remove_device() {
-                        let _ = store
+                        if let Err(remove_error) = store
                             .remove_push_device_token(target.channel, &target.token)
-                            .await;
+                            .await
+                        {
+                            tracing::warn!(
+                                %remove_error,
+                                channel = target.channel.as_str(),
+                                "failed to remove stale push device token"
+                            );
+                        }
                         break;
                     }
                     tracing::warn!(%error, channel = target.channel.as_str(), "push delivery failed");

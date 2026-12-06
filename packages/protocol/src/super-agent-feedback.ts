@@ -1,4 +1,4 @@
-import type { SuperWorkspaceId } from "./super-agent.ts"
+import { superRequestObject, superResourceId, type SuperWorkspaceId } from "./super-agent.ts"
 
 /** User-visible feedback item category separated from legacy formal messages. */
 export type SuperFeedbackKind = "ack" | "activity" | "milestone" | "final_preview"
@@ -177,21 +177,9 @@ export function feedbackToolActivityId(sessionId: string, turnId: string, toolCa
   return `tool:${sessionId}:${turnId}:${toolCallId}`
 }
 
-function asObject(value: unknown): Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Expected an object")
-  return value as Record<string, unknown>
-}
-
-function asIdentifier(value: unknown, label = "resource ID"): string {
-  if (typeof value !== "string" || !value.trim() || value.length > 256 || /[\x00-\x1f]/u.test(value)) {
-    throw new Error(`Invalid ${label}`)
-  }
-  return value
-}
-
 export function parseSuperFeedbackSubscribe(value: unknown): SuperFeedbackSubscribeParams {
-  const obj = asObject(value)
-  const workspaceId = obj.workspaceId === null ? null : asIdentifier(obj.workspaceId, "workspace ID")
+  const obj = superRequestObject(value)
+  const workspaceId = obj.workspaceId === null ? null : superResourceId(obj.workspaceId, "workspace ID")
   let afterCursor: number | undefined
   if (obj.afterCursor !== undefined) {
     if (typeof obj.afterCursor !== "number" || !Number.isSafeInteger(obj.afterCursor) || obj.afterCursor < 0) {
@@ -200,19 +188,19 @@ export function parseSuperFeedbackSubscribe(value: unknown): SuperFeedbackSubscr
     afterCursor = obj.afterCursor
   }
   let previewGeneration: string | undefined
-  if (obj.previewGeneration !== undefined) previewGeneration = asIdentifier(obj.previewGeneration, "preview generation")
+  if (obj.previewGeneration !== undefined) previewGeneration = superResourceId(obj.previewGeneration, "preview generation")
   return { workspaceId, ...(afterCursor !== undefined ? { afterCursor } : {}), ...(previewGeneration ? { previewGeneration } : {}) }
 }
 
 export function parseSuperFeedbackUnsubscribe(value: unknown): SuperFeedbackUnsubscribeParams {
-  const obj = asObject(value)
-  return { subscriptionId: asIdentifier(obj.subscriptionId, "subscription ID") }
+  const obj = superRequestObject(value)
+  return { subscriptionId: superResourceId(obj.subscriptionId, "subscription ID") }
 }
 
 export function parseSuperFeedbackProcess(value: unknown): SuperFeedbackProcessParams {
-  const obj = asObject(value)
-  const workspaceId = obj.workspaceId === null ? null : asIdentifier(obj.workspaceId, "workspace ID")
-  const sourceMessageId = asIdentifier(obj.sourceMessageId, "source message ID")
+  const obj = superRequestObject(value)
+  const workspaceId = obj.workspaceId === null ? null : superResourceId(obj.workspaceId, "workspace ID")
+  const sourceMessageId = superResourceId(obj.sourceMessageId, "source message ID")
   let afterSeq: string | undefined
   if (obj.afterSeq !== undefined) {
     if (typeof obj.afterSeq !== "string" || !/^\d{1,22}$/u.test(obj.afterSeq)) throw new Error("Invalid process cursor")
@@ -229,7 +217,7 @@ export function parseSuperFeedbackProcess(value: unknown): SuperFeedbackProcessP
 }
 
 export function parseSuperWorkerReport(value: unknown): SuperWorkerReportParams {
-  const obj = asObject(value)
+  const obj = superRequestObject(value)
   const kind = obj.kind
   if (kind !== "ack" && kind !== "activity" && kind !== "milestone" && kind !== "final_answer") {
     throw new Error("Invalid report kind; expected ack, activity, milestone, or final_answer")
@@ -237,13 +225,13 @@ export function parseSuperWorkerReport(value: unknown): SuperWorkerReportParams 
   if (typeof obj.text !== "string" || !obj.text.trim() || obj.text.length > SUPER_FEEDBACK_MAX_TEXT) {
     throw new Error("Report text must be a non-empty string")
   }
-  const submissionId = obj.submissionId === undefined ? undefined : asIdentifier(obj.submissionId, "submission ID")
+  const submissionId = obj.submissionId === undefined ? undefined : superResourceId(obj.submissionId, "submission ID")
   return { kind, text: obj.text.trim(), ...(submissionId ? { submissionId } : {}) }
 }
 
 export function parseCoordinatorPublicFeedback(value: unknown): SuperCoordinatorPublicFeedback | undefined {
   if (value === undefined || value === null) return undefined
-  const obj = asObject(value)
+  const obj = superRequestObject(value)
   const allowed = new Set(["ack", "milestone", "activity"])
   for (const key of Object.keys(obj)) {
     if (!allowed.has(key)) throw new Error(`Unknown publicFeedback field: ${key}`)

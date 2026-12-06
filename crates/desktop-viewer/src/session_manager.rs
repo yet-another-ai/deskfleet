@@ -25,8 +25,7 @@ pub(crate) async fn run(
         };
         match command {
             Some(command @ Command::Start { .. }) => {
-                *frames.lock().map_err(|_| "decoded queue poisoned")? =
-                    queue::FrameQueue::default();
+                *frames.lock() = queue::FrameQueue::default();
                 let result = session::run_peer(
                     command,
                     &codecs,
@@ -39,8 +38,7 @@ pub(crate) async fn run(
                 .await;
                 // The decoder has stopped; discard its final queued frames before the UI
                 // clears the old image or a subsequent peer starts.
-                *frames.lock().map_err(|_| "decoded queue poisoned")? =
-                    queue::FrameQueue::default();
+                *frames.lock() = queue::FrameQueue::default();
                 if finish_peer(result, &proxy, protocol::emit)? {
                     return Ok(());
                 }

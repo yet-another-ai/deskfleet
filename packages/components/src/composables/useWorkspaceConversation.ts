@@ -318,13 +318,12 @@ export function useWorkspaceConversation(
   }
   const isHidden = () => visible.value === "hidden"
   async function ensureFeedbackSubscription() {
-    const subscribe = api.subscribeFeedback
-    if (!active || !subscribe || !snapshot.value?.supportsReplyFeedback || offline() || isHidden()) return
+    if (!active || !snapshot.value?.supportsReplyFeedback || offline() || isHidden()) return
     if (feedbackHandle || feedbackSubscribing) return
     feedbackSubscribing = true
     const epoch = ++feedbackEpoch
     try {
-      const handle = await subscribe(
+      const handle = await api.subscribeFeedback(
         {
           workspaceId,
           afterCursor: feedbackState.cursor,
@@ -405,8 +404,7 @@ export function useWorkspaceConversation(
     }
   }
   async function loadProcess(sourceMessageId: string, append = false) {
-    const fetchProcess = api.feedbackProcess
-    if (!active || !fetchProcess || !snapshot.value?.supportsReplyFeedback || offline()) return
+    if (!active || !snapshot.value?.supportsReplyFeedback || offline()) return
     const revision = currentRevisions().get(sourceMessageId) ?? 0
     const procKey = loadedProcessKey(sourceMessageId, revision)
     const existing = getLoadedProcess(feedbackState, sourceMessageId, revision)
@@ -426,7 +424,7 @@ export function useWorkspaceConversation(
     })
     feedbackVersion.value++
     try {
-      const result = await fetchProcess({
+      const result = await api.feedbackProcess({
         workspaceId,
         sourceMessageId,
         ...(append && existing?.nextAfterSeq ? { afterSeq: existing.nextAfterSeq } : {}),
@@ -487,7 +485,7 @@ export function useWorkspaceConversation(
     }
     feedbackVersion.value++
     onSnapshot?.(value)
-    if (value.supportsReplyFeedback && api.subscribeFeedback && !offline() && visible.value !== "hidden") {
+    if (value.supportsReplyFeedback && !offline() && visible.value !== "hidden") {
       void ensureFeedbackSubscription()
     } else if (!value.supportsReplyFeedback && feedbackHandle) {
       void closeFeedbackSubscription()
@@ -591,7 +589,7 @@ export function useWorkspaceConversation(
   })
   function canRoute(text: string, hasAttachments: boolean, needsCoordinator = true): boolean {
     try {
-      const style = needsCoordinator && snapshot.value?.supportsAdhdSkill ? adhdCommand(text) : undefined
+      const style = needsCoordinator ? adhdCommand(text) : undefined
       if (style) {
         text = style.task
         if (!text && !hasAttachments) return true
@@ -599,8 +597,7 @@ export function useWorkspaceConversation(
       const reference = parseWorkerReference(text)
       const state = snapshot.value
       if (reference) {
-        if (!state?.supportsWorkerReferences) actionError.value = t("superAgent.workerReferenceUnsupported")
-        else if (!reference.text && !hasAttachments) actionError.value = t("superAgent.workerReferenceNeedsTask")
+        if (!reference.text && !hasAttachments) actionError.value = t("superAgent.workerReferenceNeedsTask")
         else return true
       } else if (needsCoordinator && state?.coordinatorProviders && !state.coordinatorProviders.some(provider => provider.id === state.coordinator)) {
         actionError.value = t(state.coordinatorProviders.length ? "superAgent.chooseCoordinatorBeforeSending" : "superAgent.addCoordinatorBeforeSending")
@@ -633,15 +630,13 @@ export function useWorkspaceConversation(
     actionError.value = ""
     try {
       const skills = references.flatMap(item => item.reference.kind === "skill" ? [item.reference] : [])
-      const builtIn = !skills.length && snapshot.value?.supportsAdhdSkill && adhdCommand(text)
+      const builtIn = !skills.length && adhdCommand(text)
       const name = builtIn ? undefined : superWorkerCommandName(text)
-      if (references.length && !snapshot.value?.supportsComposerMentions) throw new Error(t("superAgent.commands.updateHost"))
       let command: SuperWorkerCommandTarget | undefined
       if (matches) command = pending.command
       else if (!asPlain && (name || skills.length)) {
         const selected = draft.selectedCommand
         const key = draftKey.value
-        if (!snapshot.value?.supportsWorkerCommands && !skills.length) plainOffer.value = key
         await commands.discover()
         if (!active || key !== draftKey.value || offline()) return
         command = commands.owner(name, skills)
@@ -698,15 +693,14 @@ export function useWorkspaceConversation(
     }
   }
   async function stop(progress: WorkspaceReplyProgress, ticketId?: string) {
-    const command = api.stop
-    if (!command || offline() || saving.value || sending.value || !snapshot.value?.supportsStop) return
+    if (offline() || saving.value || sending.value || !snapshot.value) return
     const steps = stoppableSteps(progress).filter(step => !ticketId || step.ticketId === ticketId)
     if (!steps.length) return
     if (steps.length === 1) ticketId = steps[0]!.ticketId
     const { sourceId: messageId, revision } = progress
     const sharedTurns = steps.flatMap(step => step.sharedTurn && step.ticketId && step.turnId ? [{ ticketId: step.ticketId, turnId: step.turnId }] : [])
     localStops.value.set(messageId, { ticketId, revision, state: "stopping" })
-    const ok = await change(() => command({ workspaceId, messageId, revision, ...(ticketId && { ticketId }),
+    const ok = await change(() => api.stop({ workspaceId, messageId, revision, ...(ticketId && { ticketId }),
       ...(sharedTurns.length && { sharedTurns }) }), false)
     if (ok) localStops.value.delete(messageId)
     else localStops.value.set(messageId, { ticketId, revision, state: "unconfirmed" })
@@ -716,14 +710,10 @@ export function useWorkspaceConversation(
     hasExistingDraft, reEdit, hasStashedDraft, isReEditModified, beginReEdit, hydrateReEditImagePreview, cancelReEdit,
     manuallyFoldedIds, foldStoppedTurn, unfoldStoppedTurn,
     archiveTicket: async (ticketId: string, sessionId: string | null, archived: boolean, operationId: string) => {
-      const archive = api.archiveTicket
-      if (!archive || !snapshot.value?.supportsTicketArchive) throw new Error(t("superAgent.archiveUnavailable"))
-      await change(() => archive({ workspaceId, ticketId, sessionId, archived, operationId }), "dialog")
+      await change(() => api.archiveTicket({ workspaceId, ticketId, sessionId, archived, operationId }), "dialog")
     },
     archiveFollowUpRun: async (runRecordId: string, archived: boolean) => {
-      const archive = api.archiveFollowUpRun
-      if (!archive || !snapshot.value?.supportsFollowUpRunArchive) throw new Error(t("superAgent.archiveUnavailable"))
-      await change(() => archive({ workspaceId, runRecordId, archived }), "dialog")
+      await change(() => api.archiveFollowUpRun({ workspaceId, runRecordId, archived }), "dialog")
     },
     snapshot, draft, attachments, mentions, missingAttachments, discardMissing, error, sending, saving, send, refresh, commandMenu: commands.menu, canSendPlain, canRefresh: computed(() => !!readingError.value && !actionError.value),
     retry: (message: SuperMessage) => canRoute(message.text, !!message.attachments?.length, !message.command && !missingWorker(message)) && change(() => {
@@ -731,8 +721,8 @@ export function useWorkspaceConversation(
       return api.send({ workspaceId, messageId: message.id, text: message.text, replyTo: message.replyTo, ...(message.command && { command: message.command }), ...(message.mentions?.length && { mentions: message.mentions }), retry: true })
     }),
     correct: (messageId: string, ticketId: string) => change(() => api.correct({ workspaceId, messageId, ticketId })),
-    linkMessage: (messageId: string, ticketIds: string[]) => api.linkMessage ? change(() => api.linkMessage!({ workspaceId, messageId, ticketIds })) : Promise.resolve(false),
-    createTicket: (messageId: string, title: string, scope?: string) => api.createTicket ? change(() => api.createTicket!({ workspaceId, messageId, title, ...(scope ? { scope } : {}) })) : Promise.resolve(false),
+    linkMessage: (messageId: string, ticketIds: string[]) => change(() => api.linkMessage({ workspaceId, messageId, ticketIds })),
+    createTicket: (messageId: string, title: string, scope?: string) => change(() => api.createTicket({ workspaceId, messageId, title, ...(scope ? { scope } : {}) })),
     saveSettings: (settings: Omit<SuperSettings, "workspaceId">) => change(() => api.settings({ ...settings, workspaceId })),
   }
 }

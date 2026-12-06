@@ -1,6 +1,7 @@
 //! Single-consumer RTP tracks. Reordering and playout belong to the decoder.
 
-use std::sync::{Arc, Mutex};
+use parking_lot::Mutex;
+use std::sync::Arc;
 use std::time::Instant;
 
 use bytes::Bytes;
@@ -39,9 +40,13 @@ pub struct VideoReceiver {
 /// A receive-only Opus RTP track. Payloads retain their wire sequence and timestamps.
 pub struct AudioReceiver(TrackReader);
 
+enum TrackState {
+    Pending(oneshot::Receiver<Arc<dyn TrackRemote>>),
+    Ready(Arc<dyn TrackRemote>),
+}
+
 struct TrackReader {
-    pending_track: Option<oneshot::Receiver<Arc<dyn TrackRemote>>>,
-    track: Option<Arc<dyn TrackRemote>>,
+    state: TrackState,
     closed: watch::Receiver<bool>,
     ended: bool,
 }
@@ -53,8 +58,7 @@ fn track_channel(closed: watch::Receiver<bool>) -> (IncomingTrack, TrackReader) 
     (
         IncomingTrack(Mutex::new(Some(sender))),
         TrackReader {
-            pending_track: Some(receiver),
-            track: None,
+            state: TrackState::Pending(receiver),
             closed,
             ended: false,
         },
@@ -83,12 +87,7 @@ pub(super) fn audio_channel(closed: watch::Receiver<bool>) -> (IncomingTrack, Au
 
 impl IncomingTrack {
     pub(super) fn accept(&self, track: Arc<dyn TrackRemote>) {
-        if let Some(sender) = self
-            .0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .take()
-        {
+        if let Some(sender) = self.0.lock().take() {
             let _ = sender.send(track);
         }
     }
@@ -124,11 +123,9 @@ impl VideoReceiver {
         if self.stream.ended || *self.stream.closed.borrow() {
             return Err(PeerError::Closed);
         }
-        let track = self
-            .stream
-            .track
-            .as_ref()
-            .ok_or(PeerError::MissingTrack("received video"))?;
+        let TrackState::Ready(track) = &self.stream.state else {
+            return Err(PeerError::MissingTrack("received video"));
+        };
         let ssrc = self.ssrc.ok_or(PeerError::MissingTrack("received video"))?;
         track
             .write_rtcp(vec![Box::new(PictureLossIndication {
@@ -152,19 +149,19 @@ impl TrackReader {
         if self.ended || *self.closed.borrow() {
             return Ok(None);
         }
-        if let Some(pending) = &mut self.pending_track {
-            let track = tokio::select! {
-                biased;
-                _ = self.closed.changed() => return Ok(None),
-                track = pending => track.map_err(|_| PeerError::MissingTrack("incoming media"))?,
-            };
-            self.track = Some(track);
-            self.pending_track = None;
-        }
-        let track = self
-            .track
-            .as_ref()
-            .ok_or(PeerError::MissingTrack("incoming media"))?;
+        let track = loop {
+            match &mut self.state {
+                TrackState::Ready(track) => break Arc::clone(track),
+                TrackState::Pending(pending) => {
+                    let track = tokio::select! {
+                        biased;
+                        _ = self.closed.changed() => return Ok(None),
+                        track = pending => track.map_err(|_| PeerError::MissingTrack("incoming media"))?,
+                    };
+                    self.state = TrackState::Ready(track);
+                }
+            }
+        };
         loop {
             let event = tokio::select! {
                 biased;

@@ -154,7 +154,7 @@ impl CapturePipeline {
         let generation = self
             .capture
             .as_ref()
-            .ok_or(MediaError::Startup)?
+            .expect("capture active before close")
             .desktop_generation();
         if generation != self.generation {
             // Never answer a PLI with pixels from the desktop we just left.
@@ -174,7 +174,7 @@ impl CapturePipeline {
                 self.fps,
             );
         }
-        let capture = self.capture.as_ref().ok_or(MediaError::Startup)?;
+        let capture = self.capture.as_ref().expect("capture active before close");
         append_audio(&mut packets, &mut self.opus, &mut self.audio_clock, || {
             capture.try_next_audio_frame()
         });
@@ -189,7 +189,7 @@ impl CapturePipeline {
             std::thread::sleep(Duration::from_millis(5));
             return Ok(None);
         }
-        let capture = self.capture.as_ref().ok_or(MediaError::Startup)?;
+        let capture = self.capture.as_ref().expect("capture active before close");
         #[cfg(windows)]
         {
             Ok(capture
@@ -252,7 +252,10 @@ impl CapturePipeline {
                     self.dimensions = (frame.width, frame.height);
                 }
                 frame.timestamp_ns = timestamp;
-                let encoder = self.encoder.as_mut().ok_or(MediaError::Startup)?;
+                let encoder = self
+                    .encoder
+                    .as_mut()
+                    .expect("encoder initialized for frame dimensions");
                 if keyframe {
                     encoder.request_keyframe();
                 }

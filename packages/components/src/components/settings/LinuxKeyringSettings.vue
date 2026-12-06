@@ -9,7 +9,7 @@ import UiSwitch from "../common/UiSwitch.vue"
 import SettingsRow from "./SettingsRow.vue"
 
 const platformClient = usePlatformClient()
-const visible = computed(() => platformClient.platform === "linux" && typeof platformClient.settings.getLinuxKeyring === "function")
+const visible = computed(() => platformClient.platform === "linux" && Boolean(platformClient.settings.getLinuxKeyring))
 
 const { t } = useI18n()
 const state = ref<LinuxKeyringState | null>(null)
@@ -20,11 +20,12 @@ const requestError = ref<string | null>(null)
 const busy = computed(() => loading.value || saving.value || restarting.value)
 
 async function load() {
-  if (!visible.value || !platformClient.settings.getLinuxKeyring) return
+  const getLinuxKeyring = platformClient.settings.getLinuxKeyring
+  if (!visible.value || !getLinuxKeyring) return
   loading.value = true
   requestError.value = null
   try {
-    state.value = await platformClient.settings.getLinuxKeyring()
+    state.value = await getLinuxKeyring()
   } catch (error) {
     requestError.value = error instanceof Error ? error.message : String(error)
   } finally { loading.value = false }

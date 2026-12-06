@@ -101,23 +101,18 @@ pub(super) async fn revoke_session(
     id: web::Path<String>,
 ) -> Result<HttpResponse> {
     let auth = user(&req, &state).await?;
-    let owned = state
-        .store
-        .login_sessions(&auth.user.id, &auth.id)
-        .await?
-        .iter()
-        .any(|s| s["id"] == *id);
-    if !owned {
-        return Err(ApiError::new(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            "Login session not found.",
-        ));
-    }
     let peers = state
         .store
         .revoke_user_sessions(&auth.user.id, Some(&id))
-        .await?;
+        .await
+        .map_err(|error| match error {
+            deskfleet_control_store::Error::NotFound => ApiError::new(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "Login session not found.",
+            ),
+            other => other.into(),
+        })?;
     state.hub.revoke(peers, "session_revoked").await?;
     state.hub.disconnect_login(&id).await?;
     if *id == auth.id {

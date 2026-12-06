@@ -155,9 +155,8 @@ test("closing during a stalled capability lookup settles without waiting for the
 
 test("DataChannel facade forwards text/binary messages and closing a view preserves its sibling", async () => {
   const f = fixture()
-  const fallback = vi.fn(async () => { throw new Error("Unexpected legacy connection") })
-  const channel = new MuxDataChannel(() => f.registry.open(target, "terminal"), fallback)
-  const second = new MuxDataChannel(() => f.registry.open(target, "agent"), fallback)
+  const channel = new MuxDataChannel(() => f.registry.open(target, "terminal"))
+  const second = new MuxDataChannel(() => f.registry.open(target, "agent"))
   const receive = vi.fn()
   channel.onmessage = event => receive(event.data)
   await vi.waitFor(() => expect(channel.readyState).toBe("open"))
@@ -174,7 +173,7 @@ test("DataChannel facade forwards text/binary messages and closing a view preser
 
 test("closing a DataChannel before opening releases its late stream", async () => {
   const f = fixture()
-  const channel = new MuxDataChannel(() => f.registry.open(target, "terminal"), async () => { throw new Error("unexpected") })
+  const channel = new MuxDataChannel(() => f.registry.open(target, "terminal"))
   channel.close()
   await vi.waitFor(() => expect(f.peers[0]?.streams[0]?.state).toBe("closed"))
   expect(channel.readyState).toBe("closed")
@@ -200,7 +199,7 @@ test("bridge data queued before open is delivered after facade open without bein
     onEvent: listener => { emit = listener; return () => {} }, close: async () => {}, send: async () => {},
     open: async () => { emit({ connectionId: "view", kind: "message", data: "early" }) },
   }
-  const channel = new MuxDataChannel(() => new LocalDataChannel(bridge, { ...target, connectionId: "view", purpose: "terminal" }), async () => { throw new Error("unexpected") })
+  const channel = new MuxDataChannel(() => new LocalDataChannel(bridge, { ...target, connectionId: "view", purpose: "terminal" }))
   const order: string[] = []
   channel.onopen = () => order.push("open")
   channel.onmessage = event => order.push(event.data as string)

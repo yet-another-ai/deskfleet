@@ -1,9 +1,10 @@
 //! Reactor-driven Unix PTY I/O with explicit shutdown and child-exit wakeups.
 
+use parking_lot::Mutex;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 
 use filedescriptor::FileDescriptor;
 use portable_pty::{CommandBuilder, MasterPty, PtyPair};

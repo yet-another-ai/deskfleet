@@ -26,6 +26,7 @@ async fn site_routes_enforce_roles_validate_settings_and_recheck_revocations() {
                 ..Default::default()
             },
             github_app: None,
+            push: Default::default(),
             stun_urls: vec![],
             turn_urls: vec![],
             turn_secret: None,

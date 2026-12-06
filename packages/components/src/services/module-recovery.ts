@@ -41,7 +41,6 @@ export function isDynamicImportError(error: unknown): boolean {
 }
 
 function defaultEnvironment(): ModuleRecoveryEnvironment {
-  if (typeof window === "undefined") return {}
   let storage: Storage | null = null
   try {
     storage = window.sessionStorage
@@ -89,10 +88,9 @@ export function recoverFromModuleImportError(targetHash?: string, env?: ModuleRe
 }
 
 export function installVitePreloadRecovery(
-  target: Pick<Window, "addEventListener" | "removeEventListener"> | undefined = typeof window === "undefined" ? undefined : window,
+  target: Pick<Window, "addEventListener" | "removeEventListener"> = window,
   env?: ModuleRecoveryEnvironment,
 ): () => void {
-  if (!target) return () => {}
   const onPreloadError = (event: Event) => {
     const payload = "payload" in event ? (event as Event & { payload?: unknown }).payload : event
     if (isDynamicImportError(payload) && recoverFromModuleImportError(pendingNavigation?.hash, env)) {

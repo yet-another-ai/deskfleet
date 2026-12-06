@@ -375,7 +375,6 @@ test("manual linkMessage and createTicket update canonical links without re-rout
   const snapBefore = await waitFor(() => f.snap(service), s => s.messages.some(m => m.id === "u-note" && m.state === "answered"))
   const ansNote = snapBefore.messages.find(m => m.sourceMessageId === "u-note")!
   assert.equal(snapBefore.tickets.length, 0)
-  assert.equal(snapBefore.supportsTicketLinks, true)
   const routesBefore = f.routeCalls.length
 
   // Explicitly create a standalone tracked ticket (NO Worker!)

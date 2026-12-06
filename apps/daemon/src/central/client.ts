@@ -137,7 +137,7 @@ export class CentralClient {
       errorPrefix: "User delegation is no longer authorized",
     })
     if (result.authorized !== true) throw new Error("Backend did not authorize this user delegation")
-    return structuredClone(actor)
+    return actor
   }
 
   /** Read PR state using the Session author's current opt-in; no user token reaches the daemon. */

@@ -6,8 +6,8 @@ pub use daily::CloudflareTurnDailyUsage;
 pub use usage::CloudflareTurnUsageQuery;
 
 use crate::entities::{
-    cp_billing_profiles as profiles, cp_cloudflare_turn_settings as settings,
-    cp_cloudflare_turn_sources as sources, cp_site_admins as admins, cp_site_audit as audit,
+    cp_cloudflare_turn_settings as settings, cp_cloudflare_turn_sources as sources,
+    cp_site_admins as admins, cp_site_audit as audit,
 };
 use crate::{ControlStore, Error, Result, now_ms, one_query};
 use deskfleet_protocol::control::{CloudflareTurnSettings, CloudflareTurnSettingsUpdate};
@@ -18,22 +18,9 @@ use serde_json::json;
 pub(crate) async fn metering(
     db: &impl ConnectionTrait,
     team_id: Option<i64>,
+    period: Option<(i64, i64)>,
     now: i64,
 ) -> Result<QueryResult> {
-    let period = if let Some(team) = team_id {
-        let anchor = one_query(
-            db,
-            Query::select()
-                .column(profiles::Column::PeriodAnchor)
-                .from(profiles::Entity)
-                .and_where(Expr::col(profiles::Column::TeamId).eq(team)),
-        )
-        .await?
-        .try_get("", "period_anchor")?;
-        Some(crate::billing::period_at(anchor, now))
-    } else {
-        None
-    };
     one_query(
         db,
         &metering::query(

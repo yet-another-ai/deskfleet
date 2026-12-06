@@ -101,7 +101,7 @@ impl AuthConfig {
                 "WebAuthn requires a DNS hostname; use localhost for local development",
             ));
         }
-        let local = matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+        let local = parsed.host_str() == Some("localhost");
         if parsed.scheme() != "https" && !local {
             return Err(invalid("authentication requires HTTPS outside localhost"));
         }
@@ -143,8 +143,12 @@ impl AuthConfig {
                 "http://127.0.0.1:*/auth/callback".into(),
                 "ai.yetanother.deskfleet://auth/callback".into(),
             ],
-            rp_id: env::var("DESKFLEET_WEBAUTHN_RP_ID")
-                .unwrap_or_else(|_| parsed.host_str().unwrap_or("localhost").into()),
+            rp_id: env::var("DESKFLEET_WEBAUTHN_RP_ID").unwrap_or_else(|_| {
+                parsed
+                    .host_str()
+                    .expect("validated WebAuthn origin has host")
+                    .into()
+            }),
             secure_cookies: public.scheme() == "https",
             trusted_proxy_ips: env::var("DESKFLEET_TRUSTED_PROXY_IPS")
                 .unwrap_or_default()

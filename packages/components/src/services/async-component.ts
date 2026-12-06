@@ -53,8 +53,8 @@ export function defineRecoverableAsyncComponent<T extends Component = Component>
         get canRetry() { return !importFailed.value },
         retry: () => { attempt.value += 1 },
         reload: () => {
-          const reload = options.env?.reload ?? (typeof window !== "undefined" ? () => window.location.reload() : undefined)
-          reload?.()
+          const reload = options.env?.reload ?? (() => window.location.reload())
+          reload()
         },
       })
       return () => h(Inner, { ...attrs, key: attempt.value }, slots)

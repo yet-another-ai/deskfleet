@@ -318,8 +318,9 @@ export class SuperFeedbackHub {
   updateProcess(userId: string, workspaceId: SuperWorkspaceId, process: SuperFeedbackProcessIndex): void {
     const feed = this.#room(userId, workspaceId)
     this.#flushDeltas(feed)
-    feed.liveProcesses.set(process.sourceMessageId, structuredClone(process))
-    this.#publish(feed, { type: "process_update", process: structuredClone(process) })
+    const cloned = structuredClone(process)
+    feed.liveProcesses.set(process.sourceMessageId, cloned)
+    this.#publish(feed, { type: "process_update", process: cloned })
   }
 
   notifySnapshotDirty(userId: string, workspaceId: SuperWorkspaceId, sourceMessageId?: string): void {
@@ -490,7 +491,7 @@ function mergeBranchPair(prior: SuperFeedbackProcessBranch, incoming: SuperFeedb
 }
 
 function mergeBranchInto(branches: SuperFeedbackProcessBranch[], rawIncoming: SuperFeedbackProcessBranch): void {
-  const incoming = structuredClone(rawIncoming)
+  const incoming = { ...rawIncoming }
   const sameSession = (a: SuperFeedbackProcessBranch, b: SuperFeedbackProcessBranch) =>
     !a.sessionId || !b.sessionId || a.sessionId === b.sessionId
   let idx = -1
@@ -537,7 +538,7 @@ export function persistRoomFeedbackItem(room: SuperRoom, item: SuperFeedbackItem
   if (existing) {
     if (existing.revision > item.revision) return { item: existing, created: false, changed: false }
     if (existing.revision < item.revision) {
-      Object.assign(existing, structuredClone(item))
+      Object.assign(existing, item)
       return { item: existing, created: false, changed: true }
     }
     if (existing.status === "streaming") {
@@ -559,7 +560,7 @@ export function persistRoomFeedbackItem(room: SuperRoom, item: SuperFeedbackItem
     }
     return { item: existing, created: false, changed: false }
   }
-  const copy = structuredClone(item)
+  const copy = { ...item }
   room.feedbackItems.push(copy)
   if (copy.ticketId && (copy.kind === "milestone" || copy.kind === "ack")) {
     recordRoomRecentTicketAccent(room, copy.ticketId)

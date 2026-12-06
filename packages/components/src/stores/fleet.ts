@@ -89,7 +89,7 @@ export const useFleetStore = defineStore("fleet", () => {
   }
   async function refreshHistoryLinks() {
     const revision = ++historyRevision
-    if (!workspaceMode.value || !platformClient.superAgent?.history) return
+    if (!workspaceMode.value || !platformClient.superAgent) return
     try {
       const { links } = await platformClient.superAgent.history({ view: "links" })
       if (revision === historyRevision && workspaceMode.value) historyLinks.value = links
@@ -127,15 +127,6 @@ export const useFleetStore = defineStore("fleet", () => {
     }
     return groups
   })
-  // Older history rows can omit workspaceId even when their catalog worktree
-  // still identifies the owner. An explicit Session owner takes precedence.
-  const catalogSessionOwners = computed(() => {
-    const owners = new Map<string, string>()
-    for (const workspace of catalog.value?.workspaces ?? []) {
-      for (const tree of workspace.worktrees) if (tree.sessionId) owners.set(tree.sessionId, workspace.id)
-    }
-    return owners
-  })
   const importedWorktrees = computed(() => {
     const trees = new Map<string, CatalogWorktree>()
     if (!workspaceMode.value) return trees
@@ -148,7 +139,7 @@ export const useFleetStore = defineStore("fleet", () => {
   const sessionsByWorkspace = computed(() => {
     const groups = new Map<string | undefined, AgentSessionRecord[]>()
     for (const session of Object.values(agents.sessions)) {
-      const id = session.workspaceId || catalogSessionOwners.value.get(session.id) || (importedWorktrees.value.has(session.id) ? historyLinks.value[session.id] : undefined)
+      const id = session.workspaceId || (importedWorktrees.value.has(session.id) ? historyLinks.value[session.id] : undefined)
       const group = groups.get(id)
       if (group) group.push(session)
       else groups.set(id, [session])
@@ -184,12 +175,9 @@ export const useFleetStore = defineStore("fleet", () => {
     return workspace
   }))
   const machineSessions = computed(() => {
-    // Until the first catalog arrives a legacy row with a missing workspaceId
-    // might still have an owning project worktree.
-    if (!catalog.value) return []
     const summaries = new Map<string, AgentSessionSummary>()
     for (const worktree of catalog.value?.sessions ?? []) {
-      if (!worktree.sessionId || importedWorktrees.value.has(worktree.sessionId) || catalogSessionOwners.value.has(worktree.sessionId) || agents.sessions[worktree.sessionId]?.workspaceId) continue
+      if (!worktree.sessionId || importedWorktrees.value.has(worktree.sessionId) || agents.sessions[worktree.sessionId]?.workspaceId) continue
       summaries.set(worktree.sessionId, { id: worktree.sessionId, worktree: worktreeSummary(worktree) })
     }
     for (const metadata of sessionsByWorkspace.value.get(undefined) ?? []) {
@@ -232,7 +220,10 @@ export const useFleetStore = defineStore("fleet", () => {
     return null
   }
   function findWorktree(worktreeId: string | null): WorktreeLocation | null {
-    return [...worktreeLocations(machines.value)].find(({ worktree }) => worktree.id === worktreeId) ?? null
+    for (const location of worktreeLocations(machines.value)) {
+      if (location.worktree.id === worktreeId) return location
+    }
+    return null
   }
   function reconcileTarget(): void {
     const values = catalog.value?.workspaces ?? []
@@ -373,7 +364,10 @@ export const useFleetStore = defineStore("fleet", () => {
     return null
   }
   function findTerminal(id: string): TerminalLocation | null {
-    return [...terminalLocations(machines.value)].find(({ terminal }) => terminal.id === id) ?? null
+    for (const location of terminalLocations(machines.value)) {
+      if (location.terminal.id === id) return location
+    }
+    return null
   }
   function findMachine(id: string): MachineSummary | null { return machines.value.find(machine => machine.id === id) ?? null }
   function isCollapsed(id: string): boolean { return collapsedMachineIds.value.has(id) }

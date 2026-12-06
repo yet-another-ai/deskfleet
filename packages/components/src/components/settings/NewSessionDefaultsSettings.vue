@@ -406,7 +406,7 @@ watch(
   ([provider]) => { void probeModeProvider(provider) },
 )
 
-async function commitUpdate(update: SessionDefaultsUpdate): Promise<void> {
+async function commitUpdate(update: SessionDefaultsUpdate, rethrow = false): Promise<void> {
   saving.value = true
   saveError.value = ""
   saveStatus.value = ""
@@ -419,7 +419,7 @@ async function commitUpdate(update: SessionDefaultsUpdate): Promise<void> {
   } catch (reason) {
     if (disposed) return
     saveError.value = reason instanceof Error ? reason.message : String(reason)
-    throw reason
+    if (rethrow) throw reason
   } finally {
     if (!disposed) saving.value = false
   }
@@ -433,13 +433,13 @@ async function onSubmit(): Promise<void> {
     confirmingAutoApprove.value = true
     return
   }
-  await commitUpdate(update).catch(() => {})
+  await commitUpdate(update)
 }
 
 async function confirmEnableAutoApprove(): Promise<void> {
   const update = pendingUpdate.value
   if (!update || update.toolApproval !== "auto") return
-  await commitUpdate({ ...update, confirmAutoApprove: true })
+  await commitUpdate({ ...update, confirmAutoApprove: true }, true)
 }
 
 async function clearAllDefaults(): Promise<void> {
@@ -449,7 +449,7 @@ async function clearAllDefaults(): Promise<void> {
     executor: null,
     permissionMode: null,
     toolApproval: null,
-  }).catch(() => {})
+  })
 }
 </script>
 

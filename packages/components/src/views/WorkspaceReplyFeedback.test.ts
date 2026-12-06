@@ -1,4 +1,5 @@
 import type { SuperAgentApi, SuperFeedbackHandle } from "@deskfleet/client/desktop-api"
+import { mockSuperAgentApi } from "../test/super-agent.ts"
 import { dispatchAppForeground } from "@deskfleet/client/app-foreground"
 import { getClient } from "@deskfleet/client/platform"
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils"
@@ -25,6 +26,7 @@ import {
   buildRequestFeedbackMap,
   applyFeedbackEvent,
   createFeedbackState,
+  getLoadedProcess,
   mergeLoadedProcess,
 } from "../services/workspace-feedback.ts"
 import WorkspaceAgentView from "./WorkspaceAgentView.vue"
@@ -113,7 +115,7 @@ async function mountWorkspace(options: {
         hasMore: false,
       }
   ))
-  const api: SuperAgentApi = {
+  const api: SuperAgentApi = mockSuperAgentApi({
     snapshot: vi.fn<SuperAgentApi["snapshot"]>(async () => state),
     stop: vi.fn<NonNullable<SuperAgentApi["stop"]>>(async () => state),
     send: vi.fn<SuperAgentApi["send"]>(async request => {
@@ -123,7 +125,7 @@ async function mountWorkspace(options: {
     correct: vi.fn<SuperAgentApi["correct"]>(async () => state),
     settings: vi.fn<SuperAgentApi["settings"]>(async () => state),
     ...(options.withFeedbackChannel !== false ? { subscribeFeedback, feedbackProcess } : {}),
-  }
+  })
   const router = createRouterFixture()
   await router.push(options.initial.workspaceId ? { name: "workspace-agent", params: { workspaceId: options.initial.workspaceId } } : "/")
   const localPinia = createPinia()
@@ -187,7 +189,6 @@ afterEach(() => {
 test.each([false, true])("renders opening ack, live milestone B while running, independent progress drawer (never triggers stop), and merges final C once (mobile=%s)", async ios => {
   const job = ticket("task-a", { title: "Pipeline Audit", sessionId: "sess-1" })
   const initial = room({
-    supportsStop: true,
     supportsReplyFeedback: true,
     tickets: [job],
     messages: [
@@ -320,7 +321,6 @@ test("simple Q&A and new-client-vs-old-daemon show no empty foldout and never ca
   // 1. Old daemon without supportsReplyFeedback: must NEVER call subscribeFeedback or feedbackProcess, must NOT show empty foldout!
   const oldDaemon = await mountWorkspace({
     initial: room({
-      supportsStop: true,
       tickets: [ticket("legacy-task")],
       messages: [
         message("legacy-req", { state: "assigned", ticketId: "legacy-task" }),
@@ -506,7 +506,6 @@ test("workspace-feedback merge engine handles cursor gaps, previewGeneration mis
 test("Mac SA ON and iPhone SA OFF follow independent device choices; toggling off unsubscribes and re-enabling restores persisted feedback", async () => {
   const job = ticket("sync-task", { title: "Cross-device task", sessionId: "s-sync" })
   const sharedSnapshot = room({
-    supportsStop: true,
     supportsReplyFeedback: true,
     tickets: [job],
     messages: [
@@ -1042,13 +1041,7 @@ test("P2-28 merge: later-page status updates keep title and first position; only
   mergeLoadedProcess(current, page1)
   mergeLoadedProcess(current, { sourceMessageId: "req", revision: 0, hasMore: false, items: [tool("pay", "", { updateOnly: true, seq: 20011, updatedAt: "2026-11-24T00:01:00.000Z" })] }, true)
   expect(tools(current)).toEqual([["核对支付账单", "completed"], ["记录对照样本", "completed"]])
-  expect(current.loadedProcesses.get("req")!.items.map(i => i.itemId)).toEqual(["pay", "sample"])
-
-  // Older host: generic "Running tool" placeholder must not overwrite the known name or order.
-  const legacy = createFeedbackState("A")
-  mergeLoadedProcess(legacy, page1)
-  mergeLoadedProcess(legacy, { sourceMessageId: "req", revision: 0, hasMore: false, items: [tool("pay", "Running tool", { seq: 20011 })] }, true)
-  expect(tools(legacy)).toEqual([["核对支付账单", "completed"], ["记录对照样本", "completed"]])
+  expect(getLoadedProcess(current, "req", 0)!.items.map(i => i.itemId)).toEqual(["pay", "sample"])
 
   // An explicitly provided new title is applied, still at the first position.
   const renamed = createFeedbackState("A")
@@ -1066,8 +1059,6 @@ test("P2-28 live: a title-less tool status update on the live feed keeps the too
   applyFeedbackEvent(state, { type: "item_upsert", item: tool("核对支付账单") }, 1, new Map())
   applyFeedbackEvent(state, { type: "item_upsert", item: tool("", { updateOnly: true, activityStatus: "completed", status: "completed", seq: 20011 }) }, 2, new Map())
   expect(state.items.get("tool:s:t:tc-pay")).toMatchObject({ text: "核对支付账单", activityStatus: "completed", seq: 3 })
-  applyFeedbackEvent(state, { type: "item_upsert", item: tool("Running tool", { activityStatus: "completed", status: "completed" }) }, 3, new Map())
-  expect(state.items.get("tool:s:t:tc-pay")!.text).toBe("核对支付账单")
 })
 
 test("clicking a sent message quote for a feedback ack or milestone locates that exact feedback item by ID even with duplicate text", async () => {

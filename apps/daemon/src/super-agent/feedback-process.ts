@@ -1,5 +1,5 @@
 import { isSubagentNotification } from "@deskfleet/protocol/agent-session-scope"
-import type { AgentEvent, AgentInput, AgentSnapshot } from "@deskfleet/protocol/agent"
+import type { AgentEvent, AgentInput, AgentSnapshot, AgentTurn } from "@deskfleet/protocol/agent"
 import type { DispatchIntent, SuperRoom } from "./state.ts"
 import {
   boundFeedbackText,
@@ -75,8 +75,8 @@ function encodeResumeCursor(branchIdx: number, itemSkip: number, journalSeq: str
 
 function eventTurnId(event: AgentEvent): string | undefined {
   if (event.turnId) return event.turnId
-  if (event.kind === "turn" && "id" in event.payload && typeof event.payload.id === "string") return event.payload.id
-  if (event.payload && typeof event.payload === "object" && "turnId" in event.payload && typeof event.payload.turnId === "string") {
+  if (event.kind === "turn") return (event.payload as AgentTurn).id
+  if ("turnId" in event.payload && typeof event.payload.turnId === "string") {
     return event.payload.turnId
   }
   return undefined
@@ -241,14 +241,9 @@ async function peekPriorCommentarySegment(params: {
   rootProviderSessionId?: string
 }): Promise<LeadingCommentarySkip | undefined> {
   const { workers, sessionId, atSeq, turnId, rootProviderSessionId } = params
-  let prevCursor: string
-  try {
-    const n = BigInt(atSeq)
-    if (n <= 0n) return undefined
-    prevCursor = String(n - 1n)
-  } catch {
-    return undefined
-  }
+  const n = BigInt(atSeq)
+  if (n <= 0n) return undefined
+  const prevCursor = String(n - 1n)
   const peeked = await workers.journal.history(sessionId, prevCursor, 1)
   const event = peeked[0]
   if (!event || event.seq !== atSeq || eventTurnId(event) !== turnId) return undefined
@@ -382,9 +377,6 @@ export async function reconstructRequestProcess(params: {
       inputId: branch.inputId,
       skipLeading,
     })
-    if (isResumedBranch) {
-      await restoreCrossWindowToolStarts({ workers, entry, items: projected, beforeSeq: cursorState.journalSeq! })
-    }
     for (const item of projected) {
       if (!items.has(item.itemId)) {
         items.set(item.itemId, item)
@@ -407,11 +399,11 @@ export async function reconstructRequestProcess(params: {
     const existing = items.get(live.itemId)
     if (existing) {
       if (live.updatedAt >= existing.updatedAt) {
-        const { updateOnly: _statusOnly, ...overlay } = structuredClone(live)
+        const { updateOnly: _statusOnly, ...overlay } = live
         items.set(live.itemId, { ...overlay, text: keepKnownToolTitle(existing, live), seq: existing.seq, createdAt: existing.createdAt })
       }
     } else if (exhaustedAllBranches && cursorState.mode === "offset") {
-      items.set(live.itemId, { ...structuredClone(live), seq: maxSeq + (++liveOrder) })
+      items.set(live.itemId, { ...live, seq: maxSeq + (++liveOrder) })
     }
   }
 
@@ -447,66 +439,6 @@ export async function reconstructRequestProcess(params: {
     }
   }
   return { sourceMessageId, revision, items: pageItems, hasMore: false }
-}
-
-/**
- * A resumed page can carry only the completion of a tool whose start is on an earlier page. Look that start up
- * in the same branch (bounded scan) so the status-only item carries the tool's title and first position. Current
- * clients keep their loaded item anyway; clients that replace a loaded item wholesale (build 32 and earlier) then
- * still show the right name in the right place. The item keeps `updateOnly` so new clients merge status only.
- */
-async function restoreCrossWindowToolStarts(params: {
-  workers: SuperWorkers
-  entry: VerifiedProcessBranch
-  items: SuperFeedbackItem[]
-  beforeSeq: string
-}): Promise<void> {
-  const { workers, entry, items, beforeSeq } = params
-  const prefix = feedbackToolActivityId(entry.sessionId, entry.turnId, "")
-  const pending = new Map<string, { item: SuperFeedbackItem; seq?: number; createdAt?: string; title?: string }>()
-  for (const item of items) {
-    if (item.updateOnly && item.activityKind === "tool" && item.itemId.startsWith(prefix)) pending.set(item.itemId.slice(prefix.length), { item })
-  }
-  if (!pending.size) return
-  const end = BigInt(beforeSeq)
-  const root = entry.snapshot.session.providerSessionId
-  let cursor = entry.branch.fromSeq && BigInt(entry.branch.fromSeq) > 0n ? String(BigInt(entry.branch.fromSeq) - 1n) : "0"
-  let scanned = 0
-  let unresolved = pending.size
-  scan: while (unresolved > 0 && scanned < MAX_JOURNAL_SCAN_EVENTS) {
-    const page = await workers.journal.history(entry.sessionId, cursor, JOURNAL_SCAN_PAGE_SIZE)
-    if (!page.length) break
-    scanned += page.length
-    for (const event of page) {
-      const eventSeq = BigInt(event.seq)
-      if (eventSeq > end) break scan
-      if (entry.minSeq !== undefined && eventSeq < entry.minSeq) continue
-      if (event.kind !== "acp" || !("update" in event.payload) || eventTurnId(event) !== entry.turnId) continue
-      if (isSubagentNotification(event.payload) || (root && event.payload.sessionId !== root)) continue
-      const update = event.payload.update
-      if (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") continue
-      const raw = update as unknown as Record<string, unknown>
-      const found = typeof raw.toolCallId === "string" ? pending.get(raw.toolCallId) : undefined
-      if (!found || found.title) continue
-      if (found.seq === undefined) {
-        found.seq = Number(event.seq)
-        found.createdAt = event.createdAt
-      }
-      const label = safeToolLabel(raw)
-      if (label) {
-        found.title = label
-        unresolved -= 1
-      }
-    }
-    if (page.at(-1)!.seq === cursor) break
-    cursor = page.at(-1)!.seq
-  }
-  for (const found of pending.values()) {
-    if (found.seq === undefined) continue
-    found.item.seq = found.seq
-    found.item.createdAt = found.createdAt ?? found.item.createdAt
-    if (found.title) found.item.text = found.title
-  }
 }
 
 function projectSafeJournalActivities(
@@ -565,15 +497,14 @@ function projectSafeJournalActivities(
       localSegmentId = undefined
       activeMessageId = undefined
       if (skipLeading) skipLeading.active = false
-      const raw = update as unknown as Record<string, unknown>
-      const toolCallId = typeof raw.toolCallId === "string" ? raw.toolCallId : `seq-${event.seq}`
+      const toolCallId = update.toolCallId || `seq-${event.seq}`
       const itemId = feedbackToolActivityId(scope.sessionId, turnId, toolCallId)
-      const label = safeToolLabel(raw)
-      const status = raw.status === "completed" ? "completed" : raw.status === "failed" ? "failed" : raw.status === "cancelled" ? "cancelled" : "in_progress"
+      const label = safeToolLabel(update)
+      const status = update.status === "completed" ? "completed" : update.status === "failed" ? "failed" : "in_progress"
       const prior = result.get(itemId)
       // A status-only update whose start lies in an earlier window must not invent a generic title;
       // the client merges its status into the item (title, first position) it already loaded.
-      const explicitTitle = typeof raw.title === "string" && raw.title.trim().length > 0
+      const explicitTitle = typeof update.title === "string" && update.title.trim().length > 0
       const updateOnly = !explicitTitle && (prior ? prior.updateOnly === true : update.sessionUpdate === "tool_call_update")
       result.set(itemId, {
         itemId, kind: "activity", sourceMessageId: scope.sourceMessageId, revision: scope.revision,
@@ -586,11 +517,11 @@ function projectSafeJournalActivities(
       continue
     }
 
-    if (update.sessionUpdate === "plan" && Array.isArray(update.entries)) {
+    if (update.sessionUpdate === "plan") {
       localSegmentId = undefined
       activeMessageId = undefined
       if (skipLeading) skipLeading.active = false
-      const summary = update.entries.map(entry => typeof entry?.content === "string" ? entry.content.trim() : "").filter(Boolean).slice(0, 5).join(" · ")
+      const summary = update.entries.map(entry => entry.content.trim()).filter(Boolean).slice(0, 5).join(" · ")
       if (summary) {
         const itemId = feedbackWorkerActivityId(scope.sessionId, turnId, "plan")
         const prior = result.get(itemId)

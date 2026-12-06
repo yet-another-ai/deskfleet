@@ -38,7 +38,9 @@ async fn run(store: ControlStore, client: Client) {
             Err(_) => {
                 // Provider error text may contain secrets; only emit a stable message.
                 tracing::warn!("Cloudflare TURN usage collection failed; retrying");
-                let _ = store.cloudflare_turn_collector_gap(&owner).await;
+                if let Err(gap_error) = store.cloudflare_turn_collector_gap(&owner).await {
+                    tracing::warn!(%gap_error, "failed to record Cloudflare TURN collector gap");
+                }
                 time::sleep(Duration::from_secs(15)).await;
             }
         }

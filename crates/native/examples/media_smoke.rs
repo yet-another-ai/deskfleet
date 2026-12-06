@@ -31,7 +31,6 @@ enum Command {
 struct Candidate {
     candidate: String,
     sdp_mid: Option<String>,
-    #[serde(rename = "sdpMLineIndex")]
     sdp_mline_index: Option<u16>,
     username_fragment: Option<String>,
 }
@@ -153,7 +152,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             "candidate": candidate.candidate,
                             // Chromium resolves a null mid using the media index.
                             "sdpMid": candidate.sdp_mid.filter(|mid| !mid.is_empty()),
-                            "sdpMLineIndex": candidate.sdp_mline_index,
+                            "sdpMlineIndex": candidate.sdp_mline_index,
                             "usernameFragment": candidate.username_fragment,
                         }}));
                     }

@@ -35,12 +35,6 @@ export interface FollowUpAuthState {
   takeoverAllSessionsSince?: string
   /** ISO timestamp when unified takeover was most recently turned off (clears on re-enable). */
   takeoverStoppedAt?: string
-  /**
-   * Legacy / schedule-level flag kept synchronized with `takeoverAllSessions` when toggled.
-   */
-  adoptAllSchedules?: boolean
-  /** ISO timestamp when the user most recently enabled `adoptAllSchedules`. */
-  adoptAllSchedulesSince?: string
   grants: Record<string, FollowUpDeviceGrant>
   /** Last observed authVersion revoked globally or per installation, fencing stale offline reconnects. */
   revokedAllAtVersion: number
@@ -66,9 +60,6 @@ export interface FollowUpAuthSummary {
   /** True ONLY when the user explicitly turned on unified takeover ("让super agent 接管所有会话"). */
   takeoverAllSessions?: boolean
   takeoverAllSessionsSince?: string
-  /** True when the user explicitly opted into SA taking over all owned scheduled tasks (old + future). */
-  adoptAllSchedules?: boolean
-  adoptAllSchedulesSince?: string
   /** Count of owned schedules staged to attach automatically once background authorization is granted. */
   pendingAuthScheduleCount?: number
   /** True when the user has legacy SA history/rooms on this registration but never explicitly authorized background follow-up. */
@@ -98,7 +89,6 @@ export interface FollowUpAuthMutation {
   expectedAuthVersion?: number
   autoEnrollOrdinarySessions?: boolean
   ordinarySessionRuleMode?: FollowUpRuleMode
-  adoptAllSchedules?: boolean
   takeoverAllSessions?: boolean
 }
 
@@ -384,9 +374,6 @@ export function parseFollowUpAuthMutation(value: unknown): FollowUpAuthMutation 
   if (obj.ordinarySessionRuleMode !== undefined && obj.ordinarySessionRuleMode !== "active" && obj.ordinarySessionRuleMode !== "shadow") {
     throw new Error("Invalid ordinary session rule mode")
   }
-  if (obj.adoptAllSchedules !== undefined && typeof obj.adoptAllSchedules !== "boolean") {
-    throw new Error("Invalid schedule takeover flag")
-  }
   if (obj.takeoverAllSessions !== undefined && typeof obj.takeoverAllSessions !== "boolean") {
     throw new Error("Invalid unified takeover flag")
   }
@@ -398,7 +385,6 @@ export function parseFollowUpAuthMutation(value: unknown): FollowUpAuthMutation 
     expectedAuthVersion,
     autoEnrollOrdinarySessions: obj.autoEnrollOrdinarySessions as boolean | undefined,
     ordinarySessionRuleMode: obj.ordinarySessionRuleMode as FollowUpRuleMode | undefined,
-    adoptAllSchedules: obj.adoptAllSchedules as boolean | undefined,
     takeoverAllSessions: obj.takeoverAllSessions as boolean | undefined,
   }
 }

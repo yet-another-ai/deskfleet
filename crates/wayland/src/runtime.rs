@@ -1,8 +1,9 @@
+use parking_lot::Mutex;
 use std::{
     os::fd::OwnedFd,
     path::PathBuf,
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, OnceLock,
         atomic::{AtomicU32, AtomicU64, Ordering},
     },
 };
@@ -85,22 +86,14 @@ pub fn snapshot() -> PermissionSnapshot {
     let Some(Ok(handle)) = RUNTIME.get() else {
         return PermissionSnapshot::default();
     };
-    handle
-        .observed
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .snapshot
-        .clone()
+    handle.observed.lock().snapshot.clone()
 }
 
 pub fn sources() -> Result<Vec<Source>> {
     let Some(Ok(handle)) = RUNTIME.get() else {
         return Err(Error::PermissionDenied);
     };
-    let state = handle
-        .observed
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
+    let state = handle.observed.lock();
     if !state.snapshot.screen_capture {
         return Err(Error::PermissionDenied);
     }
@@ -166,7 +159,7 @@ pub fn detach(id: u64) {
 
 fn observe(observed: &Mutex<Observed>, snapshot: PermissionSnapshot, sources: Vec<Source>) {
     let changed = {
-        let mut state = observed.lock().unwrap_or_else(|error| error.into_inner());
+        let mut state = observed.lock();
         let changed = access_changed(&state, &snapshot, &sources);
         *state = Observed { snapshot, sources };
         changed
@@ -606,10 +599,7 @@ mod tests {
                 Err(Error::PermissionDenied)
             ));
             assert_eq!(calls.load(Ordering::Relaxed), 1);
-            assert_eq!(
-                observed.lock().unwrap().snapshot.status,
-                PermissionStatus::Unknown
-            );
+            assert_eq!(observed.lock().snapshot.status, PermissionStatus::Unknown);
             drop(sender);
         };
         tokio::time::timeout(std::time::Duration::from_secs(1), async {
@@ -707,10 +697,7 @@ mod tests {
                 Err(Error::PermissionDenied)
             ));
             assert_eq!(calls.load(Ordering::Relaxed), 1);
-            assert_eq!(
-                observed.lock().unwrap().snapshot.status,
-                PermissionStatus::Denied
-            );
+            assert_eq!(observed.lock().snapshot.status, PermissionStatus::Denied);
             drop(sender);
         };
         tokio::time::timeout(std::time::Duration::from_secs(1), async {

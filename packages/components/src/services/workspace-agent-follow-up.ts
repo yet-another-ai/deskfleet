@@ -57,7 +57,6 @@ function parseScopeKey(key: string): FollowUpScope | undefined {
 }
 
 function readRecord<T>(storageKey: string): Record<string, T> {
-  if (typeof localStorage === "undefined") return {}
   try {
     const raw = localStorage.getItem(storageKey)
     if (!raw) return {}
@@ -67,7 +66,6 @@ function readRecord<T>(storageKey: string): Record<string, T> {
 }
 
 function writeRecord<T>(storageKey: string, map: Record<string, T>): void {
-  if (typeof localStorage === "undefined") return
   try {
     if (Object.keys(map).length === 0) localStorage.removeItem(storageKey)
     else localStorage.setItem(storageKey, JSON.stringify(map))
@@ -76,12 +74,9 @@ function writeRecord<T>(storageKey: string, map: Record<string, T>): void {
 
 /** Persistent per-installation identifier, distinct from login session deviceId. */
 export function getClientInstallationId(): string {
-  if (typeof localStorage === "undefined") return "ephemeral-installation"
-  const existing = localStorage.getItem(INSTALLATION_ID_KEY)
-  if (existing && existing.trim()) return existing.trim()
-  const created = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-    ? crypto.randomUUID()
-    : `inst-${Date.now()}-${Math.random().toString(36).slice(2)}`
+  const existing = localStorage.getItem(INSTALLATION_ID_KEY)?.trim()
+  if (existing) return existing
+  const created = crypto.randomUUID()
   try { localStorage.setItem(INSTALLATION_ID_KEY, created) } catch { /* ignore */ }
   return created
 }
@@ -163,7 +158,7 @@ export function clearFollowUpCacheForAccount(serverUrl: string | undefined, user
 function installationEnabledInReceipt(receipt: FollowUpAuthReceipt, installationId: string): boolean {
   if (!receipt.authorized) return false
   const devices = receipt.summary?.devices
-  if (!Array.isArray(devices) || devices.length === 0) return false
+  if (!devices?.length) return false
   return devices.some(device => device.installationId === installationId && device.enabled)
 }
 
@@ -175,7 +170,7 @@ export async function syncAndFlushPendingRevocation(
   api: SuperAgentApi | undefined,
   scope: FollowUpScope,
 ): Promise<FollowUpAuthReceipt | undefined> {
-  if (!api?.followUpAuth) return undefined
+  if (!api) return undefined
   const installationId = getClientInstallationId()
   const pending = getPendingFollowUpRevocation(scope)
   const latest = await api.followUpAuth({ action: "status", installationId })
@@ -196,7 +191,7 @@ export async function syncAndFlushPendingRevocation(
     })
     return receipt
   }
-  const hasDevices = Array.isArray(latest.summary?.devices) && latest.summary.devices.length > 0
+  const hasDevices = !!latest.summary?.devices.length
   const deviceAuthorized = hasDevices
     ? installationEnabledInReceipt(latest, installationId)
     : (latest.authorized && hasActiveGrantForInstallation(scope))
@@ -225,7 +220,7 @@ export async function enableFollowUpOnMachine(
   scope: FollowUpScope,
   info: { deviceLabel?: string; platform?: string; machineName?: string } = {},
 ): Promise<FollowUpAuthReceipt> {
-  if (!api?.followUpAuth) throw new Error("Target machine does not support proactive background follow-up")
+  if (!api) throw new Error("Target machine does not support proactive background follow-up")
   const installationId = getClientInstallationId()
   // Always sync latest authVersion before enabling; flush any pending revocation first.
   const synced = await syncAndFlushPendingRevocation(api, scope)
@@ -266,7 +261,7 @@ export async function enableTakeoverOnMachine(
   scope: FollowUpScope,
   info: { deviceLabel?: string; platform?: string; machineName?: string } = {},
 ): Promise<FollowUpAuthReceipt> {
-  if (!api?.followUpAuth) throw new Error("Target machine does not support proactive background follow-up")
+  if (!api) throw new Error("Target machine does not support proactive background follow-up")
   const installationId = getClientInstallationId()
   const synced = await syncAndFlushPendingRevocation(api, scope)
   const receipt = await api.followUpAuth({
@@ -303,7 +298,7 @@ export async function disableTakeoverOnMachine(
   api: SuperAgentApi | undefined,
   scope: FollowUpScope,
 ): Promise<FollowUpAuthReceipt> {
-  if (!api?.followUpAuth) throw new Error("Target machine does not support proactive background follow-up")
+  if (!api) throw new Error("Target machine does not support proactive background follow-up")
   const installationId = getClientInstallationId()
   const receipt = await api.followUpAuth({
     action: "configure",
@@ -347,7 +342,7 @@ export async function disableFollowUpOnMachine(
     authorized: false,
     deviceAuthorized: false,
   })
-  if (!api?.followUpAuth) return { confirmed: false }
+  if (!api) return { confirmed: false }
   try {
     const receipt = await api.followUpAuth({
       action: "disable",
@@ -376,7 +371,7 @@ export async function revokeAllFollowUpOnMachine(
   api: SuperAgentApi | undefined,
   scope: FollowUpScope,
 ): Promise<FollowUpAuthReceipt> {
-  if (!api?.followUpAuth) throw new Error("Target machine does not support proactive background follow-up")
+  if (!api) throw new Error("Target machine does not support proactive background follow-up")
   const installationId = getClientInstallationId()
   const receipt = await api.followUpAuth({ action: "revoke_all", installationId })
   removePendingRevocation(scope)
@@ -474,7 +469,7 @@ export async function revokeAllScopesForInstallation(options: {
       const outcome = await disableFollowUpOnMachine(undefined, scope, options.info)
       return { scope, confirmed: outcome.confirmed }
     } finally {
-      try { handle?.dispose?.() } catch { /* ignore cleanup errors */ }
+      handle?.dispose?.()
     }
   }))
 
@@ -509,13 +504,13 @@ export async function flushPendingRevocationsForAccount(options: {
     let handle: FollowUpApiHandle | undefined
     try {
       handle = await options.resolveApi(scope)
-      if (!handle?.api?.followUpAuth) return { scope, confirmed: false }
+      if (!handle?.api) return { scope, confirmed: false }
       const receipt = await syncAndFlushPendingRevocation(handle.api, scope)
       return { scope, confirmed: !hasPendingFollowUpRevocation(scope), receipt }
     } catch {
       return { scope, confirmed: false }
     } finally {
-      try { handle?.dispose?.() } catch { /* ignore cleanup errors */ }
+      handle?.dispose?.()
     }
   }))
 }

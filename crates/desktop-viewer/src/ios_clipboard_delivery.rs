@@ -1,7 +1,8 @@
 //! Incoming clipboard delivery belongs to one native session, peer, and mount.
 
+use parking_lot::Mutex;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 
 /// A cancelled ticket is never rearmed, even if its owner starts another peer.
 #[derive(Clone, Default)]
@@ -75,7 +76,7 @@ impl Target {
     /// Pin a receiver to this Start before it enters the runtime queue. A later
     /// Stop or Start cancels this receiver without changing its ticket identity.
     pub(crate) fn start_peer(&self) -> Receiver {
-        let mut state = self.state.lock().expect("clipboard target lock poisoned");
+        let mut state = self.state.lock();
         state.start_peer();
         Receiver {
             target: self.clone(),
@@ -84,19 +85,12 @@ impl Target {
     }
 
     pub(crate) fn stop_peer(&self) {
-        self.state
-            .lock()
-            .expect("clipboard target lock poisoned")
-            .peer
-            .cancel();
+        self.state.lock().peer.cancel();
     }
 
     /// Permanently close this native session before joining either worker.
     pub(crate) fn close(&self) {
-        self.state
-            .lock()
-            .expect("clipboard target lock poisoned")
-            .close();
+        self.state.lock().close();
     }
 }
 
@@ -117,11 +111,7 @@ impl Receiver {
         if !self.peer.active() {
             return None;
         }
-        let state = self
-            .target
-            .state
-            .lock()
-            .expect("clipboard target lock poisoned");
+        let state = self.target.state.lock();
         if !state.mounted || state.closed {
             return None;
         }
@@ -196,12 +186,7 @@ mod platform {
     impl Target {
         /// Replace the mounted view and cancel work queued for its predecessor.
         pub(crate) fn mount(&self, view: &VideoView) {
-            if !self
-                .state
-                .lock()
-                .expect("clipboard target lock poisoned")
-                .mount()
-            {
+            if !self.state.lock().mount() {
                 return;
             }
             let previous = MOUNTED.with(|slot| {
@@ -214,10 +199,7 @@ mod platform {
                 && !previous.is_target(self)
                 && let Some(state) = previous.target.upgrade()
             {
-                state
-                    .lock()
-                    .expect("clipboard target lock poisoned")
-                    .unmount();
+                state.lock().unmount();
             }
         }
 
@@ -230,10 +212,7 @@ mod platform {
                     .is_some_and(|mounted| mounted.is_view(self, view))
             });
             if matches {
-                self.state
-                    .lock()
-                    .expect("clipboard target lock poisoned")
-                    .reset();
+                self.state.lock().reset();
             }
         }
 
@@ -251,10 +230,7 @@ mod platform {
                 }
             });
             if removed.is_some() {
-                self.state
-                    .lock()
-                    .expect("clipboard target lock poisoned")
-                    .unmount();
+                self.state.lock().unmount();
             }
         }
     }
@@ -294,7 +270,7 @@ mod tests {
 
     fn mounted() -> Target {
         let target = Target::default();
-        assert!(target.state.lock().unwrap().mount());
+        assert!(target.state.lock().mount());
         target
     }
 
@@ -333,7 +309,7 @@ mod tests {
         let target = mounted();
         let receiver = target.start_peer();
         let queued = receiver.delivery().unwrap();
-        target.state.lock().unwrap().reset();
+        target.state.lock().reset();
         assert!(!queued.active());
         assert!(receiver.delivery().unwrap().active());
     }
@@ -365,7 +341,7 @@ mod tests {
         target.close();
         assert!(!queued.active());
         let closed = target.start_peer();
-        assert!(!target.state.lock().unwrap().mount());
+        assert!(!target.state.lock().mount());
         assert!(closed.delivery().is_none());
     }
 
@@ -374,14 +350,14 @@ mod tests {
         let target = Target::default();
         let receiver = target.start_peer();
         assert!(receiver.delivery().is_none());
-        assert!(target.state.lock().unwrap().mount());
+        assert!(target.state.lock().mount());
         let queued = receiver.delivery().unwrap();
         assert!(Arc::ptr_eq(&queued.target.state, &target.state));
 
-        assert!(target.state.lock().unwrap().mount());
+        assert!(target.state.lock().mount());
         assert!(!queued.active());
         let replacement = receiver.delivery().unwrap();
-        target.state.lock().unwrap().unmount();
+        target.state.lock().unmount();
         assert!(!replacement.active());
         assert!(receiver.delivery().is_none());
     }

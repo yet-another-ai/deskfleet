@@ -1,8 +1,9 @@
 //! Mobile loopback WebRTC port forwarding shared by Android JNI and iOS C FFI.
 
+use parking_lot::{Mutex, MutexGuard};
 use std::collections::hash_map::{Entry, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -64,24 +65,17 @@ fn runtime() -> Result<&'static Runtime, String> {
         .map_err(Clone::clone)
 }
 
-fn lock_peers() -> Result<MutexGuard<'static, HashMap<String, Arc<MobilePortPeer>>>, String> {
-    PEERS
-        .lock()
-        .map_err(|_| "port forwarding registry poisoned".to_owned())
+fn lock_peers() -> MutexGuard<'static, HashMap<String, Arc<MobilePortPeer>>> {
+    PEERS.lock()
 }
 
 /// Register or clear the mobile event callback for port-forwarding peers.
 pub fn set_event_emitter(emitter: Option<EventEmitter>) {
-    if let Ok(mut guard) = EMITTER.lock() {
-        *guard = emitter;
-    }
+    *EMITTER.lock() = emitter;
 }
 
 fn emit_json(payload: &Value) {
-    let emitter = EMITTER
-        .lock()
-        .ok()
-        .and_then(|guard| guard.as_ref().map(Arc::clone));
+    let emitter = EMITTER.lock().as_ref().map(Arc::clone);
     if let Some(emitter) = emitter {
         emitter(payload.to_string());
     }
@@ -92,7 +86,7 @@ fn emit_error(peer_id: &str, error: impl Into<String>) {
 }
 
 fn lookup_peer(peer_id: &str) -> Result<Arc<MobilePortPeer>, String> {
-    lock_peers()?
+    lock_peers()
         .get(peer_id)
         .map(Arc::clone)
         .ok_or_else(|| "port forwarding peer not found".to_owned())
@@ -144,9 +138,8 @@ fn spawn_event_pump(runtime: &Runtime, peer_id: String, entry: Arc<MobilePortPee
                 }
             }
         }
-        if let Ok(mut guard) = lock_peers()
-            && matches!(guard.get(&peer_id), Some(stored) if Arc::ptr_eq(stored, &entry))
-        {
+        let mut guard = lock_peers();
+        if matches!(guard.get(&peer_id), Some(stored) if Arc::ptr_eq(stored, &entry)) {
             guard.remove(&peer_id);
         }
     });
@@ -167,7 +160,7 @@ async fn execute_command(rt: &Runtime, command: PortCommand) -> Result<Value, St
             }
             super::ports::validate_target(&target_host, target_port)
                 .map_err(|error| error.to_string())?;
-            if lock_peers()?.contains_key(&peer_id) {
+            if lock_peers().contains_key(&peer_id) {
                 return Err("duplicate port forwarding peer ID".to_owned());
             }
             let config = PeerConfig {
@@ -191,7 +184,7 @@ async fn execute_command(rt: &Runtime, command: PortCommand) -> Result<Value, St
                 peer: Arc::clone(&peer),
                 closing: AtomicBool::new(false),
             });
-            let inserted = match lock_peers()?.entry(peer_id.clone()) {
+            let inserted = match lock_peers().entry(peer_id.clone()) {
                 Entry::Vacant(slot) => {
                     slot.insert(Arc::clone(&entry));
                     true
@@ -231,7 +224,7 @@ async fn execute_command(rt: &Runtime, command: PortCommand) -> Result<Value, St
             Ok(json!({ "ok": true }))
         }
         PortCommand::Close { peer_id } => {
-            let removed = lock_peers()?.remove(&peer_id);
+            let removed = lock_peers().remove(&peer_id);
             if let Some(entry) = removed {
                 entry.closing.store(true, Ordering::Release);
                 entry
@@ -261,10 +254,7 @@ pub fn handle_command(raw_json: &str) -> String {
 
 /// Close and remove all active mobile port-forwarding peers.
 pub fn close_all() {
-    let drained: Vec<Arc<MobilePortPeer>> = lock_peers()
-        .ok()
-        .map(|mut guard| guard.drain().map(|(_, entry)| entry).collect())
-        .unwrap_or_default();
+    let drained: Vec<Arc<MobilePortPeer>> = lock_peers().drain().map(|(_, entry)| entry).collect();
     if drained.is_empty() {
         return;
     }

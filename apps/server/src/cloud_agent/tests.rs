@@ -65,6 +65,7 @@ async fn fixture_state(address: SocketAddr) -> (TestSchema, AppState, Arc<Statsi
             ..Default::default()
         },
         github_app: None,
+        push: Default::default(),
         stun_urls: vec![],
         turn_urls: vec![],
         turn_secret: None,

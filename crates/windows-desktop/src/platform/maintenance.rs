@@ -7,12 +7,10 @@
 //! verifies SHA-256, ML-DSA-65 signature, and anti-downgrade version rules before
 //! atomically replacing `deskfleet-desktop-service.exe`.
 
+use parking_lot::Mutex;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::sync::{
-    Mutex,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest as _, Sha256};
@@ -84,11 +82,7 @@ fn run_service() -> io::Result<()> {
     // SAFETY: The terminated service table and callback remain valid for the
     // blocking dispatcher lifetime; callbacks catch panics before crossing FFI.
     unsafe { StartServiceCtrlDispatcherW(table.as_ptr()) }.map_err(error)?;
-    if let Some(failure) = FAILURE
-        .lock()
-        .map_err(|_| io::Error::other("maintenance service result lock poisoned"))?
-        .take()
-    {
+    if let Some(failure) = FAILURE.lock().take() {
         return Err(io::Error::other(failure));
     }
     Ok(())
@@ -112,9 +106,7 @@ unsafe extern "system" fn service_main(_: u32, _: *mut PWSTR) {
         Ok(Err(error)) => Some(error.to_string()),
         Err(_) => Some("maintenance service panicked".into()),
     };
-    if let Ok(mut slot) = FAILURE.lock() {
-        *slot = failure;
-    }
+    *FAILURE.lock() = failure;
 }
 
 unsafe extern "system" fn control(

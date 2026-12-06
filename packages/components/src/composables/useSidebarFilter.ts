@@ -13,8 +13,15 @@ export interface SidebarMachineCounts {
 export function createSidebarFilter() {
   const filter = ref<SidebarSessionFilter>("all")
   const counts = shallowReactive(new Map<string, SidebarMachineCounts>())
-  const sum = (key: "unread" | "working") => [...counts.values()].reduce((total, item) => total + item[key], 0)
-  const hasUnknown = computed(() => [...counts.values()].some(item => item.unknown === true))
+  const sum = (key: "unread" | "working") => {
+    let total = 0
+    for (const item of counts.values()) total += item[key]
+    return total
+  }
+  const hasUnknown = computed(() => {
+    for (const item of counts.values()) if (item.unknown === true) return true
+    return false
+  })
   return { filter, counts, hasUnknown, totalUnread: computed(() => sum("unread")), totalWorking: computed(() => sum("working")) }
 }
 

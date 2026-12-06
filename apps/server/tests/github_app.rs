@@ -88,6 +88,7 @@ async fn github_app_authorization_is_account_bound_and_explicitly_enabled() {
         turn_urls: vec![],
         turn_secret: None,
         turn_usage_redis_url: None,
+        push: Default::default(),
     };
     let state = web::Data::new(AppState::new(config.clone()).await.unwrap());
     let owner = state

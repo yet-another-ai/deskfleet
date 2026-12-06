@@ -168,14 +168,14 @@ impl LocalCatalog {
             return Ok(false);
         };
         let db = self.catalog.database().begin().await?;
-        let existing: Option<AgentSessionRecord> = record(
-            &db,
-            agent_session::Entity::find_by_id(id.as_i64())
-                .select_only()
-                .column(agent_session::Column::RecordJson)
-                .into_query(),
-        )
-        .await?;
+        let existing = db
+            .query_one(
+                &agent_session::Entity::find_by_id(id.as_i64())
+                    .select_only()
+                    .column(agent_session::Column::SessionId)
+                    .into_query(),
+            )
+            .await?;
         if existing.is_some() {
             return Ok(false);
         }
@@ -265,15 +265,15 @@ impl LocalCatalog {
                 "creation requires an accepted canonical command without a session",
             ));
         }
-        if record::<AgentCommand>(
-            &db,
-            agent_command::Entity::find_by_id(request.command.id.as_i64())
-                .select_only()
-                .column(agent_command::Column::RecordJson)
-                .into_query(),
-        )
-        .await?
-        .is_some()
+        if db
+            .query_one(
+                &agent_command::Entity::find_by_id(request.command.id.as_i64())
+                    .select_only()
+                    .column(agent_command::Column::Id)
+                    .into_query(),
+            )
+            .await?
+            .is_some()
         {
             return Err(StoreError::InvalidAgent(
                 "create command was already recorded",

@@ -44,7 +44,6 @@ export function useComposerCompletions(options: {
   let generation = 0
   let discoveryKey = ""
   let discovery: Promise<void> | undefined
-  const supportsAdhd = computed(() => options.workspace?.()?.supportsAdhdSkill ?? options.configuration.value?.supportsAdhdSkill)
   const targetKey = computed(() => {
     const workspace = options.workspace?.()
     if (workspace) return workspace.key
@@ -67,7 +66,7 @@ export function useComposerCompletions(options: {
     if (current.kind === "reference") return references.value
     const configuration = options.configuration.value
     const query = current.query.toLocaleLowerCase()
-    const offerAdhd = supportsAdhd.value && !options.draft.value.slice(0, current.start).trim() && adhdSkillName.includes(query)
+    const offerAdhd = !options.draft.value.slice(0, current.start).trim() && adhdSkillName.includes(query)
     const token = (current.kind === "command" ? "/" : "$") + adhdSkillName
     const builtIn: ComposerCandidate[] = offerAdhd ? [{ key: "deskfleet:i-have-adhd", kind: current.kind, name: token, token, builtIn: true, description: t("composer.completions.adhdSkill") }] : []
     const matches = (name: string) => name.toLowerCase().includes(query) && !(offerAdhd && name.toLowerCase() === adhdSkillName)

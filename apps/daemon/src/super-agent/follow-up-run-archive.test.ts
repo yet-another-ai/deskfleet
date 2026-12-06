@@ -79,7 +79,6 @@ test("archiving individual schedule runs isolates sibling runs, preserves schedu
   clockMs = Date.parse("2026-11-28T00:09:00.000Z")
   const { snap: beforeArchive } = await triggerAndAwaitRun(h1)
 
-  assert.equal(beforeArchive.supportsFollowUpRunArchive, true)
   const allThree = (beforeArchive.followUpRuns ?? []).filter(r => r.scheduleId === task.id)
   assert.equal(allThree.length, 3)
   assert.ok(allThree.every(r => r.scheduleTitle === "检查 deskfleet 更新"))
@@ -153,7 +152,6 @@ test("archiving individual schedule runs isolates sibling runs, preserves schedu
   h2 = await makeHarness()
 
   const refreshed = await h2.frontDesk.handle("_deskfleet/super-agent/snapshot", { workspaceId: wsId }, userA) as SuperSnapshot
-  assert.equal(refreshed.supportsFollowUpRunArchive, true)
   const persistedRuns = (refreshed.followUpRuns ?? []).filter(r => r.scheduleId === task.id)
   assert.equal(persistedRuns.length, 3)
 

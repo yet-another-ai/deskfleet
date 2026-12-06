@@ -32,6 +32,7 @@ async fn public_catalog_reflects_deployment_and_shares_the_paid_prices() {
                 ..Default::default()
             },
             github_app: None,
+            push: Default::default(),
             stun_urls: Vec::new(),
             turn_urls: Vec::new(),
             turn_secret: None,

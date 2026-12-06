@@ -15,6 +15,7 @@ async fn postgres_http_ai_usage_requires_team_membership_and_valid_queries() {
             auth: crate::auth::config::AuthConfig::development("https://control.test"),
             billing: Default::default(),
             github_app: None,
+            push: Default::default(),
             stun_urls: vec![],
             turn_urls: vec![],
             turn_secret: None,

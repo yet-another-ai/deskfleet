@@ -49,7 +49,7 @@ pub struct IceCandidate {
     pub candidate: String,
     #[serde(default)]
     pub sdp_mid: Option<String>,
-    #[serde(default, alias = "sdpMLineIndex")]
+    #[serde(default)]
     pub sdp_mline_index: Option<u16>,
     #[serde(default)]
     pub username_fragment: Option<String>,

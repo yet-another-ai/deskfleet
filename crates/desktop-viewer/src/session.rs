@@ -1,5 +1,7 @@
 //! Control/signaling and transport never wait for the window's presentation queue.
 
+use parking_lot::Mutex;
+use std::sync::Arc;
 #[cfg(any(
     target_os = "linux",
     target_os = "windows",
@@ -8,7 +10,6 @@
     target_os = "ios"
 ))]
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 #[cfg(any(
     target_os = "linux",
     target_os = "windows",
@@ -572,16 +573,9 @@ async fn receive(
                     Ordering::Relaxed,
                 );
                 let notify = {
-                    let mut queue = decoded_frames
-                        .lock()
-                        .map_err(|_| "decoded queue poisoned")?;
+                    let mut queue = decoded_frames.lock();
                     let was_empty = queue.is_empty();
-                    queue.push(Frame {
-                        width: frame.width,
-                        height: frame.height,
-                        pixels: frame.pixels,
-                        ready_at: Instant::now(),
-                    });
+                    queue.push(frame);
                     was_empty
                 };
                 if notify && proxy.send_event(WindowEvent::FrameReady).is_err() {
@@ -601,7 +595,7 @@ async fn receive(
     let mut meter = Meter::new(Instant::now());
     let mut keyframe_requests = 0;
     // The frame queue outlives each peer; skipped frames are per peer.
-    let skipped_base = frames.lock().map_or(0, |queue| queue.dropped);
+    let skipped_base = frames.lock().dropped;
     stream_stats::publish(Default::default());
     let mut completed = None;
     let result: Result<(), Error> = async {
@@ -630,7 +624,7 @@ async fn receive(
                     let totals = DecodeTotals {
                         decoded: decoded.load(Ordering::Relaxed),
                         size: ((size >> 32) as u32, size as u32),
-                        skipped: frames.lock().map_or(0, |queue| queue.dropped.saturating_sub(skipped_base)),
+                        skipped: frames.lock().dropped.saturating_sub(skipped_base),
                         keyframe_requests,
                     };
                     stream_stats::publish(meter.sample(Instant::now(), totals));

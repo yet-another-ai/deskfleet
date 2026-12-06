@@ -43,7 +43,7 @@ function verified(actor: AgentActor): AgentActor {
 
 /** Explicit field allowlist guarantees private follow-up/ownership metadata never enters public snapshots or MCP. */
 function publicRun(run: StoredRun): ScheduleRun {
-  return structuredClone({
+  return {
     id: run.id,
     state: run.state,
     scheduledFor: run.scheduledFor,
@@ -52,26 +52,26 @@ function publicRun(run: StoredRun): ScheduleRun {
     ...(run.sessionId !== undefined ? { sessionId: run.sessionId } : {}),
     ...(run.inputId !== undefined ? { inputId: run.inputId } : {}),
     ...(run.error !== undefined ? { error: run.error } : {}),
-  })
+  }
 }
 
 function publicTask(task: StoredTask): ScheduledTask {
   const runs = task.runs.map(publicRun)
-  return structuredClone({
+  return {
     id: task.id,
     title: task.title,
     prompt: task.prompt,
     workspaceId: task.workspaceId,
     enabled: task.enabled,
     ...(task.yolo === true ? { yolo: true } : {}),
-    target: task.target,
-    trigger: task.trigger,
+    target: structuredClone(task.target),
+    trigger: structuredClone(task.trigger),
     createdAt: task.createdAt,
     updatedAt: task.updatedAt,
     ...(task.nextRunAt !== undefined ? { nextRunAt: task.nextRunAt } : {}),
     runs,
-    ...(runs[0] ? { lastRun: runs[0] } : {}),
-  })
+    ...(runs[0] ? { lastRun: { ...runs[0] } } : {}),
+  }
 }
 
 function stableJson(value: unknown): string {
@@ -226,7 +226,7 @@ export class ScheduledTasks {
     return found ? structuredClone(found) : undefined
   }
   /** Unacknowledged durable private schedule events awaiting consumer SQLite commit. */
-  pendingPrivateEvents(): SchedulePrivateEvent[] { return structuredClone(this.#pendingEvents) }
+  pendingPrivateEvents(): SchedulePrivateEvent[] { return [...this.#pendingEvents] }
 
   /** Acknowledge consumed private events atomically without triggering public central sync. */
   ackPrivateEvents(ids: string[]): Promise<void> {
@@ -351,7 +351,7 @@ export class ScheduledTasks {
       if (method === "scheduleList") return this.snapshot()
       const tasks = structuredClone(this.#tasks)
       const receipts = structuredClone(this.#receipts)
-      const pendingEvents = structuredClone(this.#pendingEvents)
+      const pendingEvents = [...this.#pendingEvents]
       const now = this.#now().toISOString()
       if (method === "scheduleCreate") {
         const input = scheduleInput(params.schedule)
@@ -532,7 +532,7 @@ export class ScheduledTasks {
       }
       const tasks = structuredClone(this.#tasks)
       const receipts = structuredClone(this.#receipts)
-      const pendingEvents = structuredClone(this.#pendingEvents)
+      const pendingEvents = [...this.#pendingEvents]
       const task = this.#find(tasks, id)
       // Competing ticks may observe the same deadline; only its first claim wins.
       if (scheduledFor && (!task.enabled || task.nextRunAt !== scheduledFor)) return undefined
@@ -560,7 +560,7 @@ export class ScheduledTasks {
         })
       }
       await this.#save(tasks, receipts, pendingEvents)
-      return { task: structuredClone(task), run: structuredClone(run) }
+      return { task: structuredClone(task), run: { ...run } }
     })
     if (!claimed) return undefined
     if ("existing" in claimed) return claimed.existing
@@ -623,11 +623,11 @@ export class ScheduledTasks {
   #updateRun(taskId: string, run: StoredRun, emitKind?: "run_started" | "run_finished"): Promise<void> {
     return this.#serial(async () => {
       const tasks = structuredClone(this.#tasks)
-      const pendingEvents = structuredClone(this.#pendingEvents)
+      const pendingEvents = [...this.#pendingEvents]
       const task = tasks.find(task => task.id === taskId)
       const index = task?.runs.findIndex(value => value.id === run.id) ?? -1
       if (!task || index < 0) return
-      task.runs[index] = structuredClone(run)
+      task.runs[index] = { ...run }
       if (emitKind && this.#subscribed(task.id, run.ownerUserId ?? task.actor.userId)) pendingEvents.push(this.#runEvent(emitKind, task, run))
       await this.#save(tasks, this.#receipts, pendingEvents)
     })
@@ -645,7 +645,7 @@ export class ScheduledTasks {
   #reconcile(taskId: string, runId: string): Promise<void> {
     return this.#serial(async () => {
       const tasks = structuredClone(this.#tasks)
-      const pendingEvents = structuredClone(this.#pendingEvents)
+      const pendingEvents = [...this.#pendingEvents]
       const task = tasks.find(item => item.id === taskId)
       const run = task?.runs.find(run => run.id === runId)
       if (!task || !run || !["running", "failed", "interrupted"].includes(run.state) || !run.sessionId || !run.inputId) return

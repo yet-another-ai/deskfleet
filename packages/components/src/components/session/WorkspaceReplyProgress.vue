@@ -10,7 +10,6 @@ import WorkspaceProgressDetails from "./WorkspaceProgressDetails.vue"
 
 const props = defineProps<{
   progress: WorkspaceReplyProgress
-  supportsStop?: boolean
   disabled?: boolean
   unreachable?: boolean
   feedback?: WorkspaceRequestFeedback
@@ -21,7 +20,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ stop: [progress: WorkspaceReplyProgress, ticketId?: string] }>()
 const { t } = useI18n()
-const targets = computed(() => props.supportsStop ? stoppableSteps(props.progress) : [])
+const targets = computed(() => stoppableSteps(props.progress))
 const split = computed(() => targets.value.length > 1)
 const label = computed(() => split.value ? t(targets.value.some(step => step.sharedTurn) ? "superAgent.stop.groupShared" : "superAgent.stop.group", { count: targets.value.length })
   : t(targets.value[0]?.sharedTurn ? "superAgent.stop.turn" : "superAgent.stop.request"))

@@ -125,11 +125,11 @@ impl ControlStore {
                     ));
                 }
             }
-            let urls = json!(urls);
+            let urls_json = json!(&urls);
             let changed = if let Some(secret) = secret {
                 servers::Entity::insert(servers::ActiveModel {
                     team_id: Set(team),
-                    urls: Set(urls),
+                    urls: Set(urls_json),
                     secret: Set(secret.into()),
                 })
                 .on_conflict(
@@ -141,7 +141,7 @@ impl ControlStore {
                 .await?
             } else {
                 servers::Entity::update_many()
-                    .col_expr(servers::Column::Urls, Expr::val(urls))
+                    .col_expr(servers::Column::Urls, Expr::val(urls_json))
                     .filter(servers::Column::TeamId.eq(team))
                     .exec(&tx)
                     .await?
@@ -151,7 +151,7 @@ impl ControlStore {
                 return Err(Error::Invalid("Enter the TURN shared secret"));
             }
         }
-        let result = settings(availability, stored_urls(&tx, team).await?);
+        let result = settings(availability, (!urls.is_empty()).then_some(urls));
         tx.commit().await?;
         Ok(result)
     }

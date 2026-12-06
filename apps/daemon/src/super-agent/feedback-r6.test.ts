@@ -9,6 +9,7 @@ import {
   applySnapshotFeedback,
   buildRequestFeedbackMap,
   createFeedbackState,
+  getLoadedProcess,
   mergeLoadedProcess,
   type FeedbackState,
 } from "@deskfleet/client/workspace-feedback"
@@ -407,7 +408,7 @@ function uiTools(messages: readonly SuperMessage[], state: FeedbackState, reqId:
 function assertLoadedPages(state: FeedbackState, messages: readonly SuperMessage[], reqId: string, phase: string) {
   assert.deepEqual(uiTools(messages, state, reqId), [["核对支付账单", "completed"], ["记录对照样本", "completed"]],
     `${phase}: after Load More the first tool keeps its name and first position, and is now completed`)
-  const loaded = state.loadedProcesses.get(reqId)!.items
+  const loaded = getLoadedProcess(state, reqId, 0)!.items
   assert.equal(new Set(loaded.map(item => item.itemId)).size, loaded.length, `${phase}: no duplicate items`)
   assert.equal(loaded.filter(item => item.activityKind === "tool").length, 2, `${phase}: no duplicated or missing tools`)
   assert.ok(!loaded.some(item => item.text === "Running tool"), `${phase}: never degrades to the generic Running tool`)
@@ -471,61 +472,4 @@ test("P2-28 restart: after host restarts before page 1 and again before Load Mor
   assert.equal(payUpdate.activityStatus, "completed")
   assert.equal(payUpdate.updateOnly, true)
   assert.notEqual(payUpdate.text, "Running tool")
-})
-
-// --- P2-36: mixed versions, a build 32 client reading a new host's cross-window pages ------------------------------
-
-/**
- * Process-page merge as shipped in client build 32 (iPhone IPA `WorkspaceAgentView` chunk, minified `Ni`):
- * every page item replaces the loaded item with the same ID, then items are ordered by `seq`, then `createdAt`.
- */
-function build32MergeLoadedProcess(state: FeedbackState, result: SuperFeedbackProcessResult, append = false): void {
-  const prior = append ? state.loadedProcesses.get(result.sourceMessageId) : undefined
-  const byId = new Map<string, SuperFeedbackProcessResult["items"][number]>()
-  if (prior && prior.revision === result.revision) for (const item of prior.items) byId.set(item.itemId, item)
-  for (const item of result.items) byId.set(item.itemId, { ...item })
-  const items = [...byId.values()].sort((a, b) => a.seq - b.seq || a.createdAt.localeCompare(b.createdAt))
-  state.loadedProcesses.set(result.sourceMessageId, { revision: result.revision, items, hasMore: result.hasMore, nextAfterSeq: result.nextAfterSeq, loading: false })
-}
-
-test("P2-36: a build 32 client merging a new host's cross-window completion keeps the tool name and first position", async t => {
-  const h = await createJournalHarness("df-p2-36-")
-  t.after(h.cleanup)
-  const reqId = "p2-36"
-  const seeded = h.createService()
-  await seeded.init()
-  await seedCrossWindowTool(h, seeded, reqId)
-  await seeded.close()
-
-  // Restart so neither page can borrow a title from live in-memory state.
-  const service = h.createService()
-  await service.init()
-  t.after(() => service.close())
-  const snapshot = await service.handle("_deskfleet/super-agent/snapshot", { workspaceId: h.ws }, actor) as SuperSnapshot
-  const page1 = await service.handle("_deskfleet/super-agent/feedbackProcess", { workspaceId: h.ws, sourceMessageId: reqId }, actor) as SuperFeedbackProcessResult
-  assert.equal(page1.hasMore, true)
-  const page2 = await service.handle("_deskfleet/super-agent/feedbackProcess", { workspaceId: h.ws, sourceMessageId: reqId, afterSeq: page1.nextAfterSeq }, actor) as SuperFeedbackProcessResult
-  if (process.env.P2_36_DUMP) {
-    const { writeFile } = await import("node:fs/promises")
-    await writeFile(process.env.P2_36_DUMP, JSON.stringify({ reqId, messages: snapshot.messages, page1, page2 }))
-  }
-
-  // Host contract: the status-only completion still says it is status-only, but carries the known title and first position.
-  const startItem = page1.items.find(item => item.itemId.endsWith(":tc-pay"))!
-  const completion = page2.items.find(item => item.itemId.endsWith(":tc-pay"))!
-  assert.equal(completion.updateOnly, true)
-  assert.equal(completion.activityStatus, "completed")
-  assert.equal(completion.text, "核对支付账单", "cross-window completion carries the original tool title")
-  assert.equal(completion.seq, startItem.seq, "cross-window completion carries the tool's first position")
-  assert.equal(completion.createdAt, startItem.createdAt)
-
-  const expected = [["核对支付账单", "completed"], ["记录对照样本", "completed"]]
-  const legacy = createFeedbackState(h.ws)
-  build32MergeLoadedProcess(legacy, page1)
-  build32MergeLoadedProcess(legacy, page2, true)
-  assert.deepEqual(uiTools(snapshot.messages, legacy, reqId), expected, "build 32 client: name and order preserved after Load More")
-  const current = createFeedbackState(h.ws)
-  mergeLoadedProcess(current, page1)
-  mergeLoadedProcess(current, page2, true)
-  assert.deepEqual(uiTools(snapshot.messages, current, reqId), expected, "current client: unchanged")
 })

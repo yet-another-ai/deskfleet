@@ -51,22 +51,24 @@ export const useMachineBatteriesStore = defineStore("machine-batteries", () => {
   let disposed = false
 
   const scope = computed(() => {
-    const user = account.value?.account?.value.user
-    const teamId = account.value?.teamId?.value
+    const current = account.value
+    const user = current?.account.value.user
+    const teamId = current?.teamId.value
     return user && teamId
-      ? JSON.stringify([account.value!.account.value.serverUrl, user.id, teamId])
+      ? JSON.stringify([current.account.value.serverUrl, user.id, teamId])
       : undefined
   })
   const online = computed(() => {
-    const teamId = account.value?.teamId?.value
-    return new Set(teamId ? (account.value?.machines?.value ?? [])
+    const current = account.value
+    const teamId = current?.teamId.value
+    return new Set(teamId ? current.machines.value
       .filter(machine => machine.teamId === teamId && machine.online)
       .map(machine => machine.id) : [])
   })
   const active = computed(() => !!scope.value && visibility.value !== "hidden" && observed.value.size > 0)
 
   function forMachine(machineId: string): BatteryStatus | undefined {
-    const teamId = account.value?.teamId?.value
+    const teamId = account.value?.teamId.value
     return teamId ? entries.value[entryKey(teamId, machineId)]?.battery ?? undefined : undefined
   }
 
@@ -92,7 +94,7 @@ export const useMachineBatteriesStore = defineStore("machine-batteries", () => {
     const ttl = entry?.battery ? MACHINE_BATTERY_INTERVAL / 2 : MACHINE_BATTERY_MISSING_INTERVAL
     if (!force && entry && Date.now() - entry.checkedAt < ttl) return Promise.resolve()
     const request = automatic.value!.rpc<SystemStatus>(teamId, machineId, "systemStatus", {}).then(status => {
-      if (current !== generation || disposed || account.value?.teamId?.value !== teamId || !observed.value.has(machineId)) return
+      if (current !== generation || disposed || account.value?.teamId.value !== teamId || !observed.value.has(machineId)) return
       entries.value = {
         ...entries.value,
         [key]: { battery: status.battery ?? null, checkedAt: Date.now() },
@@ -107,7 +109,7 @@ export const useMachineBatteriesStore = defineStore("machine-batteries", () => {
   }
 
   async function refresh(force = false): Promise<void> {
-    const teamId = account.value?.teamId?.value
+    const teamId = account.value?.teamId.value
     if (!automatic.value || !account.value || !active.value || !teamId) return
     const current = generation
     const targets = [...observed.value.keys()].filter(machineId => online.value.has(machineId))

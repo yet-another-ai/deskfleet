@@ -36,11 +36,10 @@ const providers = useProvidersStore()
 const sharedCatalogs = useAgentConfigurationCacheStore()
 const router = useRouter()
 const { t, te } = useI18n()
-// A legacy host only accepts the two literal CLI IDs. Other registered instances require a newer host.
 const coordinators = computed<Choice[]>(() => {
   const available = props.snapshot.coordinatorProviders
   return props.workers.map(provider => {
-    const supported = available ? available.some(item => item.id === provider.id) : ["codex", "claude-code"].includes(provider.id)
+    const supported = !available || available.some(item => item.id === provider.id)
     return supported ? provider : { ...provider, disabledReason: t("superAgent.hostUpdateRequired") }
   })
 })

@@ -205,7 +205,7 @@ export async function installCentralAccount(options: { openAuthorization?: (url:
   // Initial window creation and duplicate focus notifications are not a resume.
   let blurred = false
   const hasFocusedWindow = () => BrowserWindow.getAllWindows().some(
-    window => !window.isDestroyed() && (typeof window.isFocused === "function" ? window.isFocused() : !blurred),
+    window => !window.isDestroyed() && window.isFocused(),
   )
   const client = new HttpCentralClient({ ...desktopCentralTransport, suspendEpoch: () => suspendEpoch, isForeground: () => !suspended && hasFocusedWindow(), account: await readAccount(path), persist: account => saveAccount(path, account), authorize: client => authorize(client, options.openAuthorization ?? shell.openExternal, authCallback), openExternal: shell.openExternal })
   const localEnrollment = () => daemonCall("centralStatus", {})

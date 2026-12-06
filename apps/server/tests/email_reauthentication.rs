@@ -34,6 +34,7 @@ async fn email_codes_unlock_sensitive_actions_and_reject_reuse() {
             auth,
             billing: Default::default(),
             github_app: None,
+            push: Default::default(),
             stun_urls: vec![],
             turn_urls: vec![],
             turn_secret: None,

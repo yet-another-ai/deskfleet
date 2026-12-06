@@ -150,24 +150,11 @@ async fn issued_ice_servers(
     state: &AppState,
     authorization: &PeerAuthorization,
 ) -> Result<Vec<IceServer>> {
-    let peer_id = &authorization.peer_id;
-    if let Some(servers) = state.store.peer_ice_servers(peer_id).await? {
-        return Ok(servers);
-    }
-    // Grants issued before snapshot storage (including by an old API during a
-    // rolling upgrade) used deployment URLs, not the editable runtime list.
-    let turn_urls = if state.store.peer_relay_decision(peer_id).await? {
-        state.config.turn_urls.as_slice()
-    } else {
-        &[]
-    };
-    let expires = chrono::DateTime::parse_from_rfc3339(&authorization.expires_at)
-        .map_err(|_| ApiError::internal())?
-        .timestamp_millis();
-    let secret = state.config.turn_secret.as_deref();
-    let servers = ice_servers(&state.config, peer_id, expires, turn_urls, secret)?;
-    // Concurrent recovery on another API instance must return the same snapshot.
-    Ok(state.store.save_peer_ice_servers(peer_id, &servers).await?)
+    state
+        .store
+        .peer_ice_servers(&authorization.peer_id)
+        .await?
+        .ok_or_else(ApiError::internal)
 }
 
 /// STUN plus TURN REST API credentials signed by the relay's shared secret:
@@ -203,36 +190,35 @@ fn ice_servers(
     }
     Ok(servers)
 }
-async fn authorize(req: &HttpRequest, s: &AppState, id: &str) -> Result<PeerAuthorization> {
+async fn authorize(
+    req: &HttpRequest,
+    s: &AppState,
+    id: &str,
+) -> Result<(PeerAuthorization, String)> {
     let a = auth::user(req, s).await?;
     let p = s.store.peer(id, &a.id).await?;
-    s.store
+    let registration_id = s
+        .store
         .authorize_registration(
             &a.user.id,
             &p.team_id,
             &p.target_machine.id,
             MachineAction::Connect,
         )
-        .await?;
-    Ok(p)
-}
-async fn registration(s: &AppState, grant: &PeerAuthorization) -> Result<String> {
-    Ok(s.store
-        .authorize_registration(
-            &grant.actor.user_id,
-            &grant.team_id,
-            &grant.target_machine.id,
-            MachineAction::Connect,
-        )
         .await?
-        .id)
+        .id;
+    Ok((p, registration_id))
 }
-async fn authorize_webrtc(req: &HttpRequest, s: &AppState, id: &str) -> Result<PeerAuthorization> {
-    let grant = authorize(req, s, id).await?;
+async fn authorize_webrtc(
+    req: &HttpRequest,
+    s: &AppState,
+    id: &str,
+) -> Result<(PeerAuthorization, String)> {
+    let (grant, registration_id) = authorize(req, s, id).await?;
     if grant.transport != PeerTransport::Webrtc {
         return Err(ApiError::forbidden());
     }
-    Ok(grant)
+    Ok((grant, registration_id))
 }
 /// Durably revoke a grant whose setup failed, then always notify its daemon and owner.
 /// A concurrent revocation can reach the daemon before this setup request and close
@@ -285,7 +271,7 @@ pub async fn start(
     p: web::Path<String>,
     b: web::Json<Start>,
 ) -> Result<web::Json<Value>> {
-    let authorization = authorize(&req, &s, &p).await?;
+    let (authorization, registration_id) = authorize(&req, &s, &p).await?;
     if authorization.purpose != "desktop"
         || !authorization
             .actions
@@ -299,7 +285,7 @@ pub async fn start(
     {
         return Err(ApiError::forbidden());
     }
-    Ok(web::Json(s.hub.request(&registration(&s, &authorization).await?,"peer.start",json!({"peerId":p.as_str(),"displayId":b.display_id,"audio":b.audio,"fps":b.fps,"bitrateBps":b.bitrate_bps,"forceCodec":b.force_codec,"maxWidth":b.max_width,"maxHeight":b.max_height,"control":b.control}),None).await?))
+    Ok(web::Json(s.hub.request(&registration_id,"peer.start",json!({"peerId":p.as_str(),"displayId":b.display_id,"audio":b.audio,"fps":b.fps,"bitrateBps":b.bitrate_bps,"forceCodec":b.force_codec,"maxWidth":b.max_width,"maxHeight":b.max_height,"control":b.control}),None).await?))
 }
 pub async fn close(
     req: HttpRequest,
@@ -310,14 +296,16 @@ pub async fn close(
     // A prior revocation or expiry must not skip the daemon's cleanup receipt.
     // This lookup remains bound to the original login and current machine access.
     let authorization = s.store.peer_for_close(&p, &actor.id).await?;
-    s.store
+    let registration_id = s
+        .store
         .authorize_registration(
             &actor.user.id,
             &authorization.team_id,
             &authorization.target_machine.id,
             MachineAction::Connect,
         )
-        .await?;
+        .await?
+        .id;
     let peers = s.store.revoke_peer(&p).await?;
     s.hub.revoke(peers, "closed").await?;
     // Desktop reconnects can acquire exclusive native input. Revocation delivery
@@ -325,7 +313,7 @@ pub async fn close(
     if authorization.purpose == "desktop" {
         s.hub
             .request(
-                &registration(&s, &authorization).await?,
+                &registration_id,
                 "peer.close",
                 json!({"peerId": p.as_str()}),
                 None,
@@ -478,6 +466,7 @@ pub(crate) mod tests {
             auth: crate::auth::config::AuthConfig::development("http://127.0.0.1:8080"),
             billing: Default::default(),
             github_app: None,
+            push: Default::default(),
             stun_urls,
             turn_urls,
             turn_secret: turn_secret.map(str::to_owned),

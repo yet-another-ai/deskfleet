@@ -12,7 +12,6 @@ import { LocalDataChannel } from "./local-channels.ts"
 import type { DataChannel } from "./data-channel.ts"
 import { getMachineMux, supportsMachineMux } from "./mux-client.ts"
 import { MuxDataChannel } from "./mux-data-channel.ts"
-import { legacyDataChannel } from "./legacy-data-channel.ts"
 
 interface Peer { id: string; relayDeniedReason?: RelayDeniedReason | null; timer: ReturnType<typeof setTimeout>; telemetry: PeerConnectionTelemetry }
 const management = new Set<string>([
@@ -29,7 +28,6 @@ export function remoteMachineClient(host: DeskfleetDesktopApi, central: CentralA
   const automatic = withCentralRequestTrigger(central, "background")
   let local = options.local === true && host.platform !== "web"
   const localChannels = new Map<string, DataChannel>()
-  let muxUnsupported = false
   const peers = new Map<string, Peer>()
   const events = new Set<(event: DesktopEvent) => void>()
   const catalogEvents = new Set<(sessionId?: string) => void>()
@@ -47,17 +45,19 @@ export function remoteMachineClient(host: DeskfleetDesktopApi, central: CentralA
   }
   const unsubscribe = central.onEvent((event: CentralEvent) => {
     if (event.type === "peerEvent" || event.type === "peerRevoked") {
-      const local = [...peers.entries()].find(([, peer]) => peer.id === event.peerId)
-      if (!local) return
-      if (event.type === "peerEvent") {
-        if (event.event.kind === "stateChanged" && "state" in event.event) {
-          const state = String(event.event.state).toLowerCase()
-          if (state === "connected") local[1].telemetry.connected()
-          else if (state === "failed") local[1].telemetry.failed()
-        } else if (event.event.kind === "error") local[1].telemetry.failed()
-        emit({ ...event.event, sessionId: local[0] } as DesktopEvent)
+      for (const [sessionId, peer] of peers) {
+        if (peer.id !== event.peerId) continue
+        if (event.type === "peerEvent") {
+          if (event.event.kind === "stateChanged" && "state" in event.event) {
+            const state = String(event.event.state).toLowerCase()
+            if (state === "connected") peer.telemetry.connected()
+            else if (state === "failed") peer.telemetry.failed()
+          } else if (event.event.kind === "error") peer.telemetry.failed()
+          emit({ ...event.event, sessionId } as DesktopEvent)
+        }
+        else emit({ sessionId, kind: "error", error: event.reason })
+        break
       }
-      else emit({ sessionId: local[0], kind: "error", error: event.reason })
     } else if (event.type === "connection") {
       // The account reloads the roster after reconnect. Cached presence must not
       // trigger a terminal RPC before that shared read has completed.
@@ -79,7 +79,7 @@ export function remoteMachineClient(host: DeskfleetDesktopApi, central: CentralA
   }
   const messageChannel = (purpose: "agent" | "terminal") => {
     if (local) return connectChannel(purpose)
-    if (muxUnsupported || !supportsMachineMux(machine) || (host.platform !== "web" && !host.muxChannels)) return undefined
+    if (!supportsMachineMux(machine) || (host.platform !== "web" && !host.muxChannels)) return undefined
     return (sessionId: string): DataChannel => {
       if (disposed) throw new Error("Machine connection was closed")
       const target = { teamId: machine.teamId, machineId: machine.id }
@@ -90,12 +90,6 @@ export function remoteMachineClient(host: DeskfleetDesktopApi, central: CentralA
         const pool = getMachineMux(central)
         pool.observe(machine)
         return pool.open(target, purpose)
-      }, () => {
-        muxUnsupported = true
-        api.terminal.multiplexed = false
-        api.agent.connectChannel = messageChannel("agent")
-        api.terminal.connectChannel = messageChannel("terminal")
-        return legacyDataChannel(api[purpose], purpose, crypto.randomUUID())
       })
       localChannels.set(sessionId, channel)
       channel.addEventListener("close", () => localChannels.delete(sessionId), { once: true })
@@ -244,7 +238,6 @@ export function remoteMachineClient(host: DeskfleetDesktopApi, central: CentralA
       if (value.id !== machine.id || value.teamId !== machine.teamId) throw new Error("Cannot rebind a machine adapter to another registration")
       const refresh = awaitingRoster && rosterRefreshed
       if (refresh) awaitingRoster = false
-      if (supportsMachineMux(machine) !== supportsMachineMux(value)) muxUnsupported = false
       machine = value
       api.agent.connectChannel = messageChannel("agent")
       api.terminal.connectChannel = messageChannel("terminal")

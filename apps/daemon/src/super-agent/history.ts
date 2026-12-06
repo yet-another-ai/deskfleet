@@ -73,7 +73,7 @@ export async function organizeHistory(source: HistorySource, actor: AgentActor, 
   const project = projects.find(candidate => candidate.id === projectId)
   const targetDirectory = project && directoryKey(project.roots)
   if (assign && (!project || !Array.isArray(assign.sessionIds) || !assign.sessionIds.length)) throw new Error("Choose an available project and directory group")
-  const requested = new Set<string>(assign ? (assign.sessionIds as unknown[]).map(superResourceId) : [])
+  const requested = new Set<string>(assign ? (assign.sessionIds as unknown[]).map(item => superResourceId(item)) : [])
   const eligible = new Set<string>()
   if (!source.historyOwners) throw new Error("History organization is unavailable")
   const candidates = catalog.sessions.flatMap(tree => {

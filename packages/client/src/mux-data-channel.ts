@@ -3,7 +3,6 @@ import type { MuxStream } from "./mux/connection.ts"
 
 type Source = MuxStream | DataChannel
 const logical = (source: Source): source is MuxStream => "onData" in source
-export const MUX_UNSUPPORTED_MESSAGE = "Mux transport is unsupported"
 
 /** A logical channel preserves the existing client API and owns only its own stream. */
 export class MuxDataChannel extends EventTarget implements DataChannel {
@@ -15,11 +14,9 @@ export class MuxDataChannel extends EventTarget implements DataChannel {
   #binaryType: BinaryType = "arraybuffer"
   #threshold = 0
   #source?: Source
-  #fallback: (() => Promise<DataChannel>) | undefined
 
-  constructor(open: () => Source | undefined | Promise<Source | undefined>, fallback: () => Promise<DataChannel>) {
+  constructor(open: () => Source | undefined | Promise<Source | undefined>) {
     super()
-    this.#fallback = fallback
     this.addEventListener("open", event => this.onopen?.(event))
     this.addEventListener("message", event => this.onmessage?.(event as MessageEvent))
     this.addEventListener("close", event => this.onclose?.(event))
@@ -30,7 +27,7 @@ export class MuxDataChannel extends EventTarget implements DataChannel {
       // own open microtask can flush buffered messages or report an early error.
       const source = opening instanceof Promise ? await opening : opening
       if (source) this.#bind(source)
-      else await this.#legacy()
+      else throw new Error("Mux transport is unsupported")
     }).catch(error => this.#fail(error))
   }
   get readyState(): RTCDataChannelState { return this.#state }
@@ -47,7 +44,7 @@ export class MuxDataChannel extends EventTarget implements DataChannel {
   }
   #ready(): void {
     if (this.#state !== "connecting") return
-    this.#state = "open"; this.#fallback = undefined
+    this.#state = "open"
     this.dispatchEvent(new Event("open"))
   }
   #bind(source: Source): void {
@@ -74,22 +71,12 @@ export class MuxDataChannel extends EventTarget implements DataChannel {
       source.onerror = event => {
         if (this.#source !== source) return
         const error = event instanceof DataChannelErrorEvent ? event.error : new Error("Mux bridge failed")
-        if (this.#state === "connecting" && this.#fallback && (error.message === MUX_UNSUPPORTED_MESSAGE || error.message.endsWith(`: ${MUX_UNSUPPORTED_MESSAGE}`))) {
-          this.#source = undefined; source.close()
-          void this.#legacy().catch(reason => this.#fail(reason))
-        } else this.#fail(error)
+        this.#fail(error)
       }
       source.addEventListener("bufferedamountlow", () => this.dispatchEvent(new Event("bufferedamountlow")))
       if (source.readyState === "open") this.#ready()
       else if (source.readyState === "closed") this.#fail(new Error("Mux bridge closed before opening"))
     }
-  }
-  async #legacy(): Promise<void> {
-    if (this.#state === "closed") return
-    const fallback = this.#fallback
-    this.#fallback = undefined
-    if (!fallback) throw new Error(MUX_UNSUPPORTED_MESSAGE)
-    this.#bind(await fallback())
   }
   send(value: string | ArrayBuffer | ArrayBufferView): void {
     const source = this.#source
@@ -108,7 +95,7 @@ export class MuxDataChannel extends EventTarget implements DataChannel {
   }
   #finish(): void {
     if (this.#state === "closed") return
-    this.#state = "closed"; this.#fallback = undefined
+    this.#state = "closed"
     this.dispatchEvent(new Event("close"))
   }
   close(): void { this.#finish(); this.#source?.close() }

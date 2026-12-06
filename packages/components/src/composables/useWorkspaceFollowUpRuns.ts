@@ -43,7 +43,6 @@ export function useWorkspaceFollowUpRuns(options: WorkspaceFollowUpRunsOptions) 
   )
   const needsFollowUpConsent = computed(() =>
     !!options.snapshot.value?.supportsProactiveFollowUp
-    && !!options.api().followUpAuth
     && !takeoverActive.value
     && (!!options.snapshot.value.followUp?.needsConsent || pendingAuthScheduleCount.value > 0),
   )
@@ -60,8 +59,7 @@ export function useWorkspaceFollowUpRuns(options: WorkspaceFollowUpRunsOptions) 
 
   async function loadFollowUpRuns(append = false) {
     const api = options.api()
-    const listRuns = api.followUpRuns
-    if (!options.snapshot.value?.supportsProactiveFollowUp || !listRuns || followUpRunsLoading.value) return
+    if (!options.snapshot.value?.supportsProactiveFollowUp || followUpRunsLoading.value) return
     const scope = options.attachmentScope.value
     const workspaceId = options.workspaceId()
     const token = ++followUpRunsToken
@@ -70,14 +68,14 @@ export function useWorkspaceFollowUpRuns(options: WorkspaceFollowUpRunsOptions) 
     followUpError.value = ""
     try {
       if (!append) {
-        const page = await listRuns({ workspaceId: workspaceId ?? undefined, limit: 20 })
+        const page = await api.followUpRuns({ workspaceId: workspaceId ?? undefined, limit: 20 })
         if (!isCurrent()) return
         fetchedFollowUpRuns.value = page.runs
         extraFollowUpRuns.value = []
         followUpRunsCursor.value = page.nextCursor
         followUpRunsLoadedOnce.value = true
       } else if (followUpRunsCursor.value) {
-        const page = await listRuns({ workspaceId: workspaceId ?? undefined, cursor: followUpRunsCursor.value, limit: 20 })
+        const page = await api.followUpRuns({ workspaceId: workspaceId ?? undefined, cursor: followUpRunsCursor.value, limit: 20 })
         if (!isCurrent()) return
         extraFollowUpRuns.value = [...extraFollowUpRuns.value, ...page.runs]
         followUpRunsCursor.value = page.nextCursor
@@ -92,7 +90,7 @@ export function useWorkspaceFollowUpRuns(options: WorkspaceFollowUpRunsOptions) 
 
   async function consentBackgroundFollowUp() {
     const api = options.api()
-    if (followUpBusy.value || !api.followUpAuth) return
+    if (followUpBusy.value) return
     const scope = options.attachmentScope.value
     const token = ++followUpConsentToken
     const isCurrent = () => !disposed && options.attachmentScope.value === scope && options.api() === api && followUpConsentToken === token
@@ -140,7 +138,7 @@ export function useWorkspaceFollowUpRuns(options: WorkspaceFollowUpRunsOptions) 
   const runStatusLabel = (status?: FollowUpRunRecord["status"]) => (status ? t(`superAgent.followUp.runStatus.${status}`) : "")
   const evidenceAvailabilityLabel = (availability: FollowUpRunRecord["evidenceAvailability"]) => t(evidenceAvailabilityKey(availability))
   const formatRunTime = (iso?: string) => formatRunTimeWithLocale(iso, locale.value)
-  const canChangeRunArchive = () => !!options.snapshot.value?.supportsFollowUpRunArchive && !!options.api().archiveFollowUpRun
+  const canChangeRunArchive = () => !!options.snapshot.value?.supportsProactiveFollowUp
   const runBaseTitle = (run: FollowUpRunRecord) => run.scheduleTitle ?? run.sourceId
   const runSourceLabel = (run: FollowUpRunRecord) =>
     t(run.sourceKind === "schedule" ? "superAgent.followUp.fromSchedule" : "superAgent.followUp.fromSession", { title: runBaseTitle(run) })
@@ -153,13 +151,13 @@ export function useWorkspaceFollowUpRuns(options: WorkspaceFollowUpRunsOptions) 
       if (!extraFollowUpRuns.value.length) followUpRunsCursor.value = snap.followUpRunsCursor
       return
     }
-    if (snap.supportsProactiveFollowUp && options.api().followUpRuns && !followUpRunsLoadedOnce.value) {
+    if (snap.supportsProactiveFollowUp && !followUpRunsLoadedOnce.value) {
       void loadFollowUpRuns(false)
     }
   }, { immediate: true })
 
   watch(options.ticketMenuOpen, open => {
-    if (open && options.snapshot.value?.supportsProactiveFollowUp && options.snapshot.value?.followUpRuns === undefined && options.api().followUpRuns) {
+    if (open && options.snapshot.value?.supportsProactiveFollowUp && options.snapshot.value?.followUpRuns === undefined) {
       void loadFollowUpRuns(false)
     }
   })

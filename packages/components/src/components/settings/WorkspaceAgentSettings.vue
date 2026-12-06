@@ -99,7 +99,7 @@ const syncPendingFlag = () => {
 
 async function refreshFollowUp() {
   syncPendingFlag()
-  if (!client.superAgent?.followUpAuth) {
+  if (!client.superAgent) {
     hostSupportsFollowUp.value = false
     followUpChecked.value = true
     followUpSummary.value = undefined
@@ -113,12 +113,12 @@ async function refreshFollowUp() {
     followUpChecked.value = true
     syncPendingFlag()
     followUpSummary.value = receipt?.summary
-  } catch {
+  } catch (reason) {
     if (revision !== current) return
-    // Older daemon that does not recognize followUpAuth degrades gracefully.
-    hostSupportsFollowUp.value = false
+    hostSupportsFollowUp.value = true
     followUpChecked.value = true
     syncPendingFlag()
+    followUpError.value = reason instanceof Error ? reason.message : String(reason)
   }
 }
 
@@ -133,7 +133,7 @@ watch(enabled, async (next, prev) => {
   displayNameComposing = false
   displayNameDraft.value = savedDisplayName.value
   if (prev === true && next === false) {
-    const hasKnownGrants = listPendingRevocationsForAccount(scope.value.serverUrl, scope.value.userId).length > 0 || !!client.superAgent?.followUpAuth
+    const hasKnownGrants = listPendingRevocationsForAccount(scope.value.serverUrl, scope.value.userId).length > 0 || !!client.superAgent
     if (hasKnownGrants || account?.account.value.user?.id) {
       followUpBusy.value = true
       try {
@@ -143,7 +143,7 @@ watch(enabled, async (next, prev) => {
           runtimes,
           fallback: { machineId: scope.value.machineId, teamId: scope.value.teamId, api: client.superAgent },
         })
-        const extraScopes: FollowUpScope[] = client.superAgent?.followUpAuth ? [scope.value] : []
+        const extraScopes: FollowUpScope[] = client.superAgent ? [scope.value] : []
         const outcome = await revokeAllScopesForInstallation({
           serverUrl: scope.value.serverUrl,
           userId: scope.value.userId,
@@ -185,7 +185,7 @@ watch(() => [scope.value.userId, scope.value.teamId, scope.value.machineId], () 
 onScopeDispose(() => { ++revision })
 
 async function toggleTakeoverAll(nextEnabled: boolean) {
-  if (followUpBusy.value || !client.superAgent?.followUpAuth) return
+  if (followUpBusy.value || !client.superAgent) return
   followUpBusy.value = true
   followUpError.value = ""
   followUpNotice.value = ""
@@ -218,7 +218,7 @@ function choice(group: SuperHistoryGroup) {
   return group.projects.some(project => project.id === id) ? id! : group.projects.length === 1 ? group.projects[0]!.id : ""
 }
 async function organize(group?: SuperHistoryGroup) {
-  if (busy.value || !enabled.value || !client.superAgent?.history) return
+  if (busy.value || !enabled.value || !client.superAgent) return
   const current = ++revision
   error.value = ""
   busy.value = true
@@ -278,7 +278,7 @@ async function organize(group?: SuperHistoryGroup) {
           @keydown.enter="onDisplayNameEnter"
         >
       </SettingsRow>
-      <template v-if="enabled && client.superAgent?.followUpAuth && hostSupportsFollowUp">
+      <template v-if="enabled && client.superAgent && hostSupportsFollowUp">
         <SettingsRow :label="t('superAgent.followUp.takeoverAllLabel')" label-id="workspace-takeover-all" description-id="workspace-takeover-all-description">
           <template #description>
             <template v-if="takeoverActive">{{ t("superAgent.followUp.takeoverAllActive", { machine: machineName }) }}</template>
@@ -297,7 +297,7 @@ async function organize(group?: SuperHistoryGroup) {
         <p v-if="followUpError" role="alert" class="mx-4 mb-3 text-sm text-ui-danger">{{ followUpError }}</p>
       </template>
       <p v-else-if="enabled && client.superAgent && followUpChecked && !hostSupportsFollowUp" role="status" class="mx-4 mb-3 text-xs text-ui-text-muted">{{ t("superAgent.followUp.hostUpdateRequired", { machine: machineName }) }}</p>
-      <template v-if="enabled && client.superAgent?.history">
+      <template v-if="enabled && client.superAgent">
         <SettingsRow :label="t('superAgent.mode.history')" description-id="workspace-history-description">
           <template #description>{{ t("superAgent.mode.historyHint") }}</template>
           <UiButton size="sm" :disabled="busy" @click="organize()">{{ t("superAgent.mode.findUnassigned") }}</UiButton>

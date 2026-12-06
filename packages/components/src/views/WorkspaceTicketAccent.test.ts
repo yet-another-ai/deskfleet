@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import type { SuperAgentApi } from "@deskfleet/client/desktop-api"
+import { mockSuperAgentApi } from "../test/super-agent.ts"
 import { getClient } from "@deskfleet/client/platform"
 import {
   isValidAccentSlot,
@@ -68,7 +69,7 @@ async function mountView(initial: SuperSnapshot, locale: "zh-cmn-Hans-CN" | "en-
     ],
     hasMore: false,
   }))
-  const api: SuperAgentApi = {
+  const api: SuperAgentApi = mockSuperAgentApi({
     snapshot: vi.fn<SuperAgentApi["snapshot"]>(async () => state),
     stop: vi.fn<NonNullable<SuperAgentApi["stop"]>>(async () => state),
     archiveTicket: vi.fn<NonNullable<SuperAgentApi["archiveTicket"]>>(async ({ ticketId, archived }) => {
@@ -83,7 +84,7 @@ async function mountView(initial: SuperSnapshot, locale: "zh-cmn-Hans-CN" | "en-
     settings: vi.fn<SuperAgentApi["settings"]>(async () => state),
     feedbackProcess,
     ...(initial.supportsProactiveFollowUp ? { followUpAuth: vi.fn<NonNullable<SuperAgentApi["followUpAuth"]>>() } : {}),
-  }
+  })
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -136,7 +137,6 @@ test("colors the 4 exact SA targets for two distinct tickets: progress bar rail,
   const ticketB = makeTicket("tb", "支付回调重试", { accentSlot: slotB, status: "working", scope: "支付幂等重试" })
 
   const { wrapper, api, feedbackProcess } = await mountView(makeRoom({
-    supportsStop: true,
     supportsReplyFeedback: true,
     focusTicketId: ticketB.id,
     tickets: [ticketA, ticketB],
@@ -333,7 +333,6 @@ test("multi-ticket and unattributed degrade cleanly while legacy tickets without
   const ticketLegacy2 = makeTicket("tl-2", "旧事项乙", { status: "working" }) // missing accentSlot
 
   const snapshot = makeRoom({
-    supportsStop: true,
     supportsReplyFeedback: true,
     focusTicketId: ticketB.id,
     tickets: [ticketA, ticketB, ticketLegacy1, ticketLegacy2],
@@ -454,7 +453,6 @@ test("multi-ticket and unattributed degrade cleanly while legacy tickets without
 test("refresh/reopen, theme toggle (light <-> dark), and scrolling never change ticket accentSlot on toggle, dot, progress, or quote rails", async () => {
   const ticketA = makeTicket("t-stable", "稳定性验证", { accentSlot: 19, status: "working" })
   const snapshot = makeRoom({
-    supportsStop: true,
     tickets: [ticketA],
     messages: [
       makeMessage("m1", { role: "user", text: "第一条", ticketId: ticketA.id, state: "assigned" }),
@@ -568,7 +566,6 @@ test("custom Super Agent display name updates both speaker headers live, persist
   const ticketB = makeTicket("tb", "支付回调重试", { accentSlot: slotB, status: "working" })
 
   const roomSnapshot = makeRoom({
-    supportsStop: true,
     supportsReplyFeedback: true,
     supportsProactiveFollowUp: true,
     followUp: {
@@ -757,7 +754,6 @@ test("tickets menu colors only ticket title text in both active and expanded arc
   const archivedLegacy = makeTicket("t-arch-legacy", "存量归档事项", { archiveState: "archived", scope: "存量无色号归档任务" })
 
   const { wrapper } = await mountView(makeRoom({
-    supportsTicketArchive: true,
     supportsProactiveFollowUp: true,
     tickets: [newTicket, legacyActive, archivedColored, archivedLegacy],
     messages: [
@@ -915,7 +911,6 @@ test("long ticket titles on both user messages and Frank feedback replies (ack, 
   })
 
   const { wrapper } = await mountView(makeRoom({
-    supportsStop: true,
     supportsReplyFeedback: true,
     tickets: [ticketA, ticketB],
     messages: [

@@ -57,7 +57,10 @@ async function search(): Promise<void> {
   if (searching.value) return
   searching.value = true
   actionError.value = undefined
-  try { results.value = { query: query.value.trim(), users: await props.api.users(query.value.trim()) } }
+  try {
+    const trimmed = query.value.trim()
+    results.value = { query: trimmed, users: await props.api.users(trimmed) }
+  }
   catch (reason) { actionError.value = failureMessage(reason) }
   finally { searching.value = false }
 }

@@ -39,11 +39,7 @@ impl Video {
         if self.pending {
             return Ok(());
         }
-        let frame = self
-            .frames
-            .lock()
-            .map_err(|_| "decoded queue poisoned")?
-            .pop();
+        let frame = self.frames.lock().pop();
         let Some(mut frame) = frame else {
             return Ok(());
         };
@@ -83,14 +79,14 @@ impl Video {
     }
 
     pub(crate) fn has_candidate(&self) -> bool {
-        self.frames.lock().is_ok_and(|frames| !frames.is_empty())
+        !self.frames.lock().is_empty()
     }
 
     fn stats(&mut self) -> Result<(), Error> {
         if self.last_stats.elapsed() < Duration::from_secs(1) {
             return Ok(());
         }
-        let frames = self.frames.lock().map_err(|_| "decoded queue poisoned")?;
+        let frames = self.frames.lock();
         protocol::emit(json!({
             "type": "stats", "decodedFrames": frames.received,
             "submittedFrames": self.submitted, "droppedFrames": frames.dropped,

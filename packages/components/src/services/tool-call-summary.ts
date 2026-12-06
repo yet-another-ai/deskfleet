@@ -5,7 +5,11 @@ export interface ToolCallSummary { kind: ToolCallSummaryKind; target: string }
 
 const summaryKinds = new Set<ToolCallSummaryKind>(["read", "edit", "delete", "move", "execute", "search", "fetch"])
 const record = (v: unknown) => v !== null && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : undefined
-const text = (v: unknown) => typeof v === "string" && v.trim() ? v.trim() : undefined
+const text = (v: unknown) => {
+  if (typeof v !== "string") return undefined
+  const trimmed = v.trim()
+  return trimmed || undefined
+}
 const singleLine = (v: string) => v.replace(/\s+/gu, " ").trim()
 
 function inputRecord(value: unknown): Record<string, unknown> | undefined {

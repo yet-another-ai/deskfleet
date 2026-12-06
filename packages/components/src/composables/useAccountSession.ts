@@ -83,7 +83,7 @@ export interface AccountSession {
 const message = (reason: unknown) => reason instanceof Error ? reason.message : String(reason)
 
 export function createAccountSession(central: CentralApi, initialNotice?: string, remoteWorkspaceAgent = false, workspaceMode = () => true): AccountSession {
-  const hashTarget = typeof window !== "undefined" ? parseSessionWindowHash(window.location.hash) : undefined
+  const hashTarget = parseSessionWindowHash(window.location.hash)
   const route = router.currentRoute.value
   const queryTarget = route.name === "session" && route.query.window === "session"
     ? { teamId: typeof route.query.teamId === "string" ? route.query.teamId : undefined, machineId: typeof route.query.machineId === "string" ? route.query.machineId : undefined }

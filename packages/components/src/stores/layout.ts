@@ -37,7 +37,7 @@ export const useLayoutStore = defineStore("layout", () => {
   const sidebarOrder = markRaw(createSidebarOrder())
   const hiddenWorkspaces = markRaw(createHiddenWorkspaces())
   const standaloneSession = ref(
-    (typeof window !== "undefined" && parseSessionWindowHash(window.location.hash) !== undefined)
+    parseSessionWindowHash(window.location.hash) !== undefined
       || router.currentRoute.value.query.window === "session",
   )
   // Per-device preferences; they fall back to the defaults when storage is unavailable.

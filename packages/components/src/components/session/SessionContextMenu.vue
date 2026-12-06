@@ -101,8 +101,8 @@ function confirm(): void {
   if (props.disabled || !props.context) return
   const action = dialog.value
   dialog.value = undefined
-  if (action === "restore") void agents.restore(props.sessionId).catch(() => {})
-  else if (action === "archive") void agents.archive(props.sessionId).catch(() => {})
+  if (action === "restore") void agents.restore(props.sessionId).catch(error => console.warn("[deskfleet] restore session failed:", error))
+  else if (action === "archive") void agents.archive(props.sessionId).catch(error => console.warn("[deskfleet] archive session failed:", error))
 }
 
 defineExpose({ cursor: computed(() => menu.value?.cursor), pointerReference: computed(() => menu.value?.pointerReference ?? null) })

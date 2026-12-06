@@ -1,6 +1,6 @@
 //! A capture callback keeps the newest raw frame while encoding is paused.
 
-use std::sync::{Condvar, Mutex};
+use parking_lot::{Condvar, Mutex};
 use std::time::Duration;
 
 use crate::CaptureError;
@@ -27,42 +27,36 @@ impl<T> LatestFrame<T> {
     }
 
     pub(crate) fn publish(&self, frame: T) {
-        let replaced = if let Ok(mut state) = self.state.lock() {
+        let replaced = {
+            let mut state = self.state.lock();
             if state.closed {
                 return;
             }
             let replaced = state.frame.replace(frame);
             self.ready.notify_one();
             replaced
-        } else {
-            None
         };
         // Release the old GPU surface outside the lock used by the consumer.
         drop(replaced);
     }
 
     pub(crate) fn close(&self) {
-        if let Ok(mut state) = self.state.lock() {
-            state.closed = true;
-            self.ready.notify_all();
-        }
+        let mut state = self.state.lock();
+        state.closed = true;
+        self.ready.notify_all();
     }
 
     pub(crate) fn receive(&self, timeout: Option<Duration>) -> Result<Option<T>, CaptureError> {
-        let state = self.state.lock().map_err(|_| CaptureError::StreamEnded)?;
+        let mut state = self.state.lock();
         let pending = |state: &mut State<T>| state.frame.is_none() && !state.closed;
-        let mut state = match timeout {
+        match timeout {
             Some(timeout) => {
-                self.ready
-                    .wait_timeout_while(state, timeout, pending)
-                    .map_err(|_| CaptureError::StreamEnded)?
-                    .0
+                self.ready.wait_while_for(&mut state, pending, timeout);
             }
-            None => self
-                .ready
-                .wait_while(state, pending)
-                .map_err(|_| CaptureError::StreamEnded)?,
-        };
+            None => {
+                self.ready.wait_while(&mut state, pending);
+            }
+        }
         if let Some(frame) = state.frame.take() {
             Ok(Some(frame))
         } else if state.closed {

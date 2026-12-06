@@ -1,8 +1,9 @@
 //! Registration-owned capture sources and independently cancellable viewers.
 
+use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -93,7 +94,7 @@ impl DesktopStreamPool {
         let mut open = Some(open);
         let (membership, packets) = loop {
             let source = {
-                let mut sources = self.sources.lock().unwrap_or_else(|e| e.into_inner());
+                let mut sources = self.sources.lock();
                 sources.retain(|_, source| source.strong_count() > 0);
                 if let Some(source) = sources.get(&profile).and_then(Weak::upgrade) {
                     source
@@ -112,7 +113,7 @@ impl DesktopStreamPool {
             // Last-detach has committed to shutdown. Wait for hardware release before
             // replacing that source, avoiding a temporary extra encoder on reconnect.
             let _ = source.finished().await;
-            let mut sources = self.sources.lock().unwrap_or_else(|e| e.into_inner());
+            let mut sources = self.sources.lock();
             if sources
                 .get(&profile)
                 .is_some_and(|entry| entry.ptr_eq(&Arc::downgrade(&source)))
@@ -332,7 +333,7 @@ impl Source {
         self: &Arc<Self>,
         viewer: Arc<dyn Viewer>,
     ) -> Option<(Membership, broadcast::Receiver<Packet>)> {
-        let mut members = self.members.lock().unwrap_or_else(|e| e.into_inner());
+        let mut members = self.members.lock();
         if self.stopping.load(Ordering::Relaxed) {
             return None;
         }
@@ -380,7 +381,7 @@ impl Source {
                 }
             };
             // Fence attachment before publishing completion, including worker panics.
-            let _members = source.members.lock().unwrap_or_else(|e| e.into_inner());
+            let _members = source.members.lock();
             source.stopping.store(true, Ordering::Relaxed);
             source.completion.send_replace(Some(outcome));
         });
@@ -390,7 +391,7 @@ impl Source {
         let mut keyframe = self.keyframe.swap(false, Ordering::Relaxed);
         let mut estimate: Option<f64> = None;
         let mut video_paused = true;
-        let mut members = self.members.lock().unwrap_or_else(|e| e.into_inner());
+        let mut members = self.members.lock();
         for member in members.viewers.values_mut() {
             keyframe |= member.viewer.take_keyframe_request();
             // One healthy viewer still needs current frames. A slow viewer has
@@ -490,11 +491,7 @@ impl Membership {
         let Some(id) = self.id.take() else {
             return false;
         };
-        let mut members = self
-            .source
-            .members
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut members = self.source.members.lock();
         members.viewers.remove(&id);
         let last = members.viewers.is_empty();
         if last {

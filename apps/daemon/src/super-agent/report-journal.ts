@@ -35,7 +35,7 @@ export async function readJournalFinalReport(journal: Pick<Journal, "history">, 
   let after = historical ? 0n : BigInt(initial?.acceptedSeq ?? "0")
   if (after > 0n) after--
   let atTurn = snapshot
-  const state = ensureTurnOutput(undefined, undefined, turn.id)
+  const state = ensureTurnOutput(undefined, "", turn.id)
   const context = { state, ticketId: "", sessionId, revision: 0, textLimit: Infinity }
   // The snapshot horizon is fixed; mutable session history after this turn cannot
   // become part of an earlier report, even when the worker Session is reused.
@@ -52,7 +52,7 @@ export async function readJournalFinalReport(journal: Pick<Journal, "history">, 
       }
       if (event.kind === "turn" && "id" in event.payload && "state" in event.payload) {
         if (event.payload.id === turn.id && event.payload.state === turn.state) {
-          return finalizeWorkerTurnOutput({ ...context, legacyText: "", turn }).text
+          return finalizeWorkerTurnOutput({ ...context, turn }).text
         }
         active = ["running", "starting", "cancelling"].includes(String(event.payload.state)) ? String(event.payload.id) : undefined
       }

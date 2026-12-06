@@ -264,5 +264,8 @@ export function summarizeTools(steps: ConversationStep[]): { kind: ToolSummaryKi
     for (const key of paths.length ? paths : [step.id]) keys.add(key)
     groups.set(group, keys)
   }
-  return (["execute", "edit", "read", "search", "other"] as const).flatMap(kind => groups.has(kind) ? [{ kind, count: groups.get(kind)!.size }] : [])
+  return (["execute", "edit", "read", "search", "other"] as const).flatMap(kind => {
+    const set = groups.get(kind)
+    return set ? [{ kind, count: set.size }] : []
+  })
 }

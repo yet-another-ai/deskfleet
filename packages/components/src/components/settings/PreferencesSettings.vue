@@ -28,10 +28,10 @@ const telemetryConsent = computed({
   set: (value: boolean) => {
     setUserTelemetryConsent(value)
     if (session?.account.value.user) {
-      void session.central.updateTelemetryConsent?.({
+      void session.central.updateTelemetryConsent({
         consented: value,
         ...(value ? { attribution: readMarketingAttribution(true) } : {}),
-      })?.catch(() => {})
+      }).catch(() => {})
     }
   },
 })

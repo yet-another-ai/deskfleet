@@ -376,11 +376,10 @@ impl Assembler {
                 if end {
                     self.fragment = false;
                     self.idr |= (16..=21).contains(&kind);
-                    let nal = self.bytes[self.fragment_start..].to_vec();
                     match kind {
-                        32 => self.vps = nal,
-                        33 => self.sps = nal,
-                        34 => self.pps = nal,
+                        32 => self.vps = self.bytes[self.fragment_start..].to_vec(),
+                        33 => self.sps = self.bytes[self.fragment_start..].to_vec(),
+                        34 => self.pps = self.bytes[self.fragment_start..].to_vec(),
                         _ => {}
                     }
                 }

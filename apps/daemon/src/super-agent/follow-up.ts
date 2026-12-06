@@ -359,8 +359,6 @@ export class SuperFollowUpService {
       ordinarySessionRuleMode: auth?.ordinarySessionRuleMode ?? "active",
       takeoverAllSessions,
       ...(auth?.takeoverAllSessionsSince ? { takeoverAllSessionsSince: auth.takeoverAllSessionsSince } : {}),
-      adoptAllSchedules: takeoverAllSessions || (auth?.adoptAllSchedules === true && pendingAuthScheduleCount > 0),
-      ...(auth?.adoptAllSchedulesSince ? { adoptAllSchedulesSince: auth.adoptAllSchedulesSince } : {}),
       pendingAuthScheduleCount,
       needsConsent: auth === undefined && hasLegacySuperState,
       subscribedScheduleCount,
@@ -831,10 +829,8 @@ export class SuperFollowUpService {
         if (mutation.ordinarySessionRuleMode !== undefined) state.ordinarySessionRuleMode = mutation.ordinarySessionRuleMode
         if (mutation.takeoverAllSessions !== undefined) {
           state.takeoverAllSessions = mutation.takeoverAllSessions
-          state.adoptAllSchedules = mutation.takeoverAllSessions
           if (mutation.takeoverAllSessions) {
             state.takeoverAllSessionsSince = now
-            state.adoptAllSchedulesSince = now
           }
         }
         state.updatedAt = now
@@ -859,7 +855,6 @@ export class SuperFollowUpService {
         state.globalDisabled = true
         state.revokedAllAtVersion = state.authVersion
         state.takeoverAllSessions = false
-        state.adoptAllSchedules = false
         for (const grant of Object.values(state.grants)) {
           grant.enabled = false
           grant.authVersion = state.authVersion
@@ -876,10 +871,8 @@ export class SuperFollowUpService {
         if (mutation.takeoverAllSessions !== undefined) {
           const prevFlag = state.takeoverAllSessions === true
           state.takeoverAllSessions = mutation.takeoverAllSessions
-          state.adoptAllSchedules = mutation.takeoverAllSessions
           if (mutation.takeoverAllSessions) {
             state.takeoverAllSessionsSince = now
-            state.adoptAllSchedulesSince = now
           }
           if (prevFlag !== mutation.takeoverAllSessions) state.authVersion += 1
         }
@@ -934,9 +927,6 @@ export class SuperFollowUpService {
         await settleScheduleRunsFinishedWhileDisabled(this.#ctx, uid, undefined, closedRevokedWindow, now)
       }
     }
-    if ((outcome as string) !== "stale_ignored" && mutation.adoptAllSchedules !== undefined && mutation.takeoverAllSessions === undefined && (mutation.action === "configure" || mutation.action === "enable")) {
-      await this.setAdoptAllSchedules(mutation.adoptAllSchedules, authorizedActor)
-    }
     const summary = this.authSummary(uid)
     return {
       status: outcome,
@@ -974,10 +964,8 @@ export class SuperFollowUpService {
     for (const key of [...this.#pendingRequests.keys()]) {
       if (key.startsWith(`["${userId}",`)) {
         this.#pendingRequests.delete(key)
-        try {
-          const parsed = JSON.parse(key) as [string, string]
-          if (parsed[1]) clearedWorkspaces.add(parsed[1])
-        } catch { /* ignore malformed key */ }
+        const parsed = JSON.parse(key) as [string, string]
+        if (parsed[1]) clearedWorkspaces.add(parsed[1])
       }
     }
     for (const wid of clearedWorkspaces) this.#deps.onRoomChanged?.(userId, wid)
@@ -1111,14 +1099,19 @@ export class SuperFollowUpService {
         await refreshSessionPendingRequests(this.#ctx, userId, src.workspaceId, src.sourceId, snapshot)
       } catch { /* session may be gone */ }
     }
-    // If persistent global schedule takeover is enabled, attach any owned schedules created while unauthorized
+    // If persistent global session takeover is enabled, attach any owned schedules created while unauthorized
     // that have not been explicitly opted out.
-    if (auth?.adoptAllSchedules && this.#deps.schedules) {
-      let allowedWorkspaces: Set<string> | undefined
-      try { allowedWorkspaces = new Set((await this.#deps.workspaces(userId)).map(ws => ws.id)) }
-      catch { allowedWorkspaces = undefined }
+    if (auth?.takeoverAllSessions && this.#deps.schedules) {
+      let allowedWorkspaces: Set<string>
+      try {
+        allowedWorkspaces = new Set((await this.#deps.workspaces(userId)).map(ws => ws.id))
+      } catch (error) {
+        console.warn("[deskfleet] follow-up failed to list visible workspaces on re-enable; skipping schedule auto-attach:", error)
+        if (hasDeferredPrePause) this.#triggerScheduleDrain()
+        return
+      }
       for (const task of this.#deps.schedules.snapshot()) {
-        if (allowedWorkspaces && !allowedWorkspaces.has(task.workspaceId)) continue
+        if (!allowedWorkspaces.has(task.workspaceId)) continue
         const inspected = this.#deps.schedules.inspectTask(task.id)
         if (!inspected || inspected.ownerUserId !== userId) continue
         if (this.#deps.followUpStore.getSource(userId, task.workspaceId, "schedule", task.id)) continue
@@ -1155,9 +1148,7 @@ export class SuperFollowUpService {
     let closedTakeoverWindow: FollowUpInactiveWindow | undefined
     let nextVersion = 0
     await this.#deps.followUpStore.updateAuth(uid, state => {
-      state.adoptAllSchedules = enabled
       if (enabled) {
-        state.adoptAllSchedulesSince = now
         if (isAuthorizedState(state)) {
           state.takeoverAllSessions = true
           state.takeoverAllSessionsSince = now

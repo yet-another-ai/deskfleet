@@ -351,8 +351,10 @@ impl NativePeer {
         let stream = match started {
             Ok(stream) => stream,
             Err(error) => {
-                if let Some(input) = input {
-                    input.stop().await.map_err(native_error)?;
+                if let Some(input) = input
+                    && let Err(stop_error) = input.stop().await
+                {
+                    tracing::warn!(%stop_error, "failed to stop input worker during start_desktop rollback");
                 }
                 return Err(native_error(error));
             }

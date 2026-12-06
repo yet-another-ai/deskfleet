@@ -1,8 +1,6 @@
+use parking_lot::Mutex;
 use std::io;
-use std::sync::{
-    Mutex,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::Win32::System::Services::*;
 use windows::core::{PCWSTR, PWSTR};
@@ -25,11 +23,7 @@ pub(super) fn run() -> io::Result<()> {
     // SAFETY: The terminated service table and function pointer remain valid for
     // the blocking dispatcher lifetime; callbacks never unwind across the ABI.
     unsafe { StartServiceCtrlDispatcherW(table.as_ptr()) }.map_err(error)?;
-    if let Some(failure) = FAILURE
-        .lock()
-        .map_err(|_| io::Error::other("service result lock poisoned"))?
-        .take()
-    {
+    if let Some(failure) = FAILURE.lock().take() {
         return Err(io::Error::other(failure));
     }
     Ok(())
@@ -53,9 +47,7 @@ unsafe extern "system" fn service_main(_: u32, _: *mut PWSTR) {
         Ok(Err(error)) => Some(error.to_string()),
         Err(_) => Some("desktop service panicked".into()),
     };
-    if let Ok(mut slot) = FAILURE.lock() {
-        *slot = failure;
-    }
+    *FAILURE.lock() = failure;
 }
 
 unsafe extern "system" fn control(

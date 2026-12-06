@@ -110,14 +110,14 @@ async function submit(): Promise<void> {
     if (!session.account.value.user) await session.signIn()
     if (session.account.value.user && session.site.value?.telemetryEnabled) {
       if (userTelemetryConsent.value) {
-        void session.central.updateTelemetryConsent?.({
+        void session.central.updateTelemetryConsent({
           consented: true,
           attribution: readMarketingAttribution(true),
-        })?.catch(() => {})
+        }).catch(() => {})
       } else if (readStoredTelemetryConsent() === "declined") {
-        void session.central.updateTelemetryConsent?.({
+        void session.central.updateTelemetryConsent({
           consented: false,
-        })?.catch(() => {})
+        }).catch(() => {})
       }
     }
     if (firstRun && onboarding) {

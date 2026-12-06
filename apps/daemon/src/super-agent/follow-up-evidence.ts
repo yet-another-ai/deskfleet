@@ -4,6 +4,7 @@ import { CentralRequestError, HttpError } from "@deskfleet/client/request-diagno
 import type { FollowUpPrRef, FollowUpSourceState } from "@deskfleet/protocol/super-agent-follow-up"
 import { isSubagentNotification } from "@deskfleet/protocol/agent-session-scope"
 import { activeTurn } from "./worker.ts"
+import { extractAcpChunkMeta } from "./worker-projection.ts"
 
 const MAX_CAPTURED_CHARS = 16_000
 const DEFAULT_HISTORY_PAGE_SIZE = 500
@@ -84,24 +85,6 @@ export interface TurnOutputReadResult {
   progressText?: string
   /** Recent tool calls observed inside this exact turn (bounded, preserving latest status per tool call). */
   recentTools?: TurnToolActivity[]
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return !!value && typeof value === "object" && !Array.isArray(value)
-}
-
-function readChunkTag(update: unknown): { phase?: string; purpose?: string; messageId?: string } {
-  if (!isRecord(update)) return {}
-  const meta = isRecord(update._meta) ? update._meta : undefined
-  const deskfleet = meta && isRecord(meta.deskfleet) ? meta.deskfleet : undefined
-  const codex = meta && isRecord(meta.codex) ? meta.codex : undefined
-  const rawPhase = update.phase ?? deskfleet?.phase ?? codex?.phase ?? meta?.phase
-  const phase = typeof rawPhase === "string" ? rawPhase : undefined
-  const rawPurpose = deskfleet?.purpose ?? deskfleet?.publicPurpose
-  const purpose = typeof rawPurpose === "string" ? rawPurpose : undefined
-  const rawMessageId = update.messageId ?? deskfleet?.messageId ?? meta?.messageId
-  const messageId = typeof rawMessageId === "string" && rawMessageId.trim() ? rawMessageId : undefined
-  return { phase, purpose, messageId }
 }
 
 function appendBoundedTail(current: string, chunk: string): { value: string; truncated: boolean } {
@@ -300,7 +283,7 @@ export async function readTurnAssistantOutput(
           const update = event.payload.update
           if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") {
             const chunk = update.content.text
-            const tag = readChunkTag(update)
+            const tag = extractAcpChunkMeta(update)
             if (tag.phase === "final_answer" || tag.purpose === "final_answer") {
               appendSegment(finalSegments, tag.messageId, chunk)
             } else if (tag.purpose === "ack") {
@@ -337,9 +320,9 @@ export async function readTurnAssistantOutput(
           ) {
             if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
               recordTool(
-                typeof update.toolCallId === "string" ? update.toolCallId : undefined,
-                typeof update.title === "string" ? update.title : undefined,
-                typeof update.status === "string" ? update.status : undefined,
+                update.toolCallId || undefined,
+                update.title ?? undefined,
+                update.status ?? undefined,
               )
             }
             hadProcessBoundary = true

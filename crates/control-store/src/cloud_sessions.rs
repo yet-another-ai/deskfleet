@@ -77,19 +77,9 @@ impl ControlStore {
         session_id: &str,
         message: &str,
     ) -> Result<()> {
-        let title: String = message
-            .trim()
-            .lines()
-            .next()
-            .unwrap_or_default()
-            .trim_end()
-            .chars()
-            .filter(|character| !character.is_control())
-            .take(80)
-            .collect();
-        if title.is_empty() {
+        let Some(title) = crate::super_agent::clean_title(Some(message), 80) else {
             return Ok(());
-        }
+        };
         Entity::update_many()
             .col_expr(Column::Title, Expr::val(title))
             .filter(Column::TeamId.eq(resource_id(team_id)?))

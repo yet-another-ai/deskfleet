@@ -43,8 +43,8 @@ afterEach(async () => {
 test("main-process peer telemetry reaches the renderer without peer credentials", async () => {
   const f = await setup(), send = vi.fn(), destroyedSend = vi.fn()
   vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([
-    { isDestroyed: () => false, webContents: { send } },
-    { isDestroyed: () => true, webContents: { send: destroyedSend } },
+    { isDestroyed: () => false, isFocused: () => true, webContents: { send } },
+    { isDestroyed: () => true, isFocused: () => false, webContents: { send: destroyedSend } },
   ] as unknown as Electron.BrowserWindow[])
   await f.install()
   const telemetry = observePeerGrant("ports", { iceServers: [{ urls: "turn:private.example", username: "private-user", credential: "secret" }] }, "team")

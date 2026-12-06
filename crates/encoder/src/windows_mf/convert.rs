@@ -43,18 +43,16 @@ impl GpuConverter {
         width: u32,
         height: u32,
     ) -> Result<Self, EncoderError> {
-        if width == 0 || height == 0 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+        if !width.is_multiple_of(2) || !height.is_multiple_of(2) {
             return Err(EncoderError::InvalidConfig(
-                "NV12 conversion requires nonzero even dimensions".into(),
+                "NV12 conversion requires even dimensions".into(),
             ));
         }
         let rect = RECT {
             left: 0,
             top: 0,
-            right: i32::try_from(width)
-                .map_err(|_| EncoderError::InvalidConfig("video width is too large".into()))?,
-            bottom: i32::try_from(height)
-                .map_err(|_| EncoderError::InvalidConfig("video height is too large".into()))?,
+            right: width.cast_signed(),
+            bottom: height.cast_signed(),
         };
         let video_device: ID3D11VideoDevice = device
             .cast()

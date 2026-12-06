@@ -81,7 +81,6 @@ pub struct BillingProfile {
     pub trial_used_at: Option<i64>,
     pub period_anchor: i64,
     pub cancel_at_period_end: bool,
-    pub enterprise: bool,
     pub grant_plan: Option<String>,
     pub grant_expires_at: Option<i64>,
 }
@@ -128,7 +127,6 @@ fn profile(row: QueryResult) -> Result<BillingProfile> {
         trial_used_at: row.try_get("", "trial_used_at")?,
         period_anchor: row.try_get("", "period_anchor")?,
         cancel_at_period_end: row.try_get("", "cancel_at_period_end")?,
-        enterprise: row.try_get("", "enterprise")?,
         grant_plan: row.try_get("", "grant_plan")?,
         grant_expires_at: row.try_get("", "grant_expires_at")?,
     })
@@ -223,6 +221,14 @@ fn usage_query(team: Expr, start: Expr, end: Expr) -> SelectStatement {
 impl ControlStore {
     pub async fn billing_profile(&self, team_id: &str) -> Result<BillingProfile> {
         let team = resource_id(team_id)?;
+        let select = Query::select()
+            .column(Asterisk)
+            .from(profiles::Entity)
+            .and_where(Expr::col(profiles::Column::TeamId).eq(team))
+            .to_owned();
+        if let Some(row) = self.db.query_one(&select).await? {
+            return profile(row);
+        }
         self.db
             .execute(
                 Query::insert()
@@ -244,16 +250,7 @@ impl ControlStore {
                     ),
             )
             .await?;
-        profile(
-            one_query(
-                &self.db,
-                Query::select()
-                    .column(Asterisk)
-                    .from(profiles::Entity)
-                    .and_where(Expr::col(profiles::Column::TeamId).eq(team)),
-            )
-            .await?,
-        )
+        profile(one_query(&self.db, &select).await?)
     }
 
     pub async fn team_entitlements(&self, team_id: &str) -> Result<Value> {
@@ -264,25 +261,22 @@ impl ControlStore {
             .then_some(p.paid_through)
             .flatten();
         Ok(
-            json!({"plan":plan,"maxTurnsPerSession":limits.max_turns_per_session,"turnLimit":limits.max_turns_per_session,"validUntil":valid_until.map(timestamp),"limits":limits}),
+            json!({"plan":plan,"maxTurnsPerSession":limits.max_turns_per_session,"validUntil":valid_until.map(timestamp),"limits":limits}),
         )
     }
 
     pub async fn billing_summary(&self, team_id: &str) -> Result<Value> {
         let p = self.billing_profile(team_id).await?;
         let now = now_ms();
+        let team = resource_id(team_id)?;
         let (start, end) = period_at(p.period_anchor, now);
         let row = one_query(
             &self.db,
-            &usage_query(
-                Expr::val(resource_id(team_id)?),
-                Expr::val(start),
-                Expr::val(end),
-            ),
+            &usage_query(Expr::val(team), Expr::val(start), Expr::val(end)),
         )
         .await?;
         let meter =
-            crate::cloudflare_turn::metering(&self.db, Some(resource_id(team_id)?), now).await?;
+            crate::cloudflare_turn::metering(&self.db, Some(team), Some((start, end)), now).await?;
         let catalog = self.list_plan_limits().await?;
         summary_value(p, &row, &meter, self.hosted, now, &catalog)
     }
@@ -305,9 +299,10 @@ impl ControlStore {
                 RelayDeniedReason::TurnQuotaExhausted
             }));
         }
+        let team = resource_id(team_id)?;
         let (start, end) = period_at(profile.period_anchor, now);
         let meter =
-            crate::cloudflare_turn::metering(&self.db, Some(resource_id(team_id)?), now).await?;
+            crate::cloudflare_turn::metering(&self.db, Some(team), Some((start, end)), now).await?;
         if !meter.try_get::<bool>("", "fresh")? {
             return Ok(Some(RelayDeniedReason::MeteringUnavailable));
         }
@@ -315,11 +310,7 @@ impl ControlStore {
             &self.db,
             Query::select().expr_as(
                 Func::cust("cp_turn_sent_bytes")
-                    .args([
-                        Expr::val(resource_id(team_id)?),
-                        Expr::val(start),
-                        Expr::val(end),
-                    ])
+                    .args([Expr::val(team), Expr::val(start), Expr::val(end)])
                     .lt(limit),
                 "allowed",
             ),
@@ -432,7 +423,6 @@ impl ControlStore {
                     .table(profiles::Entity)
                     .value(profiles::Column::GrantPlan, plan.map(str::to_owned))
                     .value(profiles::Column::GrantExpiresAt, expires_at)
-                    .value(profiles::Column::Enterprise, plan == Some("enterprise"))
                     .and_where(Expr::col(profiles::Column::TeamId).eq(team)),
             )
             .await?;
@@ -543,7 +533,6 @@ mod tests {
             trial_used_at: None,
             period_anchor: 0,
             cancel_at_period_end: false,
-            enterprise: false,
             grant_plan: None,
             grant_expires_at: None,
         };

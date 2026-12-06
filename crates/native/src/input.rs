@@ -92,7 +92,13 @@ impl<B: deskfleet_input::Backend> Session<B> {
         match self {
             Self::Local(session) => {
                 session.refresh_desktop()?;
-                Ok(session.poll_clipboard().unwrap_or(None))
+                match session.poll_clipboard() {
+                    Ok(clipboard) => Ok(clipboard),
+                    Err(error) => {
+                        tracing::debug!(%error, "desktop clipboard poll failed");
+                        Ok(None)
+                    }
+                }
             }
             #[cfg(target_os = "linux")]
             Self::Android(session) => {
@@ -267,13 +273,10 @@ impl InputWorker {
 
     /// Apply one validated message in arrival order.
     pub async fn handle(&self, event: InputEvent) -> Result<()> {
-        if self.stopped.load(Ordering::Acquire) {
-            return Err(closed());
-        }
         let (reply, result) = oneshot::channel();
         self.sender
             .as_ref()
-            .ok_or_else(closed)?
+            .expect("active input worker holds sender")
             .send((event, reply))
             .await
             .map_err(|_| closed())?;

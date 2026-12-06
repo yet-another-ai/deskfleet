@@ -82,7 +82,7 @@ export function extractAcpChunkMeta(update: unknown): WorkerAcpChunkMeta {
       ? rawPhase
       : undefined
 
-  const rawPurpose = deskfleet?.purpose ?? deskfleet?.publicPurpose
+  const rawPurpose = deskfleet?.purpose
   const purpose: WorkerMessagePurpose | undefined =
     rawPurpose === "ack" || rawPurpose === "activity" || rawPurpose === "milestone" || rawPurpose === "final_answer"
       ? rawPurpose
@@ -103,7 +103,7 @@ export function extractAcpChunkMeta(update: unknown): WorkerAcpChunkMeta {
 }
 
 /** Extract a safe, bounded human-readable action label from an ACP tool_call / tool_call_update without leaking raw args or outputs. */
-export function safeToolLabel(update: Record<string, unknown>): string {
+export function safeToolLabel(update: { title?: string | null; kind?: string | null }): string {
   const title = typeof update.title === "string" ? update.title.replace(/\s+/gu, " ").trim() : ""
   if (title) return title.slice(0, 160)
   const kind = typeof update.kind === "string" ? update.kind.replace(/\s+/gu, " ").trim() : ""
@@ -113,29 +113,17 @@ export function safeToolLabel(update: Record<string, unknown>): string {
 
 export function ensureTurnOutput(
   current: WorkerTurnOutputState | undefined,
-  legacy: { turnId: string; text: string } | undefined,
   turnId: string,
   seq?: string,
-  createdAt = new Date().toISOString(),
+  _createdAt = new Date().toISOString(),
 ): WorkerTurnOutputState {
   if (current?.turnId === turnId) return current
-  const segments: WorkerSegmentRecord[] = []
-  if (legacy?.turnId === turnId && legacy.text) {
-    segments.push({
-      id: "legacy",
-      text: legacy.text,
-      startSeq: seq ?? "0",
-      lastSeq: seq ?? "0",
-      createdAt,
-      updatedAt: createdAt,
-    })
-  }
   return {
     turnId,
     fromSeq: seq,
     throughSeq: seq,
-    segments,
-    activeSegmentId: segments.at(-1)?.id,
+    segments: [],
+    activeSegmentId: undefined,
     activityCount: 0,
     sawBoundary: false,
     seenTools: [],
@@ -210,19 +198,17 @@ export function stepWorkerTurnOutput(params: {
   if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
     confirmClosedSegment(closeActiveSegment(state, true), event.createdAt, event.seq)
     state.sawBoundary = true
-    const raw = update as unknown as Record<string, unknown>
-    const toolCallId = typeof raw.toolCallId === "string" ? raw.toolCallId : `seq-${event.seq}`
+    const toolCallId = update.toolCallId || `seq-${event.seq}`
     if (!state.seenTools.includes(toolCallId)) {
       state.seenTools.push(toolCallId)
       state.activityCount++
     }
     if (sourceMessageId) {
-      const explicitLabel = safeToolLabel(raw)
+      const explicitLabel = safeToolLabel(update)
       const label = explicitLabel || "Running tool"
-      const status = raw.status === "completed" ? "completed"
-        : raw.status === "failed" ? "failed"
-          : raw.status === "cancelled" ? "cancelled"
-            : "in_progress"
+      const status = update.status === "completed" ? "completed"
+        : update.status === "failed" ? "failed"
+          : "in_progress"
       liveItems.push({
         itemId: feedbackToolActivityId(sessionId, state.turnId, toolCallId),
         kind: "activity",
@@ -246,13 +232,13 @@ export function stepWorkerTurnOutput(params: {
     return { persistedItems, liveItems }
   }
 
-  if (update.sessionUpdate === "plan" && Array.isArray(update.entries)) {
+  if (update.sessionUpdate === "plan") {
     confirmClosedSegment(closeActiveSegment(state, true), event.createdAt, event.seq)
     state.sawBoundary = true
     state.activityCount++
     if (sourceMessageId) {
       const summary = update.entries
-        .map(entry => typeof entry?.content === "string" ? entry.content.trim() : "")
+        .map(entry => entry.content.trim())
         .filter(Boolean)
         .slice(0, 5)
         .join(" · ")
@@ -549,7 +535,6 @@ export interface FinalizedWorkerTurn {
 export function finalizeWorkerTurnOutput(params: {
   textLimit?: number
   state: WorkerTurnOutputState | undefined
-  legacyText: string
   turn: AgentTurn
   ticketId: string
   sessionId: string
@@ -557,7 +542,7 @@ export function finalizeWorkerTurnOutput(params: {
   revision: number
   inputId?: string
 }): FinalizedWorkerTurn {
-  const { state, legacyText, turn, ticketId, sessionId, sourceMessageId, revision, inputId } = params
+  const { state, turn, ticketId, sessionId, sourceMessageId, revision, inputId } = params
   const logicalId = feedbackFinalLogicalId(sessionId, turn.id)
   const segments = state?.segments ?? []
   const milestones: SuperFeedbackItem[] = []
@@ -621,12 +606,8 @@ export function finalizeWorkerTurnOutput(params: {
     }
   }
 
-  let rawText = finalSegments.map(seg => seg.text.trim()).filter(Boolean).join("\n\n")
+  const rawText = finalSegments.map(seg => seg.text.trim()).filter(Boolean).join("\n\n")
   let truncated = finalSegments.some(seg => seg.truncated === true)
-
-  if (!rawText && !segments.length && legacyText.trim()) {
-    rawText = legacyText.trim()
-  }
 
   let text = ""
   if (turn.state === "completed") {
@@ -639,7 +620,7 @@ export function finalizeWorkerTurnOutput(params: {
       text = "The worker finished its turn. Its session contains the execution details."
     }
   } else if (turn.state === "cancelled") {
-    const partial = rawText || segments.at(-1)?.text.trim() || legacyText.trim()
+    const partial = rawText || segments.at(-1)?.text.trim() || ""
     const bounded = boundFeedbackText(partial, params.textLimit ?? SUPER_FEEDBACK_MAX_TEXT)
     text = bounded.text
     truncated = truncated || bounded.truncated

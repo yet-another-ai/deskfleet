@@ -1,4 +1,5 @@
 import type { SuperAgentApi } from "@deskfleet/client/desktop-api"
+import { mockSuperAgentApi } from "../test/super-agent.ts"
 import {
   type SuperMessage,
   type SuperMessageTicketLinks,
@@ -33,8 +34,6 @@ const makeMessage = (id: string, extra: Partial<SuperMessage> = {}): SuperMessag
 const makeRoom = (extra: Partial<SuperSnapshot> = {}): SuperSnapshot => ({
   workspaceId: "ws-1",
   provider: "codex",
-  supportsTicketArchive: true,
-  supportsTicketLinks: true,
   tickets: [],
   messages: [],
   ...extra,
@@ -48,7 +47,7 @@ async function mountView(initial: SuperSnapshot, locale: "zh-cmn-Hans-CN" | "en-
   i18n.global.locale.value = locale
   let state: SuperSnapshot = initial
   let createdSeq = 0
-  const api: SuperAgentApi = {
+  const api: SuperAgentApi = mockSuperAgentApi({
     snapshot: vi.fn<SuperAgentApi["snapshot"]>(async () => state),
     stop: vi.fn<NonNullable<SuperAgentApi["stop"]>>(async () => state),
     archiveTicket: vi.fn<NonNullable<SuperAgentApi["archiveTicket"]>>(async ({ ticketId, archived }) => {
@@ -113,7 +112,7 @@ async function mountView(initial: SuperSnapshot, locale: "zh-cmn-Hans-CN" | "en-
       return state
     }),
     settings: vi.fn<SuperAgentApi["settings"]>(async () => state),
-  }
+  })
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [

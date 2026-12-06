@@ -358,7 +358,6 @@ mod tests {
             trial_used_at: None,
             period_anchor: 0,
             cancel_at_period_end: false,
-            enterprise: false,
             grant_plan: None,
             grant_expires_at: None,
         };

@@ -302,7 +302,7 @@ impl Renderer {
         submitted: &mut u64,
         last_ready_age_ms: &mut f64,
     ) -> Result<(), Error> {
-        let frame = frames.lock().map_err(|_| "decoded queue poisoned")?.pop();
+        let frame = frames.lock().pop();
         if let Some(frame) = frame {
             self.upload(&frame)?;
             *last_ready_age_ms = frame.ready_at.elapsed().as_secs_f64() * 1000.;

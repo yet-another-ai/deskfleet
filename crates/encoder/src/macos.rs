@@ -2,9 +2,10 @@
 
 #![allow(unsafe_code)]
 
+use parking_lot::Mutex;
 use std::ffi::c_void;
 use std::ptr::{self, NonNull};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use objc2_core_foundation::{
     CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType, kCFTypeArrayCallBacks,
@@ -60,15 +61,6 @@ unsafe impl Send for MacOSEncoder {}
 
 impl MacOSEncoder {
     pub fn new(config: &EncoderConfig) -> Result<Self, EncoderError> {
-        if config.width == 0 || config.height == 0 {
-            return Err(EncoderError::InvalidConfig(
-                "width and height must be positive".into(),
-            ));
-        }
-        if config.fps <= 0.0 {
-            return Err(EncoderError::InvalidConfig("fps must be positive".into()));
-        }
-
         let codec_type = match config.codec {
             Codec::H264 => kCMVideoCodecType_H264,
             Codec::H265 => kCMVideoCodecType_HEVC,
@@ -337,9 +329,6 @@ impl MacOSEncoder {
 
     /// Change the target frame rate on the live session.
     pub fn set_fps(&mut self, fps: f64) -> Result<(), EncoderError> {
-        if fps <= 0.0 {
-            return Err(EncoderError::InvalidConfig("fps must be positive".into()));
-        }
         let vt_session: &CFType = self.session.as_ref();
         set_property_f64(
             vt_session,
@@ -440,7 +429,7 @@ impl MacOSEncoder {
     }
 
     pub(crate) fn drain_packets(&self) -> Vec<EncodedPacket> {
-        let mut state = self.state.lock().expect("encoder state lock poisoned");
+        let mut state = self.state.lock();
         std::mem::take(&mut state.packets)
     }
 }

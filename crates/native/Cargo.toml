@@ -30,6 +30,7 @@ gix-discover = { workspace = true, optional = true }
 gix-path = { workspace = true, optional = true }
 gix-worktree = { workspace = true, optional = true }
 thiserror.workspace = true
+parking_lot.workspace = true
 tokio = { workspace = true, features = ["net", "io-util"] }
 tracing.workspace = true
 webrtc.workspace = true

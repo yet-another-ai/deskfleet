@@ -65,11 +65,11 @@ function sendKey(keyId: string): void {
   consumeArmedModifiers()
   sendingVirtualKey = true
   try {
-    props.terminal.input?.(sequence)
+    props.terminal.input(sequence)
   } finally {
     sendingVirtualKey = false
   }
-  props.terminal.focus?.()
+  props.terminal.focus()
 }
 
 function transformInput(data: string): string {
@@ -79,7 +79,7 @@ function transformInput(data: string): string {
   const cursorMatch = /^\x1b[\[O]([ABCDHF])$/u.exec(data)
   if (cursorMatch) {
     consumeArmedModifiers()
-    return csiCursor(cursorMatch[1]!, ctrlActive, altActive, Boolean(props.terminal.modes?.applicationCursorKeysMode))
+    return csiCursor(cursorMatch[1]!, ctrlActive, altActive, props.terminal.modes.applicationCursorKeysMode)
   }
   // Ignore multi-character payloads (paste, swipe/autocorrect words, IME commits) and non-ASCII input.
   if (data.length !== 1 || data.charCodeAt(0) > 0x7f) return data
@@ -92,7 +92,7 @@ function transformInput(data: string): string {
 function toggleModifier(kind: "ctrl" | "alt"): void {
   const target = kind === "ctrl" ? ctrl : alt
   target.value = target.value === "off" ? "armed" : target.value === "armed" ? "locked" : "off"
-  props.terminal.focus?.()
+  props.terminal.focus()
 }
 
 const { pause: pauseRepeat, resume: resumeRepeat } = useIntervalFn(() => {
@@ -133,18 +133,17 @@ function sendPaste(text: string): void {
   if (!text) return
   sendingVirtualKey = true
   try {
-    if (typeof props.terminal.paste === "function") props.terminal.paste(text)
-    else props.terminal.input?.(text)
+    props.terminal.paste(text)
   } finally {
     sendingVirtualKey = false
   }
-  props.terminal.focus?.()
+  props.terminal.focus()
 }
 
 function closePasteFallback(refocus = true): void {
   pasteOpen.value = false
   pasteDraft.value = ""
-  if (refocus) props.terminal.focus?.()
+  if (refocus) props.terminal.focus()
 }
 
 async function onPasteClick(): Promise<void> {
@@ -156,7 +155,7 @@ async function onPasteClick(): Promise<void> {
     try {
       const text = await navigator.clipboard.readText()
       if (text) sendPaste(text)
-      else props.terminal.focus?.()
+      else props.terminal.focus()
       return
     } catch {
       // Fall through to the manual paste input when clipboard reads are denied or unavailable.
