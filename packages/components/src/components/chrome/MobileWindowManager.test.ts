@@ -6,7 +6,6 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { platformClientKey } from "../../composables/usePlatformClient.ts"
 import { i18n } from "../../i18n/index.ts"
 import { router } from "../../router/index.ts"
-import { useAppearanceStore } from "../../stores/appearance.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
 import { useTerminalsStore } from "../../stores/terminals.ts"
@@ -23,8 +22,6 @@ beforeEach(() => {
 afterEach(async () => {
   wrapper?.unmount(); wrapper = undefined
   disposePinia(pinia)
-  delete document.documentElement.dataset.keyboardOpen
-  delete document.documentElement.dataset.visualKeyboardOpen
   window.localStorage.clear()
   vi.restoreAllMocks()
   await router.replace("/")
@@ -253,50 +250,4 @@ test("selecting a non-first view from animated overview aligns pager scrollLeft 
     animSpy.mockRestore()
     if (origClientWidth) Object.defineProperty(HTMLElement.prototype, "clientWidth", origClientWidth)
   }
-})
-
-test("keeps the session bar at the top until mobileBottomBar is enabled, then docks it below the viewport and hides it on keyboard open", async () => {
-  const view = await setup({ platform: "web", mobile: true })
-  const appearance = useAppearanceStore(pinia)
-  const main = view.get("[data-mobile-windows]").element
-  const viewportEl = view.get("[data-mobile-viewport]").element
-  const bar = view.get<HTMLElement>("main[data-mobile-windows] > header").element
-
-  // Default off: top bar stays above the viewport even when the soft keyboard opens.
-  expect(main.firstElementChild).toBe(bar)
-  expect(bar.hasAttribute("data-mobile-bottom-bar")).toBe(false)
-  document.documentElement.dataset.keyboardOpen = "true"
-  await flushPromises()
-  expect(bar.style.display).not.toBe("none")
-  delete document.documentElement.dataset.keyboardOpen
-  await flushPromises()
-
-  // Enabled in Appearance: frees top space, docks below the viewport, and hides on keyboard open.
-  appearance.settings.mobileBottomBar = true
-  await flushPromises()
-  expect(main.firstElementChild).toBe(viewportEl)
-  expect(main.lastElementChild).toBe(bar)
-  expect(bar.hasAttribute("data-mobile-bottom-bar")).toBe(true)
-  expect(viewportEl.compareDocumentPosition(bar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-  expect(bar.style.display).not.toBe("none")
-
-  document.documentElement.dataset.keyboardOpen = "true"
-  await flushPromises()
-  expect(bar.style.display).toBe("none")
-
-  delete document.documentElement.dataset.keyboardOpen
-  document.documentElement.dataset.visualKeyboardOpen = "true"
-  await flushPromises()
-  expect(bar.style.display).toBe("none")
-
-  delete document.documentElement.dataset.visualKeyboardOpen
-  await flushPromises()
-  expect(bar.style.display).not.toBe("none")
-
-  // Opening the overview keeps its close control reachable even if keyboardOpen lags.
-  await view.get("[data-open-overview]").trigger("click")
-  await flushPromises()
-  document.documentElement.dataset.keyboardOpen = "true"
-  await flushPromises()
-  expect(bar.style.display).not.toBe("none")
 })

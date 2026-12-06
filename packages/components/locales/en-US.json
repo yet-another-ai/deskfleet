@@ -1092,8 +1092,6 @@
     "readingSpotlightStyleHint": "Under washes the active line; Aside draws a left accent bar.",
     "readingSpotlightUnder": "Under",
     "readingSpotlightAside": "Aside",
-    "mobileBottomBar": "Bottom navigation bar",
-    "mobileBottomBarHint": "Move the top toolbar to the bottom on narrow screens and hide it while the soft keyboard is open.",
     "outlineAudio": "Audio-reactive outline",
     "outlineAudioHint": "Animate the outline with playing audio.",
     "outlineAudioWebHint": "Share a tab or screen with audio to animate the outline.",
