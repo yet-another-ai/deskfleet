@@ -14,7 +14,7 @@ use crate::peer_connection::PeerConnectionRef;
 use crate::peer_connection::transport::tcp_transport::RTCTcpTransport;
 use crate::peer_connection::transport::{
     MAX_GSO_BATCH_BYTES, MAX_GSO_SEGMENTS, MIN_GSO_RUN, SocketRecvResult, UDP_RECV_BUF_LEN,
-    gro_recv_buf_len, is_retryable_socket_recv_error,
+    gro_recv_buf_len, is_retryable_udp_recv_error,
 };
 use crate::rtp_transceiver::rtp_receiver::RtpReceiverImpl;
 use crate::rtp_transceiver::{RtpReceiver, RtpTransceiverImpl};
@@ -24,7 +24,7 @@ use crate::runtime::{
 };
 use bytes::BytesMut;
 use futures::FutureExt; // For .fuse() in futures::select!
-use futures::future::OptionFuture;
+use futures::future::{BoxFuture, OptionFuture};
 use futures::stream::{FuturesUnordered, StreamExt};
 use log::{debug, error, trace, warn};
 use rtc::ice::candidate::Candidate;
@@ -34,7 +34,7 @@ use rtc::media_stream::MediaStreamTrack;
 use rtc::peer_connection::configuration::{RTCIceServer, RTCIceTransportPolicy};
 use rtc::peer_connection::event::{RTCDataChannelEvent, RTCPeerConnectionEvent, RTCTrackEvent};
 use rtc::peer_connection::message::{RTCMessage, TaggedRTCMessage};
-use rtc::peer_connection::state::RTCIceGatheringState;
+use rtc::peer_connection::state::RTCIceConnectionState;
 use rtc::peer_connection::transport::RTCIceCandidateInit;
 use rtc::rtp_transceiver::{RTCRtpReceiverId, RTCRtpSenderId};
 use rtc::sansio::Protocol;
@@ -43,7 +43,7 @@ use rtc::shared::ifaces::ifaces;
 use rtc::shared::{FourTuple, TaggedBytesMut, TransportContext, TransportProtocol};
 use rtc::{rtcp, rtp};
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::io::{self, IoSliceMut};
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
@@ -119,6 +119,9 @@ const DEFAULT_TIMEOUT_DURATION: Duration = Duration::from_secs(86400); // 1 day 
 /// Gathering waits for it, so it is bounded well under what an application waits for
 /// gathering to complete.
 const TURN_TCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long background DNS resolution for a STUN or TURN hostname may take before that
+/// server is skipped so gathering still completes and never stalls on unreachable DNS.
+const ICE_DNS_RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The resolution at which an already-expired deadline is worth re-handling.
 ///
@@ -236,13 +239,10 @@ enum StageOutcome {
 ///
 /// - the consumer's queue is full (back-pressure), or
 /// - the channel has no registered sender: either its `OnOpen` is still queued behind
-///   the event, or the application has dropped its `DataChannel`. TURN-relay ingest
-///   feeds the core and drains data-channel messages in the same `poll_reads` pass,
-///   while the `OnOpen` those messages' channel produced waits for the next
-///   `poll_events` — so a channel's first message can reach here before its
-///   registration does. A reliable ordered channel promises delivery, and SCTP has
-///   already acknowledged the bytes, so dropping here loses the message with no way for
-///   the peer to tell. The flush after registration delivers it; the `OnOpen` path
+///   the event, or the application has dropped its `DataChannel`. Retain messages
+///   until the open event registers the receiver. SCTP already acknowledged the
+///   bytes, so dropping them here would silently lose a reliable message.
+///   The flush after registration delivers it; the `OnOpen` path
 ///   lifts retained events out first so the open still precedes them.
 ///
 ///   Those two states are indistinguishable from here — `DataChannelImpl::drop`
@@ -498,6 +498,9 @@ pub(crate) enum PeerConnectionDriverEvent {
     Close,
 }
 
+/// Owned by the driver, so a rebind, reconfiguration or shutdown drops pending lookups.
+type IceServerLookup = BoxFuture<'static, (String, io::Result<Vec<SocketAddr>>)>;
+
 /// The driver for a peer connection
 ///
 /// Runs the event loop following rtc's EventLoop pattern with select!
@@ -512,6 +515,7 @@ pub(crate) struct PeerConnectionDriver<A = SocketAddr> {
     /// into one UDP GSO send (see [`flush_writes`](Self::flush_writes)).
     gso_scratch: Vec<u8>,
     ice_gathering_active: bool,
+    ice_server_lookups: FuturesUnordered<IceServerLookup>,
     stun_gathering_complete: bool,
     turn_gathering_complete: bool,
     pending_ice_configuration: Option<(Vec<RTCIceServer>, RTCIceTransportPolicy)>,
@@ -592,6 +596,7 @@ where
             gso_scratch: Vec::new(),
             tcp_transport: RTCTcpTransport::new(HashMap::new()),
             ice_gathering_active: false,
+            ice_server_lookups: FuturesUnordered::new(),
             stun_gathering_complete: false,
             turn_gathering_complete: false,
             pending_ice_configuration: None,
@@ -698,6 +703,7 @@ where
 
         // Rebuilt, not updated: a gatherer's STUN clients and TURN allocations are keyed by
         // 5-tuples that no longer exist, so there is nothing in the old ones worth carrying over.
+        self.ice_server_lookups.clear();
         let local_addrs: Vec<SocketAddr> = self.udp_sockets.keys().copied().collect();
         self.stun_gatherer = RTCStunGatherer::new(
             local_addrs.clone(),
@@ -848,14 +854,22 @@ where
                 return Ok(());
             }
 
+            self.ingest_turn_reads().await?;
+
             // Clear the coalescing write-flush gate BEFORE draining. `poll_writes`
             // drains the core unconditionally, so clearing here can never strand
             // data: a send that set the flag is either already enqueued (drained
             // this iteration) or enqueues a fresh `WriteNotify` for the next one.
+            // Send queued STUN responses before the DTLS ClientHello generated by
+            // candidate-pair selection, including when both travel through TURN.
             self.inner.write_pending.store(false, Ordering::Release);
             self.poll_writes().await?;
-            self.poll_events().await;
-            self.poll_reads().await?;
+
+            self.poll_events().await?;
+            self.poll_reads().await;
+
+            // A core event can queue the next DTLS, SCTP or DCEP flight.
+            self.poll_writes().await?;
 
             // Wake senders blocked in `DataChannel::writable()`: the poll_* passes above
             // applied any SCTP buffer releases (acked/abandoned bytes) to the per-channel
@@ -959,6 +973,10 @@ where
             .into();
             futures::pin_mut!(tcp_read_future);
 
+            let mut dns_future: OptionFuture<_> = (!self.ice_server_lookups.is_empty())
+                .then(|| self.ice_server_lookups.next())
+                .into();
+
             // Runtime-agnostic select!
             futures::select! {
                 // A blocked consumer freed a slot: hand over what was retained, now.
@@ -967,6 +985,18 @@ where
                 // Timer expired
                 _ = timer.fuse() => {
                     self.handle_timeout(self.inner.runtime.now()).await?;
+                }
+
+                // Ready lookups start their STUN/TURN transactions independently.
+                ready = dns_future => {
+                    if let Some(Some((server, result))) = ready {
+                        let addrs = result.unwrap_or_else(|err| {
+                            warn!("Failed to resolve ICE server {server}: {err}");
+                            Vec::new()
+                        });
+                        self.stun_gatherer.on_host_resolved(&server, &addrs);
+                        self.turn_relayer.on_host_resolved(&server, &addrs);
+                    }
                 }
 
                 // Driver events (RTP, RTCP, or ICE candidate)
@@ -1096,7 +1126,7 @@ where
                                 }
                             }
                             Some(SocketRecvResult::Error { err, local_addr, idx, buf }) => {
-                                if is_retryable_socket_recv_error(&err) {
+                                if is_retryable_udp_recv_error(&err) {
                                     trace!("Transient socket recv error on {}: {}", local_addr, err);
 
                                     let (socket_local_addr, socket) = &udp_socket_list[idx];
@@ -1689,6 +1719,25 @@ where
         }
     }
 
+    /// The driver keeps servicing UDP while each configured host resolves independently.
+    /// A rebind or configuration change invalidates results for the previous gatherers.
+    fn resolve_ice_server(&self, server_addr: String) {
+        let runtime = Arc::clone(&self.inner.runtime);
+        self.ice_server_lookups.push(
+            async move {
+                let result = crate::runtime::timeout(
+                    &*runtime,
+                    ICE_DNS_RESOLVE_TIMEOUT,
+                    runtime.resolve_host(&server_addr),
+                )
+                .await
+                .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()));
+                (server_addr, result)
+            }
+            .boxed(),
+        );
+    }
+
     async fn handle_driver_event(&mut self, evt: PeerConnectionDriverEvent) -> bool {
         // One instant for the whole event: everything this dispatches is caused by it.
         let now = self.inner.runtime.now();
@@ -1750,6 +1799,7 @@ where
                 if let Some((ice_servers, ice_transport_policy)) =
                     self.pending_ice_configuration.take()
                 {
+                    self.ice_server_lookups.clear();
                     self.stun_gatherer
                         .update_configuration(ice_servers.clone(), ice_transport_policy);
                     self.turn_relayer
@@ -1782,15 +1832,17 @@ where
                     }
                 }
 
-                if self.stun_gatherer.state() != RTCIceGatheringState::Gathering
-                    && let Err(err) = self.stun_gatherer.gather().await
-                {
-                    error!("Failed to gather ice gathering: {}", err);
+                let mut hosts = HashSet::new();
+                match self.stun_gatherer.start_gathering() {
+                    Ok(stun) => hosts.extend(stun),
+                    Err(err) => error!("Failed to start STUN gathering: {err}"),
                 }
-                if self.turn_relayer.state() != RTCIceGatheringState::Gathering
-                    && let Err(err) = self.turn_relayer.gather().await
-                {
-                    error!("Failed to gather relay candidates: {}", err);
+                match self.turn_relayer.start_gathering() {
+                    Ok(turn) => hosts.extend(turn),
+                    Err(err) => error!("Failed to start TURN gathering: {err}"),
+                }
+                for server_addr in hosts {
+                    self.resolve_ice_server(server_addr);
                 }
             }
             PeerConnectionDriverEvent::RemoteIceTcpPassiveCandidate(candidate) => {
@@ -1877,13 +1929,27 @@ where
         writes
     }
 
-    async fn drain_core_events(inner: Arc<PeerConnectionRef>) -> Vec<RTCPeerConnectionEvent> {
+    async fn drain_core_events(
+        inner: Arc<PeerConnectionRef>,
+    ) -> Result<Vec<RTCPeerConnectionEvent>> {
         let mut events = Vec::new();
         let mut core = inner.core.lock().await;
         while let Some(event) = core.poll_event() {
             events.push(event);
         }
-        events
+        if events.iter().any(|event| {
+            matches!(
+                event,
+                RTCPeerConnectionEvent::OnIceConnectionStateChangeEvent(
+                    RTCIceConnectionState::Connected | RTCIceConnectionState::Completed
+                )
+            )
+        }) {
+            // rtc 0.21.2 starts DTLS on candidate-pair selection. Its timeout
+            // handler drains the queued ClientHello, even before retransmit is due.
+            core.handle_timeout(inner.runtime.now())?;
+        }
+        Ok(events)
     }
 
     /// Hand `event` to `channel_id`, retaining it if the application is behind.
@@ -2182,7 +2248,7 @@ where
         self.gso_scratch = scratch;
     }
 
-    async fn poll_events(&mut self) {
+    async fn poll_events(&mut self) -> Result<()> {
         // 2.a stun_gatherer poll_event()
         while let Some(event) = self.stun_gatherer.poll_event() {
             self.handle_stun_gather_event(event).await;
@@ -2208,12 +2274,13 @@ where
         }
 
         // 2.c peer_connection poll_event() - Process all events
-        for event in Self::drain_core_events(self.inner.clone()).await {
+        for event in Self::drain_core_events(self.inner.clone()).await? {
             self.handle_rtc_event(event).await;
         }
+        Ok(())
     }
 
-    async fn poll_reads(&mut self) -> Result<()> {
+    async fn ingest_turn_reads(&mut self) -> Result<()> {
         // 3.a turn_relayer poll_read() - deliver decapsulated relay data,
         // but no need for stun_gatherer poll_read()
         let mut turn_messages = Vec::new();
@@ -2226,7 +2293,10 @@ where
                 core.handle_read(message)?;
             }
         }
+        Ok(())
+    }
 
+    async fn poll_reads(&mut self) {
         // 3.b Media, unconditionally. It shares nothing with data-channel flow control, and
         // gating it on that was a real defect: a slow signalling consumer froze video on the
         // same connection for as long as it stalled.
@@ -2241,14 +2311,12 @@ where
         // `a_rwnd` falls, and the peer slows down. Draining regardless would move the backlog
         // into this process's heap and throttle nobody.
         if self.flush_pending_data_channel_events().await {
-            return Ok(());
+            return;
         }
 
         for message in Self::drain_core_data(self.inner.clone()).await {
             self.handle_rtc_message(message).await;
         }
-
-        Ok(())
     }
 
     async fn poll_timeout(&mut self) -> Instant {

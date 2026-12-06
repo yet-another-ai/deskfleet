@@ -257,6 +257,27 @@ async fn connect(left: &Peer, right: &Peer) {
     }).await.expect("local peers should connect");
 }
 
+/// Measures channel creation through the open events at both ends, excluding
+/// socket setup and teardown. Run with `--ignored --nocapture` for PR comparisons.
+#[tokio::test]
+#[ignore = "wall-clock timing on the host"]
+async fn measure_local_handshake() {
+    for _ in 0..10 {
+        let left = Peer::new_loopback_for_test(PeerConfig::default(), false)
+            .await
+            .unwrap();
+        let right = Peer::new_loopback_for_test(PeerConfig::default(), false)
+            .await
+            .unwrap();
+        let started = std::time::Instant::now();
+        connect(&left, &right).await;
+        eprintln!("loopback handshake {} ms", started.elapsed().as_millis());
+        let (a, b) = tokio::join!(left.close(), right.close());
+        a.unwrap();
+        b.unwrap();
+    }
+}
+
 async fn next_data(peer: &Peer) -> (String, Bytes, bool) {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -989,4 +1010,40 @@ async fn lan_probe_detects_direct_loopback_and_measures_bandwidth() {
 
     sender.close().await.unwrap();
     viewer.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn lan_handshake_does_not_block_on_unresolvable_stun_and_turn_hostnames() {
+    let config = PeerConfig {
+        ice_servers: vec![
+            IceServer {
+                urls: vec!["stun:stun.invalid:3478".into()],
+                username: String::new(),
+                credential: String::new(),
+            },
+            IceServer {
+                urls: vec![
+                    "turn:turn.invalid:3478?transport=udp".into(),
+                    "turn:turn.invalid:3478?transport=tcp".into(),
+                ],
+                username: "user".into(),
+                credential: "pass".into(),
+            },
+        ],
+        ..Default::default()
+    };
+    let left = Peer::new_loopback_for_test(config.clone(), false)
+        .await
+        .unwrap();
+    let right = Peer::new_loopback_for_test(config, false).await.unwrap();
+    let started = std::time::Instant::now();
+    connect(&left, &right).await;
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "loopback handshake with unresolvable STUN/TURN hostnames took {elapsed:?}"
+    );
+    let (a, b) = tokio::join!(left.close(), right.close());
+    a.unwrap();
+    b.unwrap();
 }
