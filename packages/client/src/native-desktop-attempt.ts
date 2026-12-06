@@ -2,7 +2,7 @@ import type { CentralApi } from "./central.ts"
 import { DESKTOP_START_TIMEOUT_MS, type DesktopCapabilities, type IceCandidate, type VideoCodec } from "./desktop-media.ts"
 import type { NativeDesktopRequest } from "./native-desktop.ts"
 import type { CodecPreference, ViewerEvent, ViewerProcess, ViewerUiState } from "./native-desktop-session.ts"
-import { createPeerDisconnectGuard, PEER_SETUP_TIMEOUT_MS } from "./peer-lifecycle.ts"
+import { createIceCandidateQueue, createPeerDisconnectGuard, PEER_SETUP_TIMEOUT_MS } from "./peer-lifecycle.ts"
 import { observePeerGrant, type PeerConnectionTelemetry } from "./peer-telemetry.ts"
 
 export interface AttemptCodecPolicy {
@@ -41,12 +41,23 @@ export function openNativeDesktopAttempt(
   let startFailure: Error | undefined
   let selectedCodec: VideoCodec | undefined
   let pendingGrant: Promise<void> | undefined
-  let localSending = Promise.resolve()
   let expires: ReturnType<typeof setTimeout> | undefined
   let inputTimeout: ReturnType<typeof setTimeout> | undefined
   const localDisconnects = createPeerDisconnectGuard(() => transportFailed(new Error("Native desktop connection lost")))
   const remoteDisconnects = createPeerDisconnectGuard(() => transportFailed(new Error("Remote desktop connection lost")))
-  const localCandidates: IceCandidate[] = [], remoteCandidates: IceCandidate[] = []
+  const remoteCandidates: IceCandidate[] = []
+  const localCandidates = createIceCandidateQueue<IceCandidate>({
+    send: async candidate => {
+      try { await central.candidatePeer(peerId!, candidate) }
+      catch (error) {
+        if (!connected) throw error
+        // A working ICE path does not depend on further trickle signaling.
+        // Revocation, expiry and peer failures still close the session.
+        if (!closed) console.warn("Native desktop ICE candidate send failed after connection", error)
+      }
+    },
+    onError: fail,
+  })
   let resolveReady!: () => void, rejectReady!: (error: Error) => void
   const ready = new Promise<void>((resolve, reject) => { resolveReady = resolve; rejectReady = reject })
   void ready.catch(() => {})
@@ -64,6 +75,7 @@ export function openNativeDesktopAttempt(
   function cancel(): void {
     if (closed) return
     closed = true
+    localCandidates.stop()
     clearTimeout(startup); clearTimeout(expires); clearTimeout(inputTimeout); unsubscribe()
     localDisconnects.clear(); remoteDisconnects.clear()
     rejectReady(new Error("Native desktop window closed"))
@@ -88,22 +100,6 @@ export function openNativeDesktopAttempt(
     // Preserve that rejection's reason so it can select the next codec.
     if (startPending) startFailure ??= error
     else fail(error)
-  }
-  function flushLocal(): void {
-    if (!answered || closed) return
-    const candidates = localCandidates.splice(0)
-    localSending = localSending.then(async () => {
-      for (const candidate of candidates) {
-        if (closed) return
-        try { await central.candidatePeer(peerId!, candidate) }
-        catch (error) {
-          if (!connected) throw error
-          // A working ICE path does not depend on further trickle signaling.
-          // Revocation, expiry and peer failures still close the session.
-          if (!closed) console.warn("Native desktop ICE candidate send failed after connection", error)
-        }
-      }
-    }).catch(fail)
   }
   async function startCapture(): Promise<void> {
     if (!answerApplied || !connected || starting || closed) return
@@ -167,7 +163,7 @@ export function openNativeDesktopAttempt(
     if (closed) return
     answered = true
     viewer.send({ type: "answer", sdp: answer.sdp })
-    flushLocal()
+    localCandidates.start()
     for (const candidate of remoteCandidates.splice(0)) viewer.send({ type: "candidate", candidate })
     await startCapture()
   }
@@ -176,7 +172,7 @@ export function openNativeDesktopAttempt(
     try {
       switch (event.type) {
         case "offer": void offer(event.sdp).catch(fail); break
-        case "candidate": localCandidates.push(event.candidate); flushLocal(); break
+        case "candidate": localCandidates.enqueue(event.candidate); break
         case "answerApplied":
           if (!answered) throw new Error("Native desktop applied an unexpected answer")
           answerApplied = true; void startCapture().catch(fail); break
@@ -233,11 +229,14 @@ export function openNativeDesktopAttempt(
     } catch (error) { fail(error) }
   })
   async function negotiate(): Promise<void> {
-    const machines = await central.machines(request.target.teamId)
-    if (closed) return
-    const machine = machines.find(machine => machine.id === request.target.machineId)
-    if (!machine) throw new Error("Machine is no longer available in this team")
-    const capabilities = await central.rpc<DesktopCapabilities>(request.target.teamId, machine.id, "capabilities", {})
+    const [machine, capabilities] = await Promise.all([
+      central.machines(request.target.teamId).then(machines => {
+        const target = machines.find(machine => machine.id === request.target.machineId)
+        if (!target) throw new Error("Machine is no longer available in this team")
+        return target
+      }),
+      central.rpc<DesktopCapabilities>(request.target.teamId, request.target.machineId, "capabilities", {}),
+    ])
     if (closed) return
     displays = capabilities.displays
     audio = capabilities.audio === true

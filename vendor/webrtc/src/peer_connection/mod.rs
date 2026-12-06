@@ -1302,6 +1302,10 @@ impl PeerConnection for PeerConnectionImpl {
                 .await
                 .map_err(|e| Error::Other(format!("{:?}", e)))
         } else {
+            // Wake the driver so immediate ICE connectivity checks (`force_candidate_contact`)
+            // and mDNS queries queued by `add_remote_candidate` run without waiting for the
+            // next timer tick.
+            self.inner.wake_writes().await;
             Ok(())
         }
     }
@@ -1729,6 +1733,9 @@ mod tests {
     }
 }
 
+#[cfg(all(test, feature = "runtime-mock"))]
+mod ice_gathering_tests;
+
 /// End-to-end tests that the sans-I/O core's timing-dependent behaviour is driven by the
 /// runtime's clock rather than the wall clock.
 ///
@@ -1749,7 +1756,7 @@ mod virtual_clock_tests {
         ice: StdMutex<Vec<RTCIceConnectionState>>,
         /// Locally gathered candidates not yet handed to the peer.
         pending_candidates: StdMutex<Vec<RTCIceCandidateInit>>,
-        conn: StdMutex<Vec<RTCPeerConnectionState>>,
+        channel_open: AtomicBool,
     }
 
     impl StateRecorder {
@@ -1759,17 +1766,6 @@ mod virtual_clock_tests {
 
         fn saw_ice(&self, state: RTCIceConnectionState) -> bool {
             self.ice_states().contains(&state)
-        }
-
-        fn saw_conn(&self, state: RTCPeerConnectionState) -> bool {
-            self.conn
-                .lock()
-                .expect("recorder poisoned")
-                .contains(&state)
-        }
-
-        fn conn_states(&self) -> Vec<RTCPeerConnectionState> {
-            self.conn.lock().expect("recorder poisoned").clone()
         }
 
         fn take_candidates(&self) -> Vec<RTCIceCandidateInit> {
@@ -1783,8 +1779,8 @@ mod virtual_clock_tests {
             self.ice.lock().expect("recorder poisoned").push(state);
         }
 
-        async fn on_connection_state_change(&self, state: RTCPeerConnectionState) {
-            self.conn.lock().expect("recorder poisoned").push(state);
+        async fn on_data_channel(&self, _channel: Arc<dyn DataChannel>) {
+            self.channel_open.store(true, Ordering::Release);
         }
 
         async fn on_ice_candidate(&self, event: RTCPeerConnectionIceEvent) {
@@ -1917,47 +1913,24 @@ mod virtual_clock_tests {
         );
     }
 
-    /// DTLS and SCTP are the other two behaviours the pluggable-runtime post names. Both sit
-    /// *behind* ICE: the handshake only starts once a candidate pair is selected, and SCTP's
-    /// association only once DTLS completes. So a data channel opening at all is the
-    /// end-to-end proof that both of their timers ran on the virtual clock — the DTLS
-    /// handshake's retransmit timer and SCTP's INIT/RTO are the only things that can drive
-    /// them, and no wall-clock time is available for either.
     #[test]
-    fn dtls_and_sctp_complete_under_a_virtual_clock() {
+    fn data_channel_opens_without_advancing_the_clock_after_ice_connects() {
         let network = Arc::new(MockUDPNetwork::new());
         let driver = MockRuntime::new();
-        let wall_clock_start = std::time::Instant::now();
-
         driver.block_on(Box::pin(async {
-            let (offerer, answerer) = connect_pair(&network).await;
-
-            // The data channel created during `connect_pair` can only open once DTLS has
-            // handshaken and SCTP has established its association.
-            let mut opened = false;
-            for _ in 0..400 {
-                if offerer.rec.saw_conn(RTCPeerConnectionState::Connected)
-                    && answerer.rec.saw_conn(RTCPeerConnectionState::Connected)
-                {
-                    opened = true;
-                    break;
-                }
-                advance_both(&offerer.rt, &answerer.rt, Duration::from_millis(25));
+            let (_offerer, answerer) = connect_pair(&network).await;
+            // A lossless connection must deliver ClientHello, SCTP INIT and DCEP
+            // OPEN using only packet and event wake-ups. Keep both virtual clocks
+            // frozen after ICE and let the driver threads exchange packets.
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !answerer.rec.channel_open.load(Ordering::Acquire) {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "remote data channel stalled waiting for a timer after ICE connected"
+                );
+                settle();
             }
-
-            assert!(
-                opened,
-                "DTLS + SCTP must complete on the virtual clock; offerer {:?}, answerer {:?}",
-                offerer.rec.conn_states(),
-                answerer.rec.conn_states()
-            );
         }));
-
-        assert!(
-            wall_clock_start.elapsed() < Duration::from_secs(5),
-            "a virtual-clock test must not spend real time: took {:?}",
-            wall_clock_start.elapsed()
-        );
     }
 
     /// **The headline claim.** ICE consent freshness (RFC 7675) fails when a peer stops

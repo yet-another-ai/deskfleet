@@ -416,6 +416,8 @@ impl AsyncUdpSocket for MockUdpSocket {
 /// See the [module docs](self) for usage and scope.
 #[derive(Debug, Default)]
 pub struct MockRuntime {
+    #[cfg(test)]
+    pub(crate) stalled_dns: Option<std::sync::mpsc::Sender<String>>,
     clock: Arc<VirtualClock>,
     udp_network: Arc<MockUDPNetwork>,
 }
@@ -434,8 +436,8 @@ impl MockRuntime {
     /// two peers to see the same time must advance both.
     pub fn with_network(network: Arc<MockUDPNetwork>) -> Self {
         Self {
-            clock: Arc::new(VirtualClock::new()),
             udp_network: network,
+            ..Self::default()
         }
     }
 
@@ -504,6 +506,13 @@ impl Runtime for MockRuntime {
         &'a self,
         host: &'a str,
     ) -> Pin<Box<dyn Future<Output = io::Result<Vec<SocketAddr>>> + Send + 'a>> {
+        #[cfg(test)]
+        if let Some(requests) = &self.stalled_dns {
+            return Box::pin(async move {
+                let _ = requests.send(host.to_owned());
+                std::future::pending().await
+            });
+        }
         // Accept literal addresses so tests can exercise ICE paths without DNS.
         Box::pin(async move {
             match host.parse::<SocketAddr>() {

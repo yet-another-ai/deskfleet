@@ -56,6 +56,8 @@ pub(crate) struct RTCStunGatherer {
     runtime: Arc<dyn Runtime>,
 
     stun_clients: HashMap<FourTuple, StunClient>,
+    /// STUN server `host:port` strings currently being resolved off the driver loop.
+    pending_dns: HashSet<String>,
 
     wouts: VecDeque<TaggedBytesMut>,
     events: VecDeque<RTCStunGatherEventOut>,
@@ -77,13 +79,15 @@ impl RTCStunGatherer {
             runtime,
 
             stun_clients: HashMap::new(),
+            pending_dns: HashSet::new(),
 
             wouts: VecDeque::new(),
             events: VecDeque::new(),
         }
     }
 
-    pub(crate) fn state(&self) -> RTCIceGatheringState {
+    #[cfg(all(test, feature = "runtime-mock"))]
+    fn state(&self) -> RTCIceGatheringState {
         self.state
     }
 
@@ -95,6 +99,7 @@ impl RTCStunGatherer {
         for (_, mut stun_client) in self.stun_clients.drain() {
             let _ = stun_client.close();
         }
+        self.pending_dns.clear();
         self.wouts.clear();
         self.events.clear();
         self.ice_servers = ice_servers;
@@ -114,18 +119,54 @@ impl RTCStunGatherer {
         false
     }
 
-    pub(crate) async fn gather(&mut self) -> Result<(), Error> {
+    /// Start gathering synchronously without awaiting DNS.
+    ///
+    /// Host candidates and IP-literal STUN servers are queued immediately so the driver can
+    /// emit LAN host candidates and keep reading sockets while hostnames resolve concurrently
+    /// off the event loop. Returns the unique `host:port` strings that still need DNS.
+    pub(crate) fn start_gathering(&mut self) -> Result<Vec<String>, Error> {
+        if self.state == RTCIceGatheringState::Gathering {
+            return Ok(Vec::new());
+        }
         self.state = RTCIceGatheringState::Gathering;
         if self.ice_gather_policy != RTCIceTransportPolicy::Relay {
             self.gather_host_candidates()?;
-            self.gather_srflx_candidates().await?;
+            self.prepare_srflx_servers();
         }
-        if self.stun_clients.is_empty() && self.state != RTCIceGatheringState::Complete {
+        self.maybe_emit_gathering_complete();
+        Ok(self.pending_dns.iter().cloned().collect())
+    }
+
+    /// Apply the outcome of resolving a STUN server `host:port` requested by
+    /// [`start_gathering`](Self::start_gathering).
+    pub(crate) fn on_host_resolved(&mut self, server_addr: &str, addrs: &[SocketAddr]) {
+        if !self.pending_dns.remove(server_addr) {
+            return;
+        }
+        self.start_stun_clients(addrs);
+        self.maybe_emit_gathering_complete();
+    }
+
+    #[cfg(all(test, feature = "runtime-mock"))]
+    async fn gather(&mut self) -> Result<(), Error> {
+        let to_resolve = self.start_gathering()?;
+        let runtime = Arc::clone(&self.runtime);
+        for server_addr in to_resolve {
+            let resolved = runtime.resolve_host(&server_addr).await.unwrap_or_default();
+            self.on_host_resolved(&server_addr, &resolved);
+        }
+        Ok(())
+    }
+
+    fn maybe_emit_gathering_complete(&mut self) {
+        if self.stun_clients.is_empty()
+            && self.pending_dns.is_empty()
+            && self.state != RTCIceGatheringState::Complete
+        {
             self.state = RTCIceGatheringState::Complete;
             self.events
                 .push_back(RTCStunGatherEventOut::StunGatheringComplete);
         }
-        Ok(())
     }
 
     /// Gather host ICE candidates from a local socket address
@@ -153,13 +194,9 @@ impl RTCStunGatherer {
         Ok(())
     }
 
-    /// Gather server reflexive (srflx) ICE candidates via STUN
-    ///
-    /// This performs actual I/O to query STUN servers and should be called
-    /// in an async context.
-    async fn gather_srflx_candidates(&mut self) -> Result<(), Error> {
-        // Clone the handle up front so the per-server borrows below stay disjoint.
-        let runtime = Arc::clone(&self.runtime);
+    /// Start transactions for literal addresses and queue hostnames for resolution.
+    fn prepare_srflx_servers(&mut self) {
+        let mut literal_addrs = Vec::new();
         for ice_server in &self.ice_servers {
             for raw_url in &ice_server.urls {
                 // RFC 7064 defines no query component for `stun:`, but real-world
@@ -192,42 +229,36 @@ impl RTCStunGatherer {
                 }
 
                 let server_addr = super::ice_server_addr(&url);
-
-                // Resolve once per URL, then only create clients for matching families.
-                debug!("Resolving STUN server: {}", server_addr);
-                let resolved_addrs = match runtime.resolve_host(&server_addr).await {
-                    Ok(addrs) => addrs,
-                    Err(err) => {
-                        error!("Failed to resolve STUN server {}: {}", server_addr, err);
-                        continue;
-                    }
-                };
-
-                for local_addr in &self.local_addrs {
-                    match RTCStunGatherer::gather_from_stun_server(
-                        &*runtime,
-                        *local_addr,
-                        &resolved_addrs,
-                    ) {
-                        Ok(Some(stun_client)) => {
-                            self.stun_clients.insert(
-                                FourTuple {
-                                    local_addr: stun_client.local_addr(),
-                                    peer_addr: stun_client.peer_addr(),
-                                },
-                                stun_client,
-                            );
-                        }
-                        Ok(None) => {}
-                        Err(err) => {
-                            error!("Failed to gather stun client: {}", err);
-                        }
-                    }
+                if let Ok(addr) = server_addr.parse::<SocketAddr>() {
+                    literal_addrs.push(addr);
+                } else {
+                    self.pending_dns.insert(server_addr);
                 }
             }
         }
+        for addr in literal_addrs {
+            self.start_stun_clients(&[addr]);
+        }
+    }
 
-        Ok(())
+    fn start_stun_clients(&mut self, resolved_addrs: &[SocketAddr]) {
+        for local_addr in &self.local_addrs {
+            match Self::gather_from_stun_server(&*self.runtime, *local_addr, resolved_addrs) {
+                Ok(Some(stun_client)) => {
+                    self.stun_clients.insert(
+                        FourTuple {
+                            local_addr: stun_client.local_addr(),
+                            peer_addr: stun_client.peer_addr(),
+                        },
+                        stun_client,
+                    );
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    error!("Failed to gather stun client: {}", err);
+                }
+            }
+        }
     }
 
     /// The server-reflexive candidate a Binding response reports, or `None` if the response
@@ -354,13 +385,7 @@ impl Protocol<TaggedBytesMut, (), RTCStunGatherEventIn> for RTCStunGatherer {
             RTCStunGatherEventIn::SocketWriteFailure(four_tuple) => {
                 if let Some(mut stun_client) = self.stun_clients.remove(&four_tuple) {
                     let _ = stun_client.close();
-
-                    if self.stun_clients.is_empty() && self.state != RTCIceGatheringState::Complete
-                    {
-                        self.state = RTCIceGatheringState::Complete;
-                        self.events
-                            .push_back(RTCStunGatherEventOut::StunGatheringComplete);
-                    }
+                    self.maybe_emit_gathering_complete();
                 }
             }
         }
@@ -416,12 +441,7 @@ impl Protocol<TaggedBytesMut, (), RTCStunGatherEventIn> for RTCStunGatherer {
         for four_tuple in finished {
             if let Some(mut stun_client) = self.stun_clients.remove(&four_tuple) {
                 let _ = stun_client.close();
-
-                if self.stun_clients.is_empty() && self.state != RTCIceGatheringState::Complete {
-                    self.state = RTCIceGatheringState::Complete;
-                    self.events
-                        .push_back(RTCStunGatherEventOut::StunGatheringComplete);
-                }
+                self.maybe_emit_gathering_complete();
             }
         }
 

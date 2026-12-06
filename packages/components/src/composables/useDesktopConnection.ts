@@ -1,6 +1,12 @@
 import { computed, onScopeDispose, ref, shallowRef } from "vue"
 import type { RelayDeniedReason } from "@deskfleet/client/relay"
-import { PEER_SETUP_TIMEOUT_MS, createPeerDisconnectGuard, type PeerDisconnectGuard } from "@deskfleet/client/peer-lifecycle"
+import {
+  PEER_SETUP_TIMEOUT_MS,
+  createIceCandidateQueue,
+  createPeerDisconnectGuard,
+  type IceCandidateQueue,
+  type PeerDisconnectGuard,
+} from "@deskfleet/client/peer-lifecycle"
 import { DESKTOP_INPUT_CHANNEL, type DesktopInputMessage, type DesktopSettingsMessage } from "@deskfleet/client/desktop-input"
 import type {
   DesktopMediaApi,
@@ -58,13 +64,11 @@ interface Session {
   stream: MediaStream
   unsubscribe: () => void
   timeout: ReturnType<typeof setTimeout>
-  offered: boolean
   remoteReady: boolean
   startRequested: boolean
   startSettled: boolean
-  localCandidates: IceCandidate[]
+  localCandidates: IceCandidateQueue<IceCandidate>
   remoteCandidates: IceCandidate[]
-  localSending: Promise<void>
   remoteAdding: Promise<void>
   start: DesktopStart
   options: DesktopConnectOptions
@@ -134,6 +138,7 @@ export function useDesktopConnection(api: DesktopMediaApi) {
   function release(session: Session): void {
     clearTimeout(session.timeout)
     if (session.configurationTimeout) clearTimeout(session.configurationTimeout)
+    session.localCandidates.stop()
     session.disconnects.clear()
     if (session.input) {
       const mayControl = session.inputReady || session.configuring?.control
@@ -262,17 +267,6 @@ export function useDesktopConnection(api: DesktopMediaApi) {
     }
   }
 
-  function sendCandidates(session: Session): void {
-    if (!session.offered || current !== session) return
-    const candidates = session.localCandidates.splice(0)
-    session.localSending = session.localSending.then(async () => {
-      for (const candidate of candidates) {
-        if (current !== session) return
-        await api.candidate(session.id, candidate)
-      }
-    }).catch((error: unknown) => operationFailed(session, error))
-  }
-
   function addCandidates(session: Session): void {
     if (!session.remoteReady || current !== session) return
     const candidates = session.remoteCandidates.splice(0)
@@ -351,8 +345,12 @@ export function useDesktopConnection(api: DesktopMediaApi) {
       session = {
         id, peer, stream: new MediaStream(), unsubscribe: () => {},
         timeout: setTimeout(() => { if (session) fail(session, { kind: "timeout" }) }, PEER_SETUP_TIMEOUT_MS),
-        offered: false, remoteReady: false, startRequested: false, startSettled: false,
-        localCandidates: [], remoteCandidates: [], localSending: Promise.resolve(), remoteAdding: Promise.resolve(),
+        remoteReady: false, startRequested: false, startSettled: false,
+        localCandidates: createIceCandidateQueue<IceCandidate>({
+          send: candidate => api.candidate(id, candidate),
+          onError: error => { if (session && current === session) operationFailed(session, error) },
+        }),
+        remoteCandidates: [], remoteAdding: Promise.resolve(),
         start: {
           sessionId: id, displayId: options.displayId,
           ...(options.control ? { control: true } : {}),
@@ -439,13 +437,12 @@ export function useDesktopConnection(api: DesktopMediaApi) {
       peer.onicecandidate = ({ candidate }) => {
         if (!candidate || current !== active) return
         const json = candidate.toJSON()
-        active.localCandidates.push({
+        active.localCandidates.enqueue({
           candidate: json.candidate ?? "",
           ...(json.sdpMid != null ? { sdpMid: json.sdpMid } : {}),
           ...(json.sdpMLineIndex != null ? { sdpMlineIndex: json.sdpMLineIndex } : {}),
           ...(json.usernameFragment != null ? { usernameFragment: json.usernameFragment } : {}),
         })
-        sendCandidates(active)
       }
       peer.ontrack = ({ track }) => {
         if (current === active) active.stream.addTrack(track)
@@ -471,8 +468,7 @@ export function useDesktopConnection(api: DesktopMediaApi) {
         await closePeer(id)
         return
       }
-      active.offered = true
-      sendCandidates(active)
+      active.localCandidates.start()
       await peer.setRemoteDescription({ type: "answer", sdp: answer.sdp })
       if (current !== active) return
       active.remoteReady = true

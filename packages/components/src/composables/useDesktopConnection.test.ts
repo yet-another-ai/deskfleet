@@ -3,7 +3,11 @@ import { effectScope } from "vue"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { HttpError } from "@deskfleet/client/http-central"
 import { DESKTOP_START_TIMEOUT_MS } from "@deskfleet/client/desktop-media"
-import { PEER_DISCONNECT_GRACE_MS, PEER_SETUP_TIMEOUT_MS } from "@deskfleet/client/peer-lifecycle"
+import {
+  ICE_CANDIDATE_UPLOAD_CONCURRENCY,
+  PEER_DISCONNECT_GRACE_MS,
+  PEER_SETUP_TIMEOUT_MS,
+} from "@deskfleet/client/peer-lifecycle"
 import { browserCodecs, deferred, mockDesktopApi, stubWebRtc, TestPeer } from "../test/desktop-media.ts"
 import { browserCodecPreferences, commonDesktopCodecs, commonPreviewCodecs, useDesktopConnection } from "./useDesktopConnection.ts"
 
@@ -110,12 +114,12 @@ test("a stalled candidate upload leaves the viewer free to apply a late relay ca
   await connecting
   await flushPromises()
   expect(peer.addIceCandidate.mock.calls).toEqual([[remoteHost], [remoteRelay]])
-  expect(api.candidate).toHaveBeenCalledTimes(1)
+  // A stalled host upload must not block trickling the relay candidate concurrently.
+  expect(api.candidate.mock.calls).toEqual([[sessionId, localHost], [sessionId, localRelay]])
   expect(api.start).not.toHaveBeenCalled()
 
   upload.resolve()
   await flushPromises()
-  expect(api.candidate.mock.calls).toEqual([[sessionId, localHost], [sessionId, localRelay]])
   peer.changeState("connected")
   await flushPromises()
   expect(api.start).toHaveBeenCalledExactlyOnceWith({ sessionId, displayId: 2 })
@@ -124,15 +128,18 @@ test("a stalled candidate upload leaves the viewer free to apply a late relay ca
 
 test("reconnecting during candidate upload discards the old queue and its late failure", async () => {
   const { connection, api } = setup()
-  const upload = deferred<void>()
-  api.candidate.mockReturnValueOnce(upload.promise)
+  const uploads = Array.from({ length: ICE_CANDIDATE_UPLOAD_CONCURRENCY }, () => deferred<void>())
+  for (const upload of uploads) api.candidate.mockReturnValueOnce(upload.promise)
   await connection.connect(options)
   const old = TestPeer.instances[0]!
   const oldId = api.offer.mock.calls[0]![0].sessionId
-  old.emitCandidate({ candidate: "first", sdpMid: "0" })
+  for (let i = 0; i < ICE_CANDIDATE_UPLOAD_CONCURRENCY; i++) {
+    old.emitCandidate({ candidate: `in-flight-${i}`, sdpMid: "0" })
+  }
   old.emitCandidate({ candidate: "queued", sdpMid: "0" })
   await flushPromises()
-  expect(api.candidate).toHaveBeenCalledExactlyOnceWith(oldId, { candidate: "first", sdpMid: "0" })
+  expect(api.candidate).toHaveBeenCalledTimes(ICE_CANDIDATE_UPLOAD_CONCURRENCY)
+  expect(api.candidate).not.toHaveBeenCalledWith(oldId, { candidate: "queued", sdpMid: "0" })
 
   await connection.disconnect()
   await connection.connect(options)
@@ -140,12 +147,11 @@ test("reconnecting during candidate upload discards the old queue and its late f
   const currentId = api.offer.mock.calls[1]![0].sessionId
   current.emitCandidate({ candidate: "replacement", sdpMid: "0" })
   current.changeState("connected")
-  upload.reject(new Error("network changed during upload"))
+  uploads[0]!.reject(new Error("network changed during upload"))
+  for (const upload of uploads.slice(1)) upload.resolve()
   await flushPromises()
-  expect(api.candidate.mock.calls).toEqual([
-    [oldId, { candidate: "first", sdpMid: "0" }],
-    [currentId, { candidate: "replacement", sdpMid: "0" }],
-  ])
+  expect(api.candidate).not.toHaveBeenCalledWith(oldId, { candidate: "queued", sdpMid: "0" })
+  expect(api.candidate).toHaveBeenLastCalledWith(currentId, { candidate: "replacement", sdpMid: "0" })
   expect(api.start).toHaveBeenCalledExactlyOnceWith({ sessionId: currentId, displayId: 2 })
   expect(api.close).toHaveBeenCalledExactlyOnceWith(oldId)
   expect(connection.state.value).toBe("connected")
