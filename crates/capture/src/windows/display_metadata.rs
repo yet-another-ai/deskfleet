@@ -6,6 +6,8 @@ use std::collections::{BTreeSet, HashMap};
 pub(super) struct DisplayMetadata {
     targets: HashMap<String, BTreeSet<String>>,
     refresh_rates: HashMap<String, f64>,
+    #[cfg(windows)]
+    active_targets: HashMap<String, (windows::Win32::Foundation::LUID, u32)>,
 }
 
 impl DisplayMetadata {
@@ -50,6 +52,12 @@ impl DisplayMetadata {
             // sized packets; adapter and source/target IDs came from DisplayConfig.
             if unsafe { DisplayConfigGetDeviceInfo(&raw mut source.header) } == 0 {
                 let source_name = wide_text(&source.viewGdiDeviceName);
+                // QueryDisplayConfig returns active paths in priority order. On a
+                // cloned source, take the highest-priority target as its clock.
+                metadata
+                    .active_targets
+                    .entry(source_name.to_ascii_uppercase())
+                    .or_insert((path.targetInfo.adapterId, path.targetInfo.id));
                 let rate = path.targetInfo.refreshRate;
                 if rate.Numerator > 0 && rate.Denominator > 0 {
                     let hz = f64::from(rate.Numerator) / f64::from(rate.Denominator);
@@ -72,6 +80,16 @@ impl DisplayMetadata {
             }
         }
         metadata
+    }
+
+    #[cfg(windows)]
+    pub(super) fn active_target(
+        &self,
+        device_name: &[u16],
+    ) -> Option<(windows::Win32::Foundation::LUID, u32)> {
+        self.active_targets
+            .get(&wide_text(device_name).to_ascii_uppercase())
+            .copied()
     }
 
     fn add(&mut self, source: &str, target: &str) {

@@ -5,7 +5,7 @@
 use deskfleet_windows_desktop::desktop::bind_input_desktop;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D};
 use windows::Win32::Graphics::Dxgi::{DXGI_OUTDUPL_FRAME_INFO, IDXGIResource};
@@ -22,6 +22,7 @@ mod device;
 mod display_metadata;
 mod frames;
 mod refresh;
+mod vblank;
 use device::{DuplicatedOutput, create_duplication, pre_allocate_pool, try_recreate_duplication};
 pub use device::{create_d3d11_device, displays};
 use frames::{
@@ -33,6 +34,9 @@ const DXGI_ERR_WAIT_TIMEOUT: windows::core::HRESULT = windows::core::HRESULT(0x8
 
 /// `DXGI_ERROR_ACCESS_LOST` — desktop mode change, session switch, or resolution change.
 const DXGI_ERR_ACCESS_LOST: windows::core::HRESULT = windows::core::HRESULT(0x887A0026_u32 as i32);
+
+// Return control to the shared video/audio worker even when scanout stops.
+const DISPLAY_POLL_TIMEOUT: Duration = Duration::from_millis(40);
 
 /// Resources needed to run the DXGI capture thread.
 struct CaptureResources {
@@ -50,6 +54,53 @@ struct CaptureResources {
 }
 
 impl CaptureResources {
+    fn collect_update(&mut self, deadline: Instant, start: Instant) -> Result<(), CaptureError> {
+        if let Some(frame) = self.acquire_frame(deadline, || start.elapsed().as_nanos() as u64)?
+            && let Some(output) = self.output_dup.as_mut()
+        {
+            output.pending = Some(frame);
+        }
+        Ok(())
+    }
+
+    /// Without a signaled refresh, submit changed pixels or an explicitly requested keyframe.
+    fn poll_changed_image(
+        &mut self,
+        start: Instant,
+        deadline: Instant,
+        request_cached_frame: bool,
+    ) -> Result<Option<DisplayTick>, CaptureError> {
+        let output = self.output_dup.as_ref().expect("prepared output");
+        let due = output.next_fallback_sample;
+        if Instant::now() < due {
+            std::thread::sleep(due.min(deadline).saturating_duration_since(Instant::now()));
+            if Instant::now() < due {
+                return Ok(None);
+            }
+        }
+        // Do not hold a pending desktop update while waiting for another one.
+        let until = if output.pending.is_some() {
+            Instant::now()
+        } else {
+            deadline
+        };
+        self.collect_update(until, start)?;
+        let Some(output) = self.output_dup.as_mut() else {
+            return Ok(None);
+        };
+        let frame = output.pending.take();
+        if frame.is_none() && !request_cached_frame {
+            return Ok(None);
+        }
+        let now = Instant::now();
+        output.next_fallback_sample = now + Duration::from_secs_f64(1.0 / self.target_fps);
+        output.sampled_without_fence = true;
+        Ok(Some(DisplayTick {
+            timestamp_ns: (now - start).as_nanos() as u64,
+            frame,
+        }))
+    }
+
     fn invalidate(&mut self) {
         if self.output_dup.take().is_some() {
             self.generation.fetch_add(1, Ordering::AcqRel);
@@ -280,57 +331,59 @@ impl WindowsStream {
         })
     }
 
-    pub fn poll_display_tick(&self) -> Result<Option<DisplayTick>, CaptureError> {
+    pub fn poll_display_tick(
+        &self,
+        request_cached_frame: bool,
+    ) -> Result<Option<DisplayTick>, CaptureError> {
         self.poll_capture(|res| {
-            let deadline = res
-                .output_dup
-                .as_ref()
-                .expect("prepared output")
-                .cadence
-                .collection_deadline();
-            let mut latest = None;
+            let poll_deadline = Instant::now() + DISPLAY_POLL_TIMEOUT;
+            let output = res.output_dup.as_mut().expect("prepared output");
+            if output.clock(&res.device).is_none() {
+                return res.poll_changed_image(self.start_time, poll_deadline, request_cached_frame);
+            }
+            let deadline = output.cadence.collection_deadline();
             if let Some(deadline) = deadline {
                 // Desktop Duplication can publish several updates between two
                 // physical refreshes, including updates to unrelated windows.
                 // Consume them as they arrive so an early update cannot hide
                 // the picture that will actually be scanned out at the edge.
+                let deadline = deadline.min(poll_deadline);
                 while Instant::now() < deadline && res.output_dup.is_some() {
-                    if let Some(frame) =
-                        res.acquire_frame(deadline, || self.start_time.elapsed().as_nanos() as u64)?
-                    {
-                        latest = Some(frame);
-                    }
+                    res.collect_update(deadline, self.start_time)?;
                 }
             }
             let Some(duplicated) = res.output_dup.as_mut() else {
                 return Ok(None);
             };
-            // SAFETY: This retained output owns the duplication session and is
-            // accessed only on its capture thread while resources are locked.
-            if let Err(error) = unsafe { duplicated.output.WaitForVBlank() } {
-                tracing::debug!(%error, "waiting for the capture output to resume");
-                res.invalidate();
-                std::thread::sleep(std::time::Duration::from_millis(50));
-                return Ok(None);
+            let clock = duplicated.clock(&res.device);
+            match clock.as_mut().expect("opened refresh fence").wait(poll_deadline.saturating_duration_since(Instant::now())) {
+                Ok(true) => {}
+                Ok(false) => return res.poll_changed_image(self.start_time, Instant::now(), request_cached_frame),
+                Err(error) => {
+                    tracing::debug!(%error, "display refresh fence failed; sampling desktop updates");
+                    *clock = None;
+                    return res.poll_changed_image(self.start_time, poll_deadline, request_cached_frame);
+                }
             }
             let tick = Instant::now();
-            let selected = duplicated.cadence.select(tick);
+            // If scanout just resumed, a changed image may already have filled this slot.
+            let selected = duplicated.cadence.select(tick)
+                && (!duplicated.sampled_without_fence || tick >= duplicated.next_fallback_sample);
             if !selected && deadline.is_none() {
                 return Ok(None);
             }
             let timestamp_ns = (tick - self.start_time).as_nanos() as u64;
             // An update may have arrived in the guard interval. Sample it
             // without blocking, and place the newest pixels on this edge.
-            let newest = res.acquire_frame(tick, || timestamp_ns)?.or(latest);
+            res.collect_update(tick, self.start_time)?;
             // An acquisition can invalidate the old desktop, including its
             // pending surface from the intervening, unselected refresh.
             let Some(duplicated) = res.output_dup.as_mut() else {
                 return Ok(None);
             };
-            if let Some(frame) = newest {
-                duplicated.pending = Some(frame);
-            }
             Ok(selected.then(|| {
+                duplicated.next_fallback_sample = tick + Duration::from_secs_f64(1.0 / res.target_fps);
+                duplicated.sampled_without_fence = false;
                 let mut frame = duplicated.pending.take();
                 if let Some(frame) = &mut frame {
                     frame.timestamp_ns = timestamp_ns;
@@ -594,6 +647,57 @@ fn capture_loop(mut res: CaptureResources, stop_flag: Arc<AtomicBool>) {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    #[ignore = "requires an interactive Windows desktop and D3D11 fence support"]
+    fn stalled_scanout_returns_control_and_preserves_the_desktop() {
+        use windows::Win32::Graphics::Direct3D11::{D3D11_FENCE_FLAG_NONE, ID3D11Device5};
+        use windows::core::Interface;
+
+        let display = displays().unwrap().remove(0);
+        let stream = WindowsStream::new(
+            &display,
+            &CaptureConfig {
+                fps: 10.0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        {
+            let mut guard = stream.resources.lock().unwrap();
+            let res = guard.as_mut().unwrap();
+            let device: ID3D11Device5 = res.device.cast().unwrap();
+            let mut fence = None;
+            // SAFETY: Keep this private fence at zero to simulate stopped scanout.
+            unsafe { device.CreateFence(0, D3D11_FENCE_FLAG_NONE, &mut fence) }.unwrap();
+            *res.output_dup.as_mut().unwrap().clock(&res.device) =
+                Some(vblank::OutputVBlank::from_fence(fence.unwrap()).unwrap());
+        }
+        let generation = stream.desktop_generation();
+        let mut timestamps = Vec::new();
+        for _ in 0..8 {
+            let start = Instant::now();
+            if let Some(tick) = stream.poll_display_tick(true).unwrap() {
+                timestamps.push(tick.timestamp_ns);
+            }
+            assert!(start.elapsed() < Duration::from_secs(1));
+        }
+        assert!(
+            timestamps.len() >= 2,
+            "a stalled clock can still serve a requested keyframe"
+        );
+        assert!(
+            timestamps
+                .windows(2)
+                .all(|pair| pair[1] - pair[0] >= 100_000_000)
+        );
+        assert_eq!(stream.desktop_generation(), generation);
+        stream.stop().unwrap();
+        assert!(matches!(
+            stream.poll_display_tick(false),
+            Err(CaptureError::StreamEnded)
+        ));
+    }
 
     #[test]
     #[ignore = "requires an interactive Windows desktop and DXGI output duplication"]

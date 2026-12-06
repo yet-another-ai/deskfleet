@@ -61,11 +61,6 @@ impl CapturePipeline {
         let capture = deskfleet_capture::create_capture_stream(
             &display,
             &CaptureConfig {
-                // DXGI reads the exact refresh ratio of the selected output,
-                // including when duplication is recreated after a mode change.
-                #[cfg(windows)]
-                fps: config.fps,
-                #[cfg(not(windows))]
                 fps,
                 capture_audio: audio,
                 // PyroWave consumes YUV. Capturing it directly lets the encoder
@@ -197,10 +192,12 @@ impl CapturePipeline {
         let capture = self.capture.as_ref().ok_or(MediaError::Startup)?;
         #[cfg(windows)]
         {
-            Ok(capture.poll_display_tick()?.map(|tick| VideoTick {
-                frame: tick.frame,
-                display_timestamp_ns: Some(tick.timestamp_ns),
-            }))
+            Ok(capture
+                .poll_display_tick(self.retained.keyframe_requested)?
+                .map(|tick| VideoTick {
+                    frame: tick.frame,
+                    display_timestamp_ns: Some(tick.timestamp_ns),
+                }))
         }
         #[cfg(not(windows))]
         {

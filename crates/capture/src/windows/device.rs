@@ -3,6 +3,7 @@
 #![allow(unsafe_code)]
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
@@ -28,6 +29,7 @@ use crate::types::Display;
 
 use super::display_metadata::DisplayMetadata;
 use super::refresh::RefreshCadence;
+use super::vblank::OutputVBlank;
 
 /// Enumerate displays using the Win32 GDI API.
 pub fn displays() -> Result<Vec<Display>, CaptureError> {
@@ -237,10 +239,29 @@ fn find_adapter_output(
 
 /// Keep the vertical blank source and duplicated bitmap on the same output.
 pub(super) struct DuplicatedOutput {
-    pub output: IDXGIOutput1,
+    output: IDXGIOutput1,
+    clock: std::cell::OnceCell<Option<OutputVBlank>>,
     pub duplication: IDXGIOutputDuplication,
     pub cadence: RefreshCadence,
     pub pending: Option<crate::Frame>,
+    pub next_fallback_sample: Instant,
+    pub sampled_without_fence: bool,
+}
+
+impl DuplicatedOutput {
+    // Only synchronous video streaming needs a refresh fence. Open it on
+    // the polling thread after it has bound the input desktop.
+    pub fn clock(&mut self, device: &ID3D11Device) -> &mut Option<OutputVBlank> {
+        self.clock.get_or_init(|| {
+            // SAFETY: The output is retained alongside this duplication session.
+            let desc = unsafe { self.output.GetDesc() }.ok()?;
+            let (adapter, target) = DisplayMetadata::query().active_target(&desc.DeviceName)?;
+            OutputVBlank::new(device, adapter, target).inspect_err(|error| {
+                tracing::debug!(%error, "display refresh fence unavailable; sampling desktop updates");
+            }).ok()
+        });
+        self.clock.get_mut().expect("initialized above")
+    }
 }
 
 /// Create a DXGI output duplication for the given monitor.
@@ -271,9 +292,12 @@ pub(super) fn create_duplication(
     };
     Ok(DuplicatedOutput {
         output,
+        clock: Default::default(),
         duplication,
         cadence: RefreshCadence::new(target_fps, refresh_hz),
         pending: None,
+        next_fallback_sample: Instant::now(),
+        sampled_without_fence: false,
     })
 }
 
