@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
+import { EventEmitter, once } from "node:events"
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -172,7 +173,7 @@ async function openHarness(directory: string, backend: BackendAgent, onRoute?: (
   })
   await schedules.init()
 
-  const replies = new Map<number, { result?: unknown; error?: { message: string } }>()
+  const replies = new EventEmitter()
   let buffer = ""
   let seq = 0
   const channel = new AgentChannel({
@@ -186,17 +187,17 @@ async function openHarness(directory: string, backend: BackendAgent, onRoute?: (
     while ((index = buffer.indexOf("\n")) >= 0) {
       const reply = JSON.parse(buffer.slice(0, index))
       buffer = buffer.slice(index + 1)
-      if (typeof reply.id === "number") replies.set(reply.id, reply)
+      if (typeof reply.id === "number") replies.emit(String(reply.id), reply)
     }
-  }, error => { throw error })
+  }, error => { replies.emit("error", error) })
 
   async function call<T>(method: string, params: object = {}): Promise<T> {
     const id = ++seq
+    const response = once(replies, String(id))
     channel.receive(Buffer.from(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n"))
-    const reply = await eventually(async () => replies.get(id), Boolean)
-    replies.delete(id)
-    if (reply!.error) throw new Error(reply!.error.message)
-    return reply!.result as T
+    const [reply] = await response
+    if (reply.error) throw new Error(reply.error.message)
+    return reply.result as T
   }
   await call("initialize", { protocolVersion: 1 })
 
@@ -214,7 +215,7 @@ async function openHarness(directory: string, backend: BackendAgent, onRoute?: (
   }
 }
 
-test("new session defaults persist across reload, apply separately to coordinator and executor, honor single overrides, keep existing sessions unchanged, and fail closed", async t => {
+test("new session defaults persist across reload, apply separately to coordinator and executor, honor single overrides, keep existing sessions unchanged, and fail closed", { timeout: 120_000 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), "df-session-defaults-int-"))
   const project = join(dir, "repo")
   await mkdir(project, { recursive: true })

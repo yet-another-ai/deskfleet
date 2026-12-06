@@ -12846,8 +12846,6 @@ dependencies = [
 [[package]]
 name = "webrtc"
 version = "0.21.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bfaa0dbffad326ea458bf767f4e9c33381c669b2e8ebeda5b03fd1e9e7eb22b1"
 dependencies = [
  "async-broadcast",
  "async-channel",

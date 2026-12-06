@@ -56,9 +56,9 @@ export function isNixServerPath(path: string): boolean {
     path === ".github/workflows/nix-server.yml" ||
     path === "scripts/smoke-server-image.ts" ||
     path === "scripts/fixtures/image-smoke.ts" ||
-    // `nix/server.nix` filesets the workspace Cargo metadata, server/backend crates, and vendored pty patch.
+    // `nix/server.nix` includes Cargo metadata for the workspace and the WebRTC patch.
     /^(?:Cargo\.toml|Cargo\.lock)$/u.test(path) ||
-    /^(?:apps|crates)\/[^/]+\/(?:Cargo\.toml|build\.rs|src\/(?:lib|main)\.rs)$/u.test(path) ||
+    /^(?:(?:apps|crates)\/[^/]+|vendor\/webrtc)\/(?:Cargo\.toml|build\.rs|src\/(?:lib|main)\.rs)$/u.test(path) ||
     path.startsWith("apps/server/src/") ||
     path === "packages/mcp/src/remote-tools.json" ||
     /^(?:crates\/(?:control-store|model|protocol)\/src|vendor\/portable-pty)\//u.test(path) ||
@@ -88,6 +88,7 @@ export function isAndroidPath(path: string): boolean {
     path.startsWith("packages/capacitor-bridge/") ||
     path.startsWith("crates/desktop-viewer/") ||
     path.startsWith("crates/viewer-controls/") ||
+    path.startsWith("vendor/webrtc/") ||
     /^scripts\/(?:build-android-viewer|prepare-android-nsh)\.ts$/u.test(path) ||
     path.startsWith(".github/actions/setup-gradle-mirror/") ||
     path.startsWith(".github/actions/setup-build/") ||
@@ -102,6 +103,7 @@ export function isIosPath(path: string): boolean {
     path.startsWith("packages/capacitor-bridge/") ||
     path.startsWith("crates/desktop-viewer/") ||
     path.startsWith("crates/viewer-controls/") ||
+    path.startsWith("vendor/webrtc/") ||
     /^scripts\/(?:build-ios-viewer|package-ios-release|app-store-connect|prepare-ios-signing|publish-ios-release)\.ts$/u.test(path) ||
     path.startsWith(".github/actions/setup-build/") ||
     path.startsWith(".github/actions/setup-mise/") ||

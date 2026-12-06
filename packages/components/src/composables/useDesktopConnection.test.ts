@@ -80,6 +80,78 @@ test("queues early trickle candidates in both directions and translates m-line s
   expect(peer.setRemoteDescription.mock.invocationCallOrder[0]).toBeLessThan(peer.addIceCandidate.mock.invocationCallOrder[0]!)
 })
 
+test("a stalled candidate upload leaves the viewer free to apply a late relay candidate", async () => {
+  const { connection, api, emit } = setup()
+  const answer = deferred<{ sdp: string }>()
+  const description = deferred<void>()
+  const upload = deferred<void>()
+  api.offer.mockReturnValueOnce(answer.promise)
+  api.candidate.mockReturnValueOnce(upload.promise)
+  const connecting = connection.connect(options)
+  await flushPromises()
+  const peer = TestPeer.instances[0]!
+  const sessionId = api.offer.mock.calls[0]![0].sessionId
+  peer.setRemoteDescription.mockReturnValueOnce(description.promise)
+  const localHost = { candidate: "candidate:1 1 udp 2130706431 10.0.0.2 5000 typ host", sdpMid: "0" }
+  const localRelay = { candidate: "candidate:2 1 udp 16777215 192.0.2.1 6000 typ relay raddr 10.0.0.2 rport 5000", sdpMid: "0" }
+  const remoteHost = { candidate: "candidate:3 1 udp 2130706431 10.1.0.2 5001 typ host", sdpMid: "0" }
+  const remoteRelay = { candidate: "candidate:4 1 udp 16777215 192.0.2.2 6001 typ relay raddr 10.1.0.2 rport 5001", sdpMid: "0" }
+
+  peer.emitCandidate(localHost)
+  emit({ sessionId, kind: "iceCandidate", candidate: remoteHost })
+  answer.resolve({ sdp: "answer" })
+  await flushPromises()
+  expect(api.candidate).toHaveBeenCalledExactlyOnceWith(sessionId, localHost)
+  peer.emitCandidate(localRelay)
+  emit({ sessionId, kind: "iceCandidate", candidate: remoteRelay })
+  expect(peer.addIceCandidate).not.toHaveBeenCalled()
+
+  description.resolve()
+  await connecting
+  await flushPromises()
+  expect(peer.addIceCandidate.mock.calls).toEqual([[remoteHost], [remoteRelay]])
+  expect(api.candidate).toHaveBeenCalledTimes(1)
+  expect(api.start).not.toHaveBeenCalled()
+
+  upload.resolve()
+  await flushPromises()
+  expect(api.candidate.mock.calls).toEqual([[sessionId, localHost], [sessionId, localRelay]])
+  peer.changeState("connected")
+  await flushPromises()
+  expect(api.start).toHaveBeenCalledExactlyOnceWith({ sessionId, displayId: 2 })
+  expect(connection.state.value).toBe("connected")
+})
+
+test("reconnecting during candidate upload discards the old queue and its late failure", async () => {
+  const { connection, api } = setup()
+  const upload = deferred<void>()
+  api.candidate.mockReturnValueOnce(upload.promise)
+  await connection.connect(options)
+  const old = TestPeer.instances[0]!
+  const oldId = api.offer.mock.calls[0]![0].sessionId
+  old.emitCandidate({ candidate: "first", sdpMid: "0" })
+  old.emitCandidate({ candidate: "queued", sdpMid: "0" })
+  await flushPromises()
+  expect(api.candidate).toHaveBeenCalledExactlyOnceWith(oldId, { candidate: "first", sdpMid: "0" })
+
+  await connection.disconnect()
+  await connection.connect(options)
+  const current = TestPeer.instances[1]!
+  const currentId = api.offer.mock.calls[1]![0].sessionId
+  current.emitCandidate({ candidate: "replacement", sdpMid: "0" })
+  current.changeState("connected")
+  upload.reject(new Error("network changed during upload"))
+  await flushPromises()
+  expect(api.candidate.mock.calls).toEqual([
+    [oldId, { candidate: "first", sdpMid: "0" }],
+    [currentId, { candidate: "replacement", sdpMid: "0" }],
+  ])
+  expect(api.start).toHaveBeenCalledExactlyOnceWith({ sessionId: currentId, displayId: 2 })
+  expect(api.close).toHaveBeenCalledExactlyOnceWith(oldId)
+  expect(connection.state.value).toBe("connected")
+  expect(connection.failure.value).toBeNull()
+})
+
 test("preview capture limits survive encoder fallback without creating audio or input channels", async () => {
   const { connection, api, emit } = setup()
   const limits = { fps: 1, bitrateBps: 150_000, maxWidth: 320, maxHeight: 180 }

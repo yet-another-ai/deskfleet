@@ -190,6 +190,40 @@ test("desktop streaming grant alone cannot enable or send control", async contex
   assert.deepEqual(f.input, [])
 })
 
+test("desktop capture and control survive a transient disconnect while a relay candidate trickles in", { timeout: 5_000 }, async context => {
+  const f = fixture()
+  context.after(() => f.peers.closeAll())
+  const desktopSdp = sdp + "m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:video\r\na=ice-ufrag:test\r\n"
+  f.native.answerOffer = async () => desktopSdp
+  await f.peers.offer({
+    peerId: "peer", sdp: desktopSdp, iceServers: [],
+    authorization: { ...grant(), purpose: "desktop", actions: ["desktop:stream", "desktop:control"] },
+  })
+  await f.peers.start("peer", { displayId: 7, control: true })
+  f.push({ kind: "stateChanged", state: "connected" })
+  f.push({ kind: "dataChannelOpen", label: "deskfleet-input" })
+  const key = (code: string) => JSON.stringify({ type: "key", code, pressed: true, repeat: false })
+  const press = (code: string) => f.push({ kind: "data", label: "deskfleet-input", isString: true, data: Buffer.from(key(code)) })
+  press("KeyA")
+  f.push({ kind: "stateChanged", state: "disconnected" })
+  const relay = { candidate: "candidate:2 1 udp 1677734911 192.0.2.20 50000 typ relay raddr 0.0.0.0 rport 0", sdpMlineIndex: 1 }
+  f.push({ kind: "iceCandidate", candidate: relay })
+  f.push({ kind: "stateChanged", state: "connected" })
+  press("KeyB")
+  f.push({ kind: "stateChanged", state: "failed" })
+  await f.closeStarted
+  assert.deepEqual(f.signals, [
+    { kind: "stateChanged", state: "connected" },
+    { kind: "stateChanged", state: "disconnected" },
+    { kind: "iceCandidate", candidate: { ...relay, sdpMid: "video" } },
+    { kind: "stateChanged", state: "connected" },
+    { kind: "stateChanged", state: "failed" },
+  ])
+  assert.deepEqual(f.input, [key("KeyA"), '{"type":"releaseAll"}', key("KeyB")])
+  assert.deepEqual(f.starts, [{ displayId: 7, control: true }])
+  assert.equal(f.closeCalls(), 1)
+})
+
 for (const audio of [false, true]) {
   test(`desktop startup sets initial audio delivery to ${audio} before capture`, async context => {
     const f = fixture(); context.after(() => f.peers.closeAll())
