@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { defineComponent, h, onBeforeUnmount, onMounted, useTemplateRef, watch } from "vue"
+import { defineComponent, h, onBeforeUnmount, onMounted, shallowRef, useTemplateRef, watch } from "vue"
 import type { Machine } from "@deskfleet/client/central"
 import type { SuperAgentByoaTarget, SuperAgentSession } from "@deskfleet/client/super-agent"
 import { useMachineRuntimes } from "../../composables/useMachineRuntimes.ts"
@@ -23,16 +23,20 @@ const emit = defineEmits<{
 
 const runtimes = useMachineRuntimes()
 const root = useTemplateRef<HTMLElement>("root")
+const inlinePane = useTemplateRef<InstanceType<typeof SuperAgentByoaPane>>("inlinePane")
+const mountedPane = shallowRef<InstanceType<typeof SuperAgentByoaPane> | null>(null)
 let unmount: (() => void) | undefined
 
 function mountRuntime(): void {
   unmount?.()
   unmount = undefined
+  mountedPane.value = null
   if (!runtimes || !root.value) return
   const runtime = runtimes.open(props.machine)
   const Wrapper = defineComponent({
     name: "SuperAgentByoaMount",
     render: () => h(SuperAgentByoaPane, {
+      ref: instance => { mountedPane.value = instance as InstanceType<typeof SuperAgentByoaPane> | null },
       teamId: props.teamId,
       machine: props.machine,
       sessionId: props.sessionId,
@@ -53,13 +57,21 @@ watch(() => [props.teamId, props.machine.id], mountRuntime)
 onBeforeUnmount(() => {
   unmount?.()
   unmount = undefined
+  mountedPane.value = null
 })
+
+function openSearch(initialQuery?: string): void {
+  (runtimes ? mountedPane.value : inlinePane.value)?.openSearch(initialQuery)
+}
+
+defineExpose({ openSearch })
 </script>
 
 <template>
   <div v-if="runtimes" ref="root" class="flex min-h-0 flex-1 flex-col overflow-clip" data-super-agent-byoa-host />
   <SuperAgentByoaPane
     v-else
+    ref="inlinePane"
     :team-id="teamId"
     :machine="machine"
     :session-id="sessionId"
