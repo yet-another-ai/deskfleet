@@ -5,6 +5,7 @@ import { createMemoryHistory, createRouter } from "vue-router"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { i18n } from "../../i18n/index.ts"
 import { SESSION_SEARCH_HIGHLIGHT_ACTIVE, SESSION_SEARCH_HIGHLIGHT_ALL } from "../../services/session-search.ts"
+import { useConversationReadingStore } from "../../stores/conversation-reading.ts"
 import { agentInput } from "../../test/agent.ts"
 import type { ConversationEntry } from "../../services/agent-conversation.ts"
 import AgentConversation from "./AgentConversation.vue"
@@ -110,4 +111,70 @@ test("pins offscreen virtualized rows with fallback marker, ignores terminal Ctr
 
   await view.setProps({ readingId: "session-2", sessionId: "session-2" }); await flushPromises()
   expect(view.find("[data-session-search-bar]").exists()).toBe(false)
+})
+
+test("renders overview ruler markers for active/inactive matches and hides on empty, invalid regex, no matches, or close", async () => {
+  vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => {})
+  const view = await mountPane([
+    { id: "input-1", kind: "input", input: agentInput({ id: "1", content: [{ type: "text", text: "First needle" }] }) },
+    { id: "answer-1", kind: "message", role: "assistant", turnId: "t1", content: [{ type: "text", text: "Second needle" }] },
+    { id: "turn-1", kind: "turn", turn: { id: "t1", state: "completed" } },
+  ])
+  expect(view.find("[data-session-search-markers]").exists()).toBe(false)
+
+  ctrlF(); await flushPromises()
+  const searchBar = view.get("[data-session-search-bar]")
+  const input = searchBar.get("input")
+  await input.setValue("needle")
+  await input.trigger("keydown", { key: "Enter" }); await flushPromises()
+
+  let ticks = view.findAll("[data-session-search-marker]")
+  expect(ticks).toHaveLength(2)
+  expect(ticks[0]!.attributes("data-active")).toBe("true")
+  expect(ticks[1]!.attributes("data-active")).toBeUndefined()
+  expect(ticks[0]!.attributes("style")).toContain("top: 8.62%")
+  expect(ticks[1]!.attributes("style")).toContain("top: 58.62%")
+
+  // Cached rowHeights reactively refine tick positions.
+  const heights = useConversationReadingStore(pinia!).session("session-1").rowHeights
+  heights.set("input-1", 200)
+  heights.set("response-answer-1", 600)
+  await flushPromises()
+  ticks = view.findAll("[data-session-search-marker]")
+  expect(ticks[0]!.attributes("style")).toContain("top: 12.5%")
+  expect(ticks[1]!.attributes("style")).toContain("top: 62.5%")
+
+  // Advancing active match moves the active tick.
+  await input.trigger("keydown", { key: "Enter" }); await flushPromises()
+  ticks = view.findAll("[data-session-search-marker]")
+  expect(ticks[0]!.attributes("data-active")).toBeUndefined()
+  expect(ticks[1]!.attributes("data-active")).toBe("true")
+
+  // No matches hides ruler.
+  await input.setValue("nonexistent-token")
+  await input.trigger("keydown", { key: "Enter" }); await flushPromises()
+  expect(view.find("[data-session-search-markers]").exists()).toBe(false)
+
+  // Invalid regex hides ruler.
+  const regexToggle = searchBar.get('button[aria-label="Use regular expression"]')
+  await regexToggle.trigger("click")
+  await input.setValue("[")
+  await input.trigger("keydown", { key: "Enter" }); await flushPromises()
+  expect(view.find("[data-session-search-markers]").exists()).toBe(false)
+
+  // Clearing query hides ruler; restoring query shows it again; Escape hides it.
+  await regexToggle.trigger("click")
+  await input.setValue("needle")
+  await input.trigger("keydown", { key: "Enter" }); await flushPromises()
+  expect(view.find("[data-session-search-markers]").exists()).toBe(true)
+
+  await input.setValue(""); await flushPromises()
+  expect(view.find("[data-session-search-markers]").exists()).toBe(false)
+
+  await input.setValue("needle")
+  await input.trigger("keydown", { key: "Enter" }); await flushPromises()
+  expect(view.find("[data-session-search-markers]").exists()).toBe(true)
+
+  await input.trigger("keydown", { key: "Escape" }); await flushPromises()
+  expect(view.find("[data-session-search-markers]").exists()).toBe(false)
 })

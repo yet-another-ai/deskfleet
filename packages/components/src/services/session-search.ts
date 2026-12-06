@@ -5,11 +5,16 @@ import { isRemoteMcpTool } from "./remote-mcp-tool.ts"
 export interface SessionSearchOptions { caseSensitive: boolean; wholeWord: boolean; regex: boolean }
 export interface SessionSearchMatch { index: number; rowId: string; entryId: string; occurrenceInEntry: number; disclosureKey?: string; text: string }
 export interface SessionSearchResult { matches: SessionSearchMatch[]; invalidRegex: boolean; capped: boolean }
+export interface SessionSearchMarker { position: number; active: boolean; matchIndex: number }
 export type CompiledSessionSearch = { regex: RegExp; invalid: false } | { regex: null; invalid: true } | null
 
 export const MAX_SESSION_SEARCH_MATCHES = 10_000
+export const SESSION_SEARCH_MARKER_BUCKETS = 100
 export const SESSION_SEARCH_HIGHLIGHT_ALL = "session-search-results"
 export const SESSION_SEARCH_HIGHLIGHT_ACTIVE = "session-search-active"
+
+const INPUT_ROW_HEIGHT_ESTIMATE = 80
+const RESPONSE_ROW_HEIGHT_ESTIMATE = 384
 
 const REGEX_META = /[.*+?^${}()|[\]\\]/g
 const WORD_CHAR = /[\p{L}\p{N}_]/u
@@ -115,6 +120,39 @@ export function searchTranscript(
     })
   }
   return { matches, invalidRegex: false, capped }
+}
+
+/** Estimates normalized vertical ruler positions (0–100) from row order and cached heights, bucketed to cap DOM nodes. */
+export function computeSessionSearchMarkers(
+  entries: readonly TranscriptEntry[],
+  matches: readonly SessionSearchMatch[],
+  activeIndex: number,
+  rowHeights?: ReadonlyMap<string, number>,
+  maxBuckets = SESSION_SEARCH_MARKER_BUCKETS,
+): SessionSearchMarker[] {
+  if (!entries.length || !matches.length || maxBuckets <= 0) return []
+  const rowCenters = new Map<string, number>()
+  let totalHeight = 0
+  for (const entry of entries) {
+    const measured = rowHeights?.get(entry.id)
+    const height = measured && measured > 0 ? measured : (entry.kind === "input" ? INPUT_ROW_HEIGHT_ESTIMATE : RESPONSE_ROW_HEIGHT_ESTIMATE)
+    rowCenters.set(entry.id, totalHeight + height / 2)
+    totalHeight += height
+  }
+  if (totalHeight <= 0) return []
+
+  const buckets = new Map<number, SessionSearchMarker>()
+  for (const match of matches) {
+    const center = rowCenters.get(match.rowId)
+    if (center === undefined) continue
+    const ratio = Math.min(1, Math.max(0, center / totalHeight))
+    const bucket = Math.min(maxBuckets - 1, Math.floor(ratio * maxBuckets))
+    const active = match.index === activeIndex
+    if (active || !buckets.has(bucket)) {
+      buckets.set(bucket, { position: Math.round(ratio * 10000) / 100, active, matchIndex: match.index })
+    }
+  }
+  return [...buckets.values()]
 }
 
 export function clearSessionSearchHighlights(container?: HTMLElement | null): void {
