@@ -9,11 +9,18 @@ napi-rs boundary. The TypeScript daemon owns peer sessions.
 
 ## Transport
 
-`deskfleet_native::rtc::Peer` uses `webrtc-rs` 0.21.1 and its `rtc` Sans-I/O core.
+`deskfleet_native::rtc::Peer` uses `webrtc-rs` 0.21.2 and its `rtc` Sans-I/O core.
 Each peer owns its connection, optional video/Opus tracks, DataChannel event
 readers, and RTCP reader tasks. The API accepts
 ICE servers and credentials from the signaling caller, including TURN and a
 relay-only policy. No public STUN server or credentials are hardcoded.
+
+For a `turn:` URL with `transport=tcp`, a native viewer or daemon opens a TCP
+connection to the TURN server and requests a UDP relay allocation. A mobile
+viewer can use this path when the carrier blocks outbound UDP. Advertise a TCP
+TURN URL in the grant and allow connections to its listening port. The TURN
+server still needs its UDP relay port range. Native `turns:` (TLS) support is
+pending upstream. Browser viewers use the browser's own ICE implementation.
 
 Offer/answer operations begin trickle ICE. Consume `nextEvent()` and forward
 `iceCandidate` events through the signaling service. Apply remote candidates
@@ -1417,6 +1424,31 @@ X11 uses x11rb. Machines without the desktop runtime still load the addon and ru
 local WebRTC peers, binary/text DataChannel delivery, SDP profile and H.265
 packetization checks, and Opus encode/decode roundtrips. Capture tests requiring
 a screen or recording permission are ignored in ordinary runs.
+
+Run the slow desktop connection test locally with
+
+```sh
+mise exec -- cargo test --locked -p deskfleet-native --lib weak_network
+```
+
+Two loopback peers exchange only the UDP proxy's candidates. In each direction
+the proxy drops the first ICE check and holds each subsequent datagram for
+50 ms before forwarding it. The test verifies receipt of a desktop input message
+on the host and an H.264 RTP payload on the viewer, without capture permissions.
+
+To check a particular TURN path, set `DESKFLEET_TEST_TURN_URL`,
+`DESKFLEET_TEST_TURN_USERNAME` and `DESKFLEET_TEST_TURN_PASSWORD` to a TURN
+URL and valid credentials for that server. Run the relay test with
+
+```sh
+mise exec -- cargo test --locked -p deskfleet-native --lib desktop_video_and_input_over_turn_only -- --ignored
+```
+
+Both peers require relay candidates. The test checks the selected ICE pair on
+each peer before sending input and video through the relay. The backend CI job
+runs it with UDP and TCP listeners on separate host ports so a TCP trial cannot
+pass over UDP on the same port.
+
 Run the macOS capture and hardware-encoder tests on a graphical host with:
 
 ```sh

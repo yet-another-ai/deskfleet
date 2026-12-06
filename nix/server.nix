@@ -9,8 +9,8 @@ let
   workspace = builtins.fromTOML (builtins.readFile (source + "/Cargo.toml"));
 
   # Cargo resolves the workspace even when building one package. Retain its
-  # manifests and target entry points without making every desktop/media source
-  # file an input to the server build.
+  # manifests and target entry points, including the WebRTC path patch, without
+  # making every desktop/media source file an input to the server build.
   workspaceMetadata = lib.fileset.unions (
     map (
       member:
@@ -23,7 +23,7 @@ let
         (lib.fileset.maybeMissing (directory + "/src/main.rs"))
         (lib.fileset.maybeMissing (directory + "/build.rs"))
       ]
-    ) workspace.workspace.members
+    ) (workspace.workspace.members ++ [ "vendor/webrtc" ])
   );
 
   src = lib.fileset.toSource {
@@ -37,7 +37,6 @@ let
       (source + "/crates/control-store/src")
       (source + "/crates/model/src")
       (source + "/crates/protocol/src")
-      # Keep the workspace's existing crates.io patch under the same lockfile.
       (source + "/vendor/portable-pty")
     ];
   };

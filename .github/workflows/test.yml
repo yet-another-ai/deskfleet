@@ -338,7 +338,7 @@ jobs:
       - name: Start the test TURN relay
         run: >-
           docker run --detach --name deskfleet-turn-test
-          -p 127.0.0.1:3478:3478/udp -p 127.0.0.1:3478:3478/tcp
+          -p 127.0.0.1:3478:3478/udp -p 127.0.0.1:3479:3478/tcp
           -p 127.0.0.1:49160-49180:49160-49180/udp
           coturn/coturn:4.18.0@sha256:bbefd3e1fdfdc0d58770fe01b581fd8b00d9f3a5580d00acb77cf719a6bc78e3
           --no-cli --no-tls --fingerprint --use-auth-secret
@@ -359,6 +359,17 @@ jobs:
           DESKFLEET_TURN_SECRET: deskfleet-test-relay-secret
           DESKFLEET_SMOKE_FORCE_RELAY: "1"
         run: xvfb-run -a mise run backend:smoke-clients
+
+      - name: Verify native desktop video and input through TURN over UDP and TCP
+        run: |
+          DESKFLEET_TEST_TURN_USERNAME="$(( $(date +%s) + 3600 )):desktop-smoke"
+          DESKFLEET_TEST_TURN_PASSWORD=$(printf %s "$DESKFLEET_TEST_TURN_USERNAME" | openssl dgst -sha1 -hmac deskfleet-test-relay-secret -binary | openssl base64 -A)
+          export DESKFLEET_TEST_TURN_USERNAME DESKFLEET_TEST_TURN_PASSWORD
+          for url in 'turn:127.0.0.1:3478?transport=udp' 'turn:127.0.0.1:3479?transport=tcp'; do
+            export DESKFLEET_TEST_TURN_URL="$url"
+            echo "Testing native desktop with $DESKFLEET_TEST_TURN_URL"
+            mise exec -- cargo test --locked -p deskfleet-native --lib rtc::tests::turn_relay::desktop_video_and_input_over_turn_only -- --ignored --exact
+          done
 
       - name: Stop the test relay
         if: ${{ always() }}

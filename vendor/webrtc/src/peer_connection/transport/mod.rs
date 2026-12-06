@@ -132,6 +132,7 @@ pub(crate) enum SocketRecvResult {
 }
 
 pub(crate) enum TcpReadResult {
+    Retired,
     Packet {
         four_tuple: FourTuple,
         n: usize,

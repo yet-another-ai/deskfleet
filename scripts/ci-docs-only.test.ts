@@ -162,6 +162,7 @@ test("packaging, Nix server, Super Agent, and mobile detectors route to their ow
     "crates/capture/Cargo.toml",
     "packages/mcp/src/remote-tools.json",
     "vendor/portable-pty/src/lib.rs",
+    "vendor/webrtc/Cargo.toml",
     "packages/capacitor-bridge/package.json",
     "packages/protocol/package.json",
     "apps/web/vite.config.ts",
@@ -175,6 +176,7 @@ test("packaging, Nix server, Super Agent, and mobile detectors route to their ow
     "apps/super-agent/agent/agent.ts",
     "apps/daemon/src/main.ts",
     "crates/capture/src/x11.rs",
+    "vendor/webrtc/src/peer_connection/driver.rs",
     "apps/web/ios/App/Info.plist",
     "packaging/linux/deb-control.in",
   ]) assert.equal(isNixServerPath(file), false, `not-nix-server:${file}`)
@@ -201,6 +203,7 @@ test("packaging, Nix server, Super Agent, and mobile detectors route to their ow
     "crates/desktop-viewer/src/lib.rs",
     "crates/viewer-controls/src/lib.rs",
     "scripts/build-android-viewer.ts",
+    "vendor/webrtc/src/peer_connection/driver.rs",
     ".github/actions/setup-gradle-mirror/ci-maven-mirror.gradle",
     "Cargo.lock",
   ]) assert.equal(isAndroidPath(file), true, `android:${file}`)
@@ -218,6 +221,7 @@ test("packaging, Nix server, Super Agent, and mobile detectors route to their ow
     "crates/desktop-viewer/src/lib.rs",
     "crates/viewer-controls/src/lib.rs",
     "scripts/build-ios-viewer.ts",
+    "vendor/webrtc/src/peer_connection/driver.rs",
     "scripts/package-ios-release.ts",
     "scripts/app-store-connect.ts",
     "scripts/prepare-ios-signing.ts",

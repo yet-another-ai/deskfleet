@@ -101,7 +101,7 @@
 //!     // 4. Create an SDP offer and set it as local description
 //!     let offer = pc.create_offer(None).await?;
 //!     pc.set_local_description(offer).await?;
-//!     
+//!
 //!     println!("Local description set successfully!");
 //!     Ok(())
 //! }

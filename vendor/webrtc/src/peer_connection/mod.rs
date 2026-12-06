@@ -1137,18 +1137,13 @@ impl PeerConnection for PeerConnectionImpl {
         // and returns `ErrDataChannelClosed` at once, rather than waiting out its 50 ms
         // liveness backstop — the driver has stopped draining `outstanding_bytes`.
         self.inner.data_channel_backpressure.notify_waiters();
-        // Best-effort wake. A send failure here is benign, not an error:
-        // `closing` already guarantees the driver terminates, and it may already
-        // have observed the flag and dropped the receiver via its independent
-        // top-of-loop exit path — in which case the channel is closed. Treating
-        // that as an error would make a perfectly clean shutdown return `Err`.
-        // overflow: awaited — `close()` is called by the application, so blocking it is
-        // correct. (The result is discarded for an unrelated reason, explained above.)
+        // overflow: nudge — the closing flag owns shutdown. A full queue already
+        // wakes the driver; waiting for space here would bypass the stop deadline
+        // below if the driver is blocked writing a relayed packet.
         let _ = self
             .inner
             .driver_event_tx
-            .send(PeerConnectionDriverEvent::Close)
-            .await;
+            .try_send(PeerConnectionDriverEvent::Close);
 
         let driver_handle = self.driver_handle.lock().await.take();
         let driver_stopped = self.driver_stopped.lock().await.take();
@@ -1681,6 +1676,30 @@ mod tests {
                 result.is_err(),
                 "build() must surface the driver's bind failure"
             );
+        }));
+    }
+
+    #[test]
+    fn close_proceeds_when_a_stalled_driver_cannot_accept_another_event() {
+        use futures::FutureExt;
+        let rt = default_runtime().unwrap();
+        rt.block_on(Box::pin(async {
+            let (inner, _receiver) = new_test_peer_connection().await;
+            inner
+                .driver_event_tx
+                .try_send(PeerConnectionDriverEvent::WriteNotify)
+                .unwrap();
+            let pc = PeerConnectionImpl {
+                inner,
+                driver_handle: Mutex::new(None),
+                driver_stopped: Mutex::new(None),
+                dedicated_reactor: false,
+            };
+            pc.close()
+                .now_or_never()
+                .expect("close blocked on a full driver queue")
+                .unwrap();
+            assert!(pc.inner.is_closing());
         }));
     }
 
