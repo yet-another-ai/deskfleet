@@ -57,9 +57,16 @@ function handleUpdateOpen(value: boolean): void {
   open.value = value
 }
 
+function isTouchContextMenu(event: MouseEvent): boolean {
+  if ("pointerType" in event && (event as PointerEvent).pointerType === "touch") return true
+  const caps = (event as MouseEvent & { sourceCapabilities?: { firesTouchEvents?: boolean } }).sourceCapabilities
+  return caps?.firesTouchEvents === true
+}
+
 // Open synchronously on `contextmenu` so native Electron and WebKit menus cannot win before Reka's async handler.
 function handleContextMenu(event: MouseEvent): void {
   if (event.defaultPrevented) return
+  if (!props.touchLongPress && isTouchContextMenu(event)) { cancelNextOpen = true; return }
   if (props.beforeOpen?.(event) === false || !canOpen.value) { cancelNextOpen = true; return }
   cancelNextOpen = false
   event.preventDefault()
