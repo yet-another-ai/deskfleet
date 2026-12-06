@@ -26,7 +26,8 @@ use crate::error::CaptureError;
 use crate::surface::windows::TexturePool;
 use crate::types::Display;
 
-use super::display_metadata::DisplayNames;
+use super::display_metadata::DisplayMetadata;
+use super::refresh::RefreshCadence;
 
 /// Enumerate displays using the Win32 GDI API.
 pub fn displays() -> Result<Vec<Display>, CaptureError> {
@@ -35,11 +36,11 @@ pub fn displays() -> Result<Vec<Display>, CaptureError> {
     })?;
     struct Enumeration {
         monitors: Vec<Display>,
-        names: DisplayNames,
+        metadata: DisplayMetadata,
     }
     let mut enumeration = Enumeration {
         monitors: Vec::new(),
-        names: DisplayNames::query(),
+        metadata: DisplayMetadata::query(),
     };
 
     // SAFETY: Enumeration is synchronous; LPARAM points to the live context.
@@ -90,8 +91,12 @@ pub fn displays() -> Result<Vec<Display>, CaptureError> {
                     }
                 }
                 let (name, display_number) = enumeration
-                    .names
+                    .metadata
                     .for_display(&info.szDevice, enumeration.monitors.len());
+                let refresh_rate_hz = enumeration
+                    .metadata
+                    .refresh_rate(&info.szDevice)
+                    .unwrap_or(refresh_rate_hz);
                 enumeration.monitors.push(Display {
                     id: hmon.0 as usize as u32,
                     name,
@@ -230,15 +235,46 @@ fn find_adapter_output(
     }
 }
 
+/// Keep the vertical blank source and duplicated bitmap on the same output.
+pub(super) struct DuplicatedOutput {
+    pub output: IDXGIOutput1,
+    pub duplication: IDXGIOutputDuplication,
+    pub cadence: RefreshCadence,
+    pub pending: Option<crate::Frame>,
+}
+
 /// Create a DXGI output duplication for the given monitor.
 pub(super) fn create_duplication(
     device: &ID3D11Device,
     display_id: u32,
-) -> Result<IDXGIOutputDuplication, CaptureError> {
-    let output1 = find_dxgi_output(device, display_id)?;
+    target_fps: f64,
+) -> Result<DuplicatedOutput, CaptureError> {
+    let output = find_dxgi_output(device, display_id)?;
     // SAFETY: This output was found on the supplied D3D11 device's adapter.
-    unsafe { output1.DuplicateOutput(device) }
-        .map_err(|e| CaptureError::Platform(format!("DuplicateOutput: {e}")))
+    let duplication = unsafe { output.DuplicateOutput(device) }
+        .map_err(|e| CaptureError::Platform(format!("DuplicateOutput: {e}")))?;
+    // SAFETY: GetDesc reads the mode of this live duplication object.
+    let rate = unsafe { duplication.GetDesc() }.ModeDesc.RefreshRate;
+    let refresh_hz = if rate.Numerator > 0 && rate.Denominator > 0 {
+        f64::from(rate.Numerator) / f64::from(rate.Denominator)
+    } else {
+        // Some drivers omit the duplication mode's rate. Re-query the current
+        // display mode on rebind; the previous desktop can have a different rate.
+        displays()
+            .ok()
+            .and_then(|displays| {
+                displays
+                    .into_iter()
+                    .find(|display| display.id == display_id)
+            })
+            .map_or(0.0, |display| display.refresh_rate_hz)
+    };
+    Ok(DuplicatedOutput {
+        output,
+        duplication,
+        cadence: RefreshCadence::new(target_fps, refresh_hz),
+        pending: None,
+    })
 }
 
 /// Recreate the output duplication after `DXGI_ERROR_ACCESS_LOST`.
@@ -247,13 +283,14 @@ pub(super) fn create_duplication(
 pub(super) fn try_recreate_duplication(
     device: &ID3D11Device,
     display_id: u32,
+    target_fps: f64,
     width: &mut u32,
     height: &mut u32,
     texture_pool: &mut Arc<TexturePool>,
-) -> Result<IDXGIOutputDuplication, CaptureError> {
-    let dup = create_duplication(device, display_id)?;
+) -> Result<DuplicatedOutput, CaptureError> {
+    let dup = create_duplication(device, display_id, target_fps)?;
     // SAFETY: dup is a live duplication interface and returns its mode description by value.
-    let dup_desc = unsafe { dup.GetDesc() };
+    let dup_desc = unsafe { dup.duplication.GetDesc() };
     let new_w = dup_desc.ModeDesc.Width;
     let new_h = dup_desc.ModeDesc.Height;
 

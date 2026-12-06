@@ -207,9 +207,8 @@ and AV1. B-frames, lookahead, and temporal AQ are explicitly disabled; the
 infinite GOP and on-demand keyframes remain unchanged. The preset's VBV and
 multipass settings are retained. Spatial AQ remains disabled: a synthetic
 scrolling-text comparison on an RTX 4090 showed that spatial AQ and a one-frame
-VBV budget reduced text fidelity, especially on the first frame. An idle
-desktop does not continuously re-encode, so that first image must stand on its
-own. P3 modestly improved quality over P1 in that comparison, while P4 added
+VBV budget reduced text fidelity, especially on the first frame. P3 modestly
+improved quality over P1 in that comparison, while P4 added
 encoding time for little further benefit. This is a workload-specific choice
 within the [NVENC tuning controls](https://docs.nvidia.com/video-technologies/video-codec-sdk/13.0/nvenc-video-encoder-api-prog-guide/index.html#encoder-tuning-info-and-preset-configurations);
 other GPUs and content still need measurement. Linux's GStreamer encoder
@@ -600,8 +599,16 @@ when known. Optional `maxWidth` and `maxHeight` bounds must be supplied together
 The native pipeline preserves the display's aspect ratio, rounds down to even
 encoder dimensions, and never upscales. Windows resizes BGRA surfaces on the GPU
 before encoding, macOS requests smaller ScreenCaptureKit surfaces, and Linux
-downsamples the captured BGRA buffer. Capture acquisition is paced at the
-selected frame rate; keyframe requests coalesce until the next video tick. The
+downsamples the captured BGRA buffer. On Windows, the capture worker waits for
+vertical blank on the same DXGI output it duplicates. For lower requested rates
+it selects a fraction of that output's refreshes. For example, a 30 fps request
+on a 59.94 Hz output uses every second refresh, yielding 29.97 fps. The worker
+collects DXGI updates during the last two refresh intervals before a scheduled
+sample. It checks once more at vertical blank, then submits the latest image
+with the timestamp of that edge. An idle desktop reuses its last image.
+A desktop switch discards the retained image before capture resumes.
+The other backends pace acquisition at the selected frame rate.
+Keyframe requests coalesce until the next admitted video tick. The
 UI does not expose encoding parameter knobs; codec choice remains automatic by
 mutual support.
 
@@ -1592,6 +1599,6 @@ Remove-Item Env:DESKFLEET_SMOKE_PREVIEW
 Remove-Item Env:DESKFLEET_SMOKE_CAPTURE_SECONDS
 ```
 
-This checks decoded dimensions within 320 x 180 and at most one new frame per
-second over the observation period, allowing one in-flight frame. The desktop
-pixels are not saved. An unchanged desktop can produce fewer frames.
+This checks decoded dimensions within 320 x 180 and at most one decoded frame
+per second over the observation period, allowing one in-flight frame. The smoke
+records decoder counters without saving desktop pixels.

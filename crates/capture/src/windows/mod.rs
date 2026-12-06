@@ -8,23 +8,22 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Instant;
 
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D};
-use windows::Win32::Graphics::Dxgi::{
-    DXGI_OUTDUPL_FRAME_INFO, IDXGIOutputDuplication, IDXGIResource,
-};
+use windows::Win32::Graphics::Dxgi::{DXGI_OUTDUPL_FRAME_INFO, IDXGIResource};
 
-use crate::AudioFrame;
 use crate::error::CaptureError;
 use crate::frame::Frame;
 use crate::surface::windows::TexturePool;
 use crate::types::{CaptureConfig, Display};
+use crate::{AudioFrame, DisplayTick};
 
 mod audio;
 pub use audio::windows_audio_supported;
 mod device;
 mod display_metadata;
 mod frames;
+mod refresh;
+use device::{DuplicatedOutput, create_duplication, pre_allocate_pool, try_recreate_duplication};
 pub use device::{create_d3d11_device, displays};
-use device::{create_duplication, pre_allocate_pool, try_recreate_duplication};
 use frames::{
     make_frame_from_resource, process_frame, send_frame_from_texture, update_last_desktop,
 };
@@ -39,7 +38,7 @@ const DXGI_ERR_ACCESS_LOST: windows::core::HRESULT = windows::core::HRESULT(0x88
 struct CaptureResources {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
-    output_dup: Option<IDXGIOutputDuplication>,
+    output_dup: Option<DuplicatedOutput>,
     texture_pool: Arc<TexturePool>,
     display_id: u32,
     cap_width: u32,
@@ -80,6 +79,7 @@ impl CaptureResources {
             match try_recreate_duplication(
                 &self.device,
                 self.display_id,
+                self.target_fps,
                 &mut self.cap_width,
                 &mut self.cap_height,
                 &mut self.texture_pool,
@@ -93,6 +93,78 @@ impl CaptureResources {
             }
         }
         true
+    }
+
+    /// Wait for a desktop image until this poll's absolute publication deadline.
+    fn acquire_frame(
+        &mut self,
+        deadline: Instant,
+        timestamp_ns: impl Fn() -> u64,
+    ) -> Result<Option<Frame>, CaptureError> {
+        let output_dup = &self
+            .output_dup
+            .as_ref()
+            .expect("prepared output")
+            .duplication;
+        let mut timeout_ms = deadline
+            .saturating_duration_since(Instant::now())
+            .as_nanos()
+            .div_ceil(1_000_000) as u32;
+        loop {
+            let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+            let mut resource: Option<IDXGIResource> = None;
+            // SAFETY: The capture worker exclusively owns duplication and both
+            // out pointers reference initialized storage valid for this call.
+            match unsafe {
+                output_dup.AcquireNextFrame(timeout_ms, &raw mut info, &raw mut resource)
+            } {
+                Ok(()) => {
+                    let frame = if info.LastPresentTime != 0
+                        && let Some(resource) = resource
+                    {
+                        make_frame_from_resource(
+                            &resource,
+                            &self.device,
+                            &self.context,
+                            &self.texture_pool,
+                            timestamp_ns(),
+                            self.cap_width,
+                            self.cap_height,
+                        )
+                        .map(Some)
+                    } else {
+                        Ok(None)
+                    };
+                    // SAFETY: Every successful acquire above owns one frame.
+                    if let Err(error) = unsafe { output_dup.ReleaseFrame() } {
+                        if error.code() == DXGI_ERR_ACCESS_LOST {
+                            self.invalidate();
+                            return Ok(None);
+                        }
+                        return Err(CaptureError::Platform(format!("ReleaseFrame: {error}")));
+                    }
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if frame.as_ref().is_ok_and(Option::is_none)
+                        && timeout_ms > 0
+                        && !remaining.is_zero()
+                    {
+                        // A pointer-only notification consumes part of this
+                        // same budget, and may leave just a nonblocking read.
+                        timeout_ms = remaining.as_millis() as u32;
+                        continue;
+                    }
+                    return frame;
+                }
+                Err(error) if error.code() == DXGI_ERR_WAIT_TIMEOUT => return Ok(None),
+                Err(error) if error.code() == DXGI_ERR_ACCESS_LOST => {
+                    self.invalidate();
+                    return Ok(None);
+                }
+                Err(error) => {
+                    return Err(CaptureError::Platform(format!("AcquireNextFrame: {error}")));
+                }
+            }
+        }
     }
 }
 
@@ -131,9 +203,9 @@ impl WindowsStream {
         let (device, context) = create_d3d11_device(display.id)?;
 
         // 2. Create the output duplication (validates permissions early).
-        let output_dup = create_duplication(&device, display.id)?;
+        let output_dup = create_duplication(&device, display.id, config.fps)?;
         // SAFETY: output_dup is a live duplication interface and returns its mode description by value.
-        let dup_desc = unsafe { output_dup.GetDesc() };
+        let dup_desc = unsafe { output_dup.duplication.GetDesc() };
         let cap_width = config.width.unwrap_or(dup_desc.ModeDesc.Width);
         let cap_height = config.height.unwrap_or(dup_desc.ModeDesc.Height);
 
@@ -198,6 +270,83 @@ impl WindowsStream {
     /// Returns `Ok(None)` when no new desktop content is available.
     /// Must not be used after [`start()`](Self::start).
     pub fn poll_frame(&self) -> Result<Option<Frame>, CaptureError> {
+        self.poll_capture(|res| {
+            let frame_period = std::time::Duration::from_millis(u64::from(
+                ((1000.0 / res.target_fps).round() as u32).max(1),
+            ));
+            res.acquire_frame(Instant::now() + frame_period, || {
+                self.start_time.elapsed().as_nanos() as u64
+            })
+        })
+    }
+
+    pub fn poll_display_tick(&self) -> Result<Option<DisplayTick>, CaptureError> {
+        self.poll_capture(|res| {
+            let deadline = res
+                .output_dup
+                .as_ref()
+                .expect("prepared output")
+                .cadence
+                .collection_deadline();
+            let mut latest = None;
+            if let Some(deadline) = deadline {
+                // Desktop Duplication can publish several updates between two
+                // physical refreshes, including updates to unrelated windows.
+                // Consume them as they arrive so an early update cannot hide
+                // the picture that will actually be scanned out at the edge.
+                while Instant::now() < deadline && res.output_dup.is_some() {
+                    if let Some(frame) =
+                        res.acquire_frame(deadline, || self.start_time.elapsed().as_nanos() as u64)?
+                    {
+                        latest = Some(frame);
+                    }
+                }
+            }
+            let Some(duplicated) = res.output_dup.as_mut() else {
+                return Ok(None);
+            };
+            // SAFETY: This retained output owns the duplication session and is
+            // accessed only on its capture thread while resources are locked.
+            if let Err(error) = unsafe { duplicated.output.WaitForVBlank() } {
+                tracing::debug!(%error, "waiting for the capture output to resume");
+                res.invalidate();
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                return Ok(None);
+            }
+            let tick = Instant::now();
+            let selected = duplicated.cadence.select(tick);
+            if !selected && deadline.is_none() {
+                return Ok(None);
+            }
+            let timestamp_ns = (tick - self.start_time).as_nanos() as u64;
+            // An update may have arrived in the guard interval. Sample it
+            // without blocking, and place the newest pixels on this edge.
+            let newest = res.acquire_frame(tick, || timestamp_ns)?.or(latest);
+            // An acquisition can invalidate the old desktop, including its
+            // pending surface from the intervening, unselected refresh.
+            let Some(duplicated) = res.output_dup.as_mut() else {
+                return Ok(None);
+            };
+            if let Some(frame) = newest {
+                duplicated.pending = Some(frame);
+            }
+            Ok(selected.then(|| {
+                let mut frame = duplicated.pending.take();
+                if let Some(frame) = &mut frame {
+                    frame.timestamp_ns = timestamp_ns;
+                }
+                DisplayTick {
+                    frame,
+                    timestamp_ns,
+                }
+            }))
+        })
+    }
+
+    fn poll_capture<T>(
+        &self,
+        poll: impl FnOnce(&mut CaptureResources) -> Result<Option<T>, CaptureError>,
+    ) -> Result<Option<T>, CaptureError> {
         if self.stop_flag.load(Ordering::Acquire) {
             return Err(CaptureError::StreamEnded);
         }
@@ -213,62 +362,7 @@ impl WindowsStream {
         if !res.prepare() {
             return Ok(None);
         }
-        let output_dup = res.output_dup.as_ref().ok_or_else(|| {
-            CaptureError::Platform("capture duplication unavailable after desktop binding".into())
-        })?;
-
-        let frame_period = std::time::Duration::from_millis(u64::from(
-            ((1000.0 / res.target_fps).round() as u32).max(1),
-        ));
-        let deadline = Instant::now() + frame_period;
-
-        loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            let timeout_ms = (remaining.as_millis() as u32).max(1);
-            let mut frame_info = DXGI_OUTDUPL_FRAME_INFO::default();
-            let mut resource: Option<IDXGIResource> = None;
-
-            // SAFETY: Duplication is exclusively owned by this capture worker; the
-            // output pointers point to initialized storage valid for this call.
-            let result = unsafe {
-                output_dup.AcquireNextFrame(timeout_ms, &raw mut frame_info, &raw mut resource)
-            };
-
-            match result {
-                Ok(()) => {
-                    let has_desktop_image = frame_info.LastPresentTime != 0;
-                    let frame = if has_desktop_image && let Some(ref dxgi_res) = resource {
-                        let timestamp_ns = self.start_time.elapsed().as_nanos() as u64;
-                        make_frame_from_resource(
-                            dxgi_res,
-                            &res.device,
-                            &res.context,
-                            &res.texture_pool,
-                            timestamp_ns,
-                            res.cap_width,
-                            res.cap_height,
-                        )
-                        .map(Some)
-                    } else {
-                        Ok(None)
-                    };
-                    // SAFETY: A successful AcquireNextFrame above must be paired with release.
-                    unsafe {
-                        let _ = output_dup.ReleaseFrame();
-                    }
-                    if frame.as_ref().is_ok_and(Option::is_none) && Instant::now() < deadline {
-                        continue;
-                    }
-                    return frame;
-                }
-                Err(e) if e.code() == DXGI_ERR_WAIT_TIMEOUT => return Ok(None),
-                Err(e) if e.code() == DXGI_ERR_ACCESS_LOST => {
-                    res.invalidate();
-                    return Ok(None);
-                }
-                Err(e) => return Err(CaptureError::Platform(format!("AcquireNextFrame: {e}"))),
-            }
-        }
+        poll(res)
     }
 
     pub fn stop(&self) -> Result<(), CaptureError> {
@@ -402,9 +496,10 @@ fn capture_loop(mut res: CaptureResources, stop_flag: Arc<AtomicBool>) {
         if !prepared {
             continue;
         }
-        let Some(output_dup) = res.output_dup.as_ref() else {
+        let Some(duplicated) = res.output_dup.as_ref() else {
             continue;
         };
+        let output_dup = &duplicated.duplication;
         let mut frame_info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource: Option<IDXGIResource> = None;
         // SAFETY: Duplication is exclusively owned by this capture worker; the

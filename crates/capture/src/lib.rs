@@ -34,6 +34,15 @@ pub use windows::create_d3d11_device as create_d3d11_device_for_display;
 #[cfg(target_os = "windows")]
 pub use windows::windows_audio_supported;
 
+/// One admitted refresh of the selected Windows output.
+#[cfg(target_os = "windows")]
+pub struct DisplayTick {
+    /// A new desktop image, when DXGI published one for this refresh.
+    pub frame: Option<Frame>,
+    /// Monotonic stream time sampled when the vertical blank wait completed.
+    pub timestamp_ns: u64,
+}
+
 /// Check screen recording access without prompting or starting capture.
 ///
 /// Returns `None` on platforms without an upfront permission request.
@@ -107,6 +116,14 @@ impl CaptureStream {
     /// within the frame-period timeout.
     pub fn poll_frame(&self) -> Result<Option<Frame>, CaptureError> {
         self.inner.poll_frame()
+    }
+
+    /// Wait for one vertical blank on the duplicated output. Returns no tick
+    /// while rebinding or when the requested frame rate skips this refresh.
+    /// Use only in synchronous capture mode, before calling `start()`.
+    #[cfg(target_os = "windows")]
+    pub fn poll_display_tick(&self) -> Result<Option<DisplayTick>, CaptureError> {
+        self.inner.poll_display_tick()
     }
 
     /// Changes when Windows loses access to its desktop or rebinds after a
