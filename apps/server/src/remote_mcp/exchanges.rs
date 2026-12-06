@@ -674,11 +674,7 @@ pub(super) async fn handle(
             } else {
                 state
                     .store
-                    .session_exchange(
-                        team,
-                        &actor.user_id,
-                        &exchange_id(team, &actor.user_id, &owner, &id),
-                    )
+                    .session_exchange(team, &actor.user_id, &key)
                     .await?
             };
             let b: Binding =
@@ -776,10 +772,7 @@ pub(super) async fn handle(
                 .await?;
             let text = format!(
                 "DeskFleet worker result for assignment {} from Session {} (turn {}).\n\n{}",
-                b.request_id,
-                addr.session_id,
-                field(args, "turnId")?,
-                outcome
+                b.request_id, addr.session_id, turn_id, outcome
             );
             send(state, team, &row, &b, &addr, true, &text).await
         }

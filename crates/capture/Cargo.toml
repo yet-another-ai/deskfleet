@@ -53,6 +53,12 @@ objc2-screen-capture-kit = { workspace = true, features = [
 [dependencies]
 tracing = { workspace = true }
 
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+parking_lot.workspace = true
+
+[target.'cfg(not(any(target_os = "macos", target_os = "windows")))'.dev-dependencies]
+parking_lot.workspace = true
+
 [target.'cfg(target_os = "windows")'.dependencies]
 deskfleet-windows-desktop.workspace = true
 windows = { workspace = true, features = [

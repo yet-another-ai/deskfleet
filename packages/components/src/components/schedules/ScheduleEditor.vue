@@ -54,7 +54,9 @@ const providerId = ref(props.initial?.target.kind === "new" ? props.initial.targ
 const selection = ref<AgentSelection>(props.initial?.target.kind === "new"
   ? { provider: props.initial.target.provider, ...props.initial.target.configuration }
   : { ...agents.draftConfiguration })
-const trigger = ref<ScheduleInput["trigger"]>(JSON.parse(JSON.stringify(props.initial?.trigger ?? { kind: "daily", time: "09:00", timeZone: localTimeZone() })))
+const cloneTrigger = (value: ScheduleInput["trigger"]): ScheduleInput["trigger"] =>
+  value.kind === "weekly" ? { ...value, weekdays: [...value.weekdays] } : { ...value }
+const trigger = ref<ScheduleInput["trigger"]>(cloneTrigger(props.initial?.trigger ?? { kind: "daily", time: "09:00", timeZone: localTimeZone() }))
 const yolo = ref(props.initial?.yolo === true)
 const showFollowUp = computed(() => !!props.followUp?.supported && !!props.followUp?.authorized)
 const followUpEnabled = ref(props.followUp?.initialEnabled ?? true)
@@ -125,11 +127,10 @@ async function submit(): Promise<void> {
   const schedule: ScheduleInput = {
     // Pause and Resume own the enabled state; saving the form keeps whatever it currently is.
     title: title.value.trim(), prompt: prompt.value.trim(), workspaceId: workspaceId.value, enabled: props.initial?.enabled ?? true,
-    // Creates omit false for older daemons; edits always send the flag so clearing YOLO sticks.
-    ...(props.initial || yolo.value ? { yolo: yolo.value } : {}),
+    yolo: yolo.value,
     target: destination.value === "existing" ? { kind: "existing", sessionId: sessionId.value }
       : { kind: "new", provider: providerId.value, context: destination.value, ...(configuration && { configuration }) },
-    trigger: JSON.parse(JSON.stringify(trigger.value)) as ScheduleInput["trigger"],
+    trigger: cloneTrigger(trigger.value),
   }
   const fingerprint = JSON.stringify(schedule)
   let saveOptions: { operationId?: string; scheduleId?: string } | undefined

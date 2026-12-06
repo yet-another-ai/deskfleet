@@ -2,9 +2,10 @@
 
 #![allow(unsafe_code, non_snake_case)]
 
+use parking_lot::Mutex;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
@@ -124,9 +125,7 @@ fn has_asleep_online_display() -> bool {
 
 fn declare_display_wake() -> bool {
     let name = CFString::from_static_str(DISPLAY_WAKE_ACTIVITY_NAME);
-    let mut assertion_id = WAKE_ACTIVITY_ASSERTION
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut assertion_id = WAKE_ACTIVITY_ASSERTION.lock();
     // SAFETY: `name` is a valid non-null `CFString` reference and `assertion_id`
     // is a valid, aligned writable pointer to an initialized `IOPMAssertionID`.
     let status = unsafe {
@@ -262,8 +261,7 @@ define_class!(
                     sample_buffer,
                     ivars.audio_sample_rate,
                     ivars.audio_channels,
-                ) && let Ok(guard) = ivars.audio_tx.lock()
-                    && let Some(tx) = guard.as_ref()
+                ) && let Some(tx) = ivars.audio_tx.lock().as_ref()
                 {
                     let _ = tx.try_send(audio);
                 }
@@ -277,9 +275,7 @@ define_class!(
         unsafe fn stream_didStopWithError(&self, _stream: &SCStream, _error: &NSError) {
             // Close capture delivery so consumers observe StreamEnded after an OS failure.
             self.ivars().video.close();
-            if let Ok(mut sender) = self.ivars().audio_tx.lock() {
-                *sender = None;
-            }
+            *self.ivars().audio_tx.lock() = None;
         }
     }
 );
@@ -623,9 +619,7 @@ impl MacOSStream {
 
         // Close delivery and wake blocked video/audio readers.
         self.video.close();
-        if let Ok(mut guard) = self.audio_tx_handle.lock() {
-            *guard = None;
-        }
+        *self.audio_tx_handle.lock() = None;
 
         result
     }

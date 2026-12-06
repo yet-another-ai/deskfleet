@@ -190,7 +190,11 @@ export const usePullRequestsStore = defineStore("pull-requests", () => {
   const unsubscribe = account?.central.onEvent(event => {
     if (event.type === "catalogChanged" && event.teamId === account.teamId.value) {
       invalidateCatalog(event.machineId)
-      if ([...sessions.value.values()].some(session => session.machineId === event.machineId)) {
+      let hasMachineSession = false
+      for (const session of sessions.value.values()) {
+        if (session.machineId === event.machineId) { hasMachineSession = true; break }
+      }
+      if (hasMachineSession) {
         void readCatalog(event.machineId).then(() => refresh(false))
       }
     } else if (event.type === "connection" && event.connected) {

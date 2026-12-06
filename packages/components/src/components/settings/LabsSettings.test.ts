@@ -17,6 +17,7 @@ import SettingsView from "../../views/SettingsView.vue"
 import ConfirmDialog from "../common/ConfirmDialog.vue"
 import UiSelect from "../common/UiSelect.vue"
 import LabsSettings from "./LabsSettings.vue"
+import { mockSuperAgentApi } from "../../test/super-agent.ts"
 
 const host = getClient()
 const originalLocale = i18n.global.locale.value
@@ -154,7 +155,7 @@ function createDefaultsHarness(initial: SessionDefaultsSnapshot = {
     platform: "darwin" as const,
     target: { id: "m-1", teamId: "team-1", local: true },
     localChannels: { open: vi.fn(), close: vi.fn(), send: vi.fn(), onEvent: vi.fn(() => () => {}) },
-    superAgent: { snapshot: vi.fn(), send: vi.fn(), correct: vi.fn(), settings: vi.fn() },
+    superAgent: mockSuperAgentApi(),
     providers: {
       ...host.providers,
       list: providersList,

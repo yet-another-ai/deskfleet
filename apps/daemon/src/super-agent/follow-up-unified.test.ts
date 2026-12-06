@@ -233,7 +233,6 @@ test("Unified Upgrade & Auth Guard: defaults OFF on upgraded Mac with existing g
   await h1.followUpStore.updateAuth(userA.userId!, state => {
     state.authVersion = 4
     state.globalDisabled = false
-    state.adoptAllSchedules = true
     state.grants["inst-mac"] = {
       installationId: "inst-mac",
       deviceLabel: "MacBook Pro",
@@ -716,4 +715,40 @@ test("Unified Lifecycle: OFF stops all projects without closing sessions/schedul
   assert.equal(snapCAfter.messages.filter(m => m.provenance?.runId === postRestartRun.id).length, 1)
   // Alpha stayed untouched!
   assert.equal(((await h2.frontDesk.handle("_deskfleet/super-agent/snapshot", { workspaceId: wsA }, userA)) as SuperSnapshot).messages.length, 0)
+})
+
+test("Follow-up re-enable fails closed when workspace visibility lookup throws", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "df-followup-fail-closed-"))
+  const dirA = join(dir, "alpha")
+  await mkdir(dirA, { recursive: true })
+  let failWorkspaces = false
+  let wsA = ""
+  const h = await openHarness(dir, {
+    workspaces: async () => {
+      if (failWorkspaces) throw new Error("catalog unavailable")
+      return wsA ? [{ id: wsA, name: "Alpha", roots: [dirA] }] : []
+    },
+  })
+  t.after(async () => { await h.close(); await rm(dir, { recursive: true, force: true }) })
+
+  const provider = (await h.providers.create({ template: "codex", name: "Codex", env: {} })).id
+  wsA = (await h.catalog.handle({
+    method: "workspaceCreate",
+    params: { name: "Alpha", directories: [{ path: dirA }] },
+  }) as { id: string }).id
+  const sched = await h.operations.handle("scheduleCreate", {
+    schedule: {
+      title: "Sensitive Cron",
+      prompt: "Run check",
+      workspaceId: wsA,
+      enabled: true,
+      target: { kind: "new", provider, context: "directory" },
+      trigger: { kind: "manual" },
+    },
+  }, userA) as ScheduledTask
+
+  failWorkspaces = true
+  await h.setTakeover(userA, true, "inst-mac")
+  assert.equal(h.followUpStore.getSource(userA.userId!, wsA, "schedule", sched.id), undefined,
+    "Schedule must not be auto-attached when workspace visibility check fails")
 })

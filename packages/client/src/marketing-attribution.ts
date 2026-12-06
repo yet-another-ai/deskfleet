@@ -225,9 +225,7 @@ export function readOrCreateGaClientId(
       storage?.setItem(GA_CLIENT_ID_STORAGE_KEY, existing)
       return existing
     }
-    const generated = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-      ? crypto.randomUUID()
-      : `${Date.now()}.${Math.random().toString(36).slice(2, 10)}`
+    const generated = crypto.randomUUID()
     storage?.setItem(GA_CLIENT_ID_STORAGE_KEY, generated)
     return generated
   } catch {

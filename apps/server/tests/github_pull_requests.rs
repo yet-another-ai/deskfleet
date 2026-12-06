@@ -211,6 +211,7 @@ async fn reads_branch_prs_with_opt_in_and_serializes_token_refresh() {
         turn_urls: vec![],
         turn_secret: None,
         turn_usage_redis_url: None,
+        push: Default::default(),
     };
     let state = web::Data::new(AppState::new(config.clone()).await.unwrap());
     let user = state

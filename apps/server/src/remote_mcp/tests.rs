@@ -89,6 +89,7 @@ async fn postgres_remote_mcp_uses_source_team_and_live_consent() {
             auth: crate::auth::config::AuthConfig::development("https://control.test"),
             billing: Default::default(),
             github_app: None,
+            push: Default::default(),
             stun_urls: vec![],
             turn_urls: vec![],
             turn_secret: Some("fixture-secret".into()),

@@ -14,6 +14,7 @@ import { agentSnapshot } from "../test/agent.ts"
 import { catalogFixture, workspaceId } from "../test/catalog.ts"
 import ForkSessionDialog from "../components/session/ForkSessionDialog.vue"
 import SessionView from "./SessionView.vue"
+import { mockSuperAgentApi } from "../test/super-agent.ts"
 
 test.each([
   { capable: true, project: true, loading: true },
@@ -26,7 +27,7 @@ test.each([
   const client = {
     ...getClient(), target: { id: "pc", local: false }, platform: "darwin" as const,
     localChannels: { open: vi.fn(), close: vi.fn(), send: vi.fn(), onEvent: vi.fn() },
-    superAgent: capable ? { snapshot: vi.fn(), send: vi.fn(), settings: vi.fn(), correct: vi.fn() } : undefined,
+    superAgent: capable ? mockSuperAgentApi() : undefined,
   }
   const context = createApp({}).provide(platformClientKey, client).use(pinia)
   const agents = context.runWithContext(() => useAgentSessionsStore())
@@ -71,7 +72,7 @@ test.each([
   { forkTurn: "70", machine: "pc", supported: false, expected: "agent.forkUnsupported" },
 ])("project fork from $machine turn $forkTurn with capability $supported gives $expected", async ({ forkTurn, machine, supported, expected }) => {
   const pinia = createPinia()
-  const client = { ...getClient(), target: { id: "pc", local: false }, superAgent: { snapshot: vi.fn(), send: vi.fn(), settings: vi.fn(), correct: vi.fn() } }
+  const client = { ...getClient(), target: { id: "pc", local: false }, superAgent: mockSuperAgentApi() }
   const context = createApp({}).provide(platformClientKey, client).use(pinia)
   const agents = context.runWithContext(() => useAgentSessionsStore())
   const fleet = context.runWithContext(() => useFleetStore())
@@ -200,7 +201,7 @@ test.each([
   const client = {
     ...getClient(),
     target: { id: "pc", local: false },
-    superAgent: { snapshot: vi.fn(), send: vi.fn(), settings: vi.fn(), correct: vi.fn() },
+    superAgent: mockSuperAgentApi(),
   }
   const summaryStore = createWorkspaceAgentSummary()
   summaryStore.observeSnapshot("pc", {

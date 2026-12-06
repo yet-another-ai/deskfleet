@@ -12,6 +12,7 @@ import { usePinnedSessionsStore } from "./pinned-sessions.ts"
 import { useProvidersStore } from "./providers.ts"
 import { useTerminalsStore } from "./terminals.ts"
 import { agentSnapshot } from "../test/agent.ts"
+import { mockSuperAgentApi } from "../test/super-agent.ts"
 import { fakeCentral } from "../test/central.ts"
 import { accountSessionKey, createAccountSession, type AccountSession } from "../composables/useAccountSession.ts"
 import { captureAnalyticsContext, trackEvent } from "../services/analytics.ts"
@@ -573,16 +574,15 @@ test("selecting a different machine starts with its own initial loading state an
   } finally { configureClient(host) }
 })
 
-test("legacy metadata without an owner takes its catalog worktree's project; only genuine standalone sessions stay under the machine", async () => {
+test("explicit session workspaceId maps to its project while standalone sessions stay under the machine", async () => {
   const store = setup()
   const agents = useAgentSessionsStore()
   const session = agentSnapshot().session
   agents.sessions = {
-    [sessionId]: { ...session, id: sessionId, workspaceId: undefined },
+    [sessionId]: { ...session, id: sessionId, workspaceId },
     loose: { ...session, id: "loose", workspaceId: undefined },
     premapped: { ...session, id: "premapped", workspaceId },
   }
-  expect(store.machines[0]!.sessions).toEqual([])
   await store.refreshLocalCatalog()
   expect(store.machines[0]!.sessions.map(item => item.id)).toEqual(["loose"])
   expect(store.findSession(sessionId)?.workspace?.id).toBe(workspaceId)
@@ -596,7 +596,7 @@ test("a personal history link keeps its worktree and restores the original machi
   catalog.sessions.push({ id: "legacy-tree", sessionId: "legacy", directories: [{ path: "/code/web" }] })
   vi.mocked(platformClient.catalog.list).mockResolvedValue(catalog)
   const history = vi.fn(async () => ({ links: { legacy: workspaceId } }))
-  configureClient({ ...getClient(), superAgent: { history, snapshot: vi.fn(), settings: vi.fn(), send: vi.fn(), correct: vi.fn() } })
+  configureClient({ ...getClient(), superAgent: mockSuperAgentApi({ history }) })
   try {
     const store = setup()
     useAgentSessionsStore().sessions.legacy = { ...agentSnapshot().session, id: "legacy", workspaceId: undefined }

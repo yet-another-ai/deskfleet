@@ -2915,6 +2915,7 @@ dependencies = [
  "objc2-io-kit",
  "objc2-io-surface",
  "objc2-screen-capture-kit",
+ "parking_lot 0.13.0",
  "tracing",
  "windows 0.62.2",
 ]
@@ -2978,6 +2979,7 @@ dependencies = [
  "objc2-ui-kit",
  "objc2-video-toolbox",
  "opus",
+ "parking_lot 0.13.0",
  "pollster 1.0.3",
  "pyrowave",
  "raw-window-handle",
@@ -3009,6 +3011,7 @@ dependencies = [
  "objc2-io-surface",
  "objc2-video-toolbox",
  "opus",
+ "parking_lot 0.13.0",
  "pyrowave",
  "tracing",
  "windows 0.62.2",
@@ -3093,6 +3096,7 @@ dependencies = [
  "gix-path",
  "gix-worktree",
  "nix 0.32.0",
+ "parking_lot 0.13.0",
  "portable-pty",
  "pyrowave",
  "rand 0.10.4",
@@ -3123,6 +3127,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -3221,6 +3226,7 @@ name = "deskfleet-wayland"
 version = "0.29.0"
 dependencies = [
  "futures-util",
+ "parking_lot 0.13.0",
  "reis",
  "rustix",
  "serde_json",
@@ -3236,6 +3242,7 @@ version = "0.29.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
+ "parking_lot 0.13.0",
  "rand 0.10.4",
  "serde",
  "serde_json",
@@ -3250,6 +3257,7 @@ dependencies = [
 name = "deskfleet-x11"
 version = "0.29.0"
 dependencies = [
+ "parking_lot 0.13.0",
  "socket2",
  "thiserror 2.0.21",
  "tracing",

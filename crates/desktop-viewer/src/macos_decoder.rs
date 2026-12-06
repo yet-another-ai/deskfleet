@@ -3,11 +3,11 @@
 
 #![allow(unsafe_code)]
 
+use parking_lot::Mutex;
 use std::{
     cell::RefCell,
     ffi::c_void,
     ptr::{self, NonNull},
-    sync::Mutex,
     time::{Duration, Instant},
 };
 
@@ -154,44 +154,35 @@ impl Decoder {
             self.request = true;
             return Ok(None);
         }
-        if self.session.is_none() {
-            self.session = Some(Session::new(&self.parameters, self.hardware)?);
-        }
-        let session = self
-            .session
-            .as_ref()
-            .ok_or("missing VideoToolbox session")?;
-        let sample = buffers::sample(&picture.avcc, timestamp, &session.format)?;
-        *session
-            .output
-            .lock()
-            .map_err(|_| "decoder output poisoned")? = None;
-        let mut flags = VTDecodeInfoFlags::empty();
-        // SAFETY: The sample owns its compressed bytes; the retained session
-        // owns callback state. With BOTH flags clear, Apple guarantees decoding
-        // and the callback complete before this call returns. No PTS scheduler,
-        // temporal reordering, future frame, or EOS is needed to obtain output.
-        let status = unsafe {
-            session.raw.decode_frame(
-                &sample,
-                VTDecodeFrameFlags::empty(),
-                ptr::null_mut(),
-                &raw mut flags,
-            )
+        let (status, flags, result) = {
+            let session = match self.session.take() {
+                Some(session) => self.session.insert(session),
+                None => self
+                    .session
+                    .insert(Session::new(&self.parameters, self.hardware)?),
+            };
+            let sample = buffers::sample(&picture.avcc, timestamp, &session.format)?;
+            *session.output.lock() = None;
+            let mut flags = VTDecodeInfoFlags::empty();
+            // SAFETY: The sample owns its compressed bytes; the retained session
+            // owns callback state. With BOTH flags clear, Apple guarantees decoding
+            // and the callback complete before this call returns. No PTS scheduler,
+            // temporal reordering, future frame, or EOS is needed to obtain output.
+            let status = unsafe {
+                session.raw.decode_frame(
+                    &sample,
+                    VTDecodeFrameFlags::empty(),
+                    ptr::null_mut(),
+                    &raw mut flags,
+                )
+            };
+            let result = session.output.lock().take();
+            (status, flags, result)
         };
         if self.recover_bad_data(status) {
             return Ok(None);
         }
         buffers::check(status, "VTDecompressionSessionDecodeFrame")?;
-        let session = self
-            .session
-            .as_ref()
-            .ok_or("missing VideoToolbox session")?;
-        let result = session
-            .output
-            .lock()
-            .map_err(|_| "decoder output poisoned")?
-            .take();
         let frame = match result {
             Some(result) => {
                 if self.recover_bad_data(result.status) {
@@ -326,5 +317,5 @@ unsafe extern "C-unwind" fn output_callback(
         // during this callback. Readback copies all data before returning.
         buffers::rgba(unsafe { &*image }).map(Some)
     };
-    *output.lock().unwrap_or_else(|error| error.into_inner()) = Some(Decoded { status, frame });
+    *output.lock() = Some(Decoded { status, frame });
 }

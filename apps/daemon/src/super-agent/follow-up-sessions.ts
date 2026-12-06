@@ -436,7 +436,6 @@ export async function migrateSessionSourceWorkspace(
       lastProgressSeq: options.advanceCursor ? snapshot.session.lastEventSeq : (fromState.lastProgressSeq ?? carryCursor),
       lastProgressAt: options.advanceCursor ? now : (fromState.lastProgressAt ?? now),
       optedOut: options.advanceCursor ? false : (fromState.optedOut ?? false),
-      ...(fromState.prRefs?.length ? { prRefs: structuredClone(fromState.prRefs) } : {}),
       ...(fromState.stoppedIssueKeys?.length ? { stoppedIssueKeys: [...fromState.stoppedIssueKeys] } : {}),
       ...(!shouldEnable && fromState.pausedReason ? { pausedReason: fromState.pausedReason } : {}),
     }),

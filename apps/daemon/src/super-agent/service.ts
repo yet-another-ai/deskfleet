@@ -161,11 +161,7 @@ export class SuperAgentService {
     for (const ticket of room.tickets) {
       if (!ticket.sessionId || !ticket.lastDeliveredSeq) continue
       const existing = seqs[ticket.sessionId]
-      try {
-        if (!existing || BigInt(ticket.lastDeliveredSeq) > BigInt(existing)) seqs[ticket.sessionId] = ticket.lastDeliveredSeq
-      } catch {
-        seqs[ticket.sessionId] = ticket.lastDeliveredSeq
-      }
+      if (!existing || BigInt(ticket.lastDeliveredSeq) > BigInt(existing)) seqs[ticket.sessionId] = ticket.lastDeliveredSeq
     }
     return seqs
   }
@@ -215,11 +211,7 @@ export class SuperAgentService {
         sessionArchiveStates[session.id] = { archiveState: session.archiveState, lastEventSeq: session.lastEventSeq }
         return
       }
-      try {
-        if (BigInt(session.lastEventSeq) >= BigInt(existing.lastEventSeq)) {
-          sessionArchiveStates[session.id] = { archiveState: session.archiveState, lastEventSeq: session.lastEventSeq }
-        }
-      } catch {
+      if (BigInt(session.lastEventSeq) >= BigInt(existing.lastEventSeq)) {
         sessionArchiveStates[session.id] = { archiveState: session.archiveState, lastEventSeq: session.lastEventSeq }
       }
     }
@@ -369,13 +361,9 @@ export class SuperAgentService {
     if (this.#deps.followUp) {
       snapshot.followUp = this.#deps.followUp.authSummary(uid, workspaceId)
       if (workspaceId !== null) {
-        try {
-          const runsPage = await this.#deps.followUp.listRuns({ userId: uid, workspaceId, limit: 50 })
-          snapshot.followUpRuns = runsPage.runs
-          if (runsPage.nextCursor) snapshot.followUpRunsCursor = runsPage.nextCursor
-        } catch {
-          // Non-fatal: older/test stubs may omit listRuns; snapshot still returns normally.
-        }
+        const runsPage = await this.#deps.followUp.listRuns({ userId: uid, workspaceId, limit: 50 })
+        snapshot.followUpRuns = runsPage.runs
+        if (runsPage.nextCursor) snapshot.followUpRunsCursor = runsPage.nextCursor
       }
     }
     if (coordinator) {
@@ -386,15 +374,6 @@ export class SuperAgentService {
       if (measurement && measurement.coordinator === coordinator.id && measurement.selection.model === snapshot.coordinatorSelection.model
         && measurement.selection.reasoningEffort === snapshot.coordinatorSelection.reasoningEffort) snapshot.coordinatorUsage = measurement.usage
     }
-    snapshot.supportsWorkerReferences = true
-    snapshot.supportsWorkerCommands = true
-    snapshot.supportsAdhdSkill = true
-    snapshot.supportsStop = true
-    snapshot.supportsStoppedReEdit = true
-    snapshot.supportsTicketArchive = true
-    snapshot.supportsFollowUpRunArchive = typeof this.#deps.followUp?.archiveRun === "function"
-    snapshot.supportsTicketLinks = true
-    snapshot.supportsComposerMentions = true
     if (this.feedbackEnabled) {
       snapshot.supportsReplyFeedback = true
       snapshot.feedback = this.#feedback.snapshot(uid, room)
@@ -1252,7 +1231,7 @@ export class SuperAgentService {
               const summary = this.#deps.followUp!.authSummary(uid, workspaceId)
               return {
                 authorized: summary.authorized,
-                adoptAllSchedules: summary.adoptAllSchedules === true,
+                adoptAllSchedules: summary.takeoverAllSessions === true,
                 pendingAuthScheduleCount: summary.pendingAuthScheduleCount ?? 0,
               }
             })()

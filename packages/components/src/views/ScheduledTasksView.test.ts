@@ -120,7 +120,7 @@ test("creates a manual task on the selected machine with the chosen workspace, d
   await wrapper.get("form").trigger("submit")
   await flushPromises()
   expect(rpc).toHaveBeenCalledWith("team-1", "machine-1", "scheduleCreate", { schedule: {
-    title: "Review on demand", prompt: "Review the changes", workspaceId: "10", enabled: true,
+    title: "Review on demand", prompt: "Review the changes", workspaceId: "10", enabled: true, yolo: false,
     target: { kind: "new", provider: "codex", context: "directory", configuration: { model: "draft-model", reasoningEffort: "medium" } },
     trigger: { kind: "manual" },
   } })

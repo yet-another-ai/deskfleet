@@ -1,4 +1,5 @@
 import type { SuperAgentApi } from "@deskfleet/client/desktop-api"
+import { mockSuperAgentApi } from "../test/super-agent.ts"
 import { getClient } from "@deskfleet/client/platform"
 import type { FollowUpRunRecord, SuperMessage, SuperSnapshot, SuperTicket } from "@deskfleet/protocol/super-agent"
 import { DOMWrapper, flushPromises, mount, type VueWrapper } from "@vue/test-utils"
@@ -158,8 +159,6 @@ test("archives individual follow-up runs from the same schedule, puts newly arch
   let state: SuperSnapshot = {
     workspaceId: "ws-run-archive",
     provider: "codex",
-    supportsTicketArchive: true,
-    supportsFollowUpRunArchive: true,
     supportsProactiveFollowUp: true,
     tickets: [legacyArchivedTicket, recentArchivedTicket],
     messages: [
@@ -176,7 +175,7 @@ test("archives individual follow-up runs from the same schedule, puts newly arch
   ]
   let archiveStep = 0
 
-  const api: SuperAgentApi = {
+  const api: SuperAgentApi = mockSuperAgentApi({
     snapshot: vi.fn<SuperAgentApi["snapshot"]>(async () => structuredClone(state)),
     send: vi.fn<SuperAgentApi["send"]>(async () => structuredClone(state)),
     correct: vi.fn<SuperAgentApi["correct"]>(async () => structuredClone(state)),
@@ -207,7 +206,7 @@ test("archives individual follow-up runs from the same schedule, puts newly arch
       }
       return structuredClone(state)
     }),
-  }
+  })
 
   const mountPage = async (): Promise<VueWrapper> => {
     const pinia = createPinia()

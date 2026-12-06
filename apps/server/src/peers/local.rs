@@ -1,6 +1,6 @@
 //! Central grants for an authenticated local IPC claim, without ICE or relay allocation.
 
-use super::{Create, PeerTransport, authorize, create_grant, registration, revoke_failed_setup};
+use super::{Create, PeerTransport, authorize, create_grant, revoke_failed_setup};
 use crate::{
     AppState,
     error::{ApiError, Result},
@@ -16,7 +16,8 @@ pub async fn create(
     if !matches!(b.purpose.as_str(), "agent" | "terminal") {
         return Err(ApiError::bad("unsupported local peer purpose"));
     }
-    let (authorization, actor, expires) = create_grant(&req, &s, &b, PeerTransport::Local).await?;
+    let (authorization, actor, expires, registration_id) =
+        create_grant(&req, &s, &b, PeerTransport::Local).await?;
     let id = &authorization.peer_id;
     s.store
         .reserve_peer(&authorization, &actor.id, expires)
@@ -32,7 +33,7 @@ pub async fn create(
     let result = async {
         s.hub
             .request(
-                &registration(&s, &authorization).await?,
+                &registration_id,
                 "peer.local",
                 payload.clone(),
                 Some(authorization.actor.clone()),

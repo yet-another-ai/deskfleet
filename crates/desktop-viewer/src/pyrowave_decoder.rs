@@ -23,12 +23,10 @@ pub(crate) fn is_available() -> bool {
 pub(crate) struct PyroWaveRtpDecoder {
     payload_type: u8,
     device: Device,
-    decoder: Option<PyroWaveDecoder>,
-    current_config: Option<DecoderConfig>,
+    decoder: Option<(DecoderConfig, PyroWaveDecoder)>,
     current_timestamp: Option<u32>,
     fragment: Vec<u8>,
     in_fragment: bool,
-    rgba_scratch: Vec<u8>,
     ready_frames: VecDeque<Frame>,
 }
 
@@ -39,11 +37,9 @@ impl PyroWaveRtpDecoder {
             payload_type,
             device,
             decoder: None,
-            current_config: None,
             current_timestamp: None,
             fragment: Vec::new(),
             in_fragment: false,
-            rgba_scratch: Vec::new(),
             ready_frames: VecDeque::with_capacity(MAX_QUEUED_FRAMES),
         })
     }
@@ -70,7 +66,7 @@ impl PyroWaveRtpDecoder {
             self.in_fragment = false;
             self.fragment.clear();
             self.decode_if_ready(true)?;
-            if let Some(decoder) = self.decoder.as_mut() {
+            if let Some((_, decoder)) = self.decoder.as_mut() {
                 decoder.clear();
             }
         }
@@ -81,13 +77,13 @@ impl PyroWaveRtpDecoder {
             height: u32::from(hdr.height),
             chroma: hdr.chroma,
         };
-        self.ensure_decoder(config)?;
+        let decoder = ensure_decoder(&self.device, &mut self.decoder, config)?;
 
         if hdr.start && hdr.end {
             self.in_fragment = false;
             self.fragment.clear();
-            if let Some(decoder) = self.decoder.as_mut() {
-                let _ = decoder.push_packet(body);
+            if let Err(error) = decoder.push_packet(body) {
+                tracing::debug!(?error, "PyroWave decoder rejected packet");
             }
         } else if hdr.start {
             self.fragment.clear();
@@ -102,8 +98,8 @@ impl PyroWaveRtpDecoder {
             self.fragment.extend_from_slice(body);
             if hdr.end {
                 self.in_fragment = false;
-                if let Some(decoder) = self.decoder.as_mut() {
-                    let _ = decoder.push_packet(&self.fragment);
+                if let Err(error) = decoder.push_packet(&self.fragment) {
+                    tracing::debug!(?error, "PyroWave decoder rejected fragmented packet");
                 }
                 self.fragment.clear();
             }
@@ -123,7 +119,7 @@ impl PyroWaveRtpDecoder {
         if !timeout.is_zero() {
             std::thread::sleep(timeout.min(Duration::from_millis(2)));
         }
-        Ok(self.ready_frames.pop_front())
+        Ok(None)
     }
 
     pub(crate) fn take_keyframe_request(&mut self) -> bool {
@@ -132,33 +128,24 @@ impl PyroWaveRtpDecoder {
 
     pub(crate) fn stop(&mut self) -> Result<(), Error> {
         self.decoder = None;
-        self.current_config = None;
         self.ready_frames.clear();
         Ok(())
     }
 
-    fn ensure_decoder(&mut self, config: DecoderConfig) -> Result<(), Error> {
-        if self.current_config == Some(config) && self.decoder.is_some() {
-            return Ok(());
-        }
-        self.decoder = Some(PyroWaveDecoder::new(&self.device, config)?);
-        self.current_config = Some(config);
-        Ok(())
-    }
-
     fn decode_if_ready(&mut self, allow_partial: bool) -> Result<bool, Error> {
-        let Some(decoder) = self.decoder.as_mut() else {
+        let Some((_, decoder)) = self.decoder.as_mut() else {
             return Ok(false);
         };
         if !decoder.is_ready(allow_partial) {
             return Ok(false);
         }
-        let (width, height) = decoder.decode_rgba(&mut self.rgba_scratch)?;
+        let mut pixels = Vec::new();
+        let (width, height) = decoder.decode_rgba(&mut pixels)?;
         decoder.clear();
         let frame = Frame {
             width,
             height,
-            pixels: self.rgba_scratch.clone(),
+            pixels,
             ready_at: Instant::now(),
         };
         if self.ready_frames.len() >= MAX_QUEUED_FRAMES {
@@ -167,6 +154,18 @@ impl PyroWaveRtpDecoder {
         self.ready_frames.push_back(frame);
         Ok(true)
     }
+}
+
+fn ensure_decoder<'a>(
+    device: &Device,
+    slot: &'a mut Option<(DecoderConfig, PyroWaveDecoder)>,
+    config: DecoderConfig,
+) -> Result<&'a mut PyroWaveDecoder, Error> {
+    let decoder = match slot.take() {
+        Some((current, decoder)) if current == config => decoder,
+        _ => PyroWaveDecoder::new(device, config)?,
+    };
+    Ok(&mut slot.insert((config, decoder)).1)
 }
 
 struct ParsedRtp<'a> {

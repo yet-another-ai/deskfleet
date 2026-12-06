@@ -10,6 +10,7 @@ pub struct ServerConfig {
     pub auth: crate::auth::config::AuthConfig,
     pub billing: crate::billing::BillingConfig,
     pub github_app: Option<crate::github_app::GithubAppConfig>,
+    pub push: crate::push::PushConfig,
     /// Operator-configured STUN URLs advertised on peer grants. Empty means none.
     pub stun_urls: Vec<String>,
     /// Initial TURN/TURNS URLs, used only when the persisted list has not been seeded.
@@ -25,12 +26,10 @@ impl ServerConfig {
         let auth = crate::auth::config::AuthConfig::from_env(&public_url, &web_origins)?;
         let billing = crate::billing::BillingConfig::from_env()?;
         let github_app = crate::github_app::GithubAppConfig::from_env(&public_url)?;
-        let _push = crate::push::PushConfig::from_env()?;
+        let push = crate::push::PushConfig::from_env()?;
         let stun_urls = ice_urls("DESKFLEET_STUN_URLS", &["stun", "stuns"])?;
         let turn_urls = ice_urls("DESKFLEET_TURN_URLS", &["turn", "turns"])?;
-        let turn_secret = env::var("DESKFLEET_TURN_SECRET")
-            .ok()
-            .filter(|value| !value.is_empty());
+        let turn_secret = non_empty_env("DESKFLEET_TURN_SECRET");
         Ok(Self {
             bind_addrs: parse_bind_addrs(
                 &env::var("DESKFLEET_BIND_ADDR").unwrap_or_else(|_| "127.0.0.1:8080".into()),
@@ -41,19 +40,19 @@ impl ServerConfig {
             auth,
             billing,
             github_app,
+            push,
             stun_urls,
             turn_urls,
             turn_secret,
-            turn_usage_redis_url: env::var("DESKFLEET_TURN_USAGE_REDIS_URL")
-                .ok()
-                .filter(|value| !value.is_empty()),
+            turn_usage_redis_url: non_empty_env("DESKFLEET_TURN_USAGE_REDIS_URL"),
         })
     }
 }
+pub(crate) fn non_empty_env(key: &str) -> Option<String> {
+    env::var(key).ok().filter(|value| !value.is_empty())
+}
 fn required(key: &str) -> io::Result<String> {
-    env::var(key)
-        .ok()
-        .filter(|s| !s.is_empty())
+    non_empty_env(key)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("{key} is required")))
 }
 fn list(key: &str) -> Vec<String> {

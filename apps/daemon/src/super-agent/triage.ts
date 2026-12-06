@@ -449,22 +449,32 @@ function parseModelDecision(raw: unknown, fallbackSummary: string, input?: Triag
   if (kind !== "record_quietly" && kind !== "deliver_result" && kind !== "supplement_worker" && kind !== "create_ticket" && kind !== "ask_human") {
     return undefined
   }
-  const rawSummary = typeof obj.summary === "string" && obj.summary.trim() ? obj.summary.trim().slice(0, 4000) : ""
+  const readTrimmed = (value: unknown, max: number): string | undefined => {
+    if (typeof value !== "string") return undefined
+    const trimmed = value.trim()
+    return trimmed ? trimmed.slice(0, max) : undefined
+  }
+  const rawSummary = readTrimmed(obj.summary, 4000) ?? ""
   const summary = rawSummary && (!input || !isLowQualityModelSummary(rawSummary, input)) ? rawSummary : fallbackSummary
-  const reason = typeof obj.reason === "string" && obj.reason.trim() ? obj.reason.trim().slice(0, 1000) : "Coordinator triage"
+  const reason = readTrimmed(obj.reason, 1000) ?? "Coordinator triage"
   const options = Array.isArray(obj.options)
     ? obj.options.filter((item): item is string => typeof item === "string" && !!item.trim()).slice(0, 6)
     : undefined
+  const supplementText = readTrimmed(obj.supplementText, 4000)
+  const ticketTitle = readTrimmed(obj.ticketTitle, 200)
+  const ticketScope = readTrimmed(obj.ticketScope, 2000)
+  const recommendation = readTrimmed(obj.recommendation, 1000)
+  const issueKey = readTrimmed(obj.issueKey, 200)
   return {
     kind,
     summary,
     reason,
-    ...(typeof obj.supplementText === "string" && obj.supplementText.trim() ? { supplementText: obj.supplementText.trim().slice(0, 4000) } : {}),
-    ...(typeof obj.ticketTitle === "string" && obj.ticketTitle.trim() ? { ticketTitle: obj.ticketTitle.trim().slice(0, 200) } : {}),
-    ...(typeof obj.ticketScope === "string" && obj.ticketScope.trim() ? { ticketScope: obj.ticketScope.trim().slice(0, 2000) } : {}),
+    ...(supplementText ? { supplementText } : {}),
+    ...(ticketTitle ? { ticketTitle } : {}),
+    ...(ticketScope ? { ticketScope } : {}),
     ...(options?.length ? { options } : {}),
-    ...(typeof obj.recommendation === "string" && obj.recommendation.trim() ? { recommendation: obj.recommendation.trim().slice(0, 1000) } : {}),
-    ...(typeof obj.issueKey === "string" && obj.issueKey.trim() ? { issueKey: obj.issueKey.trim().slice(0, 200) } : {}),
+    ...(recommendation ? { recommendation } : {}),
+    ...(issueKey ? { issueKey } : {}),
   }
 }
 

@@ -408,7 +408,6 @@ impl ScrcpyCapture {
                 "Android system audio is unavailable",
             ));
         }
-        config.validate()?;
         let disp = displays_sync()?
             .into_iter()
             .find(|d| d.id == config.display_id)

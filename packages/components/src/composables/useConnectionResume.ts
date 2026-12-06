@@ -7,7 +7,6 @@ import { useEventListener } from "@vueuse/core"
  * mobile apps freeze timers and close peers without unmounting.
  */
 export function useConnectionResume(resume: () => void): void {
-  if (typeof window === "undefined" || typeof document === "undefined") return
   useEventListener(document, "visibilitychange", () => {
     if (document.visibilityState === "visible") resume()
   })

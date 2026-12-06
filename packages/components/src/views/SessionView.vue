@@ -84,7 +84,7 @@ const isOwnerAgentWorker = computed(() => {
   return saSummaryStore.isWorkerSession(summaryMachineId.value, props.sessionId)
 })
 watchImmediate(
-  () => [standaloneSession.value, workspaceMode.value, summaryMachineId.value, !!client.superAgent?.summary] as const,
+  () => [standaloneSession.value, workspaceMode.value, summaryMachineId.value, !!client.superAgent] as const,
   ([standalone, enabled, machineId, hasSummary]) => {
     if (!standalone || !enabled || !machineId || !hasSummary) return
     if (saSummaryStore.machineState(machineId)?.status === "ready") return

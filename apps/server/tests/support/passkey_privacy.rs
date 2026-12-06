@@ -12,6 +12,7 @@ async fn anonymous_options_hide_accounts_and_assertions_keep_their_bindings() {
             auth: AuthConfig::development("http://localhost"),
             billing: Default::default(),
             github_app: None,
+            push: Default::default(),
             stun_urls: vec![],
             turn_urls: vec![],
             turn_secret: None,

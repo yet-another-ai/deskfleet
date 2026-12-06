@@ -275,16 +275,9 @@ export type SuperHistoryRequest = { view: "links" } | { view: "groups"; assign?:
 export interface SuperWorkspace { id: string; name: string; roots: string[] }
 
 export interface SuperSnapshot {
-  supportsTicketArchive?: boolean
-  /** Host supports archiving and restoring individual follow-up run records in the ticket panel. */
-  supportsFollowUpRunArchive?: boolean
-  supportsTicketLinks?: boolean
-  supportsStop?: boolean
-  /** Host supports explicit stopped-turn re-edit linkage and attachment reuse. */
-  supportsStoppedReEdit?: boolean
   /** Host supports real-time main-conversation feedback (opening ack, milestones, collapsible progress). */
   supportsReplyFeedback?: boolean
-  /** Optional feedback snapshot extension; older clients ignore it and keep existing transcript behavior. */
+  /** Optional feedback snapshot extension. */
   feedback?: SuperFeedbackSnapshot
   /** Host supports proactive background follow-up for schedules and ordinary project sessions. */
   supportsProactiveFollowUp?: boolean
@@ -306,16 +299,11 @@ export interface SuperSnapshot {
   workerSelection?: SuperWorkerSelection
   /** Absent on hosts predating project approval defaults. */
   workerAutoApprove?: boolean
-  supportsWorkerReferences?: boolean
-  supportsWorkerCommands?: boolean
-  supportsAdhdSkill?: boolean
-  supportsComposerMentions?: boolean
   supportsAttachmentPreviews?: boolean
   /** Present only on an explicit read of one attachment in this conversation. */
   attachmentPreview?: SuperAttachmentRequest & { content: SuperAttachmentPreview }
   supportsAttachments?: boolean
   coordinator?: SuperCoordinator
-  /** Mirrors workerProviders. Older hosts may omit this or advertise a subset. */
   coordinatorProviders?: { id: string; name: string }[]
   workerProviders?: { id: string; name: string }[]
   workspaceId: SuperWorkspaceId
@@ -418,8 +406,8 @@ export function superRequestObject(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Expected an object")
   return value as Record<string, unknown>
 }
-export function superResourceId(value: unknown): string {
-  if (typeof value !== "string" || !value.trim() || value.length > 256 || /[\x00-\x1f]/u.test(value)) throw new Error("Invalid resource ID")
+export function superResourceId(value: unknown, label = "resource ID"): string {
+  if (typeof value !== "string" || !value.trim() || value.length > 256 || /[\x00-\x1f]/u.test(value)) throw new Error(`Invalid ${label}`)
   return value
 }
 export function parseSuperCommandTarget(value: unknown): SuperWorkerCommandTarget | undefined {

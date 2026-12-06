@@ -85,6 +85,7 @@ impl Fixture {
                 auth,
                 billing: Default::default(),
                 github_app: None,
+                push: Default::default(),
                 stun_urls: vec![],
                 turn_urls: vec![],
                 turn_secret: None,

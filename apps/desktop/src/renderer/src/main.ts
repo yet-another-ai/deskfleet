@@ -13,7 +13,7 @@ initializeErrorReporting("desktop", await bridge?.context().catch(() => undefine
 configureClient({
   ...window.deskfleet,
   ...(setInterfaceTextScale ? { setInterfaceTextScale } : {}),
-  files: window.deskfleet.files ? filesBridgeClient(window.deskfleet.files) : undefined,
+  files: filesBridgeClient(window.deskfleet.files),
   ...(bridge ? { central: centralBridgeClient(bridge, captureCentralRequestError) } : {}),
 })
 const { mountDeskfleet } = await import("@deskfleet/components")

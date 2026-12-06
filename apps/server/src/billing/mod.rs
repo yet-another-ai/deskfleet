@@ -176,7 +176,7 @@ impl BillingService {
                 ));
             }
             return self
-                .complete_checkout(store, team, lease, &attempt, &price)
+                .complete_checkout(store, team, lease, &profile, &attempt, &price)
                 .await;
         }
         if let Some(mut old) = store.open_checkout(team).await? {
@@ -184,7 +184,7 @@ impl BillingService {
                 let old_price = self
                     .approved_price(&old.plan, &old.billing_interval)
                     .await?;
-                self.complete_checkout(store, team, lease, &old, &old_price)
+                self.complete_checkout(store, team, lease, &profile, &old, &old_price)
                     .await?;
                 old = store
                     .checkout_attempt(&old.request_id)
@@ -236,7 +236,7 @@ impl BillingService {
         let attempt = store
             .create_checkout_attempt(team, lease, request_id, plan, interval, actor, trial_days)
             .await?;
-        self.complete_checkout(store, team, lease, &attempt, &price)
+        self.complete_checkout(store, team, lease, &profile, &attempt, &price)
             .await
     }
     async fn customer_has_any_subscription(&self, customer: Option<&str>) -> Result<bool> {
@@ -264,6 +264,7 @@ impl BillingService {
         store: &ControlStore,
         team: &str,
         lease: &str,
+        profile: &deskfleet_control_store::billing::BillingProfile,
         attempt: &CheckoutAttempt,
         price: &Value,
     ) -> Result<String> {
@@ -290,8 +291,7 @@ impl BillingService {
                 .await?;
             return Ok(url);
         }
-        let profile = store.billing_profile(team).await?;
-        let customer = match profile.customer_id {
+        let customer = match profile.customer_id.clone() {
             Some(id) => id,
             None => {
                 let value = self

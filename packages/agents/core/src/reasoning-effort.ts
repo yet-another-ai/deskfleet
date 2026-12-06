@@ -1,5 +1,6 @@
 import type * as acp from "@agentclientprotocol/sdk/unstable"
 import { findReasoningEffortOption, REASONING_CONFIG_IDS } from "@deskfleet/protocol/agents/core"
+import { isRecord } from "./mcp-helpers.ts"
 
 const MODEL_REASONING = "deskfleet/modelReasoningEffort"
 const SESSION_CONFIG_MODEL = "deskfleet/sessionConfigModel"
@@ -35,10 +36,6 @@ export interface ReasoningSource {
 }
 
 type SelectOption = acp.SessionConfigOption & { type: "select" }
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-}
 
 function isReasoningId(id: string): boolean {
   return (REASONING_CONFIG_IDS as readonly string[]).includes(id)

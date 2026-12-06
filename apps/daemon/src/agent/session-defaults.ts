@@ -165,15 +165,15 @@ export class SessionDefaultsStore {
       const next: SessionDefaults = structuredClone(current.defaults)
       if (update.coordinator !== undefined) {
         if (update.coordinator === null) delete next.coordinator
-        else next.coordinator = structuredClone(update.coordinator)
+        else next.coordinator = { ...update.coordinator }
       }
       if (update.executor !== undefined) {
         if (update.executor === null) delete next.executor
-        else next.executor = structuredClone(update.executor)
+        else next.executor = { ...update.executor }
       }
       if (update.permissionMode !== undefined) {
         if (update.permissionMode === null) delete next.permissionMode
-        else next.permissionMode = structuredClone(update.permissionMode)
+        else next.permissionMode = { ...update.permissionMode }
       }
       if (update.toolApproval !== undefined) {
         if (update.toolApproval === null) delete next.toolApproval
@@ -334,7 +334,7 @@ export async function evaluateSessionDefaultsSnapshot(
     ...(hasAnyReasons(reasons) ? { reasons } : {}),
   }
 
-  return { defaults: structuredClone(defaults), validation }
+  return { defaults, validation }
 }
 
 /**

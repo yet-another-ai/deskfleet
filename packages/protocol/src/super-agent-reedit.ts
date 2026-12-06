@@ -1,6 +1,4 @@
-import type { SuperAttachmentRequest, SuperMessage, SuperTicket } from "./super-agent.ts"
-
-const LEGACY_MISSING_WORKER = "No configured worker provider is available for this ticket."
+import { superRequestObject, superResourceId, type SuperAttachmentRequest, type SuperMessage, type SuperTicket } from "./super-agent.ts"
 
 export type StoppedTurnTicketLike = Pick<SuperTicket, "id" | "title" | "status" | "summary" | "archiveState">
 
@@ -11,15 +9,8 @@ function toTicketMap(
   return new Map(tickets.map(ticket => [ticket.id, ticket]))
 }
 
-function isFoldedDispatchRow(
-  message: SuperMessage,
-  ticketTitles: ReadonlyMap<string, string>,
-): boolean {
-  if (message.role !== "assistant" || !message.sourceMessageId || !message.ticketId) return false
-  if (message.kind === "dispatch") return true
-  if (message.kind || message.reason === undefined) return false
-  const title = ticketTitles.get(message.ticketId)
-  return title !== undefined && message.text === title
+function isFoldedDispatchRow(message: SuperMessage): boolean {
+  return message.role === "assistant" && !!message.sourceMessageId && !!message.ticketId && message.kind === "dispatch"
 }
 
 function isFoldedDeliveryRow(
@@ -32,14 +23,10 @@ function isFoldedDeliveryRow(
     && (source.state === "failed" || source.state === "uncertain")
   if (repeatedWorkerError) return true
   if (message.role === "worker" && !message.workerEvent) {
-    const missing = message.failureCode === "worker_unconfigured"
-      || message.reason === LEGACY_MISSING_WORKER
-      || message.text === LEGACY_MISSING_WORKER
     if (
-      missing
+      message.failureCode === "worker_unconfigured"
       || message.text === source.reason
       || (ticket?.status === "blocked" && message.text === ticket.summary)
-      || message.text === "The worker journal confirmed the original delivery."
     ) return true
   }
   return false
@@ -67,8 +54,6 @@ export function isConfirmedStoppedTurn(
   ) return false
 
   const ticketMap = toTicketMap(tickets)
-  const ticketTitles = new Map<string, string>()
-  for (const [id, ticket] of ticketMap) ticketTitles.set(id, ticket.title)
 
   const dispatches = new Map<string, SuperMessage>()
   const stoppedResults: SuperMessage[] = []
@@ -76,7 +61,7 @@ export function isConfirmedStoppedTurn(
   for (const message of messages) {
     if (message.sourceMessageId !== source.id) continue
     const ticket = message.ticketId ? ticketMap.get(message.ticketId) : undefined
-    if (isFoldedDispatchRow(message, ticketTitles) && message.ticketId) {
+    if (isFoldedDispatchRow(message) && message.ticketId) {
       dispatches.set(message.ticketId, message)
       continue
     }
@@ -152,15 +137,12 @@ export function parseSuperReusedAttachments(value: unknown): SuperAttachmentRequ
   if (!Array.isArray(value) || value.length > 99) throw new Error("Invalid reused workspace attachments")
   const result: SuperAttachmentRequest[] = []
   for (const raw of value) {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Invalid reused workspace attachment")
-    const obj = raw as Record<string, unknown>
-    if (typeof obj.messageId !== "string" || !obj.messageId.trim() || obj.messageId.length > 256 || /[\x00-\x1f]/u.test(obj.messageId)) {
-      throw new Error("Invalid attachment source message ID")
-    }
+    const obj = superRequestObject(raw)
+    const messageId = superResourceId(obj.messageId, "attachment source message ID")
     if (typeof obj.index !== "number" || !Number.isSafeInteger(obj.index) || obj.index < 0 || obj.index >= 99) {
       throw new Error("Invalid attachment index")
     }
-    result.push({ messageId: obj.messageId, index: obj.index })
+    result.push({ messageId, index: obj.index })
   }
   return result
 }

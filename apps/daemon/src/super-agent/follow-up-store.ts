@@ -41,14 +41,14 @@ export function mergeRunRecordMonotonic(
   incoming: Omit<FollowUpRunRecord, "id"> & { id?: string },
 ): FollowUpRunRecord {
   if (!existing) {
-    return { ...structuredClone(incoming), id: incoming.id ?? randomUUID() }
+    return { ...incoming, id: incoming.id ?? randomUUID() }
   }
   const existingRank = RUN_STATE_RANK[existing.status]
   const incomingRank = RUN_STATE_RANK[incoming.status]
   if (incomingRank < existingRank || (incomingRank === existingRank && existing.delivered && !incoming.delivered)) {
     // Preserve terminal / delivered state, summary, detail, messageId, and evidence; only backfill missing IDs.
     return {
-      ...structuredClone(existing),
+      ...existing,
       sessionId: existing.sessionId ?? incoming.sessionId,
       inputId: existing.inputId ?? incoming.inputId,
       turnId: existing.turnId ?? incoming.turnId,
@@ -57,21 +57,20 @@ export function mergeRunRecordMonotonic(
       updatedAt: existing.updatedAt >= incoming.updatedAt ? existing.updatedAt : incoming.updatedAt,
     }
   }
-  const next = structuredClone(incoming)
   return {
-    ...next,
+    ...incoming,
     id: existing.id,
     createdAt: existing.createdAt,
-    updatedAt: existing.updatedAt >= next.updatedAt ? existing.updatedAt : next.updatedAt,
-    sessionId: next.sessionId ?? existing.sessionId,
-    inputId: next.inputId ?? existing.inputId,
-    turnId: next.turnId ?? existing.turnId,
-    provider: next.provider ?? existing.provider,
-    detail: next.detail ?? existing.detail,
-    delivered: existing.delivered || next.delivered,
-    deliveredMessageId: next.deliveredMessageId ?? existing.deliveredMessageId,
-    ticketId: next.ticketId ?? existing.ticketId,
-    evidenceRefs: next.evidenceRefs ?? existing.evidenceRefs,
+    updatedAt: existing.updatedAt >= incoming.updatedAt ? existing.updatedAt : incoming.updatedAt,
+    sessionId: incoming.sessionId ?? existing.sessionId,
+    inputId: incoming.inputId ?? existing.inputId,
+    turnId: incoming.turnId ?? existing.turnId,
+    provider: incoming.provider ?? existing.provider,
+    detail: incoming.detail ?? existing.detail,
+    delivered: existing.delivered || incoming.delivered,
+    deliveredMessageId: incoming.deliveredMessageId ?? existing.deliveredMessageId,
+    ticketId: incoming.ticketId ?? existing.ticketId,
+    evidenceRefs: incoming.evidenceRefs ?? existing.evidenceRefs,
     archiveState: existing.archiveState,
     archivedAt: existing.archivedAt,
   }
@@ -132,8 +131,10 @@ type NativeFollowUpCatalog = Pick<
   | "saveSuperAgentFollowUpAuth"
   | "superAgentFollowUpSources"
   | "saveSuperAgentFollowUpSource"
+  | "superAgentFollowUpRun"
   | "superAgentFollowUpRuns"
   | "upsertSuperAgentFollowUpRun"
+  | "setSuperAgentFollowUpRunArchive"
   | "superAgentFollowUpActions"
   | "upsertSuperAgentFollowUpAction"
 >
@@ -198,7 +199,7 @@ export class LocalFollowUpStore implements FollowUpStore {
       const result = edit(state)
       await this.#catalog.saveSuperAgentFollowUpAuth(userId, revision, state.authVersion, JSON.stringify(state))
       this.#auth.set(userId, { revision: revision + 1, value: state })
-      return structuredClone(result)
+      return result
     })
   }
 
@@ -243,7 +244,7 @@ export class LocalFollowUpStore implements FollowUpStore {
         revision: saved.revision, state, updatedAt: saved.updatedAt,
       }
       this.#sources.set(key, record)
-      return { record: structuredClone(record), result: structuredClone(result) }
+      return { record: structuredClone(record), result }
     })
   }
 
@@ -254,34 +255,8 @@ export class LocalFollowUpStore implements FollowUpStore {
     sourceId: string,
     runKey: string,
   ): Promise<FollowUpRunRecord | undefined> {
-    const exactLookup = (this.#catalog as unknown as {
-      superAgentFollowUpRun?: (
-        userId: string,
-        workspaceId: string,
-        sourceKind: string,
-        sourceId: string,
-        runKey: string,
-      ) => Promise<{ id: string; recordJson: string } | null | undefined>
-    }).superAgentFollowUpRun
-    if (typeof exactLookup === "function") {
-      const row = await exactLookup.call(this.#catalog, userId, workspaceId, sourceKind, sourceId, runKey)
-      return row ? { ...(JSON.parse(row.recordJson) as FollowUpRunRecord), id: row.id } : undefined
-    }
-    let cursor: { createdAt: string; id: string } | undefined
-    for (;;) {
-      const rows = await this.#catalog.superAgentFollowUpRuns(
-        userId, workspaceId, sourceKind, sourceId, cursor?.createdAt, cursor?.id, 200,
-      )
-      for (const row of rows) {
-        if (row.runKey === runKey) {
-          return { ...(JSON.parse(row.recordJson) as FollowUpRunRecord), id: row.id }
-        }
-      }
-      if (rows.length < 200) break
-      const last = rows.at(-1)!
-      cursor = { createdAt: last.createdAt, id: last.id }
-    }
-    return undefined
+    const row = await this.#catalog.superAgentFollowUpRun(userId, workspaceId, sourceKind, sourceId, runKey)
+    return row ? { ...(JSON.parse(row.recordJson) as FollowUpRunRecord), id: row.id } : undefined
   }
 
   async listRuns(query: {
@@ -340,21 +315,7 @@ export class LocalFollowUpStore implements FollowUpStore {
     updatedAt: string
   }): Promise<FollowUpRunRecord | undefined> {
     return this.#serial(async () => {
-      const nativeSetArchive = (this.#catalog as unknown as {
-        setSuperAgentFollowUpRunArchive?: (
-          userId: string,
-          workspaceId: string,
-          id: string,
-          archived: boolean,
-          archivedAt: string | undefined | null,
-          updatedAt: string,
-        ) => Promise<{ id: string; recordJson: string } | null | undefined>
-      }).setSuperAgentFollowUpRunArchive
-      if (typeof nativeSetArchive !== "function") {
-        throw new Error("Follow-up run archiving requires an updated native catalog")
-      }
-      const saved = await nativeSetArchive.call(
-        this.#catalog,
+      const saved = await this.#catalog.setSuperAgentFollowUpRunArchive(
         params.userId,
         params.workspaceId,
         params.runRecordId,
@@ -372,15 +333,7 @@ export class LocalFollowUpStore implements FollowUpStore {
     limit = 100,
     cursor?: { createdAt: string; id: string },
   ): Promise<FollowUpActionRecord[]> {
-    const fn = this.#catalog.superAgentFollowUpActions as (
-      userId: string,
-      status?: string | null,
-      limit?: number,
-      beforeCreatedAt?: string | null,
-      beforeId?: string | null,
-    ) => Promise<{ id: string; recordJson: string }[]>
-    const rows = await fn.call(
-      this.#catalog,
+    const rows = await this.#catalog.superAgentFollowUpActions(
       userId,
       status,
       Math.max(1, Math.min(500, limit)),
@@ -393,7 +346,7 @@ export class LocalFollowUpStore implements FollowUpStore {
   upsertAction(input: Omit<FollowUpActionRecord, "id"> & { id?: string }): Promise<FollowUpActionRecord> {
     return this.#serial(async () => {
       const id = input.id ?? randomUUID()
-      const record: FollowUpActionRecord = { ...structuredClone(input), id }
+      const record: FollowUpActionRecord = { ...input, id }
       const saved = await this.#catalog.upsertSuperAgentFollowUpAction({
         id,
         userId: record.userId,
@@ -492,7 +445,7 @@ export class MemoryFollowUpStore implements FollowUpStore {
   async upsertRun(input: Omit<FollowUpRunRecord, "id"> & { id?: string }): Promise<FollowUpRunRecord> {
     const key = JSON.stringify([input.userId, input.workspaceId, input.sourceKind, input.sourceId, input.runKey])
     const existing = this.#runs.get(key)
-    const record = mergeRunRecordMonotonic(existing, input)
+    const record = structuredClone(mergeRunRecordMonotonic(existing, input))
     this.#runs.set(key, record)
     return structuredClone(record)
   }

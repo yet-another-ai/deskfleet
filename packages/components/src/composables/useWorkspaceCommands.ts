@@ -11,7 +11,6 @@ export interface WorkspaceCommandMenu {
   key: string
   configuration: AgentConfiguration | null
   supportsMentions: boolean
-  supportsAdhdSkill?: boolean
   referenceScope?: ComposerReferenceScope
   discover(): Promise<void>
   select(kind: "command" | "skill", name: string): void
@@ -24,7 +23,7 @@ export function useWorkspaceCommands(snapshot: Ref<SuperSnapshot | undefined>, r
   const providers = useProvidersStore()
   const target = computed(() => snapshot.value && superWorkerCommandTarget(snapshot.value, replyTo()))
   const selection = computed(() => target.value && !target.value.sessionId && target.value.provider === snapshot.value?.provider ? snapshot.value.workerSelection : undefined)
-  const key = computed(() => JSON.stringify([snapshot.value?.workspaceId, snapshot.value?.supportsWorkerCommands, snapshot.value?.supportsComposerMentions,
+  const key = computed(() => JSON.stringify([snapshot.value?.workspaceId,
     target.value, target.value?.sessionId && (agents.sessions[target.value.sessionId]?.provider ?? target.value.provider), selection.value, providers.revision]))
   const read = shallowRef<{ key: string; value: AgentConfiguration }>()
   let fetching: { key: string; result: Promise<AgentConfiguration> } | undefined
@@ -35,8 +34,7 @@ export function useWorkspaceCommands(snapshot: Ref<SuperSnapshot | undefined>, r
   })
   async function discover(): Promise<void> {
     const current = target.value
-    if (!snapshot.value?.supportsWorkerCommands) throw new Error(t("superAgent.commands.updateHost"))
-    if (!current?.provider) throw new Error(t("superAgent.commands.noWorker"))
+    if (!snapshot.value || !current?.provider) throw new Error(t("superAgent.commands.noWorker"))
     if (configuration.value?.commands !== undefined) return
     const issued = key.value
     if (fetching?.key !== issued) {
@@ -61,7 +59,7 @@ export function useWorkspaceCommands(snapshot: Ref<SuperSnapshot | undefined>, r
     if (!name || catalog.commands?.some(item => item.name === name)) return { ...target.value, provider: catalog.provider.id }
   }
   const menu = computed<WorkspaceCommandMenu>(() => ({
-    key: key.value, configuration: configuration.value, discover, supportsMentions: !!snapshot.value?.supportsComposerMentions, supportsAdhdSkill: !!snapshot.value?.supportsAdhdSkill,
+    key: key.value, configuration: configuration.value, discover, supportsMentions: !!snapshot.value,
     referenceScope: snapshot.value?.workspaceId ? { workspaceId: snapshot.value.workspaceId }
       : target.value?.sessionId ? { sessionId: target.value.sessionId } : undefined,
     select(kind, name) { const current = owner(kind === "command" ? name : undefined); if (current) select(kind, name, current) },

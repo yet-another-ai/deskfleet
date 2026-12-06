@@ -1,17 +1,10 @@
 import { isConfirmedStoppedTurn, messageMatchesTicketFocus, resolveCanonicalMessageTicketIds, resolveSupersededStoppedTurns, type SuperCoordinatorPhase, type SuperMessage, type SuperMessageTicketLinks, type SuperTicket } from "@deskfleet/protocol/super-agent"
 import type { WorkspaceRequestFeedback } from "./workspace-feedback.ts"
 
-const legacyMissingWorker = "No configured worker provider is available for this ticket."
-
-// Older machines sent "review" for an idle ticket after a completed turn.
-export const hasTicketStatus = (status?: string) => !!status && status !== "review"
+export const hasTicketStatus = (status?: string) => !!status
 
 export function missingWorker(message: SuperMessage): boolean {
-  return message.failureCode === "worker_unconfigured" || message.reason === legacyMissingWorker || message.text === legacyMissingWorker && message.role === "worker"
-}
-
-export function workerSummary(summary: string, unavailable: string): string {
-  return summary === legacyMissingWorker ? unavailable : summary
+  return message.failureCode === "worker_unconfigured"
 }
 
 interface Dispatch {
@@ -51,14 +44,10 @@ export function workspaceMessageRows(
     const source = message.sourceMessageId && byId.get(message.sourceMessageId)
     const ticket = message.ticketId && tickets.get(message.ticketId)
     if (!source || source.role !== "user" || !ticket) continue
-    // Older hosts recorded a routing reason only on the ticket-title notice, never on an answer.
-    const dispatch = message.kind === "dispatch" || message.role === "assistant" && message.reason !== undefined && message.text === ticket.title
+    const dispatch = message.kind === "dispatch"
     const repeatedWorkerError = message.workerEvent === "error" && message.text === source.reason &&
       (source.state === "failed" || source.state === "uncertain")
-    const delivery = message.kind === "delivery" || repeatedWorkerError || message.role === "worker" && !message.workerEvent && (
-      missingWorker(message) || message.text === source.reason || ticket.status === "blocked" && message.text === ticket.summary ||
-      message.text === "The worker journal confirmed the original delivery."
-    )
+    const delivery = message.kind === "delivery" || repeatedWorkerError
     if (!dispatch && !delivery) continue
     operations.add(message.id)
     let group = dispatches.get(source.id)
@@ -91,7 +80,7 @@ export function workspaceMessageRows(
     // Only a worker delivery failure supersedes the coordinator retry controls.
     const workerFailure = failed && (workerMissing || jobs.some(job => job.delivery && (!message.reason || job.delivery.text === message.reason)))
     const summary = ticket?.summary
-    const detailSummary = summary && summary !== ticket?.scope && summary !== message.reason && !(workerMissing && summary === legacyMissingWorker) ? summary : undefined
+    const detailSummary = summary && summary !== ticket?.scope && summary !== message.reason ? summary : undefined
     // DeskFleet forks the current session. A past turn or a coordinator reply is not a fork point.
     const fork = message.workerEvent === "result" && message.sessionId && message.turnId
       && latestWorkerEvent.get(message.sessionId) === message.id && !ticket?.archiveState && !hasTicketStatus(ticket?.status)
@@ -105,8 +94,8 @@ export function workspaceMessageRows(
 export type WorkspaceRow = ReturnType<typeof workspaceMessageRows>[number]
 
 /** Filter rendered SA rows strictly by the canonical per-row ticket association list (never by color slot). */
-export function filterWorkspaceRowsByTicket(rows: readonly WorkspaceRow[], focusedTicketId: string | undefined): WorkspaceRow[] {
-  if (!focusedTicketId) return [...rows]
+export function filterWorkspaceRowsByTicket(rows: readonly WorkspaceRow[], focusedTicketId: string | undefined): readonly WorkspaceRow[] {
+  if (!focusedTicketId) return rows
   return rows.filter(row => messageMatchesTicketFocus(row.ticketIds, focusedTicketId))
 }
 
@@ -240,9 +229,10 @@ export function resolveWorkspaceStoppedTurns(
         ? { kind: "workerResult" as const, messageId: workerResultId }
         : undefined
     if (!actionAnchor) continue
+    const supersededById = superseded.get(row.message.id)
     result.set(row.message.id, {
       sourceMessageId: row.message.id,
-      ...(superseded.has(row.message.id) ? { supersededById: superseded.get(row.message.id) } : {}),
+      ...(supersededById ? { supersededById } : {}),
       actionAnchor,
     })
   }
@@ -514,11 +504,7 @@ export function groupWorkspaceApprovals(rows: WorkspaceRow[]): TranscriptGroup[]
       approvals.set(key, group)
       groups.push(group)
     }
-    // A completed legacy turn has no recorded verdict in the chat text. Show
-    // its original command without implying that the user still owes a decision.
-    const command = group.approvals === "handled" && message.text.startsWith("Permission requested\n")
-      ? message.text.slice("Permission requested\n".length).replace(/\nOpen the worker session to respond\.$/u, "") : undefined
-    group.rows.push(command ? { ...row, message: { ...message, text: command } } : row)
+    group.rows.push(row)
   }
   return groups
 }
@@ -589,11 +575,16 @@ function replyProgress(messages: SuperMessage[], tickets: Map<string, SuperTicke
       const jobs = dispatches.get(source.id)
       if (source.state !== "assigned") {
         if (!jobs || (source.state !== "failed" && source.state !== "uncertain")) continue
-        const hasPendingStop = [...jobs.values()].some(job => job.marker.stopState || (source.state === "uncertain" && job.marker.canStop))
+        let hasPendingStop = false
+        for (const job of jobs.values()) {
+          if (job.marker.stopState || (source.state === "uncertain" && job.marker.canStop)) {
+            hasPendingStop = true
+            break
+          }
+        }
         if (jobs.size === 1 && !hasPendingStop) continue
       }
-      // Older snapshots may have the ticket link without its dispatch record.
-      const assigned = source.ticketId ? [source.ticketId] : [...(jobs?.keys() ?? [])]
+      const assigned = [...(jobs?.keys() ?? [])]
       for (const id of assigned) {
         const ticket = tickets.get(id)
         const dispatch = jobs?.get(id)

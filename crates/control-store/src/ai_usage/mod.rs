@@ -84,33 +84,10 @@ impl ControlStore {
                 now,
             )
             .await?;
-        let start_date = match selection {
-            Period::Day => today_date,
-            Period::Week => today_date
-                .checked_sub_days(Days::new(6))
-                .unwrap_or(today_date),
-            Period::Month => today_date
-                .checked_sub_days(Days::new(29))
-                .unwrap_or(today_date),
-            Period::All => turns
-                .first()
-                .map(|turn| parse_date(&turn.date))
-                .transpose()?
-                .unwrap_or(today_date),
-        };
-        let calendar = self
-            .usage_calendar(time_zone, &start_date.to_string(), &today)
-            .await?;
-        let from = if matches!(selection, Period::Day) {
-            now.saturating_sub(DAY_MS)
-        } else {
-            calendar
-                .first()
-                .ok_or(Error::Invalid("invalid usage date"))?
-                .start
-        };
-        let mut buckets: BTreeMap<i64, Bucket> = if matches!(selection, Period::Day) {
-            (from.div_euclid(HOUR_MS)..=now.div_euclid(HOUR_MS))
+        let (from, mut buckets): (i64, BTreeMap<i64, Bucket>) = if matches!(selection, Period::Day)
+        {
+            let from = now.saturating_sub(DAY_MS);
+            let buckets = (from.div_euclid(HOUR_MS)..=now.div_euclid(HOUR_MS))
                 .map(|hour| {
                     let start = hour.saturating_mul(HOUR_MS);
                     (
@@ -121,9 +98,31 @@ impl ControlStore {
                         },
                     )
                 })
-                .collect()
+                .collect();
+            (from, buckets)
         } else {
-            calendar
+            let start_date = match selection {
+                Period::Day => unreachable!(),
+                Period::Week => today_date
+                    .checked_sub_days(Days::new(6))
+                    .expect("within validated 370-day range"),
+                Period::Month => today_date
+                    .checked_sub_days(Days::new(29))
+                    .expect("within validated 370-day range"),
+                Period::All => turns
+                    .first()
+                    .map(|turn| parse_date(&turn.date))
+                    .transpose()?
+                    .unwrap_or(today_date),
+            };
+            let calendar = self
+                .usage_calendar(time_zone, &start_date.to_string(), &today)
+                .await?;
+            let from = calendar
+                .first()
+                .ok_or(Error::Invalid("invalid usage date"))?
+                .start;
+            let buckets = calendar
                 .into_iter()
                 .map(|day| {
                     (
@@ -134,7 +133,8 @@ impl ControlStore {
                         },
                     )
                 })
-                .collect()
+                .collect();
+            (from, buckets)
         };
         let mut heatmap: BTreeMap<String, Day> = heatmap_calendar
             .into_iter()

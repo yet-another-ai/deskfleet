@@ -7,15 +7,11 @@ import { superTaskText, type StoredSuperMessage, type SuperRoom } from "./state.
 
 /** Identify folded dispatch notice rows stored for auditing and quote IDs. */
 export function isFoldedDispatchMessage(
-  room: Pick<SuperRoom, "tickets">,
+  _room: Pick<SuperRoom, "tickets">,
   message: Pick<StoredSuperMessage, "role" | "kind" | "reason" | "text" | "ticketId" | "sourceMessageId">,
-  ticketTitles?: ReadonlyMap<string, string>,
+  _ticketTitles?: ReadonlyMap<string, string>,
 ): boolean {
-  if (message.role !== "assistant" || !message.sourceMessageId || !message.ticketId) return false
-  if (message.kind === "dispatch") return true
-  if (message.kind || message.reason === undefined) return false
-  const title = ticketTitles ? ticketTitles.get(message.ticketId) : room.tickets.find(t => t.id === message.ticketId)?.title
-  return title !== undefined && message.text === title
+  return message.role === "assistant" && !!message.sourceMessageId && !!message.ticketId && message.kind === "dispatch"
 }
 
 /** Identify folded dispatch or worker delivery operation rows that do not represent conversation content. */
@@ -114,7 +110,7 @@ export function expandDiscussionRound(room: Pick<SuperRoom, "messages" | "ticket
           && item.sourceMessageId === parent.id
           && !isFoldedOperationMessage(room, item, ticketTitles))
         .map(item => item.id)
-      return dedupeTicketIds([parent.id, ...replies])
+      return [parent.id, ...replies]
     }
   }
   return [target.id]
@@ -140,7 +136,7 @@ export function expandEditableMessageGroup(room: Pick<SuperRoom, "messages" | "t
         && item.sourceMessageId === target.id
         && !isFoldedOperationMessage(room, item, ticketTitles))
       .map(item => item.id)
-    return dedupeTicketIds([target.id, ...directReplies])
+    return [target.id, ...directReplies]
   }
 
   // target.role === "assistant"
@@ -153,7 +149,7 @@ export function expandEditableMessageGroup(room: Pick<SuperRoom, "messages" | "t
           && item.sourceMessageId === parent.id
           && !isFoldedOperationMessage(room, item, ticketTitles))
         .map(item => item.id)
-      return dedupeTicketIds([parent.id, ...directReplies])
+      return [parent.id, ...directReplies]
     }
   }
   return [target.id]

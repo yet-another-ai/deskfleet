@@ -42,12 +42,8 @@ export interface FeedbackState {
   previewGeneration: string
   items: Map<string, SuperFeedbackItem>
   processes: Map<string, SuperFeedbackProcessIndex>
-  loadedProcesses: Map<string, LoadedRequestProcess>
-  loadedProcessesByRevision?: Map<string, LoadedRequestProcess>
+  loadedProcessesByRevision: Map<string, LoadedRequestProcess>
 }
-
-/** Generic placeholder that hosts emit for a tool whose update carries no title. */
-const LEGACY_UPDATE_TITLE = "Running tool"
 
 export function createFeedbackState(workspaceId: SuperWorkspaceId): FeedbackState {
   return {
@@ -56,7 +52,6 @@ export function createFeedbackState(workspaceId: SuperWorkspaceId): FeedbackStat
     previewGeneration: "",
     items: new Map(),
     processes: new Map(),
-    loadedProcesses: new Map(),
     loadedProcessesByRevision: new Map(),
   }
 }
@@ -66,8 +61,7 @@ export function clearFeedbackState(state: FeedbackState): void {
   state.previewGeneration = ""
   state.items.clear()
   state.processes.clear()
-  state.loadedProcesses.clear()
-  state.loadedProcessesByRevision?.clear()
+  state.loadedProcessesByRevision.clear()
 }
 
 export function loadedProcessKey(sourceMessageId: string, revision: number): string {
@@ -79,10 +73,7 @@ export function getLoadedProcess(
   sourceMessageId: string,
   revision: number,
 ): LoadedRequestProcess | undefined {
-  const exact = state.loadedProcessesByRevision?.get(loadedProcessKey(sourceMessageId, revision))
-  if (exact) return exact
-  const legacy = state.loadedProcesses.get(sourceMessageId)
-  return legacy && legacy.revision === revision ? legacy : undefined
+  return state.loadedProcessesByRevision.get(loadedProcessKey(sourceMessageId, revision))
 }
 
 export function setLoadedProcess(
@@ -96,12 +87,7 @@ export function setLoadedProcess(
     sourceMessageId,
     revision,
   }
-  state.loadedProcessesByRevision ??= new Map()
   state.loadedProcessesByRevision.set(loadedProcessKey(sourceMessageId, revision), entry)
-  const existing = state.loadedProcesses.get(sourceMessageId)
-  if (!existing || revision >= existing.revision) {
-    state.loadedProcesses.set(sourceMessageId, entry)
-  }
 }
 
 export function applySnapshotFeedback(
@@ -182,9 +168,9 @@ export function applyFeedbackEvent(
       }
     }
     const { updateOnly, ...incoming } = item
-    // A title-less tool status update (or an older host's generic placeholder) keeps the known title.
-    const keepTitle = !!existing?.text && existing.text !== LEGACY_UPDATE_TITLE && incoming.activityKind === "tool"
-      && (updateOnly === true || !incoming.text.trim() || incoming.text === LEGACY_UPDATE_TITLE)
+    // A title-less tool status update keeps the known title.
+    const keepTitle = !!existing?.text && incoming.activityKind === "tool"
+      && (updateOnly === true || !incoming.text.trim())
     const text = keepTitle ? existing!.text : incoming.text
     state.items.set(item.itemId, { ...incoming, text, seq: existing?.seq || item.seq || cursor, deltaOffset: keepTitle ? text.length : item.deltaOffset ?? text.length })
     return { changed: true, resyncRequired: false, snapshotDirty: false }
@@ -286,7 +272,7 @@ export function applyFeedbackPush(
 function mergeProcessPageItem(prior: SuperFeedbackItem | undefined, next: SuperFeedbackItem): SuperFeedbackItem | undefined {
   const { updateOnly, ...incoming } = next
   if (!prior) return updateOnly ? undefined : incoming
-  const statusOnly = updateOnly === true || !incoming.text.trim() || (incoming.activityKind === "tool" && incoming.text === LEGACY_UPDATE_TITLE)
+  const statusOnly = updateOnly === true || !incoming.text.trim()
   return { ...prior, ...incoming, text: statusOnly ? prior.text : incoming.text, seq: prior.seq, createdAt: prior.createdAt }
 }
 
@@ -375,18 +361,19 @@ export function buildRequestFeedbackMap(
     entry.process = proc
   }
 
-  const loadedSources = new Set<string>()
-  for (const [key, loaded] of state.loadedProcesses) loadedSources.add(loaded.sourceMessageId ?? key)
-  for (const loaded of state.loadedProcessesByRevision?.values() ?? []) {
-    if (loaded.sourceMessageId) loadedSources.add(loaded.sourceMessageId)
-  }
-  for (const sourceMessageId of loadedSources) {
+  const loadedBySource = new Map<string, LoadedRequestProcess>()
+  for (const loaded of state.loadedProcessesByRevision.values()) {
+    const sourceMessageId = loaded.sourceMessageId
+    if (!sourceMessageId) continue
     const rev = userRevisions.get(sourceMessageId)
-    const loaded = rev !== undefined
-      ? getLoadedProcess(state, sourceMessageId, rev)
-      : state.loadedProcesses.get(sourceMessageId)
-    if (!loaded) continue
-    if (rev !== undefined && loaded.revision !== rev) continue
+    if (rev !== undefined) {
+      if (loaded.revision === rev) loadedBySource.set(sourceMessageId, loaded)
+    } else {
+      const existing = loadedBySource.get(sourceMessageId)
+      if (!existing || loaded.revision >= existing.revision) loadedBySource.set(sourceMessageId, loaded)
+    }
+  }
+  for (const [sourceMessageId, loaded] of loadedBySource) {
     const entry = ensure(sourceMessageId)
     entry.loadingProcess = loaded.loading
     entry.hasMoreProcess = loaded.hasMore

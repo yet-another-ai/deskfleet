@@ -322,7 +322,6 @@ fn trial_conversion_fires_once_and_never_double_counts_update_then_cycle() {
         trial_used_at: Some(1_000_000),
         period_anchor: 1_000_000,
         cancel_at_period_end: false,
-        enterprise: false,
         grant_plan: None,
         grant_expires_at: None,
     };

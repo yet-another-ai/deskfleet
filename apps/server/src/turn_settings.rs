@@ -45,7 +45,9 @@ pub async fn update(
     body: web::Json<TurnSettings>,
 ) -> Result<web::Json<TurnSettings>> {
     let session = auth::user(&req, &state).await?;
-    state.store.read_turn_settings(&session.user.id).await?;
+    if !state.store.is_site_admin(&session.user.id).await? {
+        return Err(ApiError::forbidden());
+    }
     require_secret(&body.urls, state.config.turn_secret.as_deref())?;
     Ok(web::Json(
         state

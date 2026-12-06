@@ -42,25 +42,14 @@ export interface SuperFeedbackHandle {
   initial: SuperFeedbackSubscribeResult
   unsubscribe(): Promise<void>
 }
-export type SuperAgentApi = Omit<SuperAgentActions, "stop" | "archiveTicket" | "archiveFollowUpRun" | "linkMessage" | "createTicket" | "followUpAuth" | "followUpSources" | "followUpUpdateSource" | "followUpRuns" | "feedbackSubscribe" | "feedbackUnsubscribe" | "feedbackProcess" | "summary" | "markRead"> & {
-  archiveTicket?: SuperAgentActions["archiveTicket"]
-  archiveFollowUpRun?: SuperAgentActions["archiveFollowUpRun"]
-  linkMessage?: SuperAgentActions["linkMessage"]
-  createTicket?: SuperAgentActions["createTicket"]
-  stop?: SuperAgentActions["stop"]
-  history?: (params: SuperHistoryRequest) => Promise<SuperHistory>
-  followUpAuth?: SuperAgentActions["followUpAuth"]
-  followUpSources?: SuperAgentActions["followUpSources"]
-  followUpUpdateSource?: SuperAgentActions["followUpUpdateSource"]
-  followUpRuns?: SuperAgentActions["followUpRuns"]
-  subscribeFeedback?: (
+export type SuperAgentApi = Omit<SuperAgentActions, "feedbackSubscribe" | "feedbackUnsubscribe"> & {
+  history: (params: SuperHistoryRequest) => Promise<SuperHistory>
+  subscribeFeedback: (
     params: SuperFeedbackSubscribeParams,
     onEvent: (push: SuperFeedbackPush) => void,
     onDisconnect?: () => void,
   ) => Promise<SuperFeedbackHandle>
-  feedbackProcess?: (params: SuperFeedbackProcessParams) => Promise<SuperFeedbackProcessResult>
-  summary?: SuperAgentActions["summary"]
-  markRead?: SuperAgentActions["markRead"]
+  feedbackProcess: (params: SuperFeedbackProcessParams) => Promise<SuperFeedbackProcessResult>
 }
 
 /** The host platform adapter configured for the shared application. */

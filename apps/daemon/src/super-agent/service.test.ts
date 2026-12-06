@@ -1064,7 +1064,6 @@ test("a Worker ID directs a follow-up to the exact ticket despite a different fo
   assert.equal(follow[0]!.ticketId, first!.id)
   assert.match(follow[0]!.prompt, /Continue the first task[\s\S]*Quoted background:[\s\S]*Start first/)
   assert.doesNotMatch(follow[0]!.prompt, /@worker/)
-  assert.equal((await f.snap(s)).supportsWorkerReferences, true)
   const image = {type:"image", mimeType:"image/png", data:"aW1hZ2U="}
   await s.handle("_deskfleet/super-agent/send", { workspaceId: null, messageId:"forward", text, attachments:[image] }, actor)
   await until(() => f.store.get("user")?.intents.length === 4 && f.store.get("user")!.intents[3]!.phase === "sent")
@@ -1320,7 +1319,6 @@ test("DeskFleet's ADHD skill follows each conversation across restarts and Worke
   await service.init()
   t.after(() => service.close())
   const enabled = await f.send(service, "enable", "/i-have-ADHD")
-  assert.equal(enabled.supportsAdhdSkill, true)
   assert.equal(enabled.messages.at(-1)?.adhdModeNotice, "enabled")
   assert.equal((await f.send(service, "enable", "/i-have-ADHD")).messages.length, 2)
   assert.equal(f.routeCalls.length, 0)

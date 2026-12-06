@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { LoaderCircle, Plus } from "@lucide/vue"
 import { useEventListener } from "@vueuse/core"
+import { getActivePinia } from "pinia"
 import { computed, nextTick, ref, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import type { GitFileDiff } from "@deskfleet/protocol/git"
@@ -10,7 +11,7 @@ import { isCommentableDiffLine, normalizeDiffSelection, parseGitDiffLines, selec
 
 const props = defineProps<{ diff: GitFileDiff | null; loading: boolean; error: string | null; connected: boolean }>()
 const { t } = useI18n()
-const agents = (() => { try { return useAgentSessionsStore() } catch { return undefined } })()
+const agents = getActivePinia() ? useAgentSessionsStore() : undefined
 const lines = computed(() => parseGitDiffLines(props.diff?.patch))
 const drag = ref<{ anchor: number; focus: number } | null>(null)
 const lastAnchor = ref<number | null>(null)

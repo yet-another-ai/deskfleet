@@ -67,7 +67,7 @@ async fn slow_source_open_does_not_consume_the_first_video_budget() {
         .expect("slow source opening must leave the first-video budget intact");
     assert_eq!(capture.opened.load(Ordering::Relaxed), 1);
     assert!(!viewer.values().is_empty());
-    assert!(viewer.errors.lock().unwrap().is_empty());
+    assert!(viewer.errors.lock().is_empty());
     stream.stop().await.unwrap();
 }
 
@@ -100,14 +100,14 @@ async fn late_join_keyframe_timeout_is_transport_failure_and_keeps_the_source_ru
     assert!(matches!(failure, MediaError::Transport(_)), "{failure}");
     assert_eq!(failure.fallback_reason(), None);
     {
-        let errors = joining.errors.lock().unwrap();
+        let errors = joining.errors.lock();
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].1, None);
     }
     assert_eq!(capture.opened.load(Ordering::Relaxed), 1);
     assert_eq!(capture.stopped.load(Ordering::Relaxed), 0);
     assert!(!active.is_finished());
-    assert!(healthy.errors.lock().unwrap().is_empty());
+    assert!(healthy.errors.lock().is_empty());
     capture.emit(8, false);
     until(|| healthy.values().contains(&8)).await;
     active.stop().await.unwrap();
@@ -121,7 +121,6 @@ async fn source_encoder_stall_preserves_codec_fallback_for_startup_failure() {
     capture
         .commands
         .lock()
-        .unwrap()
         .push_back(Err(MediaError::EncoderStall));
     let failure = pool
         .start_with(
@@ -135,7 +134,7 @@ async fn source_encoder_stall_preserves_codec_fallback_for_startup_failure() {
         .err()
         .expect("source encoder stall must fail startup");
     assert_eq!(failure.fallback_reason(), Some("encoder"));
-    let errors = viewer.errors.lock().unwrap();
+    let errors = viewer.errors.lock();
     assert_eq!(errors.len(), 1);
     assert_eq!(errors[0].1, Some("encoder"));
     assert_eq!(capture.opened.load(Ordering::Relaxed), 1);
@@ -149,7 +148,7 @@ async fn audio_warmup_backlog_does_not_fail_first_video_startup() {
     let viewer = TestViewer::new();
     capture.automatic_keyframes.store(false, Ordering::Relaxed);
     {
-        let mut commands = capture.commands.lock().unwrap();
+        let mut commands = capture.commands.lock();
         // Separate capture polls emit more Opus packets than the broadcast can
         // retain while the subscriber is waiting for its first video output.
         for value in 0..12 {
@@ -168,9 +167,9 @@ async fn audio_warmup_backlog_does_not_fail_first_video_startup() {
         Arc::clone(&capture).open(),
     ));
     poll_pending(pending.as_mut()).await;
-    until(|| capture.commands.lock().unwrap().is_empty()).await;
+    until(|| capture.commands.lock().is_empty()).await;
     poll_pending(pending.as_mut()).await;
-    assert!(viewer.packets.lock().unwrap().is_empty());
+    assert!(viewer.packets.lock().is_empty());
 
     capture.emit(7, true);
     let stream = tokio::time::timeout(Duration::from_secs(3), pending)
@@ -178,25 +177,20 @@ async fn audio_warmup_backlog_does_not_fail_first_video_startup() {
         .expect("video startup did not complete")
         .expect("discarded warmup audio must not count as subscriber lag");
     assert_eq!(viewer.values(), [7]);
-    capture
-        .commands
-        .lock()
-        .unwrap()
-        .push_back(Ok(vec![Packet::Audio(
-            Bytes::from_static(&[99]),
-            Duration::from_millis(20),
-            240_000_000,
-        )]));
+    capture.commands.lock().push_back(Ok(vec![Packet::Audio(
+        Bytes::from_static(&[99]),
+        Duration::from_millis(20),
+        240_000_000,
+    )]));
     until(|| {
         viewer
             .packets
             .lock()
-            .unwrap()
             .iter()
             .any(|packet| matches!(packet, Packet::Audio(data, ..) if data.as_ref() == [99]))
     })
     .await;
-    assert!(viewer.errors.lock().unwrap().is_empty());
+    assert!(viewer.errors.lock().is_empty());
     assert_eq!(capture.opened.load(Ordering::Relaxed), 1);
     stream.stop().await.unwrap();
 }

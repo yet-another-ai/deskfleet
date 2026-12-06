@@ -1,15 +1,16 @@
 //! Daemon-owned PTYs. Detaching a transport does not affect the terminal.
 
+use parking_lot::{Mutex, MutexGuard};
 use std::collections::HashMap;
 #[cfg(windows)]
 use std::io::{Read, Write};
 use std::path::PathBuf;
+use std::sync::Arc;
 #[cfg(windows)]
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 #[cfg(windows)]
 use std::sync::mpsc as sync_mpsc;
-use std::sync::{Arc, Mutex, MutexGuard};
 #[cfg(any(windows, test))]
 use std::time::Duration;
 
@@ -83,9 +84,7 @@ struct Handles {
 }
 
 fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
-    value
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    value.lock()
 }
 
 fn backend(operation: &'static str, error: impl std::fmt::Display) -> TerminalError {

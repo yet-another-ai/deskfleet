@@ -28,6 +28,7 @@ async fn network_configuration_requires_login_and_exposes_only_ordered_site_stun
             auth: deskfleet_server::auth::config::AuthConfig::development("https://control.test"),
             billing: Default::default(),
             github_app: None,
+            push: Default::default(),
             stun_urls: configured.clone(),
             turn_urls: vec!["turn:relay.example.test:3478".into()],
             turn_secret: Some("not-for-diagnostics".into()),

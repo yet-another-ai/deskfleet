@@ -104,7 +104,7 @@ function prepareMenu(event: Event): boolean | void {
     composer: editable ? undefined : findComposer(),
     point,
     returnFocusTo: editable?.element ?? active,
-    canWriteClipboard: typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function",
+    canWriteClipboard: typeof navigator.clipboard?.writeText === "function",
   }
   skipCloseFocus = false
 }
@@ -113,7 +113,7 @@ const isEditable = computed(() => !!snapshot.value.editable && !snapshot.value.e
 const hasSelection = computed(() => snapshot.value.selectedText.length > 0)
 const canQuote = computed(() => !snapshot.value.editable && !!snapshot.value.selectedText.trim() && !!snapshot.value.composer)
 const singleLineSelection = computed(() => singleLineSelectionText(snapshot.value.selectedText))
-const canInspect = computed(() => typeof client.application?.devtools?.inspect === "function")
+const canInspect = computed(() => Boolean(client.application?.devtools?.inspect))
 
 function runEdit(action: ApplicationEditAction): void {
   const { editable } = snapshot.value
@@ -128,7 +128,7 @@ function runEdit(action: ApplicationEditAction): void {
 }
 
 async function copyText(text?: string): Promise<void> {
-  if (text) await navigator.clipboard?.writeText?.(text).catch(() => {})
+  if (text) await navigator.clipboard?.writeText(text).catch(() => {})
 }
 
 function copySelection(): void {

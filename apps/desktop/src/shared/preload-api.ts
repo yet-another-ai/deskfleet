@@ -6,6 +6,6 @@ import type { GoogleTagBridge } from "./google-tag-bridge.ts"
 /** The renderer adapts bridge-safe central and file operations after contextBridge. */
 export interface DesktopPreloadApi extends Omit<DeskfleetDesktopApi, "central" | "files"> {
   centralBridge?: CentralBridge
-  files?: FilesBridge
+  files: FilesBridge
   googleTag: GoogleTagBridge
 }

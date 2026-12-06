@@ -63,6 +63,7 @@ async fn public_authentication_requires_an_action_bound_single_use_proof() {
             auth,
             billing: Default::default(),
             github_app: None,
+            push: Default::default(),
             stun_urls: vec![],
             turn_urls: vec![],
             turn_secret: None,

@@ -3,8 +3,9 @@
 //! Native callbacks enqueue events behind the same gate that local UI updates.
 //! Disabling clears queued presses, so a delayed wake cannot leak into a session.
 
+use parking_lot::{Mutex, MutexGuard};
 use std::collections::{HashSet, VecDeque};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 
 use deskfleet_input::{InputEvent, NativeKeyCode};
 
@@ -87,7 +88,7 @@ struct Bridge {
 
 impl Bridge {
     fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|error| error.into_inner())
+        self.state.lock()
     }
 
     fn set_enabled(&self, enabled: bool) -> bool {

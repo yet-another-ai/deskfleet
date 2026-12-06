@@ -194,7 +194,6 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   let refreshFailed = false
   let refreshing: Promise<void> | null = null
   let reconcilingList: Promise<void> | null = null
-  const controlListUnsupported = { value: false }
   let activeSessionId: string | undefined
   let disposed = false
 
@@ -342,11 +341,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   async function fetchAuthoritativeArchiveStates(): Promise<boolean> {
     const states = await fetchAuthoritativeSessionArchiveStates({
       api,
-      catalog: platformClient.catalog,
-      connected: () => state.value === "connected",
-      listOverConnectedClient: () => client.call<AgentSessionRecord[]>("_deskfleet/session/list", {}),
       isDisposed: () => disposed,
-      controlUnsupported: controlListUnsupported,
     })
     if (!states || disposed) return false
     reconcileArchiveStates(states)

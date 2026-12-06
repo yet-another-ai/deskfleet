@@ -1,4 +1,5 @@
 import type { SuperAgentApi } from "@deskfleet/client/desktop-api"
+import { mockSuperAgentApi } from "../test/super-agent.ts"
 import { getClient } from "@deskfleet/client/platform"
 import type { ComposerMention } from "@deskfleet/protocol/composer-reference"
 import type { SuperMessage, SuperSnapshot, SuperTicket } from "@deskfleet/protocol/super-agent"
@@ -34,11 +35,8 @@ const makeMessage = (id: string, extra: Partial<SuperMessage> = {}): SuperMessag
 const makeRoom = (extra: Partial<SuperSnapshot> = {}): SuperSnapshot => ({
   workspaceId: "ws-reedit",
   provider: "codex",
-  supportsStop: true,
   supportsAttachments: true,
   supportsAttachmentPreviews: true,
-  supportsComposerMentions: true,
-  supportsStoppedReEdit: true,
   tickets: [],
   messages: [],
   ...extra,
@@ -56,7 +54,7 @@ async function setup(initial: SuperSnapshot, options: {
   i18n.global.locale.value = options.locale ?? "zh-cmn-Hans-CN"
   let state = initial
   const machines = ref([{ id: "local-daemon", teamId: "team-reedit", name: "Studio Mac", online: true }])
-  const api = {
+  const api = mockSuperAgentApi({
     snapshot: vi.fn<SuperAgentApi["snapshot"]>(async ({ attachment }) => {
       if (attachment) {
         return {
@@ -96,7 +94,7 @@ async function setup(initial: SuperSnapshot, options: {
     }),
     correct: vi.fn<SuperAgentApi["correct"]>(async () => state),
     settings: vi.fn<SuperAgentApi["settings"]>(async () => state),
-  } satisfies SuperAgentApi
+  })
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [

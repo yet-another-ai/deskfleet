@@ -74,7 +74,7 @@ export function initializeErrorReporting(platform: "web" | "desktop", context?: 
     tags: { "central.report_type": repetition.summary ? "summary" : "occurrence" },
     contexts: { request_repetition: { ...repetition } },
   }))
-  if (typeof window !== "undefined") stopPagehide = useEventListener(window, "pagehide", () => requestReports?.flush())
+  stopPagehide = useEventListener(window, "pagehide", () => requestReports?.flush())
 }
 
 /** Bind the authenticated account without collecting other profile fields. */

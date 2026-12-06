@@ -227,7 +227,6 @@ test("reEditOf links revised turn to confirmed-stopped turn, hides old turn from
   await h.stop({ messageId: "u-bad", revision: 0 })
   releaseFirstRoute()
   const afterStop = await h.snap()
-  assert.equal(afterStop.supportsStoppedReEdit, true)
   assert.equal(afterStop.messages.find(m => m.id === "u-bad")?.state, "stopped")
 
   // 2) Send an unrelated message in between (no reEditOf)

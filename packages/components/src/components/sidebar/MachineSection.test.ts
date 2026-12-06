@@ -26,6 +26,7 @@ import type { SystemStatus } from "@deskfleet/client/system"
 import { usePullRequestsStore } from "../../stores/pull-requests.ts"
 import { useMachineBatteriesStore } from "../../stores/machine-batteries.ts"
 import MachineSection from "./MachineSection.vue"
+import { mockSuperAgentApi } from "../../test/super-agent.ts"
 
 async function setup(
   machine: Partial<MachineSummary> = {},
@@ -524,7 +525,7 @@ test("local workspace agents separate opening the project from expanding existin
   }
   const { wrapper, router } = await setup({ workspaces: [
     project, { ...project, id: "private", name: "Private backing directory", directories: [{ path: `/data/super-agent-files/${"a".repeat(64)}` }] },
-  ] }, undefined, undefined, { snapshot: vi.fn(), send: vi.fn(), settings: vi.fn(), correct: vi.fn() })
+  ] }, undefined, undefined, mockSuperAgentApi())
   expect(wrapper.text()).not.toContain("Private backing directory")
   expect(wrapper.find('a[title="Local control"]').exists()).toBe(true)
   const projectRow = wrapper.get("[data-project-workspace=workspace]")
@@ -568,7 +569,7 @@ test("Copy ID uses the clicked project Worker's registration and leaves unassign
   const { wrapper, router } = await setup({ id: machineId, local: false, online: false,
     sessions: [{ ...session, id: "43" }],
     workspaces: [{ id: "17", name: "Project", directories: [{ path: "/project" }], terminals: [], sessions: [session] }],
-  }, account, undefined, { snapshot: vi.fn(), send: vi.fn(), settings: vi.fn(), correct: vi.fn() })
+  }, account, undefined, mockSuperAgentApi())
   try {
     const page = new DOMWrapper(document.body)
     const route = router.currentRoute.value.fullPath
@@ -603,7 +604,7 @@ test("Copy ID uses the clicked project Worker's registration and leaves unassign
 test("projects sharing a name and folder show a distinct ID on each project row", async () => {
   useWorkspaceAgentMode().value = true
   const example = { name: "A", directories: [{ path: "/code/A" }], sessions: [], terminals: [] }
-  const { wrapper, router } = await setup({ workspaces: [{ ...example, id: "20" }, { ...example, id: "21" }] }, undefined, undefined, { snapshot: vi.fn(), send: vi.fn(), settings: vi.fn(), correct: vi.fn() })
+  const { wrapper, router } = await setup({ workspaces: [{ ...example, id: "20" }, { ...example, id: "21" }] }, undefined, undefined, mockSuperAgentApi())
   for (const id of ["20", "21"]) {
     const row = wrapper.get(`[data-project-workspace="${id}"]`)
     const link = row.get("[data-open-project]")
@@ -625,7 +626,7 @@ test("remote project actions and unassigned history stay scoped to the machine e
   const row = { id: "17", name: "demo", directories: [{ path: "C:\\demo" }], terminals: [], sessions: [] }
   const { wrapper } = await setup({
     id: "pc", local: false, sessions: [{ id: "loose", title: "Standalone conversation", archiveState: "active" }], workspaces: [row],
-  }, account, undefined, { snapshot: vi.fn(), send: vi.fn(), settings: vi.fn(), correct: vi.fn() })
+  }, account, undefined, mockSuperAgentApi())
   const machineToggle = wrapper.get("button[aria-expanded]")
   await machineToggle.trigger("click")
   expect(machineToggle.attributes("aria-expanded")).toBe("false")
@@ -666,7 +667,7 @@ test("the default workspace opens independently of its trailing Worker disclosur
   const { wrapper } = await setup({ workspaces: [{
     id: "private", name: "Private files", directories: [{ path: `/data/super-agent-files/${owner}` }], terminals: [],
     sessions: [{ id: "worker", title: "Default worker", archiveState: "active" }],
-  }] }, account, undefined, { snapshot: vi.fn(), send: vi.fn(), settings: vi.fn(), correct: vi.fn() })
+  }] }, account, undefined, mockSuperAgentApi())
   try {
     const row = wrapper.get("[data-default-workspace]")
     await vi.waitFor(() => expect(row.find('button[aria-label="Sessions in Default workspace"]').exists()).toBe(true))
@@ -688,7 +689,7 @@ test("the default workspace opens independently of its trailing Worker disclosur
 test("project sidebar supports hide -> reopen persistence -> machine reveal -> unhide round-trip without stopping tasks or deleting data", async () => {
   i18n.global.locale.value = "zh-cmn-Hans-CN"
   useWorkspaceAgentMode().value = true
-  const superAgent: SuperAgentApi = { snapshot: vi.fn(), send: vi.fn(), settings: vi.fn(), correct: vi.fn() }
+  const superAgent: SuperAgentApi = mockSuperAgentApi()
   const workspaces = [
     {
       id: "ws-alpha", name: "alpha", directories: [{ path: "/code/alpha" }], terminals: [],
@@ -801,7 +802,7 @@ test("project sidebar supports hide -> reopen persistence -> machine reveal -> u
 test("two machines with same-name and same-id workspaces keep hidden state and machine reveal strictly isolated", async () => {
   i18n.global.locale.value = "zh-cmn-Hans-CN"
   useWorkspaceAgentMode().value = true
-  const superAgent: SuperAgentApi = { snapshot: vi.fn(), send: vi.fn(), settings: vi.fn(), correct: vi.fn() }
+  const superAgent: SuperAgentApi = mockSuperAgentApi()
   const account = createAccountSession(fakeCentral({
     machines: [
       machineFixture("machine-a", "team-1", "dev-host.local"),
@@ -1050,7 +1051,7 @@ test.each([
     { id: "m-ctrl", local, workspaces: [] },
     undefined,
     undefined,
-    projectHome ? { snapshot: vi.fn(), send: vi.fn(), settings: vi.fn(), correct: vi.fn() } : undefined,
+    projectHome ? mockSuperAgentApi() : undefined,
   )
   const header = wrapper.get('[data-sidebar-sticky="machine"]')
   expect(header.find(`a[title="${label}"]`).exists()).toBe(true)

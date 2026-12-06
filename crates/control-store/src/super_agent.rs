@@ -149,12 +149,12 @@ fn optional_field(
     Ok(Some(trimmed.to_owned()))
 }
 
-fn clean_title(value: Option<&str>) -> Option<String> {
+pub(crate) fn clean_title(value: Option<&str>, max_chars: usize) -> Option<String> {
     let raw = value?.trim().lines().next()?.trim_end();
     let cleaned: String = raw
         .chars()
         .filter(|character| !character.is_control())
-        .take(200)
+        .take(max_chars)
         .collect();
     (!cleaned.is_empty()).then_some(cleaned)
 }
@@ -235,8 +235,7 @@ impl ControlStore {
             &crate::teams::lock_team_policy(&tx, user_id, team_id).await?,
             TeamAction::ManageSuperAgent,
         )?;
-        let existing = team_config::Entity::find_by_id(team).one(&tx).await?;
-        let (registration_id, provider_id, provider_name, cwd, yolo) = match &input.byoa {
+        let (resolved_registration, provider_id, provider_name, cwd, yolo) = match &input.byoa {
             Some(Some(byoa)) => {
                 let registration =
                     resolve_registration_by_machine(&tx, team, &byoa.machine_id).await?;
@@ -253,7 +252,7 @@ impl ControlStore {
                     "invalid Super Agent working directory",
                 )?;
                 (
-                    Some(registration.id),
+                    Some(registration),
                     Some(provider_id),
                     provider_name,
                     cwd,
@@ -261,29 +260,31 @@ impl ControlStore {
                 )
             }
             Some(None) => (None, None, None, None, false),
-            None => match existing {
-                Some(row) => (
-                    row.registration_id,
-                    row.provider_id,
-                    row.provider_name,
-                    row.cwd,
-                    row.yolo,
-                ),
+            None => match team_config::Entity::find_by_id(team).one(&tx).await? {
+                Some(row) => {
+                    let registration = match row.registration_id {
+                        Some(reg_id) => active_registration(&tx, team, reg_id).await?,
+                        None => None,
+                    };
+                    (
+                        registration,
+                        row.provider_id,
+                        row.provider_name,
+                        row.cwd,
+                        row.yolo,
+                    )
+                }
                 None => (None, None, None, None, false),
             },
         };
 
-        if input.mode == SuperAgentMode::Byoa {
-            let Some(reg_id) = registration_id else {
-                return Err(Error::Invalid(
-                    "select a machine and agent before switching to BYOA Super Agent",
-                ));
-            };
-            if provider_id.is_none() || active_registration(&tx, team, reg_id).await?.is_none() {
-                return Err(Error::Invalid(
-                    "select an active machine and agent before switching to BYOA Super Agent",
-                ));
-            }
+        let registration_id = resolved_registration.as_ref().map(|reg| reg.id);
+        if input.mode == SuperAgentMode::Byoa
+            && (registration_id.is_none() || provider_id.is_none())
+        {
+            return Err(Error::Invalid(
+                "select an active machine and agent before switching to BYOA Super Agent",
+            ));
         }
 
         let updated_at = now_ms();
@@ -291,9 +292,9 @@ impl ControlStore {
             team_id: Set(team),
             mode: Set(input.mode.as_str().to_owned()),
             registration_id: Set(registration_id),
-            provider_id: Set(provider_id),
-            provider_name: Set(provider_name),
-            cwd: Set(cwd),
+            provider_id: Set(provider_id.clone()),
+            provider_name: Set(provider_name.clone()),
+            cwd: Set(cwd.clone()),
             yolo: Set(yolo),
             updated_at: Set(updated_at),
         })
@@ -313,9 +314,23 @@ impl ControlStore {
         .exec_without_returning(&tx)
         .await?;
 
-        let result = read_config(&tx, team).await?;
         tx.commit().await?;
-        Ok(result)
+        let byoa = match (resolved_registration, provider_id) {
+            (Some(registration), Some(provider_id)) => Some(SuperAgentByoaTarget {
+                registration_id: registration.id.to_string(),
+                machine_id: registration.machine_id.to_string(),
+                machine_name: registration.name,
+                provider_id,
+                provider_name,
+                cwd,
+                yolo,
+            }),
+            _ => None,
+        };
+        Ok(TeamSuperAgentConfig {
+            mode: input.mode,
+            byoa,
+        })
     }
 
     /// Unified Team Super Agent conversation history across hosted cloud and BYOA machine agents.
@@ -475,7 +490,7 @@ impl ControlStore {
             256,
             "invalid Super Agent provider name",
         )?;
-        let title = clean_title(input.title.as_deref());
+        let title = clean_title(input.title.as_deref(), 200);
         let last_active_at = input
             .last_active_at
             .filter(|value| *value > 0)
@@ -487,11 +502,6 @@ impl ControlStore {
             .await?;
         let (final_title, final_active, final_provider_name) = match existing {
             Some(row) => {
-                if row.team_id != team {
-                    return Err(Error::Conflict(
-                        "Super Agent session already belongs to another Team",
-                    ));
-                }
                 let merged_title = title.or(row.title);
                 let merged_active = match row.last_active_at.cmp(&last_active_at) {
                     Ordering::Greater => row.last_active_at,
@@ -579,10 +589,10 @@ mod tests {
             Some("/tmp/work".to_owned())
         );
         assert_eq!(
-            clean_title(Some("  First line\nSecond line")),
+            clean_title(Some("  First line\nSecond line"), 120),
             Some("First line".to_owned())
         );
-        assert_eq!(clean_title(Some("   \n")), None);
+        assert_eq!(clean_title(Some("   \n"), 120), None);
     }
 
     #[test]

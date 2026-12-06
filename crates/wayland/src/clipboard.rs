@@ -4,11 +4,12 @@
 //! session, selection transfers and owner-change notifications run on the
 //! Wayland D-Bus connection.
 
+use parking_lot::Mutex;
 use std::{
     collections::HashMap,
     io::{Read, Write},
     os::fd::OwnedFd,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 
@@ -53,7 +54,7 @@ impl Drop for SessionClipboard {
             task.abort();
         }
         if let Some(state) = SHARED.get() {
-            let mut guard = state.lock().unwrap_or_else(|error| error.into_inner());
+            let mut guard = state.lock();
             guard.sender = None;
             guard.incoming = None;
         }
@@ -93,7 +94,7 @@ pub async fn bind_session(
     let (sender, receiver) = mpsc::unbounded_channel();
     let state = Arc::clone(shared());
     {
-        let mut guard = state.lock().unwrap_or_else(|error| error.into_inner());
+        let mut guard = state.lock();
         guard.sender = Some(sender);
         guard.incoming = None;
     }
@@ -112,7 +113,7 @@ pub async fn bind_session(
 
 pub fn set_clipboard(text: &str) -> Result<()> {
     let sender = {
-        let guard = shared().lock().unwrap_or_else(|error| error.into_inner());
+        let guard = shared().lock();
         guard.sender.clone()
     };
     if let Some(sender) = sender {
@@ -122,7 +123,7 @@ pub fn set_clipboard(text: &str) -> Result<()> {
 }
 
 pub fn poll_clipboard() -> Result<Option<String>> {
-    let mut guard = shared().lock().unwrap_or_else(|error| error.into_inner());
+    let mut guard = shared().lock();
     Ok(guard.incoming.take())
 }
 
@@ -215,7 +216,7 @@ async fn run_portal_clipboard(
                 if let Ok(Some(text)) =
                     tokio::task::spawn_blocking(move || read_fd_text(std_fd)).await
                 {
-                    let mut guard = state.lock().unwrap_or_else(|error| error.into_inner());
+                    let mut guard = state.lock();
                     guard.incoming = Some(text);
                 }
             }

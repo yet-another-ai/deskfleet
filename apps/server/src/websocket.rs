@@ -33,16 +33,13 @@ async fn connect(
     state: web::Data<AppState>,
     is_daemon: bool,
 ) -> Result<HttpResponse> {
-    let browser_token = if !is_daemon {
-        let token = crate::auth::cookie_token(&req);
-        if token.is_some() {
+    let browser_session = if !is_daemon {
+        if let Some(token) = crate::auth::cookie_token(&req) {
             crate::auth::browser_origin(&req, &state)?;
-            state
-                .store
-                .authenticate(token.as_deref().unwrap_or_default())
-                .await?;
+            Some(state.store.authenticate(&token).await?)
+        } else {
+            None
         }
-        token
     } else {
         None
     };
@@ -53,11 +50,11 @@ async fn connect(
             .max_frame_size(64 * 1024 * 1024)
             .aggregate_continuations()
             .max_continuation_size(64 * 1024 * 1024);
-        let token = if let Some(token) = browser_token {
-            token
+        let identity = if let Some(s) = browser_session {
+            Ok((s.id, None, Some(s.user.id), None))
         } else {
             let first = tokio::time::timeout(Duration::from_secs(30), stream.next()).await;
-            match first {
+            let token = match first {
                 Ok(Some(Ok(actix_ws::AggregatedMessage::Text(text)))) => {
                     match serde_json::from_str::<ControlMessage>(&text) {
                         Ok(ControlMessage::Authenticate { token }) if token.len() < 512 => token,
@@ -79,23 +76,23 @@ async fn connect(
                         .await;
                     return;
                 }
+            };
+            if is_daemon {
+                state.store.authenticate_machine(&token).await.map(|m| {
+                    (
+                        m.machine.id,
+                        Some(m.machine.team_id),
+                        None,
+                        Some(m.machine.machine_id),
+                    )
+                })
+            } else {
+                state
+                    .store
+                    .authenticate(&token)
+                    .await
+                    .map(|s| (s.id, None, Some(s.user.id), None))
             }
-        };
-        let identity = if is_daemon {
-            state.store.authenticate_machine(&token).await.map(|m| {
-                (
-                    m.machine.id,
-                    Some(m.machine.team_id),
-                    None,
-                    Some(m.machine.machine_id),
-                )
-            })
-        } else {
-            state
-                .store
-                .authenticate(&token)
-                .await
-                .map(|s| (s.id, None, Some(s.user.id), None))
         };
         let (id, team, user, machine_id) = match identity {
             Ok(identity) => identity,

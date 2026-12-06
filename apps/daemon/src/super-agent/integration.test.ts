@@ -195,7 +195,6 @@ test("ticket and native Worker archive and restore share one lifecycle, across d
   await assert.rejects(archive({ ...params, workspaceId: null }), /Unknown ticket/)
   await assert.rejects(archive({ ...params, sessionId: "unrelated" }), /Worker has changed/)
   const first = await archive(params)
-  assert.equal(first.supportsTicketArchive, true)
   assert.equal(first.tickets[0]?.archiveState, "archived")
   assert.equal(first.tickets[0]?.workerContext, "directory")
   assert.equal(first.focusTicketId, undefined)

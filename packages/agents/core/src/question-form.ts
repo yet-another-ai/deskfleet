@@ -1,4 +1,5 @@
 import type * as acp from "@agentclientprotocol/sdk/unstable"
+import { isRecord } from "./mcp-helpers.ts"
 
 export interface VendorQuestionOption {
   value: string
@@ -19,7 +20,7 @@ export interface VendorParsedQuestions {
   questions: VendorParsedQuestion[]
 }
 
-export const isQuestionRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value)
+export const isQuestionRecord = isRecord
 export const nonEmptyText = (value: unknown): string | undefined => typeof value === "string" && value.length > 0 ? value : undefined
 
 export function parseQuestionFlag(value: unknown): boolean | undefined {

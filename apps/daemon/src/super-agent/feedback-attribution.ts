@@ -61,12 +61,8 @@ const MAX_TRACKED_INPUTS_PER_SESSION = 128
 const MAX_PREVIEW_RANGES_PER_SESSION = 256
 const MAX_ANON_SEGMENTS_PER_SESSION = 64
 
-export function predictPreviewSeq(baseSeq: string, offset: number, idx: number): bigint | undefined {
-  try {
-    return BigInt(baseSeq || "0") + BigInt(offset) + BigInt(idx) + 1n
-  } catch {
-    return undefined
-  }
+export function predictPreviewSeq(baseSeq: string, offset: number, idx: number): bigint {
+  return BigInt(baseSeq || "0") + BigInt(offset) + BigInt(idx) + 1n
 }
 
 const isLiveTurnState = (state: AgentTurn["state"]) =>
@@ -149,12 +145,7 @@ export class WorkerFeedbackAttribution {
   previewedItemForSeq(sessionId: string, seq: string): string | undefined {
     const entry = this.#sessions.get(sessionId)
     if (!entry) return undefined
-    let n: bigint
-    try {
-      n = BigInt(seq)
-    } catch {
-      return undefined
-    }
+    const n = BigInt(seq)
     for (let i = entry.previewRanges.length - 1; i >= 0; i--) {
       const range = entry.previewRanges[i]!
       if (n >= range.startSeq && n <= range.endSeq) return range.itemId
@@ -170,7 +161,6 @@ export class WorkerFeedbackAttribution {
   recordPreviewChunk(sessionId: string, streamId: string, baseSeq: string, offset: number, idx: number, itemId: string): boolean {
     const entry = this.#session(sessionId)
     const predicted = predictPreviewSeq(baseSeq, offset, idx)
-    if (predicted === undefined) return true
     const alreadyCommitted = entry.committedSeq.get(itemId)
     if (alreadyCommitted !== undefined && predicted <= alreadyCommitted) return false
     for (const range of entry.previewRanges) {
@@ -203,12 +193,7 @@ export class WorkerFeedbackAttribution {
    */
   consumeCommittedChunk(sessionId: string, seq: string, itemId: string): boolean {
     const entry = this.#session(sessionId)
-    let n: bigint
-    try {
-      n = BigInt(seq)
-    } catch {
-      return false
-    }
+    const n = BigInt(seq)
     const prev = entry.committedSeq.get(itemId)
     if (prev === undefined || n > prev) entry.committedSeq.set(itemId, n)
     for (let i = 0; i < entry.previewRanges.length; i++) {
@@ -277,9 +262,7 @@ export class WorkerFeedbackAttribution {
     } else if (event.kind === "input") {
       this.#recordInput(this.#session(event.sessionId), event.payload as AgentInput)
     } else if (event.kind === "permission" || event.kind === "elicitation") {
-      let seq: bigint | undefined
-      try { seq = BigInt(event.seq) } catch { seq = undefined }
-      this.closeAnonActivitySegment(event.sessionId, event.turnId, seq)
+      this.closeAnonActivitySegment(event.sessionId, event.turnId, BigInt(event.seq))
     }
   }
 

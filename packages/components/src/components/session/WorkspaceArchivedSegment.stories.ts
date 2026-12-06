@@ -1,4 +1,5 @@
 import type { SuperAgentApi } from "@deskfleet/client/desktop-api"
+import { mockSuperAgentApi } from "../../test/super-agent.ts"
 import type { SuperMessage, SuperSnapshot, SuperTicket } from "@deskfleet/protocol/super-agent"
 import type { Meta, StoryObj } from "@storybook/vue3-vite"
 import { ref } from "vue"
@@ -58,9 +59,6 @@ function makeInteractiveApi(): SuperAgentApi {
   let state: SuperSnapshot = {
     workspaceId: "ws-story-archive",
     provider: "codex",
-    supportsTicketArchive: true,
-    supportsTicketLinks: true,
-    supportsStop: true,
     supportsReplyFeedback: true,
     tickets: [
       { ...ticketAuth },
@@ -92,7 +90,7 @@ function makeInteractiveApi(): SuperAgentApi {
       { id: "pay-2", role: "worker", workerEvent: "result", text: "已加上基于回调单号的幂等去重并验证。", sourceMessageId: "pay-1", createdAt: "2026-11-28T05:36:00.000Z", ticketId: ticketPay.id },
     ] satisfies SuperMessage[],
   }
-  return {
+  return mockSuperAgentApi({
     snapshot: async () => state,
     stop: async () => state,
     archiveTicket: async ({ ticketId, archived }) => {
@@ -113,7 +111,7 @@ function makeInteractiveApi(): SuperAgentApi {
     },
     correct: async () => state,
     settings: async () => state,
-  }
+  })
 }
 
 const meta = {
@@ -226,9 +224,6 @@ function makeComparisonApi(): SuperAgentApi {
   let state: SuperSnapshot = {
     workspaceId: "ws-story-compare",
     provider: "codex",
-    supportsTicketArchive: true,
-    supportsTicketLinks: true,
-    supportsStop: true,
     supportsReplyFeedback: true,
     tickets: [activeSample, archivedSample, collapsedSample],
     messageTicketLinks: {
@@ -248,7 +243,7 @@ function makeComparisonApi(): SuperAgentApi {
       { id: "cmp-col-a", role: "assistant", text: "已完成幂等校验并回归通过。", sourceMessageId: "cmp-col-u", createdAt: "2026-11-28T06:08:10.000Z", ticketId: collapsedSample.id },
     ] satisfies SuperMessage[],
   }
-  return {
+  return mockSuperAgentApi({
     snapshot: async () => state,
     stop: async () => state,
     archiveTicket: async ({ ticketId, archived }) => {
@@ -269,7 +264,7 @@ function makeComparisonApi(): SuperAgentApi {
     },
     correct: async () => state,
     settings: async () => state,
-  }
+  })
 }
 
 export const ActiveVsArchivedComparison: Story = {

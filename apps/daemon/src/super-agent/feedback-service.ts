@@ -110,8 +110,7 @@ function applyBoundWorkerAcpEvent(params: {
   if (event.kind !== "acp" || !("update" in event.payload)) return false
   const update = event.payload.update
   const turnId = event.turnId ?? bound.intent.deliveredTurnId ?? bound.intent.turnId ?? "turn"
-  let eventSeq: bigint | undefined
-  try { eventSeq = BigInt(event.seq) } catch { eventSeq = undefined }
+  const eventSeq = BigInt(event.seq)
   const openStreamingPublic = (bound.room.feedbackItems ?? []).find(item =>
     (item.kind === "milestone" || item.kind === "ack")
     && item.status === "streaming"
@@ -122,12 +121,11 @@ function applyBoundWorkerAcpEvent(params: {
 
   if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
     attribution.closeAnonActivitySegment(event.sessionId, turnId, eventSeq)
-    const raw = update as unknown as Record<string, unknown>
-    const toolCallId = typeof raw.toolCallId === "string" ? raw.toolCallId : `seq-${event.seq}`
-    const status = raw.status === "completed" ? "completed"
-      : raw.status === "failed" ? "failed"
-        : raw.status === "cancelled" ? "cancelled"
-          : "in_progress"
+    const toolCallId = update.toolCallId || `seq-${event.seq}`
+    const status = update.status === "completed" ? "completed"
+      : update.status === "failed" ? "failed"
+        : "in_progress"
+    const label = safeToolLabel(update)
     hub.upsertItem(uid, bound.room.workspaceId, {
       itemId: feedbackToolActivityId(event.sessionId, turnId, toolCallId),
       kind: "activity",
@@ -137,8 +135,8 @@ function applyBoundWorkerAcpEvent(params: {
       sessionId: event.sessionId,
       ...(bound.intent.inputId ? { inputId: bound.intent.inputId } : {}),
       turnId,
-      text: safeToolLabel(raw) || "Running tool",
-      ...(!safeToolLabel(raw) && update.sessionUpdate === "tool_call_update" ? { updateOnly: true } : {}),
+      text: label || "Running tool",
+      ...(!label && update.sessionUpdate === "tool_call_update" ? { updateOnly: true } : {}),
       activityKind: "tool",
       activityStatus: status,
       status: status === "in_progress" ? "streaming" : "completed",
@@ -148,10 +146,10 @@ function applyBoundWorkerAcpEvent(params: {
     return !!openStreamingPublic
   }
 
-  if (update.sessionUpdate === "plan" && Array.isArray(update.entries)) {
+  if (update.sessionUpdate === "plan") {
     attribution.closeAnonActivitySegment(event.sessionId, turnId, eventSeq)
     const summary = update.entries
-      .map(entry => typeof entry?.content === "string" ? entry.content.trim() : "")
+      .map(entry => entry.content.trim())
       .filter(Boolean)
       .slice(0, 5)
       .join(" · ")
@@ -542,7 +540,7 @@ export async function handleWorkerFeedbackReport(params: {
       const liveRoom = roomFor(state, workspaceId)
       const liveTicket = liveRoom.tickets.find(item => item.id === ticket.id && item.sessionId === sessionId)
       if (!liveTicket) throw new Error("Ticket binding no longer exists")
-      const turnState = ensureTurnOutput(liveTicket.turnOutput, liveTicket.output, effectiveTurnId, snapshot.session.lastEventSeq, now)
+      const turnState = ensureTurnOutput(liveTicket.turnOutput, effectiveTurnId, snapshot.session.lastEventSeq, now)
       liveTicket.turnOutput = turnState
       const existing = turnState.segments.find(seg => seg.submissionId === dedupeKey && seg.purpose === "final_answer")
       if (existing) return false

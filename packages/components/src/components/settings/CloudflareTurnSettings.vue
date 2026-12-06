@@ -40,10 +40,12 @@ const valid = computed(() => !form.value?.enabled || (
 ))
 const { isLoading: saving, isReady: saved, error: saveError, executeImmediate: save } = useAsyncState(
   async () => {
+    const trimmedApiToken = apiToken.value.trim()
+    const trimmedAnalyticsToken = analyticsToken.value.trim()
     current.value = reset(await props.api.updateCloudflareTurnSettings({
       enabled: form.value!.enabled, accountId: accountId.value, keyId: keyId.value,
-      ...(apiToken.value.trim() ? { apiToken: apiToken.value.trim() } : {}),
-      ...(analyticsToken.value.trim() ? { analyticsToken: analyticsToken.value.trim() } : {}),
+      ...(trimmedApiToken ? { apiToken: trimmedApiToken } : {}),
+      ...(trimmedAnalyticsToken ? { analyticsToken: trimmedAnalyticsToken } : {}),
     }))
   },
   undefined,

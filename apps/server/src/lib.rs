@@ -72,9 +72,7 @@ impl AppState {
         let auth = auth::AuthService::new(config.auth.clone())?;
         let billing =
             billing::BillingService::new(config.billing.clone(), config.auth.web_url.clone())?;
-        let push_config = push::PushConfig::from_env()
-            .map_err(|error| error::ApiError::bad(error.to_string()))?;
-        let push = push::PushService::new(push_config).await?;
+        let push = push::PushService::new(config.push.clone()).await?;
         let super_agent_rollout = cloud_agent::Rollout::new(
             config.billing.statsig_server_key.as_deref(),
             config.billing.statsig_environment.as_deref(),

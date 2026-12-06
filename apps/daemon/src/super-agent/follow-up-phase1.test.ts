@@ -301,25 +301,23 @@ test("Phase 1 E2E: global schedule takeover covers 2 existing + SA-created + for
 
   // Step 2: Opening chat + enabling device background auth alone (without unified takeover) MUST NOT auto-takeover!
   const beforeSnap = await h.frontDesk.handle("_deskfleet/super-agent/snapshot", { workspaceId: wsId }, userA) as SuperSnapshot
-  assert.equal(beforeSnap.followUp?.adoptAllSchedules, false)
+  assert.equal(beforeSnap.followUp?.takeoverAllSessions, false)
   const authReceipt = await h.enableAuth(userA, "inst-mac", { takeoverAllSessions: false })
   assert.equal(authReceipt.authorized, true)
   assert.equal(authReceipt.summary.takeoverAllSessions, false, "enabling device auth alone must NOT auto-takeover")
-  assert.equal(authReceipt.summary.adoptAllSchedules, false, "enabling device auth alone must NOT auto-takeover schedules")
   assert.equal(h.followUp.getScheduleSubscription(userA.userId!, wsId, s1.id), undefined)
   assert.equal(h.followUp.getScheduleSubscription(userA.userId!, wsId, s2.id)?.enabled, false)
 
   // Also test another user enabling takeover does NOT affect userA.
   await h.enableAuth(userB, "inst-b", { takeoverAllSessions: false })
-  await h.frontDesk.handle("_deskfleet/super-agent/followUpAuth", { action: "configure", adoptAllSchedules: true }, userB)
+  await h.frontDesk.handle("_deskfleet/super-agent/followUpAuth", { action: "configure", takeoverAllSessions: true }, userB)
   assert.equal(h.followUp.hasAdoptAllSchedules(userA.userId!), false, "other user takeover must never affect userA")
   assert.equal(h.followUp.getScheduleSubscription(userB.userId!, wsId, s1.id), undefined, "userB cannot adopt userA's schedule")
 
   // Step 3: ONE single unified takeover choice (covers existing owned schedules + ordinary sessions, preserving deliveryPolicy).
   const takeoverReceipt = await h.frontDesk.handle("_deskfleet/super-agent/followUpAuth", {
-    action: "configure", adoptAllSchedules: true,
+    action: "configure", takeoverAllSessions: true,
   }, userA) as FollowUpAuthReceipt
-  assert.equal(takeoverReceipt.summary.adoptAllSchedules, true)
   assert.equal(takeoverReceipt.summary.takeoverAllSessions, true)
   assert.equal(takeoverReceipt.summary.subscribedScheduleCount, 2, "both existing owned schedules active after one click")
   assert.equal(h.followUp.getScheduleSubscription(userA.userId!, wsId, s1.id)?.deliveryPolicy, "every_run")
@@ -330,7 +328,7 @@ test("Phase 1 E2E: global schedule takeover covers 2 existing + SA-created + for
   // Verify SA main chat adopt_all is wired to the exact same persistence logic (idempotent).
   const adoptChat = await sendMainChat(h, wsId, userA, "帮我接管全部定时任务")
   assert.match(adoptChat.reply, /all your scheduled tasks/i)
-  assert.equal(h.followUp.authSummary(userA.userId!).adoptAllSchedules, true)
+  assert.equal(h.followUp.authSummary(userA.userId!).takeoverAllSessions, true)
 
   // Step 4: Create S3 from SA main chat AND S4 from original form RPC (ZERO per-schedule subscription calls!).
   const createS3Chat = await sendMainChat(h, wsId, userA, "新建定时任务：构建回归巡检")
@@ -497,7 +495,7 @@ test("Phase 1 E2E: global schedule takeover covers 2 existing + SA-created + for
   })
   const stopChat = await sendMainChat(h, wsId, userA, "停止全部定时任务跟进")
   t.diagnostic(`Main chat [stop_all_follow_up]: ${stopChat.reply}`)
-  assert.equal(h.followUp.authSummary(userA.userId!).adoptAllSchedules, false)
+  assert.equal(h.followUp.authSummary(userA.userId!).takeoverAllSessions, false)
 
   for (const prev of beforeConfig) {
     const after = h.schedules.inspectTask(prev.id)!.task
@@ -642,7 +640,7 @@ test("Phase 1 auth flow: SA-created schedule without background auth clearly dis
   assert.equal(created.enabled, true)
   const sourcesBefore = await h.frontDesk.handle("_deskfleet/super-agent/followUpSources", { workspaceId: wsId }, userC) as FollowUpSourcesResponse
   assert.equal(sourcesBefore.auth.authorized, false)
-  assert.equal(sourcesBefore.auth.adoptAllSchedules, false)
+  assert.equal(sourcesBefore.auth.takeoverAllSessions, false)
   assert.equal(sourcesBefore.auth.pendingAuthScheduleCount, 1)
   assert.equal(sourcesBefore.sources.find(s => s.sourceId === created.id)?.state.pausedReason, "awaiting_authorization")
 
@@ -853,8 +851,8 @@ test("Phase 1 persistence & direct inspect: adoptAllSchedules survives restart f
   const wsId = (await h1.catalog.native.createWorkspace("PersistProject", [{ path: project }])).id
   const provider = (await h1.providers.create({ template: "codex", name: "Codex", env: {} })).id
   await h1.enableAuth(userA, "inst-mac")
-  await h1.frontDesk.handle("_deskfleet/super-agent/followUpAuth", { action: "configure", adoptAllSchedules: true }, userA)
-  assert.equal(h1.followUp.authSummary(userA.userId!).adoptAllSchedules, true)
+  await h1.frontDesk.handle("_deskfleet/super-agent/followUpAuth", { action: "configure", takeoverAllSessions: true }, userA)
+  assert.equal(h1.followUp.authSummary(userA.userId!).takeoverAllSessions, true)
 
   // Restart daemon!
   active = undefined
@@ -862,7 +860,7 @@ test("Phase 1 persistence & direct inspect: adoptAllSchedules survives restart f
 
   const h2 = await openHarness(dir, { model, backend })
   active = h2
-  assert.equal(h2.followUp.authSummary(userA.userId!).adoptAllSchedules, true, "adoptAllSchedules persisted in SQLite across restart")
+  assert.equal(h2.followUp.authSummary(userA.userId!).takeoverAllSessions, true, "takeoverAllSessions persisted in SQLite across restart")
 
   // Create a brand-new schedule via original form RPC AFTER restart (no followUpUpdateSource call!).
   const postRestartForm = await h2.operations.handle("scheduleCreate", {

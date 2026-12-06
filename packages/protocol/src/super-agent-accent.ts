@@ -80,8 +80,7 @@ export function selectTicketAccentSlot(
   let bestHash = -1
 
   for (let slot = 0; slot < SA_ACCENT_SLOT_COUNT; slot++) {
-    const rawCount = activeSlotCounts[slot]
-    const count = typeof rawCount === "number" && Number.isFinite(rawCount) && rawCount > 0 ? Math.floor(rawCount) : 0
+    const count = Math.max(0, activeSlotCounts[slot] ?? 0)
     const isFree = count === 0 ? 1 : 0
 
     let minDist = Infinity

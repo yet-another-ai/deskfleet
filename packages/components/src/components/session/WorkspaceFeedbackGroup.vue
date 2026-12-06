@@ -27,7 +27,6 @@ const props = defineProps<{
   providerName: (id: string) => string
   progressText: (summary: string) => string
   touch: boolean
-  supportsStop: boolean
   stopDisabled: boolean
   stopUnreachable: boolean
   sending: boolean
@@ -136,7 +135,7 @@ const groupAccentSlot = computed<number | undefined>(() => {
       <AgentMessageActions v-if="kind !== 'finalPreview'" :text="item.text" :always-visible="touch" can-quote @quote="emit('quote', { id: item.itemId })" />
     </div>
     <div v-if="progress" class="flex flex-wrap items-start gap-x-3 gap-y-1">
-      <WorkspaceReplyProgress :progress="progress" :supports-stop="supportsStop" :disabled="stopDisabled" :unreachable="stopUnreachable" :feedback="feedback" :tickets="tickets" :fallback-tickets="row.linkedTickets" :touch="touch" :on-load-process="onLoadProcess" @stop="(prog, tid) => emit('stop', prog, tid)" />
+      <WorkspaceReplyProgress :progress="progress" :disabled="stopDisabled" :unreachable="stopUnreachable" :feedback="feedback" :tickets="tickets" :fallback-tickets="row.linkedTickets" :touch="touch" :on-load-process="onLoadProcess" @stop="(prog, tid) => emit('stop', prog, tid)" />
       <WorkspaceStoppedActions v-if="!foldedTurnId && stoppedActionSourceId" :source-message-id="row.message.id" :touch="touch" :re-edit-disabled="sending" @re-edit="emit('reEdit', row.message.id)" @fold="emit('fold', row.message.id)" />
     </div>
     <WorkspaceProgressDetails v-else-if="feedback?.hasProcess && !activeProgressSources.has(row.message.id)" :feedback="feedback" :active="false" :tickets="tickets" :touch="touch" :on-load="onLoadProcess" />

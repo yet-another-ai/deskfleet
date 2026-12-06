@@ -2,9 +2,10 @@
 
 #![allow(unsafe_code)]
 
+use parking_lot::{Condvar, Mutex};
 use std::io;
 use std::mem::MaybeUninit;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use nix::sys::signal::{Signal, kill, killpg};
@@ -123,18 +124,15 @@ impl Process {
             signal(pid, Signal::SIGHUP)?;
             // WNOWAIT keeps the child waitable until this same mutex protects
             // the final reap. Signals can never target a recycled child PID.
-            (state, _) = self
-                .finished
-                .wait_timeout_while(state, Duration::from_millis(200), |state| {
-                    state.result.is_none()
-                })
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.finished.wait_while_for(
+                &mut state,
+                |state| state.result.is_none(),
+                Duration::from_millis(200),
+            );
             if state.result.is_none() {
                 signal(pid, Signal::SIGKILL)?;
-                state = self
-                    .finished
-                    .wait_while(state, |state| state.result.is_none())
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                self.finished
+                    .wait_while(&mut state, |state| state.result.is_none());
             }
         }
         if !state.waiter_started

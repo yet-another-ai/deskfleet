@@ -44,7 +44,7 @@ import { useWorkspaceFollowUpRuns } from "../composables/useWorkspaceFollowUpRun
 import { useWorkspaceReadTracking } from "../composables/useWorkspaceReadTracking.ts"
 import { accentSlotOfTicket, attributedTicketsForFeedbackItem, correctionSourceOf, singleAccentSlotFor, visibleSessionsFor, type FollowUpMessageRunInfo } from "../services/workspace-agent-helpers.ts"
 import { sortArchivedWorkspaceItems } from "../services/workspace-archived-items.ts"
-import { buildWorkspaceTranscript, filterFeedbackForFocusedTicket, filterProgressForFocusedTicket, filterWorkspaceRowsByTicket, indexWorkspaceTranscriptLocateTargets, missingWorker, previousUserMessageId, resolveWorkspaceStoppedTurns, stoppableSteps, workerSummary, workspaceMessageRows, type ArchivedSegmentEntry, type InnerTranscriptEntry, type WorkspaceLocateTarget, type WorkspaceReplyProgress as ReplyProgress, type WorkspaceRow } from "../services/workspace-message-timeline.ts"
+import { buildWorkspaceTranscript, filterFeedbackForFocusedTicket, filterProgressForFocusedTicket, filterWorkspaceRowsByTicket, indexWorkspaceTranscriptLocateTargets, missingWorker, previousUserMessageId, resolveWorkspaceStoppedTurns, stoppableSteps, workspaceMessageRows, type ArchivedSegmentEntry, type InnerTranscriptEntry, type WorkspaceLocateTarget, type WorkspaceReplyProgress as ReplyProgress, type WorkspaceRow } from "../services/workspace-message-timeline.ts"
 import { workspaceAgentRoute, workspaceSessionRoute } from "../services/workspace-agent-navigation.ts"
 import { useAgentSessionsStore } from "../stores/agent-sessions.ts"
 import { useConversationReadingStore } from "../stores/conversation-reading.ts"
@@ -110,7 +110,7 @@ const { snapshot, draft, attachments, mentions, missingAttachments, discardMissi
 useConnectionResume(() => { if (!offlineMachine.value) void refresh() })
 const workers = computed(() => snapshot.value?.workerProviders ?? providers.providers)
 const providerName = (id: string) => workers.value.find(provider => provider.id === id)?.name ?? id
-const progressText = (summary: string) => workerSummary(summary, t("superAgent.actions.workerNotStarted"))
+const progressText = (summary: string) => summary
 const messages = computed(() => snapshot.value?.messages ?? [])
 const resolvedTicketList = computed<SuperTicket[]>(() => {
   const raw = snapshot.value?.tickets ?? []
@@ -160,7 +160,7 @@ type ArchiveConfirmation =
   | { kind: "run"; run: FollowUpRunRecord; archive: boolean }
 const confirmingArchive = ref<ArchiveConfirmation>()
 const canChangeTicketArchive = (ticket: SuperTicket) =>
-  !!snapshot.value?.supportsTicketArchive && !!props.api.archiveTicket && (!ticket.sessionId || !!ticket.workerContext)
+  !ticket.sessionId || !!ticket.workerContext
 function chooseArchive(ticket: SuperTicket) {
   confirmingArchive.value = { kind: "ticket", ticket, archive: ticket.archiveState !== "archived", operationId: crypto.randomUUID() }
   ticketMenuOpen.value = false
@@ -274,8 +274,8 @@ async function handleCreateTicket(messageId: string, title: string) {
   return ok
 }
 const busy = computed(() => sending.value || saving.value || !!offlineMachine.value)
-const supportsLinkMutation = computed(() => snapshot.value?.supportsTicketLinks === true && !!props.api.linkMessage)
-const supportsCreateTicket = computed(() => snapshot.value?.supportsTicketLinks === true && !!props.api.createTicket)
+const supportsLinkMutation = computed(() => !!snapshot.value)
+const supportsCreateTicket = computed(() => !!snapshot.value)
 const rows = computed(() => workspaceMessageRows(messages.value, tickets.value, localStops.value, feedbackMap.value, snapshot.value?.messageTicketLinks))
 const rowById = computed(() => new Map(rows.value.map(row => [row.message.id, row])))
 const activeProgressSources = computed(() => new Set(rows.value.flatMap(row => row.progress ? [row.progress.sourceId] : [])))
@@ -303,8 +303,7 @@ watch([() => !!snapshot.value, focusedTicketId, tickets], ([ready, currentId, ti
   if (ready && currentId && !ticketMap.has(currentId)) void exitTicketFocus(true)
 })
 
-const supportsStop = computed(() => !!props.api.stop && snapshot.value?.supportsStop === true)
-const stopChoices = computed(() => supportsStop.value ? rows.value.flatMap(({ progress }) => progress && stoppableSteps(progress).length ? [progress] : []) : [])
+const stopChoices = computed(() => rows.value.flatMap(({ progress }) => progress && stoppableSteps(progress).length ? [progress] : []))
 const choosingStop = ref(false)
 watch(() => stopChoices.value.length, count => { if (!count) choosingStop.value = false })
 const stopUnreachable = computed(() => !!offlineMachine.value || machinePresence.value?.online === false)
@@ -337,7 +336,7 @@ const expandedSupersededTurns = ref(new Set<string>())
 const expandedArchivedSegments = ref(new Set<string>())
 const suppressAutoFollow = ref(false)
 watch(allArchivedSegmentIds, validIds => {
-  for (const id of [...expandedArchivedSegments.value]) if (!validIds.has(id)) expandedArchivedSegments.value.delete(id)
+  for (const id of expandedArchivedSegments.value) if (!validIds.has(id)) expandedArchivedSegments.value.delete(id)
 })
 interface TranscriptSection { key: string; archived?: ArchivedSegmentEntry; entries: readonly InnerTranscriptEntry[] }
 const transcriptSections = computed<TranscriptSection[]>(() =>
@@ -494,7 +493,7 @@ const runArchiveActionLabel = (run: FollowUpRunRecord, archive: boolean) => `${t
 const runLocateLabel = (run: FollowUpRunRecord, linked: boolean) => t("superAgent.followUp.locateRunMessage", { name: linked ? runBaseTitle(run) : runActionTitle(run) })
 const canLocateRun = (run: FollowUpRunRecord) => !!(run.deliveredMessageId && byId.value.has(run.deliveredMessageId))
 const canLocateTicket = (ticketId: string) => lastMessageByTicket.value.has(ticketId)
-const ticketSessionTo = (ticket: SuperTicket) => ticket.sessionId && (!snapshot.value?.supportsTicketArchive || ticket.workerContext) ? sessionRoute(ticket.sessionId) : undefined
+const ticketSessionTo = (ticket: SuperTicket) => ticket.sessionId && ticket.workerContext ? sessionRoute(ticket.sessionId) : undefined
 const referenceTitleFor = (ticket: SuperTicket) => ticket.referenceTicketId ? tickets.value.get(ticket.referenceTicketId)?.title : undefined
 
 function matchFollowUpRun(message: SuperMessage): FollowUpRunRecord | undefined {
@@ -911,7 +910,7 @@ function hasVisibleFeedbackGroup(row: WorkspaceRow): boolean {
                         <WorkspaceStoppedActions :source-message-id="stoppedActionSourceForWorkerResult(row.message)!" :touch="touchWorkspace" :re-edit-disabled="sending" @re-edit="requestReEdit(stoppedActionSourceForWorkerResult(row.message)!)" @fold="foldStoppedTurn(stoppedActionSourceForWorkerResult(row.message)!)" />
                       </template>
                       <div v-if="visibleProgressFor(row.progress) && row.message.role !== 'user'" class="flex flex-wrap items-start gap-x-3 gap-y-1">
-                        <WorkspaceReplyProgress :progress="visibleProgressFor(row.progress)!" :supports-stop="supportsStop" :disabled="stopDisabled" :unreachable="stopUnreachable" :feedback="row.message.sourceMessageId ? visibleFeedbackFor(feedbackMap.get(row.message.sourceMessageId)) : undefined" :tickets="tickets" :fallback-tickets="row.linkedTickets" :touch="touchWorkspace" :on-load-process="loadProcess" @stop="stop" />
+                        <WorkspaceReplyProgress :progress="visibleProgressFor(row.progress)!" :disabled="stopDisabled" :unreachable="stopUnreachable" :feedback="row.message.sourceMessageId ? visibleFeedbackFor(feedbackMap.get(row.message.sourceMessageId)) : undefined" :tickets="tickets" :fallback-tickets="row.linkedTickets" :touch="touchWorkspace" :on-load-process="loadProcess" @stop="stop" />
                         <WorkspaceStoppedActions v-if="entry.kind !== 'foldedStoppedTurn' && stoppedActionSourceForProgress(row.message.id)" :source-message-id="stoppedActionSourceForProgress(row.message.id)!" :touch="touchWorkspace" :re-edit-disabled="sending" @re-edit="requestReEdit(stoppedActionSourceForProgress(row.message.id)!)" @fold="foldStoppedTurn(stoppedActionSourceForProgress(row.message.id)!)" />
                       </div>
                       <div v-if="row.message.workerEvent === 'result' && (row.message.truncated || row.message.unboundedOutcome) && row.message.sessionId" class="mt-1 text-xs">
@@ -965,7 +964,6 @@ function hasVisibleFeedbackGroup(row: WorkspaceRow): boolean {
                     :provider-name="providerName"
                     :progress-text="progressText"
                     :touch="touchWorkspace"
-                    :supports-stop="supportsStop"
                     :stop-disabled="stopDisabled"
                     :stop-unreachable="stopUnreachable"
                     :sending="sending"

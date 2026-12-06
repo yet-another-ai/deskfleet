@@ -66,11 +66,7 @@ export function isDelegatedWorkerResultRepresented(
   const delivered = delegatedCompletedSeqs?.[session.id]
   const completed = session.lastCompletedSeq
   if (!delivered || !completed) return false
-  try {
-    return BigInt(delivered) >= BigInt(completed)
-  } catch {
-    return false
-  }
+  return BigInt(delivered) >= BigInt(completed)
 }
 
 export function resolveSessionIndicator(

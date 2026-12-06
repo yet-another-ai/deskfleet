@@ -2,8 +2,6 @@ import { flushPromises } from "@vue/test-utils"
 import { gzipSync } from "node:zlib"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import type { AgentSignalingApi } from "@deskfleet/client/agent"
-import { DataChannelErrorEvent } from "@deskfleet/client/data-channel"
-import { legacyDataChannel } from "@deskfleet/client/legacy-data-channel"
 import { LocalDataChannel, type LocalChannelsApi } from "@deskfleet/client/local-channels"
 import { PEER_DISCONNECT_GRACE_MS } from "@deskfleet/client/peer-lifecycle"
 import { deferred } from "../test/desktop-media.ts"
@@ -156,19 +154,6 @@ test("a direct connection lost after the grace period can reconnect without a re
   await vi.advanceTimersByTimeAsync(PEER_DISCONNECT_GRACE_MS)
   expect(state).toHaveBeenLastCalledWith("error", "Agent connection lost")
   expect(peer.close).toHaveBeenCalled()
-})
-
-test("a legacy fallback channel reports a dropped direct peer after opening", async () => {
-  const { api } = setup()
-  api.connectionFailureReason = () => "free_plan"
-  const channel = await legacyDataChannel(api, "agent", "legacy")
-  const failure = vi.fn()
-  channel.addEventListener("error", event => failure((event as DataChannelErrorEvent).error))
-  await flushPromises()
-  channel.dispatchEvent(new Event("open"))
-  const peer = TestPeer.instances.at(-1)!
-  peer.connectionState = "failed"; peer.onconnectionstatechange!()
-  expect(failure).toHaveBeenCalledWith(new Error("Peer connection lost"))
 })
 
 test("changing an existing client's transport never replays an accepted command", async () => {

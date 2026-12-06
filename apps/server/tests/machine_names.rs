@@ -15,6 +15,7 @@ async fn team_members_rename_machines_and_catalogs_use_the_team_name() {
             auth: deskfleet_server::auth::config::AuthConfig::development("https://control.test"),
             billing: Default::default(),
             github_app: None,
+            push: Default::default(),
             stun_urls: vec![],
             turn_urls: vec![],
             turn_secret: None,

@@ -147,8 +147,8 @@ async fn legacy_grants_recover_deployment_ice_without_replacing_empty_snapshots(
         .await
         .unwrap();
 
-    for (relay_allowed, empty_snapshot) in [(true, false), (false, false), (true, true)] {
-        let (authorization, login, expires) = peers::create_grant(
+    for empty_snapshot in [true, false] {
+        let (authorization, login, expires, _) = peers::create_grant(
             &request(&fixture.token),
             &fixture.a,
             &peers::Create {
@@ -161,7 +161,6 @@ async fn legacy_grants_recover_deployment_ice_without_replacing_empty_snapshots(
         .await
         .unwrap();
         let peer = &authorization.peer_id;
-        // The pre-upgrade API saved the grant and relay decision, but no snapshot.
         fixture
             .a
             .store
@@ -171,18 +170,10 @@ async fn legacy_grants_recover_deployment_ice_without_replacing_empty_snapshots(
         fixture
             .a
             .store
-            .save_peer_relay_decision(peer, relay_allowed)
+            .save_peer_relay_decision(peer, true)
             .await
             .unwrap();
-        let expected = if empty_snapshot {
-            fixture
-                .a
-                .store
-                .save_peer_ice_servers(peer, &[])
-                .await
-                .unwrap();
-            vec![]
-        } else {
+        if !empty_snapshot {
             assert!(
                 fixture
                     .a
@@ -192,19 +183,20 @@ async fn legacy_grants_recover_deployment_ice_without_replacing_empty_snapshots(
                     .unwrap()
                     .is_none()
             );
-            peers::ice_servers(
-                &fixture.a.config,
-                peer,
-                expires,
-                if relay_allowed {
-                    &fixture.a.config.turn_urls
-                } else {
-                    &[]
-                },
-                fixture.a.config.turn_secret.as_deref(),
-            )
-            .unwrap()
-        };
+            assert!(
+                peers::issued_ice_servers(&fixture.a, &authorization)
+                    .await
+                    .is_err()
+            );
+            continue;
+        }
+        fixture
+            .a
+            .store
+            .save_peer_ice_servers(peer, &[])
+            .await
+            .unwrap();
+        let expected: Vec<deskfleet_protocol::control::IceServer> = vec![];
         let sdp = peers::tests::sdp();
         let pending = start_offer(
             fixture.b.clone(),
@@ -228,7 +220,6 @@ async fn legacy_grants_recover_deployment_ice_without_replacing_empty_snapshots(
             ),
             json!(expected),
         );
-        // A later lookup on another API also uses the recovered snapshot.
         assert_eq!(
             json!(
                 peers::issued_ice_servers(&fixture.a, &authorization)

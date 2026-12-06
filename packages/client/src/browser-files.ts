@@ -42,7 +42,11 @@ export class BrowserFilesEndpoint implements LocalFilesEndpoint {
     catch (error) { if (codeOf(error) === "AbortError") return null; throw error }
     if (this.#closed) throw new Error("Local file access is closed")
     let path = `/${handle.name}`
-    for (let index = 2; this.#roots.has(path) && !(await this.#roots.get(path)!.isSameEntry(handle)); index++) path = `/${handle.name} (${index})`
+    for (let index = 2; ; index++) {
+      const existing = this.#roots.get(path)
+      if (!existing || await existing.isSameEntry(handle)) break
+      path = `/${handle.name} (${index})`
+    }
     this.#roots.set(path, handle); this.#selected = path
     return this.#list(path)
   }

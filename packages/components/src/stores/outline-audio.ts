@@ -94,7 +94,6 @@ function demoBandTarget(slot: number, now: number): number {
 
 function canUseDisplayAudioCapture(): boolean {
   return typeof AudioContext !== "undefined"
-    && typeof navigator !== "undefined"
     && typeof navigator.mediaDevices?.getDisplayMedia === "function"
 }
 
@@ -158,7 +157,7 @@ const defineOutlineAudioStore = defineStore("outline-audio", () => {
   }
 
   function step(): void {
-    if (typeof document !== "undefined" && document.hidden) {
+    if (document.hidden) {
       pause()
       return
     }
@@ -250,7 +249,7 @@ const defineOutlineAudioStore = defineStore("outline-audio", () => {
   const { pause, resume } = useRafFn(step, { immediate: false })
 
   function ensureRunning(): void {
-    if (typeof document !== "undefined" && document.hidden) return
+    if (document.hidden) return
     if (hasActiveSource()) {
       prevTime = 0
       silentPollElapsedMs = SILENT_POLL_MS
@@ -259,12 +258,10 @@ const defineOutlineAudioStore = defineStore("outline-audio", () => {
     }
   }
 
-  if (typeof document !== "undefined") {
-    useEventListener(document, "visibilitychange", () => {
-      if (document.hidden) pause()
-      else ensureRunning()
-    })
-  }
+  useEventListener(document, "visibilitychange", () => {
+    if (document.hidden) pause()
+    else ensureRunning()
+  })
 
   function resetSignalState(): void {
     analysers = undefined

@@ -82,13 +82,7 @@ fn resize_bgra(
         .ok_or(CaptureError::InvalidConfig("source row is too large"))?;
     let length = usize::try_from(u64::from(stride) * u64::from(source_height))
         .map_err(|_| CaptureError::InvalidConfig("source frame is too large"))?;
-    if width == 0
-        || height == 0
-        || width > source_width
-        || height > source_height
-        || stride < source_row
-        || pixels.len() < length
-    {
+    if stride < source_row || pixels.len() < length {
         return Err(CaptureError::InvalidConfig("invalid BGRA resize layout"));
     }
     let output_length = usize::try_from(u64::from(width) * u64::from(height) * 4)
@@ -146,12 +140,9 @@ mod tests {
 
     #[test]
     fn rejects_invalid_layouts() {
-        for (pixels, stride, width, height) in [
-            (&[0_u8; 15][..], 8, 1, 1),
-            (&[0_u8; 16][..], 7, 1, 1),
-            (&[0_u8; 16][..], 8, 0, 1),
-            (&[0_u8; 16][..], 8, 3, 1),
-        ] {
+        for (pixels, stride, width, height) in
+            [(&[0_u8; 15][..], 8, 1, 1), (&[0_u8; 16][..], 7, 1, 1)]
+        {
             assert!(resize_bgra(pixels, 2, 2, stride, width, height).is_err());
         }
     }

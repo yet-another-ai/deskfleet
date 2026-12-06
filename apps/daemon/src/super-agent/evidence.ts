@@ -3,7 +3,7 @@ import { open, opendir, realpath, stat } from "node:fs/promises"
 import { isAbsolute, join, relative, resolve, sep } from "node:path"
 import { TextDecoder } from "node:util"
 import { isSubagentNotification } from "@deskfleet/protocol/agent-session-scope"
-import type { AgentEvent } from "@deskfleet/protocol/agent"
+import type { AgentEvent, AgentInput } from "@deskfleet/protocol/agent"
 
 export type SuperEvidenceRequest =
   | { kind: "read" | "list" | "search"; workspaceId: string; sessionId?: string; rootIndex: number; path?: string; query?: string; line?: number }
@@ -171,9 +171,10 @@ export function superHistoryExcerpt(events: readonly AgentEvent[]): string {
   const rows: { seq: string; endSeq: string; role: string; text: string; turnId?: string }[] = []
   const seenInputs = new Set<string>()
   for (const event of events) {
-    if (event.kind === "input" && "content" in event.payload && Array.isArray(event.payload.content)) {
-      const text = event.payload.content.flatMap(block => block.type === "text" ? [block.text] : []).join("\n")
-      const id = event.inputId ?? event.payload.id ?? event.seq
+    if (event.kind === "input") {
+      const input = event.payload as AgentInput
+      const text = input.content.flatMap(block => block.type === "text" ? [block.text] : []).join("\n")
+      const id = event.inputId ?? input.id ?? event.seq
       if (text && !seenInputs.has(id)) rows.push({ seq: event.seq, endSeq: event.seq, role: "user", text })
       seenInputs.add(id)
     }

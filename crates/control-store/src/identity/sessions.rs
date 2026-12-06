@@ -274,7 +274,10 @@ impl ControlStore {
             update = update.filter(sessions::Column::Id.eq(id));
             delete_push = delete_push.filter(push_subscriptions::Column::LoginSessionId.eq(id));
         }
-        update.exec(&tx).await?;
+        let updated = update.exec(&tx).await?;
+        if session_id.is_some() && updated.rows_affected == 0 {
+            return Err(Error::NotFound);
+        }
         delete_push.exec(&tx).await?;
         if session_id.is_none() {
             // Outstanding native codes and login ceremonies must not recreate a

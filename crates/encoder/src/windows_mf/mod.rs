@@ -62,7 +62,6 @@ impl MfEncoder {
                 "Media Foundation H.265 encoding requires the 8-bit Main profile",
             ));
         }
-        config.validate()?;
         let runtime = Runtime::new()?;
         let surface = frame.surface();
         let device = surface.d3d11_device();
@@ -123,9 +122,7 @@ impl MfEncoder {
         }
         let mut packets = self.poll_output()?;
         let texture = self.converter.convert(frame)?;
-        let timestamp = i64::try_from(frame.timestamp_ns / 100).map_err(|_| {
-            EncoderError::InvalidConfig("capture timestamp exceeds MF range".into())
-        })?;
+        let timestamp = (frame.timestamp_ns / 100) as i64;
         let duration = (10_000_000.0 / self.config.fps).round() as i64;
         // SAFETY: The new sample owns its DXGI buffer, which retains this
         // unique texture. MF may retain the sample after ProcessInput; it is

@@ -1,7 +1,8 @@
 //! Native Opus playout. The output device clock determines when each 20 ms packet is decoded.
 
+use parking_lot::Mutex;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -285,7 +286,6 @@ pub(crate) async fn receive(
             output
                 .buffer
                 .lock()
-                .unwrap_or_else(|e| e.into_inner())
                 .push(packet.header.sequence_number, packet.payload);
         }
     }
@@ -340,7 +340,6 @@ mod tests {
             output
                 .buffer
                 .lock()
-                .unwrap()
                 .push(seq, Bytes::copy_from_slice(&packet[..size]));
             let next = started + Duration::from_millis(20 * (u64::from(seq) + 1));
             std::thread::sleep(next.saturating_duration_since(Instant::now()));
@@ -361,7 +360,6 @@ mod tests {
             let n = encoder.encode_float(&samples, &mut packet).unwrap();
             buffer
                 .lock()
-                .unwrap()
                 .push(seq, Bytes::copy_from_slice(&packet[..n]));
         }
         let mut player = Playout::new(buffer.clone(), 44_100).unwrap();
@@ -370,9 +368,9 @@ mod tests {
         player.render(&mut out, 1, true);
         player.render(&mut out, 1, true);
         assert!(out.iter().all(|&sample| sample == 0));
-        let before = buffer.lock().unwrap().next;
+        let before = buffer.lock().next;
         player.render(&mut out, 1, true);
-        assert_ne!(buffer.lock().unwrap().next, before);
+        assert_ne!(buffer.lock().next, before);
         player.render(&mut out, 1, false);
         assert!(out.iter().any(|&sample| sample.abs() > 100));
     }

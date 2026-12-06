@@ -1,4 +1,4 @@
-import type { SuperMessage, SuperWorkspaceId } from "./super-agent.ts"
+import { superRequestObject, superResourceId, type SuperMessage, type SuperWorkspaceId } from "./super-agent.ts"
 
 /**
  * Canonical message-to-ticket association map shared by both message coloring and ticket focus filtering.
@@ -28,7 +28,7 @@ export function dedupeTicketIds(
   const seen = new Set<string>()
   const result: string[] = []
   for (const raw of ids) {
-    if (typeof raw !== "string" || !raw) continue
+    if (!raw) continue
     if (knownTicketIds && !knownTicketIds.has(raw)) continue
     if (seen.has(raw)) continue
     seen.add(raw)
@@ -55,7 +55,7 @@ export function resolveCanonicalMessageTicketIds(params: {
   if (snapshotLinks && Object.prototype.hasOwnProperty.call(snapshotLinks, message.id)) {
     return dedupeTicketIds(snapshotLinks[message.id], knownTicketIds)
   }
-  if (Array.isArray(message.ticketIds)) {
+  if (message.ticketIds !== undefined) {
     return dedupeTicketIds(message.ticketIds, knownTicketIds)
   }
   const fallback: (string | undefined)[] = []
@@ -82,33 +82,21 @@ export function messageMatchesTicketFocus(
   return ticketIds.includes(focusedTicketId)
 }
 
-function linkObject(value: unknown): Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Expected an object")
-  return value as Record<string, unknown>
-}
-
-function linkIdentifier(value: unknown, label = "resource ID"): string {
-  if (typeof value !== "string" || !value.trim() || value.length > 256 || /[\x00-\x1f]/u.test(value)) {
-    throw new Error(`Invalid ${label}`)
-  }
-  return value
-}
-
 export function parseSuperLinkMessage(value: unknown): SuperLinkMessageParams {
-  const obj = linkObject(value)
-  const workspaceId = obj.workspaceId === null ? null : linkIdentifier(obj.workspaceId, "workspace ID")
-  const messageId = linkIdentifier(obj.messageId, "message ID")
+  const obj = superRequestObject(value)
+  const workspaceId = obj.workspaceId === null ? null : superResourceId(obj.workspaceId, "workspace ID")
+  const messageId = superResourceId(obj.messageId, "message ID")
   if (!Array.isArray(obj.ticketIds) || obj.ticketIds.length > 32) {
     throw new Error("Invalid ticket ID list")
   }
-  const ticketIds = dedupeTicketIds(obj.ticketIds.map(id => linkIdentifier(id, "ticket ID")))
+  const ticketIds = dedupeTicketIds(obj.ticketIds.map(id => superResourceId(id, "ticket ID")))
   return { workspaceId, messageId, ticketIds }
 }
 
 export function parseSuperCreateTicket(value: unknown): SuperCreateTicketParams {
-  const obj = linkObject(value)
-  const workspaceId = obj.workspaceId === null ? null : linkIdentifier(obj.workspaceId, "workspace ID")
-  const messageId = linkIdentifier(obj.messageId, "message ID")
+  const obj = superRequestObject(value)
+  const workspaceId = obj.workspaceId === null ? null : superResourceId(obj.workspaceId, "workspace ID")
+  const messageId = superResourceId(obj.messageId, "message ID")
   if (typeof obj.title !== "string" || !obj.title.trim() || obj.title.length > 200) {
     throw new Error("A ticket title of at most 200 characters is required")
   }

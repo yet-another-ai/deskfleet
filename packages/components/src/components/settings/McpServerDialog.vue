@@ -28,9 +28,12 @@ const saving = ref(false)
 const error = ref<string>()
 const readOnly = computed(() => !!props.initial?.builtIn)
 const blocked = computed(() => saving.value || props.disabled || readOnly.value)
-const valid = computed(() => !readOnly.value && name.value.trim() && !["deskfleet", "auv"].includes(name.value.trim().toLowerCase())
-  && (transport.value === "stdio" ? command.value.trim() : url.value.trim())
-  && entries.value.every(entry => entry.key.trim()))
+const valid = computed(() => {
+  const trimmedName = name.value.trim()
+  return !readOnly.value && !!trimmedName && !["deskfleet", "auv"].includes(trimmedName.toLowerCase())
+    && !!(transport.value === "stdio" ? command.value.trim() : url.value.trim())
+    && entries.value.every(entry => entry.key.trim())
+})
 let disposed = false
 onBeforeUnmount(() => { disposed = true })
 function close(): void { if (!saving.value) dialog.value?.close() }

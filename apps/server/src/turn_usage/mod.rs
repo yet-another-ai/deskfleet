@@ -65,7 +65,9 @@ async fn run(store: ControlStore, client: Client) {
                 tracing::warn!(%error, "TURN usage subscription failed; retrying");
             }
         }
-        let _ = store.turn_collector_gap(&owner).await;
+        if let Err(gap_error) = store.turn_collector_gap(&owner).await {
+            tracing::warn!(%gap_error, "failed to record TURN collector gap");
+        }
         time::sleep(RETRY_DELAY).await;
     }
 }

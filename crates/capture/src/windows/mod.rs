@@ -3,8 +3,9 @@
 #![allow(unsafe_code)]
 
 use deskfleet_windows_desktop::desktop::bind_input_desktop;
+use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D};
@@ -290,12 +291,10 @@ impl WindowsStream {
     }
 
     pub fn start(&self) -> Result<(), CaptureError> {
-        let res = self
-            .resources
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .take()
-            .ok_or_else(|| CaptureError::Platform("capture already started or stopped".into()))?;
+        let res =
+            self.resources.lock().take().ok_or_else(|| {
+                CaptureError::Platform("capture already started or stopped".into())
+            })?;
 
         let stop_flag = Arc::clone(&self.stop_flag);
 
@@ -306,10 +305,7 @@ impl WindowsStream {
             })
             .map_err(|e| CaptureError::Platform(format!("spawn capture thread: {e}")))?;
 
-        *self
-            .thread
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = Some(handle);
+        *self.thread.lock() = Some(handle);
         if let Err(error) = self.start_audio() {
             tracing::debug!(%error, "Windows capture started without system audio");
         }
@@ -400,10 +396,7 @@ impl WindowsStream {
         if self.stop_flag.load(Ordering::Acquire) {
             return Err(CaptureError::StreamEnded);
         }
-        let mut guard = self
-            .resources
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let mut guard = self.resources.lock();
         let res = guard.as_mut().ok_or_else(|| {
             CaptureError::Platform(
                 "resources unavailable (already started in threaded mode?)".into(),
@@ -420,20 +413,12 @@ impl WindowsStream {
         if let Some(audio) = &self.audio {
             audio.stop();
         }
-        if let Some(handle) = self
-            .thread
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .take()
-        {
+        if let Some(handle) = self.thread.lock().take() {
             handle
                 .join()
                 .map_err(|_| CaptureError::Platform("capture thread panicked".into()))?;
         }
-        self.resources
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .take();
+        self.resources.lock().take();
         Ok(())
     }
 
@@ -661,7 +646,7 @@ mod tests {
         )
         .unwrap();
         {
-            let mut guard = stream.resources.lock().unwrap();
+            let mut guard = stream.resources.lock();
             let res = guard.as_mut().unwrap();
             let device: ID3D11Device5 = res.device.cast().unwrap();
             let mut fence = None;

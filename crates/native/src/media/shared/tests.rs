@@ -31,7 +31,6 @@ impl CaptureState {
     fn emit(&self, value: u8, keyframe: bool) {
         self.commands
             .lock()
-            .unwrap()
             .push_back(Ok(vec![video(value, keyframe)]));
     }
 
@@ -56,26 +55,16 @@ impl Capture for TestCapture {
         self.0
             .feedback
             .lock()
-            .unwrap()
             .push((keyframe, estimate, video_paused));
-        let packets = self
-            .0
-            .commands
-            .lock()
-            .unwrap()
-            .pop_front()
-            .unwrap_or_else(|| {
-                Ok(
-                    if keyframe
-                        && !video_paused
-                        && self.0.automatic_keyframes.load(Ordering::Relaxed)
-                    {
-                        vec![video(0, true)]
-                    } else {
-                        Vec::new()
-                    },
-                )
-            })?;
+        let packets = self.0.commands.lock().pop_front().unwrap_or_else(|| {
+            Ok(
+                if keyframe && !video_paused && self.0.automatic_keyframes.load(Ordering::Relaxed) {
+                    vec![video(0, true)]
+                } else {
+                    Vec::new()
+                },
+            )
+        })?;
         Ok(super::super::CaptureBatch {
             packets,
             encoder_started: true,
@@ -128,7 +117,6 @@ impl TestViewer {
     fn values(&self) -> Vec<u8> {
         self.packets
             .lock()
-            .unwrap()
             .iter()
             .filter_map(|packet| match packet {
                 Packet::Video(data, ..) => data.first().copied(),
@@ -138,16 +126,12 @@ impl TestViewer {
     }
 
     fn timestamp(&self, value: u8) -> Option<u64> {
-        self.packets
-            .lock()
-            .unwrap()
-            .iter()
-            .find_map(|packet| match packet {
-                Packet::Video(data, _, timestamp, _) if data.first() == Some(&value) => {
-                    Some(*timestamp)
-                }
-                _ => None,
-            })
+        self.packets.lock().iter().find_map(|packet| match packet {
+            Packet::Video(data, _, timestamp, _) if data.first() == Some(&value) => {
+                Some(*timestamp)
+            }
+            _ => None,
+        })
     }
 }
 
@@ -165,7 +149,6 @@ impl Viewer for TestViewer {
     fn report_error(&self, error: &MediaError) {
         self.errors
             .lock()
-            .unwrap()
             .push((error.to_string(), error.fallback_reason()));
     }
     async fn write(&self, packet: Packet) -> Result<(), MediaError> {
@@ -174,7 +157,7 @@ impl Viewer for TestViewer {
         while *blocked.borrow_and_update() {
             blocked.changed().await.unwrap();
         }
-        self.packets.lock().unwrap().push(packet);
+        self.packets.lock().push(packet);
         Ok(())
     }
 }
@@ -264,7 +247,7 @@ async fn late_viewer_waits_for_keyframe_and_drop_only_detaches_that_viewer() {
     let second = TestViewer::new();
     let a = start(&pool, &first, &capture).await;
     capture.automatic_keyframes.store(false, Ordering::Relaxed);
-    capture.feedback.lock().unwrap().clear();
+    capture.feedback.lock().clear();
     let pending = tokio::spawn({
         let pool = Arc::clone(&pool);
         let capture = Arc::clone(&capture);
@@ -275,7 +258,6 @@ async fn late_viewer_waits_for_keyframe_and_drop_only_detaches_that_viewer() {
         capture
             .feedback
             .lock()
-            .unwrap()
             .iter()
             .any(|(keyframe, _, _)| *keyframe)
     })
@@ -294,7 +276,6 @@ async fn late_viewer_waits_for_keyframe_and_drop_only_detaches_that_viewer() {
     until(|| {
         pool.sources
             .lock()
-            .unwrap()
             .values()
             .next()
             .unwrap()
@@ -302,7 +283,6 @@ async fn late_viewer_waits_for_keyframe_and_drop_only_detaches_that_viewer() {
             .unwrap()
             .members
             .lock()
-            .unwrap()
             .viewers
             .len()
             == 1
@@ -395,13 +375,12 @@ async fn capture_failure_reaches_every_viewer_and_next_start_retries() {
     capture
         .commands
         .lock()
-        .unwrap()
         .push_back(Err(MediaError::VideoEncoder(
             deskfleet_encoder::EncoderError::Unsupported("test encoder failure"),
         )));
     until(|| a.is_finished() && b.is_finished()).await;
     for viewer in [&first, &second] {
-        let errors = viewer.errors.lock().unwrap();
+        let errors = viewer.errors.lock();
         assert_eq!(errors.len(), 1);
         assert!(errors[0].0.contains("test encoder failure"));
         assert_eq!(errors[0].1, Some("encoder"));
@@ -428,7 +407,6 @@ async fn media_failure_does_not_hide_capture_cleanup_failure() {
     capture
         .commands
         .lock()
-        .unwrap()
         .push_back(Err(MediaError::EncoderStall));
     until(|| a.is_finished() && b.is_finished()).await;
     for stream in [a, b] {
@@ -437,7 +415,7 @@ async fn media_failure_does_not_hide_capture_cleanup_failure() {
         assert_eq!(error.fallback_reason(), None);
     }
     for viewer in [&first, &second] {
-        let errors = viewer.errors.lock().unwrap();
+        let errors = viewer.errors.lock();
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].1, Some("encoder"));
     }
@@ -459,7 +437,7 @@ async fn explicit_stop_reports_capture_cleanup_errors_and_worker_panics() {
         } else {
             "test capture cleanup failure"
         }));
-        assert_eq!(viewer.errors.lock().unwrap().len(), 1);
+        assert_eq!(viewer.errors.lock().len(), 1);
         assert_eq!(capture.stopped.load(Ordering::Relaxed), 1);
     }
 }
@@ -473,7 +451,6 @@ async fn startup_keeps_the_media_failure_when_cleanup_also_fails() {
     capture
         .commands
         .lock()
-        .unwrap()
         .push_back(Err(MediaError::EncoderStall));
     let error = pool
         .start_with(
@@ -489,7 +466,7 @@ async fn startup_keeps_the_media_failure_when_cleanup_also_fails() {
     assert_eq!(error.to_string(), MediaError::EncoderStall.to_string());
     assert_eq!(error.fallback_reason(), Some("encoder"));
     assert_eq!(capture.stopped.load(Ordering::Relaxed), 1);
-    let errors = viewer.errors.lock().unwrap();
+    let errors = viewer.errors.lock();
     assert_eq!(errors.len(), 1);
     assert_eq!(errors[0].1, Some("encoder"));
 }
@@ -559,18 +536,14 @@ async fn only_the_auto_viewer_downgrades_under_congestion_on_a_shared_pyrowave_s
     );
     assert!(outcome.cleanup.is_ok());
     {
-        let errors = viewer.errors.lock().unwrap();
+        let errors = viewer.errors.lock();
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].1, Some("lowBandwidth"));
     }
-    capture
-        .commands
-        .lock()
-        .unwrap()
-        .push_back(Ok(vec![video(7, true)]));
+    capture.commands.lock().push_back(Ok(vec![video(7, true)]));
     until(|| forced_viewer.values().contains(&7)).await;
     assert_eq!(capture.opened.load(Ordering::Relaxed), 1);
-    assert!(forced_viewer.errors.lock().unwrap().is_empty());
+    assert!(forced_viewer.errors.lock().is_empty());
     forced.stop().await.unwrap();
 }
 
@@ -608,7 +581,7 @@ async fn capture_pauses_only_when_every_active_viewer_is_congested() {
     );
 
     first.congested.store(true, Ordering::Relaxed);
-    capture.feedback.lock().unwrap().clear();
+    capture.feedback.lock().clear();
     let frames = second.values().len();
     second.keyframe.store(true, Ordering::Relaxed);
     until(|| second.values().len() > frames).await;
@@ -616,30 +589,20 @@ async fn capture_pauses_only_when_every_active_viewer_is_congested() {
         capture
             .feedback
             .lock()
-            .unwrap()
             .iter()
             .any(|(keyframe, _, paused)| *keyframe && !paused)
     );
     assert_eq!(capture.opened.load(Ordering::Relaxed), 1);
 
     second.congested.store(true, Ordering::Relaxed);
-    until(|| {
-        capture
-            .feedback
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|(_, _, paused)| *paused)
-    })
-    .await;
+    until(|| capture.feedback.lock().iter().any(|(_, _, paused)| *paused)).await;
     let frames = second.values().len();
-    capture.feedback.lock().unwrap().clear();
+    capture.feedback.lock().clear();
     second.keyframe.store(true, Ordering::Relaxed);
     until(|| {
         capture
             .feedback
             .lock()
-            .unwrap()
             .iter()
             .any(|(keyframe, _, paused)| *keyframe && *paused)
     })
@@ -651,16 +614,8 @@ async fn capture_pauses_only_when_every_active_viewer_is_congested() {
     until(|| second.values().len() > frames).await;
     // Removing the only uncongested viewer pauses the remaining source.
     b.stop().await.unwrap();
-    capture.feedback.lock().unwrap().clear();
-    until(|| {
-        capture
-            .feedback
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|(_, _, paused)| *paused)
-    })
-    .await;
+    capture.feedback.lock().clear();
+    until(|| capture.feedback.lock().iter().any(|(_, _, paused)| *paused)).await;
     assert_eq!(capture.stopped.load(Ordering::Relaxed), 0);
     a.stop().await.unwrap();
 }
@@ -709,12 +664,12 @@ async fn empty_packets_and_audio_do_not_resolve_video_startup() {
         async move { start(&pool, &viewer, &capture).await }
     });
     until(|| capture.opened.load(Ordering::Relaxed) == 1).await;
-    capture.commands.lock().unwrap().push_back(Ok(vec![
+    capture.commands.lock().push_back(Ok(vec![
         Packet::Video(Bytes::new(), Duration::ZERO, 0, true),
         Packet::Audio(Bytes::from_static(&[1]), Duration::from_millis(20), 0),
         video(2, false),
     ]));
-    until(|| capture.commands.lock().unwrap().is_empty()).await;
+    until(|| capture.commands.lock().is_empty()).await;
     assert!(!pending.is_finished());
     assert!(viewer.values().is_empty());
     capture.emit(3, true);
@@ -791,8 +746,8 @@ async fn audio_overrun_stops_only_the_lagging_viewer() {
     assert!(!a.is_finished());
     assert_eq!(capture.opened.load(Ordering::Relaxed), 1);
     assert_eq!(capture.stopped.load(Ordering::Relaxed), 0);
-    assert!(fast.errors.lock().unwrap().is_empty());
-    assert_eq!(slow.errors.lock().unwrap().len(), 1);
+    assert!(fast.errors.lock().is_empty());
+    assert_eq!(slow.errors.lock().len(), 1);
     capture.emit(31, false);
     until(|| fast.values().contains(&31)).await;
     a.stop().await.unwrap();

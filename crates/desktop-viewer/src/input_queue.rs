@@ -1,8 +1,9 @@
 //! Bounded window-to-session input. A slow consumer must not close the video or
 //! strand held keys/buttons when pending input has to be discarded.
 
+use parking_lot::Mutex;
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use deskfleet_input::InputEvent;
 use tokio::sync::mpsc;
@@ -43,7 +44,7 @@ pub(crate) fn channel() -> (Sender, Receiver) {
 impl Sender {
     pub(crate) fn send(&self, event: InputEvent) -> Result<(), Error> {
         {
-            let mut pending = self.pending.lock().map_err(|_| "input queue poisoned")?;
+            let mut pending = self.pending.lock();
             if matches!(event, InputEvent::ReleaseAll) {
                 pending.clear();
             } else if (matches!(event, InputEvent::PointerMove { .. })
@@ -70,7 +71,7 @@ impl Sender {
     /// A deliberate chord or paste releases held input in order, after prior
     /// keystrokes. A focus-loss release through `send` still discards stale work.
     pub(crate) fn send_sequence(&self, events: Vec<InputEvent>) -> Result<(), Error> {
-        let mut pending = self.pending.lock().map_err(|_| "input queue poisoned")?;
+        let mut pending = self.pending.lock();
         if events.len() > CAPACITY - pending.len() {
             pending.clear();
             pending.push_back(InputEvent::ReleaseAll);
@@ -94,20 +95,13 @@ impl Sender {
 impl Receiver {
     /// Settings and local pause transitions must not replay queued gestures.
     pub(crate) fn clear(&mut self) -> Result<(), Error> {
-        self.pending
-            .lock()
-            .map_err(|_| "input queue poisoned")?
-            .clear();
+        self.pending.lock().clear();
         Ok(())
     }
 
     pub(crate) async fn recv(&mut self) -> Result<Option<InputEvent>, Error> {
         loop {
-            let event = self
-                .pending
-                .lock()
-                .map_err(|_| "input queue poisoned")?
-                .pop_front();
+            let event = self.pending.lock().pop_front();
             if event.is_some() {
                 return Ok(event);
             }

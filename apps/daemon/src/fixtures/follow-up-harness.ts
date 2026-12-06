@@ -110,6 +110,7 @@ export async function openHarness(directory: string, options: {
   model?: SuperDecisionModel
   triageModel?: (userId: string) => TriageModel | undefined
   followUpAuthorize?: (actor: AgentActor) => Promise<AgentActor>
+  workspaces?: (userId: string) => Promise<{ id: string; name: string; roots: string[] }[]>
   now?: () => Date
   retryBaseMs?: number
   retryMaxMs?: number
@@ -158,7 +159,7 @@ export async function openHarness(directory: string, options: {
   let frontDesk: SuperAgentService | undefined
   const followUp = new SuperFollowUpService({
     followUpStore, superStore, agents, schedules, authorize: followUpAuth,
-    workspaces: ws.workspaces,
+    workspaces: options.workspaces ?? ws.workspaces,
     historyCatalog: ws.historyCatalog,
     onCatalogChanged: listener => catalog.onChange(() => listener()),
     triageModel: options.triageModel,

@@ -27,7 +27,12 @@ export function createFollowUpMachineResolver(options: {
     }
     const existing = teamRosters.get(teamId)
     if (existing) return existing
-    const pending = options.session?.central.machines(teamId).catch(() => []) ?? Promise.resolve([])
+    const pending = options.session
+      ? options.session.central.machines(teamId).catch(() => {
+          teamRosters.delete(teamId)
+          return [] as Machine[]
+        })
+      : Promise.resolve([] as Machine[])
     teamRosters.set(teamId, pending)
     return pending
   }
@@ -60,7 +65,7 @@ export function createFollowUpMachineResolver(options: {
       && options.session.localMachineId.value === machine.id
       && enrollment?.teamId === machine.teamId
 
-    if (!isLocal && (!machine.online || machine.capabilities?.superAgent !== true)) {
+    if (!isLocal && (!machine.online || machine.capabilities.superAgent !== true)) {
       return undefined
     }
     if (isLocal && !options.host.localChannels) {

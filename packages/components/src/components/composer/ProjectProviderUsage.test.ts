@@ -1,4 +1,5 @@
 import type { SuperAgentApi } from "@deskfleet/client/desktop-api"
+import { mockSuperAgentApi } from "../../test/super-agent.ts"
 import type { AgentQuotaItem } from "@deskfleet/client/agent-configuration"
 import { getClient } from "@deskfleet/client/platform"
 import type { SuperSnapshot, SuperTicket } from "@deskfleet/protocol/super-agent"
@@ -40,12 +41,12 @@ const room = (extra: Partial<SuperSnapshot> = {}): SuperSnapshot => ({
 async function mountSuperAgent(initial: SuperSnapshot, options: { pinia?: ReturnType<typeof createPinia>; ios?: boolean } = {}) {
   const pinia = options.pinia ?? createPinia()
   if (!piniaInstances.includes(pinia)) piniaInstances.push(pinia)
-  const api: SuperAgentApi = {
+  const api: SuperAgentApi = mockSuperAgentApi({
     snapshot: vi.fn(async () => initial),
     send: vi.fn(async () => initial),
     settings: vi.fn(async () => initial),
     correct: vi.fn(async () => initial),
-  }
+  })
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [

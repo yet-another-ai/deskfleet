@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import type { SuperAgentApi } from "@deskfleet/client/desktop-api"
+import { mockSuperAgentApi } from "../test/super-agent.ts"
 import { getClient } from "@deskfleet/client/platform"
 import {
   hexToOklab,
@@ -43,11 +44,7 @@ const makeMessage = (id: string, extra: Partial<SuperMessage> = {}): SuperMessag
 const makeRoom = (extra: Partial<SuperSnapshot> = {}): SuperSnapshot => ({
   workspaceId: "ws-archive-fold",
   provider: "codex",
-  supportsTicketArchive: true,
-  supportsTicketLinks: true,
-  supportsStop: true,
   supportsReplyFeedback: true,
-  supportsStoppedReEdit: true,
   tickets: [],
   messages: [],
   ...extra,
@@ -88,7 +85,7 @@ async function mountView(
   i18n.global.locale.value = options.locale ?? "zh-cmn-Hans-CN"
   let state = initial
   const machines = ref([{ id: "local-daemon", teamId: "team-fold", name: "Studio Mac", online: true }])
-  const api: SuperAgentApi = {
+  const api: SuperAgentApi = mockSuperAgentApi({
     snapshot: vi.fn<SuperAgentApi["snapshot"]>(async () => state),
     stop: vi.fn<NonNullable<SuperAgentApi["stop"]>>(async () => state),
     archiveTicket: vi.fn<NonNullable<SuperAgentApi["archiveTicket"]>>(async ({ ticketId, archived }) => {
@@ -112,7 +109,7 @@ async function mountView(
     }),
     correct: vi.fn<SuperAgentApi["correct"]>(async () => state),
     settings: vi.fn<SuperAgentApi["settings"]>(async () => state),
-  }
+  })
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [

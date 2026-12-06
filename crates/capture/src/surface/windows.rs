@@ -2,8 +2,9 @@
 
 #![allow(unsafe_code)]
 
+use parking_lot::Mutex;
 use std::ffi::c_void;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_TEXTURE2D_DESC,
@@ -32,18 +33,12 @@ impl TexturePool {
 
     /// Take a texture from the pool, or return `None` if empty.
     pub fn acquire(&self) -> Option<ID3D11Texture2D> {
-        self.free
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .pop()
+        self.free.lock().pop()
     }
 
     /// Return a texture to the pool for reuse.
     pub fn release(&self, tex: ID3D11Texture2D) {
-        self.free
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .push(tex);
+        self.free.lock().push(tex);
     }
 }
 

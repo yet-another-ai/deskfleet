@@ -146,14 +146,14 @@ impl LocalCatalog {
             ))?;
         if record.revision == 0 {
             let model = source::ActiveModel {
-                id: Set(record.id.clone()),
-                user_id: Set(record.user_id.clone()),
-                workspace_id: Set(record.workspace_id.clone()),
-                source_kind: Set(record.source_kind.clone()),
-                source_id: Set(record.source_id.clone()),
+                id: Set(record.id),
+                user_id: Set(record.user_id),
+                workspace_id: Set(record.workspace_id),
+                source_kind: Set(record.source_kind),
+                source_id: Set(record.source_id),
                 revision: Set(next),
-                state_json: Set(record.state_json.clone()),
-                updated_at: Set(record.updated_at.clone()),
+                state_json: Set(record.state_json),
+                updated_at: Set(record.updated_at),
             }
             .insert(db)
             .await?;
@@ -289,8 +289,7 @@ fn merge_run_record_json_monotonic(
             .get("updatedAt")
             .and_then(|v| v.as_str())
             .map(str::to_string);
-        let merged = serde_json::to_string(&serde_json::Value::Object(incoming))
-            .unwrap_or_else(|_| incoming_json.to_string());
+        let merged = serde_json::to_string(&serde_json::Value::Object(incoming))?;
         return Ok((merged, updated));
     };
     let incoming_rank = incoming
@@ -339,8 +338,7 @@ fn merge_run_record_json_monotonic(
             "id".to_string(),
             serde_json::Value::String(existing_id.to_string()),
         );
-        let merged = serde_json::to_string(&serde_json::Value::Object(existing))
-            .unwrap_or_else(|_| existing_json.to_string());
+        let merged = serde_json::to_string(&serde_json::Value::Object(existing))?;
         return Ok((merged, chosen_updated));
     }
 
@@ -370,8 +368,7 @@ fn merge_run_record_json_monotonic(
         .get("updatedAt")
         .and_then(|v| v.as_str())
         .map(str::to_string);
-    let merged = serde_json::to_string(&serde_json::Value::Object(incoming))
-        .unwrap_or_else(|_| incoming_json.to_string());
+    let merged = serde_json::to_string(&serde_json::Value::Object(incoming))?;
     Ok((merged, updated))
 }
 
@@ -499,9 +496,7 @@ impl LocalCatalog {
             "updatedAt".to_string(),
             serde_json::Value::String(write.updated_at.clone()),
         );
-        let next_json = serde_json::to_string(&serde_json::Value::Object(obj)).map_err(|_| {
-            StoreError::InvalidAgent("failed to serialize follow-up run archive state")
-        })?;
+        let next_json = serde_json::to_string(&serde_json::Value::Object(obj))?;
         let mut active: run::ActiveModel = saved.into();
         active.updated_at = Set(write.updated_at);
         active.record_json = Set(next_json);

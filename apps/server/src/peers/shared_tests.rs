@@ -76,6 +76,7 @@ impl Fixture {
             auth: crate::auth::config::AuthConfig::development("https://shared-control.test"),
             billing: Default::default(),
             github_app: None,
+            push: Default::default(),
             stun_urls,
             turn_urls,
             turn_secret: turn_secret.map(str::to_owned),

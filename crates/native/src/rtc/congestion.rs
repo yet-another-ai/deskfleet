@@ -138,7 +138,7 @@ impl BitrateController {
 
     fn with_initial(ceiling_bps: u32, initial_bps: u32) -> Self {
         let ceiling_bps = ceiling_bps.max(1);
-        let floor_bps = MIN_BITRATE_BPS.min(ceiling_bps).max(1);
+        let floor_bps = MIN_BITRATE_BPS.min(ceiling_bps);
         let applied_bps = initial_bps.clamp(floor_bps, ceiling_bps);
         Self {
             ceiling_bps,
@@ -203,7 +203,7 @@ fn should_retarget(applied: u32, target: u32) -> bool {
     if delta < MIN_CHANGE_BPS {
         return false;
     }
-    let baseline = applied.max(1) as f64;
+    let baseline = f64::from(applied);
     (delta as f64) / baseline >= MIN_CHANGE_RATIO
 }
 

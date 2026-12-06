@@ -1,3 +1,4 @@
+import { mockSuperAgentApi } from "../test/super-agent.ts"
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils"
 import { configureClient, getClient } from "@deskfleet/client/platform"
 import type { DeskfleetDesktopApi, SuperAgentApi } from "@deskfleet/client/desktop-api"
@@ -129,14 +130,14 @@ test("classic mode baseline: projectHome=false uses Worker lastCompletedSeq/last
   activePinia = createPinia()
   setActivePinia(activePinia)
 
-  const saApi: SuperAgentApi = {
+  const saApi: SuperAgentApi = mockSuperAgentApi({
     snapshot: vi.fn(),
     summary: vi.fn(),
     markRead: vi.fn(),
     send: vi.fn(),
     correct: vi.fn(),
     settings: vi.fn(),
-  }
+  })
   const client: DeskfleetDesktopApi = {
     ...originalClient,
     superAgent: saApi,
@@ -222,7 +223,7 @@ test("cross-mode acceptance: reading an SA direct reply clears the project red d
     ],
   })
 
-  const saApi: SuperAgentApi = {
+  const saApi: SuperAgentApi = mockSuperAgentApi({
     snapshot: vi.fn(async () => saSnapshot.value),
     summary: vi.fn(async () => ({
       workspaces: [computeSaSummaryFromSnapshot(saSnapshot.value)],
@@ -238,7 +239,7 @@ test("cross-mode acceptance: reading an SA direct reply clears the project red d
     send: vi.fn(async () => saSnapshot.value),
     correct: vi.fn(async () => saSnapshot.value),
     settings: vi.fn(async () => saSnapshot.value),
-  }
+  })
 
   const client: DeskfleetDesktopApi = {
     ...originalClient,
@@ -388,7 +389,7 @@ test("dual-mode replay & unified sidebar counts: deduplicates same dispatched re
       ],
     }
 
-    const saApi: SuperAgentApi = {
+    const saApi: SuperAgentApi = mockSuperAgentApi({
       snapshot: vi.fn(async ({ workspaceId }) => workspaceId === "ws-1" ? ws1Snapshot : workspaceId === "ws-2" ? ws2Snapshot : defaultSnapshot),
       summary: vi.fn(async () => ({
         workspaces: [
@@ -401,7 +402,7 @@ test("dual-mode replay & unified sidebar counts: deduplicates same dispatched re
       send: vi.fn(),
       correct: vi.fn(),
       settings: vi.fn(),
-    }
+    })
 
     const client: DeskfleetDesktopApi = { ...originalClient, platform: "darwin", superAgent: saApi }
     configureClient(client)
@@ -520,7 +521,7 @@ test("viewport read advancement: viewing older messages scrolled up does not cle
     ],
   })
   const markReadCalls: Array<{ key: string; order: number; messageId: string }> = []
-  const saApi: SuperAgentApi = {
+  const saApi: SuperAgentApi = mockSuperAgentApi({
     snapshot: vi.fn(async () => saSnapshot.value),
     summary: vi.fn(async () => ({ workspaces: [computeSaSummaryFromSnapshot(saSnapshot.value)], generatedAt: "2026-11-27T10:00:05.000Z" })),
     markRead: vi.fn(async params => {
@@ -531,7 +532,7 @@ test("viewport read advancement: viewing older messages scrolled up does not cle
     send: vi.fn(),
     correct: vi.fn(),
     settings: vi.fn(),
-  }
+  })
 
   const client: DeskfleetDesktopApi = { ...originalClient, platform: "darwin", superAgent: saApi }
   configureClient(client)
@@ -693,7 +694,7 @@ test("SA working icons, permission precedence, Desktop/Web explicit offline paus
       item: { id: "perm-1", sessionId: "w-2", turnId: "turn-1", runGeneration: 1, state: "pending", createdAt: "now", request: { sessionId: "w-2", toolCall: { toolCallId: "tc-1", title: "Run rm" }, options: [] } },
     }],
   }
-  const saApi: SuperAgentApi = {
+  const saApi: SuperAgentApi = mockSuperAgentApi({
     snapshot: vi.fn(async ({ workspaceId }) => workspaceId === "ws-1" ? ws1Snap : ws2Snap),
     summary: vi.fn(async () => ({
       workspaces: [computeSaSummaryFromSnapshot(ws1Snap), computeSaSummaryFromSnapshot(ws2Snap)],
@@ -702,7 +703,7 @@ test("SA working icons, permission precedence, Desktop/Web explicit offline paus
     send: vi.fn(),
     correct: vi.fn(),
     settings: vi.fn(),
-  }
+  })
   const client: DeskfleetDesktopApi = { ...originalClient, platform: "darwin", superAgent: saApi }
   configureClient(client)
 
@@ -756,9 +757,7 @@ test("SA working icons, permission precedence, Desktop/Web explicit offline paus
     let failSnapshot = false
     const stoppingSnap = (): SuperSnapshot => ({
       workspaceId: "ws-1",
-      provider: "codex",
-      supportsStop: true,
-      tickets: [{ id: "t-1", title: "Task", scope: "Task", summary: "", status: "working", provider: "codex", sessionId: "s-1", updatedAt: "now" }],
+      provider: "codex",      tickets: [{ id: "t-1", title: "Task", scope: "Task", summary: "", status: "working", provider: "codex", sessionId: "s-1", updatedAt: "now" }],
       messages: [
         superMessage("u-stop", { role: "user", text: "Run build", state: "assigned", ticketId: "t-1", revision: 0 }),
         superMessage("d-stop", { role: "assistant", kind: "dispatch", ticketId: "t-1", sourceMessageId: "u-stop", text: "Task", reason: "dispatch", stopState: "stopping" }),
@@ -768,13 +767,13 @@ test("SA working icons, permission precedence, Desktop/Web explicit offline paus
       if (failSnapshot) throw new Error("Temporary network hiccup")
       return stoppingSnap()
     })
-    const viewApi: SuperAgentApi = {
+    const viewApi: SuperAgentApi = mockSuperAgentApi({
       snapshot: snapshotMock,
       send: vi.fn(),
       stop: vi.fn(),
       correct: vi.fn(),
       settings: vi.fn(),
-    }
+    })
     const viewClient: DeskfleetDesktopApi = {
       ...originalClient,
       platform,
@@ -925,9 +924,7 @@ test("useWorkspaceConversation: resyncRequired atomically replaces generation, s
     if (phase === "initial") {
       return {
         workspaceId: "ws-1",
-        provider: "codex",
-        supportsStop: true,
-        supportsReplyFeedback: true,
+        provider: "codex",        supportsReplyFeedback: true,
         feedback: {
           previewGeneration: "gen-1",
           cursor: 50,
@@ -947,9 +944,7 @@ test("useWorkspaceConversation: resyncRequired atomically replaces generation, s
     if (phase === "resync") {
       return {
         workspaceId: "ws-1",
-        provider: "codex",
-        supportsStop: true,
-        supportsReplyFeedback: true,
+        provider: "codex",        supportsReplyFeedback: true,
         feedback: {
           previewGeneration: "gen-2",
           cursor: 2, // SMALLER cursor than 50!
@@ -968,9 +963,7 @@ test("useWorkspaceConversation: resyncRequired atomically replaces generation, s
     }
     return {
       workspaceId: "ws-1",
-      provider: "codex",
-      supportsStop: true,
-      supportsReplyFeedback: true,
+      provider: "codex",      supportsReplyFeedback: true,
       feedback: { previewGeneration: "gen-2", cursor: 5, items: [], processes: [] },
       tickets: [{ id: "t-1", title: "Job", scope: "Job", summary: "Stopped cleanly", status: "stopped", provider: "codex", sessionId: "s-1", updatedAt: "now" }],
       messages: [
@@ -989,7 +982,7 @@ test("useWorkspaceConversation: resyncRequired atomically replaces generation, s
     }
     return makeSnap(snapshotPhase)
   })
-  const saApi: SuperAgentApi = {
+  const saApi: SuperAgentApi = mockSuperAgentApi({
     snapshot: snapshotSpy,
     subscribeFeedback: vi.fn(async (_params, onPush, onClose) => {
       subCall++
@@ -1004,7 +997,7 @@ test("useWorkspaceConversation: resyncRequired atomically replaces generation, s
     send: vi.fn(),
     correct: vi.fn(),
     settings: vi.fn(),
-  }
+  })
 
   const client: DeskfleetDesktopApi = { ...originalClient, platform: "darwin", superAgent: saApi }
   configureClient(client)
@@ -1148,7 +1141,7 @@ test("request isolation: stale loadProcess and loadFollowUpRuns success, error, 
     ],
   })
 
-  const saApi: SuperAgentApi = {
+  const saApi: SuperAgentApi = mockSuperAgentApi({
     snapshot: vi.fn(async () => ({ ...procSnap(), supportsProactiveFollowUp: true })),
     feedbackProcess: vi.fn(() => {
       procCall++
@@ -1163,7 +1156,7 @@ test("request isolation: stale loadProcess and loadFollowUpRuns success, error, 
     send: vi.fn(),
     correct: vi.fn(),
     settings: vi.fn(),
-  }
+  })
 
   const client: DeskfleetDesktopApi = { ...originalClient, platform: "darwin", target: { id: "m-a", teamId: "team-a", local: true }, superAgent: saApi }
   configureClient(client)

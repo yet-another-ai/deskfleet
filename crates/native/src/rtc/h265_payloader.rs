@@ -35,7 +35,7 @@ impl Payloader for H265Payloader {
         let nalus = split_nalus(payload);
 
         for nalu in &nalus {
-            emit_nalu(nalu, mtu, &mut payloads);
+            emit_nalu(payload, nalu, mtu, &mut payloads);
         }
 
         Ok(payloads)
@@ -102,14 +102,14 @@ fn split_nalus(data: &[u8]) -> Vec<&[u8]> {
 // ── NALU → RTP payload ──────────────────────────────────────────────
 
 /// Emit a single NALU as one or more RTP payloads.
-fn emit_nalu(nalu: &[u8], mtu: usize, payloads: &mut Vec<Bytes>) {
+fn emit_nalu(source: &Bytes, nalu: &[u8], mtu: usize, payloads: &mut Vec<Bytes>) {
     if nalu.len() < NALU_HEADER_SIZE {
         return;
     }
 
     // Single NALU packet — fits in one RTP payload.
     if nalu.len() <= mtu {
-        payloads.push(Bytes::copy_from_slice(nalu));
+        payloads.push(source.slice_ref(nalu));
         return;
     }
 

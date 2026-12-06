@@ -15,6 +15,7 @@ async fn revoked_machine_rejoins_the_same_registration_and_preserves_history() {
             auth: deskfleet_server::auth::config::AuthConfig::development("https://control.test"),
             billing: Default::default(),
             github_app: None,
+            push: Default::default(),
             stun_urls: vec![],
             turn_urls: vec![],
             turn_secret: None,

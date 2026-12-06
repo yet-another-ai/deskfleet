@@ -24,6 +24,7 @@ pyrowave.workspace = true
 bytes.workspace = true
 cpal = "0.18.2"
 opus.workspace = true
+parking_lot.workspace = true
 rtc.workspace = true
 serde.workspace = true
 serde_json.workspace = true

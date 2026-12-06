@@ -22,7 +22,7 @@ export class LocalSuperStore<T> {
       const result = edit(state)
       await this.#catalog.saveSuperAgentState(userId, revision, JSON.stringify(state))
       this.#rows.set(userId, { revision: revision + 1, value: state })
-      return structuredClone(result)
+      return result
     })
     this.#pending = next.then(() => {}, () => {})
     return next

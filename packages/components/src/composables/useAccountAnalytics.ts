@@ -28,10 +28,10 @@ export function useAccountAnalytics(session: AccountSession): void {
     if (!id || !siteEnabled) return
     const wasConsented = oldValue?.[2]
     if (!consented && !wasConsented && readStoredTelemetryConsent() !== "declined") return
-    void session.central.updateTelemetryConsent?.({
+    void session.central.updateTelemetryConsent({
       consented,
       ...(consented ? { attribution: readMarketingAttribution(true) } : {}),
-    })?.catch(() => { /* Never block session initialization on telemetry sync. */ })
+    }).catch(() => { /* Never block session initialization on telemetry sync. */ })
   }, { immediate: true })
   watch([
     () => session.account.value.user?.id,

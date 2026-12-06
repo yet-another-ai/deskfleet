@@ -35,6 +35,7 @@ async fn registration_requires_consent_for_either_configured_terms_link() {
             auth,
             billing: Default::default(),
             github_app: None,
+            push: Default::default(),
             stun_urls: vec![],
             turn_urls: vec![],
             turn_secret: None,

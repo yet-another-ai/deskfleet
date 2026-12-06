@@ -4,8 +4,9 @@
 //! its FIFO fills. Waiting for the final packet's release instead keeps each
 //! track to one in-flight sample, including IDRs larger than that FIFO.
 
+use parking_lot::Mutex;
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rtc::interceptor::{
@@ -42,24 +43,20 @@ impl PacingHandle {
     /// packetizer lock until this receipt resolves, so one waiter per SSRC is enough.
     pub(super) fn prepare_sample(&self, ssrc: u32, last_sequence: u16) -> oneshot::Receiver<()> {
         let (released, receipt) = oneshot::channel();
-        self.0
-            .lock()
-            .expect("pacing state poisoned")
-            .receipts
-            .insert(
-                ssrc,
-                Receipt {
-                    sequence: last_sequence,
-                    released,
-                },
-            );
+        self.0.lock().receipts.insert(
+            ssrc,
+            Receipt {
+                sequence: last_sequence,
+                released,
+            },
+        );
         receipt
     }
 
     /// Pause raw-frame submission, preserving the encoded reference chain. Both
     /// queued duration and actual age matter when feedback cuts the send rate.
     pub(super) fn is_congested(&self) -> bool {
-        let state = self.0.lock().expect("pacing state poisoned");
+        let state = self.0.lock();
         state.pending_bytes as f64 * 8.0 / state.pacing_bps >= MAX_PENDING_TIME.as_secs_f64()
             || state
                 .oldest
@@ -104,7 +101,7 @@ impl Drop for DesktopPacer {
     fn drop(&mut self) {
         // The peer can still own the handle after its transport driver exits.
         // Close pending receipts so their writers do not wait for absent timers.
-        let mut state = self.handle.0.lock().expect("pacing state poisoned");
+        let mut state = self.handle.0.lock();
         state.receipts.clear();
         state.pending_bytes = 0;
         state.oldest = None;
@@ -135,11 +132,7 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for DesktopPacer {
         if let Some(target) = target {
             let rate = pacing_rate(target);
             self.inner.pacer_mut().set_target_bitrate(rate);
-            self.handle
-                .0
-                .lock()
-                .expect("pacing state poisoned")
-                .pacing_bps = rate;
+            self.handle.0.lock().pacing_bps = rate;
         }
         Ok(())
     }
@@ -151,7 +144,7 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for DesktopPacer {
     fn handle_write(&mut self, message: TaggedPacket) -> Result<(), Error> {
         if let Packet::Rtp(packet) = &message.message.packet {
             let bytes = packet.marshal_size();
-            let mut state = self.handle.0.lock().expect("pacing state poisoned");
+            let mut state = self.handle.0.lock();
             // NACK retries bypass sample backpressure. Do not let repeated
             // requests grow an additional FIFO behind an already late frame.
             // Original samples are always accepted in full.
@@ -172,7 +165,7 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for DesktopPacer {
         let message = self.inner.poll_write()?;
         if let Packet::Rtp(packet) = &message.message.packet {
             let (bytes, _) = self.queued.pop_front().expect("released packet was queued");
-            let mut state = self.handle.0.lock().expect("pacing state poisoned");
+            let mut state = self.handle.0.lock();
             state.pending_bytes -= bytes;
             state.oldest = self.queued.front().map(|(_, at)| *at);
             if !message.message.has(&Attribute::Retransmission)
@@ -321,13 +314,13 @@ mod tests {
             pacer.handle_write(packet(now, sequence)).unwrap();
         }
         assert!(handle.is_congested());
-        let before = handle.0.lock().unwrap().pending_bytes;
+        let before = handle.0.lock().pending_bytes;
         for sequence in 0..100 {
             let mut retry = packet(now, sequence);
             retry.message.add(Attribute::Retransmission);
             pacer.handle_write(retry).unwrap();
         }
-        assert_eq!(handle.0.lock().unwrap().pending_bytes, before);
+        assert_eq!(handle.0.lock().pending_bytes, before);
         assert_eq!(pacer.queued.len(), 10);
     }
 

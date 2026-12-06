@@ -105,8 +105,8 @@ function appendRow(
  * rows into logical lines while preserving ANSI colors and text styles.
  */
 export function extractTerminalBufferText(terminal: Terminal, theme: TerminalColors = DEFAULT_THEME): TerminalBufferSnapshot {
-  const buffer = terminal.buffer?.active
-  if (!buffer || buffer.length <= 0) {
+  const buffer = terminal.buffer.active
+  if (buffer.length <= 0) {
     return { text: "", lines: [], styledLines: [], anchorLine: 0, atBottom: true }
   }
 

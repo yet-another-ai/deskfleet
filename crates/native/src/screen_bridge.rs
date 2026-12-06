@@ -383,7 +383,6 @@ impl ScreenBridgeCapture {
                 "system audio streaming is unavailable over screen bridge",
             ));
         }
-        config.validate()?;
         if !info
             .displays()
             .iter()
@@ -402,7 +401,7 @@ impl ScreenBridgeCapture {
     ) -> Result<Self, MediaError> {
         let mut stream = connect_authenticated(addr, token)
             .map_err(|e| MediaError::VideoEncoder(EncoderError::Platform(e)))?;
-        let fps = config.fps.clamp(1.0, 240.0);
+        let fps = config.fps;
         let max_w = config.max_width.unwrap_or(0);
         let max_h = config.max_height.unwrap_or(0);
         if config.display_id == 0 {
@@ -458,12 +457,10 @@ impl ScreenBridgeCapture {
         estimate_bps: Option<f64>,
         video_paused: bool,
     ) -> Result<CaptureBatch, MediaError> {
-        if keyframe {
-            let _ = self.stream.write_all(&[CMD_KEYFRAME]);
+        if keyframe && let Err(error) = self.stream.write_all(&[CMD_KEYFRAME]) {
+            tracing::warn!(%error, "failed to send screen bridge keyframe command");
         }
         if let Some(estimate) = estimate_bps
-            && estimate.is_finite()
-            && estimate > 0.0
             && self.last_bitrate_at.elapsed() >= BITRATE_UPDATE_INTERVAL
         {
             let floor = 150_000u32.min(self.bitrate_ceiling);
@@ -473,9 +470,15 @@ impl ScreenBridgeCapture {
                 let mut cmd = [0u8; 5];
                 cmd[0] = CMD_BITRATE;
                 cmd[1..5].copy_from_slice(&target.to_be_bytes());
-                let _ = self.stream.write_all(&cmd);
-                self.last_bitrate_sent = target;
-                self.last_bitrate_at = Instant::now();
+                match self.stream.write_all(&cmd) {
+                    Ok(()) => {
+                        self.last_bitrate_sent = target;
+                        self.last_bitrate_at = Instant::now();
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, target_bps = target, "failed to send screen bridge bitrate command");
+                    }
+                }
             }
         }
 

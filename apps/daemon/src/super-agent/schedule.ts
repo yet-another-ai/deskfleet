@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import { executeGit, GitPolicyError } from "../git/execution.ts"
 import type { AgentActor } from "@deskfleet/protocol/agent"
-import { scheduleInput, scheduleTrigger, type ScheduleInput, type ScheduleRun, type ScheduleTrigger, type ScheduledTask } from "@deskfleet/protocol/schedule"
+import { scheduleInput, type ScheduleInput, type ScheduleRun, type ScheduleTrigger, type ScheduledTask } from "@deskfleet/protocol/schedule"
 import { nextScheduleTime } from "../schedules/time.ts"
 import {
   inferDefaultDeliveryPolicy,
@@ -323,11 +323,9 @@ export async function executeSuperScheduleAction(params: {
     if (!action.trigger) throw new Error("Schedule creation requires a valid trigger")
 
     // Resolve timezone: explicit trigger timeZone > sending client's IANA timeZone > host fallback.
-    const rawTrigger = structuredClone(action.trigger)
-    if (rawTrigger.kind === "daily" || rawTrigger.kind === "weekly") {
-      rawTrigger.timeZone = validTimeZone(rawTrigger.timeZone) ?? validTimeZone(clientTimeZone) ?? hostTimeZone()
-    }
-    const trigger = scheduleTrigger(rawTrigger)
+    const trigger: ScheduleInput["trigger"] = action.trigger.kind === "daily" || action.trigger.kind === "weekly"
+      ? { ...action.trigger, timeZone: validTimeZone(action.trigger.timeZone) ?? validTimeZone(clientTimeZone) ?? hostTimeZone() }
+      : action.trigger
 
     let target: ScheduleInput["target"]
     if (action.targetKind === "existing" || action.sessionId) {
@@ -518,11 +516,9 @@ export async function executeSuperScheduleAction(params: {
   if (action.prompt?.trim()) changes.prompt = action.prompt.trim()
   if (action.yolo !== undefined) changes.yolo = action.yolo
   if (action.trigger) {
-    const nextTrigger = structuredClone(action.trigger)
-    if (nextTrigger.kind === "daily" || nextTrigger.kind === "weekly") {
-      nextTrigger.timeZone = validTimeZone(nextTrigger.timeZone) ?? validTimeZone(clientTimeZone) ?? zone ?? hostTimeZone()
-    }
-    changes.trigger = scheduleTrigger(nextTrigger)
+    changes.trigger = action.trigger.kind === "daily" || action.trigger.kind === "weekly"
+      ? { ...action.trigger, timeZone: validTimeZone(action.trigger.timeZone) ?? validTimeZone(clientTimeZone) ?? zone ?? hostTimeZone() }
+      : action.trigger
   }
   if (action.targetKind !== undefined || action.sessionId !== undefined || action.provider !== undefined) {
     const project = workspaces.find(item => item.id === targetTask.workspaceId)

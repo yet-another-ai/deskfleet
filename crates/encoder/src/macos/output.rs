@@ -12,10 +12,10 @@ use objc2_core_media::{
     CMVideoFormatDescriptionGetHEVCParameterSetAtIndex, kCMSampleAttachmentKey_NotSync,
 };
 use objc2_video_toolbox::VTEncodeInfoFlags;
+use parking_lot::Mutex;
 use std::borrow::Cow;
 use std::ffi::c_void;
 use std::ptr;
-use std::sync::Mutex;
 
 // ── VideoToolbox output callback ──────────────────────────────────────
 
@@ -54,15 +54,10 @@ pub(super) unsafe extern "C-unwind" fn output_callback(
     // SAFETY: the encoder owns this state until invalidate() finishes all callbacks.
     let state = unsafe { &*output_callback_ref_con.cast::<Mutex<CallbackState>>() };
 
-    let codec = {
-        let s = state.lock().expect("encoder state lock poisoned");
-        s.codec
-    };
+    let codec = state.lock().codec;
 
-    if let Some(packet) = extract_packet(sample_buffer, codec)
-        && let Ok(mut s) = state.lock()
-    {
-        s.packets.push(packet);
+    if let Some(packet) = extract_packet(sample_buffer, codec) {
+        state.lock().packets.push(packet);
     }
 }
 
