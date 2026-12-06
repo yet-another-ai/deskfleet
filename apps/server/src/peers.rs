@@ -38,7 +38,7 @@ pub async fn create(
     s: web::Data<AppState>,
     b: web::Json<Create>,
 ) -> Result<web::Json<Value>> {
-    let (authorization, a, expires) = create_grant(&req, &s, &b, PeerTransport::Webrtc).await?;
+    let (authorization, a, expires, _) = create_grant(&req, &s, &b, PeerTransport::Webrtc).await?;
     let id = &authorization.peer_id;
     s.store.reserve_peer(&authorization, &a.id, expires).await?;
     let result = async {
@@ -77,7 +77,7 @@ async fn create_grant(
     s: &AppState,
     b: &Create,
     transport: PeerTransport,
-) -> Result<(PeerAuthorization, AuthSession, i64)> {
+) -> Result<(PeerAuthorization, AuthSession, i64, String)> {
     let a = auth::user(req, s).await?;
     let machine = s
         .store
@@ -119,7 +119,7 @@ async fn create_grant(
         issued_at: timestamp(now),
         expires_at: timestamp(expires),
     };
-    Ok((authorization, a, expires))
+    Ok((authorization, a, expires, machine.id))
 }
 async fn grant_ice_servers(
     state: &AppState,

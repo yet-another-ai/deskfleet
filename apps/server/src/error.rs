@@ -76,8 +76,8 @@ impl ResponseError for ApiError {
     }
     fn error_response(&self) -> HttpResponse {
         let mut body = json!({"error": {"code": self.code, "message": self.message}});
-        if let Some(reason) = &self.reason {
-            body["error"]["reason"] = json!(reason);
+        if self.reason.as_deref().is_some_and(is_desktop_error_reason) {
+            body["error"]["reason"] = json!(self.reason);
         }
         HttpResponse::build(self.status).json(body)
     }

@@ -47,7 +47,7 @@ fn callback_bad_data_requests_an_idr_instead_of_a_fatal_error() {
             buffers::INVALID_TIME,
         );
     }
-    let decoded = output.lock().unwrap().take().unwrap();
+    let decoded = output.lock().take().unwrap();
     assert_eq!(decoded.status, kVTVideoDecoderBadDataErr);
     let decoder = RtpVideoDecoder::new(96).unwrap();
     decoder.take_keyframe_request();
@@ -323,7 +323,7 @@ mod encoder {
             }
         }
         drop(cleanup);
-        let mut output = output.lock().unwrap();
+        let mut output = output.lock();
         assert_eq!(output.len(), 2);
         std::mem::take(&mut *output)
     }
@@ -393,7 +393,7 @@ mod encoder {
             annex.extend_from_slice(&bytes[4..4 + length]);
             bytes = &bytes[4 + length..];
         }
-        output.lock().unwrap().push(annex);
+        output.lock().push(annex);
     }
 }
 #[test]
