@@ -1,5 +1,8 @@
 use super::*;
 
+mod turn_relay;
+mod weak_network;
+
 #[tokio::test]
 async fn video_receiver_negotiates_receives_and_requests_refresh_without_a_sending_track() {
     use rtc::shared::marshal::Unmarshal;
