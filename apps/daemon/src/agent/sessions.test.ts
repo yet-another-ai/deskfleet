@@ -2085,25 +2085,39 @@ test("deferStartup creates a provisioning Session immediately, adopts staged dra
 
   // Stopping a deferred Session before provisioning finishes prevents starting the provider run.
   const runsBeforeStopCase = f.provider.cwds.length
-  const stoppedCreate = await f.service.handle("_deskfleet/session/create", {
-    workspaceId: f.create.workspaceId,
-    operationId: randomUUID(),
-    provider: f.create.provider,
-    context: "worktree",
-    deferStartup: true,
-  }, f.actor) as AgentSnapshot
-  assert.equal(stoppedCreate.session.lifecycle, "provisioning")
-  await f.service.handle("_deskfleet/input/submit", {
-    sessionId: stoppedCreate.session.id,
-    operationId: randomUUID(),
-    delivery: "backlog",
-    content: [{ type: "text", text: "Do not auto-start after stop" }],
-  }, f.actor)
-  await f.service.handle("_deskfleet/session/stop", {
-    sessionId: stoppedCreate.session.id,
-    operationId: randomUUID(),
-  }, f.actor)
-  const readyWithoutRun = await until(() => f.service.journal.read(stoppedCreate.session.id), current => current.session.lifecycle === "ready")
+  let releaseProvisioning!: () => void
+  const provisioning = new Promise<void>(resolve => { releaseProvisioning = resolve })
+  const provision = f.catalog.provisionSession.bind(f.catalog)
+  t.mock.method(f.catalog, "provisionSession", async (...args: Parameters<typeof provision>) => {
+    await provisioning
+    return provision(...args)
+  })
+  let stoppedCreate: AgentSnapshot
+  try {
+    stoppedCreate = await f.service.handle("_deskfleet/session/create", {
+      workspaceId: f.create.workspaceId,
+      operationId: randomUUID(),
+      provider: f.create.provider,
+      context: "worktree",
+      deferStartup: true,
+    }, f.actor) as AgentSnapshot
+    assert.equal(stoppedCreate.session.lifecycle, "provisioning")
+    await f.service.handle("_deskfleet/input/submit", {
+      sessionId: stoppedCreate.session.id,
+      operationId: randomUUID(),
+      delivery: "backlog",
+      content: [{ type: "text", text: "Do not auto-start after stop" }],
+    }, f.actor)
+    await f.service.handle("_deskfleet/session/stop", {
+      sessionId: stoppedCreate.session.id,
+      operationId: randomUUID(),
+    }, f.actor)
+  } finally {
+    releaseProvisioning()
+  }
+  await f.service.sessionDirectory(stoppedCreate.session.id)
+  const readyWithoutRun = await f.service.journal.read(stoppedCreate.session.id)
+  assert.equal(readyWithoutRun.session.lifecycle, "ready")
   assert.equal(readyWithoutRun.runs.length, 0)
   assert.equal(readyWithoutRun.inputs[0]?.state, "pending")
   assert.equal(f.provider.cwds.length, runsBeforeStopCase)

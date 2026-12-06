@@ -1,13 +1,24 @@
-//! User-facing monitor names are separate from capture's opaque HMONITOR IDs.
+//! DisplayConfig metadata for monitors enumerated by their GDI source names.
 
 use std::collections::{BTreeSet, HashMap};
 
-#[derive(Default)]
-pub(super) struct DisplayNames {
-    targets: HashMap<String, BTreeSet<String>>,
+#[cfg(windows)]
+#[derive(Clone, Copy)]
+pub(super) struct ClockTarget {
+    pub adapter: windows::Win32::Foundation::LUID,
+    pub id: u32,
+    pub refresh_hz: f64,
 }
 
-impl DisplayNames {
+#[derive(Default)]
+pub(super) struct DisplayMetadata {
+    targets: HashMap<String, BTreeSet<String>>,
+    refresh_rates: HashMap<String, f64>,
+    #[cfg(windows)]
+    active_targets: HashMap<String, ClockTarget>,
+}
+
+impl DisplayMetadata {
     #[cfg(windows)]
     pub(super) fn query() -> Self {
         use windows::Win32::Devices::Display::{
@@ -16,14 +27,14 @@ impl DisplayNames {
             DISPLAYCONFIG_TARGET_DEVICE_NAME, DisplayConfigGetDeviceInfo,
         };
 
-        let mut names = Self::default();
+        let mut metadata = Self::default();
         let paths = match active_paths() {
             Ok(paths) => paths,
             Err(error) => {
                 // Remote/secure desktops may not expose DisplayConfig. GDI capture
                 // and its device names remain usable without this extra metadata.
-                tracing::debug!(%error, "Windows monitor names unavailable");
-                return names;
+                tracing::debug!(%error, "Windows monitor metadata unavailable");
+                return metadata;
             }
         };
         for path in paths {
@@ -47,16 +58,58 @@ impl DisplayNames {
             };
             // SAFETY: Both headers are the first members of their live, correctly
             // sized packets; adapter and source/target IDs came from DisplayConfig.
-            if unsafe { DisplayConfigGetDeviceInfo(&raw mut source.header) } == 0
-                && unsafe { DisplayConfigGetDeviceInfo(&raw mut target.header) } == 0
-            {
-                names.add(
-                    &wide_text(&source.viewGdiDeviceName),
-                    &wide_text(&target.monitorFriendlyDeviceName),
-                );
+            if unsafe { DisplayConfigGetDeviceInfo(&raw mut source.header) } == 0 {
+                let source_name = wide_text(&source.viewGdiDeviceName);
+                metadata.add_active_path(&source_name, &path.targetInfo);
+                // SAFETY: The target packet is initialized from the same active path.
+                if unsafe { DisplayConfigGetDeviceInfo(&raw mut target.header) } == 0 {
+                    metadata.add(&source_name, &wide_text(&target.monitorFriendlyDeviceName));
+                }
             }
         }
-        names
+        metadata
+    }
+
+    #[cfg(windows)]
+    fn add_active_path(
+        &mut self,
+        source: &str,
+        path: &windows::Win32::Devices::Display::DISPLAYCONFIG_PATH_TARGET_INFO,
+    ) {
+        let source = source.to_ascii_uppercase();
+        let rate = path.refreshRate;
+        let hz = if rate.Numerator > 0 && rate.Denominator > 0 {
+            f64::from(rate.Numerator) / f64::from(rate.Denominator)
+        } else {
+            0.0
+        };
+        // Active paths are in priority order. Keep the clock and its rate from
+        // the same path, even when another target clones this desktop source.
+        self.active_targets
+            .entry(source.clone())
+            .or_insert(ClockTarget {
+                adapter: path.adapterId,
+                id: path.id,
+                refresh_hz: hz,
+            });
+        if hz > 0.0 {
+            self.refresh_rates
+                .entry(source)
+                // Display enumeration falls back to GDI if the targets disagree.
+                .and_modify(|known| {
+                    if (*known - hz).abs() > f64::EPSILON {
+                        *known = 0.0;
+                    }
+                })
+                .or_insert(hz);
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn active_target(&self, device_name: &[u16]) -> Option<ClockTarget> {
+        self.active_targets
+            .get(&wide_text(device_name).to_ascii_uppercase())
+            .copied()
     }
 
     fn add(&mut self, source: &str, target: &str) {
@@ -66,6 +119,13 @@ impl DisplayNames {
                 .or_default()
                 .insert(target.to_owned());
         }
+    }
+
+    pub(super) fn refresh_rate(&self, device_name: &[u16]) -> Option<f64> {
+        self.refresh_rates
+            .get(&wide_text(device_name).to_ascii_uppercase())
+            .copied()
+            .filter(|hz| *hz > 0.0)
     }
 
     pub(super) fn for_display(
@@ -154,7 +214,7 @@ mod tests {
 
     #[test]
     fn matches_friendly_names_to_gdi_sources_independently_of_enumeration_order() {
-        let mut names = DisplayNames::default();
+        let mut names = DisplayMetadata::default();
         names.add(r"\\.\DISPLAY1", "Dell U2723QE");
         names.add(r"\\.\DISPLAY2", "Dell U2723QE");
         assert_eq!(
@@ -169,7 +229,7 @@ mod tests {
 
     #[test]
     fn unavailable_metadata_keeps_gdi_names_and_ordinal_fallbacks() {
-        let mut names = DisplayNames::default();
+        let mut names = DisplayMetadata::default();
         names.add(r"\\.\DISPLAY1", "");
         assert_eq!(
             names.for_display(&wide(r"\\.\DISPLAY1"), 4),
@@ -184,7 +244,7 @@ mod tests {
 
     #[test]
     fn cloned_outputs_have_a_deterministic_group_name() {
-        let mut names = DisplayNames::default();
+        let mut names = DisplayMetadata::default();
         names.add(r"\\.\DISPLAY1", "Projector");
         names.add(r"\\.\DISPLAY1", "Dell U2723QE");
         names.add(r"\\.\DISPLAY1", "Projector");
@@ -194,9 +254,48 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn cloned_outputs_keep_the_selected_fence_targets_own_rate() {
+        use windows::Win32::Devices::Display::{
+            DISPLAYCONFIG_PATH_TARGET_INFO, DISPLAYCONFIG_RATIONAL,
+        };
+        use windows::Win32::Foundation::LUID;
+
+        let source = r"\\.\DISPLAY1";
+        // The first path owns the fence. The second clone always advertises 60 Hz.
+        for (numerator, denominator, expected) in [
+            (144, 1, 144.0),
+            (120_000, 1_001, 120_000.0 / 1_001.0),
+            (0, 0, 0.0),
+        ] {
+            let mut metadata = DisplayMetadata::default();
+            for (id, numerator, denominator) in [(3, numerator, denominator), (8, 60, 1)] {
+                metadata.add_active_path(
+                    source,
+                    &DISPLAYCONFIG_PATH_TARGET_INFO {
+                        adapterId: LUID {
+                            LowPart: id,
+                            HighPart: 0,
+                        },
+                        id,
+                        refreshRate: DISPLAYCONFIG_RATIONAL {
+                            Numerator: numerator,
+                            Denominator: denominator,
+                        },
+                        ..Default::default()
+                    },
+                );
+            }
+            let clock = metadata.active_target(&wide(source)).unwrap();
+            assert_eq!((clock.adapter.LowPart, clock.id), (3, 3));
+            assert_eq!(clock.refresh_hz, expected);
+        }
+    }
+
     #[test]
     fn unicode_names_are_read_without_trailing_buffer_contents() {
-        let mut names = DisplayNames::default();
+        let mut names = DisplayMetadata::default();
         names.add(r"\\.\DISPLAY3", &wide_text(&wide("会议室显示器")));
         assert_eq!(
             names.for_display(&wide(r"\\.\DISPLAY3"), 0),

@@ -56,12 +56,17 @@ tracing = { workspace = true }
 [target.'cfg(target_os = "windows")'.dependencies]
 deskfleet-windows-desktop.workspace = true
 windows = { workspace = true, features = [
+    "Devices_Display_Core",
+    "Foundation_Numerics",
+    "Graphics",
     "Win32_Media_Audio",
     "Win32_Media_Multimedia",
+    "Win32_Security",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_RemoteDesktop",
     "Win32_System_Threading",
     "Win32_System_Variant",
+    "Win32_System_WinRT_Display",
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

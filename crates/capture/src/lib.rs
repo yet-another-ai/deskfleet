@@ -34,6 +34,15 @@ pub use windows::create_d3d11_device as create_d3d11_device_for_display;
 #[cfg(target_os = "windows")]
 pub use windows::windows_audio_supported;
 
+/// One admitted video sample from the selected Windows output.
+#[cfg(target_os = "windows")]
+pub struct DisplayTick {
+    /// A new desktop image, or `None` to reuse it for a refresh or requested keyframe.
+    pub frame: Option<Frame>,
+    /// Monotonic stream time of the observed refresh or admitted fallback sample.
+    pub timestamp_ns: u64,
+}
+
 /// Check screen recording access without prompting or starting capture.
 ///
 /// Returns `None` on platforms without an upfront permission request.
@@ -107,6 +116,18 @@ impl CaptureStream {
     /// within the frame-period timeout.
     pub fn poll_frame(&self) -> Result<Option<Frame>, CaptureError> {
         self.inner.poll_frame()
+    }
+
+    /// Poll for a vertical blank on the duplicated output, or a changed image
+    /// if no refresh signal is available. `request_cached_frame` also admits a
+    /// rate-limited keyframe on an idle output without a signal. Each wait is bounded.
+    /// Use only in synchronous capture mode, before calling `start()`.
+    #[cfg(target_os = "windows")]
+    pub fn poll_display_tick(
+        &self,
+        request_cached_frame: bool,
+    ) -> Result<Option<DisplayTick>, CaptureError> {
+        self.inner.poll_display_tick(request_cached_frame)
     }
 
     /// Changes when Windows loses access to its desktop or rebinds after a
