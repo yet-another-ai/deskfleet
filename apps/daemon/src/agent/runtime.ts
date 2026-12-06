@@ -62,6 +62,8 @@ export class AgentRuntime {
   #pumpAgain = false
   #quotaPaused = false
   #stopping = false
+  /** Bumped by stop; an in-flight start captured against an older value must not resume. */
+  #stopGeneration = 0
   #starting?: Promise<void>
   #stop?: Promise<void>
   #recovering?: Promise<void>
@@ -250,39 +252,54 @@ export class AgentRuntime {
   }
 
   async start(selection?: AgentConfigurationSelection, forkSource?: string): Promise<void> {
-    requireActiveSession(await this.journal.session(this.sessionId))
     // A concurrent submission must not restart the Agent being replaced.
     if (this.#switch) {
       await this.#switch.catch(() => {})
       return this.start(selection, forkSource)
     }
+    // Capture before awaiting stop so a start that began earlier cannot resume
+    // after that stop. A start invoked during an in-flight stop (resume/submit)
+    // sees the post-stop generation and may continue afterward.
+    const startAgainst = this.#stopGeneration
     if (this.#stopping && this.#stop) {
       const stopping = this.#stop
-      return stopping.then(() => {
-        if (this.#stop === stopping) {
-          this.#stop = undefined
-          this.#stopping = false
-        }
-        return this.start(selection, forkSource)
-      })
+      await stopping.catch(() => {})
+      if (this.#stop === stopping) {
+        this.#stop = undefined
+        this.#stopping = false
+      }
+      if (this.#stopGeneration !== startAgainst) return
+      return this.start(selection, forkSource)
     }
     if (this.#recovering) return this.#recovering.then(() => this.start(selection, forkSource))
+    requireActiveSession(await this.journal.session(this.sessionId))
+    // Stop may have started while the session row was loading.
+    if (this.#stopping && this.#stop) return this.start(selection, forkSource)
+    if (this.#stopGeneration !== startAgainst) return
     if (this.running) { this.#quotaPaused = false; await this.pump(); return }
     if (this.#starting) return this.#starting
-    this.#starting = this.#start(selection, forkSource).finally(() => { this.#starting = undefined })
+    this.#starting = this.#start(selection, forkSource, startAgainst).finally(() => { this.#starting = undefined })
     return this.#starting
   }
 
-  async #start(selection?: AgentConfigurationSelection, forkSource?: string): Promise<void> {
+  #startupStopped(startAgainst: number): boolean {
+    return this.#stopGeneration !== startAgainst
+  }
+
+  async #start(selection: AgentConfigurationSelection | undefined, forkSource: string | undefined, startAgainst: number): Promise<void> {
     this.#quotaPaused = false
+    if (this.#startupStopped(startAgainst)) throw new Error("Agent startup was stopped")
     this.#stopping = false
     this.#stop = undefined
     this.#configurationEpoch++
     const snapshot = await this.journal.read(this.sessionId)
+    if (this.#startupStopped(startAgainst)) throw new Error("Agent startup was stopped")
     requireActiveSession(snapshot.session)
     if (snapshot.session.lifecycle !== "ready" && !(forkSource && snapshot.session.lifecycle === "provisioning")) throw new Error("Session is not available for execution")
     await this.#active?.completion
+    if (this.#startupStopped(startAgainst)) throw new Error("Agent startup was stopped")
     const savedConfiguration = await savedAgentConfiguration(this.journal, this.sessionId)
+    if (this.#startupStopped(startAgainst)) throw new Error("Agent startup was stopped")
     if (selection) selection = normalizeAgentConfigurationSelection(selection, savedConfiguration.options)
     // Changing models accepts the new model's default effort while preserving
     // the Session's mode. The provider can reconcile that mode with the model.
@@ -294,22 +311,26 @@ export class AgentRuntime {
     const availableConfiguration = this.#availableConfiguration
     this.#availableConfiguration = undefined
     const worktree = await this.#catalog.sessionWorktree(this.sessionId)
+    if (this.#startupStopped(startAgainst)) throw new Error("Agent startup was stopped")
     if (!worktree?.directories[0]) throw new Error("Session worktree is unavailable")
     const run: AgentRun = {
       sessionId: this.sessionId, generation: Math.max(0, ...snapshot.runs.map(run => run.generation)) + 1,
       state: "starting", startedAt: timestamp(),
     }
-    await this.journal.serial(this.sessionId, async () => {
-      const current = await this.journal.session(this.sessionId)
-      requireActiveSession(current)
-      await this.journal.commit(current, { runs: [run], events: [this.journal.event(this.sessionId, "run", run)] })
-    })
-    this.#run = run
-    this.#subagents.clear()
-    this.journal.live.auth(this.sessionId, run.generation, null)
-    this.#commands?.close()
-    this.#commands = new AgentComposerCommands()
+    let committed = false
     try {
+      await this.journal.serial(this.sessionId, async () => {
+        if (this.#startupStopped(startAgainst)) throw new Error("Agent startup was stopped")
+        const current = await this.journal.session(this.sessionId)
+        requireActiveSession(current)
+        await this.journal.commit(current, { runs: [run], events: [this.journal.event(this.sessionId, "run", run)] })
+      })
+      committed = true
+      this.#run = run
+      this.#subagents.clear()
+      this.journal.live.auth(this.sessionId, run.generation, null)
+      this.#commands?.close()
+      this.#commands = new AgentComposerCommands()
       // Resolve at process launch so edits apply to the next run, while an
       // existing process keeps the settings with which it was started.
       const { provider, config } = this.#resolveProvider(snapshot.session.provider)
@@ -347,7 +368,7 @@ export class AgentRuntime {
         onClose: error => this.#connectionLost(error, run.generation),
       })
       this.#connection = connection
-      if (this.#stopping) throw new Error("Agent startup was stopped")
+      if (this.#startupStopped(startAgainst)) throw new Error("Agent startup was stopped")
       const capabilities = connection.initialization.agentCapabilities
       const supportsAdditionalDirectories = !!capabilities?.sessionCapabilities?.additionalDirectories
       const additionalDirectories = worktree.directories.slice(1).map(directory => directory.path)
@@ -436,7 +457,7 @@ export class AgentRuntime {
       configOptions = await applyAgentConfiguration(connection, providerSessionId, configOptions, requested,
         options => { this.#availableConfiguration = options }, responseOptions === undefined)
       await this.#recordConfiguration(providerSessionId, configOptions)
-      if (this.#stopping) throw new Error("Agent startup was stopped")
+      if (this.#startupStopped(startAgainst)) throw new Error("Agent startup was stopped")
       run.state = "running"
       // Credential prompts are raised from a terminal, not from a provider RPC,
       // so the broker needs the live provider Session ID without a journal read.
@@ -463,11 +484,12 @@ export class AgentRuntime {
       await this.pump()
     } catch (error) {
       this.#stopping = true
-      this.journal.live.auth(this.sessionId, run.generation, null)
       this.#commands?.close()
       this.#releaseMcp()
       await this.#connection?.close().catch(() => {})
       this.#connection = undefined
+      if (!committed) throw error
+      this.journal.live.auth(this.sessionId, run.generation, null)
       run.state = "failed"
       run.error = errorMessage(error)
       run.endedAt = timestamp()
@@ -882,6 +904,7 @@ export class AgentRuntime {
   }
   async #stopRun(): Promise<void> {
     this.#stopping = true
+    this.#stopGeneration++
     if (this.#run) this.journal.live.auth(this.sessionId, this.#run.generation, null)
     this.#commands?.close()
     this.#releaseMcp()

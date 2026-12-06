@@ -527,6 +527,9 @@ export class AgentSessions {
       } else if (method === "_deskfleet/session/stop") {
         this.#provisioning.stopBeforeStart(sessionId)
         await this.#runtime(sessionId).stop()
+        // Let deferred provisioning observe the stop latch before returning, so
+        // it does not start a provider run after this stop has settled.
+        await this.#provisioning.ready(sessionId)
       } else throw new Error("Unknown Agent operation")
       const snapshot = await this.journal.read(sessionId)
       await this.journal.complete(command, snapshot)
