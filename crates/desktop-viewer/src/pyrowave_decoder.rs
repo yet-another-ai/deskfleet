@@ -316,11 +316,12 @@ mod tests {
         } else {
             wgpu::Backends::VULKAN
         };
-        let adapter = wgpu::Instance::new(options)
-            .request_adapter(&Default::default())
-            .await
-            .unwrap();
-        let (gpu, queue) = adapter.request_device(&Default::default()).await.unwrap();
+        let instance = wgpu::Instance::new(options);
+        let renderer = async || {
+            let adapter = instance.request_adapter(&Default::default()).await.unwrap();
+            adapter.request_device(&Default::default()).await.unwrap()
+        };
+        let (gpu, queue) = renderer().await;
         let target = GpuTarget::new(gpu.clone(), queue);
         let chroma = ChromaSubsampling::Yuv444;
         let mut enc = PyroWaveEncoder::new(
@@ -339,31 +340,60 @@ mod tests {
         let frames = Frames::default();
         let mut decoder = PyroWaveRtpDecoder::new(106, frames.clone()).unwrap();
         let mut sequence = 0;
-        let mut push = |timestamp, start, end, marker, packet: &[u8]| {
-            let mut body = encode_rtp_header(start, end, chroma, 128, 64).to_vec();
-            body.extend_from_slice(packet);
-            assert!(
-                decoder
-                    .try_push(&wrap_rtp(106, sequence, timestamp, marker, &body))
-                    .unwrap()
-            );
-            sequence += 1;
-        };
+        let mut push =
+            |decoder: &mut PyroWaveRtpDecoder, timestamp, start, end, marker, packet: &[u8]| {
+                let mut body = encode_rtp_header(start, end, chroma, 128, 64).to_vec();
+                body.extend_from_slice(packet);
+                assert!(
+                    decoder
+                        .try_push(&wrap_rtp(106, sequence, timestamp, marker, &body))
+                        .unwrap()
+                );
+                sequence += 1;
+            };
         let first = packets[0];
         let (head, tail) = first.split_at(first.len() / 2);
-        push(1, true, false, false, head);
+        push(&mut decoder, 1, true, false, false, head);
         frames.set_gpu_target(Some(target));
-        push(1, false, true, packets.len() == 1, tail);
+        push(&mut decoder, 1, false, true, packets.len() == 1, tail);
         for (index, packet) in packets.iter().enumerate().skip(1) {
-            push(1, true, true, index + 1 == packets.len(), packet);
+            push(
+                &mut decoder,
+                1,
+                true,
+                true,
+                index + 1 == packets.len(),
+                packet,
+            );
         }
         for (index, packet) in packets.iter().enumerate() {
-            push(2, true, true, index + 1 == packets.len(), packet);
+            push(
+                &mut decoder,
+                2,
+                true,
+                true,
+                index + 1 == packets.len(),
+                packet,
+            );
         }
         let first = decoder.next_frame(Duration::ZERO).unwrap().unwrap();
         assert!(!matches!(first.pixels, FramePixels::Wgpu { .. }));
+        let (replacement, queue) = renderer().await;
+        frames.set_gpu_target(Some(GpuTarget::new(replacement.clone(), queue)));
+        for (index, packet) in packets.iter().enumerate() {
+            push(
+                &mut decoder,
+                3,
+                true,
+                true,
+                index + 1 == packets.len(),
+                packet,
+            );
+        }
         let second = decoder.next_frame(Duration::ZERO).unwrap().unwrap();
         assert!(matches!(second.pixels, FramePixels::Wgpu { device, .. } if device == gpu));
+        let third = decoder.next_frame(Duration::ZERO).unwrap().unwrap();
+        assert!(matches!(third.pixels, FramePixels::Wgpu { device, .. } if device == replacement));
     }
 
     #[test]
