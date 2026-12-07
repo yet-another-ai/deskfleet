@@ -9,11 +9,11 @@ import { storeToRefs } from "pinia"
 import { useEventListener, useTitle, whenever } from "@vueuse/core"
 import { computed, onBeforeUnmount, onMounted, watch } from "vue"
 import { useI18n } from "vue-i18n"
-import { RouterView, useRoute, useRouter } from "vue-router"
+import { useRoute, useRouter } from "vue-router"
+import AppMainWindow from "./components/chrome/AppMainWindow.vue"
 import BottomSheet from "./components/common/BottomSheet.vue"
-import MobileWindowManager from "./components/chrome/MobileWindowManager.vue"
-import WindowManager from "./components/chrome/WindowManager.vue"
 import AppSidebar from "./components/sidebar/AppSidebar.vue"
+import SessionWorkspaceView from "./views/SessionWorkspaceView.vue"
 import { useLayoutStore } from "./stores/layout.ts"
 import { listenPreviewWindowMessages, locatePreviewInMainView, usePreviewActions } from "./stores/previews.ts"
 import { useFleetStore } from "./stores/fleet.ts"
@@ -96,9 +96,13 @@ onBeforeUnmount(() => {
 <template>
   <div class="flex h-full overflow-clip">
     <AppSidebar v-if="sidebarOpen && !compact && !route.meta.fullWindow" />
-    <WindowManager v-if="!compact && sessionSurface" :session-id="activeSessionId" :workspace-agent="workspaceAgentSurface" :workspace-id="activeWorkspaceId" />
-    <MobileWindowManager v-else-if="compact && sessionSurface" :session-id="activeSessionId" :workspace-agent="workspaceAgentSurface" :workspace-id="activeWorkspaceId" />
-    <main v-else class="relative flex h-full min-h-0 min-w-0 flex-1 flex-col bg-ui-canvas"><RouterView /></main>
+    <SessionWorkspaceView
+      v-if="sessionSurface"
+      :session-id="activeSessionId"
+      :workspace-agent="workspaceAgentSurface"
+      :workspace-id="activeWorkspaceId"
+    />
+    <AppMainWindow v-else />
     <BottomSheet v-if="compact && !route.meta.fullWindow && !standaloneSession" :open="sidebarOpen" :title="t(workspaceMode && platformClient.remoteWorkspaceAgent ? 'superAgent.machineNav.machines' : 'catalog.workspaces')" background="sidebar" @close="layout.closeCompactPanel()">
       <AppSidebar />
     </BottomSheet>

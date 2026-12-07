@@ -362,9 +362,12 @@ test("the workspace sidebar opens a terminal in its default directory and retain
   // when Linux CI shares the runner with rustc (default waitFor is too tight).
   await vi.waitFor(() => expect(router.currentRoute.value.name).toBe("machine-control"), { timeout: 3_000 })
   expect(dial).toHaveBeenCalledWith({ mode: "create", terminalId: expect.any(String), cols: 80, rows: 24, cwd })
-  expect(router.currentRoute.value.query).toEqual({ tab: "terminal", terminal: dial.mock.calls[0]![0].terminalId })
-  expect(wrapper.get('[role="tablist"][aria-label="Local control"] [aria-selected="true"]').text()).toBe("Terminal")
-  expect(wrapper.find(".deskfleet-windows").exists()).toBe(false)
+  const terminalId = dial.mock.calls[0]![0].terminalId
+  expect(router.currentRoute.value.query).toEqual({ tab: "terminal", terminal: terminalId })
+  expect(wrapper.find(".deskfleet-windows").exists()).toBe(true)
+  expect(wrapper.get("[data-machine-control-header]").text()).toContain("test-host")
+  expect(wrapper.find(`[data-window-tab-id="terminal:${terminalId}"]`).exists()).toBe(true)
+  expect(wrapper.find(`[data-terminal][data-id="${terminalId}"]`).exists()).toBe(true)
 })
 
 test("refresh failure preserves the workspace and disables its terminal action until retry", async () => {

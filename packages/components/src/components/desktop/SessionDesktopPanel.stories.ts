@@ -7,15 +7,14 @@ import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
 import { useTerminalsStore } from "../../stores/terminals.ts"
 import SessionView from "../../views/SessionView.vue"
-import MobileWindowManager from "../chrome/MobileWindowManager.vue"
-import WindowManager from "../chrome/WindowManager.vue"
+import SessionWorkspaceView from "../../views/SessionWorkspaceView.vue"
 
 const meta = {
   title: "Features/Remote desktop/Session dock",
   args: { mobile: false },
   parameters: { layout: "fullscreen", docs: { description: { component: "The real Session conversation and its Changes/Desktops windows, backed by generated browser-local WebRTC screens. The Session belongs to machine-1 while account selection points to another machine. Open the Desktops tab (or mobile view) to start previews." } } },
   render: (args) => ({
-    components: { WindowManager, MobileWindowManager },
+    components: { SessionWorkspaceView },
     setup() {
       const account = useAccountSession()!
       const router = useRouter()
@@ -80,8 +79,7 @@ const meta = {
       return { args, ready }
     },
     template: `<div class="flex min-h-0 min-w-0 flex-col overflow-hidden bg-ui-canvas" :style="{ height: 'calc(100vh - 32px)', width: args.mobile ? 'min(100%, 420px)' : '100%' }">
-      <MobileWindowManager v-if="ready && args.mobile" session-id="sess-1" />
-      <WindowManager v-else-if="ready" session-id="sess-1" />
+      <SessionWorkspaceView v-if="ready" session-id="sess-1" :compact="args.mobile" />
     </div>`,
   }),
 } satisfies Meta<{ mobile: boolean }>
