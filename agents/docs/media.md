@@ -1056,6 +1056,10 @@ into the surface.
 Texture sharing requires compatible devices and drivers. If import fails,
 the decode worker switches to packed BGRA on desktop or RGBA on mobile for
 that presentation device. Replacing the device allows a fresh import attempt.
+If desktop GPU presentation fails during setup, update, or paint, the viewer
+continues with packed frames and retries setup on the first render at least
+one second later. A successful retry lets the decoder resume shared textures
+at the next frame boundary.
 
 ### Decoded-frame queue and presentation
 

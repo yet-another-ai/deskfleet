@@ -12,7 +12,7 @@ use windows::core::{IUnknown, Interface};
 use super::nsh_video_surface::Canvas;
 use crate::{Error, GpuTarget, session::Frames};
 
-struct DirectComposition {
+pub(super) struct Renderer {
     instance: wgpu::Instance,
     adapter: wgpu::Adapter,
     device: wgpu::Device,
@@ -21,7 +21,7 @@ struct DirectComposition {
     video: Option<(WindowCompositionSurface, Canvas)>,
 }
 
-impl DirectComposition {
+impl Renderer {
     fn new(window: &Window) -> Result<Self, Error> {
         window.enable_window_composition()?;
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
@@ -77,7 +77,7 @@ impl DirectComposition {
         Ok(canvas)
     }
 
-    fn clear(&mut self, window: &Window) {
+    pub(super) fn clear(&mut self, window: &Window) {
         if let Some((portal, _)) = self.video.take()
             && let Err(error) = window
                 .enable_window_composition()
@@ -86,34 +86,28 @@ impl DirectComposition {
             tracing::warn!(%error, "remove DirectComposition video surface");
         }
     }
-}
 
-pub(super) struct Renderer(Option<DirectComposition>);
-
-impl Renderer {
-    pub(super) fn sync(renderer: &mut Option<Self>, frames: &Frames, window: &mut Window) {
+    pub(super) fn sync(
+        renderer: &mut Option<Self>,
+        frames: &Frames,
+        window: &mut Window,
+    ) -> Result<(), Error> {
         if let Some(existing) = renderer {
-            let Some(gpu) = &mut existing.0 else { return };
-            if !gpu.lost.load(Ordering::Acquire) {
-                return;
+            if !existing.lost.load(Ordering::Acquire) {
+                return Ok(());
             }
-            gpu.clear(window);
             frames.set_gpu_target(None);
+            existing.clear(window);
+            *renderer = None;
         }
-        *renderer = Some(Self(match DirectComposition::new(window) {
-            Ok(gpu) => {
-                frames.set_gpu_target(Some(GpuTarget::new(gpu.device.clone(), gpu.queue.clone())));
-                Some(gpu)
-            }
-            Err(error) => {
-                tracing::warn!(%error, "DirectComposition video presentation unavailable");
-                None
-            }
-        }));
+        let gpu = Self::new(window)?;
+        frames.set_gpu_target(Some(GpuTarget::new(gpu.device.clone(), gpu.queue.clone())));
+        *renderer = Some(gpu);
+        Ok(())
     }
 
     pub(super) fn matches(&self, device: &wgpu::Device) -> bool {
-        self.0.as_ref().is_some_and(|gpu| &gpu.device == device)
+        &self.device == device
     }
 
     pub(super) fn update(
@@ -122,20 +116,19 @@ impl Renderer {
         _dimensions: (u32, u32),
         window: &mut Window,
     ) -> Result<(), Error> {
-        let gpu = self.0.as_mut().ok_or("DX12 video device unavailable")?;
-        if gpu.video.is_none() {
+        if self.video.is_none() {
             let composition = window.enable_window_composition()?;
             let portal = composition.create_native_surface()?;
-            match gpu.canvas(&portal) {
-                Ok(canvas) => gpu.video = Some((portal, canvas)),
+            match self.canvas(&portal) {
+                Ok(canvas) => self.video = Some((portal, canvas)),
                 Err(error) => {
                     composition.remove_surface(portal.id())?;
                     return Err(error);
                 }
             }
         }
-        let (_, canvas) = gpu.video.as_mut().expect("video surface established");
-        canvas.update(&gpu.device, planes);
+        let (_, canvas) = self.video.as_mut().expect("video surface established");
+        canvas.update(&self.device, planes);
         Ok(())
     }
 
@@ -144,18 +137,9 @@ impl Renderer {
         bounds: Bounds<Pixels>,
         window: &mut Window,
     ) -> Result<bool, Error> {
-        let Some(gpu) = &mut self.0 else {
+        let Some((portal, canvas)) = &mut self.video else {
             return Ok(false);
         };
-        let Some((portal, canvas)) = &mut gpu.video else {
-            return Ok(false);
-        };
-        canvas.paint(&gpu.device, &gpu.queue, portal, bounds, window)
-    }
-
-    pub(super) fn clear(&mut self, window: &mut Window) {
-        if let Some(gpu) = &mut self.0 {
-            gpu.clear(window);
-        }
+        canvas.paint(&self.device, &self.queue, portal, bounds, window)
     }
 }

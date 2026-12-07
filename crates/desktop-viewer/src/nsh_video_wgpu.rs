@@ -14,7 +14,11 @@ pub(super) struct Renderer {
 impl Renderer {
     /// GPUI can replace its device after device loss. Register the new device
     /// with the decode worker and release views owned by the old renderer.
-    pub(super) fn sync(renderer: &mut Option<Self>, frames: &Frames, _window: &mut Window) {
+    pub(super) fn sync(
+        renderer: &mut Option<Self>,
+        frames: &Frames,
+        _window: &mut Window,
+    ) -> Result<(), Error> {
         let context = gpui_wgpu::wgpu_context().filter(|ctx| !ctx.device_lost());
         match (renderer.as_ref(), context) {
             (Some(old), Some(new)) if old.context.device == new.device => {}
@@ -35,6 +39,7 @@ impl Renderer {
             }
             (None, None) => {}
         }
+        Ok(())
     }
 
     pub(super) fn matches(&self, device: &wgpu::Device) -> bool {

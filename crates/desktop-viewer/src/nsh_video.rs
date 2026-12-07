@@ -26,12 +26,16 @@ mod gpu;
 #[path = "nsh_video_surface.rs"]
 mod nsh_video_surface;
 
+const GPU_RETRY_DELAY: Duration = Duration::from_secs(1);
+
 pub(crate) struct Video {
     frames: Frames,
     image: Option<Arc<RenderImage>>,
     gpu: Option<gpu::Renderer>,
     image_device: Option<wgpu::Device>,
-    gpu_enabled: bool,
+    // PyroWave can synchronize its renderer from this time onward.
+    // Other codecs and stopped streams leave this unset.
+    gpu_sync_after: Option<Instant>,
     pending: bool,
     gpu_submitted: u64,
     submitted: u64,
@@ -47,7 +51,7 @@ impl Video {
             image: None,
             gpu: None,
             image_device: None,
-            gpu_enabled: false,
+            gpu_sync_after: None,
             pending: false,
             gpu_submitted: 0,
             submitted: 0,
@@ -59,18 +63,28 @@ impl Video {
 
     pub(crate) fn start(&mut self, codec: protocol::Codec, window: &mut Window, cx: &mut App) {
         self.clear(window, cx);
-        self.gpu_enabled = codec == protocol::Codec::PyroWave;
-        if self.gpu_enabled {
-            gpu::Renderer::sync(&mut self.gpu, &self.frames, window);
+        if codec == protocol::Codec::PyroWave {
+            self.gpu_sync_after = Some(Instant::now());
+            self.sync_gpu(window);
         }
+    }
+
+    fn sync_gpu(&mut self, window: &mut Window) {
+        if self.gpu_sync_due(Instant::now())
+            && let Err(error) = gpu::Renderer::sync(&mut self.gpu, &self.frames, window)
+        {
+            self.fallback(window, error);
+        }
+    }
+
+    fn gpu_sync_due(&self, now: Instant) -> bool {
+        self.gpu_sync_after.is_some_and(|after| now >= after)
     }
 
     /// Select only one candidate for a GPUI frame. A selected image is never
     /// replaced until paint has submitted it to the scene.
     pub(crate) fn prepare(&mut self, window: &mut Window) -> Result<(), Error> {
-        if self.gpu_enabled {
-            gpu::Renderer::sync(&mut self.gpu, &self.frames, window);
-        }
+        self.sync_gpu(window);
         if let Some(device) = &self.image_device
             && !self.gpu.as_ref().is_some_and(|gpu| gpu.matches(device))
         {
@@ -157,15 +171,21 @@ impl Video {
     }
 
     fn fallback(&mut self, window: &mut Window, error: Error) {
-        tracing::warn!(%error, "GPU presentation failed, using packed video for this stream");
-        self.frames.set_gpu_target(None);
-        if let Some(mut gpu) = self.gpu.take() {
+        tracing::warn!(%error, "GPU presentation failed, using packed frames until retry");
+        if let Some(mut gpu) = self.retry_gpu_after_failure(Instant::now()) {
             gpu.clear(window);
         }
-        self.gpu_enabled = false;
-        self.image_device = None;
-        self.pending = false;
         window.request_animation_frame();
+    }
+
+    fn retry_gpu_after_failure(&mut self, now: Instant) -> Option<gpu::Renderer> {
+        self.gpu_sync_after = Some(now + GPU_RETRY_DELAY);
+        self.frames.set_gpu_target(None);
+        // A pending packed image can still be painted while the GPU recovers.
+        if self.image_device.take().is_some() {
+            self.pending = false;
+        }
+        self.gpu.take()
     }
 
     #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -202,7 +222,7 @@ impl Video {
             gpu.clear(window);
         }
         self.dimensions = (0, 0);
-        self.gpu_enabled = false;
+        self.gpu_sync_after = None;
         self.image_device = None;
         self.pending = false;
         self.submitted = 0;
@@ -231,6 +251,24 @@ pub(crate) fn video_bounds(bounds: Bounds<Pixels>, dimensions: (u32, u32)) -> Bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gpu_failure_preserves_pending_packed_video_and_allows_a_later_retry() {
+        let mut video = Video::new(Frames::default());
+        let now = Instant::now();
+        assert!(!video.gpu_sync_due(now));
+        video.gpu_sync_after = Some(now);
+        video.pending = true;
+        assert!(video.gpu_sync_due(now));
+        let _ = video.retry_gpu_after_failure(now);
+        let retry = now + GPU_RETRY_DELAY;
+        assert!(video.pending);
+        assert!(!video.gpu_sync_due(retry - Duration::from_millis(1)));
+        assert!(video.gpu_sync_due(retry));
+        let _ = video.retry_gpu_after_failure(retry);
+        assert!(!video.gpu_sync_due(retry));
+        assert!(video.gpu_sync_due(retry + GPU_RETRY_DELAY));
+    }
 
     #[test]
     fn video_is_centered_and_preserves_aspect_ratio() {

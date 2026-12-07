@@ -89,7 +89,7 @@ impl PlatformSurfaceAttachment for Attachment {
     }
 }
 
-struct MetalSurface {
+pub(super) struct Renderer {
     canvas: Canvas,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -98,7 +98,7 @@ struct MetalSurface {
     lost: Arc<AtomicBool>,
 }
 
-impl MetalSurface {
+impl Renderer {
     fn new() -> Result<Self, Error> {
         let mtm = MainThreadMarker::new().ok_or("Metal view requires the AppKit main thread")?;
         let allocated = VideoView::alloc(mtm).set_ivars(());
@@ -145,7 +145,7 @@ impl MetalSurface {
         })
     }
 
-    fn clear(&mut self, window: &mut Window) {
+    pub(super) fn clear(&mut self, window: &mut Window) {
         self.canvas.clear();
         if let Some(portal) = self.portal.take() {
             if let Err(error) = window
@@ -157,39 +157,28 @@ impl MetalSurface {
             self.attachment.view.removeFromSuperview();
         }
     }
-}
 
-pub(super) struct Renderer(Option<MetalSurface>);
-
-impl Renderer {
-    pub(super) fn sync(renderer: &mut Option<Self>, frames: &Frames, window: &mut Window) {
+    pub(super) fn sync(
+        renderer: &mut Option<Self>,
+        frames: &Frames,
+        window: &mut Window,
+    ) -> Result<(), Error> {
         if let Some(existing) = renderer {
-            let Some(metal) = existing.0.as_mut() else {
-                return;
-            };
-            if !metal.lost.load(Ordering::Acquire) {
-                return;
+            if !existing.lost.load(Ordering::Acquire) {
+                return Ok(());
             }
-            metal.clear(window);
             frames.set_gpu_target(None);
+            existing.clear(window);
+            *renderer = None;
         }
-        *renderer = Some(Self(match MetalSurface::new() {
-            Ok(metal) => {
-                frames.set_gpu_target(Some(GpuTarget::new(
-                    metal.device.clone(),
-                    metal.queue.clone(),
-                )));
-                Some(metal)
-            }
-            Err(error) => {
-                tracing::warn!(%error, "Metal video presentation unavailable");
-                None
-            }
-        }));
+        let gpu = Self::new()?;
+        frames.set_gpu_target(Some(GpuTarget::new(gpu.device.clone(), gpu.queue.clone())));
+        *renderer = Some(gpu);
+        Ok(())
     }
 
     pub(super) fn matches(&self, device: &wgpu::Device) -> bool {
-        self.0.as_ref().is_some_and(|metal| &metal.device == device)
+        &self.device == device
     }
 
     pub(super) fn update(
@@ -198,16 +187,15 @@ impl Renderer {
         _size: (u32, u32),
         window: &mut Window,
     ) -> Result<(), Error> {
-        let metal = self.0.as_mut().ok_or("Metal device unavailable")?;
-        if metal.portal.is_none() {
-            metal.attachment.view.setHidden(false);
-            metal.portal = Some(
+        if self.portal.is_none() {
+            self.attachment.view.setHidden(false);
+            self.portal = Some(
                 window
                     .enable_window_composition()?
-                    .create_external_gpu_surface(metal.attachment.clone())?,
+                    .create_external_gpu_surface(self.attachment.clone())?,
             );
         }
-        metal.canvas.update(&metal.device, planes);
+        self.canvas.update(&self.device, planes);
         Ok(())
     }
 
@@ -216,20 +204,10 @@ impl Renderer {
         bounds: Bounds<Pixels>,
         window: &mut Window,
     ) -> Result<bool, Error> {
-        let Some(metal) = self.0.as_mut() else {
+        let Some(portal) = &self.portal else {
             return Ok(false);
         };
-        let Some(portal) = &metal.portal else {
-            return Ok(false);
-        };
-        metal
-            .canvas
-            .paint(&metal.device, &metal.queue, portal, bounds, window)
-    }
-
-    pub(super) fn clear(&mut self, window: &mut Window) {
-        if let Some(metal) = &mut self.0 {
-            metal.clear(window);
-        }
+        self.canvas
+            .paint(&self.device, &self.queue, portal, bounds, window)
     }
 }
