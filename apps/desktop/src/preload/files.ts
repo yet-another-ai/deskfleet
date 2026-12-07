@@ -1,4 +1,4 @@
-import { ipcRenderer } from "electron"
+import { ipcRenderer, webUtils } from "electron"
 import { FILES_CHANGED_EVENT, FILES_IPC_CHANNEL, FILES_RESOURCE_PROGRESS_EVENT, type FileReadResourceProgress, type FilesApi, type FileTransfer } from "@deskfleet/client/files"
 import type { FilesBridge } from "../shared/files-bridge.ts"
 
@@ -9,6 +9,7 @@ export function filesApi(): FilesBridge {
   return {
     list: (target, path) => invoke("list", target, path),
     chooseLocalDirectory: () => invoke("chooseLocalDirectory"),
+    pathForFile: file => webUtils.getPathForFile(file),
     enqueue: request => invoke("enqueue", request),
     transfers: () => invoke("transfers"),
     cancel: id => invoke("cancel", id),

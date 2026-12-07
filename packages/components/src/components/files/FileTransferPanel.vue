@@ -65,6 +65,13 @@ function transfer(side: "local" | "remote"): void {
     }
   })
 }
+function dropRemote(dataTransfer: DataTransfer, directoryPath?: string): void {
+  const destination = paths.value.remote
+  const enqueueDropped = props.api.enqueueDropped
+  if (busy.value || !destination || !enqueueDropped) return
+  const target = { target: { ...destination.target }, path: directoryPath ?? destination.path }
+  void operation(() => enqueueDropped.call(props.api, dataTransfer, target))
+}
 function retry(task: FileTransfer, conflict?: FileConflict): void { void operation(() => props.api.retry(task.id, conflict)) }
 onMounted(() => {
   const version = eventRevision
@@ -82,7 +89,7 @@ onBeforeUnmount(() => { disposed = true; unsubscribe(); unsubscribeAccount?.() }
           <UiButton variant="ghost" size="icon" :label="t('files.send')" :disabled="busy || !selection.local.length || !paths.remote" class="file-transfer-arrow" @click="transfer('local')"><ArrowRight :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
           <UiButton variant="ghost" size="icon" :label="t('files.receive')" :disabled="busy || !selection.remote.length || !paths.local" class="file-transfer-arrow" @click="transfer('remote')"><ArrowLeft :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
         </div>
-        <FileBrowserPane :api="api" :target="target" :name="machineName" :revision="revision" :reset-key="resetKey" :selection="selection.remote" @selection="selection.remote = $event" @location="paths.remote = $event" />
+        <FileBrowserPane :api="api" :target="target" :name="machineName" :revision="revision" :reset-key="resetKey" :selection="selection.remote" :droppable="!!api.enqueueDropped" :drop-disabled="busy || !paths.remote" @selection="selection.remote = $event" @location="paths.remote = $event" @drop-files="dropRemote" />
       </div>
       <section class="mt-5 shrink-0" :aria-label="t('files.queue')">
         <div class="mb-2 text-sm font-medium">{{ t('files.queue') }}<span v-if="activeCount" class="ml-1.5 text-xs font-normal text-ui-text-muted">({{ activeCount }})</span></div>
