@@ -1,7 +1,8 @@
 import { app, BrowserWindow, ipcMain, protocol, session } from "electron"
 import { readFile } from "node:fs/promises"
 import { join } from "node:path"
-import { attachDesktopMedia, installDesktopMediaIpc } from "../../src/main/desktop-media.ts"
+import { installDesktopMediaIpc } from "../../src/main/desktop-media.ts"
+import { attachMainRenderer } from "../../src/main/ipc.ts"
 import { isMainRendererUrl, RENDERER_SCHEME, BUNDLED_RENDERER_URL } from "../../src/shared/renderer-security.ts"
 
 protocol.registerSchemesAsPrivileged([
@@ -32,7 +33,7 @@ void app.whenReady().then(async () => {
       additionalArguments: ["--deskfleet-locale=en-US", ...process.argv.filter(argument => argument.startsWith("--terminal-smoke-context="))],
     },
   })
-  attachDesktopMedia(window)
+  attachMainRenderer(window)
   ipcMain.on("terminal-smoke:result", (event, message: unknown) => {
     if (event.sender !== window.webContents || event.senderFrame !== event.sender.mainFrame || !isMainRendererUrl(event.senderFrame.url)) return
     process.send?.(message)

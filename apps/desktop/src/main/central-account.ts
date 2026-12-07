@@ -1,23 +1,22 @@
-import { app, BrowserWindow, ipcMain, powerMonitor, safeStorage, shell } from "electron"
+import { app, BrowserWindow, powerMonitor, safeStorage, shell } from "electron"
 import { randomUUID } from "node:crypto"
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { createServer } from "node:http"
 import { join } from "node:path"
 import { HttpCentralClient, serverAddress, type SavedAccount } from "@deskfleet/client/http-central"
-import { CENTRAL_METHODS, centralIpcFailure } from "@deskfleet/client/central-bridge"
+import { CENTRAL_METHODS } from "@deskfleet/client/central-bridge"
 import type { CentralEvent } from "@deskfleet/client/central"
 import { setPeerTelemetrySink } from "@deskfleet/client/peer-telemetry"
+import { serializeCentralRequestError } from "@deskfleet/client/request-diagnostics"
 import type { ControlMethods } from "@deskfleet/protocol/control"
+import { centralContextEvent, centralEvent, centralEvents } from "../shared/ipc-events.ts"
 import { DaemonClient } from "./daemon-client.ts"
-import { isDesktopMediaSender } from "./desktop-media.ts"
 import { enrollLocalMachine } from "./local-enrollment.ts"
 import { backendUrl } from "./backend.ts"
 import { desktopErrorReportingContext } from "./error-reporting-context.ts"
 import { desktopCentralTransport } from "./central-transport.ts"
+import { getMainIpc, handleApi, type MainIpcContext } from "./ipc.ts"
 
-export const CENTRAL_CHANNEL = "deskfleet:central"
-export const CENTRAL_EVENT = "deskfleet:central-event"
-export const CENTRAL_CONTEXT_CHANNEL = "deskfleet:central-context"
 interface StoredAccount { serverUrl: string; encryptedToken?: string; user?: SavedAccount["user"] }
 
 async function readAccount(path: string): Promise<SavedAccount> {
@@ -197,7 +196,15 @@ async function daemonCall<M extends "centralStatus" | "centralPrepareEnrollment"
   finally { client.close() }
 }
 
-export async function installCentralAccount(options: { openAuthorization?: (url: string) => Promise<unknown>; authCallback?: AuthCallback } = {}): Promise<HttpCentralClient> {
+function centralIpcError(error: unknown): Error {
+  const request = serializeCentralRequestError(error)
+  const wrapped = new Error(`Error invoking remote method 'deskfleet:central': ${String(error)}`)
+  if (request) Object.assign(wrapped, { centralRequestError: request })
+  return wrapped
+}
+
+export async function installCentralAccount(options: { openAuthorization?: (url: string) => Promise<unknown>; authCallback?: AuthCallback; ctx?: MainIpcContext } = {}): Promise<HttpCentralClient> {
+  const ctx = options.ctx ?? getMainIpc()
   const path = join(app.getPath("userData"), "account.json")
   const authCallback = options.authCallback ?? (process.platform === "darwin" && app.isPackaged ? "scheme" : "loopback")
   let suspendEpoch = 0
@@ -219,17 +226,16 @@ export async function installCentralAccount(options: { openAuthorization?: (url:
     .map(method => [method, (client[method as keyof HttpCentralClient] as (...args: never[]) => unknown).bind(client)]))
   methods.localEnrollment = localEnrollment
   methods.enrollLocal = enrollLocal
-  ipcMain.handle(CENTRAL_CHANNEL, async (event, method: unknown, args: unknown) => {
-    if (!isDesktopMediaSender(event) || typeof method !== "string" || !Array.isArray(args) || !Object.hasOwn(methods, method)) throw new Error("Invalid account operation")
-    try { return { ok: true, value: await methods[method]!(...args as never[]) } }
-    catch (error) { return centralIpcFailure(error) }
-  })
-  ipcMain.handle(CENTRAL_CONTEXT_CHANNEL, event => {
-    if (!isDesktopMediaSender(event)) throw new Error("Invalid account operation")
-    return desktopErrorReportingContext()
-  })
-  const broadcast = (event: CentralEvent) => { for (const window of BrowserWindow.getAllWindows()) if (!window.isDestroyed()) window.webContents.send(CENTRAL_EVENT, event) }
-  client.onEvent(broadcast)
+
+  const disposeCentral = handleApi(ctx, centralEvents, Object.fromEntries(
+    CENTRAL_METHODS.map(method => [method, async (...args: unknown[]) => {
+      try { return await methods[method]!(...args as never[]) }
+      catch (error) { throw centralIpcError(error) }
+    }]),
+  ) as never)
+  const disposeContext = handleApi(ctx, { context: centralContextEvent }, { context: () => desktopErrorReportingContext() })
+  const broadcast = (event: CentralEvent) => { void ctx.emit(centralEvent, event) }
+  const stopClientEvents = client.onEvent(broadcast)
   // File and port peers live in main; the renderer owns the analytics SDK.
   const stopTelemetry = setPeerTelemetrySink(event => broadcast({ type: "peerTelemetry", event }))
   const wake = () => client.wake()
@@ -246,6 +252,7 @@ export async function installCentralAccount(options: { openAuthorization?: (url:
   app.on("browser-window-blur", blur)
   app.on("browser-window-focus", focus)
   app.once("will-quit", () => {
+    disposeCentral(); disposeContext(); stopClientEvents()
     powerMonitor.removeListener("suspend", onSuspend)
     powerMonitor.removeListener("resume", onResume)
     app.removeListener("browser-window-blur", blur)

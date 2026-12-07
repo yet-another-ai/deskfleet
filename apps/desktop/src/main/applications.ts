@@ -1,22 +1,18 @@
-import { ipcMain } from "electron"
 import type { CentralApi } from "@deskfleet/client/central"
-import { APPLICATIONS_CHANNEL } from "@deskfleet/client/applications"
 import { openLocalApplication, scanLocalApplications } from "@deskfleet/native"
+import { applicationsEvents } from "../shared/ipc-events.ts"
+import { LocalApplicationsController, validateOpenWorkspaceRequest } from "./applications-controller.ts"
 import { DaemonClient } from "./daemon-client.ts"
-import { isDesktopMediaSender } from "./desktop-media.ts"
-import { invokeApplications, LocalApplicationsController } from "./applications-controller.ts"
+import { getMainIpc, handleApi, type MainIpcContext } from "./ipc.ts"
 
-export function installLocalApplications(central: CentralApi): void {
+export function installLocalApplications(central: CentralApi, ctx: MainIpcContext = getMainIpc()): () => void {
   const controller = new LocalApplicationsController(central, async () => {
     const daemon = await DaemonClient.connect(() => {}, () => {})
     try { return await daemon.call("centralStatus", {}) }
     finally { daemon.close() }
-  }, {
-    scan: scanLocalApplications,
-    open: openLocalApplication,
-  })
-  ipcMain.handle(APPLICATIONS_CHANNEL, async (event, method: unknown, value: unknown) => {
-    if (!isDesktopMediaSender(event)) throw new Error("Local applications IPC is restricted to the main renderer")
-    return invokeApplications(controller, method, value)
+  }, { scan: scanLocalApplications, open: openLocalApplication })
+  return handleApi(ctx, applicationsEvents, {
+    scan: () => controller.scan(),
+    openWorkspace: value => controller.openWorkspace(validateOpenWorkspaceRequest(value)),
   })
 }

@@ -1,6 +1,7 @@
 import { app, BrowserWindow, net, protocol } from "electron"
 import { pathToFileURL } from "node:url"
-import { attachDesktopMedia, installDesktopMediaIpc } from "../../src/main/desktop-media.ts"
+import { installDesktopMediaIpc } from "../../src/main/desktop-media.ts"
+import { attachMainRenderer } from "../../src/main/ipc.ts"
 import { installRendererPermissions, registerRendererScheme, resolveRendererResourcePath } from "../../src/main/renderer-protocol.ts"
 import { BUNDLED_RENDERER_URL, RENDERER_SCHEME } from "../../src/shared/renderer-security.ts"
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
@@ -222,7 +223,7 @@ void app.whenReady().then(async () => {
       additionalArguments: ["--deskfleet-locale=en-US"],
     },
   })
-  attachDesktopMedia(window)
+  attachMainRenderer(window)
   window.webContents.on("render-process-gone", (_event, details) => process.send?.({ error: `Renderer exited: ${details.reason}` }))
   process.on("message", () => app.quit())
   process.on("disconnect", () => app.quit())
