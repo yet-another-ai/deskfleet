@@ -12,6 +12,20 @@ interface TerminalTransportStatus {
   relayDeniedReason?: RelayDeniedReason
 }
 
+export interface TerminalAttachOptions {
+  cols?: number
+  rows?: number
+  independent?: boolean
+}
+
+export interface TerminalAttachment {
+  readonly ready: Promise<TerminalSummary>
+  readonly relayDeniedReason: () => RelayDeniedReason | undefined
+  input(data: string): Promise<void>
+  resize(cols: number, rows: number): Promise<null>
+  detach(): void
+}
+
 /** Shell lifecycle uses signaling; Mux gives each terminal its own stream on one peer. */
 export const useTerminalsStore = defineStore("terminals", () => {
   const platformClient = usePlatformClient()
@@ -32,8 +46,7 @@ export const useTerminalsStore = defineStore("terminals", () => {
   /** The title each shell's running program last reported; replay restores it after reattaching. */
   const titles = ref<Record<string, string>>({})
   let client: TerminalClient | null = null
-  const streams = new Map<string, TerminalClient>()
-  const attachments = new Map<string, symbol>()
+  const attachments = new Map<string, TerminalAttachment>()
   let refreshing: Promise<void> | null = null
   let refreshChanges: Map<string, TerminalSummary | null> | null = null
   const opening = new Map<string, Promise<TerminalSummary>>()
@@ -64,17 +77,6 @@ export const useTerminalsStore = defineStore("terminals", () => {
       const terminal = sessions.value.find(({ id }) => id === event.sessionId)
       if (terminal) remember({ ...terminal, status: "exited", exitCode: event.exitCode })
     })
-  }
-
-  function connection(sessionId: string): TerminalClient {
-    const existing = streams.get(sessionId)
-    if (existing) return existing
-    if (platformClient.terminal.multiplexed) {
-      const stream = newClient(sessionId)
-      streams.set(sessionId, stream)
-      return stream
-    }
-    return client ??= newClient()
   }
 
   function remember(summary: TerminalSummary): TerminalSummary {
@@ -140,39 +142,58 @@ export const useTerminalsStore = defineStore("terminals", () => {
     return operation
   }
 
-  function attach(sessionId: string, listener: TerminalListener) {
-    const active = connection(sessionId)
-    const attachment = Symbol(sessionId)
-    attachments.set(sessionId, attachment)
+  function attach(sessionId: string, listener: TerminalListener, options: TerminalAttachOptions = {}): TerminalAttachment {
+    const independent = Boolean(options.independent)
+    if (!independent) attachments.get(sessionId)?.detach()
+    let localRelayReason: RelayDeniedReason | undefined
+    const isolated = independent || Boolean(platformClient.terminal.multiplexed)
+    const active = independent
+      ? new TerminalClient(platformClient.terminal, (_next, _detail, relayReason) => { localRelayReason = relayReason })
+      : isolated ? newClient(sessionId) : (client ??= newClient())
     const unsubscribe = active.subscribe(sessionId, listener)
     let detached = false
     const rememberAttachment = (summary: TerminalSummary) => {
+      if (independent) return summary
       const observed = sessions.value.find(terminal => terminal.id === sessionId)
       // A short command can exit while the attachment response is in flight.
       return remember(summary.status === "running" && observed && observed.status !== "running" ? observed : summary)
     }
-    const ready = platformClient.terminal.dial({ mode: "resume", terminalId: sessionId }).then(async summary => {
-      if (detached) throw new Error("Terminal attachment was cancelled")
-      // Register before subscribing on the daemon so an early exit has a target.
-      rememberAttachment(summary)
-      const attached = await active.call("attach", { sessionId })
+    const ready = (async () => {
+      if (!platformClient.terminal.connectChannel) {
+        const dialed = await platformClient.terminal.dial({ mode: "resume", terminalId: sessionId })
+        if (detached) throw new Error("Terminal attachment was cancelled")
+        rememberAttachment(dialed)
+      }
+      const params = options.cols !== undefined && options.rows !== undefined
+        ? { sessionId, cols: options.cols, rows: options.rows }
+        : { sessionId }
+      const attached = await active.call("attach", params)
       if (detached) {
-        if (!attachments.has(sessionId) && (streams.get(sessionId) === active || active === client)) await active.call("detach", { sessionId })
+        if (!isolated && !attachments.has(sessionId)) await active.call("detach", { sessionId }).catch(() => {})
         throw new Error("Terminal attachment was cancelled")
       }
       return rememberAttachment(attached)
-    })
-    return { ready, detach: () => {
-      if (detached) return
-      detached = true; unsubscribe()
-      if (attachments.get(sessionId) !== attachment) return
-      attachments.delete(sessionId)
-      if (streams.get(sessionId) === active) { streams.delete(sessionId); active.close(); delete streamStates.value[sessionId] }
-    } }
+    })()
+    const handle: TerminalAttachment = {
+      ready,
+      relayDeniedReason: independent ? () => localRelayReason : () => transportStatus(sessionId).relayDeniedReason,
+      input: data => detached ? Promise.reject(new Error("Terminal attachment was closed")) : active.input(sessionId, data),
+      resize: (cols, rows) => detached ? Promise.reject(new Error("Terminal attachment was closed")) : active.call("resize", { sessionId, cols, rows }),
+      detach: () => {
+        if (detached) return
+        detached = true
+        if (isolated) active.close()
+        unsubscribe()
+        if (!independent && attachments.get(sessionId) === handle) {
+          attachments.delete(sessionId)
+          delete streamStates.value[sessionId]
+        }
+      },
+    }
+    if (!independent) attachments.set(sessionId, handle)
+    return handle
   }
 
-  const input = (sessionId: string, data: string) => connection(sessionId).input(sessionId, data)
-  const resize = (sessionId: string, cols: number, rows: number) => connection(sessionId).call("resize", { sessionId, cols, rows })
   async function hangup(sessionId: string): Promise<void> {
     await platformClient.terminal.hangup(sessionId)
     forget(sessionId)
@@ -180,12 +201,14 @@ export const useTerminalsStore = defineStore("terminals", () => {
   }
 
   function closeTransport(): void {
-    client?.close(); client = null
-    for (const stream of streams.values()) stream.close()
-    streams.clear()
-    streamStates.value = {}
+    for (const attachment of [...attachments.values()]) attachment.detach()
     attachments.clear()
+    client?.close(); client = null
+    streamStates.value = {}
+    sharedState.value = "idle"
+    error.value = null
+    relayDeniedReason.value = undefined
   }
   onScopeDispose(() => { unsubscribe(); closeTransport() })
-  return { sessions, loaded, state, error, relayDeniedReason, selected, titles, transportStatus, refresh, create, ensureWorktreeTerminal, attach, input, resize, hangup, closeTransport }
+  return { sessions, loaded, state, error, relayDeniedReason, selected, titles, transportStatus, refresh, create, ensureWorktreeTerminal, attach, hangup, closeTransport }
 })

@@ -42,6 +42,9 @@ export function parseTerminalRequest(value: unknown): TerminalRequest | Terminal
       terminalSize(params.cols, params.rows)
       break
     case "attach":
+      sessionId(params.sessionId)
+      if (params.cols !== undefined || params.rows !== undefined) terminalSize(params.cols, params.rows)
+      break
     case "detach":
       sessionId(params.sessionId)
       break
@@ -179,12 +182,21 @@ export class TerminalChannel {
   async #handle(request: TerminalRequest): Promise<unknown> {
     switch (request.method) {
       case "attach": {
-        const { sessionId } = request.params
+        const { sessionId, cols, rows } = request.params
         if (!this.#authorized(sessionId)) throw new Error("Dial the terminal through signaling before attaching")
-        const snapshot = this.#sessions.snapshot(sessionId)
-        if (this.#attached.has(sessionId)) return snapshot.summary
+        let snapshot = this.#sessions.snapshot(sessionId)
         // ACP viewers only replay output, so they never acquire the interactive controller.
         if (snapshot.summary.kind !== "acp") this.#sessions.claim(sessionId, this)
+        if (cols !== undefined && rows !== undefined && snapshot.summary.kind !== "acp" && snapshot.summary.status === "running") {
+          try {
+            await this.#sessions.resize(sessionId, cols, rows)
+            snapshot = this.#sessions.snapshot(sessionId)
+          } catch (error) {
+            if (!this.#attached.has(sessionId)) this.#sessions.release(sessionId, this)
+            throw error
+          }
+        }
+        if (this.#attached.has(sessionId)) return snapshot.summary
         const attachment: Attachment = {
           sent: 0, consumed: 0, replayEnd: snapshot.end, ready: false, reset: true, exited: false, pumping: false, unsubscribe: () => {},
         }

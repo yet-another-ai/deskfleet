@@ -143,8 +143,9 @@ export async function mountProductDemoApp(target: HTMLElement, options: ProductD
     return summary
   }
   terminals.ensureWorktreeTerminal = async worktreeId => terminals.sessions.find(item => item.worktreeId === worktreeId && item.kind !== "acp") ?? terminals.create({ worktreeId, cwd: `/workspace/.worktrees/${worktreeId}` })
-  terminals.attach = (sessionId, listener) => {
-    const summary = terminals.sessions.find(item => item.id === sessionId) ?? { id: sessionId, title: "zsh", cwd: "/workspace/website", cols: 80, rows: 24, status: "running" as const }
+  terminals.attach = (sessionId, listener, options) => {
+    const summary = terminals.sessions.find(item => item.id === sessionId) ?? { id: sessionId, title: "zsh", cwd: "/workspace/website", cols: options?.cols ?? 80, rows: options?.rows ?? 24, status: "running" as const }
+    if (options?.cols && options?.rows) { summary.cols = options.cols; summary.rows = options.rows }
     const set = terminalListeners.get(sessionId) ?? new Set<TerminalListener>()
     set.add(listener)
     terminalListeners.set(sessionId, set)
@@ -153,14 +154,18 @@ export async function mountProductDemoApp(target: HTMLElement, options: ProductD
       listener({ kind: "output", sessionId, data: btoa("studio-mac:website$ "), offset: 20 }, () => {})
       listener({ kind: "ready", sessionId }, () => {})
     })
-    return { ready: Promise.resolve(summary), detach: () => { set.delete(listener) } }
+    return {
+      ready: Promise.resolve(summary),
+      relayDeniedReason: () => undefined,
+      input: async data => {
+        const out = data === "\r" ? "\r\nstudio-mac:website$ " : data
+        const encoded = btoa(String.fromCharCode(...new TextEncoder().encode(out)))
+        for (const item of terminalListeners.get(sessionId) ?? []) item({ kind: "output", sessionId, data: encoded, offset: encoded.length }, () => {})
+      },
+      resize: async () => null,
+      detach: () => { set.delete(listener) },
+    }
   }
-  terminals.input = async (sessionId, data) => {
-    const out = data === "\r" ? "\r\nstudio-mac:website$ " : data
-    const encoded = btoa(String.fromCharCode(...new TextEncoder().encode(out)))
-    for (const listener of terminalListeners.get(sessionId) ?? []) listener({ kind: "output", sessionId, data: encoded, offset: encoded.length }, () => {})
-  }
-  terminals.resize = async () => null
   terminals.hangup = async sessionId => { terminals.sessions = terminals.sessions.filter(item => item.id !== sessionId); delete terminals.titles[sessionId]; terminalListeners.delete(sessionId) }
   for (const [id, snapshot] of Object.entries(data.snapshots)) {
     agents.sessions[id] = snapshot.session

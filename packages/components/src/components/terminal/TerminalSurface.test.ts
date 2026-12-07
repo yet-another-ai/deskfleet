@@ -47,6 +47,7 @@ class FakeImageAddon {
 
 class FakeTerminal {
   element: HTMLElement | undefined
+  textarea: HTMLTextAreaElement | undefined
   options: Record<string, unknown>
   cols = 100
   rows = 30
@@ -62,10 +63,15 @@ class FakeTerminal {
   onData = vi.fn((listener: typeof this.input) => { this.input = listener; return this.subscription })
   onResize = vi.fn((listener: typeof this.resized) => { this.resized = listener; return this.subscription })
   onTitleChange = vi.fn((listener: typeof this.titled) => { this.titled = listener; return this.subscription })
-  open = vi.fn((element: HTMLElement) => { this.element = element })
+  open = vi.fn((element: HTMLElement) => {
+    this.element = element
+    const textarea = document.createElement("textarea")
+    element.appendChild(textarea)
+    this.textarea = textarea
+  })
   refresh = vi.fn()
   write = vi.fn()
-  focus = vi.fn()
+  focus = vi.fn(() => { this.textarea?.focus() })
   reset = vi.fn()
   dispose = vi.fn()
   loadAddon = vi.fn()
@@ -545,7 +551,7 @@ test("opens the plain-text selection overlay on touch long-press, cancels on dra
 test("skips refocusing the terminal when closing the selection overlay on coarse-pointer touch devices", async () => {
   vi.useFakeTimers()
   const matchMedia = vi.spyOn(window, "matchMedia").mockImplementation((query: string) => ({
-    matches: query === "(pointer: coarse)",
+    matches: query === "(any-pointer: coarse)",
     media: query,
     onchange: null,
     addEventListener: vi.fn(),
@@ -556,17 +562,23 @@ test("skips refocusing the terminal when closing the selection overlay on coarse
   }) as unknown as MediaQueryList)
   try {
     const wrapper = mount(TerminalSurface, {
-      props: { tools: true, interactive: true },
+      attachTo: document.body,
+      props: { tools: true, writable: true, interactive: false },
       global: {
         plugins: [i18n],
         stubs: { TerminalToolbar: defineComponent({
-          props: { textSelectOpen: Boolean },
+          props: { textSelectOpen: Boolean, writable: Boolean, interactive: Boolean },
           emits: ["toggleTextSelect"],
           setup(_props, { expose }) { expose({ openSearch: vi.fn(), reset: vi.fn(), searchOpen: ref(false) }); return () => null },
         }) },
       },
     })
     const terminal = terminals.at(-1)!
+    expect(terminal.options.disableStdin).toBe(false)
+    expect(terminal.options.cursorBlink).toBe(false)
+    await wrapper.setProps({ interactive: true })
+    expect(terminal.options.cursorBlink).toBe(true)
+    expect(terminal.focus).not.toHaveBeenCalled()
     const host = wrapper.get("[data-terminal-container]").element.parentElement!
 
     host.dispatchEvent(new PointerEvent("pointerdown", { pointerType: "touch", pointerId: 1, clientX: 20, clientY: 20 }))
@@ -579,6 +591,19 @@ test("skips refocusing the terminal when closing the selection overlay on coarse
     await nextTick()
     expect(wrapper.find("[data-terminal-text-overlay]").exists()).toBe(false)
     expect(terminal.focus).not.toHaveBeenCalled()
+
+    // A stationary touch tap when the hidden textarea is already activeElement (soft keyboard closed)
+    // blurs and refocuses the textarea synchronously inside the click gesture to wake the IME.
+    terminal.textarea!.focus()
+    expect(document.activeElement).toBe(terminal.textarea)
+    const blurSpy = vi.spyOn(terminal.textarea!, "blur")
+    terminal.focus.mockClear()
+    host.dispatchEvent(new PointerEvent("pointerdown", { pointerType: "touch", pointerId: 2, clientX: 24, clientY: 24 }))
+    host.dispatchEvent(new PointerEvent("pointerup", { pointerType: "touch", pointerId: 2, clientX: 24, clientY: 24 }))
+    await host.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+    expect(blurSpy).toHaveBeenCalledOnce()
+    expect(terminal.focus).toHaveBeenCalledOnce()
+    expect(document.activeElement).toBe(terminal.textarea)
 
     wrapper.unmount()
   } finally {

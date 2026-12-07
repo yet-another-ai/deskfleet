@@ -5,6 +5,8 @@ import { MUX_PROFILE, type MuxPurpose } from "@deskfleet/protocol/mux"
 import type { MuxStream } from "./mux/connection.ts"
 import { PEER_SETUP_TIMEOUT_MS } from "./peer-lifecycle.ts"
 
+const DISCONNECTED_STREAM_TIMEOUT_MS = 5_000
+
 export type { MuxPeerFactory, MuxPeer, MuxPeerEvents } from "./mux-peer.ts"
 export type { MuxTarget } from "./mux-signaling.ts"
 export const supportsMachineMux = (machine: Pick<Machine, "capabilities">): boolean =>
@@ -91,7 +93,11 @@ export class MachineMuxRegistry {
     const stream = peer.connection.open(purpose)
     const abort = () => stream.close(new Error("Machine account changed"))
     scope.signal.addEventListener("abort", abort, { once: true })
-    const timer = setTimeout(() => stream.close(new Error("Mux stream opening timed out")), PEER_SETUP_TIMEOUT_MS)
+    const timeoutMs = peer.disconnected ? DISCONNECTED_STREAM_TIMEOUT_MS : PEER_SETUP_TIMEOUT_MS
+    const timer = setTimeout(() => {
+      stream.close(new Error("Mux stream opening timed out"))
+      if (peer.disconnected) void peer.close(new Error("Machine peer disconnected"))
+    }, timeoutMs)
     try {
       await stream.ready
       if (scope.signal.aborted || stream.state === "closed") throw stream.error ?? new Error("Mux stream closed")

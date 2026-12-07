@@ -193,6 +193,35 @@ test("a logical open deadline releases the stream without closing its shared phy
   expect(close).not.toHaveBeenCalled()
 })
 
+test("opening a stream on a disconnected peer evicts the dead peer after a short probe timeout", async () => {
+  vi.useFakeTimers()
+  const f = fixture(), close = vi.fn(async () => {})
+  let peerEvents!: Parameters<MuxPeerFactory>[1]
+  vi.mocked(f.factory).mockImplementationOnce(async (_ice, events) => {
+    peerEvents = events
+    return {
+      offer: async () => sdp, answer: async () => { for (const lane of Object.keys(MUX_LABELS) as MuxLane[]) events.open(lane) },
+      candidate: async () => {}, send: async () => {}, close,
+    }
+  })
+  // Establish the peer first, then transition ICE to disconnected and stall new stream opens.
+  const first = f.registry.open(target, "terminal")
+  const firstRejected = expect(first).rejects.toThrow("stream opening timed out")
+  await vi.advanceTimersByTimeAsync(PEER_SETUP_TIMEOUT_MS)
+  await firstRejected
+  peerEvents.state("disconnected")
+
+  const stalled = f.registry.open(target, "terminal")
+  const rejected = expect(stalled).rejects.toThrow(/stream opening timed out|peer disconnected/)
+  await vi.advanceTimersByTimeAsync(5_000)
+  await rejected
+  expect(close).toHaveBeenCalledOnce()
+
+  const recovered = await f.registry.open(target, "terminal")
+  expect(recovered?.state).toBe("open")
+  expect(f.factory).toHaveBeenCalledTimes(2)
+})
+
 test("bridge data queued before open is delivered after facade open without being lost", async () => {
   let emit!: (event: LocalChannelEvent) => void
   const bridge: LocalChannelsApi = {

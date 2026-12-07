@@ -11,8 +11,8 @@ const fleet = useFleetStore()
 const readOnly = computed(() => {
   const location = fleet.findTerminal(props.terminalId)
   if (!location?.session) return false
-  const session = agents.sessions[location.session.id]
-  return (session?.archiveState ?? location.session.archiveState) !== "active"
+  const archiveState = agents.sessions[location.session.id]?.archiveState ?? location.session.archiveState
+  return archiveState !== undefined && archiveState !== "active"
 })
 </script>
 
