@@ -145,6 +145,7 @@ const appleMobile = /iPad|iPhone|iPod/.test(navigator.platform) || /iPad|iPhone|
   || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
 const mobileKeyboard = appleMobile || /Android/i.test(navigator.userAgent)
 const desktopMac = navigator.platform.startsWith("Mac") && !appleMobile
+const desktopWindows = !mobileKeyboard && (/^Win/i.test(navigator.platform) || /Windows/i.test(navigator.userAgent))
 terminal.loadAddon(fit)
 terminal.attachCustomKeyEventHandler(event => {
   if (event.isComposing || event.key === "Dead" || event.key === "AltGraph") return true
@@ -180,6 +181,19 @@ terminal.attachCustomKeyEventHandler(event => {
       event.preventDefault()
       void navigator.clipboard?.writeText(terminal.getSelection())?.catch(() => {})
     }
+    return false
+  }
+
+  // Match Windows Terminal / VS Code: let the browser/Electron handle native
+  // paste (preserving bracketed paste without clipboard-read) on Ctrl+Shift+V
+  // for Windows/Linux and Ctrl+V on Windows; macOS uses Cmd+V and macOS/Linux
+  // keep Ctrl+V as ^V (\x16).
+  if (
+    !desktopMac && !appleMobile
+    && event.ctrlKey && !event.altKey && !event.metaKey
+    && key.toLowerCase() === "v"
+    && (event.shiftKey || desktopWindows)
+  ) {
     return false
   }
 
