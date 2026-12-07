@@ -11,7 +11,7 @@ import { useLayoutStore } from "../../stores/layout.ts"
 import { useTerminalsStore } from "../../stores/terminals.ts"
 import { catalogFixture, sessionId, workspaceId } from "../../test/catalog.ts"
 import { finishFakeAnim, mockElementAnimate, type FakeAnim } from "../../test/waapi-animate.ts"
-import MobileWindowManager from "./MobileWindowManager.vue"
+import SessionWorkspaceView from "../../views/SessionWorkspaceView.vue"
 
 let wrapper: VueWrapper | undefined
 let pinia: ReturnType<typeof createPinia>
@@ -60,7 +60,7 @@ async function setup(options: SetupOptions = {}) {
         stop: async () => {},
         list: async () => [],
       }
-  wrapper = mount(MobileWindowManager, {
+  wrapper = mount(SessionWorkspaceView, {
     props: { sessionId }, attachTo: document.body,
     global: {
       plugins: [pinia, router, i18n],

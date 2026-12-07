@@ -12,9 +12,8 @@ import { useI18n } from "vue-i18n"
 import { useRoute } from "vue-router"
 import AppMainWindow from "./components/chrome/AppMainWindow.vue"
 import BottomSheet from "./components/common/BottomSheet.vue"
-import MobileWindowManager from "./components/chrome/MobileWindowManager.vue"
-import WindowManager from "./components/chrome/WindowManager.vue"
 import AppSidebar from "./components/sidebar/AppSidebar.vue"
+import SessionWorkspaceView from "./views/SessionWorkspaceView.vue"
 import { useLayoutStore } from "./stores/layout.ts"
 import { listenPreviewWindowMessages, locatePreviewInMainView, usePreviewActions } from "./stores/previews.ts"
 import { useFleetStore } from "./stores/fleet.ts"
@@ -82,8 +81,7 @@ onBeforeUnmount(() => {
 <template>
   <div class="flex h-full overflow-clip">
     <AppSidebar v-if="sidebarOpen && !compact && !route.meta.fullWindow" />
-    <WindowManager v-if="!compact && sessionSurface" :session-id="activeSessionId" />
-    <MobileWindowManager v-else-if="compact && sessionSurface" :session-id="activeSessionId" />
+    <SessionWorkspaceView v-if="sessionSurface" :session-id="activeSessionId" />
     <AppMainWindow v-else />
     <BottomSheet v-if="compact && !route.meta.fullWindow && !standaloneSession" :open="sidebarOpen" :title="t(workspaceMode && platformClient.remoteWorkspaceAgent ? 'superAgent.machineNav.machines' : 'catalog.workspaces')" background="sidebar" @close="layout.closeCompactPanel()">
       <AppSidebar />

@@ -11,7 +11,7 @@ import { useFleetStore } from "../../stores/fleet.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
 import { useTerminalsStore } from "../../stores/terminals.ts"
 import { catalogFixture, sessionId, workspaceId } from "../../test/catalog.ts"
-import WindowManager from "./WindowManager.vue"
+import SessionWorkspaceView from "../../views/SessionWorkspaceView.vue"
 
 const mounted: Array<{ wrapper: VueWrapper; pinia: ReturnType<typeof createPinia> }> = []
 const desktopStub = { props: ["sessionId", "active"], template: '<div data-session-desktops :data-session-id="sessionId" :data-active="String(active)" />' }
@@ -42,7 +42,7 @@ async function setup(platformOrOptions: DeskfleetDesktopApi["platform"] | SetupO
   useFleetStore(pinia).catalog = catalogFixture()
   useTerminalsStore(pinia).loaded = true
   await router.replace(`/sessions/${sessionId}`)
-  const wrapper = mount(WindowManager, {
+  const wrapper = mount(SessionWorkspaceView, {
     props: { sessionId }, attachTo: document.body,
     global: { plugins: [pinia, router, i18n], provide: { [platformClientKey as symbol]: { ...getClient(), platform, mobile: options.mobile, ports: options.ports ?? getClient().ports } }, stubs: {
       SessionView: true, ChangesPanel: true, GithubPanel: true, SessionPreviewWindow: true, WindowToolbar: true,
