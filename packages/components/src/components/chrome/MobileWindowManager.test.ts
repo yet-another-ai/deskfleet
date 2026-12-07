@@ -251,3 +251,43 @@ test("selecting a non-first view from animated overview aligns pager scrollLeft 
     if (origClientWidth) Object.defineProperty(HTMLElement.prototype, "clientWidth", origClientWidth)
   }
 })
+
+test("mobile overview flows full-width new-window actions beneath the card grid without fixed single-row stage clipping", async () => {
+  const view = await setup({ platform: "web", mobile: true })
+  useFleetStore(pinia).catalog!.workspaceGithubRepositories = [{ workspaceId, repositories: ["org/site"] }]
+  await view.get("[data-open-overview]").trigger("click")
+  await flushPromises()
+
+  const actions = view.get("[data-overview-actions]")
+  const stage = actions.element.parentElement?.parentElement as HTMLElement
+  expect(actions.element.parentElement?.classList.contains("[container:overview-actions/inline-size]")).toBe(true)
+  expect(actions.classes()).toEqual(expect.arrayContaining(["flex", "flex-col", "@[40rem]/overview-actions:flex-row"]))
+  expect(stage.style.height).toBe("auto")
+  expect(stage.style.minHeight).toBe("68px")
+  expect(stage.style.paddingTop).toBe("68px")
+
+  const buttons = actions.findAll("button")
+  expect(buttons.map(button => button.text())).toEqual(["Add GitHub tab", "New terminal", "New web preview"])
+  for (const button of buttons) {
+    expect(button.classes()).toEqual(expect.arrayContaining(["w-full", "min-h-11", "@[40rem]/overview-actions:w-auto"]))
+  }
+
+  // Adding the GitHub tab removes that button; when no actions remain, the container unmounts.
+  await buttons[0]!.trigger("click")
+  await flushPromises()
+  await view.get("[data-open-overview]").trigger("click")
+  await flushPromises()
+  expect(view.findAll("[data-overview-actions] button").map(button => button.text())).toEqual(["New terminal", "New web preview"])
+
+  view.unmount()
+  const emptyView = await setup({ platform: "web", mobile: false, ports: undefined })
+  useFleetStore(pinia).catalog = {
+    ...catalogFixture(),
+    workspaces: [],
+    sessions: [],
+  }
+  await flushPromises()
+  await emptyView.get("[data-open-overview]").trigger("click")
+  await flushPromises()
+  expect(emptyView.find("[data-overview-actions]").exists()).toBe(false)
+})
