@@ -59,7 +59,7 @@ watch([compact, () => route.name], ([isCompact, name]) => {
 function leave(): void {
   const state = window.history.state as { back?: string | null } | null
   if (state?.back != null) router.back()
-  else void router.push({ name: "new-session" })
+  else void router.push("/")
 }
 </script>
 

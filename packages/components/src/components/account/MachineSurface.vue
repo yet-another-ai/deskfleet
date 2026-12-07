@@ -25,7 +25,7 @@ function enterOwner(route: Pick<RouteLocationNormalizedLoaded, "name" | "query" 
   if ((route.query.team !== undefined && route.query.team !== session.teamId.value)
     || !session.machines.value.some(item => item.id === id)) {
     // A project entry can show an inaccessible target without touching its resources.
-    if (route.name === "session") return { name: "new-session", query: { machine: id, team: route.query.team } }
+    if (route.name === "session") return { name: "workspace-agent", query: { machine: id, team: route.query.team } }
     return
   }
   if (id !== props.machine.id) {

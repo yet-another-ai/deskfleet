@@ -11,7 +11,7 @@ const route = useRoute()
 const router = useRouter()
 const { t } = useI18n()
 watch(enabled, value => {
-  if (value === false && route.name === "super-agent") void router.replace({ name: "new-session" })
+  if (value === false && route.name === "super-agent") void router.replace("/")
 }, { immediate: true })
 </script>
 

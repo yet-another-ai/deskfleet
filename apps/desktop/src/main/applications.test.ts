@@ -1,21 +1,24 @@
-import { expect, test, vi } from "vitest"
+import { createContext } from "@moeru/eventa"
+import { beforeEach, expect, test, vi } from "vitest"
 import type { CentralApi } from "@deskfleet/client/central"
-import { APPLICATIONS_CHANNEL } from "@deskfleet/client/applications"
+import type { MainIpcContext } from "./ipc.ts"
+import { createDesktopRendererClient } from "../renderer/src/desktop-api.ts"
 
-vi.mock("electron", () => ({ ipcMain: { handle: vi.fn() } }))
-vi.mock("./desktop-media.ts", () => ({ isDesktopMediaSender: vi.fn(() => true) }))
+vi.mock("electron", () => ({ ipcMain: {} }))
 vi.mock("@deskfleet/native", () => ({ scanLocalApplications: vi.fn(async () => []), openLocalApplication: vi.fn() }))
-import { ipcMain } from "electron"
-import { scanLocalApplications } from "@deskfleet/native"
-import { isDesktopMediaSender } from "./desktop-media.ts"
+import { openLocalApplication, scanLocalApplications } from "@deskfleet/native"
 import { installLocalApplications } from "./applications.ts"
 
-test("only the trusted main renderer can discover or launch local applications", async () => {
-  installLocalApplications({} as CentralApi)
-  const [channel, handler] = vi.mocked(ipcMain.handle).mock.calls.at(-1)!
-  expect(channel).toBe(APPLICATIONS_CHANNEL)
-  vi.mocked(isDesktopMediaSender).mockReturnValueOnce(false)
-  await expect(handler({} as Electron.IpcMainInvokeEvent, "scan")).rejects.toThrow("restricted")
-  expect(scanLocalApplications).not.toHaveBeenCalled()
-  await expect(handler({} as Electron.IpcMainInvokeEvent, "scan")).resolves.toEqual([])
+const bridge = { platform: "linux" as const, locale: "en-US" as const, includeCentral: false, send() {}, on: () => () => {} }
+beforeEach(() => vi.clearAllMocks())
+
+test("local applications IPC delegates scan and validates openWorkspace requests", async () => {
+  const ctx = createContext() as unknown as MainIpcContext
+  const dispose = installLocalApplications({} as CentralApi, ctx)
+  const { api } = createDesktopRendererClient(bridge, () => {}, { main: ctx, window: ctx })
+  await expect(api.applications!.scan()).resolves.toEqual([])
+  expect(scanLocalApplications).toHaveBeenCalledOnce()
+  await expect(api.applications!.openWorkspace(null as never)).rejects.toThrow()
+  expect(openLocalApplication).not.toHaveBeenCalled()
+  dispose()
 })

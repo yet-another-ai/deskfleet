@@ -1,75 +1,78 @@
 import { EventEmitter } from "node:events"
-import type { BrowserWindow, IpcMainInvokeEvent } from "electron"
-import { beforeEach, expect, test, vi } from "vitest"
+import type { BrowserWindow } from "electron"
+import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import type { GoogleTagMessage } from "@deskfleet/client/google-tag"
+import { BUNDLED_RENDERER_URL } from "../shared/renderer-security.ts"
+import { createDesktopRendererClient } from "../renderer/src/desktop-api.ts"
 
-const { handle, createdHosts } = vi.hoisted(() => ({
-  handle: vi.fn(),
+const { ipcMain, createdHosts } = await vi.hoisted(async () => ({
+  ipcMain: new (await import("node:events")).EventEmitter(),
   createdHosts: [] as Array<{ send: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> }>,
 }))
-vi.mock("electron", () => ({ ipcMain: { handle } }))
+vi.mock("electron", () => ({ ipcMain }))
 vi.mock("./google-tag-host.ts", () => ({
-  DesktopGoogleTagHost: class {
-    send = vi.fn().mockResolvedValue(undefined)
-    close = vi.fn()
-    constructor() { createdHosts.push(this) }
-  },
+  DesktopGoogleTagHost: class { send = vi.fn().mockResolvedValue(undefined); close = vi.fn(); constructor() { createdHosts.push(this) } },
 }))
-import { GOOGLE_TAG_CHANNEL } from "../shared/google-tag-bridge.ts"
-import { BUNDLED_RENDERER_URL } from "../shared/renderer-security.ts"
-import { attachGoogleTag, installGoogleTag } from "./google-tag.ts"
+import { attachMainRenderer, resetDesktopIpc } from "./ipc.ts"
+import { installGoogleTag } from "./google-tag.ts"
 
-beforeEach(() => {
-  vi.clearAllMocks()
-  createdHosts.length = 0
-})
+const closers: Array<() => Promise<void> | void> = []
+beforeEach(() => { vi.clearAllMocks(); createdHosts.length = 0 })
+afterEach(async () => { await Promise.all(closers.splice(0).map(fn => fn())); resetDesktopIpc(); ipcMain.removeAllListeners() })
 
-function renderer() {
+function renderer(attach = true) {
   const mainFrame = { url: BUNDLED_RENDERER_URL }
-  const sender = Object.assign(new EventEmitter(), { mainFrame })
+  const ee = new EventEmitter()
+  const sender = Object.assign(ee, { mainFrame, destroyed: false, isDestroyed() { return this.destroyed }, send(ch: string, p: unknown) { ee.emit("ipc-send", ch, p) } })
   const window = { webContents: sender } as unknown as BrowserWindow
-  const event = { sender, senderFrame: mainFrame } as unknown as IpcMainInvokeEvent
-  return { sender, mainFrame, window, event }
+  if (attach) attachMainRenderer(window)
+  const makeClient = (frame: unknown = mainFrame) => {
+    const c = createDesktopRendererClient({
+      platform: "linux", locale: "en-US", includeCentral: false,
+      send: (ch, p) => { ipcMain.emit(ch, { sender, senderFrame: frame }, p) },
+      on: (ch, fn) => { const h = (c: string, p: unknown) => { if (c === ch) fn({}, p) }; sender.on("ipc-send", h); return () => sender.off("ipc-send", h) },
+    }, () => {})
+    closers.push(() => c.dispose()); return c
+  }
+  return { sender, mainFrame, window, client: makeClient(), makeClient }
 }
 
 test("only a registered main renderer can send Google Tag commands", async () => {
-  installGoogleTag()
-  expect(handle).toHaveBeenCalledWith(GOOGLE_TAG_CHANNEL, expect.any(Function))
-  const invoke = handle.mock.calls.at(-1)![1] as (event: IpcMainInvokeEvent, message: GoogleTagMessage) => Promise<void>
-  const { sender, mainFrame, window, event } = renderer()
+  const host = installGoogleTag(); closers.push(() => host.close())
+  const r = renderer(false)
   const message: GoogleTagMessage = { type: "gtag", args: ["event", "app_opened", { app_platform: "windows" }] }
+  void r.client.sendGoogleTag(message).catch(() => {})
+  attachMainRenderer(r.window)
+  void r.makeClient(null).sendGoogleTag(message).catch(() => {})
+  void r.makeClient({ ...r.mainFrame }).sendGoogleTag(message).catch(() => {})
+  r.mainFrame.url = "https://example.test/"
+  void r.client.sendGoogleTag(message).catch(() => {})
+  await new Promise(resolve => setTimeout(resolve, 10))
+  expect(createdHosts).toHaveLength(0)
 
-  expect(() => invoke(event, message)).toThrow("restricted")
-  attachGoogleTag(window)
-  expect(() => invoke({ ...event, senderFrame: null } as IpcMainInvokeEvent, message)).toThrow("restricted")
-  expect(() => invoke({ ...event, senderFrame: { ...mainFrame } } as IpcMainInvokeEvent, message)).toThrow("restricted")
-  mainFrame.url = "https://example.test/"
-  expect(() => invoke(event, message)).toThrow("restricted")
-  expect(createdHosts[0]!.send).not.toHaveBeenCalled()
-
-  mainFrame.url = `${BUNDLED_RENDERER_URL}#/sessions/session-1`
-  await invoke(event, structuredClone(message))
+  r.mainFrame.url = `${BUNDLED_RENDERER_URL}#/sessions/session-1`
+  await r.client.sendGoogleTag(structuredClone(message))
   expect(createdHosts[0]!.send).toHaveBeenCalledExactlyOnceWith(message)
-  sender.emit("destroyed")
-  expect(() => invoke(event, message)).toThrow("restricted")
+  r.sender.destroyed = true; r.sender.emit("destroyed")
+  expect(createdHosts[0]!.close).toHaveBeenCalledOnce()
 })
 
-test("closes only the owning tag host on document navigation, renderer exit, or destruction", () => {
+test("closes only the owning tag host on document navigation, renderer exit, or destruction", async () => {
+  const host = installGoogleTag(); closers.push(() => host.close())
   const first = renderer(), second = renderer()
-  attachGoogleTag(first.window)
-  attachGoogleTag(second.window)
-  const firstHost = createdHosts[0]!, secondHost = createdHosts[1]!
+  const message: GoogleTagMessage = { type: "gtag", args: ["event", "app_opened"] }
+  await first.client.sendGoogleTag(message); await second.client.sendGoogleTag(message)
+  const [firstHost, secondHost] = createdHosts
 
   first.sender.emit("did-start-navigation", {}, `${BUNDLED_RENDERER_URL}#/settings`, true, true)
   first.sender.emit("did-start-navigation", {}, "https://example.test/", false, false)
-  expect(firstHost.close).not.toHaveBeenCalled()
+  expect(firstHost!.close).not.toHaveBeenCalled()
   first.sender.emit("did-start-navigation", {}, BUNDLED_RENDERER_URL, false, true)
-  expect(firstHost.close).toHaveBeenCalledTimes(1)
+  expect(firstHost!.close).toHaveBeenCalledOnce()
+  await first.client.sendGoogleTag(message)
   first.sender.emit("render-process-gone", {}, { reason: "crashed" })
-  expect(firstHost.close).toHaveBeenCalledTimes(2)
-  first.sender.emit("destroyed")
-  expect(firstHost.close).toHaveBeenCalledTimes(3)
-  expect(secondHost.close).not.toHaveBeenCalled()
-  second.sender.emit("destroyed")
-  expect(secondHost.close).toHaveBeenCalledOnce()
+  expect(createdHosts[2]!.close).toHaveBeenCalledOnce()
+  expect(secondHost!.close).not.toHaveBeenCalled()
+  second.sender.destroyed = true; second.sender.emit("destroyed")
+  expect(secondHost!.close).toHaveBeenCalledOnce()
 })

@@ -1,12 +1,14 @@
 import type { CentralApi } from "@deskfleet/client/central"
-import { LOCAL_CHANNEL, LOCAL_CHANNEL_EVENT } from "@deskfleet/client/local-channels"
+import { localChannelEvents } from "../shared/ipc-events.ts"
 import { DaemonClient } from "./daemon-client.ts"
+import { getMainIpc, type MainIpcContext } from "./ipc.ts"
 import { WindowLocalChannels, type LocalChannelAuthority } from "./local-channels-controller.ts"
 import { installMessageChannels } from "./message-channels.ts"
 
-export { invokeMessageChannels as invokeLocalChannels } from "./message-channels.ts"
-
-export function installLocalChannels(central: LocalChannelAuthority & Pick<CentralApi, "onEvent">): { close(): Promise<void> } {
-  return installMessageChannels(central, LOCAL_CHANNEL, LOCAL_CHANNEL_EVENT, emit =>
-    new WindowLocalChannels(central, (event, disconnected) => DaemonClient.connect(event, disconnected), emit))
+export function installLocalChannels(
+  central: LocalChannelAuthority & Pick<CentralApi, "onEvent">,
+  ctx: MainIpcContext = getMainIpc(),
+): { close(): Promise<void> } {
+  return installMessageChannels(central, localChannelEvents, emit =>
+    new WindowLocalChannels(central, (event, disconnected) => DaemonClient.connect(event, disconnected), emit), ctx)
 }

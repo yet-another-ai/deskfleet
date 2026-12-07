@@ -1,29 +1,32 @@
+import { createContext } from "@moeru/eventa"
 import { afterEach, expect, test, vi } from "vitest"
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { HttpCentralClient } from "@deskfleet/client/http-central"
 import { observePeerGrant, setPeerTelemetrySink } from "@deskfleet/client/peer-telemetry"
-import { centralBridgeClient, type CentralBridge, type CentralIpcResult } from "@deskfleet/client/central-bridge"
 import { CentralRequestError } from "@deskfleet/client/request-diagnostics"
+import { centralEvents } from "../shared/ipc-events.ts"
+import type { MainIpcContext } from "./ipc.ts"
+import { createDesktopRendererClient } from "../renderer/src/desktop-api.ts"
 
 vi.mock("electron", () => ({
+  ipcMain: {},
+  BrowserWindow: { getAllWindows: vi.fn(() => []) },
   app: { getPath: vi.fn(), once: vi.fn(), on: vi.fn(), removeListener: vi.fn() },
   powerMonitor: { on: vi.fn(), removeListener: vi.fn() },
-  BrowserWindow: { getAllWindows: vi.fn(() => []) },
-  ipcMain: { handle: vi.fn() },
   safeStorage: { isAsyncEncryptionAvailable: vi.fn(), decryptStringAsync: vi.fn(), encryptStringAsync: vi.fn() },
   shell: { openExternal: vi.fn() },
   net: { fetch: vi.fn(), WebSocket: vi.fn(function () { return { close: vi.fn() } }) },
 }))
-vi.mock("./desktop-media.ts", () => ({ isDesktopMediaSender: () => true }))
 vi.mock("./daemon-client.ts", () => ({ DaemonClient: { connect: vi.fn() } }))
 vi.mock("./backend.ts", () => ({ backendUrl: "https://fleet.example/" }))
-import { app, BrowserWindow, ipcMain, net, powerMonitor, safeStorage } from "electron"
-import { CENTRAL_CHANNEL, CENTRAL_EVENT, installCentralAccount, receiveAuthCallback } from "./central-account.ts"
+import { app, BrowserWindow, net, powerMonitor, safeStorage } from "electron"
+import { installCentralAccount, receiveAuthCallback } from "./central-account.ts"
 
 const user = { id: "user-1", name: "Ada" }
 const serverUrl = "https://fleet.example"
+const bridge = { platform: "linux" as const, locale: "en-US" as const, includeCentral: true, send() {}, on: () => () => {} }
 const roots: string[] = []
 const clients: HttpCentralClient[] = []
 const networkFetch = globalThis.fetch
@@ -40,25 +43,6 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map(path => rm(path, { recursive: true, force: true })))
 })
 
-test("main-process peer telemetry reaches the renderer without peer credentials", async () => {
-  const f = await setup(), send = vi.fn(), destroyedSend = vi.fn()
-  vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([
-    { isDestroyed: () => false, isFocused: () => true, webContents: { send } },
-    { isDestroyed: () => true, isFocused: () => false, webContents: { send: destroyedSend } },
-  ] as unknown as Electron.BrowserWindow[])
-  await f.install()
-  const telemetry = observePeerGrant("ports", { iceServers: [{ urls: "turn:private.example", username: "private-user", credential: "secret" }] }, "team")
-  telemetry.connected()
-  expect(send.mock.calls).toEqual([
-    [CENTRAL_EVENT, { type: "peerTelemetry", event: { name: "peer_connection", teamId: "team", metadata: { feature: "ports", relay: "allowed", outcome: "connected" } } }],
-  ])
-  expect(destroyedSend).not.toHaveBeenCalled()
-  const quitting = vi.mocked(app.once).mock.calls.find(([name]) => String(name) === "will-quit")![1]
-  quitting()
-  observePeerGrant("files", { iceServers: [] }, "team").connected()
-  expect(send).toHaveBeenCalledTimes(1)
-})
-
 async function setup(stored: Record<string, unknown> = {}) {
   vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([])
   const root = await mkdtemp(join(tmpdir(), "deskfleet-account-"))
@@ -72,12 +56,32 @@ async function setup(stored: Record<string, unknown> = {}) {
   const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response(JSON.stringify({ token: "new-token", user })))
   vi.mocked(net.fetch).mockImplementation(fetch)
   vi.stubGlobal("fetch", vi.fn(() => { throw new Error("Backend HTTP must use Electron networking") }))
-  return { path, fetch, install: async () => {
-    const client = await installCentralAccount()
-    clients.push(client)
-    return client
-  } }
+  const ctx = createContext() as unknown as MainIpcContext
+  const report = vi.fn()
+  const renderer = createDesktopRendererClient(bridge, report, { main: ctx, window: ctx })
+  return {
+    path, fetch, ctx, report, api: renderer.api.central!,
+    install: async (options: Parameters<typeof installCentralAccount>[0] = {}) => {
+      const client = await installCentralAccount({ ...options, ctx })
+      clients.push(client)
+      return client
+    },
+  }
 }
+
+test("main-process peer telemetry reaches the renderer without peer credentials", async () => {
+  const f = await setup(), events = vi.fn()
+  f.api.onEvent(events)
+  await f.install()
+  observePeerGrant("ports", { iceServers: [{ urls: "turn:private.example", username: "private-user", credential: "secret" }] }, "team").connected()
+  expect(events).toHaveBeenCalledExactlyOnceWith({
+    type: "peerTelemetry", event: { name: "peer_connection", teamId: "team", metadata: { feature: "ports", relay: "allowed", outcome: "connected" } },
+  })
+  const quitting = vi.mocked(app.once).mock.calls.find(([name]) => String(name) === "will-quit")![1]
+  quitting()
+  observePeerGrant("files", { iceServers: [] }, "team").connected()
+  expect(events).toHaveBeenCalledTimes(1)
+})
 
 test("restores an encrypted account using the async decryption result", async () => {
   const encrypted = Buffer.from("saved-encrypted-token")
@@ -124,10 +128,9 @@ test("desktop shutdown drains an explicit logout while the replacement token is 
 test("the desktop account bridge forwards ownership transfer to the selected Team", async () => {
   const f = await setup({ encryptedToken: Buffer.from("saved-token").toString("base64"), user })
   await f.install()
-  const handler = vi.mocked(ipcMain.handle).mock.calls.find(([channel]) => channel === CENTRAL_CHANNEL)![1]
   let submitted: unknown
   f.fetch.mockImplementationOnce(async input => { submitted = await (input as Request).json(); return Response.json({}) })
-  await handler({} as Electron.IpcMainInvokeEvent, "transferOwnership", ["team/1", "user-2"])
+  await f.api.transferOwnership("team/1", "user-2")
   expect(sentRequest(f.fetch)).toMatchObject({ url: `${serverUrl}/api/teams/team%2F1/ownership`, method: "POST" })
   expect(submitted).toEqual({ userId: "user-2" })
 })
@@ -151,7 +154,7 @@ test("a saved backend cannot override the compiled address or supply its credent
   expect(sentRequest(f.fetch).headers.has("authorization")).toBe(false)
 })
 
-test("desktop IPC reads public site settings but rejects administration even for a site administrator", async () => {
+test("desktop IPC reads public site settings but excludes administration even for a site administrator", async () => {
   const f = await setup({ encryptedToken: Buffer.from("saved-token").toString("base64"), user })
   const client = await f.install()
   f.fetch.mockResolvedValueOnce(new Response(JSON.stringify({ user, siteAdmin: true })))
@@ -160,12 +163,8 @@ test("desktop IPC reads public site settings but rejects administration even for
 
   const settings = { siteName: "Studio fleet", announcement: "News", allowTeamCreation: false, termsOfServiceUrl: "https://example.test/terms", privacyTermsUrl: "https://example.test/privacy" }
   f.fetch.mockResolvedValueOnce(new Response(JSON.stringify(settings)))
-  const invoke = vi.mocked(ipcMain.handle).mock.calls.find(([channel]) => channel === CENTRAL_CHANNEL)![1]
-  const event = {} as Electron.IpcMainInvokeEvent
-  await expect(invoke(event, "site", [])).resolves.toEqual({ ok: true, value: settings })
-  await expect(invoke(event, "siteSettings", [])).rejects.toThrow("Invalid account operation")
-  await expect(invoke(event, "setServer", ["https://other.example"])).rejects.toThrow("Invalid account operation")
-  await expect(invoke(event, "updateSiteSettings", [settings])).rejects.toThrow("Invalid account operation")
+  await expect(f.api.site()).resolves.toEqual(settings)
+  for (const forbidden of ["siteSettings", "setServer", "updateSiteSettings"]) expect(forbidden in centralEvents).toBe(false)
   expect(f.fetch).toHaveBeenCalledOnce()
   expect(sentRequest(f.fetch)).toMatchObject({ url: `${serverUrl}/api/site`, method: "GET" })
 })
@@ -274,22 +273,21 @@ test("a non-object or unreadable account.json starts signed out without aborting
 test("desktop GitHub settings bridge keeps authorization in the host transport", async () => {
   const f = await setup({ encryptedToken: Buffer.from("saved-token").toString("base64"), user })
   await f.install()
-  const invoke = vi.mocked(ipcMain.handle).mock.calls.find(([channel]) => channel === CENTRAL_CHANNEL)![1]
   const settings = { configured: true, manageUrl: "https://github.com/apps/deskfleet/installations/new", authorized: true, login: "octocat", actAsYou: false }
   f.fetch.mockResolvedValueOnce(new Response(JSON.stringify(settings)))
-  await expect(invoke({} as Electron.IpcMainInvokeEvent, "githubSettings", [])).resolves.toEqual({ ok: true, value: settings })
+  await expect(f.api.githubSettings()).resolves.toEqual(settings)
   let submitted: unknown
   f.fetch.mockImplementationOnce(async input => { submitted = await (input as Request).json(); return Response.json({ ...settings, actAsYou: true }) })
-  await invoke({} as Electron.IpcMainInvokeEvent, "setGithubActAsYou", [true])
+  await f.api.setGithubActAsYou(true)
   expect(sentRequest(f.fetch)).toMatchObject({ url: `${serverUrl}/api/integrations/github`, method: "PATCH" })
   expect(submitted).toEqual({ actAsYou: true })
-  const pullRequest = { number: 78, title: "Show PR status", url: "https://github.com/owner/repo/pull/78", state: "draft" }
+  const pullRequest = { number: 78, title: "Show PR status", url: "https://github.com/owner/repo/pull/78", state: "draft" as const }
   f.fetch.mockResolvedValueOnce(new Response(JSON.stringify({ pullRequest })))
-  await expect(invoke({} as Electron.IpcMainInvokeEvent, "githubPullRequest", [{ owner: "owner", repo: "repo", branch: "feat/status" }])).resolves.toEqual({ ok: true, value: { pullRequest } })
+  await expect(f.api.githubPullRequest({ owner: "owner", repo: "repo", branch: "feat/status" })).resolves.toEqual({ pullRequest })
   expect(sentRequest(f.fetch)).toMatchObject({ url: `${serverUrl}/api/integrations/github/pull-request?owner=owner&repo=repo&branch=feat%2Fstatus`, method: "GET" })
   const page = { items: [], nextCursor: "page-3" }
   f.fetch.mockResolvedValueOnce(Response.json(page))
-  await expect(invoke({} as Electron.IpcMainInvokeEvent, "githubRepositoryItems", [{ owner: "owner", repo: "repo", kind: "issue", includeClosed: true, cursor: "opaque+/=" }])).resolves.toEqual({ ok: true, value: page })
+  await expect(f.api.githubRepositoryItems({ owner: "owner", repo: "repo", kind: "issue", includeClosed: true, cursor: "opaque+/=" })).resolves.toEqual(page)
   expect(sentRequest(f.fetch)).toMatchObject({ url: `${serverUrl}/api/integrations/github/repository-items?owner=owner&repo=repo&kind=issue&includeClosed=true&cursor=opaque%2B%2F%3D`, method: "GET" })
 })
 
@@ -309,7 +307,7 @@ test("the browser login callback submits its code as a same-origin form", async 
     expect(body).toEqual({ code: loginCode, loginVerifier: "private-verifier" })
     return Response.json({ token: "new-token", user })
   })
-  const client = await installCentralAccount({ openAuthorization: async () => {
+  const client = await f.install({ openAuthorization: async () => {
     const page = await networkFetch(returnTo)
     expect(page.headers.get("referrer-policy")).toBe("same-origin")
     expect(page.headers.get("content-security-policy")).toContain("form-action 'self'")
@@ -325,7 +323,6 @@ test("the browser login callback submits its code as a same-origin form", async 
     expect(accepted.status).toBe(200)
     expect(await accepted.text()).toBe("Signed in. You can close this tab.")
   } })
-  clients.push(client)
   await client.login()
   expect(f.fetch).toHaveBeenCalledTimes(2)
   expect(globalThis.fetch).not.toHaveBeenCalled()
@@ -345,7 +342,7 @@ test("the callback page reports a missing login code instead of waiting for the 
     }
     throw new Error("exchange must not run without a login code")
   })
-  const client = await installCentralAccount({ openAuthorization: async () => {
+  const client = await f.install({ openAuthorization: async () => {
     const page = await networkFetch(returnTo)
     const html = await page.text()
     expect(html).toContain('<form method="post" action="/auth/failed">')
@@ -356,7 +353,6 @@ test("the callback page reports a missing login code instead of waiting for the 
     expect(accepted.status).toBe(200)
     expect(await accepted.text()).toBe("Sign-in failed. Return to DeskFleet and try again.")
   } })
-  clients.push(client)
   await expect(client.login()).rejects.toThrow("did not return a login code")
   expect(f.fetch).toHaveBeenCalledTimes(1)
 })
@@ -375,14 +371,13 @@ test("the macOS desktop scheme delivers its code to the pending login", async ()
     expect(await request.json()).toEqual({ code: loginCode, loginVerifier: "private-verifier" })
     return Response.json({ token: "new-token", user })
   })
-  const client = await installCentralAccount({
+  const client = await f.install({
     authCallback: "scheme",
     openAuthorization: async () => {
       expect(returnTo).toBe("ai.yetanother.deskfleet://auth/callback")
       receiveAuthCallback(`ai.yetanother.deskfleet://auth/callback#loginCode=${encodeURIComponent(loginCode)}`)
     },
   })
-  clients.push(client)
   await client.login()
   expect(f.fetch).toHaveBeenCalledTimes(2)
 })
@@ -406,7 +401,7 @@ test("an older desktop login close keeps a newer pending callback", async () => 
   let secondOpened!: () => void
   const secondReady = new Promise<void>(resolve => { secondOpened = resolve })
   let opened = 0
-  const client = await installCentralAccount({
+  const client = await f.install({
     authCallback: "scheme",
     openAuthorization: () => {
       if (++opened === 1) return new Promise((_, reject) => { rejectFirst = reject })
@@ -414,7 +409,6 @@ test("an older desktop login close keeps a newer pending callback", async () => 
       return Promise.resolve()
     },
   })
-  clients.push(client)
   const first = client.login().catch(error => error)
   await vi.waitFor(() => expect(opened).toBe(1))
   const second = client.login()
@@ -435,11 +429,10 @@ test("a desktop scheme callback without a code fails immediately", async () => {
     }
     throw new Error("exchange must not run without a login code")
   })
-  const client = await installCentralAccount({
+  const client = await f.install({
     authCallback: "scheme",
     openAuthorization: async () => { receiveAuthCallback("ai.yetanother.deskfleet://auth/callback") },
   })
-  clients.push(client)
   await expect(client.login()).rejects.toThrow("did not return a login code")
   expect(f.fetch).toHaveBeenCalledTimes(1)
 })
@@ -447,22 +440,14 @@ test("a desktop scheme callback without a code fails immediately", async () => {
 test("central IPC preserves network diagnostics for caught renderer failures without exposing request payloads", async () => {
   const f = await setup({ encryptedToken: Buffer.from("saved-token").toString("base64"), user })
   await f.install()
-  const invoke = vi.mocked(ipcMain.handle).mock.calls.find(([channel]) => channel === CENTRAL_CHANNEL)![1]
   const network = new TypeError("fetch failed", { cause: Object.assign(new Error("private-host.example:443"), { code: "ECONNRESET" }) })
   f.fetch.mockRejectedValueOnce(network)
-  const report = vi.fn()
-  const bridge: CentralBridge = {
-    invoke: async (method, args) => structuredClone(await invoke({} as Electron.IpcMainInvokeEvent, method, args)) as CentralIpcResult,
-    onEvent: () => () => {},
-    context: vi.fn(),
-  }
-  const api = centralBridgeClient(bridge, report)
-  const failure = await api.rpc("team", "private-machine", "_deskfleet/agent/configuration", { provider: "private-provider" }).catch(error => error)
+  const failure = await f.api.rpc("team", "private-machine", "_deskfleet/agent/configuration", { provider: "private-provider" }).catch(error => error)
   if (!(failure instanceof CentralRequestError)) throw new Error("Expected a central transport failure")
   expect(failure.message).toBe("Error invoking remote method 'deskfleet:central': TypeError: fetch failed")
   expect(failure.diagnostics).toMatchObject({ method: "POST", transport: "electron_net", route: "/api/teams/:teamId/machines/:machineId/rpc", rpcMethod: "_deskfleet/agent/configuration", causes: [{ name: "TypeError" }, { name: "Error", code: "ECONNRESET" }] })
   expect(failure.stack).toContain("HttpCentralClient.request")
-  expect(report).toHaveBeenCalledExactlyOnceWith(failure)
+  expect(f.report).toHaveBeenCalledExactlyOnceWith(failure)
   expect(f.fetch).toHaveBeenCalledTimes(1)
   expect(JSON.stringify(failure)).not.toMatch(/private-|restored-token|Authorization/)
 })
@@ -470,15 +455,14 @@ test("central IPC preserves network diagnostics for caught renderer failures wit
 test("central IPC distinguishes HTTP failures from network failures", async () => {
   const f = await setup()
   await f.install()
-  const invoke = vi.mocked(ipcMain.handle).mock.calls.find(([channel]) => channel === CENTRAL_CHANNEL)![1]
   f.fetch.mockResolvedValueOnce(new Response(JSON.stringify({ error: { code: "operation_failed", message: "Provider unavailable" } }), { status: 502 }))
-  await expect(invoke({} as Electron.IpcMainInvokeEvent, "rpc", ["team", "machine", "_deskfleet/agent/configuration", {}])).resolves.toMatchObject({
-    ok: false, error: { message: "Error invoking remote method 'deskfleet:central': Error: Provider unavailable",
-      request: { diagnostics: { kind: "http", status: 502, rpcMethod: "_deskfleet/agent/configuration" } },
-    },
+  const failure = await f.api.rpc("team", "machine", "_deskfleet/agent/configuration", {}).catch(error => error)
+  expect(failure).toBeInstanceOf(CentralRequestError)
+  expect(failure).toMatchObject({
+    message: "Error invoking remote method 'deskfleet:central': Error: Provider unavailable",
+    diagnostics: { kind: "http", status: 502, rpcMethod: "_deskfleet/agent/configuration" },
   })
 })
-
 
 test("desktop recovery follows blur then focus, ignores initial and repeated focus, and detaches on quit", async () => {
   const f = await setup()
@@ -511,26 +495,24 @@ test("desktop recovery follows blur then focus, ignores initial and repeated foc
 test("desktop central requests failing across powerMonitor suspend carry spannedSuspend through IPC", async () => {
   const f = await setup({ encryptedToken: Buffer.from("saved-token").toString("base64"), user })
   await f.install()
-  const invoke = vi.mocked(ipcMain.handle).mock.calls.find(([channel]) => channel === CENTRAL_CHANNEL)![1]
   const suspended = vi.mocked(powerMonitor.on).mock.calls.find(([event]) => String(event) === "suspend")![1]
   const resumed = vi.mocked(powerMonitor.on).mock.calls.find(([event]) => String(event) === "resume")![1]
   let failInFlight!: (error: unknown) => void
   f.fetch.mockImplementationOnce(() => new Promise((_resolve, reject) => { failInFlight = reject }))
-  const pending = invoke({} as Electron.IpcMainInvokeEvent, "rpc", ["team", "machine", "terminalList", {}])
+  const pending = f.api.rpc("team", "machine", "terminalList", {})
   await vi.waitFor(() => expect(failInFlight).toBeDefined())
   suspended()
   resumed()
   failInFlight(new DOMException("timed out", "TimeoutError"))
-  await expect(pending).resolves.toMatchObject({
-    ok: false,
-    error: { request: { diagnostics: { kind: "timeout", spannedSuspend: true } } },
-  })
+  const spanned = await pending.catch(error => error) as CentralRequestError
+  expect(spanned).toBeInstanceOf(CentralRequestError)
+  expect(spanned.diagnostics).toMatchObject({ kind: "timeout", spannedSuspend: true })
   f.fetch.mockRejectedValueOnce(new DOMException("timed out", "TimeoutError"))
-  const afterResume = await invoke({} as Electron.IpcMainInvokeEvent, "rpc", ["team", "machine", "terminalList", {}]) as CentralIpcResult
-  expect(afterResume.ok).toBe(false)
-  if (!afterResume.ok) expect(afterResume.error.request?.diagnostics.spannedSuspend).toBeUndefined()
+  const afterResume = await f.api.teams().catch(error => error) as CentralRequestError
+  expect(afterResume).toBeInstanceOf(CentralRequestError)
+  expect(afterResume.diagnostics).toMatchObject({ kind: "timeout" })
+  expect(afterResume.diagnostics.spannedSuspend).toBeUndefined()
 })
-
 
 test("initial desktop focus preserves startup machine admission", async () => {
   const f = await setup({ encryptedToken: Buffer.from("saved-token").toString("base64"), user })

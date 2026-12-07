@@ -3,12 +3,12 @@ import { computed, defineAsyncComponent, ref, watch } from "vue"
 import { useRoute } from "vue-router"
 import { useI18n } from "vue-i18n"
 import UiButton from "../components/common/UiButton.vue"
-import PaneHeader from "../components/chrome/PaneHeader.vue"
+import SessionHeader from "../components/session/SessionHeader.vue"
 import { useAccountSession } from "../composables/useAccountSession.ts"
 import { usePlatformClient } from "../composables/usePlatformClient.ts"
 import { useWorkspaceAgentMode } from "../services/workspace-agent-navigation.ts"
-import SessionView from "./SessionView.vue"
 import WorkspaceAgentSetupView from "./WorkspaceAgentSetupView.vue"
+const SessionView = defineAsyncComponent(() => import("./SessionView.vue"))
 const WorkspaceAgentView = defineAsyncComponent(() => import("./WorkspaceAgentView.vue"))
 const NewProjectView = defineAsyncComponent(() => import("./NewProjectView.vue"))
 
@@ -37,7 +37,7 @@ const switchTo = computed(() => {
   if (id && id !== account.machineId.value) return id
 })
 watch(switchTo, id => {
-  if (id) account!.openMachineRoute(id, scoped.value ? route.fullPath : { name: "new-session" })
+  if (id) account!.openMachineRoute(id, scoped.value ? route.fullPath : { name: "workspace-agent" })
 }, { immediate: true })
 // Keep the live conversation, including drafts, mounted if this machine drops offline.
 const openedWorkspace = ref<string>()
@@ -59,16 +59,16 @@ async function checkAgain() {
 <template>
   <SessionView v-if="!enabled" />
   <template v-else-if="missing">
-    <PaneHeader />
+    <SessionHeader :has-actions="false" />
     <p role="alert" class="m-auto px-6 text-sm text-ui-text-muted">{{ t("superAgent.machineNav.missing") }}</p>
   </template>
   <template v-else-if="!switchTo && machineMatches">
     <template v-if="desktopHome && !scoped && !localHome">
-      <PaneHeader />
+      <SessionHeader :has-actions="false" />
       <WorkspaceAgentSetupView />
     </template>
     <template v-else-if="offline">
-      <PaneHeader />
+      <SessionHeader :has-actions="false" />
       <section data-agent-offline class="m-auto flex flex-col items-center gap-3 px-6 text-center">
         <p role="status" class="m-0">{{ t("superAgent.machineNav.reconnect", { machine: account?.machine.value?.name }) }}</p>
         <UiButton :loading="checking" @click="checkAgain">{{ t("superAgent.setup.checkAgain") }}</UiButton>
@@ -77,7 +77,7 @@ async function checkAgain() {
     <NewProjectView v-else-if="createProject && (desktopHome || client.superAgent)" />
     <WorkspaceAgentView v-else-if="client.superAgent" :key="JSON.stringify(workspaceId ?? null)" :api="client.superAgent" :workspace-id="workspaceId ?? null" />
     <template v-else-if="desktopHome || client.remoteWorkspaceAgent">
-      <PaneHeader v-if="client.remoteWorkspaceAgent" />
+      <SessionHeader v-if="client.remoteWorkspaceAgent" :has-actions="false" />
       <section data-agent-upgrade class="mx-auto flex w-full max-w-md flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
         <h1 class="m-0 text-xl font-semibold">{{ t("superAgent.machineNav.unsupported", { machine: account?.machine.value?.name }) }}</h1>
         <p class="m-0 text-sm leading-relaxed text-ui-text-muted">{{ t("superAgent.machineNav.upgrade", { machine: account?.machine.value?.name }) }}</p>

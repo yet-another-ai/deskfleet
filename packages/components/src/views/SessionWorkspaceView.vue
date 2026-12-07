@@ -9,6 +9,7 @@ import type {
   WindowItem,
   WindowManagerHandle,
 } from "../components/chrome/window-manager-types.ts"
+import { useWindowSurface } from "../components/chrome/useWindowSurface.ts"
 import GithubIcon from "../components/common/GithubIcon.vue"
 import SessionDesktopPanel from "../components/desktop/SessionDesktopPanel.vue"
 import ChangesPanel from "../components/details/ChangesPanel.vue"
@@ -16,7 +17,6 @@ import GithubPanel from "../components/details/GithubPanel.vue"
 import SessionWebPreviewPanel from "../components/preview/SessionWebPreviewPanel.vue"
 import SessionPreviewWindow from "../components/session/SessionPreviewWindow.vue"
 import { usePlatformClient } from "../composables/usePlatformClient.ts"
-import { useSessionLabel } from "../composables/useSessionLabel.ts"
 import { previewDefaultTitle } from "../services/preview.ts"
 import {
   findReusableWebPreview,
@@ -25,7 +25,6 @@ import {
   normalizeWebPreviewUrl,
   parseWebPreviewInput,
 } from "../services/web-preview.ts"
-import { useFleetStore } from "../stores/fleet.ts"
 import { useLayoutStore, type ContentSessionWindowRequest, type SessionWindowRequest } from "../stores/layout.ts"
 import { pendingPreviewLocate } from "../stores/previews.ts"
 import { useTerminalsStore } from "../stores/terminals.ts"
@@ -42,6 +41,8 @@ interface PreviewEntry {
 
 const props = withDefaults(defineProps<{
   sessionId?: string
+  workspaceAgent?: boolean
+  workspaceId?: string
   compact?: boolean
 }>(), {
   compact: undefined,
@@ -50,17 +51,24 @@ const props = withDefaults(defineProps<{
 const { t } = useI18n()
 const platformClient = usePlatformClient()
 const webPreviewAvailable = isWebPreviewSupported(platformClient)
-const fleet = useFleetStore()
 const layout = useLayoutStore()
 const terminals = useTerminalsStore()
-const sessionLabel = useSessionLabel()
 const SessionView = defineAsyncComponent(() => import("./SessionView.vue"))
+const WorkspaceEntryView = defineAsyncComponent(() => import("./WorkspaceEntryView.vue"))
 
 const manager = useTemplateRef<WindowManagerHandle>("manager")
+const {
+  sessionLocation,
+  githubRepositories,
+  storageKey: surfaceStorageKey,
+  chatTitle,
+  chatTooltip,
+} = useWindowSurface(props)
 
 const desktopStorageKey = (id: string) => `deskfleet.window-layout-v4:${id}`
 const mobileWebPreviewsKey = (id: string) => `deskfleet.mobile-web-previews:${id}`
 const mobileGithubKey = (id: string) => `deskfleet.mobile-github-tab:${id}`
+const surfaceKey = computed(() => surfaceStorageKey.value ?? "__draft__")
 
 function readSavedDesktopPanels(id: string): SerializedDockview["panels"] | undefined {
   const raw = window.localStorage.getItem(desktopStorageKey(id))
@@ -69,7 +77,7 @@ function readSavedDesktopPanels(id: string): SerializedDockview["panels"] | unde
 }
 
 function readStoredWebPreviews(id: string | undefined): WebPreviewEntry[] {
-  if (!id) return []
+  if (!id || props.workspaceAgent) return []
   const mobileRaw = window.localStorage.getItem(mobileWebPreviewsKey(id))
   if (mobileRaw !== null) {
     try {
@@ -106,11 +114,11 @@ const previews = ref<PreviewEntry[]>([])
 const webPreviews = ref<WebPreviewEntry[]>([])
 const webPreviewNavIds = reactive<Record<string, number>>({})
 
-watch(() => props.sessionId, id => {
-  githubOpen.value = readStoredGithubOpen(id)
-  webPreviews.value = readStoredWebPreviews(id)
+watch(surfaceKey, key => {
+  githubOpen.value = readStoredGithubOpen(key)
+  webPreviews.value = readStoredWebPreviews(props.sessionId)
   previews.value = []
-  for (const key of Object.keys(webPreviewNavIds)) delete webPreviewNavIds[key]
+  for (const keyId of Object.keys(webPreviewNavIds)) delete webPreviewNavIds[keyId]
 }, { immediate: true, flush: "sync" })
 
 function persistWebPreviews(): void {
@@ -123,28 +131,23 @@ function persistWebPreviews(): void {
 
 function setGithubOpen(open: boolean): void {
   githubOpen.value = open
-  if (!props.sessionId) return
-  if (open) window.localStorage.setItem(mobileGithubKey(props.sessionId), "true")
-  else window.localStorage.removeItem(mobileGithubKey(props.sessionId))
+  const key = surfaceKey.value
+  if (open) window.localStorage.setItem(mobileGithubKey(key), "true")
+  else window.localStorage.removeItem(mobileGithubKey(key))
 }
 
-const storageKey = computed(() => props.sessionId ? desktopStorageKey(props.sessionId) : undefined)
-const sessionLocation = computed(() => props.sessionId ? fleet.findSession(props.sessionId) : null)
-const hasGithub = computed(() => Boolean(sessionLocation.value?.workspace?.githubRepositories?.length))
-const chatTitle = computed(() => sessionLocation.value ? sessionLabel(sessionLocation.value.session) : t("panel.chat"))
-const chatTooltip = computed(() => {
-  const location = sessionLocation.value ?? fleet.newSessionTarget
-  return location ? [location.machine.name, location.workspace?.name].filter(Boolean).join(" / ") : undefined
-})
+const storageKey = computed(() => surfaceStorageKey.value ? desktopStorageKey(surfaceStorageKey.value) : undefined)
+const hasGithub = computed(() => Boolean(githubRepositories.value?.length))
 
 const sessionWorktreeId = computed(() => sessionLocation.value?.worktree?.id)
 const sessionShells = computed(() => {
   const worktreeId = sessionWorktreeId.value
-  return worktreeId
+  return props.sessionId && worktreeId
     ? terminals.sessions.filter(terminal => terminal.worktreeId === worktreeId && terminal.kind !== "acp")
     : []
 })
 const createTerminal = computed(() => {
+  if (!props.sessionId) return undefined
   const worktreeId = sessionWorktreeId.value
   return worktreeId ? () => terminals.create({ worktreeId }) : undefined
 })
@@ -171,6 +174,25 @@ const windows = computed<WindowItem[]>(() => {
     tooltip: chatTooltip.value ?? chatTitle.value,
     icon: MessageSquare,
   }
+  const githubWindows = hasGithub.value && githubOpen.value ? [{
+    id: "github",
+    title: t("githubSettings.title"),
+    icon: GithubIcon,
+    kind: "removable" as const,
+    group: "secondary" as const,
+    initialWidth: 336,
+  }] : []
+  const previewWindows = previews.value.map<WindowItem>(entry => ({
+    id: entry.id,
+    slot: "preview",
+    title: formatPreviewTitle(entry.request),
+    kind: "removable",
+    group: "secondary",
+    params: { request: entry.request },
+  }))
+  if (props.workspaceAgent) {
+    return [chat, ...githubWindows, ...previewWindows]
+  }
   if (!props.sessionId) return [chat]
   return [
     chat,
@@ -182,14 +204,7 @@ const windows = computed<WindowItem[]>(() => {
       initialWidth: 288,
       defaultActive: true,
     },
-    ...(hasGithub.value && githubOpen.value ? [{
-      id: "github",
-      title: t("githubSettings.title"),
-      icon: GithubIcon,
-      kind: "removable" as const,
-      group: "secondary" as const,
-      initialWidth: 336,
-    }] : []),
+    ...githubWindows,
     {
       id: "desktops",
       title: t("desktopOverview.title"),
@@ -199,14 +214,7 @@ const windows = computed<WindowItem[]>(() => {
       defaultActive: false,
       lazy: true,
     },
-    ...previews.value.map<WindowItem>(entry => ({
-      id: entry.id,
-      slot: "preview",
-      title: formatPreviewTitle(entry.request),
-      kind: "removable",
-      group: "secondary",
-      params: { request: entry.request },
-    })),
+    ...previewWindows,
     ...(webPreviewAvailable ? webPreviews.value.map<WindowItem>(entry => ({
       id: `web-preview:${entry.id}`,
       slot: "webPreview",
@@ -224,21 +232,23 @@ const windows = computed<WindowItem[]>(() => {
 })
 
 const actions = computed<WindowAction[]>(() => {
+  const githubAction = hasGithub.value ? [{
+    id: "github",
+    label: t("githubSettings.title"),
+    mobileLabel: t("githubPanel.addTab"),
+    icon: GithubIcon,
+    placement: "before-terminal" as const,
+    disabled: githubOpen.value,
+    mobileHidden: githubOpen.value,
+    open: () => {
+      setGithubOpen(true)
+      return "github"
+    },
+  }] : []
+  if (props.workspaceAgent) return githubAction
   if (!props.sessionId) return []
   return [
-    ...(hasGithub.value ? [{
-      id: "github",
-      label: t("githubSettings.title"),
-      mobileLabel: t("githubPanel.addTab"),
-      icon: GithubIcon,
-      placement: "before-terminal" as const,
-      disabled: githubOpen.value,
-      mobileHidden: githubOpen.value,
-      open: () => {
-        setGithubOpen(true)
-        return "github"
-      },
-    }] : []),
+    ...githubAction,
     ...(webPreviewAvailable ? [{
       id: "web-preview",
       label: t("webPreview.new"),
@@ -290,8 +300,9 @@ watch(() => layout.detailsOpen, open => {
   }
 })
 watch(() => layout.sessionWindowRequest, request => {
-  if (!request || !props.sessionId) return
+  if (!request || (!props.sessionId && !props.workspaceAgent)) return
   if (request.kind === "webPreview") {
+    if (!props.sessionId) return
     const normalized = normalizeWebPreviewUrl(request.item.url)
     const target = normalized ? parseWebPreviewInput(normalized) : null
     if (!webPreviewAvailable || !normalized || !target) return
@@ -326,27 +337,33 @@ watch(pendingPreviewLocate, request => {
   <WindowManager
     ref="manager"
     :compact="compact"
-    :scope-key="sessionId ?? '__draft__'"
+    :scope-key="surfaceKey"
     :storage-key="storageKey"
     :windows="windows"
     :actions="actions"
     default-active-id="chat"
     :terminals="sessionShells"
     :create-terminal="createTerminal"
-    :show-add-menu="Boolean(sessionId)"
+    :show-add-menu="Boolean(sessionId || (workspaceAgent && hasGithub))"
     mobile-header-actions-for="chat"
     @close="handleCloseWindow"
   >
     <template #panel-chat="{ compact: isMobile }">
       <component :is="isMobile ? 'div' : 'main'" class="relative flex h-full min-h-0 min-w-0 flex-1 flex-col bg-ui-canvas">
-        <SessionView :session-id="sessionId" />
+        <WorkspaceEntryView v-if="workspaceAgent" :workspace-id="workspaceId" />
+        <SessionView v-else :session-id="sessionId" />
       </component>
     </template>
     <template #panel-changes="{ compact: isMobile }">
       <ChangesPanel windowed :standalone="isMobile" :class="!isMobile && 'h-full'" />
     </template>
     <template #panel-github>
-      <GithubPanel v-if="sessionId" :session-id="sessionId" @insert="manager?.focus('chat')" />
+      <GithubPanel
+        v-if="sessionId || (workspaceAgent && workspaceId)"
+        :session-id="sessionId"
+        :workspace-id="workspaceId"
+        @insert="manager?.focus('chat')"
+      />
     </template>
     <template #panel-desktops="{ active }">
       <SessionDesktopPanel v-if="sessionId" :session-id="sessionId" :active="active" class="h-full" />

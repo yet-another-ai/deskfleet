@@ -6,7 +6,9 @@ import App from "./App.vue"
 import { accountSessionKey, createAccountSession } from "./composables/useAccountSession.ts"
 import { i18n } from "./i18n/index.ts"
 import { router } from "./router/index.ts"
+import { useWorkspaceAgentMode } from "./services/workspace-agent-navigation.ts"
 import { useAgentSessionsStore } from "./stores/agent-sessions.ts"
+import { mockSuperAgentApi } from "./test/super-agent.ts"
 import { usePinnedSessionsStore } from "./stores/pinned-sessions.ts"
 import { catalogFixture, sessionWorktreeId, mainWorktreeId, sessionId, workspaceId } from "./test/catalog.ts"
 import { fakeCentral, machineFixture } from "./test/central.ts"
@@ -829,4 +831,63 @@ test("desktop Session menus open a focused standalone window while web and mobil
   await mountApp(`/sessions/${sessionId}`, hydrate(), true)
   await new DOMWrapper(document.body).get('[aria-label="Session actions"]').trigger("click"); await flushPromises()
   expect(new DOMWrapper(document.body).find('[data-session-action="open-in-new-window"]').exists()).toBe(false)
+})
+
+test("Owner Agent mode opens the unified SessionView composer for new sessions with machine/workspace selection and mounts Owner Agent conversations inside WindowManager", async () => {
+  const snapshot = catalogFixture()
+  const privateDir = `/tmp/super-agent-files/${"a".repeat(64)}`
+  snapshot.workspaces.push(
+    { id: "2", name: "notes", worktrees: [{ id: "3", workspaceId: "2", directories: [{ path: "/notes" }] }] },
+    { id: "99", name: "Super Agent Files", worktrees: [{ id: "99-wt", workspaceId: "99", directories: [{ path: privateDir }] }] },
+  )
+  vi.mocked(platformClient.catalog.list).mockResolvedValue(snapshot)
+  const fake = fakeCentral({
+    machines: [machineFixture("local-daemon", "team-1", "test-host"), machineFixture("remote-1", "team-1", "build-server", false)],
+    enrollment: { configured: true, connected: true, revoked: false, serverUrl: "https://fleet.example", teamId: "team-1", machineId: "local-daemon", identity: { originId: "origin-local", machineId: "1" }, machineName: "test-host" },
+  })
+  const account = createAccountSession(fake.central)
+  await vi.waitFor(() => expect(account.ready.value).toBe(true))
+  const selectMachine = vi.spyOn(account, "selectMachine")
+  const superAgent = mockSuperAgentApi()
+  configureClient({
+    ...host,
+    platform: "darwin",
+    localChannels: { open: vi.fn(), close: vi.fn(), send: vi.fn(), onEvent: vi.fn() },
+    superAgent,
+  })
+  useWorkspaceAgentMode().value = true
+  try {
+    const wrapper = await mountApp("/workspaces/agent?machine=local-daemon&team=team-1", createPinia(), false, { [accountSessionKey as symbol]: account })
+    await vi.waitFor(() => {
+      expect(wrapper.find(".deskfleet-windows").exists()).toBe(true)
+      expect(wrapper.get('[data-window-tab-id="chat"]').text()).toContain("Default workspace")
+    })
+    expect(wrapper.find("main header").exists()).toBe(false)
+
+    await wrapper.findAll('.workspace-row button[aria-label="New session"]')[1]!.trigger("click")
+    await vi.waitFor(() => expect(router.currentRoute.value.name).toBe("new-session"))
+    expect(wrapper.find(".deskfleet-windows").exists()).toBe(true)
+    expect(chips(wrapper)).toEqual(["test-hostThis machine", "notes", "New worktree", "notes", "Codex"])
+
+    await wrapper.get("[data-composer-workspace]").trigger("click")
+    await flushPromises()
+    const workspaceItems = wrapper.findAll('[aria-label="Workspace"] [role="menuitemradio"]')
+    expect(workspaceItems.map(item => item.text())).toEqual(["storefront", "notes", "No workspace"])
+    await workspaceItems[0]!.trigger("click")
+    await vi.waitFor(() => expect(wrapper.get("[data-composer-workspace]").text()).toBe("storefront"))
+
+    await vi.waitFor(async () => {
+      if (!wrapper.findAll('[aria-label="Machine"] [role="menuitemradio"]').length) {
+        await wrapper.get("[data-composer-machine]").trigger("click")
+        await flushPromises()
+      }
+      expect(wrapper.findAll('[aria-label="Machine"] [role="menuitemradio"]').map(item => item.text())).toEqual(["test-host", "build-server Offline"])
+    })
+    await wrapper.findAll('[aria-label="Machine"] [role="menuitemradio"]').find(item => item.text().includes("build-server"))!.trigger("click")
+    await flushPromises()
+    expect(selectMachine).toHaveBeenCalledExactlyOnceWith("remote-1")
+  } finally {
+    useWorkspaceAgentMode().value = false
+    account.dispose()
+  }
 })

@@ -53,9 +53,7 @@ function identifier(value: unknown): string {
   return value
 }
 
-export async function invokeApplications(api: LocalApplicationsApi, method: unknown, value: unknown): Promise<unknown> {
-  if (method === "scan") return api.scan()
-  if (method !== "openWorkspace") throw new Error("Unknown local application operation")
+export function validateOpenWorkspaceRequest(value: unknown): OpenWorkspaceRequest {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid Workspace request")
   const input = value as Record<string, unknown>
   if ((input.workspaceId === undefined) === (input.worktreeId === undefined)) {
@@ -64,10 +62,16 @@ export async function invokeApplications(api: LocalApplicationsApi, method: unkn
   if (input.directoryIndex !== undefined && (!Number.isSafeInteger(input.directoryIndex) || (input.directoryIndex as number) < 0)) {
     throw new Error("Invalid Workspace directory index")
   }
-  return api.openWorkspace({
+  return {
     applicationId: identifier(input.applicationId), teamId: identifier(input.teamId), machineId: identifier(input.machineId),
     ...(input.workspaceId === undefined ? {} : { workspaceId: identifier(input.workspaceId) }),
     ...(input.worktreeId === undefined ? {} : { worktreeId: identifier(input.worktreeId) }),
     ...(input.directoryIndex === undefined ? {} : { directoryIndex: input.directoryIndex as number }),
-  })
+  }
+}
+
+export async function invokeApplications(api: LocalApplicationsApi, method: unknown, value: unknown): Promise<unknown> {
+  if (method === "scan") return api.scan()
+  if (method !== "openWorkspace") throw new Error("Unknown local application operation")
+  return api.openWorkspace(validateOpenWorkspaceRequest(value))
 }

@@ -5,11 +5,16 @@ import { pathToFileURL } from "node:url"
 import { app, BrowserWindow, net, protocol } from "electron"
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
 import { AppearanceSettingsController } from "../../src/main/appearance-settings.ts"
-import { attachAppearance, installAppearance } from "../../src/main/appearance.ts"
+import { installAppearance } from "../../src/main/appearance.ts"
+import { attachMainRenderer, getMainIpc, handleApi } from "../../src/main/ipc.ts"
 import { installRendererPermissions, registerRendererScheme, resolveRendererResourcePath } from "../../src/main/renderer-protocol.ts"
 import { UpdateController, type UpdateDriver } from "../../src/main/update-controller.ts"
-import { attachUpdates, installUpdateIpc, publishUpdateState } from "../../src/main/updates.ts"
+import { installUpdateIpc, publishUpdateState } from "../../src/main/updates.ts"
 import { windowChromeOptions } from "../../src/main/window-chrome.ts"
+import {
+  catalogEvents, centralContextEvent, centralEvents, desktopEvents, onboardingEvents, providersEvents,
+} from "../../src/shared/ipc-events.ts"
+import { installOfflineSmokeStubs } from "./smoke-stubs.ts"
 import { BUNDLED_RENDERER_URL, RENDERER_SCHEME } from "../../src/shared/renderer-security.ts"
 
 export interface UpdateSmokeContext {
@@ -83,6 +88,24 @@ void app.whenReady().then(async () => {
     shutdowns++
   }, undefined, false)
   installUpdateIpc(controller)
+  installOfflineSmokeStubs("/projects/worktrees")
+  handleApi(getMainIpc(), {
+    target: desktopEvents.target, listCatalog: catalogEvents.list, listProviders: providersEvents.list,
+    onboardingGet: onboardingEvents.get, centralStatus: centralEvents.status, centralSite: centralEvents.site,
+    centralTeams: centralEvents.teams, centralMachines: centralEvents.machines, centralMembers: centralEvents.members, centralContext: centralContextEvent,
+  }, {
+    target: () => ({ id: "local-daemon", name: "Development computer", online: true, desktop: false }),
+    listCatalog: () => ({ teamId: "1", machineId: "1", machineName: "Development computer", sessions: [], sessionIds: [], workspaces: [
+      { id: "1", name: "DeskFleet", worktrees: [{ id: "1", workspaceId: "1", directories: [{ path: "/projects/deskfleet" }] }] },
+    ] }),
+    listProviders: () => ({ revision: "updates-smoke", shellEnvironmentDefault: true, templates: [], providers: [] }),
+    onboardingGet: () => ({ step: "complete", permissionSteps: [] }),
+    centralStatus: () => ({ serverUrl: "https://fleet.example", siteAdmin: false, user: { id: "user-1", name: "Ada", email: "ada@example.test" } }),
+    centralSite: () => ({ siteName: "DeskFleet", announcement: "", allowTeamCreation: true, termsOfServiceUrl: "", privacyTermsUrl: "", telemetryEnabled: false }),
+    centralTeams: () => [{ id: "team-1", name: "Design team", role: "admin" }],
+    centralMachines: () => [], centralMembers: () => [],
+    centralContext: () => ({ os: { name: "fixture", version: "fixture" }, architecture: process.arch, appVersion: "0.2.2", electronVersion: process.versions.electron, nodeVersion: process.versions.node, chromeVersion: process.versions.chrome }),
+  })
   process.on("message", () => { controller.close(); app.quit() })
   process.on("disconnect", () => { controller.close(); app.quit() })
   async function createWindow(account = false): Promise<BrowserWindow> {
@@ -94,8 +117,7 @@ void app.whenReady().then(async () => {
         additionalArguments: ["--deskfleet-locale=en-US", ...(account ? ["--updates-account"] : [])],
       },
     })
-    attachAppearance(window)
-    attachUpdates(window)
+    attachMainRenderer(window)
     window.webContents.on("render-process-gone", (_event, details) => process.send?.({ error: `Renderer exited: ${details.reason}` }))
     await window.loadURL(`${BUNDLED_RENDERER_URL}#/`)
     return window

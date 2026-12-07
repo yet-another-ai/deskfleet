@@ -1,8 +1,11 @@
-import type { DesktopPreloadApi } from "../../shared/preload-api.ts"
+/// <reference types="vite/client" />
+import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
+import type { DesktopIpcBridge } from "../../shared/ipc-events.ts"
 
 declare global {
   interface Window {
-    deskfleet: DesktopPreloadApi
+    __deskfleetIpc: DesktopIpcBridge
+    deskfleet?: DeskfleetDesktopApi
   }
 }
 

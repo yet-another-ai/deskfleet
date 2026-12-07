@@ -323,3 +323,51 @@ test("webPreview window requests reuse matching host:port or blank tabs and open
   expect(persisted).toContain("http://localhost:5173/docs")
   expect(persisted).not.toContain("navigationId")
 })
+
+test("Owner Agent surfaces share SessionWorkspaceView for chat title, side-by-side previews, and GitHub tab insertion", async () => {
+  const pinia = createPinia()
+  const catalog = catalogFixture()
+  catalog.workspaceGithubRepositories = [{ workspaceId, repositories: ["org/site"] }]
+  useFleetStore(pinia).catalog = catalog
+  useTerminalsStore(pinia).loaded = true
+  await router.replace(`/workspaces/${workspaceId}/agent`)
+  const wrapper = mount(SessionWorkspaceView, {
+    props: { workspaceAgent: true, workspaceId }, attachTo: document.body,
+    global: {
+      plugins: [pinia, router, i18n],
+      provide: { [platformClientKey as symbol]: { ...getClient(), platform: "linux" } },
+      stubs: {
+        SessionView: true,
+        WorkspaceEntryView: { props: ["workspaceId"], template: '<div data-workspace-entry :data-workspace-id="workspaceId ?? \'\'" />' },
+        ChangesPanel: true,
+        SessionPreviewWindow: true,
+        WindowToolbar: true,
+        GithubPanel: { props: ["workspaceId"], emits: ["insert"], template: '<button data-stub-github-insert :data-workspace-id="workspaceId" @click="$emit(\'insert\')">Insert</button>' },
+      },
+    },
+  })
+  mounted.push({ wrapper, pinia })
+  await flushPromises()
+  const { api } = wrapper.getComponent(DockviewVue).emitted("ready")![0]![0] as DockviewReadyEvent
+
+  expect(api.panels.map(panel => panel.id)).toEqual(["chat"])
+  expect(api.getPanel("chat")!.api.title).toBe("storefront")
+  expect(wrapper.get("[data-workspace-entry]").attributes("data-workspace-id")).toBe(workspaceId)
+
+  const layout = useLayoutStore(pinia)
+  expect(layout.requestSessionWindow({ kind: "preview", item: { kind: "markdown", text: "# Preview", title: "Notes" } })).toBe(true)
+  await flushPromises()
+  expect(api.panels.some(panel => panel.id.startsWith("preview:"))).toBe(true)
+
+  const group = api.getPanel("chat")!.api.group.element
+  ;(group.querySelector('[aria-label="Add window"]') as HTMLButtonElement).click()
+  await flushPromises()
+  expect(new DOMWrapper(document.body).find('[data-window-type="changes"]').exists()).toBe(false)
+  await new DOMWrapper(document.body).get('[data-window-type="github"]').trigger("click")
+  await flushPromises()
+  expect(api.getPanel("github")).toBeTruthy()
+  expect(wrapper.get("[data-stub-github-insert]").attributes("data-workspace-id")).toBe(workspaceId)
+  await wrapper.get("[data-stub-github-insert]").trigger("click")
+  await flushPromises()
+  expect(api.activePanel?.id).toBe("chat")
+})

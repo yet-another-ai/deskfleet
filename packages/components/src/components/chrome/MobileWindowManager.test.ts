@@ -291,3 +291,46 @@ test("mobile overview flows full-width new-window actions beneath the card grid 
   await flushPromises()
   expect(emptyView.find("[data-overview-actions]").exists()).toBe(false)
 })
+
+test("Owner Agent surfaces share SessionWorkspaceView mobile chrome for workspace title, previews, and GitHub tab", async () => {
+  const catalog = catalogFixture()
+  catalog.workspaceGithubRepositories = [{ workspaceId, repositories: ["org/site"] }]
+  useFleetStore(pinia).catalog = catalog
+  useTerminalsStore(pinia).loaded = true
+  await router.replace(`/workspaces/${workspaceId}/agent`)
+  wrapper = mount(SessionWorkspaceView, {
+    props: { workspaceAgent: true, workspaceId, compact: true }, attachTo: document.body,
+    global: {
+      plugins: [pinia, router, i18n],
+      provide: { [platformClientKey as symbol]: { ...getClient(), platform: "web", mobile: true } },
+      stubs: {
+        SessionView: true,
+        WorkspaceEntryView: { props: ["workspaceId"], template: '<div data-workspace-entry :data-workspace-id="workspaceId ?? \'\'" />' },
+        ChangesPanel: true,
+        SessionPreviewWindow: true,
+        WindowToolbar: true,
+        GithubPanel: { props: ["workspaceId"], emits: ["insert"], template: '<button data-insert-github :data-workspace-id="workspaceId" @click="$emit(\'insert\')">Insert</button>' },
+      },
+    },
+  })
+  await flushPromises()
+
+  expect(wrapper.get("h1").text()).toBe("storefront")
+  expect(wrapper.get("[data-workspace-entry]").attributes("data-workspace-id")).toBe(workspaceId)
+
+  const layout = useLayoutStore(pinia)
+  expect(layout.requestSessionWindow({ kind: "preview", item: { kind: "markdown", text: "# Hi", title: "Preview" } })).toBe(true)
+  await flushPromises()
+  expect(wrapper.find('[data-mobile-view^="preview:"]').exists()).toBe(true)
+
+  await wrapper.get("[data-open-overview]").trigger("click")
+  await flushPromises()
+  const add = wrapper.findAll("button").find(button => button.text() === "Add GitHub tab")!
+  await add.trigger("click")
+  await flushPromises()
+  expect(wrapper.get('[data-mobile-view="github"]').attributes("aria-hidden")).toBe("false")
+  expect(wrapper.get("[data-insert-github]").attributes("data-workspace-id")).toBe(workspaceId)
+  await wrapper.get("[data-insert-github]").trigger("click")
+  await flushPromises()
+  expect(wrapper.get('[data-mobile-view="chat"]').attributes("aria-hidden")).toBe("false")
+})

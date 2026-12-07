@@ -1,15 +1,18 @@
 import type { CentralApi } from "@deskfleet/client/central"
 import { getMachineMux, type MuxPeerFactory } from "@deskfleet/client/mux-client"
-import { MUX_CHANNEL, MUX_CHANNEL_EVENT } from "@deskfleet/client/mux-channels"
+import { muxChannelEvents } from "../shared/ipc-events.ts"
+import { getMainIpc, type MainIpcContext } from "./ipc.ts"
 import { installMessageChannels } from "./message-channels.ts"
 import { WindowMuxChannels } from "./mux-channels-controller.ts"
 import { nativeMuxPeer } from "./mux-peer.ts"
 
-export function installMuxChannels(central: CentralApi, factory: MuxPeerFactory = nativeMuxPeer): { close(): Promise<void> } {
+export function installMuxChannels(
+  central: CentralApi,
+  factory: MuxPeerFactory = nativeMuxPeer,
+  ctx: MainIpcContext = getMainIpc(),
+): { close(): Promise<void> } {
   const pool = getMachineMux(central, factory)
-  const bridge = installMessageChannels(central, MUX_CHANNEL, MUX_CHANNEL_EVENT, emit =>
-    new WindowMuxChannels(request => pool.open(request, request.purpose), emit))
-  return {
-    async close() { await bridge.close(); await pool.close() },
-  }
+  const bridge = installMessageChannels(central, muxChannelEvents, emit =>
+    new WindowMuxChannels(request => pool.open(request, request.purpose), emit), ctx)
+  return { async close() { await bridge.close(); await pool.close() } }
 }
