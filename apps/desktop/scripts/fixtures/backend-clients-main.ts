@@ -273,32 +273,36 @@ async function captureScreenshots(window: BrowserWindow, context: BackendClients
 }
 
 async function openTerminal(machineId: string, local: boolean): Promise<void> {
+  // After remote control moved onto WindowManager, permanent tools are Desktop /
+  // Files / System (no nested Terminal tab). Shells are top-level `terminal:<id>`
+  // windows created from the add-window menu; `?tab=terminal` only focuses an
+  // existing shell and does not create one.
   location.hash = `/machines/${machineId}/control?tab=terminal`
   const deadline = Date.now() + 30_000
   async function until(predicate: () => boolean, description: string): Promise<void> {
     while (!predicate()) {
       if (Date.now() > deadline) {
         const input = document.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea")
-        const connection = document.querySelector("[data-connection]")?.getAttribute("data-connection")
-        throw new Error(`Terminal UI timed out (${description}; connection=${connection ?? "none"}; readOnly=${input?.readOnly}; rows=${JSON.stringify(document.querySelector(".xterm-rows")?.textContent?.slice(-200) ?? "")}): ${document.body.innerText}`)
+        const tabs = [...document.querySelectorAll("[data-window-tab-id]")].map(node => node.getAttribute("data-window-tab-id"))
+        const active = document.querySelector(".dv-active-tab [data-window-tab-id]")?.getAttribute("data-window-tab-id")
+        throw new Error(`Terminal UI timed out (${description}; hash=${location.hash}; active=${active ?? "none"}; tabs=${tabs.join(",") || "none"}; readOnly=${input?.readOnly}; rows=${JSON.stringify(document.querySelector(".xterm-rows")?.textContent?.slice(-200) ?? "")}): ${document.body.innerText}`)
       }
       await new Promise(resolve => setTimeout(resolve, 25))
     }
   }
-  const label = local ? "Local control" : "Remote control"
-  const tools = () => document.querySelector(`[role="tablist"][aria-label="${label}"]`)
-  await until(() => tools()?.querySelector('[aria-selected="true"]')?.textContent?.trim() === "Terminal", "terminal tab")
-  const desktop = [...tools()!.querySelectorAll('[role="tab"]')].some(tab => tab.textContent?.trim() === "Desktop")
+  await until(() => !!document.querySelector("[data-machine-control-header]"), "machine control")
+  const desktop = !!document.querySelector('[data-window-tab-id="desktop"]')
   if (desktop === local) throw new Error(local ? "Local controls must hide Desktop" : "Remote controls must retain Desktop")
-  await until(() => !!document.querySelector('button[aria-label="New shell"]'), "new shell")
-  document.querySelector<HTMLButtonElement>('button[aria-label="New shell"]')!.click()
-  await until(() => !!document.querySelector('[data-connection="connected"]'), "peer connected")
-  const terminalId = new URLSearchParams(location.hash.split("?", 2)[1]).get("terminal")
-  if (!terminalId || document.querySelector(`[role="tab"][data-terminal-id="${terminalId}"]`)?.getAttribute("aria-selected") !== "true") throw new Error("Control route did not select the new terminal")
+  const addWindow = () => document.querySelector<HTMLButtonElement>('button[aria-label="Add window"]')
+  await until(() => !!addWindow() && !addWindow()!.disabled, "add window")
+  addWindow()!.click()
+  const newTerminal = () => document.querySelector<HTMLElement>('[data-window-type="terminal"]:not([disabled])')
+  await until(() => !!newTerminal() && newTerminal()!.getAttribute("data-disabled") !== "true" && newTerminal()!.getAttribute("aria-disabled") !== "true", "new terminal menu")
+  newTerminal()!.click()
+  await until(() => !!document.querySelector('.dv-active-tab [data-window-tab-id^="terminal:"]'), "terminal window selected")
+  // TerminalShellWindow no longer surfaces TerminalWorkspace's `data-connection`
+  // badge; treat a live, writable xterm as the connected peer instead.
   await until(() => !!document.querySelector(".xterm-rows")?.textContent?.trim(), "shell prompt")
-  // LiveTerminal keeps `data-connection` on replaying until stdin is enabled; also
-  // assert the helper textarea itself so a future connection-label drift still fails
-  // closed instead of dropping keystrokes with an empty prompt.
   await until(() => {
     const input = document.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea")
     return !!input && !input.readOnly
