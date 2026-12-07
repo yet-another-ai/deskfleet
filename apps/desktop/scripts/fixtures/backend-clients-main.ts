@@ -278,19 +278,23 @@ async function openTerminal(machineId: string, local: boolean): Promise<void> {
   // windows created from the add-window menu. The prior web smoke leaves a live
   // machine shell on daemon 0; an empty tab strip is not proof the catalog is
   // idle because tabs appear only after `terminals.loaded`. Wait for that, hang
-  // up leftovers, then create exactly one shell and wait on the active panel.
+  // up leftovers, then create exactly one shell and wait on its render overlay.
+  // Dockview `renderer: "always"` mounts panel bodies in `.dv-render-overlay`,
+  // not under `.dv-groupview`, so tab→groupview→.xterm never sees the surface.
   location.hash = `/machines/${machineId}/control`
   const deadline = Date.now() + 30_000
   function activeShellTab(): Element | null {
     return document.querySelector('.dv-active-tab [data-window-tab-id^="terminal:"]')
   }
-  function activeShellSurface(): { input: HTMLTextAreaElement | null; rows: Element | null; tabId: string | null } {
+  function activeShellSurface(): { input: HTMLTextAreaElement | null; rows: Element | null; tabId: string | null; overlays: number } {
     const tab = activeShellTab()
-    const group = tab?.closest(".dv-groupview")
-    const visible = [...(group?.querySelectorAll(".xterm") ?? [])].filter(node => (node as HTMLElement).offsetParent !== null)
-    const surface = visible.at(-1) ?? group?.querySelector(".xterm") ?? null
+    const overlays = [...document.querySelectorAll<HTMLElement>(".dv-render-overlay")]
+    const visible = overlays.filter(node => node.style.visibility !== "hidden")
+    const host = visible.find(node => node.querySelector(".xterm")) ?? overlays.find(node => node.querySelector(".xterm"))
+    const surface = host?.querySelector(".xterm") ?? null
     return {
       tabId: tab?.getAttribute("data-window-tab-id") ?? null,
+      overlays: overlays.length,
       input: surface?.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea") ?? null,
       rows: surface?.querySelector(".xterm-rows") ?? null,
     }
@@ -301,7 +305,7 @@ async function openTerminal(machineId: string, local: boolean): Promise<void> {
         const shell = activeShellSurface()
         const tabs = [...document.querySelectorAll("[data-window-tab-id]")].map(node => node.getAttribute("data-window-tab-id"))
         const loaded = document.querySelector("[data-machine-control-header]")?.getAttribute("data-terminals-loaded")
-        throw new Error(`Terminal UI timed out (${description}; hash=${location.hash}; loaded=${loaded ?? "none"}; active=${shell.tabId ?? "none"}; tabs=${tabs.join(",") || "none"}; readOnly=${shell.input?.readOnly}; rows=${JSON.stringify(shell.rows?.textContent?.slice(-200) ?? "")}): ${document.body.innerText}`)
+        throw new Error(`Terminal UI timed out (${description}; hash=${location.hash}; loaded=${loaded ?? "none"}; active=${shell.tabId ?? "none"}; overlays=${shell.overlays}; tabs=${tabs.join(",") || "none"}; readOnly=${shell.input?.readOnly}; rows=${JSON.stringify(shell.rows?.textContent?.slice(-200) ?? "")}): ${document.body.innerText}`)
       }
       await new Promise(resolve => setTimeout(resolve, 25))
     }
@@ -329,8 +333,7 @@ async function openTerminal(machineId: string, local: boolean): Promise<void> {
   await until(() => !!newTerminal() && newTerminal()!.getAttribute("data-disabled") !== "true" && newTerminal()!.getAttribute("aria-disabled") !== "true", "new terminal menu")
   newTerminal()!.click()
   await until(() => shellTabs().length === 1 && !!activeShellTab(), "new terminal window selected")
-  // Scope readiness to the active Dockview group so a still-mounted prior xterm
-  // cannot satisfy prompt/stdin checks for a shell that is not yet live.
+  // Prefer the visible always-renderer overlay that hosts the sole shell xterm.
   await until(() => !!activeShellSurface().rows?.textContent?.trim(), "shell prompt")
   await until(() => {
     const input = activeShellSurface().input
@@ -444,19 +447,24 @@ void app.whenReady().then(async () => {
   await window.webContents.executeJavaScript(`(async()=>{
     const title=${JSON.stringify(terminalTitle)};
     const keys=${JSON.stringify(command + "\r")};
-    const input=document.querySelector('.xterm-helper-textarea');
+    // Match openTerminal: always-renderer shells live in .dv-render-overlay, not under .dv-groupview.
+    const surface=()=>{
+      const overlays=[...document.querySelectorAll('.dv-render-overlay')];
+      const visible=overlays.filter(node=>node.style.visibility!=='hidden');
+      const host=visible.find(node=>node.querySelector('.xterm'))??overlays.find(node=>node.querySelector('.xterm'));
+      return host?.querySelector('.xterm')??null;
+    };
+    const input=surface()?.querySelector('.xterm-helper-textarea');
     if(!input||input.readOnly){
-      const connection=document.querySelector('[data-connection]')?.getAttribute('data-connection');
-      throw new Error('Terminal stdin not interactive before input (connection='+connection+'; readOnly='+!!input?.readOnly+'): '+document.body.innerText);
+      throw new Error('Terminal stdin not interactive before input (readOnly='+!!input?.readOnly+'; overlays='+document.querySelectorAll('.dv-render-overlay').length+'): '+document.body.innerText);
     }
     input.focus();
     for(const key of keys)input.dispatchEvent(new KeyboardEvent('keypress',{key,charCode:key.charCodeAt(0),bubbles:true}));
     const end=Date.now()+20000;
-    while(!document.querySelector('.xterm-rows')?.textContent.includes(title)){
+    while(!(surface()?.querySelector('.xterm-rows')?.textContent.includes(title))){
       if(Date.now()>end){
-        const connection=document.querySelector('[data-connection]')?.getAttribute('data-connection');
-        const rows=document.querySelector('.xterm-rows')?.textContent??'';
-        throw new Error('Terminal PTY output did not return (connection='+connection+'; readOnly='+input.readOnly+'; focused='+(document.activeElement===input)+'; rows='+JSON.stringify(rows.slice(-500))+'): '+document.body.innerText);
+        const rows=surface()?.querySelector('.xterm-rows')?.textContent??'';
+        throw new Error('Terminal PTY output did not return (readOnly='+input.readOnly+'; focused='+(document.activeElement===input)+'; rows='+JSON.stringify(rows.slice(-500))+'): '+document.body.innerText);
       }
       await new Promise(r=>setTimeout(r,25));
     }
