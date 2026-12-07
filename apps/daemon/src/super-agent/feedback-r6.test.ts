@@ -207,8 +207,7 @@ test("P2-32: activity emitted after the host accepted an appended steer but befo
   const sessionId = (await eventually(snap, s => !!s.tickets[0]?.sessionId, "ticket bound to Worker")).tickets[0]!.sessionId!
   const running = await eventually(() => host.workers.journal.read(sessionId), s => s.turns[0]?.state === "running", "stock turn running")
   const turnId = running.turns[0]!.id
-  const firstTool = await committedTool(sessionId, "最先的库存盘点")
-  await replayedThrough(firstTool.seq)
+  await eventually(() => processOf("req-stock-32"), result => texts(result).includes("最先的库存盘点"), "stock tool visible on the original request")
 
   // 2. SA main chat appends 「核查账单」 into the running turn; the host records it, delivery to the Worker is held.
   steerGate = gate()

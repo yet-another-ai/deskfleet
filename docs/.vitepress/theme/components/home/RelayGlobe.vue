@@ -50,20 +50,11 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="root" class="relay-globe" role="img" :aria-label="t.globeLabel" :aria-busy="status === 'loading'">
-    <div ref="canvas" class="relay-globe__canvas" aria-hidden="true" />
-    <div v-if="status !== 'ready'" class="relay-globe__placeholder">
-      <div class="relay-globe__sphere" aria-hidden="true" />
-      <p role="status">{{ status === 'loading' ? t.loading : t.unavailable }}</p>
+  <div ref="root" class="relative h-full w-full overflow-hidden" role="img" :aria-label="t.globeLabel" :aria-busy="status === 'loading'">
+    <div ref="canvas" class="h-full w-full cursor-grab active:cursor-grabbing" aria-hidden="true" />
+    <div v-if="status !== 'ready'" class="absolute inset-0 grid content-center justify-items-center gap-5 p-8">
+      <div class="aspect-square w-[min(68%,340px)] rounded-full border border-home-edge bg-[radial-gradient(circle_at_35%_30%,var(--home-panel),var(--home-window))]" aria-hidden="true" />
+      <p role="status" class="m-0 max-w-[300px] text-center text-[12px] text-home-ink-2">{{ status === 'loading' ? t.loading : t.unavailable }}</p>
     </div>
   </div>
 </template>
-
-<style scoped>
-.relay-globe { position: relative; width: 100%; height: 100%; overflow: hidden; }
-.relay-globe__canvas { width: 100%; height: 100%; cursor: grab; }
-.relay-globe__canvas:active { cursor: grabbing; }
-.relay-globe__placeholder { position: absolute; inset: 0; display: grid; align-content: center; justify-items: center; gap: 20px; padding: 32px; }
-.relay-globe__sphere { width: min(68%, 340px); aspect-ratio: 1; border: 1px solid var(--home-edge); border-radius: 50%; background: radial-gradient(circle at 35% 30%, var(--home-panel), var(--home-window)); }
-.relay-globe__placeholder p { max-width: 300px; margin: 0; color: var(--home-ink-2); font-size: 12px; text-align: center; }
-</style>

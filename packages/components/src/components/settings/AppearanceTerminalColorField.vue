@@ -27,7 +27,7 @@ function commit(): void {
     <div class="flex items-center gap-2">
       <input
         :id="id" type="color" :value="swatch" :disabled="disabled" :aria-labelledby="`${id}-label`"
-        class="color-swatch h-8 w-9 shrink-0 cursor-pointer rounded-md border border-ui-border bg-ui-surface p-1 disabled:cursor-default disabled:op-50"
+        class="h-8 w-9 shrink-0 cursor-pointer rounded-md border border-ui-border bg-ui-surface p-1 disabled:cursor-default disabled:op-50 [&::-moz-color-swatch]:rounded-[3px] [&::-moz-color-swatch]:border-0 [&::-webkit-color-swatch]:rounded-[3px] [&::-webkit-color-swatch]:border-0 [&::-webkit-color-swatch-wrapper]:p-0"
         @input="draft = ($event.target as HTMLInputElement).value" @change="commit"
       >
       <input
@@ -39,9 +39,3 @@ function commit(): void {
     <p v-if="invalid" :id="`${id}-error`" role="alert" class="mb-0 mt-1 text-xs text-ui-danger">{{ t("appearance.invalidTerminalColor") }}</p>
   </div>
 </template>
-
-<style scoped>
-.color-swatch::-webkit-color-swatch-wrapper { padding: 0; }
-.color-swatch::-webkit-color-swatch { border: 0; border-radius: 3px; }
-.color-swatch::-moz-color-swatch { border: 0; border-radius: 3px; }
-</style>

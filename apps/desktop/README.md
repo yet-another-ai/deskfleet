@@ -588,16 +588,22 @@ navigation entrances, and dialogs use the shared spring controller. Under
 `prefers-reduced-motion`, CSS durations collapse to 1ms, decorative loops stop,
 and active springs settle immediately.
 
-UnoCSS uses `presetWind4` from `packages/components/uno.config.ts`. It exposes colors
-as `*-ui-<name>` utilities and owns the component shortcuts (`ui-button`, `ui-card`,
-and so on). Shortcuts cover status dots (`ui-status-dot`, colored with `text-*`),
-radios (`ui-radio`, `ui-radio-dot`), meters (`ui-meter`, `ui-meter-fill`), underlined
-tabs (`ui-tab`, `ui-tab-active`), and segmented controls (`ui-segmented`,
-`ui-segment`, `ui-segment-active`). Use them instead of restyling these controls
-inline. The `ui-motion` rule applies the shared transition to interactive
-controls. Use it rather than `transition-*` utilities with fixed durations. A
-`duration-*` or `ease-*` utility on the same element still adjusts it. The renderer imports the generated utilities through `virtual:uno.css`,
-and production builds emit them as a static stylesheet.
+UnoCSS uses `presetWind4` from `packages/components/uno.config.ts` (extended by
+`docs/.vitepress/uno.config.ts` for the documentation site and landing page). It
+exposes colors as `*-ui-<name>` utilities, binds `dark:` and `light:` to the
+`:root` / `[data-theme]` contract, adds `can-hover:`, `pointer-coarse:`,
+hyphenated `@container/<name>`, and `@max-[<size>](/<name>)?:` container-query
+variants, and owns the component shortcuts (`ui-button`, `ui-card`,
+`ui-dialog-overlay`, `ui-dialog-content`, `scrollbar-none`, and so on). Shortcuts
+cover status dots (`ui-status-dot`, colored with `text-*`), radios (`ui-radio`,
+`ui-radio-dot`), meters (`ui-meter`, `ui-meter-fill`), underlined tabs (`ui-tab`,
+`ui-tab-active`), and segmented controls (`ui-segmented`, `ui-segment`,
+`ui-segment-active`). Use them instead of restyling these controls inline. The
+`ui-motion` rule applies the shared transition to interactive controls. Use it
+rather than `transition-*` utilities with fixed durations. A `duration-*` or
+`ease-*` utility on the same element still adjusts it. The renderer imports the
+generated utilities through `virtual:uno.css`, and production builds emit them as
+a static stylesheet.
 
 `packages/components/src/styles.css` holds the base reset and the effects that
 utilities can't express:

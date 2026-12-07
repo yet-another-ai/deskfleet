@@ -17,82 +17,80 @@ const options = [
   { value: "dark", label: "appearance.dark", icon: Moon },
   { value: "system", label: "appearance.followSystem", icon: SunMoon },
 ] as const
+const miniPalettes = {
+  light: {
+    "--mini-canvas": "#fbfbfd",
+    "--mini-sidebar": "#f0f1f6",
+    "--mini-surface": "#ffffff",
+    "--mini-line": "#c3c8d7",
+    "--mini-border": "#e3e6ed",
+    "--mini-accent": "var(--ui-color-mini-accent-light, #6674df)",
+    "--mini-bubble": "var(--ui-color-mini-bubble-light, #e8ebfc)",
+  },
+  dark: {
+    "--mini-canvas": "#191b23",
+    "--mini-sidebar": "#13151c",
+    "--mini-surface": "#262a35",
+    "--mini-line": "#50576c",
+    "--mini-border": "#303443",
+    "--mini-accent": "var(--ui-color-mini-accent-dark, #97a3ff)",
+    "--mini-bubble": "var(--ui-color-mini-bubble-dark, #313753)",
+  },
+} as const
 </script>
 
 <template>
   <RadioGroupRoot :model-value="modelValue" :disabled="disabled" :aria-label="t('appearance.theme')" :style="previewVars" class="grid grid-cols-3 gap-3" @update:model-value="emit('update:modelValue', $event as AppearanceSettings['theme'])">
-    <RadioGroupItem v-for="option in options" :key="option.value" :value="option.value" :data-appearance-theme="option.value" :aria-label="t(option.label)" class="theme-option group min-w-0 cursor-pointer rounded-xl border-2 border-transparent p-1 text-left ui-motion duration-[var(--ui-duration-base)] hover:bg-ui-hover data-[state=checked]:border-ui-accent data-[state=checked]:bg-ui-accent/6 data-[state=checked]:hover:bg-ui-accent/12 disabled:cursor-default disabled:op-50">
-      <div v-spring-hover="-2" class="theme-picture" :data-mode="option.value" aria-hidden="true">
-        <div v-for="palette in option.value === 'system' ? ['light', 'dark'] : [option.value]" :key="palette" class="mini-app" :data-palette="palette">
-          <div class="mini-titlebar"><i /><i /><i /><span /></div>
-          <div class="mini-sidebar">
-            <span class="mini-brand"><i /><b /></span>
-            <span class="mini-nav active"><i /><b /></span>
-            <span class="mini-nav"><i /><b /></span>
-            <span class="mini-nav"><i /><b /></span>
-            <span class="mini-avatar" />
+    <RadioGroupItem v-for="option in options" :key="option.value" :value="option.value" :data-appearance-theme="option.value" :aria-label="t(option.label)" class="group min-w-0 cursor-pointer rounded-xl border-2 border-transparent p-1 text-left ui-motion duration-[var(--ui-duration-base)] hover:bg-ui-hover data-[state=checked]:border-ui-accent data-[state=checked]:bg-ui-accent/6 data-[state=checked]:hover:bg-ui-accent/12 disabled:cursor-default disabled:op-50">
+      <div v-spring-hover="-2" class="relative h-28 overflow-hidden rounded-lg border border-ui-border transition-shadow duration-[var(--ui-duration-base)] ease-[var(--ui-ease-out)] group-data-[state=checked]:shadow-ui-raised group-[:not([data-disabled]):hover]:shadow-ui-raised max-[1050px]:h-[94px]" :data-mode="option.value" aria-hidden="true">
+        <div
+          v-for="palette in option.value === 'system' ? (['light', 'dark'] as const) : ([option.value] as const)"
+          :key="palette"
+          :data-palette="palette"
+          :style="miniPalettes[palette]"
+          class="absolute inset-0 grid grid-cols-[28%_1fr] grid-rows-[19px_1fr] bg-[var(--mini-canvas)]"
+          :class="option.value === 'system' && palette === 'dark' && '[clip-path:polygon(50%_0,100%_0,100%_100%,50%_100%)]'"
+        >
+          <div class="col-span-full flex items-center gap-[3px] border-b border-[var(--mini-border)] px-[7px]">
+            <i v-for="dot in 3" :key="dot" class="size-1 rounded-full bg-[var(--mini-line)]" />
+            <span class="ml-auto h-[3px] w-7 rounded-[2px] bg-[var(--mini-border)]" />
           </div>
-          <div class="mini-content">
-            <div class="mini-message"><span /><span /></div>
-            <div class="mini-response"><i /><span /><span /><span /></div>
-            <div class="mini-composer"><span /><i /></div>
+          <div class="relative flex flex-col gap-[5px] border-r border-[var(--mini-border)] bg-[var(--mini-sidebar)] px-[5px] py-2">
+            <span class="mb-[3px] flex h-[9px] items-center gap-1 rounded-[3px] px-[3px] py-0.5">
+              <i class="size-1.5 rounded-[2px] bg-[var(--mini-accent)]" />
+              <b class="h-[3px] w-[70%] rounded-[2px] bg-[var(--mini-line)]" />
+            </span>
+            <span v-for="(isNavActive, navIdx) in [true, false, false]" :key="navIdx" class="flex h-[9px] items-center gap-1 rounded-[3px] px-[3px] py-0.5" :class="isNavActive && 'bg-[var(--mini-bubble)]'">
+              <i class="size-1 rounded-[1px]" :class="isNavActive ? 'bg-[var(--mini-accent)]' : 'bg-[var(--mini-line)]'" />
+              <b class="h-0.5 w-[60%] rounded-[2px]" :class="isNavActive ? 'bg-[var(--mini-accent)]' : 'bg-[var(--mini-line)]'" />
+            </span>
+            <span class="absolute bottom-[7px] left-2 size-[7px] rounded-full bg-[var(--mini-line)]" />
+          </div>
+          <div class="relative px-[9px] pt-[9px] pb-[26px]">
+            <div class="ml-auto w-[70%] rounded-[5px_5px_1px_5px] bg-[var(--mini-bubble)] p-1.5">
+              <span class="block h-[3px] rounded-[2px] bg-[var(--mini-line)]" />
+              <span class="mt-1 block h-[3px] w-[65%] rounded-[2px] bg-[var(--mini-line)]" />
+            </div>
+            <div class="relative mt-[9px] pl-[11px]">
+              <i class="absolute top-0 left-0 size-1.5 rounded-[2px] bg-[var(--mini-accent)]" />
+              <span class="mb-1 block h-[3px] rounded-[2px] bg-[var(--mini-line)]" />
+              <span class="mb-1 block h-[3px] rounded-[2px] bg-[var(--mini-line)]" />
+              <span class="mb-1 block h-[3px] w-[55%] rounded-[2px] bg-[var(--mini-line)]" />
+            </div>
+            <div class="absolute inset-x-2 bottom-[7px] flex h-4 items-center justify-between rounded-[4px] border border-[var(--mini-border)] bg-[var(--mini-surface)] px-[5px] py-1">
+              <span class="h-0.5 w-[40%] bg-[var(--mini-line)]" />
+              <i class="size-[7px] rounded-[2px] bg-[var(--mini-accent)]" />
+            </div>
           </div>
         </div>
       </div>
       <div class="flex items-center gap-2 px-1.5 pb-1 pt-2.5 text-[13px] font-medium">
         <component :is="option.icon" :size="14" :stroke-width="1.75" class="shrink-0 text-ui-text-muted" aria-hidden="true" />
         <span class="truncate">{{ t(option.label) }}</span>
-        <span class="theme-check ml-auto flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-ui-border-strong ui-motion">
+        <span class="ml-auto flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-ui-border-strong ui-motion group-data-[state=checked]:border-ui-accent group-data-[state=checked]:bg-ui-accent group-data-[state=checked]:text-ui-canvas">
           <Check v-if="modelValue === option.value" :size="11" :stroke-width="2.5" class="ui-pop-in" aria-hidden="true" />
         </span>
       </div>
     </RadioGroupItem>
   </RadioGroupRoot>
 </template>
-
-<style scoped>
-.theme-option[data-state="checked"] .theme-check { border-color: var(--ui-color-accent); background: var(--ui-color-accent); color: var(--ui-color-canvas); }
-.theme-picture {
-  position: relative; height: 112px; overflow: hidden; border: 1px solid var(--ui-color-border); border-radius: 8px;
-  transition: box-shadow var(--ui-duration-base) var(--ui-ease-out);
-}
-/* The preview lifts toward the pointer, and the chosen theme stays raised. */
-.theme-option:not([data-disabled]):hover .theme-picture { box-shadow: var(--ui-shadow-raised); }
-.theme-option[data-state="checked"] .theme-picture { box-shadow: var(--ui-shadow-raised); }
-.mini-app {
-  --mini-canvas: #fbfbfd; --mini-sidebar: #f0f1f6; --mini-surface: #ffffff;
-  --mini-line: #c3c8d7; --mini-border: #e3e6ed; --mini-accent: var(--ui-color-mini-accent-light, #6674df); --mini-bubble: var(--ui-color-mini-bubble-light, #e8ebfc);
-  position: absolute; inset: 0; display: grid; grid-template: 19px 1fr / 28% 1fr;
-  background: var(--mini-canvas);
-}
-.mini-app[data-palette="dark"] {
-  --mini-canvas: #191b23; --mini-sidebar: #13151c; --mini-surface: #262a35;
-  --mini-line: #50576c; --mini-border: #303443; --mini-accent: var(--ui-color-mini-accent-dark, #97a3ff); --mini-bubble: var(--ui-color-mini-bubble-dark, #313753);
-}
-[data-mode="system"] .mini-app[data-palette="dark"] { clip-path: polygon(50% 0, 100% 0, 100% 100%, 50% 100%); }
-.mini-titlebar { grid-column: 1 / -1; display: flex; align-items: center; gap: 3px; padding: 0 7px; border-bottom: 1px solid var(--mini-border); }
-.mini-titlebar i { width: 4px; height: 4px; border-radius: 50%; background: var(--mini-line); }
-.mini-titlebar span { width: 28px; height: 3px; margin-left: auto; border-radius: 2px; background: var(--mini-border); }
-.mini-sidebar { position: relative; display: flex; flex-direction: column; gap: 5px; padding: 8px 5px; background: var(--mini-sidebar); border-right: 1px solid var(--mini-border); }
-.mini-brand, .mini-nav { display: flex; align-items: center; gap: 4px; height: 9px; padding: 2px 3px; border-radius: 3px; }
-.mini-brand { margin-bottom: 3px; }
-.mini-brand i { width: 6px; height: 6px; border-radius: 2px; background: var(--mini-accent); }
-.mini-brand b { width: 70%; height: 3px; border-radius: 2px; background: var(--mini-line); }
-.mini-nav.active { background: var(--mini-bubble); }
-.mini-nav i { width: 4px; height: 4px; border-radius: 1px; background: var(--mini-line); }
-.mini-nav b { width: 60%; height: 2px; border-radius: 2px; background: var(--mini-line); }
-.mini-nav.active :is(i, b) { background: var(--mini-accent); }
-.mini-avatar { position: absolute; bottom: 7px; left: 8px; width: 7px; height: 7px; border-radius: 50%; background: var(--mini-line); }
-.mini-content { position: relative; padding: 9px 9px 26px; }
-.mini-message { width: 70%; margin-left: auto; padding: 6px; border-radius: 5px 5px 1px 5px; background: var(--mini-bubble); }
-.mini-message span, .mini-response span { display: block; height: 3px; border-radius: 2px; background: var(--mini-line); }
-.mini-message span + span { width: 65%; margin-top: 4px; }
-.mini-response { position: relative; margin-top: 9px; padding-left: 11px; }
-.mini-response i { position: absolute; top: 0; left: 0; width: 6px; height: 6px; border-radius: 2px; background: var(--mini-accent); }
-.mini-response span { margin-bottom: 4px; }
-.mini-response span:last-child { width: 55%; }
-.mini-composer { position: absolute; right: 8px; bottom: 7px; left: 8px; display: flex; align-items: center; justify-content: space-between; height: 16px; padding: 4px 5px; border: 1px solid var(--mini-border); border-radius: 4px; background: var(--mini-surface); }
-.mini-composer span { width: 40%; height: 2px; background: var(--mini-line); }
-.mini-composer i { width: 7px; height: 7px; border-radius: 2px; background: var(--mini-accent); }
-@media (max-width: 1050px) { .theme-picture { height: 94px; } }
-</style>

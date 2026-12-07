@@ -50,7 +50,14 @@ const button =
   `app-no-drag inline-flex items-center justify-center gap-1.5 whitespace-nowrap squircle-lg border px-3 py-1.5 text-[13px] font-medium leading-5 cursor-pointer ui-motion ${interactive}:active:scale-[0.97] disabled:cursor-default [&[aria-disabled=true]]:cursor-default`
 
 export default defineConfig({
-  presets: [presetWind4()],
+  presets: [
+    presetWind4({
+      dark: {
+        dark: ':is(:root.dark:not([data-theme="light"]), [data-theme="dark"])',
+        light: ':is(:root:not(.dark):not([data-theme="dark"]), [data-theme="light"])',
+      },
+    }),
+  ],
   transformers: [transformerDirectives()],
   variants: [
     {
@@ -61,8 +68,62 @@ export default defineConfig({
         return { matcher: matcher.slice("can-hover:".length), parent: "@media (hover: hover)" }
       },
     },
+    {
+      // Max-width container query counterpart to presetWind4's `@[<min>]/<name>:` variant.
+      // Must run before `breakpoints` (`order: -1`) so `@max-[...]:` is not split at `max-[...]:`.
+      name: "container-max",
+      order: -1,
+      match(matcher) {
+        const match = /^@max-\[([^\]]+)\](?:\/([\w-]+))?:(.*)$/.exec(matcher)
+        if (!match) return
+        const [, size, name, rest] = match
+        return {
+          matcher: rest,
+          parent: `@container ${name ? `${name} ` : ""}(max-width: ${size})`,
+        }
+      },
+    },
+    {
+      // Order arbitrary `min-[...]:` ascending and `max-[...]:` descending by pixel width
+      // so narrower `max-[...]:` breakpoints override wider ones instead of sorting lexicographically.
+      name: "arbitrary-media-width-order",
+      order: -1,
+      match(matcher) {
+        const match = /^(min|max)-\[([^\]]+)\]:(.*)$/.exec(matcher)
+        if (!match) return
+        const [, dir, rawSize = "", rest = ""] = match
+        const num = Number.parseFloat(rawSize)
+        if (!Number.isFinite(num)) return
+        const px = rawSize.endsWith("rem") ? num * 16 : rawSize.endsWith("px") ? num : Number.NaN
+        if (!Number.isFinite(px)) return
+        const order = dir === "min" ? Math.round(px) : 100_000 - Math.round(px)
+        return {
+          matcher: rest,
+          handle: (input, next) => next({
+            ...input,
+            parent: `${input.parent ? `${input.parent} $$ ` : ""}@media (${dir}-width: ${rawSize})`,
+            parentOrder: order,
+          }),
+        }
+      },
+    },
+    {
+      name: "pointer-coarse",
+      match(matcher) {
+        if (!matcher.startsWith("pointer-coarse:")) return
+        return { matcher: matcher.slice("pointer-coarse:".length), parent: "@media (pointer: coarse)" }
+      },
+    },
   ],
   postprocess: [
+    // Never merge vendor pseudo-element selectors (`::-webkit-*`, `::-moz-*`, etc.) into
+    // comma-separated selector lists: an unrecognized vendor pseudo-element invalidates the
+    // entire rule in other engines, breaking shared utilities like `.hidden` or `.border-0`.
+    util => {
+      if (util.selector && /::-[a-z]+-/.test(util.selector)) {
+        util.noMerge = true
+      }
+    },
     // Keep `:hover` utilities behind `@media (hover: hover)` so touch taps never stick in hover
     // or get swallowed by WebKit when a hover rule reveals hidden controls.
     util => {
@@ -123,7 +184,7 @@ export default defineConfig({
     "ui-text-button":
       `${button} min-h-7 py-0.5 border-transparent bg-transparent px-2 text-ui-text-muted ${interactive}:hover:bg-ui-hover ${interactive}:hover:text-ui-text ${interactive}:active:bg-ui-active disabled:op-40`,
     "ui-input":
-      "w-full min-w-0 rounded-lg border border-ui-border-strong bg-ui-control px-2.5 py-1.5 leading-5 text-ui-text select-text ui-motion duration-[var(--ui-duration-base)] focus-visible:border-ui-accent focus-visible:outline-none disabled:cursor-default disabled:op-50",
+      "w-full min-w-0 rounded-lg border border-ui-border-strong bg-ui-control px-2.5 py-1.5 leading-5 text-ui-text select-text ui-motion duration-[var(--ui-duration-base)] [&:not(:disabled,[data-disabled],:focus-visible,:focus-within)]:hover:border-ui-text-faint focus-visible:border-ui-accent focus-visible:outline-none disabled:cursor-default disabled:op-50",
     "ui-switch":
       "relative h-5 w-9 shrink-0 cursor-pointer rounded-full bg-ui-border-strong ui-motion [&[aria-checked=true]]:bg-ui-accent disabled:op-50",
     "ui-switch-thumb":
@@ -134,7 +195,8 @@ export default defineConfig({
     "ui-radio-dot": "h-2 w-2 rounded-full bg-ui-accent",
 
     // Surfaces
-    "ui-card": "overflow-hidden squircle-xl border border-ui-border-strong bg-ui-surface",
+    "ui-card":
+      "overflow-hidden squircle-xl border border-ui-border-strong bg-ui-surface [&>:where(li+li)]:border-t [&>:where(li+li)]:border-ui-border-strong [&>:where(.ui-setting~.ui-setting)]:border-t [&>:where(.ui-setting~.ui-setting)]:border-ui-border-strong",
     "ui-card-row": "flex min-h-11 items-center gap-3 px-4 py-2",
     "ui-option-card":
       "flex w-full cursor-pointer items-center gap-3 squircle-xl border border-ui-border-strong bg-ui-surface px-4 py-3.5 text-left ui-motion duration-[var(--ui-duration-base)] enabled:hover:border-ui-border-strong enabled:hover:bg-ui-control-hover enabled:hover:shadow-ui-raised enabled:active:scale-[0.99] disabled:cursor-default",
@@ -142,6 +204,9 @@ export default defineConfig({
       "flex flex-col items-center gap-1 rounded-xl border border-dashed border-ui-border-strong bg-ui-surface/40 px-6 py-10 text-center",
     "ui-dialog":
       "max-w-[calc(100vw-2rem)] rounded-2xl border border-ui-border bg-ui-surface p-6 text-ui-text shadow-ui-dialog",
+    "ui-dialog-overlay": "fixed inset-0 z-50 bg-ui-scrim backdrop-blur-[3px] backdrop-saturate-120",
+    "ui-dialog-content":
+      "fixed top-1/2 left-1/2 z-50 max-h-[calc(100dvh-2rem)] overflow-y-auto [transform:translate(-50%,-50%)]",
     "ui-dialog-title": "m-0 text-base font-semibold",
     "ui-dialog-description": "m-0 mt-1.5 text-[13px] leading-relaxed text-ui-text-muted",
     "ui-dialog-actions": "mt-6 flex justify-end gap-2",
@@ -164,11 +229,25 @@ export default defineConfig({
     "ui-nav-item": "flex min-h-8 items-center gap-2.5 rounded-lg py-1 [&:not(.ui-nav-active)]:text-ui-text ui-motion active:scale-[0.985] [&:not(.ui-nav-active):hover]:bg-ui-hover",
     "ui-nav-active": "bg-ui-accent/12 text-ui-accent hover:bg-ui-accent/20",
     // Underlined tabs; styles.css draws the underline, which grows in under `ui-tab-active`.
-    "ui-tab": "relative flex shrink-0 cursor-pointer items-center whitespace-nowrap text-ui-text-muted ui-motion hover:text-ui-text",
+    "ui-tab-size": "min-w-0 max-w-60",
+    "ui-tab": "ui-tab-size relative flex shrink-0 cursor-pointer items-center whitespace-nowrap text-ui-text-muted ui-motion hover:text-ui-text",
     "ui-tab-active": "text-ui-accent hover:text-ui-accent",
     "ui-avatar": "inline-flex shrink-0 items-center justify-center bg-ui-avatar text-xs font-semibold text-ui-avatar-text",
+    "ui-context-trigger": "[-webkit-touch-callout:none] [&_a]:[-webkit-touch-callout:none] [&_button]:[-webkit-touch-callout:none]",
+
+    // Reading spotlight — fixed padded highlight without dimming page brightness.
+    "ui-reading-spotlight": "pointer-events-none fixed z-50 rounded-lg motion-reduce:transition-none!",
+    "ui-reading-spotlight-under": "bg-[var(--ui-reading-spotlight-under-bg,rgb(240_197_52/10%))]",
+    "ui-reading-spotlight-aside":
+      "before:content-[''] before:absolute before:-left-6 before:block before:h-full before:w-1 before:rounded-[4px] before:bg-[var(--ui-reading-spotlight-aside-bg,var(--ui-color-accent))]",
+
+    // Conversation virtualization and coarse-pointer action targets.
+    "ui-conversation-history":
+      "[content-visibility:auto] [contain-intrinsic-block-size:auto_24rem] [&.ui-conversation-input]:[contain-intrinsic-block-size:auto_5rem] print:[content-visibility:visible]",
+    "workspace-touch-actions": "[&_a]:min-h-11 [&_a]:min-w-11 [&_button]:min-h-11 [&_button]:min-w-11",
 
     // Scrollbars: floating pill tracks shared by `UiScrollArea`.
+    "scrollbar-none": "[scrollbar-width:none] [&::-webkit-scrollbar]:hidden",
     "ui-scrollbar":
       "z-20 flex touch-none select-none p-0.5 data-[orientation=vertical]:w-2.5 data-[orientation=horizontal]:h-2.5 data-[orientation=horizontal]:flex-col",
     "ui-scrollbar-thumb":
@@ -197,5 +276,20 @@ export default defineConfig({
     // Frameless windows move by dragging these regions; controls inside opt out.
     ["app-drag", { "app-region": "drag", "-webkit-app-region": "drag" }],
     ["app-no-drag", { "app-region": "no-drag", "-webkit-app-region": "no-drag" }],
+    // Reserve Windows/Linux native window-control overlay space in the rightmost title bar region.
+    ["titlebar-overlay-inset", {
+      "padding-right": "calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 8px)",
+    }],
+    // Extend presetWind4 `@container/<name>` to accept hyphenated container names.
+    [/^@container\/([\w-]+)(?:-(normal))?$/, ([, name = "", mode]) => ({
+      "container-type": mode ?? "inline-size",
+      "container-name": name,
+    })],
+    // Support arbitrary `transition-[...]` property lists (including `translate`, `scale`, and comma lists).
+    [/^transition-\[([^\]]+)\]$/, ([, props = ""]) => ({
+      "transition-property": props.replaceAll("_", " "),
+      "transition-timing-function": "var(--un-ease, var(--default-transition-timingFunction, cubic-bezier(0.4, 0, 0.2, 1)))",
+      "transition-duration": "var(--un-duration, var(--default-transition-duration, 150ms))",
+    })],
   ],
 })

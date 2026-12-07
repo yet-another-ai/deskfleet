@@ -8,11 +8,12 @@ license.workspace = true
 publish.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+memmap2 = "0.9"
 parking_lot.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 socket2.workspace = true
-x11rb.workspace = true
+x11rb = { workspace = true, features = ["shm"] }
 
 [lints]
 workspace = true

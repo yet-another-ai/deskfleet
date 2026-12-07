@@ -4083,6 +4083,16 @@ bool Device::allocate_image_memory(DeviceAllocation *allocation, const ImageCrea
 			if (reqs.alignment < 64 * 1024)
 				reqs.alignment = 64 * 1024;
 
+#ifdef _WIN32
+		// D3D12 resource handles restrict which memory types may be used.
+		if (use_external && info.external && info.external.memory_handle_type == VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D12_RESOURCE_BIT)
+		{
+			VkMemoryWin32HandlePropertiesKHR props = { VK_STRUCTURE_TYPE_MEMORY_WIN32_HANDLE_PROPERTIES_KHR };
+			if (table->vkGetMemoryWin32HandlePropertiesKHR(device, info.external.memory_handle_type, info.external.handle, &props) != VK_SUCCESS)
+				return false;
+			reqs.memoryTypeBits &= props.memoryTypeBits;
+		}
+#endif
 		auto domain = (usage & VK_IMAGE_USAGE_HOST_TRANSFER_BIT) != 0 ? ImageDomain::HostCopy : info.domain;
 		uint32_t memory_type = find_memory_type(domain, reqs.memoryTypeBits);
 		if (memory_type == UINT32_MAX)
@@ -4136,6 +4146,8 @@ bool Device::allocate_image_memory(DeviceAllocation *allocation, const ImageCrea
 		                             allocation->get_offset()) != VK_SUCCESS)
 		{
 			LOGE("Failed to bind image memory.\n");
+			LOCK_MEMORY();
+			allocation->free_immediate(managers.memory);
 			return false;
 		}
 	}
@@ -4513,6 +4525,13 @@ ImageHandle Device::create_image_from_staging_buffer(const ImageCreateInfo &crea
 			handle->get_view().set_unorm_view(holder.unorm_view);
 			handle->get_view().set_srgb_view(holder.srgb_view);
 		}
+	}
+	else
+	{
+		// Leave NT handle ownership with the importer on failure.
+		LOCK_MEMORY();
+		holder.allocation.free_immediate(managers.memory);
+		return ImageHandle(nullptr);
 	}
 
 	CommandBufferHandle transition_cmd;

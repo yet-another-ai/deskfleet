@@ -1,6 +1,6 @@
 //! Cross-platform PyroWave GPU encoder adapter for `deskfleet-encoder`.
 
-use deskfleet_capture::Frame;
+use deskfleet_capture::{Frame, PixelFormat};
 use pyrowave::{ChromaSubsampling, Device, EncoderConfig as PwConfig, PyroWaveEncoder};
 
 use crate::{EncodedPacket, EncoderConfig, EncoderError};
@@ -14,66 +14,97 @@ const MIN_FRAME_BYTES: usize = 16 * 1024;
 const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 
 pub(crate) struct PyroWaveVideoEncoder {
-    encoder: PyroWaveEncoder,
+    device: Device,
+    encoder: Option<PyroWaveEncoder>,
     fps: f64,
     bitrate_bps: u32,
 }
 
 impl PyroWaveVideoEncoder {
     pub(crate) fn new(config: &EncoderConfig) -> Result<Self, EncoderError> {
+        // Validate the full capture dimensions before allocating a device. The
+        // first actual surface determines the chroma and GPU buffer sizes.
+        PwConfig {
+            width: config.width,
+            height: config.height,
+            chroma: ChromaSubsampling::Yuv444,
+        }
+        .validate()
+        .map_err(|error| EncoderError::InvalidConfig(error.to_string()))?;
         let device = Device::default_device()
             .map_err(|error| EncoderError::Platform(format!("PyroWave device init: {error}")))?;
-        let width = (config.width & !1).max(2);
-        let height = (config.height & !1).max(2);
-        let encoder = PyroWaveEncoder::new(
-            &device,
-            PwConfig {
-                width,
-                height,
-                chroma: ChromaSubsampling::Yuv420,
-            },
-        )
-        .map_err(|error| EncoderError::Platform(format!("PyroWave encoder init: {error}")))?;
         Ok(Self {
-            encoder,
+            device,
+            encoder: None,
             fps: config.fps,
             bitrate_bps: config.bitrate_bps,
         })
     }
 
+    fn encoder_for(&mut self, config: PwConfig) -> Result<&mut PyroWaveEncoder, EncoderError> {
+        if self
+            .encoder
+            .as_ref()
+            .is_none_or(|encoder| encoder.config() != config)
+        {
+            self.encoder = Some(PyroWaveEncoder::new(&self.device, config).map_err(|error| {
+                EncoderError::Platform(format!("PyroWave encoder init: {error}"))
+            })?);
+        }
+        Ok(self
+            .encoder
+            .as_mut()
+            .expect("encoder initialized for this surface"))
+    }
+
     pub(crate) fn encode(&mut self, frame: &Frame) -> Result<Vec<EncodedPacket>, EncoderError> {
         let frame_budget = frame_byte_budget(self.bitrate_bps, self.fps);
-        // Capture hardware already produced YUV, so hand the surface straight to
-        // the GPU encoder: no readback and no software color conversion.
-        #[cfg(target_os = "macos")]
-        if frame.pixel_format == deskfleet_capture::PixelFormat::Nv12 {
-            // SAFETY: the frame owns this IOSurface and its backing pixel buffer
-            // for the duration of this call.
-            #[allow(unsafe_code)]
-            let encoded = unsafe {
-                self.encoder.encode_nv12_io_surface(
-                    frame.surface().as_raw_ptr(),
-                    frame_budget,
-                    PACKET_BOUNDARY,
-                )
+        let encoded = match frame.pixel_format {
+            PixelFormat::Bgra8 => {
+                let encoder = self.encoder_for(PwConfig {
+                    width: frame.width,
+                    height: frame.height,
+                    chroma: ChromaSubsampling::Yuv444,
+                })?;
+                #[cfg(target_os = "linux")]
+                let pixels = frame.surface().bgra_pixels();
+                #[cfg(not(target_os = "linux"))]
+                let readback = frame.copy_pixels().map_err(|error| {
+                    EncoderError::Platform(format!("PyroWave surface readback: {error}"))
+                })?;
+                #[cfg(not(target_os = "linux"))]
+                let pixels = readback.as_slice();
+                let stride = if frame.stride as usize >= frame.width as usize * 4
+                    && pixels.len() >= frame.stride as usize * frame.height as usize
+                {
+                    frame.stride as usize
+                } else {
+                    frame.width as usize * 4
+                };
+                encoder.encode_bgra(pixels, stride, frame_budget, PACKET_BOUNDARY)
             }
-            .map_err(|error| EncoderError::Platform(format!("PyroWave encode: {error}")))?;
-            return Ok(self.finish(encoded, frame.timestamp_ns));
+            #[cfg(target_os = "macos")]
+            PixelFormat::Nv12 => {
+                let encoder = self.encoder_for(PwConfig {
+                    width: (frame.width & !1).max(2),
+                    height: (frame.height & !1).max(2),
+                    chroma: ChromaSubsampling::Yuv420,
+                })?;
+                // SAFETY: the frame owns this IOSurface and its backing pixel
+                // buffer for the duration of this call.
+                #[allow(unsafe_code)]
+                unsafe {
+                    encoder.encode_nv12_io_surface(
+                        frame.surface().as_raw_ptr(),
+                        frame_budget,
+                        PACKET_BOUNDARY,
+                    )
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            PixelFormat::Nv12 => return Err(EncoderError::Unsupported("NV12 capture surface")),
         }
-        let pixels = frame.copy_pixels().map_err(|error| {
-            EncoderError::Platform(format!("PyroWave surface readback: {error}"))
-        })?;
-        let stride = if frame.stride as usize >= frame.width as usize * 4
-            && pixels.len() >= frame.stride as usize * frame.height as usize
-        {
-            frame.stride as usize
-        } else {
-            frame.width as usize * 4
-        };
-        let encoded = self
-            .encoder
-            .encode_bgra(&pixels, stride, frame_budget, PACKET_BOUNDARY)
-            .map_err(|error| EncoderError::Platform(format!("PyroWave encode: {error}")))?;
+        .map_err(|error| EncoderError::Platform(format!("PyroWave encode: {error}")))?;
         Ok(self.finish(encoded, frame.timestamp_ns))
     }
 
@@ -120,69 +151,76 @@ mod tests {
         assert_eq!(frame_byte_budget(u32::MAX, 1.0), MAX_FRAME_BYTES);
     }
 
-    /// The CPU fallback cannot read a planar surface, so a frame that reaches
-    /// it would fail rather than encode. This pins the zero-copy GPU path.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     #[test]
-    #[ignore = "requires an interactive desktop and a PyroWave-capable GPU"]
-    fn nv12_capture_frames_encode_without_a_cpu_readback() {
+    #[ignore = "requires a capturable desktop and a PyroWave-capable GPU"]
+    fn captured_pixel_format_selects_the_packed_chroma() {
         use std::time::{Duration, Instant};
 
-        use deskfleet_capture::{CaptureConfig, PixelFormat};
+        use deskfleet_capture::CaptureConfig;
+        use pyrowave::framing::unpack_frame_packets;
 
-        use crate::{Codec, EncoderConfig};
+        use crate::{Codec, Encoder};
 
-        let Some(display) = deskfleet_capture::displays()
-            .ok()
-            .and_then(|displays| displays.into_iter().next())
-        else {
-            eprintln!("SKIP: no capturable display");
-            return;
-        };
-        let Ok(capture) = deskfleet_capture::create_capture_stream(
-            &display,
-            &CaptureConfig {
-                fps: 30.0,
-                pixel_format: PixelFormat::Nv12,
-                ..CaptureConfig::default()
-            },
-        ) else {
-            eprintln!("SKIP: cannot create an NV12 capture stream");
-            return;
-        };
-
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let frame = loop {
-            assert!(Instant::now() < deadline, "no NV12 frame within 5 seconds");
-            match capture.poll_frame() {
-                Ok(Some(frame)) => break frame,
-                Ok(None) => {}
-                Err(error) => panic!("NV12 capture failed: {error}"),
+        let display = deskfleet_capture::displays()
+            .unwrap()
+            .into_iter()
+            .next()
+            .expect("a capturable display");
+        let mut encoder = None;
+        let formats = [
+            (PixelFormat::Bgra8, ChromaSubsampling::Yuv444),
+            // Change surfaces while preserving dimensions and the encoder session.
+            #[cfg(target_os = "macos")]
+            (PixelFormat::Nv12, ChromaSubsampling::Yuv420),
+            #[cfg(target_os = "macos")]
+            (PixelFormat::Bgra8, ChromaSubsampling::Yuv444),
+        ];
+        for (pixel_format, chroma) in formats {
+            let capture = deskfleet_capture::create_capture_stream(
+                &display,
+                &CaptureConfig {
+                    fps: 30.0,
+                    pixel_format,
+                    ..CaptureConfig::default()
+                },
+            )
+            .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let frame = loop {
+                if let Some(frame) = capture.poll_frame().unwrap() {
+                    break frame;
+                }
+                assert!(Instant::now() < deadline, "capture produced no frame");
+            };
+            assert_eq!(frame.pixel_format, pixel_format);
+            if pixel_format == PixelFormat::Nv12 {
+                // A planar surface can only succeed via the direct GPU path.
+                assert!(frame.copy_pixels().is_err());
             }
-        };
-        assert_eq!(frame.pixel_format, PixelFormat::Nv12);
-        // The readback the CPU path depends on is unavailable for this surface.
-        assert!(frame.copy_pixels().is_err());
-
-        let mut encoder = PyroWaveVideoEncoder::new(&EncoderConfig {
-            width: frame.width,
-            height: frame.height,
-            fps: 30.0,
-            codec: Codec::PyroWave,
-            bitrate_bps: 250_000_000,
-            max_bitrate_bps: 250_000_000,
-            ..EncoderConfig::default()
-        })
-        .expect("create a PyroWave encoder");
-
-        let packets = encoder
-            .encode(&frame)
-            .expect("encode an NV12 capture frame");
-        assert_eq!(packets.len(), 1, "PyroWave emits one packet per frame");
-        assert!(!packets[0].data.is_empty());
-        assert!(packets[0].is_keyframe, "PyroWave is intra-only");
-        assert_eq!(packets[0].timestamp_ns, frame.timestamp_ns);
-
-        capture.stop().expect("stop capture");
+            let encoder = encoder.get_or_insert_with(|| {
+                Encoder::new(&EncoderConfig {
+                    width: frame.width,
+                    height: frame.height,
+                    fps: 30.0,
+                    codec: Codec::PyroWave,
+                    bitrate_bps: 250_000_000,
+                    ..EncoderConfig::default()
+                })
+                .unwrap()
+            });
+            let packets = encoder.encode(&frame).unwrap();
+            assert_eq!(packets.len(), 1);
+            assert!(packets[0].is_keyframe);
+            assert_eq!(packets[0].timestamp_ns, frame.timestamp_ns);
+            let (header, slices) = unpack_frame_packets(&packets[0].data).unwrap();
+            assert_eq!(header.chroma, chroma);
+            if chroma == ChromaSubsampling::Yuv444 {
+                assert_eq!(u32::from(header.width), frame.width);
+                assert_eq!(u32::from(header.height), frame.height);
+            }
+            assert!(!slices.is_empty());
+            capture.stop().unwrap();
+        }
     }
 }

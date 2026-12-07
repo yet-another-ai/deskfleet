@@ -611,3 +611,54 @@ test("skips refocusing the terminal when closing the selection overlay on coarse
     vi.useRealTimers()
   }
 })
+
+test("lets native paste handle Ctrl+V on Windows and Ctrl+Shift+V on Windows/Linux without blocking ^V on macOS/Linux", () => {
+  const platformSpy = vi.spyOn(navigator, "platform", "get")
+  const userAgentSpy = vi.spyOn(navigator, "userAgent", "get")
+  const touchPointsSpy = vi.spyOn(navigator, "maxTouchPoints", "get").mockReturnValue(0)
+  const modifierStateSpy = vi.spyOn(KeyboardEvent.prototype, "getModifierState").mockReturnValue(false)
+  const mountFor = (platform: string, userAgent: string) => {
+    platformSpy.mockReturnValue(platform)
+    userAgentSpy.mockReturnValue(userAgent)
+    const wrapper = mount(TerminalSurface)
+    const terminal = terminals.at(-1)!
+    const handle = terminal.attachCustomKeyEventHandler.mock.calls[0]![0] as (event: KeyboardEvent) => boolean
+    return { wrapper, handle }
+  }
+
+  try {
+    const win = mountFor("Win32", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+    for (const init of [
+      { type: "keydown", key: "v", ctrlKey: true },
+      { type: "keydown", key: "V", ctrlKey: true },
+      { type: "keypress", key: "v", ctrlKey: true },
+      { type: "keyup", key: "v", ctrlKey: true },
+      { type: "keydown", key: "V", ctrlKey: true, shiftKey: true },
+    ] as const) {
+      const event = new KeyboardEvent(init.type, { ...init, cancelable: true })
+      expect(win.handle(event)).toBe(false)
+      expect(event.defaultPrevented).toBe(false)
+    }
+    expect(win.handle(new KeyboardEvent("keydown", { key: "v", ctrlKey: true, altKey: true }))).toBe(true)
+    expect(win.handle(new KeyboardEvent("keydown", { key: "v", ctrlKey: true, metaKey: true }))).toBe(true)
+    win.wrapper.unmount()
+
+    const linux = mountFor("Linux x86_64", "Mozilla/5.0 (X11; Linux x86_64)")
+    const linuxShiftPaste = new KeyboardEvent("keydown", { key: "V", ctrlKey: true, shiftKey: true, cancelable: true })
+    expect(linux.handle(linuxShiftPaste)).toBe(false)
+    expect(linuxShiftPaste.defaultPrevented).toBe(false)
+    expect(linux.handle(new KeyboardEvent("keydown", { key: "v", ctrlKey: true }))).toBe(true)
+    linux.wrapper.unmount()
+
+    const mac = mountFor("MacIntel", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)")
+    expect(mac.handle(new KeyboardEvent("keydown", { key: "v", ctrlKey: true }))).toBe(true)
+    expect(mac.handle(new KeyboardEvent("keydown", { key: "V", ctrlKey: true, shiftKey: true }))).toBe(true)
+    expect(mac.handle(new KeyboardEvent("keydown", { key: "v", metaKey: true }))).toBe(true)
+    mac.wrapper.unmount()
+  } finally {
+    platformSpy.mockRestore()
+    userAgentSpy.mockRestore()
+    touchPointsSpy.mockRestore()
+    modifierStateSpy.mockRestore()
+  }
+})

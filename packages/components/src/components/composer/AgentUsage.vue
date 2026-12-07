@@ -40,7 +40,7 @@ const cost = computed(() => {
       type="button"
       :data-coordinator-usage="coordinator || undefined"
       data-agent-usage
-      class="agent-usage-trigger ui-text-button shrink-0 gap-1.5 px-1.5 text-xs tabular-nums"
+      class="ui-text-button shrink-0 gap-1.5 px-1.5 text-xs tabular-nums @max-[32rem]/session-composer:w-7 @max-[32rem]/session-composer:px-0"
       :class="tone"
       :aria-label="summary"
       :title="summary"
@@ -49,7 +49,7 @@ const cost = computed(() => {
         <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.75" opacity="0.2" />
         <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.75" pathLength="100" :stroke-dasharray="`${fill} 100`" transform="rotate(-90 12 12)" />
       </svg>
-      <span class="agent-usage-percent">{{ reading }}</span>
+      <span class="@max-[32rem]/session-composer:hidden">{{ reading }}</span>
     </PopoverTrigger>
     <PopoverPortal>
       <PopoverContent :as="SpringSurface" side="top" align="end" :side-offset="8" :collision-padding="8" :aria-label="coordinator ? title : t('agent.usage.title')" class="ui-card z-50 w-64 max-w-[calc(100vw-2rem)] p-4 shadow-ui-popover">
@@ -70,16 +70,3 @@ const cost = computed(() => {
     </PopoverPortal>
   </PopoverRoot>
 </template>
-
-<style scoped>
-@container session-composer (max-width: 32rem) {
-  .agent-usage-trigger {
-    width: 1.75rem;
-    padding-inline: 0;
-  }
-
-  .agent-usage-percent {
-    display: none;
-  }
-}
-</style>

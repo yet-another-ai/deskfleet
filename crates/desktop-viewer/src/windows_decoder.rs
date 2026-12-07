@@ -402,7 +402,7 @@ impl Decoder {
             return Ok(Some(Frame {
                 width,
                 height,
-                pixels,
+                pixels: crate::FramePixels::Rgba(pixels),
                 ready_at: Instant::now(),
             }));
         }
@@ -466,7 +466,7 @@ mod tests {
                 .unwrap()
                 .unwrap_or_else(|| panic!("{codec:?} idle keyframe"));
             assert_eq!((frame.width, frame.height), (64, 64));
-            for pixel in frame.pixels.as_chunks::<4>().0 {
+            for pixel in frame.test_rgba().as_chunks::<4>().0 {
                 assert!(
                     pixel[0] > 230 && pixel[1] < 20 && pixel[2] < 20,
                     "{codec:?}: {pixel:?}"
@@ -488,7 +488,7 @@ mod tests {
             .unwrap()
             .expect("idle IDR must decode without another picture or EOS");
         assert_eq!((frame.width, frame.height), (64, 64));
-        for pixel in frame.pixels.as_chunks::<4>().0 {
+        for pixel in frame.test_rgba().as_chunks::<4>().0 {
             assert!(
                 pixel[0] > 230 && pixel[1] < 20 && pixel[2] < 20,
                 "red RGBA: {pixel:?}"

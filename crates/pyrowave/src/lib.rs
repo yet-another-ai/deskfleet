@@ -11,7 +11,19 @@ mod device;
 mod encoder;
 mod error;
 pub mod framing;
+#[cfg(all(
+    feature = "wgpu",
+    any(target_os = "linux", target_os = "windows", target_os = "android")
+))]
+mod vulkan_plane;
 
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub use decoder::MetalFrame;
+#[cfg(all(
+    feature = "wgpu",
+    any(target_os = "windows", target_os = "linux", target_os = "android")
+))]
+pub use decoder::VulkanFrame;
 pub use decoder::{DecoderConfig, PyroWaveDecoder};
 pub use device::{Device, api_version, is_available};
 pub use encoder::{EncodedFrame, EncoderConfig, PyroWaveEncoder};
@@ -21,9 +33,9 @@ pub use error::PyroWaveError;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ChromaSubsampling {
     /// 4:2:0 subsampling (half-resolution chroma, even luma dimensions required).
-    #[default]
     Yuv420,
     /// 4:4:4 full-resolution chroma (crisp desktop text on very high-bandwidth LANs).
+    #[default]
     Yuv444,
 }
 
@@ -150,5 +162,84 @@ mod tests {
             rgba[center + 2]
         );
         assert_eq!(rgba[center + 3], 255);
+    }
+
+    #[test]
+    fn detailed_444_planes_survive_quantization_if_gpu_available() {
+        let Ok(device) = Device::default_device() else {
+            eprintln!("SKIP: no compatible PyroWave GPU on this host");
+            return;
+        };
+        let (width, height) = (256, 144);
+        let chroma = ChromaSubsampling::Yuv444;
+        let mut encoder = PyroWaveEncoder::new(
+            &device,
+            EncoderConfig {
+                width,
+                height,
+                chroma,
+            },
+        )
+        .unwrap();
+        let mut decoder = PyroWaveDecoder::new(
+            &device,
+            DecoderConfig {
+                width,
+                height,
+                chroma,
+            },
+        )
+        .unwrap();
+
+        // Dense coefficients in all three components exercise the intermediate
+        // payload before rate control. Use a generous budget for reconstruction.
+        let mut state = 45678u32;
+        let planes: [Vec<_>; 3] = std::array::from_fn(|_| {
+            (0..width * height)
+                .map(|_| {
+                    state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    (state >> 24) as u8
+                })
+                .collect()
+        });
+        // Captured planes can have different row strides. Make padding visible
+        // so including it in the GPU copy corrupts the reconstruction.
+        let strides = [width as usize, width as usize + 3, width as usize + 16];
+        let padded: [Vec<_>; 3] = std::array::from_fn(|i| {
+            let mut pixels = vec![255; strides[i] * height as usize];
+            for (row, src) in pixels
+                .chunks_exact_mut(strides[i])
+                .zip(planes[i].chunks_exact(width as usize))
+            {
+                row[..src.len()].copy_from_slice(src);
+            }
+            pixels
+        });
+        let frame = encoder
+            .encode_yuv(
+                &padded[0],
+                &padded[1],
+                &padded[2],
+                strides,
+                512 * 1024,
+                1180,
+            )
+            .unwrap();
+        for packet in frame.iter_packets() {
+            decoder.push_packet(packet).unwrap();
+        }
+        assert!(decoder.is_ready(false));
+        let (y, cb, cr) = decoder.decode_yuv().unwrap();
+        for (component, (original, decoded)) in planes.iter().zip([y, cb, cr]).enumerate() {
+            let error: usize = original
+                .iter()
+                .zip(decoded)
+                .map(|(&a, &b)| usize::from(a.abs_diff(b)))
+                .sum();
+            assert!(
+                error <= 3 * original.len(),
+                "component {component} error {error}"
+            );
+        }
     }
 }

@@ -107,6 +107,11 @@ public:
 		return offset;
 	}
 
+	inline uint32_t get_memory_type() const
+	{
+		return memory_type;
+	}
+
 	inline uint32_t get_size() const
 	{
 		return size;

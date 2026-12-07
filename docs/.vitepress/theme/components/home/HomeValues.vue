@@ -28,139 +28,81 @@ const privacy = computed(() => withBase(homeLocalePath(props.locale, "/privacy")
 </script>
 
 <template>
-  <section id="open" ref="root" class="values reveal" :class="{ 'is-shown': shown }">
-    <header class="values__intro">
-      <p class="home-kicker reveal-line" style="--line: 0">{{ t.kicker }}</p>
-      <h2 class="values__title reveal-line" style="--line: 1">{{ t.title }}</h2>
-      <p class="values__subtitle reveal-line" style="--line: 2">{{ t.subtitle }}</p>
+  <section id="open" ref="root" class="home-section reveal pt-[clamp(110px,14vw,180px)] pb-10" :class="{ 'is-shown': shown }">
+    <header class="mb-[clamp(32px,4vw,48px)] grid grid-cols-[minmax(0,1fr)_minmax(0,0.8fr)] items-end gap-x-12 gap-y-3 max-[960px]:grid-cols-1">
+      <p class="home-kicker reveal-line col-span-full m-0" style="--line: 0">{{ t.kicker }}</p>
+      <h2 class="home-display-title reveal-line" style="--line: 1">{{ t.title }}</h2>
+      <p class="reveal-line m-0 mb-1.5 text-[clamp(17px,1.6vw,20px)] font-[550] leading-[1.45] text-balance text-home-ink-2" style="--line: 2">{{ t.subtitle }}</p>
     </header>
 
-    <div class="values__grid">
-      <article class="values__card values__card--source reveal-line" style="--line: 3">
-        <div class="values__copy">
-          <div class="values__head">
-            <span class="values__icon"><Code :size="20" :stroke-width="1.9" aria-hidden="true" /></span>
-            <span class="values__license">Apache-2.0</span>
+    <!-- Bento: open source spans the top; the two promises sit side by side below. -->
+    <div class="grid grid-cols-2 gap-3.5 max-[960px]:grid-cols-1">
+      <article class="reveal-line relative col-span-full grid grid-cols-[minmax(0,0.9fr)_minmax(0,1fr)] items-center gap-x-14 gap-y-7 overflow-hidden rounded-3xl border border-home-edge bg-home-panel bg-[radial-gradient(120%_70%_at_0%_0%,color-mix(in_srgb,var(--ui-color-action)_12%,transparent),transparent_60%)] p-8 max-[960px]:grid-cols-1 max-[960px]:px-7 max-[960px]:pt-6.5 max-[960px]:pb-7 max-[560px]:px-5 max-[560px]:pt-[22px] max-[560px]:pb-6" style="--line: 3">
+        <div class="flex flex-col items-start">
+          <div class="mb-4.5 flex w-full items-center justify-between">
+            <span class="grid size-[38px] place-items-center rounded-[11px] bg-ui-action text-ui-action-text"><Code :size="20" :stroke-width="1.9" aria-hidden="true" /></span>
+            <span class="rounded-full border border-home-edge px-2.5 py-1 [font-family:var(--vp-font-family-mono)] text-[12px] text-home-ink-2">Apache-2.0</span>
           </div>
-          <h3>{{ t.source.title }}</h3>
-          <p>{{ t.source.body }}</p>
-          <a class="values__link" :href="repository">{{ t.source.link }} <span aria-hidden="true">→</span></a>
+          <h3 class="m-0 mb-2.5 text-[clamp(26px,3vw,36px)] font-[730] leading-[1.15] tracking-[-0.03em] text-balance [word-break:auto-phrase]">{{ t.source.title }}</h3>
+          <p class="m-0 max-w-[520px] text-[15px] leading-[1.6] text-pretty text-home-ink-2">{{ t.source.body }}</p>
+          <a class="group/vlink mt-auto pt-[22px] text-[13px] font-[650] hover:underline hover:underline-offset-4" :href="repository">{{ t.source.link }} <span class="inline-block text-ui-text-muted transition-[translate] duration-160 ease-out group-hover/vlink:translate-x-[3px] motion-reduce:transition-none" aria-hidden="true">→</span></a>
         </div>
-        <div class="repo">
-          <a class="repo__name" :href="repository">yet-another-ai/deskfleet</a>
-          <ul class="repo__tree">
+        <!-- The real repository layout, each row linking to its source. -->
+        <div class="w-full">
+          <a class="block rounded-t-[14px] border border-b-0 border-home-edge bg-ui-sidebar px-4 py-3 [font-family:var(--vp-font-family-mono)] text-[13px] font-semibold text-home-ink" :href="repository">yet-another-ai/deskfleet</a>
+          <ul class="m-0 list-none rounded-b-[14px] border border-home-edge bg-home-window p-2">
             <li v-for="row in tree" :key="row.path">
-              <a :href="row.href">
-                <span class="repo__branch" aria-hidden="true">{{ row.branch }}</span>
-                <span class="repo__path">{{ row.path }}</span>
-                <span class="repo__label">{{ row.label }}</span>
+              <a class="flex items-baseline gap-2.5 rounded-lg px-2.5 py-2 transition-colors duration-160 ease-out hover:bg-home-fill motion-reduce:transition-none" :href="row.href">
+                <span class="[font-family:var(--vp-font-family-mono)] text-[13px] text-ui-text-faint" aria-hidden="true">{{ row.branch }}</span>
+                <span class="[font-family:var(--vp-font-family-mono)] text-[13px] text-home-ink">{{ row.path }}</span>
+                <span class="ml-auto text-right text-[13px] text-home-ink-2 max-[560px]:hidden">{{ row.label }}</span>
               </a>
             </li>
           </ul>
         </div>
       </article>
 
-      <article class="values__card reveal-line" style="--line: 4">
-        <div class="values__head">
-          <span class="values__icon"><Laptop :size="20" :stroke-width="1.9" aria-hidden="true" /></span>
+      <article class="reveal-line relative flex flex-col items-start overflow-hidden rounded-3xl border border-home-edge bg-home-panel px-7 pt-6.5 pb-7 max-[560px]:px-5 max-[560px]:pt-[22px] max-[560px]:pb-6" style="--line: 4">
+        <div class="mb-4.5 flex w-full items-center justify-between">
+          <span class="grid size-[38px] place-items-center rounded-[11px] bg-home-fill text-home-ink"><Laptop :size="20" :stroke-width="1.9" aria-hidden="true" /></span>
         </div>
-        <h3>{{ t.machines.title }}</h3>
-        <p>{{ t.machines.body }}</p>
-        <div class="machine">
-          <div class="machine__bar"><i aria-hidden="true" />Studio Mac</div>
-          <ul class="machine__rows">
-            <li v-for="(row, i) in t.machines.rows" :key="row" :class="{ 'is-key': i === machineIcons.length - 1 }">
+        <h3 class="m-0 mb-2.5 text-[21px] font-[730] leading-[1.25] tracking-[-0.02em] text-balance [word-break:auto-phrase]">{{ t.machines.title }}</h3>
+        <p class="m-0 max-w-[520px] text-[15px] leading-[1.6] text-pretty text-home-ink-2">{{ t.machines.body }}</p>
+        <!-- A machine holding what never leaves it. -->
+        <div class="mt-[22px] w-full rounded-[14px] border border-home-edge bg-home-window">
+          <div class="flex items-center gap-2 border-b border-home-edge px-3.5 py-2.5 text-[13px] font-[650]"><i class="size-[7px] rounded-full bg-ui-success" aria-hidden="true" />Studio Mac</div>
+          <ul class="m-0 grid list-none gap-1.5 p-2.5">
+            <li
+              v-for="(row, i) in t.machines.rows"
+              :key="row"
+              class="flex min-h-9 items-center gap-[9px] rounded-[9px] border bg-home-fill px-2.5 py-1.5 text-[13px] [&_svg]:flex-none"
+              :class="i === machineIcons.length - 1
+                ? 'border-[color-mix(in_srgb,var(--ui-color-success)_40%,var(--home-edge))] text-home-ink [&>svg]:text-ui-success'
+                : 'border-transparent text-home-ink-2'"
+            >
               <component :is="machineIcons[i]" :size="15" :stroke-width="1.9" aria-hidden="true" />
               <span>{{ row }}</span>
-              <span v-if="i === machineIcons.length - 1" class="machine__badge"><LockKeyhole :size="12" :stroke-width="2.2" aria-hidden="true" />{{ t.machines.badge }}</span>
+              <span v-if="i === machineIcons.length - 1" class="ml-auto inline-flex items-center gap-[5px] rounded-full bg-ui-success/12 px-[9px] py-0.5 text-[11px] font-[650] whitespace-nowrap text-ui-success"><LockKeyhole :size="12" :stroke-width="2.2" aria-hidden="true" />{{ t.machines.badge }}</span>
             </li>
           </ul>
         </div>
-        <a class="values__link" :href="guide">{{ t.machines.link }} <span aria-hidden="true">→</span></a>
+        <a class="group/vlink mt-auto pt-[22px] text-[13px] font-[650] hover:underline hover:underline-offset-4" :href="guide">{{ t.machines.link }} <span class="inline-block text-ui-text-muted transition-[translate] duration-160 ease-out group-hover/vlink:translate-x-[3px] motion-reduce:transition-none" aria-hidden="true">→</span></a>
       </article>
 
-      <article class="values__card reveal-line" style="--line: 5">
-        <div class="values__head">
-          <span class="values__icon"><ShieldCheck :size="20" :stroke-width="1.9" aria-hidden="true" /></span>
+      <article class="reveal-line relative flex flex-col items-start overflow-hidden rounded-3xl border border-home-edge bg-home-panel px-7 pt-6.5 pb-7 max-[560px]:px-5 max-[560px]:pt-[22px] max-[560px]:pb-6" style="--line: 5">
+        <div class="mb-4.5 flex w-full items-center justify-between">
+          <span class="grid size-[38px] place-items-center rounded-[11px] bg-home-fill text-home-ink"><ShieldCheck :size="20" :stroke-width="1.9" aria-hidden="true" /></span>
         </div>
-        <h3>{{ t.data.title }}</h3>
-        <p>{{ t.data.body }}</p>
-        <div class="promise" aria-hidden="true">
-          <span class="promise__inputs"><span v-for="item in t.data.inputs" :key="item" class="promise__chip">{{ item }}</span></span>
-          <span class="promise__gap"><Ban :size="16" :stroke-width="2.2" /></span>
-          <span class="promise__chip promise__chip--blocked">{{ t.data.output }}</span>
+        <h3 class="m-0 mb-2.5 text-[21px] font-[730] leading-[1.25] tracking-[-0.02em] text-balance [word-break:auto-phrase]">{{ t.data.title }}</h3>
+        <p class="m-0 max-w-[520px] text-[15px] leading-[1.6] text-pretty text-home-ink-2">{{ t.data.body }}</p>
+        <!-- Your work, kept apart from model training. -->
+        <div class="mt-[22px] grid w-full grid-cols-[auto_minmax(40px,1fr)_auto] items-center rounded-[14px] border border-home-edge bg-home-window p-2.5" aria-hidden="true">
+          <span class="grid gap-1.5"><span v-for="item in t.data.inputs" :key="item" class="flex min-h-9 items-center rounded-[9px] bg-home-fill px-3 py-1.5 text-[13px] font-[550] text-home-ink">{{ item }}</span></span>
+          <span class="relative grid h-full place-items-center text-ui-danger before:absolute before:inset-x-2 before:top-1/2 before:z-0 before:border-t before:border-dashed before:border-ui-border-strong before:content-['']"><Ban :size="16" :stroke-width="2.2" class="relative box-content rounded-full bg-home-window p-1" /></span>
+          <span class="flex min-h-9 items-center rounded-[9px] border border-dashed border-[color-mix(in_srgb,var(--ui-color-danger)_55%,var(--home-edge))] bg-transparent px-3 py-1.5 text-[13px] font-[550] text-ui-danger line-through decoration-[1.5px]">{{ t.data.output }}</span>
         </div>
-        <a class="values__link" :href="privacy">{{ t.data.link }} <span aria-hidden="true">→</span></a>
+        <a class="group/vlink mt-auto pt-[22px] text-[13px] font-[650] hover:underline hover:underline-offset-4" :href="privacy">{{ t.data.link }} <span class="inline-block text-ui-text-muted transition-[translate] duration-160 ease-out group-hover/vlink:translate-x-[3px] motion-reduce:transition-none" aria-hidden="true">→</span></a>
       </article>
     </div>
   </section>
 </template>
-
-<style scoped>
-.values { width: min(1180px, calc(100% - 48px)); margin: 0 auto; padding: clamp(110px, 14vw, 180px) 0 40px; }
-.values__intro { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 0.8fr); align-items: end; gap: 12px 48px; margin-bottom: clamp(32px, 4vw, 48px); }
-.values__intro .home-kicker { grid-column: 1 / -1; margin: 0; }
-.values__title { margin: 0; font-size: clamp(36px, 5vw, 60px); font-weight: 780; letter-spacing: -0.045em; line-height: 1.04; text-wrap: balance; word-break: auto-phrase; }
-.values__subtitle { margin: 0 0 6px; color: var(--home-ink-2); font-size: clamp(17px, 1.6vw, 20px); font-weight: 550; line-height: 1.45; text-wrap: balance; }
-
-/* Bento: open source spans the top; the two promises sit side by side below. */
-.values__grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
-.values__card { position: relative; display: flex; flex-direction: column; align-items: flex-start; padding: 26px 28px 28px; overflow: hidden; border: 1px solid var(--home-edge); border-radius: 24px; background: var(--home-panel); }
-.values__card--source { display: grid; grid-column: 1 / -1; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1fr); align-items: center; gap: 28px 56px; padding: 32px; background: radial-gradient(120% 70% at 0% 0%, color-mix(in srgb, var(--ui-color-action) 12%, transparent), transparent 60%), var(--home-panel); }
-.values__head { display: flex; width: 100%; align-items: center; justify-content: space-between; margin-bottom: 18px; }
-.values__icon { display: grid; width: 38px; height: 38px; place-items: center; border-radius: 11px; color: var(--home-ink); background: var(--home-fill); }
-.values__card--source .values__icon { color: var(--ui-color-action-text); background: var(--ui-color-action); }
-.values__license { padding: 4px 10px; border: 1px solid var(--home-edge); border-radius: 999px; color: var(--home-ink-2); font-family: var(--vp-font-family-mono); font-size: 12px; }
-.values__card h3 { margin: 0 0 10px; font-size: 21px; font-weight: 730; letter-spacing: -0.02em; line-height: 1.25; text-wrap: balance; word-break: auto-phrase; }
-.values__card--source h3 { font-size: clamp(26px, 3vw, 36px); letter-spacing: -0.03em; line-height: 1.15; }
-.values__copy { display: flex; flex-direction: column; align-items: flex-start; }
-.values__card > p, .values__copy > p { max-width: 520px; margin: 0; color: var(--home-ink-2); font-size: 15px; line-height: 1.6; text-wrap: pretty; }
-.values__link { margin-top: auto; padding-top: 22px; font-size: 13px; font-weight: 650; }
-.values__link span { display: inline-block; color: var(--ui-color-text-muted); transition: transform 160ms ease; }
-.values__link:hover { text-decoration: underline; text-underline-offset: 4px; }
-.values__link:hover span { transform: translateX(3px); }
-
-/* The real repository layout, each row linking to its source. */
-.repo { width: 100%; }
-.repo__name { display: block; padding: 12px 16px; border: 1px solid var(--home-edge); border-bottom: 0; border-radius: 14px 14px 0 0; color: var(--home-ink); background: var(--ui-color-sidebar); font-family: var(--vp-font-family-mono); font-size: 13px; font-weight: 600; }
-.repo__tree { margin: 0; padding: 8px; border: 1px solid var(--home-edge); border-radius: 0 0 14px 14px; background: var(--home-window); list-style: none; }
-.repo__tree a { display: flex; align-items: baseline; gap: 10px; padding: 8px 10px; border-radius: 8px; transition: background 160ms ease; }
-.repo__tree a:hover { background: var(--home-fill); }
-.repo__branch { color: var(--ui-color-text-faint); font-family: var(--vp-font-family-mono); font-size: 13px; }
-.repo__path { color: var(--home-ink); font-family: var(--vp-font-family-mono); font-size: 13px; }
-.repo__label { margin-left: auto; color: var(--home-ink-2); font-size: 13px; text-align: right; }
-
-/* A machine holding what never leaves it. */
-.machine { width: 100%; margin-top: 22px; border: 1px solid var(--home-edge); border-radius: 14px; background: var(--home-window); }
-.machine__bar { display: flex; align-items: center; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--home-edge); font-size: 13px; font-weight: 650; }
-.machine__bar i { width: 7px; height: 7px; border-radius: 50%; background: var(--ui-color-success); }
-.machine__badge { display: inline-flex; margin-left: auto; white-space: nowrap; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 999px; color: var(--ui-color-success); background: color-mix(in srgb, var(--ui-color-success) 12%, transparent); font-size: 11px; font-weight: 650; }
-.machine__rows { display: grid; gap: 6px; margin: 0; padding: 10px; list-style: none; }
-.machine__rows li { display: flex; align-items: center; gap: 9px; min-height: 36px; padding: 6px 10px; border: 1px solid transparent; border-radius: 9px; color: var(--home-ink-2); background: var(--home-fill); font-size: 13px; }
-.machine__rows li svg { flex: none; }
-.machine__rows li.is-key { border-color: color-mix(in srgb, var(--ui-color-success) 40%, var(--home-edge)); color: var(--home-ink); }
-.machine__rows li.is-key svg { color: var(--ui-color-success); }
-
-/* Your work, kept apart from model training. */
-.promise { display: grid; width: 100%; grid-template-columns: auto minmax(40px, 1fr) auto; align-items: center; margin-top: 22px; padding: 10px; border: 1px solid var(--home-edge); border-radius: 14px; background: var(--home-window); }
-.promise__inputs { display: grid; gap: 6px; }
-.promise__chip { display: flex; min-height: 36px; align-items: center; padding: 6px 12px; border-radius: 9px; color: var(--home-ink); background: var(--home-fill); font-size: 13px; font-weight: 550; }
-.promise__gap { position: relative; display: grid; height: 100%; place-items: center; color: var(--ui-color-danger); }
-.promise__gap::before { position: absolute; z-index: 0; inset: 50% 8px auto; border-top: 1px dashed var(--ui-color-border-strong); content: ""; }
-.promise__gap svg { position: relative; padding: 4px; border-radius: 50%; background: var(--home-window); box-sizing: content-box; }
-.promise__chip--blocked { border: 1px dashed color-mix(in srgb, var(--ui-color-danger) 55%, var(--home-edge)); color: var(--ui-color-danger); background: transparent; text-decoration: line-through; text-decoration-thickness: 1.5px; }
-
-@media (max-width: 960px) {
-  .values__intro { grid-template-columns: 1fr; }
-  .values__grid { grid-template-columns: 1fr; }
-  .values__card--source { grid-template-columns: 1fr; padding: 26px 28px 28px; }
-}
-@media (max-width: 560px) {
-  .values { width: calc(100% - 32px); }
-  .values__card { padding: 22px 20px 24px; }
-  .repo__label { display: none; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .values__link span, .repo__tree a { transition: none; }
-}
-</style>

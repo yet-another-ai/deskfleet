@@ -123,71 +123,82 @@ onMounted(() => {
 </script>
 
 <template>
-  <section id="get-deskfleet" ref="root" class="install reveal" :class="{ 'is-shown': shown }">
-    <div class="install__inner">
-      <img class="install__mark reveal-line" style="--line: 0" :src="withBase('/logo.svg')" alt="" width="64" height="64" />
+  <section
+    id="get-deskfleet"
+    ref="root"
+    class="reveal scroll-mt-[calc(var(--vp-nav-height)-40px)] px-6 pt-[clamp(96px,12vw,150px)] pb-[clamp(80px,10vw,120px)] max-[560px]:px-4"
+    :class="{ 'is-shown': shown }"
+  >
+    <div class="mx-auto max-w-[780px]">
+      <img
+        class="reveal-line mb-8 rounded-2xl shadow-[0_14px_30px_-12px_var(--home-shadow)]"
+        style="--line: 0"
+        :src="withBase('/logo.svg')"
+        alt=""
+        width="64"
+        height="64"
+      />
       <p class="home-kicker reveal-line" style="--line: 1">{{ t.kicker }}</p>
       <h2 class="home-heading reveal-line" style="--line: 2">{{ t.title }}</h2>
-      <p class="install__lead reveal-line" style="--line: 3">{{ t.lead }}</p>
-      <div class="install__controls reveal-line" style="--line: 4">
-        <SegmentedControl v-model="mode" :options="modes" :label="t.mode" />
-        <div class="install__row">
-          <SegmentedControl v-model="platform" :options="platforms" size="small" :label="t.platform">
+      <p class="reveal-line mt-3.5 mb-8 max-w-[580px] text-[18px] leading-[1.55] text-home-ink-2" style="--line: 3">{{ t.lead }}</p>
+      <div class="reveal-line mb-3.5 grid justify-items-start gap-2.5" style="--line: 4">
+        <SegmentedControl v-model="mode" class="w-full" :options="modes" :label="t.mode" />
+        <div class="flex w-full flex-wrap items-center justify-between gap-x-4 gap-y-2.5">
+          <SegmentedControl v-model="platform" class="max-[560px]:w-full" :options="platforms" size="small" :label="t.platform">
             <template #icon="{ value }"><PlatformIcon :platform="value" /></template>
           </SegmentedControl>
-          <span v-if="mode !== 'desktop' || (method !== 'homebrew' && method !== 'aur')" class="install__release" :class="{ 'is-ready': releaseSummary }" aria-live="polite">
-            <i aria-hidden="true" />
+          <span
+            v-if="mode !== 'desktop' || (method !== 'homebrew' && method !== 'aur')"
+            class="inline-flex min-h-5 items-center gap-2 text-[13px] font-semibold text-home-ink-2 tabular-nums"
+            aria-live="polite"
+          >
+            <i
+              class="size-[7px] flex-none rounded-full transition-[background-color,opacity] duration-300 ease-out motion-reduce:transition-none"
+              :class="releaseSummary
+                ? 'bg-ui-success opacity-100 shadow-[0_0_0_3px_color-mix(in_srgb,var(--ui-color-success)_22%,transparent)]'
+                : 'bg-home-ink-2 opacity-40'"
+              aria-hidden="true"
+            />
             {{ releaseSummary ? `${t.latestRelease} · ${releaseSummary}` : isLoading ? t.checkingRelease : t.downloadAvailability }}
           </span>
         </div>
-        <SegmentedControl v-if="mode === 'desktop' && methodOptions.length > 1" v-model="method" :options="methodOptions" size="small" :label="t.method">
+        <SegmentedControl
+          v-if="mode === 'desktop' && methodOptions.length > 1"
+          v-model="method"
+          class="max-[560px]:max-w-full max-[560px]:overflow-x-auto"
+          :options="methodOptions"
+          size="small"
+          :label="t.method"
+        >
           <template #icon="{ value }"><InstallMethodIcon :method="value" :platform="platform" /></template>
         </SegmentedControl>
       </div>
-      <Transition name="install-swap" mode="out-in">
-        <div :key="`${mode}-${platform}-${method}`" class="install__target">
+      <Transition
+        mode="out-in"
+        enter-active-class="transition-[opacity,translate] duration-160 ease-out motion-reduce:transition-none"
+        leave-active-class="transition-[opacity,translate] duration-160 ease-out motion-reduce:transition-none"
+        enter-from-class="translate-y-[5px] opacity-0"
+        leave-to-class="translate-y-[5px] opacity-0"
+      >
+        <div :key="`${mode}-${platform}-${method}`" class="grid grid-cols-[minmax(0,1fr)] gap-3">
           <InstallCommand v-if="command" :title="command.title" :description="command.description" :command="command.value" :requirement="command.requirement" :href="command.href" :copy="t" />
           <template v-else>
-            <p class="install__description">{{ description }}</p>
+            <p class="my-1 text-[15px] leading-[1.65] text-home-ink-2">{{ description }}</p>
             <DownloadCard primary :href="primary.href" :title="primary.title" :detail="primary.detail" :file="primary.file" :platform="platform" :action="primary.file ? t.download : t.releases" />
-            <div v-if="alternatives.length" class="install__alternatives">
+            <div v-if="alternatives.length" class="grid grid-cols-[repeat(auto-fit,minmax(240px,1fr))] gap-3">
               <DownloadCard v-for="download in alternatives" :key="download.detail" :href="download.href" :title="download.title" :detail="download.detail" :file="download.file" :platform="platform" :action="download.file ? t.download : t.releases" />
             </div>
           </template>
         </div>
       </Transition>
       <HomeMobileDownloads :locale="locale" :release="release" />
-      <p class="install__links reveal-line" style="--line: 5"><a :href="guide">{{ t.guide }} →</a><a :href="releasesPage">{{ t.allDownloads }} →</a><a href="https://github.com/yet-another-ai/deskfleet">{{ t.repository }} →</a><a href="https://discord.gg/YmxPdN4HvD" target="_blank" rel="noreferrer">{{ t.discord }} →</a><a href="https://x.com/askdeskfleet" target="_blank" rel="noreferrer">{{ t.x }} →</a></p>
+      <p class="reveal-line mt-[26px] flex flex-wrap gap-6 text-[14px] font-[650] [&_a:hover]:underline [&_a:hover]:underline-offset-4" style="--line: 5">
+        <a :href="guide">{{ t.guide }} →</a>
+        <a :href="releasesPage">{{ t.allDownloads }} →</a>
+        <a href="https://github.com/yet-another-ai/deskfleet">{{ t.repository }} →</a>
+        <a href="https://discord.gg/YmxPdN4HvD" target="_blank" rel="noreferrer">{{ t.discord }} →</a>
+        <a href="https://x.com/askdeskfleet" target="_blank" rel="noreferrer">{{ t.x }} →</a>
+      </p>
     </div>
   </section>
 </template>
-
-<style scoped>
-.install { padding: clamp(96px, 12vw, 150px) 24px clamp(80px, 10vw, 120px); scroll-margin-top: calc(var(--vp-nav-height) - 40px); }
-.install__inner { max-width: 780px; margin: 0 auto; }
-.install__mark { margin-bottom: 32px; border-radius: 16px; box-shadow: 0 14px 30px -12px var(--home-shadow); }
-.install__lead { max-width: 580px; margin: 14px 0 32px; color: var(--home-ink-2); font-size: 18px; line-height: 1.55; }
-.install__controls { display: grid; justify-items: start; gap: 10px; margin-bottom: 14px; }
-.install__controls > :first-child { width: 100%; }
-.install__row { display: flex; width: 100%; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
-.install__release { display: inline-flex; align-items: center; gap: 8px; min-height: 20px; color: var(--home-ink-2); font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.install__release i { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--home-ink-2); opacity: 0.4; transition: background 300ms ease, opacity 300ms ease; }
-.install__release.is-ready i { background: var(--ui-color-success); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-color-success) 22%, transparent); opacity: 1; }
-.install__target { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
-.install__description { color: var(--home-ink-2); font-size: 15px; line-height: 1.65; margin: 4px 0; }
-.install__alternatives { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; }
-.install__links { display: flex; flex-wrap: wrap; gap: 24px; margin-top: 26px; font-size: 14px; font-weight: 650; }
-.install__links a:hover { text-decoration: underline; text-underline-offset: 4px; }
-.install-swap-enter-active, .install-swap-leave-active { transition: opacity 160ms ease, transform 160ms ease; }
-.install-swap-enter-from, .install-swap-leave-to { opacity: 0; transform: translateY(5px); }
-@media (max-width: 560px) {
-  .install { padding-inline: 16px; }
-  .install__row > :first-child { width: 100%; }
-  .install__controls > .segmented:last-child { max-width: 100%; overflow-x: auto; }
-}
-@media (max-width: 360px) {
-  .install__controls :deep(.segmented--large .segmented__option) { padding-inline: 12px; font-size: 14px; }
-  .install__controls :deep(.segmented--small .segmented__option) { padding-inline: 10px; gap: 6px; }
-}
-@media (prefers-reduced-motion: reduce) { .install-swap-enter-active, .install-swap-leave-active, .install__release i { transition: none; } }
-</style>

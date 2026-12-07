@@ -249,22 +249,22 @@ function restoreFocus(event: Event): void {
   <DialogRoot :open="present" @update:open="!$event && requestClose()">
     <DialogPortal v-if="present">
       <div ref="overlay" aria-hidden="true" class="bottom-sheet-overlay pointer-events-none fixed inset-0 z-50 bg-ui-scrim" />
-      <div ref="stage" class="bottom-sheet-stage fixed inset-0 z-50">
+      <div ref="stage" class="bottom-sheet-stage fixed inset-0 z-50 will-change-transform">
         <div
           ref="scroller"
           data-bottom-sheet-scroller
-          class="bottom-sheet-scroller absolute inset-0 overflow-x-hidden overflow-y-auto"
+          class="bottom-sheet-scroller pointer-events-auto absolute inset-0 snap-y snap-mandatory overflow-x-hidden overflow-y-auto overscroll-y-none scrollbar-none [-webkit-overflow-scrolling:touch]"
           @scroll.passive="handleScroll"
           @touchstart.passive="handleTouchStart"
           @touchend.passive="handleTouchEnd"
           @touchcancel.passive="handleTouchEnd"
         >
-          <div class="bottom-sheet-closed-slot" @click="requestClose" />
-          <div class="bottom-sheet-open-slot mx-auto w-full">
+          <div class="bottom-sheet-closed-slot h-dvh snap-start snap-always" @click="requestClose" />
+          <div class="bottom-sheet-open-slot mx-auto w-full max-w-3xl snap-end snap-always">
             <DialogContent
               force-mount
               :aria-describedby="undefined"
-              class="bottom-sheet app-no-drag flex w-full flex-col overflow-hidden rounded-t-3xl shadow-ui-dialog"
+              class="bottom-sheet app-no-drag flex h-[88dvh] w-full flex-col overflow-hidden rounded-t-3xl pb-[var(--safe-area-bottom,env(safe-area-inset-bottom,0px))] shadow-ui-dialog [contain:layout_paint] [&_[data-reka-scroll-area-viewport]]:overscroll-y-auto"
               :class="background === 'sidebar' ? 'bg-ui-sidebar' : 'bg-ui-canvas'"
               @open-auto-focus="focusPanel"
               @close-auto-focus="restoreFocus"
@@ -292,13 +292,3 @@ function restoreFocus(event: Event): void {
     </DialogPortal>
   </DialogRoot>
 </template>
-
-<style scoped>
-.bottom-sheet-stage { will-change: transform; }
-.bottom-sheet-scroller { pointer-events: auto; scroll-snap-type: y mandatory; overscroll-behavior-y: none; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
-.bottom-sheet-scroller::-webkit-scrollbar { display: none; }
-.bottom-sheet-closed-slot { height: 100dvh; scroll-snap-align: start; scroll-snap-stop: always; }
-.bottom-sheet-open-slot { max-width: 48rem; scroll-snap-align: end; scroll-snap-stop: always; }
-.bottom-sheet { height: 88dvh; padding-bottom: var(--safe-area-bottom, env(safe-area-inset-bottom, 0px)); contain: layout paint; }
-.bottom-sheet :deep([data-reka-scroll-area-viewport]) { overscroll-behavior-y: auto; }
-</style>

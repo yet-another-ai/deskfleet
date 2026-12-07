@@ -65,7 +65,7 @@ function runSessionTo(run: FollowUpRunRecord, sessionRoute: (id: string) => Rout
 </script>
 
 <template>
-  <div class="flex flex-col gap-1" :class="touch && 'workspace-ticket-panel-touch'">
+  <div class="flex flex-col gap-1">
     <section v-if="activeTickets.length" :aria-label="t('superAgent.ticketList')">
       <WorkspaceTicketRow
         v-for="ticket in activeTickets"
@@ -110,7 +110,7 @@ function runSessionTo(run: FollowUpRunRecord, sessionRoute: (id: string) => Rout
         class="flex cursor-pointer list-none items-center gap-1.5 py-1.5 text-[13px] text-ui-text-muted hover:text-ui-text [&::-webkit-details-marker]:hidden"
         :class="touch && 'min-h-11 py-2'"
       >
-        <ChevronRight :size="13" :stroke-width="2" aria-hidden="true" class="panel-chevron shrink-0 text-ui-text-faint ui-motion" />
+        <ChevronRight :size="13" :stroke-width="2" aria-hidden="true" class="shrink-0 text-ui-text-faint ui-motion [details[open]>summary_&]:rotate-90" />
         {{ t("superAgent.archivedTickets", { count: archivedEntries.length }) }}
       </summary>
       <div class="flex flex-col gap-1 pt-0.5">
@@ -207,14 +207,3 @@ function runSessionTo(run: FollowUpRunRecord, sessionRoute: (id: string) => Rout
     <p v-if="error" role="alert" class="my-1 text-xs text-ui-danger">{{ error }}</p>
   </div>
 </template>
-
-<style scoped>
-/* The panel is also mounted outside WorkspaceAgentView in a docked rail. */
-.workspace-ticket-panel-touch :deep(.workspace-touch-actions :is(a, button)) {
-  min-height: 44px;
-  min-width: 44px;
-}
-details[open] > summary .panel-chevron {
-  rotate: 90deg;
-}
-</style>

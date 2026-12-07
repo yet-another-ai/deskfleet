@@ -40,7 +40,7 @@ const fullTitle = computed(() => props.tickets.map(ticketLabel).join(" / "))
     :data-archived-ticket-ids="tickets.map(ticket => ticket.id).join(',')"
     :data-sa-accent-slot="singleAccentSlot"
     :class="singleAccentSlot !== undefined && 'sa-ticket-accent'"
-    class="sa-archived-segment min-w-0"
+    class="sa-archived-segment @container min-w-0"
   >
     <button
       type="button"
@@ -49,42 +49,42 @@ const fullTitle = computed(() => props.tickets.map(ticketLabel).join(" / "))
       :aria-controls="expanded ? panelId : undefined"
       :title="fullTitle"
       :class="[
-        'sa-archived-bar ui-motion',
-        expanded && 'sa-archived-bar-expanded',
+        'group/arch flex min-h-8 w-full min-w-0 cursor-pointer items-center justify-start gap-3 rounded-md border-0 bg-transparent px-0.5 py-1 text-left text-[0.8125rem] leading-[1.35] text-ui-text-muted ui-motion hover:bg-transparent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--sa-arch-focus)] @max-[22rem]:gap-1.5 @max-[22rem]:px-0 @max-[22rem]:py-1 @max-[22rem]:text-[0.75rem] pointer-coarse:min-h-11 pointer-coarse:py-2 forced-colors:bg-transparent forced-colors:[color:ButtonText]',
+        expanded && 'border-0 bg-transparent',
         touch && 'min-h-11 py-2',
       ]"
       @click="emit('toggle', segmentId)"
     >
-      <span class="sa-archived-meta flex min-w-0 flex-1 items-center gap-1.5">
+      <span class="sa-archived-meta flex min-w-0 shrink flex-initial items-center gap-1.5 @max-[22rem]:gap-1">
         <ChevronRight
           :size="14"
           aria-hidden="true"
-          class="sa-archived-chevron shrink-0 ui-motion"
+          class="shrink-0 text-ui-text-muted ui-motion group-hover/arch:text-ui-text forced-colors:[color:ButtonText]"
           :class="expanded && 'rotate-90'"
         />
         <span data-archived-segment-badge class="shrink-0 whitespace-nowrap">{{ t("superAgent.archivedFold.badge") }}</span>
-        <span aria-hidden="true" class="sa-archived-sep shrink-0">·</span>
+        <span aria-hidden="true" class="shrink-0 text-ui-text-faint">·</span>
         <span data-archived-segment-title class="min-w-0 truncate">
           <template v-for="(ticket, idx) in tickets" :key="ticket.id">
-            <span v-if="idx > 0" aria-hidden="true" class="sa-archived-sep"> / </span>
+            <span v-if="idx > 0" aria-hidden="true" class="text-ui-text-faint"> / </span>
             <span
               data-archived-ticket-name
               :data-sa-ticket-id="ticket.id"
               :data-sa-accent-slot="accentSlotOf(ticket)"
               :class="[
-                'sa-archived-ticket-name',
+                'font-medium text-[color-mix(in_oklab,var(--ui-color-text-muted)_72%,var(--sa-accent-text,var(--ui-color-text-muted))_28%)] forced-colors:[color:ButtonText]',
                 accentSlotOf(ticket) !== undefined && 'sa-ticket-accent',
               ]"
             >{{ ticketLabel(ticket) }}</span>
           </template>
         </span>
-        <span aria-hidden="true" class="sa-archived-sep shrink-0">·</span>
+        <span aria-hidden="true" class="shrink-0 text-ui-text-faint">·</span>
         <span data-archived-segment-count class="shrink-0 whitespace-nowrap">
           {{ t("superAgent.archivedFold.messageCount", { count: messageCount }, messageCount) }}
         </span>
       </span>
-      <span aria-hidden="true" class="sa-archived-divider" />
-      <span data-archived-segment-action class="sa-archived-action shrink-0 whitespace-nowrap">
+      <span aria-hidden="true" class="h-px min-w-4 flex-auto bg-[var(--sa-arch-border)]" />
+      <span data-archived-segment-action class="shrink-0 font-medium whitespace-nowrap text-ui-text-muted underline-offset-2 group-hover/arch:text-ui-text group-hover/arch:underline group-focus-visible/arch:text-ui-text forced-colors:[color:ButtonText]">
         {{ t(expanded ? "superAgent.archivedFold.collapse" : "superAgent.archivedFold.expand") }}
       </span>
     </button>
@@ -93,7 +93,7 @@ const fullTitle = computed(() => props.tickets.map(ticketLabel).join(" / "))
       :id="panelId"
       data-archived-segment-content
       role="list"
-      class="sa-archived-content mt-3 flex flex-col gap-6"
+      class="sa-archived-content mt-3 ml-2.5 flex flex-col gap-6 border-l-2 border-[var(--sa-arch-rail)] pl-3.5 text-[var(--sa-arch-body)] forced-colors:[border-left-color:CanvasText] forced-colors:[color:CanvasText]"
     >
       <slot />
     </ol>
@@ -102,7 +102,6 @@ const fullTitle = computed(() => props.tickets.map(ticketLabel).join(" / "))
 
 <style scoped>
 .sa-archived-segment {
-  container-type: inline-size;
   /* Derive muted archived tones from untouched theme tokens (no container opacity, no CSS var cycle). */
   --sa-arch-body: color-mix(in oklab, var(--ui-color-text) 74%, var(--ui-color-canvas) 26%);
   --sa-arch-meta: color-mix(in oklab, var(--ui-color-text-muted) 88%, var(--ui-color-canvas) 12%);
@@ -121,103 +120,8 @@ const fullTitle = computed(() => props.tickets.map(ticketLabel).join(" / "))
   --sa-arch-focus: var(--ui-color-focus);
 }
 
-.sa-archived-bar {
-  display: flex;
-  width: 100%;
-  min-width: 0;
-  min-height: 2rem;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 0.75rem;
-  padding: 0.25rem 0.125rem;
-  border: 0;
-  border-radius: 0.375rem;
-  background-color: transparent;
-  color: var(--ui-color-text-muted);
-  font-size: calc(0.8125rem * var(--ui-text-scale, 1));
-  line-height: 1.35;
-  text-align: left;
-  cursor: pointer;
-}
-
-.sa-archived-meta {
-  flex: 0 1 auto;
-}
-
-.sa-archived-divider {
-  flex: 1 1 auto;
-  min-width: 1rem;
-  height: 1px;
-  background-color: var(--sa-arch-border);
-}
-
-.sa-archived-bar.sa-archived-bar-expanded {
-  border: 0;
-  background-color: transparent;
-}
-
-@container (max-width: 22rem) {
-  .sa-archived-bar {
-    gap: 0.375rem;
-    padding: 0.25rem 0;
-    font-size: calc(0.75rem * var(--ui-text-scale, 1));
-  }
-
-  .sa-archived-meta {
-    gap: 0.25rem;
-  }
-}
-
-/* Only the ticket title retains a light hint of its original accent; badge, count, chevron, and action stay neutral gray. */
-.sa-archived-chevron {
-  color: var(--ui-color-text-muted);
-}
-
-.sa-archived-sep {
-  color: var(--ui-color-text-faint);
-}
-
-.sa-archived-ticket-name {
-  color: color-mix(in oklab, var(--ui-color-text-muted) 72%, var(--sa-accent-text, var(--ui-color-text-muted)) 28%);
-  font-weight: 500;
-}
-
-.sa-archived-action {
-  color: var(--ui-color-text-muted);
-  font-weight: 500;
-}
-
-@media (hover: hover) {
-  .sa-archived-bar:hover {
-    background-color: transparent;
-  }
-
-  .sa-archived-bar:hover .sa-archived-chevron {
-    color: var(--ui-color-text);
-  }
-
-  .sa-archived-bar:hover .sa-archived-action {
-    color: var(--ui-color-text);
-    text-decoration: underline;
-    text-underline-offset: 2px;
-  }
-}
-
-.sa-archived-bar:focus-visible {
-  outline: 2px solid var(--sa-arch-focus);
-  outline-offset: 2px;
-}
-
-.sa-archived-bar:focus-visible .sa-archived-action {
-  color: var(--ui-color-text);
-}
-
 /* Expanded archived history stays secondary without setting opacity on the container. */
 .sa-archived-content {
-  margin-left: 0.625rem;
-  padding-left: 0.875rem;
-  border-left: 2px solid var(--sa-arch-rail);
-  color: var(--sa-arch-body);
   --ui-color-text: var(--sa-arch-body);
   --ui-color-text-muted: var(--sa-arch-meta);
   --ui-color-text-faint: var(--sa-arch-faint);
@@ -299,30 +203,7 @@ const fullTitle = computed(() => props.tickets.map(ticketLabel).join(" / "))
   outline-offset: 2px;
 }
 
-@media (pointer: coarse) {
-  .sa-archived-bar {
-    min-height: 2.75rem;
-    padding-block: 0.5rem;
-  }
-}
-
 @media (forced-colors: active) {
-  .sa-archived-bar {
-    background-color: transparent;
-    color: ButtonText;
-  }
-
-  .sa-archived-chevron,
-  .sa-archived-ticket-name,
-  .sa-archived-action {
-    color: ButtonText;
-  }
-
-  .sa-archived-content {
-    border-left-color: CanvasText;
-    color: CanvasText;
-  }
-
   .sa-archived-content :deep(a) {
     color: LinkText;
   }

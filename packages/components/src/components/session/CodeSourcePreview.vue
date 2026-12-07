@@ -113,13 +113,9 @@ watch(() => [props.requestedLines?.start, props.requestedLines?.end, props.conte
         :data-line-selected="isLineSelected(index) ? 'true' : undefined"
         :data-comment-active="isLineActive(index) ? 'true' : undefined"
         class="block h-5 leading-5"
-        :class="[canComment ? 'pr-4 pl-3' : [compact ? 'px-3' : 'px-4', 'code-line-static before:mr-3 before:inline-block before:min-w-8 before:text-right before:text-ui-text-faint before:tabular-nums before:select-none'], rowBg(index)]"
+        :class="[canComment ? 'pr-4 pl-3' : [compact ? 'px-3' : 'px-4', 'before:mr-3 before:inline-block before:min-w-8 before:text-right before:text-ui-text-faint before:tabular-nums before:content-[attr(data-line)] before:select-none'], rowBg(index)]"
         @pointerenter="canComment && (hoveredLine = index)"
       ><template v-if="highlightedLines"><span v-for="(token, tokenIndex) in highlightedLines[index]" :key="tokenIndex" :style="token.htmlStyle">{{ token.content }}</span>{{ line.ending }}</template><template v-else>{{ line.text }}</template></span></code></pre>
     </div>
   </UiScrollArea>
 </template>
-
-<style scoped>
-.code-line-static::before { content: attr(data-line); }
-</style>

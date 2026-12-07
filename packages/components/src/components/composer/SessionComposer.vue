@@ -481,8 +481,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="session-composer mx-auto flex w-full max-w-3xl shrink-0 flex-col gap-2 px-6 pb-[calc(1.25rem+var(--safe-area-bottom,0px))]">
-    <div v-if="location" class="composer-context flex min-h-9 min-w-0 items-center gap-2.5 squircle-xl border border-ui-border bg-ui-surface px-3 py-0.5 text-[13px] text-ui-text-muted" role="group" :aria-label="t('composer.context')">
+  <div class="@container/session-composer mx-auto flex w-full max-w-3xl shrink-0 flex-col gap-2 px-6 pb-[calc(1.25rem+var(--safe-area-bottom,0px))]">
+    <div v-if="location" class="flex min-h-9 min-w-0 items-center gap-2.5 squircle-xl border border-ui-border bg-ui-surface px-3 py-0.5 text-[13px] text-ui-text-muted @max-[36rem]/session-composer:h-auto @max-[36rem]/session-composer:min-h-9 @max-[36rem]/session-composer:flex-wrap @max-[36rem]/session-composer:gap-y-1 @max-[36rem]/session-composer:py-1 @max-[36rem]/session-composer:[&>[aria-hidden=true]]:hidden @max-[36rem]/session-composer:[&>:is([data-composer-context],[data-composer-branch])]:max-w-full @max-[36rem]/session-composer:[&>:is([data-composer-context],[data-composer-branch])]:shrink-0" role="group" :aria-label="t('composer.context')">
       <UiDropdownMenu v-if="showTarget" :label="t('composer.machineChoice', { machine: location.machine.name })" :menu-label="t('composer.machine')"
         :title="location.machine.local ? t('machine.local') : undefined" :disabled="preparing || submitting" side="top" menu-class="max-h-64 w-64" scrollable
         trigger-class="-mx-1 inline-flex min-h-7 min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-0.5 text-ui-text ui-motion hover:bg-ui-hover"
@@ -751,18 +751,10 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.session-composer { container: session-composer / inline-size; }
-
 /* Send springs forward when it becomes available; its arrow nudges up on hover. */
 .composer-send:enabled { animation: composer-send-ready var(--ui-duration-slow) var(--ui-ease-spring); }
 @keyframes composer-send-ready {
   from { scale: 0.8; }
-}
-
-@container (max-width: 36rem) {
-  .composer-context { height: auto; min-height: 2.25rem; flex-wrap: wrap; row-gap: 0.25rem; padding-block: 0.25rem; }
-  .composer-context > [aria-hidden="true"] { display: none; }
-  .composer-context > :is([data-composer-context], [data-composer-branch]) { max-width: 100%; flex-shrink: 0; }
 }
 
 @property --deskfleet-composer-beam-angle {

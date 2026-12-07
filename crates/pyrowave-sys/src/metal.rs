@@ -7,6 +7,7 @@ pub const PYROWAVE_API_VERSION_MINOR: u32 = 0;
 pub const PYROWAVE_API_VERSION_PATCH: u32 = 0;
 
 pub type pyrowave_mtl_device = *mut c_void;
+pub type pyrowave_mtl_command_queue = *mut c_void;
 pub type pyrowave_mtl_command_buffer = *mut c_void;
 pub type pyrowave_mtl_texture = *mut c_void;
 pub type pyrowave_iosurface = *mut c_void;
@@ -149,6 +150,12 @@ unsafe extern "C" {
     pub fn pyrowave_encoder_encode_gpu(
         encoder: pyrowave_encoder,
         input: *const pyrowave_gpu_input,
+        rate_control: *const pyrowave_rate_control,
+    ) -> pyrowave_result;
+    pub fn pyrowave_encoder_encode_metal444(
+        encoder: pyrowave_encoder,
+        producer_queue: pyrowave_mtl_command_queue,
+        planes: *const pyrowave_mtl_texture,
         rate_control: *const pyrowave_rate_control,
     ) -> pyrowave_result;
     pub fn pyrowave_encoder_encode_cpu(

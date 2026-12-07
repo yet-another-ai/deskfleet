@@ -128,11 +128,11 @@ async function oauth(provider: OAuthProvider): Promise<void> {
           </div>
           <p v-if="termsAttempted && !acceptedTerms" :id="`${id}-oauth-terms-error`" role="alert" class="m-0 mt-1 text-sm text-ui-danger">{{ t(`auth.${termsAttempted}TermsRequired`) }}</p>
         </div>
-        <UiButton v-if="config.githubEnabled" class="github-sign-in h-9 text-sm" :loading="pending === 'github'" :disabled="!!pending" @click="oauth('github')">
-          <span class="github-icon" :style="githubIconStyle" aria-hidden="true" />{{ t("auth.signInWithGithub") }}
+        <UiButton v-if="config.githubEnabled" class="h-9 border-[#24292f] bg-[#24292f] text-sm text-white enabled:hover:bg-[#32383f] enabled:active:bg-[#1b1f23]" :loading="pending === 'github'" :disabled="!!pending" @click="oauth('github')">
+          <span class="h-4 w-4 flex-none bg-current [mask-position:center] [mask-repeat:no-repeat] [mask-size:contain]" :style="githubIconStyle" aria-hidden="true" />{{ t("auth.signInWithGithub") }}
         </UiButton>
-        <UiButton v-if="config.googleEnabled" class="google-sign-in h-9 text-sm" :loading="pending === 'google'" :disabled="!!pending" @click="oauth('google')">
-          <img :src="googleIcon" class="google-icon" alt="" />{{ t("auth.signInWithGoogle") }}
+        <UiButton v-if="config.googleEnabled" class="h-9 gap-2.5 border-[#747775] bg-white font-['Google_Sans',sans-serif] text-sm font-medium text-[#1f1f1f] enabled:hover:bg-[#f2f2f2] enabled:active:bg-[#e3e3e3]" :loading="pending === 'google'" :disabled="!!pending" @click="oauth('google')">
+          <img :src="googleIcon" class="h-auto w-4.5 flex-none" alt="" />{{ t("auth.signInWithGoogle") }}
         </UiButton>
       </template>
     </form>
@@ -141,14 +141,3 @@ async function oauth(provider: OAuthProvider): Promise<void> {
     </template>
   </AuthLayout>
 </template>
-
-<style scoped>
-.github-sign-in { color: #fff; background: #24292f; border-color: #24292f; }
-.github-sign-in:enabled:hover { background: #32383f; }
-.github-sign-in:enabled:active { background: #1b1f23; }
-.github-icon { width: 16px; height: 16px; flex: none; background: currentColor; mask-size: contain; mask-position: center; mask-repeat: no-repeat; }
-.google-sign-in { gap: 10px; color: #1f1f1f; background: #fff; border-color: #747775; font-family: "Google Sans", sans-serif; font-weight: 500; }
-.google-sign-in:enabled:hover { background: #f2f2f2; }
-.google-sign-in:enabled:active { background: #e3e3e3; }
-.google-icon { width: 18px; height: auto; flex: none; }
-</style>

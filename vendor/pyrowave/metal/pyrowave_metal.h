@@ -62,6 +62,7 @@ typedef enum pyrowave_chroma_subsampling
 
 // Opaque Metal handles. See the note at the top of this header on bridging.
 typedef void *pyrowave_mtl_device;         // id<MTLDevice>
+typedef void *pyrowave_mtl_command_queue;  // id<MTLCommandQueue>
 typedef void *pyrowave_mtl_command_buffer; // id<MTLCommandBuffer>
 typedef void *pyrowave_mtl_texture;        // id<MTLTexture>
 typedef void *pyrowave_iosurface;          // IOSurfaceRef
@@ -198,6 +199,13 @@ PYROWAVE_PUBLIC_API pyrowave_result
 pyrowave_encoder_encode_gpu(pyrowave_encoder encoder,
                             const pyrowave_gpu_input *input,
                             const pyrowave_rate_control *rate_control);
+
+// The producer has submitted writes to three tracked, full-resolution R8 textures
+// on queue. Submit the 4:4:4 encoder to that queue so Metal orders reads after writes.
+PYROWAVE_PUBLIC_API pyrowave_result
+pyrowave_encoder_encode_metal444(pyrowave_encoder encoder, pyrowave_mtl_command_queue queue,
+                                 const pyrowave_mtl_texture planes[3],
+                                 const pyrowave_rate_control *rate_control);
 
 PYROWAVE_PUBLIC_API pyrowave_result
 pyrowave_encoder_encode_cpu(pyrowave_encoder encoder,
