@@ -29,13 +29,6 @@ ol {
   list-style: none;
 }
 
-/* Rows in a `ui-card` list, and settings rows in a card, are separated by its border color. */
-.ui-card > li + li,
-.ui-card > .ui-setting ~ .ui-setting {
-  border-top-width: 1px;
-  border-color: var(--ui-color-border-strong);
-}
-
 html,
 body,
 #root {
@@ -93,13 +86,6 @@ body {
   background: var(--ui-color-sidebar);
 }
 
-/* Keep iOS/iPadOS native link callouts from competing with custom context menu triggers. */
-.ui-context-trigger,
-.ui-context-trigger a,
-.ui-context-trigger button {
-  -webkit-touch-callout: none;
-}
-
 button,
 input,
 select,
@@ -117,14 +103,6 @@ textarea {
 ::placeholder {
   color: var(--ui-color-text-faint);
   opacity: 1;
-}
-
-/*
- * Windows and Linux draw their window controls over the top-right corner of the
- * window. The rightmost title bar region reserves that space.
- */
-.titlebar-overlay-inset {
-  padding-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 8px);
 }
 
 /* The composer card shows focus for its text box. */
@@ -204,12 +182,6 @@ textarea {
     scrollbar-color: color-mix(in srgb, var(--ui-color-text-faint) 50%, transparent) transparent;
   }
 }
-.scrollbar-none {
-  scrollbar-width: none;
-}
-.scrollbar-none::-webkit-scrollbar {
-  display: none;
-}
 
 /*
  * Position and size motion use the shared spring engine. CSS owns fades,
@@ -239,11 +211,6 @@ textarea {
   to { opacity: 0; scale: 0.98; }
 }
 
-/* Dialogs share a spring for panel scale, opacity, and scrim opacity. */
-.ui-dialog-overlay {
-  background: var(--ui-color-scrim);
-  backdrop-filter: blur(3px) saturate(120%);
-}
 /* Generic entrances for content that appears while the user watches. */
 .ui-rise-in { animation: ui-rise-in var(--ui-duration-slow) var(--ui-ease-out); }
 .ui-pop-in { animation: ui-pop-in var(--ui-duration-base) var(--ui-ease-spring); }
@@ -252,23 +219,6 @@ textarea {
 }
 @keyframes ui-pop-in {
   from { opacity: 0; scale: 0.85; }
-}
-
-/* Sent user messages morph from the composer shell into their conversation bubble. */
-[data-user-message-bubble][data-message-sending="true"] {
-  position: relative;
-  z-index: 30;
-  max-width: none;
-  overflow: hidden;
-  pointer-events: none;
-  will-change: width, height, margin, translate, transform;
-}
-
-/* Keep input hover subtle without overriding focused or disabled borders. */
-@media (hover: hover) {
-  .ui-input:hover:not(:disabled, [data-disabled], :focus-visible, :focus-within) {
-    border-color: var(--ui-color-text-faint);
-  }
 }
 
 /* Switch thumb position is driven by the shared spring. */
@@ -313,9 +263,7 @@ textarea {
   to { translate: 250% 0; }
 }
 
-/* Bound every tab in pixels, including Dockview's wrapper around custom tabs. */
-.ui-tab,
-.ui-tab-size,
+/* Bound Dockview's wrapper around custom tabs; `ui-tab` and `ui-tab-size` live in uno.config.ts. */
 .deskfleet-windows .dv-tabs-container .dv-tab {
   min-width: 0;
   max-width: 240px;
@@ -761,33 +709,6 @@ span[style*="--shiki-light"] {
   outline: 2px solid var(--ui-color-focus);
   outline-offset: -2px;
   border-radius: 0.5rem;
-}
-
-/*
- * Reading spotlight — Nólëbase Enhanced Readabilities SpotlightHoverBlock.
- * Fixed padded highlight only; page brightness stays unchanged (no 100vmax dim).
- */
-.ui-reading-spotlight {
-  pointer-events: none;
-  position: fixed;
-  z-index: 50;
-  border-radius: 8px;
-}
-.ui-reading-spotlight-under {
-  background-color: var(--ui-reading-spotlight-under-bg, rgb(240 197 52 / 10%));
-}
-.ui-reading-spotlight-aside::before {
-  content: "";
-  position: absolute;
-  display: block;
-  width: 4px;
-  height: 100%;
-  border-radius: 4px;
-  background-color: var(--ui-reading-spotlight-aside-bg, var(--ui-color-accent));
-  left: -24px;
-}
-@media (prefers-reduced-motion: reduce) {
-  .ui-reading-spotlight { transition: none !important; }
 }
 
 /* Mobile navigation owns gestures; the browser may scroll but must not zoom the page. */

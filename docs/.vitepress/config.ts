@@ -16,8 +16,13 @@ export default defineConfig({
   lastUpdated: true,
   vite: {
     plugins: [UnoCSS({
-      configFile: resolve(import.meta.dirname, "../../packages/components/uno.config.ts"),
-      content: { filesystem: [resolve(import.meta.dirname, "../../packages/components/src/**/*.vue")] },
+      configFile: resolve(import.meta.dirname, "./uno.config.ts"),
+      content: {
+        filesystem: [
+          resolve(import.meta.dirname, "../../packages/components/src/**/*.vue"),
+          resolve(import.meta.dirname, "./theme/**/*.vue"),
+        ],
+      },
     })],
     // The demo host and shared components must use the same router injection keys,
     // even when pnpm installs separate peer dependency variants of vue-router.

@@ -134,29 +134,16 @@ watch(() => [props.x, props.y, props.scale, props.direct, props.scrollOrigin, pr
 </script>
 
 <template>
-  <section class="mobile-view-frame" :class="{ 'is-preview': preview, 'is-active': active }" :style="{ width: `${sourceWidth}px`, height: `${sourceHeight}px` }">
-    <header ref="label" class="mobile-view-label flex h-8 items-center gap-1" :inert="!preview" :aria-hidden="!preview" :style="{ width: `${sourceWidth * scale}px` }">
+  <section class="pointer-events-none absolute top-0 left-0" :class="{ 'is-preview': preview, 'is-active z-1': active }" :style="{ width: `${sourceWidth}px`, height: `${sourceHeight}px` }">
+    <header ref="label" class="absolute top-0 left-0 flex h-8 items-center gap-1 transition-opacity duration-180 [will-change:transform,opacity] motion-reduce:transition-none" :class="preview ? 'pointer-events-auto visible opacity-100' : 'invisible opacity-0'" :inert="!preview" :aria-hidden="!preview" :style="{ width: `${sourceWidth * scale}px` }">
       <span class="min-w-0 flex-1 truncate text-xs font-medium">{{ title }}</span>
       <button v-if="closable" type="button" :aria-label="t('mobileViews.close', { title })" :disabled="busy" class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-ui-text-muted ui-motion hover:bg-ui-hover" @click="emit('close')"><X :size="14" aria-hidden="true" /></button>
     </header>
-    <div ref="surface" data-view-surface class="mobile-view-surface" :style="{ borderRadius: preview && scale > 0 ? `${12 / scale}px` : '0px' }">
-      <div class="mobile-view-content" :inert="preview || !active" :aria-hidden="preview || !active">
+    <div ref="surface" data-view-surface class="absolute inset-0 origin-top-left overflow-hidden bg-ui-canvas backface-hidden will-change-transform [contain:layout_paint]" :class="[(active || preview) && 'pointer-events-auto', preview && (active ? 'outline-6 outline-ui-accent' : 'outline-3 outline-ui-border')]" :style="{ borderRadius: preview && scale > 0 ? `${12 / scale}px` : '0px' }">
+      <div class="flex h-full w-full flex-col" :inert="preview || !active" :aria-hidden="preview || !active">
         <slot />
       </div>
       <button v-if="preview" type="button" class="absolute inset-0 cursor-pointer rounded-[inherit] focus-visible:outline-2 focus-visible:outline-ui-accent" :aria-label="title" :aria-current="active ? 'true' : undefined" @click="emit('select')" />
     </div>
   </section>
 </template>
-
-<style scoped>
-.mobile-view-frame { position: absolute; top: 0; left: 0; pointer-events: none; }
-.mobile-view-frame.is-active { z-index: 1; }
-.mobile-view-label { position: absolute; top: 0; left: 0; opacity: 0; visibility: hidden; will-change: transform, opacity; transition: opacity 180ms; }
-.is-preview .mobile-view-label { opacity: 1; visibility: visible; pointer-events: auto; }
-.mobile-view-surface { position: absolute; inset: 0; overflow: hidden; contain: layout paint; will-change: transform; backface-visibility: hidden; background: var(--ui-color-canvas); transform-origin: top left; }
-.is-active .mobile-view-surface, .is-preview .mobile-view-surface { pointer-events: auto; }
-.mobile-view-content { display: flex; flex-direction: column; width: 100%; height: 100%; }
-.is-preview .mobile-view-surface { outline: 3px solid var(--ui-color-border); }
-.is-preview.is-active .mobile-view-surface { outline: 6px solid var(--ui-color-accent); }
-@media (prefers-reduced-motion: reduce) { .mobile-view-label { transition: none; } }
-</style>

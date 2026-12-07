@@ -226,7 +226,7 @@ function toggleSubmenu(key: string, value: boolean): void { active.value = value
     >
       <span
         v-if="activeGeminiElement"
-        class="gemini-element-chip inline-flex min-h-[18px] min-w-[20px] items-center justify-center rounded px-1 py-0.5 font-mono text-[11px] font-semibold leading-none"
+        class="inline-flex min-h-[18px] min-w-[20px] items-center justify-center rounded border border-[rgb(var(--el-rgb)/0.45)] bg-[rgb(var(--el-rgb)/0.16)] px-1 py-0.5 font-mono text-[11px] font-semibold leading-none text-[color-mix(in_srgb,rgb(var(--el-rgb))_80%,var(--ui-color-text))] dark:border-[rgb(var(--el-rgb)/0.52)] dark:bg-[rgb(var(--el-rgb)/0.26)] dark:text-[color-mix(in_srgb,rgb(var(--el-rgb))_36%,#ffffff)]"
         :style="{ '--el-rgb': activeGeminiElement.rgb }"
         :data-gemini-element-chip="activeGeminiElement.symbol"
         aria-hidden="true"
@@ -267,17 +267,3 @@ function toggleSubmenu(key: string, value: boolean): void { active.value = value
     />
   </div>
 </template>
-
-<style scoped>
-.gemini-element-chip {
-  border: 1px solid rgb(var(--el-rgb) / 0.45);
-  background: rgb(var(--el-rgb) / 0.16);
-  color: color-mix(in srgb, rgb(var(--el-rgb)) 80%, var(--ui-color-text));
-}
-
-:global(:is(:root.dark:not([data-theme="light"]), [data-theme="dark"])) .gemini-element-chip {
-  border-color: rgb(var(--el-rgb) / 0.52);
-  background: rgb(var(--el-rgb) / 0.26);
-  color: color-mix(in srgb, rgb(var(--el-rgb)) 36%, #ffffff);
-}
-</style>

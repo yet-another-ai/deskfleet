@@ -30,14 +30,13 @@ watch([model, () => props.options], () => nextTick(place))
 <template>
   <div
     ref="root"
-    class="segmented"
-    :class="size === 'small' ? 'segmented--small' : 'segmented--large'"
+    class="relative flex gap-0.5 rounded-2xl bg-home-fill p-1"
     role="group"
     :aria-label="label"
   >
     <span
-      class="segmented__indicator"
-      :class="{ 'is-ready': indicator.ready }"
+      class="absolute inset-y-1 left-0 rounded-xl bg-home-window-solid shadow-[inset_0_0_0_1px_var(--home-edge),0_1px_3px_var(--home-shadow-near)]"
+      :class="indicator.ready ? 'opacity-100 transition-[translate,width] duration-350 ease-home motion-reduce:transition-none' : 'opacity-0'"
       :style="{ width: `${indicator.width}px`, translate: `${indicator.left}px 0` }"
       aria-hidden="true"
     />
@@ -45,7 +44,10 @@ watch([model, () => props.options], () => nextTick(place))
       v-for="option in options"
       :key="option.value"
       type="button"
-      class="segmented__option"
+      class="relative z-1 inline-flex flex-1 cursor-pointer items-center justify-center gap-[9px] rounded-xl font-[650] whitespace-nowrap text-home-ink-2 transition-colors duration-200 hover:text-home-ink focus-visible:-outline-offset-2 focus-visible:outline-2 focus-visible:outline-ui-focus aria-pressed:text-home-ink"
+      :class="size === 'small'
+        ? 'h-[34px] px-3.5 text-[14px] max-[360px]:gap-1.5 max-[360px]:px-2.5'
+        : 'h-12 px-4 text-[16px] max-[360px]:px-3 max-[360px]:text-[14px]'"
       :aria-pressed="model === option.value"
       @click="model = option.value"
     >
@@ -54,78 +56,3 @@ watch([model, () => props.options], () => nextTick(place))
     </button>
   </div>
 </template>
-
-<style scoped>
-.segmented {
-  position: relative;
-  display: flex;
-  gap: 2px;
-  padding: 4px;
-  border-radius: 16px;
-  background: var(--home-fill);
-}
-
-.segmented__indicator {
-  position: absolute;
-  top: 4px;
-  bottom: 4px;
-  left: 0;
-  border-radius: 12px;
-  background: var(--home-window-solid);
-  box-shadow:
-    inset 0 0 0 1px var(--home-edge),
-    0 1px 3px var(--home-shadow-near);
-  opacity: 0;
-}
-
-.segmented__indicator.is-ready {
-  opacity: 1;
-  transition:
-    translate 0.35s var(--home-ease),
-    width 0.35s var(--home-ease);
-}
-
-.segmented__option {
-  position: relative;
-  z-index: 1;
-  display: inline-flex;
-  flex: 1;
-  align-items: center;
-  justify-content: center;
-  gap: 9px;
-  border-radius: 12px;
-  color: var(--home-ink-2);
-  font-weight: 650;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: color 0.2s;
-}
-
-.segmented--large .segmented__option {
-  height: 48px;
-  padding: 0 16px;
-  font-size: 16px;
-}
-
-.segmented--small .segmented__option {
-  height: 34px;
-  padding: 0 14px;
-  font-size: 14px;
-}
-
-.segmented__option[aria-pressed="true"],
-.segmented__option:hover {
-  color: var(--home-ink);
-}
-
-.segmented__option:focus-visible {
-  outline: 2px solid var(--ui-color-focus);
-  outline-offset: -2px;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .segmented__indicator.is-ready {
-    transition: none;
-  }
-}
-</style>

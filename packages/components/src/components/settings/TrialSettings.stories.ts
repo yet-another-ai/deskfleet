@@ -16,7 +16,7 @@ const meta = {
     setup() {
       return { args }
     },
-    template: '<div style="max-width: 768px; margin: 0 auto"><TrialSettings v-bind="args" /></div>',
+    template: '<div class="mx-auto max-w-3xl"><TrialSettings v-bind="args" /></div>',
   }),
 } satisfies Meta<typeof TrialSettings>
 export default meta

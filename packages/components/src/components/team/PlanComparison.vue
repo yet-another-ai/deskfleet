@@ -44,7 +44,7 @@ function relay(bytes: number | null) {
 </script>
 
 <template>
-  <div class="plan-comparison grid gap-3">
+  <div class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,14rem),1fr))] gap-3">
     <article v-for="entry in plans" :key="entry.plan" class="ui-card flex min-w-0 flex-col overflow-hidden" :class="billing.plan === entry.plan ? 'ring-1 ring-ui-accent' : ''" :data-plan-comparison="entry.plan" :data-billing-offer="offers && entry.plan !== 'free' ? entry.plan : undefined">
       <div class="flex flex-col gap-3 p-5">
         <div class="flex min-h-7 flex-wrap items-center justify-between gap-2">
@@ -85,9 +85,3 @@ function relay(bytes: number | null) {
     </article>
   </div>
 </template>
-
-<style scoped>
-.plan-comparison {
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
-}
-</style>

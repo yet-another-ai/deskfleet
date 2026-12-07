@@ -45,109 +45,196 @@ const presence = computed(() => Math.min(progress(time.value, relayMoments.fadeI
 </script>
 
 <template>
-  <section id="everywhere" ref="root" class="relay reveal" :class="{ 'is-shown': shown, 'is-reduced': reduced }" aria-labelledby="relay-title">
-    <header class="relay__intro">
-      <p class="home-kicker reveal-line" style="--line: 0">{{ t.kicker }}</p>
-      <h2 id="relay-title" class="relay__title reveal-line" style="--line: 1">{{ t.title }}</h2>
-      <p class="relay__lead reveal-line" style="--line: 2">{{ t.lead }}</p>
+  <section
+    id="everywhere"
+    ref="root"
+    class="home-section reveal scroll-mt-[var(--home-sticky-top,0px)] pt-[clamp(96px,12vw,150px)]"
+    :class="{ 'is-shown': shown }"
+    aria-labelledby="relay-title"
+  >
+    <header class="mb-[clamp(32px,4vw,48px)] grid grid-cols-[minmax(0,1fr)_minmax(0,0.8fr)] items-end gap-x-12 gap-y-3 max-[960px]:grid-cols-1">
+      <p class="home-kicker reveal-line col-span-full mb-0" style="--line: 0">{{ t.kicker }}</p>
+      <h2 id="relay-title" class="home-display-title reveal-line" style="--line: 1">{{ t.title }}</h2>
+      <p class="reveal-line m-0 mb-1.5 text-[clamp(16px,1.5vw,18px)] leading-[1.55] text-pretty text-home-ink-2" style="--line: 2">{{ t.lead }}</p>
     </header>
 
-    <div ref="scene" class="relay__scene reveal-line" style="--line: 3" role="img" :aria-label="t.sceneLabel">
-      <div class="relay__glow" aria-hidden="true" />
+    <div
+      ref="scene"
+      class="reveal-line relative grid grid-cols-[minmax(0,1fr)_clamp(110px,12vw,150px)_minmax(0,1.15fr)] items-stretch rounded-3xl border border-home-edge bg-ui-sidebar bg-[radial-gradient(90%_70%_at_50%_0%,color-mix(in_srgb,var(--ui-color-action)_9%,transparent),transparent_70%)] p-[clamp(18px,2.4vw,28px)] max-[860px]:grid-cols-[minmax(0,1fr)] max-[860px]:grid-rows-[auto_120px_auto] max-[560px]:rounded-[18px] max-[560px]:p-3"
+      style="--line: 3"
+      role="img"
+      :aria-label="t.sceneLabel"
+    >
+      <div
+        class="pointer-events-none absolute inset-x-[8%] top-[10%] -bottom-[4%] -z-1 rounded-full bg-[radial-gradient(closest-side,color-mix(in_srgb,var(--ui-color-accent-alt)_20%,transparent),transparent)] blur-[60px]"
+        aria-hidden="true"
+      />
 
       <!-- The agent's own machine: a conversation with remote tool-call cards. -->
-      <div class="machine machine--local" aria-hidden="true">
-        <div class="machine__bar">
+      <div class="flex min-w-0 flex-col overflow-hidden rounded-2xl border border-home-edge bg-home-window shadow-[0_30px_60px_-34px_var(--home-shadow),0_2px_8px_var(--home-shadow-near)]" aria-hidden="true">
+        <div class="flex min-h-[42px] items-center gap-2 border-b border-home-edge bg-ui-sidebar px-3 py-2 text-[13px] text-home-ink-2">
           <Laptop :size="15" :stroke-width="2" />
-          <span class="machine__name">{{ t.local.name }}</span>
-          <span class="machine__chip">{{ t.local.agent }}</span>
+          <span class="min-w-0 truncate font-[650] text-home-ink">{{ t.local.name }}</span>
+          <span class="ml-auto inline-flex flex-none items-center gap-1.5 rounded-full border border-home-edge px-[9px] py-0.5 text-[11px] font-semibold whitespace-nowrap">{{ t.local.agent }}</span>
         </div>
-        <div class="chat" :style="{ opacity: presence }">
-          <div class="chat__prompt" :class="{ 'is-in': at(relayMoments.prompt) }">
-            <span class="chat__author">{{ t.author }}</span>
-            <p>{{ t.prompt }}</p>
+        <div class="flex h-full min-h-[430px] flex-col gap-2 p-3.5 max-[860px]:min-h-0" :style="{ opacity: presence }">
+          <div
+            class="mb-1 max-w-[86%] self-end text-right transition-[opacity,translate] duration-[360ms,480ms] ease-[ease,var(--home-ease)] motion-reduce:transition-none"
+            :class="[at(relayMoments.prompt) ? 'translate-y-0 opacity-100' : 'translate-y-2 opacity-0', reduced && 'transition-none!']"
+          >
+            <span class="mb-1 block text-[11px] font-[650] text-home-ink-2">{{ t.author }}</span>
+            <p class="m-0 rounded-[14px_14px_4px_14px] bg-home-fill px-[13px] py-[9px] text-left text-[13px] leading-[1.45] text-home-ink">{{ t.prompt }}</p>
           </div>
-          <div v-for="step in steps" :key="step.key" class="call" :class="[`is-${step.state}`, `call--${step.key}`]">
-            <span class="call__icon"><component :is="step.icon" :size="14" :stroke-width="2.1" /></span>
-            <span class="call__main">
-              <span class="call__head">
-                <strong>{{ step.copy.action }}</strong>
-                <span class="call__target"><Monitor :size="11" :stroke-width="2.2" />{{ t.remote.name }}</span>
+          <div
+            v-for="step in steps"
+            :key="step.key"
+            class="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-2.5 rounded-xl border bg-home-panel px-[11px] py-[9px] transition-[opacity,translate] duration-[360ms,480ms] ease-[ease,var(--home-ease)] motion-reduce:transition-none"
+            :class="[
+              step.state === 'hidden' ? 'translate-y-2 opacity-0' : 'translate-y-0 opacity-100',
+              step.state === 'running' ? 'border-[color-mix(in_srgb,var(--ui-color-action)_45%,var(--home-edge))]' : 'border-home-edge',
+              reduced && 'transition-none!',
+            ]"
+          >
+            <span class="grid size-[26px] place-items-center rounded-lg bg-ui-action/12 text-ui-action">
+              <component :is="step.icon" :size="14" :stroke-width="2.1" />
+            </span>
+            <span class="grid min-w-0 gap-0.5">
+              <span class="flex min-w-0 items-center gap-2 text-[12.5px]">
+                <strong class="truncate font-[650] text-home-ink">{{ step.copy.action }}</strong>
+                <span class="inline-flex flex-none items-center gap-1 text-[11px] text-home-ink-2"><Monitor :size="11" :stroke-width="2.2" />{{ t.remote.name }}</span>
               </span>
-              <code class="call__tool">{{ step.tool }}</code>
-              <span v-if="step.key === 'upload' && step.state === 'running'" class="call__bar"><i :style="{ transform: `scaleX(${uploaded})` }" /></span>
-              <span v-else class="call__result">{{ step.copy.result }}</span>
-              <span v-if="step.key === 'capture'" class="thumb" :class="{ 'is-in': step.state === 'done' }">
-                <span class="thumb__window"><i /><b /><b /><em /></span>
+              <code class="truncate [font-family:var(--vp-font-family-mono)] text-[10.5px] text-home-ink-2">{{ step.tool }}</code>
+              <span v-if="step.key === 'upload' && step.state === 'running'" class="mt-1.5 mb-1 block h-1 overflow-hidden rounded-[2px] bg-home-fill">
+                <i class="block h-full origin-left bg-ui-action" :style="{ transform: `scaleX(${uploaded})` }" />
+              </span>
+              <span v-else class="text-[12px]" :class="step.state === 'done' ? 'text-home-ink' : 'text-home-ink-2'">{{ step.copy.result }}</span>
+              <span
+                v-if="step.key === 'capture'"
+                class="mt-2 block h-[82px] w-[132px] origin-top-left overflow-hidden rounded-md bg-[linear-gradient(135deg,color-mix(in_srgb,var(--ui-color-accent)_55%,var(--home-window)),color-mix(in_srgb,var(--ui-color-accent-alt)_45%,var(--home-window)))] shadow-[0_0_0_1px_var(--home-edge)] transition-[opacity,scale] duration-[300ms,420ms] ease-[ease,var(--home-ease)] motion-reduce:transition-none"
+                :class="[step.state === 'done' ? 'scale-100 opacity-100' : 'scale-92 opacity-0', reduced && 'transition-none!']"
+              >
+                <span class="relative mx-auto mt-[18%] grid h-[56%] w-[58%] content-start gap-[3px] rounded-[3px] bg-home-window p-1.5 [&_b]:h-[3px] [&_b]:rounded-[2px] [&_b]:bg-ui-border-strong [&_b+b]:w-[70%] [&_em]:absolute [&_em]:right-[5px] [&_em]:bottom-[5px] [&_em]:h-1.5 [&_em]:w-4 [&_em]:rounded-[2px] [&_em]:bg-ui-action [&_i]:size-[9px] [&_i]:rounded-[2px] [&_i]:bg-ui-action"><i /><b /><b /><em /></span>
               </span>
             </span>
-            <span class="call__state">
-              <LoaderCircle v-if="step.state === 'running'" class="call__spinner" :size="14" :stroke-width="2.2" />
+            <span class="grid h-[26px] w-[18px] place-items-center" :class="step.state === 'running' ? 'text-ui-action' : 'text-ui-success'">
+              <LoaderCircle
+                v-if="step.state === 'running'"
+                class="animate-spin [animation-duration:0.9s] motion-reduce:animate-none"
+                :class="reduced && 'animate-none!'"
+                :size="14"
+                :stroke-width="2.2"
+              />
               <Check v-else :size="14" :stroke-width="2.6" />
             </span>
           </div>
-          <p class="chat__reply" :class="{ 'is-in': at(relayMoments.reply) }">{{ t.reply }}</p>
+          <p
+            class="m-0 mt-1.5 text-[13px] leading-[1.5] text-home-ink transition-[opacity,translate] duration-[360ms,480ms] ease-[ease,var(--home-ease)] motion-reduce:transition-none"
+            :class="[at(relayMoments.reply) ? 'translate-y-0 opacity-100' : 'translate-y-2 opacity-0', reduced && 'transition-none!']"
+          >{{ t.reply }}</p>
         </div>
       </div>
 
       <!-- Requests and results pass through the Team server's management transport. -->
-      <div class="lane" aria-hidden="true">
-        <span class="lane__track" />
-        <span class="lane__server"><Server :size="16" :stroke-width="2" /><small>{{ t.server }}</small></span>
+      <div class="relative z-2" aria-hidden="true">
+        <span class="absolute inset-x-[-1px] top-1/2 h-0 border-t-[1.5px] border-dashed border-ui-border-strong max-[860px]:inset-y-[-1px] max-[860px]:right-auto max-[860px]:left-1/2 max-[860px]:h-auto max-[860px]:border-t-0 max-[860px]:border-l-[1.5px]" />
+        <span class="absolute top-1/2 left-1/2 grid size-11 -translate-1/2 place-items-center rounded-[14px] border border-home-edge bg-home-window text-home-ink shadow-[0_10px_24px_-12px_var(--home-shadow)]">
+          <Server :size="16" :stroke-width="2" />
+          <small class="absolute top-[calc(100%+8px)] left-1/2 -translate-x-1/2 text-[11px] font-semibold whitespace-nowrap text-home-ink-2 max-[860px]:top-1/2 max-[860px]:left-[calc(100%+10px)] max-[860px]:translate-x-0 max-[860px]:-translate-y-1/2">{{ t.server }}</small>
+        </span>
         <span
           v-for="packet in packets"
           :key="packet.key"
-          class="packet"
-          :class="`packet--${packet.direction}`"
+          class="absolute top-1/2 left-[calc(var(--at)*100%)] grid -translate-1/2 place-items-center max-[860px]:top-[calc(var(--at)*100%)] max-[860px]:left-1/2"
           :style="{ '--at': packet.at }"
         >
-          <i />
-          <code v-if="packet.direction === 'out'">{{ packet.label }}</code>
+          <i
+            class="size-2.5 rounded-full"
+            :class="packet.direction === 'back'
+              ? 'bg-ui-success shadow-[0_0_0_4px_color-mix(in_srgb,var(--ui-color-success)_22%,transparent),0_0_18px_var(--ui-color-success)]'
+              : 'bg-ui-action shadow-[0_0_0_4px_color-mix(in_srgb,var(--ui-color-action)_22%,transparent),0_0_18px_var(--ui-color-action)]'"
+          />
+          <code
+            v-if="packet.direction === 'out'"
+            class="absolute bottom-[calc(100%+8px)] rounded-md border border-home-edge bg-home-window px-[7px] py-0.5 [font-family:var(--vp-font-family-mono)] text-[10.5px] whitespace-nowrap text-home-ink max-[860px]:right-[calc(100%+10px)] max-[860px]:bottom-auto"
+          >{{ packet.label }}</code>
         </span>
       </div>
 
       <!-- The target machine's desktop, operated through computer use. -->
-      <div class="machine machine--remote" aria-hidden="true">
-        <div class="machine__bar">
+      <div class="flex min-w-0 flex-col overflow-hidden rounded-2xl border border-home-edge bg-home-window shadow-[0_30px_60px_-34px_var(--home-shadow),0_2px_8px_var(--home-shadow-near)]" aria-hidden="true">
+        <div class="flex min-h-[42px] items-center gap-2 border-b border-home-edge bg-ui-sidebar px-3 py-2 text-[13px] text-home-ink-2">
           <Monitor :size="15" :stroke-width="2" />
-          <span class="machine__name">{{ t.remote.name }}</span>
-          <span class="machine__chip" :class="{ 'is-live': operating }"><i />{{ t.remote.agent }}</span>
+          <span class="min-w-0 truncate font-[650] text-home-ink">{{ t.remote.name }}</span>
+          <span
+            class="ml-auto inline-flex flex-none items-center gap-1.5 rounded-full border px-[9px] py-0.5 text-[11px] font-semibold whitespace-nowrap"
+            :class="operating ? 'border-[color-mix(in_srgb,var(--ui-color-success)_45%,var(--home-edge))] text-home-ink' : 'border-home-edge'"
+          >
+            <i
+              class="size-1.5 rounded-full transition-[background-color,box-shadow] duration-200 ease-out"
+              :class="operating ? 'bg-ui-success shadow-[0_0_0_3px_color-mix(in_srgb,var(--ui-color-success)_25%,transparent)]' : 'bg-ui-border-strong'"
+            />{{ t.remote.agent }}
+          </span>
         </div>
-        <div class="desktop">
-          <div class="desktop__layer" :style="{ opacity: presence }">
-            <span class="desktop__file" :class="{ 'is-in': at(relayMoments.fileArrives), 'is-picked': at(relayMoments.doubleClick) }">
-              <span class="desktop__file-icon"><img :src="logo" alt=""></span>
-              <span class="desktop__file-name">{{ t.file }}</span>
+        <div class="relative min-h-[360px] flex-1 overflow-hidden bg-[color-mix(in_srgb,var(--ui-color-accent)_16%,var(--home-window))] bg-[radial-gradient(70%_90%_at_15%_10%,color-mix(in_srgb,var(--ui-color-accent)_45%,transparent),transparent_60%),radial-gradient(70%_80%_at_90%_90%,color-mix(in_srgb,var(--ui-color-accent-alt)_40%,transparent),transparent_60%)] max-[860px]:min-h-[300px]">
+          <div class="absolute inset-x-0 top-0 bottom-[34px]" :style="{ opacity: presence }">
+            <span
+              class="absolute top-[calc(20%-25px)] left-[calc(15%-56px)] grid w-28 justify-items-center gap-[5px] rounded-lg px-1 py-1.5 transition-[opacity,scale,background-color] duration-[300ms,420ms,120ms] ease-[ease,var(--ui-ease-spring,var(--home-ease)),ease] motion-reduce:transition-none max-[560px]:left-[4%]"
+              :class="[
+                at(relayMoments.fileArrives) ? 'scale-100 opacity-100' : 'scale-60 opacity-0',
+                at(relayMoments.doubleClick) && 'bg-white/22',
+                reduced && 'transition-none!',
+              ]"
+            >
+              <span class="grid size-[38px] place-items-center rounded-[9px] bg-home-window shadow-[0_6px_14px_-6px_var(--home-shadow)]"><img class="size-6 rounded-[5px]" :src="logo" alt=""></span>
+              <span class="text-center text-[10.5px] font-semibold whitespace-nowrap text-home-ink">{{ t.file }}</span>
             </span>
-            <div class="installer" :class="{ 'is-in': at(relayMoments.installerOpens) }">
-              <div class="installer__bar"><span>{{ t.installer.title }}</span><span class="installer__controls"><i /><i /><i /></span></div>
-              <div class="installer__body">
-                <img :src="logo" alt="">
+            <div
+              class="absolute top-1/2 left-[56%] w-[min(300px,64%)] overflow-hidden rounded-[10px] border border-home-edge bg-home-window shadow-[0_24px_50px_-18px_rgb(0_0_0/50%)] transition-[opacity,transform] duration-[260ms,420ms] ease-[ease,var(--home-ease)] motion-reduce:transition-none max-[560px]:left-[58%] max-[560px]:w-[76%]"
+              :class="[
+                at(relayMoments.installerOpens) ? 'opacity-100 [transform:translate(-50%,-50%)]' : 'opacity-0 [transform:translate(-50%,-46%)_scale(0.92)]',
+                reduced && 'transition-none!',
+              ]"
+            >
+              <div class="flex items-center justify-between border-b border-home-edge bg-ui-sidebar px-2.5 py-[7px] text-[11px] font-semibold text-home-ink-2">
+                <span>{{ t.installer.title }}</span>
+                <span class="flex gap-2 [&_i]:size-2 [&_i]:rounded-[2px] [&_i]:border-[1.5px] [&_i]:border-ui-border-strong"><i /><i /><i /></span>
+              </div>
+              <div class="flex gap-3 px-3.5 pt-3.5 pb-2.5">
+                <img class="size-[34px] flex-none rounded-lg" :src="logo" alt="">
                 <div>
-                  <strong>{{ t.installer.heading }}</strong>
-                  <p>{{ t.installer.body }}</p>
+                  <strong class="block text-[14px] font-bold text-home-ink">{{ t.installer.heading }}</strong>
+                  <p class="mt-1 mb-0 text-[11.5px] leading-[1.45] text-home-ink-2">{{ t.installer.body }}</p>
                 </div>
               </div>
-              <div class="installer__foot"><span>{{ t.installer.next }}</span></div>
+              <div class="flex justify-end px-3.5 pb-3"><span class="rounded-md bg-ui-action px-3.5 py-1 text-[11px] font-[650] text-ui-action-text">{{ t.installer.next }}</span></div>
             </div>
-            <span class="desktop__ripple" :class="{ 'is-on': at(relayMoments.doubleClick) && !at(relayMoments.doubleClick + 0.6) }" />
-            <span class="desktop__cursor" :style="{ left: `${cursor.x}%`, top: `${cursor.y}%` }">
+            <span
+              class="absolute top-[20%] left-[15%] z-2 -mt-[17px] -ml-[17px] size-[34px] scale-30 rounded-full border-2 border-white opacity-0"
+              :class="at(relayMoments.doubleClick) && !at(relayMoments.doubleClick + 0.6) && 'relay-ripple'"
+            />
+            <span
+              class="absolute z-3 -mt-0.5 -ml-0.5 drop-shadow-[0_2px_3px_rgb(0_0_0/45%)] [&_path]:fill-white [&_path]:stroke-[#111] [&_path]:stroke-[1.1] [&_path]:[stroke-linejoin:round]"
+              :style="{ left: `${cursor.x}%`, top: `${cursor.y}%` }"
+            >
               <svg viewBox="0 0 16 16" width="18" height="18"><path d="M2 1.5v12.2l3.3-3.1 2.2 4.6 2-1-2.1-4.5h4.5z" /></svg>
             </span>
-            <span class="desktop__flash" :style="{ opacity: flash }" />
-            <span class="desktop__toast" :class="{ 'is-in': toast }"><Camera :size="12" :stroke-width="2.2" />{{ t.captured }}</span>
+            <span class="pointer-events-none absolute inset-0 z-4 bg-white" :style="{ opacity: flash }" />
+            <span
+              class="absolute top-3 right-3 z-5 inline-flex items-center gap-1.5 rounded-full bg-home-window px-2.5 py-1 text-[11px] font-[650] text-home-ink shadow-[0_8px_20px_-10px_var(--home-shadow)] transition-[opacity,translate] duration-[240ms,320ms] ease-[ease,var(--home-ease)] motion-reduce:transition-none"
+              :class="[toast ? 'translate-y-0 opacity-100' : '-translate-y-1.5 opacity-0', reduced && 'transition-none!']"
+            ><Camera :size="12" :stroke-width="2.2" />{{ t.captured }}</span>
           </div>
-          <div class="desktop__taskbar"><i /><i /><i /><i /></div>
+          <div class="absolute inset-x-0 bottom-0 flex h-[34px] items-center justify-center gap-2 border-t border-white/14 bg-[color-mix(in_srgb,var(--home-window)_72%,transparent)] backdrop-blur-[12px] [&_i]:size-[18px] [&_i]:rounded-[5px] [&_i]:bg-[color-mix(in_srgb,var(--home-ink)_18%,transparent)] [&_i:first-child]:bg-ui-action"><i /><i /><i /><i /></div>
         </div>
       </div>
     </div>
 
-    <ul class="relay__features">
+    <ul class="mt-[clamp(32px,4vw,44px)] mb-0 grid list-none grid-cols-4 gap-7 p-0 max-[960px]:grid-cols-2 max-[560px]:grid-cols-1 max-[560px]:gap-[22px]">
       <li v-for="(feature, i) in t.features" :key="feature.title" class="reveal-line" :style="{ '--line': 4 + i }">
-        <span class="relay__feature-icon"><component :is="featureIcons[i]" :size="18" :stroke-width="1.9" aria-hidden="true" /></span>
-        <h3>{{ feature.title }}</h3>
-        <p>
-          <template v-for="(part, j) in feature.body.split('{auv}')" :key="j"><a v-if="j > 0" class="relay__link" href="https://github.com/moeru-ai/auv" target="_blank" rel="noreferrer">@moeru-ai/auv</a>{{ part }}</template>
+        <span class="mb-3.5 grid size-9 place-items-center rounded-[10px] bg-home-fill text-home-ink"><component :is="featureIcons[i]" :size="18" :stroke-width="1.9" aria-hidden="true" /></span>
+        <h3 class="mt-0 mb-1.5 text-[16px] font-bold leading-[1.3] tracking-[-0.01em] text-balance text-home-ink">{{ feature.title }}</h3>
+        <p class="m-0 text-[14px] leading-[1.55] text-pretty text-home-ink-2">
+          <template v-for="(part, j) in feature.body.split('{auv}')" :key="j"><a v-if="j > 0" class="[font-family:var(--vp-font-family-mono)] text-[0.92em] text-ui-action underline decoration-[color-mix(in_srgb,currentColor_40%,transparent)] underline-offset-[3px] transition-[text-decoration-color] duration-160 ease-out hover:decoration-current" href="https://github.com/moeru-ai/auv" target="_blank" rel="noreferrer">@moeru-ai/auv</a>{{ part }}</template>
         </p>
       </li>
     </ul>
@@ -155,133 +242,9 @@ const presence = computed(() => Math.min(progress(time.value, relayMoments.fadeI
 </template>
 
 <style scoped>
-.relay { width: min(1180px, calc(100% - 48px)); margin: 0 auto; padding: clamp(96px, 12vw, 150px) 0 0; scroll-margin-top: var(--home-sticky-top, 0px); }
-.relay__intro { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 0.8fr); align-items: end; gap: 12px 48px; margin-bottom: clamp(32px, 4vw, 48px); }
-.relay__intro .home-kicker { grid-column: 1 / -1; margin: 0; }
-.relay__title { margin: 0; font-size: clamp(36px, 5vw, 60px); font-weight: 780; letter-spacing: -0.045em; line-height: 1.04; text-wrap: balance; word-break: auto-phrase; }
-.relay__lead { margin: 0 0 6px; color: var(--home-ink-2); font-size: clamp(16px, 1.5vw, 18px); line-height: 1.55; text-wrap: pretty; }
-
-/* Scene: agent machine · lane through the Team server · target machine. */
-.relay__scene { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) clamp(110px, 12vw, 150px) minmax(0, 1.15fr); align-items: stretch; padding: clamp(18px, 2.4vw, 28px); border: 1px solid var(--home-edge); border-radius: 24px; background: radial-gradient(90% 70% at 50% 0%, color-mix(in srgb, var(--ui-color-action) 9%, transparent), transparent 70%), var(--ui-color-sidebar); }
-.relay__glow { position: absolute; z-index: -1; inset: 10% 8% -4%; border-radius: 50%; background: radial-gradient(closest-side, color-mix(in srgb, var(--ui-color-accent-alt) 20%, transparent), transparent); filter: blur(60px); pointer-events: none; }
-
-.machine { display: flex; min-width: 0; flex-direction: column; overflow: hidden; border: 1px solid var(--home-edge); border-radius: 16px; background: var(--home-window); box-shadow: 0 30px 60px -34px var(--home-shadow), 0 2px 8px var(--home-shadow-near); }
-.machine__bar { display: flex; min-height: 42px; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--home-edge); color: var(--home-ink-2); background: var(--ui-color-sidebar); font-size: 13px; }
-.machine__name { min-width: 0; overflow: hidden; color: var(--home-ink); font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
-.machine__chip { display: inline-flex; flex: none; align-items: center; gap: 6px; margin-left: auto; padding: 2px 9px; border: 1px solid var(--home-edge); border-radius: 999px; font-size: 11px; font-weight: 600; white-space: nowrap; }
-.machine__chip i { width: 6px; height: 6px; border-radius: 50%; background: var(--ui-color-border-strong); transition: background 200ms ease, box-shadow 200ms ease; }
-.machine__chip.is-live { color: var(--home-ink); border-color: color-mix(in srgb, var(--ui-color-success) 45%, var(--home-edge)); }
-.machine__chip.is-live i { background: var(--ui-color-success); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ui-color-success) 25%, transparent); }
-
-/* Conversation on the agent's machine. */
-.chat { display: flex; height: 100%; min-height: 430px; flex-direction: column; gap: 8px; padding: 14px; }
-.chat__prompt, .call, .chat__reply { opacity: 0; transform: translateY(8px); transition: opacity 360ms ease, transform 480ms var(--home-ease); }
-.chat__prompt.is-in, .call:not(.is-hidden), .chat__reply.is-in { opacity: 1; transform: none; }
-.chat__prompt { align-self: flex-end; max-width: 86%; margin-bottom: 4px; text-align: right; }
-.chat__author { display: block; margin-bottom: 4px; color: var(--home-ink-2); font-size: 11px; font-weight: 650; }
-.chat__prompt p { margin: 0; padding: 9px 13px; border-radius: 14px 14px 4px 14px; color: var(--home-ink); background: var(--home-fill); font-size: 13px; line-height: 1.45; text-align: left; }
-.chat__reply { margin: 6px 0 0; color: var(--home-ink); font-size: 13px; line-height: 1.5; }
-
-.call { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: 10px; padding: 9px 11px; border: 1px solid var(--home-edge); border-radius: 12px; background: var(--home-panel); }
-.call.is-running { border-color: color-mix(in srgb, var(--ui-color-action) 45%, var(--home-edge)); }
-.call__icon { display: grid; width: 26px; height: 26px; place-items: center; border-radius: 8px; color: var(--ui-color-action); background: color-mix(in srgb, var(--ui-color-action) 12%, transparent); }
-.call__main { display: grid; min-width: 0; gap: 2px; }
-.call__head { display: flex; min-width: 0; align-items: center; gap: 8px; font-size: 12.5px; }
-.call__head strong { overflow: hidden; color: var(--home-ink); font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
-.call__target { display: inline-flex; flex: none; align-items: center; gap: 4px; color: var(--home-ink-2); font-size: 11px; }
-.call__tool { overflow: hidden; color: var(--home-ink-2); font-family: var(--vp-font-family-mono); font-size: 10.5px; text-overflow: ellipsis; white-space: nowrap; }
-.call__result { color: var(--home-ink-2); font-size: 12px; }
-.call.is-done .call__result { color: var(--home-ink); }
-.call__bar { display: block; height: 4px; margin: 6px 0 4px; overflow: hidden; border-radius: 2px; background: var(--home-fill); }
-.call__bar i { display: block; height: 100%; background: var(--ui-color-action); transform-origin: left; }
-.call__state { display: grid; width: 18px; height: 26px; place-items: center; color: var(--ui-color-success); }
-.call.is-running .call__state { color: var(--ui-color-action); }
-.call__spinner { animation: relay-spin 0.9s linear infinite; }
-.thumb { display: block; width: 132px; height: 82px; margin-top: 8px; overflow: hidden; border-radius: 6px; box-shadow: 0 0 0 1px var(--home-edge); background: linear-gradient(135deg, color-mix(in srgb, var(--ui-color-accent) 55%, var(--home-window)), color-mix(in srgb, var(--ui-color-accent-alt) 45%, var(--home-window))); opacity: 0; transform: scale(0.92); transform-origin: left top; transition: opacity 300ms ease, transform 420ms var(--home-ease); }
-.thumb.is-in { opacity: 1; transform: none; }
-.thumb__window { position: relative; display: grid; width: 58%; height: 56%; margin: 18% auto 0; padding: 6px; gap: 3px; align-content: start; border-radius: 3px; background: var(--home-window); }
-.thumb__window i { width: 9px; height: 9px; border-radius: 2px; background: var(--ui-color-action); }
-.thumb__window b { height: 3px; border-radius: 2px; background: var(--ui-color-border-strong); }
-.thumb__window b + b { width: 70%; }
-.thumb__window em { position: absolute; right: 5px; bottom: 5px; width: 16px; height: 6px; border-radius: 2px; background: var(--ui-color-action); }
-
-/* Lane: requests travel out, results travel back. */
-.lane { position: relative; z-index: 2; }
-.lane__track { position: absolute; top: 50%; right: -1px; left: -1px; height: 0; border-top: 1.5px dashed var(--ui-color-border-strong); }
-.lane__server { position: absolute; top: 50%; left: 50%; display: grid; width: 44px; height: 44px; place-items: center; border: 1px solid var(--home-edge); border-radius: 14px; color: var(--home-ink); background: var(--home-window); box-shadow: 0 10px 24px -12px var(--home-shadow); transform: translate(-50%, -50%); }
-.lane__server small { position: absolute; top: calc(100% + 8px); left: 50%; color: var(--home-ink-2); font-size: 11px; font-weight: 600; white-space: nowrap; transform: translateX(-50%); }
-.packet { position: absolute; top: 50%; left: calc(var(--at) * 100%); display: grid; place-items: center; transform: translate(-50%, -50%); }
-.packet i { width: 10px; height: 10px; border-radius: 50%; background: var(--ui-color-action); box-shadow: 0 0 0 4px color-mix(in srgb, var(--ui-color-action) 22%, transparent), 0 0 18px var(--ui-color-action); }
-.packet--back i { background: var(--ui-color-success); box-shadow: 0 0 0 4px color-mix(in srgb, var(--ui-color-success) 22%, transparent), 0 0 18px var(--ui-color-success); }
-.packet code { position: absolute; bottom: calc(100% + 8px); padding: 2px 7px; border: 1px solid var(--home-edge); border-radius: 6px; color: var(--home-ink); background: var(--home-window); font-family: var(--vp-font-family-mono); font-size: 10.5px; white-space: nowrap; }
-
-/* The target machine's desktop. */
-.desktop { position: relative; flex: 1; min-height: 360px; overflow: hidden; background: radial-gradient(70% 90% at 15% 10%, color-mix(in srgb, var(--ui-color-accent) 45%, transparent), transparent 60%), radial-gradient(70% 80% at 90% 90%, color-mix(in srgb, var(--ui-color-accent-alt) 40%, transparent), transparent 60%), color-mix(in srgb, var(--ui-color-accent) 16%, var(--home-window)); }
-.desktop__layer { position: absolute; inset: 0 0 34px; }
-.desktop__file { position: absolute; top: calc(20% - 25px); left: calc(15% - 56px); display: grid; width: 112px; justify-items: center; gap: 5px; padding: 6px 4px; border-radius: 8px; opacity: 0; transform: scale(0.6); transition: opacity 300ms ease, transform 420ms var(--ui-ease-spring, var(--home-ease)), background 120ms ease; }
-.desktop__file.is-in { opacity: 1; transform: none; }
-.desktop__file.is-picked { background: color-mix(in srgb, white 22%, transparent); }
-.desktop__file-icon { display: grid; width: 38px; height: 38px; place-items: center; border-radius: 9px; background: var(--home-window); box-shadow: 0 6px 14px -6px var(--home-shadow); }
-.desktop__file-icon img { width: 24px; height: 24px; border-radius: 5px; }
-.desktop__file-name { color: var(--home-ink); font-size: 10.5px; font-weight: 600; text-align: center; white-space: nowrap; }
-.installer { position: absolute; top: 50%; left: 56%; width: min(300px, 64%); overflow: hidden; border: 1px solid var(--home-edge); border-radius: 10px; background: var(--home-window); box-shadow: 0 24px 50px -18px rgb(0 0 0 / 50%); opacity: 0; transform: translate(-50%, -46%) scale(0.92); transition: opacity 260ms ease, transform 420ms var(--home-ease); }
-.installer.is-in { opacity: 1; transform: translate(-50%, -50%); }
-.installer__bar { display: flex; align-items: center; justify-content: space-between; padding: 7px 10px; border-bottom: 1px solid var(--home-edge); color: var(--home-ink-2); background: var(--ui-color-sidebar); font-size: 11px; font-weight: 600; }
-.installer__controls { display: flex; gap: 8px; }
-.installer__controls i { width: 8px; height: 8px; border: 1.5px solid var(--ui-color-border-strong); border-radius: 2px; }
-.installer__body { display: flex; gap: 12px; padding: 14px 14px 10px; }
-.installer__body img { width: 34px; height: 34px; flex: none; border-radius: 8px; }
-.installer__body strong { display: block; color: var(--home-ink); font-size: 14px; font-weight: 700; }
-.installer__body p { margin: 4px 0 0; color: var(--home-ink-2); font-size: 11.5px; line-height: 1.45; }
-.installer__foot { display: flex; justify-content: flex-end; padding: 0 14px 12px; }
-.installer__foot span { padding: 4px 14px; border-radius: 6px; color: var(--ui-color-action-text); background: var(--ui-color-action); font-size: 11px; font-weight: 650; }
-.desktop__cursor { position: absolute; z-index: 3; margin: -2px 0 0 -2px; filter: drop-shadow(0 2px 3px rgb(0 0 0 / 45%)); }
-.desktop__cursor path { fill: white; stroke: #111; stroke-width: 1.1; stroke-linejoin: round; }
-.desktop__ripple { position: absolute; z-index: 2; top: 20%; left: 15%; width: 34px; height: 34px; margin: -17px 0 0 -17px; border: 2px solid white; border-radius: 50%; opacity: 0; transform: scale(0.3); }
-.desktop__ripple.is-on { animation: relay-ripple 0.6s ease-out; }
-.desktop__flash { position: absolute; z-index: 4; inset: 0; background: white; pointer-events: none; }
-.desktop__toast { position: absolute; z-index: 5; top: 12px; right: 12px; display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; color: var(--home-ink); background: var(--home-window); box-shadow: 0 8px 20px -10px var(--home-shadow); font-size: 11px; font-weight: 650; opacity: 0; transform: translateY(-6px); transition: opacity 240ms ease, transform 320ms var(--home-ease); }
-.desktop__toast.is-in { opacity: 1; transform: none; }
-.desktop__taskbar { position: absolute; right: 0; bottom: 0; left: 0; display: flex; height: 34px; align-items: center; justify-content: center; gap: 8px; border-top: 1px solid color-mix(in srgb, white 14%, transparent); background: color-mix(in srgb, var(--home-window) 72%, transparent); backdrop-filter: blur(12px); }
-.desktop__taskbar i { width: 18px; height: 18px; border-radius: 5px; background: color-mix(in srgb, var(--home-ink) 18%, transparent); }
-.desktop__taskbar i:first-child { background: var(--ui-color-action); }
-
-/* Four capabilities, each readable without the animation. */
-.relay__features { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 28px; margin: clamp(32px, 4vw, 44px) 0 0; padding: 0; list-style: none; }
-.relay__feature-icon { display: grid; width: 36px; height: 36px; margin-bottom: 14px; place-items: center; border-radius: 10px; color: var(--home-ink); background: var(--home-fill); }
-.relay__features h3 { margin: 0 0 6px; color: var(--home-ink); font-size: 16px; font-weight: 700; letter-spacing: -0.01em; line-height: 1.3; text-wrap: balance; }
-.relay__features p { margin: 0; color: var(--home-ink-2); font-size: 14px; line-height: 1.55; text-wrap: pretty; }
-.relay__link { color: var(--ui-color-action); font-family: var(--vp-font-family-mono); font-size: 0.92em; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 40%, transparent); text-underline-offset: 3px; transition: text-decoration-color 160ms ease; }
-.relay__link:hover { text-decoration-color: currentColor; }
-
-@keyframes relay-spin { to { transform: rotate(360deg); } }
+.relay-ripple { animation: relay-ripple 0.6s ease-out; }
 @keyframes relay-ripple {
   0% { opacity: 0.9; transform: scale(0.3); }
   100% { opacity: 0; transform: scale(1.6); }
 }
-
-@media (max-width: 960px) {
-  .relay__intro { grid-template-columns: 1fr; }
-  .relay__features { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
-/* Stacked scene: the lane runs vertically between the two machines. */
-@media (max-width: 860px) {
-  .relay__scene { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 120px auto; }
-  .chat { min-height: 0; }
-  .lane__track { top: -1px; bottom: -1px; left: 50%; right: auto; height: auto; border-top: 0; border-left: 1.5px dashed var(--ui-color-border-strong); }
-  .lane__server small { top: 50%; left: calc(100% + 10px); transform: translateY(-50%); }
-  .packet { top: calc(var(--at) * 100%); left: 50%; }
-  .packet code { bottom: auto; right: calc(100% + 10px); }
-  .desktop { min-height: 300px; }
-}
-@media (max-width: 560px) {
-  .relay { width: calc(100% - 32px); }
-  .relay__scene { padding: 12px; border-radius: 18px; }
-  .relay__features { grid-template-columns: 1fr; gap: 22px; }
-  .installer { width: 76%; left: 58%; }
-  .desktop__file { left: 4%; }
-}
-
-.is-reduced .chat__prompt, .is-reduced .call, .is-reduced .chat__reply, .is-reduced .thumb, .is-reduced .desktop__file, .is-reduced .installer, .is-reduced .desktop__toast { transition: none; }
-.is-reduced .call__spinner { animation: none; }
 </style>

@@ -30,10 +30,5 @@ watch(() => [props.locale, props.kind, props.initialRoute, props.sidebar, props.
 onBeforeUnmount(() => { generation++; dispose?.() })
 </script>
 
-<template><div ref="target" class="vp-raw product-demo actual-product-demo" /></template>
-
-<style scoped>
-.actual-product-demo { width: 100%; height: 100%; min-width: 0; min-height: 0; overflow: auto; background: var(--ui-color-canvas); }
-/* Small embeds scroll a normal application window instead of compressing its controls. */
-.actual-product-demo > :deep(div) { min-height: 480px; }
-</style>
+<!-- Small embeds scroll a normal application window instead of compressing its controls. -->
+<template><div ref="target" class="vp-raw product-demo h-full min-h-0 w-full min-w-0 overflow-auto bg-ui-canvas [&>div]:min-h-[480px]" /></template>

@@ -16,14 +16,10 @@ const brandPath = computed(() => props.method === "homebrew" ? brandPaths.homebr
 </script>
 
 <template>
-  <svg v-if="brandPath" viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true" focusable="false">
+  <svg v-if="brandPath" viewBox="0 0 24 24" width="14" height="14" fill="currentColor" class="shrink-0" aria-hidden="true" focusable="false">
     <path :d="brandPath" />
   </svg>
-  <FileArchive v-else-if="method === 'archive'" :size="14" aria-hidden="true" />
-  <Disc3 v-else-if="platform === 'macos'" :size="14" aria-hidden="true" />
-  <Package v-else :size="14" aria-hidden="true" />
+  <FileArchive v-else-if="method === 'archive'" :size="14" class="shrink-0" aria-hidden="true" />
+  <Disc3 v-else-if="platform === 'macos'" :size="14" class="shrink-0" aria-hidden="true" />
+  <Package v-else :size="14" class="shrink-0" aria-hidden="true" />
 </template>
-
-<style scoped>
-svg { flex-shrink: 0; }
-</style>

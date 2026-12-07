@@ -47,90 +47,53 @@ function openedHostedApp() {
 </script>
 
 <template>
-  <section id="pricing" class="pricing" aria-labelledby="pricing-heading">
-    <header class="pricing__intro">
+  <section id="pricing" class="mx-auto w-[min(1180px,calc(100%-48px))] scroll-mt-[var(--home-sticky-top)] pt-[clamp(4rem,9vw,8rem)]" aria-labelledby="pricing-heading">
+    <header class="mb-8 max-w-[54rem]">
       <h2 id="pricing-heading" class="home-heading">{{ copy.title }}</h2>
-      <p>{{ copy.lead }}</p>
+      <p class="m-0 mt-4 text-[1.125rem] leading-[1.55] text-home-ink-2">{{ copy.lead }}</p>
     </header>
 
-    <div v-if="plans.length" class="pricing__grid">
-      <article v-for="plan in plans" :key="plan.plan" class="pricing__card">
-        <h3>{{ t('billing.plan.' + plan.plan) }}</h3>
-        <p v-if="plan.plan === 'free'" class="pricing__rate">{{ copy.free }}</p>
-        <p v-else-if="plan.plan === 'enterprise'" class="pricing__rate">{{ copy.custom }}</p>
-        <p v-else-if="!catalog?.paymentsAvailable" class="pricing__rate">{{ copy.noSales }}</p>
-        <p v-else-if="ratesUnavailable" class="pricing__rate">{{ t('billing.comparison.priceUnavailable') }}</p>
-        <div v-else class="pricing__rate-block">
-          <dl class="pricing__rates">
-            <div v-for="period in periods" :key="period">
-              <dt>{{ period === 'month' ? copy.months : copy.years }}</dt>
-              <dd>{{ price(plan.plan, period) }}</dd>
+    <div v-if="plans.length" class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,16rem),1fr))] gap-4">
+      <article v-for="plan in plans" :key="plan.plan" class="row-span-4 grid min-w-0 grid-rows-subgrid rounded-[1.25rem] border border-home-edge bg-home-panel p-[clamp(1rem,2vw,1.5rem)]">
+        <h3 class="m-0 text-[1.5rem] leading-[1.25]">{{ t('billing.plan.' + plan.plan) }}</h3>
+        <p v-if="plan.plan === 'free'" class="m-0 text-[1.15rem] font-bold">{{ copy.free }}</p>
+        <p v-else-if="plan.plan === 'enterprise'" class="m-0 text-[1.15rem] font-bold">{{ copy.custom }}</p>
+        <p v-else-if="!catalog?.paymentsAvailable" class="m-0 text-[1.15rem] font-bold">{{ copy.noSales }}</p>
+        <p v-else-if="ratesUnavailable" class="m-0 text-[1.15rem] font-bold">{{ t('billing.comparison.priceUnavailable') }}</p>
+        <div v-else>
+          <dl class="m-0">
+            <div v-for="period in periods" :key="period" class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-[0.15rem]">
+              <dt class="text-home-ink-2">{{ period === 'month' ? copy.months : copy.years }}</dt>
+              <dd class="m-0 text-[1.15rem] font-bold">{{ price(plan.plan, period) }}</dd>
             </div>
           </dl>
-          <p v-if="trialDays > 0" class="pricing__trial">{{ copy.trial(trialDays) }}</p>
+          <p v-if="trialDays > 0" class="m-0 mt-[0.45rem] text-[0.85rem] font-semibold text-home-ink-2">{{ copy.trial(trialDays) }}</p>
         </div>
-        <dl class="pricing__allowances">
-          <div><dt>{{ t('team.usageMembers') }}</dt><dd>{{ quota(plan.maxMembers) }}</dd></div>
-          <div><dt>{{ copy.sessions }}</dt><dd>{{ quota(plan.maxActiveSessions) }}</dd></div>
-          <div><dt>{{ t('billing.turnsPerSession') }}</dt><dd>{{ quota(plan.maxTurnsPerSession) }}</dd></div>
-          <div><dt>{{ copy.relay }}</dt><dd>{{ relay(plan.turnBytes) }}</dd></div>
-          <div><dt>{{ t('billing.comparison.teamTurn') }}</dt><dd>{{ t(plan.teamTurnServers ? 'billing.comparison.included' : 'billing.notIncluded') }}</dd></div>
-          <div v-if="showCredits"><dt>{{ t('billing.comparison.monthlyCredits') }}</dt><dd>{{ quota(plan.superAgentTokens) }}</dd></div>
+        <dl class="m-0 [&>div]:flex [&>div]:flex-wrap [&>div]:justify-between [&>div]:gap-x-3 [&>div]:gap-y-[0.15rem] [&>div]:border-t [&>div]:border-home-edge [&>div]:py-[0.7rem] [&>div]:text-[0.875rem]">
+          <div><dt class="text-home-ink-2">{{ t('team.usageMembers') }}</dt><dd class="m-0 font-semibold">{{ quota(plan.maxMembers) }}</dd></div>
+          <div><dt class="text-home-ink-2">{{ copy.sessions }}</dt><dd class="m-0 font-semibold">{{ quota(plan.maxActiveSessions) }}</dd></div>
+          <div><dt class="text-home-ink-2">{{ t('billing.turnsPerSession') }}</dt><dd class="m-0 font-semibold">{{ quota(plan.maxTurnsPerSession) }}</dd></div>
+          <div><dt class="text-home-ink-2">{{ copy.relay }}</dt><dd class="m-0 font-semibold">{{ relay(plan.turnBytes) }}</dd></div>
+          <div><dt class="text-home-ink-2">{{ t('billing.comparison.teamTurn') }}</dt><dd class="m-0 font-semibold">{{ t(plan.teamTurnServers ? 'billing.comparison.included' : 'billing.notIncluded') }}</dd></div>
+          <div v-if="showCredits"><dt class="text-home-ink-2">{{ t('billing.comparison.monthlyCredits') }}</dt><dd class="m-0 font-semibold">{{ quota(plan.superAgentTokens) }}</dd></div>
         </dl>
         <footer v-if="plan.plan === 'enterprise' && catalog?.enterpriseContactEmail">
-          <a :href="'mailto:' + catalog.enterpriseContactEmail">{{ t('billing.contactEnterprise') }}</a>
+          <a class="font-semibold text-home-ink underline underline-offset-[0.2em] focus-visible:outline-2 focus-visible:outline-offset-[3px] focus-visible:outline-ui-focus" :href="'mailto:' + catalog.enterpriseContactEmail">{{ t('billing.contactEnterprise') }}</a>
         </footer>
       </article>
     </div>
 
-    <div v-if="!plans.length || ratesUnavailable || error" class="pricing__status">
+    <div v-if="!plans.length || ratesUnavailable || error" class="my-5 flex flex-wrap items-center gap-x-5 gap-y-3 text-home-ink-2">
       <span v-if="isFetching" role="status">{{ copy.loading }}</span>
       <span v-else-if="error" role="status">{{ copy.unavailable }}</span>
       <span v-else-if="catalog && !plans.length" role="status">{{ copy.noPlans }}</span>
-      <button v-if="error || ratesUnavailable" type="button" :disabled="isFetching" @click="execute()">{{ copy.retry }}</button>
+      <button v-if="error || ratesUnavailable" type="button" class="cursor-pointer font-semibold text-home-ink underline underline-offset-[0.2em] focus-visible:outline-2 focus-visible:outline-offset-[3px] focus-visible:outline-ui-focus" :disabled="isFetching" @click="execute()">{{ copy.retry }}</button>
     </div>
-    <p v-if="plans.length" class="pricing__note">{{ copy.relayHelp }}</p>
-    <div class="pricing__actions">
+    <p v-if="plans.length" class="my-5 text-home-ink-2">{{ copy.relayHelp }}</p>
+    <div class="flex flex-wrap items-center gap-x-5 gap-y-3">
       <a v-if="!catalog || plans.length" class="home-button home-button--solid" :href="startUrl" @click="openedHostedApp">{{ copy.start }}</a>
-      <a v-if="!catalog || plans.length" :href="plansUrl" @click="openedHostedApp">{{ copy.compare }}</a>
-      <a href="https://github.com/yet-another-ai/deskfleet/blob/main/agents/docs/self-hosted.md">{{ copy.selfHost }}</a>
+      <a v-if="!catalog || plans.length" class="font-semibold text-home-ink underline underline-offset-[0.2em] focus-visible:outline-2 focus-visible:outline-offset-[3px] focus-visible:outline-ui-focus" :href="plansUrl" @click="openedHostedApp">{{ copy.compare }}</a>
+      <a class="font-semibold text-home-ink underline underline-offset-[0.2em] focus-visible:outline-2 focus-visible:outline-offset-[3px] focus-visible:outline-ui-focus" href="https://github.com/yet-another-ai/deskfleet/blob/main/agents/docs/self-hosted.md">{{ copy.selfHost }}</a>
     </div>
   </section>
 </template>
-
-<style scoped>
-.pricing {
-  inline-size: min(1180px, calc(100% - 48px));
-  margin-inline: auto;
-  padding-block: clamp(4rem, 9vw, 8rem) 0;
-  scroll-margin-block-start: var(--home-sticky-top);
-}
-.pricing__intro { max-inline-size: 54rem; margin-block-end: 2rem; }
-.pricing__intro p, .pricing__note, .pricing__status { color: var(--home-ink-2); }
-.pricing__intro p { margin-block: 1rem 0; font-size: 1.125rem; line-height: 1.55; }
-.pricing__grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: 1rem; }
-.pricing__card {
-  display: grid;
-  grid-row: span 4;
-  grid-template-rows: auto auto 1fr auto;
-  grid-template-rows: subgrid;
-  min-inline-size: 0;
-  padding: clamp(1rem, 2vw, 1.5rem);
-  border: 1px solid var(--home-edge);
-  border-radius: 1.25rem;
-  background: var(--home-panel);
-}
-.pricing__card h3 { margin: 0; font-size: 1.5rem; line-height: 1.25; }
-.pricing__card dl, .pricing__card dd, .pricing__rate { margin: 0; }
-.pricing__rates > div, .pricing__allowances > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .15rem .75rem; }
-.pricing__rates > div { align-items: baseline; }
-.pricing__rates dt, .pricing__allowances dt { color: var(--home-ink-2); }
-.pricing__rates dd, .pricing__rate { font-size: 1.15rem; font-weight: 700; }
-.pricing__trial { margin: .45rem 0 0; font-size: .85rem; font-weight: 600; color: var(--home-ink-2); }
-.pricing__allowances > div { padding-block: .7rem; border-block-start: 1px solid var(--home-edge); font-size: .875rem; }
-.pricing__allowances dd { font-weight: 600; }
-.pricing__note, .pricing__status { margin-block: 1.25rem; }
-.pricing__actions, .pricing__status { display: flex; align-items: center; gap: .75rem 1.25rem; flex-wrap: wrap; }
-.pricing a:not(.home-button), .pricing button { color: var(--home-ink); font-weight: 600; text-decoration: underline; text-underline-offset: .2em; }
-.pricing :is(a, button):focus-visible { outline: 2px solid var(--ui-color-focus); outline-offset: 3px; }
-</style>

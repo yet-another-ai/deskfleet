@@ -24,110 +24,36 @@ function onDownloadClick(): void {
 </script>
 
 <template>
-  <a class="download" :class="{ 'download--primary': primary }" :href="href" @click="onDownloadClick">
-    <span class="download__icon"><PlatformIcon :platform="platform" /></span>
-    <span class="download__text">
-      <span class="download__title">{{ title }}</span>
-      <span class="download__detail">{{ detail }}</span>
-      <span class="download__file" :class="{ 'is-pending': !file }">{{ file ?? ' ' }}</span>
+  <a
+    class="group/download flex items-center gap-4 overflow-hidden rounded-[20px] border text-home-ink no-underline backdrop-blur-[18px] transition-[translate,border-color,box-shadow] duration-200 ease-home hover:-translate-y-0.5 hover:border-ui-text-faint hover:shadow-[0_16px_36px_-20px_var(--home-shadow)] focus-visible:outline-2 focus-visible:outline-offset-[3px] focus-visible:outline-ui-focus motion-reduce:transition-none"
+    :class="primary
+      ? 'border-[color-mix(in_srgb,var(--ui-color-text)_24%,var(--home-edge))] bg-home-panel bg-[linear-gradient(120deg,var(--home-fill),transparent_65%)] py-[22px] pr-[22px] pl-6 max-[560px]:flex-wrap max-[560px]:p-4.5'
+      : 'border-home-edge bg-home-panel py-4 pr-4 pl-4.5'"
+    :href="href"
+    @click="onDownloadClick"
+  >
+    <span
+      class="grid flex-none place-items-center"
+      :class="primary
+        ? 'size-14 rounded-2xl bg-home-window-solid text-[26px] shadow-[0_6px_18px_-8px_var(--home-shadow)]'
+        : 'size-11 rounded-[14px] bg-home-fill text-[20px]'"
+    ><PlatformIcon :platform="platform" /></span>
+    <span class="grid min-w-0 flex-1 gap-0.5">
+      <span class="font-bold tracking-[-0.01em]" :class="primary ? 'text-[19px]' : 'text-[16px]'">{{ title }}</span>
+      <span class="text-[14px] text-home-ink-2">{{ detail }}</span>
+      <span
+        class="mt-1 truncate [font-family:var(--vp-font-family-mono)] text-[12px] text-home-ink-2 transition-opacity duration-300 motion-reduce:transition-none"
+        :class="file ? 'opacity-85' : 'opacity-0'"
+      >{{ file ?? ' ' }}</span>
     </span>
-    <span class="download__action">
+    <span
+      class="inline-flex min-w-10 flex-none items-center justify-center gap-2 font-[650] [&_svg]:transition-[translate] [&_svg]:duration-200 [&_svg]:ease-home group-hover/download:[&_svg]:translate-y-0.5 motion-reduce:[&_svg]:transition-none"
+      :class="primary
+        ? 'h-[46px] rounded-[23px] bg-ui-action pr-[22px] pl-4.5 text-[15px] text-ui-action-text max-[560px]:w-full'
+        : 'h-10 rounded-[20px] bg-home-fill px-3 text-[14px]'"
+    >
       <Download :size="18" aria-hidden="true" />
-      <span class="download__action-label">{{ action }}</span>
+      <span :class="!primary && 'hidden'">{{ action }}</span>
     </span>
   </a>
 </template>
-
-<style scoped>
-.download {
-  display: flex;
-  overflow: hidden;
-  align-items: center;
-  gap: 16px;
-  padding: 16px 16px 16px 18px;
-  border: 1px solid var(--home-edge);
-  border-radius: 20px;
-  color: var(--home-ink);
-  background: var(--home-panel);
-  text-decoration: none;
-  backdrop-filter: blur(18px);
-  transition: transform 200ms var(--home-ease), border-color 200ms ease, box-shadow 200ms ease;
-}
-.download:hover {
-  border-color: var(--ui-color-text-faint);
-  box-shadow: 0 16px 36px -20px var(--home-shadow);
-  transform: translateY(-2px);
-}
-.download:focus-visible { outline: 2px solid var(--ui-color-focus); outline-offset: 3px; }
-.download--primary {
-  padding: 22px 22px 22px 24px;
-  border-color: color-mix(in srgb, var(--ui-color-text) 24%, var(--home-edge));
-  background: linear-gradient(120deg, var(--home-fill), transparent 65%), var(--home-panel);
-}
-.download__icon {
-  display: grid;
-  width: 44px;
-  height: 44px;
-  flex: none;
-  place-items: center;
-  border-radius: 14px;
-  background: var(--home-fill);
-  font-size: 20px;
-}
-.download--primary .download__icon {
-  width: 56px;
-  height: 56px;
-  border-radius: 16px;
-  background: var(--home-window-solid);
-  box-shadow: 0 6px 18px -8px var(--home-shadow);
-  font-size: 26px;
-}
-.download__text { display: grid; min-width: 0; flex: 1; gap: 2px; }
-.download__title { font-size: 16px; font-weight: 700; letter-spacing: -0.01em; }
-.download--primary .download__title { font-size: 19px; }
-.download__detail { color: var(--home-ink-2); font-size: 14px; }
-.download__file {
-  overflow: hidden;
-  margin-top: 4px;
-  color: var(--home-ink-2);
-  font-family: var(--vp-font-family-mono);
-  font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  opacity: 0.85;
-  transition: opacity 300ms ease;
-}
-.download__file.is-pending { opacity: 0; }
-.download__action {
-  display: inline-flex;
-  height: 40px;
-  min-width: 40px;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 0 12px;
-  border-radius: 20px;
-  background: var(--home-fill);
-  font-size: 14px;
-  font-weight: 650;
-}
-.download--primary .download__action {
-  height: 46px;
-  padding: 0 22px 0 18px;
-  border-radius: 23px;
-  color: var(--ui-color-action-text);
-  background: var(--ui-color-action);
-  font-size: 15px;
-}
-.download:not(.download--primary) .download__action-label { display: none; }
-.download__action svg { transition: transform 200ms var(--home-ease); }
-.download:hover .download__action svg { transform: translateY(2px); }
-@media (max-width: 560px) {
-  .download--primary { flex-wrap: wrap; padding: 18px; }
-  .download--primary .download__action { width: 100%; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .download, .download__action svg, .download__file { transition: none; }
-}
-</style>

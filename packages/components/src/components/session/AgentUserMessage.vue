@@ -56,7 +56,7 @@ onScopeDispose(() => { for (const anim of animations) anim.cancel() })
         <time v-if="time" :datetime="input.deliveredAt ?? input.createdAt">{{ time }}</time>
       </div>
       <slot name="before" />
-      <div data-user-message-bubble class="max-w-full rounded-2xl bg-ui-accent/8 px-4 py-2.5">
+      <div data-user-message-bubble class="max-w-full rounded-2xl bg-ui-accent/8 px-4 py-2.5 data-[message-sending=true]:pointer-events-none data-[message-sending=true]:relative data-[message-sending=true]:z-30 data-[message-sending=true]:max-w-none data-[message-sending=true]:overflow-hidden data-[message-sending=true]:[will-change:width,height,margin,translate,transform]">
         <AgentContent :content="input.content" :disclosure-id="disclosureId ?? (input.id ? `input-${input.id}` : undefined)" />
         <slot name="attachments" />
       </div>

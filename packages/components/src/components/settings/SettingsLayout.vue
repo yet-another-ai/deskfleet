@@ -127,7 +127,7 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
               <ul v-for="(group, gi) in groups" :key="gi" class="ui-card shadow-ui-card">
                 <li v-for="(item, ii) in group" :key="ii">
                   <RouterLink :to="item.mobileTo ?? item.to" class="flex min-h-12.5 items-center gap-3 px-3.5 py-2.5 text-ui-text no-underline ui-motion hover:bg-ui-hover active:bg-ui-active" @click="platformClient.haptic?.('tick')">
-                    <span class="settings-tile squircle-lg flex h-8 w-8 shrink-0 items-center justify-center" :style="item.tone && { '--tile': TONES[item.tone] }" aria-hidden="true">
+                    <span class="squircle-lg flex h-8 w-8 shrink-0 items-center justify-center bg-[color-mix(in_srgb,currentColor_13%,transparent)] text-[var(--tile,var(--ui-color-text-muted))] shadow-[inset_0_0_0_1px_color-mix(in_srgb,currentColor_14%,transparent)]" :style="item.tone && { '--tile': TONES[item.tone] }" aria-hidden="true">
                       <component :is="item.icon" :size="17" :stroke-width="1.85" />
                     </span>
                     <span class="min-w-0 flex-1 truncate text-[15px] leading-snug" data-settings-label>{{ item.mobileLabel ?? item.label }}</span>
@@ -144,11 +144,3 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
     </div>
   </div>
 </template>
-
-<style scoped>
-.settings-tile {
-  color: var(--tile, var(--ui-color-text-muted));
-  background: color-mix(in srgb, currentColor 13%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 14%, transparent);
-}
-</style>

@@ -54,12 +54,8 @@ watch(() => [props.requestedLines?.start, props.requestedLines?.end, props.conte
       :key="index"
       :ref="index + 1 === requestedLines?.start ? (element: any) => { lineElement = element } : undefined"
       :data-line="index + 1"
-      class="before:mr-3 before:inline-block before:min-w-8 before:text-right before:text-ui-text-faint before:tabular-nums before:select-none"
+      class="before:mr-3 before:inline-block before:min-w-8 before:text-right before:text-ui-text-faint before:tabular-nums before:content-[attr(data-line)] before:select-none"
       :class="requestedLines && index + 1 >= requestedLines.start && index + 1 <= requestedLines.end && 'bg-ui-hover'"
     ><template v-if="highlightedLines"><span v-for="(token, tokenIndex) in highlightedLines[index]" :key="tokenIndex" :style="token.htmlStyle">{{ token.content }}</span>{{ line.ending }}</template><template v-else>{{ line.text }}</template></span></code></pre>
   </UiScrollArea>
 </template>
-
-<style scoped>
-[data-line]::before { content: attr(data-line); }
-</style>

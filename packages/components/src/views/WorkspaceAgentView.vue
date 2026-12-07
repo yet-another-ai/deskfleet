@@ -1022,18 +1022,3 @@ function hasVisibleFeedbackGroup(row: WorkspaceRow): boolean {
     <UiButton variant="ghost" size="sm" @click="close">{{ t('catalog.cancel') }}</UiButton>
   </UiDialog>
 </template>
-
-<style scoped>
-.workspace-touch-actions :deep(button),
-.workspace-touch-actions :deep(a) { min-height: 44px; min-width: 44px; }
-.ui-conversation-history {
-  content-visibility: auto;
-  contain-intrinsic-block-size: auto 24rem;
-}
-.ui-conversation-history.ui-conversation-input {
-  contain-intrinsic-block-size: auto 5rem;
-}
-@media print {
-  .ui-conversation-history { content-visibility: visible; }
-}
-</style>

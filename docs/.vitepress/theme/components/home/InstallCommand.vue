@@ -25,40 +25,22 @@ async function copyCommand() {
 </script>
 
 <template>
-  <div class="install-command">
-    <div class="install-command__intro">
-      <h3>{{ title }}</h3>
-      <p>{{ description }}</p>
+  <div class="rounded-[20px] border border-home-edge bg-home-window-solid p-6 max-[560px]:p-4.5">
+    <div>
+      <h3 class="m-0 text-[20px] font-bold tracking-[-0.02em] text-home-ink">{{ title }}</h3>
+      <p class="mt-2 mb-5 text-[15px] leading-[1.65] text-home-ink-2">{{ description }}</p>
     </div>
-    <div class="install-command__terminal">
-      <div class="install-command__bar">
-        <span><Terminal :size="15" aria-hidden="true" />{{ props.copy.terminal }}</span>
-        <button v-if="isSupported" type="button" :aria-label="props.copy.copyCommand" @click="copyCommand">
+    <div class="overflow-hidden rounded-xl border border-home-edge bg-home-fill">
+      <div class="flex items-center justify-between gap-3 border-b border-home-edge px-3.5 py-2.5 text-[12px] font-semibold text-home-ink-2">
+        <span class="inline-flex items-center gap-[7px]"><Terminal :size="15" aria-hidden="true" />{{ props.copy.terminal }}</span>
+        <button v-if="isSupported" type="button" class="inline-flex min-h-7 cursor-pointer items-center gap-[7px] rounded-md px-[7px] py-[3px] hover:bg-home-edge hover:text-home-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ui-focus" :aria-label="props.copy.copyCommand" @click="copyCommand">
           <Check v-if="copied" :size="15" aria-hidden="true" /><Copy v-else :size="15" aria-hidden="true" />
           <span aria-live="polite">{{ copied ? props.copy.copied : props.copy.copyCommand }}</span>
         </button>
       </div>
-      <pre><span class="install-command__prompt" aria-hidden="true">$ </span><code>{{ command }}</code></pre>
+      <pre class="m-0 p-4.5 [font-family:var(--vp-font-family-mono)] text-[13px] leading-[1.8] whitespace-pre-wrap text-home-ink [overflow-wrap:anywhere] max-[560px]:p-3.5"><span class="text-home-ink-2 select-none" aria-hidden="true">$ </span><code class="font-inherit">{{ command }}</code></pre>
     </div>
-    <p v-if="failed" role="status" class="install-command__requirement">{{ props.copy.copyFailed }}</p>
-    <a class="install-command__requirement" :href="href">{{ requirement }} ↗</a>
+    <p v-if="failed" role="status" class="m-0 mt-3.5 block text-[13px] leading-[1.6] text-home-ink-2">{{ props.copy.copyFailed }}</p>
+    <a class="m-0 mt-3.5 block text-[13px] leading-[1.6] text-home-ink-2 hover:text-home-ink hover:underline hover:underline-offset-[3px]" :href="href">{{ requirement }} ↗</a>
   </div>
 </template>
-
-<style scoped>
-.install-command { padding: 24px; border: 1px solid var(--home-edge); border-radius: 20px; background: var(--home-window-solid); }
-.install-command__intro h3 { margin: 0; color: var(--home-ink); font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
-.install-command__intro p { margin: 8px 0 20px; color: var(--home-ink-2); font-size: 15px; line-height: 1.65; }
-.install-command__terminal { overflow: hidden; border: 1px solid var(--home-edge); border-radius: 12px; background: var(--home-fill); }
-.install-command__bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; border-bottom: 1px solid var(--home-edge); color: var(--home-ink-2); font-size: 12px; font-weight: 600; }
-.install-command__bar > span, .install-command__bar button { display: inline-flex; align-items: center; gap: 7px; }
-.install-command__bar button { min-height: 28px; padding: 3px 7px; border-radius: 6px; cursor: pointer; }
-.install-command__bar button:hover { background: var(--home-edge); color: var(--home-ink); }
-.install-command__bar button:focus-visible { outline: 2px solid var(--ui-color-focus); outline-offset: 2px; }
-.install-command pre { margin: 0; padding: 18px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--home-ink); font-family: var(--vp-font-family-mono); font-size: 13px; line-height: 1.8; }
-.install-command code { font-family: inherit; }
-.install-command__prompt { color: var(--home-ink-2); user-select: none; }
-.install-command__requirement { display: block; margin: 14px 0 0; color: var(--home-ink-2); font-size: 13px; line-height: 1.6; }
-a.install-command__requirement:hover { color: var(--home-ink); text-decoration: underline; text-underline-offset: 3px; }
-@media (max-width: 560px) { .install-command { padding: 18px; } .install-command pre { padding: 14px; } }
-</style>

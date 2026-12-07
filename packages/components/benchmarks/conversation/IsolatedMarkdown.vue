@@ -187,7 +187,7 @@ defineExpose({ run })
 </script>
 
 <template>
-  <div ref="content" class="isolated-markdown">
+  <div ref="content" class="mx-auto max-w-[960px] p-8">
     <AgentMarkdown v-if="options.renderer === 'deskfleet'" :text="text" :final="final" />
     <MarkdownRender v-else :content="text" :final="final" :smooth-streaming="false" :typewriter="false" :fade="false"
       :custom-id="options.corpus === 'rich' ? UPSTREAM_RICH_ID : undefined"
@@ -196,7 +196,3 @@ defineExpose({ run })
       :render-code-blocks-as-pre="false" />
   </div>
 </template>
-
-<style scoped>
-.isolated-markdown { max-width: 960px; padding: 32px; margin: 0 auto; }
-</style>
