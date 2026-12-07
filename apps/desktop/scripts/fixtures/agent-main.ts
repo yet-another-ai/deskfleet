@@ -4,7 +4,8 @@ import { writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { promisify } from "node:util"
-import { attachDesktopMedia, installDesktopMediaIpc } from "../../src/main/desktop-media.ts"
+import { installDesktopMediaIpc } from "../../src/main/desktop-media.ts"
+import { attachMainRenderer } from "../../src/main/ipc.ts"
 import { installRendererPermissions, registerRendererScheme, resolveRendererResourcePath } from "../../src/main/renderer-protocol.ts"
 import { BUNDLED_RENDERER_URL, RENDERER_SCHEME } from "../../src/shared/renderer-security.ts"
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
@@ -469,7 +470,7 @@ void app.whenReady().then(async () => {
     // The smoke inspects rendered xterm DOM rows; select that renderer consistently.
     webPreferences: { preload: context.preloadPath, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false, offscreen: true, webgl: false, additionalArguments: ["--deskfleet-locale=en-US"] },
   })
-  attachDesktopMedia(window)
+  attachMainRenderer(window)
   let previewCaptured = false
   async function screenshot(path: string): Promise<void> {
     // Fresh offscreen paints support multiple previews without stalling the

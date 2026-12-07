@@ -112,9 +112,9 @@ function start(): void {
         showStartupWindow(lifecycle)
       }, 1000)
     }
-    installGoogleTag()
+    const googleTag = installGoogleTag()
     installRendererDownloadGuard()
-    installDesktopMediaIpc()
+    const desktopMedia = installDesktopMediaIpc()
     installRendererPermissions()
     // The dev runner, service managers, and session shutdown stop the client with
     // signals. Electron's own handlers, installed during startup, request an
@@ -164,7 +164,7 @@ function start(): void {
     // The hosted daemon outlives windows but not the app. Register its shutdown
     // barrier before starting the daemon or touching safeStorage so quits work
     // cleanly even while a locked Linux keyring waits for unlock.
-    const closers: Array<() => void | Promise<void>> = [() => localAgent.close()]
+    const closers: Array<() => void | Promise<void>> = [() => localAgent.close(), () => googleTag.close(), () => desktopMedia.close()]
     const syncCleanups: Array<() => void> = [() => auv?.close()]
     let closing: Promise<void> | undefined
     let servicesClosed = false

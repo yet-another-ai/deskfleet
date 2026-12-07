@@ -1,8 +1,9 @@
-import { app, ipcMain } from "electron"
+import { app } from "electron"
 import { join, resolve } from "node:path"
 import type { CentralApi } from "@deskfleet/client/central"
-import { NATIVE_DESKTOP_CHANNEL, type NativeDesktopRequest } from "@deskfleet/client/native-desktop"
-import { isDesktopMediaSender } from "./desktop-media.ts"
+import type { NativeDesktopRequest } from "@deskfleet/client/native-desktop"
+import { nativeDesktopEvents } from "../shared/ipc-events.ts"
+import { getMainIpc, handleApi, type MainIpcContext } from "./ipc.ts"
 import { spawnDesktopViewer } from "./native-desktop-process.ts"
 import { openNativeDesktopSession } from "./native-desktop-session.ts"
 
@@ -27,28 +28,20 @@ export function nativeDesktopRequest(value: unknown): NativeDesktopRequest {
   }
 }
 
-export function installNativeDesktop(central: CentralApi): { close(): Promise<void> } {
+export function installNativeDesktop(central: CentralApi, ctx: MainIpcContext = getMainIpc()): { close(): Promise<void> } {
   const sessions = new Set<ReturnType<typeof openNativeDesktopSession>>()
   let closed = false
-  ipcMain.handle(NATIVE_DESKTOP_CHANNEL, async (event, value: unknown) => {
-    if (closed || !isDesktopMediaSender(event)) throw new Error("Native desktop IPC is restricted to the main renderer")
-    if (process.platform !== "linux" && process.platform !== "win32" && process.platform !== "darwin") throw new Error("Native desktop windows are not available on this platform")
-    const request = nativeDesktopRequest(value)
-    const name = process.platform === "win32" ? "deskfleet-viewer.exe" : "deskfleet-viewer"
-    const executable = app.isPackaged
-      ? join(process.resourcesPath, "native", name)
-      : resolve(app.getAppPath(), "../../target/debug", name)
-    const session = openNativeDesktopSession(central, request, receive => spawnDesktopViewer(executable, receive), error => {
-      console.error("Native desktop session failed", error)
-    }, () => { sessions.delete(session) })
-    sessions.add(session)
-    await session.opened
-  })
-  return {
-    async close() {
-      closed = true
-      ipcMain.removeHandler(NATIVE_DESKTOP_CHANNEL)
-      await Promise.all([...sessions].map(session => session.close()))
+  const dispose = handleApi(ctx, nativeDesktopEvents, {
+    open: async value => {
+      if (closed) throw new Error("Native desktop IPC is restricted to the main renderer")
+      if (process.platform !== "linux" && process.platform !== "win32" && process.platform !== "darwin") throw new Error("Native desktop windows are not available on this platform")
+      const request = nativeDesktopRequest(value)
+      const name = process.platform === "win32" ? "deskfleet-viewer.exe" : "deskfleet-viewer"
+      const executable = app.isPackaged ? join(process.resourcesPath, "native", name) : resolve(app.getAppPath(), "../../target/debug", name)
+      const session = openNativeDesktopSession(central, request, receive => spawnDesktopViewer(executable, receive), error => console.error("Native desktop session failed", error), () => { sessions.delete(session) })
+      sessions.add(session)
+      await session.opened
     },
-  }
+  })
+  return { async close() { closed = true; dispose(); await Promise.all([...sessions].map(s => s.close())) } }
 }

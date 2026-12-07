@@ -1,20 +1,16 @@
 import { configureClient } from "@deskfleet/client/platform"
-import { centralBridgeClient } from "@deskfleet/client/central-bridge"
 import { setGoogleTagTransport } from "@deskfleet/client/google-tag"
 import { captureCentralRequestError, initializeErrorReporting } from "@deskfleet/components/services/error-reporting.ts"
-import { filesBridgeClient } from "../../shared/files-bridge.ts"
 import { desktopInterfaceTextScaleHandler } from "../../shared/interface-text-scale.ts"
+import { createDesktopRendererClient } from "./desktop-api.ts"
 import "virtual:uno.css"
 
-const bridge = window.deskfleet.centralBridge
-const setInterfaceTextScale = desktopInterfaceTextScaleHandler(window.deskfleet.platform)
-setGoogleTagTransport(message => { void window.deskfleet.googleTag.send(message).catch(() => {}) })
-initializeErrorReporting("desktop", await bridge?.context().catch(() => undefined))
-configureClient({
-  ...window.deskfleet,
-  ...(setInterfaceTextScale ? { setInterfaceTextScale } : {}),
-  files: filesBridgeClient(window.deskfleet.files),
-  ...(bridge ? { central: centralBridgeClient(bridge, captureCentralRequestError) } : {}),
-})
+const client = createDesktopRendererClient(window.__deskfleetIpc, captureCentralRequestError)
+const setInterfaceTextScale = desktopInterfaceTextScaleHandler(window.__deskfleetIpc.platform)
+const api = setInterfaceTextScale ? { ...client.api, setInterfaceTextScale } : client.api
+window.deskfleet = api
+setGoogleTagTransport(message => { void client.sendGoogleTag(message).catch(() => {}) })
+initializeErrorReporting("desktop", await client.errorReportingContext())
+configureClient(api)
 const { mountDeskfleet } = await import("@deskfleet/components")
 await mountDeskfleet()
