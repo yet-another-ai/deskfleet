@@ -664,10 +664,7 @@ onScopeDispose(() => {
   --dv-floating-box-shadow: var(--ui-shadow-dialog);
 }
 .deskfleet-windows :deep(.dv-tabs-and-actions-container) {
-  app-region: drag;
-  -webkit-app-region: drag;
-  padding-left: 2px;
-  border-bottom: 1px solid var(--ui-color-border);
+  @apply app-drag border-b border-ui-border pl-0.5;
 }
 .deskfleet-windows :deep(.dv-tabs-container .dv-tab) {
   @apply app-no-drag squircle-lg;

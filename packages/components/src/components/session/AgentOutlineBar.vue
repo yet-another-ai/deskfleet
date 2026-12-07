@@ -31,7 +31,7 @@ const backgroundColor = computed(() => (props.rgb ? audio.color(props.index, pro
   <span
     aria-hidden="true"
     :style="{ width: `${trackWidth}px`, transform, backgroundColor }"
-    class="ui-outline-bar pointer-events-none origin-left shrink-0 rounded-full duration-150 ease-out motion-reduce:transition-none"
+    class="pointer-events-none origin-left shrink-0 rounded-full duration-150 ease-out [contain:layout_style] motion-reduce:transition-none"
     :class="[
       drivingAudio
         ? (rgb ? 'transition-[height]' : 'transition-[height,background-color]')
@@ -41,9 +41,3 @@ const backgroundColor = computed(() => (props.rgb ? audio.color(props.index, pro
     ]"
   />
 </template>
-
-<style scoped>
-.ui-outline-bar {
-  contain: layout style;
-}
-</style>

@@ -262,7 +262,7 @@ watch(currentActive, id => {
       <div class="ui-scroll-mask flex min-h-0 flex-col" :style="fadeStyle">
         <ol
           ref="list"
-          class="ui-outline-list pointer-events-auto relative min-h-0 select-none overflow-x-hidden overflow-y-auto scrollbar-none"
+          class="pointer-events-auto relative min-h-0 touch-none select-none overflow-x-hidden overflow-y-auto scrollbar-none [contain:style] [&_*]:touch-none"
           @pointerdown="onPointerDown"
           @pointermove="onPointerMove"
           @pointerup="stopScrub"
@@ -326,7 +326,7 @@ watch(currentActive, id => {
         role="status"
         aria-live="polite"
         :style="{ left: `${scrub.x}px`, '--scrub-y': `${scrub.y}px` }"
-        class="ui-outline-scrub-preview pointer-events-none fixed z-70 max-w-[min(18rem,calc(100vw-4.5rem))] -translate-y-1/2 break-words rounded-md border border-ui-border bg-ui-surface px-2.5 py-1.5 text-xs leading-5 text-ui-text shadow-ui-popover"
+        class="pointer-events-none fixed top-[clamp(2.5rem,var(--scrub-y),calc(100dvh-2.5rem))] z-70 max-w-[min(18rem,calc(100vw-4.5rem))] -translate-y-1/2 break-words rounded-md border border-ui-border bg-ui-surface px-2.5 py-1.5 text-xs leading-5 text-ui-text shadow-ui-popover"
       >
         <p class="m-0 truncate font-medium">{{ scrub.item.label }}</p>
         <p v-if="scrub.item.reply" class="m-0 mt-1.5 line-clamp-3 text-ui-text-muted">
@@ -336,18 +336,3 @@ watch(currentActive, id => {
     </Teleport>
   </nav>
 </template>
-
-<style scoped>
-.ui-outline-list {
-  contain: style;
-}
-
-.ui-outline-list,
-.ui-outline-list :deep(*) {
-  touch-action: none;
-}
-
-.ui-outline-scrub-preview {
-  top: clamp(2.5rem, var(--scrub-y), calc(100dvh - 2.5rem));
-}
-</style>

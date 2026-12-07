@@ -52,7 +52,7 @@ watch(() => router.route.path, path => {
   <Layout>
     <template #nav-bar-content-after>
       <a
-        class="get-started"
+        class="ms-4 inline-flex h-9 shrink-0 items-center justify-center rounded-lg bg-[var(--vp-button-brand-bg)] px-4 text-[14px] font-semibold text-[var(--vp-button-brand-text)] hover:bg-[var(--vp-button-brand-hover-bg)] hover:text-[var(--vp-button-brand-hover-text)] max-[480px]:ms-2 max-[480px]:px-3"
         :href="getStartedHref"
         @click="trackAcquisitionConversion('marketing_get_started_clicked', { destination: 'cloud' })"
       >Get Started</a>
@@ -62,32 +62,3 @@ watch(() => router.route.path, path => {
     </template>
   </Layout>
 </template>
-
-<style scoped>
-.get-started {
-  display: inline-flex;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: center;
-  height: 36px;
-  margin-inline-start: 16px;
-  padding: 0 16px;
-  border-radius: 8px;
-  background: var(--vp-button-brand-bg);
-  color: var(--vp-button-brand-text);
-  font-size: 14px;
-  font-weight: 600;
-}
-
-.get-started:hover {
-  background: var(--vp-button-brand-hover-bg);
-  color: var(--vp-button-brand-hover-text);
-}
-
-@media (max-width: 480px) {
-  .get-started {
-    margin-inline-start: 8px;
-    padding-inline: 12px;
-  }
-}
-</style>

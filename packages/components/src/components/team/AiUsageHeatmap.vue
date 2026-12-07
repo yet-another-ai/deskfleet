@@ -52,15 +52,23 @@ onMounted(() => {
     </div>
     <div class="ui-scroll-mask flex min-w-0 flex-1" :style="fadeStyle">
       <div ref="scroll" class="min-w-0 flex-1 overflow-x-auto pb-2">
-      <div class="heatmap" :style="{ '--weeks': weeks }">
-        <div class="months mb-3 h-4 text-[10px] text-ui-text-muted" aria-hidden="true">
-          <span v-for="(month, index) in months" :key="index">{{ month }}</span>
+      <div class="min-w-[calc(var(--weeks)*16px)]" :style="{ '--weeks': weeks }">
+        <div class="mb-3 grid h-4 grid-cols-[repeat(var(--weeks),minmax(12px,1fr))] gap-1 text-[10px] text-ui-text-muted" aria-hidden="true">
+          <span v-for="(month, index) in months" :key="index" class="overflow-visible whitespace-nowrap">{{ month }}</span>
         </div>
-        <div class="days" :aria-label="t('aiUsage.heatmap')">
+        <div class="grid grid-flow-col grid-cols-[repeat(var(--weeks),minmax(12px,1fr))] grid-rows-[repeat(7,12px)] gap-1" :aria-label="t('aiUsage.heatmap')">
           <template v-for="(day, index) in cells" :key="day?.date ?? index">
             <button
-              v-if="day" type="button" class="day cursor-pointer rounded-[3px] outline-offset-2 focus-visible:outline-2 focus-visible:outline-ui-accent"
-              :class="{ outside: day.date < from || day.date > to, selected: day.date === selected, unreported: day.turnCount > 0 && day.reportedTurnCount === 0 }"
+              v-if="day"
+              type="button"
+              class="cursor-pointer rounded-[3px] bg-ui-hover outline-offset-2 data-[level='1']:bg-[color-mix(in_srgb,var(--ui-color-accent)_24%,var(--ui-color-surface))] data-[level='2']:bg-[color-mix(in_srgb,var(--ui-color-accent)_45%,var(--ui-color-surface))] data-[level='3']:bg-[color-mix(in_srgb,var(--ui-color-accent)_70%,var(--ui-color-surface))] data-[level='4']:bg-ui-accent hover:opacity-100 hover:outline-2 focus-visible:outline-2 focus-visible:outline-ui-accent"
+              :class="[
+                day.date === selected
+                  ? 'opacity-100 outline-2 outline-ui-accent hover:outline-ui-accent'
+                  : 'hover:outline-ui-text-muted',
+                (day.date < from || day.date > to) && day.date !== selected && 'opacity-30',
+                day.turnCount > 0 && day.reportedTurnCount === 0 && 'shadow-[inset_0_0_0_1px_var(--ui-color-text-muted)]',
+              ]"
               :data-level="heatmapLevel(day, maximum)" :data-usage-date="day.date" :title="description(day)" :aria-label="description(day)" :aria-pressed="day.date === selected"
               @click="emit('select', day.date)"
             />
@@ -75,24 +83,13 @@ onMounted(() => {
     <span>{{ t("aiUsage.selectDay") }}</span>
     <div class="flex items-center gap-1.5" aria-hidden="true">
       <span class="mr-1">{{ t("aiUsage.less") }}</span>
-      <span v-for="level in [0, 1, 2, 3, 4]" :key="level" class="day h-3 w-3 rounded-[3px]" :data-level="level" />
+      <span
+        v-for="level in ([0, 1, 2, 3, 4] as const)"
+        :key="level"
+        class="h-3 w-3 rounded-[3px] bg-ui-hover data-[level='1']:bg-[color-mix(in_srgb,var(--ui-color-accent)_24%,var(--ui-color-surface))] data-[level='2']:bg-[color-mix(in_srgb,var(--ui-color-accent)_45%,var(--ui-color-surface))] data-[level='3']:bg-[color-mix(in_srgb,var(--ui-color-accent)_70%,var(--ui-color-surface))] data-[level='4']:bg-ui-accent"
+        :data-level="level"
+      />
       <span class="ml-1">{{ t("aiUsage.more") }}</span>
     </div>
   </div>
 </template>
-
-<style scoped>
-.heatmap { min-width: calc(var(--weeks) * 16px); }
-.months { display: grid; grid-template-columns: repeat(var(--weeks), minmax(12px, 1fr)); gap: 4px; }
-.months span { overflow: visible; white-space: nowrap; }
-.days { display: grid; grid-template-rows: repeat(7, 12px); grid-auto-flow: column; grid-template-columns: repeat(var(--weeks), minmax(12px, 1fr)); gap: 4px; }
-.day { background: var(--ui-color-hover); }
-.day[data-level="1"] { background: color-mix(in srgb, var(--ui-color-accent) 24%, var(--ui-color-surface)); }
-.day[data-level="2"] { background: color-mix(in srgb, var(--ui-color-accent) 45%, var(--ui-color-surface)); }
-.day[data-level="3"] { background: color-mix(in srgb, var(--ui-color-accent) 70%, var(--ui-color-surface)); }
-.day[data-level="4"] { background: var(--ui-color-accent); }
-.day.outside { opacity: 0.3; }
-.day.unreported { box-shadow: inset 0 0 0 1px var(--ui-color-text-muted); }
-.day:hover { opacity: 1; outline: 2px solid var(--ui-color-text-muted); outline-offset: 2px; }
-.day.selected, .day.selected:hover { opacity: 1; outline: 2px solid var(--ui-color-accent); outline-offset: 2px; }
-</style>

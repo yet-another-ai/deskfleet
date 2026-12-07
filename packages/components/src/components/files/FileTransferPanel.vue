@@ -81,13 +81,13 @@ onBeforeUnmount(() => { disposed = true; unsubscribe(); unsubscribeAccount?.() }
 </script>
 
 <template>
-  <div class="file-transfer-container flex min-h-0 min-w-0 flex-1 flex-col">
-    <div class="file-transfer-panel flex min-w-0 flex-1 flex-col">
-      <div class="file-transfer-grid grid flex-1 grid-cols-1 gap-3">
+  <div class="@container/files flex min-h-0 min-w-0 flex-1 flex-col">
+    <div class="flex min-w-0 flex-1 flex-col @[36rem]/files:min-h-0">
+      <div class="grid flex-1 grid-cols-1 gap-3 @[36rem]/files:min-h-0 @[36rem]/files:grid-cols-[minmax(0,1fr)_2rem_minmax(0,1fr)]">
         <FileBrowserPane :api="api" :target="local" :name="t('files.local')" :revision="revision" :reset-key="resetKey" :selection="selection.local" @selection="selection.local = $event" @location="paths.local = $event" />
-        <div class="file-transfer-actions flex items-center justify-center gap-2">
-          <UiButton variant="ghost" size="icon" :label="t('files.send')" :disabled="busy || !selection.local.length || !paths.remote" class="file-transfer-arrow" @click="transfer('local')"><ArrowRight :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
-          <UiButton variant="ghost" size="icon" :label="t('files.receive')" :disabled="busy || !selection.remote.length || !paths.local" class="file-transfer-arrow" @click="transfer('remote')"><ArrowLeft :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
+        <div class="flex items-center justify-center gap-2 @[36rem]/files:flex-col">
+          <UiButton variant="ghost" size="icon" :label="t('files.send')" :disabled="busy || !selection.local.length || !paths.remote" class="[transform:rotate(90deg)] @[36rem]/files:[transform:none]" @click="transfer('local')"><ArrowRight :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
+          <UiButton variant="ghost" size="icon" :label="t('files.receive')" :disabled="busy || !selection.remote.length || !paths.local" class="[transform:rotate(90deg)] @[36rem]/files:[transform:none]" @click="transfer('remote')"><ArrowLeft :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
         </div>
         <FileBrowserPane :api="api" :target="target" :name="machineName" :revision="revision" :reset-key="resetKey" :selection="selection.remote" :droppable="!!api.enqueueDropped" :drop-disabled="busy || !paths.remote" @selection="selection.remote = $event" @location="paths.remote = $event" @drop-files="dropRemote" />
       </div>
@@ -96,10 +96,10 @@ onBeforeUnmount(() => { disposed = true; unsubscribe(); unsubscribeAccount?.() }
         <p v-if="!tasks.length" class="m-0 py-3 text-sm text-ui-text-muted">{{ t('files.noTransfers') }}</p>
         <UiScrollArea v-else fade-size="sm" class="max-h-64 border-t border-ui-border">
           <div v-for="task in tasks" :key="task.id" class="border-b border-ui-border last:border-0" :data-transfer-id="task.id">
-            <div class="file-transfer-row grid grid-cols-[minmax(0,1fr)_1rem_3.25rem_4.75rem_1.75rem] items-center gap-2 py-2.5 text-xs">
+            <div class="grid grid-cols-[minmax(0,1fr)_1rem_3.25rem_4.75rem_1.75rem] items-center gap-2 py-2.5 text-xs @[36rem]/files:grid-cols-[minmax(0,1fr)_1rem_minmax(7rem,0.65fr)_5.5rem_1.75rem]">
               <div class="flex min-w-0 items-center gap-2"><component :is="task.kind === 'directory' ? Folder : File" :size="15" class="shrink-0 text-ui-text-muted" aria-hidden="true" /><span class="truncate text-[13px]" :title="task.name">{{ task.name }}</span></div>
               <component :is="task.source.target.kind === 'local' ? ArrowRight : ArrowLeft" :size="14" class="text-ui-text-muted" :aria-label="t(task.source.target.kind === 'local' ? 'files.send' : 'files.receive')" />
-              <div v-if="task.state === 'transferring'" class="flex items-center gap-2 tabular-nums" role="progressbar" :aria-label="task.name" :aria-valuenow="progress(task)" aria-valuemin="0" aria-valuemax="100" :title="`${fileSize(task.transferredBytes)} / ${fileSize(task.totalBytes ?? 0)}`"><div class="file-transfer-progress h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-ui-hover"><div class="h-full bg-ui-accent" :style="{ width: `${progress(task)}%` }" /></div>{{ progress(task) }}%</div>
+              <div v-if="task.state === 'transferring'" class="flex items-center gap-2 tabular-nums" role="progressbar" :aria-label="task.name" :aria-valuenow="progress(task)" aria-valuemin="0" aria-valuemax="100" :title="`${fileSize(task.transferredBytes)} / ${fileSize(task.totalBytes ?? 0)}`"><div class="hidden h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-ui-hover @[36rem]/files:block"><div class="h-full bg-ui-accent" :style="{ width: `${progress(task)}%` }" /></div>{{ progress(task) }}%</div>
               <span v-else class="truncate" :class="task.state === 'failed' && 'text-ui-danger'" :title="task.error">{{ t(`files.state.${task.state}`) }}</span>
               <span class="text-right tabular-nums text-ui-text-muted">{{ task.state === 'transferring' ? `${fileSize(task.bytesPerSecond)}/s` : '' }}</span>
               <UiButton v-if="['failed', 'cancelled'].includes(task.state)" variant="ghost" size="icon" :label="t('files.retry')" :disabled="busy" @click="retry(task)"><RotateCcw :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
@@ -119,18 +119,3 @@ onBeforeUnmount(() => { disposed = true; unsubscribe(); unsubscribeAccount?.() }
     </div>
   </div>
 </template>
-
-<style scoped>
-.file-transfer-container { container: files / inline-size; }
-.file-transfer-arrow { transform: rotate(90deg); }
-.file-transfer-progress { display: none; }
-
-@container files (min-width: 36rem) {
-  .file-transfer-panel, .file-transfer-grid { min-height: 0; }
-  .file-transfer-grid { grid-template-columns: minmax(0, 1fr) 2rem minmax(0, 1fr); }
-  .file-transfer-actions { flex-direction: column; }
-  .file-transfer-arrow { transform: none; }
-  .file-transfer-row { grid-template-columns: minmax(0, 1fr) 1rem minmax(7rem, 0.65fr) 5.5rem 1.75rem; }
-  .file-transfer-progress { display: block; }
-}
-</style>

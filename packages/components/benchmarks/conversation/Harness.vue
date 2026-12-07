@@ -304,19 +304,16 @@ defineExpose({ run })
 </script>
 
 <template>
-  <div ref="scroller" data-session-scroll-viewport class="benchmark-scroller">
-    <div ref="conversation" class="benchmark-conversation">
+  <div ref="scroller" data-session-scroll-viewport class="h-screen overflow-auto">
+    <div ref="conversation" class="benchmark-conversation mx-auto max-w-[960px] p-8">
       <AgentConversation :events="events" :snapshot="snapshot" :projection="projection" :locate-entry="locateEntry" />
     </div>
   </div>
-  <aside class="benchmark-outline"><AgentOutline :events="events" :snapshot="snapshot" :projection="projection" /></aside>
+  <aside class="fixed top-1/5 left-2 max-h-[60vh]"><AgentOutline :events="events" :snapshot="snapshot" :projection="projection" /></aside>
 </template>
 
 <style>
 html, body, #app { margin: 0; height: 100%; }
 html { color-scheme: light; }
 body { background: var(--ui-color-canvas); color: var(--ui-color-text); }
-.benchmark-scroller { height: 100vh; overflow: auto; }
-.benchmark-conversation { max-width: 960px; padding: 32px; margin: 0 auto; }
-.benchmark-outline { position: fixed; left: 8px; top: 20%; max-height: 60vh; }
 </style>

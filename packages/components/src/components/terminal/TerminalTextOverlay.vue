@@ -122,23 +122,10 @@ onMounted(async () => {
         v-if="hasText"
         ref="textContent"
         data-terminal-overlay-text
-        class="terminal-overlay-text m-0 select-text whitespace-pre-wrap break-words text-[13px] leading-[1.2]"
+        class="m-0 break-words text-[13px] leading-[1.2] whitespace-pre-wrap select-text [-webkit-touch-callout:default] selection:bg-[var(--terminal-selection-bg)]"
         :style="{ fontFamily, '--terminal-selection-bg': theme.selectionBackground }"
       ><template v-for="(line, lineIndex) in snapshot.styledLines" :key="lineIndex"><template v-for="(run, runIndex) in line" :key="runIndex"><span v-if="run.style" :style="run.style">{{ run.text }}</span><template v-else>{{ run.text }}</template></template><template v-if="lineIndex < snapshot.styledLines.length - 1">{{ "\n" }}</template></template></pre>
       <p v-else class="m-0 text-xs opacity-60">{{ t('terminal.textSelectEmpty') }}</p>
     </div>
   </div>
 </template>
-
-<style scoped>
-.terminal-overlay-text {
-  user-select: text;
-  -webkit-user-select: text;
-  -webkit-touch-callout: default;
-}
-
-.terminal-overlay-text ::selection,
-.terminal-overlay-text::selection {
-  background-color: var(--terminal-selection-bg);
-}
-</style>

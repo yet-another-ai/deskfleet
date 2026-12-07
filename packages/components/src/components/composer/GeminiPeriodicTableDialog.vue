@@ -224,9 +224,9 @@ function close(): void {
       class="-mx-1.5 overflow-x-auto px-1.5 py-1.5"
       @pointerleave="clearHover"
     >
-      <div class="periodic-grid mx-auto min-w-[42rem]" role="group" :aria-label="t('composer.geminiPeriodicTable.gridLabel')">
+      <div class="mx-auto grid min-w-[42rem] grid-cols-[repeat(18,minmax(2.2rem,1fr))] grid-rows-[repeat(6,2.75rem)] gap-1.25" role="group" :aria-label="t('composer.geminiPeriodicTable.gridLabel')">
         <!-- Classic periodic table center hero nestled in columns 3..12, rows 1..3 -->
-        <div class="periodic-hero flex flex-col justify-center px-3.5 py-1">
+        <div class="col-[3/13] row-[1/4] flex flex-col justify-center px-3.5 py-1">
           <span class="text-[10px] font-medium uppercase tracking-[0.2em] text-ui-text-faint">
             {{ t("composer.geminiPeriodicTable.eyebrow") }}
           </span>
@@ -243,8 +243,7 @@ function close(): void {
 
         <!-- Lanthanides placeholder in row 6, column 3 -->
         <div
-          class="periodic-tile periodic-tile-dim periodic-tile-faded"
-          style="grid-row: 6; grid-column: 3"
+          class="relative col-start-3 row-start-6 flex items-center justify-center rounded-lg border border-[color-mix(in_srgb,var(--ui-color-border)_82%,transparent)] bg-[color-mix(in_srgb,var(--ui-color-canvas)_72%,var(--ui-color-surface))] p-0 text-ui-text-faint opacity-48 shadow-[inset_0_1px_0_var(--ui-highlight)] select-none [mask-image:linear-gradient(to_bottom,#000_0%,transparent_94%)] [-webkit-mask-image:linear-gradient(to_bottom,#000_0%,transparent_94%)] dark:border-[rgb(255_255_255/0.055)] dark:bg-[rgb(255_255_255/0.028)] dark:text-[rgb(231_233_239/0.44)] dark:shadow-[inset_0_1px_0_rgb(255_255_255/0.035)]"
           aria-hidden="true"
         >
           <span class="text-[10px] font-medium tracking-tight opacity-65">57–71</span>
@@ -255,11 +254,10 @@ function close(): void {
           <button
             v-if="entries.has(element.number)"
             type="button"
-            class="periodic-tile periodic-tile-active ui-motion"
-            :class="[
-              isElementSelected(element.number) && 'periodic-tile-selected',
-              isElementInspected(element.number) && 'periodic-tile-inspected',
-            ]"
+            class="relative flex cursor-pointer items-center justify-center rounded-lg border border-[rgb(var(--el-rgb)/0.46)] bg-[linear-gradient(180deg,rgb(var(--el-rgb)/0.2),rgb(var(--el-rgb)/0.11))] p-0 text-[color-mix(in_srgb,rgb(var(--el-rgb))_80%,var(--ui-color-text))] shadow-[inset_0_1px_0_rgb(255_255_255/0.35),0_1px_2px_rgb(var(--el-rgb)/0.08)] select-none ui-motion dark:border-[rgb(var(--el-rgb)/0.56)] dark:bg-[linear-gradient(180deg,rgb(var(--el-rgb)/0.36),rgb(var(--el-rgb)/0.2))] dark:text-[color-mix(in_srgb,rgb(var(--el-rgb))_30%,#ffffff)] dark:shadow-[inset_0_1px_0_rgb(255_255_255/0.16),0_2px_8px_rgb(0_0_0/0.22)] enabled:hover:z-2 enabled:hover:scale-107 enabled:hover:border-[rgb(var(--el-rgb)/0.9)] enabled:hover:shadow-[0_6px_18px_rgb(var(--el-rgb)/0.26),inset_0_1px_0_rgb(255_255_255/0.3)] enabled:focus-visible:z-2 enabled:focus-visible:scale-107 enabled:focus-visible:border-[rgb(var(--el-rgb)/0.9)] enabled:focus-visible:shadow-[0_6px_18px_rgb(var(--el-rgb)/0.26),inset_0_1px_0_rgb(255_255_255/0.3)] enabled:active:scale-98 disabled:cursor-default disabled:opacity-50"
+            :class="isElementSelected(element.number)
+              ? 'z-1 border-[rgb(var(--el-rgb)/0.96)] shadow-[0_0_0_2px_rgb(var(--el-rgb)/0.36),0_6px_18px_rgb(var(--el-rgb)/0.28),inset_0_1px_0_rgb(255_255_255/0.3)]'
+              : isElementInspected(element.number) && 'border-[rgb(var(--el-rgb)/0.85)]'"
             :style="{
               gridRow: element.row,
               gridColumn: element.col,
@@ -275,19 +273,19 @@ function close(): void {
             @keydown="onElementKeydown($event, element.number)"
             @click="activateElement(entries.get(element.number)!)"
           >
-            <span class="periodic-number">{{ element.number }}</span>
-            <span v-if="isElementSelected(element.number)" class="periodic-dot" aria-hidden="true" />
-            <span class="periodic-symbol">{{ element.symbol }}</span>
+            <span class="absolute top-[0.2rem] left-[0.28rem] text-[0.53125rem] font-medium leading-none tabular-nums opacity-68">{{ element.number }}</span>
+            <span v-if="isElementSelected(element.number)" class="absolute top-[0.26rem] right-[0.26rem] h-1.25 w-1.25 rounded-full bg-current shadow-[0_0_6px_rgb(var(--el-rgb)/0.95)]" aria-hidden="true" />
+            <span class="mt-[0.14rem] text-base font-[650] leading-none tracking-[-0.02em]">{{ element.symbol }}</span>
           </button>
           <div
             v-else
-            class="periodic-tile periodic-tile-dim"
-            :class="element.row === 6 && 'periodic-tile-faded'"
+            class="relative flex items-center justify-center rounded-lg border border-[color-mix(in_srgb,var(--ui-color-border)_82%,transparent)] bg-[color-mix(in_srgb,var(--ui-color-canvas)_72%,var(--ui-color-surface))] p-0 text-ui-text-faint shadow-[inset_0_1px_0_var(--ui-highlight)] select-none dark:border-[rgb(255_255_255/0.055)] dark:bg-[rgb(255_255_255/0.028)] dark:text-[rgb(231_233_239/0.44)] dark:shadow-[inset_0_1px_0_rgb(255_255_255/0.035)]"
+            :class="element.row === 6 && 'opacity-48 [mask-image:linear-gradient(to_bottom,#000_0%,transparent_94%)] [-webkit-mask-image:linear-gradient(to_bottom,#000_0%,transparent_94%)]'"
             :style="{ gridRow: element.row, gridColumn: element.col }"
             aria-hidden="true"
           >
-            <span class="periodic-number">{{ element.number }}</span>
-            <span class="periodic-symbol">{{ element.symbol }}</span>
+            <span class="absolute top-[0.2rem] left-[0.28rem] text-[0.53125rem] font-medium leading-none tabular-nums opacity-68">{{ element.number }}</span>
+            <span class="mt-[0.14rem] text-[0.9375rem] font-medium leading-none tracking-[-0.02em]">{{ element.symbol }}</span>
           </div>
         </template>
       </div>
@@ -298,11 +296,10 @@ function close(): void {
           v-for="entry in extraEntries"
           :key="entry.element.number"
           type="button"
-          class="periodic-tile periodic-tile-active h-10 w-10 ui-motion"
-          :class="[
-            isElementSelected(entry.element.number) && 'periodic-tile-selected',
-            isElementInspected(entry.element.number) && 'periodic-tile-inspected',
-          ]"
+          class="relative flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg border border-[rgb(var(--el-rgb)/0.46)] bg-[linear-gradient(180deg,rgb(var(--el-rgb)/0.2),rgb(var(--el-rgb)/0.11))] p-0 text-[color-mix(in_srgb,rgb(var(--el-rgb))_80%,var(--ui-color-text))] shadow-[inset_0_1px_0_rgb(255_255_255/0.35),0_1px_2px_rgb(var(--el-rgb)/0.08)] select-none ui-motion dark:border-[rgb(var(--el-rgb)/0.56)] dark:bg-[linear-gradient(180deg,rgb(var(--el-rgb)/0.36),rgb(var(--el-rgb)/0.2))] dark:text-[color-mix(in_srgb,rgb(var(--el-rgb))_30%,#ffffff)] dark:shadow-[inset_0_1px_0_rgb(255_255_255/0.16),0_2px_8px_rgb(0_0_0/0.22)] enabled:hover:z-2 enabled:hover:scale-107 enabled:hover:border-[rgb(var(--el-rgb)/0.9)] enabled:hover:shadow-[0_6px_18px_rgb(var(--el-rgb)/0.26),inset_0_1px_0_rgb(255_255_255/0.3)] enabled:focus-visible:z-2 enabled:focus-visible:scale-107 enabled:focus-visible:border-[rgb(var(--el-rgb)/0.9)] enabled:focus-visible:shadow-[0_6px_18px_rgb(var(--el-rgb)/0.26),inset_0_1px_0_rgb(255_255_255/0.3)] enabled:active:scale-98 disabled:cursor-default disabled:opacity-50"
+          :class="isElementSelected(entry.element.number)
+            ? 'z-1 border-[rgb(var(--el-rgb)/0.96)] shadow-[0_0_0_2px_rgb(var(--el-rgb)/0.36),0_6px_18px_rgb(var(--el-rgb)/0.28),inset_0_1px_0_rgb(255_255_255/0.3)]'
+            : isElementInspected(entry.element.number) && 'border-[rgb(var(--el-rgb)/0.85)]'"
           :style="{ '--el-rgb': entry.element.rgb }"
           :data-periodic-element="entry.element.symbol"
           :data-atomic-number="entry.element.number"
@@ -314,9 +311,9 @@ function close(): void {
           @keydown="onElementKeydown($event, entry.element.number)"
           @click="activateElement(entry)"
         >
-          <span class="periodic-number">{{ entry.element.number }}</span>
-          <span v-if="isElementSelected(entry.element.number)" class="periodic-dot" aria-hidden="true" />
-          <span class="periodic-symbol">{{ entry.element.symbol }}</span>
+          <span class="absolute top-[0.2rem] left-[0.28rem] text-[0.53125rem] font-medium leading-none tabular-nums opacity-68">{{ entry.element.number }}</span>
+          <span v-if="isElementSelected(entry.element.number)" class="absolute top-[0.26rem] right-[0.26rem] h-1.25 w-1.25 rounded-full bg-current shadow-[0_0_6px_rgb(var(--el-rgb)/0.95)]" aria-hidden="true" />
+          <span class="mt-[0.14rem] text-base font-[650] leading-none tracking-[-0.02em]">{{ entry.element.symbol }}</span>
         </button>
       </div>
     </div>
@@ -350,12 +347,12 @@ function close(): void {
 
       <div v-else class="flex items-start gap-3.5">
         <div
-          class="periodic-badge relative flex h-13 w-13 shrink-0 items-center justify-center rounded-[0.625rem]"
+          class="relative flex h-13 w-13 shrink-0 items-center justify-center rounded-[0.625rem] border border-[rgb(var(--el-rgb)/0.48)] bg-[linear-gradient(180deg,rgb(var(--el-rgb)/0.22),rgb(var(--el-rgb)/0.12))] text-[color-mix(in_srgb,rgb(var(--el-rgb))_80%,var(--ui-color-text))] shadow-[inset_0_1px_0_rgb(255_255_255/0.3)] dark:border-[rgb(var(--el-rgb)/0.58)] dark:bg-[linear-gradient(180deg,rgb(var(--el-rgb)/0.38),rgb(var(--el-rgb)/0.22))] dark:text-[color-mix(in_srgb,rgb(var(--el-rgb))_30%,#ffffff)] dark:shadow-[inset_0_1px_0_rgb(255_255_255/0.16)]"
           :style="{ '--el-rgb': inspectedEntry.element.rgb }"
           aria-hidden="true"
         >
-          <span class="periodic-badge-number">{{ inspectedEntry.element.number }}</span>
-          <span class="periodic-badge-symbol">{{ inspectedEntry.element.symbol }}</span>
+          <span class="absolute top-[0.3rem] left-[0.38rem] text-[0.625rem] font-medium leading-none tabular-nums opacity-72">{{ inspectedEntry.element.number }}</span>
+          <span class="mt-[0.18rem] text-[1.3125rem] font-[650] leading-none tracking-[-0.02em]">{{ inspectedEntry.element.symbol }}</span>
         </div>
 
         <div class="min-w-0 flex-1">
@@ -417,183 +414,3 @@ function close(): void {
     </div>
   </UiDialog>
 </template>
-
-<style scoped>
-.periodic-grid {
-  display: grid;
-  grid-template-columns: repeat(18, minmax(2.2rem, 1fr));
-  grid-template-rows: repeat(6, 2.75rem);
-  gap: 0.3125rem;
-}
-
-.periodic-hero {
-  grid-column: 3 / 13;
-  grid-row: 1 / 4;
-}
-
-.periodic-tile {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 0.5rem;
-  border-width: 1px;
-  padding: 0;
-  user-select: none;
-}
-
-.periodic-tile-dim {
-  border-color: color-mix(in srgb, var(--ui-color-border) 82%, transparent);
-  background: color-mix(in srgb, var(--ui-color-canvas) 72%, var(--ui-color-surface));
-  color: var(--ui-color-text-faint);
-  box-shadow: inset 0 1px 0 var(--ui-highlight);
-}
-
-:global(:is(:root.dark:not([data-theme="light"]), [data-theme="dark"])) .periodic-tile-dim {
-  border-color: rgb(255 255 255 / 0.055);
-  background: rgb(255 255 255 / 0.028);
-  color: rgb(231 233 239 / 0.44);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.035);
-}
-
-.periodic-tile-faded {
-  opacity: 0.48;
-  -webkit-mask-image: linear-gradient(to bottom, #000 0%, transparent 94%);
-  mask-image: linear-gradient(to bottom, #000 0%, transparent 94%);
-}
-
-.periodic-tile-active {
-  cursor: pointer;
-  border-color: rgb(var(--el-rgb) / 0.46);
-  background: linear-gradient(
-    180deg,
-    rgb(var(--el-rgb) / 0.2),
-    rgb(var(--el-rgb) / 0.11)
-  );
-  color: color-mix(in srgb, rgb(var(--el-rgb)) 80%, var(--ui-color-text));
-  box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 0.35),
-    0 1px 2px rgb(var(--el-rgb) / 0.08);
-}
-
-:global(:is(:root.dark:not([data-theme="light"]), [data-theme="dark"])) .periodic-tile-active {
-  border-color: rgb(var(--el-rgb) / 0.56);
-  background: linear-gradient(
-    180deg,
-    rgb(var(--el-rgb) / 0.36),
-    rgb(var(--el-rgb) / 0.2)
-  );
-  color: color-mix(in srgb, rgb(var(--el-rgb)) 30%, #ffffff);
-  box-shadow:
-    inset 0 1px 0 rgb(255 255 255 / 0.16),
-    0 2px 8px rgb(0 0 0 / 0.22);
-}
-
-.periodic-tile-active:hover:not(:disabled),
-.periodic-tile-active:focus-visible:not(:disabled) {
-  z-index: 2;
-  scale: 1.07;
-  border-color: rgb(var(--el-rgb) / 0.9);
-  box-shadow:
-    0 6px 18px rgb(var(--el-rgb) / 0.26),
-    inset 0 1px 0 rgb(255 255 255 / 0.3);
-}
-
-.periodic-tile-active:active:not(:disabled) {
-  scale: 0.98;
-}
-
-.periodic-tile-inspected:not(.periodic-tile-selected) {
-  border-color: rgb(var(--el-rgb) / 0.85);
-}
-
-.periodic-tile-selected {
-  z-index: 1;
-  border-color: rgb(var(--el-rgb) / 0.96);
-  box-shadow:
-    0 0 0 2px rgb(var(--el-rgb) / 0.36),
-    0 6px 18px rgb(var(--el-rgb) / 0.28),
-    inset 0 1px 0 rgb(255 255 255 / 0.3);
-}
-
-.periodic-tile-active:disabled {
-  cursor: default;
-  opacity: 0.5;
-}
-
-.periodic-number {
-  position: absolute;
-  top: 0.2rem;
-  left: 0.28rem;
-  font-size: 0.53125rem;
-  font-weight: 500;
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
-  opacity: 0.68;
-}
-
-.periodic-dot {
-  position: absolute;
-  top: 0.26rem;
-  right: 0.26rem;
-  width: 0.3125rem;
-  height: 0.3125rem;
-  border-radius: 9999px;
-  background: currentColor;
-  box-shadow: 0 0 6px rgb(var(--el-rgb) / 0.95);
-}
-
-.periodic-symbol {
-  margin-top: 0.14rem;
-  font-size: 0.9375rem;
-  font-weight: 500;
-  line-height: 1;
-  letter-spacing: -0.02em;
-}
-
-.periodic-tile-active .periodic-symbol {
-  font-size: 1rem;
-  font-weight: 650;
-}
-
-.periodic-badge {
-  border: 1px solid rgb(var(--el-rgb) / 0.48);
-  background: linear-gradient(
-    180deg,
-    rgb(var(--el-rgb) / 0.22),
-    rgb(var(--el-rgb) / 0.12)
-  );
-  color: color-mix(in srgb, rgb(var(--el-rgb)) 80%, var(--ui-color-text));
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.3);
-}
-
-:global(:is(:root.dark:not([data-theme="light"]), [data-theme="dark"])) .periodic-badge {
-  border-color: rgb(var(--el-rgb) / 0.58);
-  background: linear-gradient(
-    180deg,
-    rgb(var(--el-rgb) / 0.38),
-    rgb(var(--el-rgb) / 0.22)
-  );
-  color: color-mix(in srgb, rgb(var(--el-rgb)) 30%, #ffffff);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.16);
-}
-
-.periodic-badge-number {
-  position: absolute;
-  top: 0.3rem;
-  left: 0.38rem;
-  font-size: 0.625rem;
-  font-weight: 500;
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
-  opacity: 0.72;
-}
-
-.periodic-badge-symbol {
-  margin-top: 0.18rem;
-  font-size: 1.3125rem;
-  font-weight: 650;
-  line-height: 1;
-  letter-spacing: -0.02em;
-}
-</style>

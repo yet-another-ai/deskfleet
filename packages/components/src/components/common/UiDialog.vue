@@ -63,21 +63,3 @@ function restoreFocus(event: Event): void {
     </DialogPortal>
   </DialogRoot>
 </template>
-
-<style scoped>
-/* Scrim and panel share the same spring; color and blur live in styles.css. */
-.ui-dialog-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 50;
-}
-.ui-dialog-content {
-  position: fixed;
-  top: 50%;
-  left: 50%;
-  z-index: 50;
-  max-height: calc(100dvh - 2rem);
-  overflow-y: auto;
-  transform: translate(-50%, -50%);
-}
-</style>

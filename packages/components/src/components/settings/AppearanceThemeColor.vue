@@ -80,7 +80,7 @@ async function reset(): Promise<void> {
         :disabled="!appearance.ready || appearance.settings.themeHueDynamic"
         :aria-label="t('appearance.themeColorHue')"
         aria-describedby="appearance-theme-color-description"
-        class="chromatic-hue-slider"
+        class="chromatic-hue-slider my-0.5 h-6 w-full cursor-pointer touch-none appearance-none rounded-md bg-[linear-gradient(to_right,oklch(85%_0.2_0),oklch(85%_0.2_60),oklch(85%_0.2_120),oklch(85%_0.2_180),oklch(85%_0.2_240),oklch(85%_0.2_300),oklch(85%_0.2_360))] outline-none transition-opacity duration-[var(--ui-duration-base)] ease-[var(--ui-ease-out)] [--thumb-bg:#525252] [--thumb-border:#737373] [--thumb-hover-bg:#262626] disabled:cursor-not-allowed disabled:opacity-25 dark:[--thumb-bg:#f5f5f5] dark:[--thumb-border:#ffffff] dark:[--thumb-hover-bg:#d4d4d4] light:[--thumb-bg:#525252] light:[--thumb-border:#737373] light:[--thumb-hover-bg:#262626]"
         @input="onInput"
         @change="onChange"
         @keydown="onKeydown"
@@ -109,51 +109,6 @@ async function reset(): Promise<void> {
 </template>
 
 <style scoped>
-.chromatic-hue-slider {
-  appearance: none;
-  width: 100%;
-  height: 1.5rem;
-  margin-block: 0.125rem;
-  border-radius: 0.375rem;
-  outline: none;
-  cursor: pointer;
-  touch-action: none;
-  background: linear-gradient(
-    to right,
-    oklch(85% 0.2 0),
-    oklch(85% 0.2 60),
-    oklch(85% 0.2 120),
-    oklch(85% 0.2 180),
-    oklch(85% 0.2 240),
-    oklch(85% 0.2 300),
-    oklch(85% 0.2 360)
-  );
-  transition: opacity var(--ui-duration-base) var(--ui-ease-out);
-}
-
-.chromatic-hue-slider:disabled {
-  opacity: 0.25;
-  cursor: not-allowed;
-}
-
-.chromatic-hue-slider {
-  --thumb-bg: #525252;
-  --thumb-border: #737373;
-  --thumb-hover-bg: #262626;
-}
-
-:global(:is(:root.dark:not([data-theme="light"]), [data-theme="dark"])) .chromatic-hue-slider {
-  --thumb-bg: #f5f5f5;
-  --thumb-border: #ffffff;
-  --thumb-hover-bg: #d4d4d4;
-}
-
-:global([data-theme="light"]) .chromatic-hue-slider {
-  --thumb-bg: #525252;
-  --thumb-border: #737373;
-  --thumb-hover-bg: #262626;
-}
-
 .chromatic-hue-slider::-webkit-slider-thumb {
   appearance: none;
   width: 0.25rem;

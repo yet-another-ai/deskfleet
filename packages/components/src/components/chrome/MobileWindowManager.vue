@@ -72,8 +72,6 @@ const surfaceKey = computed(() => storageKey.value ?? "__draft__")
 const githubOpen = useLocalStorage(() => `deskfleet.mobile-github-tab:${surfaceKey.value}`, false)
 const showGithubAction = computed(() => hasGithub.value && !githubOpen.value)
 const hasOverviewActions = computed(() => showGithubAction.value || Boolean(props.sessionId && (worktree.value || webPreviewAvailable)))
-const overviewActionClass =
-  "ui-button min-h-11 w-full whitespace-normal wrap-break-word text-center @[40rem]/overview-actions:w-auto @[40rem]/overview-actions:flex-[1_1_11rem]"
 const previews = ref<Extract<MobileView, { kind: "preview" }>[]>([])
 const storedWebPreviews = useLocalStorage<StoredMobileWebPreview[]>(
   () => `deskfleet.mobile-web-previews:${props.sessionId ?? "__draft__"}`,
@@ -311,7 +309,7 @@ const { scrolling } = useMobileViewportSwipe({
         ref="scroller"
         data-mobile-pager
         class="mobile-pager-scroller absolute inset-0 overscroll-contain"
-        :class="overviewOpen ? 'overflow-x-hidden overflow-y-auto' : pagerMode ? 'mobile-pager-native overflow-x-auto overflow-y-hidden' : 'overflow-clip'"
+        :class="overviewOpen ? 'overflow-x-hidden overflow-y-auto' : pagerMode ? 'snap-x snap-mandatory overflow-x-auto overflow-y-hidden scrollbar-none [-webkit-overflow-scrolling:touch]' : 'overflow-clip'"
         :data-view-overview="overviewOpen ? '' : undefined"
       >
         <div
@@ -325,7 +323,7 @@ const { scrolling } = useMobileViewportSwipe({
           }"
         >
           <div v-if="pagerMode" class="pointer-events-none absolute inset-0 flex" aria-hidden="true">
-            <div v-for="view in views" :key="view.id" class="mobile-snap-slot h-full shrink-0" :style="{ width: viewportWidth > 0 ? `${viewportWidth}px` : '100%' }" />
+            <div v-for="view in views" :key="view.id" class="h-full shrink-0 snap-start snap-always" :style="{ width: viewportWidth > 0 ? `${viewportWidth}px` : '100%' }" />
           </div>
           <MobileViewFrame v-for="(view, index) in views" :key="view.id" :data-mobile-view="view.id" :aria-hidden="!overviewOpen && view.id !== activeId" :title="view.title" :active="view.id === activeId" :preview="overviewOpen" :source-width="viewportWidth" :source-height="viewportHeight" :x="overviewOpen ? 16 + (index % 3) * (cardWidth + 12) : pagerMode ? index * viewportWidth : (index - activeIndex) * viewportWidth" :y="overviewOpen ? 48 + Math.floor(index / 3) * rowHeight : 0" :scale="overviewOpen ? cardScale : 1" :closable="view.kind === 'terminal' || view.kind === 'preview' || view.kind === 'github' || view.kind === 'webPreview'" :busy="busy" :direct="pagerMode" :scroll-origin="scrollOrigin" :scroll-origin-x="scrollOriginX" @motion="surfaceMotion[view.id] = $event" @select="select(index)" @close="closeView(view)">
             <template v-if="visited.has(view.id)">
@@ -353,9 +351,9 @@ const { scrolling } = useMobileViewportSwipe({
           </MobileViewFrame>
           <div v-if="overviewOpen && hasOverviewActions" class="[container:overview-actions/inline-size]">
             <div data-overview-actions class="flex flex-col gap-2 px-4 pb-[calc(1.25rem+var(--safe-area-bottom,0px))] @[40rem]/overview-actions:flex-row @[40rem]/overview-actions:flex-wrap @[40rem]/overview-actions:[flex-wrap:balance]">
-              <button v-if="showGithubAction" type="button" :class="overviewActionClass" @click="openGithub"><GithubIcon :size="16" />{{ t('githubPanel.addTab') }}</button>
-              <button v-if="sessionId && worktree" type="button" :disabled="busy" :class="`${overviewActionClass} disabled:op-40`" @click="newTerminal"><Plus :size="18" class="shrink-0" aria-hidden="true" />{{ t('terminal.new') }}</button>
-              <button v-if="sessionId && webPreviewAvailable" type="button" :disabled="busy" data-new-web-preview :class="`${overviewActionClass} disabled:op-40`" @click="newWebPreview"><Globe :size="18" class="shrink-0" aria-hidden="true" />{{ t('webPreview.new') }}</button>
+              <button v-if="showGithubAction" type="button" class="ui-button min-h-11 w-full whitespace-normal wrap-break-word text-center @[40rem]/overview-actions:w-auto @[40rem]/overview-actions:flex-[1_1_11rem]" @click="openGithub"><GithubIcon :size="16" />{{ t('githubPanel.addTab') }}</button>
+              <button v-if="sessionId && worktree" type="button" :disabled="busy" class="ui-button min-h-11 w-full whitespace-normal wrap-break-word text-center disabled:op-40 @[40rem]/overview-actions:w-auto @[40rem]/overview-actions:flex-[1_1_11rem]" @click="newTerminal"><Plus :size="18" class="shrink-0" aria-hidden="true" />{{ t('terminal.new') }}</button>
+              <button v-if="sessionId && webPreviewAvailable" type="button" :disabled="busy" data-new-web-preview class="ui-button min-h-11 w-full whitespace-normal wrap-break-word text-center disabled:op-40 @[40rem]/overview-actions:w-auto @[40rem]/overview-actions:flex-[1_1_11rem]" @click="newWebPreview"><Globe :size="18" class="shrink-0" aria-hidden="true" />{{ t('webPreview.new') }}</button>
             </div>
           </div>
         </div>
@@ -363,18 +361,3 @@ const { scrolling } = useMobileViewportSwipe({
     </div>
   </main>
 </template>
-
-<style scoped>
-.mobile-pager-native {
-  scroll-snap-type: x mandatory;
-  scrollbar-width: none;
-  -webkit-overflow-scrolling: touch;
-}
-.mobile-pager-native::-webkit-scrollbar {
-  display: none;
-}
-.mobile-snap-slot {
-  scroll-snap-align: start;
-  scroll-snap-stop: always;
-}
-</style>

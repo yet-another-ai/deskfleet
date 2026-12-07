@@ -53,15 +53,24 @@ watchImmediate([() => props.src, () => props.data], async ([src, data], _previou
         {{ t('files.csvPreviewLimit', { rows: table.rows.length, columns: table.columnCount }) }}
       </p>
       <UiScrollArea orientation="both" :class="mode === 'inline' ? 'max-h-80' : 'min-h-0 flex-1'">
-        <table :aria-label="title" class="csv-table w-max min-w-full border-separate border-spacing-0 text-left text-xs select-text">
+        <table :aria-label="title" class="w-max min-w-full border-separate border-spacing-0 text-left text-xs select-text">
           <thead class="sticky top-0 bg-ui-sidebar">
             <tr>
-              <th v-for="column in table.columnCount" :key="column" scope="col" class="font-medium">{{ table.rows[0]?.[column - 1] }}</th>
+              <th
+                v-for="column in table.columnCount"
+                :key="column"
+                scope="col"
+                class="min-w-20 max-w-80 px-3 py-1.5 align-top font-medium whitespace-pre-wrap [overflow-wrap:anywhere] [border-block-end:1px_solid_var(--ui-color-border)] [border-inline-end:1px_solid_var(--ui-color-border)] last:[border-inline-end:0]"
+              >{{ table.rows[0]?.[column - 1] }}</th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="(row, index) in table.rows.slice(1)" :key="index" class="hover:bg-ui-hover">
-              <td v-for="column in table.columnCount" :key="column">{{ row[column - 1] }}</td>
+              <td
+                v-for="column in table.columnCount"
+                :key="column"
+                class="min-w-20 max-w-80 px-3 py-1.5 align-top whitespace-pre-wrap [overflow-wrap:anywhere] [border-block-end:1px_solid_var(--ui-color-border)] [border-inline-end:1px_solid_var(--ui-color-border)] last:[border-inline-end:0]"
+              >{{ row[column - 1] }}</td>
             </tr>
           </tbody>
         </table>
@@ -69,18 +78,3 @@ watchImmediate([() => props.src, () => props.data], async ([src, data], _previou
     </template>
   </div>
 </template>
-
-<style scoped>
-.csv-table :is(th, td) {
-  min-width: 5rem;
-  max-width: 20rem;
-  padding: 0.375rem 0.75rem;
-  vertical-align: top;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  border-block-end: 1px solid var(--ui-color-border);
-  border-inline-end: 1px solid var(--ui-color-border);
-}
-
-.csv-table :is(th, td):last-child { border-inline-end: 0; }
-</style>

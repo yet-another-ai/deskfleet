@@ -72,38 +72,15 @@ function onTabKeydown(event: KeyboardEvent, index: number): void {
           :aria-selected="activePanel === section.id"
           :tabindex="activePanel === section.id ? 0 : -1"
           :data-sidebar-tab="section.id"
-          class="section-link ui-nav-item min-h-9 min-w-9 justify-center rounded-full px-2.5 text-[13px]"
+          class="group/tab ui-nav-item min-h-9 min-w-9 shrink-0 justify-center gap-0 rounded-full px-2.5 text-[13px] aria-selected:shrink motion-reduce:transition-none"
           :class="activePanel === section.id && 'ui-nav-active'"
           @click="selectPanel(section.id)"
           @keydown="onTabKeydown($event, index)"
         >
           <component :is="section.icon" :size="16" :stroke-width="1.75" class="shrink-0" aria-hidden="true" />
-          <span v-spring="{ maxWidth: activePanel === section.id ? '12rem' : '0rem', marginInlineStart: activePanel === section.id ? '0.5rem' : '0rem' }" class="section-label truncate" aria-hidden="true">{{ t(section.label) }}</span>
+          <span v-spring="{ maxWidth: activePanel === section.id ? '12rem' : '0rem', marginInlineStart: activePanel === section.id ? '0.5rem' : '0rem' }" class="ms-0 max-w-0 truncate opacity-0 transition-opacity duration-[var(--ui-duration-fast)] ease-[var(--ui-ease-out)] group-aria-selected/tab:ms-2 group-aria-selected/tab:max-w-48 group-aria-selected/tab:opacity-100 motion-reduce:transition-none" aria-hidden="true">{{ t(section.label) }}</span>
         </button>
       </UiTooltip>
     </div>
   </nav>
 </template>
-
-<style scoped>
-.section-link {
-  min-width: 2.25rem;
-  flex-shrink: 0;
-  gap: 0;
-}
-.section-link[aria-selected="true"] { flex-shrink: 1; }
-.section-label {
-  max-width: 0;
-  margin-inline-start: 0;
-  opacity: 0;
-  transition: opacity var(--ui-duration-fast) var(--ui-ease-out);
-}
-.section-link[aria-selected="true"] .section-label {
-  max-width: 12rem;
-  margin-inline-start: 0.5rem;
-  opacity: 1;
-}
-@media (prefers-reduced-motion: reduce) {
-  .section-link, .section-label { transition: none; }
-}
-</style>

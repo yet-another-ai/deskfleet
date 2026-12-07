@@ -138,7 +138,7 @@ async function copyAddress(forward: PortForward): Promise<void> {
 </script>
 
 <template>
-  <section data-port-forwards class="port-forwards min-w-0 flex-1 py-2">
+  <section data-port-forwards class="@container min-w-0 flex-1 py-2">
     <div class="mb-6 flex flex-wrap items-start justify-between gap-3">
       <div class="min-w-0 flex-1">
         <h2 class="m-0 text-base font-semibold">{{ t('ports.title') }}</h2>
@@ -157,7 +157,7 @@ async function copyAddress(forward: PortForward): Promise<void> {
       <div class="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-xl bg-ui-accent/10 text-ui-accent"><Cable :size="24" :stroke-width="1.5" aria-hidden="true" /></div>
       <h3 class="m-0 text-base font-medium">{{ t('ports.emptyTitle') }}</h3>
       <p class="mb-6 mt-2 text-sm text-ui-text-muted">{{ t('ports.emptyDescription') }}</p>
-      <div class="ports-examples mx-auto mb-7 grid max-w-4xl grid-cols-1 gap-3 text-left">
+      <div class="mx-auto mb-7 grid max-w-4xl grid-cols-1 gap-3 text-left @[520px]:grid-cols-3">
         <div v-for="example in examples" :key="example.title" class="rounded-xl border border-ui-border p-4">
           <component :is="example.icon" :size="22" :stroke-width="1.5" class="mb-4 text-ui-accent" aria-hidden="true" />
           <h4 class="m-0 text-sm font-medium">{{ t(example.title) }}</h4>
@@ -172,9 +172,9 @@ async function copyAddress(forward: PortForward): Promise<void> {
           <span class="flex items-center gap-2 text-xs text-ui-text-muted"><span class="ui-status-dot ui-status-live text-ui-success" />{{ t('ports.active') }}<span class="rounded bg-ui-hover px-1.5 py-0.5 text-[10px] font-medium">TCP</span></span>
           <UiButton size="sm" :loading="pending === forward.id" :disabled="!!pending" data-ports-stop @click="stop(forward)"><Square v-if="pending !== forward.id" :size="12" aria-hidden="true" />{{ t('ports.stop') }}</UiButton>
         </div>
-        <div class="ports-endpoints grid min-w-0 grid-cols-1 gap-3">
+        <div class="grid min-w-0 grid-cols-1 gap-3 @[520px]:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] @[520px]:gap-6">
           <div class="min-w-0"><p class="mb-1.5 mt-0 text-xs text-ui-text-muted">{{ t('ports.localAddress') }}</p><div class="flex items-center gap-2"><code class="break-all text-sm font-medium">{{ localAddress(forward) }}</code><UiButton variant="ghost" size="icon" data-ports-copy :label="t(copiedText === localAddress(forward) ? 'ports.copied' : 'ports.copy')" @click="copyAddress(forward)"><Check v-if="copiedText === localAddress(forward)" :size="14" aria-hidden="true" /><Copy v-else :size="14" aria-hidden="true" /></UiButton></div></div>
-          <ArrowRight :size="18" class="ports-arrow self-center text-ui-text-faint" aria-hidden="true" />
+          <ArrowRight :size="18" class="hidden self-center text-ui-text-faint @[520px]:block" aria-hidden="true" />
           <div class="min-w-0"><p class="mb-1.5 mt-0 text-xs text-ui-text-muted">{{ t('ports.destination') }}</p><code class="break-all text-sm">{{ remoteAddress(forward) }}</code><p class="mb-0 mt-1 truncate text-xs text-ui-text-muted">{{ machineName }}</p></div>
         </div>
       </li>
@@ -200,13 +200,3 @@ async function copyAddress(forward: PortForward): Promise<void> {
     </UiDialog>
   </section>
 </template>
-
-<style scoped>
-.port-forwards { container-type: inline-size; }
-.ports-arrow { display: none; }
-@container (min-width: 520px) {
-  .ports-examples { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .ports-endpoints { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 1.5rem; }
-  .ports-arrow { display: block; }
-}
-</style>

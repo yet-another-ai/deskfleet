@@ -70,96 +70,22 @@ function choose(consented: boolean): void {
 <template>
   <aside
     v-if="visible"
-    class="consent-banner"
+    class="fixed inset-x-4 bottom-4 z-50 mx-auto flex max-w-[880px] flex-wrap items-center justify-between gap-x-5 gap-y-3 rounded-[14px] border border-[var(--vp-c-divider)] bg-[color-mix(in_srgb,var(--vp-c-bg-elv)_92%,transparent)] px-4 py-3 text-[var(--vp-c-text-1)] shadow-[0_14px_36px_-16px_rgba(0,0,0,0.28)] backdrop-blur-[16px]"
     role="region"
     aria-label="Analytics consent"
     data-consent-banner
   >
-    <p class="consent-banner__text">
+    <p class="m-0 flex-[1_1_360px] text-[13px] leading-[1.5] text-[var(--vp-c-text-2)]">
       {{ t.message }}
-      <a class="consent-banner__link" :href="t.privacyHref">{{ t.privacyLabel }}</a>
+      <a class="ms-1.5 font-medium text-[var(--vp-c-text-1)] underline underline-offset-[3px]" :href="t.privacyHref">{{ t.privacyLabel }}</a>
     </p>
-    <div class="consent-banner__actions">
-      <button type="button" class="consent-banner__button" data-consent-decline @click="choose(false)">
+    <div class="flex shrink-0 items-center gap-2">
+      <button type="button" class="h-8 cursor-pointer rounded-lg border border-[var(--vp-c-divider)] bg-[var(--vp-c-bg-soft)] px-3.5 text-[13px] font-semibold text-[var(--vp-c-text-1)] hover:border-[var(--vp-c-text-3)]" data-consent-decline @click="choose(false)">
         {{ t.decline }}
       </button>
-      <button type="button" class="consent-banner__button consent-banner__button--primary" data-consent-accept @click="choose(true)">
+      <button type="button" class="h-8 cursor-pointer rounded-lg border border-transparent bg-[var(--vp-button-brand-bg)] px-3.5 text-[13px] font-semibold text-[var(--vp-button-brand-text)] hover:bg-[var(--vp-button-brand-hover-bg)] hover:text-[var(--vp-button-brand-hover-text)]" data-consent-accept @click="choose(true)">
         {{ t.accept }}
       </button>
     </div>
   </aside>
 </template>
-
-<style scoped>
-.consent-banner {
-  position: fixed;
-  right: 16px;
-  bottom: 16px;
-  left: 16px;
-  z-index: 50;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px 20px;
-  max-width: 880px;
-  margin: 0 auto;
-  padding: 12px 16px;
-  border: 1px solid var(--vp-c-divider);
-  border-radius: 14px;
-  background: color-mix(in srgb, var(--vp-c-bg-elv) 92%, transparent);
-  color: var(--vp-c-text-1);
-  box-shadow: 0 14px 36px -16px rgba(0, 0, 0, 0.28);
-  backdrop-filter: blur(16px);
-}
-
-.consent-banner__text {
-  margin: 0;
-  flex: 1 1 360px;
-  color: var(--vp-c-text-2);
-  font-size: 13px;
-  line-height: 1.5;
-}
-
-.consent-banner__link {
-  margin-inline-start: 6px;
-  color: var(--vp-c-text-1);
-  font-weight: 500;
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
-.consent-banner__actions {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  gap: 8px;
-}
-
-.consent-banner__button {
-  height: 32px;
-  padding: 0 14px;
-  border: 1px solid var(--vp-c-divider);
-  border-radius: 8px;
-  background: var(--vp-c-bg-soft);
-  color: var(--vp-c-text-1);
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.consent-banner__button:hover {
-  border-color: var(--vp-c-text-3);
-}
-
-.consent-banner__button--primary {
-  border-color: transparent;
-  background: var(--vp-button-brand-bg);
-  color: var(--vp-button-brand-text);
-}
-
-.consent-banner__button--primary:hover {
-  background: var(--vp-button-brand-hover-bg);
-  color: var(--vp-button-brand-hover-text);
-}
-</style>

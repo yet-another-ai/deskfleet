@@ -30,35 +30,11 @@ onBeforeUnmount(() => observer?.disconnect())
 </script>
 
 <template>
-  <div ref="target" class="app-window">
-    <div class="app-window__frame" :style="frameStyle">
-      <div class="app-window__content" :style="contentStyle">
+  <div ref="target" class="flex h-full w-full items-center justify-center">
+    <div class="app-window__frame relative flex-none overflow-hidden rounded-lg border border-ui-border bg-ui-canvas shadow-[0_24px_42px_-16px_var(--home-shadow),0_3px_10px_-2px_var(--home-shadow-near)]" :style="frameStyle">
+      <div class="app-window__content origin-top-left" :style="contentStyle">
         <ProductDemo :kind="kind" :initial-route="initialRoute" :locale="locale" @ready="emit('ready')" />
       </div>
     </div>
   </div>
 </template>
-
-<style scoped>
-.app-window {
-  display: flex;
-  width: 100%;
-  height: 100%;
-  align-items: center;
-  justify-content: center;
-}
-
-.app-window__frame {
-  position: relative;
-  flex: none;
-  overflow: hidden;
-  border: 1px solid var(--ui-color-border);
-  border-radius: 8px;
-  background: var(--ui-color-canvas);
-  box-shadow: 0 24px 42px -16px var(--home-shadow), 0 3px 10px -2px var(--home-shadow-near);
-}
-
-.app-window__content {
-  transform-origin: top left;
-}
-</style>

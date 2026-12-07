@@ -76,7 +76,7 @@ onBeforeUnmount(() => { disposed = true; ++generation })
 </script>
 
 <template>
-  <section ref="paneRef" class="file-browser-pane flex min-h-64 min-w-0 flex-col overflow-hidden rounded-lg border ui-motion" :class="isOverDropZone ? (activeDropDirectory ? 'border-ui-accent/50' : 'border-ui-accent bg-ui-accent/5') : 'border-ui-border'" :data-dropping="isOverDropZone ? '' : undefined" :aria-label="name">
+  <section ref="paneRef" class="flex min-h-64 min-w-0 flex-col overflow-hidden rounded-lg border ui-motion @[36rem]/files:min-h-0" :class="isOverDropZone ? (activeDropDirectory ? 'border-ui-accent/50' : 'border-ui-accent bg-ui-accent/5') : 'border-ui-border'" :data-dropping="isOverDropZone ? '' : undefined" :aria-label="name">
     <div class="flex shrink-0 items-center justify-between px-3 py-2"><span class="truncate text-sm font-medium">{{ name }}</span><UiButton v-if="target.kind === 'local'" variant="ghost" size="icon" :label="t('files.chooseFolder')" @click="choose"><FolderOpen :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton></div>
     <nav class="flex min-w-0 shrink-0 items-center gap-1 px-2 pb-2" :aria-label="t('folderPicker.location')">
       <UiButton variant="ghost" size="icon" :label="t('folderPicker.home')" @click="navigate(listing?.homePath)"><Home :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
@@ -84,7 +84,7 @@ onBeforeUnmount(() => { disposed = true; ++generation })
       <span v-if="listing" class="min-w-0 flex-1 truncate text-xs" :title="listing.path" :data-current-path="listing.path">{{ listing.path }}</span>
       <UiButton variant="ghost" size="icon" :label="t('files.refresh')" :disabled="loading" @click="navigate(requestedPath)"><RefreshCw :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
     </nav>
-    <UiScrollArea fade-size="sm" class="file-browser-entries max-h-80 min-h-40 flex-1 border-t border-ui-border ui-motion" :class="isOverDropZone && !activeDropDirectory ? 'bg-ui-accent/5' : 'bg-ui-canvas'" :aria-busy="loading">
+    <UiScrollArea fade-size="sm" class="max-h-80 min-h-40 flex-1 border-t border-ui-border ui-motion @[36rem]/files:max-h-none @[36rem]/files:min-h-0" :class="isOverDropZone && !activeDropDirectory ? 'bg-ui-accent/5' : 'bg-ui-canvas'" :aria-busy="loading">
       <p v-if="loading" class="m-0 p-3 text-sm text-ui-text-muted" role="status">{{ t('folderPicker.loading') }}</p>
       <ErrorNotice v-else-if="error" :error="error" class="m-3">
         <UiButton v-if="target.kind === 'local'" type="button" @click="choose">{{ t('files.chooseFolder') }}</UiButton>
@@ -107,10 +107,3 @@ onBeforeUnmount(() => { disposed = true; ++generation })
     </div>
   </section>
 </template>
-
-<style scoped>
-@container files (min-width: 36rem) {
-  .file-browser-pane, .file-browser-entries { min-height: 0; }
-  .file-browser-entries { max-height: none; }
-}
-</style>
