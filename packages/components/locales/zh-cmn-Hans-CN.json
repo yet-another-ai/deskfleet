@@ -2518,6 +2518,8 @@
     "zoomOut": "缩小",
     "resetView": "重置缩放与位置",
     "pickColor": "取色器",
+    "locateRegionComment": "在输入框中定位选区 #{index}",
+    "removeRegionComment": "移除选区 #{index}",
     "locateMessage": "定位到原始消息",
     "focus": "聚焦",
     "more": "更多",

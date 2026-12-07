@@ -2,18 +2,21 @@
 import { Check, Copy, RotateCcw, ZoomIn, ZoomOut } from "@lucide/vue"
 import { watchImmediate } from "@vueuse/core"
 import { getActivePinia } from "pinia"
-import { computed, inject, onBeforeUnmount, ref, watchEffect } from "vue"
+import { computed, inject, nextTick, onBeforeUnmount, ref, useTemplateRef, watch, watchEffect } from "vue"
 import { useI18n } from "vue-i18n"
+import { useRegionComments } from "../../composables/useInlineComments.ts"
 import { usePanZoom } from "../../composables/usePanZoom.ts"
 import { renderMermaidDiagram } from "../../services/mermaid.ts"
-import { registerPreviewActionsKey, type PreviewMode } from "../../services/preview.ts"
+import { registerPreviewActionsKey, type PreviewCommentTarget, type PreviewMode } from "../../services/preview.ts"
 import { useAppearanceStore } from "../../stores/appearance.ts"
 import UiScrollArea from "../common/UiScrollArea.vue"
+import PreviewCanvasOverlay from "./PreviewCanvasOverlay.vue"
 
 const props = withDefaults(defineProps<{
   code: string
   mode?: PreviewMode
   loading?: boolean
+  commentTarget?: PreviewCommentTarget
 }>(), {
   mode: "inline",
   loading: false,
@@ -23,9 +26,22 @@ const { t } = useI18n()
 const appearance = getActivePinia() ? useAppearanceStore() : undefined
 const isDark = computed(() => appearance?.isDark ?? false)
 const registerActions = inject(registerPreviewActionsKey, undefined)
+const canvas = useTemplateRef<HTMLElement>("canvas")
+const stage = useTemplateRef<HTMLElement>("stage")
 const svg = ref<string>()
 const copied = ref(false)
-const { scale, panX, panY, dragging, zoomIn, zoomOut, resetView, startDrag, moveDrag, endDrag } = usePanZoom()
+let cancelRegion = () => {}
+const { scale, panX, panY, dragging, holdRing, cancelHold, zoomIn, zoomOut, resetView, setView, startDrag, moveDrag, endDrag } = usePanZoom({
+  onPanActivate: () => cancelRegion(),
+})
+const { canComment, regions, mediaBox, updateMediaBox, removeRegion, cancelSelection } = useRegionComments({
+  canvas, stage, media: () => stage.value?.querySelector<SVGSVGElement>("[data-mermaid-content] > svg"),
+  scale: () => scale.value, target: () => (svg.value ? props.commentTarget : undefined), kindLabel: () => "mermaid",
+  selectables: "[data-mermaid-content] :is(.node, .cluster, .edgeLabel, .actor, .note)",
+  disabled: () => dragging.value, onStartDrag: cancelHold, focusView: setView,
+})
+cancelRegion = cancelSelection
+watch(svg, () => { void nextTick(updateMediaBox) })
 let generation = 0
 let disposed = false
 let copiedTimer: ReturnType<typeof setTimeout> | undefined
@@ -98,9 +114,10 @@ onBeforeUnmount(() => {
 <template>
   <div
     v-if="svg"
+    ref="canvas"
     data-mermaid-canvas
-    class="flex min-h-44 flex-1 touch-none items-center justify-center overflow-hidden p-4 select-none"
-    :class="dragging ? 'cursor-grabbing' : 'cursor-grab'"
+    class="relative flex min-h-44 flex-1 items-center justify-center overflow-hidden p-4 select-none"
+    :class="[mode !== 'inline' && 'touch-none', dragging ? 'cursor-grabbing' : canComment ? 'cursor-crosshair' : 'cursor-grab']"
     @pointerdown="startDrag"
     @pointermove="moveDrag"
     @pointerup="endDrag"
@@ -109,11 +126,15 @@ onBeforeUnmount(() => {
     @wheel="onWheel"
   >
     <div
+      ref="stage"
       data-mermaid-stage
-      class="flex w-full items-center justify-center"
+      class="relative flex w-full items-center justify-center"
       :style="{ transform: `translate(${panX}px, ${panY}px) scale(${scale})` }"
-      v-html="svg"
-    />
+    >
+      <div data-mermaid-content class="contents" v-html="svg" />
+      <PreviewCanvasOverlay part="regions" :regions="regions" :media-box="mediaBox" :scale="scale" @remove="removeRegion" />
+    </div>
+    <PreviewCanvasOverlay part="ring" :hold-ring="holdRing" />
   </div>
   <UiScrollArea v-else orientation="horizontal" fade-size="sm">
     <pre class="!m-0 !overflow-visible !border-0 p-3"><code>{{ code }}</code></pre>

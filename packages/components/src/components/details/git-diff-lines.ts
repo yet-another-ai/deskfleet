@@ -1,4 +1,5 @@
-import { countLines, type ComposerAttachment } from "../../services/composer-attachments.ts"
+import { countLines, type ComposerAttachment, type LineCommentSelection } from "../../services/composer-attachments.ts"
+import { normalizeLineSelection, selectedCommentLineIndices, syncLineCommentAttachments } from "../../composables/useInlineComments.ts"
 import type { GitFileDiff } from "@deskfleet/protocol/git"
 
 export interface GitDiffLine {
@@ -8,27 +9,16 @@ export interface GitDiffLine {
   after?: number
 }
 
-export interface GitDiffLineSelection {
-  startIndex: number
-  endIndex: number
-}
+export type GitDiffLineSelection = LineCommentSelection
 
 /** Whether a parsed diff line can be selected for an inline comment. */
 export function isCommentableDiffLine(line: GitDiffLine | undefined): boolean {
   return Boolean(line && line.kind !== "meta" && line.kind !== "hunk")
 }
 
-function trimSelection(lines: readonly GitDiffLine[], start: number, end: number): GitDiffLineSelection | null {
-  let s = Math.max(0, start)
-  let e = Math.min(lines.length - 1, end)
-  while (s <= e && !isCommentableDiffLine(lines[s])) s++
-  while (e >= s && !isCommentableDiffLine(lines[e])) e--
-  return s <= e ? { startIndex: s, endIndex: e } : null
-}
-
 /** Normalize an anchor/focus selection range onto commentable diff lines. */
 export function normalizeDiffSelection(lines: readonly GitDiffLine[], anchorIndex: number, focusIndex: number): GitDiffLineSelection | null {
-  return isCommentableDiffLine(lines[anchorIndex]) ? trimSelection(lines, Math.min(anchorIndex, focusIndex), Math.max(anchorIndex, focusIndex)) : null
+  return normalizeLineSelection(lines.length, anchorIndex, focusIndex, index => isCommentableDiffLine(lines[index]))
 }
 
 /** Format a line range label such as `L10` or `L10-L15` for selected diff lines. */
@@ -39,11 +29,11 @@ export function formatDiffSelectionLabel(lines: readonly GitDiffLine[], selectio
   return first === undefined || last === undefined ? "" : first === last ? `L${first}` : `L${first}-L${last}`
 }
 
-const diffKey = (diff: Pick<GitFileDiff, "path" | "kind">) => `${diff.kind}:${diff.path}`
+export const diffCommentTargetKey = (diff: Pick<GitFileDiff, "path" | "kind">) => `git-diff:${diff.kind}:${diff.path}`
 
 /** Build a composer attachment for selected diff lines. */
 export function createDiffAttachment(
-  diff: Pick<GitFileDiff, "path" | "kind">,
+  diff: Pick<GitFileDiff, "path" | "kind"> & Partial<Pick<GitFileDiff, "repositoryId">>,
   lines: readonly GitDiffLine[],
   selection: GitDiffLineSelection,
   id: string = crypto.randomUUID(),
@@ -53,8 +43,19 @@ export function createDiffAttachment(
   const label = range ? `${diff.path} · ${range}` : diff.path
   const text = [`@@ ${diff.path} (${diff.kind}${range ? `, ${range}` : ""}) @@`, ...selected.map(line => line.text)].join("\n")
   return {
-    id, kind: "pasted_text", label, uri: `deskfleet://git-diff/${encodeURIComponent(label)}`, text, lines: countLines(text),
-    diff: { key: diffKey(diff), startIndex: selection.startIndex, endIndex: selection.endIndex },
+    id,
+    kind: "pasted_text",
+    label,
+    uri: `deskfleet://git-diff/${encodeURIComponent(label)}`,
+    text,
+    lines: countLines(text),
+    comment: {
+      kind: "lines",
+      targetKey: diffCommentTargetKey(diff),
+      ...(diff.repositoryId && { origin: { kind: "git-diff" as const, repositoryId: diff.repositoryId, path: diff.path, changeKind: diff.kind } }),
+      startIndex: selection.startIndex,
+      endIndex: selection.endIndex,
+    },
   }
 }
 
@@ -64,49 +65,24 @@ export function selectedDiffLineIndices(
   diff: Pick<GitFileDiff, "path" | "kind">,
   lines: readonly GitDiffLine[],
 ): Set<number> {
-  const key = diffKey(diff)
-  const indices = new Set<number>()
-  for (const item of current) {
-    if (item.kind !== "pasted_text" || item.diff?.key !== key) continue
-    for (let i = Math.max(0, item.diff.startIndex); i <= Math.min(lines.length - 1, item.diff.endIndex); i++) indices.add(i)
-  }
-  return indices
+  return selectedCommentLineIndices(current, diffCommentTargetKey(diff), lines.length)
 }
 
 /** Sync composer attachments for `(diff.path, diff.kind)` to match contiguous ranges in `indices`. */
 export function syncDiffAttachments(
   current: readonly ComposerAttachment[],
-  diff: Pick<GitFileDiff, "path" | "kind">,
+  diff: Pick<GitFileDiff, "path" | "kind"> & Partial<Pick<GitFileDiff, "repositoryId">>,
   lines: readonly GitDiffLine[],
   indices: Iterable<number>,
 ): ComposerAttachment[] {
-  const sorted = [...new Set(indices)].filter(i => i >= 0 && i < lines.length).sort((a, b) => a - b)
-  const ranges: GitDiffLineSelection[] = []
-  for (let i = 0; i < sorted.length;) {
-    const start = sorted[i]!
-    let end = start
-    while (i + 1 < sorted.length && sorted[i + 1] === end + 1) end = sorted[++i]!
-    i++
-    const trimmed = trimSelection(lines, start, end)
-    if (trimmed) ranges.push(trimmed)
-  }
-
-  const key = diffKey(diff)
-  const existingIds: string[] = []
-  const attachments: ComposerAttachment[] = []
-  let insertAt = -1
-  for (const item of current) {
-    if (item.kind === "pasted_text" && item.diff?.key === key) {
-      if (insertAt === -1) insertAt = attachments.length
-      existingIds.push(item.id)
-    } else {
-      attachments.push(item)
-    }
-  }
-
-  if (!ranges.length) return attachments
-  attachments.splice(insertAt === -1 ? attachments.length : insertAt, 0, ...ranges.map((r, i) => createDiffAttachment(diff, lines, r, existingIds[i])))
-  return attachments
+  return syncLineCommentAttachments({
+    current,
+    targetKey: diffCommentTargetKey(diff),
+    lineCount: lines.length,
+    indices,
+    isCommentable: index => isCommentableDiffLine(lines[index]),
+    buildAttachment: (selection, id) => createDiffAttachment(diff, lines, selection, id),
+  })
 }
 
 /** Assign old and new line numbers for a unified diff patch. */

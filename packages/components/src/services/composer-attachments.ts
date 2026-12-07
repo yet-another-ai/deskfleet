@@ -1,18 +1,30 @@
 import { reactive } from "vue"
 import type { GithubRepositoryItem } from "@deskfleet/client/central"
 import type { AgentInput } from "@deskfleet/protocol/agent"
+import type { GitChangeKind } from "@deskfleet/protocol/git"
 import type { SuperAttachmentInfo, SuperAttachmentRequest } from "@deskfleet/protocol/super-agent"
 import { truncateGeneratedTitle } from "@deskfleet/protocol/titles"
 import { filePathToUri, type FileEntry, type FilesApi, type FileTarget } from "@deskfleet/client/files"
 import { githubReferenceLabel } from "./github-composer-reference.ts"
+import type { PreviewCommentWindow } from "./preview.ts"
 
 export const PASTED_TEXT_LINE_THRESHOLD = 25
 export const PASTED_TEXT_CHAR_THRESHOLD = 1500
 
+export interface LineCommentSelection { startIndex: number; endIndex: number }
+export interface RegionBounds { x: number; y: number; width: number; height: number }
+export interface CommentPreviewImage { mimeType: string; data: string }
+export type CommentOrigin =
+  | { kind: "preview"; window: PreviewCommentWindow }
+  | { kind: "git-diff"; repositoryId: string; path: string; changeKind: GitChangeKind }
+export type CommentAnchor =
+  | ({ kind: "lines"; targetKey: string; origin?: CommentOrigin } & LineCommentSelection)
+  | ({ kind: "region"; targetKey: string; origin?: CommentOrigin } & RegionBounds)
+
 export type ComposerAttachment =
   | { id: string; kind: "github"; item: GithubRepositoryItem }
   | { id: string; kind: "image"; name: string; mimeType: string; data: string; size: number }
-  | { id: string; kind: "pasted_text"; text: string; lines: number; label?: string; uri?: string; diff?: { key: string; startIndex: number; endIndex: number } }
+  | { id: string; kind: "pasted_text"; text: string; lines: number; label?: string; uri?: string; comment?: CommentAnchor; previewImage?: CommentPreviewImage }
   | { id: string; kind: "local_file"; name: string; mimeType?: string; size: number; bytes: Uint8Array; uploadedUri?: string; uploadedTargetKey?: string; attachmentGrant?: string }
   | { id: string; kind: "machine_file"; name: string; path: string; uri: string; size?: number; attachmentGrant?: string }
   | { id: string; kind: "stored_workspace"; sourceMessageId: string; index: number; attachmentType: SuperAttachmentInfo["type"]; name: string; previewDataUrl?: string }
@@ -232,23 +244,31 @@ export function sessionTitleFromDraft(draft: string, attachments: readonly Compo
   return "Session"
 }
 
-function attachmentToBlock(item: Exclude<ComposerAttachment, { kind: "stored_workspace" }>, uri?: string): AgentInput["content"][number] {
+function attachmentToBlocks(item: Exclude<ComposerAttachment, { kind: "stored_workspace" }>, uri?: string): AgentInput["content"] {
   if (item.kind === "github") {
     const reference = item.item
     const type = reference.kind === "issue" ? "GitHub Issue" : "GitHub Pull Request"
     const text = [`${type} ${githubReferenceLabel(reference)}`, reference.url, "", reference.body].join("\n")
-    return { type: "resource", resource: { uri: reference.url, mimeType: "text/markdown", text } }
+    return [{ type: "resource", resource: { uri: reference.url, mimeType: "text/markdown", text } }]
   }
-  if (item.kind === "image") return { type: "image", mimeType: item.mimeType, data: item.data }
-  if (item.kind === "pasted_text") return { type: "resource", resource: { uri: item.uri ?? `deskfleet://pasted-text/${item.id}.txt`, mimeType: "text/plain", text: item.text } }
-  if (item.kind === "machine_file") return { type: "resource_link", uri: item.uri, name: item.name, ...(item.size !== undefined ? { size: item.size } : {}) }
-  return {
+  if (item.kind === "image") return [{ type: "image", mimeType: item.mimeType, data: item.data }]
+  if (item.kind === "pasted_text") {
+    const resource: AgentInput["content"][number] = {
+      type: "resource",
+      resource: { uri: item.uri ?? `deskfleet://pasted-text/${item.id}.txt`, mimeType: "text/plain", text: item.text },
+    }
+    return item.previewImage
+      ? [resource, { type: "image", mimeType: item.previewImage.mimeType, data: item.previewImage.data }]
+      : [resource]
+  }
+  if (item.kind === "machine_file") return [{ type: "resource_link", uri: item.uri, name: item.name, ...(item.size !== undefined ? { size: item.size } : {}) }]
+  return [{
     type: "resource_link",
     uri: uri ?? item.uploadedUri ?? `file:///attachment/${encodeURIComponent(item.name)}`,
     name: item.name,
     ...(item.mimeType ? { mimeType: item.mimeType } : {}),
     size: item.size,
-  }
+  }]
 }
 
 /** Pass files-channel grants only to the workspace host that validates them. */
@@ -256,11 +276,12 @@ export function workspacePromptAttachments(attachments: readonly ComposerAttachm
   const blocks: AgentInput["content"] = []
   for (const item of attachments) {
     if (item.kind === "stored_workspace") continue
-    const block = attachmentToBlock(item, item.kind === "local_file" ? item.uploadedUri : undefined)
-    if (block.type === "resource_link" && (item.kind === "local_file" || item.kind === "machine_file") && item.attachmentGrant) {
-      block._meta = { "deskfleet/attachmentGrant": item.attachmentGrant }
+    for (const block of attachmentToBlocks(item, item.kind === "local_file" ? item.uploadedUri : undefined)) {
+      if (block.type === "resource_link" && (item.kind === "local_file" || item.kind === "machine_file") && item.attachmentGrant) {
+        block._meta = { "deskfleet/attachmentGrant": item.attachmentGrant }
+      }
+      blocks.push(block)
     }
-    blocks.push(block)
   }
   return blocks
 }
@@ -279,7 +300,7 @@ export function previewPromptContent(draft: string, attachments: readonly Compos
   const blocks: AgentInput["content"] = []
   for (const item of attachments) {
     if (item.kind === "stored_workspace") continue
-    blocks.push(attachmentToBlock(item))
+    blocks.push(...attachmentToBlocks(item))
   }
   if (draft.trim()) blocks.push({ type: "text", text: draft })
   return blocks
@@ -299,7 +320,7 @@ export async function buildPromptContent(params: {
       if (!params.filesApi?.uploadAttachment || !params.target) throw new Error("File transfer is unavailable for this machine.")
       item.uploadedUri = (await params.filesApi.uploadAttachment({ target: params.target, sessionId: params.sessionId, name: item.name, data: item.bytes })).uri
     }
-    blocks.push(attachmentToBlock(item, item.kind === "local_file" ? item.uploadedUri : undefined))
+    blocks.push(...attachmentToBlocks(item, item.kind === "local_file" ? item.uploadedUri : undefined))
   }
   if (params.draft.trim()) blocks.push({ type: "text", text: params.draft })
   return blocks

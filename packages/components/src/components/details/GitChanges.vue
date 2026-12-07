@@ -3,6 +3,7 @@ import { ChevronRight, ListTree, LoaderCircle, RefreshCw } from "@lucide/vue"
 import { computed, reactive, ref, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import type { GitChangeKind, GitChangesMode, GitFileChange } from "@deskfleet/protocol/git"
+import { pendingCommentLocate } from "../../composables/useInlineComments.ts"
 import { useSessionGit } from "../../composables/useSessionGit.ts"
 import { gitDiffCardKey } from "./git-diff-card.ts"
 import UiButton from "../common/UiButton.vue"
@@ -77,6 +78,13 @@ function reveal(repositoryId: string, change: GitFileChange): void {
   openCard(repositoryId, change)
   cardElements.get(cardKey(repositoryId, change))?.scrollIntoView({ block: "start" })
 }
+watch([pendingCommentLocate, repositories], ([req, repos]) => {
+  const origin = req?.sessionId === props.sessionId && req.comment.origin?.kind === "git-diff" ? req.comment.origin : undefined
+  if (!origin) return
+  const repo = repos.find(r => r.id === origin.repositoryId) ?? repos[0]
+  const change = repo?.changes.find(c => c.path === origin.path && c.kind === origin.changeKind)
+  if (repo && change) reveal(repo.id, change)
+}, { immediate: true })
 </script>
 
 <template>
