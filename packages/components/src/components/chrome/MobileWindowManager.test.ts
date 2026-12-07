@@ -11,7 +11,7 @@ import { useLayoutStore } from "../../stores/layout.ts"
 import { useTerminalsStore } from "../../stores/terminals.ts"
 import { catalogFixture, sessionId, workspaceId } from "../../test/catalog.ts"
 import { finishFakeAnim, mockElementAnimate, type FakeAnim } from "../../test/waapi-animate.ts"
-import MobileWindowManager from "./MobileWindowManager.vue"
+import SessionWorkspaceView from "../../views/SessionWorkspaceView.vue"
 
 let wrapper: VueWrapper | undefined
 let pinia: ReturnType<typeof createPinia>
@@ -60,7 +60,7 @@ async function setup(options: SetupOptions = {}) {
         stop: async () => {},
         list: async () => [],
       }
-  wrapper = mount(MobileWindowManager, {
+  wrapper = mount(SessionWorkspaceView, {
     props: { sessionId }, attachTo: document.body,
     global: {
       plugins: [pinia, router, i18n],
@@ -292,14 +292,14 @@ test("mobile overview flows full-width new-window actions beneath the card grid 
   expect(emptyView.find("[data-overview-actions]").exists()).toBe(false)
 })
 
-test("Owner Agent surfaces share MobileWindowManager for workspace title, previews, and GitHub tab", async () => {
+test("Owner Agent surfaces share SessionWorkspaceView mobile chrome for workspace title, previews, and GitHub tab", async () => {
   const catalog = catalogFixture()
   catalog.workspaceGithubRepositories = [{ workspaceId, repositories: ["org/site"] }]
   useFleetStore(pinia).catalog = catalog
   useTerminalsStore(pinia).loaded = true
   await router.replace(`/workspaces/${workspaceId}/agent`)
-  wrapper = mount(MobileWindowManager, {
-    props: { workspaceAgent: true, workspaceId }, attachTo: document.body,
+  wrapper = mount(SessionWorkspaceView, {
+    props: { workspaceAgent: true, workspaceId, compact: true }, attachTo: document.body,
     global: {
       plugins: [pinia, router, i18n],
       provide: { [platformClientKey as symbol]: { ...getClient(), platform: "web", mobile: true } },
