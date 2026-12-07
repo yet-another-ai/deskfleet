@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import type { NonSharedBuffer } from "node:buffer"
 import { execFile } from "node:child_process"
 import fs, { type FSWatcher } from "node:fs"
 import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises"
@@ -45,7 +46,8 @@ function controlledWatches(
     // fs.watch calls (including for directories created later). Record only the
     // attachments GitWatch requests so dual-mode assertions stay accurate.
     if (!options.recursive && underRecursiveWatch(target)) {
-      return original(path, options, callback)
+      // Node's recursive polyfill may deliver Buffer filenames; pass its listener through.
+      return original(path, options, callback as fs.WatchListener<string | NonSharedBuffer>)
     }
     // FSEvents can deliver setup writes made before fs.watch was attached.
     // Supply only the event under test while retaining real watcher resources.
