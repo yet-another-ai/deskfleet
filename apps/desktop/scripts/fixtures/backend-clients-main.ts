@@ -276,10 +276,9 @@ async function openTerminal(machineId: string, local: boolean): Promise<void> {
   // After remote control moved onto WindowManager, permanent tools are Desktop /
   // Files / System (no nested Terminal tab). Shells are top-level `terminal:<id>`
   // windows created from the add-window menu. The prior web smoke leaves a live
-  // machine shell on daemon 0; `?tab=terminal` would focus that leftover and a
-  // document-wide `.xterm-*` query would see its blurred readOnly textarea while
-  // a newly created shell is still connecting. Land cleanly, hang up leftovers,
-  // then create exactly one shell and wait on the active panel's surface.
+  // machine shell on daemon 0; an empty tab strip is not proof the catalog is
+  // idle because tabs appear only after `terminals.loaded`. Wait for that, hang
+  // up leftovers, then create exactly one shell and wait on the active panel.
   location.hash = `/machines/${machineId}/control`
   const deadline = Date.now() + 30_000
   function activeShellTab(): Element | null {
@@ -301,7 +300,8 @@ async function openTerminal(machineId: string, local: boolean): Promise<void> {
       if (Date.now() > deadline) {
         const shell = activeShellSurface()
         const tabs = [...document.querySelectorAll("[data-window-tab-id]")].map(node => node.getAttribute("data-window-tab-id"))
-        throw new Error(`Terminal UI timed out (${description}; hash=${location.hash}; active=${shell.tabId ?? "none"}; tabs=${tabs.join(",") || "none"}; readOnly=${shell.input?.readOnly}; rows=${JSON.stringify(shell.rows?.textContent?.slice(-200) ?? "")}): ${document.body.innerText}`)
+        const loaded = document.querySelector("[data-machine-control-header]")?.getAttribute("data-terminals-loaded")
+        throw new Error(`Terminal UI timed out (${description}; hash=${location.hash}; loaded=${loaded ?? "none"}; active=${shell.tabId ?? "none"}; tabs=${tabs.join(",") || "none"}; readOnly=${shell.input?.readOnly}; rows=${JSON.stringify(shell.rows?.textContent?.slice(-200) ?? "")}): ${document.body.innerText}`)
       }
       await new Promise(resolve => setTimeout(resolve, 25))
     }
@@ -310,22 +310,10 @@ async function openTerminal(machineId: string, local: boolean): Promise<void> {
   await until(() => !!document.querySelector('[data-window-tab-id="files"], [data-window-tab-id="system"]'), "permanent tools")
   const desktop = !!document.querySelector('[data-window-tab-id="desktop"]')
   if (desktop === local) throw new Error(local ? "Local controls must hide Desktop" : "Remote controls must retain Desktop")
+  // `data-terminals-loaded` flips only after the daemon list refresh finishes, so
+  // an empty strip here means no machine shells rather than "refresh still pending".
+  await until(() => document.querySelector("[data-machine-control-header]")?.getAttribute("data-terminals-loaded") === "true", "terminal catalog loaded")
   const shellTabs = () => document.querySelectorAll('[data-window-tab-id^="terminal:"]')
-  // Wait for the terminal store to finish seeding leftover tabs from the prior web smoke.
-  {
-    let last = -1
-    let stable = 0
-    await until(() => {
-      const count = shellTabs().length
-      if (count === last) stable++
-      else {
-        last = count
-        stable = 0
-      }
-      return stable >= 12
-    }, "terminal catalog settle")
-  }
-  // Hang up shells left by the earlier web client on this machine before creating ours.
   while (shellTabs().length) {
     const close = document.querySelector<HTMLButtonElement>('[data-window-tab-id^="terminal:"] button[aria-label^="Close "]')
     if (!close) throw new Error(`Missing close control for leftover shell: ${document.body.innerText}`)

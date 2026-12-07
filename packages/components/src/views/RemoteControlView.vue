@@ -123,6 +123,7 @@ const activeRequest = computed<WindowActiveRequest | undefined>(() => {
     <template #prefix="{ compact }">
       <div
         data-machine-control-header
+        :data-terminals-loaded="terminals.loaded ? 'true' : 'false'"
         :title="`${t(controlLabel)} — ${machine.name}`"
         :class="compact
           ? 'flex max-w-32 min-w-0 shrink-0 items-center gap-1 text-xs text-ui-text-muted'
