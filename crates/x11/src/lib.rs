@@ -11,6 +11,7 @@ mod display;
 mod input;
 mod keys;
 mod pixels;
+mod shm;
 #[cfg(test)]
 mod tests;
 

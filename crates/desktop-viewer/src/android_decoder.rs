@@ -291,7 +291,7 @@ fn decode_yuv_to_rgba(data: &[u8], layout: OutputLayout) -> Result<Frame, Error>
     Ok(Frame {
         width: layout.width,
         height: layout.height,
-        pixels,
+        pixels: crate::FramePixels::Rgba(pixels),
         ready_at: Instant::now(),
     })
 }

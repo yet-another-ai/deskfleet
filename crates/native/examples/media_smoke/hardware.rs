@@ -164,8 +164,7 @@ fn generate(
     Ok(())
 }
 
-#[cfg(any(target_os = "linux", test))]
-fn parse_fps(value: Option<&str>) -> Result<f64, &'static str> {
+pub(super) fn parse_fps(value: Option<&str>) -> Result<f64, &'static str> {
     let fps = match value {
         Some(value) => value
             .parse()

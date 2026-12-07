@@ -833,14 +833,15 @@ async fn pyrowave_video_rtp_roundtrip_over_two_peers() {
     let mut receiver = viewer.take_video_receiver().unwrap();
     connect(&viewer, &sender).await;
 
-    let p1 = b"pyrowave-block-0".as_slice();
-    let p2 = b"pyrowave-block-1".as_slice();
+    // Span multiple reactor turns and exceed the application→driver channel
+    // capacity. Every block must reach the receiver before the RTP marker.
+    let blocks: Vec<_> = (0..300_u16).map(u16::to_be_bytes).collect();
     let mut frame = Vec::new();
     pack_frame_packets(
         1920,
         1080,
         ChromaSubsampling::Yuv420,
-        [p1, p2].into_iter(),
+        blocks.iter().map(<[u8; 2]>::as_slice),
         &mut frame,
     );
 
@@ -861,7 +862,7 @@ async fn pyrowave_video_rtp_roundtrip_over_two_peers() {
                     break;
                 }
             }
-            assert_eq!(received_payloads, vec![p1.to_vec(), p2.to_vec()]);
+            assert_eq!(received_payloads, blocks);
         };
         let (sent, ()) = tokio::join!(send, receive);
         sent.unwrap();

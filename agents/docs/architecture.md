@@ -49,7 +49,9 @@ activity. Both feed the same Rust viewer input queue and video coordinate mappin
 Swift and Kotlin supply lifecycle and system IME adapters. Kotlin connects
 Android's clipboard to the shared Rust policy. On iOS the mounted Rust video
 view owns the policy and accesses UIKit's pasteboard through `objc2-ui-kit`.
-Decoded pixels stay in Rust. Control gathers input (pointer, keyboards, shortcuts, clipboard, and
+The native window owns its presentation device. Its frame queue retains PyroWave
+YUV textures imported onto that device, or packed pixels when texture sharing
+is unavailable. Both stay inside the native viewer. Control gathers input (pointer, keyboards, shortcuts, clipboard, and
 mobile pinch zoom); Config gathers display, video codec, control permission, full screen, and
 the connection; Monitor shows receiver-side stream health.
 One desktop viewer process keeps
@@ -1948,7 +1950,7 @@ The Rust workspace contains:
 | `deskfleet-windows-desktop` | Optional Windows desktop service installation, console-user authorization, named pipes, and desktop binding |
 | `deskfleet-linux-desktop` | Shared Linux session backend selection for permissions, capture, and input |
 | `deskfleet-wayland` | Daemon-owned Portal authorization, PipeWire source IDs, and EIS input |
-| `deskfleet-x11` | X server access, shared RandR source geometry, GetImage capture, and XTEST/XKB input |
+| `deskfleet-x11` | X server access, shared RandR source geometry, MIT-SHM and GetImage capture, and XTEST/XKB input |
 | `deskfleet-gstreamer-media` | Optional GStreamer video pipelines, shared x264 encoding, and Linux PipeWire capture |
 | `deskfleet-encoder` | Native video backend selection, hardware-first H.264 fallback to x264, and Opus audio encoding |
 | `deskfleet-nvenc` | Windows NVENC session and D3D11 resource ownership |

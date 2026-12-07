@@ -38,6 +38,8 @@ fn connect_display() -> RustConnection {
 #[test]
 #[ignore = "operates a disposable Xvfb server"]
 fn x11_capture_reads_real_window_pixels_and_stop_is_bounded() {
+    use x11rb::protocol::shm::ConnectionExt as _;
+
     let connection = connect_display();
     let source = display::enumerate(&connection).unwrap().remove(0);
     let window = connection.generate_id().unwrap();
@@ -83,6 +85,27 @@ fn x11_capture_reads_real_window_pixels_and_stop_is_bounded() {
     let frame = capture.next_frame(Duration::from_secs(2)).unwrap().unwrap();
     let offset = (16 * frame.width as usize + 16) * 4;
     assert_eq!(&frame.pixels[offset..offset + 4], &[0x99, 0x66, 0x33, 255]);
+    if connection
+        .query_extension(b"MIT-SHM")
+        .unwrap()
+        .reply()
+        .unwrap()
+        .present
+    {
+        let version = connection.shm_query_version().unwrap().reply().unwrap();
+        if (version.major_version, version.minor_version) >= (1, 2) {
+            let format = crate::capture::prepare(&connection, &source, false).unwrap();
+            let mut image = crate::shm::SharedImage::new(&connection, &source, format).unwrap();
+            let bgra = crate::pixels::bgra(
+                image.read(&connection, &source).unwrap(),
+                source.width,
+                source.height,
+                format,
+            )
+            .unwrap();
+            assert_eq!(bgra[offset..offset + 4], frame.pixels[offset..offset + 4]);
+        }
+    }
     let started = Instant::now();
     let _ = capture.next_frame(Duration::ZERO).unwrap();
     assert!(started.elapsed() < Duration::from_millis(50));

@@ -2043,8 +2043,10 @@ test("P1-27: mid-turn steered follow-up ('核对账单') on the same Worker excl
       }, { turnId: turn.id }),
     ],
   })
-  const snapAfterStockTool = await h.journal.read(sessionId)
-  await until(() => BigInt(h.store.get("alice")!.rooms.find(r => r.workspaceId === h.ws)!.tickets[0]!.lastEventSeq ?? "0") >= BigInt(snapAfterStockTool.session.lastEventSeq), "stock tool replayed")
+  await until(async () => {
+    const process = await service.handle("_deskfleet/super-agent/feedbackProcess", { workspaceId: h.ws, sourceMessageId: "req-stock-27" }, actor)
+    return process.items.some(item => item.activityKind === "tool" && item.text === "先前的库存盘点")
+  }, "stock tool visible on the original request")
 
   // 2. While turn-1 is STILL running, user appends Request 2 ("核对账单") -> delivered via steer into THE SAME turn!
   await service.handle("_deskfleet/super-agent/send", { workspaceId: h.ws, messageId: "req-bill-27", text: "核对账单" }, actor)

@@ -423,10 +423,10 @@ bool create_encode_buffers(pyrowave_encoder encoder)
 		  size_t(layout.block_count_8x8) * sizeof(BlockStatsBlock), "pyrowave-block-stats" },
 		{ &encoder->meta_buffer,
 		  size_t(layout.block_count_8x8) * sizeof(BlockMeta), "pyrowave-block-meta" },
-		// Worst case estimate, same as the Vulkan encoder's. The first two words are
-		// allocation counters and the coefficient payload starts at byte 8.
+		// The two counters precede up to 16 bit planes (including sign) per
+		// 8x8 coefficient block, across all coded components and padded bands.
 		{ &encoder->payload_data,
-		  size_t(layout.aligned_width) * size_t(layout.aligned_height) * 2, "pyrowave-payload" },
+		  2 * sizeof(uint32_t) + size_t(layout.block_count_8x8) * 8 * 8 * 2, "pyrowave-payload" },
 		{ &encoder->quant_buffer,
 		  size_t(layout.block_count_32x32) * sizeof(uint32_t), "pyrowave-quant" },
 		{ &encoder->bucket_buffer, bucket_buffer_size(layout), "pyrowave-buckets" },
@@ -819,13 +819,18 @@ void dispatch_block_packing(pyrowave_encoder encoder, id<MTLComputeCommandEncode
 }
 
 pyrowave_result encode_frame(pyrowave_encoder encoder, id<MTLTexture> const planes[NumComponents],
-                             const pyrowave_rate_control *rate_control)
+                             const pyrowave_rate_control *rate_control, id<MTLCommandQueue> queue)
 {
 	// Block packing writes u32 words, so round the budget down like the Vulkan
 	// encoder does.
 	const size_t target_size = rate_control->maximum_bitstream_size & ~size_t(3);
 	if (target_size == 0 || target_size > UINT32_MAX)
 		return PYROWAVE_ERROR_INVALID_ARGUMENT;
+
+	// A caller can discard an outstanding result and switch between a producer
+	// queue and the encoder's own queue. Finish its writes to our shared scratch.
+	if (encoder->pending && encoder->pending.commandQueue != queue)
+		[encoder->pending waitUntilCompleted];
 
 	// Same slack the Vulkan encoder leaves for the packer to overshoot into.
 	const size_t meta_size = size_t(encoder->layout.block_count_32x32) * sizeof(BitstreamPacket);
@@ -834,7 +839,7 @@ pyrowave_result encode_frame(pyrowave_encoder encoder, id<MTLTexture> const plan
 
 	encoder->sequence_count = (encoder->sequence_count + 1) & SequenceCountMask;
 
-	id<MTLCommandBuffer> cmd = [encoder->queue commandBuffer];
+	id<MTLCommandBuffer> cmd = [queue commandBuffer];
 	if (!cmd)
 		return PYROWAVE_ERROR_GENERIC;
 	cmd.label = @("pyrowave encode");
@@ -1192,7 +1197,33 @@ pyrowave_result pyrowave_encoder_encode_gpu(pyrowave_encoder encoder,
 
 	// The command buffer retains the wrapping textures, so letting them go here is
 	// safe even though the GPU has not run yet.
-	return encode_frame(encoder, wrapped.sampled, rate_control);
+	return encode_frame(encoder, wrapped.sampled, rate_control, encoder->queue);
+}
+
+pyrowave_result pyrowave_encoder_encode_metal444(pyrowave_encoder encoder,
+                                                pyrowave_mtl_command_queue producer_queue,
+                                                const pyrowave_mtl_texture planes[3],
+                                                const pyrowave_rate_control *rate_control)
+{
+	if (!encoder || !producer_queue || !planes || !rate_control ||
+	    encoder->layout.chroma != ChromaSubsampling::Chroma444)
+		return PYROWAVE_ERROR_INVALID_ARGUMENT;
+
+	id<MTLCommandQueue> queue = (__bridge id<MTLCommandQueue>)producer_queue;
+	if (queue.device != encoder->device->mtl)
+		return PYROWAVE_ERROR_INVALID_ARGUMENT;
+
+	id<MTLTexture> sampled[NumComponents] = {};
+	for (int i = 0; i < NumComponents; ++i)
+	{
+		id<MTLTexture> plane = (__bridge id<MTLTexture>)planes[i];
+		if (!plane || plane.device != queue.device || plane.textureType != MTLTextureType2D ||
+		    plane.pixelFormat != MTLPixelFormatR8Unorm || plane.width != NSUInteger(encoder->layout.width) ||
+		    plane.height != NSUInteger(encoder->layout.height) || plane.hazardTrackingMode == MTLHazardTrackingModeUntracked)
+			return PYROWAVE_ERROR_INVALID_ARGUMENT;
+		sampled[i] = plane;
+	}
+	return encode_frame(encoder, sampled, rate_control, queue);
 }
 
 pyrowave_result pyrowave_encoder_encode_cpu(pyrowave_encoder encoder,
@@ -1212,7 +1243,7 @@ pyrowave_result pyrowave_encoder_encode_cpu(pyrowave_encoder encoder,
 	if (result != PYROWAVE_SUCCESS)
 		return result;
 
-	return encode_frame(encoder, encoder->cpu_input.sampled, rate_control);
+	return encode_frame(encoder, encoder->cpu_input.sampled, rate_control, encoder->queue);
 }
 
 pyrowave_result pyrowave_encoder_compute_num_packets_with_padding(pyrowave_encoder encoder,

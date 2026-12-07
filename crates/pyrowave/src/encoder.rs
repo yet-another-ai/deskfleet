@@ -1,5 +1,24 @@
 //! Safe PyroWave GPU encoder wrapper.
 
+#[cfg(all(
+    feature = "wgpu",
+    any(
+        target_os = "windows",
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios"
+    )
+))]
+mod convert;
+#[cfg(all(feature = "wgpu", any(target_os = "macos", target_os = "ios")))]
+mod metal;
+#[cfg(all(
+    feature = "wgpu",
+    any(target_os = "windows", target_os = "linux", target_os = "android")
+))]
+mod vulkan;
+
 use crate::color::{bgra_to_yuv420p, bgra_to_yuv444p};
 use crate::framing::pack_frame_packets;
 use crate::{ChromaSubsampling, Device, PyroWaveError};
@@ -98,6 +117,17 @@ pub struct PyroWaveEncoder {
     // Declared AFTER `raw` and released in Drop only after `pyrowave_encoder_destroy`.
     _device: Device,
     config: EncoderConfig,
+    #[cfg(all(
+        feature = "wgpu",
+        any(
+            target_os = "windows",
+            target_os = "linux",
+            target_os = "android",
+            target_os = "macos",
+            target_os = "ios"
+        )
+    ))]
+    converter: std::cell::OnceCell<Option<convert::Converter>>,
     y_plane: Vec<u8>,
     u_plane: Vec<u8>,
     v_plane: Vec<u8>,
@@ -177,6 +207,8 @@ impl PyroWaveEncoder {
                 raw,
                 _device: device.clone(),
                 config,
+                #[cfg(feature = "wgpu")]
+                converter: std::cell::OnceCell::new(),
                 y_plane: Vec::new(),
                 u_plane: Vec::new(),
                 v_plane: Vec::new(),
@@ -269,10 +301,62 @@ impl PyroWaveEncoder {
     ) -> Result<EncodedFrame, PyroWaveError> {
         let width = self.config.width as usize;
         let height = self.config.height as usize;
-        if stride < width * 4 || bgra.len() < stride * height {
+        if stride < width * 4 || bgra.len() / height < stride {
             return Err(PyroWaveError::InvalidArgument(
                 "BGRA buffer too small for configured frame dimensions",
             ));
+        }
+
+        if max_bitstream_bytes == 0 || packet_boundary < 64 {
+            return Err(PyroWaveError::InvalidArgument(
+                "max_bitstream_bytes must be nonzero and packet_boundary >= 64",
+            ));
+        }
+        #[cfg(all(
+            feature = "wgpu",
+            any(
+                target_os = "windows",
+                target_os = "linux",
+                target_os = "android",
+                target_os = "macos",
+                target_os = "ios"
+            )
+        ))]
+        if self.config.chroma == ChromaSubsampling::Yuv444 {
+            self.converter.get_or_init(|| {
+                match convert::Converter::new(&self._device, self.config) {
+                    Ok(converter) => {
+                        tracing::debug!("using wgpu BGRA to YUV444 conversion");
+                        Some(converter)
+                    }
+                    Err(error) => {
+                        tracing::debug!(%error, "using CPU BGRA to YUV444 conversion");
+                        None
+                    }
+                }
+            });
+            if let Some(Some(converter)) = self.converter.get_mut() {
+                match converter.render(bgra, stride) {
+                    Ok(()) => {
+                        let result = converter
+                            .encode_native(self.raw, max_bitstream_bytes)
+                            .and_then(|()| {
+                                self.packetize_encoded_frame(max_bitstream_bytes, packet_boundary)
+                            });
+                        if result.is_err() {
+                            // The native encoder may not have released these targets for reuse.
+                            self.converter = None.into();
+                        }
+                        return result;
+                    }
+                    Err(error) => {
+                        // Conversion failed before touching the codec. Retry this very frame
+                        // with CPU planes and abandon the partially recorded GPU handoff.
+                        tracing::warn!(%error, "wgpu conversion failed; switching to CPU planes");
+                        self.converter = None.into();
+                    }
+                }
+            }
         }
 
         match self.config.chroma {
@@ -349,11 +433,6 @@ impl PyroWaveEncoder {
         max_bitstream_bytes: usize,
         packet_boundary: usize,
     ) -> Result<EncodedFrame, PyroWaveError> {
-        if max_bitstream_bytes == 0 || packet_boundary < 64 {
-            return Err(PyroWaveError::InvalidArgument(
-                "max_bitstream_bytes must be nonzero and packet_boundary >= 64",
-            ));
-        }
         let width = self.config.width as usize;
         let cw = match self.config.chroma {
             ChromaSubsampling::Yuv420 => width / 2,
@@ -517,3 +596,6 @@ impl PyroWaveEncoder {
         ))
     }
 }
+
+#[cfg(test)]
+mod tests;
