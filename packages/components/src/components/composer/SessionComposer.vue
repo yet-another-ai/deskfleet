@@ -54,6 +54,7 @@ import { recordSentMessageOrigin } from "../../services/message-sent-transition.
 import { useDictationPreference } from "../../composables/useDictationPreference.ts"
 import { useRunningSendBehavior } from "../../composables/useRunningSendBehavior.ts"
 import { useComposerDictation } from "./useComposerDictation.ts"
+import { isPrivateAgentWorkspace, useWorkspaceAgentMode } from "../../services/workspace-agent-navigation.ts"
 
 const client = usePlatformClient()
 const configurationLoading = ref(false)
@@ -157,11 +158,13 @@ function selectMachine(machineId: unknown): void {
   account?.selectMachine(machineId)
   emit("selectMachine", machineId)
 }
+const workspaceMode = useWorkspaceAgentMode()
 const availableWorkspaces = computed(() => {
   const workspace = props.location?.workspace
-  const workspaces = props.location?.machine.workspaces.length
+  const raw = props.location?.machine.workspaces.length
     ? props.location.machine.workspaces
     : fleet.machines.find(machine => machine.id === props.location?.machine.id)?.workspaces ?? []
+  const workspaces = workspaceMode.value ? raw.filter(item => !isPrivateAgentWorkspace(item)) : raw
   if (!workspace) return workspaces
   return workspaces.some(item => item.id === workspace.id) ? workspaces : [workspace, ...workspaces]
 })

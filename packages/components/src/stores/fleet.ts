@@ -1,5 +1,5 @@
 import { usePlatformClient } from "../composables/usePlatformClient.ts"
-import { useWorkspaceAgentMode } from "../services/workspace-agent-navigation.ts"
+import { isPrivateAgentWorkspace, useWorkspaceAgentMode } from "../services/workspace-agent-navigation.ts"
 import { defineStore } from "pinia"
 import { computed, hasInjectionContext, onScopeDispose, ref, watch } from "vue"
 import type { CatalogDirectory, CatalogSnapshot, CatalogWorktree, CatalogWorkspace } from "@deskfleet/client/catalog"
@@ -226,7 +226,7 @@ export const useFleetStore = defineStore("fleet", () => {
     return null
   }
   function reconcileTarget(): void {
-    const values = catalog.value?.workspaces ?? []
+    const values = workspaces.value.filter(workspace => !workspaceMode.value || !isPrivateAgentWorkspace(workspace))
     if (!values.length) {
       noWorkspaceSelected = false
       targetWorkspaceId.value = null
