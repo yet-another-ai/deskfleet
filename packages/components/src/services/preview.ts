@@ -6,6 +6,13 @@ export type PreviewView = "source" | "markdown" | "html" | "mermaid" | "image" |
 export type PreviewKind = Exclude<PreviewView, "source">
 export type MediaPreviewKind = "image" | "audio" | "video" | "model" | "csv" | OfficePreviewKind
 export type PreviewMode = "inline" | "focus" | "tab" | "window" | "dialog"
+export type PreviewCommentKind = "lines" | "region"
+
+export type PreviewCommentWindow =
+  | { kind: "preview"; item: PreviewDescriptor }
+  | { kind: "resource"; item: { request: FileResourceRequest; title?: string; source?: PreviewSource } }
+
+export interface PreviewCommentTarget { sessionId: string; targetKey: string; displayTitle: string; filePath?: string; window?: PreviewCommentWindow }
 
 export interface PreviewFormat {
   id: string
@@ -15,15 +22,16 @@ export interface PreviewFormat {
   extensions?: readonly string[]
   /** Supported views in priority order; views[0] is the default without a #L anchor. */
   views: readonly PreviewView[]
+  comments?: Partial<Record<PreviewView, PreviewCommentKind>>
 }
 
 export const PREVIEW_FORMATS: readonly PreviewFormat[] = [
   { id: "markdown", mimes: ["text/markdown"], extensions: ["md", "markdown"], views: ["source", "markdown"] },
   { id: "html", mimes: ["text/html"], extensions: ["html", "htm"], views: ["source", "html"] },
-  { id: "svg", mediaKind: "image", mimes: ["image/svg+xml"], extensions: ["svg"], views: ["image", "source"] },
+  { id: "svg", mediaKind: "image", mimes: ["image/svg+xml"], extensions: ["svg"], views: ["image", "source"], comments: { image: "region" } },
   { id: "csv", mediaKind: "csv", mimes: ["text/csv"], extensions: ["csv"], views: ["csv", "source"] },
-  { id: "mermaid", extensions: ["mmd", "mermaid"], views: ["mermaid", "source"] },
-  { id: "image", mediaKind: "image", mimePrefixes: ["image/"], extensions: ["apng", "avif", "bmp", "gif", "ico", "jpeg", "jpg", "png", "webp"], views: ["image"] },
+  { id: "mermaid", extensions: ["mmd", "mermaid"], views: ["mermaid", "source"], comments: { mermaid: "region" } },
+  { id: "image", mediaKind: "image", mimePrefixes: ["image/"], extensions: ["apng", "avif", "bmp", "gif", "ico", "jpeg", "jpg", "png", "webp"], views: ["image"], comments: { image: "region" } },
   { id: "audio", mediaKind: "audio", mimePrefixes: ["audio/"], extensions: ["aac", "flac", "m4a", "mp3", "oga", "ogg", "opus", "wav", "weba"], views: ["audio"] },
   { id: "video", mediaKind: "video", mimePrefixes: ["video/"], extensions: ["m4v", "mov", "mp4", "ogv", "webm"], views: ["video"] },
   { id: "model", mediaKind: "model", mimePrefixes: ["model/"], extensions: ["3mf", "fbx", "glb", "gltf", "obj", "stl"], views: ["model"] },
@@ -154,6 +162,11 @@ export function resolveAvailableViews(format: PreviewFormat | undefined, hasText
 
 export function resolveInitialView(views: readonly PreviewView[], hasLineAnchor: boolean): PreviewView {
   return (hasLineAnchor && views.includes("source")) ? "source" : (views[0] ?? "source")
+}
+
+export function resolvePreviewCommentKind(format: PreviewFormat | undefined, view: PreviewView, mode: PreviewMode): PreviewCommentKind | undefined {
+  // Inline, focus, dialog, and standalone window modes defer commenting until an inline comment input UI exists.
+  return mode === "tab" ? (view === "source" ? "lines" : format?.comments?.[view]) : undefined
 }
 
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true })

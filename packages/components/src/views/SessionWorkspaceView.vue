@@ -321,6 +321,20 @@ watch(() => layout.sessionWindowRequest, request => {
     void nextTick(() => manager.value?.focus(panelId))
     return
   }
+  if (request.reuseExisting) {
+    const keyOf = (r: ContentSessionWindowRequest) =>
+      r.kind === "resource"
+        ? `${r.item.request.basePath ?? ""}\0${r.item.request.uri}`
+        : r.item.resourceRequest
+          ? `${r.item.resourceRequest.basePath ?? ""}\0${r.item.resourceRequest.uri}`
+          : `${r.item.kind}\0${r.item.content ?? ""}\0${r.item.text ?? ""}`
+    const targetKey = keyOf(request)
+    const existing = previews.value.find(entry => keyOf(entry.request) === targetKey)
+    if (existing) {
+      void nextTick(() => manager.value?.focus(existing.id))
+      return
+    }
+  }
   const contentRequest = structuredClone(toRaw(request))
   const panelId = `preview:${request.id}`
   previews.value = [...previews.value.filter(entry => entry.id !== panelId), { id: panelId, request: contentRequest }]

@@ -6,6 +6,7 @@ import { computed, defineAsyncComponent, inject, onBeforeUnmount, provide, ref, 
 import { useI18n } from "vue-i18n"
 import type { FileResourceRequest, FilesApi } from "@deskfleet/client/files"
 import { useFileTarget } from "../../composables/useFileTarget.ts"
+import { pendingCommentLocate } from "../../composables/useInlineComments.ts"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { router } from "../../router/index.ts"
 import { agentResourceContextKey, isFileResource, type AgentResourceContext } from "../../services/agent-resources.ts"
@@ -19,7 +20,9 @@ import {
   registerPreviewActionsKey,
   resolveAvailableViews,
   resolveInitialView,
+  resolvePreviewCommentKind,
   resolvePreviewFormat,
+  type PreviewCommentTarget,
   type PreviewDescriptor,
   type PreviewKind,
   type PreviewMode,
@@ -27,6 +30,7 @@ import {
   type PreviewToolbarAction,
   type PreviewView,
 } from "../../services/preview.ts"
+import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
 import { broadcastPreviewLocate, broadcastPreviewTab, focusPreview, locatePreviewInMainView, usePreviewActions } from "../../stores/previews.ts"
@@ -73,7 +77,9 @@ const props = withDefaults(defineProps<{
 const { t } = useI18n()
 const client = usePlatformClient()
 const filesApi = computed(() => props.api ?? client.files)
-const layout = getActivePinia() ? useLayoutStore() : undefined
+const pinia = getActivePinia()
+const layout = pinia ? useLayoutStore(pinia) : undefined
+const agents = pinia ? useAgentSessionsStore(pinia) : undefined
 const { openPreviewFromAction } = usePreviewActions()
 const video = useTemplateRef<HTMLVideoElement>("video")
 const injectedEntryId = inject(conversationEntryIdKey, computed(() => undefined))
@@ -178,6 +184,31 @@ const filename = computed(() =>
 )
 const rightTabLabel = computed(() => t(layout?.compact && layout.sessionWindowsAvailable ? "mobileViews.open" : "mermaid.showInRightTab"))
 const compact = computed(() => props.mode === "inline" || props.mode === "dialog")
+const commentKind = computed(() => (sessionId.value && agents ? resolvePreviewCommentKind(format.value, activeView.value, props.mode) : undefined))
+const resolvedFilePath = computed(() => {
+  if (props.basePath) return props.basePath
+  const raw = (request.value?.uri ?? (isLocalResource.value ? props.content : undefined))?.split(/[?#]/u, 1)[0]
+  return raw ? raw.replace(/^file:\/\/\/?(?=[a-z]:\/|\/)/iu, "") : (props.filename && /[\\/]/u.test(props.filename) ? props.filename : undefined)
+})
+const viewerTargetPrefix = computed(() => `preview:${props.basePath || request.value?.uri || props.source?.itemId || resolvedName.value || props.content || title.value}`)
+const commentTarget = computed<PreviewCommentTarget | undefined>(() =>
+  commentKind.value && sessionId.value
+    ? {
+        sessionId: sessionId.value,
+        targetKey: `${viewerTargetPrefix.value}:${activeView.value}`,
+        displayTitle: props.filename?.split(/[\\/]/u).at(-1) ?? resolvedName.value ?? title.value,
+        filePath: resolvedFilePath.value,
+        window: request.value ? { kind: "resource", item: { request: request.value, title: props.title || resolvedName.value, source: resolvedSource() } } : { kind: "preview", item: descriptor() },
+      }
+    : undefined,
+)
+watch([pendingCommentLocate, ready, availableViews], ([req, isReady, views]) => {
+  if (!req || !isReady || props.mode !== "tab" || (req.sessionId && req.sessionId !== sessionId.value)) return
+  const prefix = `${viewerTargetPrefix.value}:`
+  if (!req.comment.targetKey.startsWith(prefix)) return
+  const targetView = req.comment.targetKey.slice(prefix.length) as PreviewView
+  if (views.includes(targetView) && activeView.value !== targetView) activeView.value = targetView
+}, { immediate: true })
 
 function clearLoadedUrl(): void {
   if (loadedUrl.value) URL.revokeObjectURL(loadedUrl.value)
@@ -339,13 +370,13 @@ onBeforeUnmount(() => {
     />
     <div v-if="ready" class="relative flex min-h-0 flex-1 flex-col">
       <p v-if="actionError" role="alert" class="m-0 px-3 py-2 text-sm text-ui-danger">{{ actionError }}</p>
-      <CodeSourcePreview v-if="activeView === 'source' && sourceText !== undefined" :content="sourceText" :filename="filename" :requested-lines="requestedLines" :compact="compact" />
+      <CodeSourcePreview v-if="activeView === 'source' && sourceText !== undefined" :content="sourceText" :filename="filename" :requested-lines="requestedLines" :compact="compact" :comment-target="commentTarget" />
       <iframe v-else-if="activeView === 'html' && sourceText !== undefined" data-html-preview src="./html-preview.html" sandbox="allow-scripts allow-forms" :title="title" class="w-full bg-white" :class="compact ? 'h-[60vh] rounded border border-ui-border' : 'min-h-0 flex-1 border-0'" @load="sendHtmlPreview" />
       <UiScrollArea v-else-if="activeView === 'markdown' && sourceText !== undefined" data-markdown-preview :fade-size="compact ? 'sm' : undefined" :class="compact ? 'max-h-[60vh]' : 'min-h-0 flex-1'" :viewport-class="compact ? undefined : 'p-4'">
         <AgentMarkdown :text="sourceText" :api="filesApi" :base-path="basePath" class="min-w-0 text-sm" />
       </UiScrollArea>
-      <MermaidPreview v-else-if="activeView === 'mermaid' && sourceText !== undefined" :code="sourceText" :mode="mode" :loading="loading" />
-      <ImagePreview v-else-if="activeView === 'image' && url" :src="url" :alt="alt || title" :mode="mode" @focus="showFocused" />
+      <MermaidPreview v-else-if="activeView === 'mermaid' && sourceText !== undefined" :code="sourceText" :mode="mode" :loading="loading" :comment-target="commentTarget" />
+      <ImagePreview v-else-if="activeView === 'image' && url" :src="url" :alt="alt || title" :mode="mode" :svg-source="format?.id === 'svg' ? sourceText : undefined" :comment-target="commentTarget" @focus="showFocused" />
       <ModelPreview v-else-if="activeView === 'model' && (url || activeBytes)" :src="url ?? ''" :data="activeBytes" :mime-type="resolvedMime" :filename="filename" :mode="mode" />
       <OfficePreview v-else-if="(activeView === 'docx' || activeView === 'xlsx' || activeView === 'pptx') && (url || activeBytes)" :kind="activeView" :src="url ?? ''" :data="activeBytes" :mode="mode" />
       <CsvPreview v-else-if="activeView === 'csv' && (url || activeBytes)" :src="url ?? ''" :data="activeBytes" :mode="mode" :title="title" :local-actions="canOpenResource || canRevealResource" />

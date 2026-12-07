@@ -2518,6 +2518,8 @@
     "zoomOut": "Zoom out",
     "resetView": "Reset zoom and position",
     "pickColor": "Pick color",
+    "locateRegionComment": "Locate selected region #{index} in composer",
+    "removeRegionComment": "Remove selected region #{index}",
     "locateMessage": "Locate original message",
     "focus": "Focus",
     "more": "More",
