@@ -5,13 +5,9 @@ import { useOnline, useTimeoutFn } from "@vueuse/core"
 import { computed, nextTick, onBeforeUnmount, ref, useId, useTemplateRef, watch, type FunctionalComponent } from "vue"
 import { useI18n } from "vue-i18n"
 import { RouterLink, useRouter } from "vue-router"
-import type { GithubRepositoryItem } from "@deskfleet/client/central"
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
 import { isValidAccentSlot, resolveRoomTicketAccentSlots, type FollowUpRunRecord, type SuperFeedbackItem, type SuperMessage, type SuperTicket, type SuperWorkerRequest, type SuperWorkspaceId } from "@deskfleet/protocol/super-agent"
 import ConfirmDialog from "../components/common/ConfirmDialog.vue"
-import GithubIcon from "../components/common/GithubIcon.vue"
-import GithubPanel from "../components/details/GithubPanel.vue"
-import { withGithubReference } from "../services/github-composer-reference.ts"
 import ResourcePath from "../components/chrome/ResourcePath.vue"
 import SpringSurface from "../components/common/SpringSurface.ts"
 import AgentOutline from "../components/session/AgentOutline.vue"
@@ -151,7 +147,7 @@ const {
   refresh,
 })
 
-const hasHeaderActions = computed(() => Boolean((props.workspaceId && project.value?.workspace.githubRepositories?.length) || tickets.value.size || followUpRuns.value.length))
+const hasHeaderActions = computed(() => Boolean(tickets.value.size || followUpRuns.value.length))
 const scheduleRoute = (scheduleId: string) => ({ name: "schedules", params: { scheduleId } })
 const sessionRoute = (sessionId: string) => workspaceSessionRoute(fleet.targetId, props.workspaceId, sessionId, account?.teamId.value)
 
@@ -235,11 +231,6 @@ const stickToBottom = computed({
   set: value => { if (pane.value) pane.value.followBottom = value },
 })
 
-const githubOpen = ref(false)
-function insertGithub(item: GithubRepositoryItem) {
-  attachments.value = withGithubReference(attachments.value, item)
-  githubOpen.value = false
-}
 const unsupportedAttachments = computed(() => !!attachments.value.length && !!snapshot.value && !snapshot.value.supportsAttachments)
 const attachmentPreviews = computed(() => !!snapshot.value?.supportsAttachmentPreviews && !offlineMachine.value)
 const readAttachment = computed(() => {
@@ -743,16 +734,6 @@ function hasVisibleFeedbackGroup(row: WorkspaceRow): boolean {
     <span class="inline-flex min-w-0 max-w-full items-center gap-2"><Folder v-if="workspaceId" :size="15" class="shrink-0" aria-hidden="true" /><MessagesSquare v-else :size="15" class="shrink-0" aria-hidden="true" /><span class="truncate">{{ name }}</span></span>
     <ResourcePath v-if="location" :segments="[location.machine.name]" />
     <template #actions>
-      <PopoverRoot v-if="workspaceId && project?.workspace.githubRepositories?.length" v-model:open="githubOpen">
-        <PopoverTrigger type="button" :aria-label="t('githubSettings.title')" :title="t('githubSettings.title')" :class="touchWorkspace && 'min-h-11 min-w-11'" class="app-no-drag ui-button-ghost min-h-7 py-0.5 px-2 data-[state=open]:bg-ui-hover">
-          <GithubIcon :size="16" />
-        </PopoverTrigger>
-        <PopoverPortal>
-          <PopoverContent :as="SpringSurface" align="end" :side-offset="6" :collision-padding="8" :aria-label="t('githubSettings.title')" class="ui-menu z-50 h-[min(60dvh,var(--reka-popover-content-available-height))] w-96 max-w-[calc(100vw-1rem)] overflow-hidden p-0">
-            <GithubPanel :workspace-id="workspaceId" :insert-disabled="!snapshot?.supportsAttachments || sending || saving" @insert="insertGithub" />
-          </PopoverContent>
-        </PopoverPortal>
-      </PopoverRoot>
       <PopoverRoot v-if="tickets.size || followUpRuns.length" v-model:open="ticketMenuOpen">
         <PopoverTrigger type="button" data-tickets-menu :class="touchWorkspace && 'min-h-11'" class="app-no-drag ui-button-ghost min-h-7 py-0.5 px-2 data-[state=open]:bg-ui-hover">
           <ClipboardList :size="15" aria-hidden="true" />{{ t("superAgent.tickets", { count: ticketBadgeCount }) }}

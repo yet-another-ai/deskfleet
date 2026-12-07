@@ -255,7 +255,7 @@ try {
   const profileControl = await DaemonClient.connect(() => {}, () => {}, daemonDirectory)
   try { await profileControl.call("centralPrepareEnrollment", enrollmentTarget) }
   finally { profileControl.close() }
-  const identity = (await evaluate<LocalMachineStatus>("window.deskfleet.centralBridge.invoke('localEnrollment', []).then(result => { if (!result.ok) throw new Error(result.error.message); return result.value })")).registrations[0]!.identity
+  const identity = (await evaluate<LocalMachineStatus>("window.deskfleet.central.localEnrollment()")).registrations[0]!.identity
   assert.notDeepEqual(identity, headlessIdentity, "Desktop IPC must use the profile daemon rather than headless discovery")
   await screenshot("welcome-resumed-sign-in")
   // OS permission dialogs require manual interaction; skip them through
@@ -271,7 +271,7 @@ try {
   assert.equal((await evaluate<OnboardingState>("window.deskfleet.onboarding.get()")).step, "complete")
   assert.equal(await evaluate("document.querySelector('input[type=url]') === null"), true)
   assert.equal((await evaluate<{ status: string }>("window.deskfleet.settings.get()")).status, "running")
-  assert.deepEqual((await evaluate<LocalMachineStatus>("window.deskfleet.centralBridge.invoke('localEnrollment', []).then(result => { if (!result.ok) throw new Error(result.error.message); return result.value })")).registrations[0]!.identity, identity, "The profile daemon identity must survive an app restart")
+  assert.deepEqual((await evaluate<LocalMachineStatus>("window.deskfleet.central.localEnrollment()")).registrations[0]!.identity, identity, "The profile daemon identity must survive an app restart")
   await evaluate("window.deskfleet.settings.setLocalAgentEnabled(false)")
   await stop()
 

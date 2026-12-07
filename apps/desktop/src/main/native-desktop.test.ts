@@ -1,27 +1,21 @@
+import { createContext } from "@moeru/eventa"
 import type { CentralApi } from "@deskfleet/client/central"
-import { NATIVE_DESKTOP_CHANNEL } from "@deskfleet/client/native-desktop"
-import type { IpcMainInvokeEvent } from "electron"
 import { join, resolve } from "node:path"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
+import type { MainIpcContext } from "./ipc.ts"
 import type { ViewerCommand, ViewerEvent } from "./native-desktop-session.ts"
+import { createDesktopRendererClient } from "../renderer/src/desktop-api.ts"
 
-const { app, handle, removeHandler, invoke, spawnViewer } = vi.hoisted(() => ({
-  app: { isPackaged: true, getAppPath: vi.fn(() => "/checkout/apps/desktop") },
-  handle: vi.fn(), removeHandler: vi.fn(), invoke: vi.fn(), spawnViewer: vi.fn(),
+const { app, spawnViewer } = vi.hoisted(() => ({
+  app: { isPackaged: true, getAppPath: () => "/checkout/apps/desktop" },
+  spawnViewer: vi.fn(),
 }))
-vi.mock("electron", () => ({
-  app,
-  ipcMain: { handle, removeHandler },
-  ipcRenderer: { invoke },
-  BrowserWindow: { fromWebContents: () => null },
-  dialog: { showMessageBox: vi.fn(async () => {}) },
-}))
+vi.mock("electron", () => ({ app, ipcMain: {} }))
 vi.mock("./native-desktop-process.ts", () => ({ spawnDesktopViewer: spawnViewer }))
-import { desktopApi } from "../preload/api.ts"
-import { BUNDLED_RENDERER_URL } from "../shared/renderer-security.ts"
 import { installNativeDesktop, nativeDesktopRequest } from "./native-desktop.ts"
 
-const closing: (() => Promise<void>)[] = []
+const bridge = { platform: "darwin" as const, locale: "en-US" as const, includeCentral: false, send() {}, on: () => () => {} }
+const closing: Array<() => Promise<void>> = []
 beforeEach(() => {
   vi.clearAllMocks()
   app.isPackaged = true
@@ -33,6 +27,7 @@ afterEach(async () => {
 })
 
 function fixture() {
+  const ctx = createContext() as unknown as MainIpcContext
   const central = {
     onEvent: vi.fn(() => () => {}),
     machines: vi.fn(async () => [{ id: "machine", name: "Workstation" }]),
@@ -44,39 +39,24 @@ function fixture() {
   const viewer = { send: vi.fn(), close: vi.fn(async () => {}) }
   spawnViewer.mockImplementation((_executable: string, receive: (event: ViewerEvent) => void) => {
     viewer.send.mockImplementation((command: ViewerCommand) => {
-      if (command.type === "start") queueMicrotask(() => {
-        receive({ type: "offer", sdp: "offer" })
-        receive({ type: "connected" })
-      })
-      if (command.type === "answer") queueMicrotask(() => {
-        receive({ type: "answerApplied" })
-        receive({ type: "inputReady" })
-        receive({ type: "videoReady" })
-      })
+      if (command.type === "start") queueMicrotask(() => { receive({ type: "offer", sdp: "offer" }); receive({ type: "connected" }) })
+      if (command.type === "answer") queueMicrotask(() => { receive({ type: "answerApplied" }); receive({ type: "inputReady" }); receive({ type: "videoReady" }) })
     })
     queueMicrotask(() => receive({ type: "capabilities", codecs: ["h264"] }))
     return viewer
   })
-  const host = installNativeDesktop(central as unknown as CentralApi)
+  const host = installNativeDesktop(central as unknown as CentralApi, ctx)
   closing.push(host.close)
-  const handler = handle.mock.calls.at(-1)![1] as (event: IpcMainInvokeEvent, value: unknown) => Promise<void>
-  const mainFrame = { url: BUNDLED_RENDERER_URL }
-  const event = { sender: { mainFrame }, senderFrame: mainFrame } as unknown as IpcMainInvokeEvent
-  invoke.mockImplementation((channel: string, value: unknown) => {
-    expect(channel).toBe(NATIVE_DESKTOP_CHANNEL)
-    return handler(event, value)
-  })
-  return { central, viewer, host, handler, event }
+  const { api } = createDesktopRendererClient(bridge, () => {}, { main: ctx, window: ctx })
+  return { central, viewer, host, api }
 }
 
 test.each([true, false])("macOS exposes the native viewer and launches its executable (packaged=%s)", async packaged => {
   app.isPackaged = packaged
   const f = fixture()
   const request = { target: { teamId: "team", machineId: "machine" }, displayId: 7, control: true }
-  const api = desktopApi()
-  expect(api.nativeDesktop).toBeDefined()
-  await api.nativeDesktop!.open(request)
-  expect(invoke).toHaveBeenCalledExactlyOnceWith(NATIVE_DESKTOP_CHANNEL, request)
+  expect(f.api.nativeDesktop).toBeDefined()
+  await f.api.nativeDesktop!.open(request)
   expect(spawnViewer).toHaveBeenCalledExactlyOnceWith(packaged
     ? join(process.resourcesPath, "native", "deskfleet-viewer")
     : resolve(app.getAppPath(), "../../target/debug/deskfleet-viewer"), expect.any(Function))
@@ -85,15 +65,6 @@ test.each([true, false])("macOS exposes the native viewer and launches its execu
   await f.host.close()
   expect(f.viewer.close).toHaveBeenCalledOnce()
   expect(f.central.closePeer).toHaveBeenCalledExactlyOnceWith("peer")
-  expect(removeHandler).toHaveBeenCalledWith(NATIVE_DESKTOP_CHANNEL)
-})
-
-test("macOS native viewer rejects unrelated renderers before creating a peer or window", async () => {
-  const f = fixture()
-  const request = { target: { teamId: "team", machineId: "machine" }, displayId: 7, control: false }
-  await expect(f.handler({ ...f.event, senderFrame: null }, request)).rejects.toThrow("restricted")
-  expect(f.central.createPeer).not.toHaveBeenCalled()
-  expect(spawnViewer).not.toHaveBeenCalled()
 })
 
 test("native desktop requests preserve validated locale and theme", () => {

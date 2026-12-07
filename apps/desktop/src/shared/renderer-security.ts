@@ -1,7 +1,24 @@
+import type { AppLocale } from "@deskfleet/client/i18n"
+
 export const RENDERER_SCHEME = "deskfleet-app"
 export const RENDERER_HOST = "bundle"
 export const DEVELOPMENT_RENDERER_URL = "http://127.0.0.1:5173/"
 export const BUNDLED_RENDERER_URL = `${RENDERER_SCHEME}://${RENDERER_HOST}/index.html`
+
+export const MAIN_IPC_CHANNEL = "deskfleet:eventa:main"
+export const MAIN_IPC_ERROR_CHANNEL = "deskfleet:eventa:main:error"
+export const WINDOW_IPC_CHANNEL = "deskfleet:eventa:window"
+export const WINDOW_IPC_ERROR_CHANNEL = "deskfleet:eventa:window:error"
+
+/** The only surface exposed over Electron's contextBridge; Eventa runs in renderer and main. */
+export interface DesktopIpcBridge {
+  readonly platform: "darwin" | "linux" | "win32"
+  readonly locale: AppLocale
+  readonly includeCentral: boolean
+  send(channel: string, payload: unknown): void
+  on(channel: string, listener: (event: unknown, payload: unknown) => void): () => void
+  pathForFile?(file: File): string
+}
 
 export interface RendererEntrypoint {
   url: string

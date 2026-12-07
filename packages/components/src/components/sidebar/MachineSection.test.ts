@@ -47,7 +47,7 @@ async function setup(
       { path: "/machines/:machineId/control", name: "machine-control", component: {} },
       { path: "/workspaces/:workspaceId", name: "workspace", component: {} },
       { path: "/sessions/:sessionId", name: "session", component: {} },
-      { path: "/workspaces/:workspaceId/agent", name: "workspace-agent", component: {} },
+      { path: "/workspaces/:workspaceId?/agent", name: "workspace-agent", component: {} },
       { path: "/projects/new", name: "new-project", component: {} },
       { path: "/terminals/:terminalId", name: "terminal", component: {} },
     ],
@@ -675,7 +675,7 @@ test("the default workspace opens independently of its trailing Worker disclosur
     expect(open!.text()).toBe("Default workspace")
     expect(toggle!.attributes("aria-expanded")).toBe("false")
     await open!.trigger("click")
-    expect(navigate).toHaveBeenCalledExactlyOnceWith("local-daemon", { name: "new-session", query: { machine: "local-daemon", team: "team-1" } })
+    expect(navigate).toHaveBeenCalledExactlyOnceWith("local-daemon", { name: "workspace-agent", query: { machine: "local-daemon", team: "team-1" } })
     expect(toggle!.attributes("aria-expanded")).toBe("false")
     await toggle!.trigger("click")
     expect(row.get('a[href^="/sessions/worker"]').text()).toBe("Default worker")
@@ -985,7 +985,7 @@ test.each([false, true])("mobile touch buttons hide/unhide workspaces and toggle
       { path: "/machines/:machineId/control", name: "machine-control", component: {} },
       { path: "/workspaces/:workspaceId", name: "workspace", component: {} },
       { path: "/sessions/:sessionId", name: "session", component: {} },
-      { path: "/workspaces/:workspaceId/agent", name: "workspace-agent", component: {} },
+      { path: "/workspaces/:workspaceId?/agent", name: "workspace-agent", component: {} },
       { path: "/projects/new", name: "new-project", component: {} },
       { path: "/terminals/:terminalId", name: "terminal", component: {} },
     ],

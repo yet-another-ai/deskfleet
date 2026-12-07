@@ -2,18 +2,13 @@ import { app, BrowserWindow, type BrowserWindowConstructorOptions, type WebPrefe
 import { join } from "node:path"
 import { LOCALE_ARGUMENT_PREFIX, resolveAppLocale } from "@deskfleet/client/i18n"
 import { sessionWindowKey } from "@deskfleet/client/session-window"
+import { openNotificationSessionEvent } from "../shared/ipc-events.ts"
 import { resolveRendererEntrypoint } from "../shared/renderer-security.ts"
-import { attachDesktopMedia } from "./desktop-media.ts"
-import { attachSettings } from "./settings.ts"
 import { attachExternalLinks, isAuxiliaryRendererUrl, parseSessionWindowUrl } from "./external-links.ts"
-import { attachAppearance } from "./appearance.ts"
-import { attachUpdates } from "./updates.ts"
-import { attachWindowsDesktopService } from "./windows-desktop-service.ts"
+import { attachMainRenderer, attachWindowRenderer, getMainIpc, targetWebContents } from "./ipc.ts"
 import type { BackgroundLifecycle } from "./lifecycle.ts"
 import { buildResourcePath } from "./paths.ts"
 import { followSystemTheme, windowChromeOptions } from "./window-chrome.ts"
-import { attachApplication } from "./application.ts"
-import { attachGoogleTag } from "./google-tag.ts"
 import { getMainLocale, t } from "./i18n.ts"
 
 let mainWindow: BrowserWindow | null = null
@@ -59,13 +54,7 @@ function auxiliaryWindowOptions(url: string): BrowserWindowConstructorOptions | 
 }
 
 function attachRendererWindow(window: BrowserWindow): void {
-  attachApplication(window)
-  attachGoogleTag(window)
-  attachDesktopMedia(window)
-  attachSettings(window)
-  attachAppearance(window)
-  attachUpdates(window)
-  attachWindowsDesktopService(window)
+  attachMainRenderer(window)
   followSystemTheme(window, process.platform)
 
   // The renderer is a single hash-routed document; standalone previews and Session views open in auxiliary windows.
@@ -81,7 +70,7 @@ function attachRendererWindow(window: BrowserWindow): void {
       attachRendererWindow(child)
       return
     }
-    attachAppearance(child)
+    attachWindowRenderer(child)
     followSystemTheme(child, process.platform)
     attachExternalLinks(child.webContents)
     child.webContents.on("will-navigate", (event, url) => {
@@ -192,10 +181,10 @@ export async function openMainWindowNotificationSession(
 ): Promise<void> {
   await showMainWindow(lifecycle)
   if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send("deskfleet:open-notification-session", {
+    void getMainIpc().emit(openNotificationSessionEvent, {
       teamId: target.teamId,
       machineId: target.machineId,
       sessionId: target.sessionId,
-    })
+    }, targetWebContents(mainWindow.webContents))
   }
 }

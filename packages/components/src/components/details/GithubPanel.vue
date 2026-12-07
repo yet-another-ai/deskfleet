@@ -9,6 +9,7 @@ import { withGithubReference, writeGithubItemDrag } from "../../services/github-
 import { githubSettingsChanged } from "../../services/github-settings-events.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
+import { useWorkspaceAgentDrafts } from "../../stores/workspace-agent-drafts.ts"
 import UiButton from "../common/UiButton.vue"
 import UiScrollArea from "../common/UiScrollArea.vue"
 import UiSelect from "../common/UiSelect.vue"
@@ -68,6 +69,7 @@ function drag(event: DragEvent, item: GithubRepositoryItem): void {
 function insert(item: GithubRepositoryItem): void {
   if (!canInsert.value) return
   if (props.sessionId) agents.draftAttachments[props.sessionId] = withGithubReference(agents.draftAttachments[props.sessionId] ?? [], item)
+  else if (props.workspaceId) useWorkspaceAgentDrafts().addGithubReference(props.workspaceId, item)
   emit("insert", item)
 }
 </script>

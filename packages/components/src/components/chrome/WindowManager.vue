@@ -18,8 +18,6 @@ import UiDropdownMenu from "../common/UiDropdownMenu.vue"
 import { UiMenuItem } from "../common/ui-menu.ts"
 import { truncateGeneratedTitle } from "@deskfleet/protocol/titles"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
-import { useSessionLabel } from "../../composables/useSessionLabel.ts"
-import { useFleetStore } from "../../stores/fleet.ts"
 import { useLayoutStore, type SessionWindowRequest } from "../../stores/layout.ts"
 import { useTerminalsStore } from "../../stores/terminals.ts"
 import { previewDefaultTitle } from "../../services/preview.ts"
@@ -41,18 +39,18 @@ import SessionWebPreviewWindow from "./SessionWebPreviewWindow.vue"
 import WindowTab from "./WindowTab.vue"
 import WindowToolbar from "./WindowToolbar.vue"
 import { newTerminalWindowKey, windowHeaderActionsId, windowHeaderActionsTarget, windowHeaderActionsTargetKey } from "./windowHeaderActions.ts"
+import { useWindowSurface, type WindowSurfaceProps } from "./useWindowSurface.ts"
 
 type WorkspaceWindowId = "changes" | "desktops" | "terminal" | "github" | "webPreview"
 
-const props = defineProps<{ sessionId?: string }>()
+const props = defineProps<WindowSurfaceProps>()
 const { t } = useI18n()
 const platformClient = usePlatformClient()
 const platform = platformClient.platform
 const webPreviewAvailable = isWebPreviewSupported(platformClient)
-const fleet = useFleetStore()
 const layout = useLayoutStore()
 const terminals = useTerminalsStore()
-const sessionLabel = useSessionLabel()
+const { sessionLocation, githubRepositories: activeGithubRepositories, storageKey: layoutStorageKey, chatTitle, chatTooltip } = useWindowSurface(props)
 function readStoredLayout(id: string): SerializedDockview | null {
   const raw = window.localStorage.getItem(`deskfleet.window-layout-v4:${id}`)
   if (!raw) return null
@@ -69,16 +67,11 @@ const closingTerminals = new Set<string>()
 let syncing = false
 const disposables: { dispose(): void }[] = []
 const SessionView = defineAsyncComponent(() => import("../../views/SessionView.vue"))
+const WorkspaceEntryView = defineAsyncComponent(() => import("../../views/WorkspaceEntryView.vue"))
 const TerminalShellWindow = defineAsyncComponent(() => import("../terminal/TerminalShellWindow.vue"))
 const headerActionsTarget = computed(() => topLeftGroupId.value ? windowHeaderActionsTarget(topLeftGroupId.value) : undefined)
 provide(windowHeaderActionsTargetKey, headerActionsTarget)
 const toolbarNeedsTrafficLightInset = computed(() => platform === "darwin" && !layout.sidebarOpen)
-const sessionLocation = computed(() => props.sessionId ? fleet.findSession(props.sessionId) : null)
-const chatTitle = computed(() => sessionLocation.value ? sessionLabel(sessionLocation.value.session) : t("panel.chat"))
-const chatTooltip = computed(() => {
-  const location = sessionLocation.value ?? fleet.newSessionTarget
-  return location ? [location.machine.name, location.workspace?.name].filter(Boolean).join(" / ") : undefined
-})
 const sessionWorktreeId = computed(() => sessionLocation.value?.worktree?.id)
 const sessionShells = computed(() => {
   const worktreeId = sessionWorktreeId.value
@@ -239,13 +232,14 @@ function setToolVisible(id: "changes" | "desktops", visible: boolean): void {
 
 function saveLayout(): void {
   const current = api.value
-  if (syncing || !current || !props.sessionId) return
+  const key = layoutStorageKey.value
+  if (syncing || !current || !key) return
   const serialized = current.toJSON()
   for (const [panelId, panel] of Object.entries(serialized.panels)) {
     if (isPreviewPanel(panelId)) delete panel.params
     else if (isWebPreviewPanel(panelId) && panel.params) delete panel.params.navigationId
   }
-  window.localStorage.setItem(`deskfleet.window-layout-v4:${props.sessionId}`, JSON.stringify(serialized))
+  window.localStorage.setItem(`deskfleet.window-layout-v4:${key}`, JSON.stringify(serialized))
 }
 
 function updateTitlebarGroups(): void {
@@ -300,43 +294,46 @@ function scheduleTerminalReconcile(): void {
 
 const { isPending: terminalReconcilePending, start: startTerminalReconcile } = useTimeoutFn(reconcileTerminalPanels, 0, { immediate: false })
 
-function applySessionLayout(current: DockviewApi, id: string | undefined): void {
+function applySurfaceLayout(current: DockviewApi): void {
   syncing = true
   terminalError.value = null
   let updatedStoredPanels = false
-  if (!id) {
-    for (const panel of [...current.panels]) if (panel.id !== "chat") current.removePanel(panel)
-    addChatPanel(current)
-  } else {
-    const saved = readStoredLayout(id)
-    let restored = false
+  const key = layoutStorageKey.value
+  let restored = false
+  if (key) {
+    const saved = readStoredLayout(key)
     if (saved) {
       try { current.fromJSON(saved); restored = true }
-      catch { window.localStorage.removeItem(`deskfleet.window-layout-v4:${id}`) }
+      catch { window.localStorage.removeItem(`deskfleet.window-layout-v4:${key}`) }
     }
-    // Preview contents are intentionally transient; their data is removed before layout
-    // persistence, so restored preview entries have no content and are discarded.
-    if (restored) {
-      for (const panel of [...current.panels]) {
-        if (isPreviewPanel(panel.id)) { current.removePanel(panel); updatedStoredPanels = true }
-        else if (isWebPreviewPanel(panel.id)) {
-          if (!webPreviewAvailable) { current.removePanel(panel); updatedStoredPanels = true }
-          else {
-            const url = normalizeWebPreviewUrl(panel.params?.url)
-            if (panel.params?.url !== url || panel.params?.navigationId !== undefined) {
-              panel.api.updateParameters({ url, navigationId: undefined })
-              updatedStoredPanels = true
-            }
-            panel.api.setTitle(formatWebPreviewTabTitle(url, t("webPreview.title")))
-            panel.api.setRenderer("always")
+  }
+  if (restored) {
+    for (const panel of [...current.panels]) {
+      if (isPreviewPanel(panel.id) || (!props.sessionId && panel.id !== "chat" && !(panel.id === "github" && activeGithubRepositories.value?.length))) {
+        current.removePanel(panel)
+        updatedStoredPanels = true
+      } else if (isWebPreviewPanel(panel.id)) {
+        if (!webPreviewAvailable) { current.removePanel(panel); updatedStoredPanels = true }
+        else {
+          const url = normalizeWebPreviewUrl(panel.params?.url)
+          if (panel.params?.url !== url || panel.params?.navigationId !== undefined) {
+            panel.api.updateParameters({ url, navigationId: undefined })
+            updatedStoredPanels = true
           }
+          panel.api.setTitle(formatWebPreviewTabTitle(url, t("webPreview.title")))
+          panel.api.setRenderer("always")
         }
       }
     }
+  }
+  if (props.sessionId) {
     if (!restored || !current.getPanel("chat")) seed(current)
     // Existing Session layouts gain the tab without activating capture. A closed
     // desktop tab persists as a hidden panel, so it stays closed on later visits.
     if (!current.getPanel("desktops")) addDesktopsPanel()
+  } else if (!restored || !current.getPanel("chat")) {
+    for (const panel of [...current.panels]) if (panel.id !== "chat") current.removePanel(panel)
+    addChatPanel(current)
   }
   current.getPanel("chat")?.api.setTitle(chatTitle.value)
   changesOpen.value = !!current.getPanel("changes")?.api.group.api.isVisible
@@ -345,12 +342,12 @@ function applySessionLayout(current: DockviewApi, id: string | undefined): void 
   updateTitlebarGroups()
   syncing = false
   if (updatedStoredPanels) saveLayout()
-  if (id) scheduleTerminalReconcile()
+  if (props.sessionId) scheduleTerminalReconcile()
 }
 
 function onReady(event: DockviewReadyEvent): void {
   api.value = event.api
-  applySessionLayout(event.api, props.sessionId)
+  applySurfaceLayout(event.api)
   disposables.push(
     // Only individual tabs move between groups; header space moves the app window.
     event.api.onWillDragGroup(event => event.nativeEvent.preventDefault()),
@@ -483,7 +480,7 @@ function updateWebPreviewParams(panelApi: DockviewPanelApi, url: string): void {
 function openWindowTab(id: WorkspaceWindowId, group: DockviewGroupPanel): void {
   if (id === "github") {
     const current = api.value
-    if (githubOpen.value || !sessionLocation.value?.workspace?.githubRepositories?.length || !current) return
+    if (githubOpen.value || !activeGithubRepositories.value?.length || !current) return
     const chat = current.getPanel("chat")
     const target = group === chat?.api.group
       ? current.groups.find(candidate => candidate !== group && candidate.api.isVisible)
@@ -529,8 +526,8 @@ function openToolPanel(id: "changes" | "desktops", group?: DockviewGroupPanel): 
   queueMicrotask(() => { syncing = false; saveLayout() })
 }
 
-watch(() => props.sessionId, id => {
-  if (api.value) applySessionLayout(api.value, id)
+watch(layoutStorageKey, () => {
+  if (api.value) applySurfaceLayout(api.value)
 }, { flush: "sync" })
 watch(chatTitle, title => {
   syncing = true
@@ -541,7 +538,8 @@ watch([sessionShellIds, () => terminals.loaded, sessionWorktreeId], scheduleTerm
 watch(() => layout.detailsOpenRequest, () => { if (props.sessionId) openToolPanel("changes") })
 watch(() => layout.sessionWindowRequest?.id, () => {
   const request = layout.sessionWindowRequest
-  if (props.sessionId && request) openSessionWindow(request)
+  if (!request) return
+  if (props.sessionId || (props.workspaceAgent && request.kind !== "webPreview")) openSessionWindow(request)
 })
 
 onScopeDispose(() => {
@@ -560,14 +558,15 @@ onScopeDispose(() => {
     >
       <template #panel-chat>
         <main class="relative flex h-full min-h-0 min-w-0 flex-1 flex-col bg-ui-canvas">
-          <SessionView :session-id="sessionId" />
+          <WorkspaceEntryView v-if="workspaceAgent" :workspace-id="workspaceId" />
+          <SessionView v-else :session-id="sessionId" />
         </main>
       </template>
       <template #panel-changes>
         <ChangesPanel windowed class="h-full" />
       </template>
       <template #panel-github>
-        <GithubPanel v-if="sessionId" :session-id="sessionId" @insert="api?.getPanel('chat')?.api.setActive()" />
+        <GithubPanel v-if="sessionId || (workspaceAgent && workspaceId)" :session-id="sessionId" :workspace-id="workspaceId" @insert="api?.getPanel('chat')?.api.setActive()" />
       </template>
       <template #panel-desktops="{ api: panelApi }">
         <SessionDesktopWindow v-if="sessionId" :session-id="sessionId" :panel-api="panelApi" />
@@ -610,13 +609,13 @@ onScopeDispose(() => {
         </div>
       </template>
       <template #leftHeaderActions="{ group }">
-        <UiDropdownMenu v-if="sessionId" :label="t('toolbar.addWindow')" trigger-variant="icon" trigger-class="app-no-drag mx-[3px]" menu-class="app-no-drag w-44">
+        <UiDropdownMenu v-if="sessionId || (workspaceAgent && activeGithubRepositories?.length)" :label="t('toolbar.addWindow')" trigger-variant="icon" trigger-class="app-no-drag mx-[3px]" menu-class="app-no-drag w-44">
           <template #trigger><Plus :size="16" :stroke-width="1.75" aria-hidden="true" /></template>
-          <UiMenuItem :disabled="changesOpen" data-window-type="changes" @select="openWindowTab('changes', group)"><template #icon><span class="text-xs font-semibold" aria-hidden="true">±</span></template>{{ t("panel.changes") }}</UiMenuItem>
-          <UiMenuItem v-if="sessionLocation?.workspace?.githubRepositories?.length" :icon="GithubIcon" :disabled="githubOpen" data-window-type="github" @select="openWindowTab('github', group)">{{ t("githubSettings.title") }}</UiMenuItem>
-          <UiMenuItem :icon="MonitorPlay" :disabled="desktopsOpen" data-window-type="desktops" @select="openWindowTab('desktops', group)">{{ t("desktopOverview.title") }}</UiMenuItem>
-          <UiMenuItem :icon="SquareTerminal" :disabled="!sessionWorktreeId" data-window-type="terminal" @select="openWindowTab('terminal', group)">{{ t("terminal.new") }}</UiMenuItem>
-          <UiMenuItem v-if="webPreviewAvailable" :icon="Globe" data-window-type="web-preview" @select="openWindowTab('webPreview', group)">{{ t("webPreview.new") }}</UiMenuItem>
+          <UiMenuItem v-if="sessionId" :disabled="changesOpen" data-window-type="changes" @select="openWindowTab('changes', group)"><template #icon><span class="text-xs font-semibold" aria-hidden="true">±</span></template>{{ t("panel.changes") }}</UiMenuItem>
+          <UiMenuItem v-if="activeGithubRepositories?.length" :icon="GithubIcon" :disabled="githubOpen" data-window-type="github" @select="openWindowTab('github', group)">{{ t("githubSettings.title") }}</UiMenuItem>
+          <UiMenuItem v-if="sessionId" :icon="MonitorPlay" :disabled="desktopsOpen" data-window-type="desktops" @select="openWindowTab('desktops', group)">{{ t("desktopOverview.title") }}</UiMenuItem>
+          <UiMenuItem v-if="sessionId" :icon="SquareTerminal" :disabled="!sessionWorktreeId" data-window-type="terminal" @select="openWindowTab('terminal', group)">{{ t("terminal.new") }}</UiMenuItem>
+          <UiMenuItem v-if="sessionId && webPreviewAvailable" :icon="Globe" data-window-type="web-preview" @select="openWindowTab('webPreview', group)">{{ t("webPreview.new") }}</UiMenuItem>
         </UiDropdownMenu>
       </template>
       <template #rightHeaderActions="{ group }">

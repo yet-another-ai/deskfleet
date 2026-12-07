@@ -19,7 +19,7 @@ vi.mock("../../router/index.ts", async () => {
   const { createMemoryHistory, createRouter } = await import("vue-router")
   return { router: createRouter({ history: createMemoryHistory(), routes: [
     { path: "/", name: "new-session", component: { render: () => null } },
-    { path: "/workspaces/:workspaceId/agent", name: "workspace-agent", component: { render: () => null } },
+    { path: "/workspaces/:workspaceId?/agent", name: "workspace-agent", component: { render: () => null } },
     { path: "/projects/new", name: "new-project", component: { render: () => null } },
     { path: "/search", name: "search", component: { render: () => null } },
     { path: "/desktops", name: "remote-desktops", component: { render: () => null } },
@@ -172,7 +172,7 @@ test("a Worker history link for a different team cannot open the selected machin
   useWorkspaceAgentMode().value = true
   const current = await fixture(undefined, "/desktops")
   await router.push("/sessions/17?superMachine=m1&team=other")
-  expect(router.currentRoute.value.name).toBe("new-session")
+  expect(router.currentRoute.value.name).toBe("workspace-agent")
   expect(router.currentRoute.value.query).toEqual({ machine: "m1", team: "other" })
   expect(current.session.machineId.value).toBe("m1")
 })

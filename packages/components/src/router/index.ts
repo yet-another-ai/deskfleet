@@ -2,7 +2,7 @@ import { createRouter, createWebHashHistory } from "vue-router"
 import { client } from "@deskfleet/client/platform"
 import { installRouterModuleRecovery } from "../services/module-recovery.ts"
 import { isCompactSettingsViewport } from "../services/navigation-motion.ts"
-import { supportsWorkspaceNavigation, usesWorkspaceNavigation } from "../services/workspace-agent-navigation.ts"
+import { usesWorkspaceNavigation } from "../services/workspace-agent-navigation.ts"
 
 declare module "vue-router" {
   interface RouteMeta {
@@ -77,18 +77,16 @@ export const router = createRouter({
         },
       ],
     },
+    // Conversation surfaces are rendered by WindowManager / MobileWindowManager in App.vue.
     {
       path: "/",
       name: "new-session",
-      // Only project-aware clients load the workspace entry bundle.
-      component: () => supportsWorkspaceNavigation(client)
-        ? import("../views/WorkspaceEntryView.vue") : import("../views/SessionView.vue"),
+      component: { render: () => null },
     },
     {
-      path: "/workspaces/:workspaceId/agent",
+      path: "/workspaces/:workspaceId?/agent",
       name: "workspace-agent",
-      component: () => import("../views/WorkspaceEntryView.vue"),
-      props: true,
+      component: { render: () => null },
     },
     {
       path: "/projects/new",
@@ -99,8 +97,8 @@ export const router = createRouter({
     },
     {
       path: "/compose",
-      // Old desktop bookmarks enter either the project flow or the unified session composer.
-      redirect: () => ({ name: usesWorkspaceNavigation(client) ? "new-project" : "new-session" }),
+      // Old desktop bookmarks enter the unified session composer.
+      redirect: to => ({ name: "new-session", query: to.query }),
     },
     {
       path: "/super-agent",
@@ -137,8 +135,7 @@ export const router = createRouter({
     {
       path: "/sessions/:sessionId",
       name: "session",
-      component: () => import("../views/SessionView.vue"),
-      props: true,
+      component: { render: () => null },
     },
     {
       path: "/machines/:machineId/control",

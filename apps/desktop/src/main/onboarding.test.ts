@@ -1,54 +1,44 @@
+import { createContext } from "@moeru/eventa"
 import { beforeEach, expect, test, vi } from "vitest"
-import type { IpcMainInvokeEvent } from "electron"
-import { ONBOARDING_CHANNEL } from "@deskfleet/client/onboarding"
-import { BUNDLED_RENDERER_URL } from "../shared/renderer-security.ts"
+import { onboardingEvents } from "../shared/ipc-events.ts"
+import type { MainIpcContext } from "./ipc.ts"
 import type { OnboardingController } from "./onboarding-controller.ts"
+import { createDesktopRendererClient } from "../renderer/src/desktop-api.ts"
+
+vi.mock("electron", () => ({ ipcMain: {} }))
 import { installOnboarding } from "./onboarding.ts"
 
-const mocks = vi.hoisted(() => ({ handle: vi.fn() }))
-vi.mock("electron", () => ({ ipcMain: { handle: mocks.handle } }))
+const bridge = { platform: "linux" as const, locale: "en-US" as const, includeCentral: true, send() {}, on: () => () => {} }
 beforeEach(() => vi.clearAllMocks())
 
-function fixture() {
-  const controller = { get: vi.fn(async () => ({ step: "account", permissionSteps: [] })), advanceAccount: vi.fn(), setMachineControlEnabled: vi.fn(), permissions: vi.fn(), requestPermission: vi.fn(), openLocalNetworkSettings: vi.fn(), advancePermission: vi.fn() }
-  installOnboarding(controller as unknown as OnboardingController)
-  expect(mocks.handle.mock.calls[0]![0]).toBe(ONBOARDING_CHANNEL)
-  const invoke = mocks.handle.mock.calls[0]![1] as (event: IpcMainInvokeEvent, method: unknown, value?: unknown) => Promise<unknown>
-  const mainFrame = { url: BUNDLED_RENDERER_URL }
-  const event = { sender: { mainFrame }, senderFrame: mainFrame } as unknown as IpcMainInvokeEvent
-  return { controller, event, invoke, mainFrame }
-}
+test("welcome IPC validates inputs and exposes only known permission actions", async () => {
+  const ctx = createContext() as unknown as MainIpcContext
+  const controller = {
+    get: vi.fn(async () => ({ step: "account", permissionSteps: [] })),
+    advanceAccount: vi.fn(), setMachineControlEnabled: vi.fn(), permissions: vi.fn(),
+    requestPermission: vi.fn(), openLocalNetworkSettings: vi.fn(), advancePermission: vi.fn(),
+  }
+  installOnboarding(controller as unknown as OnboardingController, ctx)
+  const api = createDesktopRendererClient(bridge, () => {}, { main: ctx, window: ctx }).api.onboarding!
 
-test("welcome IPC accepts only the main renderer and known permission actions", async () => {
-  const f = fixture()
-  expect(await f.invoke(f.event, "get")).toEqual({ step: "account", permissionSteps: [] })
-  await f.invoke(f.event, "advanceAccount")
-  expect(f.controller.advanceAccount).toHaveBeenCalledOnce()
-  await f.invoke(f.event, "setMachineControlEnabled", false)
-  expect(f.controller.setMachineControlEnabled).toHaveBeenCalledExactlyOnceWith(false)
-  await expect(f.invoke(f.event, "setMachineControlEnabled", "false")).rejects.toThrow("must be a boolean")
-  await f.invoke(f.event, "requestPermission", "screenCapture")
-  expect(f.controller.requestPermission).toHaveBeenCalledExactlyOnceWith("screenCapture")
-  await f.invoke(f.event, "requestPermission", "localNetwork")
-  expect(f.controller.requestPermission).toHaveBeenLastCalledWith("localNetwork")
-  await f.invoke(f.event, "requestPermission", "windowsDesktopService")
-  expect(f.controller.requestPermission).toHaveBeenLastCalledWith("windowsDesktopService")
-  await f.invoke(f.event, "requestPermission", "auv")
-  expect(f.controller.requestPermission).toHaveBeenLastCalledWith("auv")
-  await f.invoke(f.event, "advancePermission", "windowsDesktopService")
-  expect(f.controller.advancePermission).toHaveBeenCalledExactlyOnceWith("windowsDesktopService")
-  await f.invoke(f.event, "openLocalNetworkSettings")
-  expect(f.controller.openLocalNetworkSettings).toHaveBeenCalledOnce()
-  await expect(f.invoke(f.event, "requestPermission", "https://example.org/")).rejects.toThrow("Invalid welcome permission")
-  await expect(f.invoke(f.event, "saveServer", "https://example.org/")).rejects.toThrow("Unknown welcome operation")
-  await expect(f.invoke(f.event, "openExternal", "https://example.org/")).rejects.toThrow("Unknown welcome operation")
-  await expect(f.invoke({ ...f.event, senderFrame: null }, "get")).rejects.toThrow("main renderer")
-  await expect(f.invoke({ ...f.event, senderFrame: { url: BUNDLED_RENDERER_URL } } as IpcMainInvokeEvent, "get")).rejects.toThrow("main renderer")
-  f.mainFrame.url = "https://example.org/"
-  await expect(f.invoke(f.event, "requestPermission", "windowsDesktopService")).rejects.toThrow("main renderer")
-  expect(f.controller.requestPermission).toHaveBeenCalledTimes(4)
-  await expect(f.invoke(f.event, "openLocalNetworkSettings")).rejects.toThrow("main renderer")
-  expect(f.controller.openLocalNetworkSettings).toHaveBeenCalledOnce()
-  await expect(f.invoke(f.event, "get")).rejects.toThrow("main renderer")
-  expect(f.controller.get).toHaveBeenCalledOnce()
+  await expect(api.get()).resolves.toEqual({ step: "account", permissionSteps: [] })
+  await api.advanceAccount()
+  expect(controller.advanceAccount).toHaveBeenCalledOnce()
+  await api.setMachineControlEnabled(false)
+  expect(controller.setMachineControlEnabled).toHaveBeenCalledExactlyOnceWith(false)
+  await expect(api.setMachineControlEnabled("false" as never)).rejects.toThrow("must be a boolean")
+
+  for (const permission of ["screenCapture", "localNetwork", "windowsDesktopService", "auv"] as const) {
+    await api.requestPermission(permission)
+    expect(controller.requestPermission).toHaveBeenLastCalledWith(permission)
+  }
+  expect(controller.requestPermission).toHaveBeenCalledTimes(4)
+  await api.advancePermission("windowsDesktopService")
+  expect(controller.advancePermission).toHaveBeenCalledExactlyOnceWith("windowsDesktopService")
+  await api.openLocalNetworkSettings()
+  expect(controller.openLocalNetworkSettings).toHaveBeenCalledOnce()
+
+  await expect(api.requestPermission("https://example.org/" as never)).rejects.toThrow("Invalid welcome permission")
+  expect("saveServer" in onboardingEvents).toBe(false)
+  expect("openExternal" in onboardingEvents).toBe(false)
 })
