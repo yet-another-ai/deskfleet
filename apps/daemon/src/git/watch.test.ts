@@ -4,7 +4,7 @@ import fs, { type FSWatcher } from "node:fs"
 import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { syncBuiltinESMExports } from "node:module"
-import { join, relative } from "node:path"
+import { join, relative, sep } from "node:path"
 import test, { type TestContext } from "node:test"
 import { setTimeout as delay } from "node:timers/promises"
 import { promisify } from "node:util"
@@ -30,19 +30,45 @@ function controlledWatches(
   recordedOptions?: Map<string, fs.WatchOptions>,
 ): Map<string, fs.WatchListener<string>> {
   const callbacks = new Map<string, fs.WatchListener<string>>()
+  const optionsByPath = recordedOptions ?? new Map<string, fs.WatchOptions>()
   const original = fs.watch
+  const underRecursiveWatch = (target: string) => {
+    for (const [directory, watchOptions] of optionsByPath) {
+      if (!watchOptions.recursive) continue
+      if (target === directory || target.startsWith(`${directory}${sep}`)) return true
+    }
+    return false
+  }
   const mock = context.mock.method(fs, "watch", (path: fs.PathLike, options: fs.WatchOptions, callback: fs.WatchListener<string>) => {
     const target = String(path)
+    // Node on Linux expands recursive watches into per-directory non-recursive
+    // fs.watch calls (including for directories created later). Record only the
+    // attachments GitWatch requests so dual-mode assertions stay accurate.
+    if (!options.recursive && underRecursiveWatch(target)) {
+      return original(path, options, callback)
+    }
     // FSEvents can deliver setup writes made before fs.watch was attached.
     // Supply only the event under test while retaining real watcher resources.
-    const watcher = original(path, options, () => {})
+    // Publish coverage before calling through so Linux recursive expansion can
+    // recognize parent watches; roll back if the OS attach fails (for example a
+    // missing `.git/reftable` directory during the metadata walk).
     callbacks.set(target, callback)
-    recordedOptions?.set(target, options)
+    optionsByPath.set(target, options)
+    let watcher: FSWatcher
+    try {
+      watcher = original(path, options, () => {})
+    } catch (error) {
+      if (callbacks.get(target) === callback) {
+        callbacks.delete(target)
+        optionsByPath.delete(target)
+      }
+      throw error
+    }
     const close = watcher.close.bind(watcher)
     watcher.close = () => {
       if (callbacks.get(target) === callback) {
         callbacks.delete(target)
-        recordedOptions?.delete(target)
+        optionsByPath.delete(target)
       }
       close()
     }
