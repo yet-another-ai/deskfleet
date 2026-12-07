@@ -4,12 +4,10 @@ use std::io::{self, BufRead};
 use std::sync::Arc;
 use std::time::Duration;
 
-use parking_lot::Mutex;
-
 use serde_json::json;
 use tokio::sync::{mpsc, watch};
 
-use crate::{Error, WindowEvent, WindowNotifier, input_queue, protocol, queue, session};
+use crate::{Error, WindowEvent, WindowNotifier, input_queue, protocol, session};
 
 pub(crate) struct Host {
     pub(crate) frames: session::Frames,
@@ -21,7 +19,7 @@ pub(crate) struct Host {
 
 impl Host {
     pub(crate) fn start(proxy: WindowNotifier) -> Result<Self, Error> {
-        let frames = Arc::new(Mutex::new(queue::FrameQueue::default()));
+        let frames = session::Frames::default();
         let (commands_tx, commands) = mpsc::channel(32);
         let (input, inputs) = input_queue::channel();
         let (shutdown, shutdown_rx) = watch::channel(false);

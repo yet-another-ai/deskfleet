@@ -110,12 +110,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         VideoCodec::PyroWave if !capture && !hardware => pyrowave_fixture()?,
         VideoCodec::PyroWave => Bytes::new(),
     };
-    let period = Duration::from_millis(if codec == VideoCodec::PyroWave && !audio {
-        33
+    let period = if codec == VideoCodec::PyroWave && !audio && !capture && !hardware {
+        let fps = std::env::var("DESKFLEET_SMOKE_FPS").unwrap_or_else(|_| "30".into());
+        Duration::from_secs_f64(1.0 / hardware::parse_fps(Some(&fps))?)
     } else {
-        100
-    });
+        Duration::from_millis(100)
+    };
     let mut ticks = tokio::time::interval(period);
+    if codec == VideoCodec::PyroWave && !audio {
+        // Negotiation can take several frame periods. Start at the live rate
+        // without replaying all the ticks accumulated before ICE connected.
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    }
     let mut connected = false;
     let mut desktop = None;
     let mut starting = None;
@@ -291,7 +297,7 @@ fn pyrowave_fixture() -> Result<Bytes, pyrowave::PyroWaveError> {
         EncoderConfig {
             width,
             height,
-            chroma: ChromaSubsampling::Yuv420,
+            chroma: ChromaSubsampling::Yuv444,
         },
     )?;
     // Exercise the packet burst of a full desktop frame at the production

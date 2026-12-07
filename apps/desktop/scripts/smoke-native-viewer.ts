@@ -25,6 +25,9 @@ const size = codec === "pyrowave" ? { width: 1920, height: 1080 }
 const durationSeconds = Number(process.env.DESKFLEET_SMOKE_DURATION_SECONDS ?? (codec === "pyrowave" ? 12 : 1))
 assert.ok(Number.isInteger(durationSeconds) && durationSeconds >= 1 && durationSeconds <= 300,
   "DESKFLEET_SMOKE_DURATION_SECONDS must be an integer from 1 to 300")
+const minSubmittedFps = Number(process.env.DESKFLEET_SMOKE_MIN_SUBMITTED_FPS ?? 0)
+const requireGpuFrames = process.env.DESKFLEET_SMOKE_REQUIRE_GPU_FRAMES === "1"
+assert.ok(Number.isFinite(minSubmittedFps) && minSubmittedFps >= 0, "invalid DESKFLEET_SMOKE_MIN_SUBMITTED_FPS")
 const suffix = process.platform === "win32" ? ".exe" : ""
 const processes: { child: ChildProcessWithoutNullStreams; kind: "viewer" | "source"; exited: Promise<void> }[] = []
 let diagnostics = ""
@@ -49,12 +52,13 @@ interface Stats {
   decodedFrames: number; submittedFrames: number; droppedFrames: number
   width: number; height: number; maxCandidates?: number
   presentationMode?: string; presentedCommits?: number | null
-  observedMs?: number
+  observedMs?: number; decodedFps?: number; submittedFps?: number; gpuSubmittedFrames?: number
+  droppedDuringObservation?: number
 }
 
 try {
   const viewer = launch("viewer", process.env.DESKFLEET_SMOKE_VIEWER ?? join(root, "target/debug", `deskfleet-viewer${suffix}`))
-  const source = launch("source", join(root, "target/debug/examples", `media_smoke${suffix}`))
+  const source = launch("source", process.env.DESKFLEET_SMOKE_SOURCE ?? join(root, "target/debug/examples", `media_smoke${suffix}`))
   const viewerLines = createInterface({ input: viewer.stdout }), sourceLines = createInterface({ input: source.stdout })
   result = await new Promise<Stats>((resolveResult, rejectResult) => {
     const timer = setTimeout(() => fail(new Error("Native viewer smoke timed out")), 30_000 + durationSeconds * 1000)
@@ -71,7 +75,7 @@ try {
       child.once("exit", (code, signal) => fail(new Error(`${kind} exited early (${signal ?? code})`)))
     }
     let offered = false, answered = false, answerApplied = false, inputReady = false
-    let observation: { started: number; submittedFrames: number } | undefined
+    let observation: { started: number; decodedFrames: number; submittedFrames: number; gpuSubmittedFrames: number; droppedFrames: number } | undefined
     const localCandidates: Candidate[] = [], remoteCandidates: Candidate[] = []
     const sendLocal = (value: Candidate) => {
       if (iceAddress && value.candidate.split(/\s+/)[4] !== iceAddress) return
@@ -122,13 +126,25 @@ try {
             if (event.maxCandidates !== undefined) assert.ok(event.maxCandidates <= 2, "candidate queue exceeded two frames")
             if (event.presentationMode === "wayland-presentation"
               && (typeof event.presentedCommits !== "number" || event.presentedCommits < 3)) break
-            observation ??= { started: performance.now(), submittedFrames: event.submittedFrames }
+            observation ??= { started: performance.now(), decodedFrames: event.decodedFrames,
+              submittedFrames: event.submittedFrames, gpuSubmittedFrames: event.gpuSubmittedFrames ?? 0, droppedFrames: event.droppedFrames }
             const observedMs = performance.now() - observation.started
             if (observedMs < durationSeconds * 1000) break
             assert.ok(event.submittedFrames > observation.submittedFrames, "viewer stopped submitting frames")
+            if (requireGpuFrames) {
+              assert.equal((event.gpuSubmittedFrames ?? 0) - observation.gpuSubmittedFrames,
+                event.submittedFrames - observation.submittedFrames, "viewer fell back to CPU pixels during the observation")
+            }
+            const submittedFps = (event.submittedFrames - observation.submittedFrames) * 1000 / observedMs
+            assert.ok(submittedFps >= minSubmittedFps,
+              `viewer submitted ${submittedFps.toFixed(1)} fps, below the requested ${minSubmittedFps} fps (${event.decodedFrames} decoded, ${event.droppedFrames} dropped from the presentation queue)`)
             complete = true
             clearTimeout(timer)
-            resolveResult({ ...event, observedMs })
+            resolveResult({
+              ...event, observedMs, submittedFps,
+              decodedFps: (event.decodedFrames - observation.decodedFrames) * 1000 / observedMs,
+              droppedDuringObservation: event.droppedFrames - observation.droppedFrames,
+            })
             break
         }
       } catch (error) { fail(error) }

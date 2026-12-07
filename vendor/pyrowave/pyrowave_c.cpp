@@ -859,6 +859,35 @@ void pyrowave_image_destroy(pyrowave_image image)
 	device->next_frame_context();
 }
 
+// Keep large desktop uploads outside Granite's 64 KiB command scratch pool.
+// A frame context retains this buffer until its submitted transfer completes.
+static pyrowave_result stage_cpu_plane(Device &device, BufferHandle &staging, const void *pixels,
+                                       size_t stride, size_t row_bytes, unsigned height)
+{
+	const VkDeviceSize size = VkDeviceSize(row_bytes) * height;
+	if (!staging || staging->get_create_info().size < size)
+	{
+		BufferCreateInfo info = {};
+		info.domain = BufferDomain::Host;
+		info.size = size;
+		info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+		staging = device.create_buffer(info);
+		if (!staging)
+			return PYROWAVE_ERROR_OUT_OF_HOST_MEMORY;
+	}
+
+	auto *dst = static_cast<uint8_t *>(device.map_host_buffer(*staging, MEMORY_ACCESS_WRITE_BIT));
+	if (!dst)
+		return PYROWAVE_ERROR_OUT_OF_HOST_MEMORY;
+	if (stride == row_bytes)
+		memcpy(dst, pixels, size);
+	else
+		for (unsigned y = 0; y < height; y++)
+			memcpy(dst + y * row_bytes, static_cast<const uint8_t *>(pixels) + y * stride, row_bytes);
+	device.unmap_host_buffer(*staging, MEMORY_ACCESS_WRITE_BIT);
+	return PYROWAVE_SUCCESS;
+}
+
 struct pyrowave_encoder_opaque
 {
 	Device *device = nullptr;
@@ -873,6 +902,7 @@ struct pyrowave_encoder_opaque
 	// For scaling path.
 	ImageHandle scaler_planes[3];
 	VideoScaler scaler;
+	bool has_scaler = false;
 
 	int context = 0;
 
@@ -883,6 +913,8 @@ struct pyrowave_encoder_opaque
 		BufferHandle queued_meta_gpu;
 		BufferHandle queued_bitstream;
 		BufferHandle queued_bitstream_gpu;
+		BufferHandle upload_staging[3];
+		Fence upload_fence;
 		ImageHandle upload_images[3];
 		Semaphore upload_semaphore;
 	} contexts[PYROWAVE_MAX_FRAME_CONTEXTS];
@@ -915,9 +947,18 @@ pyrowave_encoder_create(const pyrowave_encoder_create_info *info, pyrowave_encod
 		return PYROWAVE_ERROR_GENERIC;
 	}
 
-	ResourceLayout layout;
-	Shaders<> shaders(info->device->device, layout, 0);
-	enc->scaler.set_program(shaders.scaler);
+	// The scaler shader uses FP16, 16-bit storage and subgroup quads even
+	// when the wavelet encoder itself can run without them.
+	const auto &features = enc->device->get_device_features();
+	enc->has_scaler = features.vk12_features.shaderFloat16 && features.vk11_features.storageBuffer16BitAccess &&
+	                  features.enabled_features.shaderStorageImageWriteWithoutFormat &&
+	                  (features.vk11_props.subgroupSupportedOperations & VK_SUBGROUP_FEATURE_QUAD_BIT);
+	if (enc->has_scaler)
+	{
+		ResourceLayout layout;
+		Shaders<> shaders(info->device->device, layout, 0);
+		enc->scaler.set_program(shaders.scaler);
+	}
 
 	*encoder = enc;
 	return PYROWAVE_SUCCESS;
@@ -1115,7 +1156,7 @@ pyrowave_encoder_encode_gpu_inner(pyrowave_encoder encoder,
 			cmd->release_image_barrier(*release->images[i].image->img,
 									   VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
 									   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-									   VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+									   VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
 									   release->images[i].queue_family_index);
 		}
 	}
@@ -1180,6 +1221,8 @@ pyrowave_encoder_encode_gpu_scaled(pyrowave_encoder encoder,
                                    const pyrowave_rate_control *rate_control)
 {
 	Util::set_thread_logging_interface(&null_logger);
+	if (!encoder->has_scaler)
+		return PYROWAVE_ERROR_NOT_IMPLEMENTED;
 
 	if (scaling_info->intermediate_plane_format != VK_FORMAT_R8_UNORM &&
 		scaling_info->intermediate_plane_format != VK_FORMAT_R16_UNORM)
@@ -1197,14 +1240,15 @@ pyrowave_encoder_encode_gpu_scaled(pyrowave_encoder encoder,
 	auto *device = encoder->device;
 	device->next_frame_context();
 
-	if (!encoder->scaler_planes[0])
+	if (!encoder->scaler_planes[0] || encoder->scaler_planes[0]->get_format() != scaling_info->intermediate_plane_format)
 	{
 		auto info = ImageCreateInfo::immutable_2d_image(
 			encoder->width, encoder->height, scaling_info->intermediate_plane_format);
 		info.initial_layout = VK_IMAGE_LAYOUT_UNDEFINED;
 		info.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
 
-		encoder->scaler_planes[0] = encoder->device->create_image(info);
+		ImageHandle planes[3];
+		planes[0] = device->create_image(info);
 
 		if (encoder->chroma == ChromaSubsampling::Chroma420)
 		{
@@ -1212,13 +1256,14 @@ pyrowave_encoder_encode_gpu_scaled(pyrowave_encoder encoder,
 			info.height /= 2;
 		}
 
-		encoder->scaler_planes[1] = encoder->device->create_image(info);
-		encoder->scaler_planes[2] = encoder->device->create_image(info);
+		planes[1] = device->create_image(info);
+		planes[2] = device->create_image(info);
+		for (auto &plane : planes)
+			if (!plane)
+				return PYROWAVE_ERROR_OUT_OF_DEVICE_MEMORY;
+		for (unsigned i = 0; i < 3; ++i)
+			encoder->scaler_planes[i] = std::move(planes[i]);
 	}
-
-	for (auto &plane : encoder->scaler_planes)
-		if (!plane)
-			return PYROWAVE_ERROR_OUT_OF_DEVICE_MEMORY;
 
 	pyrowave_device_wait_semaphore(device, encoder->pyro_device->queue_type, acquire, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
 
@@ -1422,6 +1467,14 @@ pyrowave_encoder_encode_cpu(pyrowave_encoder encoder, const pyrowave_cpu_buffer 
 
 	Util::register_thread_index(0);
 
+	// The image-reuse semaphore below orders the GPU queues. Host writes to
+	// reused staging memory must also wait for the preceding GPU copy.
+	if (context.upload_fence)
+	{
+		context.upload_fence->wait();
+		context.upload_fence.reset();
+	}
+
 	for (int plane = 0; plane < num_planes; plane++)
 	{
 		int plane_width = encoder->width;
@@ -1437,28 +1490,35 @@ pyrowave_encoder_encode_cpu(pyrowave_encoder encoder, const pyrowave_cpu_buffer 
 		if (pyrowave_cpu_buffer_format_16bit(buffers->format))
 			plane_bpp *= 2;
 
-		if (buffers->row_stride_in_bytes[plane] < plane_width * plane_bpp)
+		size_t row_bytes = plane_width * plane_bpp;
+		size_t stride = buffers->row_stride_in_bytes[plane];
+		if (!buffers->data[plane] || stride < row_bytes || stride > buffers->plane_size_in_bytes[plane] / plane_height)
 			return PYROWAVE_ERROR_INVALID_ARGUMENT;
-		if (buffers->row_stride_in_bytes[plane] * plane_height > buffers->plane_size_in_bytes[plane])
-			return PYROWAVE_ERROR_INVALID_ARGUMENT;
+
+		auto res = stage_cpu_plane(*device, context.upload_staging[plane], buffers->data[plane],
+		                           stride, row_bytes, plane_height);
+		if (res != PYROWAVE_SUCCESS)
+			return res;
 	}
 
 	auto &images = context.upload_images;
 
+	// NV12 samples V from the G channel of plane 1. Drop any previous
+	// separate V image when a caller changes this context's input layout.
+	if (num_planes == 2)
+		images[2].reset();
 	for (int plane = 0; plane < num_planes; plane++)
 	{
-		if (images[plane])
-			continue;
-
 		unsigned plane_bpp = num_planes == 2 && plane == 1 ? 2 : 1;
 		if (pyrowave_cpu_buffer_format_16bit(buffers->format))
 			plane_bpp *= 2;
 
-		auto info = ImageCreateInfo::immutable_2d_image(
-			buffers->width, buffers->height,
-			plane_bpp == 2 && num_planes == 2
-				? VK_FORMAT_R8G8_UNORM
-				: (plane_bpp == 2 ? VK_FORMAT_R16_UNORM : VK_FORMAT_R8_UNORM));
+		auto format = plane_bpp == 2 && num_planes == 2 ? VK_FORMAT_R8G8_UNORM :
+		              (plane_bpp == 2 ? VK_FORMAT_R16_UNORM : VK_FORMAT_R8_UNORM);
+		if (images[plane] && images[plane]->get_format() == format)
+			continue;
+
+		auto info = ImageCreateInfo::immutable_2d_image(buffers->width, buffers->height, format);
 
 		info.misc = IMAGE_MISC_CONCURRENT_QUEUE_ASYNC_TRANSFER_BIT |
 		            IMAGE_MISC_CONCURRENT_QUEUE_GRAPHICS_BIT |
@@ -1516,17 +1576,9 @@ pyrowave_encoder_encode_cpu(pyrowave_encoder encoder, const pyrowave_cpu_buffer 
 			           : images[1]->get_layout(VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL);
 		p.image = images[plane] ? images[plane]->get_image() : images[1]->get_image();
 
-		unsigned plane_bpp = num_planes == 2 && plane == 1 ? 2 : 1;
-		if (pyrowave_cpu_buffer_format_16bit(buffers->format))
-			plane_bpp *= 2;
-
 		if (plane < num_planes)
-		{
-			void *ptr = cmd->update_image(*images[plane], {}, { p.width, p.height, 1 },
-			                              buffers->row_stride_in_bytes[plane] / plane_bpp, 0,
-			                              { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 });
-			memcpy(ptr, buffers->data[plane], buffers->row_stride_in_bytes[plane] * p.height);
-		}
+			cmd->copy_buffer_to_image(*images[plane], *context.upload_staging[plane], 0, {},
+			                          { p.width, p.height, 1 }, 0, 0, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 });
 	}
 
 	cmd->begin_barrier_batch();
@@ -1542,7 +1594,7 @@ pyrowave_encoder_encode_cpu(pyrowave_encoder encoder, const pyrowave_cpu_buffer 
 	cmd->end_barrier_batch();
 
 	Semaphore sem;
-	device->submit(cmd, nullptr, 1, &sem);
+	device->submit(cmd, &context.upload_fence, 1, &sem);
 	device->add_wait_semaphore(encoder->pyro_device->queue_type, std::move(sem), VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, true);
 
 	auto ret = pyrowave_encoder_encode_gpu(encoder, nullptr, nullptr, &gpu_buffers, rate_control);
@@ -2114,4 +2166,7 @@ void pyrowave_decoder_destroy(pyrowave_decoder decoder)
 	delete decoder;
 	device->next_frame_context();
 }
+#include "deskfleet_decode_frame.inc"
+#include "deskfleet_encode_planes.inc"
+
 }

@@ -23,7 +23,6 @@ use tokio::sync::{mpsc, watch};
 use crate::input::TouchInput;
 use crate::input_queue;
 use crate::protocol::{self, Command};
-use crate::queue::FrameQueue;
 #[cfg(target_os = "ios")]
 use crate::renderer::NativeWindow;
 use crate::renderer::{PhysicalSize, Renderer};
@@ -121,6 +120,7 @@ struct AndroidViewer {
     zoom_video: (u32, u32),
     redraw: bool,
     submitted: u64,
+    gpu_submitted: u64,
     last_stats: Instant,
     last_ready_age_ms: f64,
 }
@@ -138,6 +138,7 @@ impl AndroidViewer {
             zoom_video: (0, 0),
             redraw: true,
             submitted: 0,
+            gpu_submitted: 0,
             last_stats: Instant::now(),
             last_ready_age_ms: 0.,
         }
@@ -196,7 +197,9 @@ impl AndroidViewer {
                 height,
             } => {
                 let size = PhysicalSize::new(width.max(1), height.max(1));
-                self.renderer = Some(pollster::block_on(Renderer::new(window, size))?);
+                let renderer = pollster::block_on(Renderer::new(window, size))?;
+                self.frames.set_gpu_target(Some(renderer.gpu_target()));
+                self.renderer = Some(renderer);
                 self.redraw = true;
             }
             RenderCommand::SurfaceResized { width, height } => {
@@ -218,6 +221,7 @@ impl AndroidViewer {
             RenderCommand::SurfaceDestroyed => {
                 self.touch.clear_pointer_buttons();
                 let _ = self.input.send(InputEvent::ReleaseAll);
+                self.frames.set_gpu_target(None);
                 self.renderer = None;
             }
             RenderCommand::ViewInput(events) => {
@@ -318,11 +322,15 @@ impl AndroidViewer {
             std::thread::sleep(Duration::from_millis(2));
             return Ok(());
         };
-        renderer.upload_next(
-            &self.frames,
-            &mut self.submitted,
-            &mut self.last_ready_age_ms,
-        )?;
+        let frame = self.frames.lock().pop();
+        if let Some(frame) = frame
+            && renderer.prepare(&frame)?
+        {
+            self.last_ready_age_ms = frame.ready_at.elapsed().as_secs_f64() * 1000.;
+            self.submitted += 1;
+            self.gpu_submitted +=
+                u64::from(matches!(frame.pixels, crate::FramePixels::Wgpu { .. }));
+        }
         if renderer.video_size != self.zoom_video {
             self.zoom_video = renderer.video_size;
             self.zoom = Zoom::default();
@@ -337,6 +345,7 @@ impl AndroidViewer {
                 "type":"stats",
                 "decodedFrames":frames.received,
                 "submittedFrames":self.submitted,
+                "gpuSubmittedFrames":self.gpu_submitted,
                 "droppedFrames":frames.dropped,
                 "width":width,
                 "height":height,
@@ -363,7 +372,7 @@ fn start_session(emitter: Box<dyn Fn(String) -> io::Result<()> + Send + Sync>) {
     }
     protocol::set_emitter(Some(emitter));
 
-    let frames = Arc::new(Mutex::new(FrameQueue::default()));
+    let frames = Frames::default();
     let (commands_tx, commands) = mpsc::channel(32);
     let (input, inputs) = input_queue::channel();
     let (shutdown, shutdown_rx) = watch::channel(false);

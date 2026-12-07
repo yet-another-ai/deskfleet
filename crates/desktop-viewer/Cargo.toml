@@ -20,7 +20,8 @@ async-channel = "2"
 deskfleet-viewer-controls.workspace = true
 deskfleet-native.workspace = true
 deskfleet-input.workspace = true
-pyrowave.workspace = true
+pyrowave = { workspace = true, features = ["wgpu"] }
+wgpu = { workspace = true, features = ["wgsl", "gles"] }
 bytes.workspace = true
 cpal = "0.18.2"
 opus.workspace = true
@@ -41,8 +42,7 @@ nsh-platform-gpui = { version = "=0.7.2", default-features = false, features = [
 image = { version = "0.25", default-features = false, features = ["png"] }
 raw-window-handle = { version = "0.6", features = ["std"] }
 
-[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
-wgpu = "30.0.1"
+[target.'cfg(any(target_os = "android", target_os = "ios", target_os = "macos", target_os = "windows"))'.dependencies]
 pollster = "1.0"
 
 [target.'cfg(target_os = "android")'.dependencies]
@@ -59,13 +59,13 @@ objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
     "UIEvent", "UIGestureRecognizer", "UIGestureRecognizerSubclass", "UIHoverGestureRecognizer", "UIPanGestureRecognizer",
     "UITouch", "UICommand", "UIKey", "UIKeyConstants", "UIPress", "UIPressesEvent", "UIPasteboard", "UIApplication",
 ] }
-objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CAMetalLayer", "CALayer", "objc2-core-foundation", "objc2-metal"] }
 objc2-metal = { version = "0.3.2", default-features = false, features = ["MTLPixelFormat"] }
 nsh-platform-ios = { version = "=0.7.2", default-features = false, features = ["svg"] }
 objc2.workspace = true
 objc2-foundation = { workspace = true, features = ["NSArray", "NSEnumerator", "NSGeometry", "NSNotification", "NSOperation", "NSSet", "NSString", "block2"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CAMetalLayer", "CALayer", "objc2-core-foundation", "objc2-metal"] }
 objc2-core-foundation = { workspace = true, features = [
     "CFNumber", "CFString", "CFDictionary", "CFData",
 ] }
@@ -82,7 +82,7 @@ objc2-video-toolbox = { workspace = true, features = [
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
 block2.workspace = true
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSImage", "NSEvent", "NSView", "NSWindow", "NSResponder", "block2"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSImage", "NSEvent", "NSView", "NSWindow", "NSResponder", "objc2-quartz-core", "block2"] }
 objc2-foundation = { workspace = true, features = ["NSData", "NSGeometry"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
@@ -92,6 +92,7 @@ objc2-video-toolbox = { workspace = true, features = [
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { workspace = true, features = [
+    "Win32_Graphics_DirectComposition",
     "Win32_Media_MediaFoundation",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
@@ -103,6 +104,7 @@ windows = { workspace = true, features = [
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+gpui_wgpu = { package = "gpui-fast-wgpu", version = "=0.1.19", default-features = false }
 deskfleet-gstreamer-media.workspace = true
 nix = { workspace = true, features = ["poll"] }
 wayland-backend = { version = "0.3", features = ["client_system", "dlopen"] }

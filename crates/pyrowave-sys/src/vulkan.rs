@@ -491,3 +491,62 @@ unsafe extern "C" {
     pub fn pyrowave_decoder_set_ycbcr_scaling_factor(decoder: pyrowave_decoder, factor: f32);
     pub fn pyrowave_decoder_destroy(decoder: pyrowave_decoder);
 }
+
+/// Dedicated image allocation exported from a PyroWave device.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct deskfleet_vulkan_plane {
+    pub handle: usize,
+    pub allocation_size: u32,
+    pub memory_type: u32,
+}
+
+#[repr(C)]
+pub struct deskfleet_vulkan_frame {
+    pub planes: [deskfleet_vulkan_plane; 3],
+    pub device_uuid: [u8; 16],
+    pub driver_uuid: [u8; 16],
+    pub image_usage: u32,
+}
+
+unsafe extern "C" {
+    /// Initialize handle slots with the platform invalid handle. The caller owns
+    /// every populated slot, including on failure.
+    pub fn deskfleet_decode_external_frame(
+        decoder: pyrowave_decoder,
+        frame: *mut deskfleet_vulkan_frame,
+    ) -> pyrowave_result;
+}
+
+#[cfg(windows)]
+unsafe extern "C" {
+    /// Decode into shared DX12 textures on the adapter identified by luid.
+    /// Imported handles are closed and their slots set to zero, including on
+    /// partial failure. The caller retains ownership of all other slots.
+    pub fn deskfleet_decode_d3d12_frame(
+        decoder: pyrowave_decoder,
+        luid: *const u8,
+        handles: *mut usize,
+    ) -> pyrowave_result;
+}
+
+#[repr(C)]
+pub struct deskfleet_encode_targets {
+    _private: [u8; 0],
+}
+
+unsafe extern "C" {
+    pub fn deskfleet_create_encode_targets(
+        device: pyrowave_device,
+        width: u32,
+        height: u32,
+        frame: *mut deskfleet_vulkan_frame,
+        targets: *mut *mut deskfleet_encode_targets,
+    ) -> pyrowave_result;
+    pub fn deskfleet_encode_shared_planes(
+        encoder: pyrowave_encoder,
+        targets: *mut deskfleet_encode_targets,
+        rate_control: *const pyrowave_rate_control,
+    ) -> pyrowave_result;
+    pub fn deskfleet_destroy_encode_targets(targets: *mut deskfleet_encode_targets);
+}

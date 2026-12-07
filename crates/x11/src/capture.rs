@@ -9,7 +9,7 @@ use x11rb::protocol::xfixes::ConnectionExt as _;
 use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat, VisualClass};
 use x11rb::rust_connection::RustConnection;
 
-use crate::{Error, Result, Source, display, pixels, platform};
+use crate::{Error, Result, Source, display, pixels, platform, shm::SharedImage};
 
 #[derive(Debug)]
 pub struct VideoFrame {
@@ -146,26 +146,19 @@ fn produce(
 ) -> Result<()> {
     let start = Instant::now();
     let period = Duration::from_secs_f64(1.0 / fps);
+    let mut shared_image = SharedImage::new(connection, source, format)
+        .inspect_err(
+            |error| tracing::debug!(%error, "X11 shared image unavailable, using GetImage"),
+        )
+        .ok();
+    let mut deadline = Instant::now();
     loop {
-        let frame_start = Instant::now();
+        deadline = next_capture_deadline(deadline, Instant::now(), period);
         if shared.state.lock().stopped {
             return Ok(());
         }
         display::check_changes(connection, source)?;
-        let image = connection
-            .get_image(
-                ImageFormat::Z_PIXMAP,
-                source.root,
-                source.x,
-                source.y,
-                source.width as u16,
-                source.height as u16,
-                u32::MAX,
-            )
-            .map_err(platform)?
-            .reply()
-            .map_err(platform)?;
-        let mut pixels = pixels::bgra(&image.data, source.width, source.height, format)?;
+        let mut pixels = read_pixels(connection, source, format, &mut shared_image)?;
         if show_cursor {
             // QueryPointer identifies the cursor's root on multi-X-screen setups;
             // XFixes coordinates alone would otherwise overlay the wrong root.
@@ -201,15 +194,55 @@ fn produce(
             pixels,
         });
         shared.changed.notify_all();
-        shared.changed.wait_while_for(
-            &mut state,
-            |state| !state.stopped,
-            period.saturating_sub(frame_start.elapsed()),
-        );
+        shared
+            .changed
+            .wait_while_until(&mut state, |state| !state.stopped, deadline);
         if state.stopped {
             return Ok(());
         }
     }
+}
+
+/// Keep timer wakeup latency off the frame period. After a missed period,
+/// capture the current desktop once and start a fresh schedule.
+fn next_capture_deadline(scheduled: Instant, actual: Instant, period: Duration) -> Instant {
+    let next = scheduled + period;
+    if next <= actual {
+        actual + period
+    } else {
+        next
+    }
+}
+
+fn read_pixels(
+    connection: &RustConnection,
+    source: &Source,
+    format: pixels::Format,
+    shared_image: &mut Option<SharedImage<'_>>,
+) -> Result<Vec<u8>> {
+    if let Some(image) = shared_image {
+        match image.read(connection, source) {
+            Ok(bytes) => return pixels::bgra(bytes, source.width, source.height, format),
+            Err(error) => {
+                tracing::debug!(%error, "X11 shared capture failed, switching to GetImage");
+                *shared_image = None;
+            }
+        }
+    }
+    let image = connection
+        .get_image(
+            ImageFormat::Z_PIXMAP,
+            source.root,
+            source.x,
+            source.y,
+            source.width as u16,
+            source.height as u16,
+            u32::MAX,
+        )
+        .map_err(platform)?
+        .reply()
+        .map_err(platform)?;
+    pixels::bgra(&image.data, source.width, source.height, format)
 }
 
 /// Shared prerequisites for default capture and read-only capability probing.
@@ -260,4 +293,28 @@ pub(crate) fn prepare(
         return Err(Error::Unavailable("unsupported X11 pixel layout".into()));
     }
     Ok(format)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capture_deadlines_absorb_wakeup_jitter_and_reset_after_stalls() {
+        let start = Instant::now();
+        let period = Duration::from_secs_f64(1.0 / 60.0);
+        let jitter = Duration::from_micros(200);
+        let mut deadline = start;
+        for step in 1..=120 {
+            deadline = next_capture_deadline(deadline, deadline + jitter, period);
+            assert_eq!(deadline, start + period * step);
+        }
+        let resumed = deadline + period * 4 + jitter;
+        deadline = next_capture_deadline(deadline, resumed, period);
+        assert_eq!(deadline, resumed + period);
+        assert_eq!(
+            next_capture_deadline(deadline, deadline + jitter, period),
+            resumed + period * 2
+        );
+    }
 }

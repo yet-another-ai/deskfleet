@@ -26,6 +26,12 @@ shutdown signals the driver without waiting for space in a full event queue.
 If an Allocate request fails or times out, the driver closes that TCP stream
 while other candidates continue gathering.
 
+The driver processes up to 32 ready outgoing RTP events per turn before
+polling its sockets and protocol timers again. This amortizes reactor work
+for video frames containing hundreds of packets. After a full batch it yields
+to socket and track consumers sharing the executor. Control events keep their
+FIFO position and the media pacer still schedules every RTP packet.
+
 DeskFleet carries four changes to the async handshake driver.
 
 - `add_ice_candidate` wakes the driver for UDP and mDNS candidates instead of

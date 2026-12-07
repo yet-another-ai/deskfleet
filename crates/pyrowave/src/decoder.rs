@@ -1,6 +1,6 @@
 //! Safe PyroWave GPU decoder wrapper.
 
-use crate::color::{yuv420p_to_rgba, yuv444p_to_rgba};
+use crate::color::{yuv420p_to_pixels, yuv444p_to_pixels};
 use crate::{ChromaSubsampling, Device, PyroWaveError};
 
 #[cfg(any(
@@ -13,16 +13,9 @@ use crate::{ChromaSubsampling, Device, PyroWaveError};
 use crate::error::check_result;
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-use objc2::{
-    rc::{Retained, autoreleasepool},
-    runtime::ProtocolObject,
-};
+mod metal;
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-use objc2_metal::{
-    MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandQueue, MTLDevice, MTLOrigin,
-    MTLPixelFormat, MTLRegion, MTLSize, MTLStorageMode, MTLTexture, MTLTextureDescriptor,
-    MTLTextureUsage,
-};
+pub use metal::MetalFrame;
 
 /// Borrowed `(Y, U, V)` planar slices returned by [`PyroWaveDecoder::decode_yuv`].
 pub type YuvPlanes<'a> = (&'a [u8], &'a [u8], &'a [u8]);
@@ -60,38 +53,6 @@ impl DecoderConfig {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
-struct MetalReadback {
-    queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
-    planes: [Retained<ProtocolObject<dyn MTLTexture>>; 3],
-}
-
-#[cfg(any(target_os = "macos", target_os = "ios"))]
-fn create_shared_r8_texture(
-    device: &ProtocolObject<dyn MTLDevice>,
-    width: usize,
-    height: usize,
-) -> Result<Retained<ProtocolObject<dyn MTLTexture>>, PyroWaveError> {
-    // SAFETY: `width` and `height` are validated to be within `1..=16384`.
-    #[allow(unsafe_code)]
-    let desc = unsafe {
-        MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
-            MTLPixelFormat::R8Unorm,
-            width,
-            height,
-            false,
-        )
-    };
-    desc.setUsage(MTLTextureUsage::ShaderWrite);
-    desc.setStorageMode(MTLStorageMode::Shared);
-    device
-        .newTextureWithDescriptor(&desc)
-        .ok_or(PyroWaveError::Backend {
-            code: pyrowave_sys::pyrowave_result::PYROWAVE_ERROR_OUT_OF_DEVICE_MEMORY as i32,
-            operation: "MTLDevice::newTextureWithDescriptor",
-        })
-}
-
 /// GPU-accelerated PyroWave frame decoder (Vulkan on Windows/Linux/Android,
 /// Metal on macOS/iOS).
 pub struct PyroWaveDecoder {
@@ -104,7 +65,7 @@ pub struct PyroWaveDecoder {
     ))]
     raw: pyrowave_sys::pyrowave_decoder,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    metal_readback: MetalReadback,
+    metal: metal::Output,
     _device: Device,
     config: DecoderConfig,
     y_plane: Vec<u8>,
@@ -151,13 +112,6 @@ impl PyroWaveDecoder {
     pub fn new(device: &Device, config: DecoderConfig) -> Result<Self, PyroWaveError> {
         config.validate()?;
 
-        let width = config.width as usize;
-        let height = config.height as usize;
-        let (cw, ch) = match config.chroma {
-            ChromaSubsampling::Yuv420 => (width / 2, height / 2),
-            ChromaSubsampling::Yuv444 => (width, height),
-        };
-
         #[cfg(any(target_os = "windows", target_os = "linux", target_os = "android"))]
         {
             let info = pyrowave_sys::pyrowave_decoder_create_info {
@@ -182,27 +136,15 @@ impl PyroWaveDecoder {
                 raw,
                 _device: device.clone(),
                 config,
-                y_plane: vec![0u8; width * height],
-                u_plane: vec![128u8; cw * ch],
-                v_plane: vec![128u8; cw * ch],
+                y_plane: Vec::new(),
+                u_plane: Vec::new(),
+                v_plane: Vec::new(),
             })
         }
 
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         {
-            let mtl = device.mtl_device();
-            let metal_readback = autoreleasepool(|_| -> Result<MetalReadback, PyroWaveError> {
-                let queue = mtl.newCommandQueue().ok_or(PyroWaveError::Backend {
-                    code: pyrowave_sys::pyrowave_result::PYROWAVE_ERROR_OUT_OF_DEVICE_MEMORY as i32,
-                    operation: "MTLDevice::newCommandQueue",
-                })?;
-                let planes = [
-                    create_shared_r8_texture(mtl, width, height)?,
-                    create_shared_r8_texture(mtl, cw, ch)?,
-                    create_shared_r8_texture(mtl, cw, ch)?,
-                ];
-                Ok(MetalReadback { queue, planes })
-            })?;
+            let metal = metal::Output::new(device)?;
 
             let info = pyrowave_sys::pyrowave_decoder_create_info {
                 device: device.raw(),
@@ -223,12 +165,12 @@ impl PyroWaveDecoder {
             }
             Ok(Self {
                 raw,
-                metal_readback,
+                metal,
                 _device: device.clone(),
                 config,
-                y_plane: vec![0u8; width * height],
-                u_plane: vec![128u8; cw * ch],
-                v_plane: vec![128u8; cw * ch],
+                y_plane: Vec::new(),
+                u_plane: Vec::new(),
+                v_plane: Vec::new(),
             })
         }
 
@@ -240,7 +182,7 @@ impl PyroWaveDecoder {
             target_os = "ios"
         )))]
         {
-            let _ = (device, cw, ch);
+            let _ = device;
             Err(PyroWaveError::Unavailable(
                 "PyroWave is not supported on this platform",
             ))
@@ -354,25 +296,40 @@ impl PyroWaveDecoder {
     /// # Errors
     /// Returns an error if GPU decoding or readback fails.
     pub fn decode_rgba(&mut self, out_rgba: &mut Vec<u8>) -> Result<(u32, u32), PyroWaveError> {
+        self.decode_pixels::<false>(out_rgba)
+    }
+
+    /// Decode directly into packed BGRA pixels for desktop presentation.
+    ///
+    /// # Errors
+    /// Returns an error if GPU decoding or readback fails.
+    pub fn decode_bgra(&mut self, out_bgra: &mut Vec<u8>) -> Result<(u32, u32), PyroWaveError> {
+        self.decode_pixels::<true>(out_bgra)
+    }
+
+    fn decode_pixels<const BGRA: bool>(
+        &mut self,
+        pixels: &mut Vec<u8>,
+    ) -> Result<(u32, u32), PyroWaveError> {
         self.decode_into_internal_yuv()?;
         let width = self.config.width as usize;
         let height = self.config.height as usize;
         match self.config.chroma {
-            ChromaSubsampling::Yuv420 => yuv420p_to_rgba(
+            ChromaSubsampling::Yuv420 => yuv420p_to_pixels::<BGRA>(
                 &self.y_plane,
                 &self.u_plane,
                 &self.v_plane,
                 width,
                 height,
-                out_rgba,
+                pixels,
             ),
-            ChromaSubsampling::Yuv444 => yuv444p_to_rgba(
+            ChromaSubsampling::Yuv444 => yuv444p_to_pixels::<BGRA>(
                 &self.y_plane,
                 &self.u_plane,
                 &self.v_plane,
                 width,
                 height,
-                out_rgba,
+                pixels,
             ),
         }
         Ok((self.config.width, self.config.height))
@@ -396,9 +353,12 @@ impl PyroWaveDecoder {
             ChromaSubsampling::Yuv444 => (width, height),
         };
 
+        self.y_plane.resize(width * height, 0);
+        self.u_plane.resize(cw * ch, 128);
+        self.v_plane.resize(cw * ch, 128);
+
         #[cfg(any(target_os = "windows", target_os = "linux", target_os = "android"))]
         {
-            let _ = (height, ch);
             let format = match self.config.chroma {
                 ChromaSubsampling::Yuv420 => {
                     pyrowave_sys::pyrowave_cpu_buffer_format::PYROWAVE_CPU_BUFFER_FORMAT_YUV420P
@@ -429,82 +389,11 @@ impl PyroWaveDecoder {
 
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         {
-            let raw = self.raw;
-            let readback = &self.metal_readback;
-            let y_plane = &mut self.y_plane;
-            let u_plane = &mut self.u_plane;
-            let v_plane = &mut self.v_plane;
-
-            autoreleasepool(|_| {
-                let cmd = readback
-                    .queue
-                    .commandBuffer()
-                    .ok_or(PyroWaveError::Backend {
-                        code: pyrowave_sys::pyrowave_result::PYROWAVE_ERROR_GENERIC as i32,
-                        operation: "MTLCommandQueue::commandBuffer",
-                    })?;
-
-                let gpu = pyrowave_sys::pyrowave_gpu_buffers {
-                    planes: [
-                        Retained::as_ptr(&readback.planes[0])
-                            .cast_mut()
-                            .cast::<core::ffi::c_void>(),
-                        Retained::as_ptr(&readback.planes[1])
-                            .cast_mut()
-                            .cast::<core::ffi::c_void>(),
-                        Retained::as_ptr(&readback.planes[2])
-                            .cast_mut()
-                            .cast::<core::ffi::c_void>(),
-                    ],
-                };
-
-                // SAFETY: `raw`, `cmd`, and `gpu.planes` all reference live retained objects.
-                #[allow(unsafe_code)]
-                let res = unsafe {
-                    pyrowave_sys::pyrowave_decoder_decode_gpu_buffer(
-                        raw,
-                        Retained::as_ptr(&cmd)
-                            .cast_mut()
-                            .cast::<core::ffi::c_void>(),
-                        &gpu,
-                    )
-                };
-                check_result(res, "pyrowave_decoder_decode_gpu_buffer")?;
-
-                cmd.commit();
-                cmd.waitUntilCompleted();
-                if cmd.status() == MTLCommandBufferStatus::Error {
-                    return Err(PyroWaveError::Backend {
-                        code: pyrowave_sys::pyrowave_result::PYROWAVE_ERROR_GENERIC as i32,
-                        operation: "MTLCommandBuffer::waitUntilCompleted",
-                    });
-                }
-
-                let dsts: [(&mut [u8], usize, usize); 3] = [
-                    (y_plane.as_mut_slice(), width, height),
-                    (u_plane.as_mut_slice(), cw, ch),
-                    (v_plane.as_mut_slice(), cw, ch),
-                ];
-                for (plane, (dst, pw, ph)) in readback.planes.iter().zip(dsts) {
-                    let region = MTLRegion {
-                        origin: MTLOrigin { x: 0, y: 0, z: 0 },
-                        size: MTLSize {
-                            width: pw,
-                            height: ph,
-                            depth: 1,
-                        },
-                    };
-                    let Some(ptr) = std::ptr::NonNull::new(dst.as_mut_ptr().cast()) else {
-                        return Err(PyroWaveError::InvalidArgument("empty destination plane"));
-                    };
-                    // SAFETY: `dst` has length `pw * ph` (1 byte per R8Unorm texel) matching `region`.
-                    #[allow(unsafe_code)]
-                    unsafe {
-                        plane.getBytes_bytesPerRow_fromRegion_mipmapLevel(ptr, pw, region, 0);
-                    }
-                }
-                Ok(())
-            })
+            self.metal.readback(
+                self.raw,
+                self.config,
+                [&mut self.y_plane, &mut self.u_plane, &mut self.v_plane],
+            )
         }
 
         #[cfg(not(any(
@@ -522,3 +411,35 @@ impl PyroWaveDecoder {
         }
     }
 }
+
+#[cfg(all(
+    feature = "wgpu",
+    any(target_os = "windows", target_os = "linux", target_os = "android")
+))]
+mod vulkan;
+#[cfg(all(
+    feature = "wgpu",
+    any(target_os = "windows", target_os = "linux", target_os = "android")
+))]
+pub use vulkan::VulkanFrame;
+
+#[cfg(feature = "wgpu")]
+fn plane_descriptor(width: u32, height: u32) -> wgpu::TextureDescriptor<'static> {
+    wgpu::TextureDescriptor {
+        label: Some("PyroWave decoded plane"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        dimension: wgpu::TextureDimension::D2,
+        mip_level_count: 1,
+        sample_count: 1,
+        format: wgpu::TextureFormat::R8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    }
+}
+
+#[cfg(all(windows, feature = "wgpu"))]
+mod dx12;

@@ -191,8 +191,10 @@ void Encoder::Impl::init_block_meta()
 	meta_buffer = device->create_buffer(info);
 	device->set_name(*meta_buffer, "meta-buffer");
 
-	// Worst case estimate.
-	info.size = aligned_width * aligned_height * 2;
+	// Quantization writes the coefficient payload before rate control. Its two
+	// counters precede up to 16 bit planes (including sign) per 8x8 block.
+	// block_count_8x8 includes all coded components, bands and edge padding.
+	info.size = 2 * sizeof(uint32_t) + VkDeviceSize(block_count_8x8) * 8 * 8 * 2;
 	payload_data = device->create_buffer(info);
 	device->set_name(*payload_data, "payload-data");
 

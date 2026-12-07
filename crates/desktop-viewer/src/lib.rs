@@ -22,6 +22,7 @@ mod clipboard_ios;
 mod clipboard_mobile;
 #[cfg(test)]
 mod codec_tests;
+mod frame;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod gpui_input;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -97,20 +98,19 @@ mod stream_stats;
 mod window_branding;
 #[cfg(target_os = "windows")]
 mod windows_decoder;
+mod yuv_pipeline;
+#[cfg(all(
+    test,
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
+mod yuv_pipeline_tests;
 mod zoom;
 
+use frame::{Frame, FramePixels, GpuTarget};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use std::io;
-use std::time::Instant;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
-
-struct Frame {
-    width: u32,
-    height: u32,
-    pixels: Vec<u8>,
-    ready_at: Instant,
-}
 
 enum WindowEvent {
     Start {
