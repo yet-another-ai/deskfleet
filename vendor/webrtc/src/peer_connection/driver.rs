@@ -83,6 +83,10 @@ use std::time::{Duration, Instant};
 /// every iteration, so a dropped nudge loses nothing.
 pub(crate) const APPLICATION_TO_DRIVER_EVENT_CHANNEL_CAPACITY: usize = 256;
 
+// A desktop frame can span hundreds of packets. Yield back to network I/O
+// and pacing timers between bursts even if the application is still writing.
+const MAX_RTP_EVENTS_PER_TURN: usize = 32;
+
 /// Capacity of each **driver → data-channel** event channel (OnOpen, OnMessage, OnClose, …).
 ///
 /// Every variant on this queue carries a delivery guarantee: `OnMessage` because a reliable
@@ -999,7 +1003,20 @@ where
 
                 // Driver events (RTP, RTCP, or ICE candidate)
                 evt = driver_event_rx.recv().fuse() => {
-                    if let Some(evt) = evt {
+                    if let Some(mut evt) = evt {
+                        // Drain only already-queued media. A following control event
+                        // goes through its normal handling below, in FIFO order.
+                        let mut handled = 1;
+                        while handled < MAX_RTP_EVENTS_PER_TURN
+                            && matches!(evt, PeerConnectionDriverEvent::SenderRtp(..))
+                        {
+                            let Ok(next) = driver_event_rx.try_recv() else {
+                                break;
+                            };
+                            self.handle_driver_event(evt).await;
+                            evt = next;
+                            handled += 1;
+                        }
                         // Rebind before the gathering it must precede. `IceGathering` is the
                         // message that starts a generation gathering, so an ICE restart that
                         // replaces the sockets has to swap them here — gathering over the old
@@ -1071,6 +1088,11 @@ where
                         if is_closed {
                             trace!("Driver event channel closed, exiting event loop");
                             return Ok(());
+                        }
+                        // Give the socket and track consumers on the same executor
+                        // a turn when outgoing media stays continuously ready.
+                        if handled == MAX_RTP_EVENTS_PER_TURN {
+                            self.inner.runtime.yield_now().await;
                         }
                     }
                 }

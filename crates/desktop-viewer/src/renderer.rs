@@ -36,8 +36,9 @@ impl NativeWindow {
     }
 }
 
+use crate::yuv_pipeline::YuvPipeline;
 use crate::zoom::Zoom;
-use crate::{Error, Frame};
+use crate::{Error, Frame, FramePixels, GpuTarget};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PhysicalSize<T> {
@@ -51,6 +52,11 @@ impl<T> PhysicalSize<T> {
     }
 }
 
+enum Image {
+    Packed(wgpu::Texture, wgpu::BindGroup),
+    Yuv(wgpu::BindGroup),
+}
+
 pub(crate) struct Renderer {
     instance: wgpu::Instance,
     surface: wgpu::Surface<'static>,
@@ -59,7 +65,8 @@ pub(crate) struct Renderer {
     config: wgpu::SurfaceConfiguration,
     pipeline: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
-    image: Option<(wgpu::Texture, wgpu::BindGroup)>,
+    yuv: YuvPipeline,
+    image: Option<Image>,
     window: NativeWindow,
     pub(crate) video_size: (u32, u32),
 }
@@ -174,6 +181,7 @@ impl Renderer {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
+        let yuv = YuvPipeline::new(&device, config.format);
         tracing::info!(adapter = ?adapter.get_info(), "native viewer GPU");
         Ok(Self {
             instance,
@@ -183,6 +191,7 @@ impl Renderer {
             config,
             pipeline,
             sampler,
+            yuv,
             image: None,
             window,
             video_size: (0, 0),
@@ -233,18 +242,32 @@ impl Renderer {
         }
     }
 
-    pub(crate) fn upload(&mut self, frame: &Frame) -> Result<(), Error> {
+    pub(crate) fn gpu_target(&self) -> GpuTarget {
+        GpuTarget::new(self.device.clone(), self.queue.clone())
+    }
+
+    pub(crate) fn prepare(&mut self, frame: &Frame) -> Result<bool, Error> {
         let (width, height) = (frame.width, frame.height);
         let limit = self.device.limits().max_texture_dimension_2d;
-        if width == 0
-            || height == 0
-            || width > limit
-            || height > limit
-            || u64::from(width) * u64::from(height) * 4 != frame.pixels.len() as u64
-        {
-            return Err("decoded frame has unsupported dimensions or pixel layout".into());
+        if width == 0 || height == 0 || width > limit || height > limit {
+            return Err("decoded frame has unsupported dimensions".into());
         }
-        if self.video_size != (width, height) {
+        let bytes = match &frame.pixels {
+            FramePixels::Wgpu { device, planes } => {
+                if device != &self.device {
+                    // The surface was recreated while this frame was queued.
+                    return Ok(false);
+                }
+                self.image = Some(Image::Yuv(self.yuv.bind(&self.device, planes)));
+                self.video_size = (width, height);
+                return Ok(true);
+            }
+            FramePixels::Rgba(bytes) => bytes,
+        };
+        if u64::from(width) * u64::from(height) * 4 != bytes.len() as u64 {
+            return Err("invalid RGBA buffer length".into());
+        }
+        if self.video_size != (width, height) || !matches!(self.image, Some(Image::Packed(..))) {
             let texture = self.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("decoded desktop"),
                 size: wgpu::Extent3d {
@@ -274,13 +297,13 @@ impl Renderer {
                     },
                 ],
             });
-            self.image = Some((texture, bind_group));
+            self.image = Some(Image::Packed(texture, bind_group));
             self.video_size = (width, height);
         }
-        if let Some((texture, _)) = &self.image {
+        if let Some(Image::Packed(texture, _)) = &self.image {
             self.queue.write_texture(
                 texture.as_image_copy(),
-                &frame.pixels,
+                bytes,
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(width * 4),
@@ -293,22 +316,7 @@ impl Renderer {
                 },
             );
         }
-        Ok(())
-    }
-
-    pub(crate) fn upload_next(
-        &mut self,
-        frames: &crate::session::Frames,
-        submitted: &mut u64,
-        last_ready_age_ms: &mut f64,
-    ) -> Result<(), Error> {
-        let frame = frames.lock().pop();
-        if let Some(frame) = frame {
-            self.upload(&frame)?;
-            *last_ready_age_ms = frame.ready_at.elapsed().as_secs_f64() * 1000.;
-            *submitted += 1;
-        }
-        Ok(())
+        Ok(true)
     }
 
     /// The largest viewport extent; zoom never presents a larger rect.
@@ -336,14 +344,18 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            if let Some((_, image)) = &self.image {
+            if let Some(image) = &self.image {
+                let (pipeline, group) = match image {
+                    Image::Packed(_, group) => (&self.pipeline, group),
+                    Image::Yuv(group) => (self.yuv.pipeline(), group),
+                };
                 let size = self.current_size();
                 let surface = (f64::from(size.width), f64::from(size.height));
                 // A zoomed rect may start off-screen; wgpu clips it to the target.
                 let (x, y, width, height) = zoom.rect(surface, viewport(size, self.video_size));
                 pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0., 1.);
-                pass.set_pipeline(&self.pipeline);
-                pass.set_bind_group(0, image, &[]);
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, group, &[]);
                 pass.draw(0..3, 0..1);
             }
         }

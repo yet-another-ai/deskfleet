@@ -1,9 +1,27 @@
 # Vendored PyroWave and minimal Granite subset
 
-This directory contains a minimal, unmodified upstream subset of
+This directory contains a minimal upstream subset of
 [Themaister/pyrowave](https://github.com/Themaister/pyrowave) and its required
 [Themaister/Granite](https://github.com/Themaister/Granite) dependencies for
 offline static compilation by `crates/pyrowave-sys`.
+
+The local Vulkan and Metal encoders allocate their intermediate quantized
+coefficient buffer for every coded 8×8 block. The upstream luma-sized estimate
+can exhaust the buffer before rate control on high-detail 4:4:4 frames.
+
+For CPU input, each Vulkan encoder frame context retains mapped upload
+buffers across frames. Its transfer fence guards host writes until the previous
+copy has finished, including when callers rotate between frame contexts.
+For BGRA input converted by wgpu, the Vulkan encoder reads three shared R8
+images. The Metal encoder can sample three R8 textures on the caller's Metal
+command queue. The shared WGSL converter lives in `crates/pyrowave`.
+
+The local Vulkan decoder extension in `deskfleet_decode_frame.inc` exports
+three dedicated R8 image allocations for another Vulkan device on the same
+physical adapter. On Windows it also imports R8 textures from a Direct3D 12
+shared heap, matching the adapter LUID and intersecting Vulkan image and NT
+handle memory types before allocation. Both paths release image ownership and
+wait for the decode fence before the renderer samples the output.
 
 ## Pinned upstream revisions
 

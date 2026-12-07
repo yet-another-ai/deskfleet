@@ -142,17 +142,7 @@ impl Device {
     pub fn default_device() -> Result<Self, PyroWaveError> {
         #[cfg(any(target_os = "windows", target_os = "linux", target_os = "android"))]
         {
-            let mut raw: pyrowave_sys::pyrowave_device = std::ptr::null_mut();
-            // SAFETY: `raw` is a valid out-pointer; C API initializes it on success.
-            #[allow(unsafe_code)]
-            let res = unsafe { pyrowave_sys::pyrowave_create_default_device(&mut raw) };
-            check_result(res, "pyrowave_create_default_device")?;
-            if raw.is_null() {
-                return Err(PyroWaveError::Unavailable("device creation returned null"));
-            }
-            Ok(Self {
-                inner: Arc::new(DeviceInner { raw }),
-            })
+            Self::vulkan_device(None, None, None)
         }
 
         #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -160,33 +150,7 @@ impl Device {
             let mtl_device = MTLCreateSystemDefaultDevice().ok_or(PyroWaveError::Unavailable(
                 "no Metal GPU device is available",
             ))?;
-            let mtl_ptr = Retained::as_ptr(&mtl_device)
-                .cast_mut()
-                .cast::<core::ffi::c_void>();
-            // SAFETY: `mtl_ptr` points to a live retained `id<MTLDevice>`.
-            #[allow(unsafe_code)]
-            let supported = unsafe { pyrowave_sys::pyrowave_device_is_supported(mtl_ptr) };
-            if !supported {
-                return Err(PyroWaveError::Unavailable(
-                    "Apple7+ Metal GPU is required for PyroWave",
-                ));
-            }
-            let info = pyrowave_sys::pyrowave_device_create_info {
-                mtl_device: mtl_ptr,
-                message_callback: None,
-                message_userdata: std::ptr::null_mut(),
-            };
-            let mut raw: pyrowave_sys::pyrowave_device = std::ptr::null_mut();
-            // SAFETY: `info` references a live `MTLDevice` and `raw` is a valid out-pointer.
-            #[allow(unsafe_code)]
-            let res = unsafe { pyrowave_sys::pyrowave_device_create(&info, &mut raw) };
-            check_result(res, "pyrowave_device_create")?;
-            if raw.is_null() {
-                return Err(PyroWaveError::Unavailable("device creation returned null"));
-            }
-            Ok(Self {
-                inner: Arc::new(DeviceInner { raw, mtl_device }),
-            })
+            Self::from_metal_device(mtl_device)
         }
 
         #[cfg(not(any(
@@ -201,6 +165,73 @@ impl Device {
                 "PyroWave is not supported on this platform",
             ))
         }
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "android"))]
+    fn vulkan_device(
+        device: Option<pyrowave_sys::pyrowave_uuid>,
+        driver: Option<pyrowave_sys::pyrowave_uuid>,
+        luid: Option<pyrowave_sys::pyrowave_luid>,
+    ) -> Result<Self, PyroWaveError> {
+        use std::ptr::{from_ref, null, null_mut};
+        let mut raw = null_mut();
+        // SAFETY: the optional identifiers and out pointer live through the call.
+        #[allow(unsafe_code)]
+        let result = unsafe {
+            pyrowave_sys::pyrowave_create_device_by_compat(
+                0,
+                0,
+                device.as_ref().map_or(null(), from_ref),
+                driver.as_ref().map_or(null(), from_ref),
+                luid.as_ref().map_or(null(), from_ref),
+                pyrowave_sys::VK_QUEUE_GLOBAL_PRIORITY_MEDIUM,
+                &mut raw,
+            )
+        };
+        check_result(result, "pyrowave_create_device_by_compat")?;
+        if raw.is_null() {
+            return Err(PyroWaveError::Unavailable("device creation returned null"));
+        }
+        Ok(Self {
+            inner: Arc::new(DeviceInner { raw }),
+        })
+    }
+
+    /// Create a codec device on the supplied renderer's native Metal device.
+    ///
+    /// # Errors
+    /// Returns an error if the device does not support the PyroWave shaders.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    pub fn from_metal_device(
+        mtl_device: Retained<ProtocolObject<dyn MTLDevice>>,
+    ) -> Result<Self, PyroWaveError> {
+        let mtl_ptr = Retained::as_ptr(&mtl_device)
+            .cast_mut()
+            .cast::<core::ffi::c_void>();
+        // SAFETY: `mtl_ptr` points to a live retained `id<MTLDevice>`.
+        #[allow(unsafe_code)]
+        let supported = unsafe { pyrowave_sys::pyrowave_device_is_supported(mtl_ptr) };
+        if !supported {
+            return Err(PyroWaveError::Unavailable(
+                "Apple7+ Metal GPU is required for PyroWave",
+            ));
+        }
+        let info = pyrowave_sys::pyrowave_device_create_info {
+            mtl_device: mtl_ptr,
+            message_callback: None,
+            message_userdata: std::ptr::null_mut(),
+        };
+        let mut raw: pyrowave_sys::pyrowave_device = std::ptr::null_mut();
+        // SAFETY: `info` references a live `MTLDevice` and `raw` is a valid out-pointer.
+        #[allow(unsafe_code)]
+        let res = unsafe { pyrowave_sys::pyrowave_device_create(&info, &mut raw) };
+        check_result(res, "pyrowave_device_create")?;
+        if raw.is_null() {
+            return Err(PyroWaveError::Unavailable("device creation returned null"));
+        }
+        Ok(Self {
+            inner: Arc::new(DeviceInner { raw, mtl_device }),
+        })
     }
 
     /// Return whether the device prefers PyroWave's fragment-shader iDWT path
@@ -233,7 +264,11 @@ impl Device {
     }
 
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    pub(crate) fn mtl_device(&self) -> &ProtocolObject<dyn MTLDevice> {
+    /// Native device used for allocating compatible Metal presentation resources.
+    pub fn metal_device(&self) -> &ProtocolObject<dyn MTLDevice> {
         &self.inner.mtl_device
     }
 }
+
+#[cfg(feature = "wgpu")]
+pub(crate) mod renderer;

@@ -318,7 +318,7 @@ pub(super) fn rgba(buffer: &CVPixelBuffer) -> Result<Frame, Error> {
     Ok(Frame {
         width: width.try_into()?,
         height: height.try_into()?,
-        pixels,
+        pixels: crate::FramePixels::Rgba(pixels),
         ready_at: Instant::now(),
     })
 }

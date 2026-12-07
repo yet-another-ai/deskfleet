@@ -1,5 +1,5 @@
 //! Decoded pixels enter GPUI's GPU image path without crossing NSH's engine.
-//! GPUI owns the swapchain and frame callbacks; these are submission statistics,
+//! GPUI schedules frames. The counters track submissions,
 //! not Wayland presentation feedback or end-to-end latency measurements.
 
 use std::sync::Arc;
@@ -8,12 +8,36 @@ use std::time::{Duration, Instant};
 use gpui::{App, Bounds, Corners, Pixels, RenderImage, Window, point, px, size};
 use serde_json::json;
 
-use crate::{Error, protocol, session::Frames};
+use crate::{Error, FramePixels, protocol, session::Frames};
+
+#[cfg(target_os = "linux")]
+#[path = "nsh_video_wgpu.rs"]
+mod gpu;
+
+#[cfg(target_os = "macos")]
+#[path = "nsh_video_metal.rs"]
+mod gpu;
+
+#[cfg(target_os = "windows")]
+#[path = "nsh_video_windows.rs"]
+mod gpu;
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[path = "nsh_video_surface.rs"]
+mod nsh_video_surface;
+
+const GPU_RETRY_DELAY: Duration = Duration::from_secs(1);
 
 pub(crate) struct Video {
     frames: Frames,
     image: Option<Arc<RenderImage>>,
+    gpu: Option<gpu::Renderer>,
+    image_device: Option<wgpu::Device>,
+    // PyroWave can synchronize its renderer from this time onward.
+    // Other codecs and stopped streams leave this unset.
+    gpu_sync_after: Option<Instant>,
     pending: bool,
+    gpu_submitted: u64,
     submitted: u64,
     ready_age_ms: f64,
     last_stats: Instant,
@@ -25,7 +49,11 @@ impl Video {
         Self {
             frames,
             image: None,
+            gpu: None,
+            image_device: None,
+            gpu_sync_after: None,
             pending: false,
+            gpu_submitted: 0,
             submitted: 0,
             ready_age_ms: 0.,
             last_stats: Instant::now(),
@@ -33,27 +61,78 @@ impl Video {
         }
     }
 
+    pub(crate) fn start(&mut self, codec: protocol::Codec, window: &mut Window, cx: &mut App) {
+        self.clear(window, cx);
+        if codec == protocol::Codec::PyroWave {
+            self.gpu_sync_after = Some(Instant::now());
+            self.sync_gpu(window);
+        }
+    }
+
+    fn sync_gpu(&mut self, window: &mut Window) {
+        if self.gpu_sync_due(Instant::now())
+            && let Err(error) = gpu::Renderer::sync(&mut self.gpu, &self.frames, window)
+        {
+            self.fallback(window, error);
+        }
+    }
+
+    fn gpu_sync_due(&self, now: Instant) -> bool {
+        self.gpu_sync_after.is_some_and(|after| now >= after)
+    }
+
     /// Select only one candidate for a GPUI frame. A selected image is never
     /// replaced until paint has submitted it to the scene.
     pub(crate) fn prepare(&mut self, window: &mut Window) -> Result<(), Error> {
+        self.sync_gpu(window);
+        if let Some(device) = &self.image_device
+            && !self.gpu.as_ref().is_some_and(|gpu| gpu.matches(device))
+        {
+            self.image_device = None;
+            self.pending = false;
+        }
         if self.pending {
             return Ok(());
         }
         let frame = self.frames.lock().pop();
-        let Some(mut frame) = frame else {
+        let Some(frame) = frame else {
             return Ok(());
         };
+        let dimensions = (frame.width, frame.height);
+        let pixels = match frame.pixels {
+            FramePixels::Wgpu { planes, device } => {
+                let Some(gpu) = self.gpu.as_mut().filter(|gpu| gpu.matches(&device)) else {
+                    // This candidate belonged to the renderer before device loss.
+                    return Ok(());
+                };
+                if let Err(error) = gpu.update(&planes, dimensions, window) {
+                    self.fallback(window, error);
+                    return Ok(());
+                }
+                self.image_device = Some(device);
+                None
+            }
+            FramePixels::Bgra(pixels) => Some(pixels),
+            FramePixels::Rgba(mut pixels) => {
+                for pixel in pixels.as_chunks_mut::<4>().0 {
+                    pixel.swap(0, 2);
+                }
+                Some(pixels)
+            }
+        };
         self.ready_age_ms = frame.ready_at.elapsed().as_secs_f64() * 1000.;
-        self.dimensions = (frame.width, frame.height);
-        // RenderImage expects BGRA. Reuse the owned decoder buffer for conversion.
-        for pixel in frame.pixels.as_chunks_mut::<4>().0 {
-            pixel.swap(0, 2);
+        self.dimensions = dimensions;
+        let previous = self.image.take();
+        if let Some(pixels) = pixels {
+            self.image_device = None;
+            if let Some(gpu) = &mut self.gpu {
+                gpu.clear(window);
+            }
+            let buffer = image::RgbaImage::from_raw(frame.width, frame.height, pixels)
+                .ok_or("invalid decoded video dimensions")?;
+            self.image = Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])));
         }
-        let buffer = image::RgbaImage::from_raw(frame.width, frame.height, frame.pixels)
-            .ok_or("invalid decoded video dimensions")?;
-        let image = Arc::new(RenderImage::new(vec![image::Frame::new(buffer)]));
-        if let Some(previous) = self.image.replace(image) {
-            // Keep the previous atlas entry alive until this frame has rendered.
+        if let Some(previous) = previous {
             window.on_next_frame(move |window, cx| cx.drop_image(previous, Some(window)));
         }
         self.pending = true;
@@ -65,8 +144,8 @@ impl Video {
         bounds: Bounds<Pixels>,
         window: &mut Window,
     ) -> Result<(), Error> {
+        let video = video_bounds(bounds, self.dimensions);
         if let Some(image) = &self.image {
-            let video = video_bounds(bounds, self.dimensions);
             window
                 .paint_image(bounds, video, Corners::default(), image.clone(), 0, false)
                 .map_err(|error| error.to_string())?;
@@ -75,7 +154,43 @@ impl Video {
                 self.pending = false;
             }
         }
+        if self.image_device.is_some()
+            && let Some(gpu) = &mut self.gpu
+        {
+            match gpu.paint(video, window) {
+                Ok(true) if self.pending => {
+                    self.submitted += 1;
+                    self.gpu_submitted += 1;
+                    self.pending = false;
+                }
+                Ok(_) => {}
+                Err(error) => self.fallback(window, error),
+            }
+        }
         self.stats()
+    }
+
+    fn fallback(&mut self, window: &mut Window, error: Error) {
+        tracing::warn!(%error, "GPU presentation failed, using packed frames until retry");
+        if let Some(mut gpu) = self.retry_gpu_after_failure(Instant::now()) {
+            gpu.clear(window);
+        }
+        window.request_animation_frame();
+    }
+
+    fn retry_gpu_after_failure(&mut self, now: Instant) -> Option<gpu::Renderer> {
+        self.gpu_sync_after = Some(now + GPU_RETRY_DELAY);
+        self.frames.set_gpu_target(None);
+        // A pending packed image can still be painted while the GPU recovers.
+        if self.image_device.take().is_some() {
+            self.pending = false;
+        }
+        self.gpu.take()
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    pub(crate) fn uses_native_surface(&self) -> bool {
+        self.image_device.is_some()
     }
 
     pub(crate) fn has_candidate(&self) -> bool {
@@ -89,7 +204,7 @@ impl Video {
         let frames = self.frames.lock();
         protocol::emit(json!({
             "type": "stats", "decodedFrames": frames.received,
-            "submittedFrames": self.submitted, "droppedFrames": frames.dropped,
+            "submittedFrames": self.submitted, "gpuSubmittedFrames": self.gpu_submitted, "droppedFrames": frames.dropped,
             "width": self.dimensions.0, "height": self.dimensions.1,
             "maxCandidates": frames.max_candidates, "readyToSubmitMs": self.ready_age_ms,
             "presentationMode": "gpui", "presentedCommits": null,
@@ -102,9 +217,16 @@ impl Video {
         if let Some(image) = self.image.take() {
             cx.drop_image(image, Some(window));
         }
+        self.frames.set_gpu_target(None);
+        if let Some(mut gpu) = self.gpu.take() {
+            gpu.clear(window);
+        }
         self.dimensions = (0, 0);
+        self.gpu_sync_after = None;
+        self.image_device = None;
         self.pending = false;
         self.submitted = 0;
+        self.gpu_submitted = 0;
         self.ready_age_ms = 0.;
     }
 }
@@ -129,6 +251,24 @@ pub(crate) fn video_bounds(bounds: Bounds<Pixels>, dimensions: (u32, u32)) -> Bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gpu_failure_preserves_pending_packed_video_and_allows_a_later_retry() {
+        let mut video = Video::new(Frames::default());
+        let now = Instant::now();
+        assert!(!video.gpu_sync_due(now));
+        video.gpu_sync_after = Some(now);
+        video.pending = true;
+        assert!(video.gpu_sync_due(now));
+        let _ = video.retry_gpu_after_failure(now);
+        let retry = now + GPU_RETRY_DELAY;
+        assert!(video.pending);
+        assert!(!video.gpu_sync_due(retry - Duration::from_millis(1)));
+        assert!(video.gpu_sync_due(retry));
+        let _ = video.retry_gpu_after_failure(retry);
+        assert!(!video.gpu_sync_due(retry));
+        assert!(video.gpu_sync_due(retry + GPU_RETRY_DELAY));
+    }
 
     #[test]
     fn video_is_centered_and_preserves_aspect_ratio() {

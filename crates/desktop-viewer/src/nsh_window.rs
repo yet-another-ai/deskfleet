@@ -267,7 +267,8 @@ impl Viewer {
                 deskfleet_viewer_controls::ControlState::from(&self.toolbar_state).effects(&action);
             self.apply_effects(effects, window, cx);
         }
-        if matches!(event, WindowEvent::Start { .. }) {
+        if let WindowEvent::Start { codec, .. } = &event {
+            self.video.borrow_mut().start(*codec, window, cx);
             self.clipboard.reset_session(cx);
         }
         if self.toolbar_state.ui.status != Status::Connected {
@@ -732,6 +733,20 @@ impl Render for Viewer {
         self.toolbar.update(self.toolbar_state.clone());
         let video = self.video.clone();
         let viewer = cx.weak_entity();
+        let toolbar = div()
+            .absolute()
+            .left(content.origin.x)
+            .top(content.origin.y)
+            .w(content.size.width)
+            .h(content.size.height)
+            .child(self.toolbar.view.clone());
+        // Native video surfaces sit between GPUI's root and its deferred draws.
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        let toolbar = if self.video.borrow().uses_native_surface() {
+            gpui::deferred(toolbar).into_any_element()
+        } else {
+            toolbar.into_any_element()
+        };
         div()
             .id("native-desktop")
             .relative()
@@ -797,15 +812,7 @@ impl Render for Viewer {
                 .w(content.size.width)
                 .h(content.size.height),
             )
-            .child(
-                div()
-                    .absolute()
-                    .left(content.origin.x)
-                    .top(content.origin.y)
-                    .w(content.size.width)
-                    .h(content.size.height)
-                    .child(self.toolbar.view.clone()),
-            )
+            .child(toolbar)
             .child(chrome.render(&self.title))
     }
 }

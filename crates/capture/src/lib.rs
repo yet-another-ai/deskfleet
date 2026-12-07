@@ -378,6 +378,11 @@ mod tests {
     #[test]
     #[ignore = "requires a logged-in graphical session and screen recording permission"]
     fn nv12_capture_delivers_biplanar_yuv_surfaces() {
+        use objc2_core_foundation::CFString;
+        use objc2_core_video::{
+            kCVImageBufferYCbCrMatrix_ITU_R_709_2, kCVImageBufferYCbCrMatrixKey,
+            kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+        };
         use std::time::{Duration, Instant};
 
         let Some(display) = require_display() else {
@@ -423,6 +428,24 @@ mod tests {
             frame.width
         );
         let surface = frame.surface().as_io_surface_ref();
+        assert_eq!(
+            surface.pixel_format(),
+            kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+        );
+        // SAFETY: CoreVideo owns the constant keys and the last argument is an optional out pointer.
+        #[allow(unsafe_code)]
+        unsafe {
+            if let Some(matrix) = frame
+                .surface()
+                .as_pixel_buffer_ref()
+                .attachment(kCVImageBufferYCbCrMatrixKey, std::ptr::null_mut())
+            {
+                assert_eq!(
+                    matrix.downcast_ref::<CFString>(),
+                    Some(kCVImageBufferYCbCrMatrix_ITU_R_709_2)
+                );
+            }
+        }
         assert_eq!(
             surface.plane_count(),
             2,

@@ -13,17 +13,24 @@ pub(crate) struct Format {
     pub blue: u32,
 }
 
+impl Format {
+    pub(crate) fn stride(self, width: u32) -> Result<usize> {
+        if !matches!(self.bits, 16 | 24 | 32) || !matches!(self.scanline_pad, 8 | 16 | 32) {
+            return Err(Error::Unavailable("unsupported X11 pixel layout".into()));
+        }
+        let bits = u64::from(width) * u64::from(self.bits);
+        let stride = bits.div_ceil(u64::from(self.scanline_pad)) * u64::from(self.scanline_pad / 8);
+        usize::try_from(stride).map_err(|_| Error::Platform("X11 row is too large".into()))
+    }
+}
+
 /// Convert TrueColor ZPixmap pixels, including padded 16/24-bit rows, to the
 /// tightly packed opaque BGRA representation shared by the Linux encoders.
 pub(crate) fn bgra(bytes: &[u8], width: u32, height: u32, format: Format) -> Result<Vec<u8>> {
-    if !matches!(format.bits, 16 | 24 | 32) || !matches!(format.scanline_pad, 8 | 16 | 32) {
-        return Err(Error::Unavailable("unsupported X11 pixel layout".into()));
-    }
+    let stride = format.stride(width)?;
     let width = width as usize;
     let height = height as usize;
     let pixel_bytes = usize::from(format.bits / 8);
-    let stride = (width * usize::from(format.bits)).div_ceil(usize::from(format.scanline_pad))
-        * usize::from(format.scanline_pad / 8);
     let size = width
         .checked_mul(height)
         .and_then(|pixels| pixels.checked_mul(4))
@@ -34,20 +41,23 @@ pub(crate) fn bgra(bytes: &[u8], width: u32, height: u32, format: Format) -> Res
     {
         return Err(Error::Platform("truncated X11 image".into()));
     }
+    if format.bits == 32
+        && format.order == ImageOrder::LSB_FIRST
+        && (format.red, format.green, format.blue) == (0x00ff_0000, 0x0000_ff00, 0x0000_00ff)
+    {
+        // Copy BGR and set opacity in one pass over the shared XImage.
+        let pixels: Vec<[u8; 4]> = bytes[..size]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&[b, g, r, _]| [b, g, r, 255])
+            .collect();
+        return Ok(pixels.into_flattened());
+    }
     let mut pixels = vec![0; size];
     for y in 0..height {
         let source = &bytes[y * stride..y * stride + width * pixel_bytes];
         let target = &mut pixels[y * width * 4..(y + 1) * width * 4];
-        if format.bits == 32
-            && format.order == ImageOrder::LSB_FIRST
-            && (format.red, format.green, format.blue) == (0x00ff_0000, 0x0000_ff00, 0x0000_00ff)
-        {
-            target.copy_from_slice(source);
-            for pixel in target.as_chunks_mut::<4>().0 {
-                pixel[3] = 255;
-            }
-            continue;
-        }
         for (source, target) in source
             .chunks_exact(pixel_bytes)
             .zip(target.as_chunks_mut::<4>().0.iter_mut())
