@@ -8,7 +8,7 @@ import { MUX_LABELS, type MuxLane } from "@deskfleet/protocol/mux"
 import type { MuxPeer, MuxPeerFactory } from "./mux-peer.ts"
 
 export interface MuxTarget { teamId: string; machineId: string }
-export interface ConnectedMux { connection: MuxConnection; close(error?: Error): Promise<void> }
+export interface ConnectedMux { connection: MuxConnection; readonly disconnected: boolean; close(error?: Error): Promise<void> }
 
 /** Only an explicit capability rejection permits switching to the legacy transport. */
 export function isMuxUnsupported(error: unknown): boolean {
@@ -24,7 +24,7 @@ export async function connectMachineMux(
   central: CentralApi, target: MuxTarget, factory: MuxPeerFactory, signal: AbortSignal,
   released: () => void,
 ): Promise<ConnectedMux | undefined> {
-  let peer: MuxPeer | undefined, peerId: string | undefined, closed = false, remoteReady = false, offered = false
+  let peer: MuxPeer | undefined, peerId: string | undefined, closed = false, remoteReady = false, offered = false, disconnected = false
   let localSdp = "", remoteSdp = "", localSending = Promise.resolve(), remoteAdding = Promise.resolve()
   const localCandidates: IceCandidate[] = [], remoteCandidates: IceCandidate[] = []
   const opened = new Set<MuxLane>()
@@ -51,7 +51,9 @@ export async function connectMachineMux(
   const aborted = () => { void close(new Error("Machine account changed")) }
   signal.addEventListener("abort", aborted, { once: true })
   function state(value: string): void {
-    if (["failed", "closed"].includes(value.toLowerCase())) fail(new Error("Machine connection lost"), true)
+    const normalized = value.toLowerCase()
+    disconnected = normalized === "disconnected"
+    if (["failed", "closed"].includes(normalized)) fail(new Error("Machine connection lost"), true)
     else disconnects.update(value)
   }
   function checkReady(): void {
@@ -128,7 +130,7 @@ export async function connectMachineMux(
   try {
     const supported = await Promise.race([negotiate(), ready.then(() => true)])
     if (!supported) { await close(); return undefined }
-    return { connection, close }
+    return { connection, get disconnected() { return disconnected }, close }
   } catch (error) {
     telemetry?.failed(); await close(error instanceof Error ? error : new Error(String(error)))
     throw error

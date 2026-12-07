@@ -69,6 +69,7 @@ export class TerminalClient {
   readonly #event: (event: TerminalEvent) => void
   readonly #pending = new Map<number, PendingRequest>()
   readonly #listeners = new Map<string, TerminalListener>()
+  readonly #detaching = new Map<string, Promise<void>>()
   readonly #inputQueues = new Map<string, InputQueue>()
   #nextId = 0
   #current: PeerSession | null = null
@@ -220,6 +221,10 @@ export class TerminalClient {
   }
 
   async call<M extends keyof TerminalMethods>(method: M, params: TerminalMethods[M]["params"]): Promise<TerminalMethods[M]["result"]> {
+    if (method === "attach") {
+      const detaching = this.#detaching.get(params.sessionId)
+      if (detaching) await detaching
+    }
     const connection = this.connect()
     await connection
     if (this.#connecting !== connection) throw new Error("Terminal connection closed")
@@ -239,14 +244,20 @@ export class TerminalClient {
   }
 
   subscribe(sessionId: string, listener: TerminalListener): () => void {
+    const sendDetach = () => {
+      // Never reconnect just to detach from a dead peer.
+      if (this.#current?.channel.readyState !== "open") return
+      const detaching = this.call("detach", { sessionId }).then(() => {}, () => {}).finally(() => {
+        if (this.#detaching.get(sessionId) === detaching) this.#detaching.delete(sessionId)
+      })
+      this.#detaching.set(sessionId, detaching)
+    }
+    if (this.#listeners.has(sessionId)) sendDetach()
     this.#listeners.set(sessionId, listener)
     return () => {
       if (this.#listeners.get(sessionId) !== listener) return
       this.#listeners.delete(sessionId)
-      // Never reconnect just to detach from a dead peer.
-      if (this.#current?.channel.readyState === "open") {
-        void this.call("detach", { sessionId }).catch(() => {})
-      }
+      sendDetach()
     }
   }
 
@@ -352,6 +363,7 @@ export class TerminalClient {
       request.reject(error)
     }
     this.#pending.clear()
+    this.#detaching.clear()
     void this.#api.close(session.id).catch(() => {})
   }
 

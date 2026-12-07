@@ -445,3 +445,31 @@ test("a Worktree terminal keeps its owner across restart and ends with that Work
   await restarted.hangupOwned("7")
   assert.deepEqual(restarted.list().map(value => value.id).sort(), [other.id, machine.id].sort())
 })
+
+test("attach applies initial dimensions to running user shells while ignoring ACP or ended shells", async context => {
+  const f = await fixture(context)
+  const viewer = f.client()
+  const shell = await f.dial()
+  const acp = await f.sessions.run({ terminalId: "acp-1", title: "cmd", command: "/bin/echo", cols: 80, rows: 24, kind: "acp" })
+  viewer.dialed.add(shell.id)
+  viewer.dialed.add(acp.id)
+
+  await assert.rejects(viewer.request("attach", { sessionId: shell.id, cols: 0, rows: 24 }), /between 1 and 1000/)
+  const resized = await viewer.request("attach", { sessionId: shell.id, cols: 112, rows: 34 }) as { cols: number; rows: number }
+  assert.equal(resized.cols, 112)
+  assert.equal(resized.rows, 34)
+  assert.deepEqual(f.spawned[0]!.sizes, [[112, 34]])
+
+  const acpSummary = await viewer.request("attach", { sessionId: acp.id, cols: 120, rows: 40 }) as { cols: number; rows: number }
+  assert.equal(acpSummary.cols, 80)
+  assert.equal(acpSummary.rows, 24)
+  assert.deepEqual(f.spawned[1]!.sizes, [])
+
+  await viewer.request("detach", { sessionId: shell.id })
+  await f.spawned[0]!.close()
+  await until(() => f.sessions.snapshot(shell.id).summary.status === "exited")
+  const ended = await viewer.request("attach", { sessionId: shell.id, cols: 90, rows: 20 }) as { status: string; cols: number; rows: number }
+  assert.equal(ended.status, "exited")
+  assert.equal(ended.cols, 112)
+  assert.equal(ended.rows, 34)
+})

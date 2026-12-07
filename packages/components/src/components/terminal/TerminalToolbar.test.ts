@@ -16,7 +16,7 @@ afterEach(async () => {
   await flushPromises()
 })
 
-function fixture(options?: { interactive?: boolean; textSelectOpen?: boolean }) {
+function fixture(options?: { interactive?: boolean; writable?: boolean; textSelectOpen?: boolean }) {
   const selection = { text: "", changed: () => {}, dispose: vi.fn() }
   const modes = { applicationCursorKeysMode: false }
   const input = vi.fn()
@@ -44,7 +44,12 @@ function fixture(options?: { interactive?: boolean; textSelectOpen?: boolean }) 
   })
   const view = mount(TerminalToolbar, {
     attachTo: document.body,
-    props: { terminal, interactive: options?.interactive ?? true, textSelectOpen: options?.textSelectOpen ?? false },
+    props: {
+      terminal,
+      interactive: options?.interactive ?? true,
+      ...(options?.writable !== undefined ? { writable: options.writable } : {}),
+      textSelectOpen: options?.textSelectOpen ?? false,
+    },
     global: { plugins: [i18n], stubs: { TerminalSearch: SearchStub } },
   })
   wrapper = view
@@ -311,7 +316,7 @@ test("repeats navigation keys when held down and stops on release", async () => 
 test("opens the terminal keypad automatically on coarse-pointer touch devices while allowing manual toggle", async () => {
   const originalMatchMedia = window.matchMedia
   window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-    matches: query === "(pointer: coarse)",
+    matches: query === "(any-pointer: coarse)",
     media: query,
     onchange: null,
     addListener: vi.fn(),
@@ -321,14 +326,17 @@ test("opens the terminal keypad automatically on coarse-pointer touch devices wh
     dispatchEvent: vi.fn(),
   }))
   try {
-    const { view } = fixture()
+    const { view, focus } = fixture({ interactive: false, writable: true })
     expect(view.find("[data-terminal-keypad]").exists()).toBe(true)
     const toggle = view.get("[data-terminal-keypad-toggle]")
     expect(toggle.attributes("aria-pressed")).toBe("true")
+    const isLive = vi.mocked(useTerminalAddons).mock.calls.at(-1)![1]
+    expect(isLive()).toBe(false)
 
     await toggle.trigger("click")
     expect(view.find("[data-terminal-keypad]").exists()).toBe(false)
     expect(toggle.attributes("aria-pressed")).toBe("false")
+    expect(focus).not.toHaveBeenCalled()
   } finally {
     window.matchMedia = originalMatchMedia
   }

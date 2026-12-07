@@ -277,17 +277,17 @@ test.each([false, true])("ordinary terminals use independent logical clients onl
     const first = store.attach("one", () => {}), second = store.attach("two", () => {})
     await Promise.all([first.ready, second.ready])
     expect(new Set(clients).size).toBe(multiplexed ? 2 : 1)
-    await store.resize("two", 100, 40)
+    await second.resize(100, 40)
     expect(calls.at(-1)).toEqual({ client: clients[1], method: "resize" })
     first.detach()
     expect(close).toHaveBeenCalledTimes(multiplexed ? 1 : 0)
-    await store.resize("two", 120, 40)
+    await second.resize(120, 40)
     expect(calls.at(-1)!.client).toBe(clients[1])
     second.detach()
   } finally { platformClient.terminal.multiplexed = original }
 })
 
-test("stale attachment cleanup keeps the replacement Mux terminal attached", async () => {
+test("replacing a Mux attachment closes the superseded stream and isolates the replacement handle", async () => {
   const original = platformClient.terminal.multiplexed
   platformClient.terminal.multiplexed = true
   vi.spyOn(platformClient.terminal, "dial").mockResolvedValue(shell)
@@ -298,20 +298,50 @@ test("stale attachment cleanup keeps the replacement Mux terminal attached", asy
   const close = vi.spyOn(TerminalClient.prototype, "close")
   try {
     const store = setup()
-    const first = store.attach(shell.id, () => {})
+    const first = store.attach(shell.id, () => {}, { cols: 80, rows: 24 })
     await vi.waitFor(() => expect(call).toHaveBeenCalledOnce())
-    const second = store.attach(shell.id, () => {})
+    const second = store.attach(shell.id, () => {}, { cols: 100, rows: 30 })
     await second.ready
-    expect(clients[0]).toBe(clients[1])
+    expect(clients[0]).not.toBe(clients[1])
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(close.mock.instances[0]).toBe(clients[0])
+    expect(call).toHaveBeenLastCalledWith("attach", { sessionId: shell.id, cols: 100, rows: 30 })
 
     first.detach()
-    expect(close).not.toHaveBeenCalled()
+    expect(close).toHaveBeenCalledTimes(1)
     attaching.resolve(shell)
     await expect(first.ready).rejects.toThrow("Terminal attachment was cancelled")
-    expect(call).not.toHaveBeenCalledWith("detach", expect.anything())
-    await store.resize(shell.id, 100, 40)
+    await second.resize(120, 40)
     expect(call.mock.instances.at(-1)).toBe(clients[1])
     second.detach()
-    expect(close).toHaveBeenCalledOnce()
+    expect(close).toHaveBeenCalledTimes(2)
   } finally { platformClient.terminal.multiplexed = original }
+})
+
+test("connectChannel attachments skip redundant resume dials and keep resize bound across capability updates", async () => {
+  const originalConnect = platformClient.terminal.connectChannel
+  const originalMultiplexed = platformClient.terminal.multiplexed
+  const dial = vi.spyOn(platformClient.terminal, "dial")
+  const clients: TerminalClient[] = []
+  vi.spyOn(TerminalClient.prototype, "subscribe").mockImplementation(function (this: TerminalClient) { clients.push(this); return () => {} })
+  const call = vi.spyOn(TerminalClient.prototype, "call").mockResolvedValue(shell)
+  platformClient.terminal.connectChannel = (() => ({}) as never)
+  platformClient.terminal.multiplexed = false
+  try {
+    const store = setup()
+    const attached = store.attach(shell.id, () => {}, { cols: 96, rows: 28 })
+    await attached.ready
+    expect(dial).not.toHaveBeenCalled()
+    expect(call).toHaveBeenCalledWith("attach", { sessionId: shell.id, cols: 96, rows: 28 })
+
+    // Capability refresh flips multiplexed to true while this attachment is already live on shared client.
+    platformClient.terminal.multiplexed = true
+    await attached.resize(110, 32)
+    expect(clients).toHaveLength(1)
+    expect(call.mock.instances.at(-1)).toBe(clients[0])
+    attached.detach()
+  } finally {
+    platformClient.terminal.connectChannel = originalConnect
+    platformClient.terminal.multiplexed = originalMultiplexed
+  }
 })

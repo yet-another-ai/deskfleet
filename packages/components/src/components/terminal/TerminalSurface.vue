@@ -27,7 +27,10 @@ const IMAGE_ADDON_OPTIONS = {
 const props = withDefaults(defineProps<{
   /** Written once when the terminal opens; `\n` becomes a new line. */
   banner?: string
+  /** Whether the connected session has finished replay and is live. */
   interactive?: boolean
+  /** Whether this terminal accepts user input (independent of transient reconnects). */
+  writable?: boolean
   /** Provider command output uses LF rather than PTY line endings. */
   convertEol?: boolean
   scrollback?: number
@@ -37,7 +40,7 @@ const props = withDefaults(defineProps<{
   fontFamily?: string
   ligatures?: boolean
   theme?: TerminalColors
-}>(), { ligatures: undefined })
+}>(), { ligatures: undefined, writable: undefined })
 const emit = defineEmits<{
   ready: [size: { cols: number; rows: number }]
   input: [data: string]
@@ -57,41 +60,66 @@ const xtermTheme = computed(() => ({
   ...theme.value,
   overviewRulerBorder: /^#[\da-f]{6}$/i.test(theme.value.foreground) ? `${theme.value.foreground}1c` : "rgba(128, 128, 128, 0.18)",
 }))
-const coarsePointer = useMediaQuery("(pointer: coarse)")
+const coarsePointer = useMediaQuery("(any-pointer: coarse)")
+const canWrite = computed(() => props.writable ?? props.interactive ?? false)
 const textSelectOpen = ref(false)
 const activeTouchPointers = new Set<number>()
-let longPressOrigin: { id: number; x: number; y: number } | null = null
+let touchGesture: { id: number; x: number; y: number; refocusIme: boolean } | null = null
+let tapRefocusIme: boolean | null = null
 const { start: startLongPress, stop: stopLongPress } = useTimeoutFn(() => {
-  longPressOrigin = null
+  touchGesture = null
   if (props.tools && !textSelectOpen.value) openTextSelect()
 }, 450, { immediate: false })
 
-function cancelLongPress(event?: PointerEvent): void {
-  if (event?.pointerType === "touch") activeTouchPointers.delete(event.pointerId)
-  if (!event || longPressOrigin?.id === event.pointerId) { longPressOrigin = null; stopLongPress() }
+function isSoftKeyboardOpen(): boolean {
+  if (typeof document !== "undefined" && document.documentElement.dataset.keyboardOpen === "true") return true
+  const viewport = typeof window !== "undefined" ? window.visualViewport : null
+  return Boolean(viewport && window.innerHeight - viewport.height * viewport.scale > 120)
+}
+
+function cancelTouchGesture(event?: PointerEvent): void {
+  if (!event) activeTouchPointers.clear()
+  else if (event.pointerType === "touch") activeTouchPointers.delete(event.pointerId)
+  if (!event || touchGesture?.id === event.pointerId) { touchGesture = null; stopLongPress() }
 }
 function onSurfacePointerDown(event: PointerEvent): void {
-  if (!props.tools || textSelectOpen.value || event.pointerType !== "touch") return
+  tapRefocusIme = null
+  if (event.pointerType !== "touch") return
   activeTouchPointers.add(event.pointerId)
-  if (activeTouchPointers.size > 1) { longPressOrigin = null; stopLongPress(); return }
-  longPressOrigin = { id: event.pointerId, x: event.clientX, y: event.clientY }
-  startLongPress()
+  if (activeTouchPointers.size > 1) { touchGesture = null; stopLongPress(); return }
+  touchGesture = {
+    id: event.pointerId, x: event.clientX, y: event.clientY,
+    refocusIme: Boolean(terminal.textarea && document.activeElement === terminal.textarea && !isSoftKeyboardOpen()),
+  }
+  if (props.tools && !textSelectOpen.value) startLongPress()
 }
 function onSurfacePointerMove(event: PointerEvent): void {
-  if (longPressOrigin?.id === event.pointerId && Math.hypot(event.clientX - longPressOrigin.x, event.clientY - longPressOrigin.y) > 10) {
-    longPressOrigin = null
+  if (touchGesture?.id === event.pointerId && Math.hypot(event.clientX - touchGesture.x, event.clientY - touchGesture.y) > 10) {
+    touchGesture = null
     stopLongPress()
   }
 }
+function onSurfacePointerUp(event: PointerEvent): void {
+  if (touchGesture?.id === event.pointerId && !textSelectOpen.value && canWrite.value) tapRefocusIme = touchGesture.refocusIme
+  cancelTouchGesture(event)
+}
+function onSurfaceClick(): void {
+  const refocus = tapRefocusIme
+  tapRefocusIme = null
+  if (refocus === null || !canWrite.value || textSelectOpen.value || toolbar.value?.searchOpen || !terminal.textarea) return
+  // Blink and WebKit ignore focus() when the hidden textarea is already activeElement after dismissing the keyboard.
+  if (refocus && document.activeElement === terminal.textarea && !isSoftKeyboardOpen()) terminal.textarea.blur()
+  if (document.activeElement !== terminal.textarea) terminal.focus()
+}
 function openTextSelect(): void {
-  cancelLongPress()
+  cancelTouchGesture()
   if (document.activeElement instanceof HTMLElement && container.value?.contains(document.activeElement)) document.activeElement.blur()
   textSelectOpen.value = true
 }
 function closeTextSelect(): void {
   window.getSelection()?.removeAllRanges()
   textSelectOpen.value = false
-  if (props.interactive && !coarsePointer.value) focus()
+  if (canWrite.value && !coarsePointer.value) focus()
 }
 
 const fit = new FitAddon()
@@ -99,7 +127,7 @@ const terminal = new Terminal({
   // The official ligatures addon uses the character-joiner API.
   allowProposedApi: true,
   cursorBlink: props.interactive ?? false,
-  disableStdin: !props.interactive,
+  disableStdin: !canWrite.value,
   convertEol: props.convertEol ?? false,
   fontFamily: fontFamily.value,
   fontSize: 13,
@@ -131,7 +159,7 @@ terminal.attachCustomKeyEventHandler(event => {
   if ((logicalKeys || navigator.maxTouchPoints > 0) && (!appleMobile || event.ctrlKey) && event.getModifierState("AltGraph")) {
     // xterm 6 handles AltGr as a third-level shift on Windows only. Android
     // keyboards may expose Ctrl+Alt with the actual layout-resolved character.
-    if (!props.interactive || Array.from(event.key).length !== 1 || event.key.charCodeAt(0) < 32) return true
+    if (!canWrite.value || Array.from(event.key).length !== 1 || event.key.charCodeAt(0) < 32) return true
     return sendShortcut(event, event.key)
   }
   const key = logicalKeys ? terminalKey(event) : event.key
@@ -159,7 +187,7 @@ terminal.attachCustomKeyEventHandler(event => {
     ? CURSOR_SEQUENCES[key]
     : undefined
   const sequence = cursor ? (event.metaKey ? cursor.meta : cursor.alt)
-    : logicalKeys && props.interactive ? terminalShortcut(event, key, terminal.modes.applicationCursorKeysMode) : undefined
+    : logicalKeys && canWrite.value ? terminalShortcut(event, key, terminal.modes.applicationCursorKeysMode) : undefined
   return sequence === undefined || sendShortcut(event, sequence)
 })
 
@@ -232,7 +260,7 @@ function updateLigatures(): void {
   terminal.refresh(0, terminal.rows - 1)
 }
 const input = terminal.onData((data) => {
-  if (props.interactive) emit("input", toolbar.value?.transformInput ? toolbar.value.transformInput(data) : data)
+  if (canWrite.value) emit("input", toolbar.value?.transformInput ? toolbar.value.transformInput(data) : data)
 })
 const resize = terminal.onResize((size) => emit("resize", size))
 const title = terminal.onTitleChange((value) => emit("title", value))
@@ -240,10 +268,12 @@ function focus(): void {
   // Finishing a replay must not redirect an in-progress search or text selection into shell input.
   if (!toolbar.value?.searchOpen && !textSelectOpen.value) terminal.focus()
 }
+watch(canWrite, (writable) => {
+  terminal.options.disableStdin = !writable
+})
 watch(() => props.interactive, (interactive) => {
-  terminal.options.disableStdin = !interactive
   terminal.options.cursorBlink = interactive ?? false
-  if (interactive) focus()
+  if (interactive && !coarsePointer.value) focus()
 })
 watch(() => props.scrollback, (scrollback) => { terminal.options.scrollback = scrollback ?? 5_000 })
 watch(fontFamily, (fontFamily) => {
@@ -266,7 +296,7 @@ onMounted(() => {
   attachImageAddon()
   updateLigatures()
   fit.fit()
-  if (props.banner && !props.interactive) terminal.write("\x1b[?25l")
+  if (props.banner && !canWrite.value) terminal.write("\x1b[?25l")
   if (props.banner) terminal.write(props.banner.replaceAll("\n", "\r\n"))
   emit("ready", { cols: terminal.cols, rows: terminal.rows })
 })
@@ -291,9 +321,8 @@ defineExpose({
   terminal,
   write: (data: Uint8Array, callback?: () => void) => terminal.write(data, callback),
   reset: () => {
-    stopLongPress()
-    longPressOrigin = null
-    activeTouchPointers.clear()
+    cancelTouchGesture()
+    tapRefocusIme = null
     textSelectOpen.value = false
     terminal.reset()
     toolbar.value?.reset()
@@ -309,8 +338,9 @@ defineExpose({
       class="relative min-h-0 flex-1 overflow-clip p-3"
       @pointerdown="onSurfacePointerDown"
       @pointermove="onSurfacePointerMove"
-      @pointerup="cancelLongPress"
-      @pointercancel="cancelLongPress"
+      @pointerup="onSurfacePointerUp"
+      @pointercancel="cancelTouchGesture"
+      @click="onSurfaceClick"
     >
       <div ref="container" data-terminal-container class="h-full min-h-0 w-full" />
       <TerminalTextOverlay
@@ -326,6 +356,7 @@ defineExpose({
       ref="toolbar"
       :terminal="terminal"
       :interactive="interactive ?? false"
+      :writable="canWrite"
       :text-select-open="textSelectOpen"
       @toggle-text-select="textSelectOpen ? closeTextSelect() : openTextSelect()"
     />

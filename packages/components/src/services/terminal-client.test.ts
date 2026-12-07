@@ -240,3 +240,29 @@ test("terminal authorization errors do not inherit the grant's relay denial", as
   await expect(client.connect()).rejects.toThrow("Permission denied")
   expect(state).toHaveBeenLastCalledWith("error", "Permission denied")
 })
+
+test("re-subscribing on a shared client awaits pending detach before sending attach", async () => {
+  const { client } = setup()
+  const peer = await connected(client)
+  const unsubscribeFirst = client.subscribe("terminal-1", () => {})
+  // Replacing the active listener queues detach; attach waits for that detach to complete.
+  const unsubscribeSecond = client.subscribe("terminal-1", () => {})
+  await flushPromises()
+  expect(peer.channel.send).toHaveBeenCalledTimes(1)
+  const detachReq = JSON.parse(peer.channel.send.mock.calls[0]![0])
+  expect(detachReq.method).toBe("detach")
+
+  const attaching = client.call("attach", { sessionId: "terminal-1", cols: 80, rows: 24 })
+  await flushPromises()
+  expect(peer.channel.send).toHaveBeenCalledTimes(1)
+
+  peer.channel.message({ id: detachReq.id, result: null })
+  await flushPromises()
+  expect(peer.channel.send).toHaveBeenCalledTimes(2)
+  const attachReq = JSON.parse(peer.channel.send.mock.calls[1]![0])
+  expect(attachReq).toMatchObject({ method: "attach", params: { sessionId: "terminal-1", cols: 80, rows: 24 } })
+  peer.channel.message({ id: attachReq.id, result: { id: "terminal-1", title: "zsh", cwd: "/", cols: 80, rows: 24, status: "running" } })
+  await expect(attaching).resolves.toMatchObject({ id: "terminal-1" })
+  unsubscribeFirst()
+  unsubscribeSecond()
+})

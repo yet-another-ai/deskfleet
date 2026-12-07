@@ -266,6 +266,14 @@ Hangup works without a live message channel.
 The terminal message channel carries attach, detach, input and resize requests
 plus output, replay-ready, exit and hangup events. A terminal must already exist
 on the target machine; the connection's authenticated grant authorizes its attachment.
+Writable viewers pass their initial `cols` and `rows` directly in `attach`, so the
+daemon claims and resizes a running shell before snapshotting replay; standalone
+peers without `connectChannel` authorize the session with `terminalDial` first,
+while Mux and local-channel streams attach directly under their peer grant.
+The UI separates terminal writability (which keeps stdin and the touch keypad
+available across replay and transient reconnects, buffering early input until
+`ready`) from live replay completion (which gates cursor blink and OSC 52
+clipboard prompts).
 Remote terminal input and output use the DataChannel. The local adapter
 carries these same messages through the narrow Electron preload bridge and
 authenticated local connection, without SDP/ICE or central payload forwarding.

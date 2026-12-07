@@ -30,7 +30,7 @@ export type TerminalSessionEvent =
   | { kind: "terminalHungup"; terminalId: string }
 
 export interface TerminalMethods {
-  attach: { params: { sessionId: string }; result: TerminalSummary }
+  attach: { params: { sessionId: string; cols?: number; rows?: number }; result: TerminalSummary }
   detach: { params: { sessionId: string }; result: null }
   input: { params: { sessionId: string; data: string }; result: null }
   resize: { params: { sessionId: string; cols: number; rows: number }; result: null }

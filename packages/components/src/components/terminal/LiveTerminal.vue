@@ -1,47 +1,49 @@
 <script setup lang="ts">
-import { useTimeoutFn, watchImmediate } from "@vueuse/core"
+import { useDocumentVisibility, useTimeoutFn, watchImmediate } from "@vueuse/core"
 import { useConnectionResume } from "../../composables/useConnectionResume.ts"
-import { usePlatformClient } from "../../composables/usePlatformClient.ts"
-import { computed, onBeforeUnmount, ref, shallowRef, useTemplateRef } from "vue"
+import { computed, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from "vue"
 import type { RelayDeniedReason } from "@deskfleet/client/relay"
 import { useI18n } from "vue-i18n"
 import type { TerminalSummary } from "@deskfleet/protocol/terminal"
-import { decodeTerminalBytes, TerminalClient, type TerminalListener } from "../../services/terminal-client.ts"
-import { useTerminalsStore } from "../../stores/terminals.ts"
+import { decodeTerminalBytes } from "../../services/terminal-client.ts"
+import { useTerminalsStore, type TerminalAttachment } from "../../stores/terminals.ts"
 import TerminalSurface from "./TerminalSurface.vue"
 import ErrorNotice from "../common/ErrorNotice.vue"
 
-const platformClient = usePlatformClient()
-
 export type TerminalConnection = "connecting" | "replaying" | "connected" | "disconnected" | "ended" | "error"
+
+const MAX_PENDING_INPUT = 4096
+const INITIAL_RETRY_MS = 1_500
+const MAX_RETRY_MS = 15_000
 
 const props = defineProps<{ terminalId: string; readOnly?: boolean; independent?: boolean }>()
 /** The surrounding tab shows the connection and the title the running program reports. */
 const emit = defineEmits<{ connection: [state: TerminalConnection, label: string]; title: [title: string] }>()
 const { t } = useI18n()
 const terminals = useTerminalsStore()
+const visibility = useDocumentVisibility()
 const surface = useTemplateRef<InstanceType<typeof TerminalSurface>>("surface")
+
 const attached = ref(false)
 const connecting = ref(false)
 const replayed = ref(false)
-const interactive = ref(false)
-const error = ref<string | null>(null)
 const failure = shallowRef<unknown>(null)
-const independentRelayDeniedReason = ref<RelayDeniedReason>()
 const failureRelayDeniedReason = ref<RelayDeniedReason>()
 const sessionStatus = ref<TerminalSummary["status"]>("running")
 const exitCode = ref<number | undefined>()
 const agentOwned = ref(false)
-const readonly = computed(() => props.readOnly || agentOwned.value)
+
+const error = computed(() => failure.value === null ? null : failure.value instanceof Error ? failure.value.message : String(failure.value))
+const readonly = computed(() => Boolean(props.readOnly || agentOwned.value))
+const writable = computed(() => !readonly.value && sessionStatus.value === "running")
+const live = computed(() => writable.value && attached.value && replayed.value && !error.value)
+
 let size = { cols: 80, rows: 24 }
-let attachment: ReturnType<typeof terminals.attach> | null = null
+let syncedSize: { cols: number; rows: number } | null = null
+let attachment: TerminalAttachment | null = null
 let disposed = false
-let activating: ReturnType<typeof terminals.attach> | null = null
-// Embedded tool output can be open alongside the same terminal's panel.
-const independentClient = props.independent ? new TerminalClient(platformClient.terminal, (_state, detail, reason) => {
-  independentRelayDeniedReason.value = reason
-  if (detail) failed(detail, reason)
-}) : undefined
+let retryAttempt = 0
+let pendingInput = ""
 
 watchImmediate(() => terminals.sessions.find(terminal => terminal.id === props.terminalId), summary => {
   if (!summary) return
@@ -49,115 +51,126 @@ watchImmediate(() => terminals.sessions.find(terminal => terminal.id === props.t
   if (summary.status !== "running") {
     sessionStatus.value = summary.status
     exitCode.value = summary.exitCode
-    interactive.value = false
   }
 })
 
 const connection = computed((): [TerminalConnection, string] => {
-  if (error.value) return ["error", error.value]
+  if (error.value !== null) return ["error", error.value]
   if (connecting.value) return ["connecting", t("terminal.connecting")]
   if (attached.value && !replayed.value) return ["replaying", t("terminal.replaying")]
   if (sessionStatus.value === "interrupted") return ["ended", t(agentOwned.value ? "terminal.agentInterrupted" : "terminal.interrupted")]
   if (sessionStatus.value === "exited") return ["ended", exitCode.value === undefined ? t("terminal.ended") : t("terminal.exited", { code: exitCode.value })]
-  // Writable shells stay on "replaying" until activate() finishes the resize RPC and
-  // enables stdin. Reporting "connected" earlier drops keystrokes with no local echo.
-  if (attached.value && !readonly.value && !interactive.value && sessionStatus.value === "running") {
-    return ["replaying", t("terminal.replaying")]
-  }
   return attached.value ? ["connected", t("terminal.connected")] : ["disconnected", t("terminal.disconnected")]
 })
-const { start: scheduleResize, stop: cancelResize } = useTimeoutFn(() => {
-  if (!readonly.value && interactive.value) void terminals.resize(props.terminalId, size.cols, size.rows).catch(failed)
-}, 100, { immediate: false })
 watchImmediate(connection, ([state, label]) => emit("connection", state, label))
 
+const relayDenied = (active = attachment) => failureRelayDeniedReason.value ?? active?.relayDeniedReason()
+const canRetry = () => !disposed && error.value !== null && !connecting.value && !relayDenied()
+
+function send(active: TerminalAttachment, operation: Promise<unknown>): void {
+  void operation.catch(reason => { if (attachment === active) failed(reason, relayDenied(active)) })
+}
+
+function sendResize(active: TerminalAttachment): void {
+  syncedSize = { cols: size.cols, rows: size.rows }
+  send(active, active.resize(size.cols, size.rows))
+}
+
+const { start: scheduleResize, stop: cancelResize } = useTimeoutFn(() => {
+  if (live.value && attachment) sendResize(attachment)
+}, 100, { immediate: false })
+
+const { start: startRetry, stop: stopRetry } = useTimeoutFn(() => {
+  if (canRetry() && writable.value && visibility.value === "visible") void connect()
+}, () => Math.min(INITIAL_RETRY_MS * 2 ** retryAttempt++, MAX_RETRY_MS), { immediate: false })
+
+function scheduleReconnect(): void {
+  stopRetry()
+  if (canRetry() && writable.value && visibility.value === "visible") startRetry()
+}
+
+function reconnectNow(): void {
+  stopRetry()
+  retryAttempt = 0
+  if (canRetry()) void connect()
+}
+
 function failed(reason: unknown, relayReason?: RelayDeniedReason): void {
-  if (!disposed) {
-    failure.value = reason
-    failureRelayDeniedReason.value = relayReason
-    error.value = reason instanceof Error ? reason.message : String(reason)
-  }
+  if (disposed) return
+  failure.value = reason
+  failureRelayDeniedReason.value = relayReason
+  if (relayReason) pendingInput = ""
+  scheduleReconnect()
 }
 
-async function activate(): Promise<void> {
+watch(writable, isWritable => {
+  if (!isWritable) { pendingInput = ""; cancelResize(); stopRetry() }
+})
+
+watch(live, isLive => {
+  if (!isLive || !attachment) return
+  retryAttempt = 0
+  stopRetry()
   const active = attachment
-  if (readonly.value || !active || activating === active || !attached.value || !replayed.value || sessionStatus.value !== "running" || error.value) return
-  activating = active
-  try {
-    await terminals.resize(props.terminalId, size.cols, size.rows)
-    if (disposed || attachment !== active || !attached.value || sessionStatus.value !== "running") return
-    interactive.value = true
-    surface.value?.focus()
-  } catch (reason) { failed(reason) }
-  finally { if (activating === active) activating = null }
-}
+  if (!syncedSize || syncedSize.cols !== size.cols || syncedSize.rows !== size.rows) sendResize(active)
+  if (pendingInput) {
+    const queued = pendingInput
+    pendingInput = ""
+    send(active, active.input(queued))
+  }
+})
 
-function attach(listener: TerminalListener): ReturnType<typeof terminals.attach> {
-  if (!independentClient) return terminals.attach(props.terminalId, listener)
-  const unsubscribe = independentClient.subscribe(props.terminalId, listener)
-  let detached = false
-  const ready = platformClient.terminal.dial({ mode: "resume", terminalId: props.terminalId }).then(async () => {
-    if (detached) throw new Error("Terminal attachment was cancelled")
-    const summary = await independentClient.call("attach", { sessionId: props.terminalId })
-    if (detached) throw new Error("Terminal attachment was cancelled")
-    return summary
-  })
-  return { ready, detach: () => { detached = true; unsubscribe() } }
-}
+watch(visibility, state => {
+  if (state === "hidden") stopRetry()
+  else reconnectNow()
+})
 
 async function connect(): Promise<void> {
+  stopRetry()
   attachment?.detach()
   cancelResize()
   connecting.value = true
   attached.value = false
-  interactive.value = false
   replayed.value = false
-  error.value = null
   failure.value = null
   failureRelayDeniedReason.value = undefined
-  independentRelayDeniedReason.value = undefined
-  sessionStatus.value = "running"
-  exitCode.value = undefined
-  const active = attach((event, acknowledge) => {
+  const known = terminals.sessions.find(terminal => terminal.id === props.terminalId)
+  sessionStatus.value = known && known.status !== "running" ? known.status : "running"
+  exitCode.value = known && known.status !== "running" ? known.exitCode : undefined
+  const initialSize = writable.value ? { cols: size.cols, rows: size.rows } : undefined
+  syncedSize = initialSize ? { ...initialSize } : null
+  const active = terminals.attach(props.terminalId, (event, acknowledge) => {
     if (disposed || attachment !== active) { acknowledge(); return }
     if (event.kind === "reset") {
       replayed.value = false
-      interactive.value = false
       surface.value?.reset()
     } else if (event.kind === "output") {
       if (surface.value) surface.value.write(decodeTerminalBytes(event.data), acknowledge)
       else acknowledge()
     } else if (event.kind === "ready") {
       replayed.value = true
-      void activate()
     } else if (event.kind === "exit") {
-      interactive.value = false
       sessionStatus.value = "exited"
       exitCode.value = event.exitCode
     } else if (event.kind === "hungup") {
-      interactive.value = false
       attached.value = false
     } else {
-      interactive.value = false
       attached.value = false
-      failed(event.error, props.independent ? independentRelayDeniedReason.value : terminals.transportStatus(props.terminalId).relayDeniedReason)
+      failed(event.error, relayDenied(active))
     }
-  })
+  }, { ...(props.independent ? { independent: true } : {}), ...initialSize })
   attachment = active
   try {
     const summary = await active.ready
     if (disposed || attachment !== active) return
     agentOwned.value = summary.kind === "acp"
-    attached.value = true
     if (sessionStatus.value === "running") {
       sessionStatus.value = summary.status
       exitCode.value = summary.exitCode
     }
-    await activate()
+    attached.value = true
   } catch (reason) {
-    if (attachment === active) {
-      failed(reason, independentClient ? independentRelayDeniedReason.value : terminals.transportStatus(props.terminalId).relayDeniedReason)
-    }
+    if (attachment === active) failed(reason, relayDenied(active))
   } finally {
     if (!disposed && attachment === active) connecting.value = false
   }
@@ -171,39 +184,38 @@ function ready(next: { cols: number; rows: number }): void {
 function resize(next: { cols: number; rows: number }): void {
   size = next
   cancelResize()
-  if (readonly.value || !interactive.value) return
-  scheduleResize()
+  if (live.value) scheduleResize()
 }
 
 function input(data: string): void {
-  if (!readonly.value && interactive.value) void terminals.input(props.terminalId, data).catch(failed)
+  if (!writable.value || !data) return
+  if (live.value && attachment) { send(attachment, attachment.input(data)); return }
+  if (error.value !== null && !connecting.value && !relayDenied()) reconnectNow()
+  if (!relayDenied() && pendingInput.length + data.length <= MAX_PENDING_INPUT) pendingInput += data
 }
 
-// Mobile PWAs freeze this component while the shell keeps running. A failed
-// attachment is safe to re-establish; the daemon replays history on attach.
-useConnectionResume(() => {
-  const relayDenied = failureRelayDeniedReason.value
-    ?? (independentClient ? independentRelayDeniedReason.value : terminals.transportStatus(props.terminalId).relayDeniedReason)
-  if (!disposed && error.value && !connecting.value && !relayDenied) void connect()
-})
+// Mobile PWAs and native WebViews freeze timers while the shell keeps running.
+useConnectionResume(reconnectNow)
 
 onBeforeUnmount(() => {
   disposed = true
+  stopRetry()
   cancelResize()
+  pendingInput = ""
   attachment?.detach()
-  independentClient?.close()
 })
 </script>
 
 <template>
   <div class="flex min-h-0 min-w-0 flex-1 flex-col">
-    <ErrorNotice v-if="failure" class="m-2 shrink-0" :error="failure" :title="t('terminal.disconnected')" :relay-denied-reason="failureRelayDeniedReason" />
+    <ErrorNotice v-if="failure !== null" class="m-2 shrink-0" :error="failure" :title="t('terminal.disconnected')" :relay-denied-reason="failureRelayDeniedReason" />
     <!-- Use overflow-clip so mobile focus-scroll cannot shift the surface with a stuck scrollTop. -->
     <div class="min-h-0 flex-1 overflow-clip bg-ui-terminal">
       <TerminalSurface
         ref="surface"
         tools
-        :interactive="interactive && !readonly"
+        :writable="writable"
+        :interactive="live"
         @ready="ready"
         @input="input"
         @resize="resize"

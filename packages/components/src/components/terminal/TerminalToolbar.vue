@@ -11,14 +11,15 @@ import TerminalKeypad from "./TerminalKeypad.vue"
 import TerminalSearch from "./TerminalSearch.vue"
 import { useTerminalAddons } from "./useTerminalAddons.ts"
 
-const props = defineProps<{ terminal: Terminal; interactive: boolean; textSelectOpen?: boolean }>()
+const props = withDefaults(defineProps<{ terminal: Terminal; interactive: boolean; writable?: boolean; textSelectOpen?: boolean }>(), { writable: undefined })
 const emit = defineEmits<{ toggleTextSelect: [] }>()
 const { t } = useI18n()
 const search = useTemplateRef<InstanceType<typeof TerminalSearch>>("search")
 const keypad = useTemplateRef<InstanceType<typeof TerminalKeypad>>("keypad")
-const coarsePointer = useMediaQuery("(pointer: coarse)")
+const coarsePointer = useMediaQuery("(any-pointer: coarse)")
 const keypadOpen = ref<boolean>()
-const showKeypad = computed(() => props.interactive && (keypadOpen.value ?? coarsePointer.value))
+const canWrite = computed(() => props.writable ?? props.interactive)
+const showKeypad = computed(() => canWrite.value && (keypadOpen.value ?? coarsePointer.value))
 const { progress, pendingClipboard, serialize, reset: resetAddons } = useTerminalAddons(props.terminal, () => props.interactive)
 const isSupported = typeof navigator.clipboard?.writeText === "function"
 const copied = ref(false)
@@ -58,6 +59,11 @@ function download(format: "ansi" | "html"): void {
   link.href = downloadUrl
   link.download = `terminal-${new Date().toISOString().replaceAll(":", "-")}.${format === "html" ? "html" : "ans"}`
   link.click()
+}
+
+function toggleKeypad(): void {
+  keypadOpen.value = !showKeypad.value
+  if (!coarsePointer.value || document.activeElement === props.terminal.textarea) props.terminal.focus?.()
 }
 
 function reset(): void {
@@ -110,7 +116,7 @@ defineExpose({
       <span v-if="error" role="alert" class="truncate text-ui-danger">{{ t('terminal.copyFailed') }}</span>
     </div>
     <button
-      v-if="interactive"
+      v-if="canWrite"
       type="button"
       class="inline-flex h-6 w-7 shrink-0 items-center justify-center rounded ui-motion"
       :class="showKeypad ? 'ui-nav-active' : 'hover:bg-ui-hover hover:text-ui-text'"
@@ -120,7 +126,7 @@ defineExpose({
       data-terminal-keypad-toggle
       @pointerdown.prevent
       @mousedown.prevent
-      @click="keypadOpen = !showKeypad; props.terminal.focus?.()"
+      @click="toggleKeypad"
     ><Keyboard :size="14" aria-hidden="true" /></button>
     <button
       type="button"
