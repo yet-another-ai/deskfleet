@@ -23,7 +23,7 @@ async function open(query: { fromProject?: string; machine?: string } = {}, clie
   setActivePinia(pinia)
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: "/", name: "new-session", component: {} }, { path: "/projects/new", name: "new-project", component: {} },
-    { path: "/workspaces/:workspaceId/agent", name: "workspace-agent", component: {} },
+    { path: "/workspaces/:workspaceId?/agent", name: "workspace-agent", component: {} },
   ] })
   await router.push({ name: "new-project", query })
   wrapper = mount(NewProjectView, { global: { plugins: [pinia, router, i18n], provide: client ? { [platformClientKey as symbol]: client } : {}, stubs: { FolderPickerDialog: true, PaneHeader: true } } })
@@ -48,7 +48,7 @@ test("choosing an already bound folder creates a new independent project with th
   expect(router.currentRoute.value.fullPath).toBe("/workspaces/second/agent?machine=local-daemon")
 })
 
-test.each([["first", "/workspaces/first/agent?machine=local-daemon"], ["unknown", "/?machine=local-daemon"]])("cancel skips creation and returns to a valid origin (%s)", async (origin, expected) => {
+test.each([["first", "/workspaces/first/agent?machine=local-daemon"], ["unknown", "/workspaces/agent?machine=local-daemon"]])("cancel skips creation and returns to a valid origin (%s)", async (origin, expected) => {
   const { fleet, router, picker } = await open({ fromProject: origin })
   const create = vi.spyOn(fleet, "createWorkspace")
   picker.vm.$emit("cancel")

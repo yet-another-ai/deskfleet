@@ -5,7 +5,6 @@ import { computed, defineAsyncComponent, nextTick, provide, reactive, ref, useId
 import { useI18n } from "vue-i18n"
 import { truncateGeneratedTitle } from "@deskfleet/protocol/titles"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
-import { useSessionLabel } from "../../composables/useSessionLabel.ts"
 import { useMobileViewportSwipe } from "../../composables/useMobileViewportSwipe.ts"
 import { previewDefaultTitle } from "../../services/preview.ts"
 import {
@@ -15,7 +14,6 @@ import {
   normalizeWebPreviewUrl,
   parseWebPreviewInput,
 } from "../../services/web-preview.ts"
-import { useFleetStore } from "../../stores/fleet.ts"
 import { useLayoutStore, type ContentSessionWindowRequest } from "../../stores/layout.ts"
 import { pendingPreviewLocate } from "../../stores/previews.ts"
 import { useTerminalsStore } from "../../stores/terminals.ts"
@@ -30,6 +28,7 @@ import SessionPreviewWindow from "../session/SessionPreviewWindow.vue"
 import WindowToolbar from "./WindowToolbar.vue"
 import MobileViewFrame from "./MobileViewFrame.vue"
 import { windowHeaderActionsId, windowHeaderActionsTarget, windowHeaderActionsTargetKey } from "./windowHeaderActions.ts"
+import { useWindowSurface, type WindowSurfaceProps } from "./useWindowSurface.ts"
 
 interface StoredMobileWebPreview {
   id: string
@@ -56,23 +55,23 @@ function parseStoredMobileWebPreviews(raw: string): StoredMobileWebPreview[] {
   }
 }
 
-const props = defineProps<{ sessionId?: string }>()
+const props = defineProps<WindowSurfaceProps>()
 const { t } = useI18n()
 const platformClient = usePlatformClient()
 const platform = platformClient.platform
 const webPreviewAvailable = isWebPreviewSupported(platformClient)
-const fleet = useFleetStore()
 const layout = useLayoutStore()
 const terminals = useTerminalsStore()
-const sessionLabel = useSessionLabel()
+const { sessionLocation: location, githubRepositories, storageKey, chatTitle } = useWindowSurface(props)
 const SessionView = defineAsyncComponent(() => import("../../views/SessionView.vue"))
+const WorkspaceEntryView = defineAsyncComponent(() => import("../../views/WorkspaceEntryView.vue"))
 const TerminalShellWindow = defineAsyncComponent(() => import("../terminal/TerminalShellWindow.vue"))
-const location = computed(() => props.sessionId ? fleet.findSession(props.sessionId) : null)
 const worktree = computed(() => location.value?.worktree)
-const hasGithub = computed(() => !!location.value?.workspace?.githubRepositories?.length)
-const githubOpen = useLocalStorage(() => `deskfleet.mobile-github-tab:${props.sessionId ?? "__draft__"}`, false)
+const hasGithub = computed(() => !!githubRepositories.value?.length)
+const surfaceKey = computed(() => storageKey.value ?? "__draft__")
+const githubOpen = useLocalStorage(() => `deskfleet.mobile-github-tab:${surfaceKey.value}`, false)
 const showGithubAction = computed(() => hasGithub.value && !githubOpen.value)
-const hasOverviewActions = computed(() => showGithubAction.value || Boolean(worktree.value) || webPreviewAvailable)
+const hasOverviewActions = computed(() => showGithubAction.value || Boolean(props.sessionId && (worktree.value || webPreviewAvailable)))
 const overviewActionClass =
   "ui-button min-h-11 w-full whitespace-normal wrap-break-word text-center @[40rem]/overview-actions:w-auto @[40rem]/overview-actions:flex-[1_1_11rem]"
 const previews = ref<Extract<MobileView, { kind: "preview" }>[]>([])
@@ -103,7 +102,7 @@ const webPreviewViews = computed<Extract<MobileView, { kind: "webPreview" }>[]>(
 })
 
 const views = computed<MobileView[]>(() => props.sessionId ? [
-  { id: "chat", kind: "chat", title: location.value ? sessionLabel(location.value.session) : t("panel.chat") },
+  { id: "chat", kind: "chat", title: chatTitle.value },
   { id: "changes", kind: "changes", title: t("panel.changes") },
   { id: "desktops", kind: "desktops", title: t("desktopOverview.title") },
   ...(hasGithub.value && githubOpen.value ? [{ id: "github", kind: "github" as const, title: t("githubSettings.title") }] : []),
@@ -113,6 +112,10 @@ const views = computed<MobileView[]>(() => props.sessionId ? [
   })),
   ...previews.value,
   ...webPreviewViews.value,
+] : props.workspaceAgent ? [
+  { id: "chat", kind: "chat", title: chatTitle.value },
+  ...(hasGithub.value && githubOpen.value ? [{ id: "github", kind: "github" as const, title: t("githubSettings.title") }] : []),
+  ...previews.value,
 ] : [{ id: "chat", kind: "chat", title: t("panel.chat") }])
 const activeIndex = computed(() => Math.max(0, views.value.findIndex(view => view.id === activeId.value)))
 const activeView = computed(() => views.value[activeIndex.value]!)
@@ -135,7 +138,7 @@ function openGithub(): void {
   selectId("github")
 }
 
-watch(() => props.sessionId, () => {
+watch(surfaceKey, () => {
   activeId.value = "chat"
   visited.value = new Set(["chat"])
   previews.value = []
@@ -150,9 +153,9 @@ watch(() => layout.detailsOpen, open => {
   if (open && props.sessionId) { layout.closeCompactPanel(); selectId("changes") }
 })
 watch(() => layout.sessionWindowRequest, request => {
-  if (!request || !props.sessionId) return
+  if (!request || (!props.sessionId && !props.workspaceAgent)) return
   if (request.kind === "webPreview") {
-    openWebPreviewForUrl(request.item.url, request.id)
+    if (props.sessionId) openWebPreviewForUrl(request.item.url, request.id)
     return
   }
   const title = request.kind === "resource"
@@ -300,7 +303,7 @@ const { scrolling } = useMobileViewportSwipe({
       <WindowToolbar :history="false" />
       <h1 class="m-0 min-w-0 flex-1 truncate text-sm font-medium">{{ overviewOpen ? t('mobileViews.overview') : activeView.title }}</h1>
       <div :id="headerId" v-show="activeId === 'chat' && !overviewOpen" />
-      <UiButton v-if="sessionId" variant="ghost" size="icon" :label="overviewOpen ? t('common.close') : t('mobileViews.overview')" :aria-expanded="overviewOpen" data-open-overview @click="toggleOverview"><component :is="overviewOpen ? X : Grid3x3" :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
+      <UiButton v-if="sessionId || (workspaceAgent && (views.length > 1 || hasGithub))" variant="ghost" size="icon" :label="overviewOpen ? t('common.close') : t('mobileViews.overview')" :aria-expanded="overviewOpen" data-open-overview @click="toggleOverview"><component :is="overviewOpen ? X : Grid3x3" :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
     </header>
     <ErrorNotice v-if="error" :error="error" />
     <div ref="viewport" data-mobile-viewport class="relative min-h-0 flex-1 overflow-hidden" :class="{ dragging: scrolling, zooming }">
@@ -326,9 +329,10 @@ const { scrolling } = useMobileViewportSwipe({
           </div>
           <MobileViewFrame v-for="(view, index) in views" :key="view.id" :data-mobile-view="view.id" :aria-hidden="!overviewOpen && view.id !== activeId" :title="view.title" :active="view.id === activeId" :preview="overviewOpen" :source-width="viewportWidth" :source-height="viewportHeight" :x="overviewOpen ? 16 + (index % 3) * (cardWidth + 12) : pagerMode ? index * viewportWidth : (index - activeIndex) * viewportWidth" :y="overviewOpen ? 48 + Math.floor(index / 3) * rowHeight : 0" :scale="overviewOpen ? cardScale : 1" :closable="view.kind === 'terminal' || view.kind === 'preview' || view.kind === 'github' || view.kind === 'webPreview'" :busy="busy" :direct="pagerMode" :scroll-origin="scrollOrigin" :scroll-origin-x="scrollOriginX" @motion="surfaceMotion[view.id] = $event" @select="select(index)" @close="closeView(view)">
             <template v-if="visited.has(view.id)">
-              <SessionView v-if="view.kind === 'chat'" :session-id="sessionId" />
+              <WorkspaceEntryView v-if="view.kind === 'chat' && workspaceAgent" :workspace-id="workspaceId" />
+              <SessionView v-else-if="view.kind === 'chat'" :session-id="sessionId" />
               <ChangesPanel v-else-if="view.kind === 'changes'" windowed standalone />
-              <GithubPanel v-else-if="sessionId && view.kind === 'github'" :session-id="sessionId" @insert="selectId('chat')" />
+              <GithubPanel v-else-if="(sessionId || (workspaceAgent && workspaceId)) && view.kind === 'github'" :session-id="sessionId" :workspace-id="workspaceId" @insert="selectId('chat')" />
               <SessionDesktopPanel v-else-if="sessionId && view.kind === 'desktops'" :session-id="sessionId" :active="activeId === view.id && !overviewOpen && !zooming && !layout.sidebarOpen" class="h-full" />
               <TerminalShellWindow v-else-if="view.kind === 'terminal'" :terminal-id="view.terminalId" @title="terminals.titles[view.terminalId] = truncateGeneratedTitle($event)" />
               <SessionPreviewWindow v-else-if="view.kind === 'preview'" :request="view.request" />
@@ -350,8 +354,8 @@ const { scrolling } = useMobileViewportSwipe({
           <div v-if="overviewOpen && hasOverviewActions" class="[container:overview-actions/inline-size]">
             <div data-overview-actions class="flex flex-col gap-2 px-4 pb-[calc(1.25rem+var(--safe-area-bottom,0px))] @[40rem]/overview-actions:flex-row @[40rem]/overview-actions:flex-wrap @[40rem]/overview-actions:[flex-wrap:balance]">
               <button v-if="showGithubAction" type="button" :class="overviewActionClass" @click="openGithub"><GithubIcon :size="16" />{{ t('githubPanel.addTab') }}</button>
-              <button v-if="worktree" type="button" :disabled="busy" :class="`${overviewActionClass} disabled:op-40`" @click="newTerminal"><Plus :size="18" class="shrink-0" aria-hidden="true" />{{ t('terminal.new') }}</button>
-              <button v-if="webPreviewAvailable" type="button" :disabled="busy" data-new-web-preview :class="`${overviewActionClass} disabled:op-40`" @click="newWebPreview"><Globe :size="18" class="shrink-0" aria-hidden="true" />{{ t('webPreview.new') }}</button>
+              <button v-if="sessionId && worktree" type="button" :disabled="busy" :class="`${overviewActionClass} disabled:op-40`" @click="newTerminal"><Plus :size="18" class="shrink-0" aria-hidden="true" />{{ t('terminal.new') }}</button>
+              <button v-if="sessionId && webPreviewAvailable" type="button" :disabled="busy" data-new-web-preview :class="`${overviewActionClass} disabled:op-40`" @click="newWebPreview"><Globe :size="18" class="shrink-0" aria-hidden="true" />{{ t('webPreview.new') }}</button>
             </div>
           </div>
         </div>

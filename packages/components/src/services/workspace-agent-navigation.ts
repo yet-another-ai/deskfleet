@@ -23,7 +23,7 @@ export function isPrivateAgentWorkspace(workspace: { directories: readonly { pat
 
 export function workspaceRouteMachine(route: Pick<RouteLocationResolved, "name" | "query">) {
   if (route.name === "session") return typeof route.query.superMachine === "string" ? route.query.superMachine : undefined
-  if (route.name === "new-project" || route.name === "new-session" || route.name === "workspace-agent") {
+  if (route.name === "new-project" || route.name === "workspace-agent") {
     return typeof route.query.machine === "string" ? route.query.machine : undefined
   }
 }
@@ -37,7 +37,7 @@ export function projectDirectoryName(path: string): string {
 /** Workspace IDs are scoped to one machine in the current Team. */
 export function workspaceAgentRoute(machineId: string, workspaceId: string | null, teamId?: string) {
   const query = { machine: machineId, ...(teamId && { team: teamId }) }
-  return workspaceId === null ? { name: "new-session", query }
+  return workspaceId === null ? { name: "workspace-agent", query }
     : { name: "workspace-agent", params: { workspaceId }, query }
 }
 

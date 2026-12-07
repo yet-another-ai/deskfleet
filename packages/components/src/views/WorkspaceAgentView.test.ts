@@ -19,6 +19,7 @@ import { useAgentSessionsStore } from "../stores/agent-sessions.ts"
 import { mockSuperAgentApi } from "../test/super-agent.ts"
 import WorkspaceAgentView from "./WorkspaceAgentView.vue"
 import AgentOutline from "../components/session/AgentOutline.vue"
+import GithubPanel from "../components/details/GithubPanel.vue"
 
 const ticket = (id: string): SuperTicket => ({ id, title: id, scope: id, summary: "", provider: "codex", status: "working", updatedAt: "now" })
 const message = (id: string, extra: Partial<SuperMessage> = {}): SuperMessage => ({ id, role: "user", text: id, createdAt: "now", ...extra })
@@ -77,30 +78,42 @@ afterEach(() => { wrapper?.unmount(); if (pinia) disposePinia(pinia); vi.useReal
 
 test.each([false, true])("selects a GitHub item for the project draft and routes its original snapshot (mobile=%s)", async ios => {
   const item: GithubRepositoryItem = { repository: "org/site", kind: "pullRequest", number: 24, state: "open", title: "Update navigation", body: "New sidebar.", url: "https://github.com/org/site/pull/24" }
-  const { api } = await setup(room({ workspaceId, supportsAttachments: true }), "team", ios, createPinia(), "alice", item)
+  const { api, machines, router } = await setup(room({ workspaceId, supportsAttachments: true }), "team", ios, createPinia(), "alice", item)
   const fleet = useFleetStore(pinia)
   const agents = useAgentSessionsStore(pinia)
   agents.draftAttachments[sessionId] = []
-  expect(wrapper.find('header button[aria-label="GitHub"]').exists()).toBe(false)
   fleet.catalog = { ...catalogFixture(), workspaceGithubRepositories: [{ workspaceId, repositories: [item.repository] }] }
-  await flushPromises()
-  await wrapper.get('header button[aria-label="GitHub"]').trigger("click")
-  await flushPromises()
-  const row = new DOMWrapper(document.body).get('[draggable="true"]')
-  if (!ios) {
-    const transfer = new DataTransfer()
-    await row.trigger("dragstart", { dataTransfer: transfer })
-    await wrapper.get(".composer-shell").trigger("drop", { dataTransfer: transfer })
-    expect(wrapper.get('[data-attachment-kind="github"]').text()).toContain(item.title)
+  const panel = mount(GithubPanel, {
+    props: { workspaceId }, attachTo: document.body,
+    global: {
+      plugins: [pinia, i18n, router],
+      provide: {
+        ...(ios && { [platformClientKey as symbol]: { ...getClient(), platform: "web", mobile: true, remoteWorkspaceAgent: true } }),
+        [accountSessionKey as symbol]: { account: ref({ user: { id: "alice", name: "Ada", email: "ada@example.test" } }), members: ref([]), teamId: ref("team"), localMachineId: ref("local-daemon"), machineId: ref("local-daemon"), machines, central: { githubSettings: async () => ({ configured: true, authorized: true, actAsYou: true }), githubRepositoryItems: async () => ({ items: [item], nextCursor: null }) } },
+      },
+    },
+  })
+  try {
+    await flushPromises()
+    const row = panel.get('[draggable="true"]')
+    if (!ios) {
+      const transfer = new DataTransfer()
+      await row.trigger("dragstart", { dataTransfer: transfer })
+      await wrapper.get(".composer-shell").trigger("drop", { dataTransfer: transfer })
+      expect(wrapper.get('[data-attachment-kind="github"]').text()).toContain(item.title)
+    }
+    await row.get("button").trigger("click")
+    await flushPromises()
+    expect(wrapper.findAll('[data-attachment-kind="github"]')).toHaveLength(1)
+    expect(agents.draftAttachments[sessionId]).toEqual([])
+    await wrapper.get(".composer-send").trigger("click")
+    await flushPromises()
+    expect(api.send).toHaveBeenCalledExactlyOnceWith({ workspaceId, text: "", messageId: expect.any(String), attachments: [
+      { type: "resource", resource: { uri: item.url, mimeType: "text/markdown", text: `GitHub Pull Request org/site#24 · Update navigation\n${item.url}\n\nNew sidebar.` } },
+    ] })
+  } finally {
+    panel.unmount()
   }
-  await row.get("button").trigger("click")
-  expect(wrapper.findAll('[data-attachment-kind="github"]')).toHaveLength(1)
-  expect(agents.draftAttachments[sessionId]).toEqual([])
-  await wrapper.get(".composer-send").trigger("click")
-  await flushPromises()
-  expect(api.send).toHaveBeenCalledExactlyOnceWith({ workspaceId, text: "", messageId: expect.any(String), attachments: [
-    { type: "resource", resource: { uri: item.url, mimeType: "text/markdown", text: `GitHub Pull Request org/site#24 · Update navigation\n${item.url}\n\nNew sidebar.` } },
-  ] })
 })
 
 test.each([false, true])("handles simultaneous Worker permissions, plans and forms in the project (mobile=%s)", async ios => {

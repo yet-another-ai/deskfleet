@@ -3,7 +3,9 @@ import { useSessionStorage } from "@vueuse/core"
 import { ref } from "vue"
 import { useAccountSession } from "../composables/account-session-context.ts"
 import { usePlatformClient } from "../composables/usePlatformClient.ts"
+import type { GithubRepositoryItem } from "@deskfleet/client/central"
 import type { ComposerAttachment } from "../services/composer-attachments.ts"
+import { githubReferenceLabel, withGithubReference } from "../services/github-composer-reference.ts"
 import type { ComposerMention } from "../services/composer-mentions.ts"
 import type { SuperAttachmentInfo, SuperSend, SuperWorkerCommandTarget, SuperWorkspaceId } from "@deskfleet/protocol/super-agent"
 
@@ -88,5 +90,16 @@ export const useWorkspaceAgentDrafts = defineStore("workspace-agent-drafts", () 
     else delete updated[key]
     manuallyFolded.value = updated
   }
-  return { get, files, stashedFiles, foldedTurnIds, foldTurn, unfoldTurn }
+  function addGithubReference(workspaceId: SuperWorkspaceId, item: GithubRepositoryItem): void {
+    const key = JSON.stringify(workspaceId)
+    const next = withGithubReference(files.value[key] ?? [], item)
+    files.value[key] = next
+    const draft = get(workspaceId)
+    const labels = draft.attachmentLabels ?? []
+    const added = next.find(attachment => attachment.kind === "github" && attachment.item.url === item.url)
+    if (added && !labels.some(label => label.id === added.id)) {
+      draft.attachmentLabels = [...labels, { id: added.id, name: githubReferenceLabel(item) }]
+    }
+  }
+  return { get, files, stashedFiles, foldedTurnIds, foldTurn, unfoldTurn, addGithubReference }
 })

@@ -9,6 +9,7 @@ import type { CatalogDirectory } from "@deskfleet/client/catalog"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
 import { useHiddenWorkspaces } from "../../composables/useHiddenWorkspaces.ts"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
+import { usesWorkspaceNavigation, workspaceAgentRoute } from "../../services/workspace-agent-navigation.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
 import UiButton from "../common/UiButton.vue"
 import UiContextMenu from "../common/UiContextMenu.vue"
@@ -36,7 +37,11 @@ const { isLoading: pending, error, executeImmediate: remove } = useAsyncState(as
   else await fleet.deleteWorkspace(props.workspaceId)
   hiddenWorkspaces.unhide(props.machineId, props.workspaceId)
   dialog.value = undefined
-  if (ownsPage && path === route.fullPath && selectedMachine()) await router.replace({ name: "new-session" })
+  if (ownsPage && path === route.fullPath && selectedMachine()) {
+    await router.replace(usesWorkspaceNavigation(client, !!account)
+      ? workspaceAgentRoute(props.machineId, null, account?.teamId.value)
+      : { name: "new-session" })
+  }
 }, undefined, { immediate: false })
 
 function selectedMachine(): boolean {
