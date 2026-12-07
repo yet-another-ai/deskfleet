@@ -150,3 +150,78 @@ test("an account change clears folder listings, paths, selections, and grants", 
     wrapper = undefined
   }
 })
+
+function dragEvent(type: string, dataTransfer: DataTransfer): DragEvent {
+  const event = new Event(type, { bubbles: true, cancelable: true })
+  Object.defineProperty(event, "dataTransfer", { value: dataTransfer })
+  return event as DragEvent
+}
+
+test("dropping external files onto the target machine pane enqueues transfers to the active remote folder or hovered subfolder", async () => {
+  const subfolder = { name: "releases", path: "D:\\output\\releases", kind: "directory" as const, size: 0, modifiedAt: 1 }
+  const remoteFile = { name: "readme.txt", path: "D:\\output\\readme.txt", kind: "file" as const, size: 12, modifiedAt: 1 }
+  const enqueueDropped = vi.fn(async (_transfer, destination) => { structuredClone(destination); return ["drop-1"] })
+  const { view } = setup({
+    enqueueDropped,
+    list: vi.fn(async value => value.kind === "local" ? local : { ...remote, entries: [subfolder, remoteFile] }),
+  })
+  await flushPromises()
+  const localPane = view.get('section[aria-label="This computer"]').element
+  const remotePane = view.get('section[aria-label="builder"]').element
+  const remoteChild = remotePane.querySelector("nav")!
+  const subfolderRow = remotePane.querySelector(`[data-drop-directory="${CSS.escape(subfolder.path)}"]`)!
+  const subfolderButton = subfolderRow.querySelector("button")!
+  const fileRowButton = [...remotePane.querySelectorAll("li button")].find(el => el.textContent?.includes("readme.txt"))!
+
+  const tabDrag = new DataTransfer()
+  tabDrag.setData("text/plain", "")
+  tabDrag.dropEffect = "move"
+  const tabOver = dragEvent("dragover", tabDrag)
+  remotePane.dispatchEvent(tabOver)
+  expect(tabOver.defaultPrevented).toBe(false)
+  expect(tabDrag.dropEffect).toBe("move")
+
+  const fileDrag = new DataTransfer()
+  fileDrag.items.add(new File(["hello"], "report.txt"))
+  Object.defineProperty(fileDrag, "types", { value: ["Files"] })
+
+  const localDrop = dragEvent("drop", fileDrag)
+  localPane.dispatchEvent(localDrop)
+  expect(localDrop.defaultPrevented).toBe(false)
+  expect(enqueueDropped).not.toHaveBeenCalled()
+
+  remotePane.dispatchEvent(dragEvent("dragenter", fileDrag))
+  remoteChild.dispatchEvent(dragEvent("dragenter", fileDrag))
+  remoteChild.dispatchEvent(dragEvent("dragleave", fileDrag))
+  await flushPromises()
+  expect(remotePane.hasAttribute("data-dropping")).toBe(true)
+  expect(subfolderRow.hasAttribute("data-dropping-into")).toBe(false)
+
+  // Hovering over a subfolder row highlights that subfolder instead of a regular file row
+  subfolderButton.dispatchEvent(dragEvent("dragover", fileDrag))
+  await flushPromises()
+  expect(subfolderRow.hasAttribute("data-dropping-into")).toBe(true)
+
+  fileRowButton.dispatchEvent(dragEvent("dragover", fileDrag))
+  await flushPromises()
+  expect(subfolderRow.hasAttribute("data-dropping-into")).toBe(false)
+
+  // Dropping on a regular file row transfers into the current folder
+  const fileRowDrop = dragEvent("drop", fileDrag)
+  fileRowButton.dispatchEvent(fileRowDrop)
+  expect(fileRowDrop.defaultPrevented).toBe(true)
+  await flushPromises()
+  expect(remotePane.hasAttribute("data-dropping")).toBe(false)
+  expect(enqueueDropped).toHaveBeenLastCalledWith(fileDrag, { target, path: remote.path })
+
+  // Dropping on a subfolder row transfers directly into that subfolder
+  subfolderButton.dispatchEvent(dragEvent("dragenter", fileDrag))
+  await flushPromises()
+  expect(subfolderRow.hasAttribute("data-dropping-into")).toBe(true)
+  const subDrop = dragEvent("drop", fileDrag)
+  subfolderButton.dispatchEvent(subDrop)
+  expect(subDrop.defaultPrevented).toBe(true)
+  await flushPromises()
+  expect(subfolderRow.hasAttribute("data-dropping-into")).toBe(false)
+  expect(enqueueDropped).toHaveBeenLastCalledWith(fileDrag, { target, path: subfolder.path })
+})

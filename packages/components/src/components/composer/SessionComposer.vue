@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { vSpring, vSpringHover } from "../../directives/spring.ts"
+import { useDropZone } from "../../composables/useDropZone.ts"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { useScrollFade } from "../../composables/useScrollFade.ts"
 import UiButton from "../common/UiButton.vue"
@@ -10,7 +11,7 @@ import FilePickerDialog from "../common/FilePickerDialog.vue"
 import FolderPickerDialog from "../common/FolderPickerDialog.vue"
 import UiCheckbox from "../common/UiCheckbox.vue"
 import { ArrowUp, ChevronDown, CircleAlert, CircleDot, CornerDownRight, File, FileText, Folder, FolderOpen, GitBranch, GitPullRequest, HardDrive, Laptop, MessageCircle, MessageSquare, Mic, Monitor, Plus, RotateCw, Sparkles, Square, Unplug, Upload, X, Zap } from "@lucide/vue"
-import { useConfirmDialog, useEventListener, useTextareaAutosize } from "@vueuse/core"
+import { useConfirmDialog, useTextareaAutosize } from "@vueuse/core"
 import { computed, onBeforeUnmount, reactive, ref, useId, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { RouterLink } from "vue-router"
@@ -282,30 +283,19 @@ watch([
     baseBranch.value = undefined
   }
 }, { immediate: true })
-const dragDepth = ref(0)
-const isOverDropZone = computed(() => dragDepth.value > 0)
-useEventListener(dropZoneRef, ["dragenter", "dragover", "dragleave", "drop"], event => {
-  // Leave Dockview's move-only tab drags to the window manager.
-  const transfer = event.dataTransfer
-  if (!transfer) return
-  const github = !props.hosted && transfer.types.includes(githubItemDragType)
-  if (!github && !transfer.types.includes("Files")) return
-
-  event.preventDefault()
-  transfer.dropEffect = "copy"
-  if (event.type === "dragenter") dragDepth.value += 1
-  else if (event.type === "dragleave") dragDepth.value = Math.max(0, dragDepth.value - 1)
-  else if (event.type === "drop") {
-    dragDepth.value = 0
-    if (props.disabled || props.submitting) return
-    if (github) {
+const isGithubDrag = (transfer: DataTransfer) => !props.hosted && transfer.types.includes(githubItemDragType)
+const { isOverDropZone } = useDropZone(dropZoneRef, {
+  disabled: () => !!(props.disabled || props.submitting),
+  accept: transfer => isGithubDrag(transfer) || transfer.types.includes("Files"),
+  onDrop: transfer => {
+    if (isGithubDrag(transfer)) {
       const identity = fleet.catalogIdentity
       const workspaceId = props.location?.workspace?.id
       if (!identity || !workspaceId) return
       const item = readGithubItemDrag(transfer, { ...identity, workspaceId })
       if (item) attachments.value = withGithubReference(attachments.value, item)
     } else if (transfer.files.length) void addFiles(transfer.files)
-  }
+  },
 })
 
 const attachmentPreviewUrls = reactive(new Map<string, string>())

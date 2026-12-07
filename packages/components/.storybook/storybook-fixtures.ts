@@ -1062,6 +1062,7 @@ export function createStorybookDesktopApi(): DeskfleetDesktopApi {
         grantId: "grant-local-1",
       }),
       enqueue: async () => "tr-new",
+      enqueueDropped: async () => ["tr-new"],
       transfers: async () => structuredClone(storybookFileTransfers),
       cancel: async () => {},
       retry: async () => {},

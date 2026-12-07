@@ -3,7 +3,8 @@ import { beforeEach, expect, test, vi } from "vitest"
 import { FILES_IPC_CHANNEL, FILES_RESOURCE_PROGRESS_EVENT, type FileAttachmentUploadRequest, type FileAttachmentUploadResult } from "@deskfleet/client/files"
 
 const ipc = vi.hoisted(() => ({ invoke: vi.fn(), on: vi.fn(), removeListener: vi.fn() }))
-vi.mock("electron", () => ({ ipcRenderer: ipc }))
+const webUtils = vi.hoisted(() => ({ getPathForFile: vi.fn<(file: File) => string>(() => "") }))
+vi.mock("electron", () => ({ ipcRenderer: ipc, webUtils }))
 import { filesApi } from "../preload/files.ts"
 import { filesBridgeClient } from "./files-bridge.ts"
 
@@ -107,4 +108,22 @@ test.each(["synchronous", "asynchronous"])("%s IPC failures reject and release p
   expect(f.listeners()).toBe(0)
   controller.abort()
   expect(ipc.invoke).toHaveBeenCalledOnce()
+})
+
+test("dropped files resolve native paths synchronously and enqueue only disk-backed entries", async () => {
+  const first = new File(["a"], "a.txt"), memory = new File(["b"], "blob.txt"), folder = new File([], "bundle")
+  webUtils.getPathForFile.mockImplementation(file => file === first ? "/Users/me/a.txt" : file === folder ? "/Users/me/bundle" : "")
+  ipc.invoke.mockImplementation(async (_channel: string, method: string, args: unknown[]) => {
+    expect(method).toBe("enqueue")
+    return `id:${(args[0] as { source: { path: string } }).source.path}`
+  })
+  const api = filesBridgeClient(filesApi())
+  const destination = { target: { kind: "machine", teamId: "team", machineId: "machine" } as const, path: "/remote" }
+  await expect(api.enqueueDropped!({ files: [first, memory, folder] }, destination)).resolves.toEqual([
+    "id:/Users/me/a.txt",
+    "id:/Users/me/bundle",
+  ])
+  expect(ipc.invoke).toHaveBeenCalledTimes(2)
+  expect(ipc.invoke).toHaveBeenNthCalledWith(1, FILES_IPC_CHANNEL, "enqueue", [{ source: { target: { kind: "local" }, path: "/Users/me/a.txt" }, destination }])
+  expect(ipc.invoke).toHaveBeenNthCalledWith(2, FILES_IPC_CHANNEL, "enqueue", [{ source: { target: { kind: "local" }, path: "/Users/me/bundle" }, destination }])
 })

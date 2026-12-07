@@ -1,12 +1,13 @@
 import type { CentralApi } from "./central.ts"
 import { FileTransferManager } from "./file-transfers.ts"
 import { createBrowserFileEndpoint } from "./files-peer.ts"
-import type { FilesApi, FileTransfer } from "./files.ts"
+import type { DroppedFileTransfer, FilesApi, FileTransfer } from "./files.ts"
 import { FILE_CHUNK_BYTES, FILE_MAX_OPEN_READS, type FileConflict, type FileEndpoint, type FileEntry, type FileKind, type FileListing, type FileMethod, type FileMethods, type FileReply } from "@deskfleet/protocol/files"
 
 type DirectoryHandle = FileSystemDirectoryHandle
 export interface LocalFilesEndpoint extends FileEndpoint {
   choose(): Promise<FileListing | null>
+  stageDropped?(dataTransfer: DroppedFileTransfer): Promise<string[]>
 }
 interface Upload {
   directory: DirectoryHandle; directoryPath: string; requestedName: string; name: string; kind: FileKind; stage: DirectoryHandle
@@ -27,6 +28,7 @@ const segments = (path: string) => {
 /** Only explicitly selected browser directory handles are accessible to the local pane. */
 export class BrowserFilesEndpoint implements LocalFilesEndpoint {
   readonly #roots = new Map<string, DirectoryHandle>()
+  readonly #dropped = new Map<string, DirectoryHandle | FileSystemFileHandle>()
   readonly #uploads = new Map<string, Upload>()
   readonly #reads = new Map<string, ReadSession>()
   readonly #calls = new Set<Promise<unknown>>()
@@ -51,11 +53,39 @@ export class BrowserFilesEndpoint implements LocalFilesEndpoint {
     return this.#list(path)
   }
 
+  async stageDropped(dataTransfer: DroppedFileTransfer): Promise<string[]> {
+    if (this.#closed) throw new Error("Local file access is closed")
+    const items = Array.from(dataTransfer.items ?? []).filter(item => item.kind === "file")
+    const pending = items.length && items.every(item => typeof item.getAsFileSystemHandle === "function")
+      ? items.map(item => item.getAsFileSystemHandle!())
+      : undefined
+    const entries = pending ? [] : items.map(item => item.webkitGetAsEntry?.() ?? null)
+    const files = Array.from(dataTransfer.files)
+    if (!pending && entries.some(entry => entry?.isDirectory)) {
+      throw new Error("This browser cannot transfer dropped folders. Use a browser with directory access support or the desktop app.")
+    }
+    const handles = pending
+      ? (await Promise.all(pending)).filter((value): value is DirectoryHandle | FileSystemFileHandle =>
+          !!value && typeof value === "object" && "kind" in value && (value.kind === "file" || value.kind === "directory"))
+      : files.map(file => ({ kind: "file", name: file.name, getFile: async () => file as File }) as FileSystemFileHandle)
+    if (this.#closed) throw new Error("Local file access is closed")
+    return handles.map(handle => {
+      if (segments(handle.name).length !== 1) throw new Error(`Cannot transfer this filename: ${handle.name}`)
+      const path = `/@dropped-${crypto.randomUUID()}/${handle.name}`
+      this.#dropped.set(path, handle)
+      return path
+    })
+  }
+
   async #handle(path: string): Promise<FileSystemDirectoryHandle | FileSystemFileHandle> {
-    const root = [...this.#roots.keys()].filter(root => path === root || path.startsWith(`${root}/`)).sort((a, b) => b.length - a.length)[0]
+    const droppedFile = this.#dropped.get(path)
+    if (droppedFile?.kind === "file") return droppedFile
+    const roots = new Map<string, DirectoryHandle>(this.#roots)
+    for (const [key, handle] of this.#dropped) if (handle.kind === "directory") roots.set(key, handle)
+    const root = [...roots.keys()].filter(root => path === root || path.startsWith(`${root}/`)).sort((a, b) => b.length - a.length)[0]
     if (!root) throw new Error("Choose a local folder first")
     const values = segments(path.slice(root.length).replace(/^\//u, ""))
-    let directory = this.#roots.get(root)!
+    let directory = roots.get(root)!
     for (const [index, name] of values.entries()) {
       if (index === values.length - 1) {
         try { return await directory.getFileHandle(name) }
@@ -80,7 +110,7 @@ export class BrowserFilesEndpoint implements LocalFilesEndpoint {
     const entries: FileEntry[] = []
     for await (const [name, handle] of directory.entries()) entries.push(await this.#entry(`${path}/${name}`, handle))
     entries.sort((left, right) => Number(right.kind === "directory") - Number(left.kind === "directory") || left.name.localeCompare(right.name))
-    return { path, parentPath: this.#roots.has(path) ? null : path.slice(0, path.lastIndexOf("/")), homePath: this.#selected!, roots: [...this.#roots].map(([path, handle]) => ({ path, name: handle.name })), entries }
+    return { path, parentPath: this.#roots.has(path) || this.#dropped.has(path) ? null : path.slice(0, path.lastIndexOf("/")), homePath: this.#selected ?? path, roots: [...this.#roots].map(([path, handle]) => ({ path, name: handle.name })), entries }
   }
   async #unusedName(directory: DirectoryHandle, name: string, kind: FileKind): Promise<string> {
     if (!await this.#exists(directory, name)) return name
@@ -300,6 +330,7 @@ export class BrowserFilesEndpoint implements LocalFilesEndpoint {
     await Promise.all([...this.#uploads.keys()].map(id => this.#remove(id)))
     this.#reads.clear()
     this.#roots.clear()
+    this.#dropped.clear()
   }
 }
 
@@ -318,6 +349,7 @@ export function createBrowserFiles(
       chooseLocalDirectory: () => local.choose(),
     })
     return {
+      local,
       manager,
       // A chooser can grant native access before the first list/transfer has
       // registered this endpoint with the manager. The page still owns it.
@@ -351,6 +383,17 @@ export function createBrowserFiles(
     list: (target, path) => current.manager.list(target, path),
     chooseLocalDirectory: () => current.manager.chooseLocalDirectory(),
     enqueue: request => current.manager.enqueue(request),
+    ...(current.local.stageDropped ? {
+      enqueueDropped: async (dataTransfer, destination) => {
+        const active = current
+        const paths = await active.local.stageDropped!(dataTransfer)
+        const ids: string[] = []
+        for (const path of paths) {
+          ids.push(await active.manager.enqueue({ source: { target: { kind: "local" }, path }, destination }))
+        }
+        return ids
+      },
+    } : {}),
     transfers: () => current.manager.transfers(),
     cancel: id => current.manager.cancel(id), retry: (id, conflict) => current.manager.retry(id, conflict),
     resolveResource: request => current.manager.resolveResource(request),

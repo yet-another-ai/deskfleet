@@ -35,11 +35,28 @@ export interface FileReadResourceProgress { transferredBytes: number; totalBytes
 export interface FileReadResourceOptions { onProgress?: (progress: FileReadResourceProgress) => void }
 export interface FileAttachmentUploadOptions { onProgress?: (progress: FileReadResourceProgress) => void; signal?: AbortSignal }
 
+export interface DroppedFileLike {
+  readonly name: string
+  readonly size: number
+  readonly lastModified: number
+  slice(start?: number, end?: number): { arrayBuffer(): Promise<ArrayBuffer> }
+}
+export interface DroppedFileItemLike {
+  readonly kind: string
+  getAsFileSystemHandle?(): Promise<unknown>
+  webkitGetAsEntry?(): { readonly isDirectory: boolean } | null
+}
+export interface DroppedFileTransfer {
+  readonly files: ArrayLike<DroppedFileLike>
+  readonly items?: ArrayLike<DroppedFileItemLike>
+}
+
 export interface FilesApi {
   list(target: FileTarget, path?: string): Promise<FileListing>
   /** Grants a browser directory handle or opens the host's native directory chooser. */
   chooseLocalDirectory(): Promise<FileListing | null>
   enqueue(request: FileTransferRequest): Promise<string>
+  enqueueDropped?(dataTransfer: DroppedFileTransfer, destination: FileLocation): Promise<string[]>
   transfers(): Promise<FileTransfer[]>
   cancel(id: string): Promise<void>
   retry(id: string, conflict?: FileConflict): Promise<void>

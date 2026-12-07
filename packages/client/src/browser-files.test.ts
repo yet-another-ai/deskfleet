@@ -132,3 +132,32 @@ test("native local factories reset account and cached-page access while keeping 
   expect(locals).toHaveLength(3)
   for (const local of locals) expect(local.close).toHaveBeenCalledOnce()
 })
+
+test("dropped files and directory handles stage for reading without a prior folder grant", async () => {
+  const endpoint = new BrowserFilesEndpoint()
+  const raw = new File(["plain"], "plain.txt", { lastModified: 10 })
+  const [rawPath] = await endpoint.stageDropped({ files: [raw] })
+  expect((await endpoint.call("stat", { path: rawPath! })).value).toMatchObject({ name: "plain.txt", kind: "file", size: 5 })
+  expect(new TextDecoder().decode((await endpoint.call("read", { path: rawPath!, offset: 0, length: 5 })).data)).toBe("plain")
+
+  await expect(endpoint.stageDropped({
+    files: [new File([], "dir")],
+    items: [{ kind: "file", webkitGetAsEntry: () => ({ isDirectory: true }) }],
+  })).rejects.toThrow("dropped folders")
+
+  const child = new File(["nested"], "nested.txt", { lastModified: 20 })
+  const childHandle = { kind: "file", name: "nested.txt", getFile: async () => child }
+  const dirHandle = {
+    kind: "directory", name: "bundle",
+    async *entries() { yield ["nested.txt", childHandle] },
+    async getFileHandle(name: string) { if (name !== "nested.txt") throw new DOMException("Missing", "NotFoundError"); return childHandle },
+  }
+  const [dirPath] = await endpoint.stageDropped({
+    files: [],
+    items: [{ kind: "file", getAsFileSystemHandle: async () => dirHandle }],
+  })
+  const listing = (await endpoint.call("list", { path: dirPath })).value
+  expect(listing).toMatchObject({ path: dirPath, parentPath: null, roots: [], entries: [{ name: "nested.txt", size: 6 }] })
+  expect(new TextDecoder().decode((await endpoint.call("read", { path: `${dirPath}/nested.txt`, offset: 0, length: 6 })).data)).toBe("nested")
+  await endpoint.close()
+})

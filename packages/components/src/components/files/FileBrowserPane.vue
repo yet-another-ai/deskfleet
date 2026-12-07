@@ -4,12 +4,13 @@ import UiScrollArea from "../common/UiScrollArea.vue"
 import ErrorNotice from "../common/ErrorNotice.vue"
 import UiCheckbox from "../common/UiCheckbox.vue"
 import { ArrowUp, File, Folder, FolderOpen, Home, RefreshCw } from "@lucide/vue"
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue"
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import type { FileEntry, FileListing, FileLocation, FilesApi, FileTarget } from "@deskfleet/client/files"
+import { useDropZone } from "../../composables/useDropZone.ts"
 import { fileSize } from "../../services/file-format.ts"
-const props = withDefaults(defineProps<{ api: FilesApi; target: FileTarget; name: string; revision: number; resetKey: number; selection: FileEntry[]; initialPath?: string; selectable?: boolean }>(), { selectable: true })
-const emit = defineEmits<{ selection: [entries: FileEntry[]]; location: [location: FileLocation | undefined] }>()
+const props = withDefaults(defineProps<{ api: FilesApi; target: FileTarget; name: string; revision: number; resetKey: number; selection: FileEntry[]; initialPath?: string; selectable?: boolean; droppable?: boolean; dropDisabled?: boolean }>(), { selectable: true, droppable: false, dropDisabled: false })
+const emit = defineEmits<{ selection: [entries: FileEntry[]]; location: [location: FileLocation | undefined]; dropFiles: [transfer: DataTransfer, directoryPath?: string] }>()
 const { t } = useI18n()
 const listing = ref<FileListing>()
 const target = computed<FileTarget>(() => props.target.kind === "local" && listing.value?.grantId
@@ -19,6 +20,18 @@ const hidden = ref(false)
 const loading = ref(false)
 const error = shallowRef<unknown>()
 const entries = computed(() => listing.value?.entries.filter(entry => hidden.value || !entry.name.startsWith('.')) ?? [])
+const paneRef = useTemplateRef<HTMLElement>("paneRef")
+function directoryFromTarget(node: EventTarget | null): string | undefined {
+  const element = node instanceof Element ? node : node instanceof Node ? node.parentElement : null
+  const path = element?.closest("[data-drop-directory]")?.getAttribute("data-drop-directory") ?? undefined
+  return path && entries.value.some(entry => entry.kind === "directory" && entry.path === path) ? path : undefined
+}
+const { isOverDropZone, dropTarget: activeDropDirectory } = useDropZone(paneRef, {
+  enabled: () => props.droppable,
+  disabled: () => props.dropDisabled,
+  resolveTarget: event => directoryFromTarget(event.target),
+  onDrop: (transfer, targetDirectory) => emit("dropFiles", transfer, targetDirectory),
+})
 let requestedPath: string | undefined
 let generation = 0
 let disposed = false
@@ -63,7 +76,7 @@ onBeforeUnmount(() => { disposed = true; ++generation })
 </script>
 
 <template>
-  <section class="file-browser-pane flex min-h-64 min-w-0 flex-col overflow-hidden rounded-lg border border-ui-border" :aria-label="name">
+  <section ref="paneRef" class="file-browser-pane flex min-h-64 min-w-0 flex-col overflow-hidden rounded-lg border ui-motion" :class="isOverDropZone ? (activeDropDirectory ? 'border-ui-accent/50' : 'border-ui-accent bg-ui-accent/5') : 'border-ui-border'" :data-dropping="isOverDropZone ? '' : undefined" :aria-label="name">
     <div class="flex shrink-0 items-center justify-between px-3 py-2"><span class="truncate text-sm font-medium">{{ name }}</span><UiButton v-if="target.kind === 'local'" variant="ghost" size="icon" :label="t('files.chooseFolder')" @click="choose"><FolderOpen :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton></div>
     <nav class="flex min-w-0 shrink-0 items-center gap-1 px-2 pb-2" :aria-label="t('folderPicker.location')">
       <UiButton variant="ghost" size="icon" :label="t('folderPicker.home')" @click="navigate(listing?.homePath)"><Home :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
@@ -71,17 +84,17 @@ onBeforeUnmount(() => { disposed = true; ++generation })
       <span v-if="listing" class="min-w-0 flex-1 truncate text-xs" :title="listing.path" :data-current-path="listing.path">{{ listing.path }}</span>
       <UiButton variant="ghost" size="icon" :label="t('files.refresh')" :disabled="loading" @click="navigate(requestedPath)"><RefreshCw :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
     </nav>
-    <UiScrollArea fade-size="sm" class="file-browser-entries max-h-80 min-h-40 flex-1 border-t border-ui-border bg-ui-canvas" :aria-busy="loading">
+    <UiScrollArea fade-size="sm" class="file-browser-entries max-h-80 min-h-40 flex-1 border-t border-ui-border ui-motion" :class="isOverDropZone && !activeDropDirectory ? 'bg-ui-accent/5' : 'bg-ui-canvas'" :aria-busy="loading">
       <p v-if="loading" class="m-0 p-3 text-sm text-ui-text-muted" role="status">{{ t('folderPicker.loading') }}</p>
       <ErrorNotice v-else-if="error" :error="error" class="m-3">
         <UiButton v-if="target.kind === 'local'" type="button" @click="choose">{{ t('files.chooseFolder') }}</UiButton>
         <UiButton v-else type="button" @click="navigate(requestedPath)">{{ t('folderPicker.retry') }}</UiButton>
       </ErrorNotice>
       <ul v-else-if="entries.length" class="m-0 list-none p-0">
-        <li v-for="entry in entries" :key="entry.path" class="flex min-w-0 items-center gap-2 px-3 py-2 text-[13px] ui-motion" :class="selected.has(entry.path) ? 'ui-nav-active' : 'hover:bg-ui-hover'">
+        <li v-for="entry in entries" :key="entry.path" :data-drop-directory="entry.kind === 'directory' ? entry.path : undefined" :data-dropping-into="activeDropDirectory === entry.path ? '' : undefined" class="flex min-w-0 items-center gap-2 px-3 py-2 text-[13px] ui-motion" :class="activeDropDirectory === entry.path ? 'bg-ui-accent/15 text-ui-accent ring-1 ring-inset ring-ui-accent' : selected.has(entry.path) ? 'ui-nav-active' : 'hover:bg-ui-hover'">
           <UiCheckbox v-if="selectable !== false" :model-value="selected.has(entry.path)" :aria-label="t('files.select', { name: entry.name })" @update:model-value="select(entry)" />
           <button type="button" class="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left" :aria-label="entry.kind === 'directory' ? t('folderPicker.openFolder', { name: entry.name }) : t('files.select', { name: entry.name })" :disabled="selectable === false && entry.kind === 'file'" @click="entry.kind === 'directory' ? navigate(entry.path) : select(entry)">
-            <component :is="entry.kind === 'directory' ? Folder : File" :size="15" class="shrink-0 text-ui-text-muted [.ui-nav-active_&]:text-current" aria-hidden="true" /><span class="truncate" :title="entry.name">{{ entry.name }}</span>
+            <component :is="entry.kind === 'directory' ? Folder : File" :size="15" class="shrink-0 [.ui-nav-active_&]:text-current" :class="activeDropDirectory === entry.path ? 'text-ui-accent' : 'text-ui-text-muted'" aria-hidden="true" /><span class="truncate" :title="entry.name">{{ entry.name }}</span>
           </button>
           <span v-if="entry.kind === 'file'" class="shrink-0 text-[11px] tabular-nums text-ui-text-muted [.ui-nav-active_&]:text-current">{{ fileSize(entry.size) }}</span>
         </li>
