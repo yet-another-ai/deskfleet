@@ -6,10 +6,13 @@ import { app, BrowserWindow, nativeTheme, net, protocol } from "electron"
 import type { AppearanceSettings } from "@deskfleet/client/appearance"
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
 import { AppearanceSettingsController } from "../../src/main/appearance-settings.ts"
-import { attachAppearance, installAppearance } from "../../src/main/appearance.ts"
+import { installAppearance } from "../../src/main/appearance.ts"
+import { attachMainRenderer, getMainIpc, handleApi } from "../../src/main/ipc.ts"
 import { getMainLocale } from "../../src/main/i18n.ts"
 import { installRendererPermissions, registerRendererScheme, resolveRendererResourcePath } from "../../src/main/renderer-protocol.ts"
 import { followSystemTheme, windowChromeOptions } from "../../src/main/window-chrome.ts"
+import { catalogEvents, desktopEvents } from "../../src/shared/ipc-events.ts"
+import { installOfflineSmokeStubs } from "./smoke-stubs.ts"
 import { BUNDLED_RENDERER_URL, RENDERER_SCHEME } from "../../src/shared/renderer-security.ts"
 
 export interface AppearanceSmokeContext {
@@ -231,6 +234,11 @@ void app.whenReady().then(async () => {
   })
   const controller = new AppearanceSettingsController(join(context.profileDirectory, "appearance.json"))
   installAppearance(controller)
+  installOfflineSmokeStubs("/smoke/worktrees")
+  handleApi(getMainIpc(), { target: desktopEvents.target, listCatalog: catalogEvents.list }, {
+    target: () => ({ id: "local-daemon", name: "Appearance smoke", online: false, desktop: false }),
+    listCatalog: () => { throw new Error("Offline smoke machine") },
+  })
   if (context.phase === "restore") {
     assert.equal(nativeTheme.themeSource, "dark", "Native theme must restore before window creation")
     assert.equal(getMainLocale(), "zh-cmn-Hans-CN", "Native language must restore before window creation")
@@ -241,7 +249,7 @@ void app.whenReady().then(async () => {
     // Inspect DOM glyph spans to verify font shaping and ligatures consistently on GPU hosts too.
     webPreferences: { preload: context.preloadPath, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false, offscreen: true, webgl: false, additionalArguments: ["--deskfleet-locale=en-US"] },
   })
-  attachAppearance(window)
+  attachMainRenderer(window)
   followSystemTheme(window, process.platform)
   process.on("message", () => app.quit())
   process.on("disconnect", () => app.quit())

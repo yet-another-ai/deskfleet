@@ -7,8 +7,9 @@ import { installCentralAccount } from "../../src/main/central-account.ts"
 import { installLocalChannels } from "../../src/main/local-channels.ts"
 import { installMuxChannels } from "../../src/main/mux-channels.ts"
 import { nativeMuxPeer } from "../../src/main/mux-peer.ts"
-import { attachDesktopMedia, installDesktopMediaIpc } from "../../src/main/desktop-media.ts"
-import { attachSettings, installSettings, publishLocalAgentState } from "../../src/main/settings.ts"
+import { installDesktopMediaIpc } from "../../src/main/desktop-media.ts"
+import { attachMainRenderer } from "../../src/main/ipc.ts"
+import { installSettings, publishLocalAgentState } from "../../src/main/settings.ts"
 import { LocalAgentController } from "../../src/main/local-agent-controller.ts"
 import { OnboardingController } from "../../src/main/onboarding-controller.ts"
 import { installOnboarding } from "../../src/main/onboarding.ts"
@@ -117,15 +118,8 @@ async function exercise(context: BackendClientsContext, offline = false): Promis
     link()!.click()
     await until(() => !!chatTab()?.textContent?.includes(`Machine ${index} conversation`), "session route")
   }
-  if (context.mode === "web") require(!("deskfleet" in window), "Web must not receive an Electron preload")
-  else {
-    const api = (window as unknown as { deskfleet: { centralBridge: { invoke(method: string, args: unknown[]): Promise<{ ok: boolean; value: { serverUrl: string } }> } } }).deskfleet
-    const result = await api.centralBridge.invoke("status", [])
-    require(result.ok, "The Electron account request must succeed")
-    const account = result.value
-    require(account.serverUrl === context.backend, "The Electron client must use its compiled backend address")
-    require(!JSON.stringify(account).includes('"token"'), "The Electron renderer must not receive the app session token")
-  }
+  if (context.mode === "web") require(!("__deskfleetIpc" in window), "Web must not receive an Electron preload")
+  else require("__deskfleetIpc" in window, "Electron must receive the IPC bridge preload")
   if (offline) {
     await until(() => machineTree(0)?.textContent?.includes("Offline") === true, "offline machine presence")
     await session(1)
@@ -380,7 +374,7 @@ void app.whenReady().then(async () => {
     sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false,
     additionalArguments: ["--deskfleet-locale=en-US"],
   } })
-  if (context.mode === "electron") { attachDesktopMedia(window); attachSettings(window) }
+  if (context.mode === "electron") attachMainRenderer(window)
   window.webContents.on("console-message", event => { if (event.level === "error") process.stderr.write(`${event.message}\n`) })
   window.webContents.on("render-process-gone", (_event, details) => { process.send?.({ error: `Renderer exited: ${details.reason}` }); app.exit(1) })
   // Force browser TURN here; the Electron main Mux factory applies the same policy above.
@@ -403,7 +397,7 @@ void app.whenReady().then(async () => {
   const result = await window.webContents.executeJavaScript(`(${exercise.toString()})(${JSON.stringify(context)})`)
   if (context.mode === "electron") {
     const probe = await readFile(context.localProbePath, "utf8")
-    result.localChannels = await window.webContents.executeJavaScript(`${probe}\nlocalChannelSmoke.exercise(${JSON.stringify({ teamId: context.teamId, machineId: context.machines[0], sessionId: context.sessionId })})`)
+    result.localChannels = await window.webContents.executeJavaScript(`${probe}\nlocalChannelSmoke.exercise(${JSON.stringify({ backend: context.backend, teamId: context.teamId, machineId: context.machines[0], sessionId: context.sessionId })})`)
   }
   await captureScreenshots(window, context)
   await window.webContents.executeJavaScript(`(${openTerminal.toString()})(${JSON.stringify(context.machines[0])},${context.mode === "electron"})`)

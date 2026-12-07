@@ -6,7 +6,8 @@ import { startDaemon } from "@deskfleet/daemon"
 import { configureAdapterHost } from "@deskfleet/daemon/adapters"
 import { DaemonClient } from "@deskfleet/daemon/control-client"
 import { readDaemonDiscovery } from "@deskfleet/daemon/control-discovery"
-import { attachDesktopMedia, installDesktopMediaIpc } from "../../src/main/desktop-media.ts"
+import { installDesktopMediaIpc } from "../../src/main/desktop-media.ts"
+import { attachMainRenderer } from "../../src/main/ipc.ts"
 import { keepRunningInBackground } from "../../src/main/lifecycle.ts"
 import { KeepAwakeController } from "../../src/main/keep-awake.ts"
 import { NotificationSettingsController } from "../../src/main/notification-settings.ts"
@@ -14,7 +15,7 @@ import { UpdateSettingsController } from "../../src/main/update-settings.ts"
 import { WorktreeRootSettingsController } from "../../src/main/worktree-root-settings.ts"
 import { LocalAgentController } from "../../src/main/local-agent-controller.ts"
 import { createLocalAgentRuntime } from "../../src/main/local-agent-runtime.ts"
-import { attachSettings, installSettings, publishLocalAgentState } from "../../src/main/settings.ts"
+import { installSettings, publishLocalAgentState } from "../../src/main/settings.ts"
 import { installRendererPermissions, registerRendererScheme, resolveRendererResourcePath } from "../../src/main/renderer-protocol.ts"
 import { BUNDLED_RENDERER_URL, RENDERER_SCHEME } from "../../src/shared/renderer-security.ts"
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
@@ -370,8 +371,7 @@ void app.whenReady().then(async () => {
       additionalArguments: ["--deskfleet-locale=en-US"],
     },
   })
-  attachDesktopMedia(window)
-  attachSettings(window)
+  attachMainRenderer(window)
   window.webContents.on("render-process-gone", (_event, details) => process.send?.({ error: `Renderer exited: ${details.reason}` }))
   await window.loadURL(BUNDLED_RENDERER_URL)
   const result = await window.webContents.executeJavaScript(`(${exerciseSettings.toString()})(${JSON.stringify(context)})`) as LocalAgentSmokeResult

@@ -338,7 +338,7 @@ function workspaceCreated(id: string): void {
 }
 function startSession(workspaceId: string | null): void {
   fleet.targetWorkspace(workspaceId)
-  openRoute(projectHome.value && router.hasRoute("manual-session") ? { name: "manual-session" } : { name: "new-session" })
+  openRoute({ name: "new-session" })
 }
 async function openTerminal(workspace: WorkspaceSummary): Promise<void> {
   const cwd = workspace.directories[0]?.path
@@ -485,7 +485,7 @@ const machineSummaryUnknown = computed(() => Boolean(projectHome.value && saSide
         @update:open="value => setFolderState(DEFAULT_GROUP, value)"
       >
         <div class="sidebar-sticky-header sidebar-sticky-folder" data-sidebar-sticky="folder">
-          <div class="group/default flex min-h-8 items-center rounded-lg py-1 pl-4 pr-1 ui-motion" :class="route.name === 'new-session' && selectedMachine ? 'ui-nav-active hover:bg-ui-accent/20' : 'text-ui-text hover:bg-ui-hover'">
+          <div class="group/default flex min-h-8 items-center rounded-lg py-1 pl-4 pr-1 ui-motion" :class="route.name === 'workspace-agent' && !route.params.workspaceId && selectedMachine ? 'ui-nav-active hover:bg-ui-accent/20' : 'text-ui-text hover:bg-ui-hover'">
             <button type="button" data-open-default-workspace class="flex min-h-full min-w-0 flex-1 cursor-pointer items-center gap-2.5 pr-1 text-left text-[13px] text-current ui-motion" @click="openRoute(workspaceAgentRoute(machine.id, null, account?.teamId.value))">
               <MessageCircle :size="15" :stroke-width="1.75" class="shrink-0" aria-hidden="true" />
               <span class="min-w-0 flex-1 truncate">{{ t("superAgent.defaultWorkspace") }}</span>

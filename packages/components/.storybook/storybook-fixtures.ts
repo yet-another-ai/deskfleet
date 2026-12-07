@@ -1178,7 +1178,7 @@ export function createStorybookRouter() {
       { path: "/", name: "new-session", component: { template: "<div />" } },
       { path: "/search", name: "search", component: { template: "<div />" } },
       { path: "/super-agent", name: "super-agent", component: { template: "<div />" } },
-      { path: "/workspaces/:workspaceId/agent", name: "workspace-agent", component: { template: "<div />" }, props: true },
+      { path: "/workspaces/:workspaceId?/agent", name: "workspace-agent", component: { template: "<div />" }, props: true },
       { path: "/desktops", name: "remote-desktops", component: { template: "<div />" } },
       { path: "/admin", name: "site-admin", component: { template: "<div />" } },
       { path: "/schedules/:scheduleId?", name: "schedules", component: { template: "<div />" }, props: true },

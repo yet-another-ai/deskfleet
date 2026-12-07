@@ -1,38 +1,38 @@
-import { EventEmitter } from "node:events"
-import type { BrowserWindow, IpcMainInvokeEvent } from "electron"
+import { createContext } from "@moeru/eventa"
 import { expect, test, vi } from "vitest"
+import { windowsDesktopServiceEvents } from "../shared/ipc-events.ts"
+import type { MainIpcContext } from "./ipc.ts"
 import type { WindowsDesktopServiceController } from "./windows-desktop-service-controller.ts"
+import { createDesktopRendererClient } from "../renderer/src/desktop-api.ts"
 
-const { handle } = vi.hoisted(() => ({ handle: vi.fn() }))
-vi.mock("electron", () => ({ ipcMain: { handle }, app: {} }))
-import { attachWindowsDesktopService, installWindowsDesktopServiceIpc } from "./windows-desktop-service.ts"
-import { BUNDLED_RENDERER_URL } from "../shared/renderer-security.ts"
+vi.mock("electron", () => ({ app: {}, ipcMain: {} }))
+import { installWindowsDesktopServiceIpc } from "./windows-desktop-service.ts"
 
-test("only the registered main renderer may request fixed service setup operations", async () => {
+const bridge = { platform: "win32" as const, locale: "en-US" as const, includeCentral: false, send() {}, on: () => () => {} }
+
+test("Windows desktop service IPC exposes only fixed validated operations", async () => {
+  const ctx = createContext() as unknown as MainIpcContext
   const state = { available: true, installed: false, running: false }
   const controller = {
     get: vi.fn(async () => state),
     setEnabled: vi.fn(async () => ({ ...state, installed: true, running: true })),
     update: vi.fn(async () => ({ ...state, installed: true, running: true, maintenanceInstalled: true, updateAvailable: false })),
   }
-  installWindowsDesktopServiceIpc(controller as unknown as WindowsDesktopServiceController)
-  const invoke = handle.mock.calls.at(-1)![1] as (event: IpcMainInvokeEvent, method: string, value?: unknown) => Promise<unknown>
-  const mainFrame = { url: BUNDLED_RENDERER_URL }
-  const sender = Object.assign(new EventEmitter(), { mainFrame })
-  const event = { sender, senderFrame: mainFrame } as unknown as IpcMainInvokeEvent
-  await expect(invoke(event, "setEnabled", true)).rejects.toThrow("restricted")
-  attachWindowsDesktopService({ webContents: sender } as unknown as BrowserWindow)
-  await expect(invoke({ ...event, senderFrame: { ...mainFrame } } as IpcMainInvokeEvent, "setEnabled", true)).rejects.toThrow("restricted")
-  for (const value of [undefined, "install", "true", {}, 1]) expect(await invoke(event, "setEnabled", value)).toMatchObject({ ok: false })
-  expect(await invoke(event, "execute", "install")).toMatchObject({ ok: false })
+  installWindowsDesktopServiceIpc(controller as unknown as WindowsDesktopServiceController, ctx)
+  const api = createDesktopRendererClient(bridge, () => {}, { main: ctx, window: ctx }).api.windowsDesktopService!
+
+  for (const value of [undefined, "install", "true", {}, 1]) {
+    await expect(api.setEnabled(value as never)).rejects.toThrow("boolean")
+  }
+  expect("execute" in windowsDesktopServiceEvents).toBe(false)
   expect(controller.setEnabled).not.toHaveBeenCalled()
-  expect(await invoke(event, "get")).toEqual({ ok: true, value: state })
-  expect(await invoke(event, "setEnabled", true)).toMatchObject({ ok: true, value: { installed: true, running: true } })
+
+  await expect(api.get()).resolves.toEqual(state)
+  await expect(api.setEnabled(true)).resolves.toMatchObject({ installed: true, running: true })
   expect(controller.setEnabled).toHaveBeenCalledExactlyOnceWith(true)
-  expect(await invoke(event, "update")).toMatchObject({ ok: true, value: { maintenanceInstalled: true, updateAvailable: false } })
-  expect(controller.update).toHaveBeenCalledTimes(1)
+  await expect(api.update!()).resolves.toMatchObject({ maintenanceInstalled: true, updateAvailable: false })
+  expect(controller.update).toHaveBeenCalledOnce()
+
   controller.setEnabled.mockRejectedValueOnce(new Error("Administrator approval was cancelled"))
-  expect(await invoke(event, "setEnabled", false)).toEqual({ ok: false, error: "Administrator approval was cancelled" })
-  sender.emit("destroyed")
-  await expect(invoke(event, "get")).rejects.toThrow("restricted")
+  await expect(api.setEnabled(false)).rejects.toThrow("Administrator approval was cancelled")
 })

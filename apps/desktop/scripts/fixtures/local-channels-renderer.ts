@@ -1,11 +1,9 @@
-import { centralBridgeClient } from "@deskfleet/client/central-bridge"
 import { remoteMachineClient } from "@deskfleet/client/remote"
 import { AgentClient, type AgentNotification } from "@deskfleet/components/services/agent-client.ts"
 import { TerminalClient } from "@deskfleet/components/services/terminal-client.ts"
 import type { AgentSnapshot } from "@deskfleet/protocol/agent"
 import type { GitStatusSnapshot } from "@deskfleet/protocol/git"
-import type { DesktopPreloadApi } from "../../src/shared/preload-api.ts"
-import { filesBridgeClient } from "../../src/shared/files-bridge.ts"
+import { createDesktopRendererClient } from "../../src/renderer/src/desktop-api.ts"
 
 function require(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message)
@@ -20,12 +18,15 @@ async function until(predicate: () => boolean, description: string): Promise<voi
 const rounded = (value: number) => Math.round(value * 100) / 100
 
 /** Real renderer clients use the shipped preload, main-process authority and daemon IPC. */
-export async function exercise(context: { teamId: string; machineId: string; sessionId: string }) {
-  const bridge = (window as unknown as { deskfleet: DesktopPreloadApi }).deskfleet
-  const host = { ...bridge, files: bridge.files ? filesBridgeClient(bridge.files) : undefined }
+export async function exercise(context: { backend: string; teamId: string; machineId: string; sessionId: string }) {
+  const client = createDesktopRendererClient(window.__deskfleetIpc, () => {})
+  const host = client.api
   const guard = (window as unknown as { __deskfleetRtcGuard: { blocked: boolean; forbiddenAttempts: number; connections: number } }).__deskfleetRtcGuard
-  require(host.centralBridge && host.localChannels, "The production preload must expose central and local message channel bridges")
-  const central = centralBridgeClient(host.centralBridge, () => {})
+  require(host.central && host.localChannels, "The production preload must expose central and local message channel bridges")
+  const central = host.central
+  const account = await central.status()
+  require(account.serverUrl === context.backend, "The Electron client must use its compiled backend address")
+  require(!JSON.stringify(account).includes('"token"'), "The Electron renderer must not receive the app session token")
   const machine = (await central.machines(context.teamId)).find(value => value.id === context.machineId)
   require(machine, "Local machine registration is missing")
   guard.blocked = true
@@ -109,5 +110,6 @@ export async function exercise(context: { teamId: string; machineId: string; ses
     guard.blocked = true
     terminal?.close(); agent.close(); local.dispose()
     if (terminalId) await central.rpc(context.teamId, context.machineId, "terminalHangup", { terminalId })
+    client.dispose()
   }
 }

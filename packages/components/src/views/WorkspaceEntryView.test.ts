@@ -9,6 +9,7 @@ import { i18n } from "../i18n/index.ts"
 import { fakeCentral, machineFixture } from "../test/central.ts"
 import WorkspaceEntryView from "./WorkspaceEntryView.vue"
 
+vi.mock("./SessionView.vue", () => ({ default: { name: "SessionView", render: () => null } }))
 vi.mock("./WorkspaceAgentView.vue", () => ({ default: { name: "WorkspaceAgentView", render: () => null } }))
 vi.mock("./NewProjectView.vue", () => ({ default: { name: "NewProjectView", render: () => null } }))
 
@@ -65,7 +66,7 @@ test("shows setup on desktop with existing remote machines and no local registra
 
 test("opening home on a remote surface switches to the enrolled local machine", async () => {
   const { page, openMachineRoute } = await openHome({ enrolled: true })
-  expect(openMachineRoute).toHaveBeenCalledExactlyOnceWith(local.id, { name: "new-session" })
+  expect(openMachineRoute).toHaveBeenCalledExactlyOnceWith(local.id, { name: "workspace-agent" })
   expect(page.find("session-view-stub").exists()).toBe(false)
 })
 

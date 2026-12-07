@@ -1,6 +1,6 @@
-import { ipcMain } from "electron"
-import { ONBOARDING_CHANNEL, ONBOARDING_PERMISSIONS, type OnboardingPermission } from "@deskfleet/client/onboarding"
-import { isDesktopMediaSender } from "./desktop-media.ts"
+import { ONBOARDING_PERMISSIONS, type OnboardingPermission } from "@deskfleet/client/onboarding"
+import { onboardingEvents } from "../shared/ipc-events.ts"
+import { getMainIpc, handleApi, type MainIpcContext } from "./ipc.ts"
 import type { OnboardingController } from "./onboarding-controller.ts"
 
 function permission(value: unknown): OnboardingPermission {
@@ -8,20 +8,17 @@ function permission(value: unknown): OnboardingPermission {
   return value as OnboardingPermission
 }
 
-export function installOnboarding(controller: OnboardingController): void {
-  ipcMain.handle(ONBOARDING_CHANNEL, async (event, method: unknown, value: unknown) => {
-    if (!isDesktopMediaSender(event)) throw new Error("Welcome IPC is restricted to the main renderer")
-    switch (method) {
-      case "get": return controller.get()
-      case "advanceAccount": return controller.advanceAccount()
-      case "setMachineControlEnabled":
-        if (typeof value !== "boolean") throw new Error("Machine control setting must be a boolean")
-        return controller.setMachineControlEnabled(value)
-      case "permissions": return controller.permissions()
-      case "requestPermission": return controller.requestPermission(permission(value))
-      case "openLocalNetworkSettings": return controller.openLocalNetworkSettings()
-      case "advancePermission": return controller.advancePermission(permission(value))
-      default: throw new Error("Unknown welcome operation")
-    }
+export function installOnboarding(controller: OnboardingController, ctx: MainIpcContext = getMainIpc()): () => void {
+  return handleApi(ctx, onboardingEvents, {
+    get: () => controller.get(),
+    advanceAccount: () => controller.advanceAccount(),
+    setMachineControlEnabled: value => {
+      if (typeof value !== "boolean") throw new Error("Machine control setting must be a boolean")
+      return controller.setMachineControlEnabled(value)
+    },
+    permissions: () => controller.permissions(),
+    requestPermission: value => controller.requestPermission(permission(value)),
+    openLocalNetworkSettings: () => controller.openLocalNetworkSettings(),
+    advancePermission: value => controller.advancePermission(permission(value)),
   })
 }

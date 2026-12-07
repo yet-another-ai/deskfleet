@@ -1,32 +1,15 @@
-import { ipcMain, type BrowserWindow, type WebContents } from "electron"
-import type { GoogleTagMessage } from "@deskfleet/client/google-tag"
-import { GOOGLE_TAG_CHANNEL } from "../shared/google-tag-bridge.ts"
-import { isMainRendererUrl } from "../shared/renderer-security.ts"
+import { googleTagEvents } from "../shared/ipc-events.ts"
 import { DesktopGoogleTagHost } from "./google-tag-host.ts"
+import { DocumentScope, getMainIpc, handleApi, senderOf, type MainIpcContext } from "./ipc.ts"
 
-const hosts = new Map<WebContents, DesktopGoogleTagHost>()
-
-export function attachGoogleTag(window: BrowserWindow): void {
-  const contents = window.webContents
-  const host = new DesktopGoogleTagHost()
-  hosts.set(contents, host)
-  contents.on("did-start-navigation", (_event, _url, inPlace, isMainFrame) => {
-    if (isMainFrame && !inPlace) host.close()
+export function installGoogleTag(ctx: MainIpcContext = getMainIpc()): { close(): Promise<void> } {
+  const scope = new DocumentScope<DesktopGoogleTagHost>({
+    create: () => new DesktopGoogleTagHost(),
+    dispose: host => { host.close() },
+    closedError: "Google Tag host has closed",
   })
-  contents.on("render-process-gone", () => host.close())
-  contents.once("destroyed", () => {
-    host.close()
-    hosts.delete(contents)
+  const dispose = handleApi(ctx, googleTagEvents, {
+    send: message => scope.ensure(senderOf()).send(message),
   })
-}
-
-export function installGoogleTag(): void {
-  ipcMain.handle(GOOGLE_TAG_CHANNEL, (event, message: GoogleTagMessage) => {
-    const host = hosts.get(event.sender)
-    if (!host || !event.senderFrame || event.senderFrame !== event.sender.mainFrame
-      || !isMainRendererUrl(event.senderFrame.url)) {
-      throw new Error("Google Tag IPC is restricted to the main renderer")
-    }
-    return host.send(message)
-  })
+  return { async close() { dispose(); await scope.close() } }
 }

@@ -42,7 +42,7 @@ test.each([
   }
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: "/sessions/:sessionId", name: "session", component: SessionView },
-    { path: "/", name: "new-session", component: {} }, { path: "/workspaces/:workspaceId/agent", name: "workspace-agent", component: {} },
+    { path: "/", name: "new-session", component: {} }, { path: "/workspaces/:workspaceId?/agent", name: "workspace-agent", component: {} },
   ] })
   await router.push({ name: "session", params: { sessionId: "30" }, query: { superFrom: project ? workspaceId : "", superMachine: "pc" } })
   const wrapper = mount(SessionView, { props: { sessionId: "30" }, global: {
@@ -55,9 +55,9 @@ test.each([
     expect(wrapper.find("[data-worker-controls]").exists()).toBe(false)
     await wrapper.findAll("button").find(item => item.text() === i18n.global.t("superAgent.back"))!.trigger("click")
     await flushPromises()
-    expect(router.currentRoute.value.name).toBe(project ? "workspace-agent" : "new-session")
+    expect(router.currentRoute.value.name).toBe("workspace-agent")
     expect(router.currentRoute.value.query.machine).toBe("pc")
-    if (project) expect(router.currentRoute.value.params.workspaceId).toBe(workspaceId)
+    expect(router.currentRoute.value.params.workspaceId).toBe(project ? workspaceId : undefined)
   } finally { wrapper.unmount(); disposePinia(pinia) }
 })
 
@@ -94,7 +94,7 @@ test.each([
   fleet.localDesktopTarget.online = true
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: "/sessions/:sessionId", name: "session", component: SessionView },
-    { path: "/workspaces/:workspaceId/agent", name: "workspace-agent", component: {} },
+    { path: "/workspaces/:workspaceId?/agent", name: "workspace-agent", component: {} },
     { path: "/", name: "new-session", component: {} },
   ] })
   const superFrom = expected === "escapeDefault" ? "" : workspaceId
@@ -131,8 +131,9 @@ test.each([
       else await dialog.findAll("button").find(item => item.text() === i18n.global.t("catalog.cancel"))!.trigger("click")
       await vi.waitFor(() => expect(wrapper.findComponent(ForkSessionDialog).exists()).toBe(false))
       await flushPromises()
-      expect(router.currentRoute.value.name).toBe(expected === "cancelWorker" ? "session" : expected === "escapeDefault" ? "new-session" : "workspace-agent")
+      expect(router.currentRoute.value.name).toBe(expected === "cancelWorker" ? "session" : "workspace-agent")
       if (expected === "cancelProject") expect(router.currentRoute.value.params.workspaceId).toBe(workspaceId)
+      if (expected === "escapeDefault") expect(router.currentRoute.value.params.workspaceId).toBeUndefined()
       expect(fork).not.toHaveBeenCalled()
       return
     }
@@ -230,7 +231,7 @@ test.each([
     routes: [
       { path: "/sessions/:sessionId", name: "session", component: SessionView },
       { path: "/", name: "new-session", component: {} },
-      { path: "/workspaces/:workspaceId/agent", name: "workspace-agent", component: {} },
+      { path: "/workspaces/:workspaceId?/agent", name: "workspace-agent", component: {} },
     ],
   })
   await router.push({ name: "session", params: { sessionId: "30" } })
