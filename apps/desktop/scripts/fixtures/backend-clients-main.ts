@@ -273,37 +273,73 @@ async function captureScreenshots(window: BrowserWindow, context: BackendClients
 }
 
 async function openTerminal(machineId: string, local: boolean): Promise<void> {
-  location.hash = `/machines/${machineId}/control?tab=terminal`
+  // After remote control moved onto WindowManager, permanent tools are Desktop /
+  // Files / System (no nested Terminal tab). Shells are top-level `terminal:<id>`
+  // windows created from the add-window menu. The prior web smoke leaves a live
+  // machine shell on daemon 0; an empty tab strip is not proof the catalog is
+  // idle because tabs appear only after `terminals.loaded`. Wait for that, hang
+  // up leftovers, then create exactly one shell and wait on its render overlay.
+  // Dockview `renderer: "always"` mounts panel bodies in `.dv-render-overlay`,
+  // not under `.dv-groupview`, so tab→groupview→.xterm never sees the surface.
+  location.hash = `/machines/${machineId}/control`
   const deadline = Date.now() + 30_000
+  function activeShellTab(): Element | null {
+    return document.querySelector('.dv-active-tab [data-window-tab-id^="terminal:"]')
+  }
+  function activeShellSurface(): { input: HTMLTextAreaElement | null; rows: Element | null; tabId: string | null; overlays: number } {
+    const tab = activeShellTab()
+    const overlays = [...document.querySelectorAll<HTMLElement>(".dv-render-overlay")]
+    const visible = overlays.filter(node => node.style.visibility !== "hidden")
+    const host = visible.find(node => node.querySelector(".xterm")) ?? overlays.find(node => node.querySelector(".xterm"))
+    const surface = host?.querySelector(".xterm") ?? null
+    return {
+      tabId: tab?.getAttribute("data-window-tab-id") ?? null,
+      overlays: overlays.length,
+      input: surface?.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea") ?? null,
+      rows: surface?.querySelector(".xterm-rows") ?? null,
+    }
+  }
   async function until(predicate: () => boolean, description: string): Promise<void> {
     while (!predicate()) {
       if (Date.now() > deadline) {
-        const input = document.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea")
-        const connection = document.querySelector("[data-connection]")?.getAttribute("data-connection")
-        throw new Error(`Terminal UI timed out (${description}; connection=${connection ?? "none"}; readOnly=${input?.readOnly}; rows=${JSON.stringify(document.querySelector(".xterm-rows")?.textContent?.slice(-200) ?? "")}): ${document.body.innerText}`)
+        const shell = activeShellSurface()
+        const tabs = [...document.querySelectorAll("[data-window-tab-id]")].map(node => node.getAttribute("data-window-tab-id"))
+        const loaded = document.querySelector("[data-machine-control-header]")?.getAttribute("data-terminals-loaded")
+        throw new Error(`Terminal UI timed out (${description}; hash=${location.hash}; loaded=${loaded ?? "none"}; active=${shell.tabId ?? "none"}; overlays=${shell.overlays}; tabs=${tabs.join(",") || "none"}; readOnly=${shell.input?.readOnly}; rows=${JSON.stringify(shell.rows?.textContent?.slice(-200) ?? "")}): ${document.body.innerText}`)
       }
       await new Promise(resolve => setTimeout(resolve, 25))
     }
   }
-  const label = local ? "Local control" : "Remote control"
-  const tools = () => document.querySelector(`[role="tablist"][aria-label="${label}"]`)
-  await until(() => tools()?.querySelector('[aria-selected="true"]')?.textContent?.trim() === "Terminal", "terminal tab")
-  const desktop = [...tools()!.querySelectorAll('[role="tab"]')].some(tab => tab.textContent?.trim() === "Desktop")
+  await until(() => !!document.querySelector("[data-machine-control-header]"), "machine control")
+  await until(() => !!document.querySelector('[data-window-tab-id="files"], [data-window-tab-id="system"]'), "permanent tools")
+  const desktop = !!document.querySelector('[data-window-tab-id="desktop"]')
   if (desktop === local) throw new Error(local ? "Local controls must hide Desktop" : "Remote controls must retain Desktop")
-  await until(() => !!document.querySelector('button[aria-label="New shell"]'), "new shell")
-  document.querySelector<HTMLButtonElement>('button[aria-label="New shell"]')!.click()
-  await until(() => !!document.querySelector('[data-connection="connected"]'), "peer connected")
-  const terminalId = new URLSearchParams(location.hash.split("?", 2)[1]).get("terminal")
-  if (!terminalId || document.querySelector(`[role="tab"][data-terminal-id="${terminalId}"]`)?.getAttribute("aria-selected") !== "true") throw new Error("Control route did not select the new terminal")
-  await until(() => !!document.querySelector(".xterm-rows")?.textContent?.trim(), "shell prompt")
-  // LiveTerminal keeps `data-connection` on replaying until stdin is enabled; also
-  // assert the helper textarea itself so a future connection-label drift still fails
-  // closed instead of dropping keystrokes with an empty prompt.
+  // `data-terminals-loaded` flips only after the daemon list refresh finishes, so
+  // an empty strip here means no machine shells rather than "refresh still pending".
+  await until(() => document.querySelector("[data-machine-control-header]")?.getAttribute("data-terminals-loaded") === "true", "terminal catalog loaded")
+  const shellTabs = () => document.querySelectorAll('[data-window-tab-id^="terminal:"]')
+  while (shellTabs().length) {
+    const close = document.querySelector<HTMLButtonElement>('[data-window-tab-id^="terminal:"] button[aria-label^="Close "]')
+    if (!close) throw new Error(`Missing close control for leftover shell: ${document.body.innerText}`)
+    const id = close.closest("[data-window-tab-id]")?.getAttribute("data-window-tab-id")
+    close.click()
+    await until(() => !id || !document.querySelector(`[data-window-tab-id="${id}"]`), `close leftover ${id}`)
+  }
+  await until(() => shellTabs().length === 0, "no leftover shells")
+  const addWindow = () => document.querySelector<HTMLButtonElement>('button[aria-label="Add window"]')
+  await until(() => !!addWindow() && !addWindow()!.disabled, "add window")
+  addWindow()!.click()
+  const newTerminal = () => document.querySelector<HTMLElement>('[data-window-type="terminal"]:not([disabled])')
+  await until(() => !!newTerminal() && newTerminal()!.getAttribute("data-disabled") !== "true" && newTerminal()!.getAttribute("aria-disabled") !== "true", "new terminal menu")
+  newTerminal()!.click()
+  await until(() => shellTabs().length === 1 && !!activeShellTab(), "new terminal window selected")
+  // Prefer the visible always-renderer overlay that hosts the sole shell xterm.
+  await until(() => !!activeShellSurface().rows?.textContent?.trim(), "shell prompt")
   await until(() => {
-    const input = document.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea")
+    const input = activeShellSurface().input
     return !!input && !input.readOnly
   }, "interactive stdin")
-  document.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea")!.focus()
+  activeShellSurface().input!.focus()
 }
 
 /** Enter fixture credentials through the real account form, then approve native login. */
@@ -411,19 +447,24 @@ void app.whenReady().then(async () => {
   await window.webContents.executeJavaScript(`(async()=>{
     const title=${JSON.stringify(terminalTitle)};
     const keys=${JSON.stringify(command + "\r")};
-    const input=document.querySelector('.xterm-helper-textarea');
+    // Match openTerminal: always-renderer shells live in .dv-render-overlay, not under .dv-groupview.
+    const surface=()=>{
+      const overlays=[...document.querySelectorAll('.dv-render-overlay')];
+      const visible=overlays.filter(node=>node.style.visibility!=='hidden');
+      const host=visible.find(node=>node.querySelector('.xterm'))??overlays.find(node=>node.querySelector('.xterm'));
+      return host?.querySelector('.xterm')??null;
+    };
+    const input=surface()?.querySelector('.xterm-helper-textarea');
     if(!input||input.readOnly){
-      const connection=document.querySelector('[data-connection]')?.getAttribute('data-connection');
-      throw new Error('Terminal stdin not interactive before input (connection='+connection+'; readOnly='+!!input?.readOnly+'): '+document.body.innerText);
+      throw new Error('Terminal stdin not interactive before input (readOnly='+!!input?.readOnly+'; overlays='+document.querySelectorAll('.dv-render-overlay').length+'): '+document.body.innerText);
     }
     input.focus();
     for(const key of keys)input.dispatchEvent(new KeyboardEvent('keypress',{key,charCode:key.charCodeAt(0),bubbles:true}));
     const end=Date.now()+20000;
-    while(!document.querySelector('.xterm-rows')?.textContent.includes(title)){
+    while(!(surface()?.querySelector('.xterm-rows')?.textContent.includes(title))){
       if(Date.now()>end){
-        const connection=document.querySelector('[data-connection]')?.getAttribute('data-connection');
-        const rows=document.querySelector('.xterm-rows')?.textContent??'';
-        throw new Error('Terminal PTY output did not return (connection='+connection+'; readOnly='+input.readOnly+'; focused='+(document.activeElement===input)+'; rows='+JSON.stringify(rows.slice(-500))+'): '+document.body.innerText);
+        const rows=surface()?.querySelector('.xterm-rows')?.textContent??'';
+        throw new Error('Terminal PTY output did not return (readOnly='+input.readOnly+'; focused='+(document.activeElement===input)+'; rows='+JSON.stringify(rows.slice(-500))+'): '+document.body.innerText);
       }
       await new Promise(r=>setTimeout(r,25));
     }
