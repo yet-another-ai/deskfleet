@@ -46,6 +46,8 @@ export function usePanZoom(options: { disabled?: () => boolean; onPanActivate?: 
   function startDrag(event: PointerEvent): void {
     if (event.button !== 0 || pointer || options.disabled?.()) return
     if ((event.target as Element | null)?.closest?.("button, [data-color-picker-loupe]")) return
+    if (x.isActive.value) x.jump(x.position.value)
+    if (y.isActive.value) y.jump(y.position.value)
     moved.value = false
     pointer = { id: event.pointerId, startX: event.clientX, startY: event.clientY, lastX: event.clientX, lastY: event.clientY, originX: x.position.value, originY: y.position.value, startMs: performance.now(), target: event.currentTarget as HTMLElement | null, active: false }
     holdRaf.resume()

@@ -66,7 +66,8 @@ test("the first zoom input animates, and a new target starts at the rendered sca
 test("canvas release coasts in the drag direction and a new pointer catches its current position", async () => {
   const pan = panFixture()
   await pointer("pointerdown", 0)
-  await tick(32)
+  await tick(512)
+  await tick(16)
   await pointer("pointermove", 80)
   expect(pan.panX.value).toBe(80)
   await pointer("pointerup", 80)
@@ -75,6 +76,8 @@ test("canvas release coasts in the drag direction and a new pointer catches its 
   expect(pan.panX.value).toBeGreaterThan(80)
   const caught = pan.panX.value
   await pointer("pointerdown", 80)
+  expect(pan.panX.value).toBe(caught)
+  await tick(512)
   expect(pan.panX.value).toBe(caught)
   await tick(16)
   await pointer("pointermove", 90, 2)

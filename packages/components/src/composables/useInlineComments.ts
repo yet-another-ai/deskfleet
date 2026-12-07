@@ -172,7 +172,7 @@ function extractMermaidElements(selected: readonly Element[]): string[] {
     if (seen.has(group)) continue
     seen.add(group)
     const kind = group.classList.contains("cluster") ? "subgraph" : group.classList.contains("edgeLabel") ? "edge" : group.classList.contains("actor") ? "actor" : group.classList.contains("note") ? "note" : "node"
-    const id = (group.getAttribute("data-id") ?? group.getAttribute("data-mermaid-id") ?? "").replace(/^(?:deskfleet-mermaid-[\w-]+?-)?(?:flowchart|state|classId|entity|subGraph\d*)-/u, "").replace(/-\d+$/u, "").trim()
+    const id = (group.getAttribute("data-id") ?? group.getAttribute("data-mermaid-key") ?? "").replace(/^(?:deskfleet-mermaid-[\w-]+?-)?(?:flowchart|state|classId|entity|subGraph\d*)-/u, "").replace(/-\d+$/u, "").trim()
     const label = (group.textContent ?? "").replace(/\s+/gu, " ").trim()
     if (id || label) result.add(id && label && label !== id ? `${kind} ${id}: "${label}"` : id ? `${kind} ${id}` : `${kind}: "${label}"`)
     if (result.size >= 10) break
