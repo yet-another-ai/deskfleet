@@ -880,10 +880,14 @@ mod tests {
         input.key("KeyA", true, false).unwrap();
         input.set_clipboard("to-host").unwrap();
         clips_ready.recv().unwrap();
-        assert_eq!(
-            input.poll_clipboard().unwrap().as_deref(),
-            Some("from-host")
-        );
+        // poll_clipboard drains until the 15ms socket timeout; a single call can
+        // still return None after only the empty host clip (or on Interrupted).
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut received = None;
+        while Instant::now() < deadline && received.is_none() {
+            received = input.poll_clipboard().unwrap();
+        }
+        assert_eq!(received.as_deref(), Some("from-host"));
         drop(input);
 
         let lines = server.join().unwrap();
