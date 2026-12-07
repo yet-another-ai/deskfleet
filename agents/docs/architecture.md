@@ -1659,8 +1659,11 @@ are identified separately. Queries use the ACP message transport and do not
 write history or change the index. The visible Changes panel subscribes to
 transient Git invalidations over that channel. The daemon shares filesystem
 observation and status reads by canonical checkout root, including the working
-files and the checkout's resolved Git metadata directories. Git-ignored,
-untracked directory trees are excluded from observation. Changes from terminals
+files and the checkout's resolved Git metadata directories. Platforms with native
+recursive watching observe the checkout root and any out-of-tree metadata
+directories directly, whereas Linux walks non-ignored directories so Git-ignored,
+untracked trees do not consume kernel watches; ignored untracked changes do not
+invalidate the cached snapshot. Changes from terminals
 and external editors invalidate the cached snapshot; the client uses VueUse's
 300 ms debounce with a 2 second maximum wait to refresh status and its open diff.
 Invalidations arriving during a read cause a subsequent read, even when the file
