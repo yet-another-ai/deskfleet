@@ -71,6 +71,10 @@ const location = computed(() => props.sessionId ? fleet.findSession(props.sessio
 const worktree = computed(() => location.value?.worktree)
 const hasGithub = computed(() => !!location.value?.workspace?.githubRepositories?.length)
 const githubOpen = useLocalStorage(() => `deskfleet.mobile-github-tab:${props.sessionId ?? "__draft__"}`, false)
+const showGithubAction = computed(() => hasGithub.value && !githubOpen.value)
+const hasOverviewActions = computed(() => showGithubAction.value || Boolean(worktree.value) || webPreviewAvailable)
+const overviewActionClass =
+  "ui-button min-h-11 w-full whitespace-normal wrap-break-word text-center @[40rem]/overview-actions:w-auto @[40rem]/overview-actions:flex-[1_1_11rem]"
 const previews = ref<Extract<MobileView, { kind: "preview" }>[]>([])
 const storedWebPreviews = useLocalStorage<StoredMobileWebPreview[]>(
   () => `deskfleet.mobile-web-previews:${props.sessionId ?? "__draft__"}`,
@@ -224,7 +228,9 @@ function toggleOverview(event: MouseEvent): void {
 const viewport = useTemplateRef<HTMLElement>("viewport")
 const scroller = useTemplateRef<HTMLElement>("scroller")
 const stage = useTemplateRef<HTMLElement>("stage")
-const { width: viewportWidth, height: viewportHeight } = useElementSize(viewport)
+const { width: rawViewportWidth, height: rawViewportHeight } = useElementSize(viewport)
+const viewportWidth = computed(() => Number.isFinite(rawViewportWidth.value) ? rawViewportWidth.value : 0)
+const viewportHeight = computed(() => Number.isFinite(rawViewportHeight.value) ? rawViewportHeight.value : 0)
 const reducedMotion = usePreferredReducedMotion()
 const surfaceMotion = reactive<Record<string, boolean>>({})
 const zooming = computed(() => views.value.some(view => surfaceMotion[view.id]))
@@ -310,7 +316,9 @@ const { scrolling } = useMobileViewportSwipe({
           class="relative"
           :style="{
             width: pagerMode && viewportWidth > 0 ? `${views.length * viewportWidth}px` : '100%',
-            height: `${overviewOpen ? gridHeight + (worktree || hasGithub || webPreviewAvailable ? 64 : 0) : viewportHeight}px`,
+            height: overviewOpen ? 'auto' : `${viewportHeight}px`,
+            minHeight: overviewOpen ? `${gridHeight}px` : '0px',
+            paddingTop: overviewOpen ? `${gridHeight}px` : '0px',
           }"
         >
           <div v-if="pagerMode" class="pointer-events-none absolute inset-0 flex" aria-hidden="true">
@@ -339,10 +347,12 @@ const { scrolling } = useMobileViewportSwipe({
               <span class="text-4xl">{{ view.title }}</span>
             </div>
           </MobileViewFrame>
-          <div v-if="overviewOpen" class="absolute inset-x-4 flex gap-2" :style="{ top: `${gridHeight}px` }">
-            <button v-if="hasGithub && !githubOpen" type="button" class="ui-button h-11 flex-1" @click="openGithub"><GithubIcon :size="16" />{{ t('githubPanel.addTab') }}</button>
-            <button v-if="worktree" type="button" :disabled="busy" class="ui-button h-11 flex-1 disabled:op-40" @click="newTerminal"><Plus :size="18" aria-hidden="true" />{{ t('terminal.new') }}</button>
-            <button v-if="webPreviewAvailable" type="button" :disabled="busy" data-new-web-preview class="ui-button h-11 flex-1 disabled:op-40" @click="newWebPreview"><Globe :size="18" aria-hidden="true" />{{ t('webPreview.new') }}</button>
+          <div v-if="overviewOpen && hasOverviewActions" class="[container:overview-actions/inline-size]">
+            <div data-overview-actions class="flex flex-col gap-2 px-4 pb-[calc(1.25rem+var(--safe-area-bottom,0px))] @[40rem]/overview-actions:flex-row @[40rem]/overview-actions:flex-wrap @[40rem]/overview-actions:[flex-wrap:balance]">
+              <button v-if="showGithubAction" type="button" :class="overviewActionClass" @click="openGithub"><GithubIcon :size="16" />{{ t('githubPanel.addTab') }}</button>
+              <button v-if="worktree" type="button" :disabled="busy" :class="`${overviewActionClass} disabled:op-40`" @click="newTerminal"><Plus :size="18" class="shrink-0" aria-hidden="true" />{{ t('terminal.new') }}</button>
+              <button v-if="webPreviewAvailable" type="button" :disabled="busy" data-new-web-preview :class="`${overviewActionClass} disabled:op-40`" @click="newWebPreview"><Globe :size="18" class="shrink-0" aria-hidden="true" />{{ t('webPreview.new') }}</button>
+            </div>
           </div>
         </div>
       </div>
