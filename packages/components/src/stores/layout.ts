@@ -22,13 +22,13 @@ export interface WebPreviewWindowItem {
   sessionId?: string
 }
 export type SessionWindowRequest =
-  | { id: number; kind: "preview"; item: PreviewDescriptor }
-  | { id: number; kind: "resource"; item: ResourceWindowItem }
+  | { id: number; kind: "preview"; item: PreviewDescriptor; reuseExisting?: boolean }
+  | { id: number; kind: "resource"; item: ResourceWindowItem; reuseExisting?: boolean }
   | { id: number; kind: "webPreview"; item: WebPreviewWindowItem }
 export type ContentSessionWindowRequest = Extract<SessionWindowRequest, { kind: "preview" | "resource" }>
 type NewSessionWindowRequest =
-  | { kind: "preview"; item: PreviewDescriptor }
-  | { kind: "resource"; item: ResourceWindowItem }
+  | { kind: "preview"; item: PreviewDescriptor; reuseExisting?: boolean }
+  | { kind: "resource"; item: ResourceWindowItem; reuseExisting?: boolean }
   | { kind: "webPreview"; item: WebPreviewWindowItem }
 
 let nextWindowRequestId = 1

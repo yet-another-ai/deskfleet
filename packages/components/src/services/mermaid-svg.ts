@@ -102,7 +102,10 @@ export function instantiateMermaidSvg(svg: string, instanceId: string, sourceDoc
       const name = attribute.name
       const value = attribute.value
       let rewritten = value
-      if (name === "id") rewritten = ids.get(value)!
+      if (name === "id") {
+        if (element.localName !== "svg" && !element.hasAttribute("data-mermaid-id")) element.setAttribute("data-mermaid-id", value)
+        rewritten = ids.get(value)!
+      }
       else if (name === "href" || name === "xlink:href") rewritten = reference(value)
       else if (idListAttributes.has(name)) rewritten = value.replace(/\S+/gu, id => ids.get(id) ?? id)
       else if (urlAttributes.has(name)) rewritten = urls(value)

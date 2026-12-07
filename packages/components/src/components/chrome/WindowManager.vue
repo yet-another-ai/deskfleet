@@ -20,7 +20,7 @@ import { truncateGeneratedTitle } from "@deskfleet/protocol/titles"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { useSessionLabel } from "../../composables/useSessionLabel.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
-import { useLayoutStore, type SessionWindowRequest } from "../../stores/layout.ts"
+import { useLayoutStore, type ContentSessionWindowRequest, type SessionWindowRequest } from "../../stores/layout.ts"
 import { useTerminalsStore } from "../../stores/terminals.ts"
 import { previewDefaultTitle } from "../../services/preview.ts"
 import {
@@ -194,6 +194,13 @@ function openSessionWindow(request: SessionWindowRequest): void {
   }
   const current = api.value
   if (!current) return
+  if (request.reuseExisting) {
+    const keyOf = (r: ContentSessionWindowRequest) =>
+      r.kind === "resource" ? `${r.item.request.basePath ?? ""}\0${r.item.request.uri}` : r.item.resourceRequest ? `${r.item.resourceRequest.basePath ?? ""}\0${r.item.resourceRequest.uri}` : `${r.item.kind}\0${r.item.content ?? ""}\0${r.item.text ?? ""}`
+    const targetKey = keyOf(request)
+    const existing = current.panels.find(p => isPreviewPanel(p.id) && p.params?.request && keyOf(p.params.request as ContentSessionWindowRequest) === targetKey)
+    if (existing) { existing.api.group.api.setVisible(true); existing.api.setActive(); return }
+  }
   const contentRequest = structuredClone(toRaw(request))
   const windowId = `preview:${crypto.randomUUID()}`
   const group = rightWindowGroup(current)

@@ -1,24 +1,40 @@
 <script setup lang="ts">
 import { Pipette, RotateCcw, ZoomIn, ZoomOut } from "@lucide/vue"
-import { inject, onBeforeUnmount, ref, useTemplateRef, watchEffect } from "vue"
+import { inject, nextTick, onBeforeUnmount, ref, useTemplateRef, watch, watchEffect } from "vue"
 import { useI18n } from "vue-i18n"
-import { registerPreviewActionsKey, type PreviewMode } from "../../services/preview.ts"
+import { useRegionComments } from "../../composables/useInlineComments.ts"
+import { registerPreviewActionsKey, type PreviewCommentTarget, type PreviewMode } from "../../services/preview.ts"
 import { usePanZoom } from "../../composables/usePanZoom.ts"
 import ColorPickerLoupe from "./ColorPickerLoupe.vue"
+import PreviewCanvasOverlay from "./PreviewCanvasOverlay.vue"
 
 const props = defineProps<{
   src: string
   alt: string
   mode: PreviewMode
+  svgSource?: string
+  commentTarget?: PreviewCommentTarget
 }>()
 
 const emit = defineEmits<{ focus: [] }>()
 const { t } = useI18n()
 const registerActions = inject(registerPreviewActionsKey, undefined)
+const canvas = useTemplateRef<HTMLElement>("canvas")
+const stage = useTemplateRef<HTMLElement>("stage")
 const image = useTemplateRef<HTMLImageElement>("image")
-
-const { scale, panX, panY, dragging, moved, zoomIn, zoomOut, resetView, startDrag, moveDrag, endDrag } = usePanZoom()
 const pickingColor = ref(false)
+let cancelRegion = () => {}
+const { scale, panX, panY, dragging, moved, holdRing, cancelHold, zoomIn, zoomOut, resetView, setView, startDrag, moveDrag, endDrag } = usePanZoom({
+  disabled: () => pickingColor.value,
+  onPanActivate: () => cancelRegion(),
+})
+const { canComment, regions, mediaBox, updateMediaBox, removeRegion, cancelSelection } = useRegionComments({
+  canvas, stage, media: () => image.value, scale: () => scale.value, target: () => props.commentTarget,
+  kindLabel: () => (props.svgSource ? "svg" : "image"), svgSource: () => props.svgSource,
+  disabled: () => pickingColor.value || dragging.value, onStartDrag: cancelHold, focusView: setView,
+})
+cancelRegion = cancelSelection
+watch(() => props.src, () => { void nextTick(updateMediaBox) })
 
 watchEffect(() => {
   registerActions?.([
@@ -45,9 +61,10 @@ function focusImage(): void {
 
 <template>
   <div
+    ref="canvas"
     data-preview-canvas
-    class="relative flex min-h-44 flex-1 touch-none items-center justify-center overflow-hidden p-4 select-none"
-    :class="pickingColor ? 'cursor-crosshair' : dragging ? 'cursor-grabbing' : 'cursor-grab'"
+    class="relative flex min-h-44 flex-1 items-center justify-center overflow-hidden p-4 select-none"
+    :class="[mode !== 'inline' && 'touch-none', pickingColor || canComment ? 'cursor-crosshair' : dragging ? 'cursor-grabbing' : 'cursor-grab']"
     @pointerdown="startDrag"
     @pointermove="moveDrag"
     @pointerup="endDrag"
@@ -56,12 +73,15 @@ function focusImage(): void {
     @wheel="onWheel"
   >
     <div
+      ref="stage"
       data-preview-stage
-      class="flex h-full w-full items-center justify-center"
+      class="relative flex h-full w-full items-center justify-center"
       :style="{ transform: `translate(${panX}px, ${panY}px) scale(${scale})` }"
     >
-      <img ref="image" :src="src" :alt="alt" draggable="false" class="max-h-full max-w-full rounded object-contain select-none" :class="[mode === 'inline' && 'max-h-96', mode === 'inline' && !pickingColor && 'cursor-zoom-in']" @click="focusImage">
+      <img ref="image" :src="src" :alt="alt" draggable="false" class="max-h-full max-w-full rounded object-contain select-none" :class="[mode === 'inline' && 'max-h-96', mode === 'inline' && !pickingColor && 'cursor-zoom-in']" @load="updateMediaBox" @click="focusImage">
+      <PreviewCanvasOverlay part="regions" :regions="regions" :media-box="mediaBox" :scale="scale" @remove="removeRegion" />
     </div>
+    <PreviewCanvasOverlay part="ring" :hold-ring="holdRing" />
     <ColorPickerLoupe v-model:open="pickingColor" :media="image" />
   </div>
 </template>

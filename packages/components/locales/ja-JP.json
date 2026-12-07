@@ -2516,6 +2516,8 @@
     "zoomOut": "縮小",
     "resetView": "ズームと位置をリセット",
     "pickColor": "スポイト",
+    "locateRegionComment": "入力欄の選択範囲 #{index} を表示",
+    "removeRegionComment": "選択範囲 #{index} を削除",
     "locateMessage": "元のメッセージへ移動",
     "focus": "フォーカス",
     "more": "その他",
