@@ -31,6 +31,7 @@ enum Command {
 struct Candidate {
     candidate: String,
     sdp_mid: Option<String>,
+    #[serde(rename = "sdpMLineIndex")]
     sdp_mline_index: Option<u16>,
     username_fragment: Option<String>,
 }
@@ -110,9 +111,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         VideoCodec::PyroWave if !capture && !hardware => pyrowave_fixture()?,
         VideoCodec::PyroWave => Bytes::new(),
     };
-    let period = if codec == VideoCodec::PyroWave && !audio && !capture && !hardware {
+    let preview = capture && std::env::var("DESKFLEET_SMOKE_PREVIEW").as_deref() == Ok("1");
+    let repeat_pyrowave = codec == VideoCodec::PyroWave && !audio && !capture && !hardware;
+    let source_fps = if (capture && !preview) || repeat_pyrowave {
         let fps = std::env::var("DESKFLEET_SMOKE_FPS").unwrap_or_else(|_| "30".into());
-        Duration::from_secs_f64(1.0 / hardware::parse_fps(Some(&fps))?)
+        hardware::parse_fps(Some(&fps))?
+    } else {
+        1.0
+    };
+    let period = if repeat_pyrowave {
+        Duration::from_secs_f64(1.0 / source_fps)
     } else {
         Duration::from_millis(100)
     };
@@ -158,7 +166,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             "candidate": candidate.candidate,
                             // Chromium resolves a null mid using the media index.
                             "sdpMid": candidate.sdp_mid.filter(|mid| !mid.is_empty()),
-                            "sdpMlineIndex": candidate.sdp_mline_index,
+                            "sdpMLineIndex": candidate.sdp_mline_index,
                             "usernameFragment": candidate.username_fragment,
                         }}));
                     }
@@ -237,11 +245,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         controller.stop().await
                             .map_err(|error| deskfleet_capture::CaptureError::Platform(format!("input smoke detach failed: {error}")))?;
                     }
-                    let preview = std::env::var("DESKFLEET_SMOKE_PREVIEW").is_ok_and(|value| value == "1");
                     DesktopStream::start(peer, DesktopConfig {
                         display_id: display.id,
                         force_codec: false,
-                        fps: if preview { 1.0 } else { 30.0 },
+                        fps: source_fps,
                         bitrate_bps: if preview { 150_000 } else { 8_000_000 },
                         max_bitrate_bps: 0,
                         max_width: preview.then_some(320),

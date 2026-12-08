@@ -457,11 +457,16 @@ retries that input connection while screen capture remains granted and remote
 input is disconnected. Display listing reuses the session without retrying it.
 
 `deskfleet-gstreamer-media` loads GStreamer inside the native process on demand.
-PipeWire samples are copied into Rust-owned BGRA frames before returning buffers
-to the pool. Capture pacing leaves the newest sample in the bounded appsink queue
-until the next frame is due, so the final update is delivered even when the
-desktop becomes idle. GStreamer tries VA-API and NVENC hardware encoders when
-available. H.264 can fall back to the optional CPU-based `x264enc` plugin. Linux
+Wayland capture prefers variable-rate PipeWire updates with no source-side cap
+and also accepts fixed-rate sources. Mutter 50 can skip a monitor refresh that
+arrives slightly before a negotiated deadline. Each viewer profile applies its
+own frame rate at the appsink and leaves the newest sample queued until due, so
+the final update is delivered even when the desktop becomes idle.
+[Mutter frame scheduling fix](https://gitlab.gnome.org/GNOME/mutter/-/merge_requests/5358)
+
+Capture copies the sample directly into its Rust-owned BGRA frame before
+returning the PipeWire buffer. GStreamer tries VA-API and NVENC hardware encoders
+when available. H.264 can fall back to the optional CPU-based `x264enc` plugin. Linux
 probes H.264, H.265, and AV1 independently, requiring a registered encoder and
 parser for each advertised codec.
 The viewer uses the existing AV1 → HEVC → H.264 preference among the codecs both
@@ -472,9 +477,11 @@ This path uses CPU copies, not DMA-BUF zero-copy. Encoder candidates are checked
 with the first real frame. H.264 constrained baseline and H.265 Main produce
 Annex B access units with parameter sets on keyframes; AV1 Main produces OBU
 temporal units. Codec-specific settings disable frame reordering/lookahead so
-an idle desktop can emit a frame immediately. x264 uses its `ultrafast` preset
-with `zerolatency` tuning on two slice threads. It cannot encode odd 4:2:0
-sizes, so its input drops a trailing odd pixel column and row. Requested
+an idle desktop can emit a frame immediately. The VA H.264 encoder uses one
+reference frame to sustain real-time 4K encoding on Intel Arc. GStreamer
+converts BGRA to NV12 using up to four CPU threads per encoder. x264 uses its
+`ultrafast` preset with `zerolatency` tuning on two slice threads. It cannot
+encode odd 4:2:0 sizes, so its input drops a trailing odd pixel column and row. Requested
 keyframes use the latest retained frame. Portal closure invalidates capture and
 input; every bounded capture poll checks the source generation so retained
 frames cannot outlive authorization.
@@ -1656,6 +1663,10 @@ On the actual Wayland or X11 desktop, verify real screen decoding with:
 ```sh
 DESKFLEET_SMOKE_CAPTURE=1 mise run desktop:smoke-media
 ```
+
+The full-capture smoke test defaults to 30 fps. Set `DESKFLEET_SMOKE_FPS=60` and
+`DESKFLEET_SMOKE_CAPTURE_SECONDS=10` to measure decoded throughput while the
+display is in motion. Preview capture always requests 1 fps.
 
 This streams to a hidden Chromium window without saving screen pixels and
 opens/releases the input controller twice without injecting keys or pointer

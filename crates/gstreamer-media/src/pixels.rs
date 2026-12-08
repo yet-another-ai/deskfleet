@@ -8,6 +8,21 @@ pub fn packed_bgra(
     offset: usize,
     stride: i32,
 ) -> Result<Vec<u8>> {
+    read_packed_bgra(bytes.len(), width, height, offset, stride, |start, out| {
+        out.copy_from_slice(&bytes[start..start + out.len()]);
+        Ok(())
+    })
+}
+
+/// Extract directly into the returned frame, skipping padding in the source.
+pub(crate) fn read_packed_bgra(
+    source_len: usize,
+    width: u32,
+    height: u32,
+    offset: usize,
+    stride: i32,
+    mut read: impl FnMut(usize, &mut [u8]) -> Result<()>,
+) -> Result<Vec<u8>> {
     let row = usize::try_from(width)
         .ok()
         .and_then(|w| w.checked_mul(4))
@@ -31,14 +46,18 @@ pub fn packed_bgra(
         || usize::try_from(last)
             .ok()
             .and_then(|n| n.checked_add(row))
-            .is_none_or(|end| end > bytes.len())
+            .is_none_or(|end| end > source_len)
     {
         return Err(Error::Pipeline("BGRA buffer is truncated".into()));
     }
-    let mut pixels = Vec::with_capacity(length);
-    for y in 0..height {
-        let start = (offset + i64::from(y) * i64::from(stride)) as usize;
-        pixels.extend_from_slice(&bytes[start..start + row]);
+    let mut pixels = vec![0; length];
+    if usize::try_from(stride) == Ok(row) {
+        read(offset as usize, &mut pixels)?;
+    } else {
+        for (y, out) in pixels.chunks_exact_mut(row).enumerate() {
+            let start = (offset + y as i64 * i64::from(stride)) as usize;
+            read(start, out)?;
+        }
     }
     Ok(pixels)
 }
@@ -46,6 +65,19 @@ pub fn packed_bgra(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extracts_a_contiguous_frame_in_one_read() {
+        let mut reads = Vec::new();
+        let pixels = read_packed_bgra(16, 1, 3, 2, 4, |start, out| {
+            reads.push((start, out.len()));
+            out.fill(42);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(reads, [(2, 12)]);
+        assert_eq!(pixels, [42; 12]);
+    }
 
     #[test]
     fn owns_pixels_and_removes_padding_and_offset() {
