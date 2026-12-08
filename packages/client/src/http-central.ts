@@ -58,6 +58,8 @@ export interface HttpCentralOptions extends CentralTransport {
   openExternal?: (url: string) => Promise<unknown>
   /** Host-supplied foreground check for runtimes without a browser `document` (e.g. Electron main). */
   isForeground?: () => boolean
+  /** Observes external credential changes across native WebViews sharing storage. */
+  subscribeAccount?: (listener: (account: SavedAccount) => void) => () => void
 }
 
 export function serverAddress(input: string): string {
@@ -96,6 +98,7 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
   #recoveryEpoch = 0
   #recoveryPending = false
   readonly #recoveryRosters = new Map<string, RecoveryRoster>()
+  readonly #unsubscribeAccount: (() => void) | undefined
   /** Host-only resume hook. It is deliberately absent from the renderer IPC API. */
   readonly wake = (): void => {
     if (this.#disposed || !this.#isSignedIn()) return
@@ -151,6 +154,7 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
   constructor(options: HttpCentralOptions) {
     this.#options = options
     this.#account = { ...options.account, serverUrl: serverAddress(options.account.serverUrl) }
+    this.#unsubscribeAccount = options.subscribeAccount?.(account => this.#syncExternalAccount(account))
     // Installed windows, PWAs, and native apps are suspended without closing the page.
     // A process switch can leave the WebView visible, so native resume dispatches
     // its own foreground event. Recover from that instead of a throttled timer.
@@ -256,6 +260,23 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
     })
     this.#accountWrite = write.catch(() => {})
     return write
+  }
+  #syncExternalAccount(next: SavedAccount): void {
+    if (this.#disposed) return
+    const normalized: SavedAccount = { ...next, serverUrl: this.#account.serverUrl }
+    const sync = this.#accountWrite.then(() => {
+      if (this.#disposed) return
+      if (this.#account.token === normalized.token && this.#account.user?.id === normalized.user?.id) return
+      this.#authCommand++
+      const wasSignedIn = !!(this.#account.token || this.#account.user)
+      this.#resetSessionRenewal()
+      this.#siteAdmin = false
+      if (wasSignedIn) this.#disconnect()
+      this.#account = normalized
+      if (normalized.token) this.#connect()
+      if (normalized.token || normalized.user || wasSignedIn) this.#emit({ type: "accountChanged" })
+    })
+    this.#accountWrite = sync.catch(() => {})
   }
   #isSignedIn(): boolean {
     return !!(this.#account.token || (this.#options.cookieAuth && this.#account.user))
@@ -650,6 +671,7 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
   }
   async dispose(): Promise<void> {
     this.#disposed = true
+    this.#unsubscribeAccount?.()
     if (typeof window !== "undefined" && typeof document !== "undefined") {
       window.removeEventListener("online", this.wake)
       window.removeEventListener("pageshow", this.#pageShow)

@@ -22,6 +22,7 @@ import type { NetworkDiagnosticsApi } from "./network-diagnostics.ts"
 import type { OutlineAudioApi } from "./outline-audio.ts"
 import type { ApplicationApi } from "./application.ts"
 import type { SelectionMenuApi } from "./selection-menu.ts"
+import type { SessionWindowTarget } from "./session-window.ts"
 import type { SpeechApi } from "./speech.ts"
 import type {
   SuperFeedbackProcessParams,
@@ -78,6 +79,7 @@ export interface DeskfleetDesktopApi {
   speech?: SpeechApi
   haptic?: (kind: "activate" | "tick") => void
   openExternal?: (url: string) => Promise<void>
+  openSessionWindow?: (target: SessionWindowTarget) => Promise<void> | void
   onOpenNotificationSession?: (listener: (target: { teamId: string; machineId: string; sessionId: string }) => void) => () => void
   initialError?: string
   target?: { id: string; teamId?: string; local: boolean; lastSeen?: string }

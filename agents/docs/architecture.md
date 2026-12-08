@@ -957,9 +957,18 @@ opening its local resource; integer local IDs do not identify resources across
 machines. Closing the account, changing Teams, or removing a Machine releases
 the affected scopes and connections. The UI displays synchronized history
 while a machine is offline and attaches through WebRTC for remote live Agent,
-Git, and terminal operations. The desktop client can also open an individual
-Session in a focused standalone window (singleton per Team, Machine, and
-Session) without the workspace sidebar. The local transport below replaces
+Git, and terminal operations. Desktop and browser clients (outside iOS
+standalone Home Screen WebClips) can open an individual Session in a focused
+standalone window without the workspace sidebar; Electron keeps one window per
+Team, Machine, and Session. On iOS devices where `UIApplication.supportsMultipleScenes`
+is true (such as iPadOS Split View, Slide Over, and Stage Manager) and on Android,
+the Capacitor client supports multiple peer windows, isolates native viewer,
+port-forwarding, and audio-capture ownership per window, synchronizes saved
+credentials across sibling WebViews, and opens requested Sessions in a new
+native window (`requestSceneSessionActivation` on iOS; an adjacent multi-task
+`SessionWindowActivity` on Android, while `MainActivity` retains `singleTask`
+auth-callback handling and relays sign-in callbacks across open windows). The
+local transport below replaces
 WebRTC for those messages when Electron operates its own machine.
 The working directory remains separate from terminal
 ownership. Failed Session provisioning remains visible without a fabricated

@@ -36,7 +36,7 @@ import { useFleetStore } from "../stores/fleet.ts"
 import { useLayoutStore } from "../stores/layout.ts"
 import { useAgentSessionsStore } from "../stores/agent-sessions.ts"
 import { useProvidersStore } from "../stores/providers.ts"
-import { openSessionInNewWindow } from "@deskfleet/client/session-window"
+import { canOpenSessionInNewWindow, openSessionInNewWindow } from "@deskfleet/client/session-window"
 import { useAgentSessionRecovery } from "../composables/useAgentSessionRecovery.ts"
 import { useAccountSession } from "../composables/useAccountSession.ts"
 import { useFileTarget } from "../composables/useFileTarget.ts"
@@ -67,7 +67,7 @@ const fleet = useFleetStore()
 const agents = useAgentSessionsStore()
 const providers = useProvidersStore()
 const { compact, sessionContext, standaloneSession } = storeToRefs(useLayoutStore())
-const canOpenInNewWindow = computed(() => client.platform !== "web" && !client.mobile && !standaloneSession.value)
+const canOpenInNewWindow = computed(() => !standaloneSession.value && canOpenSessionInNewWindow(client))
 const location = computed(() => props.sessionId ? fleet.findSession(props.sessionId) : fleet.newSessionTarget)
 watchImmediate(
   () => [!props.sessionId ? location.value?.machine.id : undefined, location.value?.machine.online] as const,
@@ -303,7 +303,7 @@ function openInNewWindow(): void {
     sessionId: props.sessionId,
     ...(account?.teamId.value ? { teamId: account.teamId.value } : {}),
     ...(machineId ? { machineId } : {}),
-  })
+  }, client)
 }
 const sessionActionsDisabled = computed(() => !location.value?.machine.online || busy.value || !!pendingFork.value)
 function confirmSessionAction(): void {

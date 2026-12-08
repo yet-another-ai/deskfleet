@@ -116,6 +116,27 @@ async function authorizeCapacitor(client: HttpCentralClient): Promise<void> {
   }
 }
 
+function subscribeCapacitorAccount(
+  configuredServerUrl: string,
+  listener: (account: SavedAccount) => void,
+): () => void {
+  if (typeof window === "undefined") return () => {}
+  const onStorage = (event: StorageEvent): void => {
+    if (event.key === null || event.key === ACCOUNT_STORAGE_KEY) {
+      listener(readCapacitorAccount(configuredServerUrl))
+    }
+  }
+  const onFocus = (): void => {
+    listener(readCapacitorAccount(configuredServerUrl))
+  }
+  window.addEventListener("storage", onStorage)
+  window.addEventListener("focus", onFocus)
+  return () => {
+    window.removeEventListener("storage", onStorage)
+    window.removeEventListener("focus", onFocus)
+  }
+}
+
 export function capacitorClientOptions(configuredServerUrl: string): BrowserClientOptions {
   if (!Capacitor.isNativePlatform()) return {}
   return {
@@ -125,5 +146,6 @@ export function capacitorClientOptions(configuredServerUrl: string): BrowserClie
     persist: saveCapacitorAccount,
     authorize: authorizeCapacitor,
     openExternal: openCapacitorExternal,
+    subscribeAccount: listener => subscribeCapacitorAccount(configuredServerUrl, listener),
   }
 }

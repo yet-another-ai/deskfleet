@@ -12,12 +12,14 @@ import {
   createCapacitorSelectionMenuApi,
   createCapacitorSpeechApi,
   createCapacitorTelemetrySink,
+  type WindowBootstrapResult,
 } from "@deskfleet/capacitor-bridge"
 import { createAndroidUpdates } from "@deskfleet/capacitor-bridge/app-updates"
 import { setNativeTelemetrySink } from "@deskfleet/client/google-tag"
 import type { HttpCentralClient } from "@deskfleet/client/http-central"
 import { browserClient } from "@deskfleet/client/browser"
 import { configureClient } from "@deskfleet/client/platform"
+import { sessionWindowHash } from "@deskfleet/client/session-window"
 import { useFeatureGate } from "@deskfleet/components/services/analytics.ts"
 import { captureCentralRequestError, initializeErrorReporting } from "@deskfleet/components/services/error-reporting.ts"
 import { installVitePreloadRecovery } from "@deskfleet/components/services/module-recovery.ts"
@@ -42,6 +44,15 @@ if (Capacitor.isNativePlatform()) {
   adapter.speech = createCapacitorSpeechApi()
   adapter.haptic = kind => { void DeskFleetBridge.haptic({ kind }) }
   adapter.openExternal = url => DeskFleetBridge.openExternal({ url })
+  const windowBootstrap = await DeskFleetBridge.windowBootstrap().catch(
+    (): WindowBootstrapResult => ({ supportsMultipleWindows: false }),
+  )
+  if (windowBootstrap.supportsMultipleWindows) {
+    if (windowBootstrap.initialSession) {
+      location.hash = sessionWindowHash(windowBootstrap.initialSession)
+    }
+    adapter.openSessionWindow = target => DeskFleetBridge.openSessionWindow(target)
+  }
 }
 if (Capacitor.getPlatform() === "ios") {
   syncIosKeyboardInset(Keyboard)

@@ -15,6 +15,7 @@ export interface BrowserClientOptions {
   persist?: (account: SavedAccount) => Promise<void>
   authorize?: (client: HttpCentralClient) => Promise<void>
   openExternal?: (url: string) => Promise<unknown>
+  subscribeAccount?: (listener: (account: SavedAccount) => void) => () => void
   createFiles?: (central: CentralApi) => FilesApi
 }
 
@@ -32,6 +33,7 @@ export async function browserClient(
     persist: options.persist ?? (async () => {}),
     authorize: options.authorize ?? (async () => { location.assign("/auth/login") }),
     openExternal: options.openExternal ?? (async url => { location.assign(url) }),
+    ...(options.subscribeAccount ? { subscribeAccount: options.subscribeAccount } : {}),
   }), report)
   const unavailable = async (): Promise<never> => { throw new Error("Select a machine to continue") }
   const subscribe = () => () => {}

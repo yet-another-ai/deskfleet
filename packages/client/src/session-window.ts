@@ -4,6 +4,20 @@ export interface SessionWindowTarget {
   machineId?: string
 }
 
+export interface SessionWindowHost {
+  platform: "darwin" | "linux" | "win32" | "web"
+  mobile?: boolean
+  openSessionWindow?: (target: SessionWindowTarget) => Promise<void> | void
+}
+
+export function canOpenSessionInNewWindow(host: SessionWindowHost): boolean {
+  if (host.openSessionWindow) return true
+  if (host.mobile) return false
+  if (host.platform !== "web") return true
+  // iOS/iPadOS Home Screen WebClips (`navigator.standalone === true`) only support a single scene.
+  return !(typeof navigator !== "undefined" && (navigator as Navigator & { standalone?: boolean }).standalone === true)
+}
+
 export function sessionWindowHash(target: SessionWindowTarget): string {
   const params = new URLSearchParams({ window: "session" })
   if (target.teamId) params.set("teamId", target.teamId)
@@ -30,7 +44,16 @@ export function sessionWindowKey(target: SessionWindowTarget): string {
   return JSON.stringify([target.teamId ?? "", target.machineId ?? "", target.sessionId])
 }
 
-export function openSessionInNewWindow(target: SessionWindowTarget): void {
+export function openSessionInNewWindow(
+  target: SessionWindowTarget,
+  host?: Pick<SessionWindowHost, "openSessionWindow">,
+): void {
+  if (host?.openSessionWindow) {
+    void Promise.resolve(host.openSessionWindow(target)).catch(error => {
+      console.error("Could not open session window", error)
+    })
+    return
+  }
   window.open(
     `${window.location.origin}${window.location.pathname}${sessionWindowHash(target)}`,
     "_blank",
