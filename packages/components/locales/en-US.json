@@ -1100,6 +1100,8 @@
     "outlineAudioUnsupported": "Audio capture is not supported in this browser or OS version.",
     "outlineAudioPermissionDenied": "Audio capture permission was denied.",
     "outlineAudioUnavailable": "System audio broadcast is unavailable in this build.",
+    "outlineAudioDevice": "Output device",
+    "outlineAudioReconnect": "Reconnect",
     "outlineAudioRgb": "RGB",
     "outlineAudioRgbHint": "Cycle rainbow colors across the bars.",
     "outlineAudioMaxWidth": "Maximum width",

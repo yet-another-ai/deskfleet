@@ -236,6 +236,82 @@ test("desktop loopback keeps the saved preference and recaptures on the next ges
   }
 })
 
+test("desktop loopback auto-rebinds when default audio output changes and stops polling on disable", async () => {
+  vi.useFakeTimers()
+  const audioTracks: FakeTrack[] = []
+  const getDisplayMedia = vi.fn(async () => {
+    const track = new FakeTrack("audio")
+    audioTracks.push(track)
+    return new FakeMediaStream([new FakeTrack("video"), track]) as unknown as MediaStream
+  })
+  let defaultOutput = { kind: "audiooutput", deviceId: "default", groupId: "g1", label: "Default - Monitor Speakers" }
+  const enumerateDevices = vi.fn(async () => [defaultOutput])
+  const mediaDevices = Object.assign(new EventTarget(), { getDisplayMedia, enumerateDevices })
+  Object.defineProperty(navigator, "mediaDevices", { configurable: true, writable: true, value: mediaDevices })
+  Object.defineProperty(navigator, "userActivation", { configurable: true, value: { isActive: false } })
+  localStorage.setItem(APPEARANCE_STORAGE_KEY, JSON.stringify({ ...DEFAULT_APPEARANCE_SETTINGS, outlineAudio: true }))
+  configureClient({ ...host, platform: "win32", mobile: false, appearance: undefined, outlineAudio: undefined })
+
+  try {
+    const appearance = useAppearanceStore(pinia)
+    const outlineAudio = useOutlineAudioStore(pinia)
+    await outlineAudio.initialize()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(outlineAudio.outputDevice).toBe("Monitor Speakers")
+
+    // Device changes before the initial capture starts do not bypass the startup gesture gate.
+    defaultOutput = { kind: "audiooutput", deviceId: "default", groupId: "g2", label: "Default - Desk Speakers" }
+    await vi.advanceTimersByTimeAsync(1_500)
+    expect(outlineAudio.outputDevice).toBe("Desk Speakers")
+    expect(getDisplayMedia).not.toHaveBeenCalled()
+
+    window.dispatchEvent(new Event("pointerdown"))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getDisplayMedia).toHaveBeenCalledOnce()
+
+    // Even when Chromium does not fire `devicechange`, polling detects a default output switch and rebinds once.
+    defaultOutput = { kind: "audiooutput", deviceId: "default", groupId: "g3", label: "Default - Bluetooth Headphones" }
+    await vi.advanceTimersByTimeAsync(1_500)
+    expect(getDisplayMedia).toHaveBeenCalledTimes(2)
+    expect(audioTracks[0]!.stop).toHaveBeenCalledOnce()
+    expect(FakeAudioContext.instances[0]!.close).toHaveBeenCalledOnce()
+    expect(outlineAudio.outputDevice).toBe("Bluetooth Headphones")
+
+    // Unchanged default output on subsequent polls does not restart capture.
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(getDisplayMedia).toHaveBeenCalledTimes(2)
+
+    // InvalidStateError during background rebind falls back to the next gesture instead of disabling.
+    defaultOutput = { kind: "audiooutput", deviceId: "default", groupId: "g4", label: "Default - USB DAC" }
+    getDisplayMedia.mockRejectedValueOnce(new DOMException("Transient activation required", "InvalidStateError"))
+    window.dispatchEvent(new Event("focus"))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(appearance.settings.outlineAudio).toBe(true)
+    expect(outlineAudio.error).toBeNull()
+
+    window.dispatchEvent(new Event("pointerdown"))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getDisplayMedia).toHaveBeenCalledTimes(4)
+
+    // Manual reconnect restarts capture immediately on user interaction.
+    Object.defineProperty(navigator, "userActivation", { configurable: true, value: { isActive: true } })
+    outlineAudio.reconnect()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(getDisplayMedia).toHaveBeenCalledTimes(5)
+
+    // Disabling outlineAudio stops polling, cancels pending devicechange timers, and clears the label.
+    mediaDevices.dispatchEvent(new Event("devicechange"))
+    await outlineAudio.setEnabled(false)
+    defaultOutput = { kind: "audiooutput", deviceId: "default", groupId: "g5", label: "Default - HDMI" }
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(getDisplayMedia).toHaveBeenCalledTimes(5)
+    expect(outlineAudio.outputDevice).toBeNull()
+  } finally {
+    vi.useRealTimers()
+    Reflect.deleteProperty(navigator, "userActivation")
+  }
+})
+
 test("auxiliary preview windows skip outline audio initialization", async () => {
   const getDisplayMedia = vi.fn(async () => new FakeMediaStream([new FakeTrack("video"), new FakeTrack("audio")]) as unknown as MediaStream)
   Object.defineProperty(navigator, "mediaDevices", { configurable: true, writable: true, value: { getDisplayMedia } })

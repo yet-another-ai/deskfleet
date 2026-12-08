@@ -30,6 +30,8 @@ const STEVENS_EXPONENT = 0.65
 // When silent, poll Web Audio analysers and advance idle RGB at a gentle cadence instead of 60 FPS.
 const SILENT_POLL_MS = 50
 const IDLE_RGB_FRAME_MS = 1000 / 24
+const DEVICE_CHANGE_DEBOUNCE_MS = 250
+const OUTPUT_DEVICE_POLL_MS = 1_500
 
 const AMP_LUT = Float32Array.from({ length: 256 }, (_, byte) =>
   byte === 0 ? 0 : 10 ** (((byte / 255) * (MAX_DB - MIN_DB) + MIN_DB - MAX_DB) / 20),
@@ -114,6 +116,49 @@ function isUserCancellation(reason: unknown): boolean {
   return reason instanceof DOMException && (reason.name === "NotAllowedError" || reason.name === "AbortError")
 }
 
+function isActivationRequiredError(reason: unknown): boolean {
+  return reason instanceof DOMException && reason.name === "InvalidStateError"
+}
+
+interface DefaultAudioOutput {
+  key: string | null
+  label: string | null
+}
+
+function formatDefaultAudioOutputLabel(label: string): string | null {
+  const trimmed = label.trim()
+  if (!trimmed) return null
+  const stripped = trimmed.replace(/^Default\s*-\s*/i, "").trim()
+  return stripped || trimmed
+}
+
+async function readDefaultAudioOutput(): Promise<DefaultAudioOutput> {
+  const mediaDevices = typeof navigator !== "undefined" ? navigator.mediaDevices : undefined
+  if (typeof mediaDevices?.enumerateDevices !== "function") return { key: null, label: null }
+  try {
+    const devices = await mediaDevices.enumerateDevices()
+    const outputs = devices.filter(device => device.kind === "audiooutput")
+    const primary = outputs.find(device => device.deviceId === "default") ?? outputs[0]
+    if (!primary) return { key: null, label: null }
+    const rawLabel = primary.label.trim()
+    let label = formatDefaultAudioOutputLabel(rawLabel)
+    let identity = primary.groupId || (label && label.toLowerCase() !== "default" ? label : "")
+    if ((!label || label.toLowerCase() === "default") && primary.groupId) {
+      const match = outputs.find(
+        device => device.deviceId !== "default" && device.deviceId !== "communications" && device.groupId === primary.groupId && device.label.trim(),
+      )
+      if (match) {
+        label = match.label.trim()
+        identity = `${match.deviceId}\0${match.groupId}\0${label}`
+      }
+    }
+    // Never treat the constant "default" alias alone as a physical device identity.
+    return { key: identity ? `${identity}\0${rawLabel}` : null, label }
+  } catch {
+    return { key: null, label: null }
+  }
+}
+
 const defineOutlineAudioStore = defineStore("outline-audio", () => {
   const host = getClient()
   const nativeApi = host.outlineAudio
@@ -123,6 +168,7 @@ const defineOutlineAudioStore = defineStore("outline-audio", () => {
   const supported = ref(nativeApi ? true : canUseDisplayAudioCapture())
   const starting = ref(false)
   const error = ref<string | null>(null)
+  const outputDevice = ref<string | null>(null)
   const decayOverride = ref<number>()
   const decayMs = computed(() => decayOverride.value ?? appearance.settings.outlineAudioDecayMs)
   const active = ref(false)
@@ -146,6 +192,10 @@ const defineOutlineAudioStore = defineStore("outline-audio", () => {
   let analysers: [AnalyserNode, AnalyserNode] | undefined
   let releaseCaptureResources: (() => void) | undefined
   let sessionToken = 0
+  let desktopCaptureInFlight = false
+  let deviceChangeTimer: ReturnType<typeof setTimeout> | undefined
+  let outputDeviceRequest = 0
+  let lastOutputKey: string | null = null
 
   function hasActiveSource(): boolean {
     return previewCount > 0 || Boolean(analysers) || Boolean(releaseCaptureResources) || rgbConsumers > 0
@@ -279,8 +329,17 @@ const defineOutlineAudioStore = defineStore("outline-audio", () => {
     }
   }
 
+  function clearDeviceChangeTimer(): void {
+    if (deviceChangeTimer !== undefined) {
+      clearTimeout(deviceChangeTimer)
+      deviceChangeTimer = undefined
+    }
+  }
+
   function stopCapture(): void {
     sessionToken++
+    desktopCaptureInFlight = false
+    clearDeviceChangeTimer()
     const cleanup = releaseCaptureResources
     releaseCaptureResources = undefined
     cleanup?.()
@@ -315,7 +374,7 @@ const defineOutlineAudioStore = defineStore("outline-audio", () => {
     }) as [AnalyserNode, AnalyserNode]
 
     // Desktop keeps the saved preference and recaptures on the next gesture; Web must ask the user to share again.
-    const onEnded = isDesktopLoopback ? startDesktopLoopback : () => { void stopAndDisable() }
+    const onEnded = isDesktopLoopback ? () => startDesktopLoopback() : () => { void stopAndDisable() }
     audioTrack.addEventListener("ended", onEnded, { once: true })
     context = ctx
     analysers = nodes
@@ -380,33 +439,111 @@ const defineOutlineAudioStore = defineStore("outline-audio", () => {
     return true
   }
 
-  function startDesktopLoopback(): void {
+  function startDesktopLoopback(options?: { requireActivation?: boolean }): void {
     stopCapture()
     if (!supported.value) return
     const token = sessionToken
-    const begin = () => {
-      captureDisplayStream(token).catch(reason => {
-        if (token !== sessionToken) return
-        console.warn("Could not start outline audio loopback:", reason)
-        error.value = formatOutlineAudioError(reason)
-        void stopAndDisable()
-      })
-    }
-    if (navigator.userActivation && !navigator.userActivation.isActive) {
+    const armGesture = () => {
       const stop = useEventListener(["pointerdown", "keydown"], () => {
         stop()
         if (token === sessionToken) begin()
       }, { capture: true, once: true })
       releaseCaptureResources = stop
+    }
+    const begin = () => {
+      desktopCaptureInFlight = true
+      captureDisplayStream(token)
+        .catch(reason => {
+          if (token !== sessionToken) return
+          if (isActivationRequiredError(reason) && navigator.userActivation && !navigator.userActivation.isActive) {
+            armGesture()
+            return
+          }
+          console.warn("Could not start outline audio loopback:", reason)
+          error.value = formatOutlineAudioError(reason)
+          void stopAndDisable()
+        })
+        .finally(() => {
+          if (token === sessionToken) desktopCaptureInFlight = false
+        })
+    }
+    if ((options?.requireActivation ?? true) && navigator.userActivation && !navigator.userActivation.isActive) {
+      armGesture()
       return
     }
     begin()
   }
 
+  async function checkOutputDevice(options?: { rebindOnUnknown?: boolean }): Promise<void> {
+    if (!isDesktopLoopback || !appearance.settings.outlineAudio) {
+      outputDeviceRequest++
+      lastOutputKey = null
+      outputDevice.value = null
+      return
+    }
+    const request = ++outputDeviceRequest
+    const token = sessionToken
+    const { key, label } = await readDefaultAudioOutput()
+    if (request !== outputDeviceRequest || !appearance.settings.outlineAudio) return
+    const previousKey = lastOutputKey
+    outputDevice.value = label
+    if (key !== null) lastOutputKey = key
+    const changed = previousKey !== null && key !== null && key !== previousKey
+    const unknownFallback = Boolean(options?.rebindOnUnknown) && (previousKey === null || key === null)
+    if ((changed || unknownFallback) && token === sessionToken && (analysers || desktopCaptureInFlight)) {
+      // Chromium binds Windows WASAPI loopback to the default render endpoint at open time;
+      // reopen the stream so playback routed to the new default output device is captured.
+      startDesktopLoopback({ requireActivation: false })
+    }
+  }
+
+  function onDesktopDeviceChange(): void {
+    if (!appearance.settings.outlineAudio) return
+    clearDeviceChangeTimer()
+    deviceChangeTimer = setTimeout(() => {
+      deviceChangeTimer = undefined
+      void checkOutputDevice({ rebindOnUnknown: true })
+    }, DEVICE_CHANGE_DEBOUNCE_MS)
+  }
+
+  function reconnect(): void {
+    if (!isDesktopLoopback || !appearance.settings.outlineAudio) return
+    error.value = null
+    startDesktopLoopback()
+    void checkOutputDevice()
+  }
+
   if (isDesktopLoopback) {
-    watch(() => appearance.settings.outlineAudio, enabled => {
-      if (enabled) startDesktopLoopback()
-      else stopCapture()
+    watch(() => appearance.settings.outlineAudio, (enabled, _, onCleanup) => {
+      if (!enabled) {
+        outputDeviceRequest++
+        lastOutputKey = null
+        outputDevice.value = null
+        stopCapture()
+        return
+      }
+      startDesktopLoopback()
+      void checkOutputDevice()
+      const mediaDevices = typeof navigator !== "undefined" ? navigator.mediaDevices : undefined
+      if (typeof mediaDevices?.addEventListener === "function" && typeof mediaDevices?.removeEventListener === "function") {
+        onCleanup(useEventListener(mediaDevices, "devicechange", onDesktopDeviceChange))
+      }
+      // Chromium suppresses `devicechange` without mic/camera (`media`) permission, so also
+      // check the default `audiooutput` entry exposed via `speaker-selection`.
+      if (typeof mediaDevices?.enumerateDevices === "function") {
+        const poll = setInterval(() => { void checkOutputDevice() }, OUTPUT_DEVICE_POLL_MS)
+        const offFocus = useEventListener("focus", () => { void checkOutputDevice() })
+        const offVisibility = typeof document !== "undefined"
+          ? useEventListener(document, "visibilitychange", () => {
+              if (!document.hidden) void checkOutputDevice()
+            })
+          : undefined
+        onCleanup(() => {
+          clearInterval(poll)
+          offFocus()
+          offVisibility?.()
+        })
+      }
     }, { immediate: true })
   }
 
@@ -509,13 +646,14 @@ const defineOutlineAudioStore = defineStore("outline-audio", () => {
 
   onScopeDispose(() => {
     rgbConsumers = 0
+    outputDeviceRequest++
     stopCapture()
     pause()
   })
 
   return {
-    supported, starting, error, decayOverride, active,
-    initialize, setEnabled, startPreview, retainRgb, width, color,
+    supported, starting, error, outputDevice, decayOverride, active,
+    initialize, setEnabled, reconnect, startPreview, retainRgb, width, color,
   }
 })
 

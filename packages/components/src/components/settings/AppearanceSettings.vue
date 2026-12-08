@@ -186,6 +186,20 @@ onMounted(() => { void appearance.initialize() })
             </div>
           </div>
         </div>
+        <div v-if="outlineAudio.outputDevice" class="flex items-center justify-between gap-6">
+          <div class="min-w-0">
+            <div class="text-[13px] font-medium">{{ t("appearance.outlineAudioDevice") }}</div>
+            <p data-outline-audio-device class="mb-0 mt-1 truncate text-xs text-ui-text-muted" :title="outlineAudio.outputDevice">{{ outlineAudio.outputDevice }}</p>
+          </div>
+          <UiButton
+            size="sm"
+            class="shrink-0"
+            :disabled="busy || outlineAudio.starting"
+            @click="outlineAudio.reconnect()"
+          >
+            {{ t("appearance.outlineAudioReconnect") }}
+          </UiButton>
+        </div>
         <div class="flex items-center justify-between gap-6">
           <div>
             <div id="appearance-outline-audio-rgb-label" class="text-[13px] font-medium">{{ t("appearance.outlineAudioRgb") }}</div>
