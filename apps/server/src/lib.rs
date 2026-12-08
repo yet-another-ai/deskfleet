@@ -34,8 +34,18 @@ use deskfleet_protocol::{HealthResponse, control::ControlMessage};
 use error::Result;
 
 pub(crate) fn initialize_tls_provider() {
-    // Keep outbound clients on ring; an already installed process provider takes precedence.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // An embedding application can install its own provider before starting the server.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
+#[test]
+fn outbound_tls_prefers_hybrid_key_exchange() {
+    initialize_tls_provider();
+    let provider = rustls::crypto::CryptoProvider::get_default().unwrap();
+    assert_eq!(
+        provider.kx_groups[0].name(),
+        rustls::NamedGroup::X25519MLKEM768
+    );
 }
 
 pub struct AppState {
