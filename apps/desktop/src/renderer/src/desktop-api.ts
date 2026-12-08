@@ -124,6 +124,8 @@ function messageChannelsClient(ctx: EventContext<any, any>, events: MessageChann
 
 export interface DesktopRendererClient {
   api: DeskfleetDesktopApi
+  mainEventaContext: EventContext<any, any>
+  windowEventaContext: EventContext<any, any>
   sendGoogleTag(message: GoogleTagMessage): Promise<void>
   errorReportingContext(): Promise<DesktopErrorReportingContext | undefined>
   dispose(): void
@@ -213,6 +215,8 @@ export function createDesktopRendererClient(
   const getContext = defineInvoke(mainCtx, centralContextEvent)
   return {
     api,
+    mainEventaContext: mainCtx,
+    windowEventaContext: windowCtx,
     sendGoogleTag: message => sendTag([message]),
     errorReportingContext: () => bridge.includeCentral ? getContext([]).catch(() => undefined) : Promise.resolve(undefined),
     dispose() { mainAdapter?.dispose(); windowAdapter?.dispose() },

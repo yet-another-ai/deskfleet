@@ -42,6 +42,7 @@
     "animejs": "^5.0.0",
     "dockview-vue": "8.11.0",
     "echarts": "6.1.0",
+    "injeca": "0.5.2",
     "katex": "0.19.1",
     "markstream-vue": "2.0.33",
     "mermaid": "12.4.1",

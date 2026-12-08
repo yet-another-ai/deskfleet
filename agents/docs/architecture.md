@@ -2005,6 +2005,27 @@ check:package-boundaries` enforces this for shipped source and keeps the
 protocol package a leaf. Tests, fixtures, and tool configuration may reach
 into other packages but must still declare the dependency.
 
+Client and desktop TypeScript runtimes assemble dependencies and teardown
+lifecycles through explicit `injeca` containers split into `core/`, `sdk/`, and
+`plugins/` across `apps/desktop/src/main/`, `packages/client/src/`, and
+`packages/components/src/` (Vue `app.use` plugins live in
+`packages/components/src/vue-plugins/`). `injeca/global` is forbidden, and
+domain `*-controller.ts` modules stay free of `injeca` imports. Desktop main
+runs a two-stage container hierarchy: `DesktopCoreContainer` starts `KeepAwake`
+and the hosted `LocalAgent` before `DesktopAccountContainer` accesses Electron
+`safeStorage`, ensuring a locked Linux keyring cannot block the hosted daemon
+or hang shutdown. Plugin child containers enforce a two-tier privilege boundary
+with `injeca`'s `isolate` list: built-in system plugins (`builtin: true`) may
+consume `sdk/system` host extension points while core-private keys remain
+isolated, whereas user-level plugins have both core-private and `sdk/system`
+keys isolated and consume only the public `sdk` (`instances: "per-container"`
+Eventa channels prefixed with `deskfleet:plugin:<pluginId>:*`, scoped storage,
+and constrained content registries). `mise run check:architecture-ratchet`
+enforces these boundaries and freezes shrink-only allowlists on legacy flat
+files in `apps/desktop/src/main/`, top-level fields on `DeskfleetDesktopApi`,
+procedural `install*` and `openMachine()` wiring, and direct `getMainIpc()` or
+`will-quit` call sites.
+
 `PROTOCOL_VERSION` stays at `1` until the first freeze is explicitly declared.
 Contracts evolve in place, including incompatible changes. Do not add version
 bump tasks or compatibility layers for earlier provisional shapes.

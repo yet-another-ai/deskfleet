@@ -36,6 +36,21 @@ product website and user manual.
   separate daemon process from the app.
 - ACP connects agent implementations. WebRTC carries peer data and media, with
   server-assisted signaling and TURN fallback.
+- Runtime dependency and lifecycle assembly across `apps/desktop/src/main/`,
+  `packages/client/src/`, and `packages/components/src/` uses explicit `injeca`
+  containers organized under `core/`, `sdk/`, and `plugins/` (Vue `app.use`
+  helpers live in `packages/components/src/vue-plugins/`). Never use
+  `injeca/global` or global container singletons, and keep `*-controller.ts`
+  domain services free of `injeca` imports. Built-in system plugins may consume
+  `sdk/system` surfaces; user-level plugins run in child containers with
+  `CORE_PRIVATE_KEYS` and `SYSTEM_SDK_KEYS` blocked via `isolate` and consume
+  only the public `sdk` (`per-container` `@moeru/eventa` channels, scoped
+  storage, and content contribution points). Preserve Desktop main's two-stage
+  startup (`DesktopCoreContainer` before Electron `safeStorage`, then
+  `DesktopAccountContainer`) so a locked OS keyring never blocks the hosted
+  local daemon. `mise run check:architecture-ratchet` enforces shrink-only
+  allowlists on legacy flat files, `DeskfleetDesktopApi` fields, procedural
+  `install*` wiring, and direct global IPC/quit hooks.
 - `PROTOCOL_VERSION` remains `1` until maintainers explicitly declare the first
   protocol freeze. Evolve provisional contracts in place. Do not add version-bump
   tasks or compatibility layers for earlier provisional shapes.

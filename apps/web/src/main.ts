@@ -18,6 +18,7 @@ import { createAndroidUpdates } from "@deskfleet/capacitor-bridge/app-updates"
 import { setNativeTelemetrySink } from "@deskfleet/client/google-tag"
 import type { HttpCentralClient } from "@deskfleet/client/http-central"
 import { browserClient } from "@deskfleet/client/browser"
+import { createClientContainer } from "@deskfleet/client/core/container"
 import { configureClient } from "@deskfleet/client/platform"
 import { sessionWindowHash } from "@deskfleet/client/session-window"
 import { useFeatureGate } from "@deskfleet/components/services/analytics.ts"
@@ -106,7 +107,9 @@ if (Capacitor.getPlatform() === "android") {
   check()
   void CapApp.addListener("resume", check)
 }
-configureClient(adapter)
+const clientContainer = createClientContainer({ api: adapter })
+await clientContainer.start()
+configureClient(adapter, clientContainer)
 if (location.pathname.startsWith("/auth/")) {
   const { mountAuthentication } = await import("@deskfleet/components/auth-mount.ts")
   await mountAuthentication(adapter.central as HttpCentralClient)
