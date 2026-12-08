@@ -76,3 +76,48 @@ test("authorize preserves Android external browser + appUrlOpen flow", async () 
   expect(exchange).toHaveBeenCalledExactlyOnceWith("android-code", "verifier-android")
   expect(remove).toHaveBeenCalledOnce()
 })
+
+test("subscribeAccount notifies sibling Capacitor windows when saved credentials change", () => {
+  const store = new Map<string, string>()
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => { store.set(key, value) },
+    removeItem: (key: string) => { store.delete(key) },
+  })
+  const windowTarget = new EventTarget()
+  vi.stubGlobal("window", windowTarget)
+
+  const options = capacitorClientOptions("https://deskfleet.yetanother.ai")
+  const updates: unknown[] = []
+  const unsubscribe = options.subscribeAccount!(account => updates.push(account))
+
+  store.set("deskfleet.capacitor.account", JSON.stringify({
+    serverUrl: "https://deskfleet.yetanother.ai",
+    token: "shared-token",
+    user: { id: "u1", name: "Ada" },
+  }))
+  windowTarget.dispatchEvent(Object.assign(new Event("storage"), { key: "other.key" }))
+  expect(updates).toEqual([])
+
+  windowTarget.dispatchEvent(Object.assign(new Event("storage"), { key: "deskfleet.capacitor.account" }))
+  expect(updates).toEqual([{
+    serverUrl: "https://deskfleet.yetanother.ai",
+    token: "shared-token",
+    user: { id: "u1", name: "Ada" },
+  }])
+
+  store.delete("deskfleet.capacitor.account")
+  windowTarget.dispatchEvent(new Event("focus"))
+  expect(updates).toEqual([
+    {
+      serverUrl: "https://deskfleet.yetanother.ai",
+      token: "shared-token",
+      user: { id: "u1", name: "Ada" },
+    },
+    { serverUrl: "https://deskfleet.yetanother.ai" },
+  ])
+
+  unsubscribe()
+  windowTarget.dispatchEvent(new Event("focus"))
+  expect(updates).toHaveLength(2)
+})

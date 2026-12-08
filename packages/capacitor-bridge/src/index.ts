@@ -15,6 +15,7 @@ import {
   type NetworkDiagnosticsApi,
 } from "@deskfleet/client/network-diagnostics"
 import type { OutlineAudioApi, OutlineAudioStatus } from "@deskfleet/client/outline-audio"
+import type { SessionWindowTarget } from "@deskfleet/client/session-window"
 import { createBrowserFiles } from "@deskfleet/client/browser-files"
 import { CapacitorFilesEndpoint, type FilesBridgePlugin } from "./files.ts"
 import { createCapacitorPortsApi as portsApi, type PortsBridgePlugin } from "./ports.ts"
@@ -42,8 +43,15 @@ export interface TelemetryBridgePlugin {
   }): Promise<{ configured: boolean }>
 }
 
+export interface WindowBootstrapResult {
+  supportsMultipleWindows: boolean
+  initialSession?: SessionWindowTarget
+}
+
 export interface DeskFleetBridgeCapacitorPlugin extends SpeechBridgePlugin, FilesBridgePlugin, PortsBridgePlugin, TelemetryBridgePlugin, SelectionMenuBridgePlugin {
   authenticate(options: { url: string; callbackScheme: string }): Promise<{ url: string }>
+  windowBootstrap(): Promise<WindowBootstrapResult>
+  openSessionWindow(options: SessionWindowTarget): Promise<void>
   getInstallSource?(): Promise<{ installerPackageName: string | null }>
   /** Android's metered status for the active network. */
   getNetworkCost(): Promise<{ metered: boolean }>

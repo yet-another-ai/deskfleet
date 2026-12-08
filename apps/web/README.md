@@ -109,6 +109,12 @@ The existing session list opens by default. Switch on **Settings → Preferences
 On iOS, **Settings → Appearance → Text size** adjusts interface text from 85% to 150%
 and saves the selection on the device. Choose 100% to restore the default.
 
+On iPadOS (or any iOS device where `UIApplication.supportsMultipleScenes` is enabled)
+and on Android, the native apps support multiple windows (Split View / Slide Over /
+Stage Manager on iPadOS; split-screen, multi-instance, and desktop windowing on Android),
+and **Open in new window** on a Session launches a peer native window navigated directly
+to that Session.
+
 On iOS, the audio-reactive outline uses the `BroadcastUpload` ReplayKit extension (`$(DESKFLEET_IOS_APP_ID).BroadcastUpload`). Both `App` and `BroadcastUpload` use the `group.$(DESKFLEET_IOS_APP_ID)` App Group entitlement. Before you sign for a physical iOS device in Xcode, enable this App Group on both bundle identifiers. If the App Group is missing, the app reports the audio-reactive outline as unsupported.
 
 ### Mobile push notifications

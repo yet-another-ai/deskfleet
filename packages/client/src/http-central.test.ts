@@ -647,6 +647,49 @@ test("signing out notifies account-owned connections and retains the configured 
   expect(f.persist).toHaveBeenCalledExactlyOnceWith({ serverUrl: "https://fleet.example" })
 })
 
+test("subscribeAccount adopts external sign-in and sign-out across sibling WebViews without re-persisting", async () => {
+  let emitAccount: ((account: { serverUrl: string; token?: string; user?: { id: string; name: string } }) => void) | undefined
+  const unsubscribe = vi.fn()
+  const sockets: Socket[] = []
+  const persist = vi.fn(async () => {})
+  const fetch = vi.fn<typeof globalThis.fetch>(async input => {
+    captureBody(input)
+    return new Response(JSON.stringify({ user: { id: "u1", name: "Ada" }, siteAdmin: false }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    })
+  })
+  const client = new HttpCentralClient({
+    account: { serverUrl: "https://fleet.example" },
+    cookieAuth: false,
+    persist,
+    authorize: async () => {},
+    subscribeAccount: listener => { emitAccount = listener; return unsubscribe },
+    fetch,
+    socket: () => { const socket = new Socket(); sockets.push(socket); return socket as unknown as WebSocket },
+  })
+  clients.push(client)
+  const events = vi.fn()
+  client.onEvent(events)
+
+  emitAccount!({ serverUrl: "https://fleet.example", token: "sibling-token", user: { id: "u1", name: "Ada" } })
+  await Promise.resolve()
+  expect(events).toHaveBeenCalledExactlyOnceWith({ type: "accountChanged" })
+  expect(sockets).toHaveLength(1)
+  expect(persist).not.toHaveBeenCalled()
+  await client.status()
+  await expectRequest(fetch, 1, "https://fleet.example/api/me", { headers: { Authorization: "Bearer sibling-token" } })
+
+  emitAccount!({ serverUrl: "https://fleet.example" })
+  await Promise.resolve()
+  expect(sockets[0]!.close).toHaveBeenCalledOnce()
+  expect(events).toHaveBeenCalledTimes(2)
+  expect(await client.status()).toEqual({ serverUrl: "https://fleet.example", siteAdmin: false, user: undefined })
+
+  await client.dispose()
+  expect(unsubscribe).toHaveBeenCalledOnce()
+})
+
 test("a status response from before logout cannot restore the account or site administrator flag", async () => {
   const f = setup()
   const delayed = Promise.withResolvers<Response>()

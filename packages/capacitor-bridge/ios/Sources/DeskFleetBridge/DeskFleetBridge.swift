@@ -40,7 +40,10 @@ private let viewerEventCallback: @convention(c) (UnsafePointer<CChar>?) -> Void 
 
 private let portsEventCallback: @convention(c) (UnsafePointer<CChar>?) -> Void = { payloadPtr in
     guard let payloadPtr else { return }
-    DeskFleetBridge.activePortsPlugin?.notifyListeners("portsEvent", data: ["payload": String(cString: payloadPtr)])
+    let payload = String(cString: payloadPtr)
+    for bridge in DeskFleetBridge.liveBridges.allObjects {
+        bridge.notifyListeners("portsEvent", data: ["payload": payload])
+    }
 }
 
 @objc(DeskFleetBridge)
@@ -70,14 +73,20 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
         CAPPluginMethod(name: "setTelemetryUserId", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "logTelemetryEvent", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "haptic", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "setSelectionMenu", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "setSelectionMenu", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "windowBootstrap", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "openSessionWindow", returnType: CAPPluginReturnPromise)
     ]
 
+    public static let openSessionActivityType = "ai.yetanother.deskfleet.open-session"
     nonisolated(unsafe) internal static weak var activePlugin: DeskFleetBridge?
-    nonisolated(unsafe) internal static weak var activePortsPlugin: DeskFleetBridge?
     nonisolated(unsafe) internal static weak var activeController: RemoteDesktopViewController?
+    nonisolated(unsafe) fileprivate static let liveBridges = NSHashTable<DeskFleetBridge>.weakObjects()
+    nonisolated(unsafe) private static var activeViewerId: UUID?
     private static let portsQueue = DispatchQueue(label: "ai.yetanother.deskfleet.ports")
     private static var portsInitialized = false
+    private let bridgeId = UUID()
+    private var ownedPortPeers = Set<String>()
     private var authSession: ASWebAuthenticationSession?
     private var speechInput: SpeechInput?
     private lazy var impactFeedback = UIImpactFeedbackGenerator(style: .light)
@@ -87,12 +96,53 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
 
     public override func load() {
         super.load()
+        Self.portsQueue.async { [weak self] in
+            if let self { Self.liveBridges.add(self) }
+        }
         DispatchQueue.main.async { [weak self] in
             guard let self, let webView = self.bridge?.webView else { return }
             self.secondaryClickBridge.install(on: webView)
             (webView as? DeskFleetWebView)?.onSelectionMenuAction = { [weak self] action, selectedText in
                 self?.notifyListeners("selectionMenuAction", data: selectionMenuEventPayload(action: action, selectedText: selectedText))
             }
+        }
+    }
+
+    @objc func windowBootstrap(_ call: CAPPluginCall) {
+        DispatchQueue.main.async { [weak self] in
+            var response: [String: Any] = ["supportsMultipleWindows": UIApplication.shared.supportsMultipleScenes]
+            let session = self?.bridge?.viewController?.viewIfLoaded?.window?.windowScene?.session
+                ?? UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.session }.first(where: { $0.userInfo?["sessionId"] != nil })
+            if let info = session?.userInfo,
+               let sessionId = (info["sessionId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !sessionId.isEmpty {
+                session?.userInfo = nil
+                var target: [String: String] = ["sessionId": sessionId]
+                if let teamId = info["teamId"] as? String, !teamId.isEmpty { target["teamId"] = teamId }
+                if let machineId = info["machineId"] as? String, !machineId.isEmpty { target["machineId"] = machineId }
+                response["initialSession"] = target
+            }
+            call.resolve(response)
+        }
+    }
+
+    @objc func openSessionWindow(_ call: CAPPluginCall) {
+        guard let sessionId = call.getString("sessionId")?.trimmingCharacters(in: .whitespacesAndNewlines), !sessionId.isEmpty else {
+            return call.reject("Missing session ID")
+        }
+        var info: [String: String] = ["sessionId": sessionId]
+        if let teamId = call.getString("teamId")?.trimmingCharacters(in: .whitespacesAndNewlines), !teamId.isEmpty { info["teamId"] = teamId }
+        if let machineId = call.getString("machineId")?.trimmingCharacters(in: .whitespacesAndNewlines), !machineId.isEmpty { info["machineId"] = machineId }
+        DispatchQueue.main.async { [weak self] in
+            guard UIApplication.shared.supportsMultipleScenes else {
+                return call.reject("Multiple windows are not supported on this device", "UNSUPPORTED")
+            }
+            let activity = NSUserActivity(activityType: Self.openSessionActivityType)
+            activity.userInfo = info
+            let options = UIWindowScene.ActivationRequestOptions()
+            options.requestingScene = self?.bridge?.viewController?.viewIfLoaded?.window?.windowScene
+            UIApplication.shared.requestSceneSessionActivation(nil, userActivity: activity, options: options, errorHandler: nil)
+            call.resolve()
         }
     }
 
@@ -270,7 +320,11 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
                 call.reject("Activity unavailable")
                 return
             }
+            if Self.activePlugin !== self {
+                Self.activePlugin?.notifyListeners("viewerEvent", data: ["payload": "{\"type\":\"closed\"}"])
+            }
             Self.activePlugin = self
+            Self.activeViewerId = self.bridgeId
             // Retire the previous view while its input and Metal surface still
             // address its own Rust session.
             if let previous = Self.activeController {
@@ -296,7 +350,12 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
             call.reject("Missing command payload")
             return
         }
+        let ownerId = bridgeId
         DispatchQueue.main.async {
+            guard Self.activeViewerId == ownerId else {
+                call.reject("Viewer session is no longer active in this window")
+                return
+            }
             if let data = command.data(using: .utf8),
                let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
                 Self.activeController?.applyViewerCommand(object)
@@ -307,6 +366,8 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
     }
 
     @objc func close(_ call: CAPPluginCall) {
+        guard Self.activeViewerId == bridgeId else { return call.resolve() }
+        Self.activeViewerId = nil
         Self.stopSession { call.resolve() }
     }
 
@@ -333,7 +394,16 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
         }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             Self.portsQueue.sync {
-                Self.activePortsPlugin = self
+                if let self {
+                    Self.liveBridges.add(self)
+                    if let data = request.data(using: .utf8),
+                       let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                       let op = obj["op"] as? String,
+                       let peerId = obj["peerId"] as? String, !peerId.isEmpty {
+                        if op == "create" { self.ownedPortPeers.insert(peerId) }
+                        else if op == "close" { self.ownedPortPeers.remove(peerId) }
+                    }
+                }
                 if !Self.portsInitialized {
                     deskfleetIosPortsInit(portsEventCallback)
                     Self.portsInitialized = true
@@ -516,8 +586,24 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
         } else {
             DispatchQueue.main.async { session?.cancel() }
         }
-        Self.stopSession()
-        deskfleetIosPortsCloseAll()
+        if Self.activeViewerId == bridgeId {
+            Self.activeViewerId = nil
+            Self.stopSession()
+        }
+        let peers = ownedPortPeers
+        Self.portsQueue.async {
+            guard Self.portsInitialized else { return }
+            if Self.liveBridges.allObjects.isEmpty {
+                deskfleetIosPortsCloseAll()
+            } else {
+                for peerId in peers {
+                    if let data = try? JSONSerialization.data(withJSONObject: ["op": "close", "peerId": peerId]),
+                       let json = String(data: data, encoding: .utf8) {
+                        deskfleetIosStringFree(json.withCString { deskfleetIosPortsCall($0) })
+                    }
+                }
+            }
+        }
     }
 
     internal static func stopSession(completion: (() -> Void)? = nil) {

@@ -787,7 +787,7 @@ test.each(["/details", `/workspaces/${workspaceId}`])("removed page %s falls bac
   expect(wrapper.find('aside[aria-label="Changes"]').exists()).toBe(false)
 })
 
-test("desktop Session menus open a focused standalone window while web and mobile omit the action", async () => {
+test("Session menus open new windows on desktop, web, and multi-window mobile while single-window mobile and iOS WebClips omit the action", async () => {
   const openSpy = vi.spyOn(window, "open").mockImplementation(() => null)
   const hydrate = (p = createPinia()) => {
     const agents = useAgentSessionsStore(p)
@@ -828,9 +828,37 @@ test("desktop Session menus open a focused standalone window while web and mobil
   standalone.unmount()
 
   configureClient({ ...host, platform: "web" })
-  await mountApp(`/sessions/${sessionId}`, hydrate(), true)
+  const web = await mountApp(`/sessions/${sessionId}`, hydrate(), true)
+  await new DOMWrapper(document.body).get('[aria-label="Session actions"]').trigger("click"); await flushPromises()
+  await new DOMWrapper(document.body).get('[data-session-action="open-in-new-window"]').trigger("click"); await flushPromises()
+  expect(openSpy).toHaveBeenCalledTimes(4)
+  expect(openSpy).toHaveBeenLastCalledWith(expectedUrl, "_blank", "popup,width=1120,height=780")
+  web.unmount()
+
+  Object.defineProperty(navigator, "standalone", { configurable: true, value: true })
+  try {
+    const webClip = await mountApp(`/sessions/${sessionId}`, hydrate(), true)
+    await new DOMWrapper(document.body).get('[aria-label="Session actions"]').trigger("click"); await flushPromises()
+    expect(new DOMWrapper(document.body).find('[data-session-action="open-in-new-window"]').exists()).toBe(false)
+    webClip.unmount()
+  } finally {
+    delete (navigator as Navigator & { standalone?: boolean }).standalone
+  }
+
+  configureClient({ ...host, platform: "web", mobile: true })
+  const phone = await mountApp(`/sessions/${sessionId}`, hydrate(), true)
   await new DOMWrapper(document.body).get('[aria-label="Session actions"]').trigger("click"); await flushPromises()
   expect(new DOMWrapper(document.body).find('[data-session-action="open-in-new-window"]').exists()).toBe(false)
+  phone.unmount()
+
+  const openSessionWindow = vi.fn()
+  configureClient({ ...host, platform: "web", mobile: true, openSessionWindow })
+  const ipad = await mountApp(`/sessions/${sessionId}`, hydrate(), true)
+  await new DOMWrapper(document.body).get('[aria-label="Session actions"]').trigger("click"); await flushPromises()
+  await new DOMWrapper(document.body).get('[data-session-action="open-in-new-window"]').trigger("click"); await flushPromises()
+  expect(openSessionWindow).toHaveBeenCalledExactlyOnceWith({ sessionId, machineId: "local-daemon" })
+  expect(openSpy).toHaveBeenCalledTimes(4)
+  ipad.unmount()
 })
 
 test("Owner Agent mode opens the unified SessionView composer for new sessions with machine/workspace selection and mounts Owner Agent conversations inside WindowManager", async () => {

@@ -30,7 +30,19 @@
                 <data android:scheme="@string/custom_url_scheme" />
             </intent-filter>
 
+            <property
+                android:name="android.window.PROPERTY_SUPPORTS_MULTI_INSTANCE_SYSTEM_UI"
+                android:value="true" />
+
         </activity>
+
+        <activity
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation|density"
+            android:name=".SessionWindowActivity"
+            android:label="@string/title_activity_main"
+            android:theme="@style/AppTheme.NoActionBarLaunch"
+            android:documentLaunchMode="always"
+            android:exported="false" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

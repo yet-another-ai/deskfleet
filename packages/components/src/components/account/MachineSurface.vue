@@ -5,6 +5,7 @@ import type { Machine } from "@deskfleet/client/central"
 import App from "../../App.vue"
 import type { AccountSession } from "../../composables/useAccountSession.ts"
 import { useMachineRuntimes } from "../../composables/useMachineRuntimes.ts"
+import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { useWorkspaceAgentMode, workspaceRouteMachine } from "../../services/workspace-agent-navigation.ts"
 import { router } from "../../router/index.ts"
 
@@ -12,6 +13,7 @@ import { router } from "../../router/index.ts"
 const props = defineProps<{ session: AccountSession; machine: Machine }>()
 const emit = defineEmits<{ ready: [machineId: string] }>()
 const workspaceMode = useWorkspaceAgentMode()
+const platformClient = usePlatformClient()
 const runtimes = useMachineRuntimes()!
 const root = useTemplateRef<HTMLElement>("root")
 let unmount: (() => void) | undefined
@@ -55,7 +57,9 @@ onMounted(async () => {
     const redirect = enterOwner(route)
     if (redirect === false) return
     if (redirect) await router.replace(redirect)
-  } else if (!route.meta.fullWindow && route.name !== "super-agent" && route.name !== "new-project" && !(route.name === "session" && route.query.window === "session")) {
+  } else if (route.name === "session" && route.query.window === "session") {
+    if (platformClient.mobile) await router.replace({ name: "session", params: route.params })
+  } else if (!route.meta.fullWindow && route.name !== "super-agent" && route.name !== "new-project") {
     const path = route.name === "search" ? props.session.searchPath.value : route.name === "remote-desktops" ? "/desktops" : route.name === "schedules" ? "/schedules" : route.name === "archived-sessions" ? "/sessions/archived" : "/"
     await router.replace(path)
   }

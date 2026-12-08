@@ -760,6 +760,13 @@ test("standalone Session window selects its Team and Machine and opens focused w
   await settled(() => expect(view!.text()).toContain("Message from 102"))
   expect(fake.central.machines).toHaveBeenLastCalledWith("7")
   expect(page().find("aside [data-sidebar-scroll-area]").exists()).toBe(false)
+
+  view!.unmount(); disposePinia(pinia); pinia = createPinia()
+  await router.replace("/sessions/30?window=session&teamId=7&machineId=102")
+  mountShell(fake.central, "web", true)
+  await settled(() => expect(view!.text()).toContain("Message from 102"))
+  expect(page().find("aside [data-sidebar-scroll-area]").exists()).toBe(true)
+  expect(router.currentRoute.value.query.window).toBeUndefined()
 })
 
 test("full AccountShell sidebar round-trip hides, persists across reopen, reveals per machine, and unhides with same-name workspaces on two machines", async () => {
