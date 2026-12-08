@@ -108,13 +108,18 @@ function allowsRendererPermission(
   permission: string,
   details: { isMainFrame: boolean; requestingUrl?: string },
 ): boolean {
-  return (permission === "clipboard-sanitized-write" || permission === "fullscreen" || permission === "display-capture")
+  return (
+    permission === "clipboard-sanitized-write"
+    || permission === "fullscreen"
+    || permission === "display-capture"
+    || permission === "speaker-selection"
+  )
     && details.isMainFrame
     && isMainRendererUrl(details.requestingUrl ?? "")
     && isMainRendererUrl(webContents?.getURL() ?? "")
 }
 
-/** Allow the main renderer's copy, fullscreen, and system loopback audio actions; deny other permissions. */
+/** Allow the main renderer's copy, fullscreen, and system loopback audio actions (including output device observation); deny other permissions. */
 export function installRendererPermissions(
   target: Pick<Session, "setPermissionCheckHandler" | "setPermissionRequestHandler" | "setDisplayMediaRequestHandler"> = session.defaultSession,
 ): void {

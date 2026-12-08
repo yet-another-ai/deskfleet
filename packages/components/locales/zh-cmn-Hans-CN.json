@@ -1100,6 +1100,8 @@
     "outlineAudioUnsupported": "当前浏览器或系统版本不支持获取系统音频。",
     "outlineAudioPermissionDenied": "音频捕获权限被拒绝。",
     "outlineAudioUnavailable": "当前构建无法启动系统音频录制。",
+    "outlineAudioDevice": "当前输出设备",
+    "outlineAudioReconnect": "重新连接",
     "outlineAudioRgb": "RGB",
     "outlineAudioRgbHint": "横条随律动流转彩虹色彩。",
     "outlineAudioMaxWidth": "最大宽度",

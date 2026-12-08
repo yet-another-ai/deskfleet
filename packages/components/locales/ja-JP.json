@@ -1100,6 +1100,8 @@
     "outlineAudioUnsupported": "このブラウザまたは OS バージョンでは音声取得に対応していません。",
     "outlineAudioPermissionDenied": "音声取得の権限が拒否されました。",
     "outlineAudioUnavailable": "このビルドではシステム音声ブロードキャストを利用できません。",
+    "outlineAudioDevice": "出力デバイス",
+    "outlineAudioReconnect": "再接続",
     "outlineAudioRgb": "RGB",
     "outlineAudioRgbHint": "バーの色を虹色に変化させます。",
     "outlineAudioMaxWidth": "最大幅",

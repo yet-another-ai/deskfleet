@@ -85,12 +85,12 @@ function permissionHandlers() {
 }
 
 test.each(["deskfleet-app://bundle/index.html#/sessions/one", "http://127.0.0.1:5173/#/desktop"])(
-  "copy and fullscreen are allowed for the main renderer at %s",
+  "copy, fullscreen, display capture, and speaker selection are allowed for the main renderer at %s",
   url => {
     const { check, request } = permissionHandlers()
     const webContents = { getURL: () => url } as WebContents
     const details = { isMainFrame: true, requestingUrl: url }
-    for (const permission of ["clipboard-sanitized-write", "fullscreen"] as const) {
+    for (const permission of ["clipboard-sanitized-write", "fullscreen", "display-capture", "speaker-selection"] as const) {
       expect(check(webContents, permission, new URL(url).origin, details)).toBe(true)
       const callback = vi.fn()
       request(webContents, permission, callback, details)
@@ -112,7 +112,7 @@ test("clipboard reads, automatic fullscreen, and unrelated capabilities remain d
   }
 })
 
-test("copy and fullscreen stay denied for subframes and other documents", () => {
+test("renderer capabilities stay denied for subframes and other documents", () => {
   const { check, request } = permissionHandlers()
   const main = "deskfleet-app://bundle/index.html"
   for (const [topUrl, requestingUrl, isMainFrame] of [
@@ -124,7 +124,7 @@ test("copy and fullscreen stay denied for subframes and other documents", () => 
   ] as const) {
     const webContents = { getURL: () => topUrl } as WebContents
     const details = { isMainFrame, requestingUrl }
-    for (const permission of ["clipboard-sanitized-write", "fullscreen"] as const) {
+    for (const permission of ["clipboard-sanitized-write", "fullscreen", "display-capture", "speaker-selection"] as const) {
       expect(check(webContents, permission, "deskfleet-app://bundle/", details)).toBe(false)
       const callback = vi.fn()
       request(webContents, permission, callback, details)
@@ -132,4 +132,5 @@ test("copy and fullscreen stay denied for subframes and other documents", () => 
     }
   }
   expect(check(null, "clipboard-sanitized-write", "deskfleet-app://bundle/", { isMainFrame: true, requestingUrl: main })).toBe(false)
+  expect(check(null, "speaker-selection", "deskfleet-app://bundle/", { isMainFrame: true, requestingUrl: main })).toBe(false)
 })
