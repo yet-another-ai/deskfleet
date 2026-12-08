@@ -15,7 +15,7 @@ const props = defineProps<{
   disabled?: boolean
   followUp?: ScheduleFollowUpOption
   projectChatRoute?: Record<string, unknown>
-  save(schedule: ScheduleInput, options?: { operationId?: string; scheduleId?: string }): Promise<ScheduledTask>
+  save(schedule: ScheduleInput, options?: { operationId?: string; scheduleId?: string; cancelPrevious?: boolean }): Promise<ScheduledTask>
 }>()
 const emit = defineEmits<{ run: []; toggle: []; delete: []; toggleFollowUp: [] }>()
 const { t, locale } = useI18n()

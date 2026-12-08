@@ -8,7 +8,7 @@ import { Folder, GitBranch, MessagesSquare, Zap } from "@lucide/vue"
 import { useConfirmDialog } from "@vueuse/core"
 import { computed, onBeforeUnmount, ref, watch } from "vue"
 import { useI18n } from "vue-i18n"
-import type { ScheduleInput, ScheduledTask } from "@deskfleet/client/schedules"
+import { sameScheduleTarget, type ScheduleInput, type ScheduledTask } from "@deskfleet/client/schedules"
 import type { AgentSessionContext } from "@deskfleet/protocol/agent"
 import { inferDefaultDeliveryPolicy, type FollowUpDeliveryPolicy } from "@deskfleet/protocol/super-agent-follow-up"
 import { useFleetStore } from "../../stores/fleet.ts"
@@ -31,7 +31,7 @@ const props = defineProps<{
   initial?: ScheduledTask
   disabled?: boolean
   followUp?: ScheduleFollowUpOption
-  save(schedule: ScheduleInput, options?: { operationId?: string; scheduleId?: string }): Promise<ScheduledTask>
+  save(schedule: ScheduleInput, options?: { operationId?: string; scheduleId?: string; cancelPrevious?: boolean }): Promise<ScheduledTask>
 }>()
 const emit = defineEmits<{ saved: [schedule: ScheduledTask]; cancel: [] }>()
 const { t } = useI18n()
@@ -68,6 +68,8 @@ const configurationLoading = ref(false)
 const error = ref<string>()
 const yoloConfirmation = useConfirmDialog()
 const { isRevealed: confirmingYolo } = yoloConfirmation
+const targetSwitchConfirmation = useConfirmDialog()
+const { isRevealed: confirmingTargetSwitch } = targetSwitchConfirmation
 let pendingCreateIds: { operationId: string; scheduleId: string; fingerprint: string } | undefined
 let disposed = false
 onBeforeUnmount(() => { disposed = true })
@@ -93,7 +95,7 @@ const canSave = computed(() => !blocked.value && !pendingConnectTask.value && !!
   && (destination.value === "existing" ? !!selectedSession.value : providers.ready && !!selectedProvider.value && !configurationLoading.value))
 watch(workspaceId, () => { sessionId.value = "" })
 watch(() => providers.selectedId, value => { if (!providerId.value) providerId.value = value })
-watch(() => props.disabled, value => { if (value) yoloConfirmation.cancel() })
+watch(() => props.disabled, value => { if (value) { yoloConfirmation.cancel(); targetSwitchConfirmation.cancel() } })
 
 async function toggleYolo(): Promise<void> {
   if (blocked.value || confirmingYolo.value) return
@@ -118,7 +120,7 @@ async function retryConnectFollowUp(): Promise<void> {
 }
 
 async function submit(): Promise<void> {
-  if (!canSave.value) return
+  if (!canSave.value || confirmingTargetSwitch.value) return
   error.value = undefined
   const choices = selection.value.provider === providerId.value ? selection.value : undefined
   const configuration = choices ? { model: choices.model, reasoningEffort: choices.reasoningEffort, mode: choices.mode,
@@ -132,13 +134,19 @@ async function submit(): Promise<void> {
       : { kind: "new", provider: providerId.value, context: destination.value, ...(configuration && { configuration }) },
     trigger: cloneTrigger(trigger.value),
   }
+  const nextSessionId = schedule.target.kind === "existing" ? schedule.target.sessionId : undefined
+  const cancelPrevious = !!props.initial && !sameScheduleTarget(props.initial.target, schedule.target)
+    && props.initial.runs.some(run => run.state === "running" && !!run.turnId && run.sessionId !== nextSessionId)
+  if (cancelPrevious && (await targetSwitchConfirmation.reveal()).isCanceled) return
   const fingerprint = JSON.stringify(schedule)
-  let saveOptions: { operationId?: string; scheduleId?: string } | undefined
+  let saveOptions: { operationId?: string; scheduleId?: string; cancelPrevious?: boolean } | undefined
   if (showFollowUp.value && !props.initial) {
     if (!pendingCreateIds || pendingCreateIds.fingerprint !== fingerprint) {
       pendingCreateIds = { operationId: crypto.randomUUID(), scheduleId: crypto.randomUUID(), fingerprint }
     }
     saveOptions = { operationId: pendingCreateIds.operationId, scheduleId: pendingCreateIds.scheduleId }
+  } else if (cancelPrevious) {
+    saveOptions = { cancelPrevious: true }
   }
   saving.value = true
   try {
@@ -275,6 +283,14 @@ async function submit(): Promise<void> {
       :confirm-label="t('schedules.yoloConfirmation.confirm')"
       :confirm="async () => { yoloConfirmation.confirm() }"
       @close="yoloConfirmation.cancel()"
+    />
+    <ConfirmDialog
+      v-if="confirmingTargetSwitch"
+      :title="t('schedules.targetSwitchConfirmation.title')"
+      :description="t('schedules.targetSwitchConfirmation.description')"
+      :confirm-label="t('schedules.targetSwitchConfirmation.confirm')"
+      :confirm="async () => { targetSwitchConfirmation.confirm() }"
+      @close="targetSwitchConfirmation.cancel()"
     />
   </form>
 </template>

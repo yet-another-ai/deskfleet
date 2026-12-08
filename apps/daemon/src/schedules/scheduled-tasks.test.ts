@@ -23,6 +23,7 @@ async function fixture(t: { after(action: () => unknown): void }) {
   let authorized = true
   let loseSubmissionResponse = false
   let nextSessionId = 3
+  let nextInputId = 10
   const snapshots = new Map<string, AgentSnapshot>([["1", snapshot("1")], ["2", snapshot("2", "2")]])
   const commands = new Map<string, AgentCommand>()
   const calls: { method: string; params: Record<string, unknown>; actor: AgentActor }[] = []
@@ -59,11 +60,27 @@ async function fixture(t: { after(action: () => unknown): void }) {
             : { ...value.session, yolo: false, yoloActor: undefined }
           return structuredClone(value)
         }
+        if (method === "_deskfleet/input/withdraw") {
+          const value = snapshots.get(params.sessionId as string)!
+          const target = value.inputs.find(item => item.id === params.inputId)!
+          assert.ok(target.state === "pending" || target.state === "failed")
+          target.state = "withdrawn"
+          for (const listener of listeners) listener({ sessionId: value.session.id, kind: "input" } as AgentEvent)
+          return { sessionId: value.session.id, inputId: target.id, operationId: params.operationId, commandId: "21" }
+        }
+        if (method === "_deskfleet/turn/cancel") {
+          const value = snapshots.get(params.sessionId as string)!
+          const turn = value.turns.find(item => item.id === params.turnId)!
+          if (["starting", "running"].includes(turn.state)) turn.state = "cancelling"
+          for (const listener of listeners) listener({ sessionId: value.session.id, kind: "turn" } as AgentEvent)
+          return { sessionId: value.session.id, operationId: params.operationId, commandId: "22" }
+        }
         assert.equal(method, "_deskfleet/input/submit")
         const value = snapshots.get(params.sessionId as string)!
-        value.inputs.push({ id: "10", sessionId: value.session.id, submissionCommandId: "20", author: actor, content: params.content as never,
+        const inputId = String(nextInputId++)
+        value.inputs.push({ id: inputId, sessionId: value.session.id, submissionCommandId: "20", author: actor, content: params.content as never,
           acceptedSeq: "1", state: "pending", requestedDelivery: "backlog", createdAt: time.toISOString() })
-        const receipt = { sessionId: value.session.id, inputId: "10", operationId: params.operationId, commandId: "20" }
+        const receipt = { sessionId: value.session.id, inputId, operationId: params.operationId, commandId: "20" }
         commands.set(params.operationId as string, { status: "completed", result: receipt } as AgentCommand)
         if (loseSubmissionResponse) throw new Error("Submission response was lost")
         return receipt
@@ -505,4 +522,64 @@ test("create omits YOLO by default and unknown clients can still send the option
     schedule: { ...input, yolo: true, trigger: { kind: "manual" }, title: "YOLO from newer client" },
   }, actor) as ScheduledTask
   assert.equal(accepted.yolo, true)
+})
+
+test("an uncertain input only blocks while its associated turn is still active", async t => {
+  const f = await fixture(t)
+  const task = await f.create({ target: { kind: "existing", sessionId: "1" }, trigger: { kind: "manual" } })
+  const first = await f.scheduler.handle("scheduleRun", { scheduleId: task.id }, actor) as ScheduleRun
+  const state = f.snapshots.get("1")!
+  state.inputs[0]!.state = "uncertain"
+  state.inputs[0]!.turnId = "30"
+  state.turns.push({ id: "30", sessionId: "1", initialInputId: first.inputId!, dispatchCommandId: "20", runGeneration: 1,
+    state: "running", startedAt: "2026-10-26T00:00:00Z" })
+  f.emit("1")
+  assert.equal((await f.list())[0]!.lastRun?.turnId, "30")
+  const whileRunning = await f.scheduler.handle("scheduleRun", { scheduleId: task.id }, actor) as ScheduleRun
+  assert.equal(whileRunning.state, "skipped")
+
+  state.turns[0]!.state = "interrupted"
+  state.turns[0]!.endedAt = "2026-10-26T00:01:00Z"
+  f.emit("1")
+  const afterInterrupt = await f.scheduler.handle("scheduleRun", { scheduleId: task.id }, actor) as ScheduleRun
+  assert.equal(afterInterrupt.state, "running")
+  assert.notEqual(afterInterrupt.inputId, first.inputId)
+})
+
+test("switching targets retires pending scheduled inputs, cancels only scheduled turns on request, and unblocks the new target", async t => {
+  const f = await fixture(t)
+  f.snapshots.set("3", snapshot("3", "1"))
+  f.snapshots.set("4", snapshot("4", "1"))
+
+  // 1. Unrelated active user turn + queued pending scheduled input: withdraws scheduled input, never touches user turn.
+  const s1 = f.snapshots.get("1")!
+  s1.turns.push({ id: "90", sessionId: "1", initialInputId: "user-msg", dispatchCommandId: "99", runGeneration: 1,
+    state: "running", startedAt: "2026-10-26T00:00:00Z" })
+  const task = await f.create({ target: { kind: "existing", sessionId: "1" }, trigger: { kind: "manual" } })
+  const queuedRun = await f.scheduler.handle("scheduleRun", { scheduleId: task.id }, actor) as ScheduleRun
+  assert.equal(queuedRun.turnId, undefined)
+  await f.scheduler.handle("scheduleUpdate", {
+    scheduleId: task.id, changes: { target: { kind: "existing", sessionId: "3" } }, cancelPrevious: true,
+  }, actor)
+  assert.equal(s1.inputs.find(item => item.id === queuedRun.inputId)?.state, "withdrawn")
+  assert.equal(s1.turns[0]!.state, "running", "Unrelated user turn must not be cancelled")
+  assert.equal(f.calls.some(call => call.method === "_deskfleet/turn/cancel"), false)
+
+  // 2. Active scheduled turn on Session 3: switching to Session 4 with cancelPrevious cancels that turn and dispatches cleanly.
+  const activeRun = await f.scheduler.handle("scheduleRun", { scheduleId: task.id }, actor) as ScheduleRun
+  assert.equal(activeRun.state, "running")
+  const s3 = f.snapshots.get("3")!
+  s3.inputs[0]!.state = "dispatching"
+  s3.inputs[0]!.turnId = "31"
+  s3.turns.push({ id: "31", sessionId: "3", initialInputId: activeRun.inputId!, dispatchCommandId: "20", runGeneration: 1,
+    state: "running", startedAt: "2026-10-26T00:02:00Z" })
+  f.emit("3")
+  assert.equal((await f.list())[0]!.lastRun?.turnId, "31")
+  await f.scheduler.handle("scheduleUpdate", {
+    scheduleId: task.id, changes: { target: { kind: "existing", sessionId: "4" } }, cancelPrevious: true,
+  }, actor)
+  assert.equal(s3.turns[0]!.state, "cancelling")
+  const nextRun = await f.scheduler.handle("scheduleRun", { scheduleId: task.id }, actor) as ScheduleRun
+  assert.equal(nextRun.state, "running")
+  assert.equal(nextRun.sessionId, "4")
 })
