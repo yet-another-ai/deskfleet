@@ -304,7 +304,7 @@ function refresh(): void {
         data-sidebar-scroll-area
         :viewport-attrs="{ 'data-sidebar-scroll-viewport': '' }"
       >
-        <PinnedSessions :collapsible="projectHome" />
+        <PinnedSessions />
         <SuperAgentSection />
         <div class="sidebar-machines-section">
           <div class="sidebar-sticky-header sidebar-sticky-machines mb-1" data-sidebar-sticky="machines">

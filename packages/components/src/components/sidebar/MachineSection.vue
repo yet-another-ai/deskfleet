@@ -26,6 +26,7 @@ import { useAccountSession } from "../../composables/useAccountSession.ts"
 import { useHiddenWorkspaces } from "../../composables/useHiddenWorkspaces.ts"
 import { useMachineRuntimes } from "../../composables/useMachineRuntimes.ts"
 import { useSidebarFilter } from "../../composables/useSidebarFilter.ts"
+import { useSidebarFolders } from "../../composables/useSidebarFolders.ts"
 import { machineOrderGroup, sessionOrderGroup, useSidebarOrder, workspaceOrderGroup } from "../../composables/useSidebarOrder.ts"
 import { useWorkspaceAgentSummary } from "../../composables/useWorkspaceAgentSummary.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
@@ -68,12 +69,13 @@ const account = useAccountSession()
 const client = usePlatformClient()
 const runtimes = useMachineRuntimes()
 const sidebarFilter = useSidebarFilter()
+const sidebarFolders = useSidebarFolders()
 const sidebarOrder = useSidebarOrder()
 const hiddenWorkspaces = useHiddenWorkspaces()
 const saSummaryStore = useWorkspaceAgentSummary()
 
 const projectHome = computed(() => usesWorkspaceNavigation(client, !!account))
-const duplicateMachine = computed(() => projectHome.value && account?.machines?.value.some(other => other.id !== props.machine.id && other.name === props.machine.name))
+const duplicateMachine = computed(() => Boolean(account?.machines?.value.some(other => other.id !== props.machine.id && other.name === props.machine.name)))
 const selectedMachine = computed(() => !account || account.machineId.value === props.machine.id)
 const showingHidden = computed(() => hiddenWorkspaces.isShowingHidden(props.machine.id))
 const machineItems = computed(() => account?.machines?.value ?? fleet.machines)
@@ -84,10 +86,6 @@ const unopened = computed(() => Boolean(runtimes && !runtimes.opened.has(props.m
 const addingWorkspace = ref(false)
 const openingTerminal = ref(false)
 const terminalError = ref<{ workspaceId: string; message: string } | null>(null)
-const expandedGroups = ref(new Set<string>())
-const folderOpenState = ref(new Map<string, boolean>())
-const setFolderState = (key: string, open: boolean) => { folderOpenState.value = new Map(folderOpenState.value).set(key, open) }
-const modeKey = (key: string) => `${projectHome.value ? "sa" : "cl"}:${key}`
 
 const visibleSession = (s: AgentSessionSummary) => s.archiveState === "active" || s.archiveState === "archiving"
 const activeOnly = (items: readonly AgentSessionSummary[], workspaceId?: string) =>
@@ -127,7 +125,7 @@ const sidebarActiveWorkspaces = computed(() => showingHidden.value
 const repeatedNames = computed(() => {
   const seen = new Set<string>()
   const duplicates = new Set<string>()
-  if (projectHome.value) for (const { name } of workspaceItems.value) {
+  for (const { name } of workspaceItems.value) {
     if (seen.has(name)) duplicates.add(name)
     seen.add(name)
   }
@@ -194,24 +192,24 @@ watchEffect(() => {
   sidebarFilter.counts.set(props.machine.id, { unread, working })
 })
 
-// Pinned sessions appear solely in PinnedSessions above the tree in classic mode to avoid duplicate rows.
+// Pinned sessions appear solely in PinnedSessions above the tree to avoid duplicate rows.
 const unpinnedMachineSessions = computed(() => activeMachineSessions.value.filter(notPinned))
 const filterWorkspaces = (items: typeof activeWorkspaces.value) => {
-  if (projectHome.value && saSidebarSummary.value) {
-    const summaryMap = saSidebarSummary.value.workspaces
-    const mapped = items.map(workspace => ({ ...workspace, unpinnedSessions: workspace.allSessions, sessions: summaryMap.get(workspace.id)?.matchedWorkers ?? [] }))
-    return filtering.value ? mapped.filter(workspace => summaryMap.get(workspace.id)?.visible) : mapped
-  }
+  const summaryMap = projectHome.value ? saSidebarSummary.value?.workspaces : undefined
   const mapped = items.map(workspace => {
     const unpinned = workspace.allSessions.filter(notPinned)
-    return { ...workspace, unpinnedSessions: unpinned, sessions: unpinned.filter(matchesFilter) }
+    const sessions = summaryMap
+      ? (summaryMap.get(workspace.id)?.matchedWorkers ?? []).filter(notPinned)
+      : unpinned.filter(matchesFilter)
+    return { ...workspace, unpinnedSessions: unpinned, sessions }
   })
-  return filtering.value ? mapped.filter(workspace => workspace.sessions.length > 0) : mapped
+  return filtering.value
+    ? mapped.filter(workspace => Boolean((summaryMap && summaryMap.get(workspace.id)?.matchedSa) || workspace.sessions.length > 0))
+    : mapped
 }
 const sessions = computed(() => projectHome.value && saSidebarSummary.value
-  ? saSidebarSummary.value.unassigned.matched
+  ? saSidebarSummary.value.unassigned.matched.filter(notPinned)
   : unpinnedMachineSessions.value.filter(matchesFilter))
-const machineSessionReorderItems = computed(() => projectHome.value ? activeMachineSessions.value : unpinnedMachineSessions.value)
 const workspaces = computed(() => filterWorkspaces(visibleActiveWorkspaces.value))
 const revealedHiddenWorkspaces = computed(() => showingHidden.value ? filterWorkspaces(hiddenActiveWorkspaces.value) : [])
 const workspaceGroups = computed(() => [
@@ -219,31 +217,33 @@ const workspaceGroups = computed(() => [
   { hidden: true, items: revealedHiddenWorkspaces.value },
 ])
 const hasHiddenWorkspaces = computed(() => unopened.value ? hiddenWorkspaces.hasHidden(props.machine.id) : hiddenActiveWorkspaces.value.length > 0)
+const defaultWorkspaceSessions = computed(() => (projectHome.value && saSidebarSummary.value
+  ? saSidebarSummary.value.defaultWorkspace.matchedWorkers
+  : defaultSessions.value).filter(notPinned))
+const defaultWorkspaceVisible = computed(() => !filtering.value
+  || Boolean(saSidebarSummary.value?.defaultWorkspace.matchedSa || defaultWorkspaceSessions.value.length > 0))
 const showMachine = computed(() => {
   if (!filtering.value) return true
   if (!projectHome.value) return unopened.value || sessions.value.length > 0 || workspaces.value.length > 0 || revealedHiddenWorkspaces.value.length > 0
   const summary = saSidebarSummary.value!
   if (unopened.value) return summary.unknown || (sidebarFilter.filter.value === "unread" ? summary.counts.unread > 0 : summary.counts.working > 0)
-  return summary.defaultWorkspace.visible || sessions.value.length > 0 || workspaces.value.length > 0 || revealedHiddenWorkspaces.value.length > 0
+  return defaultWorkspaceVisible.value || sessions.value.length > 0 || workspaces.value.length > 0 || revealedHiddenWorkspaces.value.length > 0
 })
 
-const defaultWorkspaceExpanded = computed(() => Boolean(projectHome.value && saSidebarSummary.value?.defaultWorkspace.autoExpand) || (folderOpenState.value.get(DEFAULT_GROUP) ?? false))
-const defaultWorkspaceSessions = computed(() => projectHome.value && saSidebarSummary.value ? saSidebarSummary.value.defaultWorkspace.matchedWorkers : defaultSessions.value)
+const folderKey = (key: string) => `${props.machine.id}:${key}`
+const isFolderOpen = (key: string, items: readonly AgentSessionSummary[], hidden = false) =>
+  (filtering.value && items.length > 0)
+  || (hidden ? fleet.expandedHiddenFolders.has(folderKey(key)) : sidebarFolders.isOpen(props.machine.id, key))
+function setFolderOpen(key: string, open: boolean, hidden = false): void {
+  if (!hidden) { sidebarFolders.setOpen(props.machine.id, key, open); return }
+  if (open) fleet.expandedHiddenFolders.add(folderKey(key))
+  else fleet.expandedHiddenFolders.delete(folderKey(key))
+}
+const defaultWorkspaceExpanded = computed(() => isFolderOpen(DEFAULT_GROUP, defaultWorkspaceSessions.value))
 const defaultWorkspaceIndicator = computed(() => {
   const row = saSidebarSummary.value?.defaultWorkspace
   return row ? (defaultWorkspaceExpanded.value ? row.saWorking : row.working) : false
 })
-const chatFolderOpen = computed(() =>
-  (projectHome.value && Boolean(saSidebarSummary.value?.unassigned.autoExpand))
-  || (folderOpenState.value.get(modeKey("")) ?? !projectHome.value),
-)
-function isWorkspaceOpen(workspaceId: string, hidden: boolean): boolean {
-  if (projectHome.value && saSidebarSummary.value?.workspaces.get(workspaceId)?.autoExpand) return true
-  return folderOpenState.value.get(modeKey(`${hidden ? "h:" : ""}${workspaceId}`)) ?? (!projectHome.value && !hidden)
-}
-function setWorkspaceOpen(workspaceId: string, hidden: boolean, open: boolean): void {
-  setFolderState(modeKey(`${hidden ? "h:" : ""}${workspaceId}`), open)
-}
 
 /** Highest-priority working indicator across sessions, matching session-row precedence. */
 function sessionsIndicator(items: readonly { id: string; archiveState?: string }[]): SessionIndicatorState | false {
@@ -271,6 +271,11 @@ const projectUnread = (workspaceId: string) => projectHome.value && saSidebarSum
 const workspaceActive = (workspaceId: string) => projectHome.value && route.name === "workspace-agent" && route.params.workspaceId === workspaceId && selectedMachine.value
 const workspaceDisplayName = (workspace: { id: string; name: string }) => repeatedNames.value.has(workspace.name) ? `${workspace.name} #${workspace.id}` : workspace.name
 
+watch(showingHidden, visible => {
+  if (visible) return
+  const prefix = `${props.machine.id}:`
+  for (const key of fleet.expandedHiddenFolders) if (key.startsWith(prefix)) fleet.expandedHiddenFolders.delete(key)
+})
 watch(() => hiddenActiveWorkspaces.value.length, (count, previous) => {
   if (count === 0 && previous > 0 && showingHidden.value) hiddenWorkspaces.setShowingHidden(props.machine.id, false)
 })
@@ -281,46 +286,36 @@ const activeSessionId = computed(() =>
 )
 watch([activeSessionId, defaultWorkspaceSessions, sessions, workspaces, revealedHiddenWorkspaces], ([id]) => {
   if (!id) return
-  if (defaultWorkspaceSessions.value.findIndex(s => s.id === id) >= MAX_VISIBLE_SESSIONS) expandedGroups.value.add(DEFAULT_GROUP)
-  if (sessions.value.findIndex(s => s.id === id) >= MAX_VISIBLE_SESSIONS) expandedGroups.value.add("")
-  for (const workspace of [...workspaces.value, ...revealedHiddenWorkspaces.value]) {
-    if (workspace.sessions.findIndex(s => s.id === id) >= MAX_VISIBLE_SESSIONS) expandedGroups.value.add(workspace.id)
+  for (const [key, list] of [
+    [DEFAULT_GROUP, defaultWorkspaceSessions.value],
+    ["", sessions.value],
+    ...[...workspaces.value, ...revealedHiddenWorkspaces.value].map(w => [w.id, w.sessions] as const),
+  ] as const) {
+    if (list.findIndex(s => s.id === id) >= MAX_VISIBLE_SESSIONS) fleet.expandedGroups.add(folderKey(key))
   }
 }, { immediate: true })
 
-const visibleOf = (key: string, items: AgentSessionSummary[]) => expandedGroups.value.has(key) ? items : items.slice(0, MAX_VISIBLE_SESSIONS)
-const toggleGroup = (key: string) => { if (!expandedGroups.value.delete(key)) expandedGroups.value.add(key) }
+const isGroupExpanded = (key: string) => fleet.expandedGroups.has(folderKey(key))
+const visibleOf = (key: string, items: AgentSessionSummary[]) => isGroupExpanded(key) ? items : items.slice(0, MAX_VISIBLE_SESSIONS)
+const toggleGroup = (key: string) => {
+  const k = folderKey(key)
+  if (!fleet.expandedGroups.delete(k)) fleet.expandedGroups.add(k)
+}
 
 useSidebarReveal(target => {
   if (target.kind !== "session" || !selectedMachine.value) return
-  if (projectHome.value) {
-    const defaultIndex = defaultSessions.value.findIndex(s => s.id === target.sessionId)
-    if (defaultIndex >= 0) {
-      fleet.collapsedMachineIds.delete(props.machine.id)
-      setFolderState(DEFAULT_GROUP, true)
-      if (defaultIndex >= MAX_VISIBLE_SESSIONS) expandedGroups.value.add(DEFAULT_GROUP)
-      return
-    }
-  }
-  const looseList = projectHome.value ? activeMachineSessions.value : unpinnedMachineSessions.value
-  const looseIndex = looseList.findIndex(s => s.id === target.sessionId)
-  if (looseIndex >= 0) {
-    fleet.collapsedMachineIds.delete(props.machine.id)
-    setFolderState(modeKey(""), true)
-    if (looseIndex >= MAX_VISIBLE_SESSIONS) expandedGroups.value.add("")
-    return
-  }
-  for (const workspace of activeWorkspaces.value) {
-    const list = projectHome.value ? workspace.allSessions : workspace.allSessions.filter(notPinned)
-    const index = list.findIndex(s => s.id === target.sessionId)
-    if (index < 0) continue
-    const hidden = hiddenWorkspaces.isHidden(props.machine.id, workspace.id)
+  const reveal = (key: string, list: readonly AgentSessionSummary[], hidden = false) => {
+    const index = list.filter(notPinned).findIndex(s => s.id === target.sessionId)
+    if (index < 0) return false
     fleet.collapsedMachineIds.delete(props.machine.id)
     if (hidden) hiddenWorkspaces.setShowingHidden(props.machine.id, true)
-    setWorkspaceOpen(workspace.id, hidden, true)
-    if (index >= MAX_VISIBLE_SESSIONS) expandedGroups.value.add(workspace.id)
-    return
+    setFolderOpen(key, true, hidden)
+    if (index >= MAX_VISIBLE_SESSIONS) fleet.expandedGroups.add(folderKey(key))
+    return true
   }
+  if (projectHome.value && reveal(DEFAULT_GROUP, defaultSessions.value)) return
+  if (reveal("", activeMachineSessions.value)) return
+  for (const w of activeWorkspaces.value) if (reveal(w.id, w.allSessions, hiddenWorkspaces.isHidden(props.machine.id, w.id))) return
 })
 
 function sessionRoute(sessionId: string, workspaceId: string | null) {
@@ -477,12 +472,12 @@ const machineSummaryUnknown = computed(() => Boolean(projectHome.value && saSide
 
     <CollapsibleContent as="ul" class="m-0 mt-1 flex list-none flex-col gap-1 p-0">
       <CollapsibleRoot
-        v-if="projectHome && (!filtering || saSidebarSummary?.defaultWorkspace.visible)"
+        v-if="projectHome && defaultWorkspaceVisible"
         :open="defaultWorkspaceExpanded"
         as="li"
         data-default-workspace
         class="sidebar-folder-group flex flex-col"
-        @update:open="value => setFolderState(DEFAULT_GROUP, value)"
+        @update:open="setFolderOpen(DEFAULT_GROUP, $event)"
       >
         <div class="sidebar-sticky-header sidebar-sticky-folder" data-sidebar-sticky="folder">
           <div class="group/default flex min-h-8 items-center rounded-lg py-1 pl-4 pr-1 ui-motion" :class="route.name === 'workspace-agent' && !route.params.workspaceId && selectedMachine ? 'ui-nav-active hover:bg-ui-accent/20' : 'text-ui-text hover:bg-ui-hover'">
@@ -504,7 +499,7 @@ const machineSummaryUnknown = computed(() => Boolean(projectHome.value && saSide
           </li>
           <li v-if="defaultWorkspaceSessions.length > MAX_VISIBLE_SESSIONS">
             <button type="button" class="ui-nav-item w-full pl-[41px] pr-2.5 text-left text-xs text-ui-text-faint hover:text-ui-text" @click="toggleGroup(DEFAULT_GROUP)">
-              {{ expandedGroups.has(DEFAULT_GROUP) ? t('sidebar.showFewerSessions') : t('sidebar.showMoreSessions', { count: defaultWorkspaceSessions.length - MAX_VISIBLE_SESSIONS }) }}
+              {{ isGroupExpanded(DEFAULT_GROUP) ? t('sidebar.showFewerSessions') : t('sidebar.showMoreSessions', { count: defaultWorkspaceSessions.length - MAX_VISIBLE_SESSIONS }) }}
             </button>
           </li>
         </CollapsibleContent>
@@ -514,10 +509,10 @@ const machineSummaryUnknown = computed(() => Boolean(projectHome.value && saSide
         v-if="sessions.length > 0"
         v-slot="{ open }"
         as="li"
-        :open="chatFolderOpen"
+        :open="isFolderOpen('', sessions)"
         class="sidebar-folder-group flex flex-col"
         :class="projectHome && 'order-last'"
-        @update:open="value => setFolderState(modeKey(''), value)"
+        @update:open="setFolderOpen('', $event)"
       >
         <div class="sidebar-sticky-header sidebar-sticky-folder" data-sidebar-sticky="folder">
           <div class="group/chat flex min-h-8 items-center rounded-lg py-1 pl-4 pr-1 ui-motion hover:bg-ui-hover">
@@ -545,12 +540,12 @@ const machineSummaryUnknown = computed(() => Boolean(projectHome.value && saSide
         </div>
         <div class="sidebar-sticky-fade sidebar-sticky-fade-folder" aria-hidden="true" />
         <CollapsibleContent as="ul" class="m-0 mt-1 flex list-none flex-col gap-1 p-0 empty:hidden">
-          <SidebarReorderRow v-for="session in visibleOf('', sessions)" :key="session.id" v-slot="{ source }" as="li" :group="sessionGroup()" :id="session.id" :items="machineSessionReorderItems" class="sidebar-session-row" :data-sidebar-session="session.id" :data-sidebar-session-active="activeSessionId === session.id ? 'true' : undefined">
+          <SidebarReorderRow v-for="session in visibleOf('', sessions)" :key="session.id" v-slot="{ source }" as="li" :group="sessionGroup()" :id="session.id" :items="unpinnedMachineSessions" class="sidebar-session-row" :data-sidebar-session="session.id" :data-sidebar-session-active="activeSessionId === session.id ? 'true' : undefined">
             <SidebarSessionRow :machine-id="machine.id" :machine-name="machine.name" :session="session" :online="machine.online" :drag-source="source" :unread-override="projectHome ? saSidebarSummary?.workerUnreadById.get(session.id) : undefined" :working-override="projectHome ? saSidebarSummary?.workerWorkingById.get(session.id) : undefined" :to="sessionRoute(session.id, null)" />
           </SidebarReorderRow>
           <li v-if="sessions.length > MAX_VISIBLE_SESSIONS">
             <button type="button" class="ui-nav-item w-full pl-[41px] pr-2.5 text-left text-xs text-ui-text-faint hover:text-ui-text" @click="toggleGroup('')">
-              {{ expandedGroups.has('') ? t('sidebar.showFewerSessions') : t('sidebar.showMoreSessions', { count: sessions.length - MAX_VISIBLE_SESSIONS }) }}
+              {{ isGroupExpanded('') ? t('sidebar.showFewerSessions') : t('sidebar.showMoreSessions', { count: sessions.length - MAX_VISIBLE_SESSIONS }) }}
             </button>
           </li>
         </CollapsibleContent>
@@ -573,9 +568,9 @@ const machineSummaryUnknown = computed(() => Boolean(projectHome.value && saSide
           :data-workspace-id="workspace.id"
           :data-project-workspace="projectHome ? workspace.id : undefined"
           :data-workspace-hidden="group.hidden ? 'true' : undefined"
-          :open="isWorkspaceOpen(workspace.id, group.hidden)"
+          :open="isFolderOpen(workspace.id, workspace.sessions, group.hidden)"
           class="sidebar-folder-group flex flex-col"
-          @update:open="setWorkspaceOpen(workspace.id, group.hidden, $event)"
+          @update:open="setFolderOpen(workspace.id, $event, group.hidden)"
         >
           <div class="sidebar-sticky-header sidebar-sticky-folder" data-sidebar-sticky="folder">
             <WorkspaceContextMenu v-slot="{ openActions }" :workspace-id="workspace.id" :machine-id="machine.id" :name="workspace.name" :directories="workspace.directories" :disabled="!machine.online || !fleet.canManageCatalog">
@@ -639,7 +634,7 @@ const machineSummaryUnknown = computed(() => Boolean(projectHome.value && saSide
             </SidebarReorderRow>
             <li v-if="workspace.sessions.length > MAX_VISIBLE_SESSIONS">
               <button type="button" class="ui-nav-item w-full pl-[41px] pr-2.5 text-left text-xs text-ui-text-faint hover:text-ui-text" @click="toggleGroup(workspace.id)">
-                {{ expandedGroups.has(workspace.id) ? t('sidebar.showFewerSessions') : t('sidebar.showMoreSessions', { count: workspace.sessions.length - MAX_VISIBLE_SESSIONS }) }}
+                {{ isGroupExpanded(workspace.id) ? t('sidebar.showFewerSessions') : t('sidebar.showMoreSessions', { count: workspace.sessions.length - MAX_VISIBLE_SESSIONS }) }}
               </button>
             </li>
           </CollapsibleContent>

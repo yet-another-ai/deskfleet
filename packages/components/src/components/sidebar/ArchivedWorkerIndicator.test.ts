@@ -195,18 +195,16 @@ test("archiving a busy unopened Worker via project ticket archive updates sideba
   wrappers.push(wrapper)
   await flushPromises()
 
-  // Precondition: collapsed project row spins, and expanded Worker row spins, with no detail snapshot opened.
+  // Precondition: expanded project shows Worker row spinning, and collapsing bubbles spinner to project row, with no detail snapshot opened.
   const projectRow = () => wrapper.get(`[data-project-workspace="${workspaceId}"]`)
   const toggleWorkers = () => projectRow().get('button[aria-label="Sessions in Project Alpha"]')
-  expect(toggleWorkers().attributes("aria-expanded")).toBe("false")
-  expect(projectRow().get("[data-open-project] [data-session-working]").attributes("data-session-working")).toBe("working")
+  expect(toggleWorkers().attributes("aria-expanded")).toBe("true")
+  expect(projectRow().get(`a[href^="/sessions/${workerId}"] [data-session-working]`).attributes("data-session-working")).toBe("working")
 
   await toggleWorkers().trigger("click")
   await flushPromises()
-  expect(projectRow().get(`a[href^="/sessions/${workerId}"] [data-session-working]`).attributes("data-session-working")).toBe("working")
-  await toggleWorkers().trigger("click")
-  await flushPromises()
   expect(toggleWorkers().attributes("aria-expanded")).toBe("false")
+  expect(projectRow().get("[data-open-project] [data-session-working]").attributes("data-session-working")).toBe("working")
 
   // Execute existing archive success flow from WorkspaceAgentView without opening Worker detail.
   const page = new DOMWrapper(document.body)
@@ -430,19 +428,20 @@ test("archiving one Worker keeps collapsed project spinning while a sibling Work
   expect(agents.sessions[archivedWorkerId]?.archiveState).toBe("archived")
   expect(agents.sessions[runningWorkerId]?.archiveState).toBe("active")
 
-  // Collapsed project row continues spinning because sibling Worker is still running.
+  // Expanded project shows only the running sibling spinning; archived Worker is idle.
   const projectRow = () => wrapper.get(`[data-project-workspace="${workspaceId}"]`)
   const toggleWorkers = () => projectRow().get('button[aria-label="Sessions in Project Alpha"]')
-  expect(toggleWorkers().attributes("aria-expanded")).toBe("false")
-  expect(projectRow().get("[data-open-project] [data-session-working]").attributes("data-session-working")).toBe("working")
-
-  // Expanded project shows only the running sibling spinning; archived Worker is idle.
-  await toggleWorkers().trigger("click")
-  await flushPromises()
+  expect(toggleWorkers().attributes("aria-expanded")).toBe("true")
   expect(projectRow().get(`a[href^="/sessions/${runningWorkerId}"] [data-session-working]`).attributes("data-session-working")).toBe("working")
   expect(projectRow().find(`a[href^="/sessions/${archivedWorkerId}"] [data-session-working]`).exists()).toBe(false)
   expect(agents.isWorking(archivedWorkerId)).toBe(false)
   expect(agents.isWorking(runningWorkerId)).toBe("working")
+
+  // Collapsed project row continues spinning because sibling Worker is still running.
+  await toggleWorkers().trigger("click")
+  await flushPromises()
+  expect(toggleWorkers().attributes("aria-expanded")).toBe("false")
+  expect(projectRow().get("[data-open-project] [data-session-working]").attributes("data-session-working")).toBe("working")
 
   // Direct SidebarSessionRow rendering of the archived Worker record also stays idle.
   const archivedRow = mount(SidebarSessionRow, {
@@ -570,11 +569,12 @@ test("archiving a busy unopened Worker via sidebar context menu updates sidebar 
 
   const projectRow = () => wrapper.get(`[data-project-workspace="${workspaceId}"]`)
   const toggleWorkers = () => projectRow().get('button[aria-label="Sessions in Project Alpha"]')
-  expect(projectRow().get("[data-open-project] [data-session-working]").attributes("data-session-working")).toBe("working")
-
+  expect(projectRow().get(`a[href^="/sessions/${workerId}"] [data-session-working]`).attributes("data-session-working")).toBe("working")
   await toggleWorkers().trigger("click")
   await flushPromises()
-  expect(projectRow().get(`a[href^="/sessions/${workerId}"] [data-session-working]`).attributes("data-session-working")).toBe("working")
+  expect(projectRow().get("[data-open-project] [data-session-working]").attributes("data-session-working")).toBe("working")
+  await toggleWorkers().trigger("click")
+  await flushPromises()
 
   await projectRow().get('button[aria-label="Archive session"]').trigger("click")
   await flushPromises()
@@ -611,6 +611,7 @@ test("shared session indicator rule preserves archiving progress, silences archi
 
 test("restart recovery reconciles stale active/busy Central summary against authoritative daemon archive state without opening detail", async () => {
   for (const order of ["history-first", "summary-first"] as const) {
+    window.localStorage.clear()
     activePinia = createPinia()
     setActivePinia(activePinia)
     useWorkspaceAgentMode().value = true
@@ -758,17 +759,17 @@ test("restart recovery reconciles stale active/busy Central summary against auth
       expect(agents.isWorking(archivedId)).toBe(false)
       expect(agents.sessions[siblingId]?.archiveState).toBe("active")
       expect(agents.isWorking(siblingId)).toBe("working")
-      expect(projectRow().get("[data-open-project] [data-session-working]").attributes("data-session-working")).toBe("working")
-      await toggleWorkers().trigger("click")
-      await flushPromises()
       expect(projectRow().find(`a[href^="/sessions/${archivedId}"]`).exists()).toBe(false)
       expect(projectRow().get(`a[href^="/sessions/${siblingId}"] [data-session-working]`).attributes("data-session-working")).toBe("working")
       await toggleWorkers().trigger("click")
       await flushPromises()
+      expect(projectRow().get("[data-open-project] [data-session-working]").attributes("data-session-working")).toBe("working")
 
       resolveSummary()
       await flushPromises()
     } else {
+      await toggleWorkers().trigger("click")
+      await flushPromises()
       resolveList()
       await initialRefresh
       await flushPromises()
@@ -1252,6 +1253,9 @@ test("reconciliation preserves archiving progress on active machine and isolates
   // Peer machine "73" archived session "85" must NOT overwrite active machine "72"'s archiving session "85".
   expect(agents.sessions[sharedSessionId]?.archiveState).toBe("archiving")
   const projectRow = () => wrapper.get(`[data-project-workspace="${workspaceId}"]`)
+  expect(projectRow().get(`a[href^="/sessions/${sharedSessionId}"] [data-session-working]`).attributes("data-session-working")).toBe("archiving")
+  await projectRow().get('button[aria-label="Sessions in deskfleet-app"]').trigger("click")
+  await flushPromises()
   expect(projectRow().get("[data-open-project] [data-session-working]").attributes("data-session-working")).toBe("archiving")
 
   // Once machine "72" itself finishes archiving (seq 115), the indicator clears.
@@ -1409,25 +1413,25 @@ test("cold-start and persistent summary failure: archived 85 never renders or sp
     const projectRow = () => wrapper.get(`[data-project-workspace="${workspaceId}"]`)
     const toggleWorkers = () => projectRow().get('button[aria-label="Sessions in deskfleet-app"]')
 
-    // 1) No active sibling + summary failing: collapsed project and Worker row must NOT spin on first render.
+    // 1) No active sibling + summary failing: expanded Worker list and collapsed project must NOT spin on first render.
     expect(agents.views[archivedId]).toBeUndefined()
     expect(agents.sessions[archivedId]?.archiveState).toBe("archived")
     expect(agents.isWorking(archivedId)).toBe(false)
-    expect(projectRow().find("[data-open-project] [data-session-working]").exists()).toBe(false)
+    expect(projectRow().find(`a[href^="/sessions/${archivedId}"]`).exists()).toBe(false)
     await toggleWorkers().trigger("click")
     await flushPromises()
-    expect(projectRow().find(`a[href^="/sessions/${archivedId}"]`).exists()).toBe(false)
+    expect(projectRow().find("[data-open-project] [data-session-working]").exists()).toBe(false)
 
     // 2) Active sibling 114 starts running while summary STILL fails: cannot pass by hiding all running states.
     siblingWorking = "working"
     await agents.refresh()
     await flushPromises()
     expect(agents.isWorking(siblingId)).toBe("working")
-    expect(projectRow().get(`a[href^="/sessions/${siblingId}"] [data-session-working]`).attributes("data-session-working")).toBe("working")
-    expect(projectRow().find(`a[href^="/sessions/${archivedId}"]`).exists()).toBe(false)
+    expect(projectRow().get("[data-open-project] [data-session-working]").attributes("data-session-working")).toBe("working")
     await toggleWorkers().trigger("click")
     await flushPromises()
-    expect(projectRow().get("[data-open-project] [data-session-working]").attributes("data-session-working")).toBe("working")
+    expect(projectRow().get(`a[href^="/sessions/${siblingId}"] [data-session-working]`).attributes("data-session-working")).toBe("working")
+    expect(projectRow().find(`a[href^="/sessions/${archivedId}"]`).exists()).toBe(false)
 
     wrapper.unmount()
     wrappers.pop()
@@ -1571,11 +1575,15 @@ test("archive regression guard (snapshot entry): late seq-less legacy WorkspaceA
   expect(agents.isWorking(sessionId)).toBe("working")
 
   const projectRow = () => wrapper.get(`[data-project-workspace="${workspaceId}"]`)
+  expect(projectRow().get(`a[href^="/sessions/${sessionId}"] [data-session-working]`).attributes("data-session-working")).toBe("working")
+  await projectRow().get('button[aria-label="Sessions in deskfleet-app"]').trigger("click")
+  await flushPromises()
   expect(projectRow().get("[data-open-project] [data-session-working]").attributes("data-session-working")).toBe("working")
 })
 
 test("archive regression guard (confirmArchive entry): late archive confirmation callback cannot overwrite restored active@502", async () => {
   for (const variant of ["seq-less-legacy", "stale-sequenced"] as const) {
+    window.localStorage.clear()
     activePinia = createPinia()
     setActivePinia(activePinia)
     useWorkspaceAgentMode().value = true
@@ -1735,6 +1743,9 @@ test("archive regression guard (confirmArchive entry): late archive confirmation
     await flushPromises()
     expect(agents.sessions[sessionId]?.archiveState).toBe("active")
     expect(agents.isWorking(sessionId)).toBe("working")
+    expect(wrapper.get(`[data-project-workspace="${workspaceId}"] a[href^="/sessions/${sessionId}"] [data-session-working]`).attributes("data-session-working")).toBe("working")
+    await wrapper.get(`[data-project-workspace="${workspaceId}"] button[aria-label="Sessions in deskfleet-app"]`).trigger("click")
+    await flushPromises()
     expect(wrapper.get(`[data-project-workspace="${workspaceId}"]`).get("[data-open-project] [data-session-working]").attributes("data-session-working")).toBe("working")
 
     wrapper.unmount()
