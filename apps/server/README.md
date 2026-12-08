@@ -46,6 +46,10 @@ Use HTTPS and origins on the same site for the browser's SameSite=Lax cookies;
 unrelated cross-site Web/API hosting is unsupported. SMTP uses mandatory STARTTLS
 (default port 587). The local mail-file sink is available only on localhost.
 
+For outbound HTTPS and SMTP STARTTLS, the server prefers the hybrid
+`X25519MLKEM768` key exchange in TLS 1.3 and can still negotiate a classical
+key exchange with peers that require one.
+
 Electron opens the system browser at the trusted Web origin. Approval returns a
 60-second one-use `#loginCode` to `http://127.0.0.1:<port>/auth/callback`; the
 main process exchanges it with its private verifier. Other callback hosts,
