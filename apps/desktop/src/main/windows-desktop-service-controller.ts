@@ -14,11 +14,18 @@ function optionalBoolean(value: object, key: string): boolean | undefined {
 export class WindowsDesktopServiceController {
   #available: boolean
   #run: WindowsDesktopServiceRunner
+  #onChanged?: (state: WindowsDesktopServiceState) => void
   #changing = false
+  #silentUpdateFailed = false
 
-  constructor(available: boolean, run: WindowsDesktopServiceRunner) {
+  constructor(
+    available: boolean,
+    run: WindowsDesktopServiceRunner,
+    onChanged?: (state: WindowsDesktopServiceState) => void,
+  ) {
     this.#available = available
     this.#run = run
+    this.#onChanged = onChanged
   }
 
   async get(): Promise<WindowsDesktopServiceState> {
@@ -30,7 +37,11 @@ export class WindowsDesktopServiceController {
     }
     const maintenanceInstalled = optionalBoolean(state, "maintenanceInstalled")
     const updateAvailable = optionalBoolean(state, "updateAvailable")
-    const silentUpdateAvailable = optionalBoolean(state, "silentUpdateAvailable")
+    const rawSilentUpdateAvailable = optionalBoolean(state, "silentUpdateAvailable")
+    if (!state.installed || !updateAvailable) this.#silentUpdateFailed = false
+    const silentUpdateAvailable = rawSilentUpdateAvailable === undefined
+      ? undefined
+      : this.#silentUpdateFailed ? false : rawSilentUpdateAvailable
     return {
       available: true,
       installed: state.installed,
@@ -49,8 +60,11 @@ export class WindowsDesktopServiceController {
       const current = await this.get()
       if (enabled ? !current.installed || !current.running : current.installed) {
         await this.#run(enabled ? "elevate-install" : "elevate-uninstall")
+        this.#silentUpdateFailed = false
       }
-      return await this.get()
+      const next = await this.get()
+      this.#onChanged?.(next)
+      return next
     } finally { this.#changing = false }
   }
 
@@ -74,12 +88,21 @@ export class WindowsDesktopServiceController {
           // The installed DeskFleetMaintenance binary may predate a key
           // rotation or protocol change, or fail locally. Fall back to online
           // UAC elevation so an explicit Update action refreshes both services.
-          await this.#run("elevate-install")
+          this.#silentUpdateFailed = true
+          try {
+            await this.#run("elevate-install")
+          } catch (error) {
+            this.#onChanged?.({ ...current, silentUpdateAvailable: false })
+            throw error
+          }
         }
       } else if (current.updateAvailable || !current.running || !current.maintenanceInstalled) {
         await this.#run("elevate-install")
       }
-      return await this.get()
+      this.#silentUpdateFailed = false
+      const next = await this.get()
+      this.#onChanged?.(next)
+      return next
     } finally { this.#changing = false }
   }
 
@@ -90,10 +113,20 @@ export class WindowsDesktopServiceController {
   async reconcileOnStartup(): Promise<void> {
     if (!this.#available || this.#changing) return
     const current = await this.get()
-    if (!current.installed || !current.silentUpdateAvailable) return
+    if (!current.installed || !current.silentUpdateAvailable) {
+      if (current.installed && current.updateAvailable) this.#onChanged?.(current)
+      return
+    }
+    if (this.#changing) return
     this.#changing = true
     try {
       await this.#run("maintenance-update")
+      this.#silentUpdateFailed = false
+      this.#onChanged?.({ ...current, updateAvailable: false, silentUpdateAvailable: false })
+    } catch (error) {
+      this.#silentUpdateFailed = true
+      this.#onChanged?.({ ...current, silentUpdateAvailable: false })
+      throw error
     } finally { this.#changing = false }
   }
 }

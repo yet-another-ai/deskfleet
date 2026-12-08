@@ -3,11 +3,19 @@ import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { promisify } from "node:util"
 import { app } from "electron"
-import { windowsDesktopServiceEvents } from "../shared/ipc-events.ts"
+import type { WindowsDesktopServiceState } from "@deskfleet/client/windows-desktop-service"
+import { windowsDesktopServiceChangedEvent, windowsDesktopServiceEvents } from "../shared/ipc-events.ts"
 import { getMainIpc, handleApi, type MainIpcContext } from "./ipc.ts"
 import { WindowsDesktopServiceController } from "./windows-desktop-service-controller.ts"
 
 const execute = promisify(execFile)
+
+export function publishWindowsDesktopServiceState(
+  state: WindowsDesktopServiceState,
+  ctx: MainIpcContext = getMainIpc(),
+): void {
+  void ctx.emit(windowsDesktopServiceChangedEvent, state)
+}
 
 export function installWindowsDesktopServiceIpc(controller: WindowsDesktopServiceController, ctx: MainIpcContext = getMainIpc()): () => void {
   return handleApi(ctx, windowsDesktopServiceEvents, {
@@ -32,7 +40,7 @@ export function installWindowsDesktopService(ctx: MainIpcContext = getMainIpc())
       ...(command === "maintenance-update" ? { timeout: 90_000 } : {}),
     })
     return stdout
-  })
+  }, state => publishWindowsDesktopServiceState(state, ctx))
   installWindowsDesktopServiceIpc(controller, ctx)
   return controller
 }

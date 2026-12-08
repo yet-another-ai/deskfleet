@@ -588,6 +588,14 @@
     "installing": "正在重启…",
     "failed": "更新失败，请重试，或退出并重新打开 DeskFleet。"
   },
+  "windowsServiceUpdates": {
+    "available": "桌面服务更新需要管理员授权",
+    "update": "更新服务",
+    "updating": "正在更新服务…",
+    "retry": "重试更新服务",
+    "dismiss": "关闭桌面服务更新提示",
+    "failed": "服务更新失败，请同意管理员授权后重试，或前往「设置 → 权限」更新。"
+  },
   "providerUpdates": {
     "available": "{count} 种 Agent 工具有更新",
     "completed": "Agent 工具已更新",

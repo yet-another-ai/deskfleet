@@ -301,11 +301,12 @@ format 2 manifest's ML-DSA-65 signature against its compile-time trusted public 
 (`DESKFLEET_WINDOWS_SERVICE_PUBLIC_KEYS`), enforces a monotonic SemVer floor
 against `desktop-service.installed.json` and its own version to prevent
 downgrades, atomically swaps and restarts `DeskFleetDesktop` with recovery
-rollback, and exits. For unsigned builds and installations with a missing or
-older maintenance service, Settings offers an online **Update** action. The
-user approves UAC to install both current services while DeskFleet remains
-connected. This also provisions the trusted ML-DSA-65 keys on hosts upgrading
-from the original maintenance service.
+rollback, and exits. For unsigned builds and installations where `DeskFleetMaintenance` is missing,
+outdated, or rejects the silent update, DeskFleet surfaces a bottom-left sidebar
+update notice alongside Settings → Permissions → **Update**. The user approves
+UAC to install both current services while DeskFleet remains connected. This
+also provisions the trusted ML-DSA-65 keys on hosts upgrading from the original
+maintenance service.
 
 When installed, display discovery, codec probing, capture/encoding, and input use
 the service. A missing service preserves the user-process backend. A stopped or

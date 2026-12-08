@@ -6,7 +6,7 @@ import type { WindowsDesktopServiceController } from "./windows-desktop-service-
 import { createDesktopRendererClient } from "../renderer/src/desktop-api.ts"
 
 vi.mock("electron", () => ({ app: {}, ipcMain: {} }))
-import { installWindowsDesktopServiceIpc } from "./windows-desktop-service.ts"
+import { installWindowsDesktopServiceIpc, publishWindowsDesktopServiceState } from "./windows-desktop-service.ts"
 
 const bridge = { platform: "win32" as const, locale: "en-US" as const, includeCentral: false, send() {}, on: () => () => {} }
 
@@ -35,4 +35,11 @@ test("Windows desktop service IPC exposes only fixed validated operations", asyn
 
   controller.setEnabled.mockRejectedValueOnce(new Error("Administrator approval was cancelled"))
   await expect(api.setEnabled(false)).rejects.toThrow("Administrator approval was cancelled")
+
+  const seen: unknown[] = []
+  const unsubscribe = api.onChanged!(next => seen.push(next))
+  const updated = { ...state, installed: true, running: true, updateAvailable: true, silentUpdateAvailable: false }
+  publishWindowsDesktopServiceState(updated, ctx)
+  await vi.waitFor(() => expect(seen).toEqual([updated]))
+  unsubscribe()
 })

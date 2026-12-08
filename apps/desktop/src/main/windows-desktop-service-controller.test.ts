@@ -186,3 +186,85 @@ test("malformed status is reported instead of being treated as an absent service
     await expect(controller.get()).rejects.toThrow()
   }
 })
+
+test("failed silent startup update publishes elevation-required state and skips silent retry on explicit update", async () => {
+  let state = {
+    installed: true,
+    running: true,
+    maintenanceInstalled: true,
+    updateAvailable: true,
+    silentUpdateAvailable: true,
+  }
+  const published: unknown[] = []
+  const run = vi.fn(async (command: WindowsDesktopServiceCommand) => {
+    if (command === "maintenance-update") throw new Error("untrusted signing key")
+    if (command === "elevate-install") {
+      state = { ...state, updateAvailable: false, silentUpdateAvailable: false }
+      return ""
+    }
+    return JSON.stringify(state)
+  })
+  const controller = new WindowsDesktopServiceController(true, run, next => published.push(next))
+
+  await expect(controller.reconcileOnStartup()).rejects.toThrow("untrusted signing key")
+  expect(published).toEqual([{
+    available: true,
+    installed: true,
+    running: true,
+    maintenanceInstalled: true,
+    updateAvailable: true,
+    silentUpdateAvailable: false,
+  }])
+  expect(await controller.get()).toMatchObject({ updateAvailable: true, silentUpdateAvailable: false })
+
+  run.mockClear()
+  expect(await controller.update()).toMatchObject({ updateAvailable: false, silentUpdateAvailable: false })
+  expect(run.mock.calls.map(([command]) => command)).toEqual(["status", "elevate-install", "status"])
+  expect(published.at(-1)).toMatchObject({ updateAvailable: false, silentUpdateAvailable: false })
+})
+
+test("successful startup reconciliation and legacy hosts publish their current service state", async () => {
+  const published: unknown[] = []
+  let state = {
+    installed: true,
+    running: true,
+    maintenanceInstalled: true,
+    updateAvailable: true,
+    silentUpdateAvailable: true,
+  }
+  const run = vi.fn(async (command: WindowsDesktopServiceCommand) => {
+    if (command === "maintenance-update") {
+      state = { ...state, updateAvailable: false, silentUpdateAvailable: false }
+      return ""
+    }
+    return JSON.stringify(state)
+  })
+  const controller = new WindowsDesktopServiceController(true, run, next => published.push(next))
+  await controller.reconcileOnStartup()
+  expect(published).toEqual([{
+    available: true,
+    installed: true,
+    running: true,
+    maintenanceInstalled: true,
+    updateAvailable: false,
+    silentUpdateAvailable: false,
+  }])
+
+  published.length = 0
+  state = {
+    installed: true,
+    running: true,
+    maintenanceInstalled: false,
+    updateAvailable: true,
+    silentUpdateAvailable: false,
+  }
+  await controller.reconcileOnStartup()
+  expect(published).toEqual([{
+    available: true,
+    installed: true,
+    running: true,
+    maintenanceInstalled: false,
+    updateAvailable: true,
+    silentUpdateAvailable: false,
+  }])
+})

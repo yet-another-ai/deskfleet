@@ -26,7 +26,7 @@ import type { SpeechApi, SpeechEvent } from "@deskfleet/client/speech"
 import type { SystemApi } from "@deskfleet/client/system"
 import type { TerminalSessionEvent, TerminalSignalingApi } from "@deskfleet/client/terminal"
 import type { UpdateApi, UpdateState } from "@deskfleet/client/updates"
-import type { WindowsDesktopServiceApi } from "@deskfleet/client/windows-desktop-service"
+import type { WindowsDesktopServiceApi, WindowsDesktopServiceState } from "@deskfleet/client/windows-desktop-service"
 
 export {
   MAIN_IPC_CHANNEL, MAIN_IPC_ERROR_CHANNEL, WINDOW_IPC_CHANNEL, WINDOW_IPC_ERROR_CHANNEL,
@@ -77,6 +77,7 @@ export const onboardingEvents = defineApiEvents<OnboardingApi, [
 export const updatesEvents = defineApiEvents<UpdateApi, ["get", "check", "install"]>("deskfleet:updates", ["get", "check", "install"])
 export const updatesChangedEvent = defineEventa<UpdateState>("deskfleet:updates:changed")
 export const windowsDesktopServiceEvents = defineApiEvents<WindowsDesktopServiceApi, ["get", "setEnabled", "update"]>("deskfleet:windows-service", ["get", "setEnabled", "update"])
+export const windowsDesktopServiceChangedEvent = defineEventa<WindowsDesktopServiceState>("deskfleet:windows-service:changed")
 export const nativeDesktopEvents = { open: defineInvokeEventa<void, [NativeDesktopRequest]>("deskfleet:native-desktop:open") }
 export const portsEvents = defineApiEvents<PortsApi, ["start", "list", "stop"]>("deskfleet:ports", ["start", "list", "stop"])
 export const speechEvents = defineApiEvents<SpeechApi, ["status", "start", "stop", "cancel"]>("deskfleet:speech", ["status", "start", "stop", "cancel"])

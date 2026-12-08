@@ -311,6 +311,35 @@ pub fn should_update_installed_record(
     SemVer::from_str(&record.version).map_or(true, |recorded| recorded < *candidate)
 }
 
+/// Returns whether a bundled signed manifest is eligible for a silent
+/// `DeskFleetMaintenance` update given the on-disk installation record.
+///
+/// The bundled status probe runs the new executable and must not compare
+/// against its own `CARGO_PKG_VERSION`; the installed maintenance service
+/// still enforces its own compiled-in version floor during the update.
+#[must_use]
+pub fn can_silent_update_manifest(
+    manifest: &ServiceManifest,
+    bundled_sha256: &str,
+    bundled_size: u64,
+    trusted_keys: &[(&str, &[u8])],
+    installed_record: Option<&InstalledRecord>,
+    installed_sha256: Option<&str>,
+) -> bool {
+    let Ok(candidate) = verify_manifest(manifest, bundled_sha256, bundled_size, trusted_keys)
+    else {
+        return false;
+    };
+    let recorded_floor = installed_record.and_then(|record| SemVer::from_str(&record.version).ok());
+    match recorded_floor {
+        Some(floor) => matches!(
+            check_version_floor(&candidate, bundled_sha256, &floor, installed_sha256),
+            Ok(true)
+        ),
+        None => installed_sha256 != Some(bundled_sha256),
+    }
+}
+
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
@@ -516,6 +545,76 @@ mod tests {
             }),
             &v_old,
             &new_hash,
+        ));
+    }
+
+    #[test]
+    fn bundled_silent_update_checks_recorded_floor_not_bundled_version() {
+        let key = PqdsaKeyPair::generate(&ML_DSA_65_SIGNING).unwrap();
+        let public = key.public_key().as_der().unwrap();
+        let trusted = [("v1", public.as_ref())];
+        let old_hash = encode_hex(&Sha256::digest(b"old-service"));
+        let (manifest, new_hash, size) = signed_manifest(&key, "v1", "0.30.0", b"new-service");
+
+        // Newer bundled release than the installed record -> eligible for silent update.
+        let older_record = InstalledRecord {
+            version: "0.29.0".to_owned(),
+            sha256: old_hash.clone(),
+        };
+        assert!(can_silent_update_manifest(
+            &manifest,
+            &new_hash,
+            size,
+            &trusted,
+            Some(&older_record),
+            Some(&old_hash),
+        ));
+
+        // Same version with a different binary digest -> requires UAC, not silent update.
+        let same_version_record = InstalledRecord {
+            version: "0.30.0".to_owned(),
+            sha256: old_hash.clone(),
+        };
+        assert!(!can_silent_update_manifest(
+            &manifest,
+            &new_hash,
+            size,
+            &trusted,
+            Some(&same_version_record),
+            Some(&old_hash),
+        ));
+
+        // Older bundled release than the installed record -> never silently downgrade.
+        let newer_record = InstalledRecord {
+            version: "0.31.0".to_owned(),
+            sha256: old_hash.clone(),
+        };
+        assert!(!can_silent_update_manifest(
+            &manifest,
+            &new_hash,
+            size,
+            &trusted,
+            Some(&newer_record),
+            Some(&old_hash),
+        ));
+
+        // Missing record with differing binary still lets the installed maintenance
+        // service evaluate against its own compiled-in version floor.
+        assert!(can_silent_update_manifest(
+            &manifest,
+            &new_hash,
+            size,
+            &trusted,
+            None,
+            Some(&old_hash),
+        ));
+        assert!(!can_silent_update_manifest(
+            &manifest,
+            &new_hash,
+            size,
+            &trusted,
+            None,
+            Some(&new_hash),
         ));
     }
 

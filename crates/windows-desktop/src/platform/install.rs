@@ -27,8 +27,8 @@ use super::{
 use crate::ServiceStatus;
 use crate::install_files::PreparedInstall;
 use crate::manifest::{
-    InstalledRecord, SemVer, ServiceManifest, check_version_floor, sha256_file,
-    trusted_public_keys, verify_manifest,
+    InstalledRecord, SemVer, ServiceManifest, can_silent_update_manifest, sha256_file,
+    trusted_public_keys,
 };
 
 const DELETE_RIGHT: u32 = 0x0001_0000;
@@ -169,20 +169,16 @@ fn can_silent_update(
     let Ok(manifest) = serde_json::from_str::<ServiceManifest>(&raw) else {
         return false;
     };
-    let Ok(candidate) = verify_manifest(
+    let Ok(recorded) = read_installed_record() else {
+        return false;
+    };
+    can_silent_update_manifest(
         &manifest,
         bundled_sha256,
         bundled_size,
         trusted_public_keys(),
-    ) else {
-        return false;
-    };
-    let Ok(floor) = installed_version_floor() else {
-        return false;
-    };
-    matches!(
-        check_version_floor(&candidate, bundled_sha256, &floor, installed_sha256),
-        Ok(true)
+        recorded.as_ref(),
+        installed_sha256,
     )
 }
 

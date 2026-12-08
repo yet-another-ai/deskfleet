@@ -20,6 +20,7 @@ import TeamOnboarding from "./components/account/TeamOnboarding.vue"
 import AccountFooter from "./components/sidebar/AccountFooter.vue"
 import AccountNotices from "./components/sidebar/AccountNotices.vue"
 import AppUpdateNotice from "./components/sidebar/AppUpdateNotice.vue"
+import WindowsDesktopServiceNotice from "./components/sidebar/WindowsDesktopServiceNotice.vue"
 import SidebarLink from "./components/sidebar/SidebarLink.vue"
 import { router } from "./router/index.ts"
 import { accountSessionKey, createAccountSession } from "./composables/useAccountSession.ts"
@@ -220,6 +221,7 @@ if (props.host.onboarding) void loadOnboarding()
           <div class="hidden md:block md:flex-1" />
           <div :class="route.name === 'super-agent' ? 'hidden md:contents' : 'contents'">
             <AccountNotices />
+            <WindowsDesktopServiceNotice />
             <AppUpdateNotice />
             <AccountFooter />
           </div>

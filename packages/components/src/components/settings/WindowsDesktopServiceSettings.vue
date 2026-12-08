@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from "vue"
+import { computed, onScopeDispose } from "vue"
 import { useAsyncState, useEventListener } from "@vueuse/core"
 import { useI18n } from "vue-i18n"
 import type { WindowsDesktopServiceState } from "@deskfleet/client/windows-desktop-service"
@@ -24,6 +24,13 @@ const { state, isLoading, error, executeImmediate } = useAsyncState(
   { resetOnExecute: false, onError: () => {} },
 )
 const requestError = computed(() => error.value instanceof Error ? error.value.message : error.value ? String(error.value) : null)
+if (api?.onChanged) {
+  onScopeDispose(api.onChanged(next => {
+    if (isLoading.value) return
+    state.value = next
+    error.value = undefined
+  }))
+}
 useEventListener("focus", () => { if (!isLoading.value) void executeImmediate("get") })
 defineExpose({ refresh: () => { if (!isLoading.value) void executeImmediate("get") } })
 </script>

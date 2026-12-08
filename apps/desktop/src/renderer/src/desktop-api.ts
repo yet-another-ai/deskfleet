@@ -19,7 +19,8 @@ import {
   networkDiagnosticsEvents, onboardingEvents, openNotificationSessionEvent, portsEvents,
   providersChangedEvent, providersEvents, settingsChangedEvent, settingsEvents, speechEvent,
   speechEvents, systemEvents, terminalEvents, terminalSessionEvent, updatesChangedEvent,
-  updatesEvents, WINDOW_IPC_CHANNEL, WINDOW_IPC_ERROR_CHANNEL, windowsDesktopServiceEvents,
+  updatesEvents, WINDOW_IPC_CHANNEL, WINDOW_IPC_ERROR_CHANNEL, windowsDesktopServiceChangedEvent,
+  windowsDesktopServiceEvents,
   type DesktopIpcBridge, type FileStreamChunk, type LocalChannelDeliveryEvent, type MessageChannelEvents,
 } from "../../shared/ipc-events.ts"
 
@@ -188,7 +189,12 @@ export function createDesktopRendererClient(
     ...(bridge.platform === "darwin" || bridge.platform === "win32"
       ? { speech: { ...invokeApi(mainCtx, speechEvents), onEvent: l => onEvent(mainCtx, speechEvent, l) } } : {}),
     updates: { ...invokeApi(mainCtx, updatesEvents), onChanged: l => onEvent(mainCtx, updatesChangedEvent, l) },
-    ...(bridge.platform === "win32" ? { windowsDesktopService: invokeApi(mainCtx, windowsDesktopServiceEvents) } : {}),
+    ...(bridge.platform === "win32" ? {
+      windowsDesktopService: {
+        ...invokeApi(mainCtx, windowsDesktopServiceEvents),
+        onChanged: l => onEvent(mainCtx, windowsDesktopServiceChangedEvent, l),
+      },
+    } : {}),
     nativeDesktop: invokeApi(mainCtx, nativeDesktopEvents),
     files,
     ports: invokeApi(mainCtx, portsEvents),
