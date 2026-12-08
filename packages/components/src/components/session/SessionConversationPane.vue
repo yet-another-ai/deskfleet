@@ -5,6 +5,7 @@ import { computed, nextTick, onBeforeUnmount, onScopeDispose, provide, ref, shal
 import { useI18n } from "vue-i18n"
 import { useRoute } from "vue-router"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
+import { usePortsApi } from "../../composables/usePortsApi.ts"
 import { useNativeSelectionMenu } from "../../composables/useNativeSelectionMenu.ts"
 import { useScrollFade } from "../../composables/useScrollFade.ts"
 import { useSessionSearch } from "../../composables/useSessionSearch.ts"
@@ -45,13 +46,14 @@ const { t } = useI18n()
 const route = useRoute()
 const platformClient = usePlatformClient()
 const { platform } = platformClient
+const ports = usePortsApi()
 const layout = useLayoutStore()
-const webPreviewSupported = isWebPreviewSupported(platformClient)
+const webPreviewSupported = computed(() => isWebPreviewSupported(platformClient, ports.value))
 let loopbackDialogSeq = 0
 const loopbackDialog = shallowRef<{ id: number; target: WebPreviewTarget }>()
 watch(() => props.sessionId, () => { loopbackDialog.value = undefined })
 provide(sessionLoopbackLinkKey, (rawUrl: string): boolean => {
-  if (!props.sessionId || !webPreviewSupported || !layout.sessionWindowsAvailable) return false
+  if (!props.sessionId || !webPreviewSupported.value || !layout.sessionWindowsAvailable) return false
   const target = parseLoopbackHttpUrl(rawUrl)
   if (!target) return false
   loopbackDialog.value = { id: ++loopbackDialogSeq, target }

@@ -296,7 +296,6 @@ export interface DesktopAccountContainerOptions {
   readonly installNetworkDiagnostics: (central: HttpCentralClient) => void
   readonly createSpeech: () => ClosableResource
   readonly createFiles: (central: CentralApi) => ClosableResource
-  readonly createPorts?: (central: CentralApi) => ClosableResource
   readonly createLocalChannels: (central: HttpCentralClient) => ClosableResource
   readonly createMuxChannels: (central: CentralApi) => ClosableResource
   readonly createNotifications: (central: CentralApi) => ClosableResource
@@ -355,7 +354,6 @@ export function createDesktopAccountContainer(
       options.installNetworkDiagnostics(central)
       const speech = options.createSpeech()
       const files = options.createFiles(central)
-      const ports = options.createPorts?.(central)
       const localChannels = options.createLocalChannels(central)
       const muxChannels = options.createMuxChannels(central)
       const notifications = options.createNotifications(central)
@@ -364,7 +362,6 @@ export function createDesktopAccountContainer(
         notifications.close()
         const results = await Promise.allSettled([
           files.close(),
-          ports?.close(),
           localChannels.close(),
           muxChannels.close(),
           nativeDesktop.close(),

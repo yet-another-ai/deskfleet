@@ -8,8 +8,8 @@ import { defineKey } from "injeca"
 import { defineApiEvents } from "../../shared/ipc-events.ts"
 import { handleApi, type MainIpcContext } from "../ipc.ts"
 
-export type PluginMainApiHandlers<T, K extends keyof T> = {
-  [P in K]-?: NonNullable<T[P]> extends (...args: infer A) => Promise<infer R>
+export type PluginMainApiHandlers<T> = {
+  [P in keyof T]-?: NonNullable<T[P]> extends (...args: infer A) => Promise<infer R>
     ? (...args: A) => R | Promise<R>
     : never
 }
@@ -17,10 +17,7 @@ export type PluginMainApiHandlers<T, K extends keyof T> = {
 export interface PluginMainEventa {
   readonly pluginId: string
   readonly prefix: string
-  handleApi<T, const K extends readonly (keyof T)[]>(
-    methods: K,
-    handlers: PluginMainApiHandlers<T, K[number]>,
-  ): () => void
+  handleApi<T>(handlers: PluginMainApiHandlers<T>): () => void
   emit<Payload>(
     eventName: string,
     payload: Payload,
@@ -44,17 +41,15 @@ export function createScopedPluginMainEventa(
   const channel: PluginMainEventa = {
     pluginId,
     prefix,
-    handleApi<T, const K extends readonly (keyof T)[]>(
-      methods: K,
-      handlers: PluginMainApiHandlers<T, K[number]>,
-    ): () => void {
+    handleApi<T>(handlers: PluginMainApiHandlers<T>): () => void {
       if (disposed) {
         throw new Error(`Plugin '${pluginId}' Eventa channel is already disposed`)
       }
+      const methods = Object.keys(handlers as Record<string, unknown>) as (keyof T & string)[]
       for (const method of methods) {
-        assertValidPluginEventSegment(String(method))
+        assertValidPluginEventSegment(method)
       }
-      const events = defineApiEvents<T, K>(prefix, methods)
+      const events = defineApiEvents<T, typeof methods>(prefix, methods)
       const unregister = handleApi(ctx, events, handlers as never)
       const off = () => {
         if (!disposers.delete(off)) return

@@ -16,6 +16,7 @@ import GithubPanel from "../components/details/GithubPanel.vue"
 import SessionWebPreviewPanel from "../components/preview/SessionWebPreviewPanel.vue"
 import SessionPreviewWindow from "../components/session/SessionPreviewWindow.vue"
 import { usePlatformClient } from "../composables/usePlatformClient.ts"
+import { usePortsApi } from "../composables/usePortsApi.ts"
 import { useSessionLabel } from "../composables/useSessionLabel.ts"
 import { previewDefaultTitle } from "../services/preview.ts"
 import {
@@ -51,7 +52,8 @@ const props = withDefaults(defineProps<{
 
 const { t } = useI18n()
 const platformClient = usePlatformClient()
-const webPreviewAvailable = isWebPreviewSupported(platformClient)
+const ports = usePortsApi()
+const webPreviewAvailable = computed(() => isWebPreviewSupported(platformClient, ports.value))
 const fleet = useFleetStore()
 const layout = useLayoutStore()
 const terminals = useTerminalsStore()
@@ -243,7 +245,7 @@ const windows = computed<WindowItem[]>(() => {
       lazy: true,
     },
     ...previewWindows,
-    ...(webPreviewAvailable ? webPreviews.value.map<WindowItem>(entry => ({
+    ...(webPreviewAvailable.value ? webPreviews.value.map<WindowItem>(entry => ({
       id: `web-preview:${entry.id}`,
       slot: "webPreview",
       title: formatWebPreviewTabTitle(entry.url, t("webPreview.title")),
@@ -277,7 +279,7 @@ const actions = computed<WindowAction[]>(() => {
   if (!props.sessionId) return []
   return [
     ...githubAction,
-    ...(webPreviewAvailable ? [{
+    ...(webPreviewAvailable.value ? [{
       id: "web-preview",
       label: t("webPreview.new"),
       mobileAttr: "data-new-web-preview",
@@ -333,7 +335,7 @@ watch(() => layout.sessionWindowRequest, request => {
     if (!props.sessionId) return
     const normalized = normalizeWebPreviewUrl(request.item.url)
     const target = normalized ? parseWebPreviewInput(normalized) : null
-    if (!webPreviewAvailable || !normalized || !target) return
+    if (!webPreviewAvailable.value || !normalized || !target) return
     const reusable = findReusableWebPreview(webPreviews.value, entry => entry.url, target)
     let panelId: string
     if (reusable) {

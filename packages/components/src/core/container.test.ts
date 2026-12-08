@@ -44,7 +44,7 @@ test("UI shell inherits client SDK keys while isolating UI system SDK from user-
       callback({ tools }, { effect }) {
         effect(() => tools.registerTool({
           id: "ports",
-          labelKey: "ports.title",
+          title: "Port forwarding",
           icon: StubIcon,
           component: StubPanel,
           isAvailable: ctx => !ctx.local && !ctx.mobile && ctx.platform !== "web",

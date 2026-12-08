@@ -10,8 +10,8 @@ import {
 import { defineKey } from "injeca"
 import { assertValidPluginId } from "../core/owner.ts"
 
-export type PluginApiMethods<T, K extends keyof T> = {
-  [P in K]-?: NonNullable<T[P]> extends (...args: infer A) => Promise<infer R>
+export type PluginApiMethods<T> = {
+  [P in keyof T]-?: NonNullable<T[P]> extends (...args: infer A) => Promise<infer R>
     ? (...args: A) => Promise<R>
     : never
 }
@@ -20,7 +20,7 @@ export interface PluginClientEventa {
   readonly pluginId: string
   readonly prefix: string
   invoke<Res, Args extends unknown[] = []>(method: string): (...args: Args) => Promise<Res>
-  invokes<T, const K extends readonly (keyof T)[]>(methods: K): PluginApiMethods<T, K[number]>
+  invokes<T>(methods: readonly (keyof T & string)[]): PluginApiMethods<T>
   on<Payload>(eventName: string, listener: (payload: Payload) => void): () => void
 }
 
@@ -59,10 +59,10 @@ export function createScopedPluginClientEventa(
       const call = defineInvoke(ctx, defineInvokeEventa<Res, Args>(`${prefix}:${method}`))
       return (...args: Args) => call(args)
     },
-    invokes<T, const K extends readonly (keyof T)[]>(methods: K): PluginApiMethods<T, K[number]> {
+    invokes<T>(methods: readonly (keyof T & string)[]): PluginApiMethods<T> {
       const events = Object.fromEntries(
         methods.map(method => {
-          const name = assertValidPluginEventSegment(String(method))
+          const name = assertValidPluginEventSegment(method)
           return [method, defineInvokeEventa(`${prefix}:${name}`)]
         }),
       ) as Record<string, InvokeEventa<any, any>>
@@ -70,9 +70,9 @@ export function createScopedPluginClientEventa(
       return Object.fromEntries(
         methods.map(method => [
           method,
-          (...args: unknown[]) => (bound[String(method)] as (payload: unknown[]) => Promise<unknown>)(args),
+          (...args: unknown[]) => (bound[method] as (payload: unknown[]) => Promise<unknown>)(args),
         ]),
-      ) as unknown as PluginApiMethods<T, K[number]>
+      ) as unknown as PluginApiMethods<T>
     },
     on<Payload>(eventName: string, listener: (payload: Payload) => void): () => void {
       if (disposed) return () => {}

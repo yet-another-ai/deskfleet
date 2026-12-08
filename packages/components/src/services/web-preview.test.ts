@@ -59,7 +59,7 @@ test("formats URLs, normalizes stored URLs, formats tab titles, and gates platfo
   expect(isWebPreviewSupported({ platform: "darwin" })).toBe(true)
   expect(isWebPreviewSupported({ platform: "web" })).toBe(false)
   expect(isWebPreviewSupported({ platform: "web", mobile: true })).toBe(false)
-  expect(isWebPreviewSupported({ platform: "web", mobile: true, ports: {} as never })).toBe(true)
+  expect(isWebPreviewSupported({ platform: "web", mobile: true }, {} as never)).toBe(true)
 })
 
 test("clamps and scales web preview viewports", () => {
@@ -117,24 +117,24 @@ test("opens local loopback URLs directly and reuses active external port forward
   }
 
   const target = parseLoopbackHttpUrl("http://localhost:5173/docs?tab=1")!
-  await openLoopbackTargetExternally({ client: { openExternal, ports }, target, local: true })
+  await openLoopbackTargetExternally({ client: { openExternal }, ports, target, local: true })
   expect(ports.start).not.toHaveBeenCalled()
   expect(openExternal).toHaveBeenLastCalledWith("http://localhost:5173/docs?tab=1")
 
   const portTarget = { teamId: "team-1", machineId: "machine-1" }
-  await openLoopbackTargetExternally({ client: { openExternal, ports }, target, local: false, portTarget })
+  await openLoopbackTargetExternally({ client: { openExternal }, ports, target, local: false, portTarget })
   expect(ports.start).toHaveBeenCalledTimes(1)
   expect(openExternal).toHaveBeenLastCalledWith("http://127.0.0.1:45001/docs?tab=1")
 
   // Subsequent external open on the same origin reuses the live forward and updates the path.
   const nextPath = parseLoopbackHttpUrl("http://localhost:5173/settings")!
-  await openLoopbackTargetExternally({ client: { openExternal, ports }, target: nextPath, local: false, portTarget })
+  await openLoopbackTargetExternally({ client: { openExternal }, ports, target: nextPath, local: false, portTarget })
   expect(ports.start).toHaveBeenCalledTimes(1)
   expect(openExternal).toHaveBeenLastCalledWith("http://127.0.0.1:45001/settings")
 
   // Once the forward is stopped, opening externally starts a fresh listener.
   active.clear()
-  await openLoopbackTargetExternally({ client: { openExternal, ports }, target: nextPath, local: false, portTarget })
+  await openLoopbackTargetExternally({ client: { openExternal }, ports, target: nextPath, local: false, portTarget })
   expect(ports.start).toHaveBeenCalledTimes(2)
   expect(openExternal).toHaveBeenLastCalledWith("http://127.0.0.1:45002/settings")
 })

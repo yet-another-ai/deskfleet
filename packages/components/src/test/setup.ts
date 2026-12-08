@@ -3,7 +3,6 @@ import { configureClient } from "@deskfleet/client/platform"
 import { afterEach, vi } from "vitest"
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
 import { AGENT_PROVIDER_TEMPLATES } from "@deskfleet/protocol/provider"
-import { configureDefaultUiShell, createUiShellContainer } from "../core/container.ts"
 import { loadProviderIcons } from "../services/provider-icons.ts"
 
 if (document.compatMode !== "CSS1Compat") {
@@ -103,9 +102,10 @@ const api: DeskfleetDesktopApi = {
   },
 }
 
-const clientContainer = createClientContainer({ api })
+const clientContainer = createClientContainer({ api, plugins: [] })
 await clientContainer.start()
 configureClient(api, clientContainer)
+const { configureDefaultUiShell, createUiShellContainer } = await import("../core/container.ts")
 const uiShell = createUiShellContainer({ parent: clientContainer.container })
 await uiShell.start()
 configureDefaultUiShell(uiShell)

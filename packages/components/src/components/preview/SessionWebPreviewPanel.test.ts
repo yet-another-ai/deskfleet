@@ -1,6 +1,6 @@
 import { getClient } from "@deskfleet/client/platform"
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
-import type { PortForward } from "@deskfleet/client/ports"
+import type { PortForward, PortsApi } from "@deskfleet/client/ports"
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils"
 import { createPinia, disposePinia } from "pinia"
 import { afterEach, expect, test, vi } from "vitest"
@@ -10,15 +10,17 @@ import { accountSessionKey } from "../../composables/account-session-context.ts"
 import { i18n } from "../../i18n/index.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
 import { catalogFixture, sessionId } from "../../test/catalog.ts"
+import { createTestUiShell, type TestUiShellContext } from "../../test/ui-shell.ts"
 import SessionWebPreviewPanel from "./SessionWebPreviewPanel.vue"
 
-const mounted: Array<{ wrapper: VueWrapper; pinia: ReturnType<typeof createPinia> }> = []
+const mounted: Array<{ wrapper: VueWrapper; pinia: ReturnType<typeof createPinia>; shell: TestUiShellContext }> = []
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks()
-  for (const { wrapper, pinia } of mounted.splice(0)) {
+  for (const { wrapper, pinia, shell } of mounted.splice(0)) {
     wrapper.unmount()
     disposePinia(pinia)
+    await shell.dispose()
   }
 })
 
@@ -39,7 +41,7 @@ async function setup(options: SetupOptions = {}) {
   let forwardSeq = 0
 
   const activeForwards = new Map<string, PortForward>()
-  const startMock = vi.fn(async (input: Parameters<NonNullable<DeskfleetDesktopApi["ports"]>["start"]>[0]) => {
+  const startMock = vi.fn(async (input: Parameters<PortsApi["start"]>[0]) => {
     const id = `fwd-${++forwardSeq}`
     const forward: PortForward = {
       id,
@@ -65,16 +67,16 @@ async function setup(options: SetupOptions = {}) {
     for (const listener of devToolsListeners) listener(open)
   }
 
+  const ports: PortsApi = {
+    start: startMock,
+    stop: stopMock,
+    list: async () => [...activeForwards.values()],
+  }
   const client: DeskfleetDesktopApi = {
     ...getClient(),
     platform: options.platform ?? "linux",
     mobile: options.mobile,
     target: { id: machineId, local },
-    ports: {
-      start: startMock,
-      stop: stopMock,
-      list: async () => [...activeForwards.values()],
-    },
     ...(options.withDevTools ? {
       application: {
         restart: vi.fn(async () => {}),
@@ -91,7 +93,8 @@ async function setup(options: SetupOptions = {}) {
     ...(options.mobile ? { openExternal: openExternalMock } : {}),
   }
 
-  const provide: Record<PropertyKey, unknown> = { [platformClientKey as symbol]: client }
+  const shell = await createTestUiShell({ api: client, ports })
+  const provide: Record<PropertyKey, unknown> = { [platformClientKey as symbol]: client, ...shell.provide }
   if (!local) {
     provide[accountSessionKey as symbol] = {
       localMachineId: computed(() => "different-local-machine"),
@@ -116,7 +119,7 @@ async function setup(options: SetupOptions = {}) {
   })
 
   const wrapper = mount(Host, { attachTo: document.body, global: { plugins: [pinia, i18n], provide } })
-  mounted.push({ wrapper, pinia })
+  mounted.push({ wrapper, pinia, shell })
   await flushPromises()
   return {
     wrapper,

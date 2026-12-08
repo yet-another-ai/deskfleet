@@ -5,6 +5,7 @@ import { computed, onScopeDispose, ref, shallowRef, useTemplateRef } from "vue"
 import { useI18n } from "vue-i18n"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
+import { usePortsApi } from "../../composables/usePortsApi.ts"
 import { formatWebPreviewUrl, openLoopbackTargetExternally, type WebPreviewTarget } from "../../services/web-preview.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
@@ -17,6 +18,7 @@ const emit = defineEmits<{ close: [] }>()
 
 const { t } = useI18n()
 const client = usePlatformClient()
+const ports = usePortsApi()
 const account = useAccountSession()
 const fleet = useFleetStore()
 const layout = useLayoutStore()
@@ -30,7 +32,7 @@ const machine = computed(() => fleet.findSession(props.sessionId)?.machine)
 const directLocal = computed(() => Boolean(machine.value?.local && client.platform !== "web"))
 const teamId = computed(() => account?.machines.value.find(m => m.id === machine.value?.id)?.teamId ?? fleet.catalog?.teamId)
 const machineOffline = computed(() => Boolean(machine.value && !machine.value.local && !machine.value.online))
-const canOpenExternal = computed(() => directLocal.value || Boolean(client.ports && teamId.value && machine.value?.id && machine.value.online))
+const canOpenExternal = computed(() => directLocal.value || Boolean(ports.value && teamId.value && machine.value?.id && machine.value.online))
 const displayUrl = computed(() => formatWebPreviewUrl(props.target))
 const description = computed(() => directLocal.value
   ? t("webPreview.linkDialogLocalDescription")
@@ -49,6 +51,7 @@ async function openExternal(): Promise<void> {
   try {
     await openLoopbackTargetExternally({
       client,
+      ports: ports.value,
       target: props.target,
       local: directLocal.value,
       ...(teamId.value && machine.value?.id ? { portTarget: { teamId: teamId.value, machineId: machine.value.id } } : {}),
