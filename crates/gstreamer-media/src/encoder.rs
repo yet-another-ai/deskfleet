@@ -336,8 +336,10 @@ fn description(settings: &EncoderSettings, factory: &str) -> String {
         )
     } else {
         let codec_options = match settings.codec {
+            // Three references (the VA default) can bottleneck 4K H.264
+            // encoding on Intel Arc. One keeps inter-frame prediction fast.
             Codec::H264 => format!(
-                "b-frames=0 cabac={} dct8x8={}",
+                "b-frames=0 ref-frames=1 cabac={} dct8x8={}",
                 !baseline,
                 settings.profile == "high"
             ),
@@ -355,10 +357,13 @@ fn description(settings: &EncoderSettings, factory: &str) -> String {
         Codec::Av1 => "",
     };
     let output_caps = settings.codec.output_caps();
+    // Split BGRA to NV12 conversion across rows of the same frame. Bound the
+    // worker count so concurrent streams do not each claim every host CPU.
+    let conversion_threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
     format!(
         "appsrc name=input is-live=true format=time block=false max-buffers=4 \
          caps=video/x-raw,format=BGRA,width={},height={},framerate={}/1000 ! \
-         videoconvert ! video/x-raw,format=NV12 ! {encoder} ! \
+         videoconvert n-threads={conversion_threads} ! video/x-raw,format=NV12 ! {encoder} ! \
          {media_type},profile={} ! {parser}{parser_options} ! {output_caps} ! \
          appsink name=frames sync=false max-buffers=4 drop=false \
          enable-last-sample=false wait-on-eos=false",

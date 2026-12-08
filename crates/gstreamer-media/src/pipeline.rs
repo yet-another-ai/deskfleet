@@ -179,14 +179,31 @@ impl Sample {
         // SAFETY: sample owns the buffer throughout size/extract.
         let size = unsafe { (self.api.buffer_get_size)(buffer.as_ptr()) };
         let mut bytes = vec![0; size];
-        // SAFETY: bytes has exactly size writable bytes; extract handles mapping.
+        self.extract(buffer, 0, &mut bytes)?;
+        Ok(bytes)
+    }
+
+    fn extract(&self, buffer: NonNull<ffi::Buffer>, start: usize, out: &mut [u8]) -> Result<()> {
+        // SAFETY: The sample retains the buffer and out covers the writable range.
+        // GStreamer maps the source and returns the actual number of bytes copied.
         let copied = unsafe {
-            (self.api.buffer_extract)(buffer.as_ptr(), 0, bytes.as_mut_ptr().cast(), size)
+            (self.api.buffer_extract)(buffer.as_ptr(), start, out.as_mut_ptr().cast(), out.len())
         };
-        if copied != size {
+        if copied != out.len() {
             return Err(Error::Pipeline("cannot read sample memory".into()));
         }
-        Ok(bytes)
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn packed_pixels(&self, width: u32, height: u32) -> Result<Vec<u8>> {
+        let (offset, stride) = self.layout(width, height)?;
+        let buffer = self.buffer()?;
+        // SAFETY: The sample retains the buffer for every extraction.
+        let size = unsafe { (self.api.buffer_get_size)(buffer.as_ptr()) };
+        crate::pixels::read_packed_bgra(size, width, height, offset, stride, |start, out| {
+            self.extract(buffer, start, out)
+        })
     }
 
     pub fn timing(&self) -> Result<(u64, u64, bool)> {
