@@ -37,8 +37,10 @@ interceptors handle reports and retransmission. PLI/FIR requests and connection
 establishment request encoder keyframes.
 
 Native peers can exchange host candidates while STUN and TURN hostnames
-resolve. Each lookup has a five-second deadline. ICE allows 25 binding
-requests per pair at the default 200 ms check interval and can nominate a
+resolve. Each lookup has a five-second deadline. During the 30-second initial
+ICE connection window, native peers check candidate pairs at the default 200 ms
+interval. The 300-request budget per pair covers the scheduled checks and leaves
+room for extra checks triggered by trickled candidates. ICE can nominate a
 working peer-reflexive endpoint after 100 ms. The driver also wakes for
 signaled UDP and mDNS candidates and keeps the UDP socket available after an
 unreachable-path or oversized-datagram error.
@@ -976,14 +978,17 @@ the control pipe explicitly and the same codec is used in the daemon offer.
 Startup also waits for the first successfully decoded frame. Only an encoder
 or decoder startup failure tries the next common codec, using a new peer and
 grant inside the same native process after the previous peers have closed.
+When the host reports a terminal WebRTC state, the native viewer shows the
+reported state (`failed` or `closed`) and the stage the viewer had reached.
 Authorization, signaling, input, and transport failures do not trigger codec
 fallback. Unavailable codec extensions or hardware never imply support.
-While the capture-start RPC is pending, a peer closure, expired local or remote
-disconnect grace, or resulting native transport error waits for that RPC's result:
-encoder startup may close the peer before returning its classified failure.
-A successful RPC still surfaces any
-pending transport failure. Revocation, expiry, and explicit window closure
-remain immediate, and the existing startup deadline bounds the wait.
+Encoder startup may close the peer before the capture-start RPC returns its
+classified failure. While the RPC is pending, the viewer defers a peer closure,
+an expired disconnect grace period, or a resulting native transport error. The
+server's `peer_closed` cleanup for a reported terminal state follows the same
+rule. A successful RPC surfaces the deferred failure. Access revocation, expiry,
+and explicit window closure remain immediate, and the startup deadline bounds
+the wait.
 The native window emits `closeRequested` before shutting down its transport.
 Electron treats this user action as immediate cancellation even after a deferred
 transport failure; the final process `closed` notification remains separate.
@@ -994,14 +999,16 @@ native and browser viewers upload up to six local candidates concurrently.
 Queued IPv4 UDP host candidates go first, followed by other host candidates,
 reflexive candidates, and relays. An end-of-candidates marker waits for preceding
 uploads. Remote candidates remain ordered behind the answer on the native
-viewer pipe. Control input is sent only after the remote `deskfleet-input`
-channel returns `ready`; an error or channel closure ends the session. Opening
-a control window waits for capture startup, the first decoded frame, and this readiness acknowledgement,
-with a 10-second input readiness deadline after capture starts. View-only windows
-do not create or wait for an input channel. A transient `disconnected` state on
-either peer has the shared 30-second recovery grace; recovery keeps the same
-capture, while sustained loss releases the peer and grant and leaves the native
-window available to reconnect.
+viewer pipe. The viewer sends control input after the remote `deskfleet-input`
+channel returns `ready`. An error or channel closure ends the session. Opening a
+control window waits for capture startup, the first decoded frame, and input
+readiness. Input has a 10-second deadline after capture starts. An input
+acknowledgement clears that deadline even if the first decoded frame is still
+pending. The media startup deadline continues until the viewer is ready.
+View-only windows do not create or wait for an input channel. Either peer can
+recover from a transient `disconnected` state within the shared 30-second grace
+period and keep the same capture. Sustained loss releases the peer and grant and
+leaves the native window available to reconnect.
 
 The window-to-session input queue holds at most 256 events and coalesces only
 adjacent pointer moves or clipboard updates, preserving key/button/wheel ordering. On overflow, it
