@@ -422,12 +422,17 @@ run = "node scripts/check-pnpm-patches.ts"
 description = "Require package-name imports across workspace packages and keep the protocol package a neutral leaf"
 run = "node scripts/check-package-boundaries.ts"
 
+[tasks."check:architecture-ratchet"]
+description = "Enforce injeca container boundaries and shrink-only legacy architecture allowlists"
+run = "node scripts/check-architecture-ratchet.ts"
+
 [tasks."check:static"]
 hide = true
 depends = [
     "check:rust-skills-harness",
     "check:pnpm-patches",
     "check:package-boundaries",
+    "check:architecture-ratchet",
     "check:types",
     "check:desktop-types",
     "web:typecheck",
@@ -495,6 +500,7 @@ depends = [
     "check:rust-skills-harness",
     "check:pnpm-patches",
     "check:package-boundaries",
+    "check:architecture-ratchet",
     "rust:format:check",
     "rust:shear",
     "check:scripts",

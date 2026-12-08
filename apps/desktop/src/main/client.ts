@@ -12,11 +12,16 @@ import { openLocalNetworkSettings, requestLocalNetworkAccess } from "@deskfleet/
 import { join } from "node:path"
 import { prepareAuv } from "./auv.ts"
 import { AuvPermissionsController } from "./auv-permissions-controller.ts"
+import {
+  createDesktopAccountContainer,
+  createDesktopCoreContainer,
+} from "./core/containers.ts"
 import { desktopDaemonDirectory, desktopWorkspaceDirectory } from "./daemon-directory.ts"
 import { AppearanceSettingsController } from "./appearance-settings.ts"
 import { installAppearance } from "./appearance.ts"
 import { installDesktopMediaIpc } from "./desktop-media.ts"
 import { installNativeDesktop } from "./native-desktop.ts"
+import { getMainIpc, getWindowIpc } from "./ipc.ts"
 import { keepRunningInBackground } from "./lifecycle.ts"
 import { startAppImageRestart } from "./appimage-restart.ts"
 import { KeepAwakeController } from "./keep-awake.ts"
@@ -49,7 +54,7 @@ import { t } from "./i18n.ts"
 import { installApplication } from "./application.ts"
 import { installGoogleTag } from "./google-tag.ts"
 
-function start(): void {
+function startDesktopClient(): void {
   // Register before Electron is ready so a launch URL is not missed.
   installDesktopProtocol()
   const linuxKeyringPath = join(app.getPath("userData"), "linux-keyring.json")
@@ -112,9 +117,7 @@ function start(): void {
         showStartupWindow(lifecycle)
       }, 1000)
     }
-    const googleTag = installGoogleTag()
     installRendererDownloadGuard()
-    const desktopMedia = installDesktopMediaIpc()
     installRendererPermissions()
     // The dev runner, service managers, and session shutdown stop the client with
     // signals. Electron's own handlers, installed during startup, request an
@@ -135,46 +138,59 @@ function start(): void {
     const workspaceDirectory = desktopWorkspaceDirectory()
     // AUV registers its Linux desktop identity in parallel with local setup;
     // the bundled binary needs that identity before agents can use it.
-    const auvPath = prepareAuv({ isPackaged: app.isPackaged, appPath: app.getAppPath(), resourcesPath: process.resourcesPath })
-    const windowsDesktopService = installWindowsDesktopService()
-    void windowsDesktopService?.reconcileOnStartup().catch(error => {
-      console.warn("Windows desktop service maintenance update failed", error)
+    const auvPath = prepareAuv({
+      isPackaged: app.isPackaged,
+      appPath: app.getAppPath(),
+      resourcesPath: process.resourcesPath,
     })
-    const auvBinary = await auvPath
-    const localAgent = new LocalAgentController(
-      join(userData, "settings.json"),
-      createLocalAgentRuntime({
-        directory: daemonDirectory,
-        workspaceDirectory,
-        auvPath: auvBinary,
-      }),
-      publishLocalAgentState,
-    )
-    // AUV's Portal identity and consent are a Linux desktop concern.
-    const auv = process.platform === "linux" ? new AuvPermissionsController(auvBinary) : undefined
-    const keepAwake = new KeepAwakeController(join(userData, "keep-awake.json"), powerSaveBlocker)
-    const onboarding = new OnboardingController({
-      path: join(userData, "onboarding.json"), platform: process.platform, localAgent,
-      windowsDesktopService, auv,
-      localNetwork: { request: requestLocalNetworkAccess, openSettings: openLocalNetworkSettings },
-      established: () => establishedDesktopProfile(userData),
+
+    const core = createDesktopCoreContainer({
+      lifecycle,
+      mainIpc: getMainIpc(),
+      windowIpc: getWindowIpc(),
+      createKeepAwake: () => new KeepAwakeController(join(userData, "keep-awake.json"), powerSaveBlocker),
+      createGoogleTag: () => installGoogleTag(),
+      createDesktopMedia: () => installDesktopMediaIpc(),
+      createWindowsDesktopService: () => installWindowsDesktopService(),
+      prepareAuvBinary: () => auvPath,
+      // AUV's Portal identity and consent are a Linux desktop concern.
+      createAuvPermissions: auvBinary => process.platform === "linux" ? new AuvPermissionsController(auvBinary) : undefined,
+      createLocalAgent: auvBinary => new LocalAgentController(
+        join(userData, "settings.json"),
+        createLocalAgentRuntime({
+          directory: daemonDirectory,
+          workspaceDirectory,
+          auvPath: auvBinary,
+        }),
+        publishLocalAgentState,
+      ),
+      createOnboarding: ({ localAgent, windowsDesktopService, auv }) => {
+        const onboarding = new OnboardingController({
+          path: join(userData, "onboarding.json"),
+          platform: process.platform,
+          localAgent,
+          windowsDesktopService,
+          auv,
+          localNetwork: { request: requestLocalNetworkAccess, openSettings: openLocalNetworkSettings },
+          established: () => establishedDesktopProfile(userData),
+        })
+        installOnboarding(onboarding)
+        return onboarding
+      },
     })
-    installOnboarding(onboarding)
 
     // The hosted daemon outlives windows but not the app. Register its shutdown
-    // barrier before starting the daemon or touching safeStorage so quits work
+    // barrier before starting Stage 1 or touching safeStorage so quits work
     // cleanly even while a locked Linux keyring waits for unlock.
-    const closers: Array<() => void | Promise<void>> = [() => localAgent.close(), () => googleTag.close(), () => desktopMedia.close()]
-    const syncCleanups: Array<() => void> = [() => auv?.close()]
     let closing: Promise<void> | undefined
     let servicesClosed = false
     const closeServices = (): Promise<void> => {
-      for (const cleanup of syncCleanups) cleanup()
-      closing ??= Promise.allSettled(closers.map(close => close())).then(results => {
-        const failure = results.find(result => result.status === "rejected")
-        if (failure?.status === "rejected") throw failure.reason
+      closing ??= core.stop().then(() => {
         servicesClosed = true
-      }).finally(() => keepAwake.close()).catch((error: unknown) => { closing = undefined; throw error })
+      }).catch((error: unknown) => {
+        closing = undefined
+        throw error
+      })
       return closing
     }
     app.on("will-quit", (event) => {
@@ -203,69 +219,78 @@ function start(): void {
       )
     })
 
-    // Start Keep Awake and the hosted daemon BEFORE installCentralAccount()
-    // accesses Electron safeStorage. The daemon authenticates with central.json
-    // and never needs the OS keyring, so remote control, terminals, agents, and
-    // files reconnect immediately even if a locked Linux keyring blocks unlock.
-    try { keepAwake.get() } catch (error) { console.error(error) }
-    await localAgent.initialize({ start: false })
-    try {
-      const { step } = await onboarding.get()
-      if (step !== "account" && step !== "machineControl") await localAgent.startIfEnabled()
-    } catch (error) { console.error(error) }
+    // Stage 1: start DesktopCoreContainer (Keep Awake + hosted local daemon) BEFORE
+    // DesktopAccountContainer accesses Electron safeStorage.
+    await core.start()
     if (lifecycle.quitting) return
 
-    const central = await installCentralAccount()
-    if (lifecycle.quitting) return
-    const nativeDesktop = installNativeDesktop(central)
-    installLocalApplications(central)
-    installNetworkDiagnostics(central)
-    const speech = installSpeech()
-    const files = installFiles(central)
-    const ports = installPorts(central)
-    const localChannels = installLocalChannels(central)
-    const muxChannels = installMuxChannels(central)
-    closers.push(
-      () => central.dispose(),
-      () => files.close(),
-      () => ports.close(),
-      () => localChannels.close(),
-      () => muxChannels.close(),
-      () => nativeDesktop.close(),
-      () => speech.close(),
-    )
-
-    const notificationSettings = new NotificationSettingsController(join(userData, "notifications.json"))
-    const notifications = new DesktopNotifications(notificationSettings, event => void openMainWindowNotificationSession(lifecycle, event))
-    const notificationMonitor = new TaskNotificationMonitor(central, notification => notifications.notify(notification), console.error)
-    syncCleanups.push(() => notificationMonitor.close(), () => notifications.close())
-    if (process.platform === "win32") app.setAppUserModelId("io.github.yet-another-ai.deskfleet")
-    void notificationMonitor.start().catch(console.error)
-
-    updates = await installUpdates(lifecycle, closeServices, state => {
-      setTrayUpdateVersion(state.status === "downloaded" && state.installOnQuit && state.version ? state.version : null)
+    // Stage 2: start DesktopAccountContainer (CentralAccount + account-scoped peers/plugins).
+    let notificationSettings!: NotificationSettingsController
+    const account = createDesktopAccountContainer({
+      core,
+      openCentralAccount: ctx => installCentralAccount({ ctx }),
+      createNativeDesktop: central => installNativeDesktop(central),
+      installLocalApplications: central => installLocalApplications(central),
+      installNetworkDiagnostics: central => installNetworkDiagnostics(central),
+      createSpeech: () => installSpeech(),
+      createFiles: central => installFiles(central),
+      createPorts: central => installPorts(central),
+      createLocalChannels: central => installLocalChannels(central),
+      createMuxChannels: central => installMuxChannels(central),
+      createNotifications: central => {
+        notificationSettings = new NotificationSettingsController(join(userData, "notifications.json"))
+        const notifications = new DesktopNotifications(
+          notificationSettings,
+          event => void openMainWindowNotificationSession(lifecycle, event),
+        )
+        const notificationMonitor = new TaskNotificationMonitor(
+          central,
+          notification => notifications.notify(notification),
+          console.error,
+        )
+        if (process.platform === "win32") app.setAppUserModelId("io.github.yet-another-ai.deskfleet")
+        void notificationMonitor.start().catch(console.error)
+        return {
+          close() {
+            notificationMonitor.close()
+            notifications.close()
+          },
+        }
+      },
+      createUpdatesAndSettings: async ({ keepAwake, localAgent }) => {
+        const installedUpdates = await installUpdates(lifecycle, closeServices, state => {
+          setTrayUpdateVersion(state.status === "downloaded" && state.installOnQuit && state.version ? state.version : null)
+        })
+        const updateSettings = new UpdateSettingsController(
+          join(userData, "updates.json"),
+          state => installedUpdates.setDownloadPreferences(state.enabled, state.pauseOnMetered, state.installOnQuit),
+          resolveDesktopInstallSource(),
+        )
+        const linuxKeyring = process.platform === "linux"
+          ? new LinuxKeyringSettingsController(linuxKeyringPath, appliedUseSystemKeyring, overriddenExternally)
+          : undefined
+        installSettings(
+          localAgent,
+          keepAwake,
+          notificationSettings,
+          new WorktreeRootSettingsController(
+            daemonDirectory,
+            workspaceDirectory === daemonDirectory ? daemonDirectory : join(workspaceDirectory, "worktrees"),
+          ),
+          updateSettings,
+          new RemoteAgentSettingsController(daemonDirectory),
+          linuxKeyring,
+        )
+        try { updateSettings.get() } catch (error) { console.error(error) }
+        return installedUpdates
+      },
     })
-    const updateSettings = new UpdateSettingsController(
-      join(userData, "updates.json"),
-      state => updates!.setDownloadPreferences(state.enabled, state.pauseOnMetered, state.installOnQuit),
-      resolveDesktopInstallSource(),
-    )
-    const linuxKeyring = process.platform === "linux"
-      ? new LinuxKeyringSettingsController(linuxKeyringPath, appliedUseSystemKeyring, overriddenExternally)
-      : undefined
-    installSettings(
-      localAgent,
-      keepAwake,
-      notificationSettings,
-      new WorktreeRootSettingsController(daemonDirectory, workspaceDirectory === daemonDirectory ? daemonDirectory : join(workspaceDirectory, "worktrees")),
-      updateSettings,
-      new RemoteAgentSettingsController(daemonDirectory),
-      linuxKeyring,
-    )
-    try { updateSettings.get() } catch (error) { console.error(error) }
+
+    await account.start()
+    updates = account.updates()
     if (lifecycle.quitting) return
     initialized = true
-    updates.start()
+    updates?.start()
     show(initialHash)
   }).finally(() => clearTimeout(startupTimer)).catch(async error => {
     if (lifecycle.quitting) return
@@ -281,7 +306,7 @@ function start(): void {
 
 // A second launch focuses the running client instead of adding another tray icon.
 if (app.requestSingleInstanceLock()) {
-  start()
+  startDesktopClient()
 } else {
   app.quit()
 }

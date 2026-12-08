@@ -41,6 +41,7 @@
     "electron-builder": "26.18.1",
     "electron-updater": "6.8.11",
     "happy-dom": "21.0.4",
+    "injeca": "0.5.2",
     "pinia": "4.1.0",
     "sharp": "0.35.6",
     "typescript": "npm:@typescript/typescript6@6.0.2",

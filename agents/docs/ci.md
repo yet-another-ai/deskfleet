@@ -38,7 +38,8 @@ DEB/RPM validation also runs after packaging builds in `ci.yml`.
 - `.github/workflows/test.yml` runs a staged test pipeline. `Preflight` runs
   the checks that need no Rust compilation on Linux with `mise run ci:preflight`:
   rustfmt, cargo-shear, script tests, the Rust skills harness check, the pnpm
-  patch/Renovate contract check, the workspace package boundary check, the Quint
+  patch/Renovate contract check, the workspace package boundary check, the
+  `injeca` architecture ratchet (`check:architecture-ratchet`), the Quint
   simulator (`spec:test`), and the Web and website type checks. Platform
   tests and backend integration jobs wait for it (`needs: preflight`), providing
   fast-fail feedback before running on expensive runners. `Static checks` runs

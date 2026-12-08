@@ -1,3 +1,4 @@
+import { createClientContainer } from "@deskfleet/client/core/container"
 import { configureClient } from "@deskfleet/client/platform"
 import { setGoogleTagTransport } from "@deskfleet/client/google-tag"
 import { captureCentralRequestError, initializeErrorReporting } from "@deskfleet/components/services/error-reporting.ts"
@@ -11,6 +12,8 @@ const api = setInterfaceTextScale ? { ...client.api, setInterfaceTextScale } : c
 window.deskfleet = api
 setGoogleTagTransport(message => { void client.sendGoogleTag(message).catch(() => {}) })
 initializeErrorReporting("desktop", await client.errorReportingContext())
-configureClient(api)
+const clientContainer = createClientContainer({ api, eventaContext: client.mainEventaContext })
+await clientContainer.start()
+configureClient(api, clientContainer)
 const { mountDeskfleet } = await import("@deskfleet/components")
 await mountDeskfleet()

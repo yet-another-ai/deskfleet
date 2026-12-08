@@ -29,6 +29,7 @@
     "@types/node": "24.19.4",
     "@vitejs/plugin-vue": "6.1.1",
     "@vue/compiler-sfc": "3.6.0-rc.17",
+    "injeca": "0.5.2",
     "typescript": "npm:@typescript/typescript6@6.0.2",
     "unocss": "66.13.0",
     "vite": "8.4.1",
