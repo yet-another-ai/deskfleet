@@ -464,22 +464,34 @@ own frame rate at the appsink and leaves the newest sample queued until due, so
 the final update is delivered even when the desktop becomes idle.
 [Mutter frame scheduling fix](https://gitlab.gnome.org/GNOME/mutter/-/merge_requests/5358)
 
-Capture copies the sample directly into its Rust-owned BGRA frame before
-returning the PipeWire buffer. GStreamer tries VA-API and NVENC hardware encoders
-when available. H.264 can fall back to the optional CPU-based `x264enc` plugin. Linux
+For H.264, HEVC and AV1, a compatible VA encoder lets the capture worker request
+DMA-BUF from PipeWire. GStreamer negotiates the DRM format and modifier with
+`vapostproc`, which imports the buffer and writes NV12 into its own VA surface
+pool. The same path accepts system-memory input when the compositor and driver
+cannot agree on a DMA-BUF layout. If initial import fails, the worker retries
+with system-memory input to the GPU converter. The worker retains the latest output
+surface for keyframe requests, allowing PipeWire to reclaim its input buffer.
+The encoder shares the capture VA display and receives a new timestamped
+`GstBuffer` header referencing the same NV12 memory. Bounded previews use a VA
+scaling pass when the captured pixel dimensions exceed the requested size.
+
+If VA capture or encoding fails for that source, the worker reopens the same
+authorized PipeWire source for packed BGRA. This path copies each sample into
+owned pixels before returning the PipeWire buffer. GStreamer's appsrc then
+retains those pixels. VA tries GPU conversion to NV12 and NVENC tries packed
+BGRA input. Factories that reject these inputs can use CPU conversion, with up
+to four threads. H.264 can also fall back to the optional `x264enc` plugin. Linux
 probes H.264, H.265, and AV1 independently, requiring a registered encoder and
 parser for each advertised codec.
 The viewer uses the existing AV1 → HEVC → H.264 preference among the codecs both
 ends support. An encoder failure retains the existing fallback to a new peer
 with the next common codec.
 
-This path uses CPU copies, not DMA-BUF zero-copy. Encoder candidates are checked
-with the first real frame. H.264 constrained baseline and H.265 Main produce
+Encoder candidates are checked with the first real frame. H.264 constrained baseline and H.265 Main produce
 Annex B access units with parameter sets on keyframes; AV1 Main produces OBU
 temporal units. Codec-specific settings disable frame reordering/lookahead so
 an idle desktop can emit a frame immediately. The VA H.264 encoder uses one
-reference frame to sustain real-time 4K encoding on Intel Arc. GStreamer
-converts BGRA to NV12 using up to four CPU threads per encoder. x264 uses its
+reference frame to sustain real-time 4K encoding on Intel Arc. x264 uses its
 `ultrafast` preset with `zerolatency` tuning on two slice threads. It cannot
 encode odd 4:2:0 sizes, so its input drops a trailing odd pixel column and row. Requested
 keyframes use the latest retained frame. Portal closure invalidates capture and
@@ -633,8 +645,9 @@ target for the whole session. Frame rate is capped at the display's refresh rate
 when known. Optional `maxWidth` and `maxHeight` bounds must be supplied together.
 The native pipeline preserves the display's aspect ratio, rounds down to even
 encoder dimensions, and never upscales. Windows resizes BGRA surfaces on the GPU
-before encoding, macOS requests smaller ScreenCaptureKit surfaces, and Linux
-downsamples the captured BGRA buffer. On Windows, the capture worker waits on a
+before encoding and macOS requests smaller ScreenCaptureKit surfaces. Linux
+scales VA surfaces on the GPU and downsamples packed BGRA frames on the CPU.
+On Windows, the capture worker waits on a
 periodic GPU fence for vertical blank on the display it duplicates. For a cloned
 desktop, the highest-priority active target supplies both the fence and its
 refresh rate. For lower requested rates the worker selects a fraction of that
@@ -1622,6 +1635,10 @@ across paced reads, and check capture timeouts and stop handling. They also enco
 a generated frame and an idle keyframe with the hardware encoders of every
 advertised codec, and with `x264enc`. Both keyframes must decode in fresh decoder
 pipelines, with increasing timestamps and correct dimensions/pixels.
+On a VA host the tests also exercise DMA-BUF import, assert that repeated
+submissions reference the same GPU memory, and decode full-size and scaled VA
+output. The shared BGRA test checks that GStreamer keeps the Rust allocation
+alive until it releases the buffer.
 No desktop authorization is requested.
 
 The shared x264 tests run on Linux, Windows, and macOS, need `x264enc`,

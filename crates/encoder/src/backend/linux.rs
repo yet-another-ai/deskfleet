@@ -1,5 +1,5 @@
-use deskfleet_capture::Frame;
-use deskfleet_gstreamer_media::{Codec as MediaCodec, EncodedFrame, EncoderSettings};
+use deskfleet_capture::{Frame, surface::LinuxFrameStorage};
+use deskfleet_gstreamer_media::{Codec as MediaCodec, EncodedFrame, EncoderInput, EncoderSettings};
 
 use crate::{Codec, EncodedPacket, EncoderConfig, EncoderError, H264Profile, H265Profile};
 
@@ -8,6 +8,11 @@ pub(crate) fn supported_codecs() -> Vec<Codec> {
         .into_iter()
         .filter(|codec| deskfleet_gstreamer_media::has_encoder(media_codec(*codec)))
         .collect()
+}
+
+pub(crate) fn va_capture_available(codec: Codec) -> bool {
+    codec != Codec::PyroWave
+        && deskfleet_gstreamer_media::Encoder::va_capture_available(media_codec(codec))
 }
 
 fn media_codec(codec: Codec) -> MediaCodec {
@@ -22,6 +27,7 @@ fn media_codec(codec: Codec) -> MediaCodec {
 pub(crate) struct PlatformEncoder {
     settings: EncoderSettings,
     active: Option<deskfleet_gstreamer_media::Encoder>,
+    va_dimensions: Option<(u32, u32)>,
     keyframe: bool,
 }
 
@@ -50,23 +56,37 @@ impl PlatformEncoder {
                 },
             },
             active: None,
+            va_dimensions: None,
             keyframe: false,
         })
     }
 
     pub(crate) fn encode(&mut self, frame: &Frame) -> Result<Vec<EncodedPacket>, EncoderError> {
-        let pixels = frame.surface().bgra_pixels();
+        let input = match frame.surface().linux_storage() {
+            LinuxFrameStorage::Bgra(pixels) => EncoderInput::SharedBgra(pixels),
+            LinuxFrameStorage::Va(surface) => EncoderInput::Va(surface),
+        };
+        let va_dimensions = match input {
+            EncoderInput::Va(surface) => Some((surface.width, surface.height)),
+            _ => None,
+        };
+        if self.va_dimensions != va_dimensions {
+            // The target size can stay fixed while the portal source changes.
+            // Reselect direct surface handoff or VA scaling for the new input.
+            self.active = None;
+            self.va_dimensions = va_dimensions;
+        }
         let packets = if let Some(active) = self.active.as_mut() {
             if std::mem::take(&mut self.keyframe) {
                 active.request_keyframe();
             }
             active
-                .encode(pixels, frame.timestamp_ns)
+                .encode_frame(input, frame.timestamp_ns)
                 .map_err(map_error)?
         } else {
-            let (active, packets) = deskfleet_gstreamer_media::Encoder::start(
+            let (active, packets) = deskfleet_gstreamer_media::Encoder::start_frame(
                 &self.settings,
-                pixels,
+                input,
                 frame.timestamp_ns,
             )
             .map_err(map_error)?;
@@ -95,14 +115,17 @@ impl PlatformEncoder {
         self.keyframe = true;
     }
 
-    pub(crate) fn set_bitrate(&self, average: u32, maximum: u32) -> Result<(), EncoderError> {
+    pub(crate) fn set_bitrate(&mut self, average: u32, maximum: u32) -> Result<(), EncoderError> {
         self.active
             .as_ref()
             .ok_or(EncoderError::Unsupported(
                 "encoder has not received its first frame",
             ))?
             .set_bitrate(average, maximum)
-            .map_err(map_error)
+            .map_err(map_error)?;
+        self.settings.bitrate_bps = average;
+        self.settings.max_bitrate_bps = maximum;
+        Ok(())
     }
 
     pub(crate) fn set_fps(&mut self, fps: f64) -> Result<(), EncoderError> {

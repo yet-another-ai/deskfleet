@@ -37,9 +37,17 @@ enum DesktopVideo {
 
 impl LinuxStream {
     pub(crate) fn new(display: &Display, config: &CaptureConfig) -> Result<Self, CaptureError> {
+        Self::open(display, config, false)
+    }
+
+    pub(crate) fn open(
+        display: &Display,
+        config: &CaptureConfig,
+        prefer_va: bool,
+    ) -> Result<Self, CaptureError> {
         let video = match backend() {
             Backend::Wayland => {
-                wayland::WaylandStream::new(display, config).map(DesktopVideo::Wayland)
+                wayland::WaylandStream::new(display, config, prefer_va).map(DesktopVideo::Wayland)
             }
             Backend::X11 => x11::X11Stream::new(display, config).map(DesktopVideo::X11),
             Backend::Unavailable => Err(CaptureError::Unsupported("no Linux desktop session")),
@@ -50,6 +58,17 @@ impl LinuxStream {
                 .capture_audio
                 .then(|| audio::Capture::new(config.audio_sample_rate, config.audio_channels)),
         })
+    }
+
+    pub(crate) fn is_va_capture(&self) -> bool {
+        matches!(&self.video, DesktopVideo::Wayland(stream) if stream.is_va_capture())
+    }
+
+    pub(crate) fn fallback_to_bgra(&mut self) -> Result<bool, CaptureError> {
+        match &mut self.video {
+            DesktopVideo::Wayland(stream) => stream.fallback_to_bgra(),
+            DesktopVideo::X11(_) => Ok(false),
+        }
     }
 
     pub(crate) fn start(&self) -> Result<(), CaptureError> {

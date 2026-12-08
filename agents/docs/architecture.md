@@ -2033,7 +2033,10 @@ machine is offline. Validate direct and TURN-relayed connections.
 
 Cross-machine MCP coordination follows that workflow. Bundling provider binaries and additional terminal backends remain separate follow-up
 work. Linux Wayland and X11 share GStreamer video encoding and optional
-PulseAudio-compatible output monitor capture.
+PulseAudio-compatible output monitor capture. On Wayland, capture and encoding
+can share a VA display. Capture owns the latest converted surface and each
+encoder submission references its GPU memory. The native capture worker
+coordinates a return to packed frames if surface negotiation or encoding fails.
 
 ## References
 

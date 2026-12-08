@@ -10,6 +10,13 @@ use std::time::Duration;
 use crate::ffi::{self, Api};
 use crate::{Error, Result};
 
+#[cfg(target_os = "linux")]
+mod va;
+#[cfg(target_os = "linux")]
+pub use va::GpuFrame;
+#[cfg(target_os = "linux")]
+pub(crate) use va::VaInput;
+
 pub(crate) struct Object {
     pub ptr: NonNull<ffi::Object>,
     pub api: &'static Api,
@@ -31,6 +38,10 @@ pub(crate) struct Pipeline {
 
 impl Pipeline {
     pub fn new(description: &str) -> Result<Self> {
+        Self::with_setup(description, |_| {})
+    }
+
+    fn with_setup(description: &str, setup: impl FnOnce(&Object)) -> Result<Self> {
         let api = ffi::api()?;
         let text = CString::new(description)
             .map_err(|_| Error::Pipeline("invalid pipeline description".into()))?;
@@ -43,6 +54,7 @@ impl Pipeline {
             return Err(Error::Pipeline(api.take_error(error)));
         }
         let element = element.ok_or_else(|| Error::Pipeline("empty pipeline".into()))?;
+        setup(&element);
         let sink = Self::find(&element, c"frames")?;
         // SAFETY: element is a live pipeline; get_bus returns an owned reference.
         let bus = unsafe { (api.element_get_bus)(element.ptr.as_ptr()) };

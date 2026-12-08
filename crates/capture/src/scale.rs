@@ -40,21 +40,20 @@ impl FrameScaler {
         }
         #[cfg(target_os = "linux")]
         {
-            let pixels = resize_bgra(
-                frame.surface().bgra_pixels(),
-                frame.width,
-                frame.height,
-                frame.stride,
-                width,
-                height,
-            )?;
+            let crate::surface::LinuxFrameStorage::Bgra(bgra) = frame.surface().linux_storage()
+            else {
+                return Err(CaptureError::Unsupported("CPU scaling a VA surface"));
+            };
+            let pixels = resize_bgra(bgra, frame.width, frame.height, frame.stride, width, height)?;
             Ok(Frame::new(
                 width,
                 height,
                 width * 4,
                 frame.pixel_format,
                 frame.timestamp_ns,
-                crate::NativeSurface { inner: pixels },
+                crate::NativeSurface {
+                    inner: pixels.into(),
+                },
             ))
         }
         #[cfg(not(any(target_os = "windows", target_os = "linux")))]
@@ -67,7 +66,7 @@ impl FrameScaler {
 }
 
 /// Box filtering keeps thin text and high-frequency desktop details visible in
-/// small previews. Linux capture already owns CPU BGRA pixels, so no readback is needed.
+/// small previews made from system-memory BGRA frames.
 #[cfg(any(target_os = "linux", test))]
 fn resize_bgra(
     pixels: &[u8],

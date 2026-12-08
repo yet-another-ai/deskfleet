@@ -7,7 +7,9 @@ pub(crate) mod macos;
 pub(crate) mod windows;
 
 #[cfg(target_os = "linux")]
-pub(crate) mod linux;
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::LinuxFrameStorage;
 
 #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 mod stub;
@@ -29,7 +31,7 @@ use std::fmt;
 
 use crate::CaptureError;
 
-/// Owned native frame storage: GPU surfaces on macOS/Windows, BGRA on Linux.
+/// Owned platform surface or shared system-memory pixels.
 pub struct NativeSurface {
     pub(crate) inner: platform::PlatformInner,
 }
@@ -37,7 +39,7 @@ pub struct NativeSurface {
 // SAFETY: The underlying platform handles are reference-counted / thread-safe.
 // IOSurface on macOS, COM pointers on Windows. Windows contexts enable
 // ID3D11Multithread protection before they are shared.
-// Linux retains an owned Vec<u8> after releasing the PipeWire sample.
+// Linux retains immutable shared pixels or a reference-counted GStreamer VA sample.
 #[allow(unsafe_code, clippy::non_send_fields_in_send_ty)]
 unsafe impl Send for NativeSurface {}
 // SAFETY: Surface readback locks IOSurface or uses the protected D3D11 context;
@@ -47,10 +49,10 @@ unsafe impl Send for NativeSurface {}
 unsafe impl Sync for NativeSurface {}
 
 impl NativeSurface {
-    /// Borrow the Linux frame's tightly packed BGRA pixels without another copy.
+    /// Borrow the native Linux storage without mapping or copying pixels.
     #[cfg(target_os = "linux")]
     #[must_use]
-    pub fn bgra_pixels(&self) -> &[u8] {
+    pub fn linux_storage(&self) -> &LinuxFrameStorage {
         &self.inner
     }
     /// Returns a raw pointer to the underlying platform surface.
