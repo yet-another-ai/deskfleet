@@ -138,8 +138,6 @@ export interface WorkspaceSidebarRowSummary {
   workingCount: number
   matchedWorkers: AgentSessionSummary[]
   matchedSa: boolean
-  /** True when the active filter matched child Worker rows and this row should auto-expand. */
-  autoExpand: boolean
   /** True when this workspace row should be shown under the active filter. */
   visible: boolean
 }
@@ -156,7 +154,6 @@ export interface MachineSidebarSummaryResult {
     unreadCount: number
     workingCount: number
     working: SessionIndicatorState | false
-    autoExpand: boolean
   }
   workerUnreadById: Map<string, boolean>
   workerWorkingById: Map<string, SessionIndicatorState | false>
@@ -227,7 +224,6 @@ function summarizeWorkspaceGroup(params: {
     : filter === "working"
       ? Boolean(saWorking) && saContributesWorking
       : true
-  const autoExpand = filter !== "all" && matchedWorkers.length > 0
   const visible = filter === "all" || matchedSa || matchedWorkers.length > 0
 
   return {
@@ -239,7 +235,6 @@ function summarizeWorkspaceGroup(params: {
     workingCount,
     matchedWorkers,
     matchedSa,
-    autoExpand,
     visible,
   }
 }
@@ -317,7 +312,6 @@ export function computeMachineSidebarSummary(input: ComputeMachineSidebarSummary
       workingCount: input.online && saWorkspaces[""]?.working ? 1 : 0,
       matchedWorkers: [],
       matchedSa: false,
-      autoExpand: false,
       visible: input.filter === "all",
     }
 
@@ -328,7 +322,7 @@ export function computeMachineSidebarSummary(input: ComputeMachineSidebarSummary
       machineUnread: totalUnread > 0,
       defaultWorkspace: emptyDefault,
       workspaces: workspacesMap,
-      unassigned: { matched: [], unreadCount: 0, workingCount: 0, working: false, autoExpand: false },
+      unassigned: { matched: [], unreadCount: 0, workingCount: 0, working: false },
       workerUnreadById,
       workerWorkingById,
     }
@@ -401,7 +395,6 @@ export function computeMachineSidebarSummary(input: ComputeMachineSidebarSummary
       unreadCount: unassignedUnread,
       workingCount: input.online ? unassignedWorkingCount : 0,
       working: input.online ? unassignedWorking : false,
-      autoExpand: input.filter !== "all" && matchedUnassigned.length > 0,
     },
     workerUnreadById,
     workerWorkingById,

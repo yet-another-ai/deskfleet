@@ -3,8 +3,8 @@ import { createHash } from "node:crypto"
 import { getClient } from "@deskfleet/client/platform"
 import type { SuperAgentApi } from "@deskfleet/client/desktop-api"
 import { platformClientKey } from "../../composables/usePlatformClient.ts"
-import { DOMWrapper, flushPromises, mount } from "@vue/test-utils"
-import { createPinia, setActivePinia } from "pinia"
+import { DOMWrapper, flushPromises, mount, type VueWrapper } from "@vue/test-utils"
+import { createPinia, disposePinia, setActivePinia } from "pinia"
 import { afterEach, expect, test, vi } from "vitest"
 import { reactive, ref } from "vue"
 import { createMemoryHistory, createRouter } from "vue-router"
@@ -17,6 +17,7 @@ import { useTerminalsStore } from "../../stores/terminals.ts"
 import { fakeCentral, machineFixture } from "../../test/central.ts"
 import { accountSessionKey, createAccountSession, type AccountSession } from "../../composables/useAccountSession.ts"
 import { createHiddenWorkspaces, HIDDEN_WORKSPACES_STORAGE_KEY } from "../../composables/useHiddenWorkspaces.ts"
+import { SIDEBAR_COLLAPSED_FOLDERS_STORAGE_KEY } from "../../composables/useSidebarFolders.ts"
 import { machineRuntimesKey, type MachineRuntimes } from "../../composables/useMachineRuntimes.ts"
 import { createSidebarFilter } from "../../composables/useSidebarFilter.ts"
 import { createSidebarOrder } from "../../composables/useSidebarOrder.ts"
@@ -28,6 +29,9 @@ import { useMachineBatteriesStore } from "../../stores/machine-batteries.ts"
 import MachineSection from "./MachineSection.vue"
 import { mockSuperAgentApi } from "../../test/super-agent.ts"
 
+const mountedWrappers: VueWrapper[] = []
+const createdPinias: ReturnType<typeof createPinia>[] = []
+
 async function setup(
   machine: Partial<MachineSummary> = {},
   account?: AccountSession,
@@ -37,6 +41,7 @@ async function setup(
   runtimes?: MachineRuntimes,
 ) {
   const pinia = createPinia()
+  createdPinias.push(pinia)
   setActivePinia(pinia)
   if (pullRequest) vi.spyOn(usePullRequestsStore(), "forSession").mockReturnValue([pullRequest])
   if (battery) vi.spyOn(useMachineBatteriesStore(), "forMachine").mockReturnValue(battery)
@@ -64,6 +69,7 @@ async function setup(
       ...(superAgent && { [platformClientKey as symbol]: { ...getClient(), superAgent } }),
     } },
   })
+  mountedWrappers.push(wrapper)
   return { wrapper, router }
 }
 
@@ -532,17 +538,21 @@ test("local workspace agents separate opening the project from expanding existin
   expect(projectRow.get("[data-open-project]").text()).toBe("Project")
   expect(projectRow.findAll("button").at(0)?.element).toBe(projectRow.get("[data-open-project]").element)
   const toggle = wrapper.get('button[aria-label="Sessions in Project"]')
-  expect(toggle.attributes("aria-expanded")).toBe("false")
-  expect(wrapper.find('a[href="/sessions/old?superFrom=workspace&superMachine=local-daemon"]').exists()).toBe(false)
+  expect(toggle.attributes("aria-expanded")).toBe("true")
+  const sessionLink = () => wrapper.get('a[href="/sessions/old?superFrom=workspace&superMachine=local-daemon"]')
+  expect(sessionLink().text()).toBe("Existing Session")
+  expect(sessionLink().find("svg").exists()).toBe(false)
   await wrapper.findAll("button").find(button => button.text() === "Project")!.trigger("click")
   await flushPromises()
   expect(router.currentRoute.value.fullPath).toBe("/workspaces/workspace/agent?machine=local-daemon")
-  expect(toggle.attributes("aria-expanded")).toBe("false")
+  expect(toggle.attributes("aria-expanded")).toBe("true")
   await toggle.trigger("click")
-  const sessionLink = wrapper.get('a[href="/sessions/old?superFrom=workspace&superMachine=local-daemon"]')
-  expect(sessionLink.text()).toBe("Existing Session")
-  expect(sessionLink.find("svg").exists()).toBe(false)
+  expect(toggle.attributes("aria-expanded")).toBe("false")
+  expect(wrapper.find('a[href="/sessions/old?superFrom=workspace&superMachine=local-daemon"]').exists()).toBe(false)
   expect(router.currentRoute.value.fullPath).toBe("/workspaces/workspace/agent?machine=local-daemon")
+  await toggle.trigger("click")
+  expect(toggle.attributes("aria-expanded")).toBe("true")
+  expect(sessionLink().text()).toBe("Existing Session")
   expect(projectRow.find('button[aria-label="New session"]').exists()).toBe(true)
   expect(projectRow.get('a[href="/terminals/workspace-shell"]').text()).toBe("Task shell")
   const create = vi.spyOn(useTerminalsStore(), "create").mockResolvedValue({
@@ -573,7 +583,6 @@ test("Copy ID uses the clicked project Worker's registration and leaves unassign
   try {
     const page = new DOMWrapper(document.body)
     const route = router.currentRoute.value.fullPath
-    await wrapper.get('button[aria-label="Sessions in Project"]').trigger("click")
     const row = wrapper.get('a[href^="/sessions/42"]')
     await row.trigger("contextmenu", { button: 2 })
     await flushPromises()
@@ -590,7 +599,6 @@ test("Copy ID uses the clicked project Worker's registration and leaves unassign
     expect(wrapper.get("[data-worker-id-feedback]").text()).toBe("Worker ID copied")
     expect(router.currentRoute.value.fullPath).toBe(route)
 
-    await wrapper.get("[data-unassigned-sessions]").trigger("click")
     await wrapper.get('a[href^="/sessions/43"]').trigger("contextmenu", { button: 2 })
     await flushPromises()
     expect(page.get('[role="menu"]').find("[data-session-action=copy-id]").exists()).toBe(false)
@@ -610,7 +618,7 @@ test("projects sharing a name and folder show a distinct ID on each project row"
     const link = row.get("[data-open-project]")
     expect(link.attributes("title")).toBe("/code/A")
     expect(link.text()).toContain(`#${id}`)
-    expect(row.get(`button[aria-label="Sessions in A #${id}"]`).attributes("aria-expanded")).toBe("false")
+    expect(row.get(`button[aria-label="Sessions in A #${id}"]`).attributes("aria-expanded")).toBe("true")
     await link.trigger("click")
     await flushPromises()
     expect(router.currentRoute.value.params.workspaceId).toBe(id)
@@ -645,10 +653,10 @@ test("remote project actions and unassigned history stay scoped to the machine e
   await machineToggle.trigger("click")
   await wrapper.get("[data-open-project]").trigger("click")
   expect(account.openMachineRoute).toHaveBeenLastCalledWith("pc", { name: "workspace-agent", params: { workspaceId: "17" }, query: { machine: "pc", team: "team-1" } })
-  expect(wrapper.text()).not.toContain("Standalone conversation")
-  await wrapper.get("[data-unassigned-sessions]").trigger("click")
   expect(wrapper.get('a[href^="/sessions/loose"]').attributes("href")).toContain("superMachine=pc")
   expect(wrapper.get("[data-project-workspace]").text()).not.toContain("Standalone conversation")
+  await wrapper.get("[data-unassigned-sessions]").trigger("click")
+  expect(wrapper.text()).not.toContain("Standalone conversation")
   await wrapper.setProps({ machine: { ...wrapper.props("machine"), online: false } })
   vi.mocked(account.openMachineRoute).mockClear()
   expect(createProject.element.matches(":disabled, [aria-disabled=true]")).toBe(true)
@@ -673,13 +681,18 @@ test("the default workspace opens independently of its trailing Worker disclosur
     await vi.waitFor(() => expect(row.find('button[aria-label="Sessions in Default workspace"]').exists()).toBe(true))
     const [open, toggle] = row.findAll("button")
     expect(open!.text()).toBe("Default workspace")
-    expect(toggle!.attributes("aria-expanded")).toBe("false")
+    expect(toggle!.attributes("aria-expanded")).toBe("true")
+    expect(row.get('a[href^="/sessions/worker"]').text()).toBe("Default worker")
     await open!.trigger("click")
     expect(navigate).toHaveBeenCalledExactlyOnceWith("local-daemon", { name: "workspace-agent", query: { machine: "local-daemon", team: "team-1" } })
-    expect(toggle!.attributes("aria-expanded")).toBe("false")
+    expect(toggle!.attributes("aria-expanded")).toBe("true")
     await toggle!.trigger("click")
-    expect(row.get('a[href^="/sessions/worker"]').text()).toBe("Default worker")
+    expect(toggle!.attributes("aria-expanded")).toBe("false")
+    expect(row.find('a[href^="/sessions/worker"]').exists()).toBe(false)
     expect(navigate).toHaveBeenCalledTimes(1)
+    await toggle!.trigger("click")
+    expect(toggle!.attributes("aria-expanded")).toBe("true")
+    expect(row.get('a[href^="/sessions/worker"]').text()).toBe("Default worker")
   } finally {
     wrapper.unmount()
     account.dispose()
@@ -916,8 +929,11 @@ test("classic workspace sidebar hides, reveals on collapsed machine expansion, a
 })
 
 afterEach(() => {
+  for (const wrapper of mountedWrappers.splice(0)) wrapper.unmount()
+  for (const pinia of createdPinias.splice(0)) disposePinia(pinia)
   useWorkspaceAgentMode().value = false
   localStorage.removeItem(HIDDEN_WORKSPACES_STORAGE_KEY)
+  localStorage.removeItem(SIDEBAR_COLLAPSED_FOLDERS_STORAGE_KEY)
   i18n.global.locale.value = "en-US"
 })
 
@@ -977,6 +993,7 @@ test("workspace-less sessions fold inside the Chat folder, bubble working state,
 test.each([false, true])("mobile touch buttons hide/unhide workspaces and toggle hidden workspaces without right-click (projectHome=%s)", async projectHome => {
   useWorkspaceAgentMode().value = projectHome
   const pinia = createPinia()
+  createdPinias.push(pinia)
   setActivePinia(pinia)
   const router = createRouter({
     history: createMemoryHistory(),
@@ -1008,6 +1025,7 @@ test.each([false, true])("mobile touch buttons hide/unhide workspaces and toggle
     } },
     global: { plugins: [pinia, router, i18n], provide: { [platformClientKey as symbol]: mobileClient } },
   })
+  mountedWrappers.push(wrapper)
   const page = () => new DOMWrapper(document.body)
   const rowSelector = projectHome ? "[data-project-workspace]" : "[data-workspace-id]"
   const rowAttr = projectHome ? "data-project-workspace" : "data-workspace-id"
@@ -1057,4 +1075,51 @@ test.each([
   expect(header.find(`a[title="${label}"]`).exists()).toBe(true)
   expect(wrapper.findAll(`a[href="/machines/m-ctrl/control"]`)).toHaveLength(1)
   wrapper.unmount()
+})
+
+test("classic and Owner Agent modes share default-expanded folders, persist collapsed folders across restarts and mode switches, and deduplicate pins", async () => {
+  const { usePinnedSessionsStore } = await import("../../stores/pinned-sessions.ts")
+  const superAgent = mockSuperAgentApi()
+  const machine = {
+    id: "local-daemon",
+    sessions: [{ id: "loose-1", title: "Loose chat", archiveState: "active" as const }],
+    workspaces: [
+      { id: "ws-open", name: "Alpha", directories: [{ path: "/alpha" }], terminals: [], sessions: [
+        { id: "s-open-1", title: "Alpha task", archiveState: "active" as const },
+        { id: "s-pinned", title: "Pinned task", archiveState: "active" as const },
+      ] },
+      { id: "ws-collapsed", name: "Beta", directories: [{ path: "/beta" }], terminals: [], sessions: [
+        { id: "s-beta-1", title: "Beta task", archiveState: "active" as const },
+      ] },
+    ],
+  }
+
+  useWorkspaceAgentMode().value = true
+  const first = await setup(machine, undefined, undefined, superAgent)
+  expect(first.wrapper.get('button[aria-label="Sessions in Alpha"]').attributes("aria-expanded")).toBe("true")
+  expect(first.wrapper.get('button[aria-label="Sessions in Beta"]').attributes("aria-expanded")).toBe("true")
+  expect(first.wrapper.get("[data-unassigned-sessions]").attributes("aria-expanded")).toBe("true")
+
+  usePinnedSessionsStore().pin("local-daemon", "s-pinned", "Pinned task")
+  await flushPromises()
+  expect(first.wrapper.find('a[href^="/sessions/s-pinned"]').exists()).toBe(false)
+  expect(first.wrapper.find('a[href^="/sessions/s-open-1"]').exists()).toBe(true)
+
+  await first.wrapper.get('button[aria-label="Sessions in Beta"]').trigger("click")
+  await flushPromises()
+  expect(first.wrapper.find('a[href^="/sessions/s-beta-1"]').exists()).toBe(false)
+  first.wrapper.unmount()
+
+  // Fresh Pinia + component remount restores collapsed Beta from localStorage while keeping Alpha and Unassigned open.
+  const reopened = await setup(machine, undefined, undefined, superAgent)
+  expect(reopened.wrapper.get('button[aria-label="Sessions in Alpha"]').attributes("aria-expanded")).toBe("true")
+  expect(reopened.wrapper.get('button[aria-label="Sessions in Beta"]').attributes("aria-expanded")).toBe("false")
+  expect(reopened.wrapper.get("[data-unassigned-sessions]").attributes("aria-expanded")).toBe("true")
+
+  useWorkspaceAgentMode().value = false
+  await flushPromises()
+  expect(reopened.wrapper.get('button[aria-label="Alpha"]').attributes("aria-expanded")).toBe("true")
+  expect(reopened.wrapper.get('button[aria-label="Beta"]').attributes("aria-expanded")).toBe("false")
+  expect(reopened.wrapper.get('button[aria-label="Chat"]').attributes("aria-expanded")).toBe("true")
+  reopened.wrapper.unmount()
 })

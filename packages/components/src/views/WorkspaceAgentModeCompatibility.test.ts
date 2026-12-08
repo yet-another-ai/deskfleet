@@ -454,17 +454,18 @@ test("dual-mode replay & unified sidebar counts: deduplicates same dispatched re
 
     let details: Record<string, unknown> = { totalUnread, summaryCalls }
     if (saEnabled) {
-      // Expand pinned section to inspect delegated Worker pin dot
-      await wrapper.get('[data-pinned-sessions] button').trigger("click")
-      await flushPromises()
       const pinnedDelegatedUnread = wrapper.get('[data-pinned-session="worker-delegated"]').find("[data-session-unread]").exists()
 
-      // Switch to Unread filter:
+      // Collapse folders first, then switch to Unread filter:
       // - ws-1 has SA reply (1) + independent Worker (1) [delegated Worker NOT double-counted!] -> auto-expands to show independent Worker only!
       // - ws-2 has SA-only reply (1) -> stays collapsed, clicking enters project SA!
       // - default workspace has SA reply (1)
       // - unassigned-1 has unread (1) -> auto-expands & links to /sessions/unassigned-1
       // Total unread = 5 (NOT 6!)
+      await wrapper.get('button[aria-label="Sessions in Project Delegated"]').trigger("click")
+      await wrapper.get('button[aria-label="Sessions in Project Direct"]').trigger("click")
+      await wrapper.get("[data-unassigned-sessions]").trigger("click")
+      await flushPromises()
       filter.filter.value = "unread"
       await flushPromises()
       const ws1ChildLinks = wrapper.findAll('[data-project-workspace="ws-1"] a[href*="/sessions/"]').map(a => a.attributes("href"))

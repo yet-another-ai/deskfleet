@@ -9,6 +9,7 @@ import { accountSessionKey, type AccountSession } from "./useAccountSession.ts"
 import { platformClientKey } from "./usePlatformClient.ts"
 import { createHiddenWorkspaces, type HiddenWorkspaces } from "./useHiddenWorkspaces.ts"
 import { createSidebarFilter, type SidebarFilterState } from "./useSidebarFilter.ts"
+import { createSidebarFolders, type SidebarFolders } from "./useSidebarFolders.ts"
 import { createSidebarOrder, type SidebarOrder } from "./useSidebarOrder.ts"
 import { createSidebarPanel, panelForRouteName, type SidebarPanelState } from "./useSidebarPanel.ts"
 import { createWorkspaceAgentSummary, workspaceAgentSummaryKey, type WorkspaceAgentSummaryStore } from "./useWorkspaceAgentSummary.ts"
@@ -36,6 +37,7 @@ export interface MachineRuntimes {
   sidebarFilter: SidebarFilterState
   sidebarOrder: SidebarOrder
   hiddenWorkspaces: HiddenWorkspaces
+  sidebarFolders?: SidebarFolders
   workspaceAgentSummary?: WorkspaceAgentSummaryStore
   sidebarPanel: SidebarPanelState
   open(machine: Machine): MachineRuntime
@@ -65,6 +67,7 @@ export function createMachineRuntimes(
   const identity = computed(() => JSON.stringify([session.account.value.serverUrl, session.account.value.user?.id, session.teamId.value]))
   const sidebarOrder = createSidebarOrder(identity)
   const hiddenWorkspaces = createHiddenWorkspaces(identity)
+  const sidebarFolders = createSidebarFolders(identity)
   const workspaceAgentSummary = createWorkspaceAgentSummary({ host, session })
   const owner = computed(() => JSON.stringify([session.account.value.serverUrl, session.account.value.user?.id]))
   watch(owner, (_, previous) => { void clearConversationOwner(previous) })
@@ -94,6 +97,7 @@ export function createMachineRuntimes(
     sidebarFilter,
     sidebarOrder,
     hiddenWorkspaces,
+    sidebarFolders,
     workspaceAgentSummary,
     sidebarPanel,
     open(machine) {

@@ -110,6 +110,8 @@ export const useFleetStore = defineStore("fleet", () => {
   const targetWorkspaceId = ref<string | null>(null)
   let noWorkspaceSelected = false
   const collapsedMachineIds = ref(new Set<string>())
+  const expandedHiddenFolders = ref(new Set<string>())
+  const expandedGroups = ref(new Set<string>())
   const terminals = useTerminalsStore()
   const agents = useAgentSessionsStore()
   const providers = useProvidersStore()
@@ -387,6 +389,7 @@ export const useFleetStore = defineStore("fleet", () => {
     localDesktopTarget, refreshLocalDesktop, refreshLocalCatalog, refreshLocal, waitForCatalogRefresh,
     createWorkspace, updateWorkspace, deleteWorkspace, setHistoryLinks,
     newSessionTarget, findMachine, findWorkspace, findWorktree, findSession, findTerminal,
-    collapsedMachineIds, isCollapsed, toggleMachine, targetWorkspaceId, targetWorkspace,
+    collapsedMachineIds, expandedHiddenFolders, expandedGroups,
+    isCollapsed, toggleMachine, targetWorkspaceId, targetWorkspace,
   }
 })
