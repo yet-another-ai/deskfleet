@@ -16,11 +16,6 @@
     ".agents/skills/**",
     "vendor/**"
   ],
-  "constraints": {
-    "node": "24.22.1",
-    "pnpm": "12.15.0",
-    "rust": "1.99.1"
-  },
   "nix": {
     "enabled": true,
     "lockFileMaintenance": {
@@ -57,9 +52,9 @@
       "enabled": false
     },
     {
-      "description": "Keep Node types aligned with the Node 24 source and Electron runtime baseline.",
-      "matchDatasources": ["npm"],
-      "matchPackageNames": ["@types/node"],
+      "description": "Keep Node.js and its types on the Node major bundled by Electron.",
+      "matchManagers": ["mise", "npm"],
+      "matchDepNames": ["node", "@types/node"],
       "allowedVersions": ">=24 <25"
     },
     {
@@ -76,14 +71,9 @@
       "dependencyDashboardApproval": true
     },
     {
-      "description": "Update tool constraints manually with the locked mise toolchain.",
-      "matchManagers": ["renovate-config"],
-      "matchDepTypes": ["tool-constraint"],
-      "enabled": false
-    },
-    {
-      "description": "Keep mise.toml and mise.lock paired; enable after the Renovate host can regenerate the lockfile.",
+      "description": "Update Node.js, pnpm, and Rust with Renovate. Review the remaining mise tools manually.",
       "matchManagers": ["mise"],
+      "matchDepNames": ["!node", "!pnpm", "!rust"],
       "enabled": false
     },
     {
