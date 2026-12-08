@@ -1,7 +1,7 @@
 import type { CentralApi } from "./central.ts"
 import type { ScheduleInput, ScheduleRun, ScheduledTask } from "@deskfleet/protocol/schedule"
 
-export type { ScheduleInput, ScheduleRun, ScheduledTask } from "@deskfleet/protocol/schedule"
+export { sameScheduleTarget, type ScheduleInput, type ScheduleRun, type ScheduledTask } from "@deskfleet/protocol/schedule"
 
 /** Schedule management uses the same authenticated Machine scope as the other clients. */
 export function schedulesClient(central: Pick<CentralApi, "rpc">, teamId: string, machineId: string) {
@@ -13,9 +13,11 @@ export function schedulesClient(central: Pick<CentralApi, "rpc">, teamId: string
         ...(options?.operationId ? { operationId: options.operationId } : {}),
         ...(options?.scheduleId ? { scheduleId: options.scheduleId } : {}),
       }),
-    update: (scheduleId: string, changes: Partial<ScheduleInput>, options?: { operationId?: string }) =>
+    update: (scheduleId: string, changes: Partial<ScheduleInput>, options?: { operationId?: string; cancelPrevious?: boolean }) =>
       central.rpc<ScheduledTask>(teamId, machineId, "scheduleUpdate", {
-        scheduleId, changes, ...(options?.operationId ? { operationId: options.operationId } : {}),
+        scheduleId, changes,
+        ...(options?.operationId ? { operationId: options.operationId } : {}),
+        ...(options?.cancelPrevious ? { cancelPrevious: true } : {}),
       }),
     remove: (scheduleId: string, options?: { operationId?: string }) =>
       central.rpc<null>(teamId, machineId, "scheduleDelete", {

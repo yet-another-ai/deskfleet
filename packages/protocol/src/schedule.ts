@@ -31,6 +31,7 @@ export interface ScheduleRun {
   finishedAt?: string
   sessionId?: string
   inputId?: string
+  turnId?: string
   error?: string
 }
 
@@ -46,7 +47,7 @@ export interface ScheduledTask extends ScheduleInput {
 export interface ScheduleMethods {
   scheduleList: { params: Record<string, never>; result: ScheduledTask[] }
   scheduleCreate: { params: { schedule: ScheduleInput; operationId?: string; scheduleId?: string }; result: ScheduledTask }
-  scheduleUpdate: { params: { scheduleId: string; changes: Partial<ScheduleInput>; operationId?: string }; result: ScheduledTask }
+  scheduleUpdate: { params: { scheduleId: string; changes: Partial<ScheduleInput>; operationId?: string; cancelPrevious?: boolean }; result: ScheduledTask }
   scheduleDelete: { params: { scheduleId: string; operationId?: string }; result: null }
   scheduleRun: { params: { scheduleId: string; operationId?: string }; result: ScheduleRun }
 }
@@ -166,4 +167,10 @@ export function scheduleInput(value: unknown): ScheduleInput {
   // Omit false so legacy payloads and older readers stay byte-compatible when YOLO is unused.
   return { title: nonempty(input.title, "title", 200), prompt: nonempty(input.prompt, "prompt", 100_000), workspaceId: input.workspaceId as string,
     enabled: input.enabled, ...(input.yolo === true ? { yolo: true } : {}), target: parsed, trigger: scheduleTrigger(input.trigger) }
+}
+
+export function sameScheduleTarget(left: ScheduleTarget, right: ScheduleTarget): boolean {
+  return left.kind === "existing"
+    ? right.kind === "existing" && left.sessionId === right.sessionId
+    : right.kind === "new" && left.context === right.context && left.provider === right.provider
 }

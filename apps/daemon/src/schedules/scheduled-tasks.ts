@@ -6,7 +6,7 @@ import type { AgentSessions } from "../agent/sessions.ts"
 import type { AgentProviders } from "../providers/providers.ts"
 import type { DaemonCatalog } from "../machine/catalog.ts"
 import {
-  scheduleInput, scheduleObject, scheduleOperationId, schedulePlannedId,
+  sameScheduleTarget, scheduleInput, scheduleObject, scheduleOperationId, schedulePlannedId,
   type ScheduleCommandReceipt, type ScheduleInput, type SchedulePrivateEvent, type ScheduleRun, type ScheduledTask,
 } from "@deskfleet/protocol/schedule"
 import { nextScheduleTime } from "./time.ts"
@@ -16,6 +16,7 @@ interface StoredTask extends Omit<ScheduledTask, "lastRun" | "runs"> {
   actor: AgentActor
   createdByActor?: AgentActor
   version?: number
+  targetVersion?: number
   runs: StoredRun[]
 }
 interface Dependencies {
@@ -34,7 +35,7 @@ const MAX_RECEIPTS = 500
 const MAX_PENDING_EVENTS = 2000
 const message = (error: unknown) => error instanceof Error ? error.message : String(error)
 const activeTurn = (state: string) => ["starting", "running", "cancelling"].includes(state)
-const pendingInput = (state: string) => ["pending", "dispatching", "uncertain"].includes(state)
+const pendingInput = (state: string) => state === "pending" || state === "dispatching"
 
 function verified(actor: AgentActor): AgentActor {
   if (actor.kind !== "user" || !actor.userId || !actor.deviceId) throw new Error("A verified user and login session are required")
@@ -51,6 +52,7 @@ function publicRun(run: StoredRun): ScheduleRun {
     ...(run.finishedAt !== undefined ? { finishedAt: run.finishedAt } : {}),
     ...(run.sessionId !== undefined ? { sessionId: run.sessionId } : {}),
     ...(run.inputId !== undefined ? { inputId: run.inputId } : {}),
+    ...(run.turnId !== undefined ? { turnId: run.turnId } : {}),
     ...(run.error !== undefined ? { error: run.error } : {}),
   }
 }
@@ -87,6 +89,13 @@ function hashParams(method: string, payload: unknown): string {
 
 function targetKindOf(task: Pick<StoredTask, "target">): "worktree" | "directory" | "existing" {
   return task.target.kind === "existing" ? "existing" : task.target.context
+}
+
+function runMatchesTarget(task: StoredTask, run: StoredRun): boolean {
+  if (run.state === "claimed") return (run.scheduleVersion ?? 1) >= (task.targetVersion ?? 1)
+  return task.target.kind === "existing"
+    ? run.sessionId === task.target.sessionId
+    : (run.scheduleVersion ?? 1) >= (task.targetVersion ?? 1)
 }
 
 /** Machine-owned scheduling survives viewer disconnects and never automatically replays uncertain dispatch. */
@@ -346,7 +355,8 @@ export class ScheduledTasks {
       }
       return this.#track(this.#run(params.scheduleId, owner, undefined, operationId))
     }
-    return this.#serial(async () => {
+    let retireAfterSave: { taskId: string; runs: StoredRun[]; cancelTurn: boolean } | undefined
+    const outcome = await this.#serial(async () => {
       if (this.#closed) throw new Error("Scheduler is stopping")
       if (method === "scheduleList") return this.snapshot()
       const tasks = structuredClone(this.#tasks)
@@ -412,8 +422,16 @@ export class ScheduledTasks {
         return null
       }
       if (method !== "scheduleUpdate") throw new Error("Unknown schedule operation")
+      if (params.cancelPrevious !== undefined && typeof params.cancelPrevious !== "boolean") {
+        throw new Error("Invalid schedule cancelPrevious flag")
+      }
+      const cancelPrevious = params.cancelPrevious === true
       const changes = scheduleObject(params.changes)
-      const paramsHash = hashParams("scheduleUpdate", { scheduleId: params.scheduleId, changes })
+      const paramsHash = hashParams("scheduleUpdate", {
+        scheduleId: params.scheduleId,
+        changes,
+        ...(cancelPrevious ? { cancelPrevious: true } : {}),
+      })
       const existing = this.#checkReceipt(operationId, "scheduleUpdate", owner, paramsHash)
       if (existing) {
         const live = tasks.find(item => item.id === existing.scheduleId)
@@ -425,6 +443,11 @@ export class ScheduledTasks {
       // Pausing remains possible even if its provider or target has been removed.
       if (input.enabled || Object.keys(changes).some(key => key !== "enabled")) await this.#validateTarget(input)
       const previousOwnerUserId = task.actor.userId!
+      const targetChanged = !sameScheduleTarget(task.target, input.target)
+      const nextSessionId = input.target.kind === "existing" ? input.target.sessionId : undefined
+      const runsToRetire = targetChanged
+        ? task.runs.filter(run => run.sessionId && run.inputId && run.sessionId !== nextSessionId && !["completed", "skipped"].includes(run.state)).map(run => ({ ...run }))
+        : []
       const scopeChanged = input.prompt !== task.prompt
         || JSON.stringify(input.target) !== JSON.stringify(task.target)
         || Boolean(input.yolo) !== Boolean(task.yolo)
@@ -432,6 +455,7 @@ export class ScheduledTasks {
       const reschedule = JSON.stringify(input.trigger) !== JSON.stringify(task.trigger) || input.enabled !== task.enabled
       const nextVersion = (task.version ?? 1) + 1
       Object.assign(task, input, { actor: owner, version: nextVersion, updatedAt: now })
+      if (targetChanged) task.targetVersion = nextVersion
       // scheduleInput omits false YOLO; drop a previously saved flag when disabled.
       if (!input.yolo) delete task.yolo
       if (reschedule) task.nextRunAt = input.enabled ? nextScheduleTime(input.trigger, this.#now()) : undefined
@@ -447,9 +471,14 @@ export class ScheduledTasks {
           ownerUserId: owner.userId!, previousOwnerUserId, editorUserId: owner.userId!, scopeChanged, createdAt: now,
         })
       }
+      if (runsToRetire.length) retireAfterSave = { taskId: task.id, runs: runsToRetire, cancelTurn: cancelPrevious }
       await this.#save(tasks, receipts, pendingEvents)
       return result
     })
+    if (!retireAfterSave) return outcome
+    await this.#track(this.#retireTargetRuns(retireAfterSave.taskId, retireAfterSave.runs, owner, retireAfterSave.cancelTurn))
+    const updated = this.#tasks.find(item => item.id === retireAfterSave!.taskId)
+    return updated ? publicTask(updated) : outcome
   }
 
   #arm(): void {
@@ -490,7 +519,7 @@ export class ScheduledTasks {
     if (!run.inputId) return run.state === "interrupted" && (snapshot.inputs.some(input => pendingInput(input.state)) || snapshot.turns.some(turn => activeTurn(turn.state)))
     const input = snapshot.inputs.find(input => input.id === run.inputId)
     if (input && pendingInput(input.state)) return true
-    return snapshot.turns.some(turn => (turn.initialInputId === run.inputId || turn.id === input?.turnId) && activeTurn(turn.state))
+    return snapshot.turns.some(turn => (turn.initialInputId === run.inputId || turn.id === input?.turnId || turn.id === input?.requestedTurnId) && activeTurn(turn.state))
   }
 
   async #activity(run: StoredRun): Promise<"blocking" | "anchor" | "idle" | "missing"> {
@@ -512,6 +541,7 @@ export class ScheduledTasks {
     let blocking: StoredRun | undefined
     const retained: StoredRun[] = []
     for (const run of task.runs) {
+      if (!runMatchesTarget(task, run)) continue
       if (run.state === "claimed") { blocking ??= run; retained.push(run); continue }
       if (!run.sessionId || run.state === "completed" || run.state === "skipped") continue
       const activity = await this.#activity(run)
@@ -520,6 +550,32 @@ export class ScheduledTasks {
       else if (activity === "missing") this.#release(run, "missing")
     }
     return { blocking, retained }
+  }
+
+  async #retireTargetRuns(taskId: string, runs: StoredRun[], actor: AgentActor, cancelTurn: boolean): Promise<void> {
+    for (const run of runs) {
+      if (this.#closed || !run.sessionId || !run.inputId) continue
+      let snapshot: AgentSnapshot
+      try { snapshot = await this.#dependencies.agents.journal.read(run.sessionId) }
+      catch { continue }
+      if (snapshot.session.archiveState !== "active") continue
+      const input = snapshot.inputs.find(item => item.id === run.inputId)
+      if (input?.state === "pending") {
+        await this.#dependencies.agents.handle("_deskfleet/input/withdraw", {
+          sessionId: run.sessionId, inputId: run.inputId, operationId: randomUUID(),
+        }, actor).catch(() => {})
+      }
+      if (cancelTurn) {
+        const turn = snapshot.turns.find(item =>
+          (item.id === input?.turnId || item.id === input?.requestedTurnId || item.initialInputId === run.inputId) && activeTurn(item.state))
+        if (turn) {
+          await this.#dependencies.agents.handle("_deskfleet/turn/cancel", {
+            sessionId: run.sessionId, turnId: turn.id, operationId: randomUUID(), requireUnshared: true,
+          }, actor).catch(() => {})
+        }
+      }
+      await this.#reconcile(taskId, run.id)
+    }
   }
 
   async #run(id: unknown, manualActor?: AgentActor, scheduledFor?: string, operationId?: string): Promise<ScheduleRun | undefined> {
@@ -663,8 +719,10 @@ export class ScheduledTasks {
         return
       }
       const input = snapshot.inputs.find(input => input.id === run.inputId)
-      const turn = snapshot.turns.find(turn => turn.id === input?.turnId)
+      const turn = snapshot.turns.find(turn => turn.id === input?.turnId || turn.id === input?.requestedTurnId)
         ?? snapshot.turns.findLast(turn => turn.initialInputId === run.inputId)
+      if (turn) run.turnId = turn.id
+      else delete run.turnId
       if (turn && activeTurn(turn.state)) {
         run.state = "running"; run.error = undefined; run.finishedAt = undefined
       } else if (turn) {

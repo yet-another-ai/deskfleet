@@ -87,7 +87,7 @@ const list = () => router.replace({ name: "schedules" })
 watch([loaded, () => props.scheduleId, selected], () => {
   if (loaded.value && props.scheduleId && !creating.value && !selected.value) void list()
 }, { immediate: true })
-const save = (input: ScheduleInput, options?: { operationId?: string; scheduleId?: string }) => schedules.save(selected.value?.id, input, options)
+const save = (input: ScheduleInput, options?: { operationId?: string; scheduleId?: string; cancelPrevious?: boolean }) => schedules.save(selected.value?.id, input, options)
 // Replacing the creation page lets Back return to the root rather than an empty form.
 function created(task: ScheduledTask): void { void router.replace({ name: "schedules", params: { scheduleId: task.id } }) }
 async function remove(): Promise<void> {

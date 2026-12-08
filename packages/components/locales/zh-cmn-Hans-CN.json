@@ -934,6 +934,11 @@
       "description": "启用 YOLO 后，此任务运行时的 Agent 权限请求会自动同意。新建会话会带上 YOLO；已有会话目标会在运行后保持 YOLO 开启。",
       "confirm": "启用 YOLO"
     },
+    "targetSwitchConfirmation": {
+      "title": "终止正在运行的计划任务轮次并切换目标？",
+      "description": "原会话中仍有由此计划任务发起的运行中轮次。保存更改将终止该计划任务轮次，并将后续运行发往新目标；原会话中的其他对话轮次不受影响。",
+      "confirm": "终止并保存"
+    },
     "cancel": "取消",
     "save": "保存更改",
     "createAction": "创建任务",

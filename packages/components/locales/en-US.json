@@ -934,6 +934,11 @@
       "description": "While YOLO is enabled, agent permission requests from this task’s runs are approved automatically. New sessions are created with YOLO on; an existing session target keeps YOLO enabled after the run.",
       "confirm": "Enable YOLO"
     },
+    "targetSwitchConfirmation": {
+      "title": "Stop the active scheduled turn and switch destination?",
+      "description": "A turn started by this task is still running in its previous session. Saving will stop that scheduled turn and send future runs to the new destination. Other turns in that session are not affected.",
+      "confirm": "Stop turn and save"
+    },
     "cancel": "Cancel",
     "save": "Save changes",
     "createAction": "Create task",

@@ -69,7 +69,7 @@ export function useScheduledTasks() {
     catch (reason) { if (!disposed) error.value = message(reason); return false }
   }
 
-  async function save(id: string | undefined, input: ScheduleInput, options?: { operationId?: string; scheduleId?: string }): Promise<ScheduledTask> {
+  async function save(id: string | undefined, input: ScheduleInput, options?: { operationId?: string; scheduleId?: string; cancelPrevious?: boolean }): Promise<ScheduledTask> {
     const track = captureAnalyticsContext()
     return mutate(async () => {
       const task = id ? await api!.update(id, input, options) : await api!.create(input, options)

@@ -389,3 +389,49 @@ test("a removed saved provider never silently falls back to the machine default"
   await flushPromises()
   expect(rpc).toHaveBeenCalledWith("team-1", "machine-1", "scheduleUpdate", expect.objectContaining({ changes: expect.objectContaining({ target: { kind: "new", provider: "codex", context: "worktree" } }) }))
 })
+
+test("switching destination confirms stopping an active scheduled turn and skips the prompt when no scheduled turn is running", async () => {
+  const activeRun: ScheduleRun = {
+    id: "run-1", state: "running", scheduledFor: "2026-10-26T01:00:00Z", startedAt: "2026-10-26T01:00:00Z",
+    sessionId: "20", inputId: "10", turnId: "30",
+  }
+  const { wrapper, rpc, router, agents } = await setup([
+    task({ target: { kind: "existing", sessionId: "20" }, runs: [activeRun], lastRun: activeRun }),
+    task({
+      id: "schedule-2", title: "Queued behind user turn", target: { kind: "existing", sessionId: "20" },
+      runs: [{ id: "run-2", state: "running", scheduledFor: "2026-10-26T01:00:00Z", startedAt: "2026-10-26T01:00:00Z", sessionId: "20", inputId: "11" }],
+    }),
+  ])
+  agents.sessions["22"] = { ...agents.sessions["20"]!, id: "22", title: "Sync upstream" }
+  const page = new DOMWrapper(document.body)
+
+  await open(router, "schedule-1")
+  await selectOption(wrapper, '[data-control-name="schedule-session"]', "Sync upstream")
+  await wrapper.get("form").trigger("submit")
+  await flushPromises()
+  const dialog = page.get('[role="dialog"]')
+  expect(dialog.text()).toContain(i18n.global.t("schedules.targetSwitchConfirmation.title"))
+  await dialog.get("[data-confirm-cancel]").trigger("click")
+  await flushPromises()
+  expect(rpc.mock.calls.filter(([, , method]) => method === "scheduleUpdate")).toHaveLength(0)
+
+  await wrapper.get("form").trigger("submit")
+  await flushPromises()
+  await page.get('[role="dialog"]').findAll("button").find(button => button.text() === i18n.global.t("schedules.targetSwitchConfirmation.confirm"))!.trigger("click")
+  await flushPromises()
+  expect(rpc).toHaveBeenCalledWith("team-1", "machine-1", "scheduleUpdate", {
+    scheduleId: "schedule-1",
+    changes: expect.objectContaining({ target: { kind: "existing", sessionId: "22" } }),
+    cancelPrevious: true,
+  })
+
+  await open(router, "schedule-2")
+  await selectOption(wrapper, '[data-control-name="schedule-session"]', "Sync upstream")
+  await wrapper.get("form").trigger("submit")
+  await flushPromises()
+  expect(page.find('[role="dialog"]').exists()).toBe(false)
+  expect(rpc).toHaveBeenLastCalledWith("team-1", "machine-1", "scheduleUpdate", {
+    scheduleId: "schedule-2",
+    changes: expect.objectContaining({ target: { kind: "existing", sessionId: "22" } }),
+  })
+})

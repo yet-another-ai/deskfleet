@@ -47,7 +47,10 @@ On startup, expired deadlines advance to the next future occurrence. There is
 no catch-up burst after a machine has been off. A timer that wakes late while
 the daemon is running claims one due occurrence and advances to the next one.
 Pause disables automatic triggers; Run now can still execute a paused or
-manual task. Changes affect future claims, not work already accepted.
+manual task. Switching a task's target withdraws any unstarted pending
+scheduled input on previous target Sessions and, when confirmed in the editor,
+cancels an active turn started by that task without affecting unrelated turns;
+other edits affect future claims only.
 
 ## Execution and recovery
 
@@ -56,15 +59,19 @@ submitting its prompt. It uses the same Session creation, captured directories,
 configuration, input backlog, command audit, provider supervision, and approval
 flow as an interactive user. Without YOLO it never answers a permission or user
 question. With YOLO it relies on the Session's ordinary auto-approve path.
-An existing Session receives an ordinary backlog input. If an earlier input
-from the same task remains active or uncertain, another occurrence is recorded
-as skipped rather than creating overlapping scheduled work.
+An existing Session receives an ordinary backlog input. If an earlier run on
+the current target still has a pending or dispatching input or an active turn,
+another occurrence is recorded as skipped rather than creating overlapping
+scheduled work; an interrupted turn whose input ended in `uncertain` does not
+block subsequent occurrences, and runs from a previous target never block a
+newly selected target.
 Once a Session finishes archiving, its retained inputs no longer block later
-occurrences. Restoring it makes any still-pending input count toward overlap
-again. A Session still closing during archive continues to block dispatch.
+occurrences. Restoring it makes any still-pending input on the current target
+count toward overlap again. A Session still closing during archive continues to
+block dispatch.
 
 Recent runs record claim/running/completed/failed/interrupted/skipped state,
-timestamps, associated Session and input IDs, and errors. Completion follows
+timestamps, associated Session, input, and turn IDs, and errors. Completion follows
 the journal's actual input/turn outcome, not just a successful RPC response.
 The most recent 50 runs are retained. A run that is still blocking, or an
 archived run whose pending input would block again after restore, is kept when
