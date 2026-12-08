@@ -17,6 +17,7 @@ export class WindowsDesktopServiceController {
   #onChanged?: (state: WindowsDesktopServiceState) => void
   #changing = false
   #silentUpdateFailed = false
+  #stateEpoch = 0
 
   constructor(
     available: boolean,
@@ -30,6 +31,8 @@ export class WindowsDesktopServiceController {
 
   async get(): Promise<WindowsDesktopServiceState> {
     if (!this.#available) return { available: false, installed: false, running: false }
+    const readEpoch = this.#stateEpoch
+    const startedWhileChanging = this.#changing
     const state: unknown = JSON.parse(await this.#run("status"))
     if (!state || typeof state !== "object" || !("installed" in state) || typeof state.installed !== "boolean"
       || !("running" in state) || typeof state.running !== "boolean") {
@@ -38,7 +41,9 @@ export class WindowsDesktopServiceController {
     const maintenanceInstalled = optionalBoolean(state, "maintenanceInstalled")
     const updateAvailable = optionalBoolean(state, "updateAvailable")
     const rawSilentUpdateAvailable = optionalBoolean(state, "silentUpdateAvailable")
-    if (!state.installed || !updateAvailable) this.#silentUpdateFailed = false
+    if (!startedWhileChanging && !this.#changing && this.#stateEpoch === readEpoch && (!state.installed || !updateAvailable)) {
+      this.#silentUpdateFailed = false
+    }
     const silentUpdateAvailable = rawSilentUpdateAvailable === undefined
       ? undefined
       : this.#silentUpdateFailed ? false : rawSilentUpdateAvailable
@@ -61,6 +66,7 @@ export class WindowsDesktopServiceController {
       if (enabled ? !current.installed || !current.running : current.installed) {
         await this.#run(enabled ? "elevate-install" : "elevate-uninstall")
         this.#silentUpdateFailed = false
+        this.#stateEpoch++
       }
       const next = await this.get()
       this.#onChanged?.(next)
@@ -89,6 +95,7 @@ export class WindowsDesktopServiceController {
           // rotation or protocol change, or fail locally. Fall back to online
           // UAC elevation so an explicit Update action refreshes both services.
           this.#silentUpdateFailed = true
+          this.#stateEpoch++
           try {
             await this.#run("elevate-install")
           } catch (error) {
@@ -100,6 +107,7 @@ export class WindowsDesktopServiceController {
         await this.#run("elevate-install")
       }
       this.#silentUpdateFailed = false
+      this.#stateEpoch++
       const next = await this.get()
       this.#onChanged?.(next)
       return next
@@ -122,9 +130,11 @@ export class WindowsDesktopServiceController {
     try {
       await this.#run("maintenance-update")
       this.#silentUpdateFailed = false
+      this.#stateEpoch++
       this.#onChanged?.({ ...current, updateAvailable: false, silentUpdateAvailable: false })
     } catch (error) {
       this.#silentUpdateFailed = true
+      this.#stateEpoch++
       this.#onChanged?.({ ...current, silentUpdateAvailable: false })
       throw error
     } finally { this.#changing = false }

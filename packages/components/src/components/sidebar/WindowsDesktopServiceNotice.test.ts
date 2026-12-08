@@ -154,6 +154,25 @@ test("reacts to live service state changes, wins over stale snapshots, and unsub
   expect(unsubscribe).toHaveBeenCalledTimes(1)
 })
 
+test("stale focus refresh does not overwrite a newer onChanged event", async () => {
+  const view = await render()
+  expect(view.find("[data-windows-service-update]").exists()).toBe(true)
+
+  let resolveFocusGet!: (value: WindowsDesktopServiceState) => void
+  get.mockImplementationOnce(() => new Promise(resolve => { resolveFocusGet = resolve }))
+  window.dispatchEvent(new Event("focus"))
+  await vi.waitFor(() => expect(resolveFocusGet).toBeTypeOf("function"))
+
+  // Live event marks the service up to date before the slower focus snapshot returns.
+  publish(upToDate)
+  await flushPromises()
+  expect(view.find("[data-windows-service-update]").exists()).toBe(false)
+
+  resolveFocusGet(needsElevation)
+  await flushPromises()
+  expect(view.find("[data-windows-service-update]").exists()).toBe(false)
+})
+
 test("dismiss hides the notice for the current session across remounts", async () => {
   const view = await render()
   await view.get("[data-windows-service-update-dismiss]").trigger("click")

@@ -120,6 +120,26 @@ test("reflects live Windows service changes triggered outside Settings", async (
   expect(unsubscribe).toHaveBeenCalledTimes(1)
 })
 
+test("applies a live onChanged update received during the initial status load", async () => {
+  let resolveInitialGet!: (state: WindowsDesktopServiceState) => void
+  let publish!: (state: WindowsDesktopServiceState) => void
+  get.mockImplementationOnce(() => new Promise(resolve => { resolveInitialGet = resolve }))
+  configureClient({
+    ...host,
+    platform: "win32",
+    windowsDesktopService: { get, setEnabled, update, onChanged: listener => { publish = listener; return () => {} } },
+  })
+  wrapper = mount(WindowsDesktopServiceSettings, { global: { plugins: [i18n] } })
+  await vi.waitFor(() => expect(resolveInitialGet).toBeTypeOf("function"))
+
+  // Startup reconciliation completes before the slower initial status snapshot finishes.
+  publish({ ...enabled, maintenanceInstalled: true, updateAvailable: false })
+  resolveInitialGet({ ...enabled, maintenanceInstalled: true, updateAvailable: true })
+  await flushPromises()
+  expect(wrapper.find("button.ui-button").exists()).toBe(false)
+  expect(wrapper.get('[role="switch"]').attributes("aria-checked")).toBe("true")
+})
+
 test("hosts without the Windows setup API show no control", async () => {
   configureClient(host)
   const view = await render()

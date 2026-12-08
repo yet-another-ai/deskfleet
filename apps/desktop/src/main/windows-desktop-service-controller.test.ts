@@ -268,3 +268,42 @@ test("successful startup reconciliation and legacy hosts publish their current s
     silentUpdateAvailable: false,
   }])
 })
+
+test("in-flight status read from before a silent startup failure does not clear the failure latch", async () => {
+  const outdated = {
+    installed: true,
+    running: true,
+    maintenanceInstalled: true,
+    updateAvailable: true,
+    silentUpdateAvailable: true,
+  }
+  let finishConcurrentStatus!: (value: string) => void
+  let failMaintenance!: (error: Error) => void
+  let statusCalls = 0
+  const run = vi.fn(async (command: WindowsDesktopServiceCommand) => {
+    if (command === "maintenance-update") {
+      return new Promise<string>((_resolve, reject) => { failMaintenance = reject })
+    }
+    statusCalls++
+    if (statusCalls === 1) return JSON.stringify(outdated)
+    if (statusCalls === 2) return new Promise<string>(resolve => { finishConcurrentStatus = resolve })
+    return JSON.stringify(outdated)
+  })
+  const controller = new WindowsDesktopServiceController(true, run)
+
+  const reconciling = controller.reconcileOnStartup()
+  await vi.waitFor(() => expect(failMaintenance).toBeTypeOf("function"))
+
+  // A status probe overlapping with maintenance-update finishes after rollback/failure.
+  const overlappingRead = controller.get()
+  await vi.waitFor(() => expect(finishConcurrentStatus).toBeTypeOf("function"))
+
+  failMaintenance(new Error("untrusted signing key"))
+  await expect(reconciling).rejects.toThrow("untrusted signing key")
+
+  finishConcurrentStatus(JSON.stringify({ ...outdated, updateAvailable: false, silentUpdateAvailable: false }))
+  await overlappingRead
+
+  // The silent-failure latch must remain set on the subsequent clean status read.
+  expect(await controller.get()).toMatchObject({ updateAvailable: true, silentUpdateAvailable: false })
+})

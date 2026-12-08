@@ -12,12 +12,23 @@ type ServiceAction = "get" | "enable" | "disable" | "update"
 
 const api = usePlatformClient().windowsDesktopService
 const { t } = useI18n()
+let stateVersion = 0
+let latestEvent: WindowsDesktopServiceState | undefined
+
 const { state, isLoading, error, executeImmediate } = useAsyncState(
   async (action: ServiceAction = "get"): Promise<WindowsDesktopServiceState | null> => {
     if (!api) return null
-    if (action === "get") return api.get()
-    if (action === "update") return api.update ? api.update() : api.setEnabled(true)
-    return api.setEnabled(action === "enable")
+    const requestVersion = ++stateVersion
+    const result = action === "get"
+      ? await api.get()
+      : action === "update"
+        ? await (api.update ? api.update() : api.setEnabled(true))
+        : await api.setEnabled(action === "enable")
+    // A newer live event arriving while a status read was in flight wins over the stale snapshot.
+    if (action === "get" && requestVersion !== stateVersion && latestEvent) {
+      return latestEvent
+    }
+    return result
   },
   null,
   // Setup failures (including cancelled UAC) are handled by the inline alert.
@@ -26,7 +37,8 @@ const { state, isLoading, error, executeImmediate } = useAsyncState(
 const requestError = computed(() => error.value instanceof Error ? error.value.message : error.value ? String(error.value) : null)
 if (api?.onChanged) {
   onScopeDispose(api.onChanged(next => {
-    if (isLoading.value) return
+    stateVersion++
+    latestEvent = next
     state.value = next
     error.value = undefined
   }))

@@ -30,12 +30,13 @@ const api = usePlatformClient().windowsDesktopService
 const { t } = useI18n()
 const dismissed = sessionDismissed(api)
 const state = shallowRef<WindowsDesktopServiceState | null>(null)
-let receivedEvent = false
+let stateVersion = 0
 let disposed = false
 
 const { isLoading, error, executeImmediate } = useAsyncState(
   async () => {
     const next = await (api!.update ? api!.update() : api!.setEnabled(true))
+    stateVersion++
     state.value = next
     return next
   },
@@ -44,16 +45,22 @@ const { isLoading, error, executeImmediate } = useAsyncState(
   { immediate: false, onError: () => {} },
 )
 
+function refreshStatus(): void {
+  if (!api) return
+  const snapshotVersion = ++stateVersion
+  // A newer live event or later refresh must win over a slower snapshot crossing IPC.
+  void api.get().then(value => {
+    if (!disposed && stateVersion === snapshotVersion && !isLoading.value) state.value = value
+  }).catch(() => {})
+}
+
 if (api) {
   const unsubscribe = api.onChanged?.(value => {
-    receivedEvent = true
+    stateVersion++
     state.value = value
     if (!value.installed || !value.updateAvailable) error.value = undefined
   })
-  // A newer event must win over an initial snapshot still crossing IPC.
-  void api.get().then(value => {
-    if (!disposed && !receivedEvent) state.value = value
-  }).catch(() => {})
+  refreshStatus()
   onScopeDispose(() => { disposed = true; unsubscribe?.() })
 }
 
@@ -68,9 +75,7 @@ const visible = computed(() => Boolean(
 
 useEventListener("focus", () => {
   if (!api || !visible.value || isLoading.value) return
-  void api.get().then(value => {
-    if (!disposed) state.value = value
-  }).catch(() => {})
+  refreshStatus()
 })
 
 const requestError = computed(() => error.value instanceof Error ? error.value.message : error.value ? String(error.value) : null)
