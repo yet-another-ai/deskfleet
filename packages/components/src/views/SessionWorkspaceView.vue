@@ -9,7 +9,6 @@ import type {
   WindowItem,
   WindowManagerHandle,
 } from "../components/chrome/window-manager-types.ts"
-import { useWindowSurface } from "../components/chrome/useWindowSurface.ts"
 import GithubIcon from "../components/common/GithubIcon.vue"
 import SessionDesktopPanel from "../components/desktop/SessionDesktopPanel.vue"
 import ChangesPanel from "../components/details/ChangesPanel.vue"
@@ -17,6 +16,7 @@ import GithubPanel from "../components/details/GithubPanel.vue"
 import SessionWebPreviewPanel from "../components/preview/SessionWebPreviewPanel.vue"
 import SessionPreviewWindow from "../components/session/SessionPreviewWindow.vue"
 import { usePlatformClient } from "../composables/usePlatformClient.ts"
+import { useSessionLabel } from "../composables/useSessionLabel.ts"
 import { previewDefaultTitle } from "../services/preview.ts"
 import {
   findReusableWebPreview,
@@ -25,6 +25,7 @@ import {
   normalizeWebPreviewUrl,
   parseWebPreviewInput,
 } from "../services/web-preview.ts"
+import { useFleetStore } from "../stores/fleet.ts"
 import { useLayoutStore, type ContentSessionWindowRequest, type SessionWindowRequest } from "../stores/layout.ts"
 import { pendingPreviewLocate } from "../stores/previews.ts"
 import { useTerminalsStore } from "../stores/terminals.ts"
@@ -51,19 +52,45 @@ const props = withDefaults(defineProps<{
 const { t } = useI18n()
 const platformClient = usePlatformClient()
 const webPreviewAvailable = isWebPreviewSupported(platformClient)
+const fleet = useFleetStore()
 const layout = useLayoutStore()
 const terminals = useTerminalsStore()
+const sessionLabel = useSessionLabel()
 const SessionView = defineAsyncComponent(() => import("./SessionView.vue"))
 const WorkspaceEntryView = defineAsyncComponent(() => import("./WorkspaceEntryView.vue"))
 
 const manager = useTemplateRef<WindowManagerHandle>("manager")
-const {
-  sessionLocation,
-  githubRepositories,
-  storageKey: surfaceStorageKey,
-  chatTitle,
-  chatTooltip,
-} = useWindowSurface(props)
+const sessionLocation = computed(() => props.sessionId ? fleet.findSession(props.sessionId) : null)
+const workspaceLocation = computed(() => props.workspaceAgent && props.workspaceId ? fleet.findWorkspace(props.workspaceId) : null)
+const githubRepositories = computed(() =>
+  props.sessionId
+    ? sessionLocation.value?.workspace?.githubRepositories
+    : workspaceLocation.value?.workspace.githubRepositories,
+)
+const surfaceStorageKey = computed(() =>
+  props.sessionId
+    ? props.sessionId
+    : props.workspaceAgent
+      ? `workspace-agent:${props.workspaceId ?? "__default__"}`
+      : undefined,
+)
+const chatTitle = computed(() => {
+  if (props.workspaceAgent) {
+    return props.workspaceId
+      ? (workspaceLocation.value?.workspace.name ?? t("superAgent.workspace"))
+      : t("superAgent.defaultWorkspace")
+  }
+  return sessionLocation.value ? sessionLabel(sessionLocation.value.session) : t("panel.chat")
+})
+const chatTooltip = computed(() => {
+  if (props.workspaceAgent) {
+    const machineName = workspaceLocation.value?.machine.name ?? fleet.findMachine(fleet.targetId)?.name
+    const label = props.workspaceId ? workspaceLocation.value?.workspace.name : t("superAgent.defaultWorkspace")
+    return [machineName, label].filter(Boolean).join(" / ") || undefined
+  }
+  const location = sessionLocation.value ?? fleet.newSessionTarget
+  return location ? [location.machine.name, location.workspace?.name].filter(Boolean).join(" / ") : undefined
+})
 
 const desktopStorageKey = (id: string) => `deskfleet.window-layout-v4:${id}`
 const mobileWebPreviewsKey = (id: string) => `deskfleet.mobile-web-previews:${id}`
@@ -114,7 +141,7 @@ const previews = ref<PreviewEntry[]>([])
 const webPreviews = ref<WebPreviewEntry[]>([])
 const webPreviewNavIds = reactive<Record<string, number>>({})
 
-watch(surfaceKey, key => {
+watch(surfaceStorageKey, key => {
   githubOpen.value = readStoredGithubOpen(key)
   webPreviews.value = readStoredWebPreviews(props.sessionId)
   previews.value = []
@@ -131,7 +158,8 @@ function persistWebPreviews(): void {
 
 function setGithubOpen(open: boolean): void {
   githubOpen.value = open
-  const key = surfaceKey.value
+  const key = surfaceStorageKey.value
+  if (!key) return
   if (open) window.localStorage.setItem(mobileGithubKey(key), "true")
   else window.localStorage.removeItem(mobileGithubKey(key))
 }

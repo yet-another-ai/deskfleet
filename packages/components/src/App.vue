@@ -9,8 +9,7 @@ import { storeToRefs } from "pinia"
 import { useEventListener, useTitle, whenever } from "@vueuse/core"
 import { computed, onBeforeUnmount, onMounted, watch } from "vue"
 import { useI18n } from "vue-i18n"
-import { useRoute, useRouter } from "vue-router"
-import AppMainWindow from "./components/chrome/AppMainWindow.vue"
+import { RouterView, useRoute, useRouter } from "vue-router"
 import BottomSheet from "./components/common/BottomSheet.vue"
 import AppSidebar from "./components/sidebar/AppSidebar.vue"
 import SessionWorkspaceView from "./views/SessionWorkspaceView.vue"
@@ -102,7 +101,7 @@ onBeforeUnmount(() => {
       :workspace-agent="workspaceAgentSurface"
       :workspace-id="activeWorkspaceId"
     />
-    <AppMainWindow v-else />
+    <main v-else class="relative flex h-full min-h-0 min-w-0 flex-1 flex-col bg-ui-canvas"><RouterView /></main>
     <BottomSheet v-if="compact && !route.meta.fullWindow && !standaloneSession" :open="sidebarOpen" :title="t(workspaceMode && platformClient.remoteWorkspaceAgent ? 'superAgent.machineNav.machines' : 'catalog.workspaces')" background="sidebar" @close="layout.closeCompactPanel()">
       <AppSidebar />
     </BottomSheet>
