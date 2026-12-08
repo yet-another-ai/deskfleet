@@ -578,7 +578,7 @@ test("compact viewports use MobileWindowManager with top-left machine prefix, la
     id: options.terminalId, title: "zsh", cwd: "/workspace", cols: 80, rows: 24, status: "running",
   }))
   const { wrapper, fleet, pinia } = await setup({ compact: true, desktop: true })
-  // Avoid nested <main> landmarks inside AppMainWindow.
+  // Avoid nested <main> landmarks inside App.vue's <main> router outlet.
   expect(wrapper.findAll("main")).toHaveLength(1)
   expect(wrapper.find("[data-mobile-windows]").exists()).toBe(true)
   expect(wrapper.get("[data-machine-control-header]").text()).toContain(fleet.localDesktopTarget.name)

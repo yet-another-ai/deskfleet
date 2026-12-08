@@ -8,6 +8,7 @@ import { i18n } from "./i18n/index.ts"
 import { router } from "./router/index.ts"
 import { useWorkspaceAgentMode } from "./services/workspace-agent-navigation.ts"
 import { useAgentSessionsStore } from "./stores/agent-sessions.ts"
+import { focusPreview } from "./stores/previews.ts"
 import { mockSuperAgentApi } from "./test/super-agent.ts"
 import { usePinnedSessionsStore } from "./stores/pinned-sessions.ts"
 import { catalogFixture, sessionWorktreeId, mainWorktreeId, sessionId, workspaceId } from "./test/catalog.ts"
@@ -888,6 +889,26 @@ test("Owner Agent mode opens the unified SessionView composer for new sessions w
     expect(selectMachine).toHaveBeenCalledExactlyOnceWith("remote-1")
   } finally {
     useWorkspaceAgentMode().value = false
+    account.dispose()
+  }
+})
+
+test("Super Agent routes render only SessionConversationPane's focus preview overlay without outer shell duplication", async () => {
+  const fake = fakeCentral({
+    machines: [machineFixture("local-daemon", "team-1", "test-host")],
+    enrollment: { configured: true, connected: true, revoked: false, serverUrl: "https://fleet.example", teamId: "team-1", machineId: "local-daemon", identity: { originId: "origin-local", machineId: "1" }, machineName: "test-host" },
+  })
+  fake.central.superAgentAvailability.mockResolvedValue({ enabled: true })
+  const account = createAccountSession(fake.central)
+  await vi.waitFor(() => expect(account.ready.value).toBe(true))
+  configureClient({ ...host, platform: "darwin" })
+  try {
+    const wrapper = await mountApp("/super-agent", createPinia(), false, { [accountSessionKey as symbol]: account })
+    await vi.waitFor(() => expect(wrapper.find('textarea, [data-super-agent], button').exists()).toBe(true))
+    await vi.waitFor(() => expect(router.currentRoute.value.name).toBe("super-agent"))
+    await focusPreview({ kind: "markdown", text: "# Architecture", title: "Architecture" })
+    await vi.waitFor(() => expect(wrapper.findAll("[data-preview-focus-view]")).toHaveLength(1))
+  } finally {
     account.dispose()
   }
 })

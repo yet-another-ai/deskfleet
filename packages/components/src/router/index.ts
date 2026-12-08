@@ -77,7 +77,7 @@ export const router = createRouter({
         },
       ],
     },
-    // Conversation surfaces are rendered by WindowManager / MobileWindowManager in App.vue.
+    // Conversation surfaces are rendered by SessionWorkspaceView in App.vue.
     {
       path: "/",
       name: "new-session",
