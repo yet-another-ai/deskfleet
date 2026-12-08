@@ -588,6 +588,14 @@
     "installing": "Restarting…",
     "failed": "Update failed. Retry, or quit and reopen DeskFleet."
   },
+  "windowsServiceUpdates": {
+    "available": "Desktop service update needs administrator approval",
+    "update": "Update service",
+    "updating": "Updating service…",
+    "retry": "Retry service update",
+    "dismiss": "Dismiss desktop service update",
+    "failed": "Service update failed. Approve administrator access and retry, or update from Settings → Permissions."
+  },
   "providerUpdates": {
     "available": "{count} agent update available | {count} agent updates available",
     "completed": "Agents updated",

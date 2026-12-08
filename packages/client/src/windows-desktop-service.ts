@@ -14,4 +14,5 @@ export interface WindowsDesktopServiceApi {
   get(): Promise<WindowsDesktopServiceState>
   setEnabled(enabled: boolean): Promise<WindowsDesktopServiceState>
   update?(): Promise<WindowsDesktopServiceState>
+  onChanged?(listener: (state: WindowsDesktopServiceState) => void): () => void
 }

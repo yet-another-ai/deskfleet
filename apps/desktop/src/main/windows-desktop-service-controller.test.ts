@@ -186,3 +186,124 @@ test("malformed status is reported instead of being treated as an absent service
     await expect(controller.get()).rejects.toThrow()
   }
 })
+
+test("failed silent startup update publishes elevation-required state and skips silent retry on explicit update", async () => {
+  let state = {
+    installed: true,
+    running: true,
+    maintenanceInstalled: true,
+    updateAvailable: true,
+    silentUpdateAvailable: true,
+  }
+  const published: unknown[] = []
+  const run = vi.fn(async (command: WindowsDesktopServiceCommand) => {
+    if (command === "maintenance-update") throw new Error("untrusted signing key")
+    if (command === "elevate-install") {
+      state = { ...state, updateAvailable: false, silentUpdateAvailable: false }
+      return ""
+    }
+    return JSON.stringify(state)
+  })
+  const controller = new WindowsDesktopServiceController(true, run, next => published.push(next))
+
+  await expect(controller.reconcileOnStartup()).rejects.toThrow("untrusted signing key")
+  expect(published).toEqual([{
+    available: true,
+    installed: true,
+    running: true,
+    maintenanceInstalled: true,
+    updateAvailable: true,
+    silentUpdateAvailable: false,
+  }])
+  expect(await controller.get()).toMatchObject({ updateAvailable: true, silentUpdateAvailable: false })
+
+  run.mockClear()
+  expect(await controller.update()).toMatchObject({ updateAvailable: false, silentUpdateAvailable: false })
+  expect(run.mock.calls.map(([command]) => command)).toEqual(["status", "elevate-install", "status"])
+  expect(published.at(-1)).toMatchObject({ updateAvailable: false, silentUpdateAvailable: false })
+})
+
+test("successful startup reconciliation and legacy hosts publish their current service state", async () => {
+  const published: unknown[] = []
+  let state = {
+    installed: true,
+    running: true,
+    maintenanceInstalled: true,
+    updateAvailable: true,
+    silentUpdateAvailable: true,
+  }
+  const run = vi.fn(async (command: WindowsDesktopServiceCommand) => {
+    if (command === "maintenance-update") {
+      state = { ...state, updateAvailable: false, silentUpdateAvailable: false }
+      return ""
+    }
+    return JSON.stringify(state)
+  })
+  const controller = new WindowsDesktopServiceController(true, run, next => published.push(next))
+  await controller.reconcileOnStartup()
+  expect(published).toEqual([{
+    available: true,
+    installed: true,
+    running: true,
+    maintenanceInstalled: true,
+    updateAvailable: false,
+    silentUpdateAvailable: false,
+  }])
+
+  published.length = 0
+  state = {
+    installed: true,
+    running: true,
+    maintenanceInstalled: false,
+    updateAvailable: true,
+    silentUpdateAvailable: false,
+  }
+  await controller.reconcileOnStartup()
+  expect(published).toEqual([{
+    available: true,
+    installed: true,
+    running: true,
+    maintenanceInstalled: false,
+    updateAvailable: true,
+    silentUpdateAvailable: false,
+  }])
+})
+
+test("in-flight status read from before a silent startup failure does not clear the failure latch", async () => {
+  const outdated = {
+    installed: true,
+    running: true,
+    maintenanceInstalled: true,
+    updateAvailable: true,
+    silentUpdateAvailable: true,
+  }
+  let finishConcurrentStatus!: (value: string) => void
+  let failMaintenance!: (error: Error) => void
+  let statusCalls = 0
+  const run = vi.fn(async (command: WindowsDesktopServiceCommand) => {
+    if (command === "maintenance-update") {
+      return new Promise<string>((_resolve, reject) => { failMaintenance = reject })
+    }
+    statusCalls++
+    if (statusCalls === 1) return JSON.stringify(outdated)
+    if (statusCalls === 2) return new Promise<string>(resolve => { finishConcurrentStatus = resolve })
+    return JSON.stringify(outdated)
+  })
+  const controller = new WindowsDesktopServiceController(true, run)
+
+  const reconciling = controller.reconcileOnStartup()
+  await vi.waitFor(() => expect(failMaintenance).toBeTypeOf("function"))
+
+  // A status probe overlapping with maintenance-update finishes after rollback/failure.
+  const overlappingRead = controller.get()
+  await vi.waitFor(() => expect(finishConcurrentStatus).toBeTypeOf("function"))
+
+  failMaintenance(new Error("untrusted signing key"))
+  await expect(reconciling).rejects.toThrow("untrusted signing key")
+
+  finishConcurrentStatus(JSON.stringify({ ...outdated, updateAvailable: false, silentUpdateAvailable: false }))
+  await overlappingRead
+
+  // The silent-failure latch must remain set on the subsequent clean status read.
+  expect(await controller.get()).toMatchObject({ updateAvailable: true, silentUpdateAvailable: false })
+})

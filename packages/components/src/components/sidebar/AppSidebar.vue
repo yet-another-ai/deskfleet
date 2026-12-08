@@ -38,6 +38,7 @@ import SidebarSchedulesPanel from "./SidebarSchedulesPanel.vue"
 import SidebarSearchPanel from "./SidebarSearchPanel.vue"
 import { provideSidebarLocate, type SidebarLocateTarget } from "./sidebar-locate.ts"
 import SuperAgentSection from "./SuperAgentSection.vue"
+import WindowsDesktopServiceNotice from "./WindowsDesktopServiceNotice.vue"
 
 const { t } = useI18n()
 const route = useRoute()
@@ -374,6 +375,7 @@ function refresh(): void {
 
     <AccountNotices />
     <ProviderUpdateNotice />
+    <WindowsDesktopServiceNotice />
     <AppUpdateNotice />
     <SidebarFooter />
 
