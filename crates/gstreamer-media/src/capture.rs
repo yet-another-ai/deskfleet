@@ -2,13 +2,74 @@ use std::cell::Cell;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::time::{Duration, Instant};
 
-use crate::pipeline::Pipeline;
+use crate::pipeline::{GpuFrame, Pipeline};
 use crate::{Error, Result};
 
 // Prefer damage-driven delivery. Mutter 50 skips a refresh when it arrives
 // slightly before its negotiated minimum interval. next_frame already caps
 // each consumer, including previews sharing the same portal source.
 const SOURCE_CAPS: &str = "video/x-raw,framerate=0/1,max-framerate=0/1;video/x-raw";
+
+// Let PipeWire and VA intersect their DRM fourcc/modifier sets. A producer
+// without an importable DMA-BUF can still supply system memory to the VPP.
+const DMA_CAPS: &str = "video/x-raw(memory:DMABuf),format=DMA_DRM";
+
+/// Capture NV12 VA surfaces for a hardware encoder on the same VA display.
+pub struct VaCapture(Capture);
+
+impl VaCapture {
+    /// Check whether a VA postprocessor is registered on this machine.
+    #[must_use]
+    pub fn available() -> bool {
+        crate::ffi::api().is_ok_and(|api| api.has_factory("vapostproc"))
+    }
+
+    pub fn new(remote: OwnedFd, node_id: u32, serial: Option<u64>, fps: f64) -> Result<Self> {
+        Self::open(
+            remote,
+            node_id,
+            serial,
+            fps,
+            &format!("{DMA_CAPS},framerate=0/1,max-framerate=0/1;{DMA_CAPS};{SOURCE_CAPS}"),
+        )
+    }
+
+    /// Upload PipeWire system memory when the driver fails to import a negotiated DMA-BUF.
+    pub fn new_system_memory(
+        remote: OwnedFd,
+        node_id: u32,
+        serial: Option<u64>,
+        fps: f64,
+    ) -> Result<Self> {
+        Self::open(remote, node_id, serial, fps, SOURCE_CAPS)
+    }
+
+    fn open(
+        remote: OwnedFd,
+        node_id: u32,
+        serial: Option<u64>,
+        fps: f64,
+        caps: &str,
+    ) -> Result<Self> {
+        let path = format!(
+            "{caps} ! vapostproc disable-passthrough=true ! video/x-raw(memory:VAMemory),format=NV12"
+        );
+        // Give the encoder its own output surface. A retained frame used for
+        // an idle keyframe must not pin the compositor's scarce buffer pool.
+        Capture::open(remote, node_id, serial, fps, &path).map(Self)
+    }
+
+    pub fn next_frame(&self, timeout: Duration) -> Result<Option<GpuFrame>> {
+        self.0
+            .next_sample(timeout)?
+            .map(|sample| GpuFrame::from_sample(sample, &self.0.pipeline, self.0.timestamp_ns()))
+            .transpose()
+    }
+
+    pub fn stop(&self) -> Result<()> {
+        self.0.stop()
+    }
+}
 
 /// Tightly packed BGRA pixels, independent of the PipeWire buffer pool.
 #[derive(Debug)]
@@ -31,6 +92,22 @@ pub struct Capture {
 
 impl Capture {
     pub fn new(remote: OwnedFd, node_id: u32, serial: Option<u64>, fps: f64) -> Result<Self> {
+        Self::open(
+            remote,
+            node_id,
+            serial,
+            fps,
+            &format!("{SOURCE_CAPS} ! videoconvert ! video/x-raw,format=BGRA"),
+        )
+    }
+
+    fn open(
+        remote: OwnedFd,
+        node_id: u32,
+        serial: Option<u64>,
+        fps: f64,
+        video_path: &str,
+    ) -> Result<Self> {
         if !fps.is_finite() || !(1.0..=1000.0).contains(&fps) {
             return Err(Error::Pipeline("invalid capture frame rate".into()));
         }
@@ -38,11 +115,8 @@ impl Capture {
             Some(serial) => format!("target-object={serial}"),
             None => format!("path={node_id}"),
         };
-        // No DMA-BUF caps: this first implementation negotiates system memory
-        // deliberately, then copies before returning the sample to PipeWire.
         let pipeline = Pipeline::new(&format!(
-            "pipewiresrc fd={} {target} do-timestamp=true ! {SOURCE_CAPS} ! videoconvert ! \
-             video/x-raw,format=BGRA ! appsink name=frames sync=false \
+            "pipewiresrc fd={} {target} do-timestamp=true ! {video_path} ! appsink name=frames sync=false \
              max-buffers=1 drop=true enable-last-sample=false wait-on-eos=false",
             remote.as_raw_fd()
         ))?;
@@ -56,6 +130,24 @@ impl Capture {
     }
 
     pub fn next_frame(&self, timeout: Duration) -> Result<Option<VideoFrame>> {
+        let Some(sample) = self.next_sample(timeout)? else {
+            return Ok(None);
+        };
+        let (width, height) = sample.dimensions()?;
+        let pixels = sample.packed_pixels(width, height)?;
+        Ok(Some(VideoFrame {
+            width,
+            height,
+            timestamp_ns: self.timestamp_ns(),
+            pixels,
+        }))
+    }
+
+    fn timestamp_ns(&self) -> u64 {
+        u64::try_from(self.start.elapsed().as_nanos()).unwrap_or(u64::MAX)
+    }
+
+    fn next_sample(&self, timeout: Duration) -> Result<Option<crate::pipeline::Sample>> {
         let started = Instant::now();
         if let Some(last) = self.last_frame.get() {
             let delay = self
@@ -82,16 +174,8 @@ impl Capture {
         else {
             return Ok(None);
         };
-        let now = Instant::now();
-        let (width, height) = sample.dimensions()?;
-        let pixels = sample.packed_pixels(width, height)?;
-        self.last_frame.set(Some(now));
-        Ok(Some(VideoFrame {
-            width,
-            height,
-            timestamp_ns: u64::try_from(self.start.elapsed().as_nanos()).unwrap_or(u64::MAX),
-            pixels,
-        }))
+        self.last_frame.set(Some(Instant::now()));
+        Ok(Some(sample))
     }
 
     pub fn stop(&self) -> Result<()> {

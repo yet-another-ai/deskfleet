@@ -2,8 +2,8 @@
 //!
 //! No desktop shared library is linked into the daemon's addon. A headless
 //! installation can load the addon and use agents/terminals without GStreamer.
-//! Captured system-memory frames are copied before releasing PipeWire buffers;
-//! encoding consumes these owned frames. This is not a zero-copy path.
+//! Wayland capture supplies VA surfaces when the driver can import PipeWire
+//! frames, or owned BGRA pixels for codecs that consume system memory.
 //! The native viewer's RTP decoder likewise returns owned RGBA pixels, leaving
 //! display timing and the shallow presentation queue to the viewer.
 
@@ -19,10 +19,12 @@ mod pipeline;
 mod pixels;
 
 #[cfg(target_os = "linux")]
-pub use capture::{Capture, VideoFrame};
+pub use capture::{Capture, VaCapture, VideoFrame};
 pub use codec::Codec;
 pub use decoder::{DecodedFrame, RtpVideoDecoder, supported_decoder_codecs};
-pub use encoder::{EncodedFrame, Encoder, EncoderSettings};
+pub use encoder::{EncodedFrame, Encoder, EncoderInput, EncoderSettings};
+#[cfg(target_os = "linux")]
+pub use pipeline::GpuFrame;
 pub use pixels::packed_bgra;
 
 /// Failure to load the optional runtime or operate a media pipeline.
@@ -43,9 +45,9 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[cfg(target_os = "linux")]
 pub fn capture_available() -> bool {
     ffi::api().is_ok_and(|api| {
-        ["pipewiresrc", "videoconvert", "appsink"]
-            .iter()
-            .all(|name| api.has_factory(name))
+        api.has_factory("pipewiresrc")
+            && api.has_factory("appsink")
+            && (api.has_factory("vapostproc") || api.has_factory("videoconvert"))
     })
 }
 
@@ -53,12 +55,9 @@ pub fn capture_available() -> bool {
 #[must_use]
 pub fn encoding_available() -> bool {
     ffi::api().is_ok_and(|api| {
-        ["videoconvert", "appsink", "appsrc"]
-            .iter()
-            .all(|name| api.has_factory(name))
-            && Codec::ALL
-                .into_iter()
-                .any(|codec| codec::has_encoder(codec, |name| api.has_factory(name)))
+        Codec::ALL
+            .into_iter()
+            .any(|codec| codec::has_encoder(codec, |name| api.has_factory(name)))
     })
 }
 

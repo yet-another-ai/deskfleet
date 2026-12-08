@@ -24,10 +24,15 @@ struct VideoTick {
     display_timestamp_ns: Option<u64>,
 }
 
+struct PreparedFrame {
+    source: Frame,
+    output_dimensions: (u32, u32),
+}
+
 /// All GPU state stays on its creating thread. Only encoded packets leave it.
 pub(crate) struct CapturePipeline {
     encoder: Option<Encoder>,
-    retained: RetainedVideoFrame<Frame>,
+    retained: RetainedVideoFrame<PreparedFrame>,
     scaler: FrameScaler,
     capture: Option<CaptureStream>,
     opus: Option<OpusEncoder>,
@@ -58,7 +63,14 @@ impl CapturePipeline {
         } else {
             config.fps
         };
-        let capture = deskfleet_capture::create_capture_stream(
+        let create_stream = deskfleet_capture::create_capture_stream;
+        #[cfg(target_os = "linux")]
+        let create_stream = if deskfleet_encoder::supports_va_capture(codec) {
+            deskfleet_capture::create_capture_stream_for_va
+        } else {
+            create_stream
+        };
+        let capture = create_stream(
             &display,
             &CaptureConfig {
                 fps,
@@ -113,7 +125,10 @@ impl CapturePipeline {
         let Some(target) = self.bitrate.observe_estimate(estimate_bps) else {
             return Ok(());
         };
-        self.apply_encoder_bitrate(target)
+        let result = self.apply_encoder_bitrate(target);
+        #[cfg(target_os = "linux")]
+        let result = result.or_else(|error| self.recover_va_capture(error));
+        result
     }
 
     fn apply_encoder_bitrate(&mut self, target: u32) -> Result<(), MediaError> {
@@ -150,6 +165,51 @@ impl CapturePipeline {
         video_paused: bool,
     ) -> Result<CaptureBatch, MediaError> {
         self.retained.keyframe_requested |= keyframe;
+        let mut packets = Vec::new();
+        let video = self.poll_video(video_paused, &mut packets);
+        #[cfg(target_os = "linux")]
+        let video = video.or_else(|error| self.recover_va_capture(error));
+        video?;
+        let capture = self.capture.as_ref().expect("capture active before close");
+        append_audio(&mut packets, &mut self.opus, &mut self.audio_clock, || {
+            capture.try_next_audio_frame()
+        });
+        Ok(CaptureBatch {
+            packets,
+            encoder_started: self.encoder.is_some(),
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn recover_va_capture(&mut self, error: MediaError) -> Result<(), MediaError> {
+        if !self
+            .capture
+            .as_ref()
+            .is_some_and(CaptureStream::is_va_capture)
+            || !matches!(
+                error,
+                MediaError::VideoEncoder(_)
+                    | MediaError::Capture(CaptureError::Platform(_) | CaptureError::Unsupported(_))
+            )
+        {
+            return Err(error);
+        }
+        // Release submissions and the idle keyframe before retiring their VA pool.
+        self.restart_encoder();
+        self.retained.clear();
+        self.capture
+            .as_mut()
+            .expect("capture active before close")
+            .fallback_to_bgra()?;
+        tracing::info!(%error, "reopened Wayland capture with packed BGRA");
+        Ok(())
+    }
+
+    fn poll_video(
+        &mut self,
+        video_paused: bool,
+        packets: &mut Vec<Packet>,
+    ) -> Result<(), MediaError> {
         let tick = self.next_video_tick(video_paused)?;
         let generation = self
             .capture
@@ -163,25 +223,17 @@ impl CapturePipeline {
             self.retained.clear();
             self.generation = generation;
         }
-        let mut packets = Vec::new();
         if let Some(tick) = tick {
-            self.encode_tick(tick, &mut packets)?;
+            self.encode_tick(tick, packets)?;
         }
         if let Some(encoder) = self.encoder.as_mut() {
             append_video(
-                &mut packets,
+                packets,
                 encoder.poll_output().map_err(MediaError::VideoEncoder)?,
                 self.fps,
             );
         }
-        let capture = self.capture.as_ref().expect("capture active before close");
-        append_audio(&mut packets, &mut self.opus, &mut self.audio_clock, || {
-            capture.try_next_audio_frame()
-        });
-        Ok(CaptureBatch {
-            packets,
-            encoder_started: self.encoder.is_some(),
-        })
+        Ok(())
     }
 
     fn next_video_tick(&mut self, paused: bool) -> Result<Option<VideoTick>, MediaError> {
@@ -221,25 +273,42 @@ impl CapturePipeline {
         let captured = tick
             .frame
             .map(|frame| {
-                let (width, height) = self.config.output_dimensions(frame.width, frame.height);
-                self.scaler.resize(frame, width, height)
+                let output_dimensions = self.config.output_dimensions(frame.width, frame.height);
+                #[cfg(target_os = "linux")]
+                let scale_in_encoder = matches!(
+                    frame.surface().linux_storage(),
+                    deskfleet_capture::surface::LinuxFrameStorage::Va(_)
+                );
+                #[cfg(not(target_os = "linux"))]
+                let scale_in_encoder = false;
+                let source = if scale_in_encoder {
+                    frame
+                } else {
+                    self.scaler
+                        .resize(frame, output_dimensions.0, output_dimensions.1)?
+                };
+                let timestamp = source.timestamp_ns;
+                Ok::<_, CaptureError>((
+                    PreparedFrame {
+                        source,
+                        output_dimensions,
+                    },
+                    timestamp,
+                ))
             })
             .transpose()?;
-        let captured = captured.map(|frame| {
-            let timestamp = frame.timestamp_ns;
-            (frame, timestamp)
-        });
         if let Some(encoded) = self.retained.submit(
             captured,
             tick.display_timestamp_ns,
             Instant::now(),
             |frame, timestamp, keyframe| {
                 // A bitrate restart may select a retained image with no new capture.
-                if self.dimensions != (frame.width, frame.height) {
+                let (width, height) = frame.output_dimensions;
+                if self.dimensions != (width, height) {
                     self.encoder = Some(
                         Encoder::new(&EncoderConfig {
-                            width: frame.width,
-                            height: frame.height,
+                            width,
+                            height,
                             fps: self.fps,
                             codec: self.codec,
                             bitrate_bps: self.bitrate.encoder_open_bitrate_bps(),
@@ -249,9 +318,9 @@ impl CapturePipeline {
                         })
                         .map_err(MediaError::VideoEncoder)?,
                     );
-                    self.dimensions = (frame.width, frame.height);
+                    self.dimensions = (width, height);
                 }
-                frame.timestamp_ns = timestamp;
+                frame.source.timestamp_ns = timestamp;
                 let encoder = self
                     .encoder
                     .as_mut()
@@ -259,7 +328,9 @@ impl CapturePipeline {
                 if keyframe {
                     encoder.request_keyframe();
                 }
-                encoder.encode(frame).map_err(MediaError::VideoEncoder)
+                encoder
+                    .encode(&frame.source)
+                    .map_err(MediaError::VideoEncoder)
             },
         ) {
             append_video(packets, encoded?, self.fps);

@@ -22,7 +22,7 @@ pub use macos::PlatformEncoder;
 pub use windows::PlatformEncoder;
 
 #[cfg(target_os = "linux")]
-pub(crate) use linux::PlatformEncoder;
+pub(crate) use linux::{PlatformEncoder, va_capture_available};
 
 #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 pub(crate) use stub::PlatformEncoder;

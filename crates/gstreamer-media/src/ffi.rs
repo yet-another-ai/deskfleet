@@ -80,9 +80,9 @@ pub(crate) struct VideoMeta {
 }
 
 macro_rules! api {
-    ($core:ident, $app:ident, $video:ident, $glib:ident; $($field:ident: $ty:ty = $lib:ident :: $symbol:literal),+ $(,)?) => {
+    ($core:ident, $app:ident, $video:ident, $glib:ident; $($(#[$attr:meta])* $field:ident: $ty:ty = $lib:ident :: $symbol:literal),+ $(,)?) => {
         pub(crate) struct Api {
-            $(pub $field: $ty,)+
+            $($(#[$attr])* pub $field: $ty,)+
             _libraries: [Library; 4],
         }
 
@@ -93,7 +93,7 @@ macro_rules! api {
                     $(
                         // SAFETY: Symbol names and function signatures match the
                         // stable GStreamer 1.x C ABI. Libraries are retained below.
-                        $field: unsafe { *$lib.get::<$ty>(concat!($symbol, "\0").as_bytes())
+                        $(#[$attr])* $field: unsafe { *$lib.get::<$ty>(concat!($symbol, "\0").as_bytes())
                             .map_err(|e| e.to_string())? },
                     )+
                     _libraries: [$core, $app, $video, $glib],
@@ -127,12 +127,34 @@ api! {
     factory_find: unsafe extern "C" fn(*const c_char) -> *mut Object = core::"gst_element_factory_find",
     sample_get_buffer: unsafe extern "C" fn(*mut Object) -> *mut Buffer = core::"gst_sample_get_buffer",
     sample_get_caps: unsafe extern "C" fn(*mut Object) -> *mut Object = core::"gst_sample_get_caps",
+    #[cfg(target_os = "linux")]
+    mini_ref: unsafe extern "C" fn(*mut MiniObject) -> *mut MiniObject = core::"gst_mini_object_ref",
+    #[cfg(target_os = "linux")]
+    mini_copy: unsafe extern "C" fn(*const MiniObject) -> *mut MiniObject = core::"gst_mini_object_copy",
+    #[cfg(target_os = "linux")]
+    element_get_context: unsafe extern "C" fn(*mut Object, *const c_char) -> *mut Object = core::"gst_element_get_context",
+    #[cfg(target_os = "linux")]
+    element_set_context: unsafe extern "C" fn(*mut Object, *mut Object) = core::"gst_element_set_context",
+    #[cfg(target_os = "linux")]
+    caps_set_simple: unsafe extern "C" fn(*mut Object, *const c_char, ...) = core::"gst_caps_set_simple",
+    #[cfg(target_os = "linux")]
+    structure_remove_field: unsafe extern "C" fn(*mut Object, *const c_char) = core::"gst_structure_remove_field",
+    #[cfg(target_os = "linux")]
+    fraction_get_type: unsafe extern "C" fn() -> usize = core::"gst_fraction_get_type",
+    #[cfg(target_os = "linux")]
+    source_set_caps: unsafe extern "C" fn(*mut Object, *const Object) = app::"gst_app_src_set_caps",
     sample_get_segment: unsafe extern "C" fn(*mut Object) -> *const Object = core::"gst_sample_get_segment",
     segment_to_running_time: unsafe extern "C" fn(*const Object, c_int, u64) -> u64 = core::"gst_segment_to_running_time",
     caps_get_structure: unsafe extern "C" fn(*const Object, c_uint) -> *const Object = core::"gst_caps_get_structure",
     structure_get_int: unsafe extern "C" fn(*const Object, *const c_char, *mut c_int) -> c_int = core::"gst_structure_get_int",
     buffer_get_size: unsafe extern "C" fn(*mut Buffer) -> usize = core::"gst_buffer_get_size",
+    #[cfg(all(test, target_os = "linux"))]
+    buffer_peek_memory: unsafe extern "C" fn(*mut Buffer, c_uint) -> *mut Object = core::"gst_buffer_peek_memory",
+    #[cfg(all(test, target_os = "linux"))]
+    memory_is_type: unsafe extern "C" fn(*mut Object, *const c_char) -> c_int = core::"gst_memory_is_type",
     buffer_extract: unsafe extern "C" fn(*mut Buffer, usize, *mut c_void, usize) -> usize = core::"gst_buffer_extract",
+    #[cfg(target_os = "linux")]
+    buffer_new_wrapped_full: unsafe extern "C" fn(c_uint, *mut c_void, usize, usize, usize, *mut c_void, unsafe extern "C" fn(*mut c_void)) -> *mut Buffer = core::"gst_buffer_new_wrapped_full",
     buffer_new_allocate: unsafe extern "C" fn(*mut Object, usize, *mut Object) -> *mut Buffer = core::"gst_buffer_new_allocate",
     buffer_fill: unsafe extern "C" fn(*mut Buffer, usize, *const c_void, usize) -> usize = core::"gst_buffer_fill",
     util_set_object_arg: unsafe extern "C" fn(*mut Object, *const c_char, *const c_char) = core::"gst_util_set_object_arg",

@@ -77,7 +77,7 @@ impl X11Stream {
                     PixelFormat::Bgra8,
                     frame.timestamp_ns,
                     NativeSurface {
-                        inner: frame.pixels,
+                        inner: frame.pixels.into(),
                     },
                 ))
             })

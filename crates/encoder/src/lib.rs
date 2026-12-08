@@ -26,6 +26,12 @@ pub use types::{AV1Profile, Codec, EncoderConfig, H264Profile, H265Profile};
 
 use deskfleet_capture::Frame;
 
+/// Whether the installed VA pipeline can consume capture-owned NV12 surfaces for this codec.
+#[cfg(target_os = "linux")]
+pub fn supports_va_capture(codec: Codec) -> bool {
+    backend::va_capture_available(codec)
+}
+
 /// Return the video codecs available for the selected display.
 ///
 /// Windows probes both hardware backends on the adapter that owns this display.
@@ -72,7 +78,19 @@ impl Encoder {
     /// Returns any encoded packets produced so far. Because hardware encoders
     /// may work asynchronously, packets from earlier frames may be returned.
     pub fn encode(&mut self, frame: &Frame) -> Result<Vec<EncodedPacket>, EncoderError> {
-        if frame.width != self.width || frame.height != self.height {
+        let size_supported = frame.width == self.width && frame.height == self.height;
+        #[cfg(target_os = "linux")]
+        let size_supported = size_supported || {
+            // VA can scale a capture-owned surface while keeping it in GPU memory.
+            matches!(self.inner, EncoderImpl::Platform(_))
+                && matches!(
+                    frame.surface().linux_storage(),
+                    deskfleet_capture::surface::LinuxFrameStorage::Va(_)
+                )
+                && frame.width >= self.width
+                && frame.height >= self.height
+        };
+        if !size_supported {
             return Err(EncoderError::InvalidConfig(
                 "frame dimensions differ from encoder configuration".into(),
             ));

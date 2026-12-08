@@ -7,7 +7,8 @@ pub enum PixelFormat {
     /// 32-bit BGRA (8 bits per channel).
     #[default]
     Bgra8,
-    /// Biplanar 8-bit YUV 4:2:0, full range: a luma plane then interleaved CbCr.
+    /// Biplanar 8-bit YUV 4:2:0, with a luma plane and interleaved chroma.
+    /// Range and colorimetry belong to the native surface.
     ///
     /// Capture hardware performs the color conversion, so encoders that consume
     /// YUV can skip both a CPU readback and a software conversion per frame.
@@ -21,7 +22,7 @@ pub struct Frame {
     pub width: u32,
     /// Frame height in pixels.
     pub height: u32,
-    /// Bytes per row (may include padding).
+    /// Bytes per row including padding, or zero for an opaque VA surface.
     pub stride: u32,
     /// Pixel format of the data.
     pub pixel_format: PixelFormat,

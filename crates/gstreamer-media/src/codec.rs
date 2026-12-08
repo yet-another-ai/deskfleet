@@ -58,10 +58,18 @@ impl Codec {
 }
 
 pub(crate) fn has_encoder(codec: Codec, has_factory: impl Fn(&str) -> bool) -> bool {
-    ["appsrc", "appsink", "videoconvert", codec.parser()]
+    if !["appsrc", "appsink", codec.parser()]
         .into_iter()
         .all(&has_factory)
-        && codec.factories().iter().any(|name| has_factory(name))
+    {
+        return false;
+    }
+    let cpu_conversion = has_factory("videoconvert");
+    codec.factories().iter().any(|name| {
+        let gpu_conversion = cfg!(target_os = "linux")
+            && (name.starts_with("nv") || (name.starts_with("va") && has_factory("vapostproc")));
+        has_factory(name) && (cpu_conversion || gpu_conversion)
+    })
 }
 
 #[cfg(test)]
@@ -83,6 +91,20 @@ mod tests {
         assert!(!has_encoder(Codec::H265, available));
         assert!(!has_encoder(Codec::Av1, |name| name != "av1parse" && available(name)));
         assert!(!has_encoder(Codec::Av1, |name| name != "vaav1lpenc" && available(name)));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn hardware_input_does_not_require_software_color_conversion() {
+        let installed = ["appsrc", "appsink", "h264parse"];
+        for factory in ["nvh264enc", "vah264lpenc", "x264enc"] {
+            let available = |name: &str| installed.contains(&name) || name == factory;
+            assert_eq!(has_encoder(Codec::H264, available), factory == "nvh264enc");
+            assert_eq!(
+                has_encoder(Codec::H264, |name| available(name) || name == "vapostproc"),
+                factory != "x264enc"
+            );
+        }
     }
 
     #[test]

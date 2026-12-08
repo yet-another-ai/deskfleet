@@ -67,7 +67,13 @@ impl PyroWaveVideoEncoder {
                     chroma: ChromaSubsampling::Yuv444,
                 })?;
                 #[cfg(target_os = "linux")]
-                let pixels = frame.surface().bgra_pixels();
+                let deskfleet_capture::surface::LinuxFrameStorage::Bgra(pixels) =
+                    frame.surface().linux_storage()
+                else {
+                    return Err(EncoderError::Unsupported(
+                        "PyroWave requires packed Linux BGRA",
+                    ));
+                };
                 #[cfg(not(target_os = "linux"))]
                 let readback = frame.copy_pixels().map_err(|error| {
                     EncoderError::Platform(format!("PyroWave surface readback: {error}"))

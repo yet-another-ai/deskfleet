@@ -83,6 +83,20 @@ pub struct CaptureStream {
 }
 
 impl CaptureStream {
+    /// Whether this Wayland stream currently returns NV12 VA surfaces.
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub fn is_va_capture(&self) -> bool {
+        self.inner.is_va_capture()
+    }
+
+    /// Reopen this stream's authorized Wayland source as BGRA after a VA failure.
+    /// Returns whether capture switched from VA surfaces to BGRA pixels.
+    #[cfg(target_os = "linux")]
+    pub fn fallback_to_bgra(&mut self) -> Result<bool, CaptureError> {
+        self.inner.fallback_to_bgra()
+    }
+
     /// Start capturing frames.
     pub fn start(&self) -> Result<(), CaptureError> {
         self.inner.start()
@@ -189,6 +203,18 @@ pub fn create_capture_stream(
 ) -> Result<CaptureStream, CaptureError> {
     config.validate(display)?;
     let inner = backend::PlatformStream::new(display, config)?;
+    Ok(CaptureStream { inner })
+}
+
+/// Prefer GPU NV12 surfaces on Wayland for an encoder that accepts VA input.
+/// X11 and Wayland sources without a working VA pipeline deliver BGRA.
+#[cfg(target_os = "linux")]
+pub fn create_capture_stream_for_va(
+    display: &Display,
+    config: &CaptureConfig,
+) -> Result<CaptureStream, CaptureError> {
+    config.validate(display)?;
+    let inner = backend::PlatformStream::open(display, config, true)?;
     Ok(CaptureStream { inner })
 }
 
