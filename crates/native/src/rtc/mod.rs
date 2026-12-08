@@ -62,9 +62,10 @@ use webrtc::peer_connection::{
 
 const EVENT_CAPACITY: usize = 4_096;
 const SCTP_MAX_RECEIVE_BUFFER_BYTES: u32 = 8 * 1024 * 1024;
-// Allow about five seconds of checks at rtc-ice's default 200 ms cadence.
+// Initial ICE checking lasts 30 seconds. Budget for its 150 scheduled checks
+// at the default 200 ms cadence plus early checks triggered by trickle ICE.
+const ICE_MAX_BINDING_REQUESTS: u16 = 300;
 // Give a signaled host candidate a head start over a working peer-reflexive pair.
-const ICE_MAX_BINDING_REQUESTS: u16 = 25;
 const ICE_PRFLX_ACCEPTANCE_MIN_WAIT: Duration = Duration::from_millis(100);
 const _: () = assert!(channels::DATA_EVENT_CAPACITY < EVENT_CAPACITY);
 

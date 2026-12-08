@@ -39,6 +39,7 @@ export function openNativeDesktopAttempt(
   let readyResolved = false
   let startPending = false
   let startFailure: Error | undefined
+  let remoteTerminalFailure: Error | undefined
   let selectedCodec: VideoCodec | undefined
   let pendingGrant: Promise<void> | undefined
   let expires: ReturnType<typeof setTimeout> | undefined
@@ -101,6 +102,13 @@ export function openNativeDesktopAttempt(
     if (startPending) startFailure ??= error
     else fail(error)
   }
+  function connectionPhase(): string {
+    if (!starting) return "before desktop capture was requested"
+    if (!started) return "while starting desktop capture"
+    if (!videoReady) return "while waiting for the first decoded frame"
+    if (!startupInputReady) return "while waiting for input readiness"
+    return readyResolved ? "during the desktop session" : "while completing desktop startup"
+  }
   async function startCapture(): Promise<void> {
     if (!answerApplied || !connected || starting || closed) return
     starting = true
@@ -109,7 +117,7 @@ export function openNativeDesktopAttempt(
     if (closed) return
     // Give capture its full startup budget after grant, SDP, and ICE complete.
     clearTimeout(startup)
-    startup = setTimeout(() => fail(new Error("Native desktop media startup timed out")), DESKTOP_START_TIMEOUT_MS)
+    startup = setTimeout(() => fail(remoteTerminalFailure ?? new Error("Native desktop media startup timed out")), DESKTOP_START_TIMEOUT_MS)
     try {
       await central.startPeer(peerId!, {
         displayId: request.displayId, ...(request.control ? { control: true } : {}),
@@ -117,18 +125,20 @@ export function openNativeDesktopAttempt(
       })
     } finally { startPending = false }
     if (closed) return
-    if (startFailure) throw startFailure
+    const failure = remoteTerminalFailure ?? startFailure
+    if (failure) throw failure
     started = true
     sendSettings()
     finishStartup()
     if (!startupInputReady) inputTimeout = setTimeout(() => fail(new Error("Native desktop input readiness timed out")), 10_000)
   }
   function finishStartup(): void {
-    if (started && connected && !remoteDisconnected && startupInputReady && videoReady && !closed && !readyResolved) {
+    if (!startupInputReady) return
+    clearTimeout(inputTimeout)
+    if (started && connected && !remoteDisconnected && videoReady && !closed && !readyResolved) {
       readyResolved = true
       telemetry?.connected()
       clearTimeout(startup)
-      clearTimeout(inputTimeout)
       update({ status: "connected", inputReady: control && inputReady })
       resolveReady()
     }
@@ -168,7 +178,7 @@ export function openNativeDesktopAttempt(
     await startCapture()
   }
   function receive(event: ViewerEvent): void {
-    if (closed) return
+    if (closed || (remoteTerminalFailure && event.type !== "error")) return
     try {
       switch (event.type) {
         case "offer": void offer(event.sdp).catch(fail); break
@@ -210,8 +220,15 @@ export function openNativeDesktopAttempt(
   }
   const unsubscribe = central.onEvent(event => {
     if ((event.type !== "peerEvent" && event.type !== "peerRevoked") || event.peerId !== peerId || closed) return
-    if (event.type === "peerRevoked") { fail(new Error(event.reason)); return }
+    if (event.type === "peerRevoked") {
+      // The server sends peer_closed after the host's terminal state. The
+      // pending start RPC can still explain the failure and select a new codec.
+      if (startPending && remoteTerminalFailure && event.reason === "peer_closed") return
+      fail(new Error(event.reason))
+      return
+    }
     const value = event.event
+    if (remoteTerminalFailure && (value.kind !== "error" || !("reason" in value))) return
     try {
       if (value.kind === "iceCandidate" && "candidate" in value) {
         const candidate = value.candidate as IceCandidate
@@ -219,10 +236,14 @@ export function openNativeDesktopAttempt(
         else remoteCandidates.push(candidate)
       } else if (value.kind === "error") fail(Object.assign(new Error("error" in value ? String(value.error) : "Remote desktop failed"), "reason" in value ? { reason: value.reason } : {}))
       else if (value.kind === "stateChanged" && "state" in value) {
-        if (["failed", "closed"].includes(String(value.state).toLowerCase())) transportFailed(new Error("Remote desktop connection closed"))
-        else {
-          remoteDisconnected = String(value.state).toLowerCase() === "disconnected"
-          remoteDisconnects.update(String(value.state))
+        const state = String(value.state).toLowerCase()
+        if (state === "failed" || state === "closed") {
+          remoteTerminalFailure = new Error(`The remote host reported that the WebRTC connection ${state} ${connectionPhase()}`)
+          localCandidates.stop()
+          if (!startPending) fail(remoteTerminalFailure)
+        } else {
+          remoteDisconnected = state === "disconnected"
+          remoteDisconnects.update(state)
           finishStartup(); updateConnection()
         }
       }

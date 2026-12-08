@@ -44,10 +44,12 @@ async fn advertise_via(peer: &Peer, remote: &Peer, proxy: SocketAddr) -> SocketA
 
 async fn forward_after_initial_loss(source: &UdpSocket, destination: &UdpSocket) {
     let mut packet = vec![0; 65_535];
-    // Drop the first connectivity check in this direction. ICE must retry
-    // before any DTLS, SCTP or SRTP traffic can traverse this path.
-    let dropped = source.recv(&mut packet).await.unwrap();
-    assert!(rtc::stun::message::is_stun_message(&packet[..dropped]));
+    // Both paths lose more than five seconds of checks. Each side must still
+    // send another check after the route recovers to bootstrap DTLS and SCTP.
+    for _ in 0..30 {
+        let dropped = source.recv(&mut packet).await.unwrap();
+        assert!(rtc::stun::message::is_stun_message(&packet[..dropped]));
+    }
     loop {
         let size = source.recv(&mut packet).await.unwrap();
         sleep(Duration::from_millis(50)).await;
