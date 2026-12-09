@@ -777,6 +777,77 @@ test("desktop error events keep an encoder reason and omit it for other failures
   assert.equal(client.events.length, 1)
 })
 
+test("started local desktop peer errors stop capture, report on input channel, and wait for teardown or drain timeout", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "df-control-drain-"))
+  let queued: PeerEvent[] = []
+  let waiting: ((event: PeerEvent | null) => void) | undefined
+  const push = (event: PeerEvent) => {
+    if (waiting) { const resolve = waiting; waiting = undefined; resolve(event) }
+    else queued.push(event)
+  }
+  const sent: { label: string; text: string }[] = []
+  let stopped = 0
+  let closed = 0
+  const service: ControlPeers = {
+    async create() {
+      queued = []
+      waiting = undefined
+      return {
+        answerOffer: async () => "answer",
+        addIceCandidate: async () => {},
+        startDesktop: async () => {},
+        stopDesktop: async () => { stopped += 1 },
+        setDesktopAudio: () => {},
+        sendText: async (label: string, text: string) => { sent.push({ label, text }) },
+        nextEvent: () => {
+          const event = queued.shift()
+          return event ? Promise.resolve(event) : new Promise<PeerEvent | null>(resolve => { waiting = resolve })
+        },
+      } as unknown as NativePeer
+    },
+    async close() { closed += 1; waiting?.(null) },
+  }
+  const server = await startControlServer(service, directory, capabilities, undefined, undefined, undefined, undefined, { desktopErrorDrainMs: 40 })
+  context.after(async () => { await server.close(); await rm(directory, { recursive: true, force: true }) })
+  const discovery = await readDaemonDiscovery(directory)
+  const client = new Client(discovery.endpoint)
+  context.after(() => client.close())
+  await client.call("hello", { token: discovery.token })
+
+  // Case 1: viewer tears down after observing the terminal error
+  await client.call("offer", offer)
+  push({ kind: "dataChannelOpen", label: "deskfleet-input" })
+  await client.call("start", { sessionId: offer.sessionId, displayId: 4 })
+  const firstDelivered = new Promise<void>((resolve) => { client.onEvent = () => resolve() })
+  push({ kind: "error", error: "NVENC H.265 session failed", reason: "encoder" })
+  await firstDelivered
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(stopped, 1)
+  assert.equal(closed, 0)
+  assert.deepEqual(client.events, [{ sessionId: "screen-1", kind: "error", error: "NVENC H.265 session failed", reason: "encoder" }])
+  assert.equal(sent.length, 1)
+  assert.deepEqual(JSON.parse(sent[0]!.text), { type: "error", error: "NVENC H.265 session failed", reason: "encoder" })
+  push({ kind: "stateChanged", state: "disconnected" })
+  await new Promise(resolve => setTimeout(resolve, 5))
+  assert.equal(client.events.length, 1)
+  push({ kind: "dataChannelClosed", label: "deskfleet-input" })
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.equal(closed, 1)
+
+  // Case 2: viewer never tears down; drain timer cleans up automatically
+  client.events.length = 0
+  sent.length = 0
+  await client.call("offer", offer)
+  push({ kind: "dataChannelOpen", label: "deskfleet-input" })
+  await client.call("start", { sessionId: offer.sessionId, displayId: 4 })
+  const secondDelivered = new Promise<void>((resolve) => { client.onEvent = () => resolve() })
+  push({ kind: "error", error: "bandwidth dropped", reason: "lowBandwidth" })
+  await secondDelivered
+  await new Promise(resolve => setTimeout(resolve, 80))
+  assert.equal(stopped, 2)
+  assert.equal(closed, 2)
+})
+
 test("invalid framing and request IDs still disconnect, as do unauthenticated validation errors", { timeout: 15_000 }, async context => {
   const directory = await mkdtemp(join(tmpdir(), "df-control-framing-"))
   const fake = fakePeers()

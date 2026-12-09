@@ -10,7 +10,7 @@ import type { NativePeer, PeerConfig } from "@deskfleet/native"
 import { readSystemStatus } from "../machine/system-status.ts"
 import { desktopCapabilities, supportsDesktop } from "../desktop/capabilities.ts"
 import { daemonDiscoveryPath, readDaemonDiscovery } from "./discovery.ts"
-import { MAX_CONTROL_MESSAGE_BYTES, desktopErrorEvent, desktopErrorReason, desktopStartupCleanupFailure, desktopStartupFailure, type ControlMessage, type ControlRequest, type DaemonDiscovery, type DesktopCapabilities, type DesktopEvent } from "@deskfleet/protocol/control"
+import { MAX_CONTROL_MESSAGE_BYTES, desktopErrorEvent, desktopErrorReason, desktopStartupCleanupFailure, desktopStartupFailure, type ControlMessage, type ControlRequest, type DaemonDiscovery, type DesktopCapabilities } from "@deskfleet/protocol/control"
 import { parseControlRequest, readControlRequestId } from "./request.ts"
 import { endControlSocket } from "./socket.ts"
 import { LocalChannelWriter } from "./local-channel-writer.ts"
@@ -31,7 +31,7 @@ import { discoverProviderMcpServers } from "../providers/mcp-servers.ts"
 import type { CentralClient } from "../central/client.ts"
 import { MachineRuntime } from "../machine/runtime.ts"
 import type { CentralTransport } from "@deskfleet/client/central-transport"
-import { DesktopInputChannel, DESKTOP_INPUT_CHANNEL } from "../desktop/input.ts"
+import { DESKTOP_ERROR_DRAIN_TIMEOUT_MS, DesktopInputChannel, DESKTOP_INPUT_CHANNEL } from "../desktop/input.ts"
 
 /** The daemon's ownership surface, injectable without screen capture in tests. */
 export interface ControlPeers {
@@ -52,6 +52,8 @@ interface OwnedPeer {
   agent?: AgentChannel
   input?: DesktopInputChannel
   desktopStart?: "starting" | "started"
+  drainingTerminalError?: boolean
+  terminalErrorTimer?: ReturnType<typeof setTimeout>
 }
 
 class ControlConnection {
@@ -68,6 +70,7 @@ class ControlConnection {
   readonly #onShutdownRequested: (() => void) | undefined
   readonly #machine: MachineRuntime
   readonly #allowLocalControlForTests: boolean
+  readonly #desktopErrorDrainMs: number
   readonly #sessions = new Map<string, OwnedPeer>()
   readonly #closingSessions = new Map<string, Promise<void>>()
   readonly #desktopOperations = new Set<Promise<void>>()
@@ -78,7 +81,7 @@ class ControlConnection {
   #authenticated = false
   #closing: Promise<void> | undefined
 
-  constructor(socket: Socket, token: string, peers: ControlPeers, capabilities: Capabilities, terminals: TerminalSessions, catalog: DaemonCatalog, permissions: DesktopPermissions, agents: () => AgentSessions, providers: AgentProviders, setup: ProviderSetup, machine: MachineRuntime, allowLocalControlForTests: boolean, onShutdownRequested?: () => void) {
+  constructor(socket: Socket, token: string, peers: ControlPeers, capabilities: Capabilities, terminals: TerminalSessions, catalog: DaemonCatalog, permissions: DesktopPermissions, agents: () => AgentSessions, providers: AgentProviders, setup: ProviderSetup, machine: MachineRuntime, allowLocalControlForTests: boolean, onShutdownRequested?: () => void, desktopErrorDrainMs = DESKTOP_ERROR_DRAIN_TIMEOUT_MS) {
     this.#socket = socket
     this.#localWriter = new LocalChannelWriter(socket)
     this.#token = token
@@ -93,6 +96,7 @@ class ControlConnection {
     this.#onShutdownRequested = onShutdownRequested
     this.#machine = machine
     this.#allowLocalControlForTests = allowLocalControlForTests
+    this.#desktopErrorDrainMs = desktopErrorDrainMs
     const unsubscribeTerminals = allowLocalControlForTests ? terminals.onChange(event => {
       if (event.kind === "terminalHungup") this.#dialed.delete(event.terminalId)
       if (this.#authenticated) this.#send({ event })
@@ -411,12 +415,33 @@ class ControlConnection {
           if (event.kind === "data" && event.data) owned.agent.receive(event.data, event.isString === true)
           if (event.kind === "dataChannelClosed") owned.agent.close()
         }
-        let outgoing: DesktopEvent | undefined
-        if (event.kind === "iceCandidate" && event.candidate) outgoing = { sessionId, kind: "iceCandidate", candidate: event.candidate }
-        if (event.kind === "stateChanged" && event.state) outgoing = { sessionId, kind: "stateChanged", state: event.state }
-        if (event.kind === "error") outgoing = desktopErrorEvent(sessionId, event.error ?? "Desktop stream failed", event.reason)
-        if (outgoing) this.#send({ event: outgoing })
-        if (event.kind === "error" || event.state === "failed" || event.state === "closed" || (event.kind === "dataChannelClosed" && event.label === DESKTOP_INPUT_CHANNEL)) {
+        if (!owned.drainingTerminalError) {
+          if (event.kind === "iceCandidate" && event.candidate) this.#send({ event: { sessionId, kind: "iceCandidate", candidate: event.candidate } })
+          if (event.kind === "stateChanged" && event.state) this.#send({ event: { sessionId, kind: "stateChanged", state: event.state } })
+        }
+        if (event.kind === "error") {
+          if (owned.drainingTerminalError) continue
+          const outgoing = desktopErrorEvent(sessionId, event.error ?? "Desktop stream failed", event.reason)
+          this.#send({ event: outgoing })
+          if (owned.desktopStart === "started") {
+            owned.drainingTerminalError = true
+            // Release capture and input immediately, deliver the terminal error
+            // over the open ordered channel, and let the viewer observe it before
+            // tearing down the WebRTC transport.
+            await owned.input?.reportError(outgoing.error, outgoing.reason)
+            owned.input?.close()
+            await peer.stopDesktop?.().catch(error => console.error("Desktop stop after error failed", error))
+            if (this.#sessions.get(sessionId) !== owned || this.#socket.destroyed) return
+            owned.terminalErrorTimer = setTimeout(() => {
+              void this.#closeSession(sessionId).catch(error => console.error("Drained desktop session cleanup failed", error))
+            }, this.#desktopErrorDrainMs)
+            owned.terminalErrorTimer.unref()
+            continue
+          }
+          await this.#closeSession(sessionId)
+          return
+        }
+        if (event.state === "failed" || event.state === "closed" || (event.kind === "dataChannelClosed" && event.label === DESKTOP_INPUT_CHANNEL)) {
           await this.#closeSession(sessionId)
           return
         }
@@ -435,6 +460,7 @@ class ControlConnection {
     const owned = this.#sessions.get(sessionId)
     if (!owned) return
     this.#sessions.delete(sessionId)
+    clearTimeout(owned.terminalErrorTimer)
     owned.terminal?.close()
     owned.agent?.close()
     owned.input?.close()
@@ -487,7 +513,7 @@ async function publishDiscovery(directory: string, discovery: DaemonDiscovery): 
   }
 }
 
-export async function startControlServer(peers: ControlPeers, directory: string, capabilities: Capabilities = desktopCapabilities, terminals?: TerminalSessions, onShutdownRequested?: () => void, permissions = new DesktopPermissions(), agentProvider?: AgentProvider, options: { superRoute?: typeof routeSuperMessage; agentQuotas?: AgentQuotaAuthority; allowLocalControlForTests?: boolean; auvPath?: string; workspaceDirectory?: string; openCatalog?: Parameters<DaemonCatalog["init"]>[0]; centralTransport?: CentralTransport } = {}) {
+export async function startControlServer(peers: ControlPeers, directory: string, capabilities: Capabilities = desktopCapabilities, terminals?: TerminalSessions, onShutdownRequested?: () => void, permissions = new DesktopPermissions(), agentProvider?: AgentProvider, options: { superRoute?: typeof routeSuperMessage; agentQuotas?: AgentQuotaAuthority; allowLocalControlForTests?: boolean; auvPath?: string; workspaceDirectory?: string; openCatalog?: Parameters<DaemonCatalog["init"]>[0]; centralTransport?: CentralTransport; desktopErrorDrainMs?: number } = {}) {
   const machine = new MachineRuntime(directory, { peers, capabilities, agentProvider, terminals, ...options })
   await mkdir(directory, { recursive: true, mode: 0o700 })
   if (process.platform !== "win32") await chmod(directory, 0o700)
@@ -509,7 +535,7 @@ export async function startControlServer(peers: ControlPeers, directory: string,
       const current = machine.current
       connection = new ControlConnection(socket, discovery.token, peers, capabilities, current.terminals, current.catalog, permissions,
         () => machine.current.agents, current.providers, current.setup, machine,
-        options.allowLocalControlForTests === true, onShutdownRequested)
+        options.allowLocalControlForTests === true, onShutdownRequested, options.desktopErrorDrainMs)
       connections.add(connection)
       return connection.run()
     }).catch(error => {

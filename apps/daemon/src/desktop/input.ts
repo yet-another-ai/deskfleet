@@ -2,6 +2,8 @@ import type { NativePeer, PeerEvent } from "@deskfleet/native"
 import { desktopErrorReason } from "@deskfleet/protocol/control"
 
 export const DESKTOP_INPUT_CHANNEL = "deskfleet-input"
+/** Host-side leak-prevention backstop while a failed desktop peer drains its terminal error to the viewer. */
+export const DESKTOP_ERROR_DRAIN_TIMEOUT_MS = 5_000
 type DesktopPeer = Pick<NativePeer, "sendText" | "sendDesktopInput" | "setDesktopControl" | "setDesktopAudio">
 
 /** Input belongs to a streaming peer and its selected display, never to signaling. */
@@ -103,6 +105,20 @@ export class DesktopInputChannel {
       return
     }
     if (!this.#closed) await this.#peer.sendText(DESKTOP_INPUT_CHANNEL, JSON.stringify({ type: "configured", requestId, control: this.#enabled }))
+  }
+
+  /** Deliver a terminal desktop error on the ordered input channel before peer teardown. */
+  async reportError(error: string, reason?: string): Promise<boolean> {
+    if (!this.#open || this.#closed) return false
+    try {
+      await this.#peer.sendText(DESKTOP_INPUT_CHANNEL, JSON.stringify({
+        type: "error", error, ...(reason ? { reason } : {}),
+      }))
+      return true
+    } catch {
+      // Teardown may already have closed the input channel.
+      return false
+    }
   }
 
   close(): void { this.#closed = true }

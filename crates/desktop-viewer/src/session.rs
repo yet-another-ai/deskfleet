@@ -54,10 +54,26 @@ pub(crate) enum PeerExit {
     Close,
 }
 
+/// A terminal peer failure preserving any structured host error classification.
+pub(crate) struct PeerFailure {
+    pub(crate) message: String,
+    pub(crate) reason: Option<String>,
+}
+
+impl PeerFailure {
+    #[cfg(test)]
+    pub(crate) fn new(message: impl Into<String>, reason: Option<String>) -> Self {
+        Self {
+            message: message.into(),
+            reason,
+        }
+    }
+}
+
 /// A consumed lifecycle command must survive an error reported during teardown.
 pub(crate) struct PeerOutcome {
     pub(crate) exit: Option<PeerExit>,
-    pub(crate) result: Result<(), Error>,
+    pub(crate) result: Result<(), PeerFailure>,
 }
 
 pub(crate) async fn run(
@@ -80,7 +96,8 @@ pub(crate) async fn run_peer(
     mut shutdown: watch::Receiver<bool>,
 ) -> PeerOutcome {
     let mut exit = None;
-    let result = async {
+    let mut failure_reason = None;
+    let result: Result<(), Error> = async {
         let Command::Start {
             title,
             ice_servers,
@@ -306,7 +323,10 @@ pub(crate) async fn run_peer(
                                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
                                         let _ = proxy.send_event(WindowEvent::InputReady);
                                     }
-                                    Reply::Error { error } => return Err(error.into()),
+                                    Reply::Error { error, reason } => {
+                                        failure_reason = reason;
+                                        return Err(error.into());
+                                    }
                                     Reply::InputError { error } => {
                                         protocol::emit(json!({"type":"inputError", "error":error}))?;
                                     }
@@ -386,7 +406,13 @@ pub(crate) async fn run_peer(
         closed?;
         Ok(())
     }.await;
-    PeerOutcome { exit, result }
+    PeerOutcome {
+        exit,
+        result: result.map_err(|error| PeerFailure {
+            message: error.to_string(),
+            reason: failure_reason,
+        }),
+    }
 }
 
 #[cfg(any(

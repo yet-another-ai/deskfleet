@@ -8,7 +8,7 @@ import { desktopErrorEvent, desktopStartupCleanupFailure, desktopStartupFailure,
 import type { LocalPeerGrant, MachineCredentials, PeerAuthorization, PeerOffer, PeerSignal } from "@deskfleet/protocol/central"
 import { TerminalChannel } from "../terminals/channel.ts"
 import { TERMINAL_CHANNEL } from "@deskfleet/protocol/terminal"
-import { DesktopInputChannel } from "../desktop/input.ts"
+import { DESKTOP_ERROR_DRAIN_TIMEOUT_MS, DesktopInputChannel } from "../desktop/input.ts"
 import type { TerminalSessions } from "../terminals/terminals.ts"
 import { FilesChannel, fileAction } from "../files/channel.ts"
 import { FILES_CHANNEL } from "@deskfleet/protocol/files"
@@ -55,6 +55,8 @@ interface AuthorizedPeer extends AuthorizedChannels {
   input?: DesktopInputChannel
   desktopStart?: "starting" | "started"
   desktopStreams?: RegistrationDesktopStreams
+  drainingTerminalError?: boolean
+  terminalErrorTimer?: ReturnType<typeof setTimeout>
   local?: {
     token?: string
     claimBy: number
@@ -66,6 +68,15 @@ interface AuthorizedPeer extends AuthorizedChannels {
 export interface LocalPeerSink {
   send(data: Buffer, isString: boolean): Promise<void>
   close(error?: string): void
+}
+
+/** Truncate to a UTF-8 byte budget without splitting a multibyte code point. */
+function truncateUtf8(text: string, maxBytes: number): string {
+  const bytes = Buffer.from(text)
+  if (bytes.length <= maxBytes) return text
+  let end = maxBytes
+  while ((bytes[end]! & 0xc0) === 0x80) end--
+  return bytes.subarray(0, end).toString("utf8")
 }
 
 /** Resolve the empty mid emitted by native WebRTC from the authenticated SDP. */
@@ -90,6 +101,7 @@ export class AuthorizedPeers {
   readonly #terminals: TerminalSessions
   readonly #signal: (peerId: string, event: PeerSignal) => void
   readonly #now: () => number
+  readonly #desktopErrorDrainMs: number
   readonly #peers = new Map<string, AuthorizedPeer>()
   readonly #closing = new Map<string, Promise<void>>()
   readonly #used = new Map<string, number>()
@@ -103,6 +115,7 @@ export class AuthorizedPeers {
     superAgent?: AgentChannelSessions["superAgent"]
     superAgentFeedback?: AgentChannelSessions["superAgentFeedback"]
     signal: (peerId: string, event: PeerSignal) => void; now?: () => number
+    desktopErrorDrainMs?: number
   }) {
     this.#native = options.peers; this.#agents = options.agents; this.#terminals = options.terminals
     this.#superAgent = options.superAgent
@@ -113,16 +126,12 @@ export class AuthorizedPeers {
       if (event.kind === "error") {
         // Native/encoder diagnostics can be arbitrarily long. Keep valid UTF-8
         // within the server's error budget at this common emission boundary.
-        const bytes = Buffer.from(event.error)
-        if (bytes.length > 2048) {
-          let end = 2048
-          while ((bytes[end]! & 0xc0) === 0x80) end--
-          event = { ...event, error: bytes.subarray(0, end).toString("utf8") }
-        }
+        event = { ...event, error: truncateUtf8(event.error, 2048) }
       }
       options.signal(id, event)
     }
     this.#now = options.now ?? Date.now
+    this.#desktopErrorDrainMs = options.desktopErrorDrainMs ?? DESKTOP_ERROR_DRAIN_TIMEOUT_MS
   }
 
   bind(credentials: MachineCredentials): void {
@@ -455,13 +464,33 @@ export class AuthorizedPeers {
             })
           }
         }
-        if (event.kind === "iceCandidate" && event.candidate) this.#signal(id, { kind: "iceCandidate", candidate: normalizeCandidate(event.candidate, owned.localSdp!) })
-        if (event.kind === "stateChanged" && event.state) this.#signal(id, { kind: "stateChanged", state: event.state })
-        if (event.kind === "error") {
-          const reported = desktopErrorEvent(id, event.error ?? "Peer failed", event.reason)
-          this.#signal(id, { kind: "error", error: reported.error, ...(reported.reason ? { reason: reported.reason } : {}) })
+        if (!owned.drainingTerminalError) {
+          if (event.kind === "iceCandidate" && event.candidate) this.#signal(id, { kind: "iceCandidate", candidate: normalizeCandidate(event.candidate, owned.localSdp!) })
+          if (event.kind === "stateChanged" && event.state) this.#signal(id, { kind: "stateChanged", state: event.state })
         }
-        if (event.kind === "error" || event.state === "failed" || event.state === "closed" || event.kind === "dataChannelClosed") break
+        if (event.kind === "error") {
+          if (owned.drainingTerminalError) continue
+          const reported = desktopErrorEvent(id, event.error ?? "Peer failed", event.reason)
+          const bounded = truncateUtf8(reported.error, 2048)
+          this.#signal(id, { kind: "error", error: bounded, ...(reported.reason ? { reason: reported.reason } : {}) })
+          if (owned.authorization.purpose === "desktop" && owned.desktopStart === "started") {
+            owned.drainingTerminalError = true
+            // Release capture and input immediately, deliver the terminal error
+            // over the open ordered channel, and let the viewer observe it before
+            // tearing down the WebRTC transport.
+            await owned.input?.reportError(bounded, reported.reason)
+            owned.input?.close()
+            await peer.stopDesktop?.().catch(error => console.error("Desktop stop after error failed", error))
+            if (this.#peers.get(id) !== owned) return
+            owned.terminalErrorTimer = setTimeout(() => {
+              void this.close(id).catch(error => console.error("Drained desktop peer cleanup failed", error))
+            }, this.#desktopErrorDrainMs)
+            owned.terminalErrorTimer.unref()
+            continue
+          }
+          break
+        }
+        if (event.state === "failed" || event.state === "closed" || event.kind === "dataChannelClosed") break
       }
     } catch (error) {
       if (this.#peers.get(id) === owned) this.#signal(id, { kind: "error", error: error instanceof Error ? error.message : String(error) })
@@ -475,6 +504,7 @@ export class AuthorizedPeers {
     if (!peer) return
     this.#peers.delete(id)
     clearTimeout(peer.timer)
+    clearTimeout(peer.terminalErrorTimer)
     peer.agent?.close(); peer.terminal?.close()
     peer.input?.close()
     peer.local?.close?.(error)

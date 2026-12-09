@@ -10,6 +10,8 @@ pub(crate) enum Reply {
     Ready,
     Error {
         error: String,
+        #[serde(default)]
+        reason: Option<String>,
     },
     InputError {
         error: String,
@@ -45,7 +47,17 @@ mod tests {
     fn accepts_only_ready_and_preserves_remote_errors() {
         assert!(parse(br#"{"type":"ready"}"#, true).is_ok());
         let error = parse(br#"{"type":"error","error":"access denied"}"#, true).unwrap();
-        assert!(matches!(error, Reply::Error { error } if error == "access denied"));
+        assert!(matches!(error, Reply::Error { error, reason: None } if error == "access denied"));
+        let classified = parse(
+            br#"{"type":"error","error":"bandwidth dropped","reason":"lowBandwidth"}"#,
+            true,
+        )
+        .unwrap();
+        assert!(matches!(
+            classified,
+            Reply::Error { error, reason: Some(reason) }
+                if error == "bandwidth dropped" && reason == "lowBandwidth"
+        ));
         let rejected = parse(
             br#"{"type":"inputError","error":"unsupported input"}"#,
             true,

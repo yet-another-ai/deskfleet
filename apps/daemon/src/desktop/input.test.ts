@@ -163,3 +163,17 @@ test("failed native disable cleanup still acknowledges disabled control and drai
     type: "configurationError", requestId: 1, control: false, error: "held-input cleanup failed",
   })
 })
+
+test("reportError delivers classified terminal errors only while the input channel is open", async () => {
+  const f = fixture()
+  assert.equal(await f.channel.reportError("before open", "encoder"), false)
+  assert.deepEqual(f.output, [])
+  await f.channel.receive({ kind: "dataChannelOpen", label: DESKTOP_INPUT_CHANNEL })
+  assert.equal(await f.channel.reportError("bandwidth dropped", "lowBandwidth"), true)
+  assert.deepEqual(JSON.parse(f.output.at(-1)!), {
+    type: "error", error: "bandwidth dropped", reason: "lowBandwidth",
+  })
+  f.channel.close()
+  assert.equal(await f.channel.reportError("after close"), false)
+  assert.equal(f.output.length, 1)
+})

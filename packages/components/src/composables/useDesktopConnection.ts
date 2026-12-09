@@ -406,7 +406,8 @@ export function useDesktopConnection(api: DesktopMediaApi) {
             } else if (message.type === "inputError" && typeof message.error === "string") {
               inputFailure.value = { kind: "operation", detail: message.error }
             } else if (message.type === "error" && typeof message.error === "string") {
-              operationFailed(active, message.error)
+              const reason = desktopErrorReason(message)
+              operationFailed(active, Object.assign(new Error(message.error), reason ? { reason } : {}))
             } else {
               throw new Error("Invalid desktop input response")
             }
