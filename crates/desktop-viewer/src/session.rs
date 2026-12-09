@@ -54,10 +54,26 @@ pub(crate) enum PeerExit {
     Close,
 }
 
+/// A terminal peer failure preserving any structured host error classification.
+pub(crate) struct PeerFailure {
+    pub(crate) message: String,
+    pub(crate) reason: Option<String>,
+}
+
+impl PeerFailure {
+    #[cfg(test)]
+    pub(crate) fn new(message: impl Into<String>, reason: Option<String>) -> Self {
+        Self {
+            message: message.into(),
+            reason,
+        }
+    }
+}
+
 /// A consumed lifecycle command must survive an error reported during teardown.
 pub(crate) struct PeerOutcome {
     pub(crate) exit: Option<PeerExit>,
-    pub(crate) result: Result<(), Error>,
+    pub(crate) result: Result<(), PeerFailure>,
 }
 
 pub(crate) async fn run(
@@ -80,7 +96,8 @@ pub(crate) async fn run_peer(
     mut shutdown: watch::Receiver<bool>,
 ) -> PeerOutcome {
     let mut exit = None;
-    let result = async {
+    let mut failure_reason = None;
+    let result: Result<(), Error> = async {
         let Command::Start {
             title,
             ice_servers,
@@ -178,6 +195,7 @@ pub(crate) async fn run_peer(
             let mut input_open = false;
             let mut input_ready = false;
             let mut input_paused = false;
+            let mut audio_enabled = audio && !audio_muted;
             #[cfg(any(target_os = "android", target_os = "ios"))]
             let mut rendered_input_enabled = false;
             input.clear()?;
@@ -199,14 +217,16 @@ pub(crate) async fn run_peer(
                             Some(Command::Candidate { candidate }) => peer.add_ice_candidate(candidate.into()).await?,
                             Some(Command::Close) | None => { exit = Some(PeerExit::Close); break; },
                             Some(Command::Stop) => { exit = Some(PeerExit::Stop); break; },
-                            Some(Command::SetControl { control: enabled }) => {
-                                input.clear()?;
-                                // Always release before changing authorization on the ordered channel.
-                                if input_open {
-                                    crate::input_wire::send(&peer, &InputEvent::ReleaseAll).await?;
+                            Some(Command::Configure { control: enabled, audio: next_audio }) => {
+                                if enabled != control {
+                                    input.clear()?;
+                                    // Always release before changing authorization on the ordered channel.
+                                    if input_open {
+                                        crate::input_wire::send(&peer, &InputEvent::ReleaseAll).await?;
+                                    }
+                                    control = false;
                                 }
-                                control = false;
-                                let message = configuration.request(enabled, audio)?;
+                                let message = configuration.request(enabled, audio && next_audio)?;
                                 if input_open {
                                     peer.send_text("deskfleet-input", &message).await?;
                                 } else {
@@ -257,9 +277,8 @@ pub(crate) async fn run_peer(
                             } else { break; }
                         },
                         _ = tokio::time::sleep_until(configuration.deadline()), if configuration.pending() => {
-                            configuration.fail("Desktop settings update timed out")?;
+                            configuration.fail(control, audio_enabled, "Desktop settings update timed out")?;
                             deferred_configuration = None;
-                            control = false;
                         },
                         event = peer.next_event() => match event? {
                             Some(PeerEvent::IceCandidate(Some(candidate))) => {
@@ -295,7 +314,7 @@ pub(crate) async fn run_peer(
                                     return Err("desktop input channel closed".into());
                                 }
                                 deferred_configuration = None;
-                                configuration.fail("Desktop input channel closed")?;
+                                configuration.fail(false, audio_enabled, "Desktop input channel closed")?;
                             },
                             Some(PeerEvent::Data { label, data, is_string }) if input_open && label == "deskfleet-input" => {
                                 use crate::input_reply::Reply;
@@ -306,21 +325,30 @@ pub(crate) async fn run_peer(
                                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
                                         let _ = proxy.send_event(WindowEvent::InputReady);
                                     }
-                                    Reply::Error { error } => return Err(error.into()),
+                                    Reply::Error { error, reason } => {
+                                        failure_reason = reason;
+                                        return Err(error.into());
+                                    }
                                     Reply::InputError { error } => {
                                         protocol::emit(json!({"type":"inputError", "error":error}))?;
                                     }
-                                    Reply::Configured { request_id, control: enabled } => {
-                                        if configuration.reply(request_id, enabled, None)? {
-                                            input.clear()?;
+                                    Reply::Configured { request_id, control: enabled, audio: next_audio } => {
+                                        if configuration.reply(request_id, enabled, next_audio, None)? {
+                                            if enabled != control {
+                                                input.clear()?;
+                                            }
                                             control = enabled;
+                                            audio_enabled = next_audio;
                                             input_ready = true;
                                         }
                                     }
-                                    Reply::ConfigurationError { request_id, control: enabled, error } => {
-                                        if configuration.reply(request_id, enabled, Some(error))? {
-                                            input.clear()?;
+                                    Reply::ConfigurationError { request_id, control: enabled, audio: next_audio, error } => {
+                                        if configuration.reply(request_id, enabled, next_audio, Some(error))? {
+                                            if enabled != control {
+                                                input.clear()?;
+                                            }
                                             control = enabled;
+                                            audio_enabled = next_audio;
                                             input_ready = true;
                                         }
                                     }
@@ -386,7 +414,13 @@ pub(crate) async fn run_peer(
         closed?;
         Ok(())
     }.await;
-    PeerOutcome { exit, result }
+    PeerOutcome {
+        exit,
+        result: result.map_err(|error| PeerFailure {
+            message: error.to_string(),
+            reason: failure_reason,
+        }),
+    }
 }
 
 #[cfg(any(

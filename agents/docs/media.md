@@ -889,7 +889,11 @@ the current peer, while pause only gates local input.
 The Ctrl+Alt+Del action appears when the target Windows machine advertises
 secure-attention support. A view-only session keeps input disabled until control
 is enabled through an acknowledged, authorized settings change. The Config panel
-can mute playback in a view-only or control session. Mute belongs to the window
+can mute audio in a view-only or control session: matching the embedded browser
+viewer, muting both silences local playback immediately and sends a live
+`configure` update (and initial `start` audio state on reconnect or display
+change) so the host suppresses audio RTP delivery on that peer without
+renegotiating SDP or interrupting input. Mute belongs to the window
 and persists across reconnects and display changes. Toolbar interactions are
 handled locally before remote input; entering the controls, pausing control,
 losing window focus, or closing the

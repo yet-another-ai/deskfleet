@@ -70,7 +70,6 @@ export const ALLOWED_DESKTOP_MAIN_FLAT_FILES = new Set([
   "apps/desktop/src/main/onboarding-controller.ts",
   "apps/desktop/src/main/onboarding.ts",
   "apps/desktop/src/main/paths.ts",
-  "apps/desktop/src/main/remote-agent-settings.ts",
   "apps/desktop/src/main/renderer-protocol.ts",
   "apps/desktop/src/main/settings.ts",
   "apps/desktop/src/main/speech.ts",
@@ -83,7 +82,6 @@ export const ALLOWED_DESKTOP_MAIN_FLAT_FILES = new Set([
   "apps/desktop/src/main/windows-desktop-service-controller.ts",
   "apps/desktop/src/main/windows-desktop-service.ts",
   "apps/desktop/src/main/windows.ts",
-  "apps/desktop/src/main/worktree-root-settings.ts",
 ])
 
 /**

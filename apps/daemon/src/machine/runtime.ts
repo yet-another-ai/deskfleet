@@ -19,7 +19,7 @@ import { SessionDefaultsStore } from "../agent/session-defaults.ts"
 import { CentralAgentQuotas, type AgentQuotaAuthority } from "../agent/quotas.ts"
 import { AgentMcp } from "../agent/mcp.ts"
 import { dispatchMcp } from "../mcp/dispatch.ts"
-import { readRemoteAgentSettings } from "./host-settings.ts"
+import { readDefaultShell, readRemoteAgentSettings } from "./host-settings.ts"
 import { SessionResultDelivery } from "../mcp/results.ts"
 import { RemoteMcp } from "../mcp/remote.ts"
 import { ScheduledTasks } from "../schedules/scheduled-tasks.ts"
@@ -57,7 +57,7 @@ async function openMachine(directory: string, hostDirectory: string, options: Ma
   const catalog = new DaemonCatalog(directory, hostDirectory, options.workspaceDirectory)
   const providers = new AgentProviders(directory, options.agentProvider, options.auvPath ? dirname(options.auvPath) : undefined)
   const mcpServers = new McpServers(directory, options.auvPath)
-  const terminals = options.terminals ?? new TerminalSessions({ directory: join(directory, "terminals") })
+  const terminals = options.terminals ?? new TerminalSessions({ directory: join(directory, "terminals"), defaultShell: () => readDefaultShell(hostDirectory) })
   const setup = new ProviderSetup(terminals, { directory })
   let agents: AgentSessions | undefined
   let central: CentralClient | undefined

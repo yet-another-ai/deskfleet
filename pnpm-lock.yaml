@@ -718,6 +718,9 @@ importers:
       '@agentclientprotocol/sdk':
         specifier: 2.12.0
         version: 2.12.0(zod@4.6.7)
+      pathe:
+        specifier: 2.0.3
+        version: 2.0.3
       zod:
         specifier: 4.6.7
         version: 4.6.7

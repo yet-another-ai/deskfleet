@@ -4,9 +4,8 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import type { LocalAgentController } from "./local-agent-controller.ts"
 import type { KeepAwakeController } from "./keep-awake.ts"
 import type { NotificationSettingsController } from "./notification-settings.ts"
-import type { WorktreeRootSettingsController } from "./worktree-root-settings.ts"
-import type { RemoteAgentSettingsController } from "./remote-agent-settings.ts"
-import { defaultWorktreePreferences } from "@deskfleet/protocol/worktree-preferences"
+import type { HostSettingsController } from "./core/host-settings-controller.ts"
+import { applyHostSettingsPatch, defaultHostSettings, type HostSettingsPatch, type HostSettingsSnapshot } from "@deskfleet/protocol/host-settings"
 import { BUNDLED_RENDERER_URL } from "../shared/renderer-security.ts"
 import type { DesktopIpcBridge } from "../shared/ipc-events.ts"
 import { createDesktopRendererClient } from "../renderer/src/desktop-api.ts"
@@ -61,55 +60,70 @@ function setup(...args: Parameters<typeof installSettings>) {
 
 const empty = {} as never
 
-test("worktree cleanup settings validate destructive preferences before persistence", async () => {
-  const preferences = defaultWorktreePreferences()
-  const worktrees = { getPreferences: vi.fn(async () => preferences), setPreferences: vi.fn(async () => preferences) }
-  const { api } = setup(empty, empty, empty, worktrees as unknown as WorktreeRootSettingsController)
-  for (const value of [null, {}, { ...preferences, cleanup: {} }, { ...preferences, cleanup: { ...preferences.cleanup, archived: "true" } }, { ...preferences, cleanup: { ...preferences.cleanup, inactiveDays: 0 } }]) {
-    await expect(api.setWorktreePreferences(value as never)).rejects.toThrow()
+test("host settings validate patches before persistence and support directory chooser", async () => {
+  const snapshot: HostSettingsSnapshot = {
+    values: defaultHostSettings(),
+    context: {
+      defaultWorktreeRoot: "/home/user/.deskfleet/machine/session-worktrees",
+      systemDefaultShell: "/bin/zsh",
+      availableShells: [{ path: "/bin/zsh", label: "zsh (/bin/zsh)" }],
+    },
   }
-  expect(worktrees.setPreferences).not.toHaveBeenCalled()
-  await expect(api.getWorktreePreferences()).resolves.toEqual(preferences)
-  await expect(api.setWorktreePreferences(preferences)).resolves.toEqual(preferences)
-  expect(worktrees.setPreferences).toHaveBeenCalledExactlyOnceWith(preferences)
-})
+  const hostSettings = {
+    get: vi.fn(async () => structuredClone(snapshot)),
+    patch: vi.fn(async (patch: HostSettingsPatch) => ({
+      ...snapshot,
+      values: applyHostSettingsPatch(snapshot.values, patch),
+    })),
+  }
+  const { api, window } = setup(empty, empty, empty, hostSettings as unknown as HostSettingsController)
 
-test("remote Agent consent validates permissions before persistence", async () => {
-  const value = { allowSuperAgent: true, allowRead: false, allowOperate: false, allowSessions: false, allowWorkspaces: false, allowLocalCrossWorkspace: true }
-  const remote = { get: vi.fn(async () => value), set: vi.fn(async () => value) }
-  const { api } = setup(empty, empty, empty, empty, undefined, remote as unknown as RemoteAgentSettingsController)
-  for (const invalid of [null, true, {}, { allowRead: true }, { ...value, allowSuperAgent: "true" }, { ...value, allowOperate: "true" }, { ...value, allowSessions: "true" }, { ...value, allowWorkspaces: "true" }, { ...value, allowLocalCrossWorkspace: "true" }, { ...value, teamId: "other" }]) {
-    await expect(api.setRemoteAgentSettings(invalid as never)).rejects.toThrow()
+  for (const invalid of [
+    null,
+    true,
+    [],
+    { "unknown.key": true },
+    { "remoteAgents.allowRead": "true" },
+    { "worktrees.cleanup.inactiveDays": 0 },
+    { "worktrees.branchNaming": "custom" },
+    { "worktrees.root": "relative/path" },
+    { "terminal.defaultShell": "zsh" },
+  ]) {
+    await expect(api.patchHostSettings(invalid as never)).rejects.toThrow()
   }
-  expect(remote.set).not.toHaveBeenCalled()
-  await expect(api.getRemoteAgentSettings()).resolves.toEqual(value)
-  await expect(api.setRemoteAgentSettings(value)).resolves.toEqual(value)
-  expect(remote.set).toHaveBeenCalledExactlyOnceWith(value)
-})
+  expect(hostSettings.patch).not.toHaveBeenCalled()
 
-test("worktree root settings validate paths and use a local folder chooser", async () => {
-  const state = { root: null, defaultRoot: "/home/user/.deskfleet/machine/session-worktrees" }
-  const worktrees = { get: vi.fn(async () => state), set: vi.fn(async (root: string | null) => ({ ...state, root })) }
-  const { api, window } = setup(empty, empty, empty, worktrees as unknown as WorktreeRootSettingsController)
-  for (const value of [undefined, true, 42, {}, ["/mnt/worktrees"]]) {
-    await expect(api.setWorktreeRoot(value as never)).rejects.toThrow()
+  await expect(api.getHostSettings()).resolves.toEqual(snapshot)
+
+  const patch: HostSettingsPatch = {
+    "remoteAgents.allowSuperAgent": true,
+    "worktrees.root": "/mnt/worktrees",
+    "worktrees.cleanup.settledDays": 0,
+    "terminal.defaultShell": "/bin/zsh",
   }
-  expect(worktrees.set).not.toHaveBeenCalled()
-  await expect(api.getWorktreeRoot()).resolves.toEqual(state)
-  await expect(api.setWorktreeRoot("/mnt/worktrees")).resolves.toEqual({ ...state, root: "/mnt/worktrees" })
-  await expect(api.setWorktreeRoot(null)).resolves.toEqual(state)
-  worktrees.set.mockRejectedValueOnce(new Error("Directory is not writable"))
-  await expect(api.setWorktreeRoot("/mnt/readonly")).rejects.toThrow("Directory is not writable")
+  const updated = await api.patchHostSettings(patch)
+  expect(hostSettings.patch).toHaveBeenCalledExactlyOnceWith(patch)
+  expect(updated.values.remoteAgents.allowSuperAgent).toBe(true)
+  expect(updated.values.worktrees.root).toBe("/mnt/worktrees")
+  expect(updated.values.worktrees.cleanup.settledDays).toBe(0)
+  expect(updated.values.terminal.defaultShell).toBe("/bin/zsh")
+
+  hostSettings.patch.mockRejectedValueOnce(new Error("Directory is not writable"))
+  await expect(api.patchHostSettings({ "worktrees.root": "/mnt/readonly" })).rejects.toThrow("Directory is not writable")
+
+  await expect(api.chooseHostSettingDirectory("terminal.defaultShell")).rejects.toThrow("does not accept a directory selection")
+  await expect(api.chooseHostSettingDirectory("unknown.key" as never)).rejects.toThrow("Unknown host setting key")
+
   fromWebContents.mockReturnValue(window)
   showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: ["/mnt/worktrees"] })
-  await expect(api.chooseWorktreeRoot()).resolves.toBe("/mnt/worktrees")
+  await expect(api.chooseHostSettingDirectory("worktrees.root")).resolves.toBe("/mnt/worktrees")
   expect(showOpenDialog).toHaveBeenCalledWith(window, {
-    title: "Worktree root directory", defaultPath: state.defaultRoot, properties: ["openDirectory", "createDirectory"],
+    title: "Worktree root directory",
+    defaultPath: snapshot.context.defaultWorktreeRoot,
+    properties: ["openDirectory", "createDirectory"],
   })
-  worktrees.set.mockClear()
   showOpenDialog.mockResolvedValueOnce({ canceled: true, filePaths: [] })
-  await expect(api.chooseWorktreeRoot()).resolves.toBeNull()
-  expect(worktrees.set).not.toHaveBeenCalled()
+  await expect(api.chooseHostSettingDirectory("worktrees.root")).resolves.toBeNull()
 })
 
 test("notification preferences validate all fields and report permission state", async () => {
@@ -184,7 +198,7 @@ test("automatic update and Linux keyring settings validate writes, report failur
     get: vi.fn(() => ({ useSystemKeyring: true, restartRequired: false })),
     setUseSystemKeyring: vi.fn((useSystemKeyring: boolean) => ({ useSystemKeyring, restartRequired: !useSystemKeyring })),
   }
-  const { api } = setup(empty, empty, empty, empty, updates, undefined, linuxKeyring)
+  const { api } = setup(empty, empty, empty, empty, updates, linuxKeyring)
 
   await expect(api.setAutoDownloadUpdates("false" as never)).rejects.toThrow("Automatic update setting must be a boolean")
   for (const invalid of [undefined, "false", null, 0, {}]) {

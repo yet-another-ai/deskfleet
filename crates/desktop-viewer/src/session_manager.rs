@@ -45,7 +45,7 @@ pub(crate) async fn run(
             }
             Some(Command::Ui { state }) => ui(&proxy, state),
             Some(
-                Command::SetControl { .. }
+                Command::Configure { .. }
                 | Command::Clipboard { .. }
                 | Command::Input { .. }
                 | Command::Text { .. }
@@ -66,7 +66,11 @@ fn finish_peer(
     mut emit: impl FnMut(serde_json::Value) -> std::io::Result<()>,
 ) -> Result<bool, Error> {
     if let Err(error) = outcome.result {
-        emit(json!({"type":"error", "error":error.to_string()}))?;
+        let mut event = json!({"type":"error", "error":error.message});
+        if let Some(reason) = error.reason {
+            event["reason"] = reason.into();
+        }
+        emit(event)?;
     }
     if outcome.exit == Some(session::PeerExit::Close) {
         return Ok(true);
@@ -104,7 +108,7 @@ fn session_ended(proxy: &WindowNotifier) {
 #[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 mod tests {
     use super::*;
-    use session::{PeerExit, PeerOutcome};
+    use session::{PeerExit, PeerFailure, PeerOutcome};
 
     #[test]
     fn decoder_failure_after_stop_still_acknowledges_teardown() {
@@ -112,7 +116,7 @@ mod tests {
         let mut events = Vec::new();
         let outcome = PeerOutcome {
             exit: Some(PeerExit::Stop),
-            result: Err("decoder failed".into()),
+            result: Err(PeerFailure::new("decoder failed", None)),
         };
         let close = finish_peer(outcome, &WindowNotifier(sender), |event| {
             events.push(event);
@@ -141,7 +145,7 @@ mod tests {
             let close = finish_peer(
                 PeerOutcome {
                     exit,
-                    result: Err("peer failed".into()),
+                    result: Err(PeerFailure::new("peer failed", None)),
                 },
                 &WindowNotifier(sender),
                 |event| {
@@ -154,5 +158,35 @@ mod tests {
             assert_eq!(events, [json!({"type":"error", "error":"peer failed"})]);
             assert_eq!(receiver.try_recv().is_ok(), exit.is_none());
         }
+    }
+
+    #[test]
+    fn classified_remote_failure_preserves_its_reason_in_error_event() {
+        let (sender, _receiver) = async_channel::unbounded();
+        let mut events = Vec::new();
+        let close = finish_peer(
+            PeerOutcome {
+                exit: None,
+                result: Err(PeerFailure::new(
+                    "PyroWave LAN bandwidth fell below threshold",
+                    Some("lowBandwidth".into()),
+                )),
+            },
+            &WindowNotifier(sender),
+            |event| {
+                events.push(event);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(!close);
+        assert_eq!(
+            events,
+            [json!({
+                "type": "error",
+                "error": "PyroWave LAN bandwidth fell below threshold",
+                "reason": "lowBandwidth",
+            })]
+        );
     }
 }

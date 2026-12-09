@@ -2,6 +2,8 @@ import type { NativePeer, PeerEvent } from "@deskfleet/native"
 import { desktopErrorReason } from "@deskfleet/protocol/control"
 
 export const DESKTOP_INPUT_CHANNEL = "deskfleet-input"
+/** Host-side leak-prevention backstop while a failed desktop peer drains its terminal error to the viewer. */
+export const DESKTOP_ERROR_DRAIN_TIMEOUT_MS = 5_000
 type DesktopPeer = Pick<NativePeer, "sendText" | "sendDesktopInput" | "setDesktopControl" | "setDesktopAudio">
 
 /** Input belongs to a streaming peer and its selected display, never to signaling. */
@@ -11,6 +13,7 @@ export class DesktopInputChannel {
   #authorizeControl: () => void
   #started = false
   #enabled = false
+  #audio = false
   #draining = false
   #open = false
   #closed = false
@@ -21,12 +24,13 @@ export class DesktopInputChannel {
     this.#authorizeControl = authorizeControl
   }
 
-  async started(control: boolean): Promise<void> {
+  async started(control: boolean, audio = false): Promise<void> {
     if (this.#closed) throw new Error("Desktop input channel is closed")
     this.#authorizeStream()
     if (control) this.#authorizeControl()
     this.#started = true
     this.#enabled = control
+    this.#audio = audio
     await this.#ready()
   }
 
@@ -87,22 +91,41 @@ export class DesktopInputChannel {
       if (typeof audio !== "boolean" || typeof control !== "boolean") throw new Error("Invalid desktop configuration")
       if (control) this.#authorizeControl()
       await this.#peer.setDesktopAudio(audio)
+      this.#audio = audio
       this.#authorizeStream()
       if (control) this.#authorizeControl()
-      // Native disabling removes the worker even if joining its cleanup fails.
-      if (!control) { this.#enabled = false; this.#draining = true }
-      await this.#peer.setDesktopControl(control)
-      this.#enabled = control
-      this.#draining = !control
+      if (control !== this.#enabled) {
+        // Native disabling removes the worker even if joining its cleanup fails.
+        if (!control) { this.#enabled = false; this.#draining = true }
+        await this.#peer.setDesktopControl(control)
+        this.#enabled = control
+        this.#draining = !control
+      }
     } catch (error) {
       const reason = desktopErrorReason(error)
       if (!this.#closed) await this.#peer.sendText(DESKTOP_INPUT_CHANNEL, JSON.stringify({
-        type: "configurationError", requestId, control: this.#enabled,
+        type: "configurationError", requestId, control: this.#enabled, audio: this.#audio,
         error: error instanceof Error ? error.message : String(error), ...(reason ? { reason } : {}),
       }))
       return
     }
-    if (!this.#closed) await this.#peer.sendText(DESKTOP_INPUT_CHANNEL, JSON.stringify({ type: "configured", requestId, control: this.#enabled }))
+    if (!this.#closed) await this.#peer.sendText(DESKTOP_INPUT_CHANNEL, JSON.stringify({
+      type: "configured", requestId, control: this.#enabled, audio: this.#audio,
+    }))
+  }
+
+  /** Deliver a terminal desktop error on the ordered input channel before peer teardown. */
+  async reportError(error: string, reason?: string): Promise<boolean> {
+    if (!this.#open || this.#closed) return false
+    try {
+      await this.#peer.sendText(DESKTOP_INPUT_CHANNEL, JSON.stringify({
+        type: "error", error, ...(reason ? { reason } : {}),
+      }))
+      return true
+    } catch {
+      // Teardown may already have closed the input channel.
+      return false
+    }
   }
 
   close(): void { this.#closed = true }

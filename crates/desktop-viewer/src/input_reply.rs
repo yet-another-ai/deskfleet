@@ -10,6 +10,8 @@ pub(crate) enum Reply {
     Ready,
     Error {
         error: String,
+        #[serde(default)]
+        reason: Option<String>,
     },
     InputError {
         error: String,
@@ -18,11 +20,13 @@ pub(crate) enum Reply {
         #[serde(rename = "requestId")]
         request_id: u64,
         control: bool,
+        audio: bool,
     },
     ConfigurationError {
         #[serde(rename = "requestId")]
         request_id: u64,
         control: bool,
+        audio: bool,
         error: String,
     },
     Clipboard {
@@ -45,7 +49,17 @@ mod tests {
     fn accepts_only_ready_and_preserves_remote_errors() {
         assert!(parse(br#"{"type":"ready"}"#, true).is_ok());
         let error = parse(br#"{"type":"error","error":"access denied"}"#, true).unwrap();
-        assert!(matches!(error, Reply::Error { error } if error == "access denied"));
+        assert!(matches!(error, Reply::Error { error, reason: None } if error == "access denied"));
+        let classified = parse(
+            br#"{"type":"error","error":"bandwidth dropped","reason":"lowBandwidth"}"#,
+            true,
+        )
+        .unwrap();
+        assert!(matches!(
+            classified,
+            Reply::Error { error, reason: Some(reason) }
+                if error == "bandwidth dropped" && reason == "lowBandwidth"
+        ));
         let rejected = parse(
             br#"{"type":"inputError","error":"unsupported input"}"#,
             true,
@@ -54,6 +68,33 @@ mod tests {
         assert!(matches!(rejected, Reply::InputError { error } if error == "unsupported input"));
         let clip = parse(br#"{"type":"clipboard","text":"copied"}"#, true).unwrap();
         assert!(matches!(clip, Reply::Clipboard { text } if text == "copied"));
+        let configured = parse(
+            br#"{"type":"configured","requestId":1,"control":true,"audio":false}"#,
+            true,
+        )
+        .unwrap();
+        assert!(matches!(
+            configured,
+            Reply::Configured {
+                request_id: 1,
+                control: true,
+                audio: false,
+            }
+        ));
+        let rejected_config = parse(
+            br#"{"type":"configurationError","requestId":2,"control":false,"audio":true,"error":"denied"}"#,
+            true,
+        )
+        .unwrap();
+        assert!(matches!(
+            rejected_config,
+            Reply::ConfigurationError {
+                request_id: 2,
+                control: false,
+                audio: true,
+                error,
+            } if error == "denied"
+        ));
         for data in [
             br#"{"type":"unknown"}"#.as_slice(),
             br#"{"type":"error"}"#,
