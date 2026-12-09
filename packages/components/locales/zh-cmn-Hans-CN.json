@@ -1245,6 +1245,17 @@
     "chooseWorktreeRoot": "选择文件夹…",
     "useDefaultWorktreeRoot": "使用默认目录",
     "choosingFolder": "正在选择文件夹…",
+    "terminal": {
+      "defaultShell": "默认终端 Shell",
+      "defaultShellDescription": "本机新建交互式终端时默认启动的 Shell，对所有团队生效。",
+      "systemDefault": "系统默认",
+      "systemDefaultWithPath": "系统默认（{path}）",
+      "customPath": "自定义路径…",
+      "customPathLabel": "自定义 Shell 路径",
+      "customPathDescription": "本机 Shell 可执行文件的绝对路径。",
+      "useSystemDefault": "恢复系统默认 Shell",
+      "invalidPath": "请输入绝对可执行文件路径。"
+    },
     "runLocalAgent": "允许控制当前机器",
     "stopsTerminals": "允许团队使用本机的 Agent、文件、终端和远程桌面。关闭后会停止本地 Agent 和终端，仍可控制其他机器。",
     "sections": "设置分类",

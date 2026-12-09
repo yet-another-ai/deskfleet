@@ -3,7 +3,8 @@ import { DEFAULT_APPEARANCE_SETTINGS } from "@deskfleet/client/appearance"
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
 import type { AppLocale } from "@deskfleet/client/i18n"
 import type { CatalogWorkspace } from "@deskfleet/client/catalog"
-import type { NotificationSettings, WorktreePreferences } from "@deskfleet/client/settings"
+import type { NotificationSettings } from "@deskfleet/client/settings"
+import { applyHostSettingsPatch, defaultHostSettings } from "@deskfleet/protocol/host-settings"
 import { AGENT_PROVIDER_TEMPLATES } from "@deskfleet/protocol/provider"
 import { desktopPreview } from "./product-demo-media.ts"
 
@@ -19,8 +20,18 @@ let keepAwake = false
 let autoDownloadUpdates = true
 let pauseUpdatesOnMetered = true
 let installUpdatesOnQuit = true
-let worktreeRoot: string | null = null
-let worktreePreferences: WorktreePreferences = { branchNaming: "semantic", cleanup: { archived: true, merged: true, inactive: true, inactiveDays: 5, settled: true, settledDays: 6, unchanged: true, keepLocalChanges: "uncommitted" } }
+let hostSettings = defaultHostSettings()
+const hostSettingsSnapshot = () => ({
+  values: structuredClone(hostSettings),
+  context: {
+    defaultWorktreeRoot: "/workspace/.worktrees",
+    systemDefaultShell: "/bin/zsh",
+    availableShells: [
+      { path: "/bin/zsh", label: "zsh (/bin/zsh)" },
+      { path: "/bin/bash", label: "bash (/bin/bash)" },
+    ],
+  },
+})
 let notifications: NotificationSettings = { enabled: true, taskCompleted: true, taskNeedsInput: true }
 
 /** Only sample data lives here. The website mounts the unmodified application UI. */
@@ -35,8 +46,12 @@ const host: DeskfleetDesktopApi = {
     onChanged: subscribe,
   },
   settings: {
-    getRemoteAgentSettings: async () => ({ allowRead: false, allowOperate: false }),
-    setRemoteAgentSettings: async (settings) => settings,
+    getHostSettings: async () => hostSettingsSnapshot(),
+    patchHostSettings: async patch => {
+      hostSettings = applyHostSettingsPatch(hostSettings, patch)
+      return hostSettingsSnapshot()
+    },
+    chooseHostSettingDirectory: async () => null,
     get: async () => ({ enabled: true, status: "running" }),
     setLocalAgentEnabled: async enabled => ({ enabled, status: enabled ? "running" : "stopped" }),
     getLaunchAtStartup: async () => ({ available: false, enabled: false }),
@@ -47,11 +62,6 @@ const host: DeskfleetDesktopApi = {
     setAutoDownloadUpdates: async enabled => ({ enabled: autoDownloadUpdates = enabled, pauseOnMetered: pauseUpdatesOnMetered, installOnQuit: installUpdatesOnQuit, installSource: "desktop_installer" }),
     setPauseUpdatesOnMetered: async enabled => ({ enabled: autoDownloadUpdates, pauseOnMetered: pauseUpdatesOnMetered = enabled, installOnQuit: installUpdatesOnQuit, installSource: "desktop_installer" }),
     setInstallUpdatesOnQuit: async enabled => ({ enabled: autoDownloadUpdates, pauseOnMetered: pauseUpdatesOnMetered, installOnQuit: installUpdatesOnQuit = enabled, installSource: "desktop_installer" }),
-    getWorktreeRoot: async () => ({ root: worktreeRoot, defaultRoot: "/workspace/.worktrees" }),
-    getWorktreePreferences: async () => structuredClone(worktreePreferences),
-    setWorktreePreferences: async settings => structuredClone(worktreePreferences = settings),
-    setWorktreeRoot: async root => ({ root: worktreeRoot = root, defaultRoot: "/workspace/.worktrees" }),
-    chooseWorktreeRoot: async () => null,
     getNotifications: async () => ({ ...notifications }),
     setNotifications: async settings => { notifications = { ...settings }; return { ...notifications } },
     onChanged: subscribe,

@@ -1,7 +1,7 @@
 import { client } from "@deskfleet/client/platform"
+import { applyHostSettingsPatch, defaultHostSettings, type HostSettingsPatch, type HostSettingsSnapshot } from "@deskfleet/protocol/host-settings"
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils"
 import { afterEach, expect, test, vi } from "vitest"
-import type { RemoteAgentSettings as Settings } from "@deskfleet/client/settings"
 import { i18n } from "../../i18n/index.ts"
 import RemoteAgentSettings from "./RemoteAgentSettings.vue"
 
@@ -9,58 +9,74 @@ let view: VueWrapper | undefined
 afterEach(() => { view?.unmount(); vi.restoreAllMocks(); i18n.global.locale.value = "en-US" })
 const render = () => view = mount(RemoteAgentSettings, { global: { plugins: [i18n] } })
 
+function makeSnapshot(patch: HostSettingsPatch = {}): HostSettingsSnapshot {
+  return {
+    values: applyHostSettingsPatch(defaultHostSettings(), patch),
+    context: {
+      defaultWorktreeRoot: "/home/user/.deskfleet/worktrees",
+      systemDefaultShell: "/bin/zsh",
+      availableShells: [{ path: "/bin/zsh", label: "zsh (/bin/zsh)" }],
+    },
+  }
+}
+
 test("loads permissions and only shows a change after it is saved", async () => {
-  let loaded!: (value: Settings) => void
-  let saved!: (value: Settings) => void
-  vi.spyOn(client.settings, "getRemoteAgentSettings").mockImplementation(() => new Promise(resolve => { loaded = resolve }))
-  const save = vi.spyOn(client.settings, "setRemoteAgentSettings").mockImplementation(() => new Promise(resolve => { saved = resolve }))
+  let loaded!: (value: HostSettingsSnapshot) => void
+  let saved!: (value: HostSettingsSnapshot) => void
+  vi.spyOn(client.settings, "getHostSettings").mockImplementation(() => new Promise(resolve => { loaded = resolve }))
+  const save = vi.spyOn(client.settings, "patchHostSettings").mockImplementation(() => new Promise(resolve => { saved = resolve }))
   const wrapper = render()
   const [read, operate, _sessions, workspaces] = wrapper.findAll('[role="switch"]')
   expect(read!.attributes("disabled")).toBeDefined()
-  loaded({ allowRead: false, allowOperate: true })
+  loaded(makeSnapshot({ "remoteAgents.allowRead": false, "remoteAgents.allowOperate": true }))
   await flushPromises()
   expect(operate!.attributes("aria-checked")).toBe("true")
   expect(workspaces!.attributes("aria-checked")).toBe("false")
   await read!.trigger("click")
-  expect(save).toHaveBeenCalledExactlyOnceWith({ allowRead: true, allowOperate: true })
+  expect(save).toHaveBeenCalledExactlyOnceWith({ "remoteAgents.allowRead": true })
   expect(read!.attributes("aria-checked")).toBe("false")
   expect(operate!.attributes("disabled")).toBeDefined()
-  saved({ allowRead: true, allowOperate: true })
+  saved(makeSnapshot({ "remoteAgents.allowRead": true, "remoteAgents.allowOperate": true }))
   await flushPromises()
   expect(read!.attributes("aria-checked")).toBe("true")
   await workspaces!.trigger("click")
-  expect(save).toHaveBeenLastCalledWith({ allowRead: true, allowOperate: true, allowWorkspaces: true })
-  saved({ allowRead: true, allowOperate: true, allowWorkspaces: true })
+  expect(save).toHaveBeenLastCalledWith({ "remoteAgents.allowWorkspaces": true })
+  saved(makeSnapshot({ "remoteAgents.allowRead": true, "remoteAgents.allowOperate": true, "remoteAgents.allowWorkspaces": true }))
   await flushPromises()
   expect(workspaces!.attributes("aria-checked")).toBe("true")
 })
 
 test("Super Agent access defaults to off and can be changed independently", async () => {
-  const ordinary = { allowRead: true, allowOperate: false, allowSessions: false, allowWorkspaces: true }
-  vi.spyOn(client.settings, "getRemoteAgentSettings").mockResolvedValue(ordinary)
-  const save = vi.spyOn(client.settings, "setRemoteAgentSettings").mockImplementation(async settings => settings)
+  let current = makeSnapshot({ "remoteAgents.allowRead": true, "remoteAgents.allowWorkspaces": true })
+  vi.spyOn(client.settings, "getHostSettings").mockImplementation(async () => structuredClone(current))
+  const save = vi.spyOn(client.settings, "patchHostSettings").mockImplementation(async patch => {
+    current = { ...current, values: applyHostSettingsPatch(current.values, patch) }
+    return structuredClone(current)
+  })
   const wrapper = render()
   await flushPromises()
   const superAgent = wrapper.get('[aria-labelledby="remote-agents-allowSuperAgent-label"]')
   expect(superAgent.attributes("aria-checked")).toBe("false")
   await superAgent.trigger("click")
   await flushPromises()
-  expect(save).toHaveBeenLastCalledWith({ ...ordinary, allowSuperAgent: true })
+  expect(save).toHaveBeenLastCalledWith({ "remoteAgents.allowSuperAgent": true })
   expect(superAgent.attributes("aria-checked")).toBe("true")
   const crossWorkspace = wrapper.get('[aria-labelledby="remote-agents-allowLocalCrossWorkspace-label"]')
   expect(crossWorkspace.attributes("aria-checked")).toBe("false")
   await crossWorkspace.trigger("click")
   await flushPromises()
-  expect(save).toHaveBeenLastCalledWith({ ...ordinary, allowSuperAgent: true, allowLocalCrossWorkspace: true })
+  expect(save).toHaveBeenLastCalledWith({ "remoteAgents.allowLocalCrossWorkspace": true })
   expect(crossWorkspace.attributes("aria-checked")).toBe("true")
   await wrapper.get('[aria-labelledby="remote-agents-allowRead-label"]').trigger("click")
   await flushPromises()
-  expect(save).toHaveBeenLastCalledWith({ ...ordinary, allowRead: false, allowSuperAgent: true, allowLocalCrossWorkspace: true })
+  expect(save).toHaveBeenLastCalledWith({ "remoteAgents.allowRead": false })
 })
 
 test("failed saves retain the confirmed permissions and failed loads can be retried", async () => {
-  vi.spyOn(client.settings, "getRemoteAgentSettings").mockRejectedValueOnce(new Error("Load failed")).mockResolvedValue({ allowRead: true, allowOperate: false })
-  vi.spyOn(client.settings, "setRemoteAgentSettings").mockRejectedValue(new Error("Save failed"))
+  vi.spyOn(client.settings, "getHostSettings")
+    .mockRejectedValueOnce(new Error("Load failed"))
+    .mockResolvedValue(makeSnapshot({ "remoteAgents.allowRead": true }))
+  vi.spyOn(client.settings, "patchHostSettings").mockRejectedValue(new Error("Save failed"))
   const wrapper = render()
   await flushPromises()
   expect(wrapper.get('[role="alert"]').text()).toBe("Load failed")

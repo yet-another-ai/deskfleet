@@ -6,11 +6,13 @@ import { computed, onMounted, ref } from "vue"
 import { useI18n } from "vue-i18n"
 import AutoDownloadUpdatesSettings from "./AutoDownloadUpdatesSettings.vue"
 import KeepAwakeSettings from "./KeepAwakeSettings.vue"
+import HostSettingsSection from "./HostSettingsSection.vue"
 import LaunchAtStartupSettings from "./LaunchAtStartupSettings.vue"
 import LinuxKeyringSettings from "./LinuxKeyringSettings.vue"
 import LocalAgentSettings from "./LocalAgentSettings.vue"
 import RemoteAgentSettings from "./RemoteAgentSettings.vue"
 import DictationSettings from "./DictationSettings.vue"
+import { useHostSettings } from "../../composables/useHostSettings.ts"
 import { useRunningSendBehavior } from "../../composables/useRunningSendBehavior.ts"
 import { setUserTelemetryConsent, userTelemetryConsent } from "../../services/analytics.ts"
 import UiSelect from "../common/UiSelect.vue"
@@ -21,6 +23,7 @@ const client = usePlatformClient()
 const session = useAccountSession()
 
 const { t } = useI18n()
+const hostSettings = useHostSettings({ immediate: client.platform !== "web" })
 const runningSendBehavior = useRunningSendBehavior()
 const showWebUpdatesSection = ref(false)
 const telemetryConsent = computed({
@@ -75,7 +78,8 @@ if (client.platform === "web" && client.updates) {
       <KeepAwakeSettings />
       <AutoDownloadUpdatesSettings />
       <LinuxKeyringSettings />
-      <RemoteAgentSettings />
+      <HostSettingsSection prefix="terminal" :state="hostSettings" :show-feedback="false" />
+      <RemoteAgentSettings :state="hostSettings" />
       <LocalAgentSettings />
     </div>
   </section>

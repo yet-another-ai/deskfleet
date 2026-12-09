@@ -1245,6 +1245,17 @@
     "chooseWorktreeRoot": "Choose folder…",
     "useDefaultWorktreeRoot": "Use default",
     "choosingFolder": "Choosing folder…",
+    "terminal": {
+      "defaultShell": "Default terminal shell",
+      "defaultShellDescription": "Shell started for new interactive terminals on this computer, across all Teams.",
+      "systemDefault": "System default",
+      "systemDefaultWithPath": "System default ({path})",
+      "customPath": "Custom path…",
+      "customPathLabel": "Custom shell path",
+      "customPathDescription": "Absolute path to the shell executable on this computer.",
+      "useSystemDefault": "Use system default shell",
+      "invalidPath": "Enter an absolute executable path."
+    },
     "runLocalAgent": "Allow this machine to be controlled",
     "stopsTerminals": "Allow team access to local agents, files, terminals, and remote desktop. Turning this off stops local agents and terminals. You can still control other machines.",
     "sections": "Settings sections",
