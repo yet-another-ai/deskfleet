@@ -19,7 +19,6 @@ import type { LocalChannelEvent, LocalChannelOpen } from "@deskfleet/client/loca
 import type { NativeDesktopRequest } from "@deskfleet/client/native-desktop"
 import type { NetworkDiagnosticsApi } from "@deskfleet/client/network-diagnostics"
 import type { OnboardingApi } from "@deskfleet/client/onboarding"
-import type { PortsApi } from "@deskfleet/client/ports"
 import type { ProvidersApi } from "@deskfleet/client/providers"
 import type { SettingsApi } from "@deskfleet/client/settings"
 import type { SpeechApi, SpeechEvent } from "@deskfleet/client/speech"
@@ -79,7 +78,6 @@ export const updatesChangedEvent = defineEventa<UpdateState>("deskfleet:updates:
 export const windowsDesktopServiceEvents = defineApiEvents<WindowsDesktopServiceApi, ["get", "setEnabled", "update"]>("deskfleet:windows-service", ["get", "setEnabled", "update"])
 export const windowsDesktopServiceChangedEvent = defineEventa<WindowsDesktopServiceState>("deskfleet:windows-service:changed")
 export const nativeDesktopEvents = { open: defineInvokeEventa<void, [NativeDesktopRequest]>("deskfleet:native-desktop:open") }
-export const portsEvents = defineApiEvents<PortsApi, ["start", "list", "stop"]>("deskfleet:ports", ["start", "list", "stop"])
 export const speechEvents = defineApiEvents<SpeechApi, ["status", "start", "stop", "cancel"]>("deskfleet:speech", ["status", "start", "stop", "cancel"])
 export const speechEvent = defineEventa<SpeechEvent>("deskfleet:speech:event")
 

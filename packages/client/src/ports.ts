@@ -1,6 +1,3 @@
-/** Desktop-only loopback TCP forwarding, managed from Remote control. */
-export const PORTS_IPC_CHANNEL = "deskfleet:ports"
-
 export type PortForwardHost = "localhost" | "127.0.0.1" | "::1"
 export interface PortForwardTarget { teamId: string; machineId: string }
 export interface PortForwardRequest {

@@ -1,10 +1,13 @@
 import type { Meta, StoryObj } from "@storybook/vue3-vite"
+import { createClientContainer } from "@deskfleet/client/core/container"
 import { getClient } from "@deskfleet/client/platform"
+import { createStaticPortsClientPlugin } from "@deskfleet/client/plugins/index"
 import { computed, onMounted, onScopeDispose, provide, ref } from "vue"
 import { useRouter } from "vue-router"
 import type { PortForward, PortForwardTarget, PortsApi } from "@deskfleet/client/ports"
 import { accountSessionKey, useAccountSession } from "../../composables/useAccountSession.ts"
 import { platformClientKey } from "../../composables/usePlatformClient.ts"
+import { createUiShellContainer, uiShellInjectionKey } from "../../core/container.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
 import RemoteControlView from "../../views/RemoteControlView.vue"
 import PortForwardPanel from "./PortForwardPanel.vue"
@@ -74,15 +77,26 @@ export const RemoteControlTab: Story = {
       // The shared fixture's Fleet store captured this target before injection.
       hostTarget.local = false
       fleet.localDesktopTarget = { ...previousDesktop, name: "Build machine", online: true, desktop: true }
-      provide(platformClientKey, { ...host, platform: "darwin", mobile: false, target: { id: target.machineId, local: false }, ports: portFixture(target, args.populated) })
+      const storyApi = { ...host, platform: "darwin" as const, mobile: false, target: { id: target.machineId, local: false } }
+      const storyClient = createClientContainer({
+        api: storyApi,
+        plugins: [createStaticPortsClientPlugin(portFixture(target, args.populated))],
+      })
+      const storyUiShell = createUiShellContainer({ parent: storyClient.container })
+      provide(platformClientKey, storyApi)
+      provide(uiShellInjectionKey, storyUiShell)
       provide(accountSessionKey, { ...account, machines: computed(() => [{ ...machine, name: "Build machine", online: true }]), localMachineId: computed(() => undefined) })
       onMounted(async () => {
+        await storyClient.start()
+        await storyUiShell.start()
         await router.replace({ name: "machine-control", params: { machineId: target.machineId }, query: { tab: "ports" } })
         ready.value = true
       })
       onScopeDispose(() => {
         hostTarget.local = previousLocal
         fleet.localDesktopTarget = previousDesktop
+        void storyUiShell.dispose()
+        void storyClient.dispose()
         void router.replace(previousPath)
       })
       return { ready, target }

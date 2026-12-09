@@ -48,20 +48,30 @@ while the tab is active and when returning to it; navigating away does not stop
 listeners. Offline Machines cannot start new forwards, but existing listeners
 can still be stopped. Configuration is not saved or automatically reconnected.
 
-## Programmatic Desktop API
+## Plugin SDK capability (`portsApiKey`)
 
-The trusted main renderer's existing preload bridge exposes `window.deskfleet.ports`:
+Port forwarding is assembled as an end-to-end `injeca` plugin (`plugins/ports`)
+and exposed to client and UI plugins through the exclusive `portsApiKey`
+(`@deskfleet/client/sdk/ports`), rather than a global `window.deskfleet` field:
 
 ```ts
-const forward = await window.deskfleet.ports.start({
-  target: { teamId, machineId },
-  targetHost: "127.0.0.1",
-  targetPort: 3000,
-  localPort: 0,
+import { portsApiKey } from "@deskfleet/client/sdk/ports"
+import { invoke } from "injeca"
+
+invoke(pluginContainer, {
+  dependsOn: { ports: portsApiKey },
+  async callback({ ports }) {
+    const forward = await ports.start({
+      target: { teamId, machineId },
+      targetHost: "127.0.0.1",
+      targetPort: 3000,
+      localPort: 0,
+    })
+    // Connect to 127.0.0.1:<forward.localPort> using an ordinary TCP client.
+    const active = await ports.list()
+    await ports.stop(forward.id)
+  },
 })
-// Connect to 127.0.0.1:<forward.localPort> using an ordinary TCP client.
-const active = await window.deskfleet.ports.list()
-await window.deskfleet.ports.stop(forward.id)
 ```
 
 `targetHost` defaults to `127.0.0.1`; only the exact literals `localhost`,
@@ -69,8 +79,14 @@ await window.deskfleet.ports.stop(forward.id)
 to try `[::1]` and then `127.0.0.1` without DNS resolution). `targetPort` is
 1–65535. `localPort` defaults to zero, asking the OS
 to choose an available port; an explicit port must be available. Local listeners
-always bind `127.0.0.1`. Both Electron preload (`window.deskfleet.ports` from
-the trusted main renderer) and the Capacitor bridge expose this API. There is no
+always bind `127.0.0.1`. On Electron Desktop, `apps/desktop/src/main/plugins/ports`
+serves `deskfleet:plugin:ports:{start,list,stop}` over a `per-container` Eventa
+channel inside `DesktopAccountContainer` and `portsEventaClientPlugin` provides
+`portsApiKey` in the renderer `ClientContainer`; on Capacitor iOS and Android,
+`createStaticPortsClientPlugin(createCapacitorPortsApi(central))` provides
+`portsApiKey`; on pure Web browsers, no plugin provides `portsApiKey`, so
+dependent plugins (including Remote Control's **Port forwarding** tool and
+`web-preview`) stay `pending` automatically. There is no
 automatic discovery, persistent daemon-side forwarding, UDP, reverse forwarding,
 or remote LAN destination support.
 

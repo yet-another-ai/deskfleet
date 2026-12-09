@@ -1,6 +1,6 @@
 import { getClient } from "@deskfleet/client/platform"
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
-import type { PortForward } from "@deskfleet/client/ports"
+import type { PortForward, PortsApi } from "@deskfleet/client/ports"
 import { DOMWrapper, flushPromises, mount, type VueWrapper } from "@vue/test-utils"
 import { createPinia, disposePinia } from "pinia"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
@@ -12,11 +12,12 @@ import { router } from "../../router/index.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
 import { catalogFixture, sessionId } from "../../test/catalog.ts"
+import { createTestUiShell, type TestUiShellContext } from "../../test/ui-shell.ts"
 import AgentMarkdown from "../session/AgentMarkdown.vue"
 import AgentResourceLink from "../session/AgentResourceLink.vue"
 import SessionConversationPane from "../session/SessionConversationPane.vue"
 
-const mounted: Array<{ wrapper: VueWrapper; pinia: ReturnType<typeof createPinia> }> = []
+const mounted: Array<{ wrapper: VueWrapper; pinia: ReturnType<typeof createPinia>; shell: TestUiShellContext }> = []
 const page = () => new DOMWrapper(document.body)
 const actionOrder = () => page().findAll("[data-loopback-link-actions] button").map(btn =>
   btn.attributes("data-loopback-open-preview") !== undefined
@@ -26,7 +27,11 @@ const actionOrder = () => page().findAll("[data-loopback-link-actions] button").
 
 beforeEach(() => { i18n.global.locale.value = "en-US" })
 afterEach(async () => {
-  for (const { wrapper, pinia } of mounted.splice(0)) { wrapper.unmount(); disposePinia(pinia) }
+  for (const { wrapper, pinia, shell } of mounted.splice(0)) {
+    wrapper.unmount()
+    disposePinia(pinia)
+    await shell.dispose()
+  }
   vi.restoreAllMocks()
   await router.replace("/")
 })
@@ -47,7 +52,7 @@ async function setup(options: {
 
   let seq = 0
   const activeForwards = new Map<string, PortForward>()
-  const startMock = vi.fn(async (input: Parameters<NonNullable<DeskfleetDesktopApi["ports"]>["start"]>[0]) => {
+  const startMock = vi.fn(async (input: Parameters<PortsApi["start"]>[0]) => {
     const forward: PortForward = {
       id: `fwd-${++seq}`,
       target: input.target,
@@ -67,12 +72,16 @@ async function setup(options: {
     mobile: options.mobile,
     target: { id: machineId, local },
     openExternal: openExternalMock,
-    ports: platform === "web" && !options.mobile
-      ? undefined
-      : { start: startMock, stop: vi.fn(async id => { activeForwards.delete(id) }), list: vi.fn(async () => [...activeForwards.values()]) },
   }
+  const ports: PortsApi | undefined = platform === "web" && !options.mobile
+    ? undefined
+    : { start: startMock, stop: vi.fn(async id => { activeForwards.delete(id) }), list: vi.fn(async () => [...activeForwards.values()]) }
+  const shell = await createTestUiShell({
+    api: client,
+    ...(ports ? { ports } : {}),
+  })
 
-  const provide: Record<PropertyKey, unknown> = { [platformClientKey as symbol]: client }
+  const provide: Record<PropertyKey, unknown> = { [platformClientKey as symbol]: client, ...shell.provide }
   if (!local) {
     provide[accountSessionKey as symbol] = {
       localMachineId: computed(() => "different-local-machine"),
@@ -102,7 +111,7 @@ async function setup(options: {
     attachTo: document.body,
     global: { plugins: [pinia, router, i18n], provide, stubs: { WindowToolbar: true } },
   })
-  mounted.push({ wrapper, pinia })
+  mounted.push({ wrapper, pinia, shell })
   await flushPromises()
   return { wrapper, layout: useLayoutStore(pinia), startMock, openExternalMock }
 }

@@ -15,6 +15,8 @@ export function useAsyncLoadErrorActions(): AsyncLoadErrorActions | undefined {
 }
 
 export interface RecoverableAsyncComponentOptions {
+  /** Component display name (also enables synchronous stub matching in render functions). */
+  name?: string
   /** Automatically attempt a guarded page reload on stale dynamic import errors. */
   allowReload?: () => boolean
   /** Custom recovery environment (for tests). */
@@ -26,7 +28,7 @@ export function defineRecoverableAsyncComponent<T extends Component = Component>
   options: RecoverableAsyncComponentOptions = {},
 ): Component {
   return defineComponent({
-    name: "RecoverableAsyncComponent",
+    name: options.name ?? "RecoverableAsyncComponent",
     inheritAttrs: false,
     setup(_, { attrs, slots }) {
       const attempt = ref(0)

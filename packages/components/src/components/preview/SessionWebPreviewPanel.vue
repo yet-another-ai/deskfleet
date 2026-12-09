@@ -7,6 +7,7 @@ import { computed, onScopeDispose, ref, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
+import { usePortsApi } from "../../composables/usePortsApi.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
 import {
   clampWebPreviewDimension,
@@ -28,6 +29,7 @@ const emit = defineEmits<{ change: [url: string] }>()
 
 const { t } = useI18n()
 const client = usePlatformClient()
+const ports = usePortsApi()
 const fleet = useFleetStore()
 
 const committedTarget = ref<WebPreviewTarget | null>(props.initialUrl ? parseWebPreviewInput(props.initialUrl) : null)
@@ -120,27 +122,29 @@ watchImmediate(
     forward.value = null
     connectError.value = null
 
+    const portsApi = ports.value
+
     onCleanup(() => {
       cancelled = true
-      if (startedId) void client.ports?.stop(startedId).catch(() => {})
+      if (startedId) void portsApi?.stop(startedId).catch(() => {})
     })
 
     if (direct || !machineId || !reachable || !resolvedTeamId || !host || !port) {
       connecting.value = false
       return
     }
-    if (!client.ports) {
+    if (!portsApi) {
       connectError.value = t("webPreview.unavailable")
       connecting.value = false
       return
     }
 
     connecting.value = true
-    void client.ports
+    void portsApi
       .start({ target: { teamId: resolvedTeamId, machineId }, targetHost: host, targetPort: port })
       .then(result => {
         if (cancelled) {
-          void client.ports?.stop(result.id).catch(() => {})
+          void portsApi.stop(result.id).catch(() => {})
           return
         }
         startedId = result.id
@@ -169,9 +173,10 @@ useEventListener(["pointerup", "pointercancel"], () => { drag.value = null })
 
 async function ensureForwardAlive(): Promise<boolean> {
   const current = forward.value
-  if (!current || !client.ports) return true
+  const portsApi = ports.value
+  if (!current || !portsApi) return true
   try {
-    const active = await client.ports.list()
+    const active = await portsApi.list()
     if (forward.value?.id !== current.id) return false
     if (!active.some(entry => entry.id === current.id)) {
       retryNonce.value++

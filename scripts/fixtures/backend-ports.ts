@@ -5,7 +5,7 @@ import { createConnection, createServer, type AddressInfo, type Socket } from "n
 import { HttpCentralClient } from "../../packages/client/src/http-central.ts"
 import { connectPortPeer } from "../../packages/client/src/ports-signaling.ts"
 import { PortForwards } from "../../packages/client/src/ports-controller.ts"
-import { createNativePortPeer } from "../../apps/desktop/src/main/ports-peer.ts"
+import { createNativePortPeer } from "../../apps/desktop/src/main/plugins/ports/ports-peer.ts"
 import type { FixtureLogin } from "./backend-auth.ts"
 import { until } from "./backend-peer.ts"
 

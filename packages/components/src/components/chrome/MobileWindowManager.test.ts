@@ -1,5 +1,6 @@
 import { getClient } from "@deskfleet/client/platform"
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
+import type { PortsApi } from "@deskfleet/client/ports"
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils"
 import { createPinia, disposePinia } from "pinia"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
@@ -10,10 +11,12 @@ import { useFleetStore } from "../../stores/fleet.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
 import { useTerminalsStore } from "../../stores/terminals.ts"
 import { catalogFixture, sessionId, workspaceId } from "../../test/catalog.ts"
+import { createTestUiShell, type TestUiShellContext } from "../../test/ui-shell.ts"
 import { finishFakeAnim, mockElementAnimate, type FakeAnim } from "../../test/waapi-animate.ts"
 import SessionWorkspaceView from "../../views/SessionWorkspaceView.vue"
 
 let wrapper: VueWrapper | undefined
+let activeShell: TestUiShellContext | undefined
 let pinia: ReturnType<typeof createPinia>
 beforeEach(() => {
   pinia = createPinia()
@@ -21,6 +24,7 @@ beforeEach(() => {
 })
 afterEach(async () => {
   wrapper?.unmount(); wrapper = undefined
+  await activeShell?.dispose(); activeShell = undefined
   disposePinia(pinia)
   window.localStorage.clear()
   vi.restoreAllMocks()
@@ -36,10 +40,11 @@ const webPreviewStub = {
 interface SetupOptions {
   platform?: DeskfleetDesktopApi["platform"]
   mobile?: boolean
-  ports?: DeskfleetDesktopApi["ports"]
+  ports?: PortsApi
 }
 
 async function setup(options: SetupOptions = {}) {
+  await activeShell?.dispose(); activeShell = undefined
   useFleetStore(pinia).catalog = catalogFixture()
   useTerminalsStore(pinia).loaded = true
   await router.replace(`/sessions/${sessionId}`)
@@ -60,11 +65,16 @@ async function setup(options: SetupOptions = {}) {
         stop: async () => {},
         list: async () => [],
       }
+  const clientApi: DeskfleetDesktopApi = { ...baseClient, platform, mobile }
+  activeShell = await createTestUiShell({
+    api: clientApi,
+    ...(ports ? { ports } : {}),
+  })
   wrapper = mount(SessionWorkspaceView, {
     props: { sessionId }, attachTo: document.body,
     global: {
       plugins: [pinia, router, i18n],
-      provide: { [platformClientKey as symbol]: { ...baseClient, platform, mobile, ports } },
+      provide: { [platformClientKey as symbol]: clientApi, ...activeShell.provide },
       stubs: {
         SessionView: true, ChangesPanel: true, WindowToolbar: true,
         GithubPanel: { emits: ["insert"], template: '<button data-insert-github @click="$emit(\'insert\')">Insert</button>' },

@@ -1,5 +1,6 @@
 import { getClient } from "@deskfleet/client/platform"
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
+import type { PortsApi } from "@deskfleet/client/ports"
 import { DOMWrapper, flushPromises, mount, type VueWrapper } from "@vue/test-utils"
 import { createPinia, disposePinia } from "pinia"
 import { DockviewVue, type DockviewReadyEvent } from "dockview-vue"
@@ -11,9 +12,10 @@ import { useFleetStore } from "../../stores/fleet.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
 import { useTerminalsStore } from "../../stores/terminals.ts"
 import { catalogFixture, sessionId, workspaceId } from "../../test/catalog.ts"
+import { createTestUiShell, type TestUiShellContext } from "../../test/ui-shell.ts"
 import SessionWorkspaceView from "../../views/SessionWorkspaceView.vue"
 
-const mounted: Array<{ wrapper: VueWrapper; pinia: ReturnType<typeof createPinia> }> = []
+const mounted: Array<{ wrapper: VueWrapper; pinia: ReturnType<typeof createPinia>; shell?: TestUiShellContext }> = []
 const desktopStub = { props: ["sessionId", "active"], template: '<div data-session-desktops :data-session-id="sessionId" :data-active="String(active)" />' }
 const webPreviewStub = {
   props: ["sessionId", "initialUrl"],
@@ -22,7 +24,11 @@ const webPreviewStub = {
 }
 
 afterEach(async () => {
-  for (const { wrapper, pinia } of mounted.splice(0)) { wrapper.unmount(); disposePinia(pinia) }
+  for (const { wrapper, pinia, shell } of mounted.splice(0)) {
+    wrapper.unmount()
+    disposePinia(pinia)
+    await shell?.dispose()
+  }
   window.localStorage.clear()
   await router.replace("/")
 })
@@ -30,7 +36,7 @@ afterEach(async () => {
 interface SetupOptions {
   platform?: DeskfleetDesktopApi["platform"]
   mobile?: boolean
-  ports?: DeskfleetDesktopApi["ports"]
+  ports?: PortsApi
 }
 
 async function setup(platformOrOptions: DeskfleetDesktopApi["platform"] | SetupOptions = "linux") {
@@ -42,15 +48,24 @@ async function setup(platformOrOptions: DeskfleetDesktopApi["platform"] | SetupO
   useFleetStore(pinia).catalog = catalogFixture()
   useTerminalsStore(pinia).loaded = true
   await router.replace(`/sessions/${sessionId}`)
+  const clientApi: DeskfleetDesktopApi = { ...getClient(), platform, mobile: options.mobile }
+  const defaultDesktopPorts: PortsApi = { start: vi.fn(), stop: vi.fn(), list: vi.fn(async () => []) }
+  const effectivePorts = "ports" in options
+    ? options.ports
+    : (platform !== "web" && !options.mobile ? defaultDesktopPorts : undefined)
+  const shell = await createTestUiShell({
+    api: clientApi,
+    ...(effectivePorts ? { ports: effectivePorts } : {}),
+  })
   const wrapper = mount(SessionWorkspaceView, {
     props: { sessionId }, attachTo: document.body,
-    global: { plugins: [pinia, router, i18n], provide: { [platformClientKey as symbol]: { ...getClient(), platform, mobile: options.mobile, ports: options.ports ?? getClient().ports } }, stubs: {
+    global: { plugins: [pinia, router, i18n], provide: { [platformClientKey as symbol]: clientApi, ...shell.provide }, stubs: {
       SessionView: true, ChangesPanel: true, GithubPanel: true, SessionPreviewWindow: true, WindowToolbar: true,
       SessionDesktopPanel: desktopStub,
       SessionWebPreviewPanel: webPreviewStub,
     } },
   })
-  mounted.push({ wrapper, pinia })
+  mounted.push({ wrapper, pinia, shell })
   await flushPromises()
   const { api } = wrapper.getComponent(DockviewVue).emitted("ready")![0]![0] as DockviewReadyEvent
   return { wrapper, api, pinia }

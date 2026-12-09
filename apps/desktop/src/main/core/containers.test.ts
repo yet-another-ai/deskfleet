@@ -69,7 +69,7 @@ test("starts Stage 1 local daemon before Stage 2 touches CentralAccount and tear
       callback({ central, eventa }, { on }) {
         expect(central).toBeDefined()
         events.push("plugin:start")
-        eventa.handleApi<EchoApi, ["echo"]>(["echo"], {
+        eventa.handleApi<EchoApi>({
           echo: async message => `handled:${message}`,
         })
         on("stop", () => {
@@ -92,7 +92,6 @@ test("starts Stage 1 local daemon before Stage 2 touches CentralAccount and tear
     installNetworkDiagnostics: () => {},
     createSpeech: () => ({ close: () => { events.push("speech:stop") } }),
     createFiles: () => ({ close: () => { events.push("files:stop") } }),
-    createPorts: () => ({ close: () => { events.push("ports:stop") } }),
     createLocalChannels: () => ({ close: () => { events.push("localChannels:stop") } }),
     createMuxChannels: () => ({ close: () => { events.push("muxChannels:stop") } }),
     createNotifications: () => ({ close: () => { events.push("notifications:stop") } }),
@@ -118,7 +117,7 @@ test("starts Stage 1 local daemon before Stage 2 touches CentralAccount and tear
     invoke(container, {
       dependsOn: { eventa: pluginClientEventaKey },
       callback({ eventa }) {
-        callEcho = eventa.invokes<EchoApi, ["echo"]>(["echo"]).echo
+        callEcho = eventa.invokes<EchoApi>(["echo"]).echo
       },
     })
   })

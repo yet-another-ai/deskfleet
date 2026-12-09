@@ -3,7 +3,6 @@ import { configureClient } from "@deskfleet/client/platform"
 import { afterEach, vi } from "vitest"
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
 import { AGENT_PROVIDER_TEMPLATES } from "@deskfleet/protocol/provider"
-import { configureDefaultUiShell, createUiShellContainer } from "../core/container.ts"
 import { loadProviderIcons } from "../services/provider-icons.ts"
 
 if (document.compatMode !== "CSS1Compat") {
@@ -103,10 +102,13 @@ const api: DeskfleetDesktopApi = {
   },
 }
 
-const clientContainer = createClientContainer({ api })
+const clientContainer = createClientContainer({ api, plugins: [] })
 await clientContainer.start()
 configureClient(api, clientContainer)
-const uiShell = createUiShellContainer({ parent: clientContainer.container })
+const { configureDefaultUiShell, createUiShellContainer } = await import("../core/container.ts")
+// Empty plugins keep the ports/spring UI graph out of the shared setup module cache
+// so vapor directive tests can mock Vue's complete runtime.
+const uiShell = createUiShellContainer({ parent: clientContainer.container, plugins: [] })
 await uiShell.start()
 configureDefaultUiShell(uiShell)
 // Avatars probe Gravatar with an image element. Default to a miss so unrelated tests keep initials.

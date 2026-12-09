@@ -1,5 +1,4 @@
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
-import type { PluginDefinition } from "@deskfleet/client/core/plugin-host"
 import { defineKey, type KeyReference } from "injeca"
 import type { Component } from "vue"
 
@@ -14,9 +13,17 @@ export interface RemoteControlMachineContext {
   readonly mobile: boolean
 }
 
+export interface RemoteControlToolProps {
+  readonly context: RemoteControlMachineContext
+  readonly active: boolean
+}
+
+export type RemoteControlToolText = string | ((context: RemoteControlMachineContext) => string)
+
 export interface RemoteControlToolRegistration {
   readonly id: string
-  readonly labelKey: string
+  readonly title: RemoteControlToolText
+  readonly tooltip?: RemoteControlToolText
   readonly icon: Component
   readonly component: Component
   isAvailable(context: RemoteControlMachineContext): boolean
@@ -56,15 +63,3 @@ export const UI_SYSTEM_SDK_KEYS: readonly KeyReference[] = [
   remoteControlToolsSystemKey,
   sessionSurfaceSystemKey,
 ]
-
-export function defineSystemUiPlugin(
-  id: string,
-  setup: PluginDefinition["setup"],
-): PluginDefinition {
-  return {
-    id,
-    surface: "ui",
-    builtin: true,
-    setup,
-  }
-}

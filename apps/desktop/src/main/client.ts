@@ -1,6 +1,5 @@
 import { installCentralAccount, installDesktopProtocol } from "./central-account.ts"
 import { installFiles } from "./files.ts"
-import { installPorts } from "./ports.ts"
 import { installLocalChannels } from "./local-channels.ts"
 import { installMuxChannels } from "./mux-channels.ts"
 import { installLocalApplications } from "./applications.ts"
@@ -234,7 +233,6 @@ function startDesktopClient(): void {
       installNetworkDiagnostics: central => installNetworkDiagnostics(central),
       createSpeech: () => installSpeech(),
       createFiles: central => installFiles(central),
-      createPorts: central => installPorts(central),
       createLocalChannels: central => installLocalChannels(central),
       createMuxChannels: central => installMuxChannels(central),
       createNotifications: central => {

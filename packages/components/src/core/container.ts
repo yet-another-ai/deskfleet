@@ -25,7 +25,6 @@ import {
   type App,
   type InjectionKey,
 } from "vue"
-import { builtinUiPlugins } from "../plugins/index.ts"
 import {
   remoteControlToolsSystemKey,
   sessionSurfaceSystemKey,
@@ -49,6 +48,7 @@ export interface CreateUiShellOptions {
 
 export interface UiShellHandle {
   readonly container: Container
+  /** Populated during `start()` once builtin or explicit plugins are mounted. */
   readonly pluginContainers: readonly Container[]
   readonly state: UiShellRegistryState
   start(): Promise<void>
@@ -117,16 +117,24 @@ export function createUiShellContainer(options: CreateUiShellOptions = {}): UiSh
     },
   })
 
-  const plugins = options.plugins ?? builtinUiPlugins
-  const pluginContainers = plugins.map(plugin =>
-    mountPlugin(container, plugin, UI_PLUGIN_BOUNDARY, { logger }),
-  )
+  // Defer the builtin plugin module graph (ports UI → recoverable async → spring)
+  // until `start()` so renderer test setup can import this container without
+  // evaluating real Vue ahead of vapor directive mocks.
+  const pluginContainers: Container[] = []
+  let pluginsMounted = false
 
   return {
     container,
     pluginContainers,
     state,
     async start() {
+      if (!pluginsMounted) {
+        const plugins = options.plugins ?? (await import("../plugins/index.ts")).builtinUiPlugins
+        for (const plugin of plugins) {
+          pluginContainers.push(mountPlugin(container, plugin, UI_PLUGIN_BOUNDARY, { logger }))
+        }
+        pluginsMounted = true
+      }
       await start(container)
       await startPluginContainers(container, pluginContainers)
     },

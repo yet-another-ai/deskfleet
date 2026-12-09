@@ -77,7 +77,20 @@ const disposables: { dispose(): void }[] = []
 function readStoredLayout(key: string): SerializedDockview | null {
   const raw = window.localStorage.getItem(key)
   if (!raw) return null
-  try { return JSON.parse(raw) as SerializedDockview } catch { return null }
+  try {
+    const parsed = JSON.parse(raw) as SerializedDockview
+    if (parsed?.panels && typeof parsed.panels === "object") {
+      for (const [panelId, panel] of Object.entries(parsed.panels)) {
+        const item = windowMap.value.get(panelId)
+        if (item && panel && typeof panel === "object") {
+          panel.contentComponent = item.slot ?? item.id
+        }
+      }
+    }
+    return parsed
+  } catch {
+    return null
+  }
 }
 
 function runSync(fn: () => void): void {

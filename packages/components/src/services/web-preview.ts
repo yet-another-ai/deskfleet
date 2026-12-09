@@ -39,9 +39,10 @@ export function computeWebPreviewFitScale(w: number, h: number, cw: number, ch: 
 }
 
 export function isWebPreviewSupported(
-  client: Pick<DeskfleetDesktopApi, "platform" | "mobile" | "ports">,
+  client: Pick<DeskfleetDesktopApi, "platform" | "mobile">,
+  ports?: PortsApi,
 ): boolean {
-  return client.platform !== "web" || (Boolean(client.mobile) && Boolean(client.ports))
+  return client.platform !== "web" || (Boolean(client.mobile) && Boolean(ports))
 }
 
 function normalizeHost(hostname: string): PortForwardHost | null {
@@ -146,15 +147,15 @@ async function openExternalUrl(client: Pick<DeskfleetDesktopApi, "openExternal">
 
 /** Opens a loopback target in the system browser, reusing or starting an app-owned forward on remote machines. */
 export async function openLoopbackTargetExternally(options: {
-  client: Pick<DeskfleetDesktopApi, "openExternal" | "ports">
+  client: Pick<DeskfleetDesktopApi, "openExternal">
+  ports?: PortsApi
   target: WebPreviewTarget
   local: boolean
   portTarget?: PortForwardTarget
   unavailableMessage?: string
 }): Promise<string> {
   if (options.local) return openExternalUrl(options.client, formatWebPreviewUrl(options.target, true))
-  const { ports } = options.client
-  const { portTarget, target } = options
+  const { ports, portTarget, target } = options
   if (!ports || !portTarget) throw new Error(options.unavailableMessage ?? "Port forwarding is unavailable")
   let cache = externalForwardIds.get(ports)
   if (!cache) externalForwardIds.set(ports, cache = new Map())
