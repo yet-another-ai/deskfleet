@@ -106,7 +106,9 @@ const clientContainer = createClientContainer({ api, plugins: [] })
 await clientContainer.start()
 configureClient(api, clientContainer)
 const { configureDefaultUiShell, createUiShellContainer } = await import("../core/container.ts")
-const uiShell = createUiShellContainer({ parent: clientContainer.container })
+// Empty plugins keep the ports/spring UI graph out of the shared setup module cache
+// so vapor directive tests can mock Vue's complete runtime.
+const uiShell = createUiShellContainer({ parent: clientContainer.container, plugins: [] })
 await uiShell.start()
 configureDefaultUiShell(uiShell)
 // Avatars probe Gravatar with an image element. Default to a miss so unrelated tests keep initials.

@@ -6,8 +6,8 @@ import { defineComponent } from "vue"
 import { expect, test, vi } from "vitest"
 import { createUiShellContainer } from "./container.ts"
 import { uiShellStateCoreKey } from "./keys.ts"
-import { defineUiPlugin } from "../sdk/index.ts"
-import { defineSystemUiPlugin, remoteControlToolsSystemKey } from "../sdk/system/index.ts"
+import { defineSystemUiPlugin, defineUiPlugin } from "../sdk/index.ts"
+import { remoteControlToolsSystemKey } from "../sdk/system/index.ts"
 
 const stubApi = {
   platform: "linux",

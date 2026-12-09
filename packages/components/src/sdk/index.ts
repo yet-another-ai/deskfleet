@@ -37,3 +37,17 @@ export function defineUiPlugin(
     },
   }
 }
+
+export function defineSystemUiPlugin(
+  id: string,
+  setup: UiPluginSetup,
+): PluginDefinition {
+  return {
+    id,
+    surface: "ui",
+    builtin: true,
+    setup(container) {
+      setup(container, { view: createUiPluginViewHelper(container) })
+    },
+  }
+}

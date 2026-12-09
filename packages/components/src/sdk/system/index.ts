@@ -1,8 +1,6 @@
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
-import type { PluginDefinition } from "@deskfleet/client/sdk/index"
 import { defineKey, type KeyReference } from "injeca"
 import type { Component } from "vue"
-import { createUiPluginViewHelper, type UiPluginSetup } from "../vue.ts"
 
 export interface RemoteControlMachineContext {
   readonly machineId: string
@@ -65,17 +63,3 @@ export const UI_SYSTEM_SDK_KEYS: readonly KeyReference[] = [
   remoteControlToolsSystemKey,
   sessionSurfaceSystemKey,
 ]
-
-export function defineSystemUiPlugin(
-  id: string,
-  setup: UiPluginSetup,
-): PluginDefinition {
-  return {
-    id,
-    surface: "ui",
-    builtin: true,
-    setup(container) {
-      setup(container, { view: createUiPluginViewHelper(container) })
-    },
-  }
-}

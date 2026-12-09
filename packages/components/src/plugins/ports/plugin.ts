@@ -3,9 +3,8 @@ import { invoke } from "injeca"
 import { defineComponent, h } from "vue"
 import { useI18n } from "vue-i18n"
 import { i18n } from "../../i18n/index.ts"
-import { portsApiKey, usePluginService, type PluginDefinition } from "../../sdk/index.ts"
+import { defineSystemUiPlugin, portsApiKey, usePluginService, type PluginDefinition } from "../../sdk/index.ts"
 import {
-  defineSystemUiPlugin,
   remoteControlToolsSystemKey,
   type RemoteControlToolProps,
 } from "../../sdk/system/index.ts"
