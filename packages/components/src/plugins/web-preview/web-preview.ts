@@ -1,8 +1,5 @@
-import type { InjectionKey } from "vue"
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
 import type { PortForwardHost, PortForwardTarget, PortsApi } from "@deskfleet/client/ports"
-
-export const sessionLoopbackLinkKey: InjectionKey<(rawUrl: string) => boolean> = Symbol("Session loopback link")
 
 export interface WebPreviewTarget {
   host: PortForwardHost
@@ -36,13 +33,6 @@ export function clampWebPreviewDimension(value: number): number {
 export function computeWebPreviewFitScale(w: number, h: number, cw: number, ch: number, padding = 32): number {
   if (w <= 0 || h <= 0 || cw <= 0 || ch <= 0) return 1
   return Math.max(0.1, Math.min(1, Math.max(1, cw - padding) / w, Math.max(1, ch - padding) / h))
-}
-
-export function isWebPreviewSupported(
-  client: Pick<DeskfleetDesktopApi, "platform" | "mobile">,
-  ports?: PortsApi,
-): boolean {
-  return client.platform !== "web" || (Boolean(client.mobile) && Boolean(ports))
 }
 
 function normalizeHost(hostname: string): PortForwardHost | null {

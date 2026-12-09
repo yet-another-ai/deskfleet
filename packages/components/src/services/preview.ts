@@ -52,6 +52,7 @@ export interface PreviewToolbarAction {
 
 export const registerPreviewActionsKey: InjectionKey<(actions: PreviewToolbarAction[]) => void> = Symbol("registerPreviewActions")
 export const conversationEntryIdKey: InjectionKey<ComputedRef<string | undefined>> = Symbol("conversationEntryId")
+export const sessionConversationLinkKey: InjectionKey<(rawUrl: string) => boolean> = Symbol("sessionConversationLink")
 
 export function previewDefaultTitle(
   kind: PreviewKind | undefined,

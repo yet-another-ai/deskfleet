@@ -2,11 +2,13 @@ import { getClient } from "@deskfleet/client/platform"
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
 import type { PortsApi } from "@deskfleet/client/ports"
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils"
+import { peek } from "injeca"
 import { createPinia, disposePinia } from "pinia"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { platformClientKey } from "../../composables/usePlatformClient.ts"
 import { i18n } from "../../i18n/index.ts"
 import { router } from "../../router/index.ts"
+import { windowsSdkKey } from "../../sdk/index.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
 import { useTerminalsStore } from "../../stores/terminals.ts"
@@ -195,7 +197,9 @@ test("mobile overview creates, persists lazily, activates, and closes web previe
 
 test("mobile webPreview window requests reuse blank or matching host:port entries and create new entries for distinct ports", async () => {
   const view = await setup({ platform: "web", mobile: true })
-  const layout = useLayoutStore(pinia)
+  const windowsResult = peek(activeShell!.uiShell.container, windowsSdkKey)
+  if (windowsResult.kind !== "resolved") throw new Error("Expected windowsSdkKey to resolve")
+  const windowsSdk = windowsResult.value
 
   await view.get("[data-open-overview]").trigger("click")
   await flushPromises()
@@ -203,7 +207,7 @@ test("mobile webPreview window requests reuse blank or matching host:port entrie
   await flushPromises()
 
   // Reuses the blank entry.
-  expect(layout.requestSessionWindow({ kind: "webPreview", item: { url: "http://localhost:5173/first", sessionId } })).toBe(true)
+  expect(windowsSdk.openWindow({ windowId: "web-preview", target: { sessionId }, params: { url: "http://localhost:5173/first" } })).toBe(true)
   await flushPromises()
   let stored = JSON.parse(window.localStorage.getItem(`deskfleet.mobile-web-previews:${sessionId}`)!)
   expect(stored).toHaveLength(1)
@@ -211,14 +215,14 @@ test("mobile webPreview window requests reuse blank or matching host:port entrie
   expect(view.get("[data-session-web-preview]").attributes("data-url")).toBe("http://localhost:5173/first")
 
   // Reuses the same host:port entry and updates its path.
-  expect(layout.requestSessionWindow({ kind: "webPreview", item: { url: "http://localhost:5173/updated", sessionId } })).toBe(true)
+  expect(windowsSdk.openWindow({ windowId: "web-preview", target: { sessionId }, params: { url: "http://localhost:5173/updated" } })).toBe(true)
   await flushPromises()
   stored = JSON.parse(window.localStorage.getItem(`deskfleet.mobile-web-previews:${sessionId}`)!)
   expect(stored).toHaveLength(1)
   expect(stored[0].url).toBe("http://localhost:5173/updated")
 
   // Creates a second entry for a different port.
-  expect(layout.requestSessionWindow({ kind: "webPreview", item: { url: "http://localhost:8080/api", sessionId } })).toBe(true)
+  expect(windowsSdk.openWindow({ windowId: "web-preview", target: { sessionId }, params: { url: "http://localhost:8080/api" } })).toBe(true)
   await flushPromises()
   stored = JSON.parse(window.localStorage.getItem(`deskfleet.mobile-web-previews:${sessionId}`)!)
   expect(stored).toHaveLength(2)

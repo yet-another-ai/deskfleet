@@ -2,20 +2,21 @@ import { getClient } from "@deskfleet/client/platform"
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
 import type { PortForward, PortsApi } from "@deskfleet/client/ports"
 import { DOMWrapper, flushPromises, mount, type VueWrapper } from "@vue/test-utils"
+import { peek } from "injeca"
 import { createPinia, disposePinia } from "pinia"
-import { afterEach, beforeEach, expect, test, vi } from "vitest"
+import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest"
 import { computed, defineComponent, h, ref } from "vue"
 import { accountSessionKey } from "../../composables/account-session-context.ts"
 import { platformClientKey } from "../../composables/usePlatformClient.ts"
 import { i18n } from "../../i18n/index.ts"
 import { router } from "../../router/index.ts"
+import { windowsSdkKey, type WindowHostContext } from "../../sdk/index.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
-import { useLayoutStore } from "../../stores/layout.ts"
 import { catalogFixture, sessionId } from "../../test/catalog.ts"
 import { createTestUiShell, type TestUiShellContext } from "../../test/ui-shell.ts"
-import AgentMarkdown from "../session/AgentMarkdown.vue"
-import AgentResourceLink from "../session/AgentResourceLink.vue"
-import SessionConversationPane from "../session/SessionConversationPane.vue"
+import AgentMarkdown from "../../components/session/AgentMarkdown.vue"
+import AgentResourceLink from "../../components/session/AgentResourceLink.vue"
+import SessionConversationPane from "../../components/session/SessionConversationPane.vue"
 
 const mounted: Array<{ wrapper: VueWrapper; pinia: ReturnType<typeof createPinia>; shell: TestUiShellContext }> = []
 const page = () => new DOMWrapper(document.body)
@@ -25,6 +26,7 @@ const actionOrder = () => page().findAll("[data-loopback-link-actions] button").
     : btn.attributes("data-loopback-open-external") !== undefined ? "external" : "cancel",
 )
 
+beforeAll(async () => { await import("./SessionLoopbackLinkDialog.vue") })
 beforeEach(() => { i18n.global.locale.value = "en-US" })
 afterEach(async () => {
   for (const { wrapper, pinia, shell } of mounted.splice(0)) {
@@ -80,6 +82,24 @@ async function setup(options: {
     api: client,
     ...(ports ? { ports } : {}),
   })
+  if (options.inSessionRoute ?? true) {
+    const hostCtx: WindowHostContext = {
+      surface: "session",
+      scopeId: sessionId,
+      sessionId,
+      platform,
+      mobile: Boolean(options.mobile),
+      machine: {
+        id: machineId,
+        name: local ? "local-box" : "remote-box",
+        local,
+        online,
+        currentTarget: true,
+        teamId: "team-1",
+      },
+    }
+    shell.uiShell.state.activeWindowHosts.value = [{ id: Symbol("session-host"), context: computed(() => hostCtx) }]
+  }
 
   const provide: Record<PropertyKey, unknown> = { [platformClientKey as symbol]: client, ...shell.provide }
   if (!local) {
@@ -113,11 +133,13 @@ async function setup(options: {
   })
   mounted.push({ wrapper, pinia, shell })
   await flushPromises()
-  return { wrapper, layout: useLayoutStore(pinia), startMock, openExternalMock }
+  const windowsSdkResult = peek(shell.uiShell.container, windowsSdkKey)
+  const windowsSdk = windowsSdkResult.kind === "resolved" ? windowsSdkResult.value : undefined
+  return { wrapper, windowsSdk, startMock, openExternalMock }
 }
 
 test("clicking Markdown loopback link opens confirmation dialog and defaults to opening in session preview", async () => {
-  const { wrapper, layout, startMock, openExternalMock } = await setup({ local: false })
+  const { wrapper, windowsSdk, startMock, openExternalMock } = await setup({ local: false })
   const clickEvent = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 })
   wrapper.get('a[href="http://localhost:5173/docs?tab=1#top"]').element.dispatchEvent(clickEvent)
   await flushPromises()
@@ -130,7 +152,11 @@ test("clicking Markdown loopback link opens confirmation dialog and defaults to 
 
   await page().get("[data-loopback-open-preview]").trigger("click")
   await flushPromises()
-  expect(layout.sessionWindowRequest).toMatchObject({ kind: "webPreview", item: { url: "http://localhost:5173/docs?tab=1#top", sessionId } })
+  expect(windowsSdk?.lastOpenRequest.value).toMatchObject({
+    windowId: "web-preview",
+    target: { sessionId },
+    params: { url: "http://localhost:5173/docs?tab=1#top" },
+  })
   expect(startMock).not.toHaveBeenCalled()
   expect(openExternalMock).not.toHaveBeenCalled()
 })

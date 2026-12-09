@@ -1,22 +1,21 @@
 <script setup lang="ts">
 import { ArrowDown } from "@lucide/vue"
 import { useElementSize, useResizeObserver, useScroll, watchImmediate } from "@vueuse/core"
-import { computed, nextTick, onBeforeUnmount, onScopeDispose, provide, ref, shallowRef, useTemplateRef, watch } from "vue"
+import { computed, nextTick, onBeforeUnmount, onScopeDispose, provide, ref, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { useRoute } from "vue-router"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
-import { usePortsApi } from "../../composables/usePortsApi.ts"
 import { useNativeSelectionMenu } from "../../composables/useNativeSelectionMenu.ts"
 import { useScrollFade } from "../../composables/useScrollFade.ts"
 import { useSessionSearch } from "../../composables/useSessionSearch.ts"
+import { useUiShell } from "../../core/container.ts"
 import { conversationReadingKey, useConversationReadingStore } from "../../stores/conversation-reading.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
 import { focusedPreviewFromRoute, pendingPreviewLocate, performPreviewLocateDom } from "../../stores/previews.ts"
-import { isWebPreviewSupported, parseLoopbackHttpUrl, sessionLoopbackLinkKey, type WebPreviewTarget } from "../../services/web-preview.ts"
+import { sessionConversationLinkKey } from "../../services/preview.ts"
 import { scrollSpring, type SpringScroll } from "../../services/spring-scroll.ts"
 import { findActiveComposer, quoteTextIntoComposer, readSelectionInsideContent } from "../../services/session-selection.ts"
 import FocusOverlay from "../common/FocusOverlay.vue"
-import SessionLoopbackLinkDialog from "../preview/SessionLoopbackLinkDialog.vue"
 import UiButton from "../common/UiButton.vue"
 import UiScrollArea from "../common/UiScrollArea.vue"
 import UiSearchBar from "../common/UiSearchBar.vue"
@@ -46,18 +45,15 @@ const { t } = useI18n()
 const route = useRoute()
 const platformClient = usePlatformClient()
 const { platform } = platformClient
-const ports = usePortsApi()
+const uiShell = useUiShell()
 const layout = useLayoutStore()
-const webPreviewSupported = computed(() => isWebPreviewSupported(platformClient, ports.value))
-let loopbackDialogSeq = 0
-const loopbackDialog = shallowRef<{ id: number; target: WebPreviewTarget }>()
-watch(() => props.sessionId, () => { loopbackDialog.value = undefined })
-provide(sessionLoopbackLinkKey, (rawUrl: string): boolean => {
-  if (!props.sessionId || !webPreviewSupported.value || !layout.sessionWindowsAvailable) return false
-  const target = parseLoopbackHttpUrl(rawUrl)
-  if (!target) return false
-  loopbackDialog.value = { id: ++loopbackDialogSeq, target }
-  return true
+provide(sessionConversationLinkKey, (rawUrl: string): boolean => {
+  if (!props.sessionId || !layout.sessionWindowsAvailable) return false
+  const sessionId = props.sessionId
+  return uiShell.state.customWindows.value.some(win => {
+    const handler = win.conversationLink
+    return Boolean(handler && handler.canHandle(rawUrl) && handler.onIntercept({ href: rawUrl, sessionId }))
+  })
 })
 const toolbarLeftInset = computed(() => platform === "darwin" && !layout.sidebarOpen ? "pl-20" : "pl-2")
 const reading = useConversationReadingStore()
@@ -322,12 +318,8 @@ defineExpose({
       <div class="app-drag flex h-9 shrink-0 items-center pr-[var(--window-controls-width,0px)]" :class="toolbarLeftInset"><WindowToolbar :sidebar="sidebar" /></div>
       <PreviewViewer :key="content.content ?? content.text" v-bind="content" mode="focus" class="min-h-0 flex-1 rounded-none border-0" />
     </FocusOverlay>
-    <SessionLoopbackLinkDialog
-      v-if="sessionId && loopbackDialog"
-      :key="loopbackDialog.id"
-      :session-id="sessionId"
-      :target="loopbackDialog.target"
-      @close="loopbackDialog = undefined"
-    />
+    <template v-for="win in uiShell.state.customWindows.value" :key="`win-overlay:${win.id}`">
+      <component :is="win.conversationLink.overlayComponent" v-if="win.conversationLink?.overlayComponent && sessionId" :session-id="sessionId" />
+    </template>
   </div>
 </template>

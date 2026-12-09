@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import type { PortForward } from "@deskfleet/client/ports"
+import type { PortForward, PortsApi } from "@deskfleet/client/ports"
 import { Code2, ExternalLink, Globe, LoaderCircle, RotateCw } from "@lucide/vue"
 import { useElementSize, useEventListener, useIntervalFn, useTimeoutFn, watchImmediate } from "@vueuse/core"
 import { ProgressIndicator, ProgressRoot } from "reka-ui"
 import { computed, onScopeDispose, ref, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
+import ErrorNotice from "../../components/common/ErrorNotice.vue"
+import UiButton from "../../components/common/UiButton.vue"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
-import { usePortsApi } from "../../composables/usePortsApi.ts"
+import { portsApiKey, useOptionalPluginService, type WindowMachineTarget } from "../../sdk/index.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
 import {
   clampWebPreviewDimension,
@@ -17,20 +19,25 @@ import {
   parseWebPreviewInput,
   type WebPreviewTarget,
   type WebPreviewViewport,
-} from "../../services/web-preview.ts"
-import ErrorNotice from "../common/ErrorNotice.vue"
-import UiButton from "../common/UiButton.vue"
+} from "./web-preview.ts"
 import WebPreviewViewportMenu from "./WebPreviewViewportMenu.vue"
 
 const QUICK_PORTS = [3000, 5173, 8080] as const
 
-const props = defineProps<{ sessionId: string; initialUrl?: string | null; navigationId?: number }>()
+const props = defineProps<{
+  sessionId?: string
+  machineId?: string
+  hostMachine?: WindowMachineTarget
+  ports?: PortsApi
+  initialUrl?: string | null
+  navigationId?: number
+}>()
 const emit = defineEmits<{ change: [url: string] }>()
 
 const { t } = useI18n()
 const client = usePlatformClient()
-const ports = usePortsApi()
 const fleet = useFleetStore()
+const injectedPorts = useOptionalPluginService(portsApiKey)
 
 const committedTarget = ref<WebPreviewTarget | null>(props.initialUrl ? parseWebPreviewInput(props.initialUrl) : null)
 const addressInput = ref(committedTarget.value ? formatWebPreviewUrl(committedTarget.value) : "")
@@ -67,9 +74,20 @@ if (devTools) {
 }
 
 const account = useAccountSession()
-const machine = computed(() => fleet.findSession(props.sessionId)?.machine)
+const machine = computed(() =>
+  props.hostMachine
+    ?? (props.sessionId
+      ? fleet.findSession(props.sessionId)?.machine
+      : props.machineId
+        ? fleet.findMachine(props.machineId)
+        : undefined),
+)
 const useDirectLocal = computed(() => Boolean(machine.value?.local && client.platform !== "web"))
-const teamId = computed(() => account?.machines.value.find(item => item.id === machine.value?.id)?.teamId ?? fleet.catalog?.teamId)
+const teamId = computed(() =>
+  props.hostMachine?.teamId
+  ?? account?.machines.value.find(item => item.id === machine.value?.id)?.teamId
+  ?? fleet.catalog?.teamId,
+)
 const machineOffline = computed(() => Boolean(committedTarget.value && machine.value && !machine.value.local && !machine.value.online))
 
 const actualUrl = computed(() => {
@@ -122,7 +140,7 @@ watchImmediate(
     forward.value = null
     connectError.value = null
 
-    const portsApi = ports.value
+    const portsApi = props.ports ?? injectedPorts
 
     onCleanup(() => {
       cancelled = true
@@ -173,7 +191,7 @@ useEventListener(["pointerup", "pointercancel"], () => { drag.value = null })
 
 async function ensureForwardAlive(): Promise<boolean> {
   const current = forward.value
-  const portsApi = ports.value
+  const portsApi = props.ports ?? injectedPorts
   if (!current || !portsApi) return true
   try {
     const active = await portsApi.list()

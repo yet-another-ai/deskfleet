@@ -5,8 +5,7 @@ enrolled Machine over WebRTC. Remote control's **Port forwarding** tab manages
 manual listeners for the selected Team and Machine in the Desktop app. Pure Web
 browsers expose neither this tab nor a local forwarding API; Capacitor iOS and
 Android clients expose only the programmatic `ports` bridge (through
-`crates/desktop-viewer` JNI/C-FFI and `@deskfleet/capacitor-bridge`) to power
-Session Web Preview.
+`crates/desktop-viewer` JNI/C-FFI and `@deskfleet/capacitor-bridge`) purely to power Web Preview windows.
 
 ```text
 Local browser / WebView / debugger / other TCP client
@@ -136,7 +135,6 @@ transport head-of-line delays.
 ## Validation
 
 Native tests exercise real WebRTC peers and loopback sockets (including
-Native tests exercise real WebRTC peers and loopback sockets (including
 `localhost` auto-family probing and the mobile JSON command registry). Desktop
 tests cover parameter validation, trusted-renderer access, native adaptation,
 renderer CSP loopback `frame-src` allowlist, and cleanup of active and pending
@@ -154,18 +152,31 @@ mise -E development run backend:smoke
 DESKFLEET_SMOKE_RELAY_ONLY=1 mise -E development run backend:smoke
 ```
 
-## Session Web Preview
+## Web Preview Window
 
-Sessions allow opening multiple interactive Web Preview windows from the Dockview
-`+` menu or the compact/mobile overview on Desktop and Capacitor mobile clients.
-Pure Web browsers omit Web Preview creation and discard restored Web Preview
-entries because browsers cannot bind or tunnel loopback ports safely.
+`packages/components/src/plugins/web-preview` (`builtin: false`) is assembled
+purely as a user-level UI window plugin (`UI_CORE_PRIVATE_KEYS` and
+`UI_SYSTEM_SDK_KEYS` isolated) depending only on `{ windows: windowsSdkKey,
+ports: portsApiKey }`:
+
+- When `portsApiKey` is available (Electron Desktop and Capacitor iOS/Android),
+  `web-preview` registers its `CustomWindowContribution` (`id: "web-preview"`,
+  enabled whenever `ctx.surface` is `"session"` or `"machine"` with an active
+  `ctx.machine`) so both Session workspaces and Machine Remote Control views
+  can open multiple interactive Web Preview windows right beside terminals or
+  conversations from the Dockview `+` menu or the compact/mobile overview,
+  along with its conversation loopback link interceptor and confirmation dialog.
+- On pure Web browsers where no plugin provides `portsApiKey` (because browsers
+  cannot bind or tunnel loopback ports safely), `injeca` keeps `web-preview`
+  quiescently `pending` with zero plugin code executed—omitting Web Preview
+  creation actions, ignoring persisted `web-preview:*` entries, and eliminating
+  ad-hoc `isWebPreviewSupported` platform checks from host views.
 
 Preview inputs accept loopback port shorthands (`5173`, `:5173/docs`) or HTTP
 loopback URLs (`localhost`, `127.0.0.1`, `[::1]`) and reject credentials or
 non-`http:` schemes. Clicking or opening an `http://` loopback link inside a
 Session conversation pane prompts for confirmation before opening: the primary
-action opens (or reuses an existing matching `host:port` or blank) Session Web
+action opens (or reuses an existing matching `host:port` or blank) Web
 Preview tab/view, while a secondary action opens the target in the system
 browser—connecting directly on local Desktop machines or reusing/starting an
 app-owned `ports.start()` forward on remote machines and Capacitor mobile
@@ -192,8 +203,9 @@ toggle via Electron application IPC (disabled on mobile/Web).
   `network_security_config.xml` and compatibility mixed-content mode on
   Android), and allows external browser handoff.
 
-Open targets persist per Session (`deskfleet.window-layout-v4:<sessionId>` and
-`deskfleet.mobile-web-previews:<sessionId>`). Restored background tabs and mobile
+Open targets persist per WindowManager scope (`deskfleet.window-layout-v4:<scope>`
+and `deskfleet.mobile-web-previews:<sessionId>` or
+`deskfleet.mobile-web-previews:machine:<scope>`). Restored background tabs and mobile
 overview cards remain disconnected until first activated, and keep their live
 preview alive once opened until the user changes target port/host or closes the
 tab.
