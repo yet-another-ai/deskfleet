@@ -3,7 +3,7 @@ import { stopSessionAssignment } from "./assignment-stop.ts"
 import { waitingAssignment } from "./results.ts"
 import { assignmentStopped, delegationOperationId, dispatchAssignment, type DelegationSource } from "./delegation.ts"
 import { z } from "zod"
-import type { AgentActor, AgentElicitation, AgentReceipt, AgentSnapshot } from "@deskfleet/protocol/agent"
+import type { AgentActor, AgentElicitation, AgentReceipt, AgentSnapshot, SessionOrigin } from "@deskfleet/protocol/agent"
 import { canonicalJson } from "../agent/params.ts"
 import { validateAgentConfigurationSelection, type AgentConfiguration, type AgentConfigurationSelection } from "@deskfleet/protocol/agent-configuration"
 import { validateCatalogParams } from "@deskfleet/protocol/catalog"
@@ -271,11 +271,14 @@ export async function createMcpSession(agents: MachineOperations["agents"], para
       )
     }
   }
+  const origin: SessionOrigin = { kind: "delegated", sessionId: source.sessionId }
+  if (source.machineId) origin.machineId = source.machineId
+  if (source.kind === "superAgent") origin.ownerAgent = true
   // Always pass an explicit boolean so MCP child creation obeys resolveChildYolo
   // and never silently inherits interactive new-session auto-approval defaults.
   const snapshot = await agents.handle("_deskfleet/session/create", {
     ...(workspaceId ? { workspaceId } : {}), operationId: step("create"), ...(title ? { title } : {}),
-    provider, context, ...(baseBranch ? { baseBranch } : {}), yolo: yolo === true, ...configuration,
+    provider, context, ...(baseBranch ? { baseBranch } : {}), yolo: yolo === true, origin, ...configuration,
   }, sender) as AgentSnapshot
   if (snapshot.session?.lifecycle && snapshot.session.lifecycle !== "ready") throw new Error(snapshot.session.error ?? "Session provisioning failed")
   if (snapshot.session?.error) throw new Error(snapshot.session.error)

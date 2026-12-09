@@ -71,6 +71,7 @@ async fn create_as(local: &LocalCatalog, actor: Option<AgentActor>) -> AgentCrea
             yolo: false,
             yolo_actor: None,
             super_agent: false,
+            origin: None,
         })
         .await
         .unwrap()
@@ -156,6 +157,7 @@ async fn identity_allocator_and_atomic_creation_survive_restart() {
                 yolo: false,
                 yolo_actor: None,
                 super_agent: false,
+                origin: None,
             })
             .await
             .is_err()
@@ -688,6 +690,27 @@ async fn session_context_is_recorded_at_creation_and_immutable() {
         "records without a context used a worktree"
     );
     assert!(stored.created_by.is_none());
+    let origin: SessionOrigin =
+        parse(json!({"kind": "delegated", "sessionId": "42", "machineId": "machine-a"}));
+    let child = local
+        .agent_create_session(parse(json!({
+            "command": command(&local, None).await,
+            "provider": "codex", "title": "Child", "context": "directory", "origin": origin,
+        })))
+        .await
+        .unwrap();
+    assert_eq!(child.session.origin, Some(origin));
+    let mut mutated = child.session.clone();
+    mutated.origin = None;
+    assert!(matches!(
+        local
+            .agent_commit(AgentCommit {
+                session: Some(mutated),
+                ..transaction(&child.session)
+            })
+            .await,
+        Err(StoreError::InvalidAgent(_))
+    ));
     local.close().await.unwrap();
 }
 
@@ -804,6 +827,7 @@ async fn admission_deletion_requires_a_local_creation_and_deletion_receipt() {
             yolo: false,
             yolo_actor: None,
             super_agent: false,
+            origin: None,
         })
         .await
         .unwrap();

@@ -1,15 +1,17 @@
 <script setup lang="ts">
 import { ChevronDown, ChevronUp, ExternalLink, FileText } from "@lucide/vue"
-import { useId } from "vue"
+import { computed, useId } from "vue"
 import { useConversationDisclosures } from "../../stores/conversation-reading.ts"
 import { useI18n } from "vue-i18n"
 import { isGithubItemUri } from "@deskfleet/protocol/composer-reference"
 import type { AgentInput } from "@deskfleet/protocol/agent"
+import { parseReferencedSessionBlock } from "@deskfleet/protocol/session-reference"
 import { previewKindFromUri, type MediaPreviewKind } from "../../services/preview.ts"
 import UiScrollArea from "../common/UiScrollArea.vue"
 import AgentMarkdown from "./AgentMarkdown.vue"
 import AgentResourceLink from "./AgentResourceLink.vue"
 import PreviewViewer from "./PreviewViewer.vue"
+import SessionRefChip from "./SessionRefChip.vue"
 
 /** `markdown` renders agent-authored text; user text is shown as typed. */
 const props = defineProps<{ content: AgentInput["content"]; disclosureId?: string; markdown?: boolean; final?: boolean }>()
@@ -39,6 +41,10 @@ function lineCount(text: string): number {
 function resourcePreviewKind(block: Extract<AgentInput["content"][number], { type: "resource_link" }>): MediaPreviewKind | undefined {
   return previewKindFromUri(block.name || block.uri, block.mimeType) ?? previewKindFromUri(block.uri, block.mimeType)
 }
+
+const referencedSessions = computed(() =>
+  props.markdown ? [] : props.content.map(block => block.type === "text" ? parseReferencedSessionBlock(block.text) : undefined),
+)
 </script>
 
 <template>
@@ -46,6 +52,9 @@ function resourcePreviewKind(block: Extract<AgentInput["content"][number], { typ
     <template v-for="(block, index) in content" :key="index">
       <template v-if="block.type === 'text'">
         <AgentMarkdown v-if="markdown" :text="block.text" :final="final" />
+        <div v-else-if="referencedSessions[index]" data-referenced-session class="flex flex-wrap items-center">
+          <SessionRefChip :target="referencedSessions[index]!.target" :fallback-title="referencedSessions[index]!.title" />
+        </div>
         <div v-else class="whitespace-pre-wrap" data-reading-surface>{{ block.text }}</div>
       </template>
       <PreviewViewer

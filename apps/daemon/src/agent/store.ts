@@ -5,7 +5,7 @@ import { AgentLiveState } from "./live.ts"
 import { AGENT_HISTORY_MAX_EVENTS, AGENT_MESSAGE_BYTES } from "@deskfleet/protocol/agent"
 import type {
   AgentActor, AgentCommand, AgentCommit, AgentEvent, AgentEventDraft,
-  AgentPreview, AgentSessionContext, AgentSessionRecord, AgentSnapshot, AgentTurn,
+  AgentPreview, AgentSessionContext, AgentSessionRecord, AgentSnapshot, AgentTurn, SessionOrigin,
 } from "@deskfleet/protocol/agent"
 
 export interface HistoryCursor { afterSeq: string; afterRevision: string }
@@ -240,7 +240,7 @@ export class AgentJournal {
     }
     return result.events
   }
-  async create(command: AgentCommand, workspaceId: string | undefined, title: string, context: AgentSessionContext, provider: string, accounting: { admissionGeneration?: string; inheritedTurnCount?: number; yolo?: boolean; yoloActor?: AgentActor; superAgent?: boolean } = {}): Promise<AgentSessionRecord> {
+  async create(command: AgentCommand, workspaceId: string | undefined, title: string, context: AgentSessionContext, provider: string, accounting: { admissionGeneration?: string; inheritedTurnCount?: number; yolo?: boolean; yoloActor?: AgentActor; superAgent?: boolean; origin?: SessionOrigin } = {}): Promise<AgentSessionRecord> {
     const result = JSON.parse(await this.native.agentCreateSession(JSON.stringify({
       command, provider, title, context, ...accounting, ...(workspaceId ? { workspaceId } : {}),
     }))) as { session: AgentSessionRecord }

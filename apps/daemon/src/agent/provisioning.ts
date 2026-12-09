@@ -1,7 +1,8 @@
 import { isAbsolute } from "node:path"
-import type { AgentCommand, AgentSnapshot } from "@deskfleet/protocol/agent"
+import type { AgentCommand, AgentSnapshot, SessionOrigin } from "@deskfleet/protocol/agent"
 import { validateAgentConfigurationSelection, type AgentConfigurationSelection } from "@deskfleet/protocol/agent-configuration"
 import type { GitPreparedRevision } from "@deskfleet/protocol/git"
+import { validateSessionOrigin } from "@deskfleet/protocol/session-reference"
 import { truncateGeneratedTitle } from "@deskfleet/protocol/titles"
 import type { DaemonCatalog } from "../machine/catalog.ts"
 import { copyForkHistory } from "./fork-history.ts"
@@ -100,6 +101,14 @@ export class SessionProvisioning {
       : undefined
     const yoloFields = resolved.yolo ? { yolo: true, yoloActor: command.actor } : {}
     const superAgentFields = command.params.superAgent ? { superAgent: true } : {}
+    let origin: SessionOrigin | undefined
+    if (command.params.origin !== undefined) {
+      if (command.actor.via !== "mcp" && command.actor.via !== "super_agent_mcp") {
+        throw new Error("Only delegated MCP Session creation can record a parent origin")
+      }
+      origin = validateSessionOrigin(command.params.origin)
+      if (origin.kind !== "delegated") throw new Error("Delegated Session creation requires a delegated origin")
+    }
     const context = command.params.context
     if (context !== "worktree" && context !== "directory") throw new Error("Invalid Session context")
     if (!command.workspaceId && context !== "directory") throw new Error("Sessions without a workspace use the home directory")
@@ -121,6 +130,7 @@ export class SessionProvisioning {
         admissionGeneration,
         ...yoloFields,
         ...superAgentFields,
+        origin,
       }))
     command.sessionId = session.id
     if (initialSelection) this.#initialSelections.set(session.id, initialSelection)
@@ -190,12 +200,15 @@ export class SessionProvisioning {
       const creation = { ...command, sessionId: undefined, workspaceId: source.session.workspaceId }
       const yoloFields = source.session.yolo ? { yolo: true, yoloActor: command.actor } : {}
       const superAgentFields = source.session.superAgent ? { superAgent: true } : {}
+      const origin: SessionOrigin = { kind: "fork", sessionId: source.session.id, sourceSeq: source.session.lastEventSeq }
+      if (source.session.superAgent) origin.ownerAgent = true
       const child = await admissions.allocate(command, "fork", admissionGeneration =>
         journal.create(creation, source.session.workspaceId, title, context, source.session.provider, {
           admissionGeneration,
           inheritedTurnCount: consumedTurns(source),
           ...yoloFields,
           ...superAgentFields,
+          origin,
         }))
       command.sessionId = child.id
       command.workspaceId = child.workspaceId

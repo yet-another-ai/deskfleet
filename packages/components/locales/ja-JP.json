@@ -1979,6 +1979,18 @@
       "details": "呼び出しの詳細",
       "screenshot": "{machine} · {action}"
     },
+    "sessionMcp": {
+      "created": "セッションを作成",
+      "createdWithProvider": "{provider} セッションを作成",
+      "sent": "メッセージを送信",
+      "steered": "実行中のターンを更新"
+    },
+    "origin": {
+      "openParent": "親セッションを開く",
+      "openForkSource": "フォーク元セッションを開く"
+    },
+    "sessionFallback": "セッション #{id}",
+    "archivedBadge": "アーカイブ済み",
     "thinking": "思考中",
     "plan": "計画",
     "activity": {
