@@ -5,7 +5,7 @@
 //! track to one in-flight sample, including IDRs larger than that FIFO.
 
 use parking_lot::Mutex;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -70,6 +70,8 @@ pub(super) struct DesktopPacer {
     inner: PacerInterceptor,
     handle: PacingHandle,
     queued: VecDeque<(usize, Instant)>,
+    audio_ssrcs: HashSet<u32>,
+    bypass: VecDeque<TaggedPacket>,
 }
 
 impl DesktopPacer {
@@ -91,10 +93,19 @@ impl DesktopPacer {
                     .build(),
                 handle: handle.clone(),
                 queued: VecDeque::new(),
+                audio_ssrcs: HashSet::new(),
+                bypass: VecDeque::new(),
             },
             handle,
         )
     }
+}
+
+fn is_audio_stream(info: &StreamInfo) -> bool {
+    info.mime_type
+        .split('/')
+        .next()
+        .is_some_and(|kind| kind.eq_ignore_ascii_case("audio"))
 }
 
 impl Drop for DesktopPacer {
@@ -143,6 +154,12 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for DesktopPacer {
 
     fn handle_write(&mut self, message: TaggedPacket) -> Result<(), Error> {
         if let Packet::Rtp(packet) = &message.message.packet {
+            if self.audio_ssrcs.contains(&packet.header.ssrc) {
+                // Opus packets are small and low-rate; do not head-of-line block
+                // audio behind large video keyframes or count it as video backlog.
+                self.bypass.push_back(message);
+                return Ok(());
+            }
             let bytes = packet.marshal_size();
             let mut state = self.handle.0.lock();
             // NACK retries bypass sample backpressure. Do not let repeated
@@ -162,6 +179,9 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for DesktopPacer {
     }
 
     fn poll_write(&mut self) -> Option<TaggedPacket> {
+        if let Some(message) = self.bypass.pop_front() {
+            return Some(message);
+        }
         let message = self.inner.poll_write()?;
         if let Packet::Rtp(packet) = &message.message.packet {
             let (bytes, _) = self.queued.pop_front().expect("released packet was queued");
@@ -192,9 +212,19 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for DesktopPacer {
 
 impl Interceptor for DesktopPacer {
     fn bind_local_stream(&mut self, info: &StreamInfo) {
+        if is_audio_stream(info) {
+            self.audio_ssrcs.insert(info.ssrc);
+            if let Some(rtx) = info.ssrc_rtx {
+                self.audio_ssrcs.insert(rtx);
+            }
+        }
         self.inner.bind_local_stream(info);
     }
     fn unbind_local_stream(&mut self, info: &StreamInfo) {
+        self.audio_ssrcs.remove(&info.ssrc);
+        if let Some(rtx) = info.ssrc_rtx {
+            self.audio_ssrcs.remove(&rtx);
+        }
         self.inner.unbind_local_stream(info);
     }
     fn bind_remote_stream(&mut self, info: &StreamInfo) {
@@ -356,5 +386,49 @@ mod tests {
         pacer.handle_timeout(now).unwrap();
         assert!(pacer.poll_write().is_some());
         assert_eq!(receipt.try_recv(), Ok(()));
+    }
+
+    #[test]
+    fn audio_rtp_bypasses_congested_video_pacing_queue_and_backlog_accounting() {
+        let now = Instant::now();
+        let (mut pacer, handle) = DesktopPacer::new(100_000.0);
+        let audio_info = StreamInfo {
+            ssrc: 42,
+            mime_type: "audio/opus".to_owned(),
+            ..Default::default()
+        };
+        pacer.bind_local_stream(&audio_info);
+        for sequence in 0..10 {
+            pacer.handle_write(packet(now, sequence)).unwrap();
+        }
+        assert!(handle.is_congested());
+        let pending_before = handle.0.lock().pending_bytes;
+        let audio = TaggedPacket {
+            now,
+            transport: TransportContext::default(),
+            message: AttributedPacket::new(Packet::Rtp(RtpPacket {
+                header: Header {
+                    version: 2,
+                    ssrc: 42,
+                    sequence_number: 7,
+                    ..Default::default()
+                },
+                payload: vec![1; 120].into(),
+            })),
+        };
+        pacer.handle_write(audio).unwrap();
+        assert_eq!(handle.0.lock().pending_bytes, pending_before);
+        let released = pacer
+            .poll_write()
+            .expect("audio RTP must release immediately ahead of video");
+        assert!(matches!(
+            released.message.packet,
+            Packet::Rtp(rtp) if rtp.header.ssrc == 42 && rtp.header.sequence_number == 7
+        ));
+        assert_eq!(handle.0.lock().pending_bytes, pending_before);
+        assert_eq!(pacer.queued.len(), 10);
+
+        pacer.unbind_local_stream(&audio_info);
+        assert!(!pacer.audio_ssrcs.contains(&42));
     }
 }

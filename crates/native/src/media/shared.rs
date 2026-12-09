@@ -14,6 +14,49 @@ use tokio::task::JoinHandle;
 use super::{CaptureSource, DesktopConfig, FIRST_FRAME_TIMEOUT, MediaError, Packet};
 use crate::rtc::{Peer, VideoCodec};
 
+/// Keep video buffering shallow so slow viewers jump to a fresh IDR instead of building latency.
+const VIDEO_BUFFER_CAPACITY: usize = 8;
+/// Hold independent 20 ms Opus packets separately so audio neither blocks nor evicts video.
+const AUDIO_BUFFER_CAPACITY: usize = 16;
+
+#[derive(Clone)]
+struct VideoPacket {
+    data: bytes::Bytes,
+    duration: Duration,
+    timestamp_ns: u64,
+    keyframe: bool,
+}
+
+impl From<VideoPacket> for Packet {
+    fn from(packet: VideoPacket) -> Self {
+        Self::Video(
+            packet.data,
+            packet.duration,
+            packet.timestamp_ns,
+            packet.keyframe,
+        )
+    }
+}
+
+#[derive(Clone)]
+struct AudioPacket {
+    data: bytes::Bytes,
+    duration: Duration,
+    timestamp_ns: u64,
+}
+
+impl From<AudioPacket> for Packet {
+    fn from(packet: AudioPacket) -> Self {
+        Self::Audio(packet.data, packet.duration, packet.timestamp_ns)
+    }
+}
+
+struct Subscription {
+    membership: Membership,
+    video: broadcast::Receiver<VideoPacket>,
+    audio: Option<broadcast::Receiver<AudioPacket>>,
+}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct Profile {
     display: u32,
@@ -92,7 +135,7 @@ impl DesktopStreamPool {
         config.validate()?;
         let profile = Profile::new(&config, codec, audio);
         let mut open = Some(open);
-        let (membership, packets) = loop {
+        let subscription = loop {
             let source = {
                 let mut sources = self.sources.lock();
                 sources.retain(|_, source| source.strong_count() > 0);
@@ -104,7 +147,7 @@ impl DesktopStreamPool {
                     source
                 }
             };
-            if let Some(subscription) = source.attach(Arc::clone(&viewer)) {
+            if let Some(subscription) = source.attach(Arc::clone(&viewer), audio) {
                 // Only the first subscriber starts the worker. Attach and start are
                 // synchronous, so cancellation cannot leave an unstarted source behind.
                 source.start(&mut open);
@@ -121,6 +164,11 @@ impl DesktopStreamPool {
                 sources.remove(&profile);
             }
         };
+        let Subscription {
+            membership,
+            video,
+            audio,
+        } = subscription;
         let (shutdown, shutdown_rx) = watch::channel(());
         let (ready, started) = oneshot::channel();
         let source = Arc::clone(&membership.source);
@@ -128,7 +176,7 @@ impl DesktopStreamPool {
         let delivery = tokio::spawn(async move {
             let mut media = tokio::select! {
                 biased;
-                result = deliver(&source, &viewer, packets, shutdown_rx, ready, audio) => result,
+                result = deliver(&source, &viewer, video, audio, shutdown_rx, ready) => result,
                 Some(error) = sustained_low_bandwidth(&source, viewer.as_ref()), if auto_pyrowave => Err(error),
             };
             let last = membership.detach();
@@ -310,7 +358,8 @@ struct Source {
     stopping: AtomicBool,
     keyframe: AtomicBool,
     encoder_started: AtomicBool,
-    packets: broadcast::Sender<Packet>,
+    video_packets: broadcast::Sender<VideoPacket>,
+    audio_packets: broadcast::Sender<AudioPacket>,
     video_ready: watch::Sender<bool>,
     completion: watch::Sender<Option<CaptureOutcome>>,
 }
@@ -323,23 +372,22 @@ impl Source {
             stopping: AtomicBool::new(false),
             keyframe: AtomicBool::new(true),
             encoder_started: AtomicBool::new(false),
-            packets: broadcast::channel(8).0,
+            video_packets: broadcast::channel(VIDEO_BUFFER_CAPACITY).0,
+            audio_packets: broadcast::channel(AUDIO_BUFFER_CAPACITY).0,
             video_ready: watch::channel(false).0,
             completion: watch::channel(None).0,
         }
     }
 
-    fn attach(
-        self: &Arc<Self>,
-        viewer: Arc<dyn Viewer>,
-    ) -> Option<(Membership, broadcast::Receiver<Packet>)> {
+    fn attach(self: &Arc<Self>, viewer: Arc<dyn Viewer>, audio: bool) -> Option<Subscription> {
         let mut members = self.members.lock();
         if self.stopping.load(Ordering::Relaxed) {
             return None;
         }
         let id = members.next;
         members.next += 1;
-        let packets = self.packets.subscribe();
+        let video = self.video_packets.subscribe();
+        let audio = audio.then(|| self.audio_packets.subscribe());
         members.viewers.insert(
             id,
             Member {
@@ -348,13 +396,14 @@ impl Source {
             },
         );
         self.keyframe.store(true, Ordering::Relaxed);
-        Some((
-            Membership {
+        Some(Subscription {
+            membership: Membership {
                 source: Arc::clone(self),
                 id: Some(id),
             },
-            packets,
-        ))
+            video,
+            audio,
+        })
     }
 
     fn start(
@@ -427,22 +476,35 @@ impl Source {
                 self.encoder_started
                     .store(batch.encoder_started, Ordering::Relaxed);
                 for packet in batch.packets {
-                    let empty = match &packet {
-                        Packet::Video(data, ..) | Packet::Audio(data, ..) => data.is_empty(),
-                    };
-                    if empty {
-                        continue;
-                    }
-                    // Viewers wait for video before consuming the broadcast.
-                    // Warmup audio cannot be played yet and must not fill it.
-                    if !has_video && matches!(packet, Packet::Audio(..)) {
-                        continue;
-                    }
-                    let first_video = !has_video && matches!(packet, Packet::Video(..));
-                    let _ = self.packets.send(packet);
-                    if first_video {
-                        has_video = true;
-                        self.video_ready.send_replace(true);
+                    match packet {
+                        Packet::Video(data, duration, timestamp_ns, keyframe) => {
+                            if data.is_empty() {
+                                continue;
+                            }
+                            let first_video = !has_video;
+                            let _ = self.video_packets.send(VideoPacket {
+                                data,
+                                duration,
+                                timestamp_ns,
+                                keyframe,
+                            });
+                            if first_video {
+                                has_video = true;
+                                self.video_ready.send_replace(true);
+                            }
+                        }
+                        Packet::Audio(data, duration, timestamp_ns) => {
+                            // Viewers wait for video before consuming media.
+                            // Warmup audio cannot be played yet and must not fill the queue.
+                            if data.is_empty() || !has_video {
+                                continue;
+                            }
+                            let _ = self.audio_packets.send(AudioPacket {
+                                data,
+                                duration,
+                                timestamp_ns,
+                            });
+                        }
                     }
                 }
             }
@@ -540,10 +602,10 @@ async fn sustained_low_bandwidth(source: &Source, viewer: &dyn Viewer) -> Option
 async fn deliver(
     source: &Source,
     viewer: &Arc<dyn Viewer>,
-    mut packets: broadcast::Receiver<Packet>,
+    mut video: broadcast::Receiver<VideoPacket>,
+    audio: Option<broadcast::Receiver<AudioPacket>>,
     mut shutdown: watch::Receiver<()>,
     ready: oneshot::Sender<()>,
-    audio: bool,
 ) -> Result<(), MediaError> {
     // The producer owns the post-open first-output deadline and its encoder
     // failure classification. A viewer's deadline cannot consume that budget.
@@ -556,8 +618,6 @@ async fn deliver(
             result.map_err(|_| MediaError::Startup)?;
         }
     }
-    let mut ready = Some(ready);
-    let mut waiting_keyframe = true;
     let deadline = tokio::time::sleep(FIRST_FRAME_TIMEOUT);
     tokio::pin!(deadline);
     loop {
@@ -565,45 +625,98 @@ async fn deliver(
             biased;
             _ = shutdown.changed() => return Ok(()),
             result = source.media_finished() => return result,
-            _ = &mut deadline, if ready.is_some() => {
+            _ = &mut deadline => {
                 return Err(MediaError::Transport("desktop media delivery did not start within 30 seconds".to_owned()));
             }
-            packet = packets.recv() => match packet {
+            packet = video.recv() => match packet {
                 Ok(packet) => packet,
                 Err(broadcast::error::RecvError::Lagged(_)) => {
-                    // Dropping independent audio/video samples would skew this peer's
-                    // RTP clocks. Only silent previews recover by discarding deltas.
-                    if audio {
-                        return Err(MediaError::Transport("desktop media delivery fell behind".to_owned()));
-                    }
-                    // Discard the remaining dependent frames; recover at a fresh IDR.
-                    packets = packets.resubscribe();
-                    waiting_keyframe = true;
+                    video = video.resubscribe();
                     source.keyframe.store(true, Ordering::Relaxed);
                     continue;
                 }
                 Err(broadcast::error::RecvError::Closed) => return Ok(()),
             },
         };
-        let video = matches!(&packet, Packet::Video(..));
-        if waiting_keyframe {
-            if !matches!(&packet, Packet::Video(_, _, _, true)) {
-                continue;
-            }
-            waiting_keyframe = false;
+        if !packet.keyframe {
+            continue;
         }
         tokio::select! {
             biased;
             _ = shutdown.changed() => return Ok(()),
             result = source.media_finished() => return result,
-            _ = &mut deadline, if ready.is_some() => {
+            _ = &mut deadline => {
                 return Err(MediaError::Transport("desktop media delivery did not start within 30 seconds".to_owned()));
             }
-            result = viewer.write(packet) => result?,
+            result = viewer.write(packet.into()) => result?,
         }
-        if video && let Some(ready) = ready.take() {
-            let _ = ready.send(());
+        break;
+    }
+    let _ = ready.send(());
+    let streams = async {
+        if let Some(audio) = audio {
+            tokio::try_join!(
+                deliver_video(source, viewer, video),
+                deliver_audio(viewer, audio),
+            )?;
+            Ok(())
+        } else {
+            deliver_video(source, viewer, video).await
         }
+    };
+    tokio::select! {
+        biased;
+        _ = shutdown.changed() => Ok(()),
+        result = source.media_finished() => result,
+        result = streams => result,
+    }
+}
+
+async fn deliver_video(
+    source: &Source,
+    viewer: &Arc<dyn Viewer>,
+    mut packets: broadcast::Receiver<VideoPacket>,
+) -> Result<(), MediaError> {
+    let mut waiting_keyframe = false;
+    loop {
+        let packet = match packets.recv().await {
+            Ok(packet) => packet,
+            Err(broadcast::error::RecvError::Lagged(_)) => {
+                // Discard pending dependent deltas and recover at a fresh IDR
+                // without building latency or interrupting audio delivery.
+                packets = packets.resubscribe();
+                waiting_keyframe = true;
+                source.keyframe.store(true, Ordering::Relaxed);
+                continue;
+            }
+            Err(broadcast::error::RecvError::Closed) => return Ok(()),
+        };
+        if waiting_keyframe {
+            if !packet.keyframe {
+                continue;
+            }
+            waiting_keyframe = false;
+        }
+        viewer.write(packet.into()).await?;
+    }
+}
+
+async fn deliver_audio(
+    viewer: &Arc<dyn Viewer>,
+    mut packets: broadcast::Receiver<AudioPacket>,
+) -> Result<(), MediaError> {
+    loop {
+        let packet = match packets.recv().await {
+            Ok(packet) => packet,
+            Err(broadcast::error::RecvError::Lagged(_)) => {
+                // Opus frames are independent and carry absolute timestamps, so
+                // jumping to the live edge preserves RTP timing without touching video.
+                packets = packets.resubscribe();
+                continue;
+            }
+            Err(broadcast::error::RecvError::Closed) => return Ok(()),
+        };
+        viewer.write(packet.into()).await?;
     }
 }
 
