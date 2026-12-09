@@ -15,7 +15,7 @@ import { OnboardingController } from "../../src/main/onboarding-controller.ts"
 import { installOnboarding } from "../../src/main/onboarding.ts"
 import { KeepAwakeController } from "../../src/main/keep-awake.ts"
 import { NotificationSettingsController } from "../../src/main/notification-settings.ts"
-import { WorktreeRootSettingsController } from "../../src/main/worktree-root-settings.ts"
+import { HostSettingsController } from "../../src/main/core/host-settings-controller.ts"
 import { createLocalAgentRuntime } from "../../src/main/local-agent-runtime.ts"
 import { installRendererPermissions, registerRendererScheme, resolveRendererResourcePath } from "../../src/main/renderer-protocol.ts"
 import { BUNDLED_RENDERER_URL, RENDERER_SCHEME } from "../../src/shared/renderer-security.ts"
@@ -380,7 +380,7 @@ void app.whenReady().then(async () => {
     installDesktopMediaIpc()
     controller = new LocalAgentController(join(context.profileDirectory, "settings.json"), createLocalAgentRuntime({ directory: context.daemonDirectory }), publishLocalAgentState)
     keepAwake = new KeepAwakeController(join(context.profileDirectory, "keep-awake.json"), powerSaveBlocker)
-    installSettings(controller, keepAwake, new NotificationSettingsController(join(app.getPath("userData"), "notifications.json")), new WorktreeRootSettingsController(context.daemonDirectory))
+    installSettings(controller, keepAwake, new NotificationSettingsController(join(app.getPath("userData"), "notifications.json")), new HostSettingsController(context.daemonDirectory))
     keepAwake.get()
     await controller.initialize()
     const central = await installCentralAccount({ openAuthorization: async url => {

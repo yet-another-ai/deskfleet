@@ -1245,6 +1245,17 @@
     "chooseWorktreeRoot": "フォルダーを選択…",
     "useDefaultWorktreeRoot": "デフォルトを使用",
     "choosingFolder": "フォルダーを選択中…",
+    "terminal": {
+      "defaultShell": "デフォルトのターミナルシェル",
+      "defaultShellDescription": "このコンピューターで新しい対話型ターミナルを開くときに起動するシェルです。すべてのチームに適用されます。",
+      "systemDefault": "システムのデフォルト",
+      "systemDefaultWithPath": "システムのデフォルト（{path}）",
+      "customPath": "カスタムパス…",
+      "customPathLabel": "カスタムシェルパス",
+      "customPathDescription": "このコンピューター上のシェル実行ファイルの絶対パス。",
+      "useSystemDefault": "システムのデフォルトシェルに戻す",
+      "invalidPath": "実行ファイルの絶対パスを入力してください。"
+    },
     "runLocalAgent": "このマシンの操作を許可",
     "stopsTerminals": "チームによるローカルエージェント、ファイル、ターミナル、リモートデスクトップへのアクセスを許可します。オフにするとローカルエージェントとターミナルが停止します。他のマシンは引き続き操作できます。",
     "sections": "設定項目",

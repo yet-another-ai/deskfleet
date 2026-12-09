@@ -28,7 +28,7 @@ export function imageLauncher(host: AgentProcess, platform: NodeJS.Platform): st
   return `#!/bin/sh\n${environment ? `${environment} ` : ""}exec ${argv.map(shellQuote).join(" ")} "$@"\n`
 }
 
-export async function terminalImageEnvironment(historyDirectory: string): Promise<Record<string, string>> {
+export async function terminalImageEnvironment(historyDirectory: string, shell?: string | null): Promise<Record<string, string>> {
   // The leading dot keeps helper files outside the terminal history namespace.
   const directory = join(historyDirectory, ".shell-bin")
   await mkdir(directory, { recursive: true, mode: 0o700 })
@@ -40,7 +40,8 @@ export async function terminalImageEnvironment(historyDirectory: string): Promis
   const hostEnvironment = process.platform === "win32"
     ? Object.fromEntries([host.command, ...host.args ?? []].map((argument, index) => [`DESKFLEET_ICAT_ARG_${index}`, argument]))
     : {}
-  const shellEnvironment = process.platform !== "win32" && basename(process.env.SHELL || userInfo().shell || "") === "zsh"
+  const effectiveShell = shell || process.env.SHELL || userInfo().shell || ""
+  const shellEnvironment = process.platform !== "win32" && basename(effectiveShell) === "zsh"
     ? await zshImageEnvironment(historyDirectory)
     : {}
   return { ...hostEnvironment, ...shellEnvironment, PATH: `${directory}${process.platform === "win32" ? ";" : ":"}${inheritedPath}`, TERM_PROGRAM: "deskfleet" }

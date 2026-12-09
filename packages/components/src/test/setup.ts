@@ -2,6 +2,7 @@ import { createClientContainer } from "@deskfleet/client/core/container"
 import { configureClient } from "@deskfleet/client/platform"
 import { afterEach, vi } from "vitest"
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
+import { applyHostSettingsPatch, defaultHostSettings } from "@deskfleet/protocol/host-settings"
 import { AGENT_PROVIDER_TEMPLATES } from "@deskfleet/protocol/provider"
 import { loadProviderIcons } from "../services/provider-icons.ts"
 
@@ -55,18 +56,34 @@ const api: DeskfleetDesktopApi = {
     getLaunchAtStartup: async () => ({ available: false, enabled: false }),
     setLaunchAtStartup: async (enabled) => ({ available: true, enabled }),
     getKeepAwake: async () => ({ enabled: false }),
-    getRemoteAgentSettings: async () => ({ allowRead: false, allowOperate: false }),
-    setRemoteAgentSettings: async (settings) => settings,
+    getHostSettings: async () => ({
+      values: defaultHostSettings(),
+      context: {
+        defaultWorktreeRoot: "/home/user/.deskfleet/worktrees",
+        systemDefaultShell: "/bin/zsh",
+        availableShells: [
+          { path: "/bin/zsh", label: "zsh (/bin/zsh)" },
+          { path: "/bin/bash", label: "bash (/bin/bash)" },
+        ],
+      },
+    }),
+    patchHostSettings: async (patch) => ({
+      values: applyHostSettingsPatch(defaultHostSettings(), patch),
+      context: {
+        defaultWorktreeRoot: "/home/user/.deskfleet/worktrees",
+        systemDefaultShell: "/bin/zsh",
+        availableShells: [
+          { path: "/bin/zsh", label: "zsh (/bin/zsh)" },
+          { path: "/bin/bash", label: "bash (/bin/bash)" },
+        ],
+      },
+    }),
+    chooseHostSettingDirectory: async () => null,
     setKeepAwake: async (enabled) => ({ enabled }),
     getAutoDownloadUpdates: async () => ({ enabled: true, pauseOnMetered: true, installOnQuit: true, installSource: "desktop_installer" }),
     setAutoDownloadUpdates: async (enabled) => ({ enabled, pauseOnMetered: true, installOnQuit: true, installSource: "desktop_installer" }),
     setPauseUpdatesOnMetered: async (pauseOnMetered) => ({ enabled: true, pauseOnMetered, installOnQuit: true, installSource: "desktop_installer" }),
     setInstallUpdatesOnQuit: async (installOnQuit) => ({ enabled: true, pauseOnMetered: true, installOnQuit, installSource: "desktop_installer" }),
-    getWorktreeRoot: async () => ({ root: null, defaultRoot: "/home/user/.deskfleet/worktrees" }),
-    getWorktreePreferences: async () => ({ branchNaming: "semantic", cleanup: { archived: true, merged: true, inactive: true, inactiveDays: 5, settled: true, settledDays: 6, unchanged: true, keepLocalChanges: "uncommitted" } }),
-    setWorktreePreferences: async (settings) => settings,
-    setWorktreeRoot: async (root) => ({ root, defaultRoot: "/home/user/.deskfleet/worktrees" }),
-    chooseWorktreeRoot: async () => null,
     getNotifications: async () => ({ enabled: true, taskCompleted: true, taskNeedsInput: true }),
     setNotifications: async (settings) => settings,
     onChanged: () => () => {},

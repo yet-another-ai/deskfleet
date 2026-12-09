@@ -200,10 +200,16 @@ and read all output already produced. Natural exit retains the transcript;
 detaching does not cancel an operation. Command arguments and environment
 overrides are not stored in terminal metadata.
 
-The public `terminalDial` RPC still creates default shells or resumes existing
+The public `terminalDial` RPC still creates interactive shells or resumes existing
 terminal IDs. It does not accept arbitrary command, argument, or environment
-fields. Provider operations own their setup commands; the terminal service only
-owns the resulting process and transcript.
+fields. Each host can optionally override its default interactive shell through
+its local daemon settings (`terminal.defaultShell` in `terminal-settings.json`,
+managed via `deskfleet-daemon settings` and Desktop **Settings → Preferences**).
+When unset (`null`), new interactive shells use the OS user's default login
+shell; when configured, the daemon validates that the executable exists and
+launches it as a login shell on Unix (via `SHELL`) or directly on Windows
+without mutating `ComSpec`. Provider operations own their setup commands; the
+terminal service only owns the resulting process and transcript.
 
 ## ACP command terminals
 
