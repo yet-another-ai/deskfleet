@@ -1,6 +1,5 @@
 import { useConversationCache } from "../services/conversation-cache.ts"
 import { useAgentLiveState } from "../composables/useAgentLiveState.ts"
-import { isSubagentNotification } from "@deskfleet/protocol/agent-session-scope"
 import type { AgentLiveUpdate } from "@deskfleet/protocol/agent-live"
 import { snapshotIsWorking, type SessionActivity } from "../services/agent-conversation.ts"
 import { extractSessionPreview, latestSessionInput, snapshotLastMessageAt, type SessionMessagePreview } from "../services/session-preview.ts"
@@ -8,78 +7,31 @@ import { usePlatformClient } from "../composables/usePlatformClient.ts"
 import { useAccountSession } from "../composables/useAccountSession.ts"
 import { getClientInstallationId, hasActiveGrantForInstallation } from "../services/workspace-agent-follow-up.ts"
 import { useWorkspaceAgentMode } from "../services/workspace-agent-navigation.ts"
-import { cloneFnJSON, useLocalStorage, useTimeoutFn } from "@vueuse/core"
+import { cloneFnJSON, useTimeoutFn } from "@vueuse/core"
 import { defineStore } from "pinia"
-import { computed, markRaw, onScopeDispose, ref, toRaw, watch } from "vue"
+import { markRaw, onScopeDispose, ref, toRaw, watch } from "vue"
 import { AGENT_HISTORY_MAX_EVENTS } from "@deskfleet/protocol/agent"
-import type { AgentCommand, AgentElicitation, AgentEvent, AgentInput, AgentMethod, AgentMethods, AgentPermission, AgentPreview, AgentRun, AgentSessionContext, AgentSessionRecord, AgentSnapshot, AgentTurn } from "@deskfleet/protocol/agent"
-import type { SessionDefaultsSnapshot, SessionDefaultsUpdate } from "@deskfleet/protocol/session-defaults"
-import type { SuperCoordinatorOptions } from "@deskfleet/protocol/super-agent"
-import { AgentPreviews } from "../services/agent-preview.ts"
+import type { AgentElicitation, AgentEvent, AgentInput, AgentMethod, AgentMethods, AgentPreview, AgentSessionContext, AgentSessionRecord, AgentSnapshot } from "@deskfleet/protocol/agent"
 import type { ElicitationDraft } from "../services/agent-elicitation.ts"
 import type { ComposerAttachment } from "../services/composer-attachments.ts"
 import type { ComposerMention } from "../services/composer-mentions.ts"
 import type { ComposerReference, ComposerReferenceSearch } from "@deskfleet/protocol/composer-reference"
-import { agentComposerCatalog, agentConfiguration as normalizeAgentConfiguration } from "@deskfleet/protocol/agent-configuration"
-import { isSnapshotReference } from "@deskfleet/protocol/agent-command-results"
-import type { AgentConfiguration, AgentConfigurationParams, AgentQuotaItem } from "@deskfleet/client/agent-configuration"
 import { RelayConnectionError, type RelayDeniedReason } from "@deskfleet/client/relay"
-import type { GitChangedNotification, GitChangesMode, GitDiffRequest } from "@deskfleet/protocol/git"
+import type { GitChangedNotification } from "@deskfleet/protocol/git"
 import { useProvidersStore } from "./providers.ts"
 import { AgentClient, type AgentConnectionState, type AgentNotification } from "../services/agent-client.ts"
-import { fetchAuthoritativeSessionArchiveStates } from "../services/session-archive-reconciliation.ts"
 import { captureAnalyticsContext } from "../services/analytics.ts"
 import type { SessionCapacityDetails } from "../services/entitlement-events.ts"
-import { effectiveDefaultYolo, resolveSessionDefaultsForDraft } from "../services/session-defaults-draft.ts"
+import { contiguousThrough, messageOf, replace, sequenceCompare, type AgentSessionView, type SubmittedAgentDraft } from "./agent-sessions-shared.ts"
+import { useAgentSessionArchive } from "./agent-sessions-archive.ts"
+import { useAgentSessionConfiguration } from "./agent-sessions-configuration.ts"
+import { useAgentDraftConfiguration } from "./agent-sessions-draft-configuration.ts"
+import { useAgentSessionGit } from "./agent-sessions-git.ts"
+import { useAgentSessionJournal } from "./agent-sessions-journal.ts"
+import { useAgentSessionOperations } from "./agent-sessions-operations.ts"
+import { useAgentUsageCache } from "./agent-sessions-usage.ts"
 
-export interface AgentSelection { provider: string; model?: string; reasoningEffort?: string; mode?: string; configValues?: Record<string, string | boolean> }
-
-export interface AgentSessionView {
-  snapshot: AgentSnapshot | null
-  /** Display history includes an ephemeral preview tail; cursors below are durable. */
-  events: AgentEvent[]
-  loading: boolean
-  syncing?: boolean
-  error: string | null
-  relayDeniedReason?: RelayDeniedReason
-  historySeq: string
-  snapshotSeq: string
-}
-export interface PendingAgentOperation {
-  operationId: string
-  sessionId?: string
-  method: AgentMethod
-  text?: string
-  attachmentIds?: string[]
-  mentionSnapshot?: string
-  workspaceId?: string
-  params: Record<string, unknown>
-  error?: string
-  result?: unknown
-}
-export interface SubmittedAgentDraft {
-  mentions: readonly ComposerMention[]
-  attachmentIds: readonly string[]
-}
-const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error)
-function sequenceCompare(left: string, right: string): number {
-  const difference = BigInt(left) - BigInt(right)
-  return difference < 0n ? -1 : difference > 0n ? 1 : 0
-}
-function contiguousThrough(after: string, committed: ReadonlyMap<string, AgentEvent>, staged?: ReadonlyMap<string, AgentEvent>): string {
-  let sequence = BigInt(after)
-  let next = (sequence + 1n).toString()
-  while (committed.has(next) || staged?.has(next)) {
-    sequence++
-    next = (sequence + 1n).toString()
-  }
-  return sequence.toString()
-}
-function replace<T>(values: T[], value: T, key: (value: T) => string | number): void {
-  const index = values.findIndex(item => key(item) === key(value))
-  if (index === -1) values.push(value)
-  else values[index] = value
-}
+export type { AgentSelection, AgentSessionView, PendingAgentOperation, SubmittedAgentDraft } from "./agent-sessions-shared.ts"
 
 /** Shared projections outlive the visible route; the daemon owns execution and history. */
 export const useAgentSessionsStore = defineStore("agent-sessions", () => {
@@ -117,75 +69,18 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   const preparingDrafts = ref<Record<string, boolean>>({})
   const optimisticInputs = ref<Record<string, AgentInput>>({})
   const elicitationDrafts = ref<Record<string, ElicitationDraft>>({})
-  const draftConfiguration = useLocalStorage<AgentSelection>("deskfleet.agent-configuration", { provider: "codex" })
-  const sessionDefaults = ref<SessionDefaultsSnapshot | null>(null)
-  const sessionDefaultsLoaded = ref(false)
-  const draftYoloOverride = ref<boolean | null>(null)
-  const draftExplicitProvider = ref(false)
-  const draftExplicitFields = ref<Partial<Record<"model" | "reasoningEffort" | "mode", boolean>>>({})
-  const draftYolo = computed<boolean>({
-    get: () => draftYoloOverride.value !== null ? draftYoloOverride.value : effectiveDefaultYolo(sessionDefaults.value, providers.selectedId),
-    set: value => { draftYoloOverride.value = value },
-  })
-  function applySessionDefaultsToDraft(snapshot: SessionDefaultsSnapshot | null): void {
-    const resolved = resolveSessionDefaultsForDraft({
-      snapshot,
-      availableProviders: providers.providers,
-      selectedProviderId: providers.selectedId,
-      currentDraft: draftConfiguration.value,
-      overrides: { provider: draftExplicitProvider.value, fields: draftExplicitFields.value },
-    })
-    if (resolved.nextProviderId !== undefined) providers.selectedId = resolved.nextProviderId
-    if (resolved.nextDraft !== undefined) draftConfiguration.value = resolved.nextDraft
-  }
-  function markDraftOverride(kind: "provider" | "model" | "reasoningEffort" | "mode"): void {
-    if (kind === "provider") { draftExplicitProvider.value = true; draftExplicitFields.value = {}; return }
-    draftExplicitFields.value = { ...draftExplicitFields.value, [kind]: true }
-  }
-  function resetDraftOverrides(): void {
-    draftYoloOverride.value = null; draftExplicitProvider.value = false; draftExplicitFields.value = {}
-  }
-  const configurations = ref<Record<string, AgentConfiguration>>({})
-  const configurationReads = new Map<string, Promise<AgentConfiguration>>()
-  const agentConfigurationReads = new Map<string, { provider: string; workspaceId?: string; reading: Promise<AgentConfiguration> }>()
-  const configurationSequences = new Map<string, string>()
-  // A provider switch invalidates reads and merges started for the previous Agent.
-  const configurationEpochs = new Map<string, number>()
-  const USAGE_CACHE_TTL_MS = 60_000
-  const usageCache = new Map<string, { items: AgentQuotaItem[]; expiresAt: number }>()
-  const usageReads = new Map<string, Promise<AgentQuotaItem[]>>()
-  let usageGeneration = 0
-  function clearUsageCache(): void {
-    usageGeneration++
-    usageCache.clear()
-    usageReads.clear()
-  }
-  const commandSequences = new Map<string, string>()
-  const unclassifiedCommands = new Map<string, Parameters<typeof agentComposerCatalog>[0]>()
   const state = ref<AgentConnectionState>("idle")
   const error = ref<string | null>(null)
   const relayDeniedReason = ref<RelayDeniedReason>()
-  const operations = ref<Record<string, PendingAgentOperation>>({})
   const sessionPresence = ref<Record<string, string[]>>({})
   const retainedDisplays = new Set<string>()
-  const journals = new Map<string, Map<string, AgentEvent>>()
-  const journalTails = new Map<string, string>()
-  const previews = new AgentPreviews()
-  const visiblePreviews = new Map<string, Set<string>>()
-  const pendingPreviews = new Set<string>()
-  let pendingEvents: AgentEvent[] = []
-  const displayTimer = useTimeoutFn(flushDisplay, 33, { immediate: false })
   // Central history and in-flight reads can arrive after a successful deletion.
   const deletedSessions = new Set<string>()
-  // Authoritative daemon archive/restore confirmations (with explicit lastEventSeq)
-  // can arrive before Central history sync advances past the prior sequence.
-  const archiveOverrides = new Map<string, { seq: string; archiveState: AgentSessionRecord["archiveState"] }>()
   const loads = new Map<string, Promise<void>>()
   const reads = new Map<string, Promise<void>>()
   const previewCache = new Map<string, { seq: string; preview: SessionMessagePreview }>()
   const previewLoads = new Map<string, Promise<SessionMessagePreview | null>>()
   const permissionRequests = new Map<string, { sessionId: string; permissionId: string; resolve(value: unknown): void }>()
-  const gitSubscriptions = new Map<string, { sessionId: string; listener(error?: string): void }>()
   let connectionGeneration = 0
   let attendanceAttempt = 0
   let initialized: Promise<void> | null = null
@@ -196,26 +91,49 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   let reconcilingList: Promise<void> | null = null
   let activeSessionId: string | undefined
   let disposed = false
+  const isDisposed = () => disposed
 
-  function projectCommands(sessionId: string, commands: Parameters<typeof agentComposerCatalog>[0]): void {
-    const current = configurations.value[sessionId]
-    const providerId = sessions.value[sessionId]?.provider ?? current?.provider.id
-    const provider = providers.providers.find(provider => provider.id === providerId)
-    configurations.value[sessionId] = {
-      ...(current ?? normalizeAgentConfiguration([], { id: providerId ?? "", name: provider?.name ?? providerId ?? "" })),
-      ...(provider ? agentComposerCatalog(commands, provider.template) : { commands: [], skills: [] }),
-    }
-    if (provider) unclassifiedCommands.delete(sessionId)
-    else unclassifiedCommands.set(sessionId, commands)
-  }
+  const { operations, completeOperation, commandReceived, mutation, checkOperation, reconcileOperations } = useAgentSessionOperations({
+    call, drafts, draftAttachments, draftMentions, draftErrors, snapshotReceived, open, isConnected: () => state.value === "connected",
+  })
+  const {
+    draftConfiguration, draftYolo, draftYoloOverride, sessionDefaults, sessionDefaultsLoaded,
+    applySessionDefaultsToDraft, markDraftOverride, resetDraftOverrides, loadSessionDefaults, saveSessionDefaults, coordinatorOptions,
+  } = useAgentDraftConfiguration(providers, call)
+  const {
+    configurations, classifyPendingCommands, configurationEventReceived, forgetConfiguration,
+    agentConfiguration, clearAgentConfigurationReads, releaseAgentConfiguration, sessionConfiguration, configureSession, switchAgent,
+  } = useAgentSessionConfiguration({ providers, sessions, call, mutation, snapshotReceived })
+  const { agentUsage, cachedAgentUsage, clearUsageCache } = useAgentUsageCache(call)
+  const {
+    updateSession, effectiveArchiveState, applyArchiveState, reconcileArchiveStates, fetchAuthoritativeArchiveStates, forgetArchiveOverride,
+  } = useAgentSessionArchive({ api, sessions, activity, views, deletedSessions, isDisposed })
+  const {
+    journal, journalTail, advance, remember, flushDisplay, clearPreviews, eventReceived, previewReceived, discardPendingDisplay, forgetJournal,
+  } = useAgentSessionJournal({
+    views, sessions, optimisticInputs, deletedSessions, retainedDisplays, view, updateSession, commandReceived, configurationEventReceived,
+    snapshotAdvanced(id, snapshot) {
+      scheduleCacheWrite(id)
+      resolvePermissions()
+      resolveElicitations(snapshot)
+    },
+    readHistory, isDisposed,
+  })
+  const { gitBranches, prepareGit, gitStatus, gitDiff, watchGit, gitChanged, clearGitSubscriptions } = useAgentSessionGit({
+    call,
+    connectionGeneration: () => connectionGeneration,
+    canUnsubscribe: generation => !disposed && generation === connectionGeneration && state.value === "connected",
+    unsubscribe: subscriptionId => client.call("_deskfleet/git/unsubscribe", { subscriptionId }),
+  })
+
   watch(() => providers.providers, () => {
-    for (const [sessionId, commands] of unclassifiedCommands) projectCommands(sessionId, commands)
+    classifyPendingCommands()
     if (sessionDefaults.value) applySessionDefaultsToDraft(sessionDefaults.value)
   })
   watch(() => providers.revision, (current, previous) => {
     if (previous !== undefined && current !== previous) {
       clearUsageCache()
-      agentConfigurationReads.clear()
+      clearAgentConfigurationReads()
     }
   })
 
@@ -224,10 +142,8 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     // Reading back through the ref returns Vue's proxy, including on first use.
     return views.value[id]
   }
-  function journal(id: string): Map<string, AgentEvent> {
-    let events = journals.get(id)
-    if (!events) { events = new Map(); journals.set(id, events) }
-    return events
+  function scheduleCacheWrite(id: string): void {
+    if (cache) { cacheDirty.add(id); if (!cacheTimer.isPending.value) cacheTimer.start() }
   }
   function resolvePermissions(): void {
     for (const [id, pending] of permissionRequests) {
@@ -252,238 +168,11 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
       if (op.sessionId === sessionId && op.method === `_deskfleet/${kind}/respond` && op.params[`${kind}Id`] === requestId) delete operations.value[op.operationId]
     }
   }
-  function completeOperation(operationId: string): void {
-    const pending = operations.value[operationId]
-    if (!pending) return
-    if (pending.text !== undefined && pending.sessionId) {
-      delete draftErrors.value[pending.sessionId]
-      if ((drafts.value[pending.sessionId] ?? "") === pending.text
-        && JSON.stringify(draftMentions.value[pending.sessionId] ?? []) === pending.mentionSnapshot) {
-        drafts.value[pending.sessionId] = ""
-        draftMentions.value[pending.sessionId] = []
-      }
-      draftAttachments.value[pending.sessionId] = (draftAttachments.value[pending.sessionId] ?? []).filter(item => !pending.attachmentIds?.includes(item.id))
-    }
-    delete operations.value[operationId]
-  }
-  function commandReceived(command: AgentCommand): void {
-    const pending = operations.value[command.operationId]
-    if (!pending) return
-    if (command.status === "accepted") return
-    if (command.status === "rejected" || command.status === "failed" || command.status === "uncertain") {
-      pending.error = command.error ?? command.status
-      return
-    }
-    // Keep create/fork results until their caller consumes them: a completion
-    // event can precede a lost response, and the next attempt must find the same Session.
-    if (pending.method === "_deskfleet/session/create" || pending.method === "_deskfleet/session/fork") {
-      pending.result = command.result
-      return
-    }
-    completeOperation(command.operationId)
-  }
-  function apply(event: AgentEvent, snapshot: AgentSnapshot): void {
-    switch (event.kind) {
-      case "session": snapshot.session = { ...event.payload as AgentSessionRecord }; break
-      case "run": replace(snapshot.runs, event.payload as AgentRun, value => value.generation); break
-      case "input": replace(snapshot.inputs, event.payload as AgentInput, value => value.id); break
-      case "turn": replace(snapshot.turns, event.payload as AgentTurn, value => value.id); break
-      case "permission": replace(snapshot.permissions, event.payload as AgentPermission, value => value.id); break
-      case "elicitation": replace(snapshot.elicitations, event.payload as AgentElicitation, value => value.id); break
-      case "command": commandReceived(event.payload as AgentCommand); break
-    }
-    snapshot.session.lastEventSeq = event.seq
-  }
-  function updateSession(record: AgentSessionRecord): void {
-    const override = archiveOverrides.get(record.id)
-    if (override) {
-      if (sequenceCompare(record.lastEventSeq, override.seq) > 0) archiveOverrides.delete(record.id)
-      else record = { ...record, archiveState: override.archiveState }
-    }
-    if (record.archiveState === "archived") delete activity.value[record.id]
-    const current = sessions.value[record.id]
-    // Keep metadata separate from immutable journal payloads. Updating just the
-    // cursor must not invalidate consumers of title, ownership or unread state.
-    if (!current) { sessions.value[record.id] = { ...record }; return }
-    const lastMessageAt = record.lastMessageAt ?? current.lastMessageAt
-    for (const key of Object.keys(current)) if (!(key in record)) Reflect.deleteProperty(current, key)
-    Object.assign(current, record)
-    if (lastMessageAt !== undefined) current.lastMessageAt = lastMessageAt
-  }
-  function maxSequence(...values: (string | undefined)[]): string | undefined {
-    let best: string | undefined
-    for (const value of values) {
-      if (value === undefined) continue
-      if (best === undefined || sequenceCompare(value, best) > 0) best = value
-    }
-    return best
-  }
-  function applyArchiveState(
-    sessionId: string,
-    archiveState: AgentSessionRecord["archiveState"],
-    lastEventSeq: string,
-  ): void {
-    if (deletedSessions.has(sessionId) || !/^\d+$/u.test(lastEventSeq)) return
-    const current = sessions.value[sessionId]
-    const knownSeq = maxSequence(current?.lastEventSeq, views.value[sessionId]?.snapshot?.session.lastEventSeq, archiveOverrides.get(sessionId)?.seq)
-    if (knownSeq !== undefined && sequenceCompare(lastEventSeq, knownSeq) < 0) return
-    archiveOverrides.set(sessionId, { seq: lastEventSeq, archiveState })
-    if (current && current.archiveState !== archiveState) current.archiveState = archiveState
-    if (archiveState === "archived") delete activity.value[sessionId]
-  }
-  function reconcileArchiveStates(
-    states: Readonly<Record<string, { archiveState: AgentSessionRecord["archiveState"]; lastEventSeq: string }>>,
-  ): void {
-    for (const [sessionId, state] of Object.entries(states)) {
-      applyArchiveState(sessionId, state.archiveState, state.lastEventSeq)
-    }
-  }
-  async function fetchAuthoritativeArchiveStates(): Promise<boolean> {
-    const states = await fetchAuthoritativeSessionArchiveStates({
-      api,
-      isDisposed: () => disposed,
-    })
-    if (!states || disposed) return false
-    reconcileArchiveStates(states)
-    return true
-  }
   function reconcileSessionList(): Promise<void> {
     return reconcilingList ??= (async () => {
       if (await fetchAuthoritativeArchiveStates()) return
       if (!disposed) await refresh(undefined, { background: true })
     })().finally(() => { reconcilingList = null })
-  }
-  function advance(id: string): void {
-    const current = view(id)
-    const events = journal(id)
-    current.historySeq = contiguousThrough(current.historySeq, events)
-    if (!current.snapshot) return
-    let next = events.get((BigInt(current.snapshotSeq) + 1n).toString())
-    while (next) {
-      apply(next, current.snapshot)
-      current.snapshotSeq = next.seq
-      next = events.get((BigInt(current.snapshotSeq) + 1n).toString())
-    }
-    if (sequenceCompare(current.snapshotSeq, sessions.value[id]?.lastEventSeq ?? "0") >= 0) updateSession(current.snapshot.session)
-    if (cache) { cacheDirty.add(id); if (!cacheTimer.isPending.value) cacheTimer.start() }
-    resolvePermissions()
-    resolveElicitations(current.snapshot)
-  }
-  function remember(events: Iterable<AgentEvent>, history?: { id: string; complete: boolean }): void {
-    const changed = new Map<string, AgentEvent[]>()
-    for (const event of events) {
-      if (deletedSessions.has(event.sessionId)) continue
-      if (journal(event.sessionId).has(event.seq)) continue
-      markRaw(event)
-      journal(event.sessionId).set(event.seq, event)
-      if (sequenceCompare(event.seq, journalTails.get(event.sessionId) ?? "0") > 0) journalTails.set(event.sessionId, event.seq)
-      if (event.kind === "session" && sequenceCompare(event.seq, sessions.value[event.sessionId]?.lastEventSeq ?? "0") >= 0) updateSession(event.payload as AgentSessionRecord)
-      if (event.kind === "input") delete optimisticInputs.value[event.sessionId]
-      const isMessage = event.kind === "input" && ["pending", "dispatching"].includes((event.payload as AgentInput).state)
-        || event.kind === "acp" && "update" in event.payload && !isSubagentNotification(event.payload) && event.payload.update.sessionUpdate === "agent_message_chunk"
-      const currentSession = isMessage ? sessions.value[event.sessionId] : undefined
-      if (currentSession && (!currentSession.lastMessageAt || event.createdAt > currentSession.lastMessageAt)) currentSession.lastMessageAt = event.createdAt
-      if (event.kind === "command") commandReceived(event.payload as AgentCommand)
-      if (event.kind === "run" && (event.payload as AgentRun).state === "starting"
-        && sequenceCompare(event.seq, commandSequences.get(event.sessionId) ?? "0") > 0) {
-        const current = configurations.value[event.sessionId]
-        if (current) configurations.value[event.sessionId] = { ...current, commands: [], skills: [] }
-        unclassifiedCommands.delete(event.sessionId)
-        commandSequences.set(event.sessionId, event.seq)
-      }
-      if (event.kind === "acp" && "update" in event.payload && !isSubagentNotification(event.payload) && event.payload.update.sessionUpdate === "config_option_update"
-        && sequenceCompare(event.seq, configurationSequences.get(event.sessionId) ?? "0") > 0) {
-        const providerId = sessions.value[event.sessionId]?.provider ?? configurations.value[event.sessionId]?.provider.id
-        const provider = providers.providers.find(provider => provider.id === providerId)
-        configurations.value[event.sessionId] = { ...configurations.value[event.sessionId], ...normalizeAgentConfiguration(event.payload.update.configOptions, providerId ? {
-          id: providerId, name: provider?.name ?? configurations.value[event.sessionId]?.provider.name ?? providerId,
-        } : undefined) }
-        configurationSequences.set(event.sessionId, event.seq)
-      }
-      if (event.kind === "acp" && "update" in event.payload && !isSubagentNotification(event.payload) && event.payload.update.sessionUpdate === "available_commands_update"
-        && sequenceCompare(event.seq, commandSequences.get(event.sessionId) ?? "0") > 0) {
-        projectCommands(event.sessionId, event.payload.update.availableCommands)
-        commandSequences.set(event.sessionId, event.seq)
-      }
-      const additions = changed.get(event.sessionId) ?? []
-      additions.push(event)
-      changed.set(event.sessionId, additions)
-    }
-    // A complete authoritative read also replaces an empty or duplicate-only cached display.
-    if (history?.complete && retainedDisplays.has(history.id) && !changed.has(history.id)) changed.set(history.id, [])
-    for (const [id, additions] of changed) {
-      if (history?.id === id && (history.complete || !retainedDisplays.has(id))) {
-        retainedDisplays.delete(id)
-        advance(id)
-        const current = view(id)
-        previews.committed(id, current.historySeq)
-        visiblePreviews.delete(id)
-        const committed = [...journal(id).values()].sort((left, right) => sequenceCompare(left.seq, right.seq))
-        current.events = committed.concat(takePreview(id, committed.at(-1)?.seq ?? "0"))
-        continue
-      }
-      const current = view(id)
-      // A committed preview has exactly the same draft and sequence. Promote it
-      // without replacing display history, even when a commit spans many frames.
-      const visible = visiblePreviews.get(id)
-      const appended = additions.filter(event => !visible?.delete(event.seq))
-      let previous = current.events.at(-1)?.seq
-      const ordered = appended.every(event => {
-        const follows = previous === undefined || sequenceCompare(event.seq, previous) > 0
-        previous = event.seq
-        return follows
-      })
-      // Live notifications normally extend the journal; only late history needs a full merge.
-      if (ordered && !retainedDisplays.has(id)) current.events.push(...appended)
-      else if (retainedDisplays.has(id)) {
-        const merged = new Map(current.events.map(event => [event.seq, event]))
-        for (const event of journal(id).values()) merged.set(event.seq, event)
-        current.events = [...merged.values()].sort((a, b) => sequenceCompare(a.seq, b.seq))
-      } else {
-        current.events = [...journal(id).values()].sort((left, right) => sequenceCompare(left.seq, right.seq))
-        visiblePreviews.delete(id)
-        retainedDisplays.delete(id)
-      }
-      advance(id)
-      previews.committed(id, current.historySeq)
-      appendPreview(id)
-    }
-  }
-  function takePreview(id: string, after: string): AgentEvent[] {
-    const events = previews.after(id, after)
-    if (events.length) {
-      let visible = visiblePreviews.get(id)
-      if (!visible) { visible = new Set(); visiblePreviews.set(id, visible) }
-      for (const event of events) visible.add(event.seq)
-    }
-    return events.map(event => markRaw(event))
-  }
-  function appendPreview(id: string): void {
-    if (deletedSessions.has(id)) return
-    const current = view(id)
-    const events = takePreview(id, current.events.at(-1)?.seq ?? "0")
-    if (events.length) current.events.push(...events)
-  }
-  function flushDisplay(recoverHistory = true): void {
-    displayTimer.stop()
-    const events = pendingEvents
-    pendingEvents = []
-    remember(events)
-    for (const id of pendingPreviews) appendPreview(id)
-    pendingPreviews.clear()
-    if (!recoverHistory || disposed) return
-    for (const id of new Set(events.map(event => event.sessionId))) {
-      const current = views.value[id]
-      if (current?.snapshot && sequenceCompare(current.historySeq, journalTails.get(id) ?? "0") < 0 && !current.loading) void readHistory(id).catch(() => {})
-    }
-  }
-  function clearPreviews(): void {
-    pendingPreviews.clear()
-    visiblePreviews.clear()
-    for (const id of previews.ids()) {
-      previews.delete(id)
-      if (views.value[id]) views.value[id]!.events = [...journal(id).values()].sort((left, right) => sequenceCompare(left.seq, right.seq))
-    }
   }
   function snapshotReceived(snapshot: AgentSnapshot): void {
     if (deletedSessions.has(snapshot.session.id)) return
@@ -510,7 +199,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
       initialized = null
       connectionGeneration++
       clearUsageCache()
-      gitSubscriptions.clear()
+      clearGitSubscriptions()
       sessionPresence.value = {}
       live.clear()
       for (const pending of permissionRequests.values()) pending.resolve({ outcome: { outcome: "cancelled" } })
@@ -518,21 +207,12 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     }
   }, (notification: AgentNotification) => {
     if (notification.method === "_deskfleet/session/event") {
-      const event = notification.params as AgentEvent
-      pendingEvents.push(event)
-      if (event.kind === "acp" && "update" in event.payload
-        && ["agent_message_chunk", "agent_thought_chunk"].includes(event.payload.update.sessionUpdate)) {
-        if (!displayTimer.isPending.value) displayTimer.start()
-      } else flushDisplay()
+      eventReceived(notification.params as AgentEvent)
     } else if (notification.method === "_deskfleet/session/live") {
       const update = notification.params as AgentLiveUpdate
       if (!deletedSessions.has(update.sessionId)) live.receive(update)
     } else if (notification.method === "_deskfleet/session/preview") {
-      const preview = notification.params as AgentPreview
-      if (!deletedSessions.has(preview.sessionId) && previews.receive(preview)) {
-        pendingPreviews.add(preview.sessionId)
-        if (!displayTimer.isPending.value) displayTimer.start()
-      }
+      previewReceived(notification.params as AgentPreview)
     } else if (notification.method === "_deskfleet/session/presence") {
       const update = notification.params as { sessionId: string; userIds: string[] }
       if (update.userIds.length) sessionPresence.value = { ...sessionPresence.value, [update.sessionId]: update.userIds }
@@ -542,9 +222,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
         sessionPresence.value = next
       }
     } else if (notification.method === "_deskfleet/git/changed") {
-      const change = notification.params as GitChangedNotification
-      const subscription = gitSubscriptions.get(change.subscriptionId)
-      if (subscription?.sessionId === change.sessionId) subscription.listener(change.error)
+      gitChanged(notification.params as GitChangedNotification)
     } else if (notification.method === "$/cancel_request") {
       const id = String((notification.params as { requestId: string | number }).requestId)
       permissionRequests.get(id)?.resolve({ outcome: { outcome: "cancelled" } })
@@ -638,11 +316,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     const received = new Map(records.filter(session => !deletedSessions.has(session.id)).map(session => [session.id, session]))
     for (const record of records) {
       if (deletedSessions.has(record.id)) continue
-      const override = archiveOverrides.get(record.id)
-      const effectiveArchiveState = override && sequenceCompare(record.lastEventSeq, override.seq) <= 0
-        ? override.archiveState
-        : record.archiveState
-      if (effectiveArchiveState === "archived") {
+      if (effectiveArchiveState(record) === "archived") {
         delete activity.value[record.id]
         continue
       }
@@ -687,7 +361,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
         if (sequenceCompare(last, stagedTail) > 0) stagedTail = last
         // Live commits can fill a gap while a history page is in flight.
         const through = contiguousThrough(afterSeq, journal(id), staged)
-        if ([stagedTail, current.snapshotSeq, journalTails.get(id) ?? "0"].every(target => sequenceCompare(through, target) >= 0)) break
+        if ([stagedTail, current.snapshotSeq, journalTail(id)].every(target => sequenceCompare(through, target) >= 0)) break
         if (page.length === 0 || through === afterSeq) throw new Error("Conversation history is incomplete; reconnect to load missing events")
         afterSeq = through
       }
@@ -778,7 +452,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
       await readHistory(id)
       if (disposed || views.value[id] !== current) return
       current.loading = false
-      if (cache) { cacheDirty.add(id); if (!cacheTimer.isPending.value) cacheTimer.start() }
+      scheduleCacheWrite(id)
       await reconcileOperations(id)
     })().catch(async reason => {
       await cached
@@ -788,12 +462,6 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     }).finally(() => { current.loading = false; current.syncing = false; loads.delete(id) })
     loads.set(id, loading)
     return loading
-  }
-  async function reconcileOperations(id: string): Promise<void> {
-    for (const pending of Object.values(operations.value).filter(value => value.sessionId === id)) {
-      const command = await call("_deskfleet/command/get", { operationId: pending.operationId })
-      if (command) commandReceived(command)
-    }
   }
   async function attend(sessionId: string): Promise<boolean> {
     if (state.value !== "connected") return false
@@ -829,213 +497,6 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
       if (generation !== connectionGeneration || state.value !== "connected") return
       await client.call("_deskfleet/session/leave", { sessionId })
     } catch { /* A closed channel already removed this viewer. */ }
-  }
-  async function mutation<M extends Exclude<AgentMethod, "_deskfleet/session/list" | "_deskfleet/session/subscribe" | "_deskfleet/session/history" | "_deskfleet/command/get" | "_deskfleet/agent/configuration" | "_deskfleet/agent/usage" | "_deskfleet/session-defaults/get" | "_deskfleet/session-defaults/set" | "_deskfleet/session-defaults/coordinator-options" | "_deskfleet/session/configuration" | "_deskfleet/git/branches" | "_deskfleet/git/prepare" | "_deskfleet/git/status" | "_deskfleet/git/diff" | "_deskfleet/git/subscribe" | "_deskfleet/git/unsubscribe" | "_deskfleet/session/attend" | "_deskfleet/session/leave" | "_deskfleet/composer/references" | "_deskfleet/composer/resolve">>(
-    method: M, params: Omit<AgentMethods[M]["params"], "operationId">, text?: string, submittedDraft?: SubmittedAgentDraft,
-  ): Promise<AgentMethods[M]["result"]> {
-    const operationId = crypto.randomUUID()
-    const requestParams = markRaw(cloneFnJSON({ ...params, operationId }))
-    const sessionId = "sessionId" in requestParams ? requestParams.sessionId as string : undefined
-    operations.value[operationId] = { operationId, sessionId, method, text,
-      ...(text !== undefined && sessionId ? {
-        attachmentIds: submittedDraft ? [...submittedDraft.attachmentIds] : (draftAttachments.value[sessionId] ?? []).map(item => item.id),
-        mentionSnapshot: JSON.stringify(submittedDraft?.mentions ?? draftMentions.value[sessionId] ?? []),
-      } : {}),
-      workspaceId: "workspaceId" in requestParams ? requestParams.workspaceId as string : undefined, params: requestParams }
-    try {
-      const result = await call(method, requestParams as AgentMethods[M]["params"])
-      completeOperation(operationId)
-      return result
-    } catch (reason) {
-      const pending = operations.value[operationId]
-      if (pending?.result && (pending.method === "_deskfleet/session/create" || pending.method === "_deskfleet/session/fork")) {
-        const result = await resolveCommandResult(pending.result)
-        completeOperation(operationId)
-        return result as AgentMethods[M]["result"]
-      }
-      if (pending) pending.error = messageOf(reason)
-      throw reason
-    }
-  }
-  async function resolveCommandResult(result: unknown): Promise<unknown> {
-    return isSnapshotReference(result) ? call("_deskfleet/session/subscribe", { sessionId: result.sessionId }) : result
-  }
-  async function checkOperation(operationId: string, { refreshSession = true } = {}): Promise<unknown> {
-    const pending = operations.value[operationId]
-    if (!pending) return
-    const received = async (result: unknown): Promise<unknown> => {
-      const resolved = await resolveCommandResult(result)
-      if (isSnapshotReference(result) || pending.method === "_deskfleet/session/fork" || pending.method === "_deskfleet/session/rename" || pending.method === "_deskfleet/session/yolo" || pending.method === "_deskfleet/session/read" || pending.method === "_deskfleet/session/unread") snapshotReceived(resolved as AgentSnapshot)
-      completeOperation(operationId)
-      return resolved
-    }
-    try {
-      if (pending.result) return await received(pending.result)
-      const command = await call("_deskfleet/command/get", { operationId })
-      if (command && ["failed", "rejected", "uncertain"].includes(command.status)) {
-        delete operations.value[operationId]
-        throw new Error(command.error ?? command.status)
-      }
-      if (command?.status === "completed") {
-        pending.result = command.result
-        return await received(command.result)
-      }
-      // Reuse the exact request identity when the first response was lost. The
-      // daemon serializes duplicates, including a request still being accepted.
-      const result = await call(pending.method, pending.params as AgentMethods[typeof pending.method]["params"])
-      return await received(result)
-    } finally {
-      if (refreshSession && pending.sessionId && state.value === "connected") await open(pending.sessionId)
-    }
-  }
-
-  function agentConfigurationReadKey(params: Omit<AgentConfigurationParams, "release">): string {
-    const selectionKey = (selection?: { model?: string; reasoningEffort?: string; mode?: string; configValues?: Record<string, string | boolean> }) => {
-      if (!selection) return null
-      const configValues = selection.configValues
-        ? Object.entries(selection.configValues).sort(([a], [b]) => a.localeCompare(b))
-        : null
-      return [selection.model ?? null, selection.reasoningEffort ?? null, selection.mode ?? null, configValues]
-    }
-    return JSON.stringify([
-      params.provider, params.workspaceId ?? null, Boolean(params.composer),
-      Boolean(params.cache), params.includeMatrix !== false,
-      selectionKey(params), selectionKey(params.restore),
-    ])
-  }
-  function agentConfiguration(params: Omit<AgentConfigurationParams, "release">): Promise<AgentConfiguration> {
-    const run = async (): Promise<AgentConfiguration> => {
-      const result = await call("_deskfleet/agent/configuration", params)
-      if (!result) throw new Error("Agent configuration is unavailable")
-      return result
-    }
-    if (params.refresh) {
-      for (const [entryKey, entry] of agentConfigurationReads) {
-        if (entry.provider === params.provider && entry.workspaceId === params.workspaceId) {
-          agentConfigurationReads.delete(entryKey)
-        }
-      }
-      return run()
-    }
-    if (params.probeId) return run()
-    const key = agentConfigurationReadKey(params)
-    const current = agentConfigurationReads.get(key)
-    if (current) return current.reading
-    const reading = run().finally(() => {
-      if (agentConfigurationReads.get(key)?.reading === reading) agentConfigurationReads.delete(key)
-    })
-    agentConfigurationReads.set(key, { provider: params.provider, workspaceId: params.workspaceId, reading })
-    return reading
-  }
-  async function releaseAgentConfiguration(params: { provider: string; workspaceId?: string; probeId: string }): Promise<void> {
-    await call("_deskfleet/agent/configuration", { ...params, release: true })
-  }
-  async function loadSessionDefaults(options?: { strict?: boolean }): Promise<SessionDefaultsSnapshot | null> {
-    try {
-      const snapshot = await call("_deskfleet/session-defaults/get", {})
-      sessionDefaults.value = snapshot
-      sessionDefaultsLoaded.value = true
-      applySessionDefaultsToDraft(snapshot)
-      return snapshot
-    } catch (reason) {
-      if (options?.strict) throw reason
-      sessionDefaults.value = null
-      sessionDefaultsLoaded.value = true
-      return null
-    }
-  }
-  async function saveSessionDefaults(update: SessionDefaultsUpdate): Promise<SessionDefaultsSnapshot> {
-    const snapshot = await call("_deskfleet/session-defaults/set", update)
-    sessionDefaults.value = snapshot
-    sessionDefaultsLoaded.value = true
-    applySessionDefaultsToDraft(snapshot)
-    return snapshot
-  }
-  async function coordinatorOptions(provider: string, model?: string): Promise<SuperCoordinatorOptions> {
-    return call("_deskfleet/session-defaults/coordinator-options", { provider, ...(model ? { model } : {}) })
-  }
-  function cachedAgentUsage(provider: string): AgentQuotaItem[] | null {
-    const cached = usageCache.get(provider)
-    return cached && cached.expiresAt > Date.now() ? cached.items : null
-  }
-  function agentUsage(provider: string, options?: { force?: boolean }): Promise<AgentQuotaItem[]> {
-    if (!options?.force) {
-      const cached = cachedAgentUsage(provider)
-      if (cached !== null) return Promise.resolve(cached)
-      const inflight = usageReads.get(provider)
-      if (inflight) return inflight
-    }
-    const generation = usageGeneration
-    const reading = call("_deskfleet/agent/usage", { provider })
-      .then(items => {
-        if (generation === usageGeneration) {
-          usageCache.set(provider, { items, expiresAt: Date.now() + USAGE_CACHE_TTL_MS })
-        }
-        return items
-      })
-      .finally(() => {
-        if (usageReads.get(provider) === reading) usageReads.delete(provider)
-      })
-    usageReads.set(provider, reading)
-    return reading
-  }
-  function configurationEpoch(sessionId: string): number {
-    return configurationEpochs.get(sessionId) ?? 0
-  }
-  function emptyConfiguration(providerId: string | undefined): AgentConfiguration {
-    const id = providerId ?? ""
-    return normalizeAgentConfiguration([], { id, name: providers.providers.find(provider => provider.id === id)?.name ?? id })
-  }
-  function mergeConfiguration(sessionId: string, result: AgentConfiguration, sequence: string | undefined, commands: string | undefined, epoch: number): AgentConfiguration {
-    const expected = sessions.value[sessionId]?.provider
-    // A response for the replaced Agent must not overwrite the new provider's state,
-    // including when its request started before the switch was confirmed.
-    if (epoch !== configurationEpoch(sessionId) || expected !== undefined && result.provider.id !== expected) {
-      const latest = configurations.value[sessionId]
-      return latest && (expected === undefined || latest.provider.id === expected) ? latest : emptyConfiguration(expected)
-    }
-    const latest = configurations.value[sessionId]
-    const catalog = commands === commandSequences.get(sessionId) ? result : latest ?? result
-    if (catalog === result) unclassifiedCommands.delete(sessionId)
-    configurations.value[sessionId] = {
-      ...(sequence === configurationSequences.get(sessionId) ? result : latest ?? result),
-      commands: catalog.commands, skills: catalog.skills,
-    }
-    return configurations.value[sessionId]!
-  }
-  function sessionConfiguration(sessionId: string, composer = false): Promise<AgentConfiguration> {
-    const epoch = configurationEpoch(sessionId)
-    const key = `${sessionId}:${epoch}:${composer}`
-    const current = configurationReads.get(key)
-    if (current) return current
-    const sequence = configurationSequences.get(sessionId)
-    const commands = commandSequences.get(sessionId)
-    const reading = call("_deskfleet/session/configuration", { sessionId, ...(composer ? { composer } : {}) })
-      .then(result => mergeConfiguration(sessionId, result, sequence, commands, epoch))
-      .finally(() => { configurationReads.delete(key) })
-    configurationReads.set(key, reading)
-    return reading
-  }
-  async function configureSession(sessionId: string, choices: Omit<AgentSelection, "provider">): Promise<AgentConfiguration> {
-    const epoch = configurationEpoch(sessionId)
-    const sequence = configurationSequences.get(sessionId)
-    const commands = commandSequences.get(sessionId)
-    const result = await mutation("_deskfleet/session/configure", { sessionId, ...choices })
-    return mergeConfiguration(sessionId, result, sequence, commands, epoch)
-  }
-  /** Replace a stopped Session's Agent; its previous conversation context is not transferred. */
-  async function switchAgent(sessionId: string, provider: string): Promise<void> {
-    // Fence reads that started before the user confirmed the replacement.
-    configurationEpochs.set(sessionId, configurationEpoch(sessionId) + 1)
-    snapshotReceived(await mutation("_deskfleet/session/switch-agent", { sessionId, provider }))
-    // The previous Agent's catalog and command list do not describe the replacement.
-    // Keep values already projected from the new provider's live events.
-    if (configurations.value[sessionId]?.provider.id !== provider) {
-      delete configurations.value[sessionId]
-      configurationSequences.delete(sessionId)
-      commandSequences.delete(sessionId)
-      unclassifiedCommands.delete(sessionId)
-    }
   }
   async function capacityAction(action: "create" | "fork" | "restore", details: SessionCapacityDetails, run: () => Promise<AgentSnapshot>, track: ReturnType<typeof captureAnalyticsContext>): Promise<AgentSnapshot> {
     track("session_action", { action, outcome: "attempt", ...details })
@@ -1227,47 +688,18 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     void cache?.remove(sessionId)
     for (const elicitation of views.value[sessionId]?.snapshot?.elicitations ?? []) delete elicitationDrafts.value[elicitation.id]
     delete sessions.value[sessionId]
-    archiveOverrides.delete(sessionId)
+    forgetArchiveOverride(sessionId)
     delete activity.value[sessionId]
     delete views.value[sessionId]
     delete optimisticInputs.value[sessionId]
-    delete configurations.value[sessionId]
-    configurationSequences.delete(sessionId)
-    journals.delete(sessionId)
-    journalTails.delete(sessionId)
-    previews.delete(sessionId)
+    forgetConfiguration(sessionId)
+    forgetJournal(sessionId)
     live.remove(sessionId)
-    visiblePreviews.delete(sessionId)
     previewCache.delete(sessionId)
   }
-  const gitBranches = (workspaceId: string) => call("_deskfleet/git/branches", { workspaceId })
-  const prepareGit = (workspaceId: string, context: AgentSessionContext, confirmationToken?: string) => call("_deskfleet/git/prepare", { workspaceId, context, ...(confirmationToken ? { confirmationToken } : {}) })
-  const gitStatus = (sessionId: string, force = false, mode?: GitChangesMode) => call("_deskfleet/git/status", { sessionId, ...(force ? { force } : {}), ...(mode ? { mode } : {}) })
   const composerReferences = (params: ComposerReferenceSearch) => call("_deskfleet/composer/references", params)
   const resolveComposerReferences = (sessionId: string, references: ComposerReference[]) => call("_deskfleet/composer/resolve", { sessionId, references })
-  const gitDiff = (request: GitDiffRequest) => call("_deskfleet/git/diff", request)
-  async function watchGit(sessionId: string, listener: (error?: string) => void): Promise<() => void> {
-    const subscriptionId = crypto.randomUUID()
-    const generation = connectionGeneration
-    const subscription = { sessionId, listener }
-    gitSubscriptions.set(subscriptionId, subscription)
-    const stop = () => {
-      if (gitSubscriptions.get(subscriptionId) !== subscription) return
-      gitSubscriptions.delete(subscriptionId)
-      // A released view must never reconnect merely to remove an old subscription.
-      if (!disposed && generation === connectionGeneration && state.value === "connected") {
-        void client.call("_deskfleet/git/unsubscribe", { subscriptionId }).catch(() => {})
-      }
-    }
-    try {
-      await call("_deskfleet/git/subscribe", { sessionId, subscriptionId })
-      return stop
-    } catch (reason) {
-      stop()
-      throw reason
-    }
-  }
   const closeTransport = () => { flushDisplay(false); clearPreviews(); client.close() }
-  onScopeDispose(() => { cacheTimer.stop(); persistConversations(); disposed = true; displayTimer.stop(); pendingEvents = []; pendingPreviews.clear(); gitSubscriptions.clear(); closeTransport() })
+  onScopeDispose(() => { cacheTimer.stop(); persistConversations(); disposed = true; discardPendingDisplay(); clearGitSubscriptions(); closeTransport() })
   return { notices: live.notices, authStatuses: live.authStatuses, dismissNotice: live.dismiss, sessions, views, isWorking, applyArchiveState, reconcileArchiveStates, reconcileSessionList, drafts, draftAttachments, draftMentions, draftErrors, preparingDrafts, optimisticInputs, elicitationDrafts, clearWorkerRequest, draftConfiguration, draftYolo, sessionDefaults, sessionDefaultsLoaded, loadSessionDefaults, saveSessionDefaults, coordinatorOptions, markDraftOverride, resetDraftOverrides, configurations, agentConfiguration, releaseAgentConfiguration, agentUsage, cachedAgentUsage, sessionConfiguration, configureSession, switchAgent, state, error, relayDeniedReason, operations, sessionPresence, refresh, open, readPreview, attend, leave, markRead, markUnread, checkOperation, create, fork, submit, steer, withdraw, retry, cancel, respond, respondToElicitation, stop, rename, setYolo, archive, restore, remove, composerReferences, resolveComposerReferences, gitBranches, prepareGit, gitStatus, gitDiff, watchGit, closeTransport }
 })

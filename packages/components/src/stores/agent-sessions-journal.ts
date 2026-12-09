@@ -1,0 +1,196 @@
+import type { AgentCommand, AgentElicitation, AgentEvent, AgentInput, AgentPermission, AgentPreview, AgentRun, AgentSessionRecord, AgentSnapshot, AgentTurn } from "@deskfleet/protocol/agent"
+import { isSubagentNotification } from "@deskfleet/protocol/agent-session-scope"
+import { useTimeoutFn } from "@vueuse/core"
+import { markRaw, type Ref } from "vue"
+import { AgentPreviews } from "../services/agent-preview.ts"
+import { contiguousThrough, replace, sequenceCompare, type AgentSessionView } from "./agent-sessions-shared.ts"
+
+interface AgentSessionJournalOptions {
+  views: Ref<Record<string, AgentSessionView>>
+  sessions: Ref<Record<string, AgentSessionRecord>>
+  optimisticInputs: Ref<Record<string, AgentInput>>
+  deletedSessions: ReadonlySet<string>
+  /** Sessions showing cached or retained history that the journal has not yet replaced. */
+  retainedDisplays: Set<string>
+  view(id: string): AgentSessionView
+  updateSession(record: AgentSessionRecord): void
+  commandReceived(command: AgentCommand): void
+  configurationEventReceived(event: AgentEvent): void
+  /** Runs after a Session's snapshot advanced through newly contiguous events. */
+  snapshotAdvanced(id: string, snapshot: AgentSnapshot): void
+  readHistory(id: string): Promise<void>
+  isDisposed(): boolean
+}
+
+/**
+ * Durable per-Session event journals, the snapshots folded from them, and the
+ * display history with its ephemeral preview tail, batched per animation frame.
+ */
+export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
+  const { views, sessions, optimisticInputs, deletedSessions, retainedDisplays, view, updateSession, commandReceived } = options
+  const journals = new Map<string, Map<string, AgentEvent>>()
+  const journalTails = new Map<string, string>()
+  const previews = new AgentPreviews()
+  const visiblePreviews = new Map<string, Set<string>>()
+  const pendingPreviews = new Set<string>()
+  let pendingEvents: AgentEvent[] = []
+  const displayTimer = useTimeoutFn(flushDisplay, 33, { immediate: false })
+
+  function journal(id: string): Map<string, AgentEvent> {
+    let events = journals.get(id)
+    if (!events) { events = new Map(); journals.set(id, events) }
+    return events
+  }
+  function journalTail(id: string): string {
+    return journalTails.get(id) ?? "0"
+  }
+  function apply(event: AgentEvent, snapshot: AgentSnapshot): void {
+    switch (event.kind) {
+      case "session": snapshot.session = { ...event.payload as AgentSessionRecord }; break
+      case "run": replace(snapshot.runs, event.payload as AgentRun, value => value.generation); break
+      case "input": replace(snapshot.inputs, event.payload as AgentInput, value => value.id); break
+      case "turn": replace(snapshot.turns, event.payload as AgentTurn, value => value.id); break
+      case "permission": replace(snapshot.permissions, event.payload as AgentPermission, value => value.id); break
+      case "elicitation": replace(snapshot.elicitations, event.payload as AgentElicitation, value => value.id); break
+      case "command": commandReceived(event.payload as AgentCommand); break
+    }
+    snapshot.session.lastEventSeq = event.seq
+  }
+  function advance(id: string): void {
+    const current = view(id)
+    const events = journal(id)
+    current.historySeq = contiguousThrough(current.historySeq, events)
+    if (!current.snapshot) return
+    let next = events.get((BigInt(current.snapshotSeq) + 1n).toString())
+    while (next) {
+      apply(next, current.snapshot)
+      current.snapshotSeq = next.seq
+      next = events.get((BigInt(current.snapshotSeq) + 1n).toString())
+    }
+    if (sequenceCompare(current.snapshotSeq, sessions.value[id]?.lastEventSeq ?? "0") >= 0) updateSession(current.snapshot.session)
+    options.snapshotAdvanced(id, current.snapshot)
+  }
+  function remember(events: Iterable<AgentEvent>, history?: { id: string; complete: boolean }): void {
+    const changed = new Map<string, AgentEvent[]>()
+    for (const event of events) {
+      if (deletedSessions.has(event.sessionId)) continue
+      if (journal(event.sessionId).has(event.seq)) continue
+      markRaw(event)
+      journal(event.sessionId).set(event.seq, event)
+      if (sequenceCompare(event.seq, journalTails.get(event.sessionId) ?? "0") > 0) journalTails.set(event.sessionId, event.seq)
+      if (event.kind === "session" && sequenceCompare(event.seq, sessions.value[event.sessionId]?.lastEventSeq ?? "0") >= 0) updateSession(event.payload as AgentSessionRecord)
+      if (event.kind === "input") delete optimisticInputs.value[event.sessionId]
+      const isMessage = event.kind === "input" && ["pending", "dispatching"].includes((event.payload as AgentInput).state)
+        || event.kind === "acp" && "update" in event.payload && !isSubagentNotification(event.payload) && event.payload.update.sessionUpdate === "agent_message_chunk"
+      const currentSession = isMessage ? sessions.value[event.sessionId] : undefined
+      if (currentSession && (!currentSession.lastMessageAt || event.createdAt > currentSession.lastMessageAt)) currentSession.lastMessageAt = event.createdAt
+      if (event.kind === "command") commandReceived(event.payload as AgentCommand)
+      options.configurationEventReceived(event)
+      const additions = changed.get(event.sessionId) ?? []
+      additions.push(event)
+      changed.set(event.sessionId, additions)
+    }
+    // A complete authoritative read also replaces an empty or duplicate-only cached display.
+    if (history?.complete && retainedDisplays.has(history.id) && !changed.has(history.id)) changed.set(history.id, [])
+    for (const [id, additions] of changed) {
+      if (history?.id === id && (history.complete || !retainedDisplays.has(id))) {
+        retainedDisplays.delete(id)
+        advance(id)
+        const current = view(id)
+        previews.committed(id, current.historySeq)
+        visiblePreviews.delete(id)
+        const committed = [...journal(id).values()].sort((left, right) => sequenceCompare(left.seq, right.seq))
+        current.events = committed.concat(takePreview(id, committed.at(-1)?.seq ?? "0"))
+        continue
+      }
+      const current = view(id)
+      // A committed preview has exactly the same draft and sequence. Promote it
+      // without replacing display history, even when a commit spans many frames.
+      const visible = visiblePreviews.get(id)
+      const appended = additions.filter(event => !visible?.delete(event.seq))
+      let previous = current.events.at(-1)?.seq
+      const ordered = appended.every(event => {
+        const follows = previous === undefined || sequenceCompare(event.seq, previous) > 0
+        previous = event.seq
+        return follows
+      })
+      // Live notifications normally extend the journal; only late history needs a full merge.
+      if (ordered && !retainedDisplays.has(id)) current.events.push(...appended)
+      else if (retainedDisplays.has(id)) {
+        const merged = new Map(current.events.map(event => [event.seq, event]))
+        for (const event of journal(id).values()) merged.set(event.seq, event)
+        current.events = [...merged.values()].sort((a, b) => sequenceCompare(a.seq, b.seq))
+      } else {
+        current.events = [...journal(id).values()].sort((left, right) => sequenceCompare(left.seq, right.seq))
+        visiblePreviews.delete(id)
+        retainedDisplays.delete(id)
+      }
+      advance(id)
+      previews.committed(id, current.historySeq)
+      appendPreview(id)
+    }
+  }
+  function takePreview(id: string, after: string): AgentEvent[] {
+    const events = previews.after(id, after)
+    if (events.length) {
+      let visible = visiblePreviews.get(id)
+      if (!visible) { visible = new Set(); visiblePreviews.set(id, visible) }
+      for (const event of events) visible.add(event.seq)
+    }
+    return events.map(event => markRaw(event))
+  }
+  function appendPreview(id: string): void {
+    if (deletedSessions.has(id)) return
+    const current = view(id)
+    const events = takePreview(id, current.events.at(-1)?.seq ?? "0")
+    if (events.length) current.events.push(...events)
+  }
+  function flushDisplay(recoverHistory = true): void {
+    displayTimer.stop()
+    const events = pendingEvents
+    pendingEvents = []
+    remember(events)
+    for (const id of pendingPreviews) appendPreview(id)
+    pendingPreviews.clear()
+    if (!recoverHistory || options.isDisposed()) return
+    for (const id of new Set(events.map(event => event.sessionId))) {
+      const current = views.value[id]
+      if (current?.snapshot && sequenceCompare(current.historySeq, journalTails.get(id) ?? "0") < 0 && !current.loading) void options.readHistory(id).catch(() => {})
+    }
+  }
+  function clearPreviews(): void {
+    pendingPreviews.clear()
+    visiblePreviews.clear()
+    for (const id of previews.ids()) {
+      previews.delete(id)
+      if (views.value[id]) views.value[id]!.events = [...journal(id).values()].sort((left, right) => sequenceCompare(left.seq, right.seq))
+    }
+  }
+  /** Queue a live event; streamed message chunks are batched, everything else flushes now. */
+  function eventReceived(event: AgentEvent): void {
+    pendingEvents.push(event)
+    if (event.kind === "acp" && "update" in event.payload
+      && ["agent_message_chunk", "agent_thought_chunk"].includes(event.payload.update.sessionUpdate)) {
+      if (!displayTimer.isPending.value) displayTimer.start()
+    } else flushDisplay()
+  }
+  function previewReceived(preview: AgentPreview): void {
+    if (!deletedSessions.has(preview.sessionId) && previews.receive(preview)) {
+      pendingPreviews.add(preview.sessionId)
+      if (!displayTimer.isPending.value) displayTimer.start()
+    }
+  }
+  /** Drop queued display work without applying it. */
+  function discardPendingDisplay(): void {
+    displayTimer.stop()
+    pendingEvents = []
+    pendingPreviews.clear()
+  }
+  function forgetJournal(sessionId: string): void {
+    journals.delete(sessionId)
+    journalTails.delete(sessionId)
+    previews.delete(sessionId)
+    visiblePreviews.delete(sessionId)
+  }
+  return { journal, journalTail, advance, remember, flushDisplay, clearPreviews, eventReceived, previewReceived, discardPendingDisplay, forgetJournal }
+}
