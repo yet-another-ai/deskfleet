@@ -43,7 +43,7 @@ function leave(): void {
 <template>
   <SettingsLayout :title="t('team.settings')" :sections="sections" :index="route.name === 'team-settings'" :index-route="{ name: 'team-settings' }" :motion="motion" :wide="route.name === 'team-settings-ai-usage'" @back="leave">
     <template v-if="team" #indexHeader>
-      <div class="ui-card flex items-center gap-3.5 px-4 py-3.5 shadow-ui-card">
+      <div class="ui-card flex items-center gap-3.5 px-4 py-3.5">
         <span class="ui-avatar squircle-lg h-11 w-11 text-base" aria-hidden="true">{{ team.name.trim().charAt(0).toUpperCase() || "T" }}</span>
         <div class="min-w-0 flex-1">
           <div class="flex items-center gap-2">

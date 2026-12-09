@@ -124,7 +124,7 @@ useEventListener(window, "keydown", (event: KeyboardEvent) => {
             <h1 class="m-0 mb-4 px-0.5 text-[26px] font-bold leading-tight tracking-tight text-ui-text">{{ pageTitle }}</h1>
             <div v-if="$slots.indexHeader" class="mb-4"><slot name="indexHeader" /></div>
             <nav :aria-label="t('settings.sections')" class="flex flex-col gap-4" data-settings-index>
-              <ul v-for="(group, gi) in groups" :key="gi" class="ui-card shadow-ui-card">
+              <ul v-for="(group, gi) in groups" :key="gi" class="ui-card">
                 <li v-for="(item, ii) in group" :key="ii">
                   <RouterLink :to="item.mobileTo ?? item.to" class="flex min-h-12.5 items-center gap-3 px-3.5 py-2.5 text-ui-text no-underline ui-motion hover:bg-ui-hover active:bg-ui-active" @click="platformClient.haptic?.('tick')">
                     <span class="squircle-lg flex h-8 w-8 shrink-0 items-center justify-center bg-[color-mix(in_srgb,currentColor_13%,transparent)] text-[var(--tile,var(--ui-color-text-muted))] shadow-[inset_0_0_0_1px_color-mix(in_srgb,currentColor_14%,transparent)]" :style="item.tone && { '--tile': TONES[item.tone] }" aria-hidden="true">
