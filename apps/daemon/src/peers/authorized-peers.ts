@@ -53,6 +53,7 @@ interface AuthorizedPeer extends AuthorizedChannels {
   localSdp?: string
   mux?: AuthorizedMux
   input?: DesktopInputChannel
+  audioOffered?: boolean
   desktopStart?: "starting" | "started"
   desktopStreams?: RegistrationDesktopStreams
   drainingTerminalError?: boolean
@@ -183,6 +184,7 @@ export class AuthorizedPeers {
     const owned: AuthorizedPeer = {
       release,
       authorization: structuredClone(params.authorization), native, remoteSdp: params.sdp,
+      audioOffered: purpose === "desktop" ? (params.options?.audio ?? false) : undefined,
       desktopStreams: purpose === "desktop" ? this.#desktopStreams : undefined,
       timer: setTimeout(() => { void this.close(params.peerId).catch(error => console.error("Expired peer cleanup failed", error)) }, Date.parse(params.authorization.expiresAt) - this.#now()),
     }
@@ -423,7 +425,7 @@ export class AuthorizedPeers {
       if (audio !== undefined) native.setDesktopAudio(audio)
       await native.startDesktop(capture, streams.pool ??= createDesktopStreamPool())
       this.#live(id, "desktop:stream")
-      await owned.input!.started(options.control === true)
+      await owned.input!.started(options.control === true, options.audio ?? (owned.audioOffered === true))
       this.#live(id, "desktop:stream")
       owned.desktopStart = "started"
     } catch (error) {

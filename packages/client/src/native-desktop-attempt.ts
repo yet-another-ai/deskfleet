@@ -1,4 +1,5 @@
 import type { CentralApi } from "./central.ts"
+import { createDesktopLiveSettings, type DesktopLiveSettings } from "./desktop-live-settings.ts"
 import { DESKTOP_START_TIMEOUT_MS, type DesktopCapabilities, type IceCandidate, type VideoCodec } from "./desktop-media.ts"
 import type { NativeDesktopRequest } from "./native-desktop.ts"
 import type { CodecPreference, ViewerEvent, ViewerProcess, ViewerUiState } from "./native-desktop-session.ts"
@@ -21,7 +22,7 @@ export function openNativeDesktopAttempt(
   update: (state: Partial<ViewerUiState>) => void,
   failed: (error: Error & { codec?: VideoCodec; reason?: string }) => void,
   policy: AttemptCodecPolicy,
-): { ready: Promise<void>; receive(event: ViewerEvent): void; setControl(control: boolean): void; canSelectDisplay(displayId: number, preference: CodecPreference): boolean; cancel(): void; release(): Promise<void> } {
+): { ready: Promise<void>; receive(event: ViewerEvent): void; setControl(control: boolean): void; setAudio(audio: boolean): void; canSelectDisplay(displayId: number, preference: CodecPreference): boolean; cancel(): void; release(): Promise<void> } {
   let peerId: string | undefined
   let telemetry: PeerConnectionTelemetry | undefined
   let closed = false, offered = false, connected = false, answered = false, answerApplied = false, starting = false, started = false
@@ -29,12 +30,8 @@ export function openNativeDesktopAttempt(
   let grantClosing: Promise<void> | undefined
   let inputReady = false
   let startupInputReady = !request.control
-  let control = request.control
-  let appliedControl = request.control
-  let configuring: boolean | undefined
-  let configurationFailed = false
   let displays: DesktopCapabilities["displays"] = []
-  let audio = false
+  let audioAvailable = false
   let videoReady = false
   let readyResolved = false
   let startPending = false
@@ -44,6 +41,10 @@ export function openNativeDesktopAttempt(
   let pendingGrant: Promise<void> | undefined
   let expires: ReturnType<typeof setTimeout> | undefined
   let inputTimeout: ReturnType<typeof setTimeout> | undefined
+  const settings = createDesktopLiveSettings(
+    { control: request.control, audio: !request.audioMuted },
+    () => !closed && connected,
+  )
   const localDisconnects = createPeerDisconnectGuard(() => transportFailed(new Error("Native desktop connection lost")))
   const remoteDisconnects = createPeerDisconnectGuard(() => transportFailed(new Error("Remote desktop connection lost")))
   const remoteCandidates: IceCandidate[] = []
@@ -118,9 +119,12 @@ export function openNativeDesktopAttempt(
     // Give capture its full startup budget after grant, SDP, and ICE complete.
     clearTimeout(startup)
     startup = setTimeout(() => fail(remoteTerminalFailure ?? new Error("Native desktop media startup timed out")), DESKTOP_START_TIMEOUT_MS)
+    // Freeze live settings when capture starts so later edits compare against them.
+    const initial = { ...settings.desired }
     try {
       await central.startPeer(peerId!, {
-        displayId: request.displayId, ...(request.control ? { control: true } : {}),
+        displayId: request.displayId, ...(initial.control ? { control: true } : {}),
+        ...(audioAvailable ? { audio: initial.audio } : {}),
         ...(policy.codecPreference === "pyrowave" ? { forceCodec: true } : {}),
       })
     } finally { startPending = false }
@@ -128,7 +132,7 @@ export function openNativeDesktopAttempt(
     const failure = remoteTerminalFailure ?? startFailure
     if (failure) throw failure
     started = true
-    sendSettings()
+    sendConfiguration(settings.markStarted(initial))
     finishStartup()
     if (!startupInputReady) inputTimeout = setTimeout(() => fail(new Error("Native desktop input readiness timed out")), 10_000)
   }
@@ -139,27 +143,32 @@ export function openNativeDesktopAttempt(
       readyResolved = true
       telemetry?.connected()
       clearTimeout(startup)
-      update({ status: "connected", inputReady: control && inputReady })
+      update({ status: "connected", inputReady: settings.desired.control && inputReady })
       resolveReady()
     }
   }
   function updateConnection(): void {
     if (!readyResolved) return
     const active = connected && !remoteDisconnected
-    update({ status: active ? "connected" : "connecting", inputReady: active && control && inputReady })
+    update({ status: active ? "connected" : "connecting", inputReady: active && settings.desired.control && inputReady })
+  }
+  function sendConfiguration(next: DesktopLiveSettings | null): void {
+    if (!next) return
+    update({ settingsError: undefined })
+    viewer.send({ type: "configure", control: next.control, audio: next.audio })
   }
   function setControl(enabled: boolean): void {
     if (closed) return
-    control = enabled
-    update({ control, inputReady: control && inputReady && connected && !remoteDisconnected, settingsError: undefined })
-    sendSettings()
+    const next = settings.update({ control: enabled })
+    update({ control: enabled, inputReady: enabled && inputReady && connected && !remoteDisconnected, settingsError: undefined })
+    sendConfiguration(next)
   }
-  function sendSettings(): void {
-    if (closed || !started || !connected || configuring !== undefined || (control === appliedControl && !configurationFailed)) return
-    configuring = control
-    configurationFailed = false
-    update({ settingsError: undefined })
-    viewer.send({ type: "setControl", control })
+  function setAudio(enabled: boolean): void {
+    if (closed) return
+    const active = audioAvailable && enabled
+    const next = settings.update({ audio: active })
+    update({ audioMuted: !active, settingsError: undefined })
+    sendConfiguration(next)
   }
   function canSelectDisplay(displayId: number, preference: CodecPreference): boolean {
     return displays.some(display => display.id === displayId
@@ -169,7 +178,7 @@ export function openNativeDesktopAttempt(
     if (offered) throw new Error("Native desktop sent a second offer")
     offered = true
     if (!selectedCodec) throw new Error("Native desktop offered before codec selection")
-    const answer = await central.offerPeer(peerId!, sdp, { codec: selectedCodec, audio })
+    const answer = await central.offerPeer(peerId!, sdp, { codec: selectedCodec, audio: audioAvailable })
     if (closed) return
     answered = true
     viewer.send({ type: "answer", sdp: answer.sdp })
@@ -187,26 +196,23 @@ export function openNativeDesktopAttempt(
           if (!answered) throw new Error("Native desktop applied an unexpected answer")
           answerApplied = true; void startCapture().catch(fail); break
         case "inputReady":
-          startupInputReady = true; inputReady = appliedControl
-          update({ inputReady: control && inputReady && connected && !remoteDisconnected }); finishStartup(); break
-        case "controlConfigured": {
-          if (configuring === undefined) break
-          const requested = configuring
-          configuring = undefined
-          appliedControl = event.control
+          startupInputReady = true; inputReady = settings.applied?.control ?? settings.desired.control
+          update({ inputReady: settings.desired.control && inputReady && connected && !remoteDisconnected }); finishStartup(); break
+        case "configured": {
+          const settled = settings.settle({ control: event.control, audio: event.audio, failed: event.error !== undefined })
+          if (!settled.accepted) break
           inputReady = event.control
           startupInputReady = true
-          configurationFailed = event.error !== undefined
-          update({ inputReady: control && inputReady && connected && !remoteDisconnected, settingsError: event.error })
+          update({ inputReady: settings.desired.control && inputReady && connected && !remoteDisconnected, settingsError: event.error })
           finishStartup()
-          if (control !== requested) sendSettings()
+          sendConfiguration(settled.next)
           break
         }
         case "inputError": update({ inputError: event.error }); break
         case "videoReady": videoReady = true; finishStartup(); break
         case "connected":
           connected = true; localDisconnects.update("connected")
-          finishStartup(); updateConnection(); sendSettings(); void startCapture().catch(fail); break
+          finishStartup(); updateConnection(); sendConfiguration(settings.flush()); void startCapture().catch(fail); break
         case "disconnected": connected = false; localDisconnects.update("disconnected"); updateConnection(); break
         case "error": {
           const error = Object.assign(new Error(event.error), event.reason ? { reason: event.reason } : {})
@@ -260,12 +266,13 @@ export function openNativeDesktopAttempt(
     ])
     if (closed) return
     displays = capabilities.displays
-    audio = capabilities.audio === true
+    audioAvailable = capabilities.audio === true
+    if (!audioAvailable) settings.update({ audio: false })
     const display = displays.find(display => display.id === request.displayId)
     const availableCodecs = viewerCodecs.filter(codec => display?.codecs.includes(codec))
     update({
       title: machine.name,
-      audioAvailable: audio,
+      audioAvailable,
       platform: typeof machine.capabilities?.platform === "string" ? machine.capabilities.platform : undefined,
       displays: capabilities.displays.map(({ id, name, displayNumber, width, height }) => ({ id, name, displayNumber, width, height })),
       availableCodecs,
@@ -294,7 +301,7 @@ export function openNativeDesktopAttempt(
     expires = setTimeout(() => fail(new Error("Desktop authorization has expired. Reconnect to continue.")), expiry - Date.now())
     viewer.send({
       type: "start", title: machine.name, codec: selectedCodec, control: request.control, relayOnly: false,
-      audio, audioMuted: request.audioMuted,
+      audio: audioAvailable, audioMuted: request.audioMuted,
       width: display.width, height: display.height,
       ...(policy.codecPreference !== "auto" ? { forceCodec: true } : {}),
       ...(pyrowaveEligible ? { pyrowaveProbeDelayMs: Math.max(0, (policy.pyrowaveCooldownUntil ?? 0) - Date.now()) } : {}),
@@ -306,5 +313,5 @@ export function openNativeDesktopAttempt(
     })
   }
   void negotiate().catch(fail)
-  return { ready, receive, setControl, canSelectDisplay, cancel, release }
+  return { ready, receive, setControl, setAudio, canSelectDisplay, cancel, release }
 }

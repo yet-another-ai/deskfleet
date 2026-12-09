@@ -84,3 +84,11 @@ test("the viewer pipe forwards classified desktop error reasons and rejects unkn
   child.stdout.write('{"type":"error","error":"stream failed","reason":"bogus"}\n')
   expect(receive).toHaveBeenLastCalledWith({ type: "error", error: "Invalid native desktop error reason" })
 })
+
+test("the viewer pipe requires both control and audio on configured acknowledgements", () => {
+  const { child, receive } = fixture("darwin")
+  child.stdout.write('{"type":"configured","control":true,"audio":false}\n')
+  expect(receive).toHaveBeenLastCalledWith({ type: "configured", control: true, audio: false })
+  child.stdout.write('{"type":"configured","control":true}\n')
+  expect(receive).toHaveBeenLastCalledWith({ type: "error", error: "Invalid native desktop configuration acknowledgement" })
+})

@@ -36,7 +36,7 @@ function fixture({ autoAnswerApplied = true, autoInputReady = true, autoVideoRea
   }
   const child = { send: vi.fn((command: ViewerCommand) => {
     if (command.type === "start") requestedControl = command.control
-    if (command.type === "setControl" && autoConfigured) queueMicrotask(() => receive({ type: "controlConfigured", control: command.control }))
+    if (command.type === "configure" && autoConfigured) queueMicrotask(() => receive({ type: "configured", control: command.control, audio: command.audio }))
     if (command.type === "stop" && autoStopped) queueMicrotask(() => receive({ type: "stopped" }))
     if (command.type === "answer") queueMicrotask(() => {
       if (autoAnswerApplied) receive({ type: "answerApplied" })
@@ -79,7 +79,7 @@ test("native signaling buffers early ICE and starts H264 capture only after answ
   await session.ready
   expect(f.child.send.mock.calls.filter(([command]) => ["answer", "candidate"].includes(command.type))).toEqual([[{ type: "answer", sdp: "answer" }], [{ type: "candidate", candidate: remote }]])
   expect(f.central.candidatePeer).toHaveBeenCalledWith("peer", local)
-  expect(f.central.startPeer).toHaveBeenCalledWith("peer", { displayId: 7, control: true })
+  expect(f.central.startPeer).toHaveBeenCalledWith("peer", { displayId: 7, control: true, audio: true })
   f.receive({ type: "connected" })
   expect(f.central.startPeer).toHaveBeenCalledOnce()
   f.receive({ type: "closed" })
@@ -266,7 +266,7 @@ test("missing input readiness times out and releases the capture and grant", asy
   await vi.waitFor(() => expect(f.central.closePeer).toHaveBeenCalledOnce())
 })
 
-test.each(["inputReady", "controlConfigured"] as const)("%s stops the input deadline while the first decoded frame is pending", async acknowledgement => {
+test.each(["inputReady", "configured"] as const)("%s stops the input deadline while the first decoded frame is pending", async acknowledgement => {
   vi.useFakeTimers()
   const f = fixture({ autoInputReady: false, autoVideoReady: false, autoConfigured: false })
   const session = f.open()
@@ -274,10 +274,10 @@ test.each(["inputReady", "controlConfigured"] as const)("%s stops the input dead
   f.receive({ type: "offer", sdp: "offer" })
   f.receive({ type: "connected" })
   await vi.waitFor(() => expect(f.central.startPeer).toHaveBeenCalledOnce())
-  if (acknowledgement === "controlConfigured") {
+  if (acknowledgement === "configured") {
     f.receive({ type: "setControl", control: false })
-    expect(f.child.send).toHaveBeenCalledWith({ type: "setControl", control: false })
-    f.receive({ type: "controlConfigured", control: false })
+    expect(f.child.send).toHaveBeenCalledWith({ type: "configure", control: false, audio: true })
+    f.receive({ type: "configured", control: false, audio: true })
   } else {
     f.receive({ type: "inputReady" })
   }
@@ -295,7 +295,7 @@ test("view-only startup does not wait for an input channel", async () => {
   f.receive({ type: "offer", sdp: "offer" })
   f.receive({ type: "connected" })
   await session.ready
-  expect(f.central.startPeer).toHaveBeenCalledWith("peer", { displayId: 7 })
+  expect(f.central.startPeer).toHaveBeenCalledWith("peer", { displayId: 7, audio: true })
 })
 
 test.each(["success", "encoder failure"])("slow connection setup leaves time for capture %s", async outcome => {
@@ -467,7 +467,7 @@ test.each(["closed", "failed", "native"] as const)("%s before the start RPC reje
   await session.ready
   expect(f.failed).not.toHaveBeenCalled()
   expect(f.central.closePeer).toHaveBeenCalledOnce()
-  expect(f.central.startPeer).toHaveBeenLastCalledWith("peer-2", { displayId: 7, control: true })
+  expect(f.central.startPeer).toHaveBeenLastCalledWith("peer-2", { displayId: 7, control: true, audio: true })
 })
 
 test.each(["failed", "closed"] as const)("reports remote WebRTC state %s before requesting capture", async state => {
@@ -527,7 +527,7 @@ test.each(["encoder", "decoder"] as const)("%s diagnostics after host closure st
   starting.resolve()
   f.receive({ type: "offer", sdp: "h265" }); f.receive({ type: "connected" })
   await session.ready
-  expect(f.central.startPeer).toHaveBeenLastCalledWith("peer-2", { displayId: 7, control: true })
+  expect(f.central.startPeer).toHaveBeenLastCalledWith("peer-2", { displayId: 7, control: true, audio: true })
 })
 
 test.each(["Access revoked", "expired", "peer_closed"])("%s during capture startup takes effect immediately", async reason => {
@@ -664,7 +664,7 @@ test("display switching retains the window and waits for stopped plus remote gra
   expect(f.central.createPeer).toHaveBeenCalledOnce()
   f.receive({ type: "stopped" })
   await connect(f, 2)
-  expect(f.central.startPeer).toHaveBeenLastCalledWith("peer-2", { displayId: 8, control: true })
+  expect(f.central.startPeer).toHaveBeenLastCalledWith("peer-2", { displayId: 8, control: true, audio: true })
   expect(f.spawn).toHaveBeenCalledOnce()
   expect(f.child.close).not.toHaveBeenCalled()
   expect(f.central.machines).toHaveBeenNthCalledWith(2, "team")
@@ -677,11 +677,11 @@ test("control changes update the live peer without restarting capture", async ()
   await connect(f)
   await session.ready
   f.receive({ type: "setControl", control: false })
-  await vi.waitFor(() => expect(f.child.send).toHaveBeenCalledWith({ type: "setControl", control: false }))
+  await vi.waitFor(() => expect(f.child.send).toHaveBeenCalledWith({ type: "configure", control: false, audio: true }))
   expect(f.child.send).toHaveBeenLastCalledWith(expect.objectContaining({ type: "ui", state: expect.objectContaining({ status: "connected", control: false, inputReady: false }) }))
   f.receive({ type: "setControl", control: true })
   await vi.waitFor(() => expect(f.child.send).toHaveBeenLastCalledWith(expect.objectContaining({ type: "ui", state: expect.objectContaining({ status: "connected", control: true, inputReady: true }) })))
-  expect(f.central.startPeer).toHaveBeenCalledExactlyOnceWith("peer", { displayId: 7, control: true })
+  expect(f.central.startPeer).toHaveBeenCalledExactlyOnceWith("peer", { displayId: 7, control: true, audio: true })
   expect(f.central.createPeer).toHaveBeenCalledOnce()
   expect(f.central.closePeer).not.toHaveBeenCalled()
   expect(f.child.send).not.toHaveBeenCalledWith({ type: "stop" })
@@ -739,20 +739,41 @@ test.each([["linux", true], ["darwin", true], ["win32", true], ["win32", false]]
   expect(f.central.offerPeer).toHaveBeenCalledWith("peer", "offer-1", { codec: "h264", audio: true })
 })
 
-test("a view-only window can mute playback and retain its preference across a display change", async () => {
+test("a view-only window can mute playback, sync audio to the host, and retain its preference across a display change", async () => {
   const f = fixture({ control: false })
   const session = f.open()
   await connect(f)
   await session.ready
+  expect(f.central.startPeer).toHaveBeenLastCalledWith("peer", { displayId: 7, audio: true })
   f.receive({ type: "setAudioMuted", muted: true })
-  expect(f.child.send).toHaveBeenLastCalledWith({
+  expect(f.child.send).toHaveBeenCalledWith({
     type: "ui", state: expect.objectContaining({ audioAvailable: true, audioMuted: true, control: false }),
   })
+  expect(f.child.send).toHaveBeenCalledWith({ type: "configure", control: false, audio: false })
   expect(f.central.createPeer).toHaveBeenCalledOnce()
   f.receive({ type: "selectDisplay", displayId: 8 })
   await vi.waitFor(() => expect(f.child.send).toHaveBeenCalledWith(expect.objectContaining({
     type: "start", width: 2560, audio: true, audioMuted: true,
   })))
+  f.receive({ type: "offer", sdp: "offer-2" })
+  f.receive({ type: "connected" })
+  await vi.waitFor(() => expect(f.central.startPeer).toHaveBeenLastCalledWith("peer-2", { displayId: 8, audio: false }))
+})
+
+test("rapid mute toggles serialize host configure requests and unmuting resumes audio without touching control", async () => {
+  const f = fixture({ autoConfigured: false })
+  const session = f.open()
+  await connect(f)
+  await session.ready
+  f.receive({ type: "setAudioMuted", muted: true })
+  f.receive({ type: "setAudioMuted", muted: false })
+  expect(f.child.send.mock.calls.filter(([command]) => command.type === "configure")).toEqual([
+    [{ type: "configure", control: true, audio: false }],
+  ])
+  f.receive({ type: "configured", control: true, audio: false })
+  expect(f.child.send).toHaveBeenLastCalledWith({ type: "configure", control: true, audio: true })
+  f.receive({ type: "configured", control: true, audio: true })
+  expect(f.central.closePeer).not.toHaveBeenCalled()
 })
 
 test("initial authorization failure is shown in the opened window and retry can recover", async () => {
@@ -778,10 +799,10 @@ test("control edits during capture startup wait for the start RPC then configure
   f.receive({ type: "offer", sdp: "offer" }); f.receive({ type: "connected" })
   await vi.waitFor(() => expect(f.central.startPeer).toHaveBeenCalledOnce())
   f.receive({ type: "setControl", control: false })
-  expect(f.child.send).not.toHaveBeenCalledWith({ type: "setControl", control: false })
+  expect(f.child.send).not.toHaveBeenCalledWith({ type: "configure", control: false, audio: true })
   started.resolve()
   await session.ready
-  await vi.waitFor(() => expect(f.child.send).toHaveBeenCalledWith({ type: "setControl", control: false }))
+  await vi.waitFor(() => expect(f.child.send).toHaveBeenCalledWith({ type: "configure", control: false, audio: true }))
   expect(f.child.send).toHaveBeenLastCalledWith(expect.objectContaining({ type: "ui", state: expect.objectContaining({ status: "connected", control: false, inputReady: false }) }))
   expect(f.central.closePeer).not.toHaveBeenCalled()
   expect(f.central.createPeer).toHaveBeenCalledOnce()
@@ -815,10 +836,10 @@ test("view-only control enable waits for an acknowledgement and keeps video on r
   await connect(f)
   await session.ready
   f.receive({ type: "setControl", control: true })
-  expect(f.child.send).toHaveBeenLastCalledWith({ type: "setControl", control: true })
+  expect(f.child.send).toHaveBeenLastCalledWith({ type: "configure", control: true, audio: true })
   const states = () => f.child.send.mock.calls.flatMap(([command]) => command.type === "ui" ? [command.state] : [])
   expect(states().at(-1)).toMatchObject({ status: "connected", control: true, inputReady: false })
-  f.receive({ type: "controlConfigured", control: false, error: "Control is not authorized" })
+  f.receive({ type: "configured", control: false, audio: true, error: "Control is not authorized" })
   expect(states().at(-1)).toMatchObject({ status: "connected", control: true, inputReady: false, settingsError: "Control is not authorized" })
   expect(f.failed).not.toHaveBeenCalled()
   expect(f.central.closePeer).not.toHaveBeenCalled()
@@ -832,12 +853,12 @@ test("rapid control edits serialize acknowledgements and do not replay stale rea
   await session.ready
   f.receive({ type: "setControl", control: false })
   f.receive({ type: "setControl", control: true })
-  expect(f.child.send.mock.calls.filter(([command]) => command.type === "setControl")).toEqual([[{ type: "setControl", control: false }]])
-  f.receive({ type: "controlConfigured", control: false })
-  expect(f.child.send).toHaveBeenLastCalledWith({ type: "setControl", control: true })
+  expect(f.child.send.mock.calls.filter(([command]) => command.type === "configure")).toEqual([[{ type: "configure", control: false, audio: true }]])
+  f.receive({ type: "configured", control: false, audio: true })
+  expect(f.child.send).toHaveBeenLastCalledWith({ type: "configure", control: true, audio: true })
   f.receive({ type: "inputReady" })
   expect(f.child.send).toHaveBeenLastCalledWith(expect.objectContaining({ type: "ui", state: expect.objectContaining({ control: true, inputReady: false }) }))
-  f.receive({ type: "controlConfigured", control: true })
+  f.receive({ type: "configured", control: true, audio: true })
   expect(f.child.send).toHaveBeenLastCalledWith(expect.objectContaining({ type: "ui", state: expect.objectContaining({ status: "connected", control: true, inputReady: true }) }))
   expect(f.central.closePeer).not.toHaveBeenCalled()
 })
@@ -854,7 +875,7 @@ test("an incompatible display keeps the current stream and settings error surviv
   f.receive({ type: "selectDisplay", displayId: 8 })
   expect(f.child.send).toHaveBeenLastCalledWith(expect.objectContaining({ type: "ui", state: expect.objectContaining({ status: "connected", displayId: 7, settingsError: expect.stringContaining("No common") }) }))
   f.receive({ type: "setControl", control: false })
-  f.receive({ type: "controlConfigured", control: false })
+  f.receive({ type: "configured", control: false, audio: true })
   expect(f.child.send).toHaveBeenLastCalledWith(expect.objectContaining({ type: "ui", state: expect.objectContaining({ status: "connected", displayId: 7, settingsError: expect.stringContaining("No common") }) }))
   expect(f.central.createPeer).toHaveBeenCalledOnce()
   expect(f.central.closePeer).not.toHaveBeenCalled()

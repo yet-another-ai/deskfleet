@@ -66,12 +66,26 @@ test("live configuration disables and reenables control on the same channel", as
   await f.data('{"type":"releaseAll"}')
   assert.equal(f.input.length, 1)
   assert.deepEqual(f.settings, [{ audio: false }, { control: false }])
-  assert.deepEqual(JSON.parse(f.output.at(-1)!), { type: "configured", requestId: 1, control: false })
+  assert.deepEqual(JSON.parse(f.output.at(-1)!), { type: "configured", requestId: 1, control: false, audio: false })
   await f.configure(2, true, true)
   await f.data('{"type":"key","code":"KeyB","pressed":true,"repeat":false}')
   assert.equal(f.input.length, 2)
   assert.deepEqual(f.settings.slice(2), [{ audio: true }, { control: true }])
-  assert.deepEqual(JSON.parse(f.output.at(-1)!), { type: "configured", requestId: 2, control: true })
+  assert.deepEqual(JSON.parse(f.output.at(-1)!), { type: "configured", requestId: 2, control: true, audio: true })
+})
+
+test("audio-only configuration updates audio without touching control or interrupting input", async () => {
+  const f = fixture()
+  await f.channel.started(true, true)
+  await f.channel.receive({ kind: "dataChannelOpen", label: DESKTOP_INPUT_CHANNEL })
+  await f.configure(1, false, true)
+  assert.deepEqual(f.settings, [{ audio: false }])
+  assert.deepEqual(JSON.parse(f.output.at(-1)!), { type: "configured", requestId: 1, control: true, audio: false })
+  await f.data('{"type":"key","code":"KeyA","pressed":true,"repeat":false}')
+  assert.equal(f.input.length, 1)
+  await f.configure(2, true, true)
+  assert.deepEqual(f.settings, [{ audio: false }, { audio: true }])
+  assert.deepEqual(JSON.parse(f.output.at(-1)!), { type: "configured", requestId: 2, control: true, audio: true })
 })
 
 test("a view-only stream can enable control after capture starts", async () => {
@@ -82,7 +96,7 @@ test("a view-only stream can enable control after capture starts", async () => {
   await f.configure(1, true, true)
   await f.data('{"type":"releaseAll"}')
   assert.deepEqual(f.input, ['{"type":"releaseAll"}'])
-  assert.deepEqual(JSON.parse(f.output.at(-1)!), { type: "configured", requestId: 1, control: true })
+  assert.deepEqual(JSON.parse(f.output.at(-1)!), { type: "configured", requestId: 1, control: true, audio: true })
 })
 
 test("disabling control waits for native held-input cleanup before acknowledging", async () => {
@@ -96,7 +110,7 @@ test("disabling control waits for native held-input cleanup before acknowledging
   assert.deepEqual(f.output, [])
   release()
   await configuring
-  assert.deepEqual(JSON.parse(f.output.at(-1)!), { type: "configured", requestId: 1, control: false })
+  assert.deepEqual(JSON.parse(f.output.at(-1)!), { type: "configured", requestId: 1, control: false, audio: false })
 })
 
 test("audio and disabling control need a live stream grant; enabling also needs control", async () => {
@@ -106,11 +120,11 @@ test("audio and disabling control need a live stream grant; enabling also needs 
   await f.configure(1, false, false)
   assert.deepEqual(f.settings, [{ audio: false }, { control: false }])
   await f.configure(2, true, true)
-  assert.deepEqual(JSON.parse(f.output.at(-1)!), { type: "configurationError", requestId: 2, control: false, error: "control denied" })
+  assert.deepEqual(JSON.parse(f.output.at(-1)!), { type: "configurationError", requestId: 2, control: false, audio: false, error: "control denied" })
   assert.equal(f.settings.length, 2)
   f.revoke()
   await f.configure(3, true, false)
-  assert.deepEqual(JSON.parse(f.output.at(-1)!), { type: "configurationError", requestId: 3, control: false, error: "revoked" })
+  assert.deepEqual(JSON.parse(f.output.at(-1)!), { type: "configurationError", requestId: 3, control: false, audio: false, error: "revoked" })
   assert.equal(f.settings.length, 2)
 })
 
@@ -120,7 +134,7 @@ test("configuration requires capture startup and valid settings without injectin
   assert.match(f.output.at(-1)!, /has not started/)
   await f.channel.started(false)
   await f.data('{"type":"configure","requestId":2,"audio":true,"control":1}')
-  assert.deepEqual(JSON.parse(f.output.at(-1)!), { type: "configurationError", requestId: 2, control: false, error: "Invalid desktop configuration" })
+  assert.deepEqual(JSON.parse(f.output.at(-1)!), { type: "configurationError", requestId: 2, control: false, audio: false, error: "Invalid desktop configuration" })
   await assert.rejects(f.data('{"type":"configure","requestId":-1,"audio":true,"control":true}'), /request ID/)
   assert.deepEqual(f.settings, [])
   assert.deepEqual(f.input, [])
@@ -132,7 +146,7 @@ test("revocation during audio configuration prevents acquiring input", async () 
   f.peer.setDesktopAudio = async () => { f.revoke() }
   await f.configure(1, true, true)
   assert.deepEqual(f.settings, [])
-  assert.deepEqual(JSON.parse(f.output.at(-1)!), { type: "configurationError", requestId: 1, control: false, error: "revoked" })
+  assert.deepEqual(JSON.parse(f.output.at(-1)!), { type: "configurationError", requestId: 1, control: false, audio: true, error: "revoked" })
 })
 
 test("native configuration failures preserve control state and allow another settings request", async () => {
@@ -142,14 +156,14 @@ test("native configuration failures preserve control state and allow another set
   f.peer.setDesktopControl = async () => { throw new Error("desktop control needs Accessibility permission on the remote Mac") }
   await f.configure(1, true, true)
   assert.deepEqual(JSON.parse(f.output.at(-1)!), {
-    type: "configurationError", requestId: 1, control: false, reason: "accessibility",
+    type: "configurationError", requestId: 1, control: false, audio: true, reason: "accessibility",
     error: "desktop control needs Accessibility permission on the remote Mac",
   })
   f.peer.setDesktopControl = setControl
   await f.configure(2, false, true)
   await f.data('{"type":"releaseAll"}')
   assert.deepEqual(f.input, ['{"type":"releaseAll"}'])
-  assert.deepEqual(JSON.parse(f.output.at(-1)!), { type: "configured", requestId: 2, control: true })
+  assert.deepEqual(JSON.parse(f.output.at(-1)!), { type: "configured", requestId: 2, control: true, audio: false })
 })
 
 test("failed native disable cleanup still acknowledges disabled control and drains queued input", async () => {
@@ -160,7 +174,7 @@ test("failed native disable cleanup still acknowledges disabled control and drai
   await f.data('{"type":"releaseAll"}')
   assert.deepEqual(f.input, [])
   assert.deepEqual(JSON.parse(f.output.at(-1)!), {
-    type: "configurationError", requestId: 1, control: false, error: "held-input cleanup failed",
+    type: "configurationError", requestId: 1, control: false, audio: false, error: "held-input cleanup failed",
   })
 })
 

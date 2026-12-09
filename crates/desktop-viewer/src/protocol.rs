@@ -41,8 +41,9 @@ pub(crate) enum Command {
     },
     /// Release the current peer while keeping the native window open.
     Stop,
-    SetControl {
+    Configure {
         control: bool,
+        audio: bool,
     },
     Ui {
         state: UiState,

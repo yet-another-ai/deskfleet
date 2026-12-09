@@ -33,7 +33,7 @@ export type ViewerCommand =
   | { type: "answer"; sdp: string }
   | { type: "candidate"; candidate: IceCandidate }
   | { type: "ui"; state: ViewerUiState }
-  | { type: "setControl"; control: boolean }
+  | { type: "configure"; control: boolean; audio: boolean }
   | { type: "clipboard"; text: string }
   | { type: "input"; event: DesktopInputMessage }
   | { type: "text"; text: string; pasteCode: "ControlLeft" | "MetaLeft"; pasteShift?: boolean }
@@ -49,7 +49,7 @@ export type ViewerEvent =
   | { type: "selectCodec"; codec: CodecPreference }
   | { type: "setAudioMuted"; muted: boolean }
   | { type: "setControl"; control: boolean }
-  | { type: "controlConfigured"; control: boolean; error?: string }
+  | { type: "configured"; control: boolean; audio: boolean; error?: string }
   | { type: "inputError"; error: string }
   | { type: "clipboard"; text: string }
   | { type: "codecUpgrade"; codec: "pyrowave"; bandwidthBps: number }
@@ -256,9 +256,10 @@ export function openNativeDesktopSession(
           if (state.status !== "disconnected") reconnect()
           break
         case "setAudioMuted":
-          if (!state.audioAvailable || state.status !== "connected") break
+          if (!state.audioAvailable || state.status !== "connected" || event.muted === options.audioMuted) break
           options = { ...options, audioMuted: event.muted }
-          update({ audioMuted: event.muted })
+          if (current) current.setAudio(!event.muted)
+          else update({ audioMuted: event.muted })
           break
         case "setControl":
           if (event.control === options.control) break

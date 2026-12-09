@@ -26,11 +26,14 @@ export class TestInputChannel {
     this.open()
     this.onmessage?.({ data: JSON.stringify({ type: "ready" }) })
   }
-  configured(requestId: number, control: boolean): void {
-    this.onmessage?.({ data: JSON.stringify({ type: "configured", requestId, control }) })
+  configured(requestId: number, control: boolean, audio?: boolean): void {
+    const requested = [...this.send.mock.calls].reverse()
+      .map(([raw]) => JSON.parse(raw) as { requestId?: number; audio?: boolean })
+      .find(item => item.requestId === requestId)
+    this.onmessage?.({ data: JSON.stringify({ type: "configured", requestId, control, audio: audio ?? requested?.audio ?? false }) })
   }
-  configurationError(requestId: number, control: boolean, error: string, reason?: string): void {
-    this.onmessage?.({ data: JSON.stringify({ type: "configurationError", requestId, control, error, reason }) })
+  configurationError(requestId: number, control: boolean, error: string, reason?: string, audio = false): void {
+    this.onmessage?.({ data: JSON.stringify({ type: "configurationError", requestId, control, audio, error, reason }) })
   }
 }
 
