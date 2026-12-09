@@ -21,7 +21,7 @@ import {
   targetElement,
   type EditableTextElement,
 } from "../../services/session-selection.ts"
-import { sessionLoopbackLinkKey } from "../../services/web-preview.ts"
+import { sessionConversationLinkKey } from "../../services/preview.ts"
 import UiContextMenu from "../common/UiContextMenu.vue"
 import { UiMenuItem, UiMenuSeparator } from "../common/ui-menu.ts"
 
@@ -48,7 +48,7 @@ const emit = defineEmits<{ search: [initialQuery?: string]; scrollToBottom: [] }
 
 const { t } = useI18n()
 const client = usePlatformClient()
-const openLoopbackLink = inject(sessionLoopbackLinkKey, undefined)
+const openLoopbackLink = inject(sessionConversationLinkKey, undefined)
 const snapshot = shallowRef<ContextSnapshot>({ selectedText: "", point: { x: 0, y: 0 }, canWriteClipboard: false })
 let skipCloseFocus = false
 

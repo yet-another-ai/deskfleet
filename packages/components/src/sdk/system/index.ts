@@ -1,65 +1,65 @@
-import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
 import { defineKey, type KeyReference } from "injeca"
-import type { Component } from "vue"
+import type { Component, ComputedRef, VNode } from "vue"
+import type { WindowAction, WindowItem } from "../../components/chrome/window-manager-types.ts"
+import type { WindowHostContext, WindowTextGetter } from "../windows.ts"
 
-export interface RemoteControlMachineContext {
-  readonly machineId: string
-  readonly machineName: string
-  readonly local: boolean
-  readonly online: boolean
-  readonly currentTarget: boolean
-  readonly teamId?: string
-  readonly platform: DeskfleetDesktopApi["platform"]
-  readonly mobile: boolean
-}
-
-export interface RemoteControlToolProps {
-  readonly context: RemoteControlMachineContext
+export interface SystemStaticWindowPanelProps {
+  readonly context: WindowHostContext
   readonly active: boolean
 }
 
-export type RemoteControlToolText = string | ((context: RemoteControlMachineContext) => string)
-
-export interface RemoteControlToolRegistration {
+export interface SystemStaticWindowRegistration {
   readonly id: string
-  readonly title: RemoteControlToolText
-  readonly tooltip?: RemoteControlToolText
-  readonly icon: Component
+  readonly title: WindowTextGetter
+  readonly tooltip?: WindowTextGetter
+  readonly icon?: Component | string
+  readonly kind?: "permanent" | "companion"
+  readonly group?: "main" | "secondary"
+  readonly initialWidth?: number
+  readonly defaultActive?: boolean
+  readonly lazy?: boolean
+  readonly unopenedKind?: string
+  readonly unopenedLabel?: WindowTextGetter
+  readonly renderer?: "onlyWhenVisible" | "always"
+  readonly scroll?: boolean
+  readonly when: (context: WindowHostContext) => boolean
   readonly component: Component
-  isAvailable(context: RemoteControlMachineContext): boolean
 }
 
-export interface RemoteControlToolsSystemSdk {
-  registerTool(tool: RemoteControlToolRegistration): () => void
+export interface SystemDynamicWindowMountContext {
+  readonly hostContext: ComputedRef<WindowHostContext | undefined>
+  readonly storageKey: ComputedRef<string | undefined>
+  readonly focusPanel: (panelId: string) => void
 }
 
-export interface SessionConversationLinkContext {
-  readonly href: string
-  readonly sessionId?: string
-  readonly event?: MouseEvent
+export interface SystemDynamicWindowBinding {
+  readonly windows: ComputedRef<readonly WindowItem[]>
+  readonly actions?: ComputedRef<readonly WindowAction[]>
+  handleCloseWindow(panelId: string): boolean
+  renderPanel(props: {
+    readonly panelId: string
+    readonly params: Record<string, unknown>
+    readonly active: boolean
+    readonly activated: boolean
+  }): VNode | null
+  dispose(): void
 }
 
-export interface SessionSurfaceExtensionRegistration {
+export interface SystemDynamicWindowHostRegistration {
   readonly id: string
-  readonly interceptConversationLink?: (context: SessionConversationLinkContext) => boolean
-  readonly overlayComponent?: Component
+  mountHost(context: SystemDynamicWindowMountContext): SystemDynamicWindowBinding
 }
 
-export interface SessionSurfaceSystemSdk {
-  registerExtension(extension: SessionSurfaceExtensionRegistration): () => void
+export interface SystemWindowsSdk {
+  registerStaticWindow(window: SystemStaticWindowRegistration): () => void
+  registerDynamicHost(host: SystemDynamicWindowHostRegistration): () => void
 }
 
-export const remoteControlToolsSystemKey = defineKey<RemoteControlToolsSystemSdk>(
-  "deskfleet:ui:sdk:system:remote-control-tools",
-  { exclusive: true },
-)
-
-export const sessionSurfaceSystemKey = defineKey<SessionSurfaceSystemSdk>(
-  "deskfleet:ui:sdk:system:session-surface",
+export const systemWindowsKey = defineKey<SystemWindowsSdk>(
+  "deskfleet:ui:sdk:system:windows",
   { exclusive: true },
 )
 
 export const UI_SYSTEM_SDK_KEYS: readonly KeyReference[] = [
-  remoteControlToolsSystemKey,
-  sessionSurfaceSystemKey,
+  systemWindowsKey,
 ]

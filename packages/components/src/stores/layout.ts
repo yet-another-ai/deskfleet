@@ -18,19 +18,12 @@ export interface ResourceWindowItem {
   title?: string
   source?: PreviewSource
 }
-export interface WebPreviewWindowItem {
-  url: string
-  sessionId?: string
-}
 export type SessionWindowRequest =
   | { id: number; kind: "preview"; item: PreviewDescriptor; reuseExisting?: boolean }
   | { id: number; kind: "resource"; item: ResourceWindowItem; reuseExisting?: boolean }
-  | { id: number; kind: "webPreview"; item: WebPreviewWindowItem }
-export type ContentSessionWindowRequest = Extract<SessionWindowRequest, { kind: "preview" | "resource" }>
 type NewSessionWindowRequest =
   | { kind: "preview"; item: PreviewDescriptor; reuseExisting?: boolean }
   | { kind: "resource"; item: ResourceWindowItem; reuseExisting?: boolean }
-  | { kind: "webPreview"; item: WebPreviewWindowItem }
 
 let nextWindowRequestId = 1
 
@@ -92,12 +85,9 @@ export const useLayoutStore = defineStore("layout", () => {
     if (!sessionWindowsAvailable.value) return false
     const current = router.currentRoute.value
     const routeSessionId = current.name === "session" ? current.params.sessionId : undefined
-    const sourceSessionId = request.kind === "webPreview"
-      ? request.item.sessionId
-      : request.item.source?.sessionId
-        ?? (request.kind === "resource" ? request.item.request.sessionId : undefined)
+    const sourceSessionId = request.item.source?.sessionId
+      ?? (request.kind === "resource" ? request.item.request.sessionId : undefined)
     if (routeSessionId && sourceSessionId && sourceSessionId !== routeSessionId) return false
-    if (current.name === "workspace-agent" && request.kind === "webPreview") return false
     sessionWindowRequest.value = { id: nextWindowRequestId++, ...request } as SessionWindowRequest
     return true
   }

@@ -4,9 +4,9 @@ import { useIntervalFn, useTimeoutFn, watchImmediate } from "@vueuse/core"
 import { computed, onScopeDispose, ref, useId } from "vue"
 import { useI18n } from "vue-i18n"
 import type { PortForward, PortForwardTarget, PortsApi } from "@deskfleet/client/ports"
-import UiButton from "../common/UiButton.vue"
-import UiDialog from "../common/UiDialog.vue"
-import UiSelect from "../common/UiSelect.vue"
+import UiButton from "../../components/common/UiButton.vue"
+import UiDialog from "../../components/common/UiDialog.vue"
+import UiSelect from "../../components/common/UiSelect.vue"
 
 const props = defineProps<{ api: PortsApi; target: PortForwardTarget; machineName: string; online: boolean; active: boolean }>()
 const { t } = useI18n()

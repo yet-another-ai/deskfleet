@@ -5,7 +5,6 @@ import {
   computeWebPreviewFitScale,
   formatWebPreviewTabTitle,
   formatWebPreviewUrl,
-  isWebPreviewSupported,
   normalizeWebPreviewUrl,
   openLoopbackTargetExternally,
   parseLoopbackHttpUrl,
@@ -55,11 +54,6 @@ test("formats URLs, normalizes stored URLs, formats tab titles, and gates platfo
   expect(formatWebPreviewTabTitle(target)).toBe("localhost:5173")
   expect(formatWebPreviewTabTitle("http://[::1]:8080/app")).toBe("[::1]:8080")
   expect(formatWebPreviewTabTitle(null, "Web Preview")).toBe("Web Preview")
-
-  expect(isWebPreviewSupported({ platform: "darwin" })).toBe(true)
-  expect(isWebPreviewSupported({ platform: "web" })).toBe(false)
-  expect(isWebPreviewSupported({ platform: "web", mobile: true })).toBe(false)
-  expect(isWebPreviewSupported({ platform: "web", mobile: true }, {} as never)).toBe(true)
 })
 
 test("clamps and scales web preview viewports", () => {

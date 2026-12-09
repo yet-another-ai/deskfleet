@@ -59,6 +59,8 @@ export interface WindowActiveRequest {
   token: string
   /** Target window ID to focus once present in `windows`. */
   panelId?: string
+  /** Optional fallback window ID if `panelId` is unavailable in `windows`. */
+  fallbackPanelId?: string
 }
 
 export interface WindowManagerHandle {

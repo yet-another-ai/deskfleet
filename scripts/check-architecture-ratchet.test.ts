@@ -54,15 +54,11 @@ test("blocks plugins from importing core and restricts sdk/system to designated 
     ["packages/components/src/plugins/web-preview/plugin.ts: plugin module cannot import core module '@deskfleet/client/core/keys'; depend on sdk keys instead"],
   )
   assert.deepEqual(
-    check("packages/components/src/plugins/ports/plugin.ts", `import { remoteControlToolsSystemKey } from "../../sdk/system/index.ts"`),
+    check("packages/components/src/plugins/ports/plugin.ts", `import { systemWindowsKey } from "../../sdk/system/index.ts"`),
     [],
   )
   assert.deepEqual(
-    check("packages/components/src/plugins/preview/plugin.ts", `import { sessionSurfaceSystemKey } from "../../sdk/system/index.ts"`),
-    [],
-  )
-  assert.deepEqual(
-    check("packages/components/src/plugins/web-preview/plugin.ts", `import { sessionSurfaceSystemKey } from "../../sdk/system/index.ts"`),
+    check("packages/components/src/plugins/web-preview/plugin.ts", `import { systemWindowsKey } from "../../sdk/system/index.ts"`),
     ["packages/components/src/plugins/web-preview/plugin.ts: user-level plugin 'web-preview' cannot import system SDK '../../sdk/system/index.ts'; use the public sdk surface"],
   )
   assert.deepEqual(
@@ -109,4 +105,47 @@ test("freezes DeskfleetDesktopApi top-level fields, client.ts procedural wiring,
   assert.match(runtimeErrors[0]!, /BrandNewService/u)
   assert.match(runtimeErrors[1]!, /'new' instantiations/u)
   assert.match(runtimeErrors[2]!, /mutable 'let' declarations/u)
+})
+
+test("forbids reintroducing isWebPreviewSupported or hardcoded ports/web-preview coupling in host views", () => {
+  assert.deepEqual(
+    check("packages/components/src/plugins/web-preview/web-preview.ts", `export function isWebPreviewSupported() { return true }`),
+    [
+      "packages/components/src/plugins/web-preview/web-preview.ts: 'isWebPreviewSupported' is forbidden; gate web-preview availability through injeca 'portsApiKey' presence",
+    ],
+  )
+  assert.deepEqual(
+    check(
+      "packages/components/src/views/SessionWorkspaceView.vue",
+      `<script setup lang="ts">\nimport Panel from "../plugins/web-preview/SessionWebPreviewPanel.vue"\nconst kind = "webPreview"\n</script>`,
+    ),
+    [
+      "packages/components/src/views/SessionWorkspaceView.vue: session host module cannot import '../plugins/web-preview/SessionWebPreviewPanel.vue'; route custom windows through windowsSdkKey",
+      "packages/components/src/views/SessionWorkspaceView.vue: session host module cannot hardcode 'SessionWebPreviewPanel'; keep web-preview isolated inside plugins/web-preview",
+    ],
+  )
+  assert.deepEqual(
+    check("packages/components/src/stores/layout.ts", `export type Item = { kind: "webPreview"; url: string }`),
+    [
+      "packages/components/src/stores/layout.ts: session host module cannot hardcode 'webPreview'; keep web-preview isolated inside plugins/web-preview",
+    ],
+  )
+  assert.deepEqual(
+    check(
+      "packages/components/src/components/session/SessionConversationPane.vue",
+      `<script setup lang="ts">\nconst dlg = "SessionLoopbackLinkDialog"\n</script>`,
+    ),
+    [
+      "packages/components/src/components/session/SessionConversationPane.vue: session host module cannot hardcode 'SessionLoopbackLinkDialog'; keep web-preview isolated inside plugins/web-preview",
+    ],
+  )
+  assert.deepEqual(
+    check(
+      "packages/components/src/views/RemoteControlView.vue",
+      `<script setup lang="ts">\nimport PortForwardPanel from "../components/ports/PortForwardPanel.vue"\n</script>`,
+    ),
+    [
+      "packages/components/src/views/RemoteControlView.vue: RemoteControlView cannot hardcode PortForwardPanel or import plugins/ports; consume systemWindowsKey registrations",
+    ],
+  )
 })

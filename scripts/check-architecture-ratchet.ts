@@ -227,8 +227,16 @@ export const ALLOWED_WILL_QUIT_CALLERS = new Set([
  */
 export const ALLOWED_SYSTEM_SDK_PLUGINS = new Set([
   "ports",
-  "preview",
 ])
+
+const SESSION_HOST_DECOUPLED_FILES = new Set([
+  "packages/components/src/views/SessionWorkspaceView.vue",
+  "packages/components/src/stores/layout.ts",
+  "packages/components/src/components/session/SessionConversationPane.vue",
+])
+
+const SESSION_HOST_FORBIDDEN_WEB_PREVIEW_TOKENS =
+  /\b(?:webPreview|WebPreviewWindowItem|SessionWebPreviewPanel|SessionLoopbackLinkDialog|sessionLoopbackLinkKey)\b/u
 
 export function extractDesktopApiFields(content: string): string[] {
   const match = /export interface DeskfleetDesktopApi\s*\{([\s\S]*?)\n\}/u.exec(content)
@@ -387,8 +395,37 @@ export function checkArchitectureRatchet(files: readonly SourceFile[]): string[]
     if (/\bapp\.(?:on|once)\(\s*["']will-quit["']/u.test(file.content) && !ALLOWED_WILL_QUIT_CALLERS.has(file.path)) {
       errors.push(`${file.path}: direct app.on|once("will-quit") is forbidden; use injeca on("stop") or effect teardown`)
     }
+    if (file.path === "packages/components/src/views/RemoteControlView.vue") {
+      if (/\bPortForwardPanel\b/u.test(file.content) || specifiers.some(s => s.includes("plugins/ports"))) {
+        errors.push(
+          `${file.path}: RemoteControlView cannot hardcode PortForwardPanel or import plugins/ports; consume systemWindowsKey registrations`,
+        )
+      }
+    }
 
-    // 6. Specific legacy wiring ratchets.
+    // 6. Migrated plugin decoupling guards (no hardcoded platform checks or host view special cases).
+    if (/\bisWebPreviewSupported\b/u.test(file.content)) {
+      errors.push(
+        `${file.path}: 'isWebPreviewSupported' is forbidden; gate web-preview availability through injeca 'portsApiKey' presence`,
+      )
+    }
+    if (SESSION_HOST_DECOUPLED_FILES.has(file.path)) {
+      for (const specifier of specifiers) {
+        if (specifier.includes("plugins/web-preview")) {
+          errors.push(
+            `${file.path}: session host module cannot import '${specifier}'; route custom windows through windowsSdkKey`,
+          )
+        }
+      }
+      const tokenMatch = SESSION_HOST_FORBIDDEN_WEB_PREVIEW_TOKENS.exec(file.content)
+      if (tokenMatch) {
+        errors.push(
+          `${file.path}: session host module cannot hardcode '${tokenMatch[0]}'; keep web-preview isolated inside plugins/web-preview`,
+        )
+      }
+    }
+
+    // 7. Specific legacy wiring ratchets.
     if (file.path === "apps/desktop/src/main/client.ts") {
       checkDesktopClientWiring(file, errors)
     } else if (file.path === "apps/daemon/src/machine/runtime.ts") {

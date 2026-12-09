@@ -112,6 +112,7 @@ async function setup(options: SetupOptions = {}) {
       fleet.localDesktopTarget = { id: machineId, name: local ? "local-box" : "remote-box", online, desktop: true }
       return () => h(SessionWebPreviewPanel, {
         sessionId,
+        ports,
         initialUrl: urlRef.value,
         navigationId: navigationIdRef.value,
       })
