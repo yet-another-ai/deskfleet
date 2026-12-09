@@ -98,7 +98,9 @@ struct TestViewer {
     congested: AtomicBool,
     bitrate: watch::Sender<f64>,
     blocked: watch::Sender<bool>,
+    audio_blocked: watch::Sender<bool>,
     writes: AtomicUsize,
+    audio_writes: AtomicUsize,
 }
 
 impl TestViewer {
@@ -110,7 +112,9 @@ impl TestViewer {
             congested: AtomicBool::new(false),
             bitrate: watch::channel(300_000.0).0,
             blocked: watch::channel(false).0,
+            audio_blocked: watch::channel(false).0,
             writes: AtomicUsize::new(0),
+            audio_writes: AtomicUsize::new(0),
         })
     }
 
@@ -121,6 +125,17 @@ impl TestViewer {
             .filter_map(|packet| match packet {
                 Packet::Video(data, ..) => data.first().copied(),
                 Packet::Audio(..) => None,
+            })
+            .collect()
+    }
+
+    fn audio_values(&self) -> Vec<u8> {
+        self.packets
+            .lock()
+            .iter()
+            .filter_map(|packet| match packet {
+                Packet::Audio(data, ..) => data.first().copied(),
+                Packet::Video(..) => None,
             })
             .collect()
     }
@@ -152,8 +167,16 @@ impl Viewer for TestViewer {
             .push((error.to_string(), error.fallback_reason()));
     }
     async fn write(&self, packet: Packet) -> Result<(), MediaError> {
-        self.writes.fetch_add(1, Ordering::Relaxed);
-        let mut blocked = self.blocked.subscribe();
+        let mut blocked = match &packet {
+            Packet::Video(..) => {
+                self.writes.fetch_add(1, Ordering::Relaxed);
+                self.blocked.subscribe()
+            }
+            Packet::Audio(..) => {
+                self.audio_writes.fetch_add(1, Ordering::Relaxed);
+                self.audio_blocked.subscribe()
+            }
+        };
         while *blocked.borrow_and_update() {
             blocked.changed().await.unwrap();
         }
@@ -554,8 +577,8 @@ async fn feedback_consumes_all_requests_and_removes_departed_viewers_estimates()
     let second = TestViewer::new();
     first.bitrate.send_replace(900_000.0);
     second.bitrate.send_replace(200_000.0);
-    let (a, _packets_a) = source.attach(first.clone()).unwrap();
-    let (b, _packets_b) = source.attach(second.clone()).unwrap();
+    let a = source.attach(first.clone(), false).unwrap();
+    let b = source.attach(second.clone(), false).unwrap();
     first.keyframe.store(true, Ordering::Relaxed);
     second.keyframe.store(true, Ordering::Relaxed);
     assert_eq!(source.feedback(), (true, Some(200_000.0), false));
@@ -563,10 +586,10 @@ async fn feedback_consumes_all_requests_and_removes_departed_viewers_estimates()
     second.bitrate.send_replace(f64::NAN);
     assert_eq!(source.feedback(), (false, Some(900_000.0), false));
     second.bitrate.send_replace(100_000.0);
-    assert!(!b.detach());
+    assert!(!b.membership.detach());
     assert_eq!(source.feedback(), (false, Some(900_000.0), false));
-    assert!(a.detach());
-    assert!(source.attach(first).is_none());
+    assert!(a.membership.detach());
+    assert!(source.attach(first, false).is_none());
 }
 
 #[tokio::test]
@@ -710,7 +733,7 @@ async fn replacing_final_subscriber_waits_for_hardware_shutdown() {
 }
 
 #[tokio::test]
-async fn audio_overrun_stops_only_the_lagging_viewer() {
+async fn video_stall_does_not_block_audio_or_kill_audio_enabled_viewers() {
     let pool = DesktopStreamPool::default();
     let capture = CaptureState::new();
     let fast = TestViewer::new();
@@ -732,25 +755,105 @@ async fn audio_overrun_stops_only_the_lagging_viewer() {
         ),
     );
     let (a, b) = (a.unwrap(), b.unwrap());
+    let initial_keyframes = slow.values().iter().filter(|value| **value == 0).count();
     slow.blocked.send_replace(true);
     let previous_writes = slow.writes.load(Ordering::Relaxed);
     capture.emit(10, false);
     until(|| slow.writes.load(Ordering::Relaxed) > previous_writes).await;
+    // Emit enough video and audio frames to overrun the shallow video broadcast
+    // while slow's video write is stalled. Audio must keep flowing uninterrupted.
     for value in 11..=30 {
-        capture.emit(value, false);
+        capture.commands.lock().push_back(Ok(vec![
+            video(value, false),
+            Packet::Audio(
+                Bytes::from(vec![value]),
+                Duration::from_millis(20),
+                u64::from(value) * 20_000_000,
+            ),
+        ]));
     }
-    until(|| fast.values().contains(&30)).await;
+    until(|| {
+        fast.values().contains(&30)
+            && slow.audio_values().contains(&30)
+            && fast.audio_values().contains(&30)
+    })
+    .await;
+    assert!(!slow.values().contains(&30));
+
     slow.blocked.send_replace(false);
-    until(|| b.is_finished()).await;
-    b.stop().await.unwrap();
+    until(|| slow.values().iter().filter(|value| **value == 0).count() > initial_keyframes).await;
     assert!(!a.is_finished());
+    assert!(!b.is_finished());
+    assert!(fast.errors.lock().is_empty());
+    assert!(slow.errors.lock().is_empty());
+    assert!(
+        !slow.values().contains(&30),
+        "dependent video backlog must be discarded before IDR recovery"
+    );
+    capture.emit(31, false);
+    until(|| slow.values().contains(&31) && fast.values().contains(&31)).await;
     assert_eq!(capture.opened.load(Ordering::Relaxed), 1);
     assert_eq!(capture.stopped.load(Ordering::Relaxed), 0);
-    assert!(fast.errors.lock().is_empty());
-    assert_eq!(slow.errors.lock().len(), 1);
-    capture.emit(31, false);
-    until(|| fast.values().contains(&31)).await;
+    b.stop().await.unwrap();
     a.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn audio_burst_does_not_evict_video_and_audio_lag_recovers_without_video_keyframe() {
+    let pool = DesktopStreamPool::default();
+    let capture = CaptureState::new();
+    let viewer = TestViewer::new();
+    let stream = pool
+        .start_with(
+            viewer.clone(),
+            config(),
+            Codec::H264,
+            true,
+            Arc::clone(&capture).open(),
+        )
+        .await
+        .unwrap();
+    capture.automatic_keyframes.store(false, Ordering::Relaxed);
+    viewer.audio_blocked.send_replace(true);
+    let previous_audio_writes = viewer.audio_writes.load(Ordering::Relaxed);
+    capture.commands.lock().push_back(Ok(vec![Packet::Audio(
+        Bytes::from_static(&[1]),
+        Duration::from_millis(20),
+        20_000_000,
+    )]));
+    until(|| viewer.audio_writes.load(Ordering::Relaxed) > previous_audio_writes).await;
+
+    capture.feedback.lock().clear();
+    let audio_end = (AUDIO_BUFFER_CAPACITY + 10) as u8;
+    for value in 2..=audio_end {
+        capture.commands.lock().push_back(Ok(vec![Packet::Audio(
+            Bytes::from(vec![value]),
+            Duration::from_millis(20),
+            u64::from(value) * 20_000_000,
+        )]));
+    }
+    capture.emit(42, false);
+    until(|| viewer.values().contains(&42)).await;
+    assert!(
+        !capture
+            .feedback
+            .lock()
+            .iter()
+            .any(|(keyframe, _, _)| *keyframe),
+        "audio lag must not request a video keyframe"
+    );
+
+    viewer.audio_blocked.send_replace(false);
+    let resumed_audio = audio_end + 1;
+    capture.commands.lock().push_back(Ok(vec![Packet::Audio(
+        Bytes::from(vec![resumed_audio]),
+        Duration::from_millis(20),
+        u64::from(resumed_audio) * 20_000_000,
+    )]));
+    until(|| viewer.audio_values().contains(&resumed_audio)).await;
+    assert!(!stream.is_finished());
+    assert!(viewer.errors.lock().is_empty());
+    stream.stop().await.unwrap();
 }
 
 mod startup;

@@ -311,7 +311,8 @@ impl Peer {
                     codecs::audio_capability(),
                     "audio",
                     RtpCodecKind::Audio,
-                    peer.pacing.clone(),
+                    // Audio RTP bypasses the video pacer queue; never block on video receipts.
+                    None,
                 )
                 .await?,
             ));

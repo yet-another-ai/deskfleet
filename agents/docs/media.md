@@ -628,13 +628,14 @@ registration owns a pool; different backends or Teams never share it. Sessions
 in the same registration can reuse a display stream because desktop capture
 belongs to the Machine, not to an AgentSession.
 
-Raw frames stay in Rust. Encoded packet buffers are shared across subscribers,
-with bounded delivery and an independent async sender for each peer. A slow or
-failed sender cannot block the other viewers. New viewers and silent viewers that
-fall behind request a keyframe and wait for it before sending video. A lagging
-audio-enabled viewer ends its own stream, since skipping packets would break
-its audio/video timing. Each peer retains its own WebRTC transport, grant, input
-authorization, and shutdown. `stopDesktop()`
+Raw frames stay in Rust. Encoded packet buffers are shared across subscribers
+over separate bounded video and audio broadcasts, with independent async senders
+for each peer. A slow or failed sender cannot block the other viewers. Viewers
+whose video falls behind discard stale dependent deltas, request a keyframe, and
+resume once it arrives without interrupting audio. Independent Opus audio frames
+carry absolute timestamps, so lagging audio skips to the live edge while
+preserving RTP timing without triggering video keyframes. Each peer retains its
+own WebRTC transport, grant, input authorization, and shutdown. `stopDesktop()`
 and `close()` detach that subscriber; the last subscriber releases capture and
 encoding. Capture failures reach every attached peer with their original encoder
 fallback classification. `startDesktop()` waits for that subscriber's first
@@ -693,19 +694,23 @@ jumping to the ceiling. Driver status is logged before this fallback; encode
 and initialization failures remain fatal. Linux NVIDIA properties use
 1024-bit kilobits; VA properties use 1000-bit kilobits.
 
-Each media-track write completes when its final RTP packet leaves the pacer,
-so the pacer holds at most one original sample per track. A large IDR cannot be
-truncated by the upstream default 4096-packet limit. The shared capture-to-delivery
-broadcast holds eight packets. When every subscriber's pacer backlog exceeds
+Each video-track write completes when its final RTP packet leaves the pacer,
+so the pacer holds at most one original video sample at a time. A large IDR
+cannot be truncated by the upstream default 4096-packet limit. Audio RTP
+bypasses the video pacing queue and backlog accounting (still flowing through
+TWCC and SRTP) so large keyframes never head-of-line block audio. The shared
+capture-to-delivery video broadcast stays shallow (eight frames), while audio
+uses its own bounded broadcast (16 packets) so audio cannot evict video or stall
+behind video pacing. When every subscriber's pacer backlog exceeds
 150 ms by age or expected send time, the worker pauses raw video submission while
 draining encoder/audio output. One slow subscriber cannot pause capture for a
 healthy viewer. Keyframe requests remain pending through that pause, and the next
 capture uses current desktop pixels. ScreenCaptureKit callbacks replace a single
 raw-frame slot, matching the latest-frame behavior of the Linux capture paths.
-A silent subscriber that overruns the broadcast discards its pending dependent
-frames and resumes at a new keyframe; an audio-enabled subscriber ends its stream
-to preserve audio/video timing. Retransmissions cannot enlarge an already
-congested pacing queue.
+A subscriber that overruns the video broadcast discards its pending dependent
+frames and resumes at a new keyframe while audio keeps flowing; a subscriber
+that overruns the audio broadcast jumps to the live edge using absolute capture
+timestamps. Retransmissions cannot enlarge an already congested pacing queue.
 RTCP bypasses pacing, and TWCC/send history still record actual release times.
 Capture timestamp gaps are preserved in RTP across skipped raw frames.
 Sends taking at least 150 ms emit a debug diagnostic with media kind, encoded
