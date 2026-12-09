@@ -923,7 +923,7 @@ test("a pinned standard codec skips upgrades, keeps an incompatible display swit
   expect(state()).toMatchObject({ status: "connected", codecPreference: "auto", codec: "av1" })
 })
 
-test.each(["viewer", "senderEvent", "startRpc"] as const)("native viewer rearms the probe after a congestion downgrade from %s", async source => {
+test.each(["viewer", "viewerError", "senderEvent", "startRpc"] as const)("native viewer rearms the probe after a congestion downgrade from %s", async source => {
   vi.useFakeTimers()
   const f = fixture({ viewerCodecs: ["av1", "h264", "pyrowave"] })
   f.central.rpc.mockResolvedValue({
@@ -962,6 +962,7 @@ test.each(["viewer", "senderEvent", "startRpc"] as const)("native viewer rearms 
 
   // Congestion / path leaves LAN -> downgrade back to AV1 with cooldown.
   if (source === "viewer") f.receive({ type: "codecDowngrade", reason: "low_bandwidth" })
+  if (source === "viewerError") f.receive({ type: "error", ...congestion })
   if (source === "senderEvent") f.emit({ type: "peerEvent", peerId: "peer-2", event: { kind: "error", ...congestion } })
   await vi.waitFor(() => expect(startCommands().length).toBe(3))
   expect(startCommands().at(-1)).toMatchObject({ type: "start", codec: "av1" })

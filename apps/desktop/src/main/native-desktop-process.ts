@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process"
 import { createInterface } from "node:readline"
+import { isDesktopErrorReason } from "@deskfleet/client/desktop-media"
 import type { ViewerCommand, ViewerEvent, ViewerProcess } from "./native-desktop-session.ts"
 
 /** Shared by Electron and the native viewer smoke test. */
@@ -71,7 +72,7 @@ export function spawnDesktopViewer(executable: string, receive: (event: ViewerEv
           break
         case "error":
           if (typeof value.error !== "string") throw new Error("Invalid native desktop error")
-          if (value.reason !== undefined && value.reason !== "decoder") throw new Error("Invalid native desktop error reason")
+          if (value.reason !== undefined && value.reason !== "decoder" && !isDesktopErrorReason(value.reason)) throw new Error("Invalid native desktop error reason")
           break
         case "inputError":
           if (typeof value.error !== "string") throw new Error("Invalid native desktop input error")

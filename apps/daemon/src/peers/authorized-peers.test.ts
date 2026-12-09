@@ -25,8 +25,8 @@ function grant(): PeerAuthorization {
   }
 }
 
-function fixture(closeGate?: Promise<void>, closeError?: Error) {
-  let now = epoch, closed = false, closeCalls = 0
+function fixture(closeGate?: Promise<void>, closeError?: Error, desktopErrorDrainMs?: number) {
+  let now = epoch, closed = false, closeCalls = 0, stopDesktopCalls = 0
   let closing!: () => void
   const closeStarted = new Promise<void>(resolve => { closing = resolve })
   const sent: string[] = [], events: PeerEvent[] = [], calls: { method: string; actor: AgentActor }[] = []
@@ -38,6 +38,7 @@ function fixture(closeGate?: Promise<void>, closeError?: Error) {
   const push = (event: PeerEvent) => { if (waiting) { const resolve = waiting; waiting = undefined; resolve(event) } else events.push(event) }
   const native = {
     answerOffer: async () => { negotiation.push("answer"); return sdp }, addIceCandidate: async () => {}, startDesktop: async (options: unknown) => { starts.push(options) },
+    stopDesktop: async () => { stopDesktopCalls++ },
     enablePortForwarding: async (expiresAt: number) => { negotiation.push("ports"); forwardingDeadlines.push(expiresAt) },
     sendDesktopInput: async (text: string) => { input.push(text) },
     sendText: async (_label: string, text: string) => { sent.push(text) },
@@ -62,13 +63,14 @@ function fixture(closeGate?: Promise<void>, closeError?: Error) {
       },
     },
     agents, terminals: {} as TerminalSessions, identity, signal: (_id, event) => { signals.push(event) }, now: () => now,
+    ...(desktopErrorDrainMs === undefined ? {} : { desktopErrorDrainMs }),
   })
   peers.bind(credentials)
   const rpc = async (id: number, method: string, params: unknown) => {
     push({ kind: "data", label: "deskfleet-acp", data: Buffer.from(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n") })
     for (let tries = 0; tries < 100 && !sent.some(value => value.includes(`"id":${id},`)); tries++) await delay(1)
   }
-  return { peers, native, calls, sent, packets, rpc, push, input, starts, signals, negotiation, forwardingDeadlines, gitListeners, closeStarted, closeCalls: () => closeCalls, advance: (ms: number) => { now += ms }, expired: () => { now += 86_400_001 }, closed: () => closed }
+  return { peers, native, calls, sent, packets, rpc, push, input, starts, signals, negotiation, forwardingDeadlines, gitListeners, closeStarted, closeCalls: () => closeCalls, stopDesktopCalls: () => stopDesktopCalls, advance: (ms: number) => { now += ms }, expired: () => { now += 86_400_001 }, closed: () => closed }
 }
 
 test("unclaimed local peers are capped and a closed claim retains replay protection", async context => {
@@ -100,6 +102,48 @@ for (const source of ["native", "reader"] as const) {
     if (source === "native") assert.equal(event.reason, "encoder")
   })
 }
+
+test("started desktop peer errors stop capture, deliver error on signaling and input channel, and wait for viewer teardown", async context => {
+  const f = fixture(undefined, undefined, 2_000); context.after(() => f.peers.closeAll())
+  const authorization: PeerAuthorization = { ...grant(), purpose: "desktop", actions: ["desktop:stream", "desktop:control"] }
+  await f.peers.offer({ peerId: "peer", sdp, authorization, iceServers: [] })
+  await f.peers.start("peer", { displayId: 1, control: true })
+  f.push({ kind: "dataChannelOpen", label: "deskfleet-input" })
+  for (let tries = 0; tries < 100 && !f.sent.includes('{"type":"ready"}'); tries++) await delay(1)
+
+  f.push({ kind: "error", error: "PyroWave LAN bandwidth fell below threshold", reason: "lowBandwidth" })
+  for (let tries = 0; tries < 100 && f.stopDesktopCalls() === 0; tries++) await delay(1)
+  assert.equal(f.stopDesktopCalls(), 1)
+  assert.equal(f.closeCalls(), 0, "transport must stay open while draining the terminal error")
+  assert.deepEqual(f.signals.at(-1), {
+    kind: "error", error: "PyroWave LAN bandwidth fell below threshold", reason: "lowBandwidth",
+  })
+  assert.deepEqual(JSON.parse(f.sent.at(-1)!), {
+    type: "error", error: "PyroWave LAN bandwidth fell below threshold", reason: "lowBandwidth",
+  })
+
+  // Further inbound input is ignored while draining.
+  f.push({ kind: "data", label: "deskfleet-input", data: Buffer.from('{"type":"releaseAll"}'), isString: true })
+  await delay(10)
+  assert.deepEqual(f.input, [])
+
+  // Once the viewer closes its channel after observing the error, the host cleans up immediately.
+  f.push({ kind: "dataChannelClosed", label: "deskfleet-input" })
+  await f.closeStarted
+  assert.equal(f.closeCalls(), 1)
+})
+
+test("draining desktop peer errors still close automatically if the viewer never tears down", async context => {
+  const f = fixture(undefined, undefined, 25); context.after(() => f.peers.closeAll())
+  const authorization: PeerAuthorization = { ...grant(), purpose: "desktop", actions: ["desktop:stream"] }
+  await f.peers.offer({ peerId: "peer", sdp, authorization, iceServers: [] })
+  await f.peers.start("peer", { displayId: 1 })
+  f.push({ kind: "error", error: "Encoder failed", reason: "encoder" })
+  await f.closeStarted
+  assert.equal(f.stopDesktopCalls(), 1)
+  assert.equal(f.closeCalls(), 1)
+  assert.deepEqual(f.signals, [{ kind: "error", error: "Encoder failed", reason: "encoder" }])
+})
 
 test("ports require their own action and enable native forwarding before negotiation", async context => {
   const f = fixture(); context.after(() => f.peers.closeAll())

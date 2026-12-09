@@ -74,3 +74,13 @@ test("the viewer pipe accepts codec selections and rejects unknown values", () =
   child.stdout.write('{"type":"selectCodec","codec":"vp8"}\n')
   expect(receive).toHaveBeenLastCalledWith({ type: "error", error: "Invalid native desktop codec selection" })
 })
+
+test("the viewer pipe forwards classified desktop error reasons and rejects unknown reasons", () => {
+  const { child, receive } = fixture("darwin")
+  for (const reason of ["decoder", "encoder", "lowBandwidth", "accessibility"] as const) {
+    child.stdout.write(JSON.stringify({ type: "error", error: "stream failed", reason }) + "\n")
+    expect(receive).toHaveBeenLastCalledWith({ type: "error", error: "stream failed", reason })
+  }
+  child.stdout.write('{"type":"error","error":"stream failed","reason":"bogus"}\n')
+  expect(receive).toHaveBeenLastCalledWith({ type: "error", error: "Invalid native desktop error reason" })
+})

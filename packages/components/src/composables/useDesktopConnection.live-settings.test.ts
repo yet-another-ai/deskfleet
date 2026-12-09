@@ -409,3 +409,18 @@ test("encoder fallback cannot clear a newer incompatible-display error", async (
   expect(connection.codec.value).toBe("h265")
   expect(api.start).toHaveBeenCalledWith(expect.objectContaining({ displayId: 2 }))
 })
+
+test("in-band desktop input error preserves encoder fallback reason", async () => {
+  const { connection, api } = setup()
+  await connection.connect(options)
+  const peer = TestPeer.instances[0]!
+  peer.changeState("connected")
+  peer.input.ready()
+  await flushPromises()
+  peer.input.onmessage?.({ data: JSON.stringify({ type: "error", error: "Encoder failed", reason: "encoder" }) })
+  await flushPromises()
+  TestPeer.instances[1]!.changeState("connected")
+  await flushPromises()
+  expect(connection.codec.value).toBe("h265")
+  expect(api.offer).toHaveBeenCalledTimes(2)
+})

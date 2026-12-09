@@ -1,5 +1,5 @@
 import type { CentralApi } from "./central.ts"
-import type { IceCandidate, VideoCodec } from "./desktop-media.ts"
+import type { DesktopErrorReason, IceCandidate, VideoCodec } from "./desktop-media.ts"
 import type { DesktopInputMessage } from "./desktop-input.ts"
 import { openNativeDesktopAttempt } from "./native-desktop-attempt.ts"
 import type { NativeDesktopRequest } from "./native-desktop.ts"
@@ -54,7 +54,7 @@ export type ViewerEvent =
   | { type: "clipboard"; text: string }
   | { type: "codecUpgrade"; codec: "pyrowave"; bandwidthBps: number }
   | { type: "codecDowngrade"; reason: string }
-  | { type: "error"; error: string; reason?: "decoder" }
+  | { type: "error"; error: string; reason?: "decoder" | DesktopErrorReason }
   | { type: "stats"; decodedFrames: number; submittedFrames: number; droppedFrames: number; width: number; height: number }
 
 export interface ViewerProcess {
