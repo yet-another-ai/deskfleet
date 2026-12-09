@@ -5,10 +5,12 @@ import { computed, defineAsyncComponent, provide, ref, shallowRef, useId, useSlo
 import { useI18n } from "vue-i18n"
 import type { TerminalSummary } from "@deskfleet/protocol/terminal"
 import { truncateGeneratedTitle } from "@deskfleet/protocol/titles"
+import type { WindowHostContext } from "../../sdk/windows.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
 import { useTerminalsStore } from "../../stores/terminals.ts"
 import DesktopWindowLayout from "./DesktopWindowLayout.vue"
 import MobileWindowManager from "./MobileWindowManager.vue"
+import { PluginWindowOutlet, usePluginWindowHost } from "./usePluginWindowHost.ts"
 import type {
   TerminalShellSummary,
   WindowAction,
@@ -43,6 +45,8 @@ const props = withDefaults(defineProps<{
   showAddMenu?: boolean
   /** Panel ID for which teleported header actions are visible on compact viewports. */
   mobileHeaderActionsFor?: string
+  /** Optional window host context enabling `windowsSdkKey` and `systemWindowsKey` plugins on this `<WindowManager>`. */
+  hostContext?: WindowHostContext
 }>(), {
   as: "main",
   compact: undefined,
@@ -99,9 +103,24 @@ const terminalWindows = computed<WindowItem[]>(() => props.terminals.map((shell,
   params: { terminalId: shell.id },
 })))
 
+const focusWindowById = (id: string): boolean =>
+  (isCompact.value ? mobileRef.value?.focus(id) : desktopRef.value?.focus(id)) ?? false
+
+const {
+  pluginWindows,
+  pluginActions,
+  handlePluginWindowClose,
+  renderPluginPanel,
+} = usePluginWindowHost({
+  hostContext: computed(() => props.hostContext),
+  storageKey: computed(() => props.storageKey),
+  focusPanel: id => { focusWindowById(id) },
+})
+
 const allWindows = computed<WindowItem[]>(() => {
-  const leading = props.windows.filter(item => !item.id.includes(":"))
-  const trailing = props.windows.filter(item => item.id.includes(":"))
+  const combined = [...props.windows, ...pluginWindows.value]
+  const leading = combined.filter(item => !item.id.includes(":"))
+  const trailing = combined.filter(item => item.id.includes(":"))
   return [...leading, ...terminalWindows.value, ...trailing]
 })
 
@@ -125,8 +144,9 @@ const terminalAction = computed<WindowAction>(() => ({
 }))
 
 const allActions = computed<WindowAction[]>(() => {
-  const before = props.actions.filter(action => action.placement === "before-terminal")
-  const after = props.actions.filter(action => action.placement !== "before-terminal")
+  const combined = [...props.actions, ...pluginActions.value]
+  const before = combined.filter(action => action.placement === "before-terminal")
+  const after = combined.filter(action => action.placement !== "before-terminal")
   return [...before, terminalAction.value, ...after]
 })
 
@@ -143,8 +163,10 @@ watch(() => props.scopeKey, () => {
 
 const pendingActiveId = computed(() => {
   const req = props.activeRequest
-  if (!req || req.token === fulfilledToken.value || !req.panelId) return undefined
-  return allWindows.value.some(item => item.id === req.panelId) ? req.panelId : undefined
+  if (!req || req.token === fulfilledToken.value) return undefined
+  return [req.panelId, req.fallbackPanelId].find(
+    id => Boolean(id) && allWindows.value.some(item => item.id === id),
+  )
 })
 
 function markRequestFulfilled(): void {
@@ -170,13 +192,18 @@ async function handleCloseWindow(panelId: string): Promise<void> {
     }
     return
   }
+  if (handlePluginWindowClose(panelId)) return
   emit("close", panelId)
 }
 
-const forwardedSlotNames = computed(() => Object.keys(slots).filter(name => name.startsWith("panel-") && name !== "panel-terminal"))
+const forwardedSlotNames = computed(() =>
+  Object.keys(slots).filter(
+    name => name.startsWith("panel-") && name !== "panel-terminal" && name !== "panel-plugin-window",
+  ),
+)
 
 defineExpose<WindowManagerHandle>({
-  focus: id => (isCompact.value ? mobileRef.value?.focus(id) : desktopRef.value?.focus(id)) ?? false,
+  focus: focusWindowById,
 })
 </script>
 
@@ -189,7 +216,7 @@ defineExpose<WindowManagerHandle>({
     :actions="allActions"
     :default-active-id="defaultActiveId"
     :pending-active-id="pendingActiveId"
-    :show-add-menu="showAddMenu"
+    :show-add-menu="showAddMenu || pluginActions.length > 0"
     :defer-removal="deferRemoval"
     :error="terminalError"
     @close="handleCloseWindow"
@@ -207,6 +234,15 @@ defineExpose<WindowManagerHandle>({
         @title="updateTerminalTitle(params.terminalId, $event)"
       />
     </template>
+    <template #panel-plugin-window="{ panelId, params, active, activated }">
+      <PluginWindowOutlet
+        :render-panel="renderPluginPanel"
+        :panel-id="panelId"
+        :params="params"
+        :active="active"
+        :activated="activated"
+      />
+    </template>
     <template v-for="slotName in forwardedSlotNames" :key="slotName" #[slotName]="slotProps">
       <slot :name="slotName" v-bind="slotProps" :compact="false" />
     </template>
@@ -221,7 +257,7 @@ defineExpose<WindowManagerHandle>({
     :actions="allActions"
     :default-active-id="defaultActiveId"
     :pending-active-id="pendingActiveId"
-    :show-overview-button="showAddMenu"
+    :show-overview-button="showAddMenu || pluginActions.length > 0 || pluginWindows.length > 0"
     :header-id="mobileHeaderId"
     :header-actions-for="mobileHeaderActionsFor"
     :error="terminalError"
@@ -236,6 +272,15 @@ defineExpose<WindowManagerHandle>({
         v-if="typeof params.terminalId === 'string'"
         :terminal-id="params.terminalId"
         @title="updateTerminalTitle(params.terminalId, $event)"
+      />
+    </template>
+    <template #panel-plugin-window="{ panelId, params, active, activated }">
+      <PluginWindowOutlet
+        :render-panel="renderPluginPanel"
+        :panel-id="panelId"
+        :params="params"
+        :active="active"
+        :activated="activated"
       />
     </template>
     <template v-for="slotName in forwardedSlotNames" :key="slotName" #[slotName]="slotProps">

@@ -229,7 +229,6 @@ export const ALLOWED_WILL_QUIT_CALLERS = new Set([
  */
 export const ALLOWED_SYSTEM_SDK_PLUGINS = new Set([
   "ports",
-  "preview",
 ])
 
 export function extractDesktopApiFields(content: string): string[] {
@@ -388,6 +387,13 @@ export function checkArchitectureRatchet(files: readonly SourceFile[]): string[]
     }
     if (/\bapp\.(?:on|once)\(\s*["']will-quit["']/u.test(file.content) && !ALLOWED_WILL_QUIT_CALLERS.has(file.path)) {
       errors.push(`${file.path}: direct app.on|once("will-quit") is forbidden; use injeca on("stop") or effect teardown`)
+    }
+    if (file.path === "packages/components/src/views/RemoteControlView.vue") {
+      if (/\bPortForwardPanel\b/u.test(file.content) || specifiers.some(s => s.includes("plugins/ports"))) {
+        errors.push(
+          `${file.path}: RemoteControlView cannot hardcode PortForwardPanel or import plugins/ports; consume systemWindowsKey registrations`,
+        )
+      }
     }
 
     // 6. Specific legacy wiring ratchets.

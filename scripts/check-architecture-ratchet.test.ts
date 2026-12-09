@@ -54,15 +54,11 @@ test("blocks plugins from importing core and restricts sdk/system to designated 
     ["packages/components/src/plugins/web-preview/plugin.ts: plugin module cannot import core module '@deskfleet/client/core/keys'; depend on sdk keys instead"],
   )
   assert.deepEqual(
-    check("packages/components/src/plugins/ports/plugin.ts", `import { remoteControlToolsSystemKey } from "../../sdk/system/index.ts"`),
+    check("packages/components/src/plugins/ports/plugin.ts", `import { systemWindowsKey } from "../../sdk/system/index.ts"`),
     [],
   )
   assert.deepEqual(
-    check("packages/components/src/plugins/preview/plugin.ts", `import { sessionSurfaceSystemKey } from "../../sdk/system/index.ts"`),
-    [],
-  )
-  assert.deepEqual(
-    check("packages/components/src/plugins/web-preview/plugin.ts", `import { sessionSurfaceSystemKey } from "../../sdk/system/index.ts"`),
+    check("packages/components/src/plugins/web-preview/plugin.ts", `import { systemWindowsKey } from "../../sdk/system/index.ts"`),
     ["packages/components/src/plugins/web-preview/plugin.ts: user-level plugin 'web-preview' cannot import system SDK '../../sdk/system/index.ts'; use the public sdk surface"],
   )
   assert.deepEqual(

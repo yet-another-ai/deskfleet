@@ -1,5 +1,5 @@
 import { CLIENT_CORE_PRIVATE_KEYS } from "@deskfleet/client/core/keys"
-import { uiShellOwner } from "@deskfleet/client/core/owner"
+import { assertValidPluginId, uiShellOwner } from "@deskfleet/client/core/owner"
 import {
   mountPlugin,
   startPluginContainers,
@@ -26,13 +26,24 @@ import {
   type InjectionKey,
 } from "vue"
 import {
-  remoteControlToolsSystemKey,
-  sessionSurfaceSystemKey,
+  systemWindowsKey,
   UI_SYSTEM_SDK_KEYS,
-  type RemoteControlToolRegistration,
-  type SessionSurfaceExtensionRegistration,
+  type SystemDynamicWindowHostRegistration,
+  type SystemStaticWindowRegistration,
 } from "../sdk/system/index.ts"
-import { UI_CORE_PRIVATE_KEYS, uiShellStateCoreKey, type UiShellRegistryState } from "./keys.ts"
+import {
+  windowsSdkKey,
+  type CustomWindowContribution,
+  type DispatchedCustomWindowRequest,
+  type OpenCustomWindowRequest,
+  type WindowHostContext,
+} from "../sdk/windows.ts"
+import {
+  UI_CORE_PRIVATE_KEYS,
+  uiShellStateCoreKey,
+  type ActiveWindowHostRecord,
+  type UiShellRegistryState,
+} from "./keys.ts"
 
 export const UI_PLUGIN_BOUNDARY: PluginBoundary = {
   corePrivateKeys: [...CLIENT_CORE_PRIVATE_KEYS, ...UI_CORE_PRIVATE_KEYS],
@@ -61,10 +72,24 @@ export const uiShellInjectionKey: InjectionKey<UiShellHandle> = Symbol("deskflee
 let defaultUiShell: UiShellHandle | undefined
 let ownedFallbackUiShell: UiShellHandle | undefined
 
+function matchesWindowTarget(
+  ctx: WindowHostContext,
+  target: OpenCustomWindowRequest["target"],
+): boolean {
+  if (!target) return true
+  if (target.scopeId && target.scopeId !== ctx.scopeId) return false
+  if (target.sessionId && target.sessionId !== ctx.sessionId) return false
+  if (target.machineId && target.machineId !== ctx.machine?.id) return false
+  return true
+}
+
 function createRegistryState(): UiShellRegistryState {
   return {
-    remoteControlTools: shallowRef<readonly RemoteControlToolRegistration[]>([]),
-    sessionSurfaceExtensions: shallowRef<readonly SessionSurfaceExtensionRegistration[]>([]),
+    systemStaticWindows: shallowRef<readonly SystemStaticWindowRegistration[]>([]),
+    systemDynamicWindowHosts: shallowRef<readonly SystemDynamicWindowHostRegistration[]>([]),
+    customWindows: shallowRef<readonly CustomWindowContribution[]>([]),
+    activeWindowHosts: shallowRef<readonly ActiveWindowHostRecord[]>([]),
+    lastWindowOpenRequest: shallowRef<DispatchedCustomWindowRequest | undefined>(),
   }
 }
 
@@ -77,41 +102,95 @@ export function createUiShellContainer(options: CreateUiShellOptions = {}): UiSh
     logger,
   })
   const state = createRegistryState()
+  let nextOpenRequestId = 1
 
   provide(container, uiShellStateCoreKey, () => state)
 
-  provide(container, remoteControlToolsSystemKey, {
+  provide(container, systemWindowsKey, {
     dependsOn: { state: uiShellStateCoreKey },
     build({ dependsOn }) {
       return {
-        registerTool(tool) {
-          dependsOn.state.remoteControlTools.value = [
-            ...dependsOn.state.remoteControlTools.value.filter(entry => entry.id !== tool.id),
-            tool,
+        registerStaticWindow(window) {
+          assertValidPluginId(window.id)
+          dependsOn.state.systemStaticWindows.value = [
+            ...dependsOn.state.systemStaticWindows.value.filter(entry => entry.id !== window.id),
+            window,
           ]
           return () => {
-            dependsOn.state.remoteControlTools.value = dependsOn.state.remoteControlTools.value.filter(
-              entry => entry !== tool,
-            )
+            dependsOn.state.systemStaticWindows.value =
+              dependsOn.state.systemStaticWindows.value.filter(entry => entry !== window)
+          }
+        },
+        registerDynamicHost(host) {
+          assertValidPluginId(host.id)
+          dependsOn.state.systemDynamicWindowHosts.value = [
+            ...dependsOn.state.systemDynamicWindowHosts.value.filter(entry => entry.id !== host.id),
+            host,
+          ]
+          return () => {
+            dependsOn.state.systemDynamicWindowHosts.value =
+              dependsOn.state.systemDynamicWindowHosts.value.filter(entry => entry !== host)
           }
         },
       }
     },
   })
 
-  provide(container, sessionSurfaceSystemKey, {
+  provide(container, windowsSdkKey, {
     dependsOn: { state: uiShellStateCoreKey },
     build({ dependsOn }) {
+      const findMatchingHost = (
+        windowDef: CustomWindowContribution | undefined,
+        target?: OpenCustomWindowRequest["target"],
+      ): WindowHostContext | undefined => {
+        for (let i = dependsOn.state.activeWindowHosts.value.length - 1; i >= 0; i--) {
+          const ctx = dependsOn.state.activeWindowHosts.value[i]!.context.value
+          if (!ctx || !matchesWindowTarget(ctx, target)) continue
+          if (windowDef?.when && !windowDef.when(ctx)) continue
+          return ctx
+        }
+        return undefined
+      }
+
       return {
-        registerExtension(extension) {
-          dependsOn.state.sessionSurfaceExtensions.value = [
-            ...dependsOn.state.sessionSurfaceExtensions.value.filter(entry => entry.id !== extension.id),
-            extension,
+        lastOpenRequest: dependsOn.state.lastWindowOpenRequest,
+        registerWindow(windowDef) {
+          assertValidPluginId(windowDef.id)
+          dependsOn.state.customWindows.value = [
+            ...dependsOn.state.customWindows.value.filter(entry => entry.id !== windowDef.id),
+            windowDef,
           ]
           return () => {
-            dependsOn.state.sessionSurfaceExtensions.value =
-              dependsOn.state.sessionSurfaceExtensions.value.filter(entry => entry !== extension)
+            dependsOn.state.customWindows.value =
+              dependsOn.state.customWindows.value.filter(entry => entry !== windowDef)
           }
+        },
+        isAvailable(windowId, target) {
+          if (!windowId) return Boolean(findMatchingHost(undefined, target))
+          const windowDef = dependsOn.state.customWindows.value.find(entry => entry.id === windowId)
+          return Boolean(windowDef && findMatchingHost(windowDef, target))
+        },
+        openWindow(request) {
+          const windowDef = dependsOn.state.customWindows.value.find(entry => entry.id === request.windowId)
+          if (!windowDef || !findMatchingHost(windowDef, request.target)) return false
+          const resolved = windowDef.resolveOpenState
+            ? windowDef.resolveOpenState({
+                title: request.title,
+                params: request.params,
+              })
+            : {
+                title: request.title || undefined,
+                params: { ...request.params },
+              }
+          if (!resolved) return false
+          dependsOn.state.lastWindowOpenRequest.value = {
+            id: nextOpenRequestId++,
+            windowId: windowDef.id,
+            target: request.target,
+            title: resolved.title || undefined,
+            params: resolved.params,
+          }
+          return true
         },
       }
     },

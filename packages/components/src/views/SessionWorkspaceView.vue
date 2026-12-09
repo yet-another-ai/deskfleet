@@ -15,9 +15,11 @@ import ChangesPanel from "../components/details/ChangesPanel.vue"
 import GithubPanel from "../components/details/GithubPanel.vue"
 import SessionWebPreviewPanel from "../components/preview/SessionWebPreviewPanel.vue"
 import SessionPreviewWindow from "../components/session/SessionPreviewWindow.vue"
+import { useAccountSession } from "../composables/useAccountSession.ts"
 import { usePlatformClient } from "../composables/usePlatformClient.ts"
 import { usePortsApi } from "../composables/usePortsApi.ts"
 import { useSessionLabel } from "../composables/useSessionLabel.ts"
+import type { WindowHostContext } from "../sdk/windows.ts"
 import { previewDefaultTitle } from "../services/preview.ts"
 import {
   findReusableWebPreview,
@@ -52,6 +54,7 @@ const props = withDefaults(defineProps<{
 
 const { t } = useI18n()
 const platformClient = usePlatformClient()
+const account = useAccountSession()
 const ports = usePortsApi()
 const webPreviewAvailable = computed(() => isWebPreviewSupported(platformClient, ports.value))
 const fleet = useFleetStore()
@@ -76,6 +79,39 @@ const surfaceStorageKey = computed(() =>
       ? `workspace-agent:${props.workspaceId ?? "__default__"}`
       : undefined,
 )
+const activeMachine = computed(() =>
+  props.sessionId
+    ? sessionLocation.value?.machine
+    : workspaceLocation.value?.machine ?? (props.workspaceAgent ? fleet.findMachine(fleet.targetId) : undefined),
+)
+const activeTeamId = computed(() =>
+  account?.machines.value.find(item => item.id === activeMachine.value?.id)?.teamId ?? fleet.catalog?.teamId,
+)
+const hostContext = computed<WindowHostContext | undefined>(() => {
+  if (!surfaceStorageKey.value) return undefined
+  const machine = activeMachine.value
+  const resolvedWorkspaceId = props.sessionId ? sessionLocation.value?.workspace?.id : props.workspaceId
+  const resolvedWorktreeId = props.sessionId ? sessionLocation.value?.worktree?.id : undefined
+  return {
+    surface: props.workspaceAgent ? "workspace-agent" : "session",
+    scopeId: surfaceStorageKey.value,
+    platform: platformClient.platform,
+    mobile: Boolean(platformClient.mobile),
+    machine: machine
+      ? {
+          id: machine.id,
+          name: machine.name,
+          local: Boolean(machine.local),
+          online: machine.online,
+          currentTarget: machine.id === fleet.targetId,
+          teamId: activeTeamId.value ?? undefined,
+        }
+      : undefined,
+    workspaceId: resolvedWorkspaceId,
+    worktreeId: resolvedWorktreeId,
+    sessionId: props.sessionId,
+  }
+})
 const chatTitle = computed(() => {
   if (props.workspaceAgent) {
     return props.workspaceId
@@ -383,6 +419,7 @@ watch(pendingPreviewLocate, request => {
     :compact="compact"
     :scope-key="surfaceKey"
     :storage-key="storageKey"
+    :host-context="hostContext"
     :windows="windows"
     :actions="actions"
     default-active-id="chat"

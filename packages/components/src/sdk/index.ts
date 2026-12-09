@@ -23,6 +23,21 @@ export {
   type UiPluginSetup,
   type UiPluginViewHelper,
 } from "./vue.ts"
+export {
+  windowsSdkKey,
+  type CustomWindowContribution,
+  type CustomWindowPanelProps,
+  type DispatchedCustomWindowRequest,
+  type OpenCustomWindowRequest,
+  type WindowConversationLinkHandler,
+  type WindowHostContext,
+  type WindowInstanceEntry,
+  type WindowInstanceState,
+  type WindowMachineTarget,
+  type WindowsSdk,
+  type WindowSurfaceKind,
+  type WindowTextGetter,
+} from "./windows.ts"
 
 export function defineUiPlugin(
   id: string,

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import "dockview-vue/dist/styles/dockview.css"
 import { Plus } from "@lucide/vue"
-import { computed, nextTick, onScopeDispose, shallowRef, useSlots, watch } from "vue"
+import { StorageSerializers, useLocalStorage, type RemovableRef } from "@vueuse/core"
+import { computed, effectScope, nextTick, onScopeDispose, shallowRef, useSlots, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import {
   DockviewVue,
@@ -73,24 +74,47 @@ let appliedStorageKey = props.storageKey
 let pendingPlacementsCount = 0
 let syncing = false
 const disposables: { dispose(): void }[] = []
+let layoutStorageScope = effectScope()
+let boundStorageKey: string | undefined
+let storedLayout: RemovableRef<SerializedDockview | null> | undefined
+onScopeDispose(() => layoutStorageScope.stop())
+
+function bindStoredLayout(key: string | undefined, forceRebind = false): RemovableRef<SerializedDockview | null> | undefined {
+  if (!key) {
+    if (storedLayout) {
+      layoutStorageScope.stop()
+      layoutStorageScope = effectScope()
+      boundStorageKey = undefined
+      storedLayout = undefined
+    }
+    return undefined
+  }
+  if (!forceRebind && storedLayout && boundStorageKey === key) return storedLayout
+  layoutStorageScope.stop()
+  layoutStorageScope = effectScope()
+  boundStorageKey = key
+  storedLayout = layoutStorageScope.run(() =>
+    useLocalStorage<SerializedDockview | null>(key, null, {
+      serializer: StorageSerializers.object,
+      writeDefaults: false,
+      flush: "sync",
+      listenToStorageChanges: false,
+      shallow: true,
+      onError: () => {},
+    }),
+  )
+  return storedLayout
+}
 
 function readStoredLayout(key: string): SerializedDockview | null {
-  const raw = window.localStorage.getItem(key)
-  if (!raw) return null
-  try {
-    const parsed = JSON.parse(raw) as SerializedDockview
-    if (parsed?.panels && typeof parsed.panels === "object") {
-      for (const [panelId, panel] of Object.entries(parsed.panels)) {
-        const item = windowMap.value.get(panelId)
-        if (item && panel && typeof panel === "object") {
-          panel.contentComponent = item.slot ?? item.id
-        }
-      }
-    }
-    return parsed
-  } catch {
-    return null
+  const saved = bindStoredLayout(key, true)?.value
+  if (!saved) return null
+  const parsed = structuredClone(saved)
+  for (const [panelId, panel] of Object.entries(parsed.panels)) {
+    const item = windowMap.value.get(panelId)
+    if (item) panel.contentComponent = item.slot ?? item.id
   }
+  return parsed
 }
 
 function runSync(fn: () => void): void {
@@ -113,7 +137,8 @@ function updateTitlebarGroups(): void {
 function saveLayout(): void {
   const current = api.value
   if (syncing || !current || !props.storageKey) return
-  window.localStorage.setItem(props.storageKey, JSON.stringify(current.toJSON()))
+  const store = bindStoredLayout(props.storageKey)
+  if (store) store.value = current.toJSON()
 }
 
 function tabPresentation(params: IDockviewPanelHeaderProps) {
@@ -134,10 +159,15 @@ function applyLayout(current: DockviewApi): void {
   syncing = true
   let restored = false
   if (props.storageKey) {
-    const saved = readStoredLayout(props.storageKey)
-    if (saved) {
-      try { current.fromJSON(saved); restored = true }
-      catch { window.localStorage.removeItem(props.storageKey) }
+    try {
+      const saved = readStoredLayout(props.storageKey)
+      if (saved) {
+        current.fromJSON(saved)
+        restored = true
+      }
+    } catch {
+      const store = bindStoredLayout(props.storageKey)
+      if (store) store.value = null
     }
   }
 
