@@ -1,0 +1,121 @@
+import type { AgentCommand, AgentMethods, AgentSnapshot } from "@deskfleet/protocol/agent"
+import { isSnapshotReference } from "@deskfleet/protocol/agent-command-results"
+import { cloneFnJSON } from "@vueuse/core"
+import { markRaw, ref, type Ref } from "vue"
+import type { ComposerAttachment } from "../services/composer-attachments.ts"
+import type { ComposerMention } from "../services/composer-mentions.ts"
+import { messageOf, type AgentCall, type AgentMutationMethod, type PendingAgentOperation, type SubmittedAgentDraft } from "./agent-sessions-shared.ts"
+
+interface AgentSessionOperationsOptions {
+  call: AgentCall
+  drafts: Ref<Record<string, string>>
+  draftAttachments: Ref<Record<string, ComposerAttachment[]>>
+  draftMentions: Ref<Record<string, ComposerMention[]>>
+  draftErrors: Ref<Record<string, string>>
+  snapshotReceived(snapshot: AgentSnapshot): void
+  open(id: string): Promise<void>
+  isConnected(): boolean
+}
+
+/**
+ * Idempotent command ledger: each mutation keeps its operation identity until the
+ * daemon confirms it, so a lost response can be checked or replayed without duplication.
+ */
+export function useAgentSessionOperations({ call, drafts, draftAttachments, draftMentions, draftErrors, snapshotReceived, open, isConnected }: AgentSessionOperationsOptions) {
+  const operations = ref<Record<string, PendingAgentOperation>>({})
+  function completeOperation(operationId: string): void {
+    const pending = operations.value[operationId]
+    if (!pending) return
+    if (pending.text !== undefined && pending.sessionId) {
+      delete draftErrors.value[pending.sessionId]
+      if ((drafts.value[pending.sessionId] ?? "") === pending.text
+        && JSON.stringify(draftMentions.value[pending.sessionId] ?? []) === pending.mentionSnapshot) {
+        drafts.value[pending.sessionId] = ""
+        draftMentions.value[pending.sessionId] = []
+      }
+      draftAttachments.value[pending.sessionId] = (draftAttachments.value[pending.sessionId] ?? []).filter(item => !pending.attachmentIds?.includes(item.id))
+    }
+    delete operations.value[operationId]
+  }
+  function commandReceived(command: AgentCommand): void {
+    const pending = operations.value[command.operationId]
+    if (!pending) return
+    if (command.status === "accepted") return
+    if (command.status === "rejected" || command.status === "failed" || command.status === "uncertain") {
+      pending.error = command.error ?? command.status
+      return
+    }
+    // Keep create/fork results until their caller consumes them: a completion
+    // event can precede a lost response, and the next attempt must find the same Session.
+    if (pending.method === "_deskfleet/session/create" || pending.method === "_deskfleet/session/fork") {
+      pending.result = command.result
+      return
+    }
+    completeOperation(command.operationId)
+  }
+  async function reconcileOperations(id: string): Promise<void> {
+    for (const pending of Object.values(operations.value).filter(value => value.sessionId === id)) {
+      const command = await call("_deskfleet/command/get", { operationId: pending.operationId })
+      if (command) commandReceived(command)
+    }
+  }
+  async function mutation<M extends AgentMutationMethod>(
+    method: M, params: Omit<AgentMethods[M]["params"], "operationId">, text?: string, submittedDraft?: SubmittedAgentDraft,
+  ): Promise<AgentMethods[M]["result"]> {
+    const operationId = crypto.randomUUID()
+    const requestParams = markRaw(cloneFnJSON({ ...params, operationId }))
+    const sessionId = "sessionId" in requestParams ? requestParams.sessionId as string : undefined
+    operations.value[operationId] = { operationId, sessionId, method, text,
+      ...(text !== undefined && sessionId ? {
+        attachmentIds: submittedDraft ? [...submittedDraft.attachmentIds] : (draftAttachments.value[sessionId] ?? []).map(item => item.id),
+        mentionSnapshot: JSON.stringify(submittedDraft?.mentions ?? draftMentions.value[sessionId] ?? []),
+      } : {}),
+      workspaceId: "workspaceId" in requestParams ? requestParams.workspaceId as string : undefined, params: requestParams }
+    try {
+      const result = await call(method, requestParams as AgentMethods[M]["params"])
+      completeOperation(operationId)
+      return result
+    } catch (reason) {
+      const pending = operations.value[operationId]
+      if (pending?.result && (pending.method === "_deskfleet/session/create" || pending.method === "_deskfleet/session/fork")) {
+        const result = await resolveCommandResult(pending.result)
+        completeOperation(operationId)
+        return result as AgentMethods[M]["result"]
+      }
+      if (pending) pending.error = messageOf(reason)
+      throw reason
+    }
+  }
+  async function resolveCommandResult(result: unknown): Promise<unknown> {
+    return isSnapshotReference(result) ? call("_deskfleet/session/subscribe", { sessionId: result.sessionId }) : result
+  }
+  async function checkOperation(operationId: string, { refreshSession = true } = {}): Promise<unknown> {
+    const pending = operations.value[operationId]
+    if (!pending) return
+    const received = async (result: unknown): Promise<unknown> => {
+      const resolved = await resolveCommandResult(result)
+      if (isSnapshotReference(result) || pending.method === "_deskfleet/session/fork" || pending.method === "_deskfleet/session/rename" || pending.method === "_deskfleet/session/yolo" || pending.method === "_deskfleet/session/read" || pending.method === "_deskfleet/session/unread") snapshotReceived(resolved as AgentSnapshot)
+      completeOperation(operationId)
+      return resolved
+    }
+    try {
+      if (pending.result) return await received(pending.result)
+      const command = await call("_deskfleet/command/get", { operationId })
+      if (command && ["failed", "rejected", "uncertain"].includes(command.status)) {
+        delete operations.value[operationId]
+        throw new Error(command.error ?? command.status)
+      }
+      if (command?.status === "completed") {
+        pending.result = command.result
+        return await received(command.result)
+      }
+      // Reuse the exact request identity when the first response was lost. The
+      // daemon serializes duplicates, including a request still being accepted.
+      const result = await call(pending.method, pending.params as AgentMethods[typeof pending.method]["params"])
+      return await received(result)
+    } finally {
+      if (refreshSession && pending.sessionId && isConnected()) await open(pending.sessionId)
+    }
+  }
+  return { operations, completeOperation, commandReceived, mutation, checkOperation, reconcileOperations }
+}
