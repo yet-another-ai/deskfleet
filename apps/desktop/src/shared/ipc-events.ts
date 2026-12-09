@@ -82,18 +82,16 @@ export const speechEvents = defineApiEvents<SpeechApi, ["status", "start", "stop
 export const speechEvent = defineEventa<SpeechEvent>("deskfleet:speech:event")
 
 export const settingsEvents = defineApiEvents<SettingsApi, [
-  "get", "setLocalAgentEnabled", "getRemoteAgentSettings", "setRemoteAgentSettings",
+  "get", "setLocalAgentEnabled", "getHostSettings", "patchHostSettings", "chooseHostSettingDirectory",
   "getLaunchAtStartup", "setLaunchAtStartup", "getKeepAwake", "setKeepAwake",
   "getLinuxKeyring", "setLinuxKeyring", "getAutoDownloadUpdates", "setAutoDownloadUpdates",
-  "setPauseUpdatesOnMetered", "setInstallUpdatesOnQuit", "getWorktreeRoot", "setWorktreeRoot",
-  "chooseWorktreeRoot", "getWorktreePreferences", "setWorktreePreferences",
+  "setPauseUpdatesOnMetered", "setInstallUpdatesOnQuit",
   "getNotifications", "setNotifications", "getNotificationPermission", "requestNotificationPermission",
 ]>("deskfleet:settings", [
-  "get", "setLocalAgentEnabled", "getRemoteAgentSettings", "setRemoteAgentSettings",
+  "get", "setLocalAgentEnabled", "getHostSettings", "patchHostSettings", "chooseHostSettingDirectory",
   "getLaunchAtStartup", "setLaunchAtStartup", "getKeepAwake", "setKeepAwake",
   "getLinuxKeyring", "setLinuxKeyring", "getAutoDownloadUpdates", "setAutoDownloadUpdates",
-  "setPauseUpdatesOnMetered", "setInstallUpdatesOnQuit", "getWorktreeRoot", "setWorktreeRoot",
-  "chooseWorktreeRoot", "getWorktreePreferences", "setWorktreePreferences",
+  "setPauseUpdatesOnMetered", "setInstallUpdatesOnQuit",
   "getNotifications", "setNotifications", "getNotificationPermission", "requestNotificationPermission",
 ])
 export const settingsChangedEvent = defineEventa<LocalAgentState>("deskfleet:settings:changed")

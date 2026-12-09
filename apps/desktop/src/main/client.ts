@@ -34,8 +34,7 @@ import { NotificationSettingsController } from "./notification-settings.ts"
 import { DesktopNotifications } from "./notifications.ts"
 import { TaskNotificationMonitor } from "@deskfleet/client/task-notification-monitor"
 import { installSettings, publishLocalAgentState } from "./settings.ts"
-import { WorktreeRootSettingsController } from "./worktree-root-settings.ts"
-import { RemoteAgentSettingsController } from "./remote-agent-settings.ts"
+import { HostSettingsController } from "./core/host-settings-controller.ts"
 import { configureApplicationDisplay } from "./application-display.ts"
 import {
   installRendererDownloadGuard,
@@ -271,12 +270,11 @@ function startDesktopClient(): void {
           localAgent,
           keepAwake,
           notificationSettings,
-          new WorktreeRootSettingsController(
+          new HostSettingsController(
             daemonDirectory,
             workspaceDirectory === daemonDirectory ? daemonDirectory : join(workspaceDirectory, "worktrees"),
           ),
           updateSettings,
-          new RemoteAgentSettingsController(daemonDirectory),
           linuxKeyring,
         )
         try { updateSettings.get() } catch (error) { console.error(error) }

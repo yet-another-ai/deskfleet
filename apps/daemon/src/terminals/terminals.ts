@@ -3,6 +3,7 @@ import { basename, isAbsolute } from "node:path"
 import { createTerminal, type NativeTerminal, type TerminalConfig } from "@deskfleet/native"
 import { TerminalHistory } from "./history.ts"
 import { terminalImageEnvironment } from "./image-launcher.ts"
+import { assertExecutableShell } from "./shells.ts"
 import type { TerminalDial, TerminalSessionEvent, TerminalSummary } from "@deskfleet/protocol/terminal"
 import { truncateGeneratedTitle } from "@deskfleet/protocol/titles"
 
@@ -58,17 +59,18 @@ function sessionId(id: string): void {
 export class TerminalSessions {
   readonly #directory: string
   readonly #factory: TerminalFactory
+  readonly #defaultShell?: () => Promise<string | null>
   readonly #sessions = new Map<string, Session>()
   readonly #spawning = new Map<string, Promise<TerminalSummary>>()
   readonly #listeners = new Set<(event: TerminalSessionEvent) => void>()
   #initializing: Promise<void> | undefined
   #closed = false
   #closing: Promise<void> | undefined
-  #shellEnvironment: Promise<Record<string, string>> | undefined
 
-  constructor(options: { directory: string; factory?: TerminalFactory }) {
+  constructor(options: { directory: string; factory?: TerminalFactory; defaultShell?: () => Promise<string | null> }) {
     this.#directory = options.directory
     this.#factory = options.factory ?? createTerminal
+    this.#defaultShell = options.defaultShell
   }
 
   /** Where transcripts and terminal helper executables live. */
@@ -160,7 +162,23 @@ export class TerminalSessions {
   }
 
   async #spawn(id: string, config: TerminalConfig, worktreeId?: string, title?: string, kind?: "acp"): Promise<TerminalSummary> {
-    if (config.command === undefined) config.env = await (this.#shellEnvironment ??= terminalImageEnvironment(this.#directory))
+    if (config.command === undefined) {
+      const configuredShell = await this.#defaultShell?.() ?? null
+      if (configuredShell !== null) {
+        await assertExecutableShell(configuredShell)
+        const imageEnv = await terminalImageEnvironment(this.#directory, configuredShell)
+        if (process.platform === "win32") {
+          config.command = configuredShell
+          config.env = imageEnv
+        } else {
+          // On Unix, keeping command undefined lets portable-pty launch the shell
+          // as a login shell (`-<basename>`) using the overridden SHELL path.
+          config.env = { ...imageEnv, SHELL: configuredShell }
+        }
+      } else {
+        config.env = await terminalImageEnvironment(this.#directory)
+      }
+    }
     const { cwd, cols, rows } = config
     const summary: TerminalSummary = { id, title: truncateGeneratedTitle(title || basename(cwd) || cwd), cwd, cols, rows, status: "running", ...(worktreeId ? { worktreeId } : {}), ...(kind ? { kind } : {}) }
     const history = await TerminalHistory.create(this.#directory, summary)

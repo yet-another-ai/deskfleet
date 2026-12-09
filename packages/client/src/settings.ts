@@ -1,9 +1,26 @@
+import type {
+  HostSettingKey,
+  HostSettings,
+  HostSettingsContext,
+  HostSettingsPatch,
+  HostSettingsSnapshot,
+  HostShellOption,
+} from "@deskfleet/protocol/host-settings"
 import type { BrowserNotificationPermission } from "./browser-notifications.ts"
 import type { LocalAgentSettingsApi } from "./local-agent.ts"
 import type { RemoteAgentSettings } from "@deskfleet/protocol/remote-agent-settings"
 import type { WorktreePreferences } from "@deskfleet/protocol/worktree-preferences"
-export type { RemoteAgentSettings } from "@deskfleet/protocol/remote-agent-settings"
-export type { WorktreePreferences } from "@deskfleet/protocol/worktree-preferences"
+
+export type {
+  HostSettingKey,
+  HostSettings,
+  HostSettingsContext,
+  HostSettingsPatch,
+  HostSettingsSnapshot,
+  HostShellOption,
+  RemoteAgentSettings,
+  WorktreePreferences,
+}
 
 export const SETTINGS_CHANNEL = "deskfleet:settings"
 export const SETTINGS_CHANGED_EVENT = "deskfleet:settings-changed"
@@ -38,11 +55,6 @@ export interface AutoDownloadUpdatesState {
   installSource: UpdateInstallSource
 }
 
-export interface WorktreeRootState {
-  root: string | null
-  defaultRoot: string
-}
-
 export interface NotificationSettings {
   enabled: boolean
   taskCompleted: boolean
@@ -62,8 +74,9 @@ export function validateNotificationSettings(value: unknown): NotificationSettin
 export type SettingsResult<T> = { ok: true; value: T } | { ok: false; error: string }
 
 export interface SettingsApi extends LocalAgentSettingsApi {
-  getRemoteAgentSettings(): Promise<RemoteAgentSettings>
-  setRemoteAgentSettings(settings: RemoteAgentSettings): Promise<RemoteAgentSettings>
+  getHostSettings(): Promise<HostSettingsSnapshot>
+  patchHostSettings(patch: HostSettingsPatch): Promise<HostSettingsSnapshot>
+  chooseHostSettingDirectory(key: HostSettingKey): Promise<string | null>
   getLaunchAtStartup(): Promise<LaunchAtStartupState>
   setLaunchAtStartup(enabled: boolean): Promise<LaunchAtStartupState>
   getKeepAwake(): Promise<KeepAwakeState>
@@ -74,11 +87,6 @@ export interface SettingsApi extends LocalAgentSettingsApi {
   setAutoDownloadUpdates(enabled: boolean): Promise<AutoDownloadUpdatesState>
   setPauseUpdatesOnMetered(enabled: boolean): Promise<AutoDownloadUpdatesState>
   setInstallUpdatesOnQuit?(enabled: boolean): Promise<AutoDownloadUpdatesState>
-  getWorktreeRoot(): Promise<WorktreeRootState>
-  setWorktreeRoot(root: string | null): Promise<WorktreeRootState>
-  chooseWorktreeRoot(): Promise<string | null>
-  getWorktreePreferences(): Promise<WorktreePreferences>
-  setWorktreePreferences(settings: WorktreePreferences): Promise<WorktreePreferences>
   getNotifications(): Promise<NotificationSettings>
   setNotifications(settings: NotificationSettings): Promise<NotificationSettings>
   getNotificationPermission?(): Promise<BrowserNotificationPermission>

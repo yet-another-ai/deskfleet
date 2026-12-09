@@ -5,7 +5,7 @@ import { createMemoryHistory, createRouter } from "vue-router"
 import { configureClient } from "@deskfleet/client/platform"
 import { DEFAULT_APPEARANCE_SETTINGS } from "@deskfleet/client/appearance"
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
-import type { WorktreePreferences } from "@deskfleet/client/settings"
+import { applyHostSettingsPatch, defaultHostSettings } from "@deskfleet/protocol/host-settings"
 import type { CentralApi, CentralEvent, LocalEnrollment, Machine, SiteAdministrationApi, SiteSettings, TurnSettings, Team, TeamMember, TeamTurnSettings, TeamTurnSettingsUpdate } from "@deskfleet/client/central"
 import type { AdminTeamBilling, TeamBilling } from "@deskfleet/client/billing"
 import type { AiUsageQuery, TeamAiUsage, TeamAiUsageSessions } from "@deskfleet/client/ai-usage"
@@ -937,8 +937,19 @@ export function createStorybookDesktopApi(): DeskfleetDesktopApi {
   let pauseUpdatesOnMetered = true
   let installUpdatesOnQuit = true
   let launchAtStartup = false
-  let worktreeRoot: string | null = "/Users/ada/.deskfleet/worktrees"
-  let worktreePreferences: WorktreePreferences = { branchNaming: "semantic", cleanup: { archived: true, merged: true, inactive: true, inactiveDays: 5, settled: true, settledDays: 6, unchanged: true, keepLocalChanges: "uncommitted" } }
+  let hostSettings = applyHostSettingsPatch(defaultHostSettings(), { "worktrees.root": "/Users/ada/.deskfleet/worktrees" })
+  const hostSettingsSnapshot = () => ({
+    values: structuredClone(hostSettings),
+    context: {
+      defaultWorktreeRoot: "/Users/ada/.deskfleet/worktrees",
+      systemDefaultShell: "/bin/zsh",
+      availableShells: [
+        { path: "/bin/zsh", label: "zsh (/bin/zsh)" },
+        { path: "/bin/bash", label: "bash (/bin/bash)" },
+        { path: "/opt/homebrew/bin/fish", label: "fish (/opt/homebrew/bin/fish)" },
+      ],
+    },
+  })
   let notifications = { enabled: true, taskCompleted: true, taskNeedsInput: true }
   let appearance = { ...DEFAULT_APPEARANCE_SETTINGS }
 
@@ -992,8 +1003,12 @@ export function createStorybookDesktopApi(): DeskfleetDesktopApi {
       onChanged: subscribe,
     },
     settings: {
-      getRemoteAgentSettings: async () => ({ allowRead: false, allowOperate: false }),
-      setRemoteAgentSettings: async (settings) => settings,
+      getHostSettings: async () => hostSettingsSnapshot(),
+      patchHostSettings: async (patch) => {
+        hostSettings = applyHostSettingsPatch(hostSettings, patch)
+        return hostSettingsSnapshot()
+      },
+      chooseHostSettingDirectory: async () => "/Users/ada/CustomWorktrees",
       get: async () => ({ enabled: true, status: "running" }),
       setLocalAgentEnabled: async (enabled) => ({ enabled, status: enabled ? "running" : "stopped" }),
       getLaunchAtStartup: async () => ({ available: true, enabled: launchAtStartup }),
@@ -1004,11 +1019,6 @@ export function createStorybookDesktopApi(): DeskfleetDesktopApi {
       setAutoDownloadUpdates: async (enabled) => ({ enabled: (autoDownloadUpdates = enabled), pauseOnMetered: pauseUpdatesOnMetered, installOnQuit: installUpdatesOnQuit, installSource: "desktop_installer" }),
       setPauseUpdatesOnMetered: async (enabled) => ({ enabled: autoDownloadUpdates, pauseOnMetered: (pauseUpdatesOnMetered = enabled), installOnQuit: installUpdatesOnQuit, installSource: "desktop_installer" }),
       setInstallUpdatesOnQuit: async (enabled) => ({ enabled: autoDownloadUpdates, pauseOnMetered: pauseUpdatesOnMetered, installOnQuit: (installUpdatesOnQuit = enabled), installSource: "desktop_installer" }),
-      getWorktreeRoot: async () => ({ root: worktreeRoot, defaultRoot: "/Users/ada/.deskfleet/worktrees" }),
-      getWorktreePreferences: async () => structuredClone(worktreePreferences),
-      setWorktreePreferences: async (settings) => structuredClone(worktreePreferences = settings),
-      setWorktreeRoot: async (root) => ({ root: (worktreeRoot = root), defaultRoot: "/Users/ada/.deskfleet/worktrees" }),
-      chooseWorktreeRoot: async () => "/Users/ada/CustomWorktrees",
       getNotifications: async () => ({ ...notifications }),
       setNotifications: async (next) => {
         notifications = { ...next }
