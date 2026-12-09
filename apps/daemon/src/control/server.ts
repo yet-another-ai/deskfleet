@@ -366,7 +366,7 @@ class ControlConnection {
             ...(maxWidth === undefined ? {} : { maxWidth, maxHeight }),
             ...(control === undefined ? {} : { control }) })
           assertLive()
-          await owned.input!.started(control === true)
+          await owned.input!.started(control === true, audio ?? false)
           assertLive()
           owned.desktopStart = "started"
         } catch (error) {

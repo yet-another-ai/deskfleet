@@ -13,6 +13,7 @@ export class DesktopInputChannel {
   #authorizeControl: () => void
   #started = false
   #enabled = false
+  #audio = false
   #draining = false
   #open = false
   #closed = false
@@ -23,12 +24,13 @@ export class DesktopInputChannel {
     this.#authorizeControl = authorizeControl
   }
 
-  async started(control: boolean): Promise<void> {
+  async started(control: boolean, audio = false): Promise<void> {
     if (this.#closed) throw new Error("Desktop input channel is closed")
     this.#authorizeStream()
     if (control) this.#authorizeControl()
     this.#started = true
     this.#enabled = control
+    this.#audio = audio
     await this.#ready()
   }
 
@@ -89,22 +91,27 @@ export class DesktopInputChannel {
       if (typeof audio !== "boolean" || typeof control !== "boolean") throw new Error("Invalid desktop configuration")
       if (control) this.#authorizeControl()
       await this.#peer.setDesktopAudio(audio)
+      this.#audio = audio
       this.#authorizeStream()
       if (control) this.#authorizeControl()
-      // Native disabling removes the worker even if joining its cleanup fails.
-      if (!control) { this.#enabled = false; this.#draining = true }
-      await this.#peer.setDesktopControl(control)
-      this.#enabled = control
-      this.#draining = !control
+      if (control !== this.#enabled) {
+        // Native disabling removes the worker even if joining its cleanup fails.
+        if (!control) { this.#enabled = false; this.#draining = true }
+        await this.#peer.setDesktopControl(control)
+        this.#enabled = control
+        this.#draining = !control
+      }
     } catch (error) {
       const reason = desktopErrorReason(error)
       if (!this.#closed) await this.#peer.sendText(DESKTOP_INPUT_CHANNEL, JSON.stringify({
-        type: "configurationError", requestId, control: this.#enabled,
+        type: "configurationError", requestId, control: this.#enabled, audio: this.#audio,
         error: error instanceof Error ? error.message : String(error), ...(reason ? { reason } : {}),
       }))
       return
     }
-    if (!this.#closed) await this.#peer.sendText(DESKTOP_INPUT_CHANNEL, JSON.stringify({ type: "configured", requestId, control: this.#enabled }))
+    if (!this.#closed) await this.#peer.sendText(DESKTOP_INPUT_CHANNEL, JSON.stringify({
+      type: "configured", requestId, control: this.#enabled, audio: this.#audio,
+    }))
   }
 
   /** Deliver a terminal desktop error on the ordered input channel before peer teardown. */

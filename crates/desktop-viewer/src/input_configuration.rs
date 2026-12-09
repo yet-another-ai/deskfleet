@@ -39,12 +39,13 @@ impl Configuration {
         &mut self,
         id: u64,
         control: bool,
+        audio: bool,
         error: Option<String>,
     ) -> Result<bool, Error> {
         if !self.accept(id) {
             return Ok(false);
         }
-        acknowledge(control, error)?;
+        acknowledge(control, audio, error)?;
         Ok(true)
     }
 
@@ -57,16 +58,16 @@ impl Configuration {
         }
     }
 
-    pub(crate) fn fail(&mut self, reason: &str) -> Result<(), Error> {
+    pub(crate) fn fail(&mut self, control: bool, audio: bool, reason: &str) -> Result<(), Error> {
         if self.pending.take().is_some() {
-            acknowledge(false, Some(reason.into()))?;
+            acknowledge(control, audio, Some(reason.into()))?;
         }
         Ok(())
     }
 }
 
-fn acknowledge(control: bool, error: Option<String>) -> Result<(), Error> {
-    let mut event = json!({"type":"controlConfigured", "control":control});
+fn acknowledge(control: bool, audio: bool, error: Option<String>) -> Result<(), Error> {
+    let mut event = json!({"type":"configured", "control":control, "audio":audio});
     if let Some(error) = error {
         event["error"] = error.into();
     }
@@ -82,7 +83,9 @@ mod tests {
     fn channel_close_settles_the_request_before_its_late_reply() {
         let mut state = Configuration::default();
         state.request(true, false).unwrap();
-        state.fail("Desktop input channel closed").unwrap();
+        state
+            .fail(false, false, "Desktop input channel closed")
+            .unwrap();
         assert!(!state.pending());
         state.request(true, false).unwrap();
         assert!(!state.accept(1));

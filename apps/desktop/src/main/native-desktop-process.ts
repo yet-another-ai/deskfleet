@@ -89,8 +89,10 @@ export function spawnDesktopViewer(executable: string, receive: (event: ViewerEv
         case "setControl":
           if (typeof value.control !== "boolean") throw new Error("Invalid native desktop control option")
           break
-        case "controlConfigured":
-          if (typeof value.control !== "boolean" || (value.error !== undefined && typeof value.error !== "string")) throw new Error("Invalid native desktop control acknowledgement")
+        case "configured":
+          if (typeof value.control !== "boolean" || typeof value.audio !== "boolean" || (value.error !== undefined && typeof value.error !== "string")) {
+            throw new Error("Invalid native desktop configuration acknowledgement")
+          }
           break
         case "clipboard":
           if (typeof value.text !== "string") throw new Error("Invalid native desktop clipboard")

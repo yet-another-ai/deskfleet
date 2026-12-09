@@ -8,6 +8,11 @@ import {
   type PeerDisconnectGuard,
 } from "@deskfleet/client/peer-lifecycle"
 import { DESKTOP_INPUT_CHANNEL, type DesktopInputMessage, type DesktopSettingsMessage } from "@deskfleet/client/desktop-input"
+import {
+  createDesktopLiveSettings,
+  type DesktopLiveSettingsMachine,
+  type DesktopLiveSettingsRequest,
+} from "@deskfleet/client/desktop-live-settings"
 import type {
   DesktopMediaApi,
   DesktopErrorReason,
@@ -77,14 +82,10 @@ interface Session {
   inputReady: boolean
   startupInputReady: boolean
   inputFailure: DesktopFailure | null
-  appliedSettings: LiveSettings | null
-  configuring: DesktopSettingsMessage | null
+  liveSettings: DesktopLiveSettingsMachine
   configurationTimeout: ReturnType<typeof setTimeout> | null
-  nextRequestId: number
   disconnects: PeerDisconnectGuard
 }
-
-interface LiveSettings { audio: boolean; control: boolean }
 
 /** Native input ownership is acknowledged after media connects; that wait is not NAT latency. */
 const INPUT_READY_TIMEOUT_MS = 10_000
@@ -141,7 +142,7 @@ export function useDesktopConnection(api: DesktopMediaApi) {
     session.localCandidates.stop()
     session.disconnects.clear()
     if (session.input) {
-      const mayControl = session.inputReady || session.configuring?.control
+      const mayControl = session.inputReady || session.liveSettings.pending?.control
         || (session.startRequested && !session.startSettled && session.start.control)
       if (mayControl && session.input.readyState === "open") {
         try { session.input.send(JSON.stringify({ type: "releaseAll" })) } catch { /* Peer closure also releases held input. */ }
@@ -236,34 +237,28 @@ export function useDesktopConnection(api: DesktopMediaApi) {
     fail(session, failure)
   }
 
-  function settingsRejected(session: Session, reason: DesktopFailure, control: boolean): void {
-    const pending = session.configuring
-    if (!pending) return
+  function settingsRejected(session: Session, reason: DesktopFailure, control: boolean, requestId?: number, audio = false): void {
+    const settled = session.liveSettings.settle({ requestId, control, audio, failed: true })
+    if (!settled.accepted) return
     if (session.configurationTimeout) clearTimeout(session.configurationTimeout)
     session.configurationTimeout = null
-    session.configuring = null
-    // Audio may have changed before control failed; retry both settings.
-    session.appliedSettings = null
     session.inputReady = control && !!session.options.control
     inputReady.value = session.inputReady
     sessionSettingsFailure.value = reason
-    if (!sameSettings(pending, session.options)) sendSettings(session)
+    sendSettings(session, settled.next)
   }
 
-  function sendSettings(session: Session): void {
-    if (current !== session || !session.options.liveSettings || !session.startSettled
-      || session.input?.readyState !== "open" || session.configuring
-      || sameSettings(session.appliedSettings, session.options)) return
-    const settings: DesktopSettingsMessage = { type: "configure", audio: session.options.audio, control: !!session.options.control, requestId: ++session.nextRequestId }
-    session.configuring = settings
+  function sendSettings(session: Session, next: DesktopLiveSettingsRequest | null): void {
+    if (!next || current !== session || session.input?.readyState !== "open") return
+    const settings: DesktopSettingsMessage = { type: "configure", ...next }
     sessionSettingsFailure.value = null
     clearTimeout(session.timeout)
     session.configurationTimeout = setTimeout(() => {
-      if (current === session) settingsRejected(session, { kind: "timeout" }, session.inputReady)
+      if (current === session) settingsRejected(session, { kind: "timeout" }, session.inputReady, next.requestId)
     }, INPUT_READY_TIMEOUT_MS)
     try { session.input.send(JSON.stringify(settings)) }
     catch (error) {
-      settingsRejected(session, { kind: "operation", detail: error instanceof Error ? error.message : String(error), error }, session.inputReady)
+      settingsRejected(session, { kind: "operation", detail: error instanceof Error ? error.message : String(error), error }, session.inputReady, next.requestId)
     }
   }
 
@@ -309,13 +304,15 @@ export function useDesktopConnection(api: DesktopMediaApi) {
       }
       clearTimeout(session.timeout)
       session.inputReady = session.startupInputReady && !!session.options.control
-      session.appliedSettings = { audio: session.start.audio ?? session.options.audioAvailable ?? session.options.audio, control: !!session.start.control }
       if (session.options.control && !session.inputReady) {
         session.timeout = setTimeout(() => { if (session) fail(session, { kind: "timeout" }) }, INPUT_READY_TIMEOUT_MS)
       }
       state.value = "connected"
       inputReady.value = session.inputReady
-      sendSettings(session)
+      sendSettings(session, session.liveSettings.markStarted({
+        audio: session.start.audio ?? session.options.audioAvailable ?? session.options.audio,
+        control: !!session.start.control,
+      }))
     } catch (error) {
       session.startSettled = true
       operationFailed(session, error)
@@ -361,7 +358,11 @@ export function useDesktopConnection(api: DesktopMediaApi) {
         },
         options, replaced: false,
         input: null, inputReady: false, startupInputReady: false, inputFailure: null,
-        appliedSettings: null, configuring: null, configurationTimeout: null, nextRequestId: 0,
+        liveSettings: createDesktopLiveSettings(
+          { audio: options.audio, control: !!options.control },
+          () => session !== null && current === session && !!session.options.liveSettings && session.input?.readyState === "open",
+        ),
+        configurationTimeout: null,
         disconnects: createPeerDisconnectGuard(() => { if (session) fail(session, { kind: "connection", detail: "Desktop connection lost" }) }),
       }
       current = session
@@ -375,29 +376,29 @@ export function useDesktopConnection(api: DesktopMediaApi) {
           try {
             const reply: unknown = JSON.parse(String(event.data))
             if (typeof reply !== "object" || reply === null) throw new Error("Invalid desktop input response")
-            const message = reply as { type?: unknown; error?: unknown; requestId?: unknown; control?: unknown }
+            const message = reply as { type?: unknown; error?: unknown; requestId?: unknown; control?: unknown; audio?: unknown }
             if (message.type === "ready") {
               active.startupInputReady = true
-              if (!active.options.control || active.configuring) return
+              if (!active.options.control || active.liveSettings.pending) return
               active.inputReady = true
               inputReady.value = state.value === "connected"
               if (inputReady.value) clearTimeout(active.timeout)
             } else if (message.type === "configured" || message.type === "configurationError") {
-              if (message.requestId !== active.configuring?.requestId) return
-              if (typeof message.control !== "boolean") throw new Error("Invalid desktop configuration response")
+              if (typeof message.requestId !== "number" || message.requestId !== active.liveSettings.pending?.requestId) return
+              if (typeof message.control !== "boolean" || typeof message.audio !== "boolean") throw new Error("Invalid desktop configuration response")
               if (message.type === "configurationError") {
                 if (typeof message.error !== "string") throw new Error("Invalid desktop configuration response")
                 const reason = desktopErrorReason(message)
-                settingsRejected(active, { kind: "operation", detail: message.error, ...(reason ? { reason } : {}) }, message.control)
+                settingsRejected(active, { kind: "operation", detail: message.error, ...(reason ? { reason } : {}) }, message.control, message.requestId, message.audio)
               } else {
+                const settled = active.liveSettings.settle({ requestId: message.requestId, control: message.control, audio: message.audio })
+                if (!settled.accepted) return
                 if (active.configurationTimeout) clearTimeout(active.configurationTimeout)
                 active.configurationTimeout = null
-                active.appliedSettings = { audio: active.configuring!.audio, control: message.control }
-                active.configuring = null
                 active.inputReady = message.control && !!active.options.control
                 inputReady.value = active.inputReady
                 sessionSettingsFailure.value = null
-                sendSettings(active)
+                sendSettings(active, settled.next)
               }
             } else if (message.type === "clipboard" && typeof (message as { text?: unknown }).text === "string") {
               if (active.inputReady) {
@@ -413,7 +414,7 @@ export function useDesktopConnection(api: DesktopMediaApi) {
             }
           } catch (error) { operationFailed(active, error) }
         }
-        channel.onopen = () => sendSettings(active)
+        channel.onopen = () => sendSettings(active, active.liveSettings.flush())
         channel.onclose = () => inputChannelFailed(active, "Desktop input channel closed.")
         channel.onerror = () => inputChannelFailed(active, "Desktop input channel failed.")
       }
@@ -505,7 +506,7 @@ export function useDesktopConnection(api: DesktopMediaApi) {
             session.inputReady = false
             inputReady.value = false
           }
-          sendSettings(session)
+          sendSettings(session, session.liveSettings.update({ audio: options.audio, control: !!options.control }))
         }
         return
       }
@@ -610,10 +611,7 @@ function sameTransportOptions(current: DesktopConnectOptions | null, next: Deskt
     && current.codecs.length === next.codecs.length && current.codecs.every((codec, index) => codec === next.codecs[index])
 }
 
-function sameSettings(current: LiveSettings | null, next: Pick<DesktopConnectOptions, "audio" | "control">): boolean {
-  return current !== null && current.audio === next.audio && current.control === !!next.control
-}
-
 function sameOptions(current: DesktopConnectOptions | null, next: DesktopConnectOptions): boolean {
-  return sameTransportOptions(current, next) && current !== null && sameSettings({ audio: current.audio, control: !!current.control }, next)
+  return sameTransportOptions(current, next) && current !== null
+    && current.audio === next.audio && !!current.control === !!next.control
 }

@@ -45,7 +45,7 @@ pub(crate) async fn run(
             }
             Some(Command::Ui { state }) => ui(&proxy, state),
             Some(
-                Command::SetControl { .. }
+                Command::Configure { .. }
                 | Command::Clipboard { .. }
                 | Command::Input { .. }
                 | Command::Text { .. }
