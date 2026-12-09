@@ -11,6 +11,12 @@ import { AgentProviders } from "./providers.ts"
 import { codebuddyProcess } from "@deskfleet/agent-codebuddy"
 import { launchProviderCommand } from "./setup-process.ts"
 
+// The shared fixture also echoes any inherited CLAUDE_CODE_EXECUTABLE, which CodeBuddy neither sets nor reads.
+function launchOf(meta: Record<string, unknown> | null | undefined): { args?: string[]; cwd?: string } {
+  const { args, cwd } = meta?.launch as { args?: string[]; cwd?: string }
+  return { args, cwd }
+}
+
 test("CodeBuddy uses native ACP with the selected workspace and environment", () => {
   const env = { CODEBUDDY_API_KEY: "fixture-key", CODEBUDDY_INTERNET_ENVIRONMENT: "internal" }
   assert.deepEqual(codebuddyProcess({ name: "CodeBuddy" }), { command: "codebuddy", args: ["--acp"], env: {} })
@@ -68,7 +74,7 @@ test("CodeBuddy connects from saved settings and the CLI without requesting inte
   const { provider, config } = registry.resolve(configured.id)
   const connection = await provider.connect({ ...config, cwd: directory }, { onUpdate() {}, signal: t.signal })
   t.after(() => connection.close())
-  assert.deepEqual(connection.initialization._meta?.launch, { args: ["--acp"], cwd: directory })
+  assert.deepEqual(launchOf(connection.initialization._meta), { args: ["--acp"], cwd: directory })
   assert.equal((connection.initialization._meta?.environment as { extra?: string }).extra, "work")
   const request = { cwd: directory, mcpServers: [{ name: "tools", command: "example-mcp", args: [], env: [] }] }
   const session = await connection.newSession(request)
@@ -84,5 +90,5 @@ test("CodeBuddy connects from saved settings and the CLI without requesting inte
   assert.equal(initialized.event, "initialized")
   assert.equal(initialized.provider, "codebuddy")
   assert.equal(initialized.name, "CodeBuddy Code")
-  assert.deepEqual(initialized._meta.launch, { args: ["--acp"], cwd: directory })
+  assert.deepEqual(launchOf(initialized._meta), { args: ["--acp"], cwd: directory })
 })
