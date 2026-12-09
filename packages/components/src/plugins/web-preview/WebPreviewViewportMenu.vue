@@ -8,9 +8,9 @@ import {
   WEB_PREVIEW_VIEWPORT_PRESETS,
   type WebPreviewViewport,
   type WebPreviewViewportPreset,
-} from "../../services/web-preview.ts"
-import SpringSurface from "../common/SpringSurface.ts"
-import UiButton from "../common/UiButton.vue"
+} from "./web-preview.ts"
+import SpringSurface from "../../components/common/SpringSurface.ts"
+import UiButton from "../../components/common/UiButton.vue"
 
 const props = defineProps<{
   viewport: WebPreviewViewport

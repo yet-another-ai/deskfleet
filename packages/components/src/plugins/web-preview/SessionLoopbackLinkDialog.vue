@@ -1,27 +1,35 @@
 <script setup lang="ts">
+import type { PortsApi } from "@deskfleet/client/ports"
 import { ExternalLink, Globe } from "@lucide/vue"
 import { DialogDescription, DialogTitle } from "reka-ui"
 import { computed, onScopeDispose, ref, shallowRef, useTemplateRef } from "vue"
 import { useI18n } from "vue-i18n"
+import ErrorNotice from "../../components/common/ErrorNotice.vue"
+import UiButton from "../../components/common/UiButton.vue"
+import UiDialog from "../../components/common/UiDialog.vue"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
-import { usePortsApi } from "../../composables/usePortsApi.ts"
-import { formatWebPreviewUrl, openLoopbackTargetExternally, type WebPreviewTarget } from "../../services/web-preview.ts"
+import { portsApiKey, useOptionalPluginService, windowsSdkKey } from "../../sdk/index.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
-import ErrorNotice from "../common/ErrorNotice.vue"
-import UiButton from "../common/UiButton.vue"
-import UiDialog from "../common/UiDialog.vue"
+import { formatWebPreviewUrl, openLoopbackTargetExternally, type WebPreviewTarget } from "./web-preview.ts"
 
-const props = defineProps<{ sessionId: string; target: WebPreviewTarget }>()
+const props = defineProps<{
+  sessionId: string
+  target: WebPreviewTarget
+  ports?: PortsApi
+  openInPreview?: (url: string) => boolean
+}>()
 const emit = defineEmits<{ close: [] }>()
 
 const { t } = useI18n()
 const client = usePlatformClient()
-const ports = usePortsApi()
 const account = useAccountSession()
 const fleet = useFleetStore()
 const layout = useLayoutStore()
+const injectedPorts = useOptionalPluginService(portsApiKey)
+const injectedWindows = useOptionalPluginService(windowsSdkKey)
+const resolvedPorts = computed(() => props.ports ?? injectedPorts)
 const dialog = useTemplateRef<InstanceType<typeof UiDialog>>("dialog")
 const pending = ref(false)
 const error = shallowRef<unknown>()
@@ -32,7 +40,7 @@ const machine = computed(() => fleet.findSession(props.sessionId)?.machine)
 const directLocal = computed(() => Boolean(machine.value?.local && client.platform !== "web"))
 const teamId = computed(() => account?.machines.value.find(m => m.id === machine.value?.id)?.teamId ?? fleet.catalog?.teamId)
 const machineOffline = computed(() => Boolean(machine.value && !machine.value.local && !machine.value.online))
-const canOpenExternal = computed(() => directLocal.value || Boolean(ports.value && teamId.value && machine.value?.id && machine.value.online))
+const canOpenExternal = computed(() => directLocal.value || Boolean(resolvedPorts.value && teamId.value && machine.value?.id && machine.value.online))
 const displayUrl = computed(() => formatWebPreviewUrl(props.target))
 const description = computed(() => directLocal.value
   ? t("webPreview.linkDialogLocalDescription")
@@ -40,9 +48,17 @@ const description = computed(() => directLocal.value
 
 function cancel(): void { if (!pending.value) dialog.value?.close() }
 function openPreview(): void {
-  if (!pending.value && layout.requestSessionWindow({ kind: "webPreview", item: { url: displayUrl.value, sessionId: props.sessionId } })) {
-    dialog.value?.close()
-  }
+  if (pending.value) return
+  const open = props.openInPreview
+    ?? ((url: string) =>
+      Boolean(
+        injectedWindows?.openWindow({
+          windowId: "web-preview",
+          target: { sessionId: props.sessionId },
+          params: { url },
+        }),
+      ))
+  if (open(displayUrl.value)) dialog.value?.close()
 }
 async function openExternal(): Promise<void> {
   if (pending.value || !canOpenExternal.value) return
@@ -51,10 +67,10 @@ async function openExternal(): Promise<void> {
   try {
     await openLoopbackTargetExternally({
       client,
-      ports: ports.value,
+      ports: resolvedPorts.value,
       target: props.target,
       local: directLocal.value,
-      ...(teamId.value && machine.value?.id ? { portTarget: { teamId: teamId.value, machineId: machine.value.id } } : {}),
+      portTarget: teamId.value && machine.value?.id ? { teamId: teamId.value, machineId: machine.value.id } : undefined,
       unavailableMessage: t("ports.unavailable"),
     })
     if (!disposed) dialog.value?.close()

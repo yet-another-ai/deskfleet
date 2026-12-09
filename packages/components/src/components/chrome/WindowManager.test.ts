@@ -2,12 +2,14 @@ import { getClient } from "@deskfleet/client/platform"
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
 import type { PortsApi } from "@deskfleet/client/ports"
 import { DOMWrapper, flushPromises, mount, type VueWrapper } from "@vue/test-utils"
+import { peek } from "injeca"
 import { createPinia, disposePinia } from "pinia"
 import { DockviewVue, type DockviewReadyEvent } from "dockview-vue"
 import { afterEach, expect, test, vi } from "vitest"
 import { platformClientKey } from "../../composables/usePlatformClient.ts"
 import { i18n } from "../../i18n/index.ts"
 import { router } from "../../router/index.ts"
+import { windowsSdkKey } from "../../sdk/index.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
 import { useTerminalsStore } from "../../stores/terminals.ts"
@@ -68,7 +70,9 @@ async function setup(platformOrOptions: DeskfleetDesktopApi["platform"] | SetupO
   mounted.push({ wrapper, pinia, shell })
   await flushPromises()
   const { api } = wrapper.getComponent(DockviewVue).emitted("ready")![0]![0] as DockviewReadyEvent
-  return { wrapper, api, pinia }
+  const windowsResult = peek(shell.uiShell.container, windowsSdkKey)
+  const windowsSdk = windowsResult.kind === "resolved" ? windowsResult.value : undefined
+  return { wrapper, api, pinia, windowsSdk }
 }
 
 test.each(["win32", "linux"] as const)("%s window controls reserve only the upper-right group as panes split and hide", async platform => {
@@ -295,8 +299,7 @@ test("opens multiple web previews, persists URLs lazily across reload, and close
 })
 
 test("webPreview window requests reuse matching host:port or blank tabs and open new tabs for distinct origins", async () => {
-  const { wrapper, api, pinia } = await setup("linux")
-  const layout = useLayoutStore(pinia)
+  const { wrapper, api, windowsSdk } = await setup("linux")
   const webPanels = () => api.panels.filter(panel => panel.id.startsWith("web-preview:"))
 
   // Create a blank web preview tab from the + menu.
@@ -309,7 +312,7 @@ test("webPreview window requests reuse matching host:port or blank tabs and open
   const firstId = webPanels()[0]!.id
 
   // First request reuses the blank tab.
-  expect(layout.requestSessionWindow({ kind: "webPreview", item: { url: "http://localhost:5173/start", sessionId } })).toBe(true)
+  expect(windowsSdk!.openWindow({ windowId: "web-preview", target: { sessionId }, params: { url: "http://localhost:5173/start" } })).toBe(true)
   await flushPromises()
   expect(webPanels()).toHaveLength(1)
   expect(webPanels()[0]!.id).toBe(firstId)
@@ -317,7 +320,7 @@ test("webPreview window requests reuse matching host:port or blank tabs and open
   expect(wrapper.get("[data-session-web-preview]").attributes("data-url")).toBe("http://localhost:5173/start")
 
   // Different port opens a second tab.
-  expect(layout.requestSessionWindow({ kind: "webPreview", item: { url: "http://localhost:3000/admin", sessionId } })).toBe(true)
+  expect(windowsSdk!.openWindow({ windowId: "web-preview", target: { sessionId }, params: { url: "http://localhost:3000/admin" } })).toBe(true)
   await flushPromises()
   expect(webPanels()).toHaveLength(2)
 
@@ -328,7 +331,7 @@ test("webPreview window requests reuse matching host:port or blank tabs and open
   await flushPromises()
   expect(webPanels()).toHaveLength(3)
 
-  expect(layout.requestSessionWindow({ kind: "webPreview", item: { url: "http://localhost:5173/docs", sessionId } })).toBe(true)
+  expect(windowsSdk!.openWindow({ windowId: "web-preview", target: { sessionId }, params: { url: "http://localhost:5173/docs" } })).toBe(true)
   await flushPromises()
   expect(webPanels()).toHaveLength(3)
   expect(api.getPanel(firstId)!.params?.url).toBe("http://localhost:5173/docs")

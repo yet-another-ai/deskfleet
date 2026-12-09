@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { Globe, MessageSquare, MonitorPlay } from "@lucide/vue"
+import { MessageSquare, MonitorPlay } from "@lucide/vue"
+import { StorageSerializers, useLocalStorage, type RemovableRef } from "@vueuse/core"
 import type { SerializedDockview } from "dockview-vue"
-import { computed, defineAsyncComponent, nextTick, reactive, ref, toRaw, useTemplateRef, watch } from "vue"
+import { computed, defineAsyncComponent, effectScope, nextTick, onScopeDispose, ref, toRaw, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import WindowManager from "../components/chrome/WindowManager.vue"
 import type {
@@ -13,34 +14,20 @@ import GithubIcon from "../components/common/GithubIcon.vue"
 import SessionDesktopPanel from "../components/desktop/SessionDesktopPanel.vue"
 import ChangesPanel from "../components/details/ChangesPanel.vue"
 import GithubPanel from "../components/details/GithubPanel.vue"
-import SessionWebPreviewPanel from "../components/preview/SessionWebPreviewPanel.vue"
 import SessionPreviewWindow from "../components/session/SessionPreviewWindow.vue"
 import { useAccountSession } from "../composables/useAccountSession.ts"
 import { usePlatformClient } from "../composables/usePlatformClient.ts"
-import { usePortsApi } from "../composables/usePortsApi.ts"
 import { useSessionLabel } from "../composables/useSessionLabel.ts"
 import type { WindowHostContext } from "../sdk/windows.ts"
 import { previewDefaultTitle } from "../services/preview.ts"
-import {
-  findReusableWebPreview,
-  formatWebPreviewTabTitle,
-  isWebPreviewSupported,
-  normalizeWebPreviewUrl,
-  parseWebPreviewInput,
-} from "../services/web-preview.ts"
 import { useFleetStore } from "../stores/fleet.ts"
-import { useLayoutStore, type ContentSessionWindowRequest, type SessionWindowRequest } from "../stores/layout.ts"
+import { useLayoutStore, type SessionWindowRequest } from "../stores/layout.ts"
 import { pendingPreviewLocate } from "../stores/previews.ts"
 import { useTerminalsStore } from "../stores/terminals.ts"
 
-interface WebPreviewEntry {
-  id: string
-  url: string | null
-}
-
 interface PreviewEntry {
   id: string
-  request: ContentSessionWindowRequest
+  request: SessionWindowRequest
 }
 
 const props = withDefaults(defineProps<{
@@ -55,8 +42,6 @@ const props = withDefaults(defineProps<{
 const { t } = useI18n()
 const platformClient = usePlatformClient()
 const account = useAccountSession()
-const ports = usePortsApi()
-const webPreviewAvailable = computed(() => isWebPreviewSupported(platformClient, ports.value))
 const fleet = useFleetStore()
 const layout = useLayoutStore()
 const terminals = useTerminalsStore()
@@ -131,75 +116,47 @@ const chatTooltip = computed(() => {
 })
 
 const desktopStorageKey = (id: string) => `deskfleet.window-layout-v4:${id}`
-const mobileWebPreviewsKey = (id: string) => `deskfleet.mobile-web-previews:${id}`
 const mobileGithubKey = (id: string) => `deskfleet.mobile-github-tab:${id}`
 const surfaceKey = computed(() => surfaceStorageKey.value ?? "__draft__")
 
-function readSavedDesktopPanels(id: string): SerializedDockview["panels"] | undefined {
-  const raw = window.localStorage.getItem(desktopStorageKey(id))
-  if (!raw) return undefined
-  try { return (JSON.parse(raw) as SerializedDockview).panels } catch { return undefined }
-}
-
-function readStoredWebPreviews(id: string | undefined): WebPreviewEntry[] {
-  if (!id || props.workspaceAgent) return []
-  const mobileRaw = window.localStorage.getItem(mobileWebPreviewsKey(id))
-  if (mobileRaw !== null) {
-    try {
-      const parsed = JSON.parse(mobileRaw)
-      if (!Array.isArray(parsed)) return []
-      return parsed.flatMap(entry => {
-        if (!entry || typeof entry !== "object") return []
-        const { id: entryId, url } = entry as { id?: unknown; url?: unknown }
-        return typeof entryId === "string" && entryId ? [{ id: entryId, url: normalizeWebPreviewUrl(url) }] : []
-      })
-    } catch {
-      return []
-    }
-  }
-  const panels = readSavedDesktopPanels(id)
-  if (!panels) return []
-  return Object.entries(panels)
-    .filter(([panelId]) => panelId.startsWith("web-preview:"))
-    .map(([panelId, panel]) => ({
-      id: panelId.slice("web-preview:".length),
-      url: normalizeWebPreviewUrl((panel.params as Record<string, unknown> | undefined)?.url),
-    }))
-}
-
-function readStoredGithubOpen(id: string | undefined): boolean {
-  if (!id) return false
-  if (window.localStorage.getItem(mobileGithubKey(id)) === "true") return true
-  const panels = readSavedDesktopPanels(id)
-  return Boolean(panels && "github" in panels)
-}
-
 const githubOpen = ref(false)
 const previews = ref<PreviewEntry[]>([])
-const webPreviews = ref<WebPreviewEntry[]>([])
-const webPreviewNavIds = reactive<Record<string, number>>({})
+let surfaceStorageScope = effectScope()
+let mobileGithubStore: RemovableRef<boolean> | undefined
+onScopeDispose(() => surfaceStorageScope.stop())
 
 watch(surfaceStorageKey, key => {
-  githubOpen.value = readStoredGithubOpen(key)
-  webPreviews.value = readStoredWebPreviews(props.sessionId)
+  surfaceStorageScope.stop()
+  surfaceStorageScope = effectScope()
+  mobileGithubStore = undefined
   previews.value = []
-  for (const keyId of Object.keys(webPreviewNavIds)) delete webPreviewNavIds[keyId]
+  if (!key) {
+    githubOpen.value = false
+    return
+  }
+  const { mobileFlag, desktopLayout } = surfaceStorageScope.run(() => ({
+    mobileFlag: useLocalStorage(mobileGithubKey(key), false, {
+      writeDefaults: false,
+      flush: "sync",
+      listenToStorageChanges: false,
+      onError: () => {},
+    }),
+    desktopLayout: useLocalStorage<SerializedDockview | null>(desktopStorageKey(key), null, {
+      serializer: StorageSerializers.object,
+      writeDefaults: false,
+      listenToStorageChanges: false,
+      shallow: true,
+      onError: () => {},
+    }),
+  }))!
+  mobileGithubStore = mobileFlag
+  const panels = desktopLayout.value?.panels
+  githubOpen.value = Boolean(mobileFlag.value || (panels && "github" in panels))
 }, { immediate: true, flush: "sync" })
-
-function persistWebPreviews(): void {
-  if (!props.sessionId) return
-  window.localStorage.setItem(
-    mobileWebPreviewsKey(props.sessionId),
-    JSON.stringify(webPreviews.value.map(({ id, url }) => ({ id, url }))),
-  )
-}
 
 function setGithubOpen(open: boolean): void {
   githubOpen.value = open
-  const key = surfaceStorageKey.value
-  if (!key) return
-  if (open) window.localStorage.setItem(mobileGithubKey(key), "true")
-  else window.localStorage.removeItem(mobileGithubKey(key))
+  if (mobileGithubStore) mobileGithubStore.value = open ? true : null
 }
 
 const storageKey = computed(() => surfaceStorageKey.value ? desktopStorageKey(surfaceStorageKey.value) : undefined)
@@ -227,7 +184,7 @@ function resourceWindowTitle(request: Extract<SessionWindowRequest, { kind: "res
   return request.item.request.uri
 }
 
-function formatPreviewTitle(request: ContentSessionWindowRequest): string {
+function formatPreviewTitle(request: SessionWindowRequest): string {
   return request.kind === "preview"
     ? request.item.title || previewDefaultTitle(request.item.kind, t)
     : resourceWindowTitle(request)
@@ -281,19 +238,6 @@ const windows = computed<WindowItem[]>(() => {
       lazy: true,
     },
     ...previewWindows,
-    ...(webPreviewAvailable.value ? webPreviews.value.map<WindowItem>(entry => ({
-      id: `web-preview:${entry.id}`,
-      slot: "webPreview",
-      title: formatWebPreviewTabTitle(entry.url, t("webPreview.title")),
-      icon: Globe,
-      kind: "removable",
-      group: "secondary",
-      initialWidth: 380,
-      renderer: "always",
-      lazy: true,
-      unopenedKind: "web-preview",
-      params: { url: entry.url },
-    })) : []),
   ]
 })
 
@@ -313,31 +257,8 @@ const actions = computed<WindowAction[]>(() => {
   }] : []
   if (props.workspaceAgent) return githubAction
   if (!props.sessionId) return []
-  return [
-    ...githubAction,
-    ...(webPreviewAvailable.value ? [{
-      id: "web-preview",
-      label: t("webPreview.new"),
-      mobileAttr: "data-new-web-preview",
-      icon: Globe,
-      open: () => {
-        const id = crypto.randomUUID()
-        webPreviews.value = [...webPreviews.value, { id, url: null }]
-        persistWebPreviews()
-        return `web-preview:${id}`
-      },
-    }] : []),
-  ]
+  return githubAction
 })
-
-function updateWebPreviewUrl(panelId: string, nextUrl: string | null): void {
-  const rawId = panelId.slice("web-preview:".length)
-  const normalized = normalizeWebPreviewUrl(nextUrl)
-  const index = webPreviews.value.findIndex(entry => entry.id === rawId)
-  if (index < 0 || webPreviews.value[index]!.url === normalized) return
-  webPreviews.value = webPreviews.value.map((entry, idx) => idx === index ? { id: entry.id, url: normalized } : entry)
-  persistWebPreviews()
-}
 
 function handleCloseWindow(panelId: string): void {
   if (panelId === "github") {
@@ -346,13 +267,6 @@ function handleCloseWindow(panelId: string): void {
   }
   if (panelId.startsWith("preview:")) {
     previews.value = previews.value.filter(entry => entry.id !== panelId)
-    return
-  }
-  if (panelId.startsWith("web-preview:")) {
-    const rawId = panelId.slice("web-preview:".length)
-    webPreviews.value = webPreviews.value.filter(entry => entry.id !== rawId)
-    delete webPreviewNavIds[panelId]
-    persistWebPreviews()
   }
 }
 
@@ -367,28 +281,8 @@ watch(() => layout.detailsOpen, open => {
 })
 watch(() => layout.sessionWindowRequest, request => {
   if (!request || (!props.sessionId && !props.workspaceAgent)) return
-  if (request.kind === "webPreview") {
-    if (!props.sessionId) return
-    const normalized = normalizeWebPreviewUrl(request.item.url)
-    const target = normalized ? parseWebPreviewInput(normalized) : null
-    if (!webPreviewAvailable.value || !normalized || !target) return
-    const reusable = findReusableWebPreview(webPreviews.value, entry => entry.url, target)
-    let panelId: string
-    if (reusable) {
-      webPreviews.value = webPreviews.value.map(entry => entry.id === reusable.id ? { id: entry.id, url: normalized } : entry)
-      panelId = `web-preview:${reusable.id}`
-    } else {
-      const id = crypto.randomUUID()
-      webPreviews.value = [...webPreviews.value, { id, url: normalized }]
-      panelId = `web-preview:${id}`
-    }
-    webPreviewNavIds[panelId] = request.id
-    persistWebPreviews()
-    void nextTick(() => manager.value?.focus(panelId))
-    return
-  }
   if (request.reuseExisting) {
-    const keyOf = (r: ContentSessionWindowRequest) =>
+    const keyOf = (r: SessionWindowRequest) =>
       r.kind === "resource"
         ? `${r.item.request.basePath ?? ""}\0${r.item.request.uri}`
         : r.item.resourceRequest
@@ -450,17 +344,7 @@ watch(pendingPreviewLocate, request => {
       <SessionDesktopPanel v-if="sessionId" :session-id="sessionId" :active="active" class="h-full" />
     </template>
     <template #panel-preview="{ params }">
-      <SessionPreviewWindow v-if="params.request" :request="(params.request as ContentSessionWindowRequest)" />
-    </template>
-    <template #panel-webPreview="{ panelId, params, activated }">
-      <SessionWebPreviewPanel
-        v-if="sessionId && activated"
-        :session-id="sessionId"
-        :initial-url="typeof params.url === 'string' ? params.url : null"
-        :navigation-id="webPreviewNavIds[panelId]"
-        class="h-full"
-        @change="updateWebPreviewUrl(panelId, $event)"
-      />
+      <SessionPreviewWindow v-if="params.request" :request="(params.request as SessionWindowRequest)" />
     </template>
   </WindowManager>
 </template>

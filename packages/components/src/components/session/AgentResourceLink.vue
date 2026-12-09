@@ -6,8 +6,7 @@ import { Link } from "@lucide/vue"
 import { computed, inject, ref, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { agentResourceContextKey, isFileResource } from "../../services/agent-resources.ts"
-import { conversationEntryIdKey } from "../../services/preview.ts"
-import { sessionLoopbackLinkKey } from "../../services/web-preview.ts"
+import { conversationEntryIdKey, sessionConversationLinkKey } from "../../services/preview.ts"
 import { usePreviewActions } from "../../stores/previews.ts"
 
 const client = usePlatformClient()
@@ -16,7 +15,7 @@ const { t } = useI18n()
 const { openResourceFromAction } = usePreviewActions()
 const injectedEntryId = inject(conversationEntryIdKey, computed(() => undefined))
 const context = inject(agentResourceContextKey, computed(() => undefined))
-const openLoopbackLink = inject(sessionLoopbackLinkKey, undefined)
+const openLoopbackLink = inject(sessionConversationLinkKey, undefined)
 const resource = ref<FileResourceRequest>()
 const error = ref<string>()
 watch(() => JSON.stringify(context.value), () => { resource.value = undefined })

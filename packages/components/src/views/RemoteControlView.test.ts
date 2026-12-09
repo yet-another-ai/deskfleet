@@ -32,6 +32,12 @@ const DesktopStub = defineComponent({
 const FilesStub = defineComponent({ name: "FileTransferPanel", props: ["api", "target", "machineName"], template: '<div data-tool="files" />' })
 const SystemStub = defineComponent({ name: "SystemStatusPanel", props: ["machineId", "machineName", "online", "active"], template: '<div data-tool="system" />' })
 const PortsStub = defineComponent({ name: "PortForwardPanel", props: ["api", "target", "machineName", "online", "active"], template: '<div data-tool="ports" />' })
+const WebPreviewStub = defineComponent({
+  name: "SessionWebPreviewPanel",
+  props: ["sessionId", "machineId", "initialUrl"],
+  emits: ["change"],
+  template: '<div data-tool="web-preview" :data-machine-id="machineId ?? \'\'" :data-url="initialUrl ?? \'\'" />',
+})
 const shell: TerminalSummary = { id: "shell", title: "zsh", cwd: "/workspace", cols: 80, rows: 24, status: "running" }
 
 const originalFiles = platformClient.files
@@ -131,6 +137,7 @@ async function setup(options: SetupOptions = {}) {
         FileTransferPanel: FilesStub,
         SystemStatusPanel: SystemStub,
         PortForwardPanel: PortsStub,
+        SessionWebPreviewPanel: WebPreviewStub,
         WindowToolbar: true,
       },
     },
@@ -625,4 +632,16 @@ test("compact viewports use MobileWindowManager with top-left machine prefix, la
   expect(dial).toHaveBeenCalledOnce()
   const createdId = dial.mock.calls[0]![0].terminalId
   expect(wrapper.get(`[data-mobile-view="terminal:${createdId}"]`).attributes("aria-hidden")).toBe("false")
+})
+
+test("RemoteControlView allows opening Web Preview windows directly beside machine terminals when portsApiKey is available", async () => {
+  const { wrapper, fleet } = await setup({ ports: true, platform: "linux" })
+  await wrapper.get('[aria-label="Add window"]').trigger("click")
+  await flushPromises()
+  await new DOMWrapper(document.body).get('[data-window-type="web-preview"]').trigger("click")
+  await flushPromises()
+
+  const webPreview = wrapper.get('[data-tool="web-preview"]')
+  expect(webPreview.attributes("data-machine-id")).toBe(fleet.targetId)
+  expect(tabIds(wrapper).some(id => id.startsWith("web-preview:"))).toBe(true)
 })
