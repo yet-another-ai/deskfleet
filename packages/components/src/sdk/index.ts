@@ -24,6 +24,16 @@ export {
   type UiPluginViewHelper,
 } from "./vue.ts"
 export {
+  previewSdkKey,
+  type PreviewCommentNormalizationContext,
+  type PreviewCommentSpec,
+  type PreviewContribution,
+  type PreviewFormatSpec,
+  type PreviewMarkdownSpec,
+  type PreviewSdk,
+  type PreviewViewerPluginProps,
+} from "./preview.ts"
+export {
   windowsSdkKey,
   type CustomWindowContribution,
   type CustomWindowPanelProps,

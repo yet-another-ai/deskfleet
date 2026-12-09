@@ -312,11 +312,13 @@ test("Owner Agent surfaces share SessionWorkspaceView mobile chrome for workspac
   useFleetStore(pinia).catalog = catalog
   useTerminalsStore(pinia).loaded = true
   await router.replace(`/workspaces/${workspaceId}/agent`)
+  const clientApi: DeskfleetDesktopApi = { ...getClient(), platform: "web", mobile: true }
+  activeShell = await createTestUiShell({ api: clientApi })
   wrapper = mount(SessionWorkspaceView, {
     props: { workspaceAgent: true, workspaceId, compact: true }, attachTo: document.body,
     global: {
       plugins: [pinia, router, i18n],
-      provide: { [platformClientKey as symbol]: { ...getClient(), platform: "web", mobile: true } },
+      provide: { [platformClientKey as symbol]: clientApi, ...activeShell.provide },
       stubs: {
         SessionView: true,
         WorkspaceEntryView: { props: ["workspaceId"], template: '<div data-workspace-entry :data-workspace-id="workspaceId ?? \'\'" />' },

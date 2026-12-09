@@ -1,25 +1,36 @@
-import { client } from "@deskfleet/client/platform"
+import { client, getClient } from "@deskfleet/client/platform"
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils"
 import { createPinia, disposePinia, setActivePinia } from "pinia"
 import { computed, ref } from "vue"
-import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest"
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest"
 import type { FileResourceRequest, FilesApi } from "@deskfleet/client/files"
 import { i18n } from "../../i18n/index.ts"
+import { mermaidUiPlugin } from "../../plugins/mermaid/plugin.ts"
+import { previewUiPlugin } from "../../plugins/preview/plugin.ts"
 import { router } from "../../router/index.ts"
 import { agentResourceContextKey, type AgentResourceContext } from "../../services/agent-resources.ts"
-import * as mermaidService from "../../services/mermaid.ts"
+import * as mermaidService from "../../plugins/mermaid/mermaid.ts"
 import * as springScroll from "../../services/spring-scroll.ts"
 import { APPEARANCE_STORAGE_KEY, useAppearanceStore } from "../../stores/appearance.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
 import { performPreviewLocateDom } from "../../stores/previews.ts"
+import { createTestUiShell, type TestUiShellContext } from "../../test/ui-shell.ts"
 import AgentMarkdown from "./AgentMarkdown.vue"
 import PreviewViewer from "./PreviewViewer.vue"
 
 const originalFiles = client.files
 let wrapper: VueWrapper | undefined
 let pinia: ReturnType<typeof createPinia>
+let uiShell: TestUiShellContext | undefined
 // Session route is shared; compile once so Mermaid locate navigation cannot cold-load under CI load.
-beforeAll(async () => { await import("../../views/SessionView.vue") })
+beforeAll(async () => {
+  uiShell = await createTestUiShell({ api: getClient(), uiPlugins: [previewUiPlugin, mermaidUiPlugin] })
+  await import("../../views/SessionView.vue")
+})
+afterAll(async () => {
+  await uiShell?.dispose()
+  uiShell = undefined
+})
 beforeEach(() => { localStorage.removeItem(APPEARANCE_STORAGE_KEY); pinia = createPinia(); setActivePinia(pinia) })
 const context = () => ref<AgentResourceContext>({ target: { kind: "machine", machineId: "42", teamId: "7" }, sessionId: "12" })
 function render(files: Partial<FilesApi>, text: string, value = context()) {

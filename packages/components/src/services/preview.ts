@@ -1,9 +1,13 @@
-import { type Component, type ComputedRef, type InjectionKey } from "vue"
 import type { FileResourceRequest } from "@deskfleet/client/files"
+import { peek } from "injeca"
+import { type Component, type ComputedRef, type InjectionKey } from "vue"
+import { getActiveUiShell, type UiShellHandle } from "../core/container.ts"
+import { previewSdkKey, type PreviewContribution } from "../sdk/preview.ts"
 
 export type OfficePreviewKind = "docx" | "xlsx" | "pptx"
-export type PreviewView = "source" | "markdown" | "html" | "mermaid" | "image" | "audio" | "video" | "model" | "csv" | OfficePreviewKind
-export type PreviewKind = Exclude<PreviewView, "source">
+export type BuiltinPreviewView = "source" | "markdown" | "html" | "image" | "audio" | "video" | "model" | "csv" | OfficePreviewKind
+export type PreviewView = BuiltinPreviewView | (string & {})
+export type PreviewKind = Exclude<BuiltinPreviewView, "source"> | (string & {})
 export type MediaPreviewKind = "image" | "audio" | "video" | "model" | "csv" | OfficePreviewKind
 export type PreviewMode = "inline" | "focus" | "tab" | "window" | "dialog"
 export type PreviewCommentKind = "lines" | "region"
@@ -17,30 +21,81 @@ export interface PreviewCommentTarget { sessionId: string; targetKey: string; di
 export interface PreviewFormat {
   id: string
   mediaKind?: MediaPreviewKind
+  payload?: "text" | "binary" | "url"
   mimes?: readonly string[]
   mimePrefixes?: readonly string[]
   extensions?: readonly string[]
   /** Supported views in priority order; views[0] is the default without a #L anchor. */
   views: readonly PreviewView[]
-  comments?: Partial<Record<PreviewView, PreviewCommentKind>>
+  comments?: Partial<Record<string, PreviewCommentKind>>
 }
 
-export const PREVIEW_FORMATS: readonly PreviewFormat[] = [
-  { id: "markdown", mimes: ["text/markdown"], extensions: ["md", "markdown"], views: ["source", "markdown"] },
-  { id: "html", mimes: ["text/html"], extensions: ["html", "htm"], views: ["source", "html"] },
-  { id: "svg", mediaKind: "image", mimes: ["image/svg+xml"], extensions: ["svg"], views: ["image", "source"], comments: { image: "region" } },
-  { id: "csv", mediaKind: "csv", mimes: ["text/csv"], extensions: ["csv"], views: ["csv", "source"] },
-  { id: "mermaid", extensions: ["mmd", "mermaid"], views: ["mermaid", "source"], comments: { mermaid: "region" } },
-  { id: "image", mediaKind: "image", mimePrefixes: ["image/"], extensions: ["apng", "avif", "bmp", "gif", "ico", "jpeg", "jpg", "png", "webp"], views: ["image"], comments: { image: "region" } },
-  { id: "audio", mediaKind: "audio", mimePrefixes: ["audio/"], extensions: ["aac", "flac", "m4a", "mp3", "oga", "ogg", "opus", "wav", "weba"], views: ["audio"] },
-  { id: "video", mediaKind: "video", mimePrefixes: ["video/"], extensions: ["m4v", "mov", "mp4", "ogv", "webm"], views: ["video"] },
-  { id: "model", mediaKind: "model", mimePrefixes: ["model/"], extensions: ["3mf", "fbx", "glb", "gltf", "obj", "stl"], views: ["model"] },
-  { id: "docx", mediaKind: "docx", mimes: ["application/vnd.openxmlformats-officedocument.wordprocessingml.document"], extensions: ["docx"], views: ["docx"] },
-  { id: "xlsx", mediaKind: "xlsx", mimes: ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"], extensions: ["xlsx"], views: ["xlsx"] },
-  { id: "pptx", mediaKind: "pptx", mimes: ["application/vnd.openxmlformats-officedocument.presentationml.presentation"], extensions: ["pptx"], views: ["pptx"] },
+export const BUILTIN_PREVIEW_FORMATS: readonly PreviewFormat[] = [
+  { id: "markdown", payload: "text", mimes: ["text/markdown"], extensions: ["md", "markdown"], views: ["source", "markdown"] },
+  { id: "html", payload: "text", mimes: ["text/html"], extensions: ["html", "htm"], views: ["source", "html"] },
+  { id: "svg", payload: "url", mediaKind: "image", mimes: ["image/svg+xml"], extensions: ["svg"], views: ["image", "source"], comments: { image: "region" } },
+  { id: "csv", payload: "binary", mediaKind: "csv", mimes: ["text/csv"], extensions: ["csv"], views: ["csv", "source"] },
+  { id: "image", payload: "url", mediaKind: "image", mimePrefixes: ["image/"], extensions: ["apng", "avif", "bmp", "gif", "ico", "jpeg", "jpg", "png", "webp"], views: ["image"], comments: { image: "region" } },
+  { id: "audio", payload: "url", mediaKind: "audio", mimePrefixes: ["audio/"], extensions: ["aac", "flac", "m4a", "mp3", "oga", "ogg", "opus", "wav", "weba"], views: ["audio"] },
+  { id: "video", payload: "url", mediaKind: "video", mimePrefixes: ["video/"], extensions: ["m4v", "mov", "mp4", "ogv", "webm"], views: ["video"] },
+  { id: "model", payload: "url", mediaKind: "model", mimePrefixes: ["model/"], extensions: ["3mf", "fbx", "glb", "gltf", "obj", "stl"], views: ["model"] },
+  { id: "docx", payload: "url", mediaKind: "docx", mimes: ["application/vnd.openxmlformats-officedocument.wordprocessingml.document"], extensions: ["docx"], views: ["docx"] },
+  { id: "xlsx", payload: "url", mediaKind: "xlsx", mimes: ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"], extensions: ["xlsx"], views: ["xlsx"] },
+  { id: "pptx", payload: "url", mediaKind: "pptx", mimes: ["application/vnd.openxmlformats-officedocument.presentationml.presentation"], extensions: ["pptx"], views: ["pptx"] },
 ]
 
-const FORMAT_BY_ID = new Map(PREVIEW_FORMATS.map(format => [format.id, format]))
+export function getRegisteredPreviewContributions(shell: UiShellHandle | undefined = getActiveUiShell()): readonly PreviewContribution[] {
+  if (!shell) return []
+  const resolved = peek(shell.container, previewSdkKey)
+  return resolved.kind === "resolved" ? resolved.value.contributions.value : []
+}
+
+export function resolvePreviewContribution(
+  id: string | undefined | null,
+  shell?: UiShellHandle,
+): PreviewContribution | undefined {
+  if (!id) return undefined
+  return getRegisteredPreviewContributions(shell).find(entry => entry.id === id)
+}
+
+export function resolveMarkdownCodePreview(
+  language: string | undefined | null,
+  shell?: UiShellHandle,
+): PreviewContribution | undefined {
+  const normalized = language?.trim().toLowerCase()
+  if (!normalized) return undefined
+  return getRegisteredPreviewContributions(shell).find(
+    entry => entry.markdown !== false && entry.markdown.codeLanguages.some(lang => lang.toLowerCase() === normalized),
+  )
+}
+
+function contributionToFormat(contribution: PreviewContribution): PreviewFormat {
+  const views: PreviewView[] = contribution.format.includeSourceView
+    ? [contribution.id, "source"]
+    : [contribution.id]
+  return {
+    id: contribution.id,
+    payload: contribution.format.payload,
+    mediaKind: contribution.format.mediaKind,
+    mimes: contribution.format.mimes,
+    mimePrefixes: contribution.format.mimePrefixes,
+    extensions: contribution.format.extensions,
+    views,
+    comments: contribution.comments
+      ? { [contribution.id]: contribution.comments.selection }
+      : undefined,
+  }
+}
+
+function allPreviewFormats(shell?: UiShellHandle): readonly PreviewFormat[] {
+  const dynamic = getRegisteredPreviewContributions(shell).map(contributionToFormat)
+  return dynamic.length > 0 ? [...dynamic, ...BUILTIN_PREVIEW_FORMATS] : BUILTIN_PREVIEW_FORMATS
+}
+
+export function formatNeedsText(format: PreviewFormat | undefined): boolean {
+  if (!format) return true
+  return format.payload === "text" || format.views.includes("source")
+}
 
 export interface PreviewToolbarAction {
   id: string
@@ -57,8 +112,14 @@ export const sessionConversationLinkKey: InjectionKey<(rawUrl: string) => boolea
 export function previewDefaultTitle(
   kind: PreviewKind | undefined,
   t: (key: string, params?: Record<string, unknown>) => string,
+  shell?: UiShellHandle,
 ): string {
-  if (kind === "mermaid") return t("mermaid.title")
+  const contribution = resolvePreviewContribution(kind, shell)
+  if (contribution) {
+    return typeof contribution.format.defaultTitle === "function"
+      ? contribution.format.defaultTitle()
+      : contribution.format.defaultTitle
+  }
   if (kind === "image") return t("agent.image")
   return t("agent.contentType", { type: kind ?? "file" })
 }
@@ -110,49 +171,58 @@ export function previewResourceRequestFromQuery(get: (key: string) => unknown): 
 }
 
 export function isPannablePreview(kind: PreviewKind): boolean {
-  return kind === "mermaid" || kind === "image"
+  return kind === "image" || Boolean(resolvePreviewContribution(kind)?.format.pannable)
 }
 
-function formatFromMime(mime?: string | null): PreviewFormat | undefined {
+function formatFromMime(formats: readonly PreviewFormat[], mime?: string | null): PreviewFormat | undefined {
   if (!mime) return undefined
   const clean = mime.split(";")[0]!.trim().toLowerCase()
-  return PREVIEW_FORMATS.find(f => f.mimes?.includes(clean))
-    ?? PREVIEW_FORMATS.find(f => f.mimePrefixes?.some(prefix => clean.startsWith(prefix)))
+  return formats.find(f => f.mimes?.includes(clean))
+    ?? formats.find(f => f.mimePrefixes?.some(prefix => clean.startsWith(prefix)))
 }
 
-function formatFromUri(uri: string, explicitMime?: string | null, mediaOnly = false): PreviewFormat | undefined {
+function formatFromUri(formats: readonly PreviewFormat[], uri: string, explicitMime?: string | null, mediaOnly = false): PreviewFormat | undefined {
   const pick = (format?: PreviewFormat) => (format && (!mediaOnly || format.mediaKind) ? format : undefined)
-  const fromExplicit = pick(formatFromMime(explicitMime))
+  const fromExplicit = pick(formatFromMime(formats, explicitMime))
   if (fromExplicit) return fromExplicit
   const dataMatch = uri.match(/^data:([^;,]+)[;,]/iu)
-  if (dataMatch) return pick(formatFromMime(dataMatch[1]))
+  if (dataMatch) return pick(formatFromMime(formats, dataMatch[1]))
   const clean = uri.replace(/[?#].*$/u, "")
   const name = clean.split(/[\\/]/u).pop() ?? clean
   const dot = name.lastIndexOf(".")
   const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : undefined
-  return ext ? pick(PREVIEW_FORMATS.find(f => f.extensions?.includes(ext))) : undefined
+  return ext ? pick(formats.find(f => f.extensions?.includes(ext))) : undefined
 }
 
 export function previewKindFromMime(mime?: string | null): MediaPreviewKind | undefined {
-  return formatFromMime(mime)?.mediaKind
+  return formatFromMime(allPreviewFormats(), mime)?.mediaKind
 }
 
 export function previewKindFromUri(uri: string, explicitMime?: string | null): MediaPreviewKind | undefined {
-  return formatFromUri(uri, explicitMime, true)?.mediaKind
+  return formatFromUri(allPreviewFormats(), uri, explicitMime, true)?.mediaKind
 }
 
 export function resolvePreviewKind(content: string, explicitKind?: string | null, explicitMime?: string | null): PreviewKind {
-  const explicit = explicitKind ? FORMAT_BY_ID.get(explicitKind) : undefined
+  const formats = allPreviewFormats()
+  const explicit = explicitKind ? formats.find(f => f.id === explicitKind) : undefined
   if (explicit) return (explicit.mediaKind ?? explicit.id) as PreviewKind
-  const fromUri = previewKindFromUri(content, explicitMime)
+  const fromUri = formatFromUri(formats, content, explicitMime, true)?.mediaKind
   if (fromUri) return fromUri
-  return /^(?:blob:|https?:\/\/)/iu.test(content) ? "image" : "mermaid"
+  if (/^(?:blob:|https?:\/\/)/iu.test(content)) return "image"
+  const firstInlineText = getRegisteredPreviewContributions().find(c => c.format.payload === "text")
+  return firstInlineText?.id ?? "markdown"
 }
 
-export function resolvePreviewFormat(nameOrUri: string, explicitMime?: string | null, explicitKind?: string | null): PreviewFormat | undefined {
-  const fromUri = formatFromUri(nameOrUri, explicitMime)
+export function resolvePreviewFormat(
+  nameOrUri: string,
+  explicitMime?: string | null,
+  explicitKind?: string | null,
+  shell?: UiShellHandle,
+): PreviewFormat | undefined {
+  const formats = allPreviewFormats(shell)
+  const fromUri = formatFromUri(formats, nameOrUri, explicitMime)
   if (fromUri && (!explicitKind || fromUri.id === explicitKind || fromUri.mediaKind === explicitKind)) return fromUri
-  return (explicitKind ? FORMAT_BY_ID.get(explicitKind) : undefined) ?? fromUri
+  return (explicitKind ? formats.find(f => f.id === explicitKind) : undefined) ?? fromUri
 }
 
 export function resolveAvailableViews(format: PreviewFormat | undefined, hasText: boolean): readonly PreviewView[] {

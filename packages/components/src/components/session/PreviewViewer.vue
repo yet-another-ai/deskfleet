@@ -8,6 +8,7 @@ import type { FileResourceRequest, FilesApi } from "@deskfleet/client/files"
 import { useFileTarget } from "../../composables/useFileTarget.ts"
 import { pendingCommentLocate } from "../../composables/useInlineComments.ts"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
+import { useUiShell } from "../../core/container.ts"
 import { router } from "../../router/index.ts"
 import { agentResourceContextKey, isFileResource, type AgentResourceContext } from "../../services/agent-resources.ts"
 import {
@@ -21,7 +22,9 @@ import {
   resolveAvailableViews,
   resolveInitialView,
   resolvePreviewCommentKind,
+  resolvePreviewContribution,
   resolvePreviewFormat,
+  type OfficePreviewKind,
   type PreviewCommentTarget,
   type PreviewDescriptor,
   type PreviewKind,
@@ -39,13 +42,15 @@ import CodeSourcePreview from "./CodeSourcePreview.vue"
 import ColorPickerLoupe from "./ColorPickerLoupe.vue"
 import CsvPreview from "./CsvPreview.vue"
 import ImagePreview from "./ImagePreview.vue"
-import MermaidPreview from "./MermaidPreview.vue"
 import PreviewToolbar from "./PreviewToolbar.vue"
 
 const AgentMarkdown = defineAsyncComponent(() => import("./AgentMarkdown.vue"))
 const ModelPreview = defineAsyncComponent(() => import("./ModelPreview.vue"))
 const OfficePreview = defineAsyncComponent(() => import("./OfficePreview.vue"))
 const URL_VIEWS = new Set<PreviewView>(["image", "audio", "video", "model", "docx", "xlsx", "pptx"])
+function isOfficeView(view: PreviewView): view is OfficePreviewKind {
+  return view === "docx" || view === "xlsx" || view === "pptx"
+}
 
 const props = withDefaults(defineProps<{
   kind?: PreviewKind
@@ -76,6 +81,7 @@ const props = withDefaults(defineProps<{
 
 const { t } = useI18n()
 const client = usePlatformClient()
+const uiShell = useUiShell()
 const filesApi = computed(() => props.api ?? client.files)
 const pinia = getActivePinia()
 const layout = pinia ? useLayoutStore(pinia) : undefined
@@ -121,8 +127,8 @@ provide(registerPreviewActionsKey, actions => { registeredActions.value = action
 const resolvedName = computed(() => loadedName.value ?? props.filename)
 const resolvedMime = computed(() => loadedMime.value ?? props.mimeType)
 const format = computed(() =>
-  resolvePreviewFormat(resolvedName.value ?? props.content ?? props.title ?? "", resolvedMime.value, props.kind)
-  ?? (isDirectUrl.value ? resolvePreviewFormat("", undefined, "image") : undefined),
+  resolvePreviewFormat(resolvedName.value ?? props.content ?? props.title ?? "", resolvedMime.value, props.kind, uiShell)
+  ?? (isDirectUrl.value ? resolvePreviewFormat("", undefined, "image", uiShell) : undefined),
 )
 const kind = computed<PreviewKind | undefined>(() =>
   format.value ? (format.value.mediaKind ?? format.value.id) as PreviewKind : props.kind,
@@ -130,11 +136,12 @@ const kind = computed<PreviewKind | undefined>(() =>
 const activeBytes = computed(() => loadedBytes.value ?? props.data)
 const sourceText = computed(() => {
   if (props.text !== undefined) return props.text
-  if (!format.value?.views.includes("source")) return undefined
+  if (!format.value?.views.includes("source") && format.value?.payload !== "text") return undefined
   return activeBytes.value ? decodeUtf8Text(activeBytes.value) : (props.content ? decodeDataUrlText(props.content) : undefined)
 })
 const availableViews = computed(() => resolveAvailableViews(format.value, sourceText.value !== undefined))
 const activeView = ref<PreviewView>(resolveInitialView(availableViews.value, Boolean(props.requestedLines)))
+const activePluginContribution = computed(() => resolvePreviewContribution(activeView.value, uiShell))
 
 function ensureBlobUrl(): string | undefined {
   if (props.content) return props.content
@@ -153,7 +160,7 @@ watch(availableViews, views => {
 })
 watch(activeView, view => {
   htmlPreviewSent = false
-  if (URL_VIEWS.has(view) && !isLocalResource.value) ensureBlobUrl()
+  if ((URL_VIEWS.has(view) || resolvePreviewContribution(view, uiShell)?.format.payload === "url") && !isLocalResource.value) ensureBlobUrl()
 }, { immediate: true })
 watch(() => activeView.value === "video", (isVideo, wasVideo) => {
   if (!isVideo && wasVideo) { pickingVideoColor.value = false; registeredActions.value = [] }
@@ -176,13 +183,13 @@ const canOpenResource = computed(() => Boolean(isLocalFile.value && filesApi.val
 const canRevealResource = computed(() => Boolean(isLocalFile.value && filesApi.value?.revealResource))
 const canShowInNewWindow = computed(() => Boolean(ready.value && (format.value?.mediaKind || (kind.value && !request.value))))
 const canDownload = computed(() => Boolean(url.value || activeBytes.value))
-const title = computed(() => props.title || resolvedName.value || previewDefaultTitle(kind.value, t))
+const title = computed(() => props.title || resolvedName.value || previewDefaultTitle(kind.value, t, uiShell))
 const filename = computed(() =>
   resolvedName.value
   ?? (isLocalResource.value ? props.content : props.title)
   ?? (format.value?.extensions?.[0] ? `preview.${format.value.extensions[0]}` : props.content),
 )
-const rightTabLabel = computed(() => t(layout?.compact && layout.sessionWindowsAvailable ? "mobileViews.open" : "mermaid.showInRightTab"))
+const rightTabLabel = computed(() => t(layout?.compact && layout.previewWindowsAvailable ? "mobileViews.open" : "mermaid.showInRightTab"))
 const compact = computed(() => props.mode === "inline" || props.mode === "dialog")
 const commentKind = computed(() => (sessionId.value && agents ? resolvePreviewCommentKind(format.value, activeView.value, props.mode) : undefined))
 const resolvedFilePath = computed(() => {
@@ -375,10 +382,22 @@ onBeforeUnmount(() => {
       <UiScrollArea v-else-if="activeView === 'markdown' && sourceText !== undefined" data-markdown-preview :fade-size="compact ? 'sm' : undefined" :class="compact ? 'max-h-[60vh]' : 'min-h-0 flex-1'" :viewport-class="compact ? undefined : 'p-4'">
         <AgentMarkdown :text="sourceText" :api="filesApi" :base-path="basePath" class="min-w-0 text-sm" />
       </UiScrollArea>
-      <MermaidPreview v-else-if="activeView === 'mermaid' && sourceText !== undefined" :code="sourceText" :mode="mode" :loading="loading" :comment-target="commentTarget" />
+      <component
+        :is="activePluginContribution.viewer"
+        v-else-if="activePluginContribution && (activePluginContribution.format.payload === 'text' ? sourceText !== undefined : activePluginContribution.format.payload === 'binary' ? Boolean(activeBytes) : Boolean(url))"
+        :mode="mode"
+        :title="title"
+        :text="sourceText"
+        :content="url"
+        :data="activeBytes"
+        :mime-type="resolvedMime"
+        :filename="filename"
+        :loading="loading"
+        :comment-target="commentTarget"
+      />
       <ImagePreview v-else-if="activeView === 'image' && url" :src="url" :alt="alt || title" :mode="mode" :svg-source="format?.id === 'svg' ? sourceText : undefined" :comment-target="commentTarget" @focus="showFocused" />
       <ModelPreview v-else-if="activeView === 'model' && (url || activeBytes)" :src="url ?? ''" :data="activeBytes" :mime-type="resolvedMime" :filename="filename" :mode="mode" />
-      <OfficePreview v-else-if="(activeView === 'docx' || activeView === 'xlsx' || activeView === 'pptx') && (url || activeBytes)" :kind="activeView" :src="url ?? ''" :data="activeBytes" :mode="mode" />
+      <OfficePreview v-else-if="isOfficeView(activeView) && (url || activeBytes)" :kind="activeView" :src="url ?? ''" :data="activeBytes" :mode="mode" />
       <CsvPreview v-else-if="activeView === 'csv' && (url || activeBytes)" :src="url ?? ''" :data="activeBytes" :mode="mode" :title="title" :local-actions="canOpenResource || canRevealResource" />
       <div v-else-if="(activeView === 'audio' || activeView === 'video') && url" data-preview-canvas class="relative flex flex-1 items-center justify-center overflow-hidden p-4" :class="[mode === 'inline' && activeView === 'audio' ? 'min-h-20' : 'min-h-44', activeView === 'video' && pickingVideoColor && 'cursor-crosshair select-none']">
         <div data-preview-stage class="flex h-full w-full items-center justify-center">

@@ -1,5 +1,9 @@
-import { beforeEach, expect, test, vi } from "vitest"
+import { getClient } from "@deskfleet/client/platform"
+import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest"
+import { mermaidUiPlugin } from "../plugins/mermaid/plugin.ts"
+import { previewUiPlugin } from "../plugins/preview/plugin.ts"
 import { previewResourceRequestToQuery, type PreviewDescriptor } from "../services/preview.ts"
+import { createTestUiShell, type TestUiShellContext } from "../test/ui-shell.ts"
 import { focusPreview, focusedPreviewFromRoute } from "./previews.ts"
 
 const state = vi.hoisted(() => ({
@@ -9,6 +13,15 @@ const state = vi.hoisted(() => ({
 }))
 vi.mock("../router/index.ts", () => ({ router: { currentRoute: state.route, push: state.push } }))
 vi.mock("./layout.ts", () => ({ useLayoutStore: () => state.layout }))
+
+let uiShell: TestUiShellContext | undefined
+beforeAll(async () => {
+  uiShell = await createTestUiShell({ api: getClient(), uiPlugins: [previewUiPlugin, mermaidUiPlugin] })
+})
+afterAll(async () => {
+  await uiShell?.dispose()
+  uiShell = undefined
+})
 
 beforeEach(() => {
   vi.clearAllMocks()

@@ -71,6 +71,7 @@ export const uiShellInjectionKey: InjectionKey<UiShellHandle> = Symbol("deskflee
 
 let defaultUiShell: UiShellHandle | undefined
 let ownedFallbackUiShell: UiShellHandle | undefined
+const scopedUiShellStack: UiShellHandle[] = []
 
 function matchesWindowTarget(
   ctx: WindowHostContext,
@@ -238,12 +239,25 @@ export function configureDefaultUiShell(handle: UiShellHandle | undefined): void
   defaultUiShell = handle
 }
 
-export function useUiShell(): UiShellHandle {
+export function pushScopedUiShell(handle: UiShellHandle): () => void {
+  scopedUiShellStack.push(handle)
+  return () => {
+    const index = scopedUiShellStack.lastIndexOf(handle)
+    if (index >= 0) scopedUiShellStack.splice(index, 1)
+  }
+}
+
+export function getActiveUiShell(): UiShellHandle | undefined {
   if (hasInjectionContext()) {
     const injected = inject(uiShellInjectionKey, undefined)
     if (injected) return injected
   }
-  if (defaultUiShell) return defaultUiShell
+  return scopedUiShellStack.at(-1) ?? defaultUiShell
+}
+
+export function useUiShell(): UiShellHandle {
+  const active = getActiveUiShell()
+  if (active) return active
   const fallback = createUiShellContainer()
   ownedFallbackUiShell = fallback
   defaultUiShell = fallback

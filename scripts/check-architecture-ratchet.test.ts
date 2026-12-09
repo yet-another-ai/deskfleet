@@ -58,8 +58,16 @@ test("blocks plugins from importing core and restricts sdk/system to designated 
     [],
   )
   assert.deepEqual(
+    check("packages/components/src/plugins/preview/plugin.ts", `import { systemWindowsKey } from "../../sdk/system/index.ts"`),
+    [],
+  )
+  assert.deepEqual(
     check("packages/components/src/plugins/web-preview/plugin.ts", `import { systemWindowsKey } from "../../sdk/system/index.ts"`),
     ["packages/components/src/plugins/web-preview/plugin.ts: user-level plugin 'web-preview' cannot import system SDK '../../sdk/system/index.ts'; use the public sdk surface"],
+  )
+  assert.deepEqual(
+    check("packages/components/src/plugins/mermaid/plugin.ts", `import { systemWindowsKey } from "../../sdk/system/index.ts"`),
+    ["packages/components/src/plugins/mermaid/plugin.ts: user-level plugin 'mermaid' cannot import system SDK '../../sdk/system/index.ts'; use the public sdk surface"],
   )
   assert.deepEqual(
     check("packages/components/src/plugins/web-preview/plugin.ts", `import { clientHostEnvironmentSystemKey } from "@deskfleet/client/sdk/system/index"`),
@@ -146,6 +154,25 @@ test("forbids reintroducing isWebPreviewSupported or hardcoded ports/web-preview
     ),
     [
       "packages/components/src/views/RemoteControlView.vue: RemoteControlView cannot hardcode PortForwardPanel or import plugins/ports; consume systemWindowsKey registrations",
+    ],
+  )
+  assert.deepEqual(
+    check(
+      "packages/components/src/components/session/PreviewViewer.vue",
+      `<script setup lang="ts">\nimport MermaidPreview from "../../plugins/mermaid/MermaidPreview.vue"\n</script>`,
+    ),
+    [
+      "packages/components/src/components/session/PreviewViewer.vue: preview host module cannot import '../../plugins/mermaid/MermaidPreview.vue'; consume previewSdkKey contributions instead",
+      "packages/components/src/components/session/PreviewViewer.vue: preview host module cannot hardcode 'MermaidPreview'; keep mermaid isolated inside plugins/mermaid",
+    ],
+  )
+  assert.deepEqual(
+    check(
+      "packages/components/src/composables/useInlineComments.ts",
+      `export function extractMermaidElements() { return [] }`,
+    ),
+    [
+      "packages/components/src/composables/useInlineComments.ts: preview host module cannot hardcode 'extractMermaidElements'; keep mermaid isolated inside plugins/mermaid",
     ],
   )
 })

@@ -5,7 +5,6 @@ import MarkdownImageNode from "./markdown/MarkdownImageNode.vue"
 import MarkdownLinkNode from "./markdown/MarkdownLinkNode.vue"
 import MarkdownMathBlock from "./markdown/MarkdownMathBlock.vue"
 import MarkdownMathInline from "./markdown/MarkdownMathInline.vue"
-import MarkdownMermaidNode from "./markdown/MarkdownMermaidNode.vue"
 
 const CUSTOM_ID = "deskfleet-markdown"
 
@@ -13,7 +12,9 @@ const CUSTOM_ID = "deskfleet-markdown"
 // not when a new message mounts or a folded response is opened.
 setCustomComponents(CUSTOM_ID, {
   code_block: MarkdownCodeBlock,
-  mermaid: MarkdownMermaidNode,
+  // markstream-vue emits a dedicated 'mermaid' AST node for ```mermaid fences;
+  // route it through MarkdownCodeBlock so plugin-registered codeLanguages resolve uniformly.
+  mermaid: MarkdownCodeBlock,
   math_block: MarkdownMathBlock,
   math_inline: MarkdownMathInline,
   image: MarkdownImageNode,

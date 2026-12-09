@@ -3,7 +3,12 @@ import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
 import { createStaticPortsClientPlugin } from "@deskfleet/client/plugins/index"
 import type { PortsApi } from "@deskfleet/client/ports"
 import type { PluginDefinition } from "@deskfleet/client/sdk/index"
-import { createUiShellContainer, uiShellInjectionKey, type UiShellHandle } from "../core/container.ts"
+import {
+  createUiShellContainer,
+  pushScopedUiShell,
+  uiShellInjectionKey,
+  type UiShellHandle,
+} from "../core/container.ts"
 
 export interface TestUiShellOptions {
   readonly api: DeskfleetDesktopApi
@@ -34,6 +39,7 @@ export async function createTestUiShell(options: TestUiShellOptions): Promise<Te
     ...(options.uiPlugins ? { plugins: options.uiPlugins } : {}),
   })
   await uiShell.start()
+  const popScoped = pushScopedUiShell(uiShell)
 
   return {
     uiShell,
@@ -41,6 +47,7 @@ export async function createTestUiShell(options: TestUiShellOptions): Promise<Te
       [uiShellInjectionKey as symbol]: uiShell,
     },
     async dispose() {
+      popScoped()
       await uiShell.dispose()
       await clientHandle.dispose()
     },

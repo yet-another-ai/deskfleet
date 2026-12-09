@@ -1,18 +1,31 @@
+import { getClient } from "@deskfleet/client/platform"
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils"
 import { createPinia, setActivePinia } from "pinia"
-import { afterEach, expect, test, vi } from "vitest"
+import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest"
 import { hoveredCommentId, pendingCommentLocate, pulsedCommentId } from "../../composables/useInlineComments.ts"
 import { i18n } from "../../i18n/index.ts"
+import { mermaidUiPlugin } from "../../plugins/mermaid/plugin.ts"
+import { previewUiPlugin } from "../../plugins/preview/plugin.ts"
 import { router } from "../../router/index.ts"
 import { buildPromptContent, workspacePromptAttachments, type ComposerAttachment } from "../../services/composer-attachments.ts"
-import { instantiateMermaidSvg } from "../../services/mermaid-svg.ts"
-import * as mermaidService from "../../services/mermaid.ts"
+import { instantiateMermaidSvg } from "../../plugins/mermaid/mermaid-svg.ts"
+import * as mermaidService from "../../plugins/mermaid/mermaid.ts"
 import { resolvePreviewCommentKind, resolvePreviewFormat } from "../../services/preview.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
+import { createTestUiShell, type TestUiShellContext } from "../../test/ui-shell.ts"
 import SessionComposer from "../composer/SessionComposer.vue"
 import PreviewViewer from "./PreviewViewer.vue"
 
 let wrapper: VueWrapper | null = null, composer: VueWrapper | null = null, host: HTMLElement | null = null
+let uiShell: TestUiShellContext | undefined
+
+beforeAll(async () => {
+  uiShell = await createTestUiShell({ api: getClient(), uiPlugins: [previewUiPlugin, mermaidUiPlugin] })
+})
+afterAll(async () => {
+  await uiShell?.dispose()
+  uiShell = undefined
+})
 
 afterEach(() => {
   wrapper?.unmount(); composer?.unmount(); host?.remove()

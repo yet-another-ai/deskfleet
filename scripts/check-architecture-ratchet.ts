@@ -225,10 +225,11 @@ export const ALLOWED_WILL_QUIT_CALLERS = new Set([
 
 /**
  * Built-in system plugins allowed to import `sdk/system`.
- * User-level plugins (including `web-preview`) must use only the public `sdk` surface.
+ * User-level plugins (including `web-preview` and `mermaid`) must use only the public `sdk` surface.
  */
 export const ALLOWED_SYSTEM_SDK_PLUGINS = new Set([
   "ports",
+  "preview",
 ])
 
 const SESSION_HOST_DECOUPLED_FILES = new Set([
@@ -239,6 +240,18 @@ const SESSION_HOST_DECOUPLED_FILES = new Set([
 
 const SESSION_HOST_FORBIDDEN_WEB_PREVIEW_TOKENS =
   /\b(?:webPreview|WebPreviewWindowItem|SessionWebPreviewPanel|SessionLoopbackLinkDialog|sessionLoopbackLinkKey)\b/u
+
+const PREVIEW_HOST_DECOUPLED_FILES = new Set([
+  "packages/components/src/components/session/PreviewViewer.vue",
+  "packages/components/src/components/session/AgentMarkdown.vue",
+  "packages/components/src/components/session/AgentResourceViewer.vue",
+  "packages/components/src/components/session/markdown/MarkdownCodeBlock.vue",
+  "packages/components/src/composables/useInlineComments.ts",
+  "packages/components/src/services/preview.ts",
+])
+
+const PREVIEW_HOST_FORBIDDEN_MERMAID_TOKENS =
+  /\b(?:MermaidPreview|MarkdownMermaidNode|extractMermaidElements|renderMermaidDiagram)\b/u
 
 export function extractDesktopApiFields(content: string): string[] {
   const match = /export interface DeskfleetDesktopApi\s*\{([\s\S]*?)\n\}/u.exec(content)
@@ -423,6 +436,29 @@ export function checkArchitectureRatchet(files: readonly SourceFile[]): string[]
       if (tokenMatch) {
         errors.push(
           `${file.path}: session host module cannot hardcode '${tokenMatch[0]}'; keep web-preview isolated inside plugins/web-preview`,
+        )
+      }
+    }
+    if (
+      file.path === "packages/components/src/views/SessionWorkspaceView.vue"
+      && /\bSessionPreviewWindow\b/u.test(file.content)
+    ) {
+      errors.push(
+        `${file.path}: SessionWorkspaceView cannot hardcode SessionPreviewWindow; delegate preview tabs to plugins/preview via systemWindowsKey`,
+      )
+    }
+    if (PREVIEW_HOST_DECOUPLED_FILES.has(file.path)) {
+      for (const specifier of specifiers) {
+        if (specifier.includes("plugins/mermaid")) {
+          errors.push(
+            `${file.path}: preview host module cannot import '${specifier}'; consume previewSdkKey contributions instead`,
+          )
+        }
+      }
+      const mermaidToken = PREVIEW_HOST_FORBIDDEN_MERMAID_TOKENS.exec(file.content)
+      if (mermaidToken) {
+        errors.push(
+          `${file.path}: preview host module cannot hardcode '${mermaidToken[0]}'; keep mermaid isolated inside plugins/mermaid`,
         )
       }
     }
