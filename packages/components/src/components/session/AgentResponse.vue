@@ -7,6 +7,7 @@ import { useI18n } from "vue-i18n"
 import type { ConversationResponse, ConversationStep } from "../../services/agent-conversation.ts"
 import { containsConversationEntry, groupResponseActivity, summarizeTools } from "../../services/agent-conversation.ts"
 import { isRemoteMcpTool } from "../../services/remote-mcp-tool.ts"
+import { isSessionMcpTool } from "../../services/session-mcp-tool.ts"
 import { elapsed, formatDuration } from "../../services/agent-format.ts"
 import AgentContent from "./AgentContent.vue"
 import AgentPlan from "./AgentPlan.vue"
@@ -60,12 +61,12 @@ const endingToolId = computed(() => {
 const activities = { get: (id: string) => disclosures()[`activity:${id}`] ?? undefined, set: (id: string, value: boolean) => { disclosures()[`activity:${id}`] = value } }
 const toggled = useConversationDisclosure(() => `response:${props.response.id}`)
 watch(() => props.response.live, () => { toggled.value = null })
-const hasRemoteCall = computed(() => props.response.steps.some(step => step.kind === "tool" && isRemoteMcpTool(step.tool)))
+const hasPromotedToolCall = computed(() => props.response.steps.some(step => step.kind === "tool" && (isRemoteMcpTool(step.tool) || isSessionMcpTool(step.tool))))
 function needsAttention(step: ConversationStep): boolean {
   return step.kind === "elicitation" && step.elicitation.state === "pending"
     || step.kind === "subagent" && (step.session.state?.state === "running" || step.session.state?.state === "requires_action" || step.steps.some(needsAttention))
 }
-const open = computed(() => props.response.steps.some(needsAttention) || !props.response.turn || (toggled.value ?? (!answer.value || hasRemoteCall.value)))
+const open = computed(() => props.response.steps.some(needsAttention) || !props.response.turn || (toggled.value ?? (!answer.value || hasPromotedToolCall.value)))
 const summary = computed(() => props.response.live ? [] : summarizeTools(props.response.steps).map(({ kind, count }) => t(`agent.summary.${kind}`, { n: count }, count)))
 const outcome = computed(() => props.response.last && props.response.turn && ["cancelled", "interrupted", "failed"].includes(props.response.turn.state) ? props.response.turn : undefined)
 const thoughts = { has: (id: string) => !!disclosures()[`thought:${id}`], add: (id: string) => { disclosures()[`thought:${id}`] = true }, delete: (id: string) => { disclosures()[`thought:${id}`] = false } }

@@ -7,15 +7,18 @@ import { useI18n } from "vue-i18n"
 import type { AgentPermission } from "@deskfleet/protocol/agent"
 import type { ConversationTool } from "../../services/agent-conversation.ts"
 import { remoteMcpTool } from "../../services/remote-mcp-tool.ts"
+import { sessionMcpTool } from "../../services/session-mcp-tool.ts"
 import { toolCallSummary } from "../../services/tool-call-summary.ts"
 import { useConversationDisclosure } from "../../stores/conversation-reading.ts"
 import AgentActor from "./AgentActor.vue"
 import AgentRemoteMcpCall from "./AgentRemoteMcpCall.vue"
+import AgentSessionMcpCard from "./AgentSessionMcpCard.vue"
 import AgentToolDetails from "./AgentToolDetails.vue"
 import SessionStickyHeader from "./SessionStickyHeader.vue"
 const props = defineProps<{ tool: ConversationTool; permission?: AgentPermission; live?: boolean; defaultOpen?: boolean; disclosureId?: string }>()
 const { t } = useI18n()
-const remote = computed(() => remoteMcpTool(props.tool))
+const sessionMcp = computed(() => sessionMcpTool(props.tool))
+const remote = computed(() => sessionMcp.value ? undefined : remoteMcpTool(props.tool))
 const toggled = useConversationDisclosure(() => `tool:${props.disclosureId ?? props.tool.toolCallId}`)
 const summary = computed(() => toolCallSummary(props.tool))
 const label = computed(() => summary.value ? t(`agent.toolCall.${summary.value.kind}`, { target: summary.value.target }) : props.tool.title || t("agent.tool"))
@@ -29,7 +32,8 @@ const open = computed(() => hasDetails.value && (toggled.value ?? props.defaultO
 </script>
 
 <template>
-  <AgentRemoteMcpCall v-if="remote" :tool="tool" :disclosure-id="disclosureId" :remote="remote" :permission="permission" :live="live" />
+  <AgentSessionMcpCard v-if="sessionMcp" :tool="tool" :disclosure-id="disclosureId" :call="sessionMcp" :permission="permission" :live="live" />
+  <AgentRemoteMcpCall v-else-if="remote" :tool="tool" :disclosure-id="disclosureId" :remote="remote" :permission="permission" :live="live" />
   <CollapsibleRoot v-else :open="open" :disabled="!hasDetails" class="text-sm [overflow-anchor:none]" :data-permission-id="permission?.id" @update:open="toggled = $event">
     <SessionStickyHeader top="var(--session-tool-top, var(--session-sticky-top, 0px))" class="z-5">
       <CollapsibleTrigger type="button" class="group/tool -mx-2 flex min-h-8 w-[calc(100%+1rem)] min-w-0 items-center gap-2 rounded-md px-2 py-1 text-left text-ui-text-muted ui-motion" :class="hasDetails ? 'cursor-pointer hover:bg-ui-hover hover:text-ui-text' : 'cursor-default'">

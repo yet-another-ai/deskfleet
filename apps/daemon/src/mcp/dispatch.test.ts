@@ -148,10 +148,12 @@ test("machine-scoped MCP sees and delegates into Workspaces while isolating othe
   await dispatchMcp(operations, "_deskfleet/session/create", { requestId: randomUUID(), workspaceId: "20", provider: "codex", context: "worktree", title: "Scoped child" }, actor, machineScope)
   assert.deepEqual({ ...(calls[5] as [string, Record<string, unknown>])[1], operationId: "op" }, {
     workspaceId: "20", operationId: "op", title: "Scoped child", provider: "codex", context: "worktree", yolo: false,
+    origin: { kind: "delegated", sessionId: "40" },
   })
   await dispatchMcp(operations, "_deskfleet/session/create", { requestId: randomUUID(), provider: "codex", title: "Home helper" }, actor, machineScope)
   assert.deepEqual({ ...(calls[6] as [string, Record<string, unknown>])[1], operationId: "op" }, {
     operationId: "op", title: "Home helper", provider: "codex", context: "directory", yolo: false,
+    origin: { kind: "delegated", sessionId: "40" },
   })
   await assert.rejects(dispatchMcp(operations, "scheduleCreate", { schedule: { title: "Task" } }, actor, machineScope), /Workspace/)
 })
@@ -179,7 +181,8 @@ test("MCP rejects resource IDs and updates outside its issuing Workspace", async
   await dispatchMcp(operations, "_deskfleet/session/create", { requestId: randomUUID(), provider: "codex", context: "worktree", title: "Child", prompt: "Start work", configuration: { model: "gpt-5" } }, actor, scope)
   assert.equal((calls[2] as unknown[])[0], "_deskfleet/session/create")
   assert.deepEqual({ ...(calls[2] as [string, Record<string, unknown>])[1], operationId: "op" }, {
-    workspaceId: "10", operationId: "op", title: "Child", provider: "codex", context: "worktree", yolo: false, model: "gpt-5",
+    workspaceId: "10", operationId: "op", title: "Child", provider: "codex", context: "worktree", yolo: false,
+    origin: { kind: "delegated", sessionId: "1" }, model: "gpt-5",
   })
   assert.equal((calls[3] as unknown[])[0], "_deskfleet/input/submit")
   assert.partialDeepStrictEqual({ ...(calls[3] as [string, Record<string, unknown>])[1], operationId: "op" }, {
@@ -436,6 +439,7 @@ test("MCP session create and send support configurable Agent provider, model, an
   }, actor, scope)
   assert.deepEqual({ ...(calls[0] as [string, Record<string, unknown>])[1], operationId: "op" }, {
     workspaceId: "10", operationId: "op", provider: "codex", context: "directory", yolo: false,
+    origin: { kind: "delegated", sessionId: "1" },
     model: "gpt-5", reasoningEffort: "high", mode: "plan", configValues: { fast_mode: true },
   })
 
