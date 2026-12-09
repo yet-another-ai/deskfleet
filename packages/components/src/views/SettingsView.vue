@@ -74,7 +74,7 @@ function leave(): void {
     @back="leave"
   >
     <template v-if="user" #indexHeader>
-      <div class="ui-card shadow-ui-card">
+      <div class="ui-card">
         <div class="flex items-center gap-3.5 px-4 py-3.5">
           <UserAvatar :name="user.name" :email="user.email" :size="44" class="text-sm" />
           <div class="min-w-0 flex-1">
