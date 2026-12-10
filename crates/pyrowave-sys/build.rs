@@ -14,6 +14,7 @@ fn main() {
         .join("vendor")
         .join("pyrowave");
 
+    println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed={}", vendor_dir.display());
 
     match target_os.as_str() {
@@ -75,6 +76,13 @@ fn build_vulkan(vendor_dir: &Path, target_os: &str, target_arch: &str, target_en
         build.define("VK_USE_PLATFORM_WIN32_KHR", None);
         build.define("NOMINMAX", None);
         build.define("WIN32_LEAN_AND_MEAN", None);
+    } else if target_os == "android" {
+        // Android's app linker namespace does not expose a system C++ runtime.
+        // Link NDK's static libc++ into the single combined viewer library so
+        // dlopen("libnsh.so") does not require an unbundled libc++_shared.so.
+        build
+            .cpp_link_stdlib("c++_static")
+            .cpp_link_stdlib_static(true);
     }
 
     if is_msvc {
@@ -179,6 +187,7 @@ fn build_vulkan(vendor_dir: &Path, target_os: &str, target_arch: &str, target_en
         println!("cargo:rustc-link-lib=pthread");
         println!("cargo:rustc-link-lib=m");
     } else if target_os == "android" {
+        println!("cargo:rustc-link-lib=static:-bundle=c++abi");
         println!("cargo:rustc-link-lib=dl");
         println!("cargo:rustc-link-lib=log");
         println!("cargo:rustc-link-lib=m");

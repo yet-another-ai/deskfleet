@@ -8,9 +8,11 @@ import {
   findNdkRoot,
   MIN_ANDROID_API,
   MIN_NDK_MAJOR,
+  ndkSystemLibraries,
   nshJniExports,
   verifyAndroidJniExports,
   verifyElfLoadAlignment,
+  verifyElfNeededLibraries,
   viewerJniExports,
 } from "./build-android-viewer.ts"
 
@@ -77,6 +79,7 @@ test("buildAndroidViewerEnv enforces 16 KB page alignment, Android 14 API, and r
     true,
   )
   assert.equal(releaseEnv.ANDROID_PLATFORM, "android-34")
+  assert.equal(releaseEnv.ANDROID_STL, "c++_static")
   assert.match(releaseEnv.CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS ?? "", /max-page-size=16384/)
   assert.equal(releaseEnv.CARGO_PROFILE_RELEASE_DEBUG, "line-tables-only")
   assert.equal(releaseEnv.CARGO_PROFILE_RELEASE_STRIP, "none")
@@ -110,5 +113,43 @@ test("verifyElfLoadAlignment accepts 16 KB segments and rejects 4 KB segments", 
         "libdeskfleet_desktop_viewer.so",
       ),
     /0x1000.*16 KB/,
+  )
+})
+
+test("ndkSystemLibraries keeps ELF stubs, skips linker scripts, and verifyElfNeededLibraries rejects libc++_shared.so", context => {
+  const sysroot = mkdtempSync(join(tmpdir(), "deskfleet-android-sysroot-"))
+  context.after(() => rmSync(sysroot, { recursive: true, force: true }))
+  const elfStub = Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00])
+  writeFileSync(join(sysroot, "libc.so"), elfStub)
+  writeFileSync(join(sysroot, "libdl.so"), elfStub)
+  writeFileSync(join(sysroot, "liblog.so"), elfStub)
+  writeFileSync(join(sysroot, "libm.so"), elfStub)
+  writeFileSync(join(sysroot, "libc++.so"), "INPUT(-lc++_shared)\n")
+  writeFileSync(join(sysroot, "crtbegin_so.o"), elfStub)
+
+  const allowed = ndkSystemLibraries(sysroot)
+  assert.deepEqual([...allowed].sort(), ["libc.so", "libdl.so", "liblog.so", "libm.so"])
+
+  const cleanDynamicSection = [
+    "  Tag                Type              Name/Value",
+    "  0x0000000000000001 (NEEDED)          Shared library: [liblog.so]",
+    "  0x0000000000000001 (NEEDED)          Shared library: [libdl.so]",
+    "  0x0000000000000001 (NEEDED)          Shared library: [libm.so]",
+    "  0x0000000000000001 (NEEDED)          Shared library: [libc.so]",
+  ].join("\n")
+  verifyElfNeededLibraries(cleanDynamicSection, allowed, "libdeskfleet_desktop_viewer.so")
+
+  assert.throws(
+    () =>
+      verifyElfNeededLibraries(
+        `${cleanDynamicSection}\n  0x0000000000000001 (NEEDED)          Shared library: [libc++_shared.so]`,
+        allowed,
+        "libdeskfleet_desktop_viewer.so",
+      ),
+    /non-system shared libraries.*libc\+\+_shared\.so/,
+  )
+  assert.throws(
+    () => verifyElfNeededLibraries("Dynamic section contains 0 entries", allowed, "libdeskfleet_desktop_viewer.so"),
+    /No ELF DT_NEEDED entries/,
   )
 })
