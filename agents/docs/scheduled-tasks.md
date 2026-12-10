@@ -215,7 +215,11 @@ image; screenshots appear when an image-returning tool such as
 remote operation or reads screenshot paths from the source Agent's machine.
 
 Tool discovery and execution create a request-owned MCP connection on the target
-using its saved stdio, Streamable HTTP, or SSE settings. Stdio starts in the host
+using its saved stdio or HTTP settings. For HTTP servers in automatic protocol
+mode, the target probes Streamable HTTP first and falls back to legacy SSE on
+non-auth 4xx/501 protocol errors (or tries its cached SSE detection first and
+falls back to Streamable HTTP if the server upgraded), persisting the detected
+protocol without bumping the settings revision. Stdio starts in the host
 directory. Launch environment and HTTP headers stay on that target. Every tool
 call requires operate permission, regardless of the server's `readOnlyHint`.
 Consent and server configuration are rechecked after initialization; closing the
@@ -246,10 +250,13 @@ user-configured servers. The built-in `deskfleet` server is not displayed there;
 it remains automatically injected and cannot be replaced by a user-defined
 server. Configured servers have their own enabled state and transport
 configuration; they apply the next time a Session starts or resumes.
-Stdio entries configure command, arguments and environment. HTTP/SSE entries
-configure URL and headers and require the selected ACP agent to advertise the
-corresponding transport capability. An unsupported enabled transport produces
-an explicit startup error rather than disappearing silently.
+Stdio entries configure command, arguments and environment. HTTP entries
+configure URL, headers, and an optional advanced protocol override (defaulting
+to automatic Streamable HTTP / SSE probing on save or lazily before session
+start, with legacy persisted `sse` entries migrated in place). HTTP servers
+require the selected ACP agent to advertise the corresponding resolved
+transport capability (`http` or `sse`). An unsupported enabled transport
+produces an explicit startup error rather than disappearing silently.
 
 Additional server launch settings and secrets stay in the owning machine's
 private configuration, outside synchronized catalogs and conversation history.

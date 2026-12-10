@@ -1,12 +1,12 @@
 import assert from "node:assert/strict"
-import { mkdtemp, readFile, rm } from "node:fs/promises"
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
 import { AgentMcp } from "../agent/mcp.ts"
 import { McpServers } from "./servers.ts"
 import { mcpServerInput } from "./server-input.ts"
-import type { McpServerInput } from "@deskfleet/protocol/mcp-servers"
+import type { McpDetectedHttpProtocol, McpServerInput } from "@deskfleet/protocol/mcp-servers"
 
 const stdio: McpServerInput = { name: "filesystem", enabled: true, transport: "stdio", command: process.execPath, args: ["server.mjs"], env: { API_KEY: "private" } }
 
@@ -26,7 +26,7 @@ test("additional MCP servers persist independently and bundled AUV is built-in a
   assert.deepEqual(resolvedAuv.env, [{ name: "DESKFLEET_AUV_PATH", value: "/opt/auv/auv" }])
   const first = await servers.create(stdio)
   const http = await servers.create({ name: "search", enabled: true, transport: "http", url: "https://example.com/mcp", headers: { Authorization: "Bearer private" } })
-  await servers.create({ name: "legacy", enabled: false, transport: "sse", url: "http://localhost:8123/sse", headers: {} })
+  await servers.create({ name: "legacy", enabled: false, transport: "http", protocol: "sse", url: "http://localhost:8123/sse", headers: {} })
   const { id: auvId, builtIn: _, ...auvInput } = seeded[0]!
   await servers.update(auvId, { ...auvInput, enabled: false })
   assert.deepEqual(servers.resolve(), [
@@ -45,6 +45,81 @@ test("additional MCP servers persist independently and bundled AUV is built-in a
   assert.equal(saved.servers.length, 3)
 })
 
+test("legacy persisted SSE entries migrate in place to HTTP with protocol override", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "deskfleet-mcp-migrate-"))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  await writeFile(join(directory, "mcp-servers.json"), JSON.stringify({
+    servers: [
+      { id: "legacy-1", name: "Legacy SSE", enabled: true, transport: "sse", url: "https://legacy.example.test/sse", headers: { Authorization: "Bearer secret" } },
+    ],
+  }))
+  const servers = new McpServers(directory)
+  await servers.init()
+  assert.deepEqual(servers.snapshot().servers, [{
+    id: "legacy-1", name: "Legacy SSE", enabled: true, transport: "http", protocol: "sse", url: "https://legacy.example.test/sse", headers: { Authorization: "Bearer secret" },
+  }])
+  assert.deepEqual(servers.resolve(), [{
+    name: "Legacy SSE", type: "sse", url: "https://legacy.example.test/sse", headers: [{ name: "Authorization", value: "Bearer secret" }],
+  }])
+  const persisted = JSON.parse(await readFile(join(directory, "mcp-servers.json"), "utf8")) as { servers: Record<string, unknown>[] }
+  assert.equal(persisted.servers[0]?.transport, "http")
+  assert.equal(persisted.servers[0]?.protocol, "sse")
+})
+
+test("auto HTTP servers probe on save and lazily on session resolve, cache without bumping revision, and tolerate offline targets", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "deskfleet-mcp-probe-"))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  let probes = 0
+  let online = true
+  let nextProtocol: McpDetectedHttpProtocol = "sse"
+  const servers = new McpServers(directory, undefined, async () => {
+    probes++
+    if (!online) throw new Error("ECONNREFUSED")
+    return nextProtocol
+  })
+  await servers.init()
+
+  const created = await servers.create({ name: "Auto SSE", enabled: true, transport: "http", url: "https://sse.example.test/mcp", headers: {} })
+  assert.equal(probes, 1)
+  assert.equal(created.transport, "http")
+  assert.equal(created.detectedProtocol, "sse")
+  assert.deepEqual(servers.resolve(), [{ name: "Auto SSE", type: "sse", url: "https://sse.example.test/mcp", headers: [] }])
+
+  // Toggling or renaming reuses the cached protocol without re-probing.
+  const disabled = await servers.update(created.id, { name: "Auto SSE", enabled: false, transport: "http", url: "https://sse.example.test/mcp", headers: {} })
+  assert.equal(probes, 1)
+  assert.equal(disabled.transport === "http" ? disabled.detectedProtocol : undefined, "sse")
+  const renamed = await servers.update(created.id, { name: "Auto SSE renamed", enabled: true, transport: "http", url: "https://sse.example.test/mcp", headers: {} })
+  assert.equal(probes, 1)
+  assert.equal(renamed.transport === "http" ? renamed.detectedProtocol : undefined, "sse")
+
+  // Explicit protocol override skips probing and clears detectedProtocol.
+  const overridden = await servers.update(created.id, { name: "Auto SSE renamed", enabled: true, transport: "http", protocol: "streamable-http", url: "https://sse.example.test/mcp", headers: {} })
+  assert.equal(probes, 1)
+  assert.equal(overridden.transport === "http" ? overridden.detectedProtocol : undefined, undefined)
+  assert.deepEqual(servers.resolve(), [{ name: "Auto SSE renamed", type: "http", url: "https://sse.example.test/mcp", headers: [] }])
+
+  // Offline targets still save cleanly, then lazily probe on resolveAsync without bumping revision.
+  online = false
+  const offline = await servers.create({ name: "Offline auto", enabled: true, transport: "http", url: "https://lazy.example.test/mcp", headers: {} })
+  assert.equal(probes, 2)
+  assert.equal(offline.transport === "http" ? offline.detectedProtocol : undefined, undefined)
+  // Offline fallback resolves to Streamable HTTP ("http") until reachable.
+  const offlineResolved = servers.resolve().find(s => s.name === "Offline auto")
+  assert.equal(offlineResolved && "type" in offlineResolved ? offlineResolved.type : undefined, "http")
+
+  online = true
+  nextProtocol = "sse"
+  const revisionBefore = servers.snapshot().revision
+  const [firstResolve, secondResolve] = await Promise.all([servers.resolveAsync(), servers.resolveAsync()])
+  assert.equal(probes, 3, "concurrent resolveAsync calls deduplicate probes for the same target")
+  assert.equal(servers.snapshot().revision, revisionBefore, "recording detectedProtocol does not bump settings revision")
+  const firstEntry = firstResolve.find(s => s.name === "Offline auto")
+  const secondEntry = secondResolve.find(s => s.name === "Offline auto")
+  assert.equal(firstEntry && "type" in firstEntry ? firstEntry.type : undefined, "sse")
+  assert.equal(secondEntry && "type" in secondEntry ? secondEntry.type : undefined, "sse")
+})
+
 test("built-in deskfleet and auv MCP servers cannot be replaced by additional-server settings", async t => {
   for (const name of ["deskfleet", " Deskfleet ", "DESKFLEET", "auv", " AUV "]) {
     assert.throws(() => mcpServerInput({ ...stdio, name }), /always enabled|built-in/)
@@ -57,21 +132,23 @@ test("built-in deskfleet and auv MCP servers cannot be replaced by additional-se
   await mcp.init()
   t.after(async () => { await mcp.close(); await rm(directory, { recursive: true, force: true }) })
   const actor = { kind: "user" as const, userId: "u1", deviceId: "login1" }
-  const original = mcp.lease("2", "3", actor)
+  const original = await mcp.lease("2", "3", actor)
   assert.deepEqual(original.servers.map(server => server.name), ["deskfleet"])
   await servers.update(extra.id, stdio)
-  const changed = mcp.lease("2", "3", actor)
+  const changed = await mcp.lease("2", "3", actor)
   assert.deepEqual(changed.servers.map(server => server.name), ["deskfleet", "filesystem"])
-  assert.deepEqual(mcp.lease("2", "3", { kind: "local_token" }).servers.map(server => server.name), ["filesystem"])
+  assert.deepEqual((await mcp.lease("2", "3", { kind: "local_token" })).servers.map(server => server.name), ["filesystem"])
   assert.deepEqual(original.servers.map(server => server.name), ["deskfleet"])
   assert.throws(() => servers.create({ ...stdio, name: "Deskfleet" }), /always enabled/)
   await assert.rejects(servers.create({ ...stdio, name: "FileSystem" }), /already exists/)
   original.close(); changed.close()
 })
 
-test("MCP settings reject malformed process arguments, credentials and URLs", () => {
+test("MCP settings reject malformed process arguments, credentials, URLs, and protocols", () => {
   assert.throws(() => mcpServerInput({ ...stdio, command: "relative-command" }), /absolute executable/)
   assert.throws(() => mcpServerInput({ ...stdio, args: ["bad\0argument"] }), /arguments/)
   assert.throws(() => mcpServerInput({ name: "web", enabled: true, transport: "http", url: "https://user:secret@example.com/mcp", headers: {} }), /credentials in headers/)
   assert.throws(() => mcpServerInput({ name: "web", enabled: true, transport: "http", url: "https://example.com/mcp", headers: { Authorization: "bad\nheader" } }), /setting value/)
+  assert.throws(() => mcpServerInput({ name: "web", enabled: true, transport: "http", protocol: "websocket", url: "https://example.com/mcp", headers: {} }), /Unknown MCP HTTP protocol/)
+  assert.throws(() => mcpServerInput({ name: "web", enabled: true, transport: "sse", url: "https://example.com/mcp", headers: {} }), /Unknown MCP transport/)
 })

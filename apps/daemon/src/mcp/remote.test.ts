@@ -108,6 +108,20 @@ test("real MCP discovery paginates; even a read-only tool needs operate permissi
   // Windows may report the inherited temporary directory using its short path.
   assert.equal(await realpath(recorded.cwd), await realpath(f.directory))
   assert.equal((await f.call("mcpCall", { serverId: f.config.id, name: "fail", arguments: {} }) as { isError: boolean }).isError, true)
+  const autoHttp = await f.servers.create({ name: "remote-http", enabled: true, transport: "http", url: "https://auto.example.test/mcp", headers: {} })
+  const autoService = new RemoteMcp(f.directory, f.operations, async (connection, _request, _signal, authorize, onDetectedProtocol) => {
+    assert.equal(connection.transport, "http")
+    await authorize()
+    await onDetectedProtocol?.("sse")
+    await authorize()
+    return { tools: [{ name: "auto-tool" }] }
+  })
+  const autoTools = await autoService.handle("remoteMcp", { source, operation: "mcpTools", arguments: { serverId: autoHttp.id } }, actor, target) as { tools: { name: string }[] }
+  assert.equal(autoTools.tools[0]?.name, "auto-tool")
+  const updatedAuto = f.servers.snapshot().servers.find(server => server.id === autoHttp.id)
+  assert.equal(updatedAuto?.transport === "http" ? updatedAuto.detectedProtocol : undefined, "sse")
+  autoService.close()
+  await f.servers.remove(autoHttp.id)
   const { id, ...input } = f.config
   await f.servers.update(id, { ...input, enabled: false })
   await assert.rejects(f.call("mcpTools", { serverId: id }), /not found/)

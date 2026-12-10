@@ -74,7 +74,7 @@ export interface ProviderProbeResult {
   installMessage?: string
 }
 
-export type { McpServerInput, McpServerSettings, ProviderMcpServerCandidate, ProviderMcpServerDiscovery } from "../mcp-servers.ts"
+export type { McpDetectedHttpProtocol, McpHttpProtocol, McpServerInput, McpServerSettings, ProviderMcpServerCandidate, ProviderMcpServerDiscovery } from "../mcp-servers.ts"
 
 /** Select ids agents use for reasoning effort when they omit `thought_level`. */
 export const REASONING_CONFIG_IDS = ["reasoning_effort", "effort", "thinking_intensity", "thinking_level"] as const

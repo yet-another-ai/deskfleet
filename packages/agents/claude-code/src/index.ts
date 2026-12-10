@@ -149,8 +149,8 @@ function expandClaudeVariable(value: string, context: McpImportContext, remote =
 }
 
 export async function importClaudeCodeMcpServer(name: string, value: Record<string, unknown>, context: McpImportContext): Promise<McpServerInput> {
-  const transport = value.type === "streamable-http" ? "http" : value.type ?? "stdio"
-  if (transport === "stdio") {
+  const rawTransport = value.type ?? "stdio"
+  if (rawTransport === "stdio") {
     assertSupportedMcpFields(value, ["type", "command", "args", "env"])
     const env = Object.fromEntries(Object.entries(parseMcpStringMap(value.env)).map(([key, item]) => [key, expandClaudeVariable(item, context)]))
     return buildStdioMcpServer(
@@ -162,12 +162,15 @@ export async function importClaudeCodeMcpServer(name: string, value: Record<stri
       context,
     )
   }
-  if (transport !== "http" && transport !== "sse") throw new McpImportError("This MCP transport is not supported by DeskFleet.")
+  if (rawTransport !== "http" && rawTransport !== "streamable-http" && rawTransport !== "sse") {
+    throw new McpImportError("This MCP transport is not supported by DeskFleet.")
+  }
   assertSupportedMcpFields(value, ["type", "url", "headers"])
   return {
     name,
     enabled: true,
-    transport,
+    transport: "http",
+    protocol: rawTransport === "sse" ? "sse" : "streamable-http",
     url: expandClaudeVariable(parseMcpString(value.url), context, true),
     headers: Object.fromEntries(Object.entries(parseMcpStringMap(value.headers)).map(([key, item]) => [key, expandClaudeVariable(item, context, true)])),
   }

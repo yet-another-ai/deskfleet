@@ -90,7 +90,7 @@ test("Claude resolves substitutions, unset defaults and explicitly empty variabl
   assert.equal(shellLoads, 1)
   assert.deepEqual(result.candidates.map(candidate => candidate.server), [
     { name: "local", enabled: true, transport: "stdio", command: f.command, args: ["fallback", ""], env: { PATH: f.bin, TOKEN: "manual-token" } },
-    { name: "remote", enabled: true, transport: "sse", url: "https://mcp.example.test/events", headers: { Authorization: "Bearer manual-token" } },
+    { name: "remote", enabled: true, transport: "http", protocol: "sse", url: "https://mcp.example.test/events", headers: { Authorization: "Bearer manual-token" } },
   ])
 })
 
@@ -163,11 +163,11 @@ test("Claude remote credential references are not materialized and invalid setti
   assert.match(result.candidates.at(-1)!.unsupportedReason!, /base URL containing credentials/u)
 })
 
-test("Claude's streamable-http alias imports as the native HTTP transport", async t => {
+test("Claude's streamable-http alias imports as HTTP with Streamable HTTP protocol", async t => {
   const f = await fixture(t)
   await f.claude({ mcpServers: { alias: { type: "streamable-http", url: "https://example.test/mcp", headers: { "X-Provider": "${ANTHROPIC_BASE_URL}" } } } })
   const result = await discoverProviderMcpServers(input("claude-code", { env: { ANTHROPIC_BASE_URL: "https://provider.example.test" } }), f.dependencies)
-  assert.deepEqual(result.candidates[0]?.server, { name: "alias", enabled: true, transport: "http", url: "https://example.test/mcp", headers: { "X-Provider": "https://provider.example.test" } })
+  assert.deepEqual(result.candidates[0]?.server, { name: "alias", enabled: true, transport: "http", protocol: "streamable-http", url: "https://example.test/mcp", headers: { "X-Provider": "https://provider.example.test" } })
 })
 
 test("saved providers, reserved names and project-relative executables stay importable for review and rename", async t => {

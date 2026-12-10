@@ -1,5 +1,5 @@
 import { isAbsolute } from "node:path"
-import type { McpServerInput } from "@deskfleet/protocol/mcp-servers"
+import type { McpDetectedHttpProtocol, McpHttpProtocol, McpServerInput } from "@deskfleet/protocol/mcp-servers"
 
 // Local executable paths are validated by the daemon that will launch them.
 function object(value: unknown): Record<string, unknown> {
@@ -17,6 +17,15 @@ function strings(value: unknown, header = false): Record<string, string> {
     if (typeof value !== "string" || value.includes("\0") || (header && /[\r\n]/u.test(value))) throw new Error("Invalid MCP setting value")
   }
   return Object.fromEntries(entries) as Record<string, string>
+}
+function httpProtocol(value: unknown): McpHttpProtocol | undefined {
+  if (value === undefined || value === "auto") return undefined
+  if (value === "streamable-http" || value === "sse") return value
+  throw new Error("Unknown MCP HTTP protocol")
+}
+export function detectedHttpProtocol(value: unknown): McpDetectedHttpProtocol | undefined {
+  if (value === "streamable-http" || value === "sse") return value
+  return undefined
 }
 export function validateMcpServerId(value: unknown): asserts value is string {
   if (typeof value !== "string" || !/^[A-Za-z0-9_-]{1,128}$/u.test(value)) throw new Error("Invalid MCP server ID")
@@ -37,9 +46,17 @@ export function mcpServerInput(value: unknown, allowBuiltIn = false): McpServerI
     if (!Array.isArray(input.args) || input.args.some(arg => typeof arg !== "string" || arg.includes("\0"))) throw new Error("MCP arguments must be a list of strings")
     return { name, enabled, transport: "stdio", command, args: [...input.args] as string[], env: strings(input.env) }
   }
-  if (input.transport !== "http" && input.transport !== "sse") throw new Error("Unknown MCP transport")
-  if (Object.keys(input).some(key => !["name", "enabled", "transport", "url", "headers"].includes(key))) throw new Error("Unknown HTTP MCP setting")
+  if (input.transport !== "http") throw new Error("Unknown MCP transport")
+  if (Object.keys(input).some(key => !["name", "enabled", "transport", "url", "headers", "protocol"].includes(key))) throw new Error("Unknown HTTP MCP setting")
   const url = new URL(text(input.url, "URL"))
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.hash) throw new Error("Use an HTTP or HTTPS MCP URL, with credentials in headers")
-  return { name, enabled, transport: input.transport, url: url.toString(), headers: strings(input.headers, true) }
+  const protocol = httpProtocol(input.protocol)
+  return {
+    name,
+    enabled,
+    transport: "http",
+    url: url.toString(),
+    headers: strings(input.headers, true),
+    ...(protocol ? { protocol } : {}),
+  }
 }

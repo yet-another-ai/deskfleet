@@ -14,6 +14,7 @@ import UiCheckbox from "../common/UiCheckbox.vue"
 import UiDialog from "../common/UiDialog.vue"
 import UiScrollArea from "../common/UiScrollArea.vue"
 import UiSelect from "../common/UiSelect.vue"
+import { formatMcpTransport } from "./mcp-transport.ts"
 
 const props = defineProps<{ provider?: AgentProviderConfig; machineName: string }>()
 const emit = defineEmits<{ close: []; imported: []; busy: [value: boolean] }>()
@@ -168,7 +169,7 @@ function close(): void { if (!importing.value) dialog.value?.close() }
             <span v-else class="block text-sm font-medium">{{ row.name }}</span>
             <div class="mt-2 flex flex-wrap items-center gap-2 text-xs text-ui-text-muted">
               <span class="ui-badge">{{ t(`mcpServers.import.${row.scope}Scope`) }}</span>
-              <span v-if="row.server">{{ row.server.transport === 'http' ? 'Streamable HTTP' : row.server.transport }}</span>
+              <span v-if="row.server">{{ formatMcpTransport(row.server, t) }}</span>
               <span v-if="row.server && !row.server.enabled">{{ t("mcpServers.import.disabledServer") }}</span>
             </div>
             <p v-if="row.projectPath" class="m-0 mt-1 break-all font-mono text-xs text-ui-text-muted">{{ row.projectPath }}</p>

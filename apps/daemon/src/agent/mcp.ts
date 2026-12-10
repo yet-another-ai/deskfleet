@@ -9,7 +9,7 @@ import type { AgentActor } from "@deskfleet/protocol/agent"
 export interface AgentMcpScope { sessionId: string; workspaceId?: string; superAgent?: boolean }
 export interface AgentMcpLease { servers: McpServer[]; close(): void }
 export interface AgentMcpOptions {
-  servers?(): McpServer[]
+  servers?(signal?: AbortSignal): McpServer[] | Promise<McpServer[]>
   isSaWorkerSession?(sessionId: string, creationOperationId?: string): boolean
   authorize(actor: AgentActor, scope: AgentMcpScope): Promise<void>
   dispatch(method: string, params: Record<string, unknown>, actor: AgentActor, scope: AgentMcpScope): Promise<unknown>
@@ -45,10 +45,11 @@ export class AgentMcp {
     this.#endpoint = `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`
   }
 
-  lease(sessionId: string, workspaceId: string | undefined, actor: AgentActor, superAgent = false, creationOperationId?: string): AgentMcpLease {
+  async lease(sessionId: string, workspaceId: string | undefined, actor: AgentActor, superAgent = false, creationOperationId?: string, signal?: AbortSignal): Promise<AgentMcpLease> {
+    const extraServers = [...await this.#options.servers?.(signal) ?? []]
     // Local development fixtures have no centrally authenticated user to delegate.
     if (actor.kind !== "user" || !actor.userId || !actor.deviceId) {
-      return { servers: [...this.#options.servers?.() ?? []], close() {} }
+      return { servers: extraServers, close() {} }
     }
     if (!this.#endpoint) throw new Error("Agent MCP is unavailable")
     const token = randomBytes(32).toString("hex")
@@ -64,7 +65,7 @@ export class AgentMcp {
           ...env, { name: "DESKFLEET_MCP_ENDPOINT", value: this.#endpoint }, { name: "DESKFLEET_MCP_TOKEN", value: token },
           ...(saWorker ? [{ name: "DESKFLEET_SA_REPORT", value: "1" }] : []),
         ] },
-        ...this.#options.servers?.() ?? [],
+        ...extraServers,
       ],
       close: () => { this.#grants.delete(token) },
     }

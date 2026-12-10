@@ -490,7 +490,7 @@ test("WP3: restricted Worker MCP report tool is hidden from classic sessions, id
   })
   await mcp.init()
   t.after(() => mcp.close())
-  const classicLease = mcp.lease("classic-session", workspaceId, actor)
+  const classicLease = await mcp.lease("classic-session", workspaceId, actor)
   t.after(() => classicLease.close())
   const classicEnv = (classicLease.servers[0] as { env?: { name: string; value: string }[] }).env ?? []
   assert.equal(classicEnv.some(entry => entry.name === "DESKFLEET_SA_REPORT"), false)
@@ -503,7 +503,7 @@ test("WP3: restricted Worker MCP report tool is hidden from classic sessions, id
   const snap = await service.handle("_deskfleet/super-agent/snapshot", { workspaceId }, actor)
   const ticket = snap.tickets[0]!
   assert.equal(service.isSaWorkerSession(ticket.sessionId!), true)
-  const saLease = mcp.lease(ticket.sessionId!, workspaceId, actor)
+  const saLease = await mcp.lease(ticket.sessionId!, workspaceId, actor)
   t.after(() => saLease.close())
   const saEnv = (saLease.servers[0] as { env?: { name: string; value: string }[] }).env ?? []
   assert.equal(saEnv.some(entry => entry.name === "DESKFLEET_SA_REPORT" && entry.value === "1"), true)

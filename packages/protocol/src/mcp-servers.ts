@@ -1,9 +1,21 @@
+export type McpHttpProtocol = "auto" | "streamable-http" | "sse"
+export type McpDetectedHttpProtocol = "streamable-http" | "sse"
+
 export interface McpServerSettings { name: string; enabled: boolean }
 export type McpServerInput = McpServerSettings & (
   | { transport: "stdio"; command: string; args: string[]; env: Record<string, string> }
-  | { transport: "http" | "sse"; url: string; headers: Record<string, string> }
+  | { transport: "http"; url: string; headers: Record<string, string>; protocol?: McpHttpProtocol }
 )
-export type McpServerConfig = McpServerInput & { id: string; builtIn?: boolean }
+export type McpServerConfig = McpServerSettings & { id: string; builtIn?: boolean } & (
+  | { transport: "stdio"; command: string; args: string[]; env: Record<string, string> }
+  | {
+    transport: "http"
+    url: string
+    headers: Record<string, string>
+    protocol?: McpHttpProtocol
+    detectedProtocol?: McpDetectedHttpProtocol
+  }
+)
 export interface McpServerSnapshot { revision: string; servers: McpServerConfig[] }
 export interface McpServerMethods {
   mcpServerList: { params: Record<string, never>; result: McpServerSnapshot }

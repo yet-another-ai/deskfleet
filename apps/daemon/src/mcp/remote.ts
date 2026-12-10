@@ -219,15 +219,31 @@ export class RemoteMcp {
         const config = servers?.snapshot().servers.find(server => server.id === parsed.serverId && server.enabled)
         if (!config || !servers) throw new Error("Enabled MCP server was not found")
         const revision = servers.snapshot().revision
-        const resolved = servers.resolve().find(server => server.name === config.name)!
-        if ("type" in resolved && resolved.type === "acp") throw new Error("Unsupported remote MCP transport")
-        const connection: McpConnection = "type" in resolved
-          ? { transport: resolved.type, url: resolved.url, headers: Object.fromEntries(resolved.headers.map(({ name, value }) => [name, value])) }
-          : { transport: "stdio", command: resolved.command, args: resolved.args, env: Object.fromEntries(resolved.env.map(({ name, value }) => [name, value])), cwd: this.#directory }
-        return this.#invoke(connection, request, AbortSignal.any([this.#closing.signal, AbortSignal.timeout(45_000)]), async () => {
-          await authorize()
-          if (servers.snapshot().revision !== revision) throw new Error("MCP server settings changed; discover its tools again")
-        })
+        let connection: McpConnection
+        if (config.transport === "http") {
+          connection = {
+            transport: "http",
+            url: config.url,
+            headers: { ...config.headers },
+            ...(config.protocol ? { protocol: config.protocol } : {}),
+            ...(config.detectedProtocol ? { detectedProtocol: config.detectedProtocol } : {}),
+          }
+        } else {
+          const resolved = servers.resolve().find(server => server.name === config.name)!
+          if ("type" in resolved) throw new Error("Unsupported remote MCP transport")
+          connection = { transport: "stdio", command: resolved.command, args: resolved.args, env: Object.fromEntries(resolved.env.map(({ name, value }) => [name, value])), cwd: this.#directory }
+        }
+        const httpTarget = config.transport === "http" ? { url: config.url, headers: { ...config.headers } } : undefined
+        return this.#invoke(
+          connection,
+          request,
+          AbortSignal.any([this.#closing.signal, AbortSignal.timeout(45_000)]),
+          async () => {
+            await authorize()
+            if (servers.snapshot().revision !== revision) throw new Error("MCP server settings changed; discover its tools again")
+          },
+          httpTarget ? detected => servers.recordDetectedProtocol(config.id, httpTarget, detected) : undefined,
+        )
       }
       case "filesRead": {
         const { method: fileMethod, params: fileParams } = z.strictObject({

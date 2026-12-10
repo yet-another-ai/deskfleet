@@ -12,6 +12,7 @@ import MachineTabs from "../account/MachineTabs.vue"
 import ConfirmDialog from "../common/ConfirmDialog.vue"
 import McpServerDialog from "./McpServerDialog.vue"
 import ProviderMcpImportDialog from "./ProviderMcpImportDialog.vue"
+import { formatMcpTransport } from "./mcp-transport.ts"
 
 const { t } = useI18n()
 const developerMode = useLocalStorage("deskfleet.developer-mode", false)
@@ -67,9 +68,12 @@ async function save(input: McpServerInput): Promise<void> {
   })
 }
 async function toggle(server: McpServerConfig): Promise<void> {
-  const { id, builtIn: _builtIn, ...input } = toRaw(server)
+  const raw = toRaw(server)
+  const input: McpServerInput = raw.transport === "stdio"
+    ? { name: raw.name, enabled: !raw.enabled, transport: "stdio", command: raw.command, args: raw.args, env: raw.env }
+    : { name: raw.name, enabled: !raw.enabled, transport: "http", url: raw.url, headers: raw.headers, ...(raw.protocol ? { protocol: raw.protocol } : {}) }
   try { await mutate(async () => {
-    const updated = await api!.update(id, { ...input, enabled: !server.enabled })
+    const updated = await api!.update(raw.id, input)
     if (!disposed) replace(updated)
   }) } catch (reason) { if (!disposed) error.value = reason instanceof Error ? reason.message : String(reason) }
 }
@@ -111,7 +115,7 @@ onBeforeUnmount(() => { disposed = true; revision++; window.removeEventListener(
             <span class="truncate text-sm font-medium">{{ server.name }}</span>
             <span v-if="server.builtIn" class="ui-badge shrink-0">{{ t('mcpServers.builtIn') }}</span>
           </div>
-          <span class="text-xs text-ui-text-muted">{{ server.transport === 'http' ? 'Streamable HTTP' : server.transport }}</span>
+          <span class="text-xs text-ui-text-muted">{{ formatMcpTransport(server, t) }}</span>
         </div>
         <UiSwitch
           data-mcp-toggle
