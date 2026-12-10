@@ -1,6 +1,7 @@
 import { getClient } from "@deskfleet/client/platform"
 import { afterAll, beforeAll, expect, test } from "vitest"
 import { mermaidUiPlugin } from "../plugins/mermaid/plugin.ts"
+import { pdfUiPlugin } from "../plugins/pdf/plugin.ts"
 import { previewUiPlugin } from "../plugins/preview/plugin.ts"
 import { createTestUiShell, type TestUiShellContext } from "../test/ui-shell.ts"
 import {
@@ -17,7 +18,7 @@ import {
 
 let uiShell: TestUiShellContext | undefined
 beforeAll(async () => {
-  uiShell = await createTestUiShell({ api: getClient(), uiPlugins: [previewUiPlugin, mermaidUiPlugin] })
+  uiShell = await createTestUiShell({ api: getClient(), uiPlugins: [previewUiPlugin, mermaidUiPlugin, pdfUiPlugin] })
 })
 afterAll(async () => {
   await uiShell?.dispose()
@@ -26,6 +27,7 @@ afterAll(async () => {
 
 test.each([
   ["csv", "text/csv"],
+  ["pdf", "application/pdf"],
   ["docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
   ["xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
   ["pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"],

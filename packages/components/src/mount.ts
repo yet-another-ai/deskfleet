@@ -24,7 +24,7 @@ export async function mountDeskfleet(target: string | Element = "#root") {
     const mimeType = params.get("mimeType") || undefined
     const root = (await import("./components/session/PreviewViewer.vue")).default
     const props = {
-      kind: resolvePreviewKind(content ?? "", params.get("kind"), mimeType),
+      kind: resolvePreviewKind(content ?? "", params.get("kind"), mimeType, uiShell),
       content,
       text,
       title: params.get("title") || undefined,

@@ -6,6 +6,7 @@ import { DialogTitle } from "reka-ui"
 import { computed, onBeforeUnmount, provide, ref, shallowRef } from "vue"
 import { useI18n } from "vue-i18n"
 import type { FileResource, FileResourceRequest, FilesApi } from "@deskfleet/client/files"
+import { useUiShell } from "../../core/container.ts"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { agentResourceContextKey, fileResourceLines, revealResourceLabel } from "../../services/agent-resources.ts"
 import { decodeUtf8Text, formatNeedsText, resolvePreviewFormat, type PreviewSource } from "../../services/preview.ts"
@@ -38,6 +39,7 @@ provide(agentResourceContextKey, computed(() => request ? { target: { ...request
 const emit = defineEmits<{ close: [] }>()
 const { t } = useI18n()
 const client = usePlatformClient()
+const uiShell = useUiShell()
 const filesApi = computed(() => props.file ? undefined : props.api ?? client.files)
 const requestedLines = request && fileResourceLines(request.uri)
 const entry = ref<FileResource>()
@@ -82,7 +84,7 @@ async function open(): Promise<void> {
       if (disposed) return
       previewMime.value = file.mimeType
       previewBytes.value = file.data
-      const format = resolvePreviewFormat(result.name, file.mimeType)
+      const format = resolvePreviewFormat(result.name, file.mimeType, undefined, uiShell)
       const needsText = formatNeedsText(format)
       const decoded = needsText ? decodeUtf8Text(file.data) : undefined
       if (decoded !== undefined) content.value = decoded

@@ -46,6 +46,7 @@
     "katex": "0.19.1",
     "markstream-vue": "2.0.33",
     "mermaid": "12.4.1",
+    "pdfjs-dist": "6.5.438",
     "pinia": "4.1.0",
     "reka-ui": "2.12.0",
     "shiki": "4.6.0",
@@ -69,6 +70,7 @@
     "typescript": "npm:@typescript/typescript6@6.0.2",
     "unocss": "66.13.0",
     "vite": "8.4.1",
+    "vite-plugin-static-copy": "4.1.1",
     "vitest": "5.1.2",
     "vue-tsc": "3.3.14"
   }

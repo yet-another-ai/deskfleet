@@ -1,8 +1,10 @@
 import katex from "katex"
 import type { InjectionKey } from "vue"
 import type { FileResourceRequest } from "@deskfleet/client/files"
+import type { MediaPreviewKind } from "../../../services/preview.ts"
 
 export interface LoadedImage {
+  kind?: MediaPreviewKind
   url?: string
   data?: Uint8Array
   mimeType?: string

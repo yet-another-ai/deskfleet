@@ -304,7 +304,7 @@ part of the path. In a Session view, clicking a resource link opens a right-side
 preview tab or mobile preview view. A dialog opens when preview tabs are
 unavailable. The view resolves workspace authorization and file type before
 rendering. The shared previewer handles supported image, audio, video, 3D model,
-CSV, and modern Office files. Directories open in a file browser, while text
+CSV, PDF, and modern Office files. Directories open in a file browser, while text
 files and links with line references open as source. Text previews use the shared Shiki highlighter
 for recognized filenames, with the same light/dark colors as Markdown code blocks.
 Unknown languages, files over 200,000 characters, and highlighting failures retain
@@ -324,6 +324,13 @@ Other authorized files can be opened locally or downloaded from that tab or dial
 UTF-8 CSV previews display a read-only, scrollable table with the first record as
 the column headers. The preview shows up to 200 records and 50 columns and
 indicates when it shows part of the file.
+
+The PDF preview plugin registers with the Preview SDK and lazy-loads PDF.js
+to render one page at a time at the width of the preview.
+Readers can move between pages, and screen readers can access text extracted
+from the current page. Password-protected files prompt the reader to open them
+in an external PDF reader. The worker, character maps, fallback fonts, color
+profiles, and image decoders ship with the client.
 
 Word `.docx`, Excel `.xlsx`, and PowerPoint `.pptx` previews use
 `@silurus/ooxml` to parse the loaded bytes locally with bundled WASM and
@@ -345,7 +352,7 @@ different Team, Machine, or Session. Code examples and escaped markers stay
 literal, and incomplete streamed markers become links only after they close.
 
 Markdown embeds such as `![Clip](./clip.mp4)` use the shared previewer for
-supported image, audio, video, 3D model, CSV, and Office MIME types. The renderer
+supported image, audio, video, 3D model, CSV, PDF, and Office MIME types. The renderer
 fetches files through the same authenticated file endpoint and creates typed Blob URLs, which are
 released when their content or Session context leaves the view. The file client
 assigns media MIME types from filename extensions; playback also requires browser
