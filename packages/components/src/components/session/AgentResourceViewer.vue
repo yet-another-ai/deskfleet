@@ -8,7 +8,7 @@ import { useI18n } from "vue-i18n"
 import type { FileResource, FileResourceRequest, FilesApi } from "@deskfleet/client/files"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { agentResourceContextKey, fileResourceLines, revealResourceLabel } from "../../services/agent-resources.ts"
-import { decodeUtf8Text, resolvePreviewFormat, type PreviewSource } from "../../services/preview.ts"
+import { decodeUtf8Text, formatNeedsText, resolvePreviewFormat, type PreviewSource } from "../../services/preview.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
 import { locatePreviewInMainView } from "../../stores/previews.ts"
 import UiButton from "../common/UiButton.vue"
@@ -83,7 +83,7 @@ async function open(): Promise<void> {
       previewMime.value = file.mimeType
       previewBytes.value = file.data
       const format = resolvePreviewFormat(result.name, file.mimeType)
-      const needsText = !format || format.views.includes("source") || format.views.some(v => v === "markdown" || v === "html" || v === "mermaid")
+      const needsText = formatNeedsText(format)
       const decoded = needsText ? decodeUtf8Text(file.data) : undefined
       if (decoded !== undefined) content.value = decoded
       if (!format && decoded === undefined) {

@@ -165,21 +165,6 @@ export function useLineCommentSelection(options: {
 
 const SVG_ATTRS = ["class", "x", "y", "width", "height", "cx", "cy", "r", "rx", "ry", "x1", "y1", "x2", "y2", "d", "points", "href", "fill", "stroke"] as const
 
-function extractMermaidElements(selected: readonly Element[]): string[] {
-  const seen = new Set<Element>(), result = new Set<string>()
-  for (const raw of selected) {
-    const group = raw.closest(".node, .cluster, .edgeLabel, .actor, .note") ?? raw
-    if (seen.has(group)) continue
-    seen.add(group)
-    const kind = group.classList.contains("cluster") ? "subgraph" : group.classList.contains("edgeLabel") ? "edge" : group.classList.contains("actor") ? "actor" : group.classList.contains("note") ? "note" : "node"
-    const id = (group.getAttribute("data-id") ?? group.getAttribute("data-mermaid-key") ?? "").replace(/^(?:deskfleet-mermaid-[\w-]+?-)?(?:flowchart|state|classId|entity|subGraph\d*)-/u, "").replace(/-\d+$/u, "").trim()
-    const label = (group.textContent ?? "").replace(/\s+/gu, " ").trim()
-    if (id || label) result.add(id && label && label !== id ? `${kind} ${id}: "${label}"` : id ? `${kind} ${id}` : `${kind}: "${label}"`)
-    if (result.size >= 10) break
-  }
-  return [...result]
-}
-
 function extractSvgElements(svgXml: string, region: RegionBounds): string[] {
   try {
     const doc = parseSvg(svgXml), vb = doc.viewBox ?? doc.contentBounds
@@ -235,8 +220,14 @@ export function useRegionComments(options: {
   scale: () => number
   target: () => PreviewCommentTarget | undefined
   kindLabel: () => string
+  previewId?: string
   svgSource?: () => string | undefined
   selectables?: string
+  extractElements?: (context: {
+    selected: readonly Element[]
+    region: RegionBounds
+    media: HTMLImageElement | SVGSVGElement
+  }) => readonly string[]
   disabled?: () => boolean
   onStartDrag?: () => void
   focusView?: (panX: number, panY: number, scale: number) => void
@@ -283,13 +274,24 @@ export function useRegionComments(options: {
       if (r.width <= 0 || r.height <= 0 || right - left < 6 || bottom - top < 6) return
       const region = { x: (left - r.left) / r.width, y: (top - r.top) / r.height, width: (right - left) / r.width, height: (bottom - top) / r.height }
       const pct = (n: number) => `${Math.round(n * 100)}%`, label = `${target.displayTitle} · ${pct(region.x)}, ${pct(region.y)} (${pct(region.width)}×${pct(region.height)})`
-      const svgXml = options.svgSource?.(), elements = options.selectables ? extractMermaidElements(picked) : svgXml ? extractSvgElements(svgXml, region) : []
+      const svgXml = options.svgSource?.()
+      const elements = options.extractElements
+        ? [...options.extractElements({ selected: picked, region, media: el })]
+        : svgXml
+          ? extractSvgElements(svgXml, region)
+          : []
       const text = [`@@ ${target.filePath ?? target.displayTitle} (${options.kindLabel()} region: x=${pct(region.x)}, y=${pct(region.y)}, w=${pct(region.width)}, h=${pct(region.height)}) @@`, ...(elements.length ? ["Matched elements:", ...elements.map(e => `- ${e}`)] : [])].join("\n")
       const isImg = el instanceof HTMLImageElement, previewImage = isImg ? cropImagePng(el, region) : undefined
       const attachment: PastedCommentAttachment = {
         id: crypto.randomUUID(), kind: "pasted_text", label, uri: `deskfleet://comment/region/${encodeURIComponent(label)}`, text, lines: countLines(text),
-        comment: { kind: "region", targetKey: target.targetKey, ...(target.window && { origin: { kind: "preview", window: target.window } }), ...region },
-        ...(previewImage && { previewImage }),
+        comment: {
+          kind: "region",
+          targetKey: target.targetKey,
+          previewId: options.previewId,
+          origin: target.window ? { kind: "preview", window: target.window } : undefined,
+          ...region,
+        },
+        previewImage,
       }
       agents.draftAttachments[target.sessionId] = [...(agents.draftAttachments[target.sessionId] ?? []), attachment]
       focusComposerInput()

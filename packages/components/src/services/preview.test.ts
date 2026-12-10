@@ -1,4 +1,8 @@
-import { expect, test } from "vitest"
+import { getClient } from "@deskfleet/client/platform"
+import { afterAll, beforeAll, expect, test } from "vitest"
+import { mermaidUiPlugin } from "../plugins/mermaid/plugin.ts"
+import { previewUiPlugin } from "../plugins/preview/plugin.ts"
+import { createTestUiShell, type TestUiShellContext } from "../test/ui-shell.ts"
 import {
   isPannablePreview,
   previewKindFromMime,
@@ -10,6 +14,15 @@ import {
   resolvePreviewFormat,
   resolvePreviewKind,
 } from "./preview.ts"
+
+let uiShell: TestUiShellContext | undefined
+beforeAll(async () => {
+  uiShell = await createTestUiShell({ api: getClient(), uiPlugins: [previewUiPlugin, mermaidUiPlugin] })
+})
+afterAll(async () => {
+  await uiShell?.dispose()
+  uiShell = undefined
+})
 
 test.each([
   ["csv", "text/csv"],

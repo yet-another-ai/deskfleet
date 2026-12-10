@@ -1,25 +1,33 @@
-import { client as platformClient } from "@deskfleet/client/platform"
+import { client as platformClient, getClient } from "@deskfleet/client/platform"
 import { DOMWrapper, flushPromises, mount, type VueWrapper } from "@vue/test-utils"
 import { createPinia, disposePinia } from "pinia"
-import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest"
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest"
 import App from "./App.vue"
 import { i18n } from "./i18n/index.ts"
+import { previewUiPlugin } from "./plugins/preview/plugin.ts"
 import { router } from "./router/index.ts"
 import { useLayoutStore } from "./stores/layout.ts"
 import { useAgentSessionsStore } from "./stores/agent-sessions.ts"
 import { useTerminalsStore } from "./stores/terminals.ts"
 import { agentSnapshot } from "./test/agent.ts"
 import { catalogFixture, sessionId, sessionWorktreeId, workspaceId } from "./test/catalog.ts"
+import { createTestUiShell, type TestUiShellContext } from "./test/ui-shell.ts"
 
 let wrapper: VueWrapper | undefined
 let pinia: ReturnType<typeof createPinia>
 let setWidth: (width: number) => void
+let uiShell: TestUiShellContext | undefined
 
 beforeAll(async () => {
+  uiShell = await createTestUiShell({ api: getClient(), uiPlugins: [previewUiPlugin] })
   await Promise.all([
     import("./views/SessionView.vue"), import("./views/ArchivedSessionsView.vue"), import("./components/terminal/TerminalShellWindow.vue"),
     import("./views/SettingsView.vue"), import("./components/settings/DeveloperSettings.vue"), import("./components/settings/NatSettings.vue"),
   ])
+})
+afterAll(async () => {
+  await uiShell?.dispose()
+  uiShell = undefined
 })
 beforeEach(() => {
   window.localStorage.clear()

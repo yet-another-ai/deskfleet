@@ -1,14 +1,26 @@
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
 import { getClient } from "@deskfleet/client/platform"
 import { flushPromises, mount } from "@vue/test-utils"
-import { expect, test, vi } from "vitest"
+import { afterAll, beforeAll, expect, test, vi } from "vitest"
 import type { FilesApi, FileResourceRequest } from "@deskfleet/client/files"
 import { platformClientKey } from "../../composables/usePlatformClient.ts"
 import { i18n } from "../../i18n/index.ts"
+import { mermaidUiPlugin } from "../../plugins/mermaid/plugin.ts"
+import { previewUiPlugin } from "../../plugins/preview/plugin.ts"
 import { highlighter } from "../../services/code-highlight.ts"
-import * as mermaidService from "../../services/mermaid.ts"
+import * as mermaidService from "../../plugins/mermaid/mermaid.ts"
+import { createTestUiShell, type TestUiShellContext } from "../../test/ui-shell.ts"
 import AgentMarkdown from "./AgentMarkdown.vue"
 import AgentResourceViewer from "./AgentResourceViewer.vue"
+
+let uiShell: TestUiShellContext | undefined
+beforeAll(async () => {
+  uiShell = await createTestUiShell({ api: getClient(), uiPlugins: [previewUiPlugin, mermaidUiPlugin] })
+})
+afterAll(async () => {
+  await uiShell?.dispose()
+  uiShell = undefined
+})
 
 const request: FileResourceRequest = { target: { kind: "machine", teamId: "team", machineId: "machine" }, sessionId: "session", uri: "src" }
 function render(api: Partial<FilesApi>, selected = request, mode: "dialog" | "tab" = "dialog", platform?: DeskfleetDesktopApi["platform"]) {

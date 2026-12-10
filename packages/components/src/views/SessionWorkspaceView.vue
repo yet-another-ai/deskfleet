@@ -2,7 +2,7 @@
 import { MessageSquare, MonitorPlay } from "@lucide/vue"
 import { StorageSerializers, useLocalStorage, type RemovableRef } from "@vueuse/core"
 import type { SerializedDockview } from "dockview-vue"
-import { computed, defineAsyncComponent, effectScope, nextTick, onScopeDispose, ref, toRaw, useTemplateRef, watch } from "vue"
+import { computed, defineAsyncComponent, effectScope, onScopeDispose, ref, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import WindowManager from "../components/chrome/WindowManager.vue"
 import type {
@@ -14,21 +14,14 @@ import GithubIcon from "../components/common/GithubIcon.vue"
 import SessionDesktopPanel from "../components/desktop/SessionDesktopPanel.vue"
 import ChangesPanel from "../components/details/ChangesPanel.vue"
 import GithubPanel from "../components/details/GithubPanel.vue"
-import SessionPreviewWindow from "../components/session/SessionPreviewWindow.vue"
 import { useAccountSession } from "../composables/useAccountSession.ts"
 import { usePlatformClient } from "../composables/usePlatformClient.ts"
 import { useSessionLabel } from "../composables/useSessionLabel.ts"
 import type { WindowHostContext } from "../sdk/windows.ts"
-import { previewDefaultTitle } from "../services/preview.ts"
 import { useFleetStore } from "../stores/fleet.ts"
-import { useLayoutStore, type SessionWindowRequest } from "../stores/layout.ts"
+import { useLayoutStore } from "../stores/layout.ts"
 import { pendingPreviewLocate } from "../stores/previews.ts"
 import { useTerminalsStore } from "../stores/terminals.ts"
-
-interface PreviewEntry {
-  id: string
-  request: SessionWindowRequest
-}
 
 const props = withDefaults(defineProps<{
   sessionId?: string
@@ -120,7 +113,6 @@ const mobileGithubKey = (id: string) => `deskfleet.mobile-github-tab:${id}`
 const surfaceKey = computed(() => surfaceStorageKey.value ?? "__draft__")
 
 const githubOpen = ref(false)
-const previews = ref<PreviewEntry[]>([])
 let surfaceStorageScope = effectScope()
 let mobileGithubStore: RemovableRef<boolean> | undefined
 onScopeDispose(() => surfaceStorageScope.stop())
@@ -129,7 +121,6 @@ watch(surfaceStorageKey, key => {
   surfaceStorageScope.stop()
   surfaceStorageScope = effectScope()
   mobileGithubStore = undefined
-  previews.value = []
   if (!key) {
     githubOpen.value = false
     return
@@ -175,21 +166,6 @@ const createTerminal = computed(() => {
   return worktreeId ? () => terminals.create({ worktreeId }) : undefined
 })
 
-function resourceWindowTitle(request: Extract<SessionWindowRequest, { kind: "resource" }>): string {
-  if (request.item.title) return request.item.title
-  const rawName = request.item.request.uri.replace(/[?#].*$/u, "").split(/[\\/]/u).filter(Boolean).at(-1)
-  if (rawName) {
-    try { return decodeURIComponent(rawName) } catch { return rawName }
-  }
-  return request.item.request.uri
-}
-
-function formatPreviewTitle(request: SessionWindowRequest): string {
-  return request.kind === "preview"
-    ? request.item.title || previewDefaultTitle(request.item.kind, t)
-    : resourceWindowTitle(request)
-}
-
 const windows = computed<WindowItem[]>(() => {
   const chat: WindowItem = {
     id: "chat",
@@ -205,16 +181,8 @@ const windows = computed<WindowItem[]>(() => {
     group: "secondary" as const,
     initialWidth: 336,
   }] : []
-  const previewWindows = previews.value.map<WindowItem>(entry => ({
-    id: entry.id,
-    slot: "preview",
-    title: formatPreviewTitle(entry.request),
-    kind: "removable",
-    group: "secondary",
-    params: { request: entry.request },
-  }))
   if (props.workspaceAgent) {
-    return [chat, ...githubWindows, ...previewWindows]
+    return [chat, ...githubWindows]
   }
   if (!props.sessionId) return [chat]
   return [
@@ -237,7 +205,6 @@ const windows = computed<WindowItem[]>(() => {
       defaultActive: false,
       lazy: true,
     },
-    ...previewWindows,
   ]
 })
 
@@ -263,10 +230,6 @@ const actions = computed<WindowAction[]>(() => {
 function handleCloseWindow(panelId: string): void {
   if (panelId === "github") {
     setGithubOpen(false)
-    return
-  }
-  if (panelId.startsWith("preview:")) {
-    previews.value = previews.value.filter(entry => entry.id !== panelId)
   }
 }
 
@@ -278,27 +241,6 @@ watch(() => layout.detailsOpen, open => {
     layout.closeCompactPanel()
     manager.value?.focus("changes")
   }
-})
-watch(() => layout.sessionWindowRequest, request => {
-  if (!request || (!props.sessionId && !props.workspaceAgent)) return
-  if (request.reuseExisting) {
-    const keyOf = (r: SessionWindowRequest) =>
-      r.kind === "resource"
-        ? `${r.item.request.basePath ?? ""}\0${r.item.request.uri}`
-        : r.item.resourceRequest
-          ? `${r.item.resourceRequest.basePath ?? ""}\0${r.item.resourceRequest.uri}`
-          : `${r.item.kind}\0${r.item.content ?? ""}\0${r.item.text ?? ""}`
-    const targetKey = keyOf(request)
-    const existing = previews.value.find(entry => keyOf(entry.request) === targetKey)
-    if (existing) {
-      void nextTick(() => manager.value?.focus(existing.id))
-      return
-    }
-  }
-  const contentRequest = structuredClone(toRaw(request))
-  const panelId = `preview:${request.id}`
-  previews.value = [...previews.value.filter(entry => entry.id !== panelId), { id: panelId, request: contentRequest }]
-  void nextTick(() => manager.value?.focus(panelId))
 })
 watch(pendingPreviewLocate, request => {
   if ((props.compact ?? layout.compact) && request && (!request.sessionId || request.sessionId === props.sessionId)) {
@@ -342,9 +284,6 @@ watch(pendingPreviewLocate, request => {
     </template>
     <template #panel-desktops="{ active }">
       <SessionDesktopPanel v-if="sessionId" :session-id="sessionId" :active="active" class="h-full" />
-    </template>
-    <template #panel-preview="{ params }">
-      <SessionPreviewWindow v-if="params.request" :request="(params.request as SessionWindowRequest)" />
     </template>
   </WindowManager>
 </template>

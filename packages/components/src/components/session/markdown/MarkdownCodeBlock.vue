@@ -4,14 +4,16 @@ import { ShikiStreamTokenizer } from "@shikijs/stream"
 import type { ThemedToken } from "shiki/core"
 import { computed, onBeforeUnmount, shallowRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
+import { useUiShell } from "../../../core/container.ts"
 import { canHighlight, codeLanguageName, highlighter } from "../../../services/code-highlight.ts"
+import { resolveMarkdownCodePreview } from "../../../services/preview.ts"
 import UiScrollArea from "../../common/UiScrollArea.vue"
 import MarkdownMathBlock from "./MarkdownMathBlock.vue"
-import MarkdownMermaidNode from "./MarkdownMermaidNode.vue"
+import MarkdownPreviewBlockNode from "./MarkdownPreviewBlockNode.vue"
 import MarkdownCodeTokens from "./MarkdownCodeTokens.vue"
 
 const props = withDefaults(defineProps<{
-  node: { code?: unknown; language?: unknown; loading?: boolean }
+  node: { type?: unknown; code?: unknown; language?: unknown; loading?: boolean }
   indexKey?: string | number
   loading?: boolean
 }>(), {
@@ -20,6 +22,7 @@ const props = withDefaults(defineProps<{
 })
 
 const { t } = useI18n()
+const uiShell = useUiShell()
 // Completed chunks retain their identity, so Vue only renders the changing tail.
 const TOKEN_CHUNK_SIZE = 256
 const stableChunks = shallowRef<ThemedToken[][]>([])
@@ -28,11 +31,15 @@ let tokenizer: ShikiStreamTokenizer | null = null
 let tokenizedCode = ""
 let currentLang = ""
 
-const rawInfo = computed(() => String(props.node.language ?? "").trim().split(/\s+/u)[0] ?? "")
+const rawInfo = computed(() => {
+  const explicit = String(props.node.language ?? "").trim()
+  if (explicit) return explicit.split(/\s+/u)[0] ?? ""
+  return typeof props.node.type === "string" && props.node.type !== "code_block" ? props.node.type : ""
+})
 const language = computed(() => rawInfo.value.toLowerCase())
 const rawCode = computed(() => String(props.node.code ?? ""))
 const code = computed(() => rawCode.value.replace(/\n$/u, ""))
-const isMermaid = computed(() => language.value === "mermaid")
+const matchedPreview = computed(() => resolveMarkdownCodePreview(language.value, uiShell))
 const isMath = computed(() => ["math", "latex", "tex", "katex"].includes(language.value))
 const languageName = computed(() => codeLanguageName(language.value) ?? rawInfo.value)
 const copyLabel = computed(() => t("common.copy"))
@@ -102,8 +109,9 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <MarkdownMermaidNode
-    v-if="isMermaid"
+  <MarkdownPreviewBlockNode
+    v-if="matchedPreview"
+    :preview-id="matchedPreview.id"
     :node="node"
     :index-key="indexKey"
     :loading="loading"

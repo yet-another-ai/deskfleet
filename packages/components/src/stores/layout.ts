@@ -48,6 +48,9 @@ export const useLayoutStore = defineStore("layout", () => {
   const sessionWindowsAvailable = computed(() =>
     router.currentRoute.value.name === "session" || router.currentRoute.value.name === "workspace-agent",
   )
+  const previewWindowsAvailable = computed(() =>
+    sessionWindowsAvailable.value || router.currentRoute.value.name === "machine-control",
+  )
   const sidebarOpen = computed({
     get: () => standaloneSession.value ? false : compact.value ? compactPanel.value === "sidebar" : desktopSidebarOpen.value,
     set: value => {
@@ -82,7 +85,7 @@ export const useLayoutStore = defineStore("layout", () => {
     else detailsOpenRequest.value++
   }
   function requestSessionWindow(request: NewSessionWindowRequest): boolean {
-    if (!sessionWindowsAvailable.value) return false
+    if (!previewWindowsAvailable.value) return false
     const current = router.currentRoute.value
     const routeSessionId = current.name === "session" ? current.params.sessionId : undefined
     const sourceSessionId = request.item.source?.sessionId
@@ -101,6 +104,7 @@ export const useLayoutStore = defineStore("layout", () => {
     detailsOpen,
     detailsOpenRequest,
     sessionWindowsAvailable,
+    previewWindowsAvailable,
     sessionWindowRequest,
     conversationPath,
     sessionContext,

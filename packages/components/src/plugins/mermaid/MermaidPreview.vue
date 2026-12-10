@@ -4,16 +4,18 @@ import { watchImmediate } from "@vueuse/core"
 import { getActivePinia } from "pinia"
 import { computed, inject, nextTick, onBeforeUnmount, ref, useTemplateRef, watch, watchEffect } from "vue"
 import { useI18n } from "vue-i18n"
+import UiScrollArea from "../../components/common/UiScrollArea.vue"
+import PreviewCanvasOverlay from "../../components/session/PreviewCanvasOverlay.vue"
 import { useRegionComments } from "../../composables/useInlineComments.ts"
 import { usePanZoom } from "../../composables/usePanZoom.ts"
-import { renderMermaidDiagram } from "../../services/mermaid.ts"
 import { registerPreviewActionsKey, type PreviewCommentTarget, type PreviewMode } from "../../services/preview.ts"
 import { useAppearanceStore } from "../../stores/appearance.ts"
-import UiScrollArea from "../common/UiScrollArea.vue"
-import PreviewCanvasOverlay from "./PreviewCanvasOverlay.vue"
+import { extractMermaidElements, MERMAID_COMMENT_SELECTABLES } from "./mermaid-comments.ts"
+import { renderMermaidDiagram } from "./mermaid.ts"
 
 const props = withDefaults(defineProps<{
-  code: string
+  text?: string
+  code?: string
   mode?: PreviewMode
   loading?: boolean
   commentTarget?: PreviewCommentTarget
@@ -22,6 +24,7 @@ const props = withDefaults(defineProps<{
   loading: false,
 })
 
+const diagramCode = computed(() => props.text ?? props.code ?? "")
 const { t } = useI18n()
 const appearance = getActivePinia() ? useAppearanceStore() : undefined
 const isDark = computed(() => appearance?.isDark ?? false)
@@ -35,10 +38,18 @@ const { scale, panX, panY, dragging, holdRing, cancelHold, zoomIn, zoomOut, rese
   onPanActivate: () => cancelRegion(),
 })
 const { canComment, regions, mediaBox, updateMediaBox, removeRegion, cancelSelection } = useRegionComments({
-  canvas, stage, media: () => stage.value?.querySelector<SVGSVGElement>("[data-mermaid-content] > svg"),
-  scale: () => scale.value, target: () => (svg.value ? props.commentTarget : undefined), kindLabel: () => "mermaid",
-  selectables: "[data-mermaid-content] :is(.node, .cluster, .edgeLabel, .actor, .note)",
-  disabled: () => dragging.value, onStartDrag: cancelHold, focusView: setView,
+  canvas,
+  stage,
+  media: () => stage.value?.querySelector<SVGSVGElement>("[data-mermaid-content] > svg"),
+  scale: () => scale.value,
+  target: () => (svg.value ? props.commentTarget : undefined),
+  kindLabel: () => "mermaid",
+  previewId: "mermaid",
+  selectables: MERMAID_COMMENT_SELECTABLES,
+  extractElements: ({ selected }) => extractMermaidElements(selected),
+  disabled: () => dragging.value,
+  onStartDrag: cancelHold,
+  focusView: setView,
 })
 cancelRegion = cancelSelection
 watch(svg, () => { void nextTick(updateMediaBox) })
@@ -61,7 +72,7 @@ function triggerRender(code: string, dark: boolean, isStreaming: boolean, versio
     })
 }
 
-watchImmediate([() => props.code, isDark, () => props.loading], ([code, dark, isStreaming]) => {
+watchImmediate([diagramCode, isDark, () => props.loading], ([code, dark, isStreaming]) => {
   const version = ++generation
   clearTimeout(debounceTimer)
   if (!code.trim()) {
@@ -78,7 +89,7 @@ watchImmediate([() => props.code, isDark, () => props.loading], ([code, dark, is
 })
 
 async function copyCode(): Promise<void> {
-  try { await navigator.clipboard.writeText(props.code) } catch { return }
+  try { await navigator.clipboard.writeText(diagramCode.value) } catch { return }
   clearTimeout(copiedTimer)
   copied.value = true
   copiedTimer = setTimeout(() => { if (!disposed) copied.value = false }, 1500)
@@ -137,6 +148,6 @@ onBeforeUnmount(() => {
     <PreviewCanvasOverlay part="ring" :hold-ring="holdRing" />
   </div>
   <UiScrollArea v-else orientation="horizontal" fade-size="sm">
-    <pre class="!m-0 !overflow-visible !border-0 p-3"><code>{{ code }}</code></pre>
+    <pre class="!m-0 !overflow-visible !border-0 p-3"><code>{{ diagramCode }}</code></pre>
   </UiScrollArea>
 </template>
