@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { vSpring, vSpringHover } from "../../directives/spring.ts"
 import { useDropZone } from "../../composables/useDropZone.ts"
+import { useUiShell } from "../../core/container.ts"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { useScrollFade } from "../../composables/useScrollFade.ts"
 import UiButton from "../common/UiButton.vue"
@@ -58,6 +59,7 @@ import { useComposerDictation } from "./useComposerDictation.ts"
 import { isPrivateAgentWorkspace, useWorkspaceAgentMode } from "../../services/workspace-agent-navigation.ts"
 
 const client = usePlatformClient()
+const uiShell = useUiShell()
 const configurationLoading = ref(false)
 const filePickerOpen = ref(false)
 const props = defineProps<{
@@ -322,7 +324,7 @@ watch(attachments, items => {
   for (const [id] of attachmentPreviewUrls) if (!currentIds.has(id)) removeAttachmentPreviewUrl(id)
   for (const item of items) {
     if (item.kind !== "local_file" || attachmentPreviewUrls.has(item.id)) continue
-    const kind = previewKindFromUri(item.name, item.mimeType)
+    const kind = previewKindFromUri(item.name, item.mimeType, uiShell)
     if (kind) setAttachmentPreviewUrl(item.id, item.bytes, item.mimeType)
   }
 }, { immediate: true })
@@ -342,7 +344,7 @@ function itemPreview(item: ComposerAttachment): PreviewDescriptor | undefined {
   const content = item.kind === "image"
     ? `data:${item.mimeType};base64,${item.data}`
     : attachmentPreviewUrls.get(item.id) ?? (item.kind === "machine_file" ? item.uri : undefined)
-  const kind = item.kind === "image" ? "image" : previewKindFromUri(item.name, item.kind === "local_file" ? item.mimeType : undefined)
+  const kind = item.kind === "image" ? "image" : previewKindFromUri(item.name, item.kind === "local_file" ? item.mimeType : undefined, uiShell)
   if (!content || !kind) return undefined
   return {
     kind,

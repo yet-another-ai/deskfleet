@@ -2,6 +2,7 @@ import { getActivePinia } from "pinia"
 import { nextTick, ref } from "vue"
 import type { RouteLocationNormalizedLoadedGeneric } from "vue-router"
 import { router } from "../router/index.ts"
+import type { UiShellHandle } from "../core/container.ts"
 import { previewResourceRequestFromQuery, previewResourceRequestToQuery, resolvePreviewKind, type PreviewDescriptor, type PreviewSource } from "../services/preview.ts"
 import { scrollToConversationEntry } from "../services/conversation-locate.ts"
 import { useLayoutStore, type ResourceWindowItem } from "./layout.ts"
@@ -40,6 +41,7 @@ export async function focusPreview(item: PreviewDescriptor): Promise<void> {
 
 export function focusedPreviewFromRoute(
   route: Pick<RouteLocationNormalizedLoadedGeneric, "params" | "query">,
+  shell?: UiShellHandle,
 ): PreviewDescriptor | undefined {
   const query = (key: string) => {
     const value = route.query[key]
@@ -53,7 +55,7 @@ export function focusedPreviewFromRoute(
   const title = query("previewTitle")
   const entryId = query("previewEntry")
   const itemId = query("previewItem")
-  const kind = resolvePreviewKind(content ?? "", explicitKind, mimeType)
+  const kind = resolvePreviewKind(content ?? "", explicitKind, mimeType, shell)
   const resourceRequest = previewResourceRequestFromQuery(key => route.query[key])
   const source: PreviewSource = {
     sessionId: typeof route.params.sessionId === "string" && route.params.sessionId ? route.params.sessionId : undefined,

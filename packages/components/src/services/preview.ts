@@ -8,7 +8,7 @@ export type OfficePreviewKind = "docx" | "xlsx" | "pptx"
 export type BuiltinPreviewView = "source" | "markdown" | "html" | "image" | "audio" | "video" | "model" | "csv" | OfficePreviewKind
 export type PreviewView = BuiltinPreviewView | (string & {})
 export type PreviewKind = Exclude<BuiltinPreviewView, "source"> | (string & {})
-export type MediaPreviewKind = "image" | "audio" | "video" | "model" | "csv" | OfficePreviewKind
+export type MediaPreviewKind = "image" | "audio" | "video" | "model" | "csv" | "pdf" | OfficePreviewKind
 export type PreviewMode = "inline" | "focus" | "tab" | "window" | "dialog"
 export type PreviewCommentKind = "lines" | "region"
 
@@ -194,22 +194,22 @@ function formatFromUri(formats: readonly PreviewFormat[], uri: string, explicitM
   return ext ? pick(formats.find(f => f.extensions?.includes(ext))) : undefined
 }
 
-export function previewKindFromMime(mime?: string | null): MediaPreviewKind | undefined {
-  return formatFromMime(allPreviewFormats(), mime)?.mediaKind
+export function previewKindFromMime(mime?: string | null, shell?: UiShellHandle): MediaPreviewKind | undefined {
+  return formatFromMime(allPreviewFormats(shell), mime)?.mediaKind
 }
 
-export function previewKindFromUri(uri: string, explicitMime?: string | null): MediaPreviewKind | undefined {
-  return formatFromUri(allPreviewFormats(), uri, explicitMime, true)?.mediaKind
+export function previewKindFromUri(uri: string, explicitMime?: string | null, shell?: UiShellHandle): MediaPreviewKind | undefined {
+  return formatFromUri(allPreviewFormats(shell), uri, explicitMime, true)?.mediaKind
 }
 
-export function resolvePreviewKind(content: string, explicitKind?: string | null, explicitMime?: string | null): PreviewKind {
-  const formats = allPreviewFormats()
+export function resolvePreviewKind(content: string, explicitKind?: string | null, explicitMime?: string | null, shell?: UiShellHandle): PreviewKind {
+  const formats = allPreviewFormats(shell)
   const explicit = explicitKind ? formats.find(f => f.id === explicitKind) : undefined
   if (explicit) return (explicit.mediaKind ?? explicit.id) as PreviewKind
   const fromUri = formatFromUri(formats, content, explicitMime, true)?.mediaKind
   if (fromUri) return fromUri
   if (/^(?:blob:|https?:\/\/)/iu.test(content)) return "image"
-  const firstInlineText = getRegisteredPreviewContributions().find(c => c.format.payload === "text")
+  const firstInlineText = getRegisteredPreviewContributions(shell).find(c => c.format.payload === "text")
   return firstInlineText?.id ?? "markdown"
 }
 

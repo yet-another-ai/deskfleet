@@ -70,7 +70,7 @@ const followBottom = ref(true)
 const activeEntry = ref<string>()
 const focusedEntry = computed(() => typeof route.query.entry === "string" && route.query.entry ? route.query.entry : undefined)
 const focusedPreview = computed(() => {
-  const preview = focusedPreviewFromRoute(route)
+  const preview = focusedPreviewFromRoute(route, uiShell)
   if (!preview) return undefined
   return props.sessionId
     ? { ...preview, source: { ...preview.source, sessionId: preview.source?.sessionId ?? props.sessionId } }

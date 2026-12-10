@@ -3,6 +3,7 @@ import VueI18nPlugin from "@intlify/unplugin-vue-i18n/vite"
 import vue from "@vitejs/plugin-vue"
 import UnoCSS from "unocss/vite"
 import { defineConfig } from "vite"
+import { pdfjsAssets } from "@deskfleet/components/build/pdfjs-assets.ts"
 import { clientCodeSplitting, tresTemplateCompilerOptions } from "@deskfleet/components/chunking.ts"
 import { injectRendererContentSecurityPolicy } from "./src/shared/renderer-csp.ts"
 
@@ -13,6 +14,7 @@ export default defineConfig(({ command }) => {
     base: "./",
     root: resolve(import.meta.dirname, "src/renderer"),
     plugins: [
+      pdfjsAssets(),
       {
         name: "deskfleet-renderer-content-security-policy",
         configResolved(config) {

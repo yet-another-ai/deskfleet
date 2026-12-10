@@ -23,6 +23,7 @@ setCustomComponents(CUSTOM_ID, {
 </script>
 
 <script setup lang="ts">
+import { useUiShell } from "../../core/container.ts"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { watchImmediate } from "@vueuse/core"
 import { MarkdownRender } from "markstream-vue"
@@ -30,13 +31,14 @@ import { computed, inject, onBeforeUnmount, provide, reactive, ref, useId } from
 import { useI18n } from "vue-i18n"
 import { agentResourceContextKey, type AgentResourceContext } from "../../services/agent-resources.ts"
 import { agentMarkdownParseOptions, createAgentMarkdownParser } from "../../services/agent-markdown.ts"
-import { conversationEntryIdKey, previewKindFromMime, sessionConversationLinkKey } from "../../services/preview.ts"
+import { conversationEntryIdKey, previewKindFromMime, previewKindFromUri, sessionConversationLinkKey } from "../../services/preview.ts"
 import { usePreviewActions } from "../../stores/previews.ts"
 import { markdownHostKey, type LoadedImage } from "./markdown/context.ts"
 import AgentResourceViewer from "./AgentResourceViewer.vue"
 import type { FileResourceRequest, FilesApi } from "@deskfleet/client/files"
 
 const client = usePlatformClient()
+const uiShell = useUiShell()
 
 const props = defineProps<{ text: string; final?: boolean; api?: FilesApi; basePath?: string }>()
 const parseMarkdown = createAgentMarkdownParser(useId())
@@ -83,8 +85,11 @@ function load(uri: string, refCount = 1): void {
   value.request = request
   void api.readResource(request).then(result => {
     if (disposed || images.get(uri) !== value) return
-    // Markdown embeds share PreviewViewer's media, 3D model, and Office support.
-    if (!previewKindFromMime(result.mimeType)) {
+    const mime = result.mimeType?.split(";", 1)[0]?.trim().toLowerCase()
+    value.kind = !mime || mime === "application/octet-stream"
+      ? previewKindFromUri(result.name, undefined, uiShell)
+      : previewKindFromMime(mime, uiShell)
+    if (!value.kind) {
       throw new Error(t("files.previewUnavailable"))
     }
     value.mimeType = result.mimeType
