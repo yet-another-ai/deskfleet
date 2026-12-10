@@ -854,6 +854,7 @@
     "url": "服务器 URL",
     "urlHint": "DeskFleet 会自动探测 Streamable HTTP 或 SSE 协议。",
     "detectedProtocol": "已探测协议：{protocol}。",
+    "fixedProtocolHint": "使用固定协议：{protocol}。",
     "transportHttpAuto": "HTTP（自动）",
     "advanced": "高级选项",
     "httpProtocol": "HTTP 协议",

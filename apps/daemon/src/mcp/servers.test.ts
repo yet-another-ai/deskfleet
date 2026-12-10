@@ -120,6 +120,49 @@ test("auto HTTP servers probe on save and lazily on session resolve, cache witho
   assert.equal(secondEntry && "type" in secondEntry ? secondEntry.type : undefined, "sse")
 })
 
+test("aborting resolveAsync cancels the underlying probe only when no other waiter remains", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "deskfleet-mcp-abort-probe-"))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const probeSignals: AbortSignal[] = []
+  let releaseSecond!: (protocol: McpDetectedHttpProtocol) => void
+  const servers = new McpServers(directory, undefined, (_target, signal) => {
+    probeSignals.push(signal)
+    return new Promise<McpDetectedHttpProtocol>((resolve, reject) => {
+      if (probeSignals.length === 2) releaseSecond = resolve
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true })
+    })
+  }, 30_000)
+  await servers.init()
+  await servers.create({ name: "Slow auto", enabled: false, transport: "http", url: "https://slow.example.test/mcp", headers: {} })
+  const created = servers.snapshot().servers[0]!
+  await servers.update(created.id, { name: "Slow auto", enabled: false, transport: "http", url: "https://slow.example.test/mcp", headers: {} })
+  // Enable via a second McpServers instance without probing on save so resolveAsync owns the probe.
+  await writeFile(join(directory, "mcp-servers.json"), JSON.stringify({
+    servers: [{ id: created.id, name: "Slow auto", enabled: true, transport: "http", url: "https://slow.example.test/mcp", headers: {} }],
+  }))
+  await servers.init()
+
+  const sole = new AbortController()
+  const firstCall = servers.resolveAsync(sole.signal)
+  assert.equal(probeSignals.length, 1)
+  sole.abort(new Error("stop startup"))
+  await assert.rejects(firstCall, /stop startup/)
+  assert.equal(probeSignals[0]?.aborted, true, "sole waiter abort cancels the underlying probe")
+
+  const callerA = new AbortController()
+  const callerB = new AbortController()
+  const pendingA = servers.resolveAsync(callerA.signal)
+  const pendingB = servers.resolveAsync(callerB.signal)
+  assert.equal(probeSignals.length, 2, "concurrent callers share one probe")
+  callerA.abort(new Error("caller A stopped"))
+  await assert.rejects(pendingA, /caller A stopped/)
+  assert.equal(probeSignals[1]?.aborted, false, "second active waiter keeps the shared probe alive")
+  releaseSecond("sse")
+  const resolved = await pendingB
+  const entry = resolved.find(s => s.name === "Slow auto")
+  assert.equal(entry && "type" in entry ? entry.type : undefined, "sse")
+})
+
 test("built-in deskfleet and auv MCP servers cannot be replaced by additional-server settings", async t => {
   for (const name of ["deskfleet", " Deskfleet ", "DESKFLEET", "auv", " AUV "]) {
     assert.throws(() => mcpServerInput({ ...stdio, name }), /always enabled|built-in/)

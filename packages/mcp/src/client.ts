@@ -25,11 +25,13 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-function makeNetworkFetch(signal: AbortSignal): typeof fetch {
+function makeNetworkFetch(signal: AbortSignal, boundDeleteToSignal = false): typeof fetch {
   return (input, init) => fetch(input, {
     ...init,
-    // Session deletion must still reach the server after the call or transport was aborted.
-    signal: init?.method === "DELETE" ? AbortSignal.timeout(5_000)
+    // Session deletion must still reach the server after the call or transport was aborted,
+    // while probes cap deletion inside their own probe budget.
+    signal: init?.method === "DELETE"
+      ? (boundDeleteToSignal ? AbortSignal.any([signal, AbortSignal.timeout(1_000)]) : AbortSignal.timeout(5_000))
       : AbortSignal.any([signal, ...(init?.signal ? [init.signal] : [])]),
   })
 }
@@ -74,13 +76,14 @@ async function connectHttp(
   connection: McpHttpConnection,
   signal: AbortSignal,
   timeout: number,
+  boundDeleteToSignal = false,
 ): Promise<{ client: Client; transport: StreamableHTTPClientTransport | SSEClientTransport; protocol: McpDetectedHttpProtocol }> {
   const mode = connection.protocol ?? "auto"
   const attempts: McpDetectedHttpProtocol[] = mode === "auto"
     ? (connection.detectedProtocol === "sse" ? ["sse", "streamable-http"] : ["streamable-http", "sse"])
     : [mode]
   const url = new URL(connection.url)
-  const networkFetch = makeNetworkFetch(signal)
+  const networkFetch = makeNetworkFetch(signal, boundDeleteToSignal)
 
   const connectOnce = async (protocol: McpDetectedHttpProtocol) => {
     const client = new Client({ name: "deskfleet-remote", version: "0.31.0" })
@@ -123,7 +126,13 @@ export async function probeMcpHttpProtocol(
   timeout = 10_000,
 ): Promise<McpDetectedHttpProtocol> {
   signal.throwIfAborted()
-  const connected = await connectHttp({ transport: "http", url: target.url, headers: target.headers, protocol: "auto" }, signal, timeout)
+  const probeSignal = AbortSignal.any([signal, AbortSignal.timeout(timeout)])
+  const connected = await connectHttp(
+    { transport: "http", url: target.url, headers: target.headers, protocol: "auto" },
+    probeSignal,
+    timeout,
+    true,
+  )
   await closeClient(connected.client, connected.transport)
   return connected.protocol
 }

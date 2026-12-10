@@ -42,7 +42,7 @@ export class McpServers {
   readonly #probe?: McpHttpProtocolProbe
   readonly #probeTimeoutMs: number
   readonly #listeners = new Set<() => void>()
-  readonly #inFlightProbes = new Map<string, Promise<McpDetectedHttpProtocol | undefined>>()
+  readonly #inFlightProbes = new Map<string, { controller: AbortController; waiters: number; promise: Promise<McpDetectedHttpProtocol | undefined> }>()
   #servers: McpServerConfig[] = []
   #revision = randomUUID()
   #queue: Promise<unknown> = Promise.resolve()
@@ -254,23 +254,44 @@ export class McpServers {
     if (!probe) return undefined
     signal?.throwIfAborted()
     const key = httpTargetFingerprint(target.url, target.headers)
-    let pending = this.#inFlightProbes.get(key)
-    if (!pending) {
-      pending = probe(target, AbortSignal.timeout(this.#probeTimeoutMs))
+    let entry = this.#inFlightProbes.get(key)
+    if (!entry) {
+      const controller = new AbortController()
+      const probeSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(this.#probeTimeoutMs)])
+      const promise = probe(target, probeSignal)
         .catch(() => undefined)
         .finally(() => {
-          if (this.#inFlightProbes.get(key) === pending) this.#inFlightProbes.delete(key)
+          if (this.#inFlightProbes.get(key)?.promise === promise) this.#inFlightProbes.delete(key)
         })
-      this.#inFlightProbes.set(key, pending)
+      entry = { controller, waiters: 0, promise }
+      this.#inFlightProbes.set(key, entry)
     }
-    if (!signal) return pending
+    entry.waiters++
+    if (!signal) {
+      try { return await entry.promise }
+      finally { entry.waiters-- }
+    }
     return new Promise<McpDetectedHttpProtocol | undefined>((resolve, reject) => {
-      const onAbort = () => reject(signal.reason)
+      let settled = false
+      const release = (abortReason?: unknown) => {
+        if (settled) return
+        settled = true
+        signal.removeEventListener("abort", onAbort)
+        entry.waiters--
+        if (entry.waiters === 0 && abortReason !== undefined) {
+          entry.controller.abort(abortReason)
+          if (this.#inFlightProbes.get(key) === entry) this.#inFlightProbes.delete(key)
+        }
+      }
+      const onAbort = () => {
+        release(signal.reason)
+        reject(signal.reason)
+      }
       if (signal.aborted) { onAbort(); return }
       signal.addEventListener("abort", onAbort, { once: true })
-      pending.then(
-        result => { signal.removeEventListener("abort", onAbort); resolve(result) },
-        error => { signal.removeEventListener("abort", onAbort); reject(error) },
+      entry.promise.then(
+        result => { release(); resolve(result) },
+        error => { release(); reject(error) },
       )
     })
   }

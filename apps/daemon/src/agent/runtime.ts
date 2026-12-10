@@ -63,6 +63,7 @@ export class AgentRuntime {
   #quotaPaused = false
   #stopping = false
   #starting?: Promise<void>
+  #startupAbort?: AbortController
   #stop?: Promise<void>
   #recovering?: Promise<void>
   #delivery?: Promise<void>
@@ -269,7 +270,10 @@ export class AgentRuntime {
     if (this.#recovering) return this.#recovering.then(() => this.start(selection, forkSource))
     if (this.running) { this.#quotaPaused = false; await this.pump(); return }
     if (this.#starting) return this.#starting
-    this.#starting = this.#start(selection, forkSource).finally(() => { this.#starting = undefined })
+    this.#starting = this.#start(selection, forkSource).finally(() => {
+      this.#starting = undefined
+      this.#startupAbort = undefined
+    })
     return this.#starting
   }
 
@@ -277,6 +281,8 @@ export class AgentRuntime {
     this.#quotaPaused = false
     this.#stopping = false
     this.#stop = undefined
+    const startupAbort = new AbortController()
+    this.#startupAbort = startupAbort
     this.#configurationEpoch++
     const snapshot = await this.journal.read(this.sessionId)
     requireActiveSession(snapshot.session)
@@ -354,8 +360,15 @@ export class AgentRuntime {
       if (this.#mcp) {
         const creation = (await this.journal.commands(this.sessionId)).find(command => command.isCanonical && (command.method === "_deskfleet/session/create" || command.method === "_deskfleet/session/fork"))
         if (!creation) throw new Error("This Session has no initiating command for MCP delegation")
-        const lease = await this.#mcp.lease(this.sessionId, snapshot.session.workspaceId, creation.actor, !!snapshot.session.superAgent, creation.operationId)
-        if (this.#stopping) {
+        const lease = await this.#mcp.lease(
+          this.sessionId,
+          snapshot.session.workspaceId,
+          creation.actor,
+          !!snapshot.session.superAgent,
+          creation.operationId,
+          startupAbort.signal,
+        )
+        if (this.#stopping || startupAbort.signal.aborted) {
           lease.close()
           throw new Error("Agent startup was stopped")
         }
@@ -855,6 +868,7 @@ export class AgentRuntime {
   #connectionLost(error: Error, generation: number): void {
     if (this.#run?.generation !== generation || this.#stopping) return
     this.#stopping = true
+    this.#startupAbort?.abort(error)
     this.journal.live.auth(this.sessionId, generation, null)
     this.#releaseMcp()
     this.#commands?.close()
@@ -887,6 +901,7 @@ export class AgentRuntime {
   }
   async #stopRun(): Promise<void> {
     this.#stopping = true
+    this.#startupAbort?.abort(new Error("Agent startup was stopped"))
     if (this.#run) this.journal.live.auth(this.sessionId, this.#run.generation, null)
     this.#commands?.close()
     this.#releaseMcp()

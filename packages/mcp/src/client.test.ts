@@ -193,6 +193,36 @@ test("auto HTTP mode does not fall back to SSE on 401/403 auth failures and repo
   assert.deepEqual(methods, ["POST", "GET"])
 })
 
+test("probe cleanup stays within the probe timeout budget when DELETE hangs", async t => {
+  const sessionId = randomUUID()
+  let deleteSawRequest = false
+  const cleanupErrors = t.mock.method(console, "error", () => {})
+  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: () => sessionId })
+  const server = new Server({ name: "hung-delete-probe-fixture", version: "1" }, { capabilities: { tools: {} } })
+  await server.connect(transport)
+  const http = createServer((req, res) => {
+    if (req.method === "DELETE") { deleteSawRequest = true; return }
+    void transport.handleRequest(req, res).catch(error => res.writeHead(500).end(String(error)))
+  })
+  http.listen(0, "127.0.0.1"); await once(http, "listening")
+  t.after(async () => {
+    await server.close()
+    http.closeAllConnections()
+    await http[Symbol.asyncDispose]()
+  })
+  const started = Date.now()
+  const detected = await probeMcpHttpProtocol(
+    { url: `http://127.0.0.1:${(http.address() as AddressInfo).port}/mcp`, headers: {} },
+    AbortSignal.timeout(400),
+    400,
+  )
+  const elapsed = Date.now() - started
+  assert.equal(detected, "streamable-http")
+  assert.equal(deleteSawRequest, true)
+  assert.ok(elapsed < 1_500, `expected hung DELETE to abort within probe budget, took ${elapsed}ms`)
+  assert.equal(cleanupErrors.mock.callCount(), 1)
+})
+
 for (const cleanup of ["acknowledge", "hang"] as const) test(`aborted HTTP calls delete their session with bounded cleanup (${cleanup})`, { timeout: 15_000 }, async t => {
   const controller = new AbortController()
   let markInvoked!: () => void

@@ -269,6 +269,42 @@ test("ACP creation and resume get fresh grants and stop or connection loss revok
   await assert.rejects(third("deskfleet_context", {}), /expired/)
 })
 
+test("stopping a session during async MCP server probing aborts startup immediately", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "deskfleet-mcp-stop-probe-"))
+  const workspace = join(directory, "workspace")
+  await mkdir(workspace)
+  const catalog = new DaemonCatalog(join(directory, "daemon"))
+  await catalog.init((_path, name) => openInMemoryCatalog(name))
+  const resource = await catalog.native.createWorkspace("MCP stop fixture", [{ path: workspace }])
+  let probeStarted!: () => void
+  const started = new Promise<void>(resolve => { probeStarted = resolve })
+  let observedSignal: AbortSignal | undefined
+  const gateway = new AgentMcp({
+    servers: signal => {
+      observedSignal = signal
+      probeStarted()
+      return new Promise((_resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true })
+      })
+    },
+    async authorize() {},
+    async dispatch() { return "ok" },
+  })
+  await gateway.init()
+  const provider = new Provider()
+  const sessions = new AgentSessions(catalog, catalog.native, provider, undefined, gateway, undefined, new TestAgentQuotas())
+  await sessions.init()
+  t.after(async () => { await sessions.close(); await gateway.close(); await catalog.close(); await rm(directory, { recursive: true, force: true }) })
+
+  const createPending = sessions.handle("_deskfleet/session/create", { workspaceId: resource.id, operationId: randomUUID(), provider: "codex", context: "directory" }, actor)
+  await started
+  assert.ok(observedSignal, "startup passes an AbortSignal into MCP server resolution")
+  assert.equal(observedSignal.aborted, false)
+  await sessions.close()
+  assert.equal(observedSignal.aborted, true, "stopping aborts the in-flight MCP probe signal")
+  await createPending.catch(() => {})
+})
+
 test("local and remote MCP session tools create Workspace or machine-scoped Sessions and submit prompts", async t => {
   const directory = await mkdtemp(join(tmpdir(), "deskfleet-mcp-sessions-"))
   const workspaceDir = join(directory, "workspace"), newLocalDir = join(directory, "new-local"), newRemoteDir = join(directory, "new-remote"), remoteSettingsDir = join(directory, "remote-settings")

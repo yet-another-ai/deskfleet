@@ -18,16 +18,25 @@ const name = ref(props.initial?.name ?? "")
 const enabled = ref(props.initial?.enabled ?? true)
 const transport = ref<McpServerInput["transport"]>(props.initial?.transport ?? "stdio")
 const protocol = ref<McpHttpProtocol>(props.initial?.transport === "http" ? (props.initial.protocol ?? "auto") : "auto")
-const initiallyExpanded = protocol.value !== "auto"
+const advancedOpen = ref(protocol.value !== "auto")
 const command = ref(props.initial?.transport === "stdio" ? props.initial.command : "")
 const args = ref(props.initial?.transport === "stdio" ? [...props.initial.args] : [])
-const url = ref(props.initial?.transport === "http" ? props.initial.url : "")
+const initialUrl = props.initial?.transport === "http" ? props.initial.url : undefined
+const url = ref(initialUrl ?? "")
 interface Pair { key: string; value: string }
 const pairs = (values: Record<string, string>): Pair[] => Object.entries(values).map(([key, value]) => ({ key, value }))
 const env = ref<Pair[]>(props.initial?.transport === "stdio" ? pairs(props.initial.env) : [])
 const headers = ref<Pair[]>(props.initial?.transport === "http" ? pairs(props.initial.headers) : [])
 const entries = computed(() => transport.value === "stdio" ? env.value : headers.value)
 const detectedProtocol = computed(() => props.initial?.transport === "http" ? props.initial.detectedProtocol : undefined)
+const urlHint = computed(() => {
+  if (protocol.value !== "auto") return t("mcpServers.fixedProtocolHint", { protocol: formatMcpHttpProtocol(protocol.value, t) })
+  if (detectedProtocol.value && url.value.trim() === initialUrl) return t("mcpServers.detectedProtocol", { protocol: formatMcpHttpProtocol(detectedProtocol.value, t) })
+  return t("mcpServers.urlHint")
+})
+function onAdvancedToggle(event: Event): void {
+  advancedOpen.value = (event.target as HTMLDetailsElement).open
+}
 const transportOptions = [{ value: "stdio", label: "stdio" }, { value: "http", label: "HTTP" }]
 const protocolOptions = computed(() => [
   { value: "auto", label: t("mcpServers.protocolAuto") },
@@ -94,7 +103,7 @@ async function submit(): Promise<void> {
       </template>
       <label v-else class="flex flex-col gap-1.5 text-sm">{{ t('mcpServers.url') }}
         <input v-model="url" name="mcp-url" class="ui-input font-mono text-xs" type="url" required :disabled="blocked" autocomplete="off" autocorrect="off" autocapitalize="none" :spellcheck="false" placeholder="https://example.com/mcp" />
-        <span class="text-xs text-ui-text-muted">{{ detectedProtocol && protocol === 'auto' ? t('mcpServers.detectedProtocol', { protocol: formatMcpHttpProtocol(detectedProtocol, t) }) : t('mcpServers.urlHint') }}</span>
+        <span class="text-xs text-ui-text-muted">{{ urlHint }}</span>
       </label>
       <div class="flex flex-col gap-2" role="group" :aria-label="t(transport === 'stdio' ? 'mcpServers.environment' : 'mcpServers.headers')">
         <div class="flex items-center justify-between gap-3"><span class="text-sm">{{ t(transport === 'stdio' ? 'mcpServers.environment' : 'mcpServers.headers') }}</span><UiButton variant="ghost" size="sm" type="button" class="cursor-pointer hover:bg-ui-hover disabled:op-50" data-mcp-add-pair :disabled="blocked" @click="entries.push({ key: '', value: '' })"><Plus :size="13" aria-hidden="true" />{{ t('mcpServers.addEntry') }}</UiButton></div>
@@ -104,7 +113,7 @@ async function submit(): Promise<void> {
           <UiButton type="button" class="px-2" :aria-label="t('mcpServers.removeEntry', { n: index + 1 })" :disabled="blocked" @click="entries.splice(index, 1)"><Trash2 :size="14" aria-hidden="true" /></UiButton>
         </div>
       </div>
-      <details v-if="transport === 'http'" :open="initiallyExpanded" class="border-t border-ui-border pt-3" data-mcp-advanced>
+      <details v-if="transport === 'http'" :open="advancedOpen" class="border-t border-ui-border pt-3" data-mcp-advanced @toggle="onAdvancedToggle">
         <summary class="cursor-pointer text-xs font-medium text-ui-text-muted">{{ t('mcpServers.advanced') }}</summary>
         <label class="mt-3 flex flex-col gap-1.5 text-sm">{{ t('mcpServers.httpProtocol') }}
           <UiSelect v-model="protocol" name="mcp-protocol" :aria-label="t('mcpServers.httpProtocol')" :disabled="blocked" :options="protocolOptions" />

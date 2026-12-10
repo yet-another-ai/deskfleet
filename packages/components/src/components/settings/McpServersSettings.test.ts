@@ -111,8 +111,20 @@ test("edits HTTP settings with auto-detection, optional SSE override in Advanced
   const advanced = wrapper.get("[data-mcp-advanced]").element as HTMLDetailsElement
   expect(advanced.open).toBe(false)
   advanced.open = true
+  await wrapper.get("[data-mcp-advanced]").trigger("toggle")
+  await wrapper.get('[name="mcp-url"]').setValue("https://mcp.example.test/changed")
+  expect(advanced.open).toBe(true)
+  expect(wrapper.text()).toContain("DeskFleet detects Streamable HTTP or SSE automatically.")
+  await wrapper.get('[name="mcp-url"]').setValue("https://mcp.example.test/tools")
+  expect(wrapper.text()).toContain("Detected protocol: Streamable HTTP.")
   await selectOption(wrapper, '[role="combobox"][aria-label="HTTP protocol"]', "SSE (legacy)")
+  expect(advanced.open).toBe(true)
+  expect(wrapper.text()).toContain("Using fixed protocol: SSE.")
+  expect(wrapper.text()).not.toContain("DeskFleet detects Streamable HTTP or SSE automatically.")
+  advanced.open = false
+  await wrapper.get("[data-mcp-advanced]").trigger("toggle")
   await wrapper.get("[data-mcp-add-pair]").trigger("click")
+  expect(advanced.open).toBe(false)
   await wrapper.get('[name="mcp-key-1"]').setValue("authorization")
   await wrapper.get('[name="mcp-value-1"]').setValue("duplicate")
   await wrapper.get("[role=dialog] form").trigger("submit")

@@ -854,6 +854,7 @@
     "url": "サーバー URL",
     "urlHint": "DeskFleet は Streamable HTTP または SSE を自動検出します。",
     "detectedProtocol": "検出されたプロトコル: {protocol}",
+    "fixedProtocolHint": "固定プロトコルを使用: {protocol}",
     "transportHttpAuto": "HTTP（自動）",
     "advanced": "詳細設定",
     "httpProtocol": "HTTP プロトコル",
