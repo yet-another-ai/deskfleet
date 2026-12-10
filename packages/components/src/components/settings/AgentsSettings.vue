@@ -131,7 +131,7 @@ async function remove(): Promise<void> {
             <span class="min-w-0 truncate text-sm font-medium">{{ provider.name }}</span>
             <span v-if="templateName(provider) !== provider.name" class="ui-badge shrink-0" data-provider-row-template>{{ templateName(provider) }}</span>
           </button>
-          <UiDropdownMenu :label="t('providers.actions', { name: provider.name })" trigger-variant="row" menu-class="min-w-56" scrollable>
+          <UiDropdownMenu :label="t('providers.actions', { name: provider.name })" trigger-variant="icon" menu-class="min-w-56" scrollable>
             <template #trigger><Ellipsis :size="16" aria-hidden="true" /></template>
             <UiMenuItem :icon="Pencil" opens-dialog @select="edit(provider)">{{ t("providers.edit") }}</UiMenuItem>
             <UiMenuItem :icon="Trash2" danger opens-dialog @select="askRemove(provider)">{{ t("providers.remove") }}</UiMenuItem>
