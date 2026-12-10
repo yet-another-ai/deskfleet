@@ -22,6 +22,7 @@ const advancedOpen = ref(protocol.value !== "auto")
 const command = ref(props.initial?.transport === "stdio" ? props.initial.command : "")
 const args = ref(props.initial?.transport === "stdio" ? [...props.initial.args] : [])
 const initialUrl = props.initial?.transport === "http" ? props.initial.url : undefined
+const initialHeaders = props.initial?.transport === "http" ? props.initial.headers : undefined
 const url = ref(initialUrl ?? "")
 interface Pair { key: string; value: string }
 const pairs = (values: Record<string, string>): Pair[] => Object.entries(values).map(([key, value]) => ({ key, value }))
@@ -29,9 +30,22 @@ const env = ref<Pair[]>(props.initial?.transport === "stdio" ? pairs(props.initi
 const headers = ref<Pair[]>(props.initial?.transport === "http" ? pairs(props.initial.headers) : [])
 const entries = computed(() => transport.value === "stdio" ? env.value : headers.value)
 const detectedProtocol = computed(() => props.initial?.transport === "http" ? props.initial.detectedProtocol : undefined)
+function sameHeaderPairs(values: Pair[], initial: Record<string, string> | undefined): boolean {
+  if (!initial || values.length !== Object.keys(initial).length) return false
+  const seen = new Set<string>()
+  for (const entry of values) {
+    const key = entry.key.trim()
+    const normalized = key.toLowerCase()
+    if (!key || seen.has(normalized) || !Object.hasOwn(initial, key) || initial[key] !== entry.value) return false
+    seen.add(normalized)
+  }
+  return true
+}
 const urlHint = computed(() => {
   if (protocol.value !== "auto") return t("mcpServers.fixedProtocolHint", { protocol: formatMcpHttpProtocol(protocol.value, t) })
-  if (detectedProtocol.value && url.value.trim() === initialUrl) return t("mcpServers.detectedProtocol", { protocol: formatMcpHttpProtocol(detectedProtocol.value, t) })
+  if (detectedProtocol.value && url.value.trim() === initialUrl && sameHeaderPairs(headers.value, initialHeaders)) {
+    return t("mcpServers.detectedProtocol", { protocol: formatMcpHttpProtocol(detectedProtocol.value, t) })
+  }
   return t("mcpServers.urlHint")
 })
 function onAdvancedToggle(event: Event): void {
