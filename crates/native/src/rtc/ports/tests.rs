@@ -163,7 +163,9 @@ async fn saturated_concurrent_duplex_streams_keep_receiving_while_sending() {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let (left, right, local) = pair(listener.local_addr().unwrap().port()).await;
     // Every connection begins writing together: aggregate in-flight credits
-    // exceed the DataChannel send budget in both directions.
+    // exceed the DataChannel send budget in both directions. This must keep
+    // returning Window credits while Data sends wait on that budget — otherwise
+    // both peers stall until the test timeout.
     let ready = Arc::new(tokio::sync::Barrier::new(CONNECTIONS * 2 + 1));
     let service_ready = Arc::clone(&ready);
     let service = tokio::spawn(async move {

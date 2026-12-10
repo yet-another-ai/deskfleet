@@ -251,11 +251,15 @@ impl Bridge {
             Role::Responder { deadline } => (None, None, deadline),
         };
         let (commands, receiver) = mpsc::channel(COMMAND_CAPACITY);
-        let (outbound_ctrl, mut outgoing_ctrl) = mpsc::channel(OUTBOUND_CTRL_CAPACITY);
-        let (outbound_data, mut outgoing_data) = mpsc::channel(OUTBOUND_DATA_CAPACITY);
+        let (outbound_ctrl, mut outgoing_ctrl) = mpsc::channel::<Frame>(OUTBOUND_CTRL_CAPACITY);
+        let (outbound_data, mut outgoing_data) = mpsc::channel::<Frame>(OUTBOUND_DATA_CAPACITY);
         let sender_channel = Arc::clone(&channel);
         let sender_commands = commands.clone();
         let sender = Task(tokio::spawn(async move {
+            // Control frames must be able to cut in front of a Data/Fin send that is
+            // waiting on DataChannel buffer space. Otherwise Window credits starve
+            // behind large payloads once the 8 MiB send budget is saturated, and both
+            // peers can stall until the send timeout.
             loop {
                 let frame = tokio::select! {
                     biased;
@@ -268,7 +272,13 @@ impl Bridge {
                         None => break,
                     },
                 };
-                if let Err(error) = send_frame(sender_channel.as_ref(), frame, deadline).await {
+                let result = if frame.is_control() {
+                    send_frame(sender_channel.as_ref(), frame, deadline).await
+                } else {
+                    send_data_frame(sender_channel.as_ref(), frame, deadline, &mut outgoing_ctrl)
+                        .await
+                };
+                if let Err(error) = result {
                     let _ = sender_commands.send(Command::TransportFailed(error)).await;
                     return;
                 }
@@ -584,19 +594,76 @@ async fn connect_happy_eyeballs(
     }
 }
 
-async fn send_frame(channel: &dyn DataChannel, frame: Frame, deadline: Deadline) -> Result<()> {
-    deadline.check()?;
-    let bytes = frame.encode();
-    let timeout = match deadline.remaining()? {
+fn send_timeout(deadline: Deadline) -> Result<Duration> {
+    Ok(match deadline.remaining()? {
         Some(remaining) => remaining.min(SEND_TIMEOUT),
         None => SEND_TIMEOUT,
-    };
-    match tokio::time::timeout(timeout, channel.send(bytes)).await {
-        Ok(Ok(())) => {
+    })
+}
+
+async fn enqueue_frame(channel: &dyn DataChannel, frame: Frame, deadline: Deadline) -> Result<()> {
+    deadline.check()?;
+    channel.send(frame.encode()).await?;
+    deadline.check()?;
+    Ok(())
+}
+
+async fn send_frame(channel: &dyn DataChannel, frame: Frame, deadline: Deadline) -> Result<()> {
+    match tokio::time::timeout(
+        send_timeout(deadline)?,
+        enqueue_frame(channel, frame, deadline),
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => {
             deadline.check()?;
-            Ok(())
+            Err(error("data channel send timed out"))
         }
-        Ok(Err(error)) => Err(error.into()),
+    }
+}
+
+/// Sends a Data/Fin frame, but keeps draining `outbound_ctrl` while waiting for
+/// DataChannel send capacity so Window/Open/Reset are not head-of-line blocked.
+async fn send_data_frame(
+    channel: &dyn DataChannel,
+    frame: Frame,
+    deadline: Deadline,
+    outgoing_ctrl: &mut mpsc::Receiver<Frame>,
+) -> Result<()> {
+    debug_assert!(!frame.is_control());
+    let bytes = frame.encode();
+    let send = async {
+        // Wait for send capacity, but keep service control frames. Do not cancel
+        // `channel.send` itself: it may have already enqueued under the lock.
+        loop {
+            deadline.check()?;
+            while let Ok(ctrl) = outgoing_ctrl.try_recv() {
+                enqueue_frame(channel, ctrl, deadline).await?;
+            }
+            tokio::select! {
+                biased;
+                ctrl = outgoing_ctrl.recv() => {
+                    let Some(ctrl) = ctrl else {
+                        break;
+                    };
+                    enqueue_frame(channel, ctrl, deadline).await?;
+                }
+                result = channel.writable() => {
+                    result?;
+                    break;
+                }
+            }
+        }
+        while let Ok(ctrl) = outgoing_ctrl.try_recv() {
+            enqueue_frame(channel, ctrl, deadline).await?;
+        }
+        channel.send(bytes).await?;
+        deadline.check()?;
+        Ok(())
+    };
+    match tokio::time::timeout(send_timeout(deadline)?, send).await {
+        Ok(result) => result,
         Err(_) => {
             deadline.check()?;
             Err(error("data channel send timed out"))
