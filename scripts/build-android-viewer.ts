@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process"
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs"
+import { copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, closeSync } from "node:fs"
 import { homedir } from "node:os"
 import { basename, join, resolve } from "node:path"
 import { prepareAndroidNsh } from "./prepare-android-nsh.ts"
@@ -97,6 +97,7 @@ export function buildAndroidViewerEnv(
     CMAKE_ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES: "ON",
     ANDROID_ABI: "arm64-v8a",
     ANDROID_PLATFORM: `android-${MIN_ANDROID_API}`,
+    ANDROID_STL: "c++_static",
     ...(release
       ? {
           // Retain DWARF line tables and ELF symbols in the staged .so so AGP
@@ -117,6 +118,49 @@ export function verifyElfLoadAlignment(readelfOutput: string, soPath: string): v
   const unaligned = alignments.find(align => align < PAGE_SIZE_16KB)
   if (unaligned !== undefined) {
     throw new Error(`${soPath} has LOAD segment alignment 0x${unaligned.toString(16)}; Google Play requires at least 0x${PAGE_SIZE_16KB.toString(16)} (16 KB)`)
+  }
+}
+
+/**
+ * Collect public Android NDK system shared libraries from the API-level sysroot.
+ * Linker scripts such as `libc++.so` (`INPUT(-lc++_shared)`) are not ELF objects
+ * and are excluded because Android does not expose `libc++_shared.so` to apps.
+ */
+export function ndkSystemLibraries(sysrootApiDir: string): Set<string> {
+  const magic = Buffer.alloc(4)
+  const libraries = new Set<string>()
+  for (const entry of readdirSync(sysrootApiDir)) {
+    if (!entry.endsWith(".so")) continue
+    const fd = openSync(join(sysrootApiDir, entry), "r")
+    try {
+      const bytesRead = readSync(fd, magic, 0, 4, 0)
+      if (bytesRead === 4 && magic[0] === 0x7f && magic[1] === 0x45 && magic[2] === 0x4c && magic[3] === 0x46) {
+        libraries.add(entry)
+      }
+    } finally {
+      closeSync(fd)
+    }
+  }
+  if (libraries.size === 0) {
+    throw new Error(`No ELF stub shared libraries found under ${sysrootApiDir}`)
+  }
+  return libraries
+}
+
+/** Reject any DT_NEEDED shared library outside Android's public NDK system libraries. */
+export function verifyElfNeededLibraries(
+  dynamicSectionOutput: string,
+  allowedLibraries: ReadonlySet<string>,
+  soPath: string,
+): void {
+  const needed = [...dynamicSectionOutput.matchAll(/\(NEEDED\)\s+Shared library:\s+\[([^\]]+)\]/gu)]
+    .map(match => match[1]!)
+  if (needed.length === 0) {
+    throw new Error(`No ELF DT_NEEDED entries found in ${soPath}`)
+  }
+  const disallowed = needed.filter(lib => !allowedLibraries.has(lib))
+  if (disallowed.length > 0) {
+    throw new Error(`${soPath} depends on non-system shared libraries not bundled in jniLibs: ${disallowed.join(", ")}`)
   }
 }
 
@@ -172,6 +216,9 @@ if (import.meta.main) {
   const builtSo = join(repoRoot, "target/aarch64-linux-android", release ? "release" : "debug", "libdeskfleet_desktop_viewer.so")
   const readelfOutput = execFileSync(join(binDir, `llvm-readelf${exeExt}`), ["-l", builtSo], { encoding: "utf8" })
   verifyElfLoadAlignment(readelfOutput, builtSo)
+  const sysrootApiDir = join(prebuiltDir, host, "sysroot/usr/lib/aarch64-linux-android", String(MIN_ANDROID_API))
+  const dynamicSection = execFileSync(join(binDir, `llvm-readelf${exeExt}`), ["-d", "--wide", builtSo], { encoding: "utf8" })
+  verifyElfNeededLibraries(dynamicSection, ndkSystemLibraries(sysrootApiDir), builtSo)
 
   const nshArtifact = artifacts.split("\n").filter(Boolean).map(line => JSON.parse(line) as {
     reason: string; target?: { name: string }; filenames?: string[];
