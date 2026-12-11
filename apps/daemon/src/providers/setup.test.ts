@@ -193,7 +193,7 @@ test("Grok providers reject an executable from the other CLI line", async () => 
   assert.equal(unified.loginAvailable, false)
   assert.match(unified.message!, /legacy Grok CLI \(1\.x\)/u)
 
-  const current = fixture({ files: ["/home/someone/.grok/bin/grok"], answer: async () => result("2.0.15") })
+  const current = fixture({ files: ["/home/someone/.grok/bin/grok"], answer: async () => result("grok 2.0.15 (f5c6f2a85b5a, public 1.0.106) [unified]") })
   const previous = await current.setup.probe(input("grok"))
   assert.equal(previous.status, "invalid")
   assert.equal(previous.loginAvailable, false)
