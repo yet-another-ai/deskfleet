@@ -1,6 +1,5 @@
 import { existsSync } from "node:fs"
 import { isAbsolute, resolve } from "node:path"
-import { split } from "shlex"
 
 export interface TerminalCommand {
   command: string
@@ -8,26 +7,31 @@ export interface TerminalCommand {
 }
 
 /**
- * ACP defines `command` as the program and `args` as its arguments. Grok 1.0.106
- * sends one complete shell command line in `command` and omits `args`, so the
- * terminal would look up the whole line as a program and fail with ENOENT.
- * Split that form back into a program and arguments, and leave a real program
- * path — including one that contains spaces — untouched.
+ * ACP defines `command` as the program and `args` as its arguments. Some Agents
+ * send one complete shell line in `command` and omit `args`, so the terminal
+ * looks up the whole line as a program and fails with ENOENT.
+ *
+ * Run that form through the platform shell, which is what its author wrote it
+ * for: quoting, `&&`, pipes and shell builtins stay the shell's job. The shell is
+ * non-interactive and loads no profile, so it cannot change the session
+ * environment behind the Agent's back.
+ *
+ * An explicit `args` array always wins, and a real program path — including one
+ * that contains spaces — is left untouched.
  */
 export function normalizeTerminalCommand(
   command: string,
   args: readonly string[] | undefined,
   cwd: string,
+  platform: NodeJS.Platform = process.platform,
 ): TerminalCommand {
   const unchanged = { command, args: args ? [...args] : undefined }
   if (args?.length) return unchanged
   if (!/\s/u.test(command)) return unchanged
   if (existsSync(isAbsolute(command) ? command : resolve(cwd, command))) return unchanged
 
-  let words: string[]
-  try { words = split(command) }
-  // An unbalanced quote means the value is not a command line we can split.
-  catch { return unchanged }
-  if (words.length < 2) return unchanged
-  return { command: words[0]!, args: words.slice(1) }
+  // `/d` skips AutoRun commands and `/s` keeps the line's own quoting intact.
+  return platform === "win32"
+    ? { command: "cmd.exe", args: ["/d", "/s", "/c", command] }
+    : { command: "/bin/sh", args: ["-c", command] }
 }

@@ -36,7 +36,13 @@ export function grokSubagentAnnouncement(params: unknown): AcpSubagentAnnounceme
 }
 
 export function grokProcess(config: AgentConfig): AgentProcess {
-  return launchProviderCommand(config.binaryPath || "grok", [...GROK_ACP_ARGUMENTS], config.env)
+  return launchProviderCommand(config.binaryPath || "grok", [...GROK_ACP_ARGUMENTS], {
+    ...config.env,
+    // A complete terminal line reaches the daemon on Windows, where it runs under
+    // cmd.exe (apps/daemon/src/acp/terminal-command.ts). Tell Grok to write that
+    // dialect instead of guessing from its own host detection.
+    ...(process.platform === "win32" && config.env?.GROK_SHELL === undefined ? { GROK_SHELL: "cmd" } : {}),
+  })
 }
 
 function agentAuthMethod(initialization: acp.InitializeResponse, id: string): boolean {
