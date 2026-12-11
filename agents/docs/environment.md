@@ -155,10 +155,9 @@ to Apple's 824-on-1024 grid so Dock and Finder size matches system defaults.
 [`compose.yaml`](../../compose.yaml) runs the supporting services; Rust, Vue,
 Electron, and the machine daemon run on the host with the locked mise toolchain
 for debugging and hot reload. No external identity-provider account is needed.
-The images are pinned to multi-architecture digests. PostgreSQL uses 18.6, the
-[latest stable release](https://www.postgresql.org/support/versioning/) verified
-on October 25, 2026. The [official PostgreSQL 18 image](https://hub.docker.com/_/postgres#pgdata)
-stores `PGDATA` at `/var/lib/postgresql/18/docker`, so both database services
+The images are pinned to multi-architecture digests. PostgreSQL uses 19.0. The
+[official PostgreSQL 19 image](https://hub.docker.com/_/postgres#pgdata)
+stores `PGDATA` at `/var/lib/postgresql/19/docker`, so both database services
 mount storage at `/var/lib/postgresql`. The coturn relay uses plain TCP and UDP;
 DTLS remains disabled because it is opt-in in coturn 4.18.
 A single [Valkey 9.1.3](https://github.com/valkey-io/valkey/releases/tag/9.1.3)
@@ -166,7 +165,7 @@ instance carries TURN usage notifications.
 
 | Service | Host endpoint | Data lifetime |
 | --- | --- | --- |
-| `postgres` | `127.0.0.1:55432`, database/user `deskfleet`, password `deskfleet-dev` | Named volume `postgres-18-data` |
+| `postgres` | `127.0.0.1:55432`, database/user `deskfleet`, password `deskfleet-dev` | Named volume `postgres-19-data` |
 | `postgres-test` | `127.0.0.1:55433`, database/user `deskfleet_test`, password `deskfleet-test` | Temporary memory filesystem, cleared on stop |
 | `valkey` | `127.0.0.1:56379`, no password | Temporary memory filesystem, persistence disabled |
 | `turn` (coturn) | `127.0.0.1:3478` TCP/UDP, relay ports `49160–49180` UDP | Temporary |
@@ -237,21 +236,22 @@ is no migration of old accounts, memberships, tokens, or billing state. Register
 again and enroll machines into the new Team. The reset does not delete local
 machine directories or working files.
 
-The PostgreSQL 18 upgrade uses a new `postgres-18-data` volume. On the first
+The PostgreSQL 19 upgrade uses a new `postgres-19-data` volume. On the first
 `mise run infra:up`, it initializes an empty database; the next
 `mise -E development run dev` applies the backend schema. Sign in and create a
 new team to resume development. Local development data is disposable, so this
-upgrade does not migrate rows from PostgreSQL 17. The previous `postgres-data`
-volume is left untouched and must not be attached to the PostgreSQL 18 service.
+upgrade does not migrate rows from earlier PostgreSQL versions. The previous
+`postgres-18-data` volume is left untouched and must not be attached to the
+PostgreSQL 19 service.
 
-To reset only the PostgreSQL 18 development database, stop the development API
+To reset only the PostgreSQL 19 development database, stop the development API
 first, then run these commands from the repository root with the default
 `deskfleet-dev` Compose project:
 
 ```sh
 docker compose stop postgres
 docker compose rm -f postgres
-docker volume rm deskfleet-dev_postgres-18-data
+docker volume rm deskfleet-dev_postgres-19-data
 docker compose up -d --wait postgres
 mise -E development run dev
 ```
