@@ -89,6 +89,9 @@ test("templates resolve their own binary defaults and cannot change after creati
   const grok = await registry.create({ template: "grok", name: "Grok", env: { XAI_API_KEY: "secret" } })
   assert.equal(registry.resolve(grok.id).provider.id, "grok")
   assert.deepEqual(registry.resolve(grok.id).config, { name: "Grok", binaryPath: "grok", env: { XAI_API_KEY: "secret" } })
+  const unifiedGrok = await registry.create({ template: "grok-unified", name: "Grok (Unified)", env: {} })
+  assert.equal(registry.resolve(unifiedGrok.id).provider.id, "grok-unified")
+  assert.deepEqual(registry.resolve(unifiedGrok.id).config, { name: "Grok (Unified)", binaryPath: "grok", env: {} })
   const pi = await registry.create({ template: "pi", name: "Pi Coding Agent", env: { PI_CODING_AGENT_DIR: "/account/pi" } })
   assert.equal(registry.resolve(pi.id).provider.id, "pi")
   assert.deepEqual(registry.resolve(pi.id).config, { name: "Pi Coding Agent", binaryPath: "pi", env: { PI_CODING_AGENT_DIR: "/account/pi" } })
@@ -348,6 +351,36 @@ test("Grok launches grok agent stdio and authenticates with xai.api_key", { time
   assert.equal(created._meta?.authMethod, "xai.api_key")
   assert.equal(created._meta?.headless, true)
   await connection.close()
+})
+
+test("Unified Grok launches grok agent stdio without an ACP authenticate call", { timeout: 15_000, skip: process.platform === "win32" }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), "df-provider-grok-unified-"))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const binaryPath = join(directory, "grok")
+  const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
+  const fixture = fileURLToPath(new URL("../fixtures/acp-agent.ts", import.meta.url))
+  await writeFile(binaryPath, `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture)} "$@"\n`, { mode: 0o700 })
+  const registry = new AgentProviders(directory)
+  await registry.init()
+  const configured = await registry.create({
+    template: "grok-unified", name: "Grok (Unified)", binaryPath,
+    env: { DESKFLEET_TEST_AGENT_MODE: "grok-unified" },
+  })
+  const { provider, config } = registry.resolve(configured.id)
+  const connection = await provider.connect(config, { onUpdate() {} })
+  t.after(() => connection.close())
+  assert.equal(connection.initialization.agentInfo?.name, "grok")
+  assert.deepEqual(connection.initialization.authMethods?.map(method => method.id), ["grok.com"])
+  assert.deepEqual((connection.initialization._meta?.launch as { args?: string[] }).args, ["agent", "stdio"])
+  const created = await connection.newSession({ cwd: directory, mcpServers: [] })
+  // The provider must not call authenticate; cached device-login credentials open the session.
+  assert.equal(created._meta?.authenticated, false)
+  assert.equal(created._meta?.authMethod, undefined)
+  await connection.close()
+  await assert.rejects(registry.test({
+    template: "grok-unified", name: "Grok (Unified)", binaryPath,
+    env: { DESKFLEET_TEST_AGENT_MODE: "grok-unified-signed-out" },
+  }), /Use the Log in button before testing the connection/u)
 })
 
 test("DeepSeek Harness launches dsh --profile acp without interactive authenticate", { timeout: 15_000, skip: process.platform === "win32" }, async t => {

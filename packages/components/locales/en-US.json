@@ -2199,6 +2199,7 @@
       "claude-code": "Anthropic's coding agent.",
       "cursor": "Cursor's agent CLI.",
       "grok": "xAI's Grok CLI.",
+      "grok-unified": "xAI's unified Grok Build CLI.",
       "pi": "Pi's coding agent CLI.",
       "omp": "Oh My Pi's coding agent CLI.",
       "deepseek-harness": "DeepSeek's agent harness CLI (dsh).",

@@ -75,7 +75,7 @@ async function resolveInstaller(template: AgentProviderTemplateId, ctx: Provider
   return setup.resolveInstaller(ctx)
 }
 
-async function verifyIdentity(setup: ProviderSetupSpec, binary: string, ctx: ProviderSetupContext): Promise<string | undefined> {
+async function verifyIdentity(setup: ProviderSetupSpec, binary: string, ctx: ProviderSetupContext): Promise<{ version: string; rejection?: string } | undefined> {
   const timeoutMs = setup.identityCommandTimeoutMs
   const result = await ctx.run(binary, ["--version"], ctx.env, ctx.home, timeoutMs)
   if (result.code !== 0) return undefined
@@ -85,7 +85,10 @@ async function verifyIdentity(setup: ProviderSetupSpec, binary: string, ctx: Pro
     const help = await ctx.run(binary, ["--help"], ctx.env, ctx.home, timeoutMs)
     if (help.code !== 0 || !setup.identityPattern.test(stripAnsiText(`${help.stdout}\n${help.stderr}`))) return undefined
   }
-  return version.split(/\r?\n/u)[0]?.slice(0, 200)
+  const line = version.split(/\r?\n/u)[0]?.slice(0, 200)
+  if (line === undefined) return undefined
+  const rejection = setup.validateVersion?.(version, ctx)
+  return { version: line, ...(rejection ? { rejection } : {}) }
 }
 
 /** Find the binary on the executing machine without initializing ACP or starting a login. */
@@ -157,14 +160,19 @@ async function probe(input: AgentProviderInput, dependencies: ProbeDependencies,
         continue
       }
       try {
-        const version = await verifyIdentity(setup, binary, ctx)
-        if (version === undefined) { invalid = true; continue }
+        const identity = await verifyIdentity(setup, binary, ctx)
+        if (identity === undefined) { invalid = true; continue }
+        if (identity.rejection) {
+          invalid = true
+          message = identity.rejection
+          continue
+        }
         const loginAvailable = setup.loginAvailableForBinary ?? true
         return {
           ...base,
           status: "found",
           binaryPath: binary,
-          version,
+          version: identity.version,
           loginAvailable,
           auth: setup.checkAuth ? await setup.checkAuth(binary, ctx) : "unknown",
         }

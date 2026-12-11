@@ -24,6 +24,7 @@ test("extracts and compares SemVer, prerelease, and Cursor date-hash versions", 
   assert.equal(extractProviderVersion("codex", "rust-v0.167.2"), "0.167.2")
   assert.equal(extractProviderVersion("claude-code", "\x1b[32m2.1.200 (Claude Code)\x1b[0m"), "2.1.200")
   assert.equal(extractProviderVersion("cursor", "cursor-agent 2026.11.11-b912975"), "2026.11.11-b912975")
+  assert.equal(extractProviderVersion("grok-unified", "grok 2.0.15"), "2.0.15")
 
   assert.equal(isProviderVersionNewer("codex", "0.166.9", "0.167.0"), true)
   assert.equal(isProviderVersionNewer("codex", "0.167.0", "0.167.0"), false)
@@ -44,12 +45,16 @@ test("reads upstream release versions and rejects failed responses", async () =>
     if (url === "https://releases.openai.com/codex/channels/latest") return Response.json({ tag_name: "rust-v0.167.2" })
     if (url === "https://cursor.com/install") return new Response("DOWNLOAD_URL=\"https://downloads.cursor.com/lab/2026.11.11-b912975/darwin/arm64/agent.tar.gz\"")
     if (url === "https://cursor.com/install?win32=true") return new Response("$version = '2026.11.12-c0ffee1'")
+    if (url === "https://x.ai/cli/unified/latest") return new Response("2.0.15\n")
+    if (url === "https://x.ai/cli/unified/latest-windows") return new Response("2.0.14\n")
     return new Response("unavailable", { status: 503 })
   }) as typeof fetch
 
   assert.equal(await fetchLatestProviderVersion("codex", { platform: "linux", arch: "x64", fetchImpl }), "0.167.2")
   assert.equal(await fetchLatestProviderVersion("cursor", { platform: "darwin", arch: "arm64", fetchImpl }), "2026.11.11-b912975")
   assert.equal(await fetchLatestProviderVersion("cursor", { platform: "win32", arch: "x64", fetchImpl }), "2026.11.12-c0ffee1")
+  assert.equal(await fetchLatestProviderVersion("grok-unified", { platform: "linux", arch: "x64", fetchImpl }), "2.0.15")
+  assert.equal(await fetchLatestProviderVersion("grok-unified", { platform: "win32", arch: "x64", fetchImpl }), "2.0.14")
   await assert.rejects(fetchLatestProviderVersion("grok", { platform: "linux", arch: "x64", fetchImpl }), /HTTP 503/u)
 })
 

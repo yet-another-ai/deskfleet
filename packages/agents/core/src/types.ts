@@ -180,6 +180,8 @@ export interface ProviderSetupSpec {
   identityCommandTimeoutMs?: number
   /** Regex matching `--version` or `--help` output to confirm executable identity. */
   identityPattern: RegExp
+  /** Reject an identified executable whose version belongs to a different CLI line. */
+  validateVersion?(version: string, ctx: ProviderSetupContext): string | undefined
   /** Whether interactive login is available for a found external binary (defaults to true). */
   loginAvailableForBinary?: boolean
   /** Read-only authentication status check. */
