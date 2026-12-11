@@ -45,8 +45,8 @@ test("delegation is reauthorized per call, bound to its originating scope and re
   })
   await gateway.init()
   t.after(() => gateway.close())
-  assert.deepEqual(gateway.lease("2", "3", { kind: "local_token" }).servers, [])
-  const lease = gateway.lease("2", "3", { ...actor, via: "super_agent_mcp" })
+  assert.deepEqual((await gateway.lease("2", "3", { kind: "local_token" })).servers, [])
+  const lease = await gateway.lease("2", "3", { ...actor, via: "super_agent_mcp" })
   const call = invoke(lease)
   assert.equal(await call("deskfleet_context", {}), "ok")
   assert.equal(checks, 1)
@@ -67,7 +67,7 @@ test("a lease revoked during central authorization cannot dispatch, and callers 
   const gateway = new AgentMcp({ async authorize() { entered(); await barrier }, async dispatch() { dispatched = true } })
   await gateway.init()
   t.after(() => gateway.close())
-  const lease = gateway.lease("2", "3", actor)
+  const lease = await gateway.lease("2", "3", actor)
   const { endpoint, token } = credentials(lease)
   const response = await fetch(endpoint, { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: JSON.stringify({ name: "deskfleet_context", actor: { kind: "user", userId: "other" } }) })
   assert.equal(response.status, 400)
@@ -267,6 +267,42 @@ test("ACP creation and resume get fresh grants and stop or connection loss revok
   const third = invoke({ servers: provider.servers[2]!, close() {} })
   await sessions.handle("_deskfleet/session/archive", { sessionId: session.session.id, operationId: randomUUID() }, actor)
   await assert.rejects(third("deskfleet_context", {}), /expired/)
+})
+
+test("stopping a session during async MCP server probing aborts startup immediately", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "deskfleet-mcp-stop-probe-"))
+  const workspace = join(directory, "workspace")
+  await mkdir(workspace)
+  const catalog = new DaemonCatalog(join(directory, "daemon"))
+  await catalog.init((_path, name) => openInMemoryCatalog(name))
+  const resource = await catalog.native.createWorkspace("MCP stop fixture", [{ path: workspace }])
+  let probeStarted!: () => void
+  const started = new Promise<void>(resolve => { probeStarted = resolve })
+  let observedSignal: AbortSignal | undefined
+  const gateway = new AgentMcp({
+    servers: signal => {
+      observedSignal = signal
+      probeStarted()
+      return new Promise((_resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true })
+      })
+    },
+    async authorize() {},
+    async dispatch() { return "ok" },
+  })
+  await gateway.init()
+  const provider = new Provider()
+  const sessions = new AgentSessions(catalog, catalog.native, provider, undefined, gateway, undefined, new TestAgentQuotas())
+  await sessions.init()
+  t.after(async () => { await sessions.close(); await gateway.close(); await catalog.close(); await rm(directory, { recursive: true, force: true }) })
+
+  const createPending = sessions.handle("_deskfleet/session/create", { workspaceId: resource.id, operationId: randomUUID(), provider: "codex", context: "directory" }, actor)
+  await started
+  assert.ok(observedSignal, "startup passes an AbortSignal into MCP server resolution")
+  assert.equal(observedSignal.aborted, false)
+  await sessions.close()
+  assert.equal(observedSignal.aborted, true, "stopping aborts the in-flight MCP probe signal")
+  await createPending.catch(() => {})
 })
 
 test("local and remote MCP session tools create Workspace or machine-scoped Sessions and submit prompts", async t => {

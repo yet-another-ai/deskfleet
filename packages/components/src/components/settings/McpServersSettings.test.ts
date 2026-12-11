@@ -34,7 +34,13 @@ async function setup(initial: McpServerConfig[] = []) {
     }
     if (method === "mcpServerUpdate") {
       const { serverId, changes } = params as { serverId: string; changes: McpServerInput }
-      const updated = { ...changes, id: serverId }
+      const existing = servers.find(value => value.id === serverId)
+      const detectedProtocol = changes.transport === "http" && !changes.protocol
+        && existing?.transport === "http" && !existing.protocol && existing.url === changes.url
+        ? existing.detectedProtocol : undefined
+      const updated: McpServerConfig = changes.transport === "http"
+        ? { ...changes, id: serverId, ...(detectedProtocol ? { detectedProtocol } : {}) }
+        : { ...changes, id: serverId }
       servers = servers.map(value => value.id === serverId ? updated : value)
       return clone(updated)
     }
@@ -91,21 +97,49 @@ test("creates a stdio server with ordered arguments, empty arguments, and exact 
   expect(wrapper.text()).not.toContain("token=with=equals")
 })
 
-test("edits HTTP settings, preserving headers when switching to SSE and rejecting duplicate header names", async () => {
-  const { wrapper, rpc } = await setup([{ id: "remote", name: "Remote tools", enabled: true, transport: "http", url: "https://mcp.example.test/tools", headers: { Authorization: "Bearer test-token" } }])
+test("edits HTTP settings with auto-detection, optional SSE override in Advanced, and duplicate header rejection", async () => {
+  const { wrapper, rpc } = await setup([{ id: "remote", name: "Remote tools", enabled: true, transport: "http", detectedProtocol: "streamable-http", url: "https://mcp.example.test/tools", headers: { Authorization: "Bearer test-token" } }])
+  expect(wrapper.get('[data-mcp-server="remote"]').text()).toContain("HTTP · Streamable HTTP")
+  // Toggling strips detectedProtocol so daemon input validation accepts the update.
+  await wrapper.get('[data-mcp-server="remote"] [data-mcp-toggle]').trigger("click")
+  await flushPromises()
+  expect(rpc).toHaveBeenCalledWith("team-1", "machine-1", "mcpServerUpdate", { serverId: "remote", changes: {
+    name: "Remote tools", enabled: false, transport: "http", url: "https://mcp.example.test/tools", headers: { Authorization: "Bearer test-token" },
+  } })
   await wrapper.get("[data-mcp-edit]").trigger("click")
-  await selectOption(wrapper, '[role="combobox"][aria-label="Transport"]', "SSE")
+  expect(wrapper.text()).toContain("Detected protocol: Streamable HTTP.")
+  const advanced = wrapper.get("[data-mcp-advanced]").element as HTMLDetailsElement
+  expect(advanced.open).toBe(false)
+  advanced.open = true
+  await wrapper.get("[data-mcp-advanced]").trigger("toggle")
+  await wrapper.get('[name="mcp-url"]').setValue("https://mcp.example.test/changed")
+  expect(advanced.open).toBe(true)
+  expect(wrapper.text()).toContain("DeskFleet detects Streamable HTTP or SSE automatically.")
+  await wrapper.get('[name="mcp-url"]').setValue("https://mcp.example.test/tools")
+  expect(wrapper.text()).toContain("Detected protocol: Streamable HTTP.")
+  await wrapper.get('[name="mcp-value-0"]').setValue("Bearer updated-token")
+  expect(wrapper.text()).toContain("DeskFleet detects Streamable HTTP or SSE automatically.")
+  expect(wrapper.text()).not.toContain("Detected protocol: Streamable HTTP.")
+  await wrapper.get('[name="mcp-value-0"]').setValue("Bearer test-token")
+  expect(wrapper.text()).toContain("Detected protocol: Streamable HTTP.")
+  await selectOption(wrapper, '[role="combobox"][aria-label="HTTP protocol"]', "SSE (legacy)")
+  expect(advanced.open).toBe(true)
+  expect(wrapper.text()).toContain("Using fixed protocol: SSE.")
+  expect(wrapper.text()).not.toContain("DeskFleet detects Streamable HTTP or SSE automatically.")
+  advanced.open = false
+  await wrapper.get("[data-mcp-advanced]").trigger("toggle")
   await wrapper.get("[data-mcp-add-pair]").trigger("click")
+  expect(advanced.open).toBe(false)
   await wrapper.get('[name="mcp-key-1"]').setValue("authorization")
   await wrapper.get('[name="mcp-value-1"]').setValue("duplicate")
   await wrapper.get("[role=dialog] form").trigger("submit")
   expect(wrapper.get('[role="alert"]').text()).toContain("must be unique")
-  expect(rpc.mock.calls.filter(([, , method]) => method === "mcpServerUpdate")).toHaveLength(0)
+  expect(rpc.mock.calls.filter(([, , method]) => method === "mcpServerUpdate")).toHaveLength(1)
   await wrapper.get('button[aria-label="Remove entry 2"]').trigger("click")
   await wrapper.get("[role=dialog] form").trigger("submit")
   await flushPromises()
-  expect(rpc).toHaveBeenCalledWith("team-1", "machine-1", "mcpServerUpdate", { serverId: "remote", changes: {
-    name: "Remote tools", enabled: true, transport: "sse", url: "https://mcp.example.test/tools", headers: { Authorization: "Bearer test-token" },
+  expect(rpc).toHaveBeenLastCalledWith("team-1", "machine-1", "mcpServerUpdate", { serverId: "remote", changes: {
+    name: "Remote tools", enabled: false, transport: "http", protocol: "sse", url: "https://mcp.example.test/tools", headers: { Authorization: "Bearer test-token" },
   } })
 })
 
