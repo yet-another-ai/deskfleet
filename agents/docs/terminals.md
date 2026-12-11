@@ -164,8 +164,9 @@ the client lists daemon sessions; attaching an existing ID does not spawn a new
 process. One client can control a terminal at a time. Each shell has its own tab;
 switching tabs detaches the previous view without stopping that shell. Closing a
 tab is an explicit **Hang up** action: it terminates only that shell and deletes
-its history. A natural shell exit reports its exit code and retains the tab and
-history until hangup.
+its history. A natural shell exit reports its exit code and closes its tab
+through the same hangup path, deleting that shell's history. Dedicated setup
+terminals retain their transcripts under their own lifecycle.
 
 Daemon shutdown terminates its PTYs but preserves their history. After restart,
 previously running sessions become `interrupted`, with read-only history. Dialing
@@ -372,8 +373,9 @@ and files use private permissions. Output is flushed to disk before its offset
 is published to viewers. Metadata is replaced atomically, and creation/deletion
 use staged directories so incomplete operations cannot break recovery.
 
-History remains until explicit hangup; disconnect, client replacement,
-natural exit, daemon restart, Session archive, and restore do not delete it.
+History remains until explicit hangup or the natural shell exit that closes an
+interactive shell's tab; disconnect, client replacement, daemon restart, Session
+archive, and restore do not delete it.
 Replay reads bounded chunks from disk
 instead of keeping the transcript in daemon memory. Slow viewers continue from
 their acknowledged offset without discarding earlier output. An attachment
@@ -396,7 +398,8 @@ the machine. Electron can host its daemon; headless installations run
 `mise run daemon:dev`. Open the selected machine's **Remote control → Terminal**
 tab and choose **New shell**.
 Use the tab bar to switch shells or open another, and its hangup action to close
-one explicitly. Returning to the Terminal tab attaches to its existing process. A
+one explicitly; a shell that exits closes its own tab. Returning to the Terminal
+tab attaches to its existing process. A
 Session's terminal button opens its bottom panel with shells in that Session's
 Worktree, creating a shell automatically when none exists. Hiding and reopening
 the panel keeps the existing shells; hanging up its last shell closes the panel.

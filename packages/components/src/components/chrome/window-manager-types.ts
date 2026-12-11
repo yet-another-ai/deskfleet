@@ -1,7 +1,7 @@
 import type { Component } from "vue"
 import type { TerminalSummary } from "@deskfleet/protocol/terminal"
 
-export type TerminalShellSummary = Pick<TerminalSummary, "id" | "title">
+export type TerminalShellSummary = Pick<TerminalSummary, "id" | "title" | "status" | "kind">
 
 export interface WindowItem {
   id: string
