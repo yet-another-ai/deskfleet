@@ -125,7 +125,7 @@ async function remove(): Promise<void> {
     </div>
     <p v-if="loading && !snapshot" role="status" class="m-0 py-6 text-sm text-ui-text-muted">{{ t("providers.loading") }}</p>
     <template v-if="snapshot">
-      <p v-if="legacyGrok" role="status" class="ui-notice m-0 mb-3 flex items-start gap-2 border-ui-warning/30 bg-ui-warning/8 text-[13px]" data-provider-migration-notice>
+      <p v-if="legacyGrok" role="status" class="ui-notice m-0 mb-3 flex items-start gap-2 border-ui-warning/30 bg-ui-warning/8 text-[13px]" data-provider-legacy-grok-notice>
         <Info :size="15" :stroke-width="2" class="mt-0.5 shrink-0 text-ui-warning" aria-hidden="true" />
         <span>
           {{ t("providers.legacyGrokNotice") }}

@@ -2207,7 +2207,7 @@
       "codebuddy": "Tencent's CodeBuddy coding agent.",
       "acp": "Any agent that speaks the Agent Client Protocol."
     },
-    "legacyGrokNotice": "This provider runs the legacy Grok CLI. Migrate to Grok (Unified).",
+    "legacyGrokNotice": "This provider runs the legacy Grok CLI. Grok Build 2.x is available as Grok (Unified).",
     "legacyGrokNoticeLink": "Read the Grok Build announcement",
     "iconDefault": "Template default",
     "iconReset": "Use template default",
