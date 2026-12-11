@@ -3,7 +3,7 @@ import UiButton from "../common/UiButton.vue"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
 
-import { Bot, Ellipsis, FolderInput, Import, Pencil, Plus, Trash2 } from "@lucide/vue"
+import { Bot, Ellipsis, FolderInput, Import, Info, Pencil, Plus, Trash2 } from "@lucide/vue"
 import { watchImmediate } from "@vueuse/core"
 import { DialogTitle, DialogDescription } from "reka-ui"
 import { computed, onBeforeUnmount, ref, useTemplateRef } from "vue"
@@ -65,6 +65,7 @@ watchImmediate([() => machine.value?.id, () => account?.teamId.value, available]
 const unsubscribe = platformClient.providers.onChanged(() => { void refresh() })
 onBeforeUnmount(() => { revision++; scopeRevision++; unsubscribe() })
 const templateName = (provider: AgentProviderConfig) => snapshot.value?.templates.find(template => template.id === provider.template)?.name ?? provider.template
+const legacyGrok = computed(() => !!snapshot.value?.providers.some(provider => provider.template === "grok"))
 
 function edit(provider: AgentProviderConfig): void {
   editor.value = { initial: provider }
@@ -124,6 +125,13 @@ async function remove(): Promise<void> {
     </div>
     <p v-if="loading && !snapshot" role="status" class="m-0 py-6 text-sm text-ui-text-muted">{{ t("providers.loading") }}</p>
     <template v-if="snapshot">
+      <p v-if="legacyGrok" role="status" class="ui-notice m-0 mb-3 flex items-start gap-2 border-ui-warning/30 bg-ui-warning/8 text-[13px]" data-provider-migration-notice>
+        <Info :size="15" :stroke-width="2" class="mt-0.5 shrink-0 text-ui-warning" aria-hidden="true" />
+        <span>
+          {{ t("providers.legacyGrokNotice") }}
+          <a href="https://docs.grok.com/build/whats-new" target="_blank" rel="noopener noreferrer" class="text-ui-accent hover:underline">{{ t("providers.legacyGrokNoticeLink") }}</a>
+        </span>
+      </p>
       <div v-if="snapshot.providers.length" class="ui-card">
         <div v-for="(provider, index) in snapshot.providers" :key="provider.id" class="flex items-center gap-2 py-1.5 pr-3 pl-1.5" :class="index > 0 && 'border-t border-ui-border-strong'" :data-provider-id="provider.id">
           <button type="button" class="flex min-w-0 flex-1 cursor-pointer items-center gap-3.5 rounded-lg px-3 py-2.5 text-left ui-motion hover:bg-ui-hover" :aria-label="t('providers.editNamed', { name: provider.name })" data-provider-open @click="edit(provider)">

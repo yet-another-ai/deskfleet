@@ -60,7 +60,8 @@ let grokEffort: string | undefined
 const cursorMode = mode === "cursor" || mode === "cursor-test" || mode === "cursor-test-signed-out"
 const deepseekHarnessMode = mode === "deepseek-harness"
 const grokEffortMode = mode === "grok-effort"
-const grokMode = mode === "grok" || mode === "grok-cached" || mode === "grok-login"
+const grokUnifiedMode = mode === "grok-unified" || mode === "grok-unified-signed-out"
+const grokMode = mode === "grok" || mode === "grok-cached" || mode === "grok-login" || grokUnifiedMode
 const grokReasoning = [
   { id: "low", label: "Low", description: "Faster replies" },
   { id: "medium", label: "Medium" },
@@ -125,6 +126,7 @@ function grokSessionMeta(authenticatedSession = false): Record<string, unknown> 
 function grokAuthMethods(): acp.AuthMethod[] {
   if (mode === "grok") return [{ id: "xai.api_key", name: "xai.api_key" }, { id: "cached_token", name: "cached_token" }]
   if (mode === "grok-cached") return [{ id: "cached_token", name: "cached_token" }]
+  if (grokUnifiedMode) return [{ id: "grok.com", name: "Cursor", description: "Sign in with Cursor" }]
   return [{ id: "grok.com", name: "Grok", type: "terminal" }]
 }
 const connection = acp.agent({ name: "deskfleet-test-agent" })
@@ -175,7 +177,7 @@ const connection = acp.agent({ name: "deskfleet-test-agent" })
     return {}
   })
   .onRequest(acp.methods.agent.session.new, async ({ params }) => {
-    if (mode === "cursor-test-signed-out" || mode === "antigravity-signed-out" || mode === "codebuddy-signed-out") throw acp.RequestError.authRequired()
+    if (mode === "cursor-test-signed-out" || mode === "antigravity-signed-out" || mode === "codebuddy-signed-out" || mode === "grok-unified-signed-out") throw acp.RequestError.authRequired()
     if (mode === "test-no-login" && process.env.DEFAULT_AUTH_REQUEST) throw new Error("Test connection inherited automatic login")
     if (mode === "wait-session") await new Promise(() => {})
     if (mode === "session-error") throw acp.RequestError.internalError({ details: `fixture cannot open ${params.cwd}` })
