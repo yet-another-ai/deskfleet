@@ -196,6 +196,16 @@ async function handleCloseWindow(panelId: string): Promise<void> {
   emit("close", panelId)
 }
 
+// A shell that exits on its own closes its tab, matching the explicit hangup action.
+watch(() => props.terminals, (next, previous) => {
+  const running = new Set(previous.filter(terminal => terminal.status === "running").map(terminal => terminal.id))
+  for (const terminal of next) {
+    if (terminal.status === "exited" && terminal.kind !== "acp" && running.has(terminal.id)) {
+      void handleCloseWindow(`terminal:${terminal.id}`)
+    }
+  }
+})
+
 const forwardedSlotNames = computed(() =>
   Object.keys(slots).filter(
     name => name.startsWith("panel-") && name !== "panel-terminal" && name !== "panel-plugin-window",

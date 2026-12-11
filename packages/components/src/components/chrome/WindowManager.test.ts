@@ -13,7 +13,7 @@ import { windowsSdkKey } from "../../sdk/index.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
 import { useTerminalsStore } from "../../stores/terminals.ts"
-import { catalogFixture, sessionId, workspaceId } from "../../test/catalog.ts"
+import { catalogFixture, sessionId, sessionWorktreeId, workspaceId } from "../../test/catalog.ts"
 import { createTestUiShell, type TestUiShellContext } from "../../test/ui-shell.ts"
 import SessionWorkspaceView from "../../views/SessionWorkspaceView.vue"
 
@@ -141,6 +141,20 @@ test("seeds an inactive desktop tab beside Changes and streams only while its ta
   desktop.api.group.api.setVisible(false)
   await flushPromises()
   expect(wrapper.find('[data-session-desktops][data-active="true"]').exists()).toBe(false)
+})
+
+test("a shell that exits closes its window automatically", async () => {
+  const { pinia } = await setup()
+  const terminals = useTerminalsStore(pinia)
+  const id = "exiting-shell"
+  terminals.sessions.push({ id, title: "zsh", cwd: "/worktrees/api/session", cols: 80, rows: 24, status: "running", worktreeId: sessionWorktreeId })
+  await flushPromises()
+  const hangup = vi.spyOn(terminals, "hangup").mockImplementation(async terminalId => {
+    terminals.sessions = terminals.sessions.filter(terminal => terminal.id !== terminalId)
+  })
+  terminals.sessions = terminals.sessions.map(terminal => terminal.id === id ? { ...terminal, status: "exited" as const, exitCode: 0 } : terminal)
+  await flushPromises()
+  expect(hangup).toHaveBeenCalledWith(id)
 })
 
 test("closing a desktop tab pauses it and + reopens it in the requested group", async () => {

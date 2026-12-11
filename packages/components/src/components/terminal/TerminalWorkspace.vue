@@ -14,7 +14,7 @@ import LiveTerminal, { type TerminalConnection } from "./LiveTerminal.vue"
 
 /** Tabs over one owner's shells; the parent decides how the active tab is stored. */
 const props = defineProps<{
-  terminals: Pick<TerminalSummary, "id" | "cwd" | "kind">[]
+  terminals: Pick<TerminalSummary, "id" | "cwd" | "kind" | "status">[]
   create: () => Promise<Pick<TerminalSummary, "id">>
   ensureTerminal?: () => Promise<Pick<TerminalSummary, "id">>
   readOnly?: boolean
@@ -72,6 +72,15 @@ async function hangup(id: string): Promise<void> {
   catch (reason) { failed(reason) }
   finally { closing.value.delete(id) }
 }
+
+// Typing `exit` ends the shell; close its tab instead of leaving an exited one behind.
+watch(() => props.terminals, (next, previous) => {
+  if (props.readOnly) return
+  const running = new Set(previous.filter(terminal => terminal.status === "running").map(terminal => terminal.id))
+  for (const terminal of next) {
+    if (terminal.status === "exited" && terminal.kind !== "acp" && running.has(terminal.id)) void hangup(terminal.id)
+  }
+})
 
 // A hung-up tab hands focus to its neighbour; with no active tab, the first is shown.
 function follow(ids: string[], previous: string[]): void {

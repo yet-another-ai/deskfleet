@@ -63,6 +63,15 @@ test("tabs select independent shells without hanging up either and new tab dials
   expect(hangup).not.toHaveBeenCalled()
 })
 
+test("a shell that exits closes its tab automatically", async () => {
+  const { wrapper, terminals, hangup, sync } = setup("first")
+  terminals.sessions = terminals.sessions.map(session => session.id === "first" ? { ...session, status: "exited" as const, exitCode: 0 } : session)
+  await sync()
+  await flushPromises()
+  expect(hangup).toHaveBeenCalledWith("first")
+  wrapper.unmount()
+})
+
 test("hangup removes only that tab and selects its neighbor; final hangup leaves an empty workspace", async () => {
   const { wrapper, terminals, hangup, sync } = setup("first")
   await wrapper.get('[aria-label="Hang up Shell 1"]').trigger("click")
