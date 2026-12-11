@@ -12,9 +12,8 @@ services:
     ports:
       - "127.0.0.1:55432:5432"
     volumes:
-      # PostgreSQL 18 stores PGDATA in /var/lib/postgresql/18/docker.
-      # A new volume initializes disposable dev data without touching the old one.
-      - postgres-18-data:/var/lib/postgresql
+      # PostgreSQL 19 stores PGDATA in /var/lib/postgresql/19/docker
+      - postgres-19-data:/var/lib/postgresql
     healthcheck:
       test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "deskfleet", "-d", "deskfleet"]
       interval: 2s
@@ -84,4 +83,4 @@ services:
       retries: 12
 
 volumes:
-  postgres-18-data:
+  postgres-19-data:
