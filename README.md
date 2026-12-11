@@ -98,7 +98,7 @@ DeskFleet supervises any ACP-compatible agent installed on an enrolled machine:
 - [x] **Codex CLI**
 - [x] **Claude Code**
 - [x] **Cursor CLI**
-- [x] **Grok CLI** (legacy; migrate to the unified CLI before 2027-06-30)
+- [x] **Grok CLI** (legacy; migrate to the unified CLI)
 - [x] **Grok Build CLI (Unified)**
 - [x] **Oh My Pi**
 - [x] **DeepSeek Harness**

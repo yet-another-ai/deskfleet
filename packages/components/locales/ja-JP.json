@@ -2205,7 +2205,7 @@
       "codebuddy": "Tencent の CodeBuddy コーディングエージェント。",
       "acp": "Agent Client Protocol に対応した任意のエージェント。"
     },
-    "legacyGrokNotice": "このプロバイダーは従来の Grok CLI を実行します。DeskFleet のサポート期限である 2027-06-30 までに Grok (Unified) に移行してください。",
+    "legacyGrokNotice": "このプロバイダーは従来の Grok CLI を実行します。Grok (Unified) に移行してください。",
     "legacyGrokNoticeLink": "Grok Build の発表を読む",
     "iconDefault": "テンプレートのデフォルト",
     "iconReset": "テンプレートのデフォルトを使用",
