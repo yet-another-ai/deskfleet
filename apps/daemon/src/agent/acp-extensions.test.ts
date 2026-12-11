@@ -6,7 +6,7 @@ import test, { type TestContext } from "node:test"
 import { fileURLToPath } from "node:url"
 import type * as acp from "@agentclientprotocol/sdk/unstable"
 import { createCursorExtension } from "@deskfleet/agent-cursor"
-import { createGrokExtension, GROK_SESSION_NOTIFICATION_METHOD } from "@deskfleet/agent-grok"
+import { createGrokExtension, GROK_SESSION_NOTIFICATION_METHOD, GROK_SESSION_UPDATE_METHOD } from "@deskfleet/agent-grok"
 import { connectAcpProcess, type AcpConnectOptions, type AgentClient, type AgentConnection } from "../acp/connection.ts"
 
 const fixture = fileURLToPath(new URL("../fixtures/acp-extensions-agent.ts", import.meta.url))
@@ -173,6 +173,11 @@ test("Grok's vendor announcement admits its child session without a standard sub
 
   await connection.prompt({ sessionId, prompt, _meta: { notification: vendor({ sessionUpdate: "subagent_spawned", child_session_id: "grok-child" }) } })
   assert.deepEqual(children, ["grok-child"])
+  await connection.prompt({ sessionId, prompt, _meta: { notification: {
+    method: GROK_SESSION_UPDATE_METHOD,
+    params: { sessionId, update: { sessionUpdate: "subagent_spawned", child_session_id: "grok-unified-child" } },
+  } } })
+  assert.deepEqual(children, ["grok-child", "grok-unified-child"])
   await connection.prompt({ sessionId, prompt, _meta: { notification: vendor({ sessionUpdate: "response_completed" }) } })
   assert.deepEqual(closed, [])
 

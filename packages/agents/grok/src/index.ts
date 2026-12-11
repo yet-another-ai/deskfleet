@@ -22,6 +22,8 @@ export const GROK_API_KEY_METHOD = "xai.api_key"
 export const GROK_CACHED_TOKEN_METHOD = "cached_token"
 /** Grok announces child sessions on this notification instead of ACP `subagent_update`. */
 export const GROK_SESSION_NOTIFICATION_METHOD = "_x.ai/session_notification"
+/** Unified Grok 2.x carries the same announcements on this method. */
+export const GROK_SESSION_UPDATE_METHOD = "_x.ai/session/update"
 
 /** Maps Grok's `subagent_spawned` update onto the ACP child-session association. */
 export function grokSubagentAnnouncement(params: unknown): AcpSubagentAnnouncement | undefined {
@@ -66,7 +68,10 @@ export async function authenticateGrok(
 export function createGrokExtension(): AcpExtension {
   return {
     sessionConfigMetaKeys: [GROK_SESSION_CONFIG_META_KEY],
-    subagentAnnouncements: { [GROK_SESSION_NOTIFICATION_METHOD]: grokSubagentAnnouncement },
+    subagentAnnouncements: {
+      [GROK_SESSION_NOTIFICATION_METHOD]: grokSubagentAnnouncement,
+      [GROK_SESSION_UPDATE_METHOD]: grokSubagentAnnouncement,
+    },
     requestsRequireElicitation: true,
     requests: {
       [GROK_ASK_USER_QUESTION_METHOD]: (params, signal, ctx) => answerGrokQuestion(params, ctx.requestElicitation!, signal),
