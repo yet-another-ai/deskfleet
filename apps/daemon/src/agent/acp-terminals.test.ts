@@ -210,3 +210,17 @@ test("failed ACP session setup stops commands from early callbacks", { timeout: 
     assert.equal(f.sessions.list()[0]!.kind, "acp")
   })
 })
+
+test("ACP runs a complete command line an Agent sends without args through the platform shell", async context => {
+  const f = await fixture(context)
+  const line = "/bin/bash -lc 'echo hello && echo second'"
+  const created = await f.helper().create({ sessionId: "session", command: line, cwd: f.cwd })
+  assert.equal(f.sessions.snapshot(created.terminalId).summary.status, "running")
+  assert.deepEqual(f.configs[0], {
+    cwd: f.cwd, cols: 80, rows: 24,
+    ...(process.platform === "win32"
+      ? { command: "cmd.exe", args: ["/d", "/s", "/c", line] }
+      : { command: "/bin/sh", args: ["-c", line] }),
+    env: {},
+  })
+})

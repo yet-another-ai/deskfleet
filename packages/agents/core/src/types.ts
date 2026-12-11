@@ -106,10 +106,23 @@ export interface AcpExtensionContext {
   close(error?: unknown): void
 }
 
+/** A vendor notification that declares a child session before that child sends its own updates. */
+export interface AcpSubagentAnnouncement {
+  parentSessionId: string
+  childSessionId: string
+  cwd?: string | null
+}
+
 /** Provider-specific ACP protocol extensions registered onto a connection. */
 export interface AcpExtension {
   /** Extra `_meta` keys carrying session configuration option lists (e.g., `x.ai/sessionConfig`). */
   sessionConfigMetaKeys?: readonly string[]
+  /**
+   * Vendor notifications that announce a child session. ACP requires a standard
+   * `subagent_update` before child updates, but some Agents announce children on
+   * their own method instead. Return undefined for unrelated updates.
+   */
+  subagentAnnouncements?: Record<string, (params: unknown) => AcpSubagentAnnouncement | undefined>
   /** Vendor JSON-RPC notification methods. */
   notifications?: Record<string, (params: unknown, ctx: AcpExtensionContext) => void | Promise<void>>
   /** Vendor JSON-RPC request methods (registered when elicitation or extension requests apply). */
@@ -167,6 +180,8 @@ export interface ProviderSetupSpec {
   identityCommandTimeoutMs?: number
   /** Regex matching `--version` or `--help` output to confirm executable identity. */
   identityPattern: RegExp
+  /** Reject an identified executable whose version belongs to a different CLI line. */
+  validateVersion?(version: string, ctx: ProviderSetupContext): string | undefined
   /** Whether interactive login is available for a found external binary (defaults to true). */
   loginAvailableForBinary?: boolean
   /** Read-only authentication status check. */

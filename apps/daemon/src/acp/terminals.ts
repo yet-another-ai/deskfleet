@@ -4,6 +4,7 @@ import { StringDecoder } from "node:string_decoder"
 import * as acp from "@agentclientprotocol/sdk/unstable"
 import type { AgentTerminalHandler } from "@deskfleet/agent-core"
 import { commandEnvironment } from "./command-path.ts"
+import { normalizeTerminalCommand } from "./terminal-command.ts"
 import { MAX_TERMINAL_HISTORY_READ_BYTES } from "../terminals/history.ts"
 import type { TerminalSummary } from "@deskfleet/protocol/terminal"
 import type { TerminalSessions } from "../terminals/terminals.ts"
@@ -103,6 +104,7 @@ export class AcpTerminals {
     }
     const terminalId = randomUUID()
     const title = truncateGeneratedTitle([params.command, ...params.args ?? []].join(" "))
+    const { command, args } = normalizeTerminalCommand(params.command, params.args, cwd)
     // Route interactive credential prompts to a durable question before the
     // program starts, so a prompt becomes a notification instead of a stall.
     const supplied = Object.fromEntries((params.env ?? []).map(({ name, value }) => [name, value]))
@@ -112,7 +114,7 @@ export class AcpTerminals {
     if (credentials) {
       try {
         askpass = await credentials.attach(terminalId, {
-          operation: credentialOperation(params.command, params.args ?? []), program: params.command, inherited, supplied,
+          operation: credentialOperation(command, args ?? []), program: command, inherited, supplied,
         })
       } catch (error) {
         // A broker failure must not stop the agent's command from running.
@@ -133,7 +135,7 @@ export class AcpTerminals {
     }
     const ready = this.#context.sessions.run({
       terminalId, title,
-      command: params.command, args: params.args,
+      command, args,
       env: commandEnvironment(
         { ...overrides, ...askpass },
         this.#context.commandDirectory,

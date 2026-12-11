@@ -4,7 +4,7 @@ export interface ProviderIcon {
   url: string
 }
 
-const templateIcons: Record<string, string> = { codex: "openai", "claude-code": "claudecode", cursor: "cursor", grok: "grok", pi: "pi", omp: "pi", "deepseek-harness": "deepseek", antigravity: "antigravity", codebuddy: "codebuddy" }
+const templateIcons: Record<string, string> = { codex: "openai", "claude-code": "claudecode", cursor: "cursor", grok: "grok", "grok-unified": "grok", pi: "pi", omp: "pi", "deepseek-harness": "deepseek", antigravity: "antigravity", codebuddy: "codebuddy" }
 
 export interface ProviderIconCatalog {
   providerIcons: readonly ProviderIcon[]

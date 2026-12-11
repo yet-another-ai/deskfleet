@@ -51,6 +51,7 @@ test.each([
   ["claude-code", "Claude Code", "claude", "claudecode"],
   ["cursor", "Cursor", "agent", "cursor"],
   ["grok", "Grok", "grok", "grok"],
+  ["grok-unified", "Grok (Unified)", "grok", "grok"],
   ["pi", "Pi Coding Agent", "pi", "pi"],
   ["omp", "Oh My Pi", "omp", "pi"],
   ["deepseek-harness", "DeepSeek Harness", "dsh", "deepseek"],

@@ -6,6 +6,7 @@ import test, { type TestContext } from "node:test"
 import { fileURLToPath } from "node:url"
 import type * as acp from "@agentclientprotocol/sdk/unstable"
 import { createCursorExtension } from "@deskfleet/agent-cursor"
+import { createGrokExtension, GROK_SESSION_NOTIFICATION_METHOD, GROK_SESSION_UPDATE_METHOD } from "@deskfleet/agent-grok"
 import { connectAcpProcess, type AcpConnectOptions, type AgentClient, type AgentConnection } from "../acp/connection.ts"
 
 const fixture = fileURLToPath(new URL("../fixtures/acp-extensions-agent.ts", import.meta.url))
@@ -153,6 +154,37 @@ test("announced child callbacks work during new/fork/load without admitting unkn
   assert.deepEqual(await callback(connection, "saved", "fs/read_text_file", {
     sessionId: "saved-child", path: join(cwd, "opening", "saved-child.txt"),
   }), { result: { content: "saved-child\nready\n" } })
+})
+
+test("Grok's vendor announcement admits its child session without a standard subagent_update", { timeout: 15_000 }, async context => {
+  const updates: acp.SessionNotification[] = []
+  const children: string[] = []
+  const closed: Error[] = []
+  const { connection, cwd } = await connect(context, {
+    capabilities: { subagents: true },
+    onUpdate: notification => { updates.push(notification) },
+    onSubagentSession: id => { children.push(id) },
+    onClose: error => { closed.push(error) },
+  }, undefined, { extensions: [createGrokExtension()] })
+  const { sessionId } = await connection.newSession({ cwd, mcpServers: [] })
+  const vendor = (update: Record<string, unknown>) => ({
+    method: GROK_SESSION_NOTIFICATION_METHOD, params: { sessionId, update },
+  })
+
+  await connection.prompt({ sessionId, prompt, _meta: { notification: vendor({ sessionUpdate: "subagent_spawned", child_session_id: "grok-child" }) } })
+  assert.deepEqual(children, ["grok-child"])
+  await connection.prompt({ sessionId, prompt, _meta: { notification: {
+    method: GROK_SESSION_UPDATE_METHOD,
+    params: { sessionId, update: { sessionUpdate: "subagent_spawned", child_session_id: "grok-unified-child" } },
+  } } })
+  assert.deepEqual(children, ["grok-child", "grok-unified-child"])
+  await connection.prompt({ sessionId, prompt, _meta: { notification: vendor({ sessionUpdate: "response_completed" }) } })
+  assert.deepEqual(closed, [])
+
+  const childUpdate = { sessionId: "grok-child", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "child result" } } }
+  await connection.prompt({ sessionId, prompt, _meta: { notification: { method: "session/update", params: childUpdate } } })
+  assert.deepEqual(updates, [childUpdate])
+  assert.deepEqual(closed, [])
 })
 
 test("load suppresses out-of-order child history while restoring only connected descendants", { timeout: 15_000 }, async context => {

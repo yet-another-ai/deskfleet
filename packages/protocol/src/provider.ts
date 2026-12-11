@@ -3,7 +3,7 @@ import type { TerminalSummary } from "./terminal.ts"
 import type { ProviderMcpServerDiscovery } from "./mcp-servers.ts"
 export type { ProviderMcpServerCandidate, ProviderMcpServerDiscovery } from "./mcp-servers.ts"
 
-export type AgentProviderTemplateId = "codex" | "claude-code" | "cursor" | "grok" | "pi" | "omp" | "deepseek-harness" | "antigravity" | "codebuddy" | "acp"
+export type AgentProviderTemplateId = "codex" | "claude-code" | "cursor" | "grok" | "grok-unified" | "pi" | "omp" | "deepseek-harness" | "antigravity" | "codebuddy" | "acp"
 
 export interface AgentProviderTemplate {
   id: AgentProviderTemplateId
@@ -102,6 +102,7 @@ export const AGENT_PROVIDER_TEMPLATES: readonly AgentProviderTemplate[] = [
   { id: "claude-code", name: "Claude Code", defaultBinaryPath: "claude", supportsUsage: true },
   { id: "cursor", name: "Cursor", defaultBinaryPath: "agent" },
   { id: "grok", name: "Grok", defaultBinaryPath: "grok" },
+  { id: "grok-unified", name: "Grok (Unified)", defaultBinaryPath: "grok" },
   { id: "pi", name: "Pi Coding Agent", defaultBinaryPath: "pi" },
   { id: "omp", name: "Oh My Pi", defaultBinaryPath: "omp", supportsUsage: true },
   { id: "deepseek-harness", name: "DeepSeek Harness", defaultBinaryPath: "dsh" },

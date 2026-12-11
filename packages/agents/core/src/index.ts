@@ -30,7 +30,7 @@ export {
   resolveStandardUrlInstaller, stripAnsiText, supportsAutoInstallPlatform, UNSUPPORTED_INSTALL_PLATFORM_MESSAGE,
 } from "./setup-helpers.ts"
 export type {
-  AcpConnectOptions, AcpExtension, AcpExtensionContext, AcpTerminalController, AgentClient, AgentConfig,
+  AcpConnectOptions, AcpExtension, AcpExtensionContext, AcpSubagentAnnouncement, AcpTerminalController, AgentClient, AgentConfig,
   AgentConnection, AgentProcess, AgentProvider, AgentProviderPlugin, AgentTerminalHandler, BundledAdapterSpec,
   ProviderInstallerLaunch, ProviderMcpDiscoveryContext, ProviderSetupContext, ProviderSetupSpec, ProviderUpdateSpec,
   ProviderVersionSource, ProviderWorkspaceDiscoveryContext, SteeringOutcome,

@@ -6,7 +6,7 @@ import { codexPlugin } from "@deskfleet/agent-codex"
 import { standardAcpProvider, type AgentProviderPlugin } from "@deskfleet/agent-core"
 import { cursorPlugin } from "@deskfleet/agent-cursor"
 import { deepseekHarnessPlugin } from "@deskfleet/agent-deepseek-harness"
-import { grokPlugin } from "@deskfleet/agent-grok"
+import { grokPlugin, grokUnifiedPlugin } from "@deskfleet/agent-grok"
 import { ompPlugin } from "@deskfleet/agent-omp"
 import { piPlugin } from "@deskfleet/agent-pi"
 import type { AgentProviderTemplateId } from "@deskfleet/protocol/provider"
@@ -18,6 +18,7 @@ export const AGENT_PLUGINS: readonly AgentProviderPlugin<Exclude<AgentProviderTe
   claudeCodePlugin,
   cursorPlugin,
   grokPlugin,
+  grokUnifiedPlugin,
   piPlugin,
   ompPlugin,
   deepseekHarnessPlugin,
