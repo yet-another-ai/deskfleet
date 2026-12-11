@@ -1,8 +1,8 @@
 import * as acp from "@agentclientprotocol/sdk/unstable"
 import {
-  connectAcpProcess, extractSemverVersion, launchProviderCommand, resolveBashScriptInstaller,
+  connectAcpProcess, extractSemverVersion, isRecord, launchProviderCommand, resolveBashScriptInstaller,
   supportsAutoInstallPlatform, UNSUPPORTED_INSTALL_PLATFORM_MESSAGE,
-  type AcpExtension, type AgentConfig, type AgentProcess, type AgentProvider, type AgentProviderPlugin,
+  type AcpExtension, type AcpSubagentAnnouncement, type AgentConfig, type AgentProcess, type AgentProvider, type AgentProviderPlugin,
 } from "@deskfleet/agent-core"
 import { GROK_SESSION_CONFIG_META_KEY } from "@deskfleet/protocol/agents/grok"
 import {
@@ -20,6 +20,18 @@ export const GROK_ACP_ARGUMENTS = ["agent", "stdio"] as const
 export const GROK_API_KEY_METHOD = "xai.api_key"
 /** Advertised after `grok login` has cached a session token. */
 export const GROK_CACHED_TOKEN_METHOD = "cached_token"
+/** Grok announces child sessions on this notification instead of ACP `subagent_update`. */
+export const GROK_SESSION_NOTIFICATION_METHOD = "_x.ai/session_notification"
+
+/** Maps Grok's `subagent_spawned` update onto the ACP child-session association. */
+export function grokSubagentAnnouncement(params: unknown): AcpSubagentAnnouncement | undefined {
+  if (!isRecord(params) || typeof params.sessionId !== "string") return
+  const update = isRecord(params.update) ? params.update : undefined
+  if (!update || update.sessionUpdate !== "subagent_spawned") return
+  const childSessionId = update.child_session_id
+  if (typeof childSessionId !== "string" || !childSessionId || childSessionId === params.sessionId) return
+  return { parentSessionId: params.sessionId, childSessionId }
+}
 
 export function grokProcess(config: AgentConfig): AgentProcess {
   return launchProviderCommand(config.binaryPath || "grok", [...GROK_ACP_ARGUMENTS], config.env)
@@ -50,10 +62,11 @@ export async function authenticateGrok(
   await agent.request(acp.methods.agent.authenticate, { methodId, _meta: { headless: true } })
 }
 
-/** Registers Grok's `x.ai/sessionConfig` metadata key and question request handlers on an ACP connection. */
+/** Registers Grok's `x.ai/sessionConfig` metadata key, subagent announcements and question request handlers on an ACP connection. */
 export function createGrokExtension(): AcpExtension {
   return {
     sessionConfigMetaKeys: [GROK_SESSION_CONFIG_META_KEY],
+    subagentAnnouncements: { [GROK_SESSION_NOTIFICATION_METHOD]: grokSubagentAnnouncement },
     requestsRequireElicitation: true,
     requests: {
       [GROK_ASK_USER_QUESTION_METHOD]: (params, signal, ctx) => answerGrokQuestion(params, ctx.requestElicitation!, signal),
