@@ -21,8 +21,15 @@ final class RootViewController: UIViewController {
         bridgeView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(bridgeView)
 
+        let contentTop: NSLayoutYAxisAnchor
+        if #available(iOS 26.0, *), traitCollection.userInterfaceIdiom == .pad {
+            // Keep the full-width web view below the iPad window controls as the scene resizes.
+            contentTop = view.layoutGuide(for: .safeArea(cornerAdaptation: .vertical)).topAnchor
+        } else {
+            contentTop = view.topAnchor
+        }
         NSLayoutConstraint.activate([
-            bridgeView.topAnchor.constraint(equalTo: view.topAnchor),
+            bridgeView.topAnchor.constraint(equalTo: contentTop),
             bridgeView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             bridgeView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             bridgeView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
