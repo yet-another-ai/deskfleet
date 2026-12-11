@@ -2198,7 +2198,7 @@
       "codex": "OpenAI's coding agent.",
       "claude-code": "Anthropic's coding agent.",
       "cursor": "Cursor's agent CLI.",
-      "grok": "xAI's legacy Grok CLI.",
+      "grok": "xAI's Grok CLI.",
       "grok-unified": "xAI's unified Grok Build CLI.",
       "pi": "Pi's coding agent CLI.",
       "omp": "Oh My Pi's coding agent CLI.",
@@ -2207,8 +2207,6 @@
       "codebuddy": "Tencent's CodeBuddy coding agent.",
       "acp": "Any agent that speaks the Agent Client Protocol."
     },
-    "legacyGrokNotice": "This provider runs the legacy Grok CLI. Grok Build 2.x is available as Grok (Unified).",
-    "legacyGrokNoticeLink": "Read the Grok Build announcement",
     "iconDefault": "Template default",
     "iconReset": "Use template default",
     "iconSearch": "Search LLM icons",

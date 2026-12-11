@@ -4,7 +4,7 @@ DeskFleet lets your team run existing CLI coding agents on enrolled machines, co
 
 ## Configure your preferred agents
 
-DeskFleet connects to **Codex CLI**, **Claude Code**, **Cursor CLI**, **Grok CLI** (legacy), **Grok Build CLI (Unified)**, **Oh My Pi**, **CodeBuddy Code**, **DeepSeek Harness**, and any other [Agent Client Protocol (ACP)](https://agentclientprotocol.com/) executable. Configure them on each machine that will execute tasks under **Settings → Agents**. The legacy Grok CLI is still available; Grok Build 2.x is available as Grok (Unified). See the [official Grok Build announcement](https://docs.grok.com/build/whats-new).
+DeskFleet connects to **Codex CLI**, **Claude Code**, **Cursor CLI**, **Grok CLI**, **Grok Build CLI (Unified)**, **Oh My Pi**, **CodeBuddy Code**, **DeepSeek Harness**, and any other [Agent Client Protocol (ACP)](https://agentclientprotocol.com/) executable. Configure them on each machine that will execute tasks under **Settings → Agents**.
 
 ### Installation and status checks
 

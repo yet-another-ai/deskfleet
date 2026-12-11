@@ -2207,8 +2207,6 @@
       "codebuddy": "腾讯的 CodeBuddy 编程 Agent。",
       "acp": "任何支持 Agent Client Protocol 的 Agent。"
     },
-    "legacyGrokNotice": "此 Provider 运行旧版 Grok CLI。Grok Build 2.x 可通过 Grok (Unified) 使用。",
-    "legacyGrokNoticeLink": "阅读 Grok Build 公告",
     "iconDefault": "模板默认图标",
     "iconReset": "使用模板默认图标",
     "iconSearch": "搜索 LLM 图标",

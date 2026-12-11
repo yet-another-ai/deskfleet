@@ -48,23 +48,6 @@ test("lists the owning machine's providers and follows updates", async () => {
   expect(unsubscribe).toHaveBeenCalledOnce()
 })
 
-test("describes the legacy Grok provider and links the official announcement", async () => {
-  snapshot.providers = [{ id: "grok", template: "grok", name: "Grok", env: {} }]
-  const view = render()
-  await flushPromises()
-  const notice = view.get("[data-provider-legacy-grok-notice]")
-  expect(notice.text()).toContain("runs the legacy Grok CLI")
-  expect(notice.text()).toContain("Grok Build 2.x is available as Grok (Unified)")
-  expect(notice.text()).not.toContain("Migrate")
-  const link = notice.get("a")
-  expect(link.text()).toBe("Read the Grok Build announcement")
-  expect(link.attributes("href")).toBe("https://docs.grok.com/build/whats-new")
-  snapshot.providers = [{ id: "unified", template: "grok-unified", name: "Grok (Unified)", env: {} }]
-  changed()
-  await flushPromises()
-  expect(view.find("[data-provider-legacy-grok-notice]").exists()).toBe(false)
-})
-
 test("adds a provider and edits its settings without sending a template change", async () => {
   const create = vi.spyOn(platformClient.providers, "create").mockImplementation(async input => {
     const created = { id: "second", ...input }

@@ -2205,8 +2205,6 @@
       "codebuddy": "Tencent の CodeBuddy コーディングエージェント。",
       "acp": "Agent Client Protocol に対応した任意のエージェント。"
     },
-    "legacyGrokNotice": "このプロバイダーは従来の Grok CLI を実行します。Grok Build 2.x は Grok (Unified) として利用できます。",
-    "legacyGrokNoticeLink": "Grok Build の発表を読む",
     "iconDefault": "テンプレートのデフォルト",
     "iconReset": "テンプレートのデフォルトを使用",
     "iconSearch": "LLM アイコンを検索",
