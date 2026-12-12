@@ -1,4 +1,4 @@
-import { useDocumentVisibility } from "@vueuse/core"
+import { useDocumentVisibility, useIntervalFn } from "@vueuse/core"
 import { defineStore } from "pinia"
 import { inject, markRaw, onScopeDispose, shallowReactive, watch, type ComputedRef, type InjectionKey } from "vue"
 import type { Machine } from "@deskfleet/client/central"
@@ -17,6 +17,7 @@ import {
 } from "@deskfleet/protocol/super-agent"
 import { createWorkspaceAgentClient } from "../services/workspace-agent-client.ts"
 import { useWorkspaceAgentMode } from "../services/workspace-agent-navigation.ts"
+import { createRefreshQueue } from "../stores/refresh-queue.ts"
 import {
   isDelegatedWorkerResultRepresented,
   summarizeUnopenedCentralSession,
@@ -209,7 +210,7 @@ export function createWorkspaceAgentSummary(options: {
 } = {}): WorkspaceAgentSummaryStore {
   const workspaceMode = useWorkspaceAgentMode()
   const machines = shallowReactive(new Map<string, MachineSaSummaryRecord>())
-  const requestTokens = new Map<string, number>()
+  const refreshes = createRefreshQueue()
   const observerCleanups = new Set<() => void>()
   let disposed = false
 
@@ -418,9 +419,9 @@ export function createWorkspaceAgentSummary(options: {
     if (disposed || !workspaceMode.value) return
     const identity = currentIdentity()
     const scopeKey = identityKey(identity)
-    const existing = ensureRecord(machineId)
-
     if (!opts.online) {
+      refreshes.cancel(machineId)
+      const existing = ensureRecord(machineId)
       // Explicit offline: never poll; clear active working states while preserving persisted unread!
       const offlineWorkspaces: Record<string, WorkspaceSaViewState> = {}
       for (const [k, ws] of Object.entries(existing.workspaces)) {
@@ -433,10 +434,14 @@ export function createWorkspaceAgentSummary(options: {
       return
     }
 
-    const token = (requestTokens.get(machineId) ?? 0) + 1
-    requestTokens.set(machineId, token)
-    const isCurrent = () => !disposed && workspaceMode.value && identityKey() === scopeKey && requestTokens.get(machineId) === token
+    return refreshes.request(machineId, async current => {
+      const isCurrent = () => current() && workspaceMode.value && identityKey() === scopeKey
+      if (isCurrent()) await readSummary(machineId, opts, identity, isCurrent)
+    })
+  }
 
+  async function readSummary(machineId: string, opts: ObserveMachineOptions, identity: UnreadScopeIdentity, isCurrent: () => boolean) {
+    const existing = ensureRecord(machineId)
     if (!opts.unopened) {
       if (!opts.api) {
         if (isCurrent() && existing.status === "unknown") {
@@ -462,7 +467,7 @@ export function createWorkspaceAgentSummary(options: {
     const session = options.session
     const host = options.host
     const machine = opts.machine ?? session?.machines.value.find(item => item.id === machineId)
-    if (!session || !machine) return
+    if (!session || !machine || machine.id !== machineId || machine.teamId !== identity.teamId) return
 
     let unopenedSessions: MachineSaSummaryRecord["unopenedSessions"]
     let saSummary: SuperMachineSummary | undefined
@@ -520,70 +525,37 @@ export function createWorkspaceAgentSummary(options: {
 
   function observeMachine(machineId: () => string, getOpts: () => ObserveMachineOptions): () => void {
     const visible = useDocumentVisibility()
-    let timer: ReturnType<typeof setInterval> | undefined
-    let stopCentral: (() => void) | undefined
-    let stopCatalog: (() => void) | undefined
-    let stopped = false
-
-    const clearTimersAndEvents = () => {
-      if (timer) {
-        clearInterval(timer)
-        timer = undefined
-      }
-      stopCentral?.()
-      stopCentral = undefined
-      stopCatalog?.()
-      stopCatalog = undefined
-    }
-
-    const triggerRefresh = () => {
-      if (stopped || disposed || !workspaceMode.value) return
-      const id = machineId()
-      const opts = getOpts()
-      if (!id) return
-      void refreshMachine(id, opts)
-    }
-
+    const refresh = () => { void refreshMachine(machineId(), getOpts()) }
+    const poll = useIntervalFn(() => {
+      // A slow read still satisfies the fallback poll. Only new hints invalidate its result.
+      if (!refreshes.pending(machineId())) refresh()
+    }, SUMMARY_POLL_MS, { immediate: false })
     const stopWatch = watch(
-      () => {
-        // Strict classic-mode boundary: do not subscribe to SA summary transport when SA mode is off.
-        if (!workspaceMode.value) return [false, "", false, false, false, ""] as const
-        const id = machineId()
-        const opts = getOpts()
-        return [true, id, opts.online, opts.unopened, visible.value !== "hidden", identityKey()] as const
-      },
-      ([enabled, id, online, _unopened, isVisible]) => {
-        clearTimersAndEvents()
+      [workspaceMode, machineId, () => getOpts().online, () => getOpts().unopened, visible, () => identityKey(), () => getOpts().api] as const,
+      ([enabled, id, online, unopened, visibility], _, onCleanup) => {
         if (!enabled || !id) return
-        // Apply offline pause immediately or refresh immediately on online/mount/reconnect.
-        triggerRefresh()
-        if (!online || !isVisible) return
-
-        if (options.session?.central) {
-          stopCentral = options.session.central.onEvent(event => {
-            if (!workspaceMode.value) return
-            if (event.type === "catalogChanged" && event.machineId === id) triggerRefresh()
-            else if (event.type === "presence" && event.machineId === id) triggerRefresh()
+        refresh()
+        let unsubscribe: (() => void) | undefined
+        if (online && visibility !== "hidden") {
+          // An opened machine's catalog already forwards Central presence and catalog events.
+          const catalog = getOpts().catalogOnChanged
+          unsubscribe = !unopened && catalog ? catalog(refresh) : options.session?.central.onEvent(event => {
+            if ((event.type === "catalogChanged" || event.type === "presence") &&
+              event.teamId === currentIdentity().teamId && event.machineId === id) refresh()
           })
+          poll.resume()
         }
-        const opts = getOpts()
-        if (opts.catalogOnChanged) {
-          stopCatalog = opts.catalogOnChanged(() => triggerRefresh())
-        }
-        timer = setInterval(() => {
-          if (workspaceMode.value && getOpts().online && visible.value !== "hidden") {
-            triggerRefresh()
-          }
-        }, SUMMARY_POLL_MS)
+        onCleanup(() => {
+          poll.pause()
+          unsubscribe?.()
+          refreshes.cancel(id)
+        })
       },
       { immediate: true },
     )
 
     const cleanup = () => {
-      if (stopped) return
-      stopped = true
       stopWatch()
-      clearTimersAndEvents()
       observerCleanups.delete(cleanup)
     }
     observerCleanups.add(cleanup)
@@ -637,7 +609,7 @@ export function createWorkspaceAgentSummary(options: {
   }
 
   function resetScope(): void {
-    requestTokens.clear()
+    refreshes.clear()
     machines.clear()
   }
 
@@ -645,7 +617,7 @@ export function createWorkspaceAgentSummary(options: {
     disposed = true
     for (const cleanup of [...observerCleanups]) cleanup()
     observerCleanups.clear()
-    requestTokens.clear()
+    refreshes.clear()
     machines.clear()
   }
 

@@ -231,6 +231,18 @@ test("catalog notifications refresh pinned remote history and removed machines l
   expect(store.isPinned("m2", "30")).toBe(true)
 })
 
+test("a burst of catalog hints only refreshes the affected remote pin once", async () => {
+  const { account, fake, session } = await accountFixture()
+  const { store } = fixture(account)
+  store.pin("m2", "30", "First")
+  store.pin("m2", "31", "Second")
+  await flushPromises()
+  session.mockClear()
+  for (let i = 0; i < 100; i++) fake.emit({ type: "catalogChanged", teamId: "team-1", machineId: "m2", sessionId: "30" })
+  await flushPromises()
+  expect(session).toHaveBeenCalledExactlyOnceWith("team-1", "m2", "30")
+})
+
 test("reconnection refreshes missed remote pin metadata with an unchanged machine roster", async () => {
   const { account, fake, session, snapshot } = await accountFixture()
   const { store } = fixture(account)
