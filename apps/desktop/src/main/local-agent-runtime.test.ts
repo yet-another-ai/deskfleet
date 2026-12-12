@@ -28,7 +28,7 @@ test("connection retains permission outcomes received alongside its initial hand
   const connection = await runtime.connect(vi.fn(), changed)
   expect(connection.desktopPermissions).toEqual({ fullDiskAccessPermission: { status: "denied" }, screenCapturePermission: { status: "granted" }, accessibilityPermission: { status: "requesting" } })
   expect(changed).toHaveBeenCalledExactlyOnceWith(connection.desktopPermissions)
-  event({ kind: "catalogChanged" })
+  event({ kind: "localChannelClosed", peerId: "unrelated" })
   expect(changed).toHaveBeenCalledTimes(1)
   event({ kind: "desktopPermissionsChanged", permissions: { fullDiskAccessPermission: { status: "granted" }, screenCapturePermission: { status: "granted" }, accessibilityPermission: { status: "denied" } } })
   expect(changed).toHaveBeenLastCalledWith({ fullDiskAccessPermission: { status: "granted" }, screenCapturePermission: { status: "granted" }, accessibilityPermission: { status: "denied" } })

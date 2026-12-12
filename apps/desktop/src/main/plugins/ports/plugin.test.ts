@@ -68,7 +68,6 @@ test("ports desktop main plugin and client Eventa plugin serve forwarding operat
     windowIpc: ctx,
     createKeepAwake: () => ({ get: () => ({ enabled: false }), close: () => {} }) as unknown as KeepAwakeController,
     createGoogleTag: () => ({ close: () => {} }),
-    createDesktopMedia: () => ({ close: () => {} }),
     createWindowsDesktopService: () => undefined,
     prepareAuvBinary: async () => "/tmp/auv",
     createAuvPermissions: () => undefined,

@@ -4,7 +4,7 @@ import type { AgentActor, AgentMethod } from "@deskfleet/protocol/agent"
 import type { AgentProviders } from "../providers/providers.ts"
 import type { DaemonCatalog } from "./catalog.ts"
 import type { DesktopCapabilities } from "@deskfleet/protocol/control"
-import { parseControlRequest } from "../control/request.ts"
+import { parseMachineRequest } from "./request.ts"
 import { listDirectories } from "../files/filesystem.ts"
 import type { TerminalDial, TerminalSummary } from "@deskfleet/protocol/terminal"
 import type { TerminalSessions } from "../terminals/terminals.ts"
@@ -100,7 +100,7 @@ export class MachineOperations {
       return this.schedules.handle(method, params, actor)
     }
     if (MANAGEMENT.has(method as AgentMethod)) return this.agents.handle(method as AgentMethod, params, actor)
-    const request = parseControlRequest({ id: 0, method, params })
+    const request = parseMachineRequest(method, params)
     switch (request.method) {
       case "catalogList":
       case "workspaceCreate":
@@ -129,7 +129,6 @@ export class MachineOperations {
       case "terminalList": return this.terminals.list()
       case "terminalDial": return this.dial(request.params)
       case "terminalHangup": await this.terminals.hangup(request.params.terminalId); return null
-      default: throw new Error("This operation is unavailable through machine management")
     }
   }
 }

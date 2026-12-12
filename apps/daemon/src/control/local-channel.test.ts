@@ -246,7 +246,6 @@ test("local terminal opens during fast Agent previews and durable events replace
 test("authenticated IPC carries Agent and terminal messages with WebRTC disabled and retains shells across reconnect", { timeout: 15_000 }, async context => {
   const f = await fixture(context)
   const a = await f.connect(), b = await f.connect()
-  await assert.rejects(a.client.call("catalogList", {}), /backend API/)
   await assert.rejects(a.client.call("localOpen", { teamId: "team", machineId: "machine", peerId: "unknown", token }), /Unknown authorized peer/)
   await f.prepare("agent", "agent")
   await a.client.call("localOpen", { teamId: "team", machineId: "machine", peerId: "agent", token })

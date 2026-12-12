@@ -31,11 +31,6 @@ export const googleTagCoreKey = defineKey<ClosableResource>(
   { exclusive: true },
 )
 
-export const desktopMediaCoreKey = defineKey<ClosableResource>(
-  "deskfleet:desktop-main:core:desktop-media",
-  { exclusive: true },
-)
-
 export const windowsDesktopServiceCoreKey = defineKey<WindowsDesktopServiceController | undefined>(
   "deskfleet:desktop-main:core:windows-desktop-service",
   { exclusive: true },
@@ -72,7 +67,6 @@ export const DESKTOP_MAIN_CORE_PRIVATE_KEYS: readonly KeyReference[] = [
   windowIpcCoreKey,
   keepAwakeCoreKey,
   googleTagCoreKey,
-  desktopMediaCoreKey,
   windowsDesktopServiceCoreKey,
   auvBinaryCoreKey,
   auvPermissionsCoreKey,

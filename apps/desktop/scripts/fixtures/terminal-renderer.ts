@@ -2,12 +2,11 @@ import { ImageAddon } from "@xterm/addon-image"
 import { Terminal } from "@xterm/xterm"
 import "@xterm/xterm/css/xterm.css"
 import { decodeTerminalBytes, TerminalClient } from "@deskfleet/components/services/terminal-client.ts"
-import { createDesktopRendererClient } from "../../src/renderer/src/desktop-api.ts"
 
 const { terminalSmoke } = window as unknown as {
   terminalSmoke: { context: { phase?: string; terminalId?: string; secondId?: string; pid?: string; imagePath?: string }; finish(result: unknown): void }
 }
-const deskfleet = createDesktopRendererClient(window.__deskfleetIpc, () => {}).api
+const deskfleet = { platform: window.__deskfleetIpc.platform, ...window.__deskfleetIpc.localMachine! }
 const terminal = new Terminal({ cols: 100, rows: 32, scrollback: 5_000 })
 terminal.open(document.getElementById("terminal")!)
 const images = new ImageAddon({ enableSizeReports: true, pixelLimit: 16_777_216, storageLimit: 64 })

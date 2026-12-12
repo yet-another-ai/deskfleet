@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
 import { dirname, join, parse, resolve } from "node:path"
 import test from "node:test"
-import { validateControlParams } from "../control/request.ts"
+import { parseMachineRequest } from "../machine/request.ts"
 import { listDirectories } from "./filesystem.ts"
 
 test("directory browsing returns ordered folders and navigable links on the owning machine", async context => {
@@ -39,9 +39,9 @@ test("directory browsing rejects missing directories, files, and relative paths"
   await assert.rejects(listDirectories(file), { code: "ENOTDIR" })
   await assert.rejects(listDirectories("relative/path"), /absolute path/u)
   for (const path of [null, 123, "", "bad\0path", "x".repeat(4097)]) {
-    assert.throws(() => validateControlParams("directoryList", { path }), /Invalid directory path/u)
+    assert.throws(() => parseMachineRequest("directoryList", { path }), /Invalid directory path/u)
   }
-  assert.deepEqual(validateControlParams("directoryList", {}), {})
+  assert.deepEqual(parseMachineRequest("directoryList", {}).params, {})
   // Paths are interpreted by the target daemon, not by the client's platform.
-  assert.deepEqual(validateControlParams("directoryList", { path: "C:\\work" }), { path: "C:\\work" })
+  assert.deepEqual(parseMachineRequest("directoryList", { path: "C:\\work" }).params, { path: "C:\\work" })
 })

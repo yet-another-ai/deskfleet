@@ -1,8 +1,7 @@
 import { defineInvoke, defineInvokes, defineStreamInvoke, type Eventa, type EventContext, type InvokeEventa } from "@moeru/eventa"
 import { createContext, type ElectronIpcRendererLike } from "@moeru/eventa/adapters/electron/renderer"
 import type { CentralApi, CentralEvent } from "@deskfleet/client/central"
-import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
-import { isDesktopErrorReason } from "@deskfleet/client/desktop-media"
+import type { HostApi } from "@deskfleet/client/desktop-api"
 import type { DesktopErrorReportingContext } from "@deskfleet/client/error-reporting-context"
 import type { FileReadResourceProgress, FilesApi } from "@deskfleet/client/files"
 import type { GoogleTagMessage } from "@deskfleet/client/google-tag"
@@ -11,14 +10,14 @@ import { RelayConnectionError, type RelayDeniedReason } from "@deskfleet/client/
 import { reportingCentral } from "@deskfleet/client/reporting-central"
 import { deserializeCentralRequestError, type CentralRequestError, type SerializedCentralRequestError } from "@deskfleet/client/request-diagnostics"
 import {
-  agentEvents, appearanceChangedEvent, appearanceEvents, applicationDevtoolsChangedEvent, applicationEvents, applicationsEvents,
-  catalogChangedEvent, catalogEvents, centralContextEvent, centralEvent, centralEvents,
-  desktopEvents, desktopMediaEvent, filesChangedEvent, filesEvents, filesReadResourceEvent,
-  filesUploadAttachmentEvent, filesystemEvents, googleTagEvents, localChannelEvents,
+  appearanceChangedEvent, appearanceEvents, applicationDevtoolsChangedEvent, applicationEvents, applicationsEvents,
+  centralContextEvent, centralEvent, centralEvents,
+  filesChangedEvent, filesEvents, filesReadResourceEvent,
+  filesUploadAttachmentEvent, googleTagEvents, localChannelEvents,
   MAIN_IPC_CHANNEL, MAIN_IPC_ERROR_CHANNEL, muxChannelEvents, nativeDesktopEvents,
   networkDiagnosticsEvents, onboardingEvents, openNotificationSessionEvent,
-  providersChangedEvent, providersEvents, settingsChangedEvent, settingsEvents, speechEvent,
-  speechEvents, systemEvents, terminalEvents, terminalSessionEvent, updatesChangedEvent,
+  settingsChangedEvent, settingsEvents, speechEvent,
+  speechEvents, updatesChangedEvent,
   updatesEvents, WINDOW_IPC_CHANNEL, WINDOW_IPC_ERROR_CHANNEL, windowsDesktopServiceChangedEvent,
   windowsDesktopServiceEvents,
   type DesktopIpcBridge, type FileStreamChunk, type LocalChannelDeliveryEvent, type MessageChannelEvents,
@@ -49,13 +48,6 @@ function invokeApi<T extends Record<string, InvokeEventa<any, any>>>(
     try { return await (invokes[k] as any)(args) }
     catch (error) { if (mapError) mapError(error); throw error }
   }])) as any
-}
-
-function rethrowDesktopError(raw: unknown): never {
-  if (raw && typeof raw === "object" && "reason" in raw && isDesktopErrorReason((raw as { reason: unknown }).reason)) {
-    throw Object.assign(raw instanceof Error ? raw : new Error(String(raw)), { reason: (raw as { reason: unknown }).reason })
-  }
-  throw raw
 }
 
 function rethrowCentralError(raw: unknown): never {
@@ -123,7 +115,7 @@ function messageChannelsClient(ctx: EventContext<any, any>, events: MessageChann
 }
 
 export interface DesktopRendererClient {
-  api: DeskfleetDesktopApi
+  api: HostApi
   mainEventaContext: EventContext<any, any>
   windowEventaContext: EventContext<any, any>
   sendGoogleTag(message: GoogleTagMessage): Promise<void>
@@ -142,8 +134,6 @@ export function createDesktopRendererClient(
   const mainCtx = contexts?.main ?? mainAdapter!.context
   const windowCtx = contexts?.window ?? windowAdapter!.context
 
-  const desktop = { ...invokeApi(mainCtx, desktopEvents, rethrowDesktopError), onEvent: (l: Parameters<DeskfleetDesktopApi["desktop"]["onEvent"]>[0]) => onEvent(mainCtx, desktopMediaEvent, l) }
-  const peerSignaling = { candidate: desktop.candidate, close: desktop.close, onEvent: desktop.onEvent }
   const filesBase = invokeApi(mainCtx, filesEvents)
   const files: FilesApi = {
     ...filesBase,
@@ -170,7 +160,7 @@ export function createDesktopRendererClient(
     } as unknown as CentralApi, reportCentralError)
     : undefined
 
-  const api: DeskfleetDesktopApi = {
+  const api: HostApi = {
     platform: bridge.platform,
     locale: bridge.locale,
     ...(central ? { central, onboarding: invokeApi(mainCtx, onboardingEvents) } : {}),
@@ -202,13 +192,6 @@ export function createDesktopRendererClient(
     localChannels: messageChannelsClient(mainCtx, localChannelEvents),
     muxChannels: messageChannelsClient(mainCtx, muxChannelEvents),
     settings: { ...settingsRaw, onChanged: l => onEvent(mainCtx, settingsChangedEvent, l) },
-    catalog: { ...invokeApi(mainCtx, catalogEvents, rethrowDesktopError), onChanged: l => onEvent(mainCtx, catalogChangedEvent, () => l()) },
-    filesystem: invokeApi(mainCtx, filesystemEvents, rethrowDesktopError),
-    system: invokeApi(mainCtx, systemEvents, rethrowDesktopError),
-    providers: { ...invokeApi(mainCtx, providersEvents, rethrowDesktopError), onChanged: l => onEvent(mainCtx, providersChangedEvent, () => l()) },
-    agent: { ...invokeApi(mainCtx, agentEvents, rethrowDesktopError), ...peerSignaling },
-    terminal: { ...invokeApi(mainCtx, terminalEvents, rethrowDesktopError), onSessionEvent: l => onEvent(mainCtx, terminalSessionEvent, l), ...peerSignaling },
-    desktop,
   }
   const sendTag = defineInvoke(mainCtx, googleTagEvents.send)
   const getContext = defineInvoke(mainCtx, centralContextEvent)

@@ -18,7 +18,6 @@ import {
 import { desktopDaemonDirectory, desktopWorkspaceDirectory } from "./daemon-directory.ts"
 import { AppearanceSettingsController } from "./appearance-settings.ts"
 import { installAppearance } from "./appearance.ts"
-import { installDesktopMediaIpc } from "./desktop-media.ts"
 import { installNativeDesktop } from "./native-desktop.ts"
 import { getMainIpc, getWindowIpc } from "./ipc.ts"
 import { keepRunningInBackground } from "./lifecycle.ts"
@@ -148,7 +147,6 @@ function startDesktopClient(): void {
       windowIpc: getWindowIpc(),
       createKeepAwake: () => new KeepAwakeController(join(userData, "keep-awake.json"), powerSaveBlocker),
       createGoogleTag: () => installGoogleTag(),
-      createDesktopMedia: () => installDesktopMediaIpc(),
       createWindowsDesktopService: () => installWindowsDesktopService(),
       prepareAuvBinary: () => auvPath,
       // AUV's Portal identity and consent are a Linux desktop concern.

@@ -10,7 +10,7 @@ import type { NativePeer, PeerConfig } from "@deskfleet/native"
 import { desktopCapabilities, supportsDesktop } from "../desktop/capabilities.ts"
 import { daemonDiscoveryPath, readDaemonDiscovery } from "./discovery.ts"
 import { MAX_CONTROL_MESSAGE_BYTES, desktopErrorReason, type ControlMessage, type ControlRequest, type DaemonDiscovery, type DesktopCapabilities } from "@deskfleet/protocol/control"
-import { parseControlRequest, readControlRequestId } from "./request.ts"
+import { parseControlRequest, readControlEnvelope } from "./request.ts"
 import { endControlSocket } from "./socket.ts"
 import { LocalChannelWriter } from "./local-channel-writer.ts"
 import type { TerminalSessions } from "../terminals/terminals.ts"
@@ -80,11 +80,11 @@ class ControlConnection {
           const end = pending.indexOf(10)
           if (end < 0) break
           if (end > MAX_CONTROL_MESSAGE_BYTES) throw new Error("Local daemon request is too large")
-          const value: unknown = JSON.parse(pending.subarray(0, end).toString("utf8"))
-          const id = readControlRequestId(value)
+          const envelope = readControlEnvelope(JSON.parse(pending.subarray(0, end).toString("utf8")))
           pending = pending.subarray(end + 1)
           try {
-            const request = parseControlRequest(value)
+            if (!this.#authenticated && envelope.method !== "hello") throw new Error("Authenticate with the local daemon first")
+            const request = parseControlRequest(envelope)
             const result = await this.#handle(request)
             if (request.method === "shutdown") {
               // Flush the acknowledgement before shutdown closes client sockets.
@@ -95,7 +95,7 @@ class ControlConnection {
             if (request.method !== "localAck") this.#send({ id: request.id, result })
           } catch (error) {
             const reason = desktopErrorReason(error)
-            this.#send({ id, error: message(error), ...(reason ? { reason } : {}) })
+            this.#send({ id: envelope.id, error: message(error), ...(reason ? { reason } : {}) })
             if (!this.#authenticated) {
               await endControlSocket(this.#socket)
               return
@@ -125,7 +125,6 @@ class ControlConnection {
         ...await this.#permissions.readState(),
       }
     }
-    if (!this.#authenticated) throw new Error("Authenticate with the local daemon first")
     if (this.#closing) throw new Error("Local daemon connection is closed")
     switch (request.method) {
       case "permissionsRefresh": return this.#permissions.refresh()
@@ -169,7 +168,6 @@ class ControlConnection {
         return null
       case "capabilities":
         return this.#capabilities()
-      default: throw new Error("Sign in and select a team; manage machine resources through the backend API")
     }
   }
 

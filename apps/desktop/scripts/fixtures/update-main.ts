@@ -12,7 +12,7 @@ import { UpdateController, type UpdateDriver } from "../../src/main/update-contr
 import { installUpdateIpc, publishUpdateState } from "../../src/main/updates.ts"
 import { windowChromeOptions } from "../../src/main/window-chrome.ts"
 import {
-  catalogEvents, centralContextEvent, centralEvents, desktopEvents, onboardingEvents, providersEvents,
+  centralContextEvent, centralEvents, onboardingEvents,
 } from "../../src/shared/ipc-events.ts"
 import { installOfflineSmokeStubs } from "./smoke-stubs.ts"
 import { BUNDLED_RENDERER_URL, RENDERER_SCHEME } from "../../src/shared/renderer-security.ts"
@@ -88,17 +88,15 @@ void app.whenReady().then(async () => {
     shutdowns++
   }, undefined, false)
   installUpdateIpc(controller)
-  installOfflineSmokeStubs("/projects/worktrees")
+  installOfflineSmokeStubs("/projects/worktrees", {
+    teamId: "1", machineId: "1", machineName: "Development computer", sessions: [], sessionIds: [], workspaces: [
+      { id: "1", name: "DeskFleet", worktrees: [{ id: "1", workspaceId: "1", directories: [{ path: "/projects/deskfleet" }] }] },
+    ],
+  })
   handleApi(getMainIpc(), {
-    target: desktopEvents.target, listCatalog: catalogEvents.list, listProviders: providersEvents.list,
     onboardingGet: onboardingEvents.get, centralStatus: centralEvents.status, centralSite: centralEvents.site,
     centralTeams: centralEvents.teams, centralMachines: centralEvents.machines, centralMembers: centralEvents.members, centralContext: centralContextEvent,
   }, {
-    target: () => ({ id: "local-daemon", name: "Development computer", online: true, desktop: false }),
-    listCatalog: () => ({ teamId: "1", machineId: "1", machineName: "Development computer", sessions: [], sessionIds: [], workspaces: [
-      { id: "1", name: "DeskFleet", worktrees: [{ id: "1", workspaceId: "1", directories: [{ path: "/projects/deskfleet" }] }] },
-    ] }),
-    listProviders: () => ({ revision: "updates-smoke", shellEnvironmentDefault: true, templates: [], providers: [] }),
     onboardingGet: () => ({ step: "complete", permissionSteps: [] }),
     centralStatus: () => ({ serverUrl: "https://fleet.example", siteAdmin: false, user: { id: "user-1", name: "Ada", email: "ada@example.test" } }),
     centralSite: () => ({ siteName: "DeskFleet", announcement: "", allowTeamCreation: true, termsOfServiceUrl: "", privacyTermsUrl: "", telemetryEnabled: false }),
@@ -151,11 +149,22 @@ void app.whenReady().then(async () => {
   await local.webContents.executeJavaScript(`(${setAppearance.toString()})("dark", "zh-cmn-Hans-CN")`)
   await inspect(local, "更新并重启")
   await screenshot(local, "updates-available-zh-dark")
-  local.setSize(960, 700)
   await local.webContents.executeJavaScript(`(() => {
     const separator = document.querySelector('[role="separator"][aria-orientation="vertical"]')
     for (let index = 0; index < 4; index++) separator.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
   })()`)
+  await inspect(local, "更新并重启")
+  // At the minimum window size the sidebar moves into the compact bottom sheet.
+  local.setSize(960, 700)
+  await local.webContents.executeJavaScript(`new Promise(resolve => {
+    const open = () => {
+      const toggle = document.querySelector('[data-sidebar-icon="bottom"]')?.closest("button")
+      if (!toggle) return requestAnimationFrame(open)
+      toggle.click()
+      resolve()
+    }
+    open()
+  })`)
   await inspect(local, "更新并重启")
   await screenshot(local, "updates-minimum-zh-dark")
   const click = () => local.webContents.executeJavaScript(`document.querySelector('[data-app-update] button').click()`)
