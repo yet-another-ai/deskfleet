@@ -772,71 +772,35 @@
     }
   },
   {
-    "name": "deskfleet_remote_session_stop",
-    "operation": "sessionStop",
-    "description": "Stop the running provider process for an Agent Session on another machine while preserving its history and files. Requires the target's session permission.",
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "requestId": {
-          "type": "string",
-          "format": "uuid"
-        },
-        "machineId": {
-          "type": "string",
-          "minLength": 1
-        },
-        "sessionId": {
-          "type": "string",
-          "minLength": 1
-        }
+    "sessionLifecycle": {
+      "stop": {
+        "operation": "sessionStop",
+        "localDescription": "Stop the running provider process for another Session in this Agent's delegation scope while preserving its history and files.",
+        "remoteDescription": "Stop the running provider process for an Agent Session on another machine while preserving its history and files. Requires the target's session permission."
       },
-      "required": [
-        "requestId",
-        "machineId",
-        "sessionId"
-      ],
-      "additionalProperties": false
-    }
-  },
-  {
-    "name": "deskfleet_remote_session_archive",
-    "operation": "sessionArchive",
-    "description": "Archive an Agent Session on another machine, stopping its provider/terminals and applying host worktree cleanup while preserving history and committed HEAD refs for restore. Requires the target's session permission.",
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "requestId": {
-          "type": "string",
-          "format": "uuid"
-        },
-        "machineId": {
-          "type": "string",
-          "minLength": 1
-        },
-        "sessionId": {
-          "type": "string",
-          "minLength": 1
-        }
+      "archive": {
+        "operation": "sessionArchive",
+        "localDescription": "Archive another Session in this Agent's delegation scope, stopping its provider/terminals and applying host worktree cleanup while preserving history and committed HEAD refs.",
+        "remoteDescription": "Archive an Agent Session on another machine, stopping its provider/terminals and applying host worktree cleanup while preserving history and committed HEAD refs for restore. Requires the target's session permission."
       },
-      "required": [
-        "requestId",
-        "machineId",
-        "sessionId"
-      ],
-      "additionalProperties": false
-    }
-  },
-  {
-    "name": "deskfleet_remote_session_restore",
-    "operation": "sessionRestore",
-    "description": "Restore an archived Agent Session on another machine, recreating cleaned worktrees at their saved committed HEADs without starting the provider. Requires the target's session permission.",
-    "inputSchema": {
+      "restore": {
+        "operation": "sessionRestore",
+        "localDescription": "Restore an archived Session in this Agent's delegation scope, recreating cleaned worktrees at their saved committed HEADs without starting the provider.",
+        "remoteDescription": "Restore an archived Agent Session on another machine, recreating cleaned worktrees at their saved committed HEADs without starting the provider. Requires the target's session permission."
+      },
+      "delete": {
+        "operation": "sessionDelete",
+        "localDescription": "Permanently delete another Session and its disposable worktree checkouts in this Agent's delegation scope (never deletes Workspace source directories).",
+        "remoteDescription": "Permanently delete an Agent Session and its disposable worktree checkouts on another machine (never deletes Workspace source directories). Requires the target's session permission."
+      }
+    },
+    "remoteInputSchema": {
       "type": "object",
       "properties": {
         "requestId": {
           "type": "string",
-          "format": "uuid"
+          "format": "uuid",
+          "description": "Reuse the same request ID and arguments when retrying an uncertain delivery."
         },
         "machineId": {
           "type": "string",
@@ -844,7 +808,8 @@
         },
         "sessionId": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "pattern": "\\S"
         }
       },
       "required": [
@@ -881,34 +846,6 @@
           ]
         },
         "title": {
-          "type": "string",
-          "minLength": 1
-        }
-      },
-      "required": [
-        "requestId",
-        "machineId",
-        "sessionId"
-      ],
-      "additionalProperties": false
-    }
-  },
-  {
-    "name": "deskfleet_remote_session_delete",
-    "operation": "sessionDelete",
-    "description": "Permanently delete an Agent Session and its disposable worktree checkouts on another machine (never deletes Workspace source directories). Requires the target's session permission.",
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "requestId": {
-          "type": "string",
-          "format": "uuid"
-        },
-        "machineId": {
-          "type": "string",
-          "minLength": 1
-        },
-        "sessionId": {
           "type": "string",
           "minLength": 1
         }

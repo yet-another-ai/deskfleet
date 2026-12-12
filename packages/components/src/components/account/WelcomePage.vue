@@ -5,7 +5,7 @@ import { Bot, Check, ChevronRight, FolderOpen, KeyRound, Monitor, MousePointer2,
 import { useEventListener, whenever } from "@vueuse/core"
 import { computed, onBeforeUnmount, ref } from "vue"
 import { useI18n } from "vue-i18n"
-import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
+import type { HostApi } from "@deskfleet/client/desktop-api"
 import type { DesktopPermissionsState } from "@deskfleet/client/local-agent"
 import { readMarketingAttribution, readStoredTelemetryConsent } from "@deskfleet/client/marketing-attribution"
 import { DESKTOP_ONBOARDING_PERMISSIONS, type OnboardingPermission, type OnboardingPermissionsState, type OnboardingState, type OnboardingStep } from "@deskfleet/client/onboarding"
@@ -15,7 +15,7 @@ import BrandLogo from "../common/BrandLogo.vue"
 import AuvPermissionControls from "../common/AuvPermissionControls.vue"
 import WindowsDesktopServiceOnboarding from "./WindowsDesktopServiceOnboarding.vue"
 
-const props = defineProps<{ host: DeskfleetDesktopApi; state: OnboardingState }>()
+const props = defineProps<{ host: HostApi; state: OnboardingState }>()
 const emit = defineEmits<{ change: [state: OnboardingState] }>()
 const { t } = useI18n()
 const session = useAccountSession()!

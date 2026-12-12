@@ -1,6 +1,6 @@
 import type { CentralApi } from "./central.ts"
 import type { IceCandidate } from "./desktop-media.ts"
-import { createPeerDisconnectGuard, PEER_SETUP_TIMEOUT_MS } from "./peer-lifecycle.ts"
+import { bindIceCandidate, bufferIceCandidates, createPeerDisconnectGuard, PEER_SETUP_TIMEOUT_MS } from "./peer-lifecycle.ts"
 import { observePeerGrant } from "./peer-telemetry.ts"
 import { relayFailureError } from "./relay.ts"
 import { MuxConnection } from "./mux/connection.ts"
@@ -25,8 +25,9 @@ export async function connectMachineMux(
   released: () => void,
 ): Promise<ConnectedMux | undefined> {
   let peer: MuxPeer | undefined, peerId: string | undefined, closed = false, remoteReady = false, offered = false, disconnected = false
-  let localSdp = "", remoteSdp = "", localSending = Promise.resolve(), remoteAdding = Promise.resolve()
-  const localCandidates: IceCandidate[] = [], remoteCandidates: IceCandidate[] = []
+  let localSdp = "", remoteSdp = ""
+  const localIce = bufferIceCandidates(candidate => central.candidatePeer(peerId!, bindIceCandidate(candidate, localSdp)), fail)
+  const remoteIce = bufferIceCandidates(candidate => peer!.candidate(bindIceCandidate(candidate, remoteSdp)), fail)
   const opened = new Set<MuxLane>()
   let unsubscribe = () => {}, lifetime: ReturnType<typeof setTimeout> | undefined
   let resolve!: () => void, reject!: (error: Error) => void
@@ -40,6 +41,7 @@ export async function connectMachineMux(
   async function close(error = new Error("Machine connection closed")): Promise<void> {
     if (closed) return
     closed = true; clearTimeout(setup); clearTimeout(lifetime); disconnects.clear(); unsubscribe()
+    localIce.stop(); remoteIce.stop()
     signal.removeEventListener("abort", aborted)
     reject(error); connection.close(error); released()
     await Promise.allSettled([peer?.close(), peerId ? central.closePeer(peerId) : undefined])
@@ -63,28 +65,6 @@ export async function connectMachineMux(
       clearTimeout(setup); telemetry?.connected(); resolve()
     }
   }
-  function bound(value: IceCandidate, sdp: string): IceCandidate {
-    if (value.sdpMid) return value
-    const sections = sdp.split(/\r?\nm=/u).slice(1)
-    const index = value.sdpMlineIndex ?? (sections.length === 1 ? 0 : -1)
-    const mid = sections[index]?.match(/^a=mid:(.+)$/mu)?.[1]?.trim()
-    if (!mid) throw new Error("Mux ICE candidate has no negotiated section")
-    return { ...value, sdpMid: mid, sdpMlineIndex: index }
-  }
-  function flushLocal(): void {
-    if (closed || !offered) return
-    const values = localCandidates.splice(0)
-    localSending = localSending.then(async () => {
-      for (const value of values) { if (closed) return; await central.candidatePeer(peerId!, bound(value, localSdp)) }
-    }).catch(error => fail(error instanceof Error ? error : new Error(String(error))))
-  }
-  function flushRemote(): void {
-    if (closed || !remoteReady) return
-    const values = remoteCandidates.splice(0)
-    remoteAdding = remoteAdding.then(async () => {
-      for (const value of values) { if (closed) return; await peer!.candidate(bound(value, remoteSdp)) }
-    }).catch(error => fail(error instanceof Error ? error : new Error(String(error))))
-  }
   async function negotiate(): Promise<boolean> {
     if (signal.aborted) { aborted(); throw new Error("Machine account changed") }
     let grant
@@ -105,14 +85,14 @@ export async function connectMachineMux(
         fail(new Error(event.reason)); return
       }
       const value = event.event
-      if (value.kind === "iceCandidate" && "candidate" in value) { remoteCandidates.push(value.candidate as IceCandidate); flushRemote() }
+      if (value.kind === "iceCandidate" && "candidate" in value) remoteIce.enqueue(value.candidate as IceCandidate)
       else if (value.kind === "stateChanged" && "state" in value) state(String(value.state))
       else if (value.kind === "error") fail(new Error("error" in value ? String(value.error) : "Machine peer failed"))
     })
     peer = await factory(grant.iceServers, {
       data: (lane, bytes) => { if (!closed) connection.receive(lane, bytes) },
       open: lane => { opened.add(lane); checkReady() }, state, fail: error => fail(error, true),
-      candidate: value => { localCandidates.push(value); flushLocal() },
+      candidate: localIce.enqueue,
     })
     if (closed) { await peer.close(); throw new Error("Machine connection cancelled") }
     localSdp = await peer.offer()
@@ -121,9 +101,13 @@ export async function connectMachineMux(
     try { answer = await central.offerPeer(peerId, localSdp) }
     catch (error) { if (isMuxUnsupported(error)) return false; throw error }
     if (closed) throw new Error("Machine connection cancelled")
-    offered = true; flushLocal(); remoteSdp = answer.sdp
+    offered = true
+    localIce.start()
+    remoteSdp = answer.sdp
     await peer.answer(remoteSdp)
-    remoteReady = true; flushRemote(); checkReady()
+    remoteReady = true
+    remoteIce.start()
+    checkReady()
     await ready
     return true
   }

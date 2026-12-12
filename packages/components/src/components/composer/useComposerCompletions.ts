@@ -4,7 +4,7 @@ import { useI18n } from "vue-i18n"
 import { adhdSkillName } from "@deskfleet/protocol/adhd-command"
 import type { AgentConfiguration } from "@deskfleet/client/agent-configuration"
 import { composerTrigger, reconcileComposerMentions, validComposerMentions, type ComposerMention } from "../../services/composer-mentions.ts"
-import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
+import type { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
 import type { SessionTarget } from "../../stores/fleet.ts"
 import { useProvidersStore } from "../../stores/providers.ts"
 import type { WorkspaceCommandMenu } from "../../composables/useWorkspaceCommands.ts"
@@ -20,6 +20,7 @@ export interface ComposerCandidate {
 }
 
 export function useComposerCompletions(options: {
+  agents: ReturnType<typeof useAgentSessionsStore> | undefined
   draft: Ref<string>
   mentions: Ref<ComposerMention[]>
   textarea: Readonly<Ref<HTMLTextAreaElement | null>>
@@ -29,9 +30,9 @@ export function useComposerCompletions(options: {
   configuration: Ref<AgentConfiguration | null>
   discover(): Promise<void>
 }) {
-  const agents = useAgentSessionsStore()
+  const { agents } = options
   const { t } = useI18n()
-  const providers = useProvidersStore()
+  const providers = agents && useProvidersStore()
   const focused = ref(false)
   const composing = ref(false)
   const caret = ref(0)
@@ -45,6 +46,7 @@ export function useComposerCompletions(options: {
   let discoveryKey = ""
   let discovery: Promise<void> | undefined
   const targetKey = computed(() => {
+    if (!agents || !providers) return ""
     const workspace = options.workspace?.()
     if (workspace) return workspace.key
     const target = options.location()
@@ -85,7 +87,7 @@ export function useComposerCompletions(options: {
     const target = options.location()
     if (request !== generation || current?.kind !== "reference") return
     const scope = options.workspace?.()?.referenceScope ?? (target?.session ? { sessionId: target.session.id } : target?.workspace ? { workspaceId: target.workspace.id } : undefined)
-    if (!scope) { loading.value = false; return }
+    if (!scope || !agents) { loading.value = false; return }
     const results = await Promise.allSettled((["file", "session"] as const).map(kind => agents.composerReferences({ ...scope, kind, query: current.query, limit: 12 })))
     if (request !== generation) return
     references.value = results.flatMap(result => result.status === "fulfilled" ? result.value.items.map(item => ({

@@ -30,7 +30,7 @@ function disconnectError(error: NodeJS.ErrnoException): Error {
   return error
 }
 
-/** One authenticated connection owns this window's transient peers and local viewers. */
+/** One discovery connection owns its authenticated local channel claims. */
 export class DaemonClient {
   readonly #socket: Socket
   readonly #pending = new Map<number, PendingRequest>()
@@ -97,13 +97,9 @@ export class DaemonClient {
       return Promise.reject(new Error("Local channel backpressure: send buffer is full"))
     }
     return new Promise((resolve, reject) => {
-      // Startup can await video output for 30 seconds; closing also waits for that native startup lock.
       const timeout = method === "localSend" ? undefined : setTimeout(() => {
-        // A timed-out mutation may still be running. Closing releases its peers.
         this.#end(new Error(`Daemon ${method} request timed out`))
-      }, method === "workspaceSessionCreate" || method === "workspaceSessionDestroy" ? 120_000
-        : ["providerTest", "providerProbe", "providerDiscoverWorkspaces", "providerDiscoverMcpServers", "providerLogin"].includes(method) ? 60_000
-          : method === "start" || method === "close" ? 45_000 : 15_000)
+      }, 15_000)
       this.#pending.set(id, {
         resolve: (value) => resolve(value as ControlMethods[M]["result"]),
         reject,
@@ -123,8 +119,6 @@ export class DaemonClient {
     while ((newline = this.#buffer.indexOf("\n")) !== -1) {
       const line = this.#buffer.slice(0, newline)
       this.#buffer = this.#buffer.slice(newline + 1)
-      // The authenticated daemon can return a catalog accumulated across many
-      // bounded writes. The request size limit does not bound those snapshots.
       try {
         const message = JSON.parse(line) as ControlMessage
         if (!message || typeof message !== "object") throw new Error("Invalid daemon response")

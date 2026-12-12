@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { usePlatformClient } from "../../composables/usePlatformClient.ts"
+import { useMachineClient } from "../../composables/usePlatformClient.ts"
 
 import { DialogTitle } from "reka-ui"
 import { ref, useTemplateRef } from "vue"
@@ -9,7 +9,7 @@ import { useFleetStore } from "../../stores/fleet.ts"
 import WorkspaceForm from "./WorkspaceForm.vue"
 import UiDialog from "../common/UiDialog.vue"
 
-const platformClient = usePlatformClient()
+const platformClient = useMachineClient()
 
 const emit = defineEmits<{ created: [id: string]; cancel: [] }>()
 const dialog = useTemplateRef<InstanceType<typeof UiDialog>>("dialog")

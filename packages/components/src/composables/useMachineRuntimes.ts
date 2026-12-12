@@ -3,7 +3,7 @@ import { createWorkspaceAgentClient } from "../services/workspace-agent-client.t
 import { createPinia, disposePinia } from "pinia"
 import { computed, createApp, h, inject, nextTick, onScopeDispose, ref, shallowReactive, vaporInteropPlugin, watch, type Component, type InjectionKey } from "vue"
 import type { Machine } from "@deskfleet/client/central"
-import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
+import type { DeskfleetDesktopApi, HostApi } from "@deskfleet/client/desktop-api"
 import { remoteMachineClient } from "@deskfleet/client/remote"
 import { accountSessionKey, type AccountSession } from "./useAccountSession.ts"
 import { platformClientKey } from "./usePlatformClient.ts"
@@ -49,7 +49,7 @@ export const useMachineRuntimes = () => inject(machineRuntimesKey, undefined)
 
 /** Opened machines own their stores and peers until they leave the account's Team. */
 export function createMachineRuntimes(
-  host: DeskfleetDesktopApi,
+  host: HostApi,
   session: AccountSession,
   appearance: ReturnType<typeof useAppearanceStore>,
   outlineAudio: ReturnType<typeof useOutlineAudioStore>,

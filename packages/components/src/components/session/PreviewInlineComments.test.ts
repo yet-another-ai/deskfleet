@@ -3,6 +3,7 @@ import { flushPromises, mount, type VueWrapper } from "@vue/test-utils"
 import { createPinia, setActivePinia } from "pinia"
 import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest"
 import { hoveredCommentId, pendingCommentLocate, pulsedCommentId } from "../../composables/useInlineComments.ts"
+import { platformClientKey } from "../../composables/usePlatformClient.ts"
 import { i18n } from "../../i18n/index.ts"
 import { mermaidUiPlugin } from "../../plugins/mermaid/plugin.ts"
 import { previewUiPlugin } from "../../plugins/preview/plugin.ts"
@@ -53,6 +54,22 @@ function setup() {
   document.body.appendChild(host)
   return { pinia, store: useAgentSessionsStore(pinia), textarea: host.querySelector<HTMLTextAreaElement>("[data-composer-input]")!, target: host.querySelector<HTMLElement>("[data-mount]")! }
 }
+
+test("a standalone Web window renders source and image previews without selecting a machine", async () => {
+  const { locale, settings } = getClient()
+  wrapper = mount(PreviewViewer, {
+    props: { mode: "window", kind: "source", filename: "notes.txt", text: "Preview contents" },
+    global: {
+      plugins: [createPinia(), i18n, router],
+      provide: { ...uiShell!.provide, [platformClientKey as symbol]: { platform: "web", locale, settings } },
+    },
+  })
+  expect(wrapper.get("pre code").text()).toBe("Preview contents")
+  expect(wrapper.find("[data-source-line-select]").exists()).toBe(false)
+  const content = "data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'/%3E"
+  await wrapper.setProps({ kind: "image", filename: "image.svg", text: undefined, content })
+  expect(wrapper.get("img").attributes("src")).toBe(content)
+})
 
 test("format registry enables commenting only in tab mode and 0.5s hold ring gates panning", async () => {
   const svg = resolvePreviewFormat("diagram.svg"), mmd = resolvePreviewFormat("flow.mmd"), md = resolvePreviewFormat("README.md")

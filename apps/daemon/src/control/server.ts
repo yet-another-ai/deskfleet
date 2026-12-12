@@ -7,31 +7,19 @@ import { connect, createServer, type Socket } from "node:net"
 import { hostname, tmpdir } from "node:os"
 import { join } from "node:path"
 import type { NativePeer, PeerConfig } from "@deskfleet/native"
-import { readSystemStatus } from "../machine/system-status.ts"
 import { desktopCapabilities, supportsDesktop } from "../desktop/capabilities.ts"
 import { daemonDiscoveryPath, readDaemonDiscovery } from "./discovery.ts"
-import { MAX_CONTROL_MESSAGE_BYTES, desktopErrorEvent, desktopErrorReason, desktopStartupCleanupFailure, desktopStartupFailure, type ControlMessage, type ControlRequest, type DaemonDiscovery, type DesktopCapabilities } from "@deskfleet/protocol/control"
+import { MAX_CONTROL_MESSAGE_BYTES, desktopErrorReason, type ControlMessage, type ControlRequest, type DaemonDiscovery, type DesktopCapabilities } from "@deskfleet/protocol/control"
 import { parseControlRequest, readControlRequestId } from "./request.ts"
 import { endControlSocket } from "./socket.ts"
 import { LocalChannelWriter } from "./local-channel-writer.ts"
-import { TerminalChannel } from "../terminals/channel.ts"
-import { TERMINAL_CHANNEL } from "@deskfleet/protocol/terminal"
 import type { TerminalSessions } from "../terminals/terminals.ts"
 import type { DaemonCatalog } from "../machine/catalog.ts"
-import { listDirectories } from "../files/filesystem.ts"
 import { DesktopPermissions } from "../desktop/permissions.ts"
-import type { AgentSessions } from "../agent/sessions.ts"
-import { AgentChannel } from "../agent/channel.ts"
-import { AGENT_CHANNEL } from "@deskfleet/protocol/agent"
 import type { AgentProvider } from "../acp/connection.ts"
-import type { AgentProviders } from "../providers/providers.ts"
-import type { ProviderSetup } from "../providers/setup.ts"
-import { discoverProviderWorkspaces } from "../providers/workspaces.ts"
-import { discoverProviderMcpServers } from "../providers/mcp-servers.ts"
 import type { CentralClient } from "../central/client.ts"
 import { MachineRuntime } from "../machine/runtime.ts"
 import type { CentralTransport } from "@deskfleet/client/central-transport"
-import { DESKTOP_ERROR_DRAIN_TIMEOUT_MS, DesktopInputChannel, DESKTOP_INPUT_CHANNEL } from "../desktop/input.ts"
 
 /** The daemon's ownership surface, injectable without screen capture in tests. */
 export interface ControlPeers {
@@ -45,81 +33,37 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-interface OwnedPeer {
-  nativeId: string
-  peer: Promise<NativePeer>
-  terminal?: TerminalChannel
-  agent?: AgentChannel
-  input?: DesktopInputChannel
-  desktopStart?: "starting" | "started"
-  drainingTerminalError?: boolean
-  terminalErrorTimer?: ReturnType<typeof setTimeout>
-}
-
 class ControlConnection {
   readonly #socket: Socket
   readonly #token: string
-  readonly #peers: ControlPeers
   readonly #capabilities: Capabilities
-  readonly #terminals: TerminalSessions
-  readonly #catalog: DaemonCatalog
   readonly #permissions: DesktopPermissions
-  readonly #agents: () => AgentSessions
-  readonly #providers: AgentProviders
-  readonly #setup: ProviderSetup
-  readonly #onShutdownRequested: (() => void) | undefined
+  readonly #onShutdownRequested?: () => void
   readonly #machine: MachineRuntime
-  readonly #allowLocalControlForTests: boolean
-  readonly #desktopErrorDrainMs: number
-  readonly #sessions = new Map<string, OwnedPeer>()
-  readonly #closingSessions = new Map<string, Promise<void>>()
-  readonly #desktopOperations = new Set<Promise<void>>()
   readonly #localPeers = new Map<string, CentralClient>()
   readonly #localWriter: LocalChannelWriter
-  readonly #dialed = new Set<string>()
   readonly #unsubscribe: () => void
   #authenticated = false
   #closing: Promise<void> | undefined
 
-  constructor(socket: Socket, token: string, peers: ControlPeers, capabilities: Capabilities, terminals: TerminalSessions, catalog: DaemonCatalog, permissions: DesktopPermissions, agents: () => AgentSessions, providers: AgentProviders, setup: ProviderSetup, machine: MachineRuntime, allowLocalControlForTests: boolean, onShutdownRequested?: () => void, desktopErrorDrainMs = DESKTOP_ERROR_DRAIN_TIMEOUT_MS) {
+  constructor(socket: Socket, token: string, capabilities: Capabilities, permissions: DesktopPermissions, machine: MachineRuntime, onShutdownRequested?: () => void) {
     this.#socket = socket
     this.#localWriter = new LocalChannelWriter(socket)
     this.#token = token
-    this.#peers = peers
     this.#capabilities = capabilities
-    this.#terminals = terminals
-    this.#catalog = catalog
     this.#permissions = permissions
-    this.#agents = agents
-    this.#providers = providers
-    this.#setup = setup
     this.#onShutdownRequested = onShutdownRequested
     this.#machine = machine
-    this.#allowLocalControlForTests = allowLocalControlForTests
-    this.#desktopErrorDrainMs = desktopErrorDrainMs
-    const unsubscribeTerminals = allowLocalControlForTests ? terminals.onChange(event => {
-      if (event.kind === "terminalHungup") this.#dialed.delete(event.terminalId)
-      if (this.#authenticated) this.#send({ event })
-    }) : () => {}
-    const unsubscribeCatalog = allowLocalControlForTests ? catalog.onChange(event => {
-      if (this.#authenticated) this.#send({ event })
-    }) : () => {}
-    const unsubscribePermissions = permissions.onChange(permissions => {
+    this.#unsubscribe = permissions.onChange(permissions => {
       if (this.#authenticated) this.#send({ event: { kind: "desktopPermissionsChanged", permissions } })
     })
-    const unsubscribeProviders = allowLocalControlForTests ? providers.onChanged(() => {
-      if (this.#authenticated) this.#send({ event: { kind: "providersChanged" } })
-    }) : () => {}
-    this.#unsubscribe = () => { unsubscribeTerminals(); unsubscribeCatalog(); unsubscribePermissions(); unsubscribeProviders() }
     socket.on("error", () => {})
-    socket.once("close", () => { void this.close().catch(error => console.error("Desktop session cleanup failed", error)) })
+    socket.once("close", () => { void this.close().catch(error => console.error("Local channel cleanup failed", error)) })
   }
 
   #send(value: ControlMessage): void {
     if (this.#socket.destroyed || this.#socket.writableEnded) return
     const data = JSON.stringify(value) + "\n"
-    // Bound an already-stalled client's queue, while allowing one catalog
-    // snapshot to exceed the per-request size limit.
     if (this.#socket.writableLength > MAX_CONTROL_MESSAGE_BYTES * 4) {
       this.#socket.destroy()
       return
@@ -141,26 +85,6 @@ class ControlConnection {
           pending = pending.subarray(end + 1)
           try {
             const request = parseControlRequest(value)
-            if (this.#authenticated && this.#allowLocalControlForTests && (request.method === "start" || request.method === "close")) {
-              // Hardware startup and cleanup can wait; keep other local requests responsive.
-              const operation = this.#handle(request).then(
-                result => this.#send({ id: request.id, result }),
-                error => {
-                  const reason = desktopErrorReason(error)
-                  this.#send({ id: request.id, error: message(error), ...(reason ? { reason } : {}) })
-                },
-              ).finally(() => this.#desktopOperations.delete(operation))
-              this.#desktopOperations.add(operation)
-              continue
-            }
-            if (["providerTest", "providerProbe", "providerDiscoverWorkspaces", "providerDiscoverMcpServers", "providerInstall", "providerLogin"].includes(request.method) && this.#authenticated) {
-              // Probes and setup can take seconds; keep terminal I/O and other requests responsive.
-              void this.#handle(request).then(
-                result => this.#send({ id: request.id, result }),
-                error => this.#send({ id: request.id, error: message(error) }),
-              )
-              continue
-            }
             const result = await this.#handle(request)
             if (request.method === "shutdown") {
               // Flush the acknowledgement before shutdown closes client sockets.
@@ -182,7 +106,7 @@ class ControlConnection {
         if (pending.length > MAX_CONTROL_MESSAGE_BYTES) throw new Error("Local daemon request is too large")
       }
     } catch {
-      // Malformed framing and socket errors terminate only this client's sessions.
+      // Malformed framing and socket errors terminate only this connection.
       this.#socket.destroy()
     } finally {
       await this.close()
@@ -203,9 +127,6 @@ class ControlConnection {
     }
     if (!this.#authenticated) throw new Error("Authenticate with the local daemon first")
     if (this.#closing) throw new Error("Local daemon connection is closed")
-    if (!this.#allowLocalControlForTests && !["shutdown", "capabilities", "centralStatus", "centralEnroll", "centralPrepareEnrollment", "permissionsRefresh", "permissionRequest", "localOpen", "localSend", "localAck", "localClose"].includes(request.method)) {
-      throw new Error("Sign in and select a team; manage machine resources through the backend API")
-    }
     switch (request.method) {
       case "permissionsRefresh": return this.#permissions.refresh()
       case "permissionRequest": return this.#permissions.requestPermission(request.params.permission)
@@ -243,245 +164,22 @@ class ControlConnection {
         this.#localWriter.acknowledge(request.params.peerId, request.params.sequence)
         return null
       }
-      case "providerList":
-        return this.#providers.snapshot()
-      case "providerCreate":
-        return this.#providers.create(request.params.provider)
-      case "providerUpdate":
-        return this.#providers.update(request.params.providerId, request.params.changes)
-      case "providerRemove":
-        await this.#providers.remove(request.params.providerId)
-        return null
-      case "providerTest":
-        return this.#providers.test(request.params.provider)
-      case "providerProbe":
-        return this.#setup.probe(request.params.provider)
-      case "providerDiscoverWorkspaces":
-        return discoverProviderWorkspaces(this.#providers.get(request.params.providerId))
-      case "providerDiscoverMcpServers":
-        return discoverProviderMcpServers(this.#providers.get(request.params.providerId))
-      case "providerInstall":
-        return this.#setup.install(request.params.provider)
-      case "providerLogin":
-        return this.#setup.login(request.params.provider)
       case "shutdown":
         if (!this.#onShutdownRequested) throw new Error("Daemon shutdown is unavailable")
         return null
-      case "directoryList":
-        return listDirectories(request.params.path)
-      case "catalogList":
-      case "workspaceCreate":
-      case "workspaceUpdate":
-      case "workspaceDelete":
-      case "workspaceSessionCreate":
-        return this.#catalog.handle(request)
-      case "workspaceSessionDestroy": {
-        const managed = (await this.#agents().journal.list()).some(session => session.id === request.params.sessionId)
-        if (managed) throw new Error("Delete Agent Sessions through the Agent Session service")
-        return this.#catalog.handle(request)
-      }
       case "capabilities":
         return this.#capabilities()
-      case "systemStatus":
-        return readSystemStatus()
-      case "terminalList":
-        return this.#terminals.list()
-      case "terminalDial": {
-        let params = request.params
-        if (params.mode === "create" && params.worktreeId !== undefined) {
-          const worktree = await this.#catalog.sessionWorktreeById(params.worktreeId)
-          if (!worktree?.sessionId || !worktree.directories[0]) throw new Error("Session worktree is unavailable")
-          params = { ...params, cwd: params.cwd ?? worktree.directories[0].path }
-        }
-        const terminal = await this.#terminals.dial(params)
-        this.#dialed.add(terminal.id)
-        return terminal
-      }
-      case "terminalHangup":
-        await this.#terminals.hangup(request.params.terminalId)
-        return null
-      case "offer":
-      case "terminalOffer":
-      case "agentOffer": {
-        const { sessionId, sdp } = request.params
-        if (this.#sessions.has(sessionId) || this.#closingSessions.has(sessionId)) throw new Error("Desktop session already exists")
-        if (this.#sessions.size >= 8) throw new Error("Too many desktop sessions")
-        const config: PeerConfig = request.method === "offer" ? { video: request.params.codec, audio: request.params.audio } : {}
-        const nativeId = randomUUID()
-        const owned: OwnedPeer = { nativeId, peer: this.#peers.create(nativeId, config) }
-        this.#sessions.set(sessionId, owned)
-        try {
-          const peer = await owned.peer
-          if (request.method === "offer") {
-            const authorize = () => {
-              if (this.#sessions.get(sessionId) !== owned || this.#closing) throw new Error("Desktop session is closed")
-            }
-            owned.input = new DesktopInputChannel(peer, authorize, authorize)
-          }
-          if (request.method === "terminalOffer") {
-            owned.terminal = new TerminalChannel(
-              this.#terminals,
-              text => peer.sendText(TERMINAL_CHANNEL, text),
-              error => {
-                this.#send({ event: { sessionId, kind: "error", error: message(error) } })
-                void this.#closeSession(sessionId).catch(cleanup => console.error("Terminal peer cleanup failed", cleanup))
-              },
-              id => this.#dialed.has(id),
-            )
-          }
-          if (request.method === "agentOffer") {
-            const agents = this.#agents()
-            owned.agent = new AgentChannel(agents, agents.actor(), bytes => peer.sendData(AGENT_CHANNEL, Buffer.from(bytes), true), error => {
-              this.#send({ event: { sessionId, kind: "error", error: message(error) } })
-              void this.#closeSession(sessionId).catch(cleanup => console.error("Agent peer cleanup failed", cleanup))
-            })
-          }
-          void this.#events(sessionId, owned, peer)
-          return { sdp: await peer.answerOffer(sdp) }
-        } catch (error) {
-          await this.#closeSession(sessionId)
-          throw error
-        }
-      }
-      case "candidate":
-        await (await this.#session(request.params.sessionId)).addIceCandidate(request.params.candidate)
-        return null
-      case "start": {
-        const { sessionId, displayId, fps, bitrateBps, maxWidth, maxHeight, control, audio, forceCodec } = request.params
-        const owned = this.#sessions.get(sessionId)
-        if (!owned) throw new Error("Unknown desktop session on this connection")
-        if (owned.terminal || owned.agent) throw new Error("Data-only peers cannot start desktop capture")
-        if (owned.desktopStart) throw new Error(`Desktop stream is already ${owned.desktopStart}`)
-        owned.desktopStart = "starting"
-        const peer = await owned.peer
-        const assertLive = () => {
-          if (this.#sessions.get(sessionId) !== owned || this.#closing) throw new Error("Desktop session is closed")
-        }
-        try {
-          assertLive()
-          // Set delivery before capture can produce its first audio packet.
-          if (audio !== undefined) peer.setDesktopAudio(audio)
-          await peer.startDesktop({ displayId, fps, bitrateBps,
-            ...(forceCodec === undefined ? {} : { forceCodec }),
-            ...(maxWidth === undefined ? {} : { maxWidth, maxHeight }),
-            ...(control === undefined ? {} : { control }) })
-          assertLive()
-          await owned.input!.started(control === true, audio ?? false)
-          assertLive()
-          owned.desktopStart = "started"
-        } catch (error) {
-          const startupError = desktopStartupFailure(error, peer.takeMediaFailure?.())
-          try { await this.#closeSession(sessionId) }
-          catch (cleanup) {
-            throw desktopStartupCleanupFailure(startupError, cleanup)
-          }
-          throw startupError
-        }
-        return null
-      }
-      case "close":
-        await this.#closeSession(request.params.sessionId)
-        return null
+      default: throw new Error("Sign in and select a team; manage machine resources through the backend API")
     }
-  }
-
-  async #session(sessionId: string): Promise<NativePeer> {
-    const owned = this.#sessions.get(sessionId)
-    if (!owned) throw new Error("Unknown desktop session on this connection")
-    return owned.peer
-  }
-
-  async #events(sessionId: string, owned: OwnedPeer, peer: NativePeer): Promise<void> {
-    try {
-      for (;;) {
-        const event = await peer.nextEvent()
-        if (this.#sessions.get(sessionId) !== owned || this.#socket.destroyed) return
-        if (!event) {
-          await this.#closeSession(sessionId)
-          return
-        }
-        await owned.input?.receive(event)
-        if (owned.terminal && event.label === TERMINAL_CHANNEL) {
-          if (event.kind === "data" && event.data) {
-            void owned.terminal.receive(event.data, event.isString === true).catch(error => {
-              if (this.#sessions.get(sessionId) !== owned) return
-              this.#send({ event: { sessionId, kind: "error", error: message(error) } })
-              void this.#closeSession(sessionId).catch(cleanup => console.error("Terminal peer cleanup failed", cleanup))
-            })
-          }
-          if (event.kind === "dataChannelClosed") owned.terminal.close()
-        }
-        if (owned.agent && event.label === AGENT_CHANNEL) {
-          if (event.kind === "data" && event.data) owned.agent.receive(event.data, event.isString === true)
-          if (event.kind === "dataChannelClosed") owned.agent.close()
-        }
-        if (!owned.drainingTerminalError) {
-          if (event.kind === "iceCandidate" && event.candidate) this.#send({ event: { sessionId, kind: "iceCandidate", candidate: event.candidate } })
-          if (event.kind === "stateChanged" && event.state) this.#send({ event: { sessionId, kind: "stateChanged", state: event.state } })
-        }
-        if (event.kind === "error") {
-          if (owned.drainingTerminalError) continue
-          const outgoing = desktopErrorEvent(sessionId, event.error ?? "Desktop stream failed", event.reason)
-          this.#send({ event: outgoing })
-          if (owned.desktopStart === "started") {
-            owned.drainingTerminalError = true
-            // Release capture and input immediately, deliver the terminal error
-            // over the open ordered channel, and let the viewer observe it before
-            // tearing down the WebRTC transport.
-            await owned.input?.reportError(outgoing.error, outgoing.reason)
-            owned.input?.close()
-            await peer.stopDesktop?.().catch(error => console.error("Desktop stop after error failed", error))
-            if (this.#sessions.get(sessionId) !== owned || this.#socket.destroyed) return
-            owned.terminalErrorTimer = setTimeout(() => {
-              void this.#closeSession(sessionId).catch(error => console.error("Drained desktop session cleanup failed", error))
-            }, this.#desktopErrorDrainMs)
-            owned.terminalErrorTimer.unref()
-            continue
-          }
-          await this.#closeSession(sessionId)
-          return
-        }
-        if (event.state === "failed" || event.state === "closed" || (event.kind === "dataChannelClosed" && event.label === DESKTOP_INPUT_CHANNEL)) {
-          await this.#closeSession(sessionId)
-          return
-        }
-      }
-    } catch (error) {
-      if (this.#sessions.get(sessionId) === owned) {
-        this.#send({ event: { sessionId, kind: "error", error: message(error) } })
-        await this.#closeSession(sessionId).catch(cleanup => console.error("Desktop peer cleanup failed", cleanup))
-      }
-    }
-  }
-
-  async #closeSession(sessionId: string): Promise<void> {
-    const closing = this.#closingSessions.get(sessionId)
-    if (closing) return closing
-    const owned = this.#sessions.get(sessionId)
-    if (!owned) return
-    this.#sessions.delete(sessionId)
-    clearTimeout(owned.terminalErrorTimer)
-    owned.terminal?.close()
-    owned.agent?.close()
-    owned.input?.close()
-    const pending = this.#peers.close(owned.nativeId)
-    this.#closingSessions.set(sessionId, pending)
-    try { await pending }
-    finally { this.#closingSessions.delete(sessionId) }
   }
 
   close(): Promise<void> {
     this.#socket.destroy()
     this.#unsubscribe()
-    this.#dialed.clear()
     this.#localWriter.close()
-    this.#closing ??= Promise.allSettled([
-      ...this.#desktopOperations,
-      ...[...new Set([...this.#sessions.keys(), ...this.#closingSessions.keys()])].map(id => this.#closeSession(id)),
-      ...[...this.#localPeers].map(([id, central]) => central.closeLocal(id, this)),
-    ]).then(results => {
+    this.#closing ??= Promise.allSettled([...this.#localPeers].map(([id, central]) => central.closeLocal(id, this))).then(results => {
       const errors = results.flatMap(result => result.status === "rejected" ? [result.reason] : [])
-      if (errors.length) throw new AggregateError(errors, "Failed to close desktop sessions")
+      if (errors.length) throw new AggregateError(errors, "Failed to close local channels")
     })
     return this.#closing
   }
@@ -513,7 +211,7 @@ async function publishDiscovery(directory: string, discovery: DaemonDiscovery): 
   }
 }
 
-export async function startControlServer(peers: ControlPeers, directory: string, capabilities: Capabilities = desktopCapabilities, terminals?: TerminalSessions, onShutdownRequested?: () => void, permissions = new DesktopPermissions(), agentProvider?: AgentProvider, options: { superRoute?: typeof routeSuperMessage; agentQuotas?: AgentQuotaAuthority; allowLocalControlForTests?: boolean; auvPath?: string; workspaceDirectory?: string; openCatalog?: Parameters<DaemonCatalog["init"]>[0]; centralTransport?: CentralTransport; desktopErrorDrainMs?: number } = {}) {
+export async function startControlServer(peers: ControlPeers, directory: string, capabilities: Capabilities = desktopCapabilities, terminals?: TerminalSessions, onShutdownRequested?: () => void, permissions = new DesktopPermissions(), agentProvider?: AgentProvider, options: { superRoute?: typeof routeSuperMessage; agentQuotas?: AgentQuotaAuthority; auvPath?: string; workspaceDirectory?: string; openCatalog?: Parameters<DaemonCatalog["init"]>[0]; centralTransport?: CentralTransport } = {}) {
   const machine = new MachineRuntime(directory, { peers, capabilities, agentProvider, terminals, ...options })
   await mkdir(directory, { recursive: true, mode: 0o700 })
   if (process.platform !== "win32") await chmod(directory, 0o700)
@@ -532,10 +230,7 @@ export async function startControlServer(peers: ControlPeers, directory: string,
     let connection: ControlConnection | undefined
     const operation = initialized.then(() => {
       if (stopping || socket.destroyed) { socket.destroy(); return }
-      const current = machine.current
-      connection = new ControlConnection(socket, discovery.token, peers, capabilities, current.terminals, current.catalog, permissions,
-        () => machine.current.agents, current.providers, current.setup, machine,
-        options.allowLocalControlForTests === true, onShutdownRequested, options.desktopErrorDrainMs)
+      connection = new ControlConnection(socket, discovery.token, capabilities, permissions, machine, onShutdownRequested)
       connections.add(connection)
       return connection.run()
     }).catch(error => {

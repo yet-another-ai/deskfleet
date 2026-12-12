@@ -7,7 +7,7 @@ import { useI18n } from "vue-i18n"
 import { mcpServersClient } from "@deskfleet/client/mcp-servers"
 import type { AgentProviderConfig, ProviderMcpServerDiscovery } from "@deskfleet/protocol/provider"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
-import { usePlatformClient } from "../../composables/usePlatformClient.ts"
+import { useMachineClient } from "../../composables/usePlatformClient.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
 import UiButton from "../common/UiButton.vue"
 import UiCheckbox from "../common/UiCheckbox.vue"
@@ -20,7 +20,7 @@ const props = defineProps<{ provider?: AgentProviderConfig; machineName: string 
 const emit = defineEmits<{ close: []; imported: []; busy: [value: boolean] }>()
 const dialog = useTemplateRef<InstanceType<typeof UiDialog>>("dialog")
 const { t } = useI18n()
-const client = usePlatformClient()
+const client = useMachineClient()
 const account = useAccountSession()
 const fleet = useFleetStore()
 const teamId = account?.teamId.value

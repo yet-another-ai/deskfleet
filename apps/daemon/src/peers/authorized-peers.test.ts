@@ -398,15 +398,15 @@ for (const phase of ["before native startup", "during input readiness"] as const
   })
 }
 
-for (const reason of ["encoder", "lowBandwidth", undefined] as const) {
+for (const reason of ["encoder", "lowBandwidth", "accessibility", undefined] as const) {
   test(`desktop startup keeps ${reason ?? "generic"} classification when cleanup also fails`, async context => {
     const cleanup = encoderFailure("encoder worker terminated during cleanup")
     const f = fixture(undefined, cleanup)
     context.mock.method(console, "error", () => {})
     context.after(() => f.peers.closeAll())
-    const startup = new Error(reason ? "native stream failed during startup" : "screen capture permission denied")
+    const startup = new Error(reason === "accessibility" ? "desktop control needs Accessibility permission on the remote Mac" : reason ? "native stream failed during startup" : "screen capture permission denied")
     f.native.startDesktop = async () => { throw startup }
-    f.native.takeMediaFailure = () => reason ? { message: startup.message, reason } : null
+    f.native.takeMediaFailure = () => reason && reason !== "accessibility" ? { message: startup.message, reason } : null
     await f.peers.offer({ peerId: "peer", sdp, authorization: { ...grant(), purpose: "desktop", actions: ["desktop:stream", "desktop:control"] }, iceServers: [] })
     await assert.rejects(f.peers.start("peer", { displayId: 7, control: true }), error => {
       assert.ok(error instanceof AggregateError)

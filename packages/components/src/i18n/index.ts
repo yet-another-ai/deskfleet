@@ -1,4 +1,4 @@
-import { client as platformClient } from "@deskfleet/client/platform"
+import { getHost } from "@deskfleet/client/platform"
 import { createI18n } from "vue-i18n"
 import enUS from "../../locales/en-US.json"
 import jaJP from "../../locales/ja-JP.json"
@@ -8,7 +8,7 @@ import { DEFAULT_LOCALE } from "@deskfleet/client/i18n"
 // Components use `useI18n()`; Vapor components do not receive global `$t`.
 export const i18n = createI18n({
   legacy: false,
-  locale: platformClient.locale,
+  locale: getHost().locale,
   fallbackLocale: DEFAULT_LOCALE,
   messages: {
     "en-US": enUS,

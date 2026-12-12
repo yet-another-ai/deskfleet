@@ -19,6 +19,7 @@ export function invariantNames(source: string): string[] {
 // Six transitions cover the short lifecycles. Longer bounds include the
 // retry, replacement or rollback that completes the regression witness.
 const verificationBounds: Record<string, number> = {
+  "client_message_channel.qnt": 8,
   "client_viewer_replacement.qnt": 11,
   "daemon_mcp_conflict_guard.qnt": 8,
   "daemon_mcp_session_lifecycle.qnt": 8,

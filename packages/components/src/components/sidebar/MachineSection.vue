@@ -21,7 +21,7 @@ import { useI18n } from "vue-i18n"
 import { useRoute, useRouter, type RouteLocationRaw } from "vue-router"
 import { intlLocale, type AppLocale } from "@deskfleet/client/i18n"
 import type { AgentSessionSummary, MachineSummary, WorkspaceSummary } from "../../stores/fleet-types.ts"
-import { usePlatformClient } from "../../composables/usePlatformClient.ts"
+import { useMachineClient } from "../../composables/usePlatformClient.ts"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
 import { useHiddenWorkspaces } from "../../composables/useHiddenWorkspaces.ts"
 import { useMachineRuntimes } from "../../composables/useMachineRuntimes.ts"
@@ -66,7 +66,7 @@ const terminals = useTerminalsStore()
 const route = useRoute()
 const router = useRouter()
 const account = useAccountSession()
-const client = usePlatformClient()
+const client = useMachineClient()
 const runtimes = useMachineRuntimes()
 const sidebarFilter = useSidebarFilter()
 const sidebarFolders = useSidebarFolders()

@@ -1,11 +1,11 @@
-import { app, BrowserWindow, net, protocol } from "electron"
+import { app, BrowserWindow, ipcMain, net, protocol } from "electron"
 import { execFile } from "node:child_process"
 import { writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { promisify } from "node:util"
-import { installDesktopMediaIpc } from "../../src/main/desktop-media.ts"
-import { attachMainRenderer } from "../../src/main/ipc.ts"
+import { installSmokeMachine, requestMachine } from "./smoke-machine-client.ts"
+import { attachMainRenderer, isMainRendererSender } from "../../src/main/ipc.ts"
 import { installRendererPermissions, registerRendererScheme, resolveRendererResourcePath } from "../../src/main/renderer-protocol.ts"
 import { BUNDLED_RENDERER_URL, RENDERER_SCHEME } from "../../src/shared/renderer-security.ts"
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
@@ -84,6 +84,9 @@ async function exerciseGitChanges(phase: "initial" | "live" | "restore"): Promis
 
   if (phase !== "live") {
     if (!changes()) throw new Error("Changes panel was missing")
+    const uncommitted = changes()!.querySelector<HTMLButtonElement>('[data-git-mode="uncommitted"]')
+    if (!uncommitted) throw new Error("Uncommitted change mode was missing")
+    if (uncommitted.getAttribute("aria-pressed") !== "true") uncommitted.click()
     if (phase === "initial") {
       if (document.querySelector("[data-git-tree]")) throw new Error("File tree must stay hidden until the toggle opens it")
       await open("README.md", "staged", "+Smoke staged baseline")
@@ -113,7 +116,7 @@ async function exerciseGitChanges(phase: "initial" | "live" | "restore"): Promis
   }
   const view = diff("README.md", "unstaged")!
   const aside = changes()!
-  const content = view.querySelector<HTMLElement>(".git-diff-content")!
+  const content = view.querySelector<HTMLElement>(".git-diff-content [data-reka-scroll-area-viewport]")!
   const header = view.querySelector("header")!
   const headerTop = header.getBoundingClientRect().top
   content.scrollTop = 100
@@ -126,6 +129,7 @@ async function exerciseGitChanges(phase: "initial" | "live" | "restore"): Promis
 // Evaluate in the production renderer with its production sandboxed preload.
 async function exerciseAgent(context: AgentSmokeContext): Promise<AgentSmokeResult> {
   const api = (window as unknown as { deskfleet: DeskfleetDesktopApi }).deskfleet
+  api.agent.control = (window as unknown as { smokeAgentControl: typeof api.agent.control }).smokeAgentControl
   function require(condition: unknown, message: string): asserts condition {
     if (!condition) throw new Error(message)
   }
@@ -167,15 +171,14 @@ async function exerciseAgent(context: AgentSmokeContext): Promise<AgentSmokeResu
     await until(() => !!document.querySelector('[data-agent-configuration-options] [role="menuitemradio"]'), `${kind} choices`)
     if (kind === "model") require(configurationChoice("fast")?.textContent?.trim() === "Smoke Fast", "Model options must come from the provider")
   }
-  async function selectedConfiguration(kind: "agent" | "model" | "reasoning"): Promise<string | null> {
-    await openConfigurationOptions(kind)
-    return document.querySelector('[data-agent-configuration-options] [role="menuitemradio"][aria-checked="true"]')?.getAttribute("data-value") ?? null
+  function selectedConfiguration(kind: "agent" | "model" | "reasoning") {
+    return configurationControl(kind)?.dataset.value
   }
   async function selectConfiguration(kind: "agent" | "model" | "reasoning", value: string): Promise<void> {
     await openConfigurationOptions(kind)
     await until(() => !!configurationChoice(value) && !configurationChoice(value)!.hasAttribute("data-disabled"), `${value} choice`)
     configurationChoice(value)!.click()
-    await until(async () => await selectedConfiguration(kind) === value, `Confirmed agent configuration ${value}`)
+    await until(() => selectedConfiguration(kind) === value, `Confirmed agent configuration ${value}`)
   }
   async function collapseConfiguration(): Promise<void> {
     if (configuration()) configurationTrigger()!.click()
@@ -296,6 +299,9 @@ async function exerciseAgent(context: AgentSmokeContext): Promise<AgentSmokeResu
     providerId = configuredProvider.id
     await until(() => [...document.querySelectorAll("[data-composer-context]")].some(element => element.textContent?.includes(workspace.name)), "New Session workspace target")
     require(location.hash === "#/", "Initial route must be New Session")
+    const worktree = document.querySelector<HTMLElement>('[aria-label="New worktree"]')!
+    if (worktree.getAttribute("aria-checked") !== "true") worktree.click()
+    await until(() => worktree.getAttribute("aria-checked") === "true", "New worktree selected")
     await expandConfiguration()
     await selectConfiguration("agent", providerId)
     require(configurationControl("agent")?.textContent?.includes("Smoke Codex"), "Agent submenu must select the configured provider")
@@ -305,12 +311,15 @@ async function exerciseAgent(context: AgentSmokeContext): Promise<AgentSmokeResu
     await collapseConfiguration()
     await verifyCompletions()
     await send("Smoke first prompt", "Send")
-    await until(() => /^#\/sessions\/[0-9]+$/u.test(location.hash), "Created Session route")
-    sessionId = location.hash.split("/").at(-1)!
+    const createdSessionId = () => /^#\/sessions\/([0-9]+)(?:\?|$)/u.exec(location.hash)?.[1]
+    await until(() => !!createdSessionId(), "Created Session route")
+    sessionId = createdSessionId()!
     await until(() => !!conversation()?.innerText.includes("stream two") && !!button("Cancel turn"), "Live streamed response before turn completion")
     await verifySessionPrimitives()
     await send("Smoke queued candidate", "Add to backlog")
     await send("Smoke selected steer", "Add to backlog")
+    await until(() => !!backlog()?.querySelector("[data-backlog-toggle]"), "Collapsed backlog")
+    backlog()!.querySelector<HTMLButtonElement>("[data-backlog-toggle]")!.click()
     await until(() => backlog()?.querySelectorAll("li[data-input-id]").length === 2, "Two visible backlog candidates")
     const selected = () => [...backlog()!.querySelectorAll<HTMLElement>("li[data-input-id]")].find(element => element.innerText.includes("Smoke selected steer"))!
     await click("Steer now", selected)
@@ -348,10 +357,10 @@ async function exerciseAgent(context: AgentSmokeContext): Promise<AgentSmokeResu
     submit.click()
     await until(() => !!conversation()?.innerText.includes("queued reply") && !button("Cancel turn") && !backlog(), "Backlog execution after permission and first turn completion")
     await expandConfiguration()
-    require(configurationControl("agent")?.hasAttribute("data-disabled") && configurationControl("agent")?.dataset.value === providerId, "A running Session must retain its selected provider")
-    require(await selectedConfiguration("model") === "fast" && await selectedConfiguration("reasoning") === "high", "A running Session must retain its draft model and reasoning selections")
+    require(selectedConfiguration("agent") === providerId, "A running Session must retain its selected provider")
+    require(selectedConfiguration("model") === "fast" && selectedConfiguration("reasoning") === "high", "A running Session must retain its draft model and reasoning selections")
     await selectConfiguration("model", "balanced")
-    require(await selectedConfiguration("reasoning") === "medium", "Changing the Session model must refresh its provider-supplied reasoning configuration")
+    await until(() => selectedConfiguration("reasoning") === "medium", "Updated reasoning configuration for the new model")
     await collapseConfiguration()
     await send("Smoke changed model prompt", "Send")
     await until(() => !!conversation()?.innerText.includes("changed model reply") && !button("Cancel turn"), "Prompt with updated Session model")
@@ -371,6 +380,7 @@ async function exerciseAgent(context: AgentSmokeContext): Promise<AgentSmokeResu
   }
   await until(() => ![...document.querySelectorAll('[role="status"]')].some(element => element.textContent?.includes("Restoring conversation")), "History replay completed")
   await verifyConversation()
+  for (const group of conversation()!.querySelectorAll<HTMLButtonElement>('[data-activity-trigger][aria-expanded="false"]')) group.click()
   const providerTerminal = () => conversation()?.querySelector<HTMLElement>('[data-agent-terminal="smoke-provider-terminal"]')
   for (let attempt = 0; attempt < 2; attempt++) {
     await click("Run provider smoke terminal", () => conversation()!)
@@ -399,58 +409,58 @@ async function exerciseAgent(context: AgentSmokeContext): Promise<AgentSmokeResu
   require(agentTerminals.length === 1 && agentTerminals[0]!.worktreeId === worktreeId && agentTerminals[0]!.status === "exited", "ACP terminal must retain its transcript and Session ownership after exit")
   const agentTerminalId = agentTerminals[0]!.id
   require(context.agentTerminalId === undefined || context.agentTerminalId === agentTerminalId, "Restart must retain the ACP terminal identity")
+  const conversationEntries = conversation()!.querySelectorAll("[data-conversation-entry]").length
   if (context.phase === "restore") {
     agentTerminal()!.scrollIntoView({ block: "center" })
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
     console.info("deskfleet-agent-terminal-preview")
     await until(() => (window as unknown as { agentTerminalPreviewCaptured?: boolean }).agentTerminalPreviewCaptured === true, "ACP terminal screenshot captured")
-    // A Session shell opens in the bottom panel, in the Session's own Worktree.
-    await click("Show terminal")
-    const panel = () => document.querySelector<HTMLElement>('[aria-label="Session terminals"]')
-    await until(() => !!panel(), "Session terminal panel")
-    await until(() => !!panel()?.querySelector('[data-connection="connected"]'), "Automatically created Session shell connection")
-    const screen = () => panel()?.querySelector(".xterm-rows")?.textContent ?? ""
-    await until(() => screen().trim().length > 0, "Session shell prompt")
-    // Type through xterm's own input element, as a user would.
-    const input = panel()!.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea")!
-    for (const key of "pwd\r") input.dispatchEvent(new KeyboardEvent("keypress", { key, charCode: key.charCodeAt(0), bubbles: true }))
-    await until(() => screen().includes("session-worktrees"), "Session shell runs in the Session's Worktree")
-    const shells = (await api.terminal.list()).filter(terminal => terminal.kind !== "acp")
-    require(shells.length === 1 && shells[0]!.worktreeId === worktreeId, "The Session shell must belong to the Session's Worktree")
-    require(!document.querySelector('aside a[href^="#/terminals/"]'), "Session shells must stay out of the sidebar")
-    const agentTab = panel()!.querySelector<HTMLButtonElement>(`[data-terminal-id="${agentTerminalId}"]`)!
-    agentTab.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }))
-    await until(() => !!panel()?.querySelector('[data-connection="ended"]') && screen().includes("ACP_SMOKE_OUTPUT:终端"), "Same ACP terminal in panel and inline viewers")
-    require(agentTab.querySelector(".lucide-bot") && agentTab.textContent?.includes("Read only"), "The ACP tab must be distinct from ordinary shell tabs")
-    require(panel()!.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea")?.readOnly, "The ACP panel must remain read only")
-    require(agentTerminal()!.querySelector('[data-connection="ended"]') && agentTerminal()!.querySelector(".xterm-rows")?.textContent?.includes("ACP_SMOKE_OUTPUT:终端"), "Opening the panel must not replace the inline terminal subscription")
-    const shellTab = panel()!.querySelector<HTMLButtonElement>(`[data-terminal-id="${shells[0]!.id}"]`)!
-    require(shellTab.querySelector(".lucide-square-terminal"), "User shells must keep their terminal icon")
-    shellTab.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true }))
-    await until(() => !!panel()?.querySelector('[data-connection="connected"]'), "Return to ordinary interactive shell")
-    await click("Hide terminal", () => panel()!)
-    await until(() => !panel(), "Hidden Session terminal panel")
-    await click("Show terminal")
-    await until(() => !!panel()?.querySelector('[data-connection="connected"]'), "Reattached Session shell")
-    const reattached = (await api.terminal.list()).filter(terminal => terminal.kind !== "acp")
-    require(reattached.length === 1 && reattached[0]!.id === shells[0]!.id, "Reopening the panel must reuse its existing shell")
-    const hangup = panel()!.querySelector<HTMLButtonElement>('button[aria-label^="Hang up "]')
-    require(hangup, "Session shell close button was missing")
-    hangup.click()
-    await until(() => !!panel()?.querySelector('[data-connection="ended"]') && !panel()?.querySelector('button[aria-label^="Hang up "]'), "Closing the user shell retains ACP output")
-    require((await api.terminal.list()).every(terminal => terminal.kind === "acp"), "Closing the shell must preserve only the Agent transcript")
-    await click("Hide terminal", () => panel()!)
-    await until(() => !panel(), "Hide retained ACP panel")
-    await click("Show terminal")
-    await until(() => !!panel()?.querySelector('[data-connection="connected"]'), "Reopening the empty panel creates a shell")
-    const recreated = (await api.terminal.list()).filter(terminal => terminal.kind !== "acp")
-    require(recreated.length === 1 && recreated[0]!.id !== shells[0]!.id && recreated[0]!.worktreeId === worktreeId, "The reopened panel must create exactly one new shell in the same Session Worktree")
+    // Session-owned shells open below chat. ACP transcripts stay in their tool calls.
+    const shells = async () => (await api.terminal.list()).filter(terminal => terminal.kind !== "acp")
+    const shellTab = () => document.querySelector<HTMLElement>('[data-window-tab-id^="terminal:"]')
+    const shellSurface = () => document.querySelector("[data-terminal-keypad-toggle]")?.closest("[data-terminal-surface]")
+    const screen = () => [...(shellSurface()?.querySelectorAll(".xterm-rows > div") ?? [])].map(row => row.textContent?.trimEnd()).join("")
+    await click("New terminal")
+    await until(() => !!shellTab() && screen().trim().length > 0, "Session shell prompt")
+    const running = await shells()
+    require(running.length === 1 && running[0]!.worktreeId === worktreeId, "The Session shell must belong to the Session's Worktree")
+    const shell = running[0]!
+    const workspace = (await api.catalog.list()).workspaces.find(item => item.id === workspaceId)
+    require(shell.cwd === workspace?.worktrees.find(item => item.id === worktreeId)?.directories[0]?.path, "The Session shell must start in its generated checkout")
+    require(shellTab()!.dataset.windowTabId === `terminal:${shell.id}` && shellTab()!.querySelector(".lucide-square-terminal"), "The shell window must identify its interactive terminal")
+    require(!document.querySelector(`[data-window-tab-id="terminal:${agentTerminalId}"]`) && !document.querySelector('aside a[href^="#/terminals/"]'), "ACP output stays inline and Session shells stay out of the sidebar")
+    require(agentTerminal()!.querySelector('[data-connection="ended"]') && agentTerminal()!.querySelector(".xterm-rows")?.textContent?.includes("ACP_SMOKE_OUTPUT:终端"), "Opening a shell must preserve its independent inline ACP transcript")
+
+    const command = api.platform === "win32" ? "echo DF_CWD:%CD%" : "printf 'DF_%s:%s\\n' CWD \"$(pwd -P)\""
+    const clipboard = new DataTransfer()
+    clipboard.setData("text/plain", command + "\r")
+    const input = shellSurface()!.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea")!
+    require(!input.readOnly, "The Session shell must accept input")
+    input.dispatchEvent(new ClipboardEvent("paste", { clipboardData: clipboard, bubbles: true, cancelable: true }))
+    await until(() => screen().includes(`DF_CWD:${shell.cwd}`), "Shell reports its Session Worktree directory")
+
+    document.querySelector<HTMLAnchorElement>('a[href="#/"]')!.click()
+    await until(() => location.hash === "#/" && !shellTab(), "Leaving the Session shell")
+    await openSession(sessionId!)
+    await until(() => shellTab()?.dataset.windowTabId === `terminal:${shell.id}` && screen().includes(`DF_CWD:${shell.cwd}`), "Reattached Session shell with its buffered output")
+    require((await shells()).length === 1, "Returning to the Session must reuse its existing shell")
+    const closeShell = shellTab()!.querySelector<HTMLButtonElement>("button")
+    require(closeShell, "The shell tab must support hangup")
+    closeShell.click()
+    await until(() => !shellTab(), "Closed Session shell")
+    const remaining = await api.terminal.list()
+    require(remaining.length === 1 && remaining[0]?.id === agentTerminalId, "Closing the shell must preserve the Agent transcript")
+    await click("New terminal")
+    await until(() => !!shellTab() && screen().trim().length > 0, "New Session shell after hangup")
+    const recreated = await shells()
+    require(recreated.length === 1 && recreated[0]!.id !== shell.id && recreated[0]!.worktreeId === worktreeId, "Reopening a shell must create exactly one new terminal in the same Session Worktree")
   }
   require(sessionId && workspaceId && worktreeId && providerId, "Session resource identities were missing")
-  require(await selectedConfiguration("model") === "balanced", "The Session's selected model must survive history replay")
+  await expandConfiguration()
+  require(selectedConfiguration("model") === "balanced", "The Session's selected model must survive history replay")
   require(configurationControl("agent")?.dataset.value === providerId && configurationControl("agent")?.textContent?.includes("Smoke Codex"), "The Session's configured provider must survive history replay")
   const permissionId = conversation()!.querySelector("[data-permission-id]")!.getAttribute("data-permission-id")!
-  return { sessionId, workspaceId, worktreeId, providerId, permissionId, agentTerminalId, conversationEntries: conversation()!.querySelectorAll("[data-conversation-entry]").length }
+  return { sessionId, workspaceId, worktreeId, providerId, permissionId, agentTerminalId, conversationEntries }
 }
 
 registerRendererScheme()
@@ -464,13 +474,17 @@ void app.whenReady().then(async () => {
     const path = resolveRendererResourcePath(request.url, context.rendererDirectory)
     return path ? net.fetch(pathToFileURL(path).toString()) : new Response(null, { status: 400 })
   })
-  installDesktopMediaIpc()
+  installSmokeMachine()
   const window = new BrowserWindow({
     show: false, width: 1280, height: 960,
     // The smoke inspects rendered xterm DOM rows; select that renderer consistently.
     webPreferences: { preload: context.preloadPath, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false, offscreen: true, webgl: false, additionalArguments: ["--deskfleet-locale=en-US"] },
   })
   attachMainRenderer(window)
+  ipcMain.handle("smoke:manage", (event, method: string, params: unknown) => {
+    if (event.sender !== window.webContents || !isMainRendererSender(event)) throw new Error("Unexpected smoke caller")
+    return requestMachine(method, params)
+  })
   let previewCaptured = false
   async function screenshot(path: string): Promise<void> {
     // Fresh offscreen paints support multiple previews without stalling the
@@ -498,7 +512,7 @@ void app.whenReady().then(async () => {
     })().catch(error => process.send?.({ error: String(error) }))
   })
   window.webContents.on("render-process-gone", (_event, details) => process.send?.({ error: `Renderer exited: ${details.reason}` }))
-  process.on("message", () => app.quit())
+  process.on("message", (message: { close?: boolean }) => { if (message.close) app.quit() })
   process.on("disconnect", () => app.quit())
   await window.loadURL(BUNDLED_RENDERER_URL)
   let result: AgentSmokeResult

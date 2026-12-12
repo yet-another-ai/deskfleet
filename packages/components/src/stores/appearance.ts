@@ -1,4 +1,4 @@
-import { getClient } from "@deskfleet/client/platform"
+import { getHost } from "@deskfleet/client/platform"
 import {
   DEFAULT_APPEARANCE_SETTINGS, DEFAULT_INTERFACE_FONT, DEFAULT_TERMINAL_FONT, DEFAULT_THEME_HUE,
   resolveActiveTerminalTheme, validateAppearanceSettings, type AppearanceSettings,
@@ -75,7 +75,7 @@ export function syncThemeColor(): void {
 
 const defineAppearanceStore = defineStore("appearance", () => {
   // Appearance belongs to the viewing client, even while its machine adapter changes.
-  const host = getClient()
+  const host = getHost()
   const api = host.appearance
   const error = ref<string | null>(null)
   const reportError = (reason: unknown) => { error.value = reason instanceof Error ? reason.message : String(reason) }

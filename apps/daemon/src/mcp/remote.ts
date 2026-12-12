@@ -1,3 +1,4 @@
+import { sessionLifecycleTools } from "@deskfleet/mcp/session-lifecycle"
 import { stopSessionAssignment } from "./assignment-stop.ts"
 import { deliverSessionExchange } from "./exchanges.ts"
 import { invokeMcp, type McpConnection, type McpInvocation } from "@deskfleet/mcp/client"
@@ -7,7 +8,7 @@ import type { AgentActor } from "@deskfleet/protocol/agent"
 import { FilesService } from "../files/service.ts"
 import type { MachineOperations } from "../machine/operations.ts"
 import { answerMcpSession, createMcpSession, createMcpWorkspace, queryMcpProviderConfiguration, sendMcpSession, validateGitBranches, validateGitDiff, validateGitStatus } from "./dispatch.ts"
-import { archiveMcpSession, cancelMcpSessionTurn, deleteMcpSession, forkMcpSession, restoreMcpSession, stopMcpSession } from "./lifecycle.ts"
+import { cancelMcpSessionTurn, forkMcpSession, runMcpSessionLifecycle } from "./lifecycle.ts"
 import {
   readBoundedTextFile, validateFileList, validateFileReadText, validateProviderTarget,
   validateRemoteScheduleCreate, validateRemoteScheduleId, validateRemoteScheduleList,
@@ -82,6 +83,7 @@ export class RemoteMcp {
         (await readRemoteAgentSettings(this.#directory)).allowLocalCrossWorkspace, envelope.arguments, actor)
     }
     const operation = envelope.operation as RemoteMcpOperation
+    const lifecycle = sessionLifecycleTools.find(tool => tool.operation === operation)
     const params = record.parse(envelope.arguments)
     const rawFileParams = record.safeParse(params.params).data
     // The backend authenticates the source registration and stamps the delegated actor.
@@ -92,11 +94,8 @@ export class RemoteMcp {
     const authorize = async () => {
       this.#closing.signal.throwIfAborted()
       const current = await readAccess()
-      if (operation === "sessionCreate" || operation === "sessionSend"
-        || operation === "sessionCancel" || operation === "sessionStop"
-        || operation === "sessionArchive" || operation === "sessionRestore"
-        || operation === "sessionFork" || operation === "sessionDelete"
-        || operation === "sessionAnswer"
+      if (lifecycle || operation === "sessionCreate" || operation === "sessionSend"
+        || operation === "sessionCancel" || operation === "sessionFork" || operation === "sessionAnswer"
         || operation === "scheduleCreate" || operation === "scheduleUpdate"
         || operation === "scheduleDelete" || operation === "scheduleRun") {
         if (!current.allowSessions) throw new Error("This machine does not allow remote Agents to start or message Sessions on it")
@@ -114,6 +113,7 @@ export class RemoteMcp {
       return current
     }
     const access = isFileCleanup ? undefined : await authorize()
+    if (lifecycle) return runMcpSessionLifecycle(lifecycle, this.#operations.agents, params, actor, source)
     switch (operation) {
       case "machine": {
         z.strictObject({}).parse(params)
@@ -148,16 +148,8 @@ export class RemoteMcp {
         return sendMcpSession(this.#operations.agents, params, actor, source)
       case "sessionCancel":
         return cancelMcpSessionTurn(this.#operations.agents, params, actor, source)
-      case "sessionStop":
-        return stopMcpSession(this.#operations.agents, params, actor, source)
-      case "sessionArchive":
-        return archiveMcpSession(this.#operations.agents, params, actor, source)
-      case "sessionRestore":
-        return restoreMcpSession(this.#operations.agents, params, actor, source)
       case "sessionFork":
         return forkMcpSession(this.#operations.agents, params, actor, source)
-      case "sessionDelete":
-        return deleteMcpSession(this.#operations.agents, params, actor, source)
       case "sessionAnswer":
         return answerMcpSession(this.#operations.agents, params, actor, source)
       case "workspaceCreate":

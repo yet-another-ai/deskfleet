@@ -1,7 +1,7 @@
 import { onBeforeUnmount, onMounted, watch } from "vue"
 import { useEventListener, usePermission } from "@vueuse/core"
 import { useI18n } from "vue-i18n"
-import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
+import type { HostApi } from "@deskfleet/client/desktop-api"
 import { BrowserNotifications, getBrowserNotificationPermission } from "@deskfleet/client/browser-notifications"
 import { browserNotificationChanges, browserNotificationStorageKey } from "@deskfleet/client/browser-notification-settings"
 import { withCentralRequestTrigger } from "@deskfleet/client/reporting-central"
@@ -9,7 +9,7 @@ import { TaskNotificationMonitor } from "@deskfleet/client/task-notification-mon
 
 /** The Web page observes all authorized machines, independently of the selected route. */
 export function useBrowserNotifications(
-  host: DeskfleetDesktopApi,
+  host: HostApi,
   onSelect?: (target: { teamId: string; machineId: string; sessionId: string }) => void,
 ): void {
   const { t } = useI18n()

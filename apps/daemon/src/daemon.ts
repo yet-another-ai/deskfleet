@@ -35,8 +35,6 @@ export async function startDaemon(port = 0, options: {
   openCatalog?: Parameters<DaemonCatalog["init"]>[0]
   /** The embedding desktop host supplies its system-proxy-aware backend transport. */
   centralTransport?: CentralTransport
-  /** In-process fixtures only. Never enabled by configuration, IPC, or the CLI. */
-  allowLocalControlForTests?: boolean
 } = {}) {
   const native = nativeInfo()
   const isLinux = (options.permissionPlatform ?? process.platform) === "linux"
@@ -91,7 +89,7 @@ export async function startDaemon(port = 0, options: {
   }
   try {
     control = await startControlServer(peers, controlDirectory, undefined, undefined, () => { void close() }, permissions, options.agentProvider, {
-      allowLocalControlForTests: options.allowLocalControlForTests, openCatalog: options.openCatalog, agentQuotas: options.agentQuotas, superRoute: options.superRoute,
+      openCatalog: options.openCatalog, agentQuotas: options.agentQuotas, superRoute: options.superRoute,
       centralTransport: options.centralTransport,
       ...(options.auvPath ? { auvPath: options.auvPath } : {}),
       ...(options.workspaceDirectory ? { workspaceDirectory: options.workspaceDirectory } : {}),

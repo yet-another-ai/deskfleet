@@ -4,7 +4,7 @@ import { useI18n } from "vue-i18n"
 import type { FollowUpAuthSummary, SuperHistoryGroup } from "@deskfleet/protocol/super-agent"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
 import { useMachineRuntimes } from "../../composables/useMachineRuntimes.ts"
-import { usePlatformClient } from "../../composables/usePlatformClient.ts"
+import { useOptionalMachineClient, usePlatformClient } from "../../composables/usePlatformClient.ts"
 import {
   MAX_WORKSPACE_AGENT_DISPLAY_NAME_LENGTH,
   normalizeWorkspaceAgentDisplayName,
@@ -70,7 +70,7 @@ onBeforeUnmount(() => {
 const client = usePlatformClient()
 const account = useAccountSession()
 const runtimes = useMachineRuntimes()
-const fleet = useFleetStore()
+const fleet = useOptionalMachineClient() ? useFleetStore() : undefined
 const groups = ref<SuperHistoryGroup[]>()
 const selected = ref<Record<string, string>>({})
 const busy = ref(false)
@@ -84,13 +84,13 @@ const followUpChecked = ref(false)
 const pendingRevocation = ref(false)
 let revision = 0
 
-const machineName = computed(() => account?.machine.value?.name ?? fleet.localDesktopTarget.name)
+const machineName = computed(() => account?.machine.value?.name ?? fleet?.localDesktopTarget.name ?? t("machine.local"))
 const takeoverActive = computed(() => !!followUpSummary.value?.authorized && followUpSummary.value?.takeoverAllSessions === true)
 const scope = computed<FollowUpScope>(() => ({
   serverUrl: account?.account.value.serverUrl,
   userId: account?.account.value.user?.id,
   teamId: account?.teamId.value,
-  machineId: fleet.targetId,
+  machineId: fleet?.targetId,
 }))
 const syncPendingFlag = () => {
   pendingRevocation.value = hasPendingFollowUpRevocation(scope.value)
@@ -218,7 +218,7 @@ function choice(group: SuperHistoryGroup) {
   return group.projects.some(project => project.id === id) ? id! : group.projects.length === 1 ? group.projects[0]!.id : ""
 }
 async function organize(group?: SuperHistoryGroup) {
-  if (busy.value || !enabled.value || !client.superAgent) return
+  if (busy.value || !enabled.value || !client.superAgent || !fleet) return
   const current = ++revision
   error.value = ""
   busy.value = true
@@ -297,7 +297,7 @@ async function organize(group?: SuperHistoryGroup) {
         <p v-if="followUpError" role="alert" class="mx-4 mb-3 text-sm text-ui-danger">{{ followUpError }}</p>
       </template>
       <p v-else-if="enabled && client.superAgent && followUpChecked && !hostSupportsFollowUp" role="status" class="mx-4 mb-3 text-xs text-ui-text-muted">{{ t("superAgent.followUp.hostUpdateRequired", { machine: machineName }) }}</p>
-      <template v-if="enabled && client.superAgent">
+      <template v-if="enabled && client.superAgent && fleet">
         <SettingsRow :label="t('superAgent.mode.history')" description-id="workspace-history-description">
           <template #description>{{ t("superAgent.mode.historyHint") }}</template>
           <UiButton size="sm" :disabled="busy" @click="organize()">{{ t("superAgent.mode.findUnassigned") }}</UiButton>
@@ -312,7 +312,7 @@ async function organize(group?: SuperHistoryGroup) {
       </template>
     </div>
     <SessionDefaultsSettings
-      v-if="enabled && (!account || account.machine.value)"
+      v-if="enabled && fleet && (!account || account.machine.value)"
       embedded
     />
   </section>

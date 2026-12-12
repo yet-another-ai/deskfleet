@@ -10,13 +10,22 @@ import { useProvidersStore } from "../stores/providers.ts"
 import { useTerminalsStore } from "../stores/terminals.ts"
 import { agentSnapshot } from "../test/agent.ts"
 import { catalogFixture } from "../test/catalog.ts"
-import { platformClientKey, usePlatformClient } from "./usePlatformClient.ts"
+import { platformClientKey, useMachineClient, useOptionalMachineClient, usePlatformClient } from "./usePlatformClient.ts"
 
 const host = getClient()
 const states: Pinia[] = []
 afterEach(() => {
   for (const state of states.splice(0)) disposePinia(state)
   configureClient(host)
+})
+
+test("a host-only view cannot fall through to the configured machine", () => {
+  const web = { platform: "web", settings: host.settings, locale: host.locale } as const
+  createApp({}).provide(platformClientKey, web).runWithContext(() => {
+    expect(usePlatformClient()).toBe(web)
+    expect(useOptionalMachineClient()).toBeUndefined()
+    expect(useMachineClient).toThrow("Select a machine")
+  })
 })
 
 test("the local-only fallback captures its adapter before the configured client changes", () => {

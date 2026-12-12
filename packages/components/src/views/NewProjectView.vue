@@ -6,13 +6,13 @@ import PaneHeader from "../components/chrome/PaneHeader.vue"
 import ErrorNotice from "../components/common/ErrorNotice.vue"
 import FolderPickerDialog from "../components/common/FolderPickerDialog.vue"
 import UiButton from "../components/common/UiButton.vue"
-import { usePlatformClient } from "../composables/usePlatformClient.ts"
+import { useMachineClient } from "../composables/usePlatformClient.ts"
 import { projectDirectoryName, workspaceAgentRoute } from "../services/workspace-agent-navigation.ts"
 import { useAccountSession } from "../composables/useAccountSession.ts"
 import { useFleetStore } from "../stores/fleet.ts"
 
 const { t } = useI18n()
-const client = usePlatformClient()
+const client = useMachineClient()
 const fleet = useFleetStore()
 const account = useAccountSession()
 const projectRoute = (id: string | null) => workspaceAgentRoute(fleet.targetId, id, account?.teamId.value)

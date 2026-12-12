@@ -93,12 +93,13 @@ async function writeHistory(): Promise<void> {
     : "stty -echo; printf '\\nDF_%s:%s\\n' READY $$\r")
   await until(() => /DF_READY:\d+/.test(output))
   const pid = /DF_READY:(\d+)/.exec(output)![1]!
-  terminal.resize(91, 37)
-  await client.call("resize", { sessionId: summary.id, cols: 91, rows: 37 })
+  // Leave the image addon room to display the 768×512 PNG at its original size.
+  terminal.resize(120, 48)
+  await client.call("resize", { sessionId: summary.id, cols: 120, rows: 48 })
   await client.input(summary.id, windows
     ? "echo DF_UNICODE:终端\rpwsh -Command \"Write-Output ('DF_' + 'SIZE:' + [Console]::WindowWidth + ':' + [Console]::WindowHeight)\"\r"
     : "printf 'DF_%s:终端\\n' UNICODE; printf DF_SIZE:; stty size\r")
-  await until(() => output.includes("DF_UNICODE:终端") && output.includes(windows ? "DF_SIZE:91:37" : "DF_SIZE:37 91"))
+  await until(() => output.includes("DF_UNICODE:终端") && output.includes(windows ? "DF_SIZE:120:48" : "DF_SIZE:48 120"))
   await client.input(summary.id, windows
     ? "pwsh -Command \"Write-Output ('x' * 300000); Write-Output ('DF_' + 'HISTORY_END')\"\r"
     : "head -c 300000 /dev/zero | tr '\\0' x; printf '\\nDF_%s\\n' HISTORY_END\r")
@@ -106,10 +107,11 @@ async function writeHistory(): Promise<void> {
   const imagePath = terminalSmoke.context.imagePath
   require(imagePath, "Missing icat fixture path")
   const quotedImage = windows ? `"${imagePath}"` : `'${imagePath.replaceAll("'", "'\\''")}'`
+  // An echoed command cannot contain the expanded token that confirms icat has exited.
   await client.input(summary.id, windows
-    ? `icat ${quotedImage} && echo DF_IMAGE_END\r`
-    : `icat ${quotedImage} && printf '\\nDF_%s\\n' IMAGE_END\r`)
-  await until(() => output.includes("DF_IMAGE_END"))
+    ? `icat ${quotedImage} && echo DF_IMAGE_END:%DF_SMOKE_TOKEN%\r`
+    : `icat ${quotedImage} && printf '\\nDF_IMAGE_END:%s\\n' $$\r`)
+  await until(() => output.includes(`DF_IMAGE_END:${pid}`))
   await verifyImage()
   require(output.includes("DF_UNICODE:终端"), "Full output before client change was lost")
   client.close()
@@ -126,7 +128,7 @@ async function restoreHistory(): Promise<void> {
   terminal.resize(restored.cols, restored.rows)
   await attach(terminalId)
   require(output.length > 300_000 && output.includes(`DF_READY:${pid}`) && output.includes("DF_UNICODE:终端") && output.includes("DF_HISTORY_END"), "Full history was not restored on a fresh client")
-  require(output.includes("DF_IMAGE_END"), "Image output was not restored on a fresh client")
+  require(output.includes(`DF_IMAGE_END:${pid}`), "Image output was not restored on a fresh client")
   await verifyImage()
   const replayedBytes = new TextEncoder().encode(output).byteLength
   await client.input(terminalId, deskfleet.platform === "win32"

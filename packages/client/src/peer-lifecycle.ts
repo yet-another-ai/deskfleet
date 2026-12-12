@@ -1,3 +1,5 @@
+import type { IceCandidate } from "./desktop-media.ts"
+
 /**
  * Setup spans grant issuance, SDP exchange, and ICE traversal. Mobile NAT
  * traversal regularly takes several seconds, so a short deadline aborts peers
@@ -12,7 +14,7 @@ export const PEER_DISCONNECT_GRACE_MS = 30_000
 export const ICE_CANDIDATE_UPLOAD_CONCURRENCY = 6
 
 export interface IceCandidateQueue<T> {
-  /** Queue a candidate in priority order (FIFO within the same rank) and flush when started. */
+  /** Queue a candidate and flush when started. */
   enqueue(candidate: T): void
   /** Allow queued and future candidates to upload. */
   start(): void
@@ -40,8 +42,11 @@ export function createIceCandidateQueue<T extends { candidate: string }>(options
   send(candidate: T): Promise<void>
   onError(error: unknown): void
   concurrency?: number
+  order?: "priority" | "arrival"
 }): IceCandidateQueue<T> {
   const limit = Math.max(1, options.concurrency ?? ICE_CANDIDATE_UPLOAD_CONCURRENCY)
+  const prioritize = options.order !== "arrival"
+  const endOfGathering = (candidate: T) => prioritize && candidate.candidate === ""
   const pending: { value: T; priority: number }[] = []
   let active = false
   let stopped = false
@@ -50,7 +55,7 @@ export function createIceCandidateQueue<T extends { candidate: string }>(options
 
   async function upload(candidate: T): Promise<void> {
     inFlight++
-    const endMarker = candidate.candidate === ""
+    const endMarker = endOfGathering(candidate)
     if (endMarker) sendingEndMarker = true
     try { await options.send(candidate) }
     catch (error) { if (!stopped) options.onError(error) }
@@ -64,7 +69,7 @@ export function createIceCandidateQueue<T extends { candidate: string }>(options
   function drain(): void {
     while (active && !stopped && !sendingEndMarker && inFlight < limit && pending.length > 0) {
       // An empty trickle signals end-of-candidates. Deliver everything before it first.
-      if (pending[0]!.value.candidate === "" && inFlight > 0) return
+      if (endOfGathering(pending[0]!.value) && inFlight > 0) return
       void upload(pending.shift()!.value)
     }
   }
@@ -72,7 +77,7 @@ export function createIceCandidateQueue<T extends { candidate: string }>(options
   return {
     enqueue(candidate) {
       if (stopped) return
-      const priority = iceCandidatePriority(candidate)
+      const priority = prioritize ? iceCandidatePriority(candidate) : 0
       let index = pending.length
       while (index > 0) {
         const previous = pending[index - 1]!
@@ -92,6 +97,28 @@ export function createIceCandidateQueue<T extends { candidate: string }>(options
       pending.length = 0
     },
   }
+}
+
+/** A native peer may omit the mid even when its negotiated SDP identifies the media section. */
+export function bindIceCandidate(candidate: IceCandidate, sdp: string): IceCandidate {
+  if (candidate.sdpMid) return candidate
+  const sections = sdp.split(/\r?\nm=/u).slice(1)
+  const index = candidate.sdpMlineIndex ?? (sections.length === 1 ? 0 : -1)
+  const mid = sections[index]?.match(/^a=mid:(.+)$/mu)?.[1]?.trim()
+  if (!mid) throw new Error("ICE candidate has no negotiated media section")
+  return { ...candidate, sdpMid: mid, sdpMlineIndex: index }
+}
+
+/** Message channels use arrival order. Port forwarding uploads local candidates concurrently. */
+export function bufferIceCandidates(
+  send: (candidate: IceCandidate) => Promise<void>,
+  failed: (error: Error) => void,
+  mode: "ordered" | "concurrent" = "ordered",
+): IceCandidateQueue<IceCandidate> {
+  return createIceCandidateQueue({
+    send, onError: error => failed(error instanceof Error ? error : new Error(String(error))),
+    order: "arrival", concurrency: mode === "ordered" ? 1 : Infinity,
+  })
 }
 
 export interface PeerDisconnectGuard {

@@ -1,17 +1,17 @@
 import type { RouteLocationResolved } from "vue-router"
-import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
+import type { HostApi } from "@deskfleet/client/desktop-api"
 
 import { createGlobalState, useStorage } from "@vueuse/core"
 
 /** The viewing device owns the navigation preference. Machine data stays in its registration. */
 export const useWorkspaceAgentMode = createGlobalState(() => useStorage("deskfleet.workspace-agent.enabled", false, undefined, { writeDefaults: false, flush: "sync" }))
 
-export function usesWorkspaceNavigation(client: DeskfleetDesktopApi, accountAvailable = true): boolean {
+export function usesWorkspaceNavigation(client: HostApi, accountAvailable = true): boolean {
   return useWorkspaceAgentMode().value && supportsWorkspaceNavigation(client, accountAvailable)
 }
 
 /** The shell can show projects before any selected machine advertises its agent. */
-export function supportsWorkspaceNavigation(client: DeskfleetDesktopApi, accountAvailable = true): boolean {
+export function supportsWorkspaceNavigation(client: HostApi, accountAvailable = true): boolean {
   return !!(client.remoteWorkspaceAgent || client.superAgent || (accountAvailable && client.localChannels))
 }
 

@@ -1,14 +1,12 @@
 <script setup lang="ts">
 import { Plus } from "@lucide/vue"
-import { getActivePinia } from "pinia"
 import { splitLines } from "shiki/core"
 import { computed, nextTick, onMounted, ref, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
-import { focusComposerInput, selectedCommentLineIndices, syncLineCommentAttachments, useLineCommentSelection } from "../../composables/useInlineComments.ts"
+import { focusComposerInput, selectedCommentLineIndices, syncLineCommentAttachments, useCommentSessionStore, useLineCommentSelection } from "../../composables/useInlineComments.ts"
 import { fileCodeLanguage, highlighter } from "../../services/code-highlight.ts"
 import { countLines } from "../../services/composer-attachments.ts"
 import type { PreviewCommentTarget } from "../../services/preview.ts"
-import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
 import UiScrollArea from "../common/UiScrollArea.vue"
 
 const props = defineProps<{
@@ -20,7 +18,7 @@ const props = defineProps<{
 }>()
 
 const { t } = useI18n()
-const agents = getActivePinia() ? useAgentSessionsStore() : undefined
+const agents = useCommentSessionStore()
 const lineElement = ref<HTMLElement>()
 const hoveredLine = ref<number | null>(null)
 const root = useTemplateRef<HTMLElement>("root")

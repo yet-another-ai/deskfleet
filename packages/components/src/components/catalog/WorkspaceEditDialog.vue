@@ -3,7 +3,7 @@ import { DialogTitle } from "reka-ui"
 import { computed, ref, useTemplateRef } from "vue"
 import { useI18n } from "vue-i18n"
 import type { CatalogDirectory } from "@deskfleet/client/catalog"
-import { usePlatformClient } from "../../composables/usePlatformClient.ts"
+import { useMachineClient } from "../../composables/usePlatformClient.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
 import UiDialog from "../common/UiDialog.vue"
 import OpenWithMenu from "./OpenWithMenu.vue"
@@ -14,7 +14,7 @@ const emit = defineEmits<{ close: [] }>()
 const dialog = useTemplateRef<InstanceType<typeof UiDialog>>("dialog")
 const { t } = useI18n()
 const fleet = useFleetStore()
-const platformClient = usePlatformClient()
+const platformClient = useMachineClient()
 const saving = ref(false)
 const machine = computed(() => fleet.findMachine(props.machineId))
 const applicationTarget = computed(() => platformClient.platform !== "web" && machine.value?.local && platformClient.applications

@@ -1,3 +1,4 @@
+import { serveSmokeMachine } from "./fixtures/smoke-machine.ts"
 import assert from "node:assert/strict"
 import { spawn, type ChildProcess } from "node:child_process"
 import { mkdir, mkdtemp, realpath, rm, stat } from "node:fs/promises"
@@ -49,6 +50,7 @@ async function launchClient(phase: CatalogSmokeContext["phase"], previous?: Cata
     env: process.env,
     stdio: ["ignore", "ignore", "pipe", "ipc"],
   })
+  const closeMachine = serveSmokeMachine(electron, daemon!)
   exited = new Promise(resolveExit => { electron!.once("exit", () => resolveExit()); electron!.once("error", () => resolveExit()) })
   electron.stderr?.setEncoding("utf8").on("data", (data: string) => { diagnostics += data })
   try {
@@ -64,6 +66,7 @@ async function launchClient(phase: CatalogSmokeContext["phase"], previous?: Cata
     })
   } finally {
     await stopClient()
+    await closeMachine()
   }
 }
 
@@ -90,7 +93,7 @@ try {
   await Promise.all([stat(join(rendererDirectory, "index.html")), stat(preloadPath)])
   await Promise.all([mkdir(checkoutPath), mkdir(initialPath), mkdir(updatedPath)])
   await build({ entryPoints: [join(import.meta.dirname, "fixtures/catalog-main.ts")], outfile: join(directory, "main.mjs"), bundle: true, platform: "node", format: "esm", external: ["electron"], target: "node24" })
-  daemon = await startDaemon(0, { allowLocalControlForTests: true, controlDirectory, requestScreenCaptureAccess: async () => null, requestAccessibilityAccess: async () => null, requestFullDiskAccess: async () => null })
+  daemon = await startDaemon(0, { controlDirectory, requestScreenCaptureAccess: async () => null, requestAccessibilityAccess: async () => null, requestFullDiskAccess: async () => null })
   const created = await launchClient("create")
   assert.ok(created.terminalId)
   await verifyShellDirectory(created.terminalId)

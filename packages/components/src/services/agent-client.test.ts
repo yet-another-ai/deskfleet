@@ -3,7 +3,7 @@ import { gzipSync } from "node:zlib"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import type { AgentSignalingApi } from "@deskfleet/client/agent"
 import { LocalDataChannel, type LocalChannelsApi } from "@deskfleet/client/local-channels"
-import { PEER_DISCONNECT_GRACE_MS } from "@deskfleet/client/peer-lifecycle"
+import { PEER_DISCONNECT_GRACE_MS, PEER_SETUP_TIMEOUT_MS } from "@deskfleet/client/peer-lifecycle"
 import { deferred } from "../test/desktop-media.ts"
 import { createWorkspaceAgentClient } from "./workspace-agent-client.ts"
 import { AgentClient } from "./agent-client.ts"
@@ -173,6 +173,37 @@ test("changing an existing client's transport never replays an accepted command"
   const next = await connect(client)
   expect(next.channel.send).not.toHaveBeenCalled()
   expect(api.offer).toHaveBeenCalledTimes(2)
+})
+
+test("the setup deadline rejects a pending grant and releases it if it arrives later", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+  const { client, api, state } = setup()
+  const grant = deferred<RTCIceServer[]>()
+  api.prepare = vi.fn<NonNullable<AgentSignalingApi["prepare"]>>(() => grant.promise)
+  const result = client.connect().catch((error: Error) => error)
+  const [id] = vi.mocked(api.prepare).mock.calls[0]!
+
+  await vi.advanceTimersByTimeAsync(PEER_SETUP_TIMEOUT_MS)
+  expect(state).toHaveBeenLastCalledWith("error", "Agent connection timed out")
+  expect(await result).toEqual(new Error("Agent connection timed out"))
+  grant.resolve([])
+  await flushPromises()
+  expect(api.close).toHaveBeenCalledExactlyOnceWith(id)
+  expect(TestPeer.instances).toHaveLength(0)
+})
+
+test("a retired grant request cannot report an error on a replacement connection", async () => {
+  const { client, api, state } = setup()
+  const grant = deferred<RTCIceServer[]>()
+  api.prepare = vi.fn<NonNullable<AgentSignalingApi["prepare"]>>(async () => []).mockImplementationOnce(() => grant.promise)
+  const retired = expect(client.connect()).rejects.toThrow("connection closed")
+  client.close()
+  await connect(client)
+  grant.reject(new Error("Old grant was denied"))
+  await retired
+  await flushPromises()
+  expect(state).toHaveBeenLastCalledWith("connected")
+  expect(TestPeer.instances).toHaveLength(1)
 })
 
 test("releasing an in-flight offer closes a late peer answer too", async () => {

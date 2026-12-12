@@ -1,7 +1,7 @@
 import { app, BrowserWindow, ipcMain, protocol, session } from "electron"
 import { readFile } from "node:fs/promises"
 import { join } from "node:path"
-import { installDesktopMediaIpc } from "../../src/main/desktop-media.ts"
+import { installSmokeMachine } from "./smoke-machine-client.ts"
 import { attachMainRenderer } from "../../src/main/ipc.ts"
 import { isMainRendererUrl, RENDERER_SCHEME, BUNDLED_RENDERER_URL } from "../../src/shared/renderer-security.ts"
 
@@ -19,7 +19,7 @@ void app.whenReady().then(async () => {
       headers: { "content-type": file.endsWith(".js") ? "text/javascript" : file.endsWith(".css") ? "text/css" : "text/html" },
     })
   })
-  installDesktopMediaIpc()
+  installSmokeMachine()
   const window = new BrowserWindow({
     show: false,
     width: 900,
@@ -39,7 +39,7 @@ void app.whenReady().then(async () => {
     process.send?.(message)
   })
   window.webContents.on("render-process-gone", (_event, details) => process.send?.({ error: `Renderer exited: ${details.reason}` }))
-  process.on("message", () => app.quit())
+  process.on("message", (message: { close?: boolean }) => { if (message.close) app.quit() })
   process.on("disconnect", () => app.quit())
   await window.loadURL(BUNDLED_RENDERER_URL)
 }).catch(error => { process.send?.({ error: String(error) }); app.quit() })

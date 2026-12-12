@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { whenever } from "@vueuse/core"
 import { onMounted } from "vue"
-import { usePlatformClient } from "../../composables/usePlatformClient.ts"
+import { useMachineClient } from "../../composables/usePlatformClient.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
 import { useProvidersStore } from "../../stores/providers.ts"
 import { useTerminalsStore } from "../../stores/terminals.ts"
 import MachineSection from "./MachineSection.vue"
 
-const platformClient = usePlatformClient()
+const platformClient = useMachineClient()
 const fleet = useFleetStore()
 const terminals = useTerminalsStore()
 const agents = useAgentSessionsStore()

@@ -114,3 +114,16 @@ test("remote session lifecycle MCP tools require allowSessions consent", async t
   }, actor, target) as { method: string }
   assert.equal(archived.method, "_deskfleet/session/archive")
 })
+
+test("forwarded lifecycle tools validate the advertised target and normalize retry IDs", async () => {
+  const { operations } = makeFixture()
+  const scope = { sessionId: "s-coord", workspaceId: "ws-1", superAgent: true }
+  const requestId = randomUUID()
+  const args = { machineId: "m-2", sessionId: "s-worker", requestId: requestId.toUpperCase() }
+  const forward = (overrides: Record<string, unknown>) =>
+    dispatchMcp(operations, "remoteMcp/sessionStop", { ...args, ...overrides }, actor, scope, async request => request.arguments)
+  assert.deepEqual(await forward({}), { requestId, sessionId: args.sessionId })
+  await assert.rejects(forward({ requestId: "invalid" }))
+  await assert.rejects(forward({ sessionId: "  " }))
+  await assert.rejects(forward({ operationId: requestId }))
+})

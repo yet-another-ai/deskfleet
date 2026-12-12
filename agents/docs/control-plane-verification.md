@@ -85,6 +85,7 @@ identical.
 | `specs/offer_revocation.qnt` | 1 grant, 1 offer, 1 daemon route of 4 frames | 9 steps |
 | `specs/recovery_admission.qnt` | 1 client, 1 Team/Machine, 2 recovery generations | 10 steps |
 | `specs/peer_creation_failure.qnt` | 1 grant, 1 primary failure, independent revoke/notice failures | 4 steps |
+| `specs/client_message_channel.qnt` | 1 client channel, 2 successive attempts with distinct grant IDs | 8 steps |
 
 Deadlines are actions (`reservation_due`, `authorization_due`, `setup_due`,
 `link_dead`), not counters. Changing a duration in the prose leaves the model
@@ -673,6 +674,23 @@ as well as the persisted revocation state. They fail on the old implementation
 and pass with cleanup errors logged separately. These traces prove reachable
 code defects; they do not identify the cause of a particular production event
 without its corresponding server evidence.
+
+## Agent and Terminal channel setup
+
+The [channel attempt owner](../../packages/client/src/message-channel-connection.ts)
+arms its setup deadline before requesting a grant. An attempt settles ready once
+its data channel is open and it has applied the remote answer. A closed or
+timed-out attempt can still receive a grant or an answer. It requests release
+using the retired attempt's ID. A late answer can require a second close after
+the daemon finishes registering the offer.
+
+The [client channel model](../../specs/client_message_channel.qnt) checks the
+deadline, both readiness orders, grant close counts, and the effect of a retired
+callback on the current attempt and its visible state. Eight steps reach a
+late answer after the replacement is already connected. The model groups grant
+receipt with offer dispatch, and answer receipt with its application. It represents the deadline
+as an action and counts close requests. Network delivery, ICE ordering, and
+the local IPC channel are outside this model.
 
 ## Outside the models
 

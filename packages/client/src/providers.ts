@@ -43,3 +43,18 @@ export interface ProvidersApi {
   login(provider: AgentProviderInput): Promise<TerminalSummary>
   onChanged(listener: () => void): () => void
 }
+
+/** The transport owns read policy and subscriptions. Both adapters encode writes identically. */
+export function providerActions(call: <T>(method: string, params: unknown) => Promise<T>): Omit<ProvidersApi, "list" | "display" | "onChanged"> {
+  return {
+    create: provider => call("providerCreate", { provider }),
+    update: (providerId, changes) => call("providerUpdate", { providerId, changes }),
+    remove: providerId => call("providerRemove", { providerId }),
+    test: provider => call("providerTest", { provider }),
+    probe: provider => call("providerProbe", { provider }),
+    discoverWorkspaces: providerId => call("providerDiscoverWorkspaces", { providerId }),
+    discoverMcpServers: providerId => call("providerDiscoverMcpServers", { providerId }),
+    install: provider => call("providerInstall", { provider }),
+    login: provider => call("providerLogin", { provider }),
+  }
+}

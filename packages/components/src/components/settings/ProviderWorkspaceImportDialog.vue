@@ -6,7 +6,7 @@ import { computed, onBeforeUnmount, ref, useTemplateRef } from "vue"
 import { useI18n } from "vue-i18n"
 import type { AgentProviderConfig, ProviderWorkspaceDiscovery } from "@deskfleet/protocol/provider"
 import type { CatalogSnapshot } from "@deskfleet/client/catalog"
-import { usePlatformClient } from "../../composables/usePlatformClient.ts"
+import { useMachineClient } from "../../composables/usePlatformClient.ts"
 import UiButton from "../common/UiButton.vue"
 import UiCheckbox from "../common/UiCheckbox.vue"
 import UiDialog from "../common/UiDialog.vue"
@@ -16,7 +16,7 @@ const props = defineProps<{ provider: AgentProviderConfig; machineName: string }
 const emit = defineEmits<{ close: [] }>()
 const dialog = useTemplateRef<InstanceType<typeof UiDialog>>("dialog")
 const { t } = useI18n()
-const client = usePlatformClient()
+const client = useMachineClient()
 type Candidate = ProviderWorkspaceDiscovery["candidates"][number]
 type ImportRow = Candidate & { selected: boolean; status: "available" | "existing" | "importing" | "imported"; error?: string }
 const rows = ref<ImportRow[]>([])

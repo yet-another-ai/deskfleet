@@ -9,10 +9,13 @@ import { join } from "node:path"
 import test from "node:test"
 import { promisify } from "node:util"
 import { openInMemoryCatalog } from "@deskfleet/native"
-import { DaemonClient } from "../control/client.ts"
+import { randomUUID } from "node:crypto"
+import type { AgentSnapshot } from "@deskfleet/protocol/agent"
+import type { ManagedWorkspaceSession } from "@deskfleet/protocol/catalog"
+import { machineCaller } from "../fixtures/machine-caller.ts"
+import { BackendAgent } from "../../../../scripts/fixtures/backend-agent.ts"
 import { readDaemonDiscovery } from "../control/discovery.ts"
 import { parseControlRequest, validateControlParams } from "../control/request.ts"
-import { MAX_CONTROL_MESSAGE_BYTES } from "@deskfleet/protocol/control"
 import { startDaemon } from "../daemon.ts"
 
 const exec = promisify(execFile)
@@ -23,56 +26,51 @@ test("workspace creation owns a main worktree and ordered anonymous directories 
   const frontend = join(directory, "frontend")
   const backend = join(directory, "backend")
   await Promise.all([mkdir(frontend), mkdir(backend)])
-  let daemon = await startDaemon(0, { agentQuotas: new TestAgentQuotas(), allowLocalControlForTests: true, controlDirectory, permissionPlatform: "darwin" as const, requestScreenCaptureAccess: async () => null, requestAccessibilityAccess: async () => null, requestFullDiskAccess: async () => null })
-  const clients: DaemonClient[] = []
+  let daemon = await startDaemon(0, { agentQuotas: new TestAgentQuotas(), controlDirectory, permissionPlatform: "darwin" as const, requestScreenCaptureAccess: async () => null, requestAccessibilityAccess: async () => null, requestFullDiskAccess: async () => null })
   context.after(async () => {
-    clients.forEach(client => client.close())
     await daemon.close()
     await rm(directory, { recursive: true, force: true })
   })
-  let changed: (() => void) | undefined
-  const client = await DaemonClient.connect(() => {}, () => {}, controlDirectory)
-  const observer = await DaemonClient.connect(event => { if (event.kind === "catalogChanged") changed?.() }, () => {}, controlDirectory)
-  clients.push(client, observer)
-  const initial = await client.call("catalogList", {})
+  const call = machineCaller(daemon.registrations.current.operations)
+  const initial = await call("catalogList", {})
   assert.match(initial.machineId, /^[1-9][0-9]*$/u)
   assert.deepEqual(initial.workspaces, [])
-  const notification = new Promise<void>(resolve => { changed = resolve })
+  const notification = new Promise<void>(resolve => {
+    const unsubscribe = daemon.registrations.current.catalog.onChange(() => { unsubscribe(); resolve() })
+  })
   const bindings = [{ path: frontend }, { path: backend }]
-  const workspace = await client.call("workspaceCreate", { name: "storefront", directories: bindings })
+  const workspace = await call("workspaceCreate", { name: "storefront", directories: bindings })
   await notification
   assert.equal(workspace.worktrees.length, 1)
   const main = workspace.worktrees[0]!
   assert.equal(main.sessionId, undefined)
   assert.equal(main.workspaceId, workspace.id)
   assert.deepEqual(main.directories, bindings)
-  assert.deepEqual((await observer.call("catalogList", {})).workspaces, [workspace])
+  assert.deepEqual((await call("catalogList", {})).workspaces, [workspace])
 
-  await assert.rejects(client.call("workspaceUpdate", {
+  await assert.rejects(call("workspaceUpdate", {
     workspaceId: workspace.id, name: "not saved", directories: [{ path: join(directory, "missing") }],
   }), /Cannot access directory/u)
-  assert.deepEqual((await client.call("catalogList", {})).workspaces, [workspace])
+  assert.deepEqual((await call("catalogList", {})).workspaces, [workspace])
   const file = join(directory, "file.txt")
   await writeFile(file, "not a directory")
-  await assert.rejects(client.call("workspaceCreate", { name: "invalid", directories: [{ path: file }] }), /Not a directory/u)
-  await assert.rejects(client.call("workspaceCreate", { name: "relative", directories: [{ path: "somewhere" }] }), /absolute path/u)
-  const updated = await client.call("workspaceUpdate", { workspaceId: workspace.id, name: "shop", directories: bindings.toReversed() })
+  await assert.rejects(call("workspaceCreate", { name: "invalid", directories: [{ path: file }] }), /Not a directory/u)
+  await assert.rejects(call("workspaceCreate", { name: "relative", directories: [{ path: "somewhere" }] }), /absolute path/u)
+  const updated = await call("workspaceUpdate", { workspaceId: workspace.id, name: "shop", directories: bindings.toReversed() })
   assert.equal(updated.worktrees[0]!.id, main.id)
   assert.deepEqual(updated.worktrees[0]!.directories, bindings.toReversed())
-  const terminal = await client.call("terminalDial", { mode: "create", terminalId: "catalog-shell", cols: 100, rows: 30, cwd: updated.worktrees[0]!.directories[0]!.path })
+  const terminal = await call("terminalDial", { mode: "create", terminalId: "catalog-shell", cols: 100, rows: 30, cwd: updated.worktrees[0]!.directories[0]!.path })
   assert.equal(terminal.cwd, backend)
-  await client.call("terminalHangup", { terminalId: terminal.id })
+  await call("terminalHangup", { terminalId: terminal.id })
 
-  clients.forEach(connection => connection.close())
   await daemon.close()
-  daemon = await startDaemon(0, { agentQuotas: new TestAgentQuotas(), allowLocalControlForTests: true, controlDirectory, permissionPlatform: "darwin" as const, requestScreenCaptureAccess: async () => null, requestAccessibilityAccess: async () => null, requestFullDiskAccess: async () => null })
-  const reopened = await DaemonClient.connect(() => {}, () => {}, controlDirectory)
-  clients.push(reopened)
-  assert.deepEqual(await reopened.call("catalogList", {}), { ...initial, workspaces: [updated] })
-  await reopened.call("workspaceDelete", { workspaceId: workspace.id })
-  assert.deepEqual((await reopened.call("catalogList", {})).workspaces, [])
+  daemon = await startDaemon(0, { agentQuotas: new TestAgentQuotas(), controlDirectory, permissionPlatform: "darwin" as const, requestScreenCaptureAccess: async () => null, requestAccessibilityAccess: async () => null, requestFullDiskAccess: async () => null })
+  const reopened = machineCaller(daemon.registrations.current.operations)
+  assert.deepEqual(await reopened("catalogList", {}), { ...initial, workspaces: [updated] })
+  await reopened("workspaceDelete", { workspaceId: workspace.id })
+  assert.deepEqual((await reopened("catalogList", {})).workspaces, [])
   assert.ok((await stat(frontend)).isDirectory())
-  await assert.rejects(reopened.call("workspaceUpdate", { workspaceId: "9007199254740993", name: "missing", directories: bindings }), /not found|Not found|does not exist/u)
+  await assert.rejects(reopened("workspaceUpdate", { workspaceId: "9007199254740993", name: "missing", directories: bindings }), /not found|Not found|does not exist/u)
 })
 
 test("session lifecycle creates isolated Git worktrees and removes them without deleting main directories", async context => {
@@ -83,35 +81,32 @@ test("session lifecycle creates isolated Git worktrees and removes them without 
   await writeFile(join(checkout, "README.md"), "source")
   await exec("git", ["-C", checkout, "add", "."])
   await exec("git", ["-C", checkout, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "initial"])
-  let daemon = await startDaemon(0, { agentQuotas: new TestAgentQuotas(), allowLocalControlForTests: true, controlDirectory: join(directory, "daemon"), permissionPlatform: "darwin" as const, requestScreenCaptureAccess: async () => null, requestAccessibilityAccess: async () => null, requestFullDiskAccess: async () => null })
-  let client = await DaemonClient.connect(() => {}, () => {}, join(directory, "daemon"))
-  context.after(async () => { client.close(); await daemon.close(); await rm(directory, { recursive: true, force: true }) })
-  const workspace = await client.call("workspaceCreate", { name: "project", directories: [{ path: checkout }] })
-  const session = await client.call("workspaceSessionCreate", { workspaceId: workspace.id })
+  let daemon = await startDaemon(0, { agentQuotas: new TestAgentQuotas(), controlDirectory: join(directory, "daemon"), permissionPlatform: "darwin" as const, requestScreenCaptureAccess: async () => null, requestAccessibilityAccess: async () => null, requestFullDiskAccess: async () => null })
+  let call = machineCaller(daemon.registrations.current.operations)
+  context.after(async () => { await daemon.close(); await rm(directory, { recursive: true, force: true }) })
+  const workspace = await call("workspaceCreate", { name: "project", directories: [{ path: checkout }] })
+  const session = await daemon.registrations.current.catalog.handle({ method: "workspaceSessionCreate", params: { workspaceId: workspace.id } }) as ManagedWorkspaceSession
   assert.equal(session.worktree.sessionId, session.id)
   const isolated = session.worktree.directories[0]!.path
   assert.notEqual(isolated, checkout)
   assert.equal(await readFile(join(isolated, "README.md"), "utf8"), "source")
   await writeFile(join(isolated, "README.md"), "session change")
   assert.equal(await readFile(join(checkout, "README.md"), "utf8"), "source")
-  await assert.rejects(client.call("workspaceDelete", { workspaceId: workspace.id }))
-  assert.equal((await client.call("catalogList", {})).workspaces[0]!.worktrees.length, 2)
-  client.close()
+  await assert.rejects(call("workspaceDelete", { workspaceId: workspace.id }))
+  assert.equal((await call("catalogList", {})).workspaces[0]!.worktrees.length, 2)
   await daemon.close()
-  daemon = await startDaemon(0, { agentQuotas: new TestAgentQuotas(), allowLocalControlForTests: true, controlDirectory: join(directory, "daemon"), permissionPlatform: "darwin" as const, requestScreenCaptureAccess: async () => null, requestAccessibilityAccess: async () => null, requestFullDiskAccess: async () => null })
-  client = await DaemonClient.connect(() => {}, () => {}, join(directory, "daemon"))
-  await client.call("workspaceSessionDestroy", { sessionId: session.id })
+  daemon = await startDaemon(0, { agentQuotas: new TestAgentQuotas(), controlDirectory: join(directory, "daemon"), permissionPlatform: "darwin" as const, requestScreenCaptureAccess: async () => null, requestAccessibilityAccess: async () => null, requestFullDiskAccess: async () => null })
+  call = machineCaller(daemon.registrations.current.operations)
+  await daemon.registrations.current.catalog.handle({ method: "workspaceSessionDestroy", params: { sessionId: session.id } })
   await assert.rejects(stat(isolated), { code: "ENOENT" })
-  assert.deepEqual((await client.call("catalogList", {})).workspaces, [workspace])
+  assert.deepEqual((await call("catalogList", {})).workspaces, [workspace])
   assert.equal(await readFile(join(checkout, "README.md"), "utf8"), "source")
 })
 
 test("catalog operations require local authentication and exclusive daemon ownership", async context => {
   const directory = await mkdtemp(join(tmpdir(), "df-catalog-auth-"))
-  const daemon = await startDaemon(0, { agentQuotas: new TestAgentQuotas(), allowLocalControlForTests: true, openCatalog: (_path, name) => openInMemoryCatalog(name), controlDirectory: directory, permissionPlatform: "darwin" as const, requestScreenCaptureAccess: async () => null, requestAccessibilityAccess: async () => null, requestFullDiskAccess: async () => null })
-  const clients: DaemonClient[] = []
+  const daemon = await startDaemon(0, { agentQuotas: new TestAgentQuotas(), openCatalog: (_path, name) => openInMemoryCatalog(name), controlDirectory: directory, permissionPlatform: "darwin" as const, requestScreenCaptureAccess: async () => null, requestAccessibilityAccess: async () => null, requestFullDiskAccess: async () => null })
   context.after(async () => {
-    clients.forEach(client => client.close())
     await daemon.close()
     await rm(directory, { recursive: true, force: true })
   })
@@ -124,14 +119,13 @@ test("catalog operations require local authentication and exclusive daemon owner
   const [data] = await response
   assert.match(JSON.parse(String(data)).error, /Authenticate/u)
   socket.destroy()
-  const client = await DaemonClient.connect(() => {}, () => {}, directory)
-  clients.push(client)
-  const workspace = await client.call("workspaceCreate", { name: "retained", directories: [{ path: directory }] })
-  await assert.rejects(startDaemon(0, { agentQuotas: new TestAgentQuotas(), allowLocalControlForTests: true, openCatalog: (_path, name) => openInMemoryCatalog(name), controlDirectory: directory, permissionPlatform: "darwin" as const, requestScreenCaptureAccess: async () => null, requestAccessibilityAccess: async () => null, requestFullDiskAccess: async () => null }), /already running/u)
-  assert.deepEqual((await client.call("catalogList", {})).workspaces, [workspace])
+  const call = machineCaller(daemon.registrations.current.operations)
+  const workspace = await call("workspaceCreate", { name: "retained", directories: [{ path: directory }] })
+  await assert.rejects(startDaemon(0, { agentQuotas: new TestAgentQuotas(), openCatalog: (_path, name) => openInMemoryCatalog(name), controlDirectory: directory, permissionPlatform: "darwin" as const, requestScreenCaptureAccess: async () => null, requestAccessibilityAccess: async () => null, requestFullDiskAccess: async () => null }), /already running/u)
+  assert.deepEqual((await call("catalogList", {})).workspaces, [workspace])
 })
 
-test("catalog IPC requires paths and bigint IDs, and exposes no manual Worktree operations", () => {
+test("catalog requests require paths and bigint IDs, and expose no manual Worktree operations", () => {
   assert.deepEqual(validateControlParams("workspaceDelete", { workspaceId: "9007199254740993" }), { workspaceId: "9007199254740993" })
   for (const id of [9007199254740993, "0", "-1", "1.5", "9223372036854775808", "other"]) {
     assert.throws(() => validateControlParams("workspaceDelete", { workspaceId: id }), /resource ID/u)
@@ -144,22 +138,6 @@ test("catalog IPC requires paths and bigint IDs, and exposes no manual Worktree 
   }
 })
 
-test("catalog snapshots can grow beyond individual IPC request and queue limits", async context => {
-  const directory = await mkdtemp(join(tmpdir(), "df-catalog-size-"))
-  const daemon = await startDaemon(0, { agentQuotas: new TestAgentQuotas(), allowLocalControlForTests: true, openCatalog: (_path, name) => openInMemoryCatalog(name), controlDirectory: directory, permissionPlatform: "darwin" as const, requestScreenCaptureAccess: async () => null, requestAccessibilityAccess: async () => null, requestFullDiskAccess: async () => null })
-  const client = await DaemonClient.connect(() => {}, () => {}, directory)
-  context.after(async () => { client.close(); await daemon.close(); await rm(directory, { recursive: true, force: true }) })
-  const directories = Array.from({ length: 700 }, (_, index) => ({ path: join(directory, String(index).padEnd(230, "x")) }))
-  await Promise.all(directories.map(({ path }) => mkdir(path)))
-  for (let index = 0; index < 6; index++) {
-    await client.call("workspaceCreate", { name: `project ${index}`, directories })
-  }
-  const snapshot = await client.call("catalogList", {})
-  assert.ok(Buffer.byteLength(JSON.stringify(snapshot)) > MAX_CONTROL_MESSAGE_BYTES * 4)
-  assert.equal(snapshot.workspaces.length, 6)
-  assert.deepEqual(snapshot.workspaces[5]!.worktrees[0]!.directories, directories)
-})
-
 test("a Session Worktree terminal starts in the Worktree and ends when its Session is destroyed", async context => {
   const directory = await mkdtemp(join(tmpdir(), "df-worktree-terminal-"))
   const controlDirectory = join(directory, "daemon")
@@ -169,20 +147,26 @@ test("a Session Worktree terminal starts in the Worktree and ends when its Sessi
   await writeFile(join(repository, "README.md"), "fixture\n")
   await exec("git", ["-C", repository, "add", "."])
   await exec("git", ["-C", repository, "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "fixture"])
-  const daemon = await startDaemon(0, { agentQuotas: new TestAgentQuotas(), allowLocalControlForTests: true, openCatalog: (_path, name) => openInMemoryCatalog(name), controlDirectory, permissionPlatform: "darwin" as const, requestScreenCaptureAccess: async () => null, requestAccessibilityAccess: async () => null, requestFullDiskAccess: async () => null })
-  const client = await DaemonClient.connect(() => {}, () => {}, controlDirectory)
+  const daemon = await startDaemon(0, { agentQuotas: new TestAgentQuotas(), openCatalog: (_path, name) => openInMemoryCatalog(name), controlDirectory, agentProvider: new BackendAgent(), permissionPlatform: "darwin" as const, requestScreenCaptureAccess: async () => null, requestAccessibilityAccess: async () => null, requestFullDiskAccess: async () => null })
+  const machine = daemon.registrations.current
+  const call = machineCaller(machine.operations)
   context.after(async () => {
-    client.close()
     await daemon.close()
     await rm(directory, { recursive: true, force: true })
   })
-  const workspace = await client.call("workspaceCreate", { name: "repo", directories: [{ path: repository }] })
-  const session = await client.call("workspaceSessionCreate", { workspaceId: workspace.id })
-  await assert.rejects(client.call("terminalDial", { mode: "create", terminalId: "main-shell", cols: 80, rows: 24, worktreeId: workspace.worktrees[0]!.id }), /Session worktree is unavailable/u)
-  const owned = await client.call("terminalDial", { mode: "create", terminalId: "session-shell", cols: 80, rows: 24, worktreeId: session.worktree.id })
-  assert.equal(owned.worktreeId, session.worktree.id)
-  assert.equal(owned.cwd, session.worktree.directories[0]!.path)
-  const machine = await client.call("terminalDial", { mode: "create", terminalId: "machine-shell", cols: 80, rows: 24, cwd: repository })
-  await client.call("workspaceSessionDestroy", { sessionId: session.id })
-  assert.deepEqual((await client.call("terminalList", {})).map(terminal => terminal.id), [machine.id])
+  const workspace = await call("workspaceCreate", { name: "repo", directories: [{ path: repository }] })
+  const provider = await machine.providers.create({ template: "codex", name: "Fixture Agent", env: {} })
+  const actor = { kind: "user" as const, userId: "alice", deviceId: "login" }
+  const { session } = await machine.operations.handle("_deskfleet/session/create", {
+    workspaceId: workspace.id, provider: provider.id, operationId: randomUUID(), context: "worktree",
+  }, actor) as AgentSnapshot
+  const worktree = await machine.catalog.sessionWorktree(session.id)
+  assert.ok(worktree)
+  await assert.rejects(call("terminalDial", { mode: "create", terminalId: "main-shell", cols: 80, rows: 24, worktreeId: workspace.worktrees[0]!.id }), /Session worktree is unavailable/u)
+  const owned = await call("terminalDial", { mode: "create", terminalId: "session-shell", cols: 80, rows: 24, worktreeId: worktree.id })
+  assert.equal(owned.worktreeId, worktree.id)
+  assert.equal(owned.cwd, worktree.directories[0]!.path)
+  const machineShell = await call("terminalDial", { mode: "create", terminalId: "machine-shell", cols: 80, rows: 24, cwd: repository })
+  await machine.operations.handle("_deskfleet/session/delete", { operationId: randomUUID(), sessionId: session.id }, actor)
+  assert.deepEqual((await call("terminalList", {})).map(terminal => terminal.id), [machineShell.id])
 })

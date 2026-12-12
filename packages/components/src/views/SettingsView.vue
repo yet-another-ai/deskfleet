@@ -11,7 +11,7 @@ import GithubIcon from "../components/common/GithubIcon.vue"
 import UserAvatar from "../components/common/UserAvatar.vue"
 import SettingsLayout, { type SettingsSectionItem } from "../components/settings/SettingsLayout.vue"
 import { useAccountSession } from "../composables/useAccountSession.ts"
-import { usePlatformClient } from "../composables/usePlatformClient.ts"
+import { useOptionalMachineClient, usePlatformClient } from "../composables/usePlatformClient.ts"
 import { useNavigationMotion } from "../composables/useNavigationMotion.ts"
 import { useAppearanceStore } from "../stores/appearance.ts"
 import { useProvidersStore } from "../stores/providers.ts"
@@ -22,7 +22,7 @@ const route = useRoute()
 const account = useAccountSession()
 const client = usePlatformClient()
 const appearance = useAppearanceStore()
-const providers = useProvidersStore()
+const providers = useOptionalMachineClient() ? useProvidersStore() : undefined
 const motion = useNavigationMotion()
 const compact = useMediaQuery(COMPACT_SETTINGS_QUERY)
 const pushNotificationsEnabled = useFeatureGate("mobile_push_notifications")
@@ -33,7 +33,7 @@ const team = computed(() => account?.team.value)
 const sections = computed<SettingsSectionItem[]>(() => {
   const mode = appearance.settings.theme
   const themeLabel = t(mode === "light" ? "appearance.light" : mode === "dark" ? "appearance.dark" : "appearance.followSystem")
-  const agentCount = providers.ready && providers.providers.length > 0 ? String(providers.providers.length) : undefined
+  const agentCount = providers?.ready && providers.providers.length > 0 ? String(providers.providers.length) : undefined
   return [
     { to: { name: "settings-preferences" }, icon: SlidersHorizontal, label: t("settings.preferences"), group: "general", tone: "accent" },
     ...(client.platform !== "web" ? [{ to: { name: "settings-worktrees" }, icon: GitBranch, label: t("worktreeSettings.title"), group: "general", tone: "emerald" as const }] : []),
@@ -42,7 +42,7 @@ const sections = computed<SettingsSectionItem[]>(() => {
     ...(account ? [{ to: { name: "settings-github" }, icon: GithubIcon, label: t("githubSettings.title"), group: "integrations", tone: "slate" as const }] : []),
     ...(client.platform !== "web" && (client.onboarding || (client.platform === "win32" && client.windowsDesktopService))
       ? [{ to: { name: "settings-permissions" }, icon: ShieldCheck, label: t("permissionsSettings.title"), group: "integrations", tone: "emerald" as const }] : []),
-    ...(!account || account.machine.value ? [
+    ...(providers ? [
       { to: { name: "settings-agents" }, icon: Bot, label: t("settings.agents"), value: agentCount, group: "integrations", tone: "sky" as const },
       { to: { name: "settings-mcp-servers" }, icon: Plug, label: t("mcpServers.title"), group: "integrations", tone: "emerald" as const },
     ] : []),

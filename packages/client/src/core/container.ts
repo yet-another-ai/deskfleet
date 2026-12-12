@@ -9,7 +9,7 @@ import {
   type Container,
   type Logger,
 } from "injeca"
-import type { DeskfleetDesktopApi } from "../desktop-api.ts"
+import type { HostApi } from "../desktop-api.ts"
 import { builtinClientPlugins } from "../plugins/index.ts"
 import { createScopedPluginClientEventa, pluginClientEventaKey } from "../sdk/eventa.ts"
 import {
@@ -39,7 +39,7 @@ export const CLIENT_PLUGIN_BOUNDARY: PluginBoundary = {
 }
 
 export interface CreateClientContainerOptions {
-  readonly api: DeskfleetDesktopApi
+  readonly api: HostApi
   readonly eventaContext?: EventContext<any, any>
   readonly storage?: KeyValueStorageLike
   readonly plugins?: readonly PluginDefinition[]

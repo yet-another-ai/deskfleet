@@ -1,4 +1,4 @@
-import { usePlatformClient } from "../composables/usePlatformClient.ts"
+import { useMachineClient } from "../composables/usePlatformClient.ts"
 import { defineStore } from "pinia"
 import { onScopeDispose, ref } from "vue"
 import type { ProviderDisplay } from "@deskfleet/client/providers"
@@ -19,7 +19,7 @@ function persistedDraftProvider(): string {
 
 /** The local daemon owns these settings; all windows refresh after a mutation. */
 export const useProvidersStore = defineStore("providers", () => {
-  const platformClient = usePlatformClient()
+  const { providers: providerApi } = useMachineClient()
   const providers = ref<ProviderDisplay[]>([])
   const revision = ref<string>()
   const selectedId = ref("")
@@ -44,7 +44,7 @@ export const useProvidersStore = defineStore("providers", () => {
           refreshRequested = false
           refreshBackground = true
           const readOptions = background ? { background: true } : undefined
-          const snapshot = await (platformClient.providers.display?.(readOptions) ?? platformClient.providers.list(readOptions))
+          const snapshot = await (providerApi.display?.(readOptions) ?? providerApi.list(readOptions))
           if (disposed) return
           if (refreshRequested) continue
           providers.value = snapshot.providers
@@ -70,7 +70,7 @@ export const useProvidersStore = defineStore("providers", () => {
     return refreshing
   }
 
-  const unsubscribe = platformClient.providers.onChanged(() => { void refresh({ background: true }) })
+  const unsubscribe = providerApi.onChanged(() => { void refresh({ background: true }) })
   onScopeDispose(() => { disposed = true; unsubscribe() })
   return { providers, revision, selectedId, ready, loaded, loading, error, refresh }
 })
