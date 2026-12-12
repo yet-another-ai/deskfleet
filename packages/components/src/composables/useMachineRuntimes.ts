@@ -13,6 +13,7 @@ import { createSidebarFolders, type SidebarFolders } from "./useSidebarFolders.t
 import { createSidebarOrder, type SidebarOrder } from "./useSidebarOrder.ts"
 import { createSidebarPanel, panelForRouteName, type SidebarPanelState } from "./useSidebarPanel.ts"
 import { createWorkspaceAgentSummary, workspaceAgentSummaryKey, type WorkspaceAgentSummaryStore } from "./useWorkspaceAgentSummary.ts"
+import { getActiveUiShell, provideUiShell } from "../core/container.ts"
 import { i18n } from "../i18n/index.ts"
 import { router } from "../router/index.ts"
 import { appearanceStoreKey, type useAppearanceStore } from "../stores/appearance.ts"
@@ -54,6 +55,7 @@ export function createMachineRuntimes(
   outlineAudio: ReturnType<typeof useOutlineAudioStore>,
   batteries: MachineBatteriesStore,
 ): MachineRuntimes {
+  const uiShell = getActiveUiShell()
   const canUseWorkspaceAgent = host.platform !== "web" || host.remoteWorkspaceAgent === true
   const opened = shallowReactive(new Map<string, MachineRuntime>())
   const sidebarFilter = createSidebarFilter()
@@ -187,6 +189,7 @@ export function createMachineRuntimes(
             .provide(workspaceAgentSummaryKey, workspaceAgentSummary)
             .provide(machineBatteriesKey, batteries)
             .use(state).use(router).use(i18n)
+          if (uiShell) provideUiShell(app, uiShell)
           app.config.idPrefix = `machine-${machine.id}-${++viewId}`
           installErrorReporting(app)
           if (vaporInteropPlugin) app.use(vaporInteropPlugin)

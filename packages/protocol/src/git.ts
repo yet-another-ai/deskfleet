@@ -43,11 +43,17 @@ export interface GitPreparedRevision { path: string; revision: string }
 export interface GitPreparationSnapshot {
   workspaceId: string
   context: "worktree" | "directory"
-  status: "ready" | "confirmation_required"
-  repositories: { root: string; branch: string; changes: string[] }[]
+  status: "ready" | "confirmation_required" | "cleanup_required"
+  repositories: { root: string; branch: string; changes: string[]; untrackedToDelete?: string[] }[]
   confirmationToken?: string
   baseRevisions?: GitPreparedRevision[]
 }
+
+export type GitPreparationTimeout =
+  | { status: "preparation_timeout" }
+  | { status: "remote_timeout"; root: string; remote: string; operation: "ls-remote" | "fetch" }
+
+export type GitPreparationResult = GitPreparationSnapshot | GitPreparationTimeout
 
 export interface GitChangedNotification {
   sessionId: string

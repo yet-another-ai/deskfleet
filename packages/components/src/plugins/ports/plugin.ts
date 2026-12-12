@@ -50,9 +50,7 @@ export const portsUiPlugin: PluginDefinition = defineSystemUiPlugin("ports", (co
         component: PortsWindowView,
         when: ctx =>
           ctx.surface === "machine"
-          && Boolean(ctx.machine && !ctx.machine.local)
-          && !ctx.mobile
-          && ctx.platform !== "web",
+          && Boolean(ctx.machine && !ctx.machine.local),
       }))
     },
   })

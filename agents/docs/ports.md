@@ -2,10 +2,9 @@
 
 Clients can forward a local loopback TCP listener to a loopback TCP port on an
 enrolled Machine over WebRTC. Remote control's **Port forwarding** tab manages
-manual listeners for the selected Team and Machine in the Desktop app. Pure Web
-browsers expose neither this tab nor a local forwarding API; Capacitor iOS and
-Android clients expose only the programmatic `ports` bridge (through
-`crates/desktop-viewer` JNI/C-FFI and `@deskfleet/capacitor-bridge`) purely to power Web Preview windows.
+manual listeners for the selected Team and Machine whenever the client provides
+`portsApiKey` (Electron Desktop and Capacitor iOS/Android). Pure Web browsers
+expose neither this tab nor a local forwarding API.
 
 ```text
 Local browser / WebView / debugger / other TCP client
@@ -21,13 +20,14 @@ No TCP payload passes through the backend API or conversation history.
 
 ## Ownership and lifetime
 
-`PortForwards` in Desktop main owns each listener and its independently authorized
-peer. Navigation, switching Machines, closing a window, and disabling the local
-Agent do not own these resources. Stopping a forward, quitting Desktop, changing
-accounts, losing the peer, or reaching authorization expiry closes the listener
-and all its TCP connections. Signaling loss alone preserves a working peer
-within its grant. Failed forwards are removed from `list()`; reconnecting requires
-a new `start()` and new TCP connections.
+`PortForwards` (in Desktop main or `@deskfleet/capacitor-bridge`) owns each
+listener and its independently authorized peer. Navigation, switching Machines,
+closing a window, and disabling the local Agent do not own these resources.
+Stopping a forward, quitting the app, changing accounts, losing the peer, or
+reaching authorization expiry closes the listener and all its TCP connections.
+Signaling loss alone preserves a working peer within its grant. Failed forwards
+are removed from `list()`; reconnecting requires a new `start()` and new TCP
+connections.
 
 The target daemon owns the remote sockets. Closing those sockets does not stop
 the target service. Forwards are ephemeral and are not catalog resources. They

@@ -238,7 +238,14 @@ export function reconcilePanels(
   }
 
   for (const item of windows) {
-    if (current.getPanel(item.id)) continue
+    const existing = current.getPanel(item.id)
+    if (existing) {
+      if ((item.kind ?? "permanent") === "permanent" && !existing.api.group.api.isVisible) {
+        existing.api.group.api.setVisible(true)
+        mutated = true
+      }
+      continue
+    }
     if (item.kind === "companion") {
       addWindowPanel(current, windows, item, {
         activate: !options.restored && item.defaultActive !== false,

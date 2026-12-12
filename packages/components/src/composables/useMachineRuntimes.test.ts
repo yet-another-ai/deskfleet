@@ -1,5 +1,6 @@
-import { flushPromises } from "@vue/test-utils"
+import { flushPromises, mount } from "@vue/test-utils"
 import { getClient } from "@deskfleet/client/platform"
+import { configureDefaultUiShell, createUiShellContainer, getActiveUiShell, uiShellInjectionKey, useUiShell, type UiShellHandle } from "../core/container.ts"
 import type { Machine } from "@deskfleet/client/central"
 import { createPinia, disposePinia } from "pinia"
 import { defineComponent, effectScope, h, nextTick } from "vue"
@@ -387,4 +388,55 @@ test.each(["team", "sign-out", "shell"] as const)("leaving the %s scope releases
   first.api.agent.onEvent(events)
   f.emit({ type: "peerRevoked", peerId: "peer-m1", reason: "revoked" })
   expect(events).not.toHaveBeenCalled()
+})
+
+test("propagates the outer app's injected UiShell into isolated machine apps without creating a fallback shell", async () => {
+  const previousDefault = getActiveUiShell()
+  const uiShell = createUiShellContainer({ plugins: [] })
+  await uiShell.start()
+  configureDefaultUiShell(undefined)
+  const first = machineFixture("m1", "team-1", "First", false)
+  const fake = fakeCentral({ machines: [first] })
+  const session = createAccountSession(fake.central)
+  await flushPromises()
+  const state = createPinia()
+  let observedShell: UiShellHandle | undefined
+  let unmountChild: (() => void) | undefined
+  const childRoot = document.createElement("div")
+  document.body.append(childRoot)
+
+  const Host = defineComponent({
+    setup() {
+      const runtimes = createMachineRuntimes(
+        getClient(), session, useAppearanceStore(state), useOutlineAudioStore(state), useMachineBatteriesStore(state),
+      )
+      const runtime = runtimes.open(first)
+      unmountChild = runtime.mount(defineComponent({
+        setup() {
+          observedShell = useUiShell()
+          return () => h("div")
+        },
+      }), childRoot)
+      return () => h("div")
+    },
+  })
+
+  const hostWrapper = mount(Host, {
+    global: {
+      plugins: [state],
+      provide: { [uiShellInjectionKey as symbol]: uiShell },
+    },
+  })
+  try {
+    expect(observedShell).toBe(uiShell)
+    expect(getActiveUiShell()).toBeUndefined()
+  } finally {
+    unmountChild?.()
+    childRoot.remove()
+    hostWrapper.unmount()
+    session.dispose()
+    disposePinia(state)
+    configureDefaultUiShell(previousDefault)
+    await uiShell.dispose()
+  }
 })

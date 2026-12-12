@@ -559,19 +559,23 @@ test("Port forwarding mounts on demand with its Team and Machine and survives wi
   expect(ports.stop).not.toHaveBeenCalled()
 })
 
-test.each(["win32", "darwin", "linux"] as const)("the ports query opens only Port forwarding on %s", async platform => {
-  const { wrapper } = await setup({ ports: true, platform, query: { tab: "ports" } })
+test.each([
+  { platform: "win32" as const },
+  { platform: "darwin" as const },
+  { platform: "linux" as const },
+  { platform: "web" as const, mobile: true },
+  { platform: "web" as const, mobile: true, compact: true },
+])("the ports query opens only Port forwarding when portsApiKey is provided: %j", async options => {
+  const { wrapper } = await setup({ ports: true, ...options, query: { tab: "ports" } })
   expect(wrapper.getComponent(PortsStub).props("active")).toBe(true)
   for (const component of [LiveTerminalStub, DesktopStub, FilesStub, SystemStub]) expect(wrapper.findComponent(component).exists()).toBe(false)
 })
 
 test.each([
-  { platform: "web" as const, ports: true },
-  { platform: "web" as const, ports: true, mobile: true },
-  { platform: "darwin" as const, ports: true, mobile: true },
   { ports: false },
+  { platform: "web" as const, ports: false },
   { ports: true, local: true },
-])("Port forwarding is hidden without a remote Desktop capability: %j", async options => {
+])("Port forwarding is hidden without a remote ports capability: %j", async options => {
   const { wrapper } = await setup({ ...options, query: { tab: "ports" } })
   expect(tabIds(wrapper)).not.toContain("ports")
   expect(wrapper.findComponent(PortsStub).exists()).toBe(false)
@@ -644,4 +648,37 @@ test("RemoteControlView allows opening Web Preview windows directly beside machi
   const webPreview = wrapper.get('[data-tool="web-preview"]')
   expect(webPreview.attributes("data-machine-id")).toBe(fleet.targetId)
   expect(tabIds(wrapper).some(id => id.startsWith("web-preview:"))).toBe(true)
+})
+
+test("restores a saved layout with a hidden permanent Ports group by making its group visible", async () => {
+  window.localStorage.setItem("deskfleet.machine-window-layout-v1:team-1:local-daemon", JSON.stringify({
+    grid: {
+      root: {
+        type: "branch",
+        data: [
+          { type: "leaf", data: { views: ["desktop", "files", "system", `terminal:${shell.id}`], activeView: "desktop", id: "1" }, size: 600 },
+          { type: "leaf", data: { views: ["ports"], activeView: "ports", id: "2" }, size: 400, visible: false },
+        ],
+        size: 768,
+      },
+      width: 1000,
+      height: 768,
+      orientation: "HORIZONTAL",
+    },
+    panels: {
+      desktop: { id: "desktop", contentComponent: "desktop", tabComponent: "props.defaultTabComponent", title: "Desktop", renderer: "always", minimumHeight: 120, minimumWidth: 220 },
+      files: { id: "files", contentComponent: "files", tabComponent: "props.defaultTabComponent", title: "Files", renderer: "always", minimumHeight: 120, minimumWidth: 220 },
+      system: { id: "system", contentComponent: "system", tabComponent: "props.defaultTabComponent", title: "System", renderer: "always", minimumHeight: 120, minimumWidth: 220 },
+      [`terminal:${shell.id}`]: { id: `terminal:${shell.id}`, contentComponent: "terminal", tabComponent: "props.defaultTabComponent", params: { terminalId: shell.id }, title: "Shell 1", renderer: "always", minimumHeight: 120, minimumWidth: 220 },
+      ports: { id: "ports", contentComponent: "extension", tabComponent: "props.defaultTabComponent", title: "Ports", renderer: "always", minimumHeight: 120, minimumWidth: 220 },
+    },
+    activeGroup: "1",
+  }))
+
+  const { wrapper } = await setup({ ports: true, platform: "darwin" })
+  const api = dockApi(wrapper)
+  const portsPanel = api.getPanel("ports")
+  expect(portsPanel).toBeDefined()
+  expect(portsPanel!.api.group.api.isVisible).toBe(true)
+  expect(tabIds(wrapper)).toContain("ports")
 })
