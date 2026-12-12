@@ -269,7 +269,7 @@ test("requested command overflows are marked as its output", async t => {
   const { root } = await fixture(t)
   const processMock = t.mock.method(childProcess, "execFile", (...args: Parameters<typeof childProcess.execFile>) => {
     const callback = args[3] as (error: Error | null, stdout: string, stderr: string) => void
-    const error = Object.assign(new Error("stdout maxBuffer exceeded"), { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" })
+    const error = Object.assign(new Error("stdout maxBuffer exceeded"), { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER", killed: true })
     queueMicrotask(() => callback(error, "partial output", ""))
     return { stdin: { on() {}, end() {} } } as unknown as ReturnType<typeof childProcess.execFile>
   })

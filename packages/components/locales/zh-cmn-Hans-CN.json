@@ -1443,8 +1443,17 @@
         "directory": "将这些目录切换到各自最新的默认分支"
       },
       "failed": "无法准备工作区",
+      "timeout": "准备工作区超时，尚未修改文件。如果其他工作区也在准备中，请等它完成后重试。",
+      "lookupTimeout": "查询远程仓库 {remote} 的默认分支时超时。",
+      "fetchTimeout": "从远程仓库 {remote} 获取最新代码时超时。",
+      "timeoutHint": "请检查工作区所在机器的网络连接。如果 Git 或 SSH 正在等待身份验证，请完成验证后重试。",
       "confirmTitle": "丢弃修改并准备开始？",
       "confirmDescription": "切换到最新默认分支前，将丢弃以下未提交的修改。未跟踪的文件会保留。",
+      "cleanupTitle": "删除冲突文件并准备开始？",
+      "cleanupDescription": "为切换到最新默认分支，DeskFleet 将永久删除下列未跟踪文件。如果列表中还有已跟踪文件的修改，这些修改也会被丢弃。其他未跟踪文件会保留。",
+      "untrackedToDelete": "将删除的未跟踪文件",
+      "trackedToDiscard": "将丢弃的已跟踪文件修改",
+      "deleteAndPrepare": "删除文件并准备",
       "sharedDirectory": "此操作会修改工作区的实际目录，也会影响使用这些目录的其他会话。DeskFleet 无法恢复被丢弃的修改。",
       "discard": "丢弃修改并准备"
     },
