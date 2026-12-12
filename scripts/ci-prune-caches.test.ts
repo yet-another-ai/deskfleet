@@ -71,7 +71,8 @@ test("an oversized test set keeps the most recently used platforms and respects 
   const active = entry(1, "test-Windows_NT-x64", 2500, 8)
   const idle = entry(2, "test-Darwin-arm64", 2300)
   const linux = entry(3, "test-Linux-x64", 2000)
-  const other = { ...entry(4, "other", 500), key: "other-tool" }
-  assert.deepEqual(staleCaches([active, idle, linux, other]), [idle])
+  const other = { ...entry(4, "other", 250), key: "other-tool-11111111" }
+  const second = { ...entry(5, "other", 250), key: "other-tool-22222222" }
+  assert.deepEqual(staleCaches([active, idle, linux, other, second]), [idle])
   assert.deepEqual(staleCaches([{ ...other, size_in_bytes: 8 * 1024 ** 3 }]), [])
 })

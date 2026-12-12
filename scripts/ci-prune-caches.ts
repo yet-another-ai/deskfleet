@@ -20,6 +20,7 @@ const mainRef = "refs/heads/main"
 // Leave about 3 GiB for uploads that overlap before old entries can be removed.
 const budgetBytes = 7 * 1024 ** 3
 const retiredCache = /^(?:cargo-downloads-|electron-|mise-v1-|pnpm-store-|v0-rust-static-)/u
+const cargoCache = /^v0-rust-(?:test|release)-/u
 
 /** The cache key without the segments that change with its inputs. */
 export function cacheFamily(key: string): string {
@@ -49,11 +50,16 @@ function totalBytes(caches: readonly Cache[]): number {
 export function staleCaches(caches: readonly Cache[]): Cache[] {
   const stale: Cache[] = []
   const newest = new Map<string, Cache>()
+  let bytes = 0
   for (const cache of caches) {
     // An incomplete upload must never displace the last usable entry.
     if (cache.size_in_bytes === 0) continue
     if (cache.ref !== mainRef || retiredCache.test(cache.key)) {
       stale.push(cache)
+      continue
+    }
+    if (!cargoCache.test(cache.key)) {
+      bytes += cache.size_in_bytes
       continue
     }
     const family = cacheFamily(cache.key)
@@ -68,11 +74,9 @@ export function staleCaches(caches: readonly Cache[]): Cache[] {
       stale.push(cache)
     }
   }
-  const retained = [...newest.values()]
-  let bytes = totalBytes(retained)
-  // Other tools count toward capacity, but only evict our own Cargo caches.
-  const candidates = retained.filter(cache => /^v0-rust-(?:test|release)-/u.test(cache.key))
+  const candidates = [...newest.values()]
     .sort((a, b) => priority(a) - priority(b) || lastUse(a) - lastUse(b) || a.id - b.id)
+  bytes += totalBytes(candidates)
   for (const cache of candidates) {
     if (bytes <= budgetBytes) break
     stale.push(cache)
@@ -98,12 +102,14 @@ async function github(path: string, init: RequestInit = {}): Promise<Response> {
 }
 
 async function listCaches(repository: string): Promise<Cache[]> {
-  const caches: Cache[] = []
+  // Concurrent restores change the default access-time ordering. Never
+  // mistake a repeated ID on the next page for a superseded cache.
+  const caches = new Map<number, Cache>()
   for (let page = 1; ; page++) {
-    const response = await github(`/repos/${repository}/actions/caches?per_page=100&page=${page}`)
+    const response = await github(`/repos/${repository}/actions/caches?sort=created_at&direction=asc&per_page=100&page=${page}`)
     const body = await response.json() as { actions_caches: Cache[] }
-    caches.push(...body.actions_caches)
-    if (body.actions_caches.length < 100) return caches
+    for (const cache of body.actions_caches) caches.set(cache.id, cache)
+    if (body.actions_caches.length < 100) return [...caches.values()]
   }
 }
 
