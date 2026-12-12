@@ -9,6 +9,30 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
+# Direct native tests and examples exercise the host. The workspace dependency
+# only enables the peer transport used by desktop and mobile viewers.
+default = ["host"]
+host = [
+    "dep:deskfleet-capture",
+    "dep:deskfleet-encoder",
+    "dep:deskfleet-input",
+    "dep:portable-pty",
+    "dep:sysinfo",
+    "dep:filedescriptor",
+    "dep:deskfleet-windows-desktop",
+    "dep:starship-battery",
+    "dep:deskfleet-linux-desktop",
+    "dep:deskfleet-wayland",
+    "dep:deskfleet-gstreamer-media",
+    "dep:deskfleet-x11",
+    "windows/Win32_System_Threading",
+    "windows/Win32_System_Ole",
+    "windows/Win32_System_Variant",
+    "windows/Win32_Media_Speech",
+    "windows/Win32_Media_Audio",
+    "windows/Win32_Globalization",
+    "windows/Win32_System_WinRT",
+]
 git = [
     "dep:dunce",
     "dep:gix-config",
@@ -17,10 +41,14 @@ git = [
     "dep:gix-worktree",
 ]
 
+[[example]]
+name = "media_smoke"
+required-features = ["host"]
+
 [dependencies]
-deskfleet-capture.workspace = true
-deskfleet-encoder.workspace = true
-deskfleet-input.workspace = true
+deskfleet-capture = { workspace = true, optional = true }
+deskfleet-encoder = { workspace = true, optional = true }
+deskfleet-input = { workspace = true, optional = true }
 pyrowave.workspace = true
 async-trait.workspace = true
 bytes.workspace = true
@@ -36,42 +64,35 @@ tracing.workspace = true
 webrtc.workspace = true
 rtc.workspace = true
 rand.workspace = true
-portable-pty.workspace = true
+portable-pty = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
-sysinfo.workspace = true
+sysinfo = { workspace = true, optional = true }
 socket2.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-filedescriptor.workspace = true
+filedescriptor = { workspace = true, optional = true }
 nix = { workspace = true, features = ["net"] }
 
 [target.'cfg(windows)'.dependencies]
-deskfleet-windows-desktop.workspace = true
+deskfleet-windows-desktop = { workspace = true, optional = true }
 windows = { workspace = true, features = [
     "Win32_Foundation",
-    "Win32_System_Threading",
     "Win32_System_Com",
-    "Win32_System_Ole",
-    "Win32_System_Variant",
-    "Win32_Media_Speech",
-    "Win32_Media_Audio",
-    "Win32_Globalization",
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
     "Win32_Networking_WinSock",
     "Networking_Connectivity",
-    "Win32_System_WinRT",
 ] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
-starship-battery.workspace = true
+starship-battery = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-deskfleet-linux-desktop.workspace = true
-deskfleet-wayland.workspace = true
-deskfleet-gstreamer-media.workspace = true
-deskfleet-x11.workspace = true
+deskfleet-linux-desktop = { workspace = true, optional = true }
+deskfleet-wayland = { workspace = true, optional = true }
+deskfleet-gstreamer-media = { workspace = true, optional = true }
+deskfleet-x11 = { workspace = true, optional = true }
 zbus.workspace = true
 
 [dev-dependencies]

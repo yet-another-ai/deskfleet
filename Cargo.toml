@@ -72,7 +72,7 @@ deskfleet-model = { path = "crates/model" }
 deskfleet-migration = { path = "crates/migration" }
 deskfleet-store = { path = "crates/store" }
 deskfleet-control-store = { path = "crates/control-store" }
-deskfleet-native = { path = "crates/native" }
+deskfleet-native = { path = "crates/native", default-features = false }
 deskfleet-protocol = { path = "crates/protocol" }
 
 actix-web = { version = "4.17", default-features = false, features = ["macros"] }
