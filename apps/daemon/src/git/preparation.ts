@@ -66,12 +66,15 @@ async function remoteGit(
   // Retry only the read-only HEAD query. Never replay a fetch, checkout or
   // discard confirmation, or retry a permission or policy failure.
   const limits = operation === "ls-remote" ? [GIT_TIMEOUT_MS, 10_000] : [GIT_TIMEOUT_MS]
-  for (const [attempt, limit] of limits.entries()) {
-    const timeout = Math.min(limit, Math.ceil(deadline - performance.now()))
-    if (timeout <= 0 && attempt === 0) return { status: "preparation_timeout" }
-    if (timeout <= 0) break
-    try { return await git(root, args, timeout) }
-    catch (error) { if (!(error instanceof GitTimeoutError)) throw error }
+  for (const limit of limits) {
+    const remaining = deadline - performance.now()
+    if (remaining <= 0) return { status: "preparation_timeout" }
+    try { return await git(root, args, Math.min(limit, Math.ceil(remaining))) }
+    catch (error) {
+      if (!(error instanceof GitTimeoutError)) throw error
+      // Only blame the remote when every attempt had its full time limit.
+      if (remaining < limit) return { status: "preparation_timeout" }
+    }
   }
   return { status: "remote_timeout", root, remote, operation }
 }

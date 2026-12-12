@@ -31,9 +31,14 @@ function focusCancel(event: Event): void {
   const button = event.target instanceof HTMLElement && event.target.querySelector<HTMLElement>("[data-prepare-cancel]")
   if (button) { event.preventDefault(); button.focus() }
 }
+const hiddenCharacters = /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}]/gu
 function displayPath(path: string): string {
-  // Make control characters and edge spaces visible before confirming deletion.
-  return /^[\s"]|\s$|\p{Cc}/u.test(path) ? JSON.stringify(path) : path
+  if (!/^[\s"]|\s$/u.test(path) && path.search(hiddenCharacters) === -1) return path
+  // JSON quoting distinguishes literal escapes, but leaves bidi controls and zero-width marks invisible.
+  return JSON.stringify(path).replace(hiddenCharacters, character => {
+    const hex = character.codePointAt(0)!.toString(16)
+    return hex.length <= 4 ? `\\u${hex.padStart(4, "0")}` : `\\u{${hex}}`
+  })
 }
 const cleanup = computed(() => result.value?.status === "cleanup_required")
 const changedRepositories = computed(() => result.value?.repositories.filter(repository => repository.changes.length || repository.untrackedToDelete?.length) ?? [])
@@ -123,7 +128,7 @@ async function prepare(): Promise<void> {
     <DialogDescription class="mb-3 text-sm text-ui-text-muted">{{ t(cleanup ? 'composer.prepare.cleanupDescription' : 'composer.prepare.confirmDescription') }}</DialogDescription>
     <UiScrollArea fade-size="sm" class="max-h-64 rounded-lg border border-ui-border bg-ui-canvas" content-class="space-y-3 p-3">
       <div v-for="repository in changedRepositories" :key="repository.root">
-        <p class="m-0 break-all text-xs font-medium text-ui-text">{{ repository.root }} → {{ repository.branch }}</p>
+        <p class="m-0 whitespace-pre-wrap break-all text-xs font-medium text-ui-text">{{ displayPath(repository.root) }} → {{ displayPath(repository.branch) }}</p>
         <template v-if="repository.untrackedToDelete?.length">
           <h3 class="mb-0 mt-2 text-xs font-semibold text-ui-danger">{{ t('composer.prepare.untrackedToDelete') }}</h3>
           <ul class="mb-0 mt-1 pl-4 text-xs text-ui-text">

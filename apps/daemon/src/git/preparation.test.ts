@@ -112,7 +112,33 @@ test("an expired queued request reports a preparation timeout before contacting 
   assert.equal(attempts(), 0)
 })
 
+for (const [queuedMs, expectedAttempts] of [[30_000, 1], [25_000, 2]] as const) {
+  test(`a ${queuedMs / 1000}s queue delay leaves insufficient time for a full ls-remote retry`, async context => {
+    const repo = await repository(await fixture(context))
+    const attempts = mockRemote(context, "ls-remote")
+    let queued = 0
+    // The first query consumes its full 20s, leaving zero or five seconds for a retry.
+    context.mock.method(performance, "now", () => queued + attempts() * 20_000)
+    const pending = prepareGitWorkspace("1", [{ path: repo.source }], "worktree")
+    queued = queuedMs
+    assert.deepEqual(await pending, { status: "preparation_timeout" })
+    assert.equal(attempts(), expectedAttempts)
+  })
+}
+
 for (const operation of ["ls-remote", "fetch"] as const) {
+  test(`${operation} reports a preparation timeout when queueing shortens its first attempt`, async context => {
+    const repo = await repository(await fixture(context))
+    if (operation === "fetch") await advance(repo)
+    const attempts = mockRemote(context, operation)
+    let now = 0
+    context.mock.method(performance, "now", () => now)
+    const pending = prepareGitWorkspace("1", [{ path: repo.source }], "worktree")
+    now = 45_000
+    assert.deepEqual(await pending, { status: "preparation_timeout" })
+    assert.equal(attempts(), 1)
+  })
+
   test(`a persistent ${operation} timeout leaves edits intact and never prepares from cached refs`, async context => {
     const repo = await repository(await fixture(context))
     await advance(repo)

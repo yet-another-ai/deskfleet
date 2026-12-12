@@ -92,6 +92,24 @@ test("untracked conflicts alone require explicit confirmation and cancellation k
   } finally { i18n.global.locale.value = locale }
 })
 
+test("cleanup shows hidden characters without confusing filenames with literal escape sequences", async () => {
+  setup("directory").mockResolvedValueOnce({ ...cleanup, repositories: [{
+    root: "/repo\u200f", branch: "ma\u200din",
+    untrackedToDelete: ["report\u202egnp.txt", "a\u200bb", "a\\u200bb", "a\u0085b", "资料.txt"],
+    changes: ["a\u2066b\u2069", "a\u2028b", "a\u034fb", "a\u{e0001}b"],
+  }] })
+  await wrapper.get("[data-prepare-session]").trigger("click")
+  await flushPromises()
+  const dialog = page().get('[role="dialog"]')
+  expect(dialog.text()).toContain('"/repo\\u200f" → "ma\\u200din"')
+  expect(dialog.findAll("li").map(item => item.text())).toEqual([
+    '"report\\u202egnp.txt"', '"a\\u200bb"', "a\\u200bb", '"a\\u0085b"', "资料.txt",
+    '"a\\u2066b\\u2069"', '"a\\u2028b"', '"a\\u034fb"', '"a\\u{e0001}b"',
+  ])
+  await dialog.get("[data-prepare-cancel]").trigger("click")
+  await flushPromises()
+})
+
 test("new conflicts require separate approval even after tracked edits were confirmed", async () => {
   const prepare = setup("directory").mockResolvedValueOnce(dirty)
     .mockResolvedValueOnce({ ...cleanup, repositories: [
