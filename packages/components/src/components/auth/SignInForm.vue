@@ -18,7 +18,7 @@ import UiField from "../common/UiField.vue"
 import AuthLayout from "./AuthLayout.vue"
 
 /** Account sign-in. Desktop approval opens the other steps in a new tab. */
-const props = defineProps<{ account: AccountAuthentication; title: string; description?: string; registrationEnabled: boolean; newTab?: boolean; config: AuthConfig; returnTo: string; githubError?: string; googleError?: string; emailVerificationToken?: string; onSignedIn: () => Promise<void> | void }>()
+const props = defineProps<{ account: AccountAuthentication; title: string; description?: string; showDemo?: boolean; registrationEnabled: boolean; newTab?: boolean; config: AuthConfig; returnTo: string; githubError?: string; googleError?: string; emailVerificationToken?: string; onSignedIn: () => Promise<void> | void }>()
 const { t } = useI18n()
 const { required: captchaRequired, checking: checkingCaptcha, proof: captchaProof, failure: captchaFailure } = useAuthCaptcha(props.account, () => props.config.captchaEnabled)
 const email = ref("")
@@ -87,7 +87,7 @@ async function oauth(provider: OAuthProvider): Promise<void> {
 </script>
 
 <template>
-  <AuthLayout :title="title" :description="description">
+  <AuthLayout :title="title" :description="description" :show-demo="showDemo">
     <form class="flex flex-col gap-4" @submit.prevent="submit">
       <label class="flex flex-col gap-1.5 text-sm">
         {{ t("auth.email") }}

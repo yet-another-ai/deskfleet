@@ -101,6 +101,7 @@ async function signOut(): Promise<void> { await props.api.logout(); state.value 
   <SetPasswordForm v-else-if="route === '/auth/verify' || route === '/auth/recovery/complete'" :account="account" :purpose="route === '/auth/verify' ? 'verify' : 'reset'" :token="token" />
   <SignInForm
     v-else-if="!state.user || !(route in signedInPages)"
+    :show-demo="!state.user && (route === '/auth/login' || route === '/auth/desktop')"
     :account="account"
     :title="t(signIn.title)"
     :description="signIn.description && t(signIn.description)"

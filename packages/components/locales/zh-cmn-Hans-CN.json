@@ -2447,6 +2447,31 @@
     "showHidden": "显示隐藏项目"
   },
   "welcome": {
+    "tour": {
+      "label": "DeskFleet 功能演示",
+      "pause": "暂停演示",
+      "play": "播放演示",
+      "machines": {
+        "title": "把多台机器连在一起",
+        "detail": "在同一个团队中使用 Mac、Linux 服务器和 Windows 电脑。"
+      },
+      "agents": {
+        "title": "让多个智能体并行工作",
+        "detail": "每个智能体都有独立的工作树，可以同时开发功能、调整样式和编写测试。"
+      },
+      "review": {
+        "title": "检查代码改动",
+        "detail": "在会话中逐行查看差异，打开终端运行测试。"
+      },
+      "desktop": {
+        "title": "在远程桌面上验收",
+        "detail": "接管 Windows 电脑，切换到刚刚做好的深色模式。"
+      },
+      "task": "添加主题开关",
+      "chart": "调整图表配色",
+      "test": "测试深色模式",
+      "visitors": "访客数"
+    },
     "title": "欢迎使用 DeskFleet",
     "description": "在自己常用的代码仓库中运行第一个智能体任务。先登录，再选择如何使用这台电脑。",
     "telemetryConsent": "帮助改进 DeskFleet（分享使用统计与营销归因）",

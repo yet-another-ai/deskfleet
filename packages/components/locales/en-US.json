@@ -2447,6 +2447,31 @@
     "showHidden": "Show hidden items"
   },
   "welcome": {
+    "tour": {
+      "label": "DeskFleet feature tour",
+      "pause": "Pause tour",
+      "play": "Play tour",
+      "machines": {
+        "title": "Connect your machines",
+        "detail": "Bring your Mac, Linux server and Windows PC into one team."
+      },
+      "agents": {
+        "title": "Run agents in parallel",
+        "detail": "Give each agent a separate worktree to build, style and test the same feature."
+      },
+      "review": {
+        "title": "Review the changes",
+        "detail": "Inspect the diff and run tests in the session’s terminal."
+      },
+      "desktop": {
+        "title": "Try it on the remote desktop",
+        "detail": "Take control of the Windows PC and see the new dark mode in action."
+      },
+      "task": "Add a theme switch",
+      "chart": "Style the chart",
+      "test": "Test dark mode",
+      "visitors": "Visitors"
+    },
     "title": "Welcome to DeskFleet",
     "description": "Run your first agent task in a repository you already use. Start by signing in and choosing how to use this computer.",
     "telemetryConsent": "Help improve DeskFleet with usage and attribution analytics",
