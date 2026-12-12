@@ -5,175 +5,17 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import test from "node:test"
-import { BackendAgent } from "../../../../scripts/fixtures/backend-agent.ts"
 import type { AgentActor } from "@deskfleet/protocol/agent"
-import { AgentProviders } from "../providers/providers.ts"
-import { AgentSessions } from "../agent/sessions.ts"
-import { DaemonCatalog } from "../machine/catalog.ts"
-import { TestAgentQuotas } from "../fixtures/agent-quotas.ts"
-import { MachineOperations } from "../machine/operations.ts"
-import { ProviderSetup } from "../providers/setup.ts"
+import { eventually, makeAcpToolBackend, openHarness, type FollowUpHarness, type ScriptedPlan } from "../fixtures/follow-up-harness.ts"
 import type { ScheduleRun, ScheduledTask } from "@deskfleet/protocol/schedule"
-import { ScheduledTasks } from "../schedules/scheduled-tasks.ts"
-import type { FollowUpAuthReceipt, FollowUpRunsPage } from "@deskfleet/protocol/super-agent-follow-up"
-import { LocalFollowUpStore } from "./follow-up-store.ts"
-import { SuperFollowUpService } from "./follow-up.ts"
+import type { FollowUpRunsPage } from "@deskfleet/protocol/super-agent-follow-up"
 import type { SuperSnapshot } from "@deskfleet/protocol/super-agent"
-import type { ScheduleCommandHost } from "./schedule.ts"
-import { SuperAgentService, type SuperUserState } from "./service.ts"
-import { LocalSuperStore } from "./store.ts"
-import { looksCleanNoRisk, type TriageModel } from "./triage.ts"
-import { superWorkspaces } from "./workspaces.ts"
-import { TerminalSessions } from "../terminals/terminals.ts"
+import { looksCleanNoRisk } from "./triage.ts"
+
+const setup = { startup: "explicit", retryBaseMs: 60_000, retryMaxMs: 60_000 } as const
 
 const userA: AgentActor = { kind: "user", userId: "user-a", deviceId: "login-a" }
 const userClassic: AgentActor = { kind: "user", userId: "user-classic", deviceId: "login-classic" }
-
-async function eventually<T>(read: () => Promise<T>, ready: (value: T) => boolean, timeoutMs = 12_000): Promise<T> {
-  const deadline = Date.now() + timeoutMs
-  for (;;) {
-    const value = await read()
-    if (ready(value)) return value
-    assert.ok(Date.now() < deadline, "Timed out waiting for expected state")
-    await delay(15)
-  }
-}
-
-interface ScriptedChunk {
-  text: string
-  phase?: "commentary" | "partial_answer" | "final_answer"
-  purpose?: "ack" | "activity" | "milestone" | "final_answer"
-  messageId?: string
-}
-
-interface ScriptedPlan {
-  chunks?: ScriptedChunk[]
-  text?: string
-  waitFor?: () => Promise<void>
-  onStarted?: () => void
-}
-
-function makeRichBackend(planFor: (prompt: string) => ScriptedPlan) {
-  const backend = new BackendAgent()
-  const baseConnect = backend.connect.bind(backend)
-  backend.connect = async (config, client) => {
-    const conn = await baseConnect(config, client)
-    return {
-      ...conn,
-      prompt: async params => {
-        const promptText = params.prompt.flatMap(b => b.type === "text" ? [b.text] : []).join("\n")
-        const plan = planFor(promptText)
-        plan.onStarted?.()
-        if (plan.waitFor) await plan.waitFor()
-        if (plan.chunks) {
-          for (const chunk of plan.chunks) {
-            const deskfleetMeta: Record<string, unknown> = {}
-            if (chunk.phase) deskfleetMeta.phase = chunk.phase
-            if (chunk.purpose) deskfleetMeta.purpose = chunk.purpose
-            if (chunk.messageId) deskfleetMeta.messageId = chunk.messageId
-            await client.onUpdate({
-              sessionId: params.sessionId,
-              update: {
-                sessionUpdate: "agent_message_chunk",
-                content: { type: "text", text: chunk.text },
-                ...(Object.keys(deskfleetMeta).length ? { _meta: { deskfleet: deskfleetMeta } } : {}),
-              },
-            })
-          }
-        } else if (plan.text !== undefined && plan.text.length > 0) {
-          await client.onUpdate({
-            sessionId: params.sessionId,
-            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: plan.text } },
-          })
-        }
-        return { stopReason: "end_turn" }
-      },
-    }
-  }
-  return backend
-}
-
-async function openHarness(directory: string, options: {
-  backend?: BackendAgent
-  triageModel?: (userId: string) => TriageModel | undefined
-  followUpAuthorize?: (actor: AgentActor) => Promise<AgentActor>
-  now?: () => Date
-  retryBaseMs?: number
-  retryMaxMs?: number
-} = {}) {
-  const catalog = new DaemonCatalog(directory)
-  await catalog.init()
-  const backend = options.backend ?? new BackendAgent()
-  const providers = new AgentProviders(directory, backend)
-  await providers.init()
-  const quotas = new TestAgentQuotas()
-  const agents = new AgentSessions(catalog, catalog.native, backend, providers, undefined, undefined, quotas)
-  await agents.init()
-  const terminals = new TerminalSessions({ directory: join(directory, "terminals") })
-  await terminals.init()
-  const setup = new ProviderSetup(terminals, { directory })
-  const scheduleAuth = async (actor: AgentActor) => actor
-  const followUpAuth = options.followUpAuthorize ?? scheduleAuth
-  const superStore = new LocalSuperStore<SuperUserState>(catalog.native)
-  await superStore.init()
-  const followUpStore = new LocalFollowUpStore(catalog.native)
-  await followUpStore.init()
-  const schedules = new ScheduledTasks(directory, {
-    agents, catalog, providers, authorize: scheduleAuth, now: options.now,
-    isSubscribed: scheduleId => followUpStore.listSources().some(src =>
-      src.sourceKind === "schedule"
-      && src.sourceId === scheduleId
-      && src.state.enabled
-      && !src.state.pausedReason
-      && (() => {
-        const auth = followUpStore.getAuth(src.userId)
-        return !!auth && !auth.globalDisabled && Object.values(auth.grants).some(g => g.enabled)
-      })()),
-  })
-  await schedules.init()
-  const operations = new MachineOperations({ agents, catalog, providers, terminals, setup, schedules, capabilities: async () => ({ displays: [], audio: false }) })
-  const ws = superWorkspaces(catalog, directory)
-  const followUp = new SuperFollowUpService({
-    followUpStore, superStore, agents, schedules, authorize: followUpAuth,
-    workspaces: ws.workspaces,
-    triageModel: options.triageModel,
-    now: options.now,
-    retryBaseMs: options.retryBaseMs ?? 60_000,
-    retryMaxMs: options.retryMaxMs ?? 60_000,
-  })
-  const scheduleHost: ScheduleCommandHost = {
-    handleSchedule: (method, params, actor) => operations.handle(method, params, actor),
-    listSchedules: () => schedules.snapshot(),
-    subscribeSchedule: params => followUp.subscribeSchedule(params).then(() => {}),
-    isFollowUpAuthorized: uid => followUp.isAuthorized(uid),
-    getScheduleSubscription: (uid, wid, sid) => followUp.getScheduleSubscription(uid, wid, sid),
-    listScheduleRuns: async (uid, wid, sid, limit) => (await followUp.listRuns({ userId: uid, workspaceId: wid, sourceKind: "schedule", sourceId: sid, limit })).runs,
-  }
-  const frontDesk = new SuperAgentService({
-    registration: () => ({ teamId: "team-1", machineId: "machine-1" }),
-    coordinatorOptions: async () => ({ models: [], defaultReasoningEfforts: [] }),
-    coordinatorModel: () => (async () => ({ reason: "default", actions: [{ kind: "answer", text: "ok" }] })),
-    agents, store: superStore, followUp, schedules: scheduleHost, authorize: followUpAuth,
-    providers: () => providers.metadata().providers, ...ws,
-  })
-  await followUp.init()
-  await frontDesk.init()
-  return {
-    catalog, providers, agents, schedules, operations, superStore, followUpStore, followUp, frontDesk,
-    enableAuth: (actor: AgentActor, installationId: string) =>
-      frontDesk.handle("_deskfleet/super-agent/followUpAuth", { action: "enable", installationId, deviceLabel: installationId, takeoverAllSessions: true }, actor) as Promise<FollowUpAuthReceipt>,
-    disableAuth: (actor: AgentActor, installationId: string) =>
-      frontDesk.handle("_deskfleet/super-agent/followUpAuth", { action: "disable", installationId }, actor) as Promise<FollowUpAuthReceipt>,
-    async close() {
-      await followUp.close()
-      await frontDesk.close()
-      await schedules.close()
-      await agents.close()
-      await terminals.close()
-      await catalog.close()
-    },
-  }
-}
 
 // ============================================================================
 // 24 · P1:
@@ -209,7 +51,7 @@ test("R4 24-P1: pre-pause completed run deferred by SQLITE_BUSY still delivers a
     },
   ]
 
-  let activeHarness: Awaited<ReturnType<typeof openHarness>> | undefined
+  let activeHarness: FollowUpHarness | undefined
   t.after(async () => {
     resumeGate()
     releasePausedWorker?.()
@@ -218,7 +60,8 @@ test("R4 24-P1: pre-pause completed run deferred by SQLITE_BUSY still delivers a
   })
 
   const h = await openHarness(dir, {
-    backend: makeRichBackend(() => plans[runIdx++] ?? { text: "fallback" }),
+    ...setup,
+    backend: makeAcpToolBackend(() => plans[runIdx++] ?? { text: "fallback" }),
     followUpAuthorize: async actor => {
       if (actor.deviceId === "follow-up-delegation" && holdFollowUpAuth) {
         await holdFollowUpAuth
@@ -267,7 +110,8 @@ test("R4 24-P1: pre-pause completed run deferred by SQLITE_BUSY still delivers a
 
   // Reopen with real wall clock aligned across AgentSessions, ScheduledTasks, and SuperFollowUpService
   const h2 = await openHarness(dir, {
-    backend: makeRichBackend(() => plans[runIdx++] ?? { text: "fallback" }),
+    ...setup,
+    backend: makeAcpToolBackend(() => plans[runIdx++] ?? { text: "fallback" }),
     followUpAuthorize: async actor => {
       if (actor.deviceId === "follow-up-delegation" && holdFollowUpAuth) {
         await holdFollowUpAuth
@@ -416,23 +260,24 @@ test("R4 25-P1: commentary-only, ack-only, and milestone-only runs never masquer
 
   const plans: ScriptedPlan[] = [
     // 1. Only commentary
-    { chunks: [{ text: "我先检查支付日志，稍后给出结论。", phase: "commentary", messageId: "m-comm-only" }] },
+    { events: [{ kind: "text", text: "我先检查支付日志，稍后给出结论。", phase: "commentary", messageId: "m-comm-only" }] },
     // 2. Only opening ack
-    { chunks: [{ text: "收到，我先开始核对今日支付记录。", purpose: "ack", messageId: "m-ack-only" }] },
+    { events: [{ kind: "text", text: "收到，我先开始核对今日支付记录。", purpose: "ack", messageId: "m-ack-only" }] },
     // 3. Only intermediate milestone
-    { chunks: [{ text: "阶段成果：已完成支付节点 A 与节点 B 核对。", purpose: "milestone", messageId: "m-mile-only" }] },
+    { events: [{ kind: "text", text: "阶段成果：已完成支付节点 A 与节点 B 核对。", purpose: "milestone", messageId: "m-mile-only" }] },
     // 4. Control: commentary + explicit final_answer
     {
-      chunks: [
-        { text: "我先检查支付日志，稍后给出结论。", phase: "commentary", messageId: "m-comm-ctrl" },
-        { text: "最终结论：支付回调已恢复，P99 延迟 82ms。", phase: "final_answer", messageId: "m-final-ctrl" },
+      events: [
+        { kind: "text", text: "我先检查支付日志，稍后给出结论。", phase: "commentary", messageId: "m-comm-ctrl" },
+        { kind: "text", text: "最终结论：支付回调已恢复，P99 延迟 82ms。", phase: "final_answer", messageId: "m-final-ctrl" },
       ],
     },
   ]
   let idx = 0
 
   const h = await openHarness(dir, {
-    backend: makeRichBackend(() => plans[idx++] ?? { text: "fallback" }),
+    ...setup,
+    backend: makeAcpToolBackend(() => plans[idx++] ?? { text: "fallback" }),
   })
   t.after(async () => { await h.close(); await rm(dir, { recursive: true, force: true }) })
 
@@ -552,7 +397,8 @@ test("R4 26-P2: exceptions_only without a triage model keeps clean reports namin
   let idx = 0
 
   const h = await openHarness(dir, {
-    backend: makeRichBackend(() => ({ text: reports[idx++] ?? "全部通过，无异常。" })),
+    ...setup,
+    backend: makeAcpToolBackend(() => ({ text: reports[idx++] ?? "全部通过，无异常。" })),
     // Intentionally NO triageModel to match production MachineRuntime configuration!
   })
   t.after(async () => { await h.close(); await rm(dir, { recursive: true, force: true }) })
@@ -623,8 +469,9 @@ test("R4 due-trigger control: advancing test clock fires both classic and subscr
   const now = () => new Date(clockMs)
 
   const h = await openHarness(dir, {
+    ...setup,
     now,
-    backend: makeRichBackend(prompt => ({ text: `到点日报正文：${prompt}` })),
+    backend: makeAcpToolBackend(prompt => ({ text: `到点日报正文：${prompt}` })),
   })
   t.after(async () => { await h.close(); await rm(dir, { recursive: true, force: true }) })
 

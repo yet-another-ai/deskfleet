@@ -7,46 +7,27 @@ import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { promisify } from "node:util"
 import test from "node:test"
-import { openInMemoryCatalog, type openCatalog } from "@deskfleet/native"
+import { openInMemoryCatalog } from "@deskfleet/native"
 import { BackendAgent } from "../../../../scripts/fixtures/backend-agent.ts"
 import type { AgentActor, AgentSnapshot } from "@deskfleet/protocol/agent"
-import { AgentProviders } from "../providers/providers.ts"
-import { AgentSessions } from "../agent/sessions.ts"
-import { DaemonCatalog } from "../machine/catalog.ts"
+import { eventually, openHarness, type FollowUpHarness } from "../fixtures/follow-up-harness.ts"
 import { CentralSync } from "../central/sync.ts"
 import { TestAgentQuotas } from "../fixtures/agent-quotas.ts"
-import { MachineOperations } from "../machine/operations.ts"
 import { dispatchMcp } from "../mcp/dispatch.ts"
 import type { ScheduleRun, ScheduledTask } from "@deskfleet/protocol/schedule"
 import { nextScheduleTime } from "../schedules/time.ts"
-import { ScheduledTasks } from "../schedules/scheduled-tasks.ts"
 import { evaluateWorkerProgress, extractVerifiedPrRefs, inspectTurnOwnership, matchCrossWorkerEvidence } from "./follow-up-evidence.ts"
-import { inferDefaultDeliveryPolicy, type FollowUpAuthReceipt, type FollowUpRunsPage, type FollowUpSourceRecord, type FollowUpSourcesResponse } from "@deskfleet/protocol/super-agent-follow-up"
-import { LocalFollowUpStore } from "./follow-up-store.ts"
-import { SuperFollowUpService } from "./follow-up.ts"
+import { inferDefaultDeliveryPolicy, type FollowUpAuthReceipt, type FollowUpRunsPage, type FollowUpSourceRecord } from "@deskfleet/protocol/super-agent-follow-up"
 import type { SuperSnapshot } from "@deskfleet/protocol/super-agent"
-import { routeSuperMessage, type SuperDecisionModel } from "./router.ts"
-import { deterministicScheduleUuid, type ScheduleCommandHost } from "./schedule.ts"
-import { SuperAgentService, type SuperUserState } from "./service.ts"
-import { LocalSuperStore } from "./store.ts"
-import { superWorkspaces } from "./workspaces.ts"
-import { TerminalSessions } from "../terminals/terminals.ts"
-import { ProviderSetup } from "../providers/setup.ts"
+import { routeSuperMessage } from "./router.ts"
+import { deterministicScheduleUuid } from "./schedule.ts"
 
 const exec = promisify(execFile)
 
+const setup = { startup: "schedulerFirst", interactive: true } as const
+
 const userA: AgentActor = { kind: "user", userId: "user-a", deviceId: "login-a" }
 const userB: AgentActor = { kind: "user", userId: "user-b", deviceId: "login-b" }
-
-async function eventually<T>(read: () => Promise<T>, ready: (value: T) => boolean, describe?: (value: T) => string): Promise<T> {
-  const deadline = Date.now() + 12_000
-  for (;;) {
-    const value = await read()
-    if (ready(value)) return value
-    if (Date.now() >= deadline) assert.fail(describe?.(value) ?? "Timed out waiting for expected state")
-    await delay(15)
-  }
-}
 
 async function initGitRepo(dir: string) {
   await mkdir(dir, { recursive: true })
@@ -56,66 +37,8 @@ async function initGitRepo(dir: string) {
   await exec("git", ["-C", dir, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "initial"])
 }
 
-interface HarnessOptions {
-  openCatalog?: typeof openCatalog
-  backend?: BackendAgent
-  quotas?: TestAgentQuotas
-  authorize?: (actor: AgentActor) => Promise<AgentActor>
-  model?: SuperDecisionModel
-  triageModel?: (userId: string) => ((packet: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>) | undefined
-  githubPullRequest?: Parameters<typeof SuperFollowUpService["prototype"]["init"]> extends never ? never : NonNullable<ConstructorParameters<typeof SuperFollowUpService>[0]["githubPullRequest"]>
-  now?: () => Date
-  skipFollowUpInit?: boolean
-}
-
-async function openHarness(directory: string, options: HarnessOptions = {}) {
-  const catalog = new DaemonCatalog(directory)
-  await catalog.init(options.openCatalog)
-  const backend = options.backend ?? new BackendAgent()
-  const providers = new AgentProviders(directory, backend)
-  await providers.init()
-  const quotas = options.quotas ?? new TestAgentQuotas()
-  const agents = new AgentSessions(catalog, catalog.native, backend, providers, undefined, undefined, quotas)
-  await agents.init()
-  const terminals = new TerminalSessions({ directory: join(directory, "terminals") })
-  await terminals.init()
-  const setup = new ProviderSetup(terminals, { directory })
-  const authorize = options.authorize ?? (async actor => actor)
-  const schedules = new ScheduledTasks(directory, { agents, catalog, providers, authorize, now: options.now })
-  await schedules.init()
-  const operations = new MachineOperations({ agents, catalog, providers, terminals, setup, schedules, capabilities: async () => ({ displays: [], audio: false }) })
-  const superStore = new LocalSuperStore<SuperUserState>(catalog.native)
-  await superStore.init()
-  const followUpStore = new LocalFollowUpStore(catalog.native)
-  const ws = superWorkspaces(catalog, directory)
-  let frontDesk!: SuperAgentService
-  const followUp = new SuperFollowUpService({
-    followUpStore, superStore, agents, schedules, authorize,
-    workspaces: ws.workspaces, triageModel: options.triageModel,
-    githubPullRequest: options.githubPullRequest,
-    isInteractiveBusy: (uid, wid) => frontDesk?.isInteractiveBusy(uid, wid) ?? false,
-    now: options.now,
-  })
-  const scheduleHost: ScheduleCommandHost = {
-    handleSchedule: (method, params, actor) => operations.handle(method, params, actor),
-    listSchedules: () => schedules.snapshot(),
-    subscribeSchedule: params => followUp.subscribeSchedule(params).then(() => {}),
-    isFollowUpAuthorized: uid => followUp.isAuthorized(uid),
-    getScheduleSubscription: (uid, wid, sid) => followUp.getScheduleSubscription(uid, wid, sid),
-    listScheduleRuns: async (uid, wid, sid, limit) => (await followUp.listRuns({ userId: uid, workspaceId: wid, sourceKind: "schedule", sourceId: sid, limit })).runs,
-  }
-  frontDesk = new SuperAgentService({
-    registration: () => ({ teamId: "team-1", machineId: "machine-1" }),
-    coordinatorOptions: async () => ({ models: [], defaultReasoningEfforts: [] }),
-    coordinatorModel: () => options.model ?? (async () => ({ reason: "default", actions: [{ kind: "answer", text: "ok" }] })),
-    agents, store: superStore, followUp, schedules: scheduleHost, authorize,
-    providers: () => providers.metadata().providers, ...ws,
-  })
-  if (!options.skipFollowUpInit) await followUp.init()
-  else await followUpStore.init()
-  await frontDesk.init()
-
-  const mcpBridge = {
+function scheduleBridge({ frontDesk, followUp, schedules }: FollowUpHarness) {
+  return {
     prepareCreate: async ({ actor, sessionId, workspaceId, schedule }: { actor: AgentActor; sessionId: string; workspaceId: string; schedule: Record<string, unknown> }) => {
       const delegation = frontDesk.workerDelegationForSession(sessionId)
       if (!delegation || delegation.userId !== actor.userId) return {}
@@ -134,18 +57,6 @@ async function openHarness(directory: string, options: HarnessOptions = {}) {
         targetKind: task.target.kind === "existing" ? "existing" : task.target.context,
         deliveryPolicy: deliveryPolicy ?? inferDefaultDeliveryPolicy(task.title, task.prompt), enabled: true,
       })
-    },
-  }
-
-  return {
-    catalog, providers, agents, schedules, operations, superStore, followUpStore, followUp, frontDesk, backend, mcpBridge,
-    async enableAuth(actor: AgentActor, installationId: string, deviceLabel = installationId) {
-      return frontDesk.handle("_deskfleet/super-agent/followUpAuth", { action: "enable", installationId, deviceLabel, takeoverAllSessions: true }, actor) as Promise<FollowUpAuthReceipt>
-    },
-    async close() {
-      await Promise.allSettled([followUp.close(), frontDesk.close(), schedules.close(), agents.close(), terminals.close()])
-      await superStore.close()
-      await catalog.close()
     },
   }
 }
@@ -197,6 +108,7 @@ test("A1: form and SA main chat share one scheduler across worktree, directory, 
   let nextAction: unknown
   const backend = makeAutoReplyBackend(prompt => ({ text: `Summary for [${prompt}]` }))
   const h = await openHarness(dir, {
+    ...setup,
     backend,
     model: async () => ({ reason: "schedule action", actions: [nextAction] }),
   })
@@ -290,6 +202,7 @@ test("A2: cross-entry lifecycle consistency and idempotent receipt protection ag
   let nextAction: unknown
   const backend = makeAutoReplyBackend(() => ({ text: "Commit audit clean: no issues." }))
   const h = await openHarness(dir, {
+    ...setup,
     backend,
     model: async () => ({ reason: "schedule op", actions: [nextAction] }),
   })
@@ -382,6 +295,7 @@ test("A3: Worker MCP deduplication, legacy schedule adoption, default handoff, u
   let nextActions: unknown[] = []
   const backend = makeAutoReplyBackend(() => ({ text: "Done." }))
   const h = await openHarness(dir, {
+    ...setup,
     backend,
     openCatalog: (_path, name) => openInMemoryCatalog(name),
     model: async () => ({ reason: "route", actions: nextActions }),
@@ -396,12 +310,13 @@ test("A3: Worker MCP deduplication, legacy schedule adoption, default handoff, u
   const ordinarySession = (await h.agents.handle("_deskfleet/session/create", {
     workspaceId: wsA, operationId: randomUUID(), provider, context: "directory", title: "Legacy MCP worker",
   }, userA) as AgentSnapshot).session
+  const mcpBridge = scheduleBridge(h)
   const legacyMcpTask = await dispatchMcp(h.operations, "scheduleCreate", {
     schedule: {
       title: "Legacy MCP task", prompt: "Run legacy check", enabled: true,
       target: { kind: "new", provider, context: "directory" }, trigger: { kind: "manual" },
     },
-  }, userA, { sessionId: ordinarySession.id, workspaceId: wsA }, undefined, undefined, h.mcpBridge) as ScheduledTask
+  }, userA, { sessionId: ordinarySession.id, workspaceId: wsA }, undefined, undefined, mcpBridge) as ScheduledTask
   assert.equal(h.followUp.getScheduleSubscription(userA.userId!, wsA, legacyMcpTask.id), undefined)
   // Enable unified takeover and verify explicit adopt/subscription works
   await h.enableAuth(userA, "mac-1")
@@ -420,6 +335,7 @@ test("A3: Worker MCP deduplication, legacy schedule adoption, default handoff, u
       assert.notEqual(message?.state, "failed", message?.reason)
       return !!s.tickets[0]?.sessionId
     },
+    12_000,
     s => {
       const message = s.messages.find(m => m.id === "delegated-1")
       return `Worker session missing. Message ${message?.state} (${message?.reason}), ticket ${s.tickets[0]?.status}`
@@ -432,8 +348,8 @@ test("A3: Worker MCP deduplication, legacy schedule adoption, default handoff, u
       target: { kind: "new", provider, context: "directory" }, trigger: { kind: "daily", time: "08:00", timeZone: "Asia/Tokyo" },
     },
   }
-  const firstMcp = await dispatchMcp(h.operations, "scheduleCreate", mcpPayload, userA, { sessionId: workerSid, workspaceId: wsA }, undefined, undefined, h.mcpBridge) as ScheduledTask
-  const secondMcp = await dispatchMcp(h.operations, "scheduleCreate", mcpPayload, userA, { sessionId: workerSid, workspaceId: wsA }, undefined, undefined, h.mcpBridge) as ScheduledTask
+  const firstMcp = await dispatchMcp(h.operations, "scheduleCreate", mcpPayload, userA, { sessionId: workerSid, workspaceId: wsA }, undefined, undefined, mcpBridge) as ScheduledTask
+  const secondMcp = await dispatchMcp(h.operations, "scheduleCreate", mcpPayload, userA, { sessionId: workerSid, workspaceId: wsA }, undefined, undefined, mcpBridge) as ScheduledTask
   assert.equal(firstMcp.id, secondMcp.id, "Repeated delegated MCP scheduleCreate must return the same schedule")
   assert.equal(h.followUp.getScheduleSubscription(userA.userId!, wsA, firstMcp.id)?.enabled, true)
 
@@ -493,7 +409,7 @@ test("A4: multi-day schedule run citations stay accurate and shared existing Wor
     }
     return { text: `Handled [${prompt}]` }
   })
-  const h = await openHarness(dir, { backend })
+  const h = await openHarness(dir, { ...setup, backend })
   t.after(async () => { await h.close(); await rm(dir, { recursive: true, force: true }) })
 
   const provider = (await h.providers.create({ template: "codex", name: "Codex", env: {} })).id
@@ -574,7 +490,7 @@ test("A5: ordinary Worker never dispatched by SA surfaces permissions/questions/
     if (prompt.includes("need-fail")) return { error: "Export disk full" }
     return { text: "Ordinary chat done." }
   })
-  const h = await openHarness(dir, { backend })
+  const h = await openHarness(dir, { ...setup, backend })
   t.after(async () => { await h.close(); await rm(dir, { recursive: true, force: true }) })
 
   const provider = (await h.providers.create({ template: "codex", name: "Codex", env: {} })).id
@@ -668,7 +584,7 @@ test("A6: cross-Worker PR matching enforces repo/workspace/owner/objective bound
     if (prompt.includes("Need factual root cause")) return { elicitation: "What caused the auth timeout on acme/app#42?" }
     return { text: `Applied context: ${prompt.slice(0, 60)}` }
   })
-  const h = await openHarness(dir, { backend }) // No githubPullRequest provided!
+  const h = await openHarness(dir, { ...setup, backend }) // No githubPullRequest provided!
   t.after(async () => { await h.close(); await rm(dir, { recursive: true, force: true }) })
 
   const provider = (await h.providers.create({ template: "codex", name: "Codex", env: {} })).id
@@ -713,7 +629,7 @@ test("A7: healthy long builds do not false-alarm, repeated failures merge into o
     if (prompt.includes("product-choice")) return { elicitation: "Cross-timezone report: should it use creation timezone or current user timezone?" }
     return { text: "ok" }
   })
-  const h = await openHarness(dir, { backend })
+  const h = await openHarness(dir, { ...setup, backend })
   t.after(async () => { await h.close(); await rm(dir, { recursive: true, force: true }) })
   const provider = (await h.providers.create({ template: "codex", name: "Codex", env: {} })).id
   const ws = (await h.catalog.native.createWorkspace("Build", [{ path: workDir }])).id
@@ -755,6 +671,7 @@ test("A8: classic users and pre-upgrade SA users incur zero proactive calls or w
   let triageCalls = 0
   const backend = makeAutoReplyBackend(() => ({ text: "Legacy schedule completed." }))
   const h = await openHarness(dir, {
+    ...setup,
     backend,
     triageModel: () => async () => { triageCalls++; return { kind: "deliver_result", summary: "unexpected", reason: "unexpected" } },
   })
@@ -805,8 +722,9 @@ test("A9: multi-device grants, last-grant revocation cleanup, stale reconnect fe
     return { text: `Finding: error in ${prompt}` }
   })
   const h = await openHarness(dir, {
+    ...setup,
     backend,
-    authorize: async actor => {
+    scheduleAuthorize: async actor => {
       if (!allowMember && actor.userId === userA.userId) throw new Error("Team membership revoked")
       return actor
     },
@@ -822,8 +740,8 @@ test("A9: multi-device grants, last-grant revocation cleanup, stale reconnect fe
   const ws = (await h.catalog.native.createWorkspace("MultiDev", [{ path: workDir }])).id
 
   // 1. Enable Mac + iPhone
-  const macGrant = await h.enableAuth(userA, "inst-mac", "MacBook Pro")
-  const iphoneGrant = await h.enableAuth(userA, "inst-iphone", "iPhone")
+  const macGrant = await h.enableAuth(userA, "inst-mac", { deviceLabel: "MacBook Pro" })
+  const iphoneGrant = await h.enableAuth(userA, "inst-iphone", { deviceLabel: "iPhone" })
   assert.equal(iphoneGrant.activeDeviceCount, 2)
   assert.equal(iphoneGrant.authorized, true)
 
@@ -913,7 +831,7 @@ test("A10: multi-member isolation, shared-turn redaction, missing-author rejecti
   const sharedFolder = join(dir, "shared")
   await mkdir(sharedFolder)
   const backend = makeAutoReplyBackend(prompt => ({ text: `Secret result for ${prompt}` }))
-  const h = await openHarness(dir, { backend })
+  const h = await openHarness(dir, { ...setup, backend })
   t.after(async () => { await h.close(); await rm(dir, { recursive: true, force: true }) })
 
   const provider = (await h.providers.create({ template: "codex", name: "Codex", env: {} })).id
@@ -1029,7 +947,7 @@ test("A11: crash/restart idempotency, session-less failure visibility, consecuti
     return conn
   }
 
-  let h = await openHarness(dir, { backend, quotas })
+  let h = await openHarness(dir, { ...setup, backend, quotas })
   t.after(async () => { releaseHold?.(); await h.close(); await rm(dir, { recursive: true, force: true }) })
   const provider = (await h.providers.create({ template: "codex", name: "Codex", env: {} })).id
   const ws = (await h.catalog.native.createWorkspace("Reliable", [{ path: workDir }])).id
@@ -1071,7 +989,7 @@ test("A11: crash/restart idempotency, session-less failure visibility, consecuti
 
   // Restart #1: automatically drains pendingEvents ONCE into SQLite and acks them in scheduled-tasks.json!
   quotas.capacity = 10
-  h = await openHarness(dir, { backend, quotas })
+  h = await openHarness(dir, { ...setup, backend, quotas })
   await h.followUp.drainScheduleEvents()
   const afterRecovery = await h.frontDesk.handle("_deskfleet/super-agent/snapshot", { workspaceId: ws }, userA) as SuperSnapshot
   assert.equal(afterRecovery.messages.filter(m => /Auth token expired/u.test(m.text)).length, 1, "Crash-recovered pendingEvent must deliver exactly once")
@@ -1080,7 +998,7 @@ test("A11: crash/restart idempotency, session-less failure visibility, consecuti
 
   // Restart #2: zero duplicates!
   await h.close()
-  h = await openHarness(dir, { backend, quotas })
+  h = await openHarness(dir, { ...setup, backend, quotas })
   await h.followUp.drainScheduleEvents()
   const afterSecondRestart = await h.frontDesk.handle("_deskfleet/super-agent/snapshot", { workspaceId: ws }, userA) as SuperSnapshot
   assert.equal(afterSecondRestart.messages.length, afterRecovery.messages.length, "Second restart must not duplicate any delivery")
@@ -1157,7 +1075,7 @@ test("A12: every_run vs exceptions_only delivery, per-schedule & global disable,
     if (prompt.includes("zero-change")) return { text: "昨日无新提交，一切正常。" }
     return { text: "Warning: regression found in parser.ts" }
   })
-  const h = await openHarness(dir, { backend })
+  const h = await openHarness(dir, { ...setup, backend })
   t.after(async () => { await h.close(); await rm(dir, { recursive: true, force: true }) })
 
   const provider = (await h.providers.create({ template: "codex", name: "Codex", env: {} })).id

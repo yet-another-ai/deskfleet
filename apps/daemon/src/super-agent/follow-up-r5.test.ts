@@ -1,196 +1,21 @@
 import assert from "node:assert/strict"
-import { randomUUID } from "node:crypto"
 import { mkdir, mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import test from "node:test"
 import { HttpError } from "@deskfleet/client/request-diagnostics"
-import { BackendAgent } from "../../../../scripts/fixtures/backend-agent.ts"
 import type { AgentActor } from "@deskfleet/protocol/agent"
-import { AgentProviders } from "../providers/providers.ts"
-import { AgentSessions } from "../agent/sessions.ts"
-import { DaemonCatalog } from "../machine/catalog.ts"
-import { TestAgentQuotas } from "../fixtures/agent-quotas.ts"
-import { MachineOperations } from "../machine/operations.ts"
-import { ProviderSetup } from "../providers/setup.ts"
+import { eventually, makeAcpToolBackend, openHarness, type FollowUpHarness, type ScriptedPlan } from "../fixtures/follow-up-harness.ts"
 import type { ScheduleRun, ScheduledTask } from "@deskfleet/protocol/schedule"
-import { ScheduledTasks } from "../schedules/scheduled-tasks.ts"
-import type { FollowUpAuthReceipt, FollowUpRunsPage } from "@deskfleet/protocol/super-agent-follow-up"
-import { LocalFollowUpStore } from "./follow-up-store.ts"
-import { SuperFollowUpService } from "./follow-up.ts"
+import type { FollowUpRunsPage } from "@deskfleet/protocol/super-agent-follow-up"
 import type { SuperSnapshot } from "@deskfleet/protocol/super-agent"
-import type { ScheduleCommandHost } from "./schedule.ts"
-import { SuperAgentService, type SuperUserState } from "./service.ts"
-import { LocalSuperStore } from "./store.ts"
-import { looksCleanNoRisk, type TriageModel } from "./triage.ts"
-import { superWorkspaces } from "./workspaces.ts"
-import { TerminalSessions } from "../terminals/terminals.ts"
+import { looksCleanNoRisk } from "./triage.ts"
+
+const setup = { startup: "explicit", retryBaseMs: 60_000, retryMaxMs: 60_000 } as const
 
 const userA: AgentActor = { kind: "user", userId: "user-a", deviceId: "login-a" }
 const userClassic: AgentActor = { kind: "user", userId: "user-classic", deviceId: "login-classic" }
-
-async function eventually<T>(read: () => Promise<T>, ready: (value: T) => boolean, timeoutMs = 12_000): Promise<T> {
-  const deadline = Date.now() + timeoutMs
-  for (;;) {
-    const value = await read()
-    if (ready(value)) return value
-    assert.ok(Date.now() < deadline, "Timed out waiting for expected state")
-    await delay(15)
-  }
-}
-
-type ScriptedEvent =
-  | { kind: "text"; text: string; phase?: "commentary" | "partial_answer" | "final_answer"; purpose?: "ack" | "activity" | "milestone" | "final_answer"; messageId?: string }
-  | { kind: "tool"; title: string }
-
-interface ScriptedPlan {
-  events?: ScriptedEvent[]
-  text?: string
-}
-
-function makeAcpToolBackend(planFor: (prompt: string) => ScriptedPlan) {
-  const backend = new BackendAgent()
-  const baseConnect = backend.connect.bind(backend)
-  backend.connect = async (config, client) => {
-    const conn = await baseConnect(config, client)
-    return {
-      ...conn,
-      prompt: async params => {
-        const promptText = params.prompt.flatMap(b => b.type === "text" ? [b.text] : []).join("\n")
-        const plan = planFor(promptText)
-        if (plan.events) {
-          for (const step of plan.events) {
-            if (step.kind === "tool") {
-              const toolCallId = `tc-${randomUUID()}`
-              await client.onUpdate({
-                sessionId: params.sessionId,
-                update: {
-                  sessionUpdate: "tool_call",
-                  toolCallId,
-                  title: step.title,
-                  kind: "read",
-                  status: "in_progress",
-                },
-              })
-              await client.onUpdate({
-                sessionId: params.sessionId,
-                update: {
-                  sessionUpdate: "tool_call_update",
-                  toolCallId,
-                  title: step.title,
-                  status: "completed",
-                },
-              })
-            } else {
-              const deskfleetMeta: Record<string, unknown> = {}
-              if (step.phase) deskfleetMeta.phase = step.phase
-              if (step.purpose) deskfleetMeta.purpose = step.purpose
-              if (step.messageId) deskfleetMeta.messageId = step.messageId
-              await client.onUpdate({
-                sessionId: params.sessionId,
-                update: {
-                  sessionUpdate: "agent_message_chunk",
-                  content: { type: "text", text: step.text },
-                  ...(Object.keys(deskfleetMeta).length ? { _meta: { deskfleet: deskfleetMeta } } : {}),
-                },
-              })
-            }
-          }
-        } else if (plan.text !== undefined && plan.text.length > 0) {
-          await client.onUpdate({
-            sessionId: params.sessionId,
-            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: plan.text } },
-          })
-        }
-        return { stopReason: "end_turn" }
-      },
-    }
-  }
-  return backend
-}
-
-async function openHarness(directory: string, options: {
-  backend?: BackendAgent
-  triageModel?: (userId: string) => TriageModel | undefined
-  followUpAuthorize?: (actor: AgentActor) => Promise<AgentActor>
-  now?: () => Date
-  retryBaseMs?: number
-  retryMaxMs?: number
-} = {}) {
-  const catalog = new DaemonCatalog(directory)
-  await catalog.init()
-  const backend = options.backend ?? new BackendAgent()
-  const providers = new AgentProviders(directory, backend)
-  await providers.init()
-  const quotas = new TestAgentQuotas()
-  const agents = new AgentSessions(catalog, catalog.native, backend, providers, undefined, undefined, quotas)
-  await agents.init()
-  const terminals = new TerminalSessions({ directory: join(directory, "terminals") })
-  await terminals.init()
-  const setup = new ProviderSetup(terminals, { directory })
-  const scheduleAuth = async (actor: AgentActor) => actor
-  const followUpAuth = options.followUpAuthorize ?? scheduleAuth
-  const superStore = new LocalSuperStore<SuperUserState>(catalog.native)
-  await superStore.init()
-  const followUpStore = new LocalFollowUpStore(catalog.native)
-  await followUpStore.init()
-  const schedules = new ScheduledTasks(directory, {
-    agents, catalog, providers, authorize: scheduleAuth, now: options.now,
-    isSubscribed: scheduleId => followUpStore.listSources().some(src =>
-      src.sourceKind === "schedule"
-      && src.sourceId === scheduleId
-      && src.state.enabled
-      && !src.state.pausedReason
-      && (() => {
-        const auth = followUpStore.getAuth(src.userId)
-        return !!auth && !auth.globalDisabled && Object.values(auth.grants).some(g => g.enabled)
-      })()),
-  })
-  await schedules.init()
-  const operations = new MachineOperations({ agents, catalog, providers, terminals, setup, schedules, capabilities: async () => ({ displays: [], audio: false }) })
-  const ws = superWorkspaces(catalog, directory)
-  const followUp = new SuperFollowUpService({
-    followUpStore, superStore, agents, schedules, authorize: followUpAuth,
-    workspaces: ws.workspaces,
-    triageModel: options.triageModel,
-    now: options.now,
-    retryBaseMs: options.retryBaseMs ?? 60_000,
-    retryMaxMs: options.retryMaxMs ?? 60_000,
-  })
-  const scheduleHost: ScheduleCommandHost = {
-    handleSchedule: (method, params, actor) => operations.handle(method, params, actor),
-    listSchedules: () => schedules.snapshot(),
-    subscribeSchedule: params => followUp.subscribeSchedule(params).then(() => {}),
-    isFollowUpAuthorized: uid => followUp.isAuthorized(uid),
-    getScheduleSubscription: (uid, wid, sid) => followUp.getScheduleSubscription(uid, wid, sid),
-    listScheduleRuns: async (uid, wid, sid, limit) => (await followUp.listRuns({ userId: uid, workspaceId: wid, sourceKind: "schedule", sourceId: sid, limit })).runs,
-  }
-  const frontDesk = new SuperAgentService({
-    registration: () => ({ teamId: "team-1", machineId: "machine-1" }),
-    coordinatorOptions: async () => ({ models: [], defaultReasoningEfforts: [] }),
-    coordinatorModel: () => (async () => ({ reason: "default", actions: [{ kind: "answer", text: "ok" }] })),
-    agents, store: superStore, followUp, schedules: scheduleHost, authorize: followUpAuth,
-    providers: () => providers.metadata().providers, ...ws,
-  })
-  await followUp.init()
-  await frontDesk.init()
-  return {
-    catalog, providers, agents, schedules, operations, superStore, followUpStore, followUp, frontDesk,
-    enableAuth: (actor: AgentActor, installationId: string) =>
-      frontDesk.handle("_deskfleet/super-agent/followUpAuth", { action: "enable", installationId, deviceLabel: installationId, takeoverAllSessions: true }, actor) as Promise<FollowUpAuthReceipt>,
-    disableAuth: (actor: AgentActor, installationId: string) =>
-      frontDesk.handle("_deskfleet/super-agent/followUpAuth", { action: "disable", installationId }, actor) as Promise<FollowUpAuthReceipt>,
-    async close() {
-      await followUp.close()
-      await frontDesk.close()
-      await schedules.close()
-      await agents.close()
-      await terminals.close()
-      await catalog.close()
-    },
-  }
-}
 
 // ============================================================================
 // 29 · P1: 任务在暂停前已完成，但授权服务 503 导致运行记录尚未建立；
@@ -202,7 +27,7 @@ test("R5 29-P1: pre-pause completed run with zero SA history due to 503 survives
   const project = join(dir, "repo")
   await mkdir(project, { recursive: true })
 
-  let activeHarness: Awaited<ReturnType<typeof openHarness>> | undefined
+  let activeHarness: FollowUpHarness | undefined
   t.after(async () => {
     if (activeHarness) await activeHarness.close()
     await rm(dir, { recursive: true, force: true })
@@ -216,6 +41,7 @@ test("R5 29-P1: pre-pause completed run with zero SA history due to 503 survives
   ]
 
   const h1 = await openHarness(dir, {
+    ...setup,
     backend: makeAcpToolBackend(() => ({ text: replies[runNum++] ?? "fallback" })),
     followUpAuthorize: async actor => {
       if (auth503 && actor.deviceId === "follow-up-delegation") {
@@ -305,6 +131,7 @@ test("R5 29-P1: pre-pause completed run with zero SA history due to 503 survives
   // Restart daemon with auth healthy -> pre-pause report MUST deliver ONCE with pre-pause finishedAt!
   auth503 = false
   const h2 = await openHarness(dir, {
+    ...setup,
     backend: makeAcpToolBackend(() => ({ text: "unused" })),
   })
   activeHarness = h2
@@ -330,7 +157,7 @@ test("R5 29-P1: pre-pause completed run with zero SA history due to 503 survives
   // Second restart -> zero duplicates!
   activeHarness = undefined
   await h2.close()
-  const h3 = await openHarness(dir)
+  const h3 = await openHarness(dir, setup)
   activeHarness = h3
   await h3.followUp.drainScheduleEvents()
   const snapAfterRestart2 = await h3.frontDesk.handle("_deskfleet/super-agent/snapshot", { workspaceId: wsId }, userA) as SuperSnapshot
@@ -380,6 +207,7 @@ test("R5 30-P1: untagged opening text before a tool call never delivers as repor
   let idx = 0
 
   const h = await openHarness(dir, {
+    ...setup,
     backend: makeAcpToolBackend(() => plans[idx++] ?? { text: "fallback" }),
   })
   t.after(async () => { await h.close(); await rm(dir, { recursive: true, force: true }) })
@@ -481,6 +309,7 @@ test("R5 31-P1: exceptions_only invokes configured triage model on mixed quantit
   const modelCalls: Array<{ outputText: string; deliveryPolicy: string }> = []
 
   const h = await openHarness(dir, {
+    ...setup,
     backend: makeAcpToolBackend(() => ({ text: reports[idx++] ?? "支付和库存全部通过，无异常。" })),
     triageModel: () => async packet => {
       const outputText = String(packet.outputText ?? "")
@@ -575,6 +404,7 @@ test("R5 due-trigger control: classic user and explicitly subscribed user both c
   const now = () => new Date(clockMs)
 
   const h = await openHarness(dir, {
+    ...setup,
     now,
     backend: makeAcpToolBackend(prompt => ({ text: `按时触发日报：${prompt}` })),
   })
