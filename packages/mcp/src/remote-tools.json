@@ -996,6 +996,7 @@
   },
   {
     "name": "deskfleet_remote_schedules",
+    "localScheduleDescription": "List scheduled tasks and recent runs in this Agent's Workspace.",
     "operation": "schedules",
     "description": "List scheduled tasks and recent runs on another machine, optionally filtered by Workspace. Requires the target's read or session permission.",
     "inputSchema": {
@@ -1010,6 +1011,7 @@
   },
   {
     "name": "deskfleet_remote_schedule_create",
+    "localScheduleDescription": "Create a scheduled task in this Agent's Workspace. Use an explicit IANA time zone for daily or weekly times. New runs create a Session; existing targets append a prompt to that Session. Optional yolo auto-approves permission requests on dispatched Sessions.",
     "operation": "scheduleCreate",
     "description": "Create a scheduled task in a Workspace on another machine. Use an explicit IANA time zone for daily or weekly triggers. Requires the target's session permission.",
     "inputSchema": {
@@ -1025,6 +1027,7 @@
   },
   {
     "name": "deskfleet_remote_schedule_update",
+    "localScheduleDescription": "Update a Workspace scheduled task. Set enabled to false to pause it. Optional yolo controls permission auto-approval for future dispatches.",
     "operation": "scheduleUpdate",
     "description": "Update a scheduled task on another machine (set enabled=false to pause). Requires the target's session permission.",
     "inputSchema": {
@@ -1040,6 +1043,7 @@
   },
   {
     "name": "deskfleet_remote_schedule_delete",
+    "localScheduleDescription": "Delete a Workspace scheduled task. Existing Sessions and their history remain available.",
     "operation": "scheduleDelete",
     "description": "Delete a scheduled task on another machine. Requires the target's session permission.",
     "inputSchema": {
@@ -1054,6 +1058,7 @@
   },
   {
     "name": "deskfleet_remote_schedule_run",
+    "localScheduleDescription": "Run a Workspace scheduled task now, including a manual task.",
     "operation": "scheduleRun",
     "description": "Run a scheduled task now on another machine, including a manual task. Requires the target's session permission.",
     "inputSchema": {

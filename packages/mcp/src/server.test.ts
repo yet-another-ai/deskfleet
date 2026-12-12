@@ -30,6 +30,12 @@ test("MCP clients discover scheduling tools and receive operation failures as to
     assert.deepEqual(remote.properties, { ...local.properties, machineId: { type: "string", minLength: 1 } })
     assert.deepEqual(remote.required, ["requestId", "machineId", "sessionId"])
   }
+  for (const suffix of ["schedules", "schedule_create", "schedule_update", "schedule_delete", "schedule_run"]) {
+    const local = listed.tools.find(tool => tool.name === "deskfleet_" + suffix)!.inputSchema
+    const remote = listed.tools.find(tool => tool.name === "deskfleet_remote_" + suffix)!.inputSchema
+    assert.deepEqual(local.required, remote.required!.filter(key => key !== "machineId" && key !== "workspaceId"))
+    assert.deepEqual(Object.keys(local.properties!), Object.keys(remote.properties!).filter(key => key !== "machineId" && key !== "workspaceId"))
+  }
   const schedules = await client.callTool({ name: "deskfleet_schedules", arguments: {} })
   assert.deepEqual(schedules.content, [{ type: "text", text: '[{"id":"12"}]' }])
   const failed = await client.callTool({ name: "deskfleet_schedule_run", arguments: { scheduleId: "12" } })

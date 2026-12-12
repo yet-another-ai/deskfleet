@@ -69,7 +69,7 @@ const directories = {
 export const DESKFLEET_TOOLS: (Tool & { method: string })[] = [
   ...remoteTools.flatMap<Tool & { method: string }>(entry => {
     if (entry.sessionLifecycle) return sessionLifecycleTools.map(tool => tool.remote)
-    const { operation, ...definition } = entry
+    const { operation, localScheduleDescription: _local, ...definition } = entry
     return [{ ...ToolSchema.parse(definition), method: `remoteMcp/${operation}` }]
   }),
   { name: "deskfleet_remote_files", method: "remoteMcp/files", description: "List a directory or stat a file or directory on another machine. Omit path when listing to inspect the remote machine's home directory and filesystem roots. Requires read or operate permission.", inputSchema: object({ machineId: id, operation: { enum: ["list", "stat"] }, path: id }, ["machineId"]) },
@@ -100,11 +100,22 @@ export const DESKFLEET_TOOLS: (Tool & { method: string })[] = [
   { name: "deskfleet_git_branches", method: "_deskfleet/git/branches", description: "List Git branches and default branch metadata for a Workspace on this machine before choosing a baseBranch for a worktree Session.", inputSchema: object({ workspaceId: id }) },
   { name: "deskfleet_git_status", method: "_deskfleet/git/status", description: "Inspect Git repository branch, staged/unstaged/untracked changes, or branch diff summary for a Session in this Agent's delegation scope.", inputSchema: object({ sessionId: id, mode: { enum: ["uncommitted", "base"] }, force: { type: "boolean" } }, ["sessionId"]) },
   { name: "deskfleet_git_diff", method: "_deskfleet/git/diff", description: "Read a file diff from a Session's Git repository on this machine using a repositoryId and path returned by deskfleet_git_status.", inputSchema: object({ sessionId: id, repositoryId: id, path: id, kind: { enum: ["branch", "staged", "unstaged", "untracked"] }, mode: { enum: ["uncommitted", "base"] } }, ["sessionId", "repositoryId", "path", "kind"]) },
-  { name: "deskfleet_schedules", method: "scheduleList", description: "List scheduled tasks and recent runs in this Agent's Workspace.", inputSchema: object({}) },
-  { name: "deskfleet_schedule_create", method: "scheduleCreate", description: "Create a scheduled task in this Agent's Workspace. Use an explicit IANA time zone for daily or weekly times. New runs create a Session; existing targets append a prompt to that Session. Optional yolo auto-approves permission requests on dispatched Sessions.", inputSchema: object({ schedule: object(fields, ["title", "prompt", "enabled", "target", "trigger"]) }, ["schedule"]) },
-  { name: "deskfleet_schedule_update", method: "scheduleUpdate", description: "Update a Workspace scheduled task. Set enabled to false to pause it. Optional yolo controls permission auto-approval for future dispatches.", inputSchema: object({ scheduleId: id, changes: object(fields) }, ["scheduleId", "changes"]) },
-  { name: "deskfleet_schedule_delete", method: "scheduleDelete", description: "Delete a Workspace scheduled task. Existing Sessions and their history remain available.", inputSchema: object({ scheduleId: id }, ["scheduleId"]) },
-  { name: "deskfleet_schedule_run", method: "scheduleRun", description: "Run a Workspace scheduled task now, including a manual task.", inputSchema: object({ scheduleId: id }, ["scheduleId"]) },
+  // Local schedule tools inherit the calling Workspace. Keep the detailed
+  // creation and patch schemas while sharing the relay's envelope and names.
+  ...remoteTools.flatMap(entry => {
+    if (!entry.localScheduleDescription) return []
+    const { machineId: _machine, workspaceId: _workspace, ...properties } = ToolSchema.parse(entry).inputSchema.properties ?? {}
+    const required = entry.inputSchema.required.filter(key => key !== "machineId" && key !== "workspaceId")
+    const localFields = entry.operation === "scheduleCreate"
+      ? { schedule: object(fields, ["title", "prompt", "enabled", "target", "trigger"]) }
+      : entry.operation === "scheduleUpdate" ? { scheduleId: id, changes: object(fields) } : properties
+    return [{
+      name: entry.name.replace("deskfleet_remote_", "deskfleet_"),
+      method: entry.operation === "schedules" ? "scheduleList" : entry.operation,
+      description: entry.localScheduleDescription,
+      inputSchema: { type: "object" as const, properties: localFields, required, additionalProperties: false },
+    }]
+  }),
 ]
 
 /** Restricted reporting entry exposed only to Workers bound to a Super Agent request; never exposed to classic sessions. */

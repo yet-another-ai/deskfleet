@@ -17,8 +17,7 @@ import {
 } from "./lifecycle.ts"
 import {
   validateFileList, validateFileReadText, validateProviderTarget,
-  validateRemoteScheduleCreate, validateRemoteScheduleId, validateRemoteScheduleList,
-  validateRemoteScheduleUpdate, validateWorkspaceDelete, validateWorkspaceUpdate,
+  isRemoteSchedule, remoteSchedules, validateWorkspaceDelete, validateWorkspaceUpdate,
 } from "./inspection.ts"
 import { collectMachineRuntimeStatus, enrichSessionRecords, summarizeSessionSnapshot } from "./telemetry.ts"
 import {
@@ -413,7 +412,7 @@ export async function dispatchMcp(
   if (method.startsWith("remoteMcp/")) {
     const operation = method.slice("remoteMcp/".length)
     const lifecycle = sessionLifecycleTools.find(tool => tool.operation === operation)
-    if (!lifecycle && !["machines", "machine", "providerConfiguration", "providerProbe", "agentUsage", "sessions", "session", "history", "sessionCreate", "sessionSend", "sessionCancel", "sessionFork", "sessionAnswer", "workspaceCreate", "workspaceUpdate", "workspaceDelete", "gitBranches", "gitStatus", "gitDiff", "fileList", "fileReadText", "schedules", "scheduleCreate", "scheduleUpdate", "scheduleDelete", "scheduleRun", "mcpServers", "mcpTools", "mcpCall", "files", "fileUpload", "fileDownload"].includes(operation)) throw new Error("Unsupported remote MCP operation")
+    if (!lifecycle && !isRemoteSchedule(operation) && !["machines", "machine", "providerConfiguration", "providerProbe", "agentUsage", "sessions", "session", "history", "sessionCreate", "sessionSend", "sessionCancel", "sessionFork", "sessionAnswer", "workspaceCreate", "workspaceUpdate", "workspaceDelete", "gitBranches", "gitStatus", "gitDiff", "fileList", "fileReadText", "mcpServers", "mcpTools", "mcpCall", "files", "fileUpload", "fileDownload"].includes(operation)) throw new Error("Unsupported remote MCP operation")
     if (!remote || actor.kind !== "user" || !actor.userId || !actor.deviceId) throw new Error("Remote Agent delegation is unavailable")
     const { machineId, ...args } = params
     if (operation !== "machines" && (typeof machineId !== "string" || !machineId)) throw new Error("A target machine is required")
@@ -441,10 +440,7 @@ export async function dispatchMcp(
     if (operation === "gitDiff") remoteArgs = validateGitDiff(args)
     if (operation === "fileList") remoteArgs = validateFileList(args)
     if (operation === "fileReadText") remoteArgs = validateFileReadText(args)
-    if (operation === "schedules") remoteArgs = validateRemoteScheduleList(args)
-    if (operation === "scheduleCreate") remoteArgs = validateRemoteScheduleCreate(args)
-    if (operation === "scheduleUpdate") remoteArgs = validateRemoteScheduleUpdate(args)
-    if (operation === "scheduleDelete" || operation === "scheduleRun") remoteArgs = validateRemoteScheduleId(args)
+    if (isRemoteSchedule(operation)) remoteArgs = remoteSchedules[operation].parse(args)
     const { userId, deviceId } = actor
     const callRemote = (remoteOperation: RemoteMcpOperation, callArgs: Record<string, unknown>) =>
       remote({ userId, deviceId, sessionId: scope.sessionId, operation: remoteOperation, ...(typeof machineId === "string" ? { machineId } : {}), arguments: callArgs })
