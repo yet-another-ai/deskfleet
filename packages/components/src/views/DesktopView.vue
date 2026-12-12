@@ -6,7 +6,7 @@ import UiCheckbox from "../components/common/UiCheckbox.vue"
 import ErrorNotice from "../components/common/ErrorNotice.vue"
 import DesktopMobileControls from "../components/desktop/DesktopMobileControls.vue"
 import { useConnectionResume } from "../composables/useConnectionResume.ts"
-import { usePlatformClient } from "../composables/usePlatformClient.ts"
+import { useMachineClient } from "../composables/usePlatformClient.ts"
 
 import { GripVertical, LoaderCircle, Maximize, Minimize, MonitorPlay, Play, RefreshCw, SlidersHorizontal, Unplug } from "@lucide/vue"
 import { useMediaQuery, watchImmediate, whenever } from "@vueuse/core"
@@ -23,7 +23,7 @@ import { useAppearanceStore } from "../stores/appearance.ts"
 import { errorPresentation } from "../services/error-presentation.ts"
 import { displayOptionLabel } from "../components/desktop/display-label.ts"
 
-const platformClient = usePlatformClient()
+const platformClient = useMachineClient()
 const useNativeViewer = computed(() => !!platformClient.desktop.openNative)
 const useNativeWindow = computed(() => useNativeViewer.value && platformClient.platform !== "web")
 

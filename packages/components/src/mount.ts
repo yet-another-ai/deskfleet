@@ -1,6 +1,6 @@
 import { createPinia, disposePinia } from "pinia"
 import { createApp, vaporInteropPlugin } from "vue"
-import { getClient, getClientContainer } from "@deskfleet/client/platform"
+import { getHost, getClientContainer } from "@deskfleet/client/platform"
 import { createUiShellContainer, provideUiShell } from "./core/container.ts"
 import { i18n } from "./i18n/index.ts"
 import { useAppearanceStore } from "./stores/appearance.ts"
@@ -40,7 +40,7 @@ export async function mountDeskfleet(target: string | Element = "#root") {
     const app = createApp(root, props)
     provideUiShell(app, uiShell)
     installErrorReporting(app)
-    const central = getClient().central
+    const central = getHost().central
     if (central) installErrorReportingAccount(app, central)
     app.onUnmount(() => { disposePinia(state); void uiShell.dispose(); void shutdownErrorReporting() })
     app.use(nativeDragPolicy).use(visualViewportSizing)
@@ -51,7 +51,7 @@ export async function mountDeskfleet(target: string | Element = "#root") {
   await useOutlineAudioStore(state).initialize()
   const uiShell = createUiShellContainer({ parent: getClientContainer(), mode: "main" })
   await uiShell.start()
-  const host = getClient()
+  const host = getHost()
   // Account sign-in and the local workspace are separate graphs.
   const root = host.central
     ? (await import("./AccountShell.vue")).default

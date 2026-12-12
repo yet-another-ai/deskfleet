@@ -160,7 +160,8 @@ test("browses synchronized history with the machine offline and isolates equal l
 })
 
 const mountShell = (central: CentralApi, platform: "web" | "darwin" = "darwin", mobile = false) => {
-  view = mount(AccountShell, { props: { host: { ...host, platform, ...(mobile ? { mobile: true } : {}), central } }, global: { plugins: [pinia, router, i18n] }, attachTo: document.body })
+  const adapter = platform === "web" ? { settings: host.settings, locale: host.locale } : host
+  view = mount(AccountShell, { props: { host: { ...adapter, platform, ...(mobile ? { mobile: true } : {}), central } }, global: { plugins: [pinia, router, i18n] }, attachTo: document.body })
 }
 const buttonText = (text: string) => page().findAll("button").find(button => button.text() === text)
 
@@ -548,6 +549,16 @@ test.each([
   await settled(() => expect(page().get("h1").text()).toBe("Appearance"))
   await buttonText("Back to app")!.trigger("click")
   await settled(() => expect(router.currentRoute.value.fullPath).toBe(source))
+})
+
+test("direct machine settings links stay offline on a web host without a registration", async () => {
+  const fake = fakeCentral({ machines: [] })
+  await router.push("/settings/agents")
+  mountShell(fake.central, "web")
+  await vi.waitFor(() => expect(page().get("p[role=status]").text()).toBe(i18n.global.t("providers.offline")))
+  await router.push("/settings/mcp-servers")
+  await vi.waitFor(() => expect(page().get("p[role=status]").text()).toBe(i18n.global.t("mcpServers.offline")))
+  expect(page().get("[data-mcp-add]").attributes("disabled")).toBeDefined()
 })
 
 test.each(["web", "darwin"] as const)("%s opens the NAT route directly and returns to the developer index", async platform => {

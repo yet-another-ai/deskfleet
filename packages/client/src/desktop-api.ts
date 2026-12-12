@@ -52,7 +52,10 @@ export type SuperAgentApi = Omit<SuperAgentActions, "feedbackSubscribe" | "feedb
   feedbackProcess: (params: SuperFeedbackProcessParams) => Promise<SuperFeedbackProcessResult>
 }
 
-/** The host platform adapter configured for the shared application. */
+/** Account and device capabilities exist before the user opens a machine. */
+export type HostApi = Omit<DeskfleetDesktopApi, "catalog" | "filesystem" | "desktop" | "terminal" | "agent" | "providers" | "system">
+
+/** A machine surface binds these operations to one registration for its entire lifetime. */
 export interface DeskfleetDesktopApi {
   superAgent?: SuperAgentApi
   /** This client can navigate projects on enrolled remote machines without a local daemon. */

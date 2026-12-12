@@ -1,4 +1,4 @@
-import { client } from "@deskfleet/client/platform"
+import { getHost } from "@deskfleet/client/platform"
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils"
 import { afterEach, expect, test, vi } from "vitest"
 import type { CentralApi, CentralEvent } from "@deskfleet/client/central"
@@ -7,6 +7,7 @@ import { i18n } from "../../i18n/index.ts"
 import { agentEvent, agentInput, agentSnapshot } from "../../test/agent.ts"
 import AgentConversation from "./AgentConversation.vue"
 
+const client = getHost()
 const originalFiles = client.files, originalCentral = client.central
 let wrapper: VueWrapper | undefined
 afterEach(() => { wrapper?.unmount(); wrapper = undefined; client.files = originalFiles; client.central = originalCentral })

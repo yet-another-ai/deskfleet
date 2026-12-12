@@ -1,5 +1,5 @@
 import { createRouter, createWebHashHistory } from "vue-router"
-import { client } from "@deskfleet/client/platform"
+import { getHost } from "@deskfleet/client/platform"
 import { installRouterModuleRecovery } from "../services/module-recovery.ts"
 import { isCompactSettingsViewport } from "../services/navigation-motion.ts"
 import { usesWorkspaceNavigation } from "../services/workspace-agent-navigation.ts"
@@ -21,7 +21,7 @@ export const router = createRouter({
   routes: [
     {
       path: "/admin",
-      beforeEnter: () => client.platform === "web" ? true : "/",
+      beforeEnter: () => getHost().platform === "web" ? true : "/",
       component: () => import("../views/SiteAdminView.vue"),
       meta: { fullWindow: true },
       children: [
@@ -91,7 +91,7 @@ export const router = createRouter({
     {
       path: "/projects/new",
       name: "new-project",
-      beforeEnter: () => usesWorkspaceNavigation(client) ? true : { name: "new-session", replace: true },
+      beforeEnter: () => usesWorkspaceNavigation(getHost()) ? true : { name: "new-session", replace: true },
       component: () => import("../views/WorkspaceEntryView.vue"),
       props: { createProject: true },
     },
@@ -274,4 +274,4 @@ export const router = createRouter({
   ],
 })
 
-installRouterModuleRecovery(router, { enabled: () => client.platform === "web" })
+installRouterModuleRecovery(router, { enabled: () => getHost().platform === "web" })

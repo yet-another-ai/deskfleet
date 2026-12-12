@@ -7,7 +7,7 @@ import { useI18n } from "vue-i18n"
 import type { FileResourceRequest, FilesApi } from "@deskfleet/client/files"
 import { useFileTarget } from "../../composables/useFileTarget.ts"
 import { pendingCommentLocate } from "../../composables/useInlineComments.ts"
-import { usePlatformClient } from "../../composables/usePlatformClient.ts"
+import { useOptionalMachineClient, usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { useUiShell } from "../../core/container.ts"
 import { router } from "../../router/index.ts"
 import { agentResourceContextKey, isFileResource, type AgentResourceContext } from "../../services/agent-resources.ts"
@@ -33,7 +33,6 @@ import {
   type PreviewToolbarAction,
   type PreviewView,
 } from "../../services/preview.ts"
-import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
 import { broadcastPreviewLocate, broadcastPreviewTab, focusPreview, locatePreviewInMainView, usePreviewActions } from "../../stores/previews.ts"
@@ -85,7 +84,7 @@ const uiShell = useUiShell()
 const filesApi = computed(() => props.api ?? client.files)
 const pinia = getActivePinia()
 const layout = pinia ? useLayoutStore(pinia) : undefined
-const agents = pinia ? useAgentSessionsStore(pinia) : undefined
+const machine = pinia && useOptionalMachineClient()
 const { openPreviewFromAction } = usePreviewActions()
 const video = useTemplateRef<HTMLVideoElement>("video")
 const injectedEntryId = inject(conversationEntryIdKey, computed(() => undefined))
@@ -98,8 +97,8 @@ const sessionId = computed(() => {
   return route.name === "session" && typeof route.params.sessionId === "string" ? route.params.sessionId : undefined
 })
 const fallbackTarget = useFileTarget(computed(() => {
-  if (injectedContext.value || !getActivePinia()) return undefined
-  const fleet = useFleetStore()
+  if (injectedContext.value || !machine) return undefined
+  const fleet = useFleetStore(pinia)
   return sessionId.value ? fleet.findSession(sessionId.value)?.machine.id : fleet.newSessionTarget?.machine.id
 }))
 const resourceContext = computed<AgentResourceContext | undefined>(() =>
@@ -191,7 +190,7 @@ const filename = computed(() =>
 )
 const rightTabLabel = computed(() => t(layout?.compact && layout.previewWindowsAvailable ? "mobileViews.open" : "mermaid.showInRightTab"))
 const compact = computed(() => props.mode === "inline" || props.mode === "dialog")
-const commentKind = computed(() => (sessionId.value && agents ? resolvePreviewCommentKind(format.value, activeView.value, props.mode) : undefined))
+const commentKind = computed(() => (sessionId.value && machine ? resolvePreviewCommentKind(format.value, activeView.value, props.mode) : undefined))
 const resolvedFilePath = computed(() => {
   if (props.basePath) return props.basePath
   const raw = (request.value?.uri ?? (isLocalResource.value ? props.content : undefined))?.split(/[?#]/u, 1)[0]

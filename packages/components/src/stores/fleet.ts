@@ -1,4 +1,4 @@
-import { usePlatformClient } from "../composables/usePlatformClient.ts"
+import { useMachineClient } from "../composables/usePlatformClient.ts"
 import { isPrivateAgentWorkspace, useWorkspaceAgentMode } from "../services/workspace-agent-navigation.ts"
 import { defineStore } from "pinia"
 import { computed, hasInjectionContext, onScopeDispose, ref, watch } from "vue"
@@ -78,7 +78,7 @@ function workspaceSummary(value: CatalogWorkspace): WorkspaceSummary {
 
 /** Selected machine resources; database IDs and connection targets have separate identities. */
 export const useFleetStore = defineStore("fleet", () => {
-  const platformClient = usePlatformClient()
+  const platformClient = useMachineClient()
   const account = hasInjectionContext() ? useAccountSession() : undefined
   const workspaceMode = useWorkspaceAgentMode()
   const historyLinks = ref<Record<string, string>>({})

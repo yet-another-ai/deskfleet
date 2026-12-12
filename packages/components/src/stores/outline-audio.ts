@@ -1,5 +1,5 @@
 import { OUTLINE_SPECTRUM_BINS, type OutlineAudioApi } from "@deskfleet/client/outline-audio"
-import { getClient } from "@deskfleet/client/platform"
+import { getHost } from "@deskfleet/client/platform"
 import { fittedOklch } from "@proj-airi/chromatic"
 import { useEventListener, useRafFn } from "@vueuse/core"
 import { defineStore, type Pinia } from "pinia"
@@ -160,7 +160,7 @@ async function readDefaultAudioOutput(): Promise<DefaultAudioOutput> {
 }
 
 const defineOutlineAudioStore = defineStore("outline-audio", () => {
-  const host = getClient()
+  const host = getHost()
   const nativeApi = host.outlineAudio
   const isDesktopLoopback = host.platform !== "web"
   const appearance = useAppearanceStore()

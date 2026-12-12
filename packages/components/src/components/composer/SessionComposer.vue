@@ -2,7 +2,7 @@
 import { vSpring, vSpringHover } from "../../directives/spring.ts"
 import { useDropZone } from "../../composables/useDropZone.ts"
 import { useUiShell } from "../../core/container.ts"
-import { usePlatformClient } from "../../composables/usePlatformClient.ts"
+import { useOptionalMachineClient, usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { useScrollFade } from "../../composables/useScrollFade.ts"
 import UiButton from "../common/UiButton.vue"
 import UiDropdownMenu from "../common/UiDropdownMenu.vue"
@@ -59,6 +59,7 @@ import { useComposerDictation } from "./useComposerDictation.ts"
 import { isPrivateAgentWorkspace, useWorkspaceAgentMode } from "../../services/workspace-agent-navigation.ts"
 
 const client = usePlatformClient()
+const machineClient = useOptionalMachineClient()
 const uiShell = useUiShell()
 const configurationLoading = ref(false)
 const filePickerOpen = ref(false)
@@ -93,7 +94,7 @@ const baseBranch = defineModel<string>("baseBranch")
 const baseRevisions = defineModel<GitPreparationSnapshot["baseRevisions"]>("baseRevisions")
 const preparing = ref(false)
 const folderPickerOpen = ref(false)
-const browseDirectories = (path?: string) => client.filesystem.listDirectories(path)
+const browseDirectories = machineClient && ((path?: string) => machineClient.filesystem.listDirectories(path))
 const defaultWorkingDirectory = computed(() => props.location?.workspace?.directories[0]?.path)
 const showWorkingDirectory = computed(() => !!props.showTarget && (!props.location?.workspace || context.value === "directory"))
 function workingDirectoryBasename(path: string): string {
@@ -140,12 +141,12 @@ const branchLabel = computed(() => preparedBranches.value.length
 const emit = defineEmits<{ submit: [delivery: "backlog" | "steer"]; cancel: []; selectMachine: [machineId: string]; selectWorkspace: [workspaceId: string | null] }>()
 const { t, locale } = useI18n()
 const account = useAccountSession()
-const agents = useAgentSessionsStore()
-const fleet = useFleetStore()
+const agents = machineClient && useAgentSessionsStore()
+const fleet = machineClient && useFleetStore()
 const layout = useLayoutStore()
 const availableMachines = computed(() => {
   const current = props.location?.machine
-  const list = (account?.machines.value.length ? account.machines.value : fleet.machines).map(machine => ({
+  const list = (account?.machines.value.length ? account.machines.value : fleet?.machines ?? []).map(machine => ({
     id: machine.id,
     name: machine.name,
     online: machine.online,
@@ -166,7 +167,7 @@ const availableWorkspaces = computed(() => {
   const workspace = props.location?.workspace
   const raw = props.location?.machine.workspaces.length
     ? props.location.machine.workspaces
-    : fleet.machines.find(machine => machine.id === props.location?.machine.id)?.workspaces ?? []
+    : fleet?.machines.find(machine => machine.id === props.location?.machine.id)?.workspaces ?? []
   const workspaces = workspaceMode.value ? raw.filter(item => !isPrivateAgentWorkspace(item)) : raw
   if (!workspace) return workspaces
   return workspaces.some(item => item.id === workspace.id) ? workspaces : [workspace, ...workspaces]
@@ -176,7 +177,7 @@ function selectWorkspace(workspaceId: unknown): void {
   if (typeof workspaceId !== "string" || !workspaceId) return
   const next = workspaceId === noWorkspaceValue ? null : workspaceId
   if (next === (props.location?.workspace?.id ?? null)) return
-  fleet.targetWorkspace(next)
+  fleet?.targetWorkspace(next)
   emit("selectWorkspace", next)
 }
 const textarea = useTemplateRef<HTMLTextAreaElement>("textarea")
@@ -196,7 +197,7 @@ const dictation = reactive(useComposerDictation({
   draft, mentions, textarea,
 }))
 const dictationLabel = computed(() => t(dictation.error ? `dictation.errors.${dictation.error}` : dictation.active ? "dictation.stop" : "dictation.start"))
-const yoloEnabled = computed(() => sessionId.value ? !!agents.sessions[sessionId.value]?.yolo : (draftYolo.value ?? agents.draftYolo))
+const yoloEnabled = computed(() => sessionId.value ? !!agents?.sessions[sessionId.value]?.yolo : (draftYolo.value ?? agents?.draftYolo ?? false))
 const yoloConfirmation = useConfirmDialog()
 const { isRevealed: confirmingYolo } = yoloConfirmation
 watch([
@@ -207,7 +208,7 @@ watch([
   () => props.submitting,
 ], () => yoloConfirmation.cancel())
 async function toggleYolo(): Promise<void> {
-  if (!props.location || props.disabled || props.submitting || confirmingYolo.value) return
+  if (!agents || !props.location || props.disabled || props.submitting || confirmingYolo.value) return
   const id = sessionId.value
   const next = !yoloEnabled.value
   if (next && (await yoloConfirmation.reveal()).isCanceled) return
@@ -218,7 +219,7 @@ async function toggleYolo(): Promise<void> {
 }
 const completionId = useId()
 const completion = reactive(useComposerCompletions({
-  draft, mentions, textarea, location: () => props.location,
+  agents, draft, mentions, textarea, location: () => props.location,
   disabled: () => !!(props.hosted || props.disabled || props.submitting),
   configuration: computed(() => props.workspaceAgent ? props.workspaceAgent.configuration : configuration.value),
   workspace: () => props.workspaceAgent,
@@ -242,12 +243,12 @@ const runningSendBehavior = useRunningSendBehavior()
 const steerOnSend = computed(() => !!(!props.hosted && props.activeTurn && props.canSteer && !commandInput.value && runningSendBehavior.value === "steer"))
 const sendLabel = computed(() => t(steerOnSend.value ? "agent.steer" : props.activeTurn && !props.hosted ? "agent.addToBacklog" : "composer.send"))
 const placeholder = computed(() => t(props.workspaceAgent ? "superAgent.placeholder" : !props.activeTurn || props.hosted ? "composer.placeholder" : steerOnSend.value ? "agent.steerHint" : "agent.backlogHint"))
-const { snapshot: gitSnapshot } = useSessionGit(
+const git = machineClient && useSessionGit(
   () => props.location?.session?.id ?? "",
   () => !props.showTarget && !!props.location?.worktree && !!props.location.machine.online
     && (!props.location.session?.archiveState || props.location.session.archiveState === "active"),
 )
-const checkout = computed(() => gitSnapshot.value?.repositories.find(repository => !repository.error))
+const checkout = computed(() => git?.snapshot.value?.repositories.find(repository => !repository.error))
 const checkoutLabel = computed(() => checkout.value
   ? checkout.value.branch ?? `${t("panel.detachedHead")}${checkout.value.head ? ` · ${checkout.value.head.slice(0, 8)}` : ""}`
   : t(props.location?.session?.context === "directory" ? "session.directory" : "session.worktree"))
@@ -266,7 +267,7 @@ watch([
     availableBranches.value = []
     baseBranch.value = undefined
   }
-  if (!showTarget || !workspaceId || !online) {
+  if (!showTarget || !workspaceId || !online || !agents) {
     if (!showTarget || !workspaceId) {
       availableBranches.value = []
       baseBranch.value = undefined
@@ -295,7 +296,7 @@ const { isOverDropZone } = useDropZone(dropZoneRef, {
   accept: transfer => isGithubDrag(transfer) || transfer.types.includes("Files"),
   onDrop: transfer => {
     if (isGithubDrag(transfer)) {
-      const identity = fleet.catalogIdentity
+      const identity = fleet?.catalogIdentity
       const workspaceId = props.location?.workspace?.id
       if (!identity || !workspaceId) return
       const item = readGithubItemDrag(transfer, { ...identity, workspaceId })
@@ -742,7 +743,7 @@ onBeforeUnmount(() => {
       @cancel="filePickerOpen = false"
     />
     <FolderPickerDialog
-      v-if="folderPickerOpen && location"
+      v-if="folderPickerOpen && location && browseDirectories"
       :browse="browseDirectories"
       :initial-path="cwd ?? defaultWorkingDirectory"
       :machine-name="location.machine.name"

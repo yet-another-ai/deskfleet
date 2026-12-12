@@ -1,12 +1,12 @@
 import type { App } from "vue"
 import type { Router } from "vue-router"
 import { resolveSurfaceGoogleTagIds } from "@deskfleet/client/analytics-config"
-import { getClient } from "@deskfleet/client/platform"
+import { getHost } from "@deskfleet/client/platform"
 import { setPeerTelemetrySink, type PeerTelemetryEvent } from "@deskfleet/client/peer-telemetry"
 import { analyticsTeamId, clientAnalyticsPlatform, initializeAnalytics, shutdownAnalytics, trackEvent } from "../services/analytics.ts"
 
 export function installAnalytics(app: App, router?: Router): void {
-  const host = getClient()
+  const host = getHost()
   const platform = clientAnalyticsPlatform(host.platform)
   const surface = platform === "macos" || platform === "windows" || platform === "linux"
     ? "desktop"

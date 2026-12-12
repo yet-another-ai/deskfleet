@@ -9,7 +9,7 @@ import { useAccountSession } from "../../composables/useAccountSession.ts"
 import { useAgentSessionRecovery } from "../../composables/useAgentSessionRecovery.ts"
 import { useConversationProjection } from "../../composables/useConversationProjection.ts"
 import { useFileTarget } from "../../composables/useFileTarget.ts"
-import { usePlatformClient } from "../../composables/usePlatformClient.ts"
+import { useMachineClient } from "../../composables/usePlatformClient.ts"
 import { useSessionDraft } from "../../composables/useSessionDraft.ts"
 import { liveTurnStates, promotedPendingInputs } from "../../services/agent-conversation.ts"
 import { createAgentUsageSelector } from "../../services/agent-usage.ts"
@@ -46,7 +46,7 @@ const props = defineProps<{
 }>()
 
 const { t } = useI18n()
-const client = usePlatformClient()
+const client = useMachineClient()
 const account = useAccountSession()
 const fleet = useFleetStore()
 const agents = useAgentSessionsStore()

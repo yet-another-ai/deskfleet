@@ -1,4 +1,4 @@
-import { client } from "@deskfleet/client/platform"
+import { getHost } from "@deskfleet/client/platform"
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils"
 import { afterEach, expect, test, vi } from "vitest"
 import type { CentralApi, CentralEvent } from "@deskfleet/client/central"
@@ -6,6 +6,7 @@ import type { FileListing, FilesApi, FileTransfer, FileTransferRequest } from "@
 import { i18n } from "../../i18n/index.ts"
 import FileTransferPanel from "./FileTransferPanel.vue"
 
+const client = getHost()
 let wrapper: VueWrapper | undefined
 const target = { kind: "machine", machineId: "22", teamId: "3" } as const
 const local: FileListing = { grantId: "local-files", path: "/Users/me", parentPath: "/Users", homePath: "/Users/me", roots: [], entries: [{ name: "assets", path: "/Users/me/assets", kind: "directory", size: 0, modifiedAt: 1 }] }

@@ -1,4 +1,4 @@
-import { getClient } from "@deskfleet/client/platform"
+import { getHost } from "@deskfleet/client/platform"
 import { peek, type Container, type ProvidedKey } from "injeca"
 import {
   defineComponent,
@@ -51,7 +51,7 @@ export function createUiPluginViewHelper(container: Container): UiPluginViewHelp
       container,
       defineRecoverableAsyncComponent(loader, {
         ...(name ? { name } : {}),
-        allowReload: () => getClient().platform === "web",
+        allowReload: () => getHost().platform === "web",
       }),
     )
   return view

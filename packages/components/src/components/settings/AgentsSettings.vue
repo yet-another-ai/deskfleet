@@ -1,15 +1,12 @@
 <script setup lang="ts">
 import UiButton from "../common/UiButton.vue"
-import { usePlatformClient } from "../../composables/usePlatformClient.ts"
-import { useAccountSession } from "../../composables/useAccountSession.ts"
+import { useProviderSettings } from "../../composables/useProviderSettings.ts"
 
 import { Bot, Ellipsis, FolderInput, Import, Pencil, Plus, Trash2 } from "@lucide/vue"
-import { watchImmediate } from "@vueuse/core"
 import { DialogTitle, DialogDescription } from "reka-ui"
-import { computed, onBeforeUnmount, ref, useTemplateRef } from "vue"
+import { onBeforeUnmount, ref, useTemplateRef } from "vue"
 import { useI18n } from "vue-i18n"
-import type { AgentProviderConfig, AgentProviderInput, ProviderSnapshot, ProviderTestResult } from "@deskfleet/protocol/provider"
-import { useFleetStore } from "../../stores/fleet.ts"
+import type { AgentProviderConfig, AgentProviderInput } from "@deskfleet/protocol/provider"
 import MachineTabs from "../account/MachineTabs.vue"
 import ProviderIcon from "../common/ProviderIcon.vue"
 import ProviderDialog from "./ProviderDialog.vue"
@@ -19,18 +16,9 @@ import UiDropdownMenu from "../common/UiDropdownMenu.vue"
 import { UiMenuItem } from "../common/ui-menu.ts"
 import UiDialog from "../common/UiDialog.vue"
 
-const platformClient = usePlatformClient()
 const removeDialog = useTemplateRef<InstanceType<typeof UiDialog>>("removeDialog")
 
 const { t } = useI18n()
-const fleet = useFleetStore()
-const account = useAccountSession()
-const machines = computed(() => account?.machines.value ?? fleet.machines)
-const machine = computed(() => machines.value.find(value => value.id === fleet.targetId))
-const available = computed(() => !!machine.value?.online)
-const snapshot = ref<ProviderSnapshot | null>(null)
-const loading = ref(false)
-const error = ref<string | null>(null)
 const editor = ref<{ initial?: AgentProviderConfig } | null>(null)
 const importing = ref<AgentProviderConfig | null>(null)
 const importingMcp = ref<AgentProviderConfig | null>(null)
@@ -40,30 +28,14 @@ let scopeRevision = 0
 const removing = ref<AgentProviderConfig | null>(null)
 const removePending = ref(false)
 const removeError = ref<string | null>(null)
-let revision = 0
-
-async function refresh(): Promise<void> {
-  const request = ++revision
-  if (!available.value) { snapshot.value = null; error.value = null; loading.value = false; return }
-  loading.value = true
-  error.value = null
-  try {
-    const value = await platformClient.providers.list()
-    if (request === revision) snapshot.value = value
-  } catch (reason) {
-    if (request === revision) error.value = reason instanceof Error ? reason.message : String(reason)
-  } finally { if (request === revision) loading.value = false }
-}
-watchImmediate([() => machine.value?.id, () => account?.teamId.value, available], () => {
+const { account, machine, available, snapshot, loading, error, refresh, providerApi } = useProviderSettings(() => {
   scopeRevision++
   editor.value = null
   importing.value = null
   importingMcp.value = null
   pendingImport = null
-  void refresh()
 })
-const unsubscribe = platformClient.providers.onChanged(() => { void refresh() })
-onBeforeUnmount(() => { revision++; scopeRevision++; unsubscribe() })
+onBeforeUnmount(() => { scopeRevision++ })
 const templateName = (provider: AgentProviderConfig) => snapshot.value?.templates.find(template => template.id === provider.template)?.name ?? provider.template
 
 function edit(provider: AgentProviderConfig): void {
@@ -72,13 +44,14 @@ function edit(provider: AgentProviderConfig): void {
 const supportsWorkspaceImport = (provider: AgentProviderConfig) => provider.template === "codex" || provider.template === "claude-code"
 
 async function save(provider: AgentProviderInput): Promise<void> {
+  if (!providerApi) return
   const scope = scopeRevision
   const initial = editor.value?.initial
   if (initial) {
     const { name, binaryPath, env, icon, inheritShellEnvironment } = provider
-    await platformClient.providers.update(initial.id, { name, binaryPath, env, icon, inheritShellEnvironment })
+    await providerApi.update(initial.id, { name, binaryPath, env, icon, inheritShellEnvironment })
   } else {
-    const created = await platformClient.providers.create(provider)
+    const created = await providerApi.create(provider)
     if (scope === scopeRevision && supportsWorkspaceImport(created)) pendingImport = created
   }
   if (scope === scopeRevision) await refresh()
@@ -88,19 +61,16 @@ function saved(): void {
   importing.value = pendingImport
   pendingImport = null
 }
-function test(provider: AgentProviderInput): Promise<ProviderTestResult> {
-  return platformClient.providers.test(provider)
-}
 function askRemove(provider: AgentProviderConfig): void {
   removing.value = provider
   removeError.value = null
 }
 async function remove(): Promise<void> {
-  if (!removing.value || removePending.value) return
+  if (!providerApi || !removing.value || removePending.value) return
   removePending.value = true
   removeError.value = null
   try {
-    await platformClient.providers.remove(removing.value.id)
+    await providerApi.remove(removing.value.id)
     removeDialog.value?.close()
     await refresh()
   } catch (reason) { removeError.value = reason instanceof Error ? reason.message : String(reason) }
@@ -147,7 +117,7 @@ async function remove(): Promise<void> {
       </div>
     </template>
   </div>
-  <ProviderDialog v-if="editor && snapshot" :initial="editor.initial" :templates="snapshot.templates" :shell-environment-default="snapshot.shellEnvironmentDefault" :disabled="!available" :machine-name="machine?.name ?? ''" :save="save" :test="test" :probe="platformClient.providers.probe" :install="platformClient.providers.install" :login="platformClient.providers.login" @saved="saved" @cancel="editor = null" />
+  <ProviderDialog v-if="editor && snapshot && providerApi" :initial="editor.initial" :templates="snapshot.templates" :shell-environment-default="snapshot.shellEnvironmentDefault" :disabled="!available" :machine-name="machine?.name ?? ''" :save="save" :test="providerApi.test" :probe="providerApi.probe" :install="providerApi.install" :login="providerApi.login" @saved="saved" @cancel="editor = null" />
   <ProviderWorkspaceImportDialog v-if="importing" :provider="importing" :machine-name="machine?.name ?? ''" @close="importing = null" />
   <ProviderMcpImportDialog v-if="importingMcp" :provider="importingMcp" :machine-name="machine?.name ?? ''" @busy="importMcpPending = $event" @close="importingMcp = null" />
   <UiDialog v-if="removing" ref="removeDialog" v-slot="{ close }" class="w-[26rem]" described :prevent-close="removePending" @close="removing = null">

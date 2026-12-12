@@ -7,7 +7,7 @@ import { useEventListener, useStorage, useTitle } from "@vueuse/core"
 import { useI18n } from "vue-i18n"
 import { RouterView } from "vue-router"
 import { Monitor, Orbit } from "@lucide/vue"
-import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
+import type { HostApi } from "@deskfleet/client/desktop-api"
 import type { OnboardingState } from "@deskfleet/client/onboarding"
 import { getBrowserNotificationPermission } from "@deskfleet/client/browser-notifications"
 import AddMachineDialog from "./components/account/AddMachineDialog.vue"
@@ -48,7 +48,7 @@ const WorkspaceAgentSetupView = defineAsyncComponent(() => import("./views/Works
 // Overlap the workspace bundle with the account status request.
 void loadMachineSurface()
 
-const props = defineProps<{ host: DeskfleetDesktopApi }>()
+const props = defineProps<{ host: HostApi }>()
 const pushNotificationsEnabled = useFeatureGate("mobile_push_notifications")
 const notificationsEnabled = computed(() => !props.host.mobile || pushNotificationsEnabled.value)
 if (props.host.platform === "web") {

@@ -6,11 +6,17 @@ import { computed, nextTick, onScopeDispose, ref, shallowRef, toValue, watch, ty
 import { countLines, type CommentAnchor, type CommentPreviewImage, type ComposerAttachment, type LineCommentSelection, type RegionBounds } from "../services/composer-attachments.ts"
 import type { PreviewCommentTarget } from "../services/preview.ts"
 import { useAgentSessionsStore } from "../stores/agent-sessions.ts"
+import { useOptionalMachineClient } from "./usePlatformClient.ts"
 import type { useLayoutStore } from "../stores/layout.ts"
 
 export type PastedCommentAttachment = Extract<ComposerAttachment, { kind: "pasted_text" }>
 export interface RegionCommentItem { id: string; region: RegionBounds; label: string }
 export interface CommentLocateRequest { seq: number; id: string; sessionId: string; comment: CommentAnchor }
+
+export function useCommentSessionStore() {
+  const pinia = getActivePinia()
+  return pinia && useOptionalMachineClient() ? useAgentSessionsStore(pinia) : undefined
+}
 
 export const hoveredCommentId = ref<string | null>(null)
 export const pulsedCommentId = ref<string | null>(null)
@@ -232,8 +238,7 @@ export function useRegionComments(options: {
   onStartDrag?: () => void
   focusView?: (panX: number, panY: number, scale: number) => void
 }) {
-  const pinia = getActivePinia()
-  const agents = pinia ? useAgentSessionsStore(pinia) : undefined
+  const agents = useCommentSessionStore()
   const mediaBox = shallowRef<{ left: number; top: number; width: number; height: number } | null>(null)
   const canComment = computed(() => Boolean(options.target() && agents && !options.disabled?.()))
   const regions = computed<RegionCommentItem[]>(() => {

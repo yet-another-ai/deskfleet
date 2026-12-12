@@ -1,10 +1,11 @@
+import { providerActions } from "@deskfleet/client/providers"
 import { desktopErrorReason } from "@deskfleet/protocol/control"
 import {
   agentEvents, catalogChangedEvent, catalogEvents, desktopEvents, desktopMediaEvent,
   filesystemEvents, providersChangedEvent, providersEvents, systemEvents,
   terminalEvents, terminalSessionEvent,
 } from "../shared/ipc-events.ts"
-import { DesktopMediaController } from "./desktop-media-controller.ts"
+import { DesktopMediaController, type ConnectMedia } from "./desktop-media-controller.ts"
 import { disposeAll, DocumentScope, getMainIpc, handleApi, senderOf, targetWebContents, type MainIpcContext } from "./ipc.ts"
 
 function withDesktopReason<T>(promise: Promise<T>): Promise<T> {
@@ -15,13 +16,14 @@ function withDesktopReason<T>(promise: Promise<T>): Promise<T> {
   })
 }
 
-export function installDesktopMediaIpc(ctx: MainIpcContext = getMainIpc()): { close(): Promise<void> } {
+export function installDesktopMediaIpc(ctx: MainIpcContext = getMainIpc(), connect?: ConnectMedia): { close(): Promise<void> } {
   const scope = new DocumentScope<DesktopMediaController>({
     create: contents => new DesktopMediaController(
       event => { if (!contents.isDestroyed()) void ctx.emit(desktopMediaEvent, event, targetWebContents(contents)) },
       event => { if (!contents.isDestroyed()) void ctx.emit(terminalSessionEvent, event, targetWebContents(contents)) },
       () => { if (!contents.isDestroyed()) void ctx.emit(catalogChangedEvent, undefined, targetWebContents(contents)) },
       () => { if (!contents.isDestroyed()) void ctx.emit(providersChangedEvent, undefined, targetWebContents(contents)) },
+      connect,
     ),
     dispose: owner => { owner.dispose() },
     closedError: "Desktop window has closed",
@@ -57,15 +59,7 @@ export function installDesktopMediaIpc(ctx: MainIpcContext = getMainIpc()): { cl
     handleApi(ctx, systemEvents, { status: () => call("systemStatus", {}) }),
     handleApi(ctx, providersEvents, {
       list: () => call("providerList", {}),
-      create: provider => call("providerCreate", { provider }),
-      update: (providerId, changes) => call("providerUpdate", { providerId, changes }),
-      remove: providerId => call("providerRemove", { providerId }),
-      test: provider => call("providerTest", { provider }),
-      probe: provider => call("providerProbe", { provider }),
-      discoverWorkspaces: providerId => call("providerDiscoverWorkspaces", { providerId }),
-      discoverMcpServers: providerId => call("providerDiscoverMcpServers", { providerId }),
-      install: provider => call("providerInstall", { provider }),
-      login: provider => call("providerLogin", { provider }),
+      ...providerActions(call),
     }),
   ])
   return { async close() { dispose(); await scope.close() } }

@@ -4,6 +4,9 @@ import type { DesktopEvent, LocalDesktopTarget } from "@deskfleet/client/desktop
 import type { TerminalSessionEvent } from "@deskfleet/client/terminal"
 import { DaemonClient } from "./daemon-client.ts"
 
+type MediaConnection = Pick<DaemonClient, "call" | "close" | "closed" | "info">
+export type ConnectMedia = (...args: Parameters<typeof DaemonClient.connect>) => Promise<MediaConnection>
+
 /** Restricts IPC calls and events to the peer sessions owned by one renderer. */
 export class DesktopMediaController {
   readonly #emit: (event: DesktopEvent) => void
@@ -11,7 +14,8 @@ export class DesktopMediaController {
   readonly #emitCatalog: () => void
   readonly #emitProviders: () => void
   readonly #sessions = new Set<string>()
-  #connection: Promise<DaemonClient> | null = null
+  readonly #connectMedia: ConnectMedia
+  #connection: Promise<MediaConnection> | null = null
   #disposed = false
 
   constructor(
@@ -19,7 +23,9 @@ export class DesktopMediaController {
     emitTerminal: (event: TerminalSessionEvent) => void = () => {},
     emitCatalog: () => void = () => {},
     emitProviders: () => void = () => {},
+    connectMedia: ConnectMedia = DaemonClient.connect,
   ) {
+    this.#connectMedia = connectMedia
     this.#emit = emit
     this.#emitTerminal = emitTerminal
     this.#emitCatalog = emitCatalog
@@ -106,10 +112,10 @@ export class DesktopMediaController {
     if (!this.#sessions.has(id)) throw new Error("Desktop session is not owned by this window")
   }
 
-  #connect(): Promise<DaemonClient> {
+  #connect(): Promise<MediaConnection> {
     if (this.#disposed) return Promise.reject(new Error("Desktop window has closed"))
     if (this.#connection) return this.#connection
-    const connection = DaemonClient.connect(
+    const connection = this.#connectMedia(
       (event) => {
         if (this.#connection !== connection) return
         if (event.kind === "catalogChanged") this.#emitCatalog()

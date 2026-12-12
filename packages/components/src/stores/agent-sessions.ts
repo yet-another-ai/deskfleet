@@ -3,7 +3,7 @@ import { useAgentLiveState } from "../composables/useAgentLiveState.ts"
 import type { AgentLiveUpdate } from "@deskfleet/protocol/agent-live"
 import { snapshotIsWorking, type SessionActivity } from "../services/agent-conversation.ts"
 import { extractSessionPreview, latestSessionInput, snapshotLastMessageAt, type SessionMessagePreview } from "../services/session-preview.ts"
-import { usePlatformClient } from "../composables/usePlatformClient.ts"
+import { useMachineClient } from "../composables/usePlatformClient.ts"
 import { useAccountSession } from "../composables/useAccountSession.ts"
 import { getClientInstallationId, hasActiveGrantForInstallation } from "../services/workspace-agent-follow-up.ts"
 import { useWorkspaceAgentMode } from "../services/workspace-agent-navigation.ts"
@@ -35,7 +35,7 @@ export type { AgentSelection, AgentSessionView, PendingAgentOperation, Submitted
 
 /** Shared projections outlive the visible route; the daemon owns execution and history. */
 export const useAgentSessionsStore = defineStore("agent-sessions", () => {
-  const platformClient = usePlatformClient()
+  const platformClient = useMachineClient()
   const api = platformClient.agent
   const cache = useConversationCache()
   const live = useAgentLiveState()

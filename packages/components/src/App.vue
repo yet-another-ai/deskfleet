@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { usesWorkspaceNavigation, useWorkspaceAgentMode } from "./services/workspace-agent-navigation.ts"
-import { usePlatformClient } from "./composables/usePlatformClient.ts"
+import { useMachineClient } from "./composables/usePlatformClient.ts"
 import { provideNavigationMotion } from "./composables/useNavigationMotion.ts"
 import { useAccountSession } from "./composables/useAccountSession.ts"
 import { useSessionLabel } from "./composables/useSessionLabel.ts"
@@ -21,7 +21,7 @@ import { useAgentSessionsStore } from "./stores/agent-sessions.ts"
 import { useProvidersStore } from "./stores/providers.ts"
 
 const workspaceMode = useWorkspaceAgentMode()
-const platformClient = usePlatformClient()
+const platformClient = useMachineClient()
 
 const layout = useLayoutStore()
 const { compact, sidebarOpen, standaloneSession } = storeToRefs(layout)

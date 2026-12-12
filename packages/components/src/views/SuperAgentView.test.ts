@@ -1,3 +1,5 @@
+import { getHost } from "@deskfleet/client/platform"
+import { platformClientKey } from "../composables/usePlatformClient.ts"
 import { HttpError } from "@deskfleet/client/request-diagnostics"
 import type { SuperAgentConfig, SuperAgentHistory, SuperAgentUsage } from "@deskfleet/client/super-agent"
 import { DOMWrapper, flushPromises, mount } from "@vue/test-utils"
@@ -16,7 +18,7 @@ afterEach(() => { for (const dispose of cleanup.splice(0).reverse()) dispose(); 
 
 async function setup(
   configure?: (central: ReturnType<typeof fakeCentral>["central"], state: ReturnType<typeof fakeCentral>["state"]) => void,
-  options?: { route?: string; machines?: Map<string, { state: ReturnType<typeof createPinia> }> },
+  options?: { route?: string; hostOnly?: boolean; machines?: Map<string, { state: ReturnType<typeof createPinia> }> },
 ) {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
   const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible")
@@ -30,8 +32,14 @@ async function setup(
   await flushPromises()
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: "/super-agent", name: "super-agent", component: SuperAgentView }] })
   await router.push(options?.route ?? "/super-agent")
+  const { settings, locale } = getHost()
   const wrapper = mount(SuperAgentView, { attachTo: document.body, global: {
-    plugins: [createPinia(), i18n, router], provide: { [accountSessionKey as symbol]: account, ...(options?.machines && { [machineRuntimesKey as symbol]: { opened: options.machines } }) },
+    plugins: [createPinia(), i18n, router],
+    provide: {
+      [accountSessionKey as symbol]: account,
+      ...(options?.hostOnly && { [platformClientKey as symbol]: { platform: "web", settings, locale, central } }),
+      ...(options?.machines && { [machineRuntimesKey as symbol]: { opened: options.machines } }),
+    },
     stubs: { ...(options?.machines && { SuperAgentByoaHost: true }), AgentMarkdown: { props: ["text"], template: "<div>{{ text }}</div>" } },
   } })
   cleanup.push(() => { wrapper.unmount(); account.dispose() })
@@ -42,7 +50,7 @@ async function setup(
 const at = "2026-11-21T08:00:00Z"
 
 test("starts from a suggested prompt, creates only on send, then resumes committed history at the next cursor", async () => {
-  const { central, router, wrapper } = await setup()
+  const { central, router, wrapper } = await setup(undefined, { hostOnly: true })
   expect(central.createSuperAgentSession).not.toHaveBeenCalled()
   await wrapper.findAll("button").find(button => button.text() === "Plan a release")!.trigger("click")
   expect(wrapper.get<HTMLTextAreaElement>("textarea").element.value).toContain("release")

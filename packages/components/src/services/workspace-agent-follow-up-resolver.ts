@@ -1,5 +1,5 @@
 import type { Machine } from "@deskfleet/client/central"
-import type { DeskfleetDesktopApi, SuperAgentApi } from "@deskfleet/client/desktop-api"
+import type { HostApi, SuperAgentApi } from "@deskfleet/client/desktop-api"
 import { remoteMachineClient } from "@deskfleet/client/remote"
 import type { AccountSession } from "../composables/useAccountSession.ts"
 import type { MachineRuntimes } from "../composables/useMachineRuntimes.ts"
@@ -15,7 +15,7 @@ import type { FollowUpApiHandle, FollowUpApiResolver, FollowUpScope } from "./wo
  *    stay durably queued until it reconnects.
  */
 export function createFollowUpMachineResolver(options: {
-  host?: DeskfleetDesktopApi
+  host?: HostApi
   session?: AccountSession
   runtimes?: MachineRuntimes
   fallback?: { machineId?: string; teamId?: string; api?: SuperAgentApi }

@@ -1,4 +1,4 @@
-import { usePlatformClient } from "../composables/usePlatformClient.ts"
+import { useMachineClient } from "../composables/usePlatformClient.ts"
 import { captureAnalyticsContext } from "../services/analytics.ts"
 import { defineStore } from "pinia"
 import { computed, onScopeDispose, reactive, ref } from "vue"
@@ -28,7 +28,7 @@ export interface TerminalAttachment {
 
 /** Shell lifecycle uses signaling; Mux gives each terminal its own stream on one peer. */
 export const useTerminalsStore = defineStore("terminals", () => {
-  const platformClient = usePlatformClient()
+  const platformClient = useMachineClient()
   const sessions = ref<TerminalSummary[]>([])
   /** Whether the daemon's complete terminal list has been loaded at least once. */
   const loaded = ref(false)

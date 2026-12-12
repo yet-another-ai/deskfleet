@@ -1,9 +1,9 @@
 import type { EventContext } from "@moeru/eventa"
 import { defineKey, type KeyReference } from "injeca"
-import type { DeskfleetDesktopApi } from "../desktop-api.ts"
+import type { HostApi } from "../desktop-api.ts"
 import type { KeyValueStorageLike } from "../sdk/storage.ts"
 
-export const clientRawAdapterCoreKey = defineKey<DeskfleetDesktopApi>(
+export const clientRawAdapterCoreKey = defineKey<HostApi>(
   "deskfleet:client:core:raw-adapter",
   { exclusive: true },
 )

@@ -2,7 +2,7 @@ import { useDocumentVisibility } from "@vueuse/core"
 import { defineStore } from "pinia"
 import { inject, markRaw, onScopeDispose, shallowReactive, watch, type ComputedRef, type InjectionKey } from "vue"
 import type { Machine } from "@deskfleet/client/central"
-import type { DeskfleetDesktopApi, SuperAgentApi } from "@deskfleet/client/desktop-api"
+import type { HostApi, SuperAgentApi } from "@deskfleet/client/desktop-api"
 import { remoteMachineClient } from "@deskfleet/client/remote"
 import {
   computeSaSummaryFromSnapshot,
@@ -203,7 +203,7 @@ export interface WorkspaceAgentSummaryStore {
 export const workspaceAgentSummaryKey: InjectionKey<WorkspaceAgentSummaryStore> = Symbol("deskfleet workspace agent summary")
 
 export function createWorkspaceAgentSummary(options: {
-  host?: DeskfleetDesktopApi
+  host?: HostApi
   session?: AccountSession
   identity?: ComputedRef<UnreadScopeIdentity>
 } = {}): WorkspaceAgentSummaryStore {

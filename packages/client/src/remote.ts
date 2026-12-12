@@ -1,7 +1,8 @@
+import { providerActions } from "./providers.ts"
 import { withCentralRequestTrigger } from "./reporting-central.ts"
 import { relayFailureMessage, type RelayDeniedReason } from "./relay.ts"
 import { observePeerGrant, type PeerConnectionTelemetry } from "./peer-telemetry.ts"
-import type { DeskfleetDesktopApi } from "./desktop-api.ts"
+import type { DeskfleetDesktopApi, HostApi } from "./desktop-api.ts"
 import type { CentralApi, CentralEvent, Machine } from "./central.ts"
 import type { CatalogSnapshot } from "./catalog.ts"
 import type { DesktopEvent, DesktopOffer, DesktopStart, IceCandidate } from "./desktop-media.ts"
@@ -14,7 +15,7 @@ import { getMachineMux, supportsMachineMux } from "./mux-client.ts"
 import { MuxDataChannel } from "./mux-data-channel.ts"
 
 interface Peer { id: string; relayDeniedReason?: RelayDeniedReason | null; timer: ReturnType<typeof setTimeout>; telemetry: PeerConnectionTelemetry }
-const management = new Set<string>([
+export const agentManagementMethods: ReadonlySet<string> = new Set<string>([
   "_deskfleet/agent/configuration", "_deskfleet/agent/usage", "_deskfleet/session/configuration", "_deskfleet/session/configure", "_deskfleet/session/switch-agent",
   "_deskfleet/session/list", "_deskfleet/session/create", "_deskfleet/session/fork", "_deskfleet/session/archive", "_deskfleet/session/restore", "_deskfleet/session/rename", "_deskfleet/session/yolo", "_deskfleet/session/read", "_deskfleet/session/unread", "_deskfleet/session/delete", "_deskfleet/command/get",
   "_deskfleet/git/branches",
@@ -23,7 +24,7 @@ const management = new Set<string>([
 const managementReads = new Set<string>(["_deskfleet/agent/configuration", "_deskfleet/agent/usage", "_deskfleet/session/configuration", "_deskfleet/session/list", "_deskfleet/command/get", "_deskfleet/git/branches"])
 
 /** One opened machine owns this adapter until its account/Team scope is released. */
-export function remoteMachineClient(host: DeskfleetDesktopApi, central: CentralApi, machine: Machine, options: { local?: boolean; rosterReady?: boolean } = {}): { api: DeskfleetDesktopApi; refreshCatalog(): void; updateMachine(value: Machine, rosterRefreshed?: boolean): void; setLocal(local: boolean): void; dispose(): void } {
+export function remoteMachineClient(host: HostApi, central: CentralApi, machine: Machine, options: { local?: boolean; rosterReady?: boolean } = {}): { api: DeskfleetDesktopApi; refreshCatalog(): void; updateMachine(value: Machine, rosterRefreshed?: boolean): void; setLocal(local: boolean): void; dispose(): void } {
   const user = withCentralRequestTrigger(central, "user")
   const automatic = withCentralRequestTrigger(central, "background")
   let local = options.local === true && host.platform !== "web"
@@ -137,7 +138,7 @@ export function remoteMachineClient(host: DeskfleetDesktopApi, central: CentralA
   const rpc = <T>(method: string, params: unknown = {}) => central.rpc<T>(machine.teamId, machine.id, method, params)
   const userRpc = <T>(method: string, params: unknown = {}) => user.rpc<T>(machine.teamId, machine.id, method, params)
   const control = <M extends AgentMethod>(method: M, params: AgentMethods[M]["params"]) => {
-    if (!management.has(method) || local && method === "_deskfleet/git/branches") return undefined
+    if (!agentManagementMethods.has(method) || local && method === "_deskfleet/git/branches") return undefined
     if (method === "_deskfleet/session/list" && (!online || awaitingRoster)) return undefined
     // Read project menu choices over the selected local registration's granted Agent channel.
     if (local && host.localChannels && method === "_deskfleet/agent/configuration"
@@ -168,13 +169,8 @@ export function remoteMachineClient(host: DeskfleetDesktopApi, central: CentralA
     system: { status: () => rpc("systemStatus") },
     providers: {
       display: async options => (await (options?.background ? automatic : central).catalog(machine.teamId, machine.id)).providers ?? { providers: [] },
-      list: options => (options?.background ? automatic : central).rpc(machine.teamId, machine.id, "providerList", {}), create: provider => userRpc("providerCreate", { provider }),
-      update: (providerId, changes) => userRpc("providerUpdate", { providerId, changes }),
-      remove: providerId => userRpc("providerRemove", { providerId }), test: provider => userRpc("providerTest", { provider }),
-      probe: provider => userRpc("providerProbe", { provider }),
-      discoverWorkspaces: providerId => userRpc("providerDiscoverWorkspaces", { providerId }),
-      discoverMcpServers: providerId => userRpc("providerDiscoverMcpServers", { providerId }),
-      install: provider => userRpc("providerInstall", { provider }), login: provider => userRpc("providerLogin", { provider }),
+      list: options => (options?.background ? automatic : central).rpc(machine.teamId, machine.id, "providerList", {}),
+      ...providerActions(userRpc),
       onChanged: listener => { providerEvents.add(listener); return () => { providerEvents.delete(listener) } },
     },
     agent: {
