@@ -9,11 +9,8 @@ import {
   type FollowUpSourceRecord,
 } from "@deskfleet/protocol/super-agent-follow-up"
 import { isAuthorizedState, type RevocationReport } from "./follow-up-auth.ts"
-import {
-  settleScheduleRunsFinishedWhileDisabled,
-  type FollowUpProcessorContext,
-  type FollowUpServiceDeps,
-} from "./follow-up-schedules.ts"
+import type { FollowUpProcessorContext, FollowUpServiceDeps } from "./follow-up-context.ts"
+import { settleScheduleRunsFinishedWhileDisabled } from "./follow-up-schedules.ts"
 import {
   clearSessionPendingRequests,
   isNewScheduleSession,
@@ -39,8 +36,7 @@ export interface ReconcileTakeoverResult {
 }
 
 /** Narrow facade state needed by unified takeover reconciliation and adopt-all mutations. */
-export interface FollowUpTakeoverContext {
-  proc: FollowUpProcessorContext
+export interface FollowUpTakeoverContext extends FollowUpProcessorContext {
   isStopped: () => boolean
   /** Per-user serialization chain for takeover reconciliation. */
   takeoverSync: Map<string, Promise<void>>
@@ -77,13 +73,12 @@ async function runTakeoverReconcile(
   now: string,
   options: ReconcileTakeoverOptions,
 ): Promise<ReconcileTakeoverResult> {
-  const deps = ctx.proc.deps
-  const proc = ctx.proc
+  const deps = ctx.deps
   let adoptedScheduleCount = 0
   let adoptedSessionCount = 0
   let preservedPreferenceCount = 0
   let skippedOtherOwnerCount = 0
-  if (ctx.isStopped() || !proc.isTakeoverActive(userId)) {
+  if (ctx.isStopped() || !ctx.isTakeoverActive(userId)) {
     return { adoptedScheduleCount, adoptedSessionCount, preservedPreferenceCount, skippedOtherOwnerCount }
   }
   let workspaces
@@ -180,7 +175,7 @@ async function runTakeoverReconcile(
   }
 
   for (const session of sessionRecords) {
-    if (ctx.isStopped() || !proc.isTakeoverActive(userId)) break
+    if (ctx.isStopped() || !ctx.isTakeoverActive(userId)) break
     if (session.archiveState !== "active" || session.lifecycle !== "ready") continue
 
     const targetWorkspaceId = resolveSessionWorkspaceFromData(
@@ -193,7 +188,7 @@ async function runTakeoverReconcile(
     if (options.workspaceId && targetWorkspaceId !== options.workspaceId) {
       const staleInPolledWs = allForSession.find(s => s.workspaceId === options.workspaceId && s.state.enabled && !s.state.pausedReason)
       if (staleInPolledWs) {
-        clearSessionPendingRequests(proc, userId, options.workspaceId, session.id)
+        clearSessionPendingRequests(ctx, userId, options.workspaceId, session.id)
         await deps.followUpStore.updateSource(
           userId, options.workspaceId, "session", session.id,
           () => staleInPolledWs.state,
@@ -209,7 +204,7 @@ async function runTakeoverReconcile(
     if (!targetWorkspaceId) {
       for (const stale of allForSession) {
         if (!stale.state.enabled || stale.state.pausedReason) continue
-        clearSessionPendingRequests(proc, userId, stale.workspaceId, session.id)
+        clearSessionPendingRequests(ctx, userId, stale.workspaceId, session.id)
         await deps.followUpStore.updateSource(
           userId, stale.workspaceId, "session", session.id,
           () => stale.state,
@@ -242,8 +237,8 @@ async function runTakeoverReconcile(
       }
     }
 
-    if (isSaTicketBoundSession(proc, userId, session.id)) continue
-    if (isNewScheduleSession(proc, session.id)) continue
+    if (isSaTicketBoundSession(ctx, userId, session.id)) continue
+    if (isNewScheduleSession(ctx, session.id)) continue
 
     // Read command history AT MOST ONCE to verify both creation operationId and user ownership.
     let creation: { operationId: string; actor: AgentActor } | undefined
@@ -252,8 +247,8 @@ async function runTakeoverReconcile(
       creation = commands.find(cmd => cmd.isCanonical && (cmd.method === "_deskfleet/session/create" || cmd.method === "_deskfleet/session/fork"))
     } catch { continue }
     if (!creation || creation.actor.kind !== "user" || creation.actor.userId !== userId) continue
-    if (isSaTicketBoundSession(proc, userId, session.id, creation.operationId)) continue
-    if (isNewScheduleSession(proc, session.id, creation.operationId)) continue
+    if (isSaTicketBoundSession(ctx, userId, session.id, creation.operationId)) continue
+    if (isNewScheduleSession(ctx, session.id, creation.operationId)) continue
 
     let snapshot: AgentSnapshot
     try { snapshot = await deps.agents.journal.read(session.id) }
@@ -264,7 +259,7 @@ async function runTakeoverReconcile(
     if (staleActiveOthers.length) {
       const primaryStale = staleActiveOthers[0]!
       for (const extraStale of staleActiveOthers.slice(1)) {
-        clearSessionPendingRequests(proc, userId, extraStale.workspaceId, session.id)
+        clearSessionPendingRequests(ctx, userId, extraStale.workspaceId, session.id)
         await deps.followUpStore.updateSource(
           userId, extraStale.workspaceId, "session", session.id,
           () => extraStale.state,
@@ -276,7 +271,7 @@ async function runTakeoverReconcile(
         )
       }
       await migrateSessionSourceWorkspace(
-        proc, userId, primaryStale.workspaceId, targetWorkspaceId, session.id, snapshot, primaryStale.state,
+        ctx, userId, primaryStale.workspaceId, targetWorkspaceId, session.id, snapshot, primaryStale.state,
         { advanceCursor: options.advanceExistingCursors },
       )
       adoptedSessionCount += 1
@@ -331,7 +326,7 @@ async function runTakeoverReconcile(
 
   if (hasDeferredPrePause) ctx.triggerScheduleDrain()
   for (const item of sessionsToCatchUp) {
-    await processSubscribedSession(proc, userId, item.workspaceId, item.sessionId, item.snapshot)
+    await processSubscribedSession(ctx, userId, item.workspaceId, item.sessionId, item.snapshot)
   }
   return { adoptedScheduleCount, adoptedSessionCount, preservedPreferenceCount, skippedOtherOwnerCount }
 }
@@ -347,12 +342,12 @@ export async function setAdoptAllSchedules(
   actor: AgentActor,
   options: { deliveryPolicy?: FollowUpDeliveryPolicy } = {},
 ): Promise<AdoptAllSchedulesResult> {
-  const deps = ctx.proc.deps
+  const deps = ctx.deps
   if (actor.kind !== "user" || !actor.userId || !actor.deviceId) throw new Error("A verified user and device are required")
   const uid = actor.userId
   const authorizedActor = await deps.authorize(actor)
-  const now = ctx.proc.nowIso()
-  const authorized = ctx.proc.isAuthorized(uid)
+  const now = ctx.nowIso()
+  const authorized = ctx.isAuthorized(uid)
   let closedTakeoverWindow: FollowUpInactiveWindow | undefined
   let nextVersion = 0
   await deps.followUpStore.updateAuth(uid, state => {
@@ -386,7 +381,7 @@ export async function setAdoptAllSchedules(
 
   if (enabled) {
     if (closedTakeoverWindow) {
-      await settleScheduleRunsFinishedWhileDisabled(ctx.proc, uid, undefined, closedTakeoverWindow, now)
+      await settleScheduleRunsFinishedWhileDisabled(ctx, uid, undefined, closedTakeoverWindow, now)
     }
     if (authorized) {
       const reconciled = await reconcileTakeoverForUser(ctx, uid, now, {

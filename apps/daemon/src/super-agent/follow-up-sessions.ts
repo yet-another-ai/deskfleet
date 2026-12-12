@@ -15,7 +15,8 @@ import {
   type CrossWorkerCandidate,
 } from "./follow-up-evidence.ts"
 import type { FollowUpEvidenceAvailability, FollowUpPrRef, FollowUpProvenance, FollowUpSourceState } from "@deskfleet/protocol/super-agent-follow-up"
-import { deliverToMainChat, type FollowUpProcessorContext } from "./follow-up-schedules.ts"
+import type { FollowUpProcessorContext } from "./follow-up-context.ts"
+import { commitFollowUp } from "./follow-up-delivery.ts"
 import { isDeepStrictEqual } from "node:util"
 import { bumpVisibleSeq, note, roomFor } from "./state.ts"
 import { ownedByActor } from "./target.ts"
@@ -697,51 +698,19 @@ export async function processSubscribedSession(
 
       const runStatus = turn.state === "completed" ? "completed" as const : turn.state === "interrupted" ? "interrupted" as const : "failed" as const
       const finishedAt = turn.endedAt ?? now
-      let deliveredMessageId: string | undefined
-      let linkedTicketId: string | undefined
-      const shouldDeliver = triage.kind !== "record_quietly" && ruleMode !== "shadow"
-      if (ruleMode === "shadow" && triage.kind !== "record_quietly") {
-        ctx.metrics.shadowDecisions += 1
-      } else if (shouldDeliver) {
-        const delivery = await deliverToMainChat(ctx, userId, workspaceId, {
-          text: triage.summary, sourceKind: "session", sourceId: sessionId,
+      await commitFollowUp(ctx, {
+        triage,
+        action: { actionKey, evidenceVersion, authVersion: postTurnAuthVersion, mode: ruleMode },
+        run: {
+          userId, workspaceId, sourceKind: "session", sourceId: sessionId, runKey,
           scheduleTitle: snapshot.session.title,
-          runKey, runStatus,
           ...(snapshot.session.provider ? { provider: snapshot.session.provider } : {}),
-          ...(triage.detail ? { detail: triage.detail } : {}),
-          startedAt: turn.startedAt, finishedAt,
-          sessionId, turnId: turn.id,
-          issueKey: triage.issueKey, evidenceAvailability,
-        })
-        deliveredMessageId = delivery.messageId
-        linkedTicketId = delivery.ticketId
-        ctx.metrics.deliveredRuns += 1
-      } else {
-        ctx.metrics.quietRuns += 1
-      }
-
-      await ctx.deps.followUpStore.upsertRun({
-        userId, workspaceId, sourceKind: "session", sourceId: sessionId, runKey,
-        scheduleTitle: snapshot.session.title,
-        ...(snapshot.session.provider ? { provider: snapshot.session.provider } : {}),
-        sessionId, turnId: turn.id, startedAt: turn.startedAt, finishedAt,
-        status: runStatus,
-        delivered: shouldDeliver, deliveredMessageId, ticketId: linkedTicketId, issueKey: triage.issueKey,
-        summary: triage.summary,
-        ...(triage.detail ? { detail: triage.detail } : {}),
-        error: turn.error, evidenceAvailability,
-        evidenceRefs: { sessionId, turnId: turn.id, ...(latestPrRefs.length ? { prRefs: latestPrRefs } : {}), ...(commitShas.length ? { commitShas } : {}) },
-        createdAt: turn.startedAt, updatedAt: now,
+          sessionId, turnId: turn.id, startedAt: turn.startedAt, finishedAt, status: runStatus,
+          error: turn.error, evidenceAvailability,
+          evidenceRefs: { sessionId, turnId: turn.id, ...(latestPrRefs.length ? { prRefs: latestPrRefs } : {}), ...(commitShas.length ? { commitShas } : {}) },
+          createdAt: turn.startedAt, updatedAt: now,
+        },
       })
-
-      await ctx.deps.followUpStore.upsertAction({
-        userId, workspaceId, sourceKind: "session", sourceId: sessionId, actionKey, evidenceVersion,
-        authVersion: postTurnAuthVersion, actionKind: triage.kind, mode: ruleMode,
-        status: ruleMode === "shadow" && triage.kind !== "record_quietly" ? "shadow" : "completed",
-        sessionId, turnId: turn.id, ticketId: linkedTicketId, messageId: deliveredMessageId, reason: triage.reason,
-        createdAt: now, updatedAt: now,
-      })
-      ctx.deps.onRoomChanged?.(userId, workspaceId)
 
       await ctx.deps.followUpStore.updateSource(userId, workspaceId, "session", sessionId, () => sub.state, state => {
         if (progress.state === "repeated_failure" && progress.issueKey) {
@@ -899,8 +868,6 @@ export async function checkStalledSession(
     }, { model: ctx.deps.triageModel?.(userId), signal }),
   )
   if (!triage || !ctx.isTakeoverActive(userId)) return
-  const postSub = ctx.deps.followUpStore.getSource(userId, workspaceId, "session", sessionId)
-  if (!postSub?.state.enabled || postSub.state.pausedReason) return
 
   // Re-verify the session did not progress or finish while triage was running.
   try {
@@ -915,63 +882,26 @@ export async function checkStalledSession(
     return
   }
 
+  // Revocation or a paused source can win while the journal read is pending.
+  const current = ctx.deps.followUpStore.getSource(userId, workspaceId, "session", sessionId)
+  if (!ctx.isTakeoverActive(userId) || !current?.state.enabled || current.state.pausedReason) return
   const postAuthVersion = ctx.authVersion(userId)
   const startedAt = runningTurn?.startedAt ?? pendingInput?.createdAt ?? nowIso
-  let deliveredMessageId: string | undefined
-  let linkedTicketId: string | undefined
-  const shouldDeliver = triage.kind !== "record_quietly" && ruleMode !== "shadow"
-  if (ruleMode === "shadow" && triage.kind !== "record_quietly") {
-    ctx.metrics.shadowDecisions += 1
-  } else if (shouldDeliver) {
-    const delivery = await deliverToMainChat(ctx, userId, workspaceId, {
-      text: triage.summary,
-      sourceKind: "session",
-      sourceId: sessionId,
+  await commitFollowUp(ctx, {
+    triage,
+    action: { actionKey, evidenceVersion, authVersion: postAuthVersion, mode: ruleMode },
+    run: {
+      userId, workspaceId, sourceKind: "session", sourceId: sessionId, runKey,
       scheduleTitle: snapshot.session.title,
-      runKey,
-      runStatus: "attention",
       ...(snapshot.session.provider ? { provider: snapshot.session.provider } : {}),
-      ...(triage.detail ? { detail: triage.detail } : {}),
-      startedAt,
-      sessionId,
-      turnId: runningTurn?.id,
-      issueKey: triage.issueKey ?? progress.issueKey,
-      evidenceAvailability: "available",
-      options: triage.options,
-    })
-    deliveredMessageId = delivery.messageId
-    linkedTicketId = delivery.ticketId
-    ctx.metrics.deliveredRuns += 1
-  } else {
-    ctx.metrics.quietRuns += 1
-  }
-
-  await ctx.deps.followUpStore.upsertRun({
-    userId, workspaceId, sourceKind: "session", sourceId: sessionId, runKey,
-    scheduleTitle: snapshot.session.title,
-    ...(snapshot.session.provider ? { provider: snapshot.session.provider } : {}),
-    sessionId, turnId: runningTurn?.id,
-    startedAt,
-    status: "attention", delivered: shouldDeliver, deliveredMessageId, ticketId: linkedTicketId,
-    issueKey: triage.issueKey ?? progress.issueKey,
-    summary: triage.summary,
-    ...(triage.detail ? { detail: triage.detail } : {}),
-    error: stallDetail,
-    evidenceAvailability: "available",
-    evidenceRefs: { sessionId, ...(runningTurn?.id ? { turnId: runningTurn.id } : {}) },
-    createdAt: runningTurn?.startedAt ?? nowIso, updatedAt: nowIso,
+      sessionId, turnId: runningTurn?.id, startedAt, status: "attention",
+      issueKey: progress.issueKey, error: stallDetail, evidenceAvailability: "available",
+      evidenceRefs: { sessionId, ...(runningTurn?.id ? { turnId: runningTurn.id } : {}) },
+      createdAt: runningTurn?.startedAt ?? nowIso, updatedAt: nowIso,
+    },
   })
 
-  await ctx.deps.followUpStore.upsertAction({
-    userId, workspaceId, sourceKind: "session", sourceId: sessionId, actionKey, evidenceVersion,
-    authVersion: postAuthVersion, actionKind: triage.kind, mode: ruleMode,
-    status: ruleMode === "shadow" && triage.kind !== "record_quietly" ? "shadow" : "completed",
-    sessionId, turnId: runningTurn?.id, ticketId: linkedTicketId, messageId: deliveredMessageId, reason: triage.reason,
-    createdAt: nowIso, updatedAt: nowIso,
-  })
-  ctx.deps.onRoomChanged?.(userId, workspaceId)
-
-  await ctx.deps.followUpStore.updateSource(userId, workspaceId, "session", sessionId, () => postSub.state, state => {
+  await ctx.deps.followUpStore.updateSource(userId, workspaceId, "session", sessionId, () => current.state, state => {
     state.lastErrorKey = progress.issueKey
     state.lastErrorCount = (state.lastErrorCount ?? 1) + 1
     state.lastProgressAt = nowIso

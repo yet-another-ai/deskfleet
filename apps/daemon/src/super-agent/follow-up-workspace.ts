@@ -3,7 +3,7 @@ import { isAbsolute, relative, resolve } from "node:path"
 import type { CatalogSnapshot } from "@deskfleet/native"
 import type { AgentSnapshot } from "@deskfleet/protocol/agent"
 import type { SuperWorkspace } from "@deskfleet/protocol/super-agent"
-import type { FollowUpServiceDeps } from "./follow-up-schedules.ts"
+import type { FollowUpServiceDeps } from "./follow-up-context.ts"
 
 function normalizeDirPath(path: string): string {
   const resolved = resolve(path)

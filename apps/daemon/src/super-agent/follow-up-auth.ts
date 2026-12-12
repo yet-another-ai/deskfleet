@@ -12,11 +12,8 @@ import {
 } from "@deskfleet/protocol/super-agent-follow-up"
 import type { SuperWorkspaceId } from "@deskfleet/protocol/super-agent"
 import { inspectTurnOwnership } from "./follow-up-evidence.ts"
-import {
-  settleScheduleRunsFinishedWhileDisabled,
-  type FollowUpProcessorContext,
-  type FollowUpServiceDeps,
-} from "./follow-up-schedules.ts"
+import type { FollowUpProcessorContext, FollowUpServiceDeps } from "./follow-up-context.ts"
+import { settleScheduleRunsFinishedWhileDisabled } from "./follow-up-schedules.ts"
 import { refreshSessionPendingRequests } from "./follow-up-sessions.ts"
 import type { SubscribeScheduleParams } from "./follow-up-subscriptions.ts"
 import type { ReconcileTakeoverOptions } from "./follow-up-takeover.ts"
@@ -38,8 +35,7 @@ export function isTakeoverActiveState(state: FollowUpAuthState | undefined): boo
 export type RevocationReport = NonNullable<FollowUpAuthReceipt["revocationReport"]>
 
 /** Narrow facade state needed by authorization mutations and revocation / re-enable cleanup. */
-export interface FollowUpAuthContext {
-  proc: FollowUpProcessorContext
+export interface FollowUpAuthContext extends FollowUpProcessorContext {
   isTakeoverEnabled: (userId: string) => boolean
   authSummary: (userId: string, workspaceId?: SuperWorkspaceId) => FollowUpAuthSummary
   workspaceTriage: ReadonlyMap<string, { controller: AbortController }>
@@ -89,7 +85,7 @@ export function buildAuthSummary(
 
 /** Handle authorized device enable / disable / revoke_all / configure / status mutations. */
 export async function handleAuth(ctx: FollowUpAuthContext, mutation: FollowUpAuthMutation, actor: AgentActor): Promise<FollowUpAuthReceipt> {
-  const deps = ctx.proc.deps
+  const deps = ctx.deps
   if (actor.kind !== "user" || !actor.userId || !actor.deviceId) throw new Error("A verified user and device are required")
   const uid = actor.userId
   if (mutation.action === "status") {
@@ -97,7 +93,7 @@ export async function handleAuth(ctx: FollowUpAuthContext, mutation: FollowUpAut
     return { status: "unchanged", authVersion: summary.authVersion, authorized: summary.authorized, activeDeviceCount: summary.activeDeviceCount, stoppedAllBackground: !summary.authorized, summary }
   }
   const authorizedActor = await deps.authorize(actor)
-  const now = ctx.proc.nowIso()
+  const now = ctx.nowIso()
   let wasAuthorized = false
   let wasTakeoverActive = false
   let becameUnauthorized = false
@@ -218,17 +214,17 @@ export async function handleAuth(ctx: FollowUpAuthContext, mutation: FollowUpAut
     revocationReport = await cleanupOnLastRevocation(ctx, uid, nextVersion, authorizedActor)
   } else if (becameTakeoverActive) {
     if (closedRevokedWindow) {
-      await settleScheduleRunsFinishedWhileDisabled(ctx.proc, uid, undefined, closedRevokedWindow, now)
+      await settleScheduleRunsFinishedWhileDisabled(ctx, uid, undefined, closedRevokedWindow, now)
     }
     if (closedTakeoverWindow) {
-      await settleScheduleRunsFinishedWhileDisabled(ctx.proc, uid, undefined, closedTakeoverWindow, now)
+      await settleScheduleRunsFinishedWhileDisabled(ctx, uid, undefined, closedTakeoverWindow, now)
     }
     await advanceCursorsAndCheckOpenTodosOnReenable(ctx, uid, now)
     await ctx.reconcileTakeoverForUser(uid, now, { advanceExistingCursors: true })
   } else if (becameAuthorized && !ctx.isTakeoverEnabled(uid)) {
     // Authorized without unified takeover: keep existing inactive windows closed cleanly, do NOT auto-takeover!
     if (closedRevokedWindow) {
-      await settleScheduleRunsFinishedWhileDisabled(ctx.proc, uid, undefined, closedRevokedWindow, now)
+      await settleScheduleRunsFinishedWhileDisabled(ctx, uid, undefined, closedRevokedWindow, now)
     }
   }
   const summary = ctx.authSummary(uid)
@@ -251,13 +247,13 @@ export async function handleAuth(ctx: FollowUpAuthContext, mutation: FollowUpAut
  * 4. Preserve shared turns, completed actions, and native scheduled tasks untouched.
  */
 export async function cleanupOnLastRevocation(
-  ctx: Pick<FollowUpAuthContext, "proc" | "workspaceTriage">,
+  ctx: Pick<FollowUpAuthContext, "deps" | "metrics" | "pendingRequests" | "nowIso" | "workspaceTriage">,
   userId: string,
   newAuthVersion: number,
   actor: AgentActor,
 ): Promise<RevocationReport> {
-  const deps = ctx.proc.deps
-  ctx.proc.metrics.revocationCleanups += 1
+  const deps = ctx.deps
+  ctx.metrics.revocationCleanups += 1
   let abortedAnalyses = 0
   let cancelledPendingActions = 0
   let withdrawnInputs = 0
@@ -270,7 +266,7 @@ export async function cleanupOnLastRevocation(
       abortedAnalyses += 1
     }
   }
-  const pendingRequests = ctx.proc.pendingRequests
+  const pendingRequests = ctx.pendingRequests
   const clearedWorkspaces = new Set<string>()
   for (const key of [...pendingRequests.keys()]) {
     if (key.startsWith(`["${userId}",`)) {
@@ -281,7 +277,7 @@ export async function cleanupOnLastRevocation(
   }
   for (const wid of clearedWorkspaces) deps.onRoomChanged?.(userId, wid)
 
-  const now = ctx.proc.nowIso()
+  const now = ctx.nowIso()
   const PAGE_SIZE = 200
   for (const targetStatus of ["pending", "dispatched"] as const) {
     let cursor: { createdAt: string; id: string } | undefined
@@ -342,12 +338,12 @@ export async function cleanupOnLastRevocation(
 export async function advanceCursorsAndCheckOpenTodosOnReenable(
   ctx: FollowUpAuthContext,
   userId: string,
-  now = ctx.proc.nowIso(),
+  now = ctx.nowIso(),
   revokedWindow?: FollowUpInactiveWindow,
 ): Promise<void> {
-  const deps = ctx.proc.deps
+  const deps = ctx.deps
   if (revokedWindow) {
-    await settleScheduleRunsFinishedWhileDisabled(ctx.proc, userId, undefined, revokedWindow, now)
+    await settleScheduleRunsFinishedWhileDisabled(ctx, userId, undefined, revokedWindow, now)
   }
   const auth = deps.followUpStore.getAuth(userId)
   const sources = deps.followUpStore.listSources(userId)
@@ -377,7 +373,7 @@ export async function advanceCursorsAndCheckOpenTodosOnReenable(
         },
       )
       if (closedPausedWindow) {
-        await settleScheduleRunsFinishedWhileDisabled(ctx.proc, userId, src.sourceId, closedPausedWindow, now)
+        await settleScheduleRunsFinishedWhileDisabled(ctx, userId, src.sourceId, closedPausedWindow, now)
       }
       continue
     }
@@ -409,7 +405,7 @@ export async function advanceCursorsAndCheckOpenTodosOnReenable(
           }
         },
       )
-      await refreshSessionPendingRequests(ctx.proc, userId, src.workspaceId, src.sourceId, snapshot)
+      await refreshSessionPendingRequests(ctx, userId, src.workspaceId, src.sourceId, snapshot)
     } catch { /* session may be gone */ }
   }
   // If persistent global session takeover is enabled, attach any owned schedules created while unauthorized

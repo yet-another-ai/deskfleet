@@ -1,0 +1,52 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+import { commitFollowUp, planFollowUp } from "./follow-up-delivery.ts"
+
+const run = {
+  userId: "user", workspaceId: "workspace", sourceId: "source", runKey: "run",
+  startedAt: "start", createdAt: "start", updatedAt: "end",
+  status: "completed", evidenceAvailability: "available",
+} as const
+const action = { actionKey: "decision", evidenceVersion: "1", authVersion: 2, mode: "active" } as const
+const triage = { kind: "deliver_result", summary: "Summary", detail: "Worker output", reason: "finished" } as const
+
+test("a restricted schedule can post a missing-report notice without disclosing output or counting delivery", () => {
+  const plan = planFollowUp({
+    run: { ...run, sourceKind: "schedule", status: "restricted" }, action,
+    triage: { ...triage, reportDelivered: false },
+  })
+  assert.equal(plan.notice?.text, triage.summary)
+  assert.equal(plan.notice?.detail, undefined)
+  assert.equal(plan.run.detail, undefined)
+  assert.equal(plan.run.delivered, false)
+  assert.equal(plan.action.status, "completed")
+})
+
+test("shadow mode distinguishes a suppressed session notice from a genuinely quiet result", () => {
+  const decision = { run: { ...run, sourceKind: "session" }, action: { ...action, mode: "shadow" } } as const
+  const suppressed = planFollowUp({ ...decision, triage })
+  assert.equal(suppressed.notice, undefined)
+  assert.equal(suppressed.action.status, "shadow")
+  assert.equal(suppressed.run.delivered, false)
+  const quiet = planFollowUp({ ...decision, triage: { ...triage, kind: "record_quietly" } })
+  assert.equal(quiet.action.status, "completed")
+  assert.equal(quiet.notice, undefined)
+})
+
+test("a persisted notice refreshes the room once even when the receipt write fails", async () => {
+  const effects: string[] = []
+  const result = commitFollowUp({
+    nowIso: () => run.updatedAt,
+    metrics: { deliveredRuns: 0, quietRuns: 0, shadowDecisions: 0 },
+    deps: {
+      superStore: { async update(_user, initial, edit) { effects.push("message"); return edit(initial()) } },
+      followUpStore: {
+        async upsertRun(record) { effects.push("run"); return { ...record, id: "run" } },
+        async upsertAction() { effects.push("action"); throw new Error("write failed") },
+      },
+      onRoomChanged: () => effects.push("refresh"),
+    },
+  }, { run: { ...run, sourceKind: "session" }, action, triage })
+  await assert.rejects(result, /write failed/u)
+  assert.deepEqual(effects, ["message", "run", "action", "refresh"])
+})

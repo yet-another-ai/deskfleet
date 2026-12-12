@@ -13,14 +13,13 @@ import {
   type FollowUpSourcesResponse,
 } from "@deskfleet/protocol/super-agent-follow-up"
 import type { SuperWorkspaceId } from "@deskfleet/protocol/super-agent"
-import { settleScheduleRunsFinishedWhileDisabled, type FollowUpProcessorContext } from "./follow-up-schedules.ts"
+import type { FollowUpProcessorContext } from "./follow-up-context.ts"
+import { settleScheduleRunsFinishedWhileDisabled } from "./follow-up-schedules.ts"
 import { clearSessionPendingRequests, refreshSessionPendingRequests } from "./follow-up-sessions.ts"
 import { ownedByActor } from "./target.ts"
 
 /** Narrow facade state needed by schedule/session subscription and run-history operations. */
-export interface FollowUpSubscriptionContext {
-  proc: FollowUpProcessorContext
-  isTakeoverActive: (userId: string) => boolean
+export interface FollowUpSubscriptionContext extends FollowUpProcessorContext {
   isTakeoverEnabled: (userId: string) => boolean
   authSummary: (userId: string, workspaceId?: SuperWorkspaceId) => FollowUpAuthSummary
   triggerScheduleDrain: () => void
@@ -62,7 +61,7 @@ export function getScheduleSubscription(
   workspaceId: string,
   scheduleId: string,
 ): ScheduleSubscriptionView | undefined {
-  const deps = ctx.proc.deps
+  const deps = ctx.deps
   const takeoverActive = ctx.isTakeoverActive(userId)
   const src = deps.followUpStore.getSource(userId, workspaceId, "schedule", scheduleId)
   if (src) {
@@ -85,8 +84,8 @@ export function getScheduleSubscription(
 }
 
 export async function subscribeSchedule(ctx: FollowUpSubscriptionContext, params: SubscribeScheduleParams): Promise<FollowUpSourceRecord> {
-  const deps = ctx.proc.deps
-  const now = ctx.proc.nowIso()
+  const deps = ctx.deps
+  const now = ctx.nowIso()
   const previous = deps.followUpStore.getSource(params.userId, params.workspaceId, "schedule", params.scheduleId)
   const wasActive = !!previous && previous.state.enabled && !previous.state.pausedReason
   const stageAwaitingAuth = params.awaitingAuthorization === true
@@ -154,7 +153,7 @@ export async function subscribeSchedule(ctx: FollowUpSubscriptionContext, params
     },
   )
   if (closedPausedWindow && record.state.enabled && !record.state.pausedReason) {
-    await settleScheduleRunsFinishedWhileDisabled(ctx.proc, params.userId, params.scheduleId, closedPausedWindow, now)
+    await settleScheduleRunsFinishedWhileDisabled(ctx, params.userId, params.scheduleId, closedPausedWindow, now)
   }
   if (!wasActive && record.state.enabled && !record.state.pausedReason && record.state.deferredPrePauseRuns?.length) {
     ctx.triggerScheduleDrain()
@@ -168,7 +167,7 @@ export async function listSources(
   workspaceId: SuperWorkspaceId,
   actor: AgentActor,
 ): Promise<FollowUpSourcesResponse> {
-  const deps = ctx.proc.deps
+  const deps = ctx.deps
   const sources = deps.followUpStore.listSources(userId, workspaceId ?? undefined)
   const subscribedScheduleIds = new Set(
     sources
@@ -216,7 +215,7 @@ export async function updateSource(
   request: FollowUpSourceUpdateRequest,
   actor: AgentActor,
 ): Promise<FollowUpSourceRecord> {
-  const deps = ctx.proc.deps
+  const deps = ctx.deps
   if (actor.kind !== "user" || !actor.userId || !actor.deviceId) throw new Error("A verified user and device are required")
   const uid = actor.userId
   await deps.authorize(actor)
@@ -227,14 +226,14 @@ export async function updateSource(
     const inspected = deps.schedules?.inspectTask(request.sourceId)
     if (!inspected || inspected.task.workspaceId !== request.workspaceId) throw new Error("Scheduled task was not found in this workspace")
     if (inspected.ownerUserId !== uid && inspected.createdByUserId !== uid) {
-      ctx.proc.metrics.crossUserBlocked += 1
+      ctx.metrics.crossUserBlocked += 1
       throw new Error("Cannot subscribe to a schedule whose ownership cannot be verified for this user")
     }
     const existing = deps.followUpStore.getSource(uid, request.workspaceId, "schedule", request.sourceId)
     const wasActive = !!existing && existing.state.enabled && !existing.state.pausedReason
     const enabled = request.enabled ?? (request.adopt ? true : existing?.state.enabled ?? true)
     const deliveryPolicy = request.deliveryPolicy ?? existing?.state.deliveryPolicy ?? inferDefaultDeliveryPolicy(inspected.task.title, inspected.task.prompt)
-    const now = ctx.proc.nowIso()
+    const now = ctx.nowIso()
     let closedPausedWindow: FollowUpInactiveWindow | undefined
     const { record } = await deps.followUpStore.updateSource(
       uid, request.workspaceId, "schedule", request.sourceId,
@@ -277,7 +276,7 @@ export async function updateSource(
       },
     )
     if (closedPausedWindow && record.state.enabled && !record.state.pausedReason) {
-      await settleScheduleRunsFinishedWhileDisabled(ctx.proc, uid, request.sourceId, closedPausedWindow, now)
+      await settleScheduleRunsFinishedWhileDisabled(ctx, uid, request.sourceId, closedPausedWindow, now)
     }
     if (!wasActive && record.state.enabled && !record.state.pausedReason && record.state.deferredPrePauseRuns?.length) {
       ctx.triggerScheduleDrain()
@@ -287,16 +286,16 @@ export async function updateSource(
 
   // Ordinary session source (supports both workspace-scoped and directory-attributed sessions)
   const snapshot = await deps.agents.journal.read(request.sourceId)
-  const matchedWorkspace = snapshot.session.workspaceId ?? await ctx.proc.resolveSessionWorkspace(uid, snapshot)
+  const matchedWorkspace = snapshot.session.workspaceId ?? await ctx.resolveSessionWorkspace(uid, snapshot)
   if (matchedWorkspace !== request.workspaceId) throw new Error("Session does not belong to this workspace")
   if (!await ownedByActor(deps.agents, request.sourceId, actor)) {
-    ctx.proc.metrics.crossUserBlocked += 1
+    ctx.metrics.crossUserBlocked += 1
     throw new Error("Only sessions created or forked by you can be followed in your personal Super Agent")
   }
   const existing = deps.followUpStore.getSource(uid, request.workspaceId, "session", request.sourceId)
   const wasActive = !!existing && existing.state.enabled && !existing.state.pausedReason
   const enabled = request.enabled ?? (request.adopt ? true : existing?.state.enabled ?? true)
-  const now = ctx.proc.nowIso()
+  const now = ctx.nowIso()
   const { record } = await deps.followUpStore.updateSource(
     uid, request.workspaceId, "session", request.sourceId,
     () => ({
@@ -331,9 +330,9 @@ export async function updateSource(
     },
   )
   if (record.state.enabled) {
-    await refreshSessionPendingRequests(ctx.proc, uid, request.workspaceId, request.sourceId, snapshot)
+    await refreshSessionPendingRequests(ctx, uid, request.workspaceId, request.sourceId, snapshot)
   } else {
-    clearSessionPendingRequests(ctx.proc, uid, request.workspaceId, request.sourceId)
+    clearSessionPendingRequests(ctx, uid, request.workspaceId, request.sourceId)
   }
   return record
 }
@@ -345,7 +344,7 @@ export async function getScheduleRun(
   scheduleId: string,
   runId: string,
 ): Promise<FollowUpRunRecord | undefined> {
-  const deps = ctx.proc.deps
+  const deps = ctx.deps
   const run = await deps.followUpStore.getRun(userId, workspaceId, "schedule", scheduleId, `run:${runId}`)
   if (!run) return undefined
   if (run.sessionId) {
@@ -366,7 +365,7 @@ export async function listRuns(
     limit?: number
   },
 ): Promise<FollowUpRunsPage> {
-  const deps = ctx.proc.deps
+  const deps = ctx.deps
   const page = await deps.followUpStore.listRuns(params)
   const liveSessions = new Map((await deps.agents.journal.list()).map(s => [s.id, s]))
   for (const run of page.runs) {
@@ -381,7 +380,7 @@ export async function archiveRun(
   params: { workspaceId: string; runRecordId: string; archived: boolean },
   actor: AgentActor,
 ): Promise<FollowUpRunRecord> {
-  const deps = ctx.proc.deps
+  const deps = ctx.deps
   if (actor.kind !== "user" || !actor.userId || !actor.deviceId) {
     throw new Error("A verified user and device are required")
   }
@@ -391,7 +390,7 @@ export async function archiveRun(
   if (!workspaces.some(ws => ws.id === params.workspaceId)) {
     throw new Error("Workspace not found in this registration")
   }
-  const now = ctx.proc.nowIso()
+  const now = ctx.nowIso()
   const updated = await deps.followUpStore.setRunArchive({
     userId: uid,
     workspaceId: params.workspaceId,

@@ -24,7 +24,7 @@ import {
 } from "./follow-up-auth.ts"
 import { FollowUpScheduleDrain } from "./follow-up-drain.ts"
 import { classifyJournalReadError } from "./follow-up-evidence.ts"
-import type { FollowUpProcessorContext, FollowUpServiceDeps, PendingFollowUpRequest } from "./follow-up-schedules.ts"
+import type { FollowUpServiceDeps, PendingFollowUpRequest } from "./follow-up-context.ts"
 import {
   checkStalledSession,
   clearSessionPendingRequests,
@@ -54,7 +54,7 @@ import {
 } from "./follow-up-takeover.ts"
 import { resolveSessionWorkspace } from "./follow-up-workspace.ts"
 
-export type { FollowUpServiceDeps } from "./follow-up-schedules.ts"
+export type { FollowUpServiceDeps } from "./follow-up-context.ts"
 
 /**
  * Manages per-registration background follow-up authorization, durable schedule event consumption,
@@ -91,8 +91,7 @@ export class SuperFollowUpService {
     byEntry: {},
     byTargetKind: {},
   }
-  readonly #ctx: FollowUpProcessorContext
-  readonly #facade: FollowUpAuthContext & FollowUpTakeoverContext & FollowUpSubscriptionContext
+  readonly #ctx: FollowUpAuthContext & FollowUpTakeoverContext & FollowUpSubscriptionContext
   readonly #drain: FollowUpScheduleDrain
 
   constructor(deps: FollowUpServiceDeps) {
@@ -112,11 +111,7 @@ export class SuperFollowUpService {
       authVersion: userId => this.authVersion(userId),
       runBoundedTriage: (userId, workspaceId, work) => this.#runBoundedTriage(userId, workspaceId, work),
       pendingRequests: this.#pendingRequests,
-    }
-    this.#facade = {
-      proc: this.#ctx,
       isStopped: () => this.#stop.signal.aborted,
-      isTakeoverActive: userId => this.isTakeoverActive(userId),
       isTakeoverEnabled: userId => this.isTakeoverEnabled(userId),
       authSummary: (userId: string, workspaceId?: SuperWorkspaceId) => this.authSummary(userId, workspaceId),
       workspaceTriage: this.#workspaceTriage,
@@ -124,7 +119,7 @@ export class SuperFollowUpService {
       triggerScheduleDrain: () => this.#triggerScheduleDrain(),
       subscribeSchedule: params => this.subscribeSchedule(params),
       reconcileTakeoverForUser: (userId, now, options) => this.#reconcileTakeoverForUser(userId, now, options),
-      cleanupOnLastRevocation: (userId, newAuthVersion, actor) => cleanupOnLastRevocation(this.#facade, userId, newAuthVersion, actor),
+      cleanupOnLastRevocation: (userId, newAuthVersion, actor) => cleanupOnLastRevocation(this.#ctx, userId, newAuthVersion, actor),
     }
     this.#drain = new FollowUpScheduleDrain({
       proc: this.#ctx,
@@ -291,7 +286,7 @@ export class SuperFollowUpService {
   }
 
   getScheduleSubscription(userId: string, workspaceId: string, scheduleId: string): ScheduleSubscriptionView | undefined {
-    return getScheduleSubscription(this.#facade, userId, workspaceId, scheduleId)
+    return getScheduleSubscription(this.#ctx, userId, workspaceId, scheduleId)
   }
 
   authSummary(userId: string, workspaceId?: SuperWorkspaceId): FollowUpAuthSummary {
@@ -343,12 +338,12 @@ export class SuperFollowUpService {
   }
 
   #reconcileTakeoverForUser(userId: string, now: string, options: ReconcileTakeoverOptions = {}): Promise<ReconcileTakeoverResult> {
-    return reconcileTakeoverForUser(this.#facade, userId, now, options)
+    return reconcileTakeoverForUser(this.#ctx, userId, now, options)
   }
 
   /** Handle authorized device enable / disable / revoke_all / configure / status mutations. */
   handleAuth(mutation: FollowUpAuthMutation, actor: AgentActor): Promise<FollowUpAuthReceipt> {
-    return handleAuth(this.#facade, mutation, actor)
+    return handleAuth(this.#ctx, mutation, actor)
   }
 
   /**
@@ -361,23 +356,23 @@ export class SuperFollowUpService {
     actor: AgentActor,
     options: { deliveryPolicy?: FollowUpDeliveryPolicy } = {},
   ): Promise<AdoptAllSchedulesResult> {
-    return setAdoptAllSchedules(this.#facade, enabled, actor, options)
+    return setAdoptAllSchedules(this.#ctx, enabled, actor, options)
   }
 
   subscribeSchedule(params: SubscribeScheduleParams): Promise<FollowUpSourceRecord> {
-    return subscribeSchedule(this.#facade, params)
+    return subscribeSchedule(this.#ctx, params)
   }
 
   listSources(userId: string, workspaceId: SuperWorkspaceId, actor: AgentActor): Promise<FollowUpSourcesResponse> {
-    return listSources(this.#facade, userId, workspaceId, actor)
+    return listSources(this.#ctx, userId, workspaceId, actor)
   }
 
   updateSource(request: FollowUpSourceUpdateRequest, actor: AgentActor): Promise<FollowUpSourceRecord> {
-    return updateSource(this.#facade, request, actor)
+    return updateSource(this.#ctx, request, actor)
   }
 
   getScheduleRun(userId: string, workspaceId: string, scheduleId: string, runId: string): Promise<FollowUpRunRecord | undefined> {
-    return getScheduleRun(this.#facade, userId, workspaceId, scheduleId, runId)
+    return getScheduleRun(this.#ctx, userId, workspaceId, scheduleId, runId)
   }
 
   listRuns(params: {
@@ -388,14 +383,14 @@ export class SuperFollowUpService {
     cursor?: { createdAt: string; id: string }
     limit?: number
   }): Promise<FollowUpRunsPage> {
-    return listRuns(this.#facade, params)
+    return listRuns(this.#ctx, params)
   }
 
   archiveRun(
     params: { workspaceId: string; runRecordId: string; archived: boolean },
     actor: AgentActor,
   ): Promise<FollowUpRunRecord> {
-    return archiveRun(this.#facade, params, actor)
+    return archiveRun(this.#ctx, params, actor)
   }
 
   #triggerScheduleDrain(): void {
