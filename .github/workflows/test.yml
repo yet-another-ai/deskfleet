@@ -316,6 +316,9 @@ jobs:
           rust-cache: test
           rust-cache-save: "false"
 
+      - name: Locate the host-target server for backend smoke tests
+        run: echo "DESKFLEET_SERVER_BINARY=$GITHUB_WORKSPACE/target/$CARGO_BUILD_TARGET/debug/deskfleet-server" >> "$GITHUB_ENV"
+
       - name: Run PostgreSQL and Valkey integration tests
         run: mise run backend:test
 

@@ -70,6 +70,15 @@ runs:
           pkg-config libasound2-dev libfontconfig1-dev libfreetype6-dev \
           libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev
 
+    # napi always passes --target. Use the same target directory for workspace
+    # tests, Clippy and backend builds, including jobs that only restore it.
+    - name: Share the native addon's host target
+      if: inputs.rust-cache == 'test'
+      shell: bash
+      run: |
+        host=$(mise exec -- rustc --print host-tuple)
+        echo "CARGO_BUILD_TARGET=$host" >> "$GITHUB_ENV"
+
     # rust-cache keys include the OS, architecture, Rust toolchain, CARGO_* and
     # RUST* environment, and lockfiles. mise.ci.toml gives every job the same
     # Cargo environment, so jobs of one role resolve to the same key.

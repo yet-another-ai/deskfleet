@@ -934,6 +934,12 @@ eligible jobs on `main` write entries. Eligible pull request jobs can restore
 main's entries, and a save skips an exact hit. Jobs that compile the same
 profiles and features share one entry per platform and role.
 
+All consumers of the test cache set `CARGO_BUILD_TARGET` to the host triple
+before restoring it. This matches napi's explicit target and lets Cargo reuse
+dependencies when profiles and features match. Backend smoke tests point
+`DESKFLEET_SERVER_BINARY` at the resulting host-specific debug executable.
+Local builds retain their normal target paths.
+
 | Role | Jobs | Saves |
 | --- | --- | --- |
 | `test` | Tests on each platform; Static checks and PostgreSQL restore Linux's entry | Tests only |
