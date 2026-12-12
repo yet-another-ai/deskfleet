@@ -72,7 +72,6 @@ function handleClose(): void {
             @click="selectSession(item)"
           >
             <ProviderIcon :icon="item.providerIcon" :template="item.provider" :size="16" />
-
             <span class="min-w-0 flex-1">
               <span class="block truncate font-medium">{{ item.title || t("session.label", { id: item.sessionId }) }}</span>
               <span v-if="subtitle(item)" class="block truncate text-xs text-ui-text-muted">{{ subtitle(item) }}</span>

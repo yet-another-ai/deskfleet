@@ -187,7 +187,6 @@ export class UpdateController {
       return
     }
     this.#update({ status: "installing", version, percent: 100 })
-
     await this.#beforeInstall()
     // A normal quit while shutdown was pending must not become an update install.
     if (this.#closed) return

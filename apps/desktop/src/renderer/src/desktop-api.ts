@@ -190,7 +190,6 @@ export function createDesktopRendererClient(
         onPromptChanged: l => onEvent(mainCtx, applicationExitPromptChangedEvent, l),
       },
     },
-
     appearance: { ...invokeApi(windowCtx, appearanceEvents), onChanged: l => onEvent(windowCtx, appearanceChangedEvent, l) },
     applications: invokeApi(mainCtx, applicationsEvents),
     networkDiagnostics: invokeApi(mainCtx, networkDiagnosticsEvents),

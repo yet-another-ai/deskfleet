@@ -308,7 +308,6 @@ export class AgentSessions {
   }
 
   /** Listeners close resources bound to a Worktree before its Session is archived. */
-
   onSessionArchive(listener: (worktreeId: string) => Promise<void>): () => void { return this.#transitions.onArchive(listener) }
 
   cleanupWorktree(sessionId: string, sequence: string, settings: WorktreePreferences["cleanup"], git?: string): Promise<void> {

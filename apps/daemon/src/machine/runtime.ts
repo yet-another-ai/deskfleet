@@ -416,7 +416,6 @@ export class MachineRuntime {
           providerIcon: providerMeta?.icon,
         })
       }
-
     }
     return results
   }
@@ -435,7 +434,6 @@ export class MachineRuntime {
   }
 
   #all(): Machine[] {
-
     return [...this.#machines.values()].map(entry => entry.machine).concat(this.#initial ? [this.#initial.machine] : [])
   }
 

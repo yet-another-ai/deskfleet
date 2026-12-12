@@ -2447,4 +2447,3 @@ test("exit interruption ignores idle sessions, marks active work interrupted, an
     assert.ok(f.provider.prompts.at(-1)?.includes(promptText))
   } finally { await restarted.close() }
 })
-

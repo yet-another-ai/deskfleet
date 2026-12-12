@@ -34,7 +34,6 @@ export interface HostedLocalAgentRuntime extends LocalAgentRuntime {
 
 /** Hosts the daemon library in the app process: it outlives windows, not the app. */
 export function createLocalAgentRuntime(options: LocalAgentRuntimeOptions): HostedLocalAgentRuntime {
-
   // The daemon preserves startup Portal authorization on Wayland; guided mode
   // applies to the macOS welcome flow.
   const start = options.start ?? (directory => startDaemon(0, {
@@ -48,7 +47,6 @@ export function createLocalAgentRuntime(options: LocalAgentRuntimeOptions): Host
   return {
     get registrations() { return hosted?.registrations },
     async connect(onDisconnect, onPermissionsChanged) {
-
       let permissions: DesktopPermissionsState | undefined
       let permissionsRevision = 0
       const client = await DaemonClient.connect(event => {

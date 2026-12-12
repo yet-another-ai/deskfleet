@@ -70,7 +70,6 @@ export const applicationEvents = {
 }
 export const applicationDevtoolsChangedEvent = defineEventa<boolean>("deskfleet:application:devtools:changed")
 export const applicationExitPromptChangedEvent = defineEventa<ApplicationExitPrompt | null>("deskfleet:application:exit:changed")
-
 export const googleTagEvents = { send: defineInvokeEventa<void, [GoogleTagMessage]>("deskfleet:google-tag:send") }
 export const applicationsEvents = defineApiEvents<LocalApplicationsApi, ["scan", "openWorkspace"]>("deskfleet:applications", ["scan", "openWorkspace"])
 export const networkDiagnosticsEvents = defineApiEvents<NetworkDiagnosticsApi, ["testNat"]>("deskfleet:network-diagnostics", ["testNat"])

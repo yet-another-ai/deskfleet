@@ -938,7 +938,6 @@ export class AgentRuntime {
       const session = await this.journal.session(this.sessionId)
       if (!this.#run) return
       this.#run = { ...this.#run, state: interruptRun ? "interrupted" : "stopped", endedAt: timestamp() }
-
       await this.journal.commit(session, { runs: [this.#run], events: [this.journal.event(this.sessionId, "run", this.#run)] })
     })
   }

@@ -58,7 +58,6 @@ export class ExitPromptController {
         ...(s.providerName ? { providerName: s.providerName } : {}),
         ...(s.providerIcon ? { providerIcon: s.providerIcon } : {}),
         activity: s.activity,
-
         resumable: s.resumable,
       })),
     }
@@ -74,7 +73,6 @@ export class ExitPromptController {
       if (this.#pending?.prompt === prompt) this.abort()
     })
     return promise
-
   }
 
   async respond(decision: ApplicationExitDecision): Promise<void> {

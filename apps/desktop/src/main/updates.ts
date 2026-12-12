@@ -72,6 +72,5 @@ export async function installUpdates(
   const controller = new UpdateController(driver, state => { publishUpdateState(state, ctx); onStateChange?.(state) }, beforeInstall, app.getVersion(), true, isNetworkMetered)
   if (confirmInstall) controller.setConfirmInstall(confirmInstall)
   installUpdateIpc(controller, ctx)
-
   return controller
 }

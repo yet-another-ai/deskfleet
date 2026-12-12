@@ -17,7 +17,6 @@ export interface ExitRunningSession {
   providerName?: string
   providerIcon?: string
   activity: "working" | "permission" | "question"
-
   resumable: boolean
 }
 
@@ -50,4 +49,3 @@ export interface ApplicationApi {
   devtools?: ApplicationDevToolsApi
   exit?: ApplicationExitApi
 }
-

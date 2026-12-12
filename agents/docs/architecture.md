@@ -21,7 +21,6 @@ restarts inspect running Sessions on the in-process daemon within the signed-in
 account's Teams, interrupt confirmed runs and turns, and optionally queue a
 system-authored backlog continuation that resumes once each registration
 reconnects on the next launch. The local discovery socket serves
-
 host setup, enrollment, and shutdown; it does not authorize team resource access.
 Session-scoped MCP tools and Scheduled Tasks run alongside those daemon services.
 

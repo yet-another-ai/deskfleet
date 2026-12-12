@@ -283,7 +283,6 @@ function startDesktopClient(): void {
         const installedUpdates = await installUpdates(lifecycle, closeServices, state => {
           setTrayUpdateVersion(state.status === "downloaded" && state.installOnQuit && state.version ? state.version : null)
         }, getMainIpc(), () => exitPrompt.confirmOrPrompt("restart"))
-
         const updateSettings = new UpdateSettingsController(
           join(userData, "updates.json"),
           state => installedUpdates.setDownloadPreferences(state.enabled, state.pauseOnMetered, state.installOnQuit),
