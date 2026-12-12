@@ -25,7 +25,7 @@ members = [
     "crates/windows-desktop",
     "crates/x11",
 ]
-exclude = [".agents/skills/rust-skills/checks", "vendor/portable-pty", "vendor/webrtc"]
+exclude = [".agents/skills/rust-skills/checks", "vendor/portable-pty", "vendor/webrtc", "vendor/gpui-fast-wgpu"]
 resolver = "3"
 
 # The native viewer smoke and desktop development builds use this profile.
@@ -42,6 +42,9 @@ webrtc = { path = "vendor/webrtc" }
 # Keep aarch64-apple-ios builds working with libc >= 0.2.190 until nix publishes
 # a release containing https://github.com/nix-rust/nix/pull/2821 (issue #2830).
 nix = { git = "https://github.com/nix-rust/nix", rev = "f9ba3ed0698255d93240b07ecbf39ecb05a8a5cd" }
+# gpui-fast-wgpu 0.1.22 still tracks wgpu 30; DeskFleet needs a shared wgpu 31
+# Device with GPUI on Linux. Remove after upstream publishes a wgpu 31 build.
+gpui-fast-wgpu = { path = "vendor/gpui-fast-wgpu" }
 
 [workspace.package]
 version = "0.31.0"

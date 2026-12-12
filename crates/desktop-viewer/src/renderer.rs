@@ -147,7 +147,7 @@ impl Renderer {
             .get_capabilities(&adapter)
             .formats
             .into_iter()
-            .find(wgpu::TextureFormat::is_srgb)
+            .find(wgpu::TextureFormat::has_srgb_suffix)
             .unwrap_or(config.format);
         surface.configure(&device, &config);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {

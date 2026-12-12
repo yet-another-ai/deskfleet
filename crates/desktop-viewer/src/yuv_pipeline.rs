@@ -11,7 +11,7 @@ impl YuvPipeline {
             label: Some("PyroWave YUV presentation"),
             source: wgpu::ShaderSource::Wgsl(include_str!("video.wgsl").into()),
         });
-        let fragment = if target.is_srgb() {
+        let fragment = if target.has_srgb_suffix() {
             "fragment_yuv"
         } else {
             "fragment_yuv_unorm"
