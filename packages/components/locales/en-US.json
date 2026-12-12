@@ -1443,8 +1443,17 @@
         "directory": "Switch these directories to their latest default branches"
       },
       "failed": "Could not prepare the workspace",
+      "timeout": "Workspace preparation timed out before any files were changed. If another preparation is running, wait for it to finish and try again.",
+      "lookupTimeout": "Git timed out looking up the default branch on {remote}.",
+      "fetchTimeout": "Git timed out fetching the latest code from {remote}.",
+      "timeoutHint": "On the machine hosting the workspace, check the network connection and respond to any Git or SSH authentication prompts. Then try again.",
       "confirmTitle": "Discard changes and prepare?",
       "confirmDescription": "These uncommitted changes will be discarded before switching to the latest default branches. Untracked files will be kept.",
+      "cleanupTitle": "Delete conflicting files and prepare?",
+      "cleanupDescription": "To switch to the latest default branches, DeskFleet will permanently delete the listed untracked files and discard any tracked changes shown below. Other untracked files will be kept.",
+      "untrackedToDelete": "Untracked files to delete",
+      "trackedToDiscard": "Tracked changes to discard",
+      "deleteAndPrepare": "Delete files and prepare",
       "sharedDirectory": "This changes the actual workspace directories, including those used by other sessions. Discarded changes cannot be restored by DeskFleet.",
       "discard": "Discard changes and prepare"
     },

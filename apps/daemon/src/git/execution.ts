@@ -19,6 +19,11 @@ let hooks: Promise<string> | undefined
 
 export class GitPolicyError extends Error {}
 
+export class GitTimeoutError extends Error {
+  readonly code = "ETIMEDOUT"
+  constructor(message = "Git automation timed out") { super(message) }
+}
+
 function environment(options: GitExecutionOptions): NodeJS.ProcessEnv {
   const env = { ...process.env }
   // Discard inherited repository paths, config injection, tracing, and helper
@@ -35,6 +40,12 @@ function run(args: string[], options: GitExecutionOptions, env: NodeJS.ProcessEn
     const child = execFile("git", args, { env, encoding: "utf8", windowsHide: true,
       timeout: options.timeout ?? 20_000, maxBuffer: options.maxBuffer ?? 16 * 1024 * 1024,
     }, (error, stdout, stderr) => {
+      // execFile kills the child on timeout or buffer overflow. For a timeout
+      // it can report just the full command line, with no exit code or stderr.
+      if (error?.killed && error.code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
+        reject(new GitTimeoutError())
+        return
+      }
       if (error && !(typeof error.code === "number" && options.acceptExit?.includes(error.code))) {
         // Preserve stdout/code so bounded diff callers can return truncated patches.
         Object.assign(error, { stdout, stderr })
@@ -68,10 +79,6 @@ export async function inspectGitPolicy(path: string, gitDirOnly = false): Promis
   }
 }
 
-function timeoutError(): Error {
-  return Object.assign(new Error("Git automation timed out"), { code: "ETIMEDOUT" })
-}
-
 async function withDeadline<T>(start: () => Promise<T>, remaining: () => number): Promise<T> {
   const ms = remaining()
   const work = start()
@@ -83,7 +90,7 @@ async function withDeadline<T>(start: () => Promise<T>, remaining: () => number)
     return await Promise.race([
       work,
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(timeoutError()), ms)
+        timer = setTimeout(() => reject(new GitTimeoutError()), ms)
         timer.unref()
       }),
     ])
@@ -97,7 +104,7 @@ export async function executeGit(args: string[], options: GitExecutionOptions = 
   const deadline = performance.now() + (options.timeout ?? 20_000)
   const remaining = () => {
     const ms = Math.ceil(deadline - performance.now())
-    if (ms <= 0) throw timeoutError()
+    if (ms <= 0) throw new GitTimeoutError()
     return ms
   }
   const env = environment(options)

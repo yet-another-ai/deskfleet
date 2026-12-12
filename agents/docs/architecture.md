@@ -703,15 +703,21 @@ be non-Git for main-context terminals and directory Sessions; creating a worktre
 Session requires Git-backed paths with a commit.
 
 The new-session composer's context bar offers preparation from each repository's
-latest remote default branch. Preparation fetches before changing source files.
+latest remote default branch. Preparation always queries the remote HEAD and
+can retry that read once on timeout. It skips the fetch only if the advertised
+branch's remote-tracking ref already resolves to the advertised commit locally.
+If the query or required fetch fails, preparation stops before changing source files.
 For a worktree Session it captures a commit for each Workspace directory, and
 creation uses those exact commits without resetting or switching the source
 checkouts. Changing the target, context, or base branch clears that selection.
 For a directory Session it switches the actual checkouts to their default branches
-and advances them only by fast-forward. Tracked local changes require an explicit
-confirmation listing affected paths; changed edits require a fresh confirmation.
-Untracked files are preserved, and divergent local history is left for the user
-to resolve. Other Sessions sharing those directories observe the same changes.
+and advances them only by fast-forward. Tracked edits require confirmation.
+If untracked files obstruct the reset, switch, or fast-forward, the confirmation
+lists those files separately and explicitly asks to delete them. A changed file
+or a different list requires fresh confirmation. Other untracked files are
+preserved. Ignored files and nested repositories that would be overwritten block
+preparation, as does divergent local history. Other Sessions sharing those
+directories observe the same changes.
 Preparation does not create a Session or start an Agent. Its transient Git RPC
 uses the authenticated peer or local channel and requires `agent:execute`.
 

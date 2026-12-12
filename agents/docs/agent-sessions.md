@@ -77,6 +77,12 @@ targets have not been inspected. Policy preflight and the final command share
 the caller's timeout budget. Local `~` and `~user` remote paths use Git's path
 interpolation rules before inspecting their metadata.
 
+For directory preparation, Git identifies untracked files that block the
+checkout. After explicit confirmation, the daemon rechecks each listed file
+and unlinks that entry only. Even a literal `git clean` pathspec can recurse
+if another Session replaces a file with a directory. The daemon never follows
+a symlink to delete its target. Reset, switch, and fast-forward still use Git.
+
 Repository-local and enabled worktree config allow unrelated tool metadata and
 other unknown keys. The wrapper rejects known executable helpers, includes,
 filters, and transport settings that could override its policy; automatic Git
