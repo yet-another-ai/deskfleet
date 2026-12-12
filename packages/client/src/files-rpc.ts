@@ -1,4 +1,4 @@
-import { FILE_MAX_PENDING_REQUESTS, FILE_PIPELINE_BYTES, FILE_RPC_METADATA_BYTES, FILE_RPC_QUEUE_BYTES, type FileEndpoint, type FileMethod, type FileMethods, type FileReply } from "@deskfleet/protocol/files"
+import { FILE_MAX_PENDING_REQUESTS, FILE_PIPELINE_BYTES, FILE_RPC_METADATA_BYTES, FILE_RPC_QUEUE_BYTES, type FileCallOptions, type FileEndpoint, type FileMethod, type FileMethods, type FileReply } from "@deskfleet/protocol/files"
 import { encodeFileFrame, FileFrameDecoder, FILE_WIRE_CHUNK_BYTES } from "@deskfleet/protocol/files-wire"
 
 export interface FileTransport { send(data: Uint8Array): Promise<void>; close(): Promise<void> }
@@ -37,22 +37,29 @@ export class FilesRpcClient implements FileEndpoint {
           const pending = this.#pending.get(header.id)
           if (!pending || header.method !== undefined) throw new Error("Unexpected file response")
           if (header.error && typeof header.error.message !== "string") throw new Error("Invalid file error response")
-          this.#pending.delete(header.id)
-          current.pendingDataBytes -= pending.dataBytes; current.pendingMetadataBytes -= pending.metadataBytes
+          this.#release(current, header.id, pending)
           if (header.error) {
             pending.reject(Object.assign(new Error(header.error.message), { code: header.error.code }))
           } else pending.resolve({ value: header.value, data: bytes })
         }
-        if (!this.#pending.size) { clearTimeout(current.timer); current.timer = undefined }
       } catch (error) { this.#fail(current, errorOf(error)) }
     }, error => this.#fail(current, error)))
     void current.ready.catch(error => this.#fail(current, errorOf(error)))
     return current
   }
 
-  async call<M extends FileMethod>(method: M, params: FileMethods[M]["params"], data?: Uint8Array): Promise<FileReply<FileMethods[M]["result"]>> {
+  #release(current: Connection, id: number, pending: Pending): void {
+    this.#pending.delete(id)
+    current.pendingDataBytes -= pending.dataBytes; current.pendingMetadataBytes -= pending.metadataBytes
+    if (!this.#pending.size) { clearTimeout(current.timer); current.timer = undefined }
+  }
+
+  async call<M extends FileMethod>(method: M, params: FileMethods[M]["params"], data?: Uint8Array, options?: FileCallOptions): Promise<FileReply<FileMethods[M]["result"]>> {
+    const signal = options?.signal
+    signal?.throwIfAborted()
     const current = this.#connect()
     const transport = await current.ready
+    signal?.throwIfAborted()
     if (current !== this.#connection) throw new Error("File connection was interrupted")
     if (this.#pending.size >= FILE_MAX_PENDING_REQUESTS) throw new Error("Too many pending file requests")
     const id = ++this.#nextId
@@ -61,11 +68,20 @@ export class FilesRpcClient implements FileEndpoint {
     if (current.pendingDataBytes + dataBytes > FILE_PIPELINE_BYTES || current.pendingMetadataBytes + metadataBytes > FILE_RPC_METADATA_BYTES) throw new Error("File request window is full")
     if (current.queuedBytes + bytes.length > FILE_RPC_QUEUE_BYTES) throw new Error("File request queue is full")
     return new Promise((resolve, reject) => {
-      this.#pending.set(id, { resolve: value => resolve(value as FileReply<FileMethods[M]["result"]>), reject, dataBytes, metadataBytes })
+      const pending: Pending = { resolve: value => resolve(value as FileReply<FileMethods[M]["result"]>), reject, dataBytes, metadataBytes }
+      this.#pending.set(id, pending)
       current.pendingDataBytes += dataBytes; current.pendingMetadataBytes += metadataBytes
       if (!current.timer) this.#progress(current)
       current.queuedBytes += bytes.length
       current.sending = current.sending.then(async () => {
+        if (this.#connection !== current || !this.#pending.has(id)) return
+        // Only discard whole unsent requests. A partial frame must finish or
+        // the peer will decode the next operation as part of its payload.
+        if (signal?.aborted) {
+          this.#release(current, id, pending)
+          reject(signal.reason)
+          return
+        }
         for (let offset = 0; offset < bytes.length; offset += FILE_WIRE_CHUNK_BYTES) {
           if (this.#connection !== current) throw new Error("File connection was interrupted")
           await transport.send(bytes.subarray(offset, offset + FILE_WIRE_CHUNK_BYTES))

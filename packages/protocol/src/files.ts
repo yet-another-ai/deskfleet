@@ -35,7 +35,9 @@ export interface FileMethods {
 }
 export type FileMethod = keyof FileMethods
 export interface FileReply<T> { value: T; data?: Uint8Array }
+/** Local queue control only. Never serialized into a file request. */
+export interface FileCallOptions { signal?: AbortSignal }
 export interface FileEndpoint {
-  call<M extends FileMethod>(method: M, params: FileMethods[M]["params"], data?: Uint8Array): Promise<FileReply<FileMethods[M]["result"]>>
+  call<M extends FileMethod>(method: M, params: FileMethods[M]["params"], data?: Uint8Array, options?: FileCallOptions): Promise<FileReply<FileMethods[M]["result"]>>
   close(): Promise<void>
 }

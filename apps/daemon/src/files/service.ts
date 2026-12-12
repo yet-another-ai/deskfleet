@@ -1,6 +1,6 @@
 import { readdir } from "node:fs/promises"
 import { dirname, join } from "node:path"
-import type { FileEndpoint, FileMethod, FileMethods, FileReply } from "@deskfleet/protocol/files"
+import type { FileCallOptions, FileEndpoint, FileMethod, FileMethods, FileReply } from "@deskfleet/protocol/files"
 import { absolutePath, defaultDirectory, fileEntry, fileError, fileRoots, sessionResourcePath } from "./paths.ts"
 import { FileReads } from "./reads.ts"
 import { FileUploads } from "./uploads.ts"
@@ -30,13 +30,14 @@ export class FilesService implements FileEndpoint {
       || (method === "abort" && this.#uploads.owns(params?.transferId, owner))
   }
 
-  call<M extends FileMethod>(method: M, params: FileMethods[M]["params"], data?: Uint8Array, owner?: string): Promise<FileReply<FileMethods[M]["result"]>> {
+  call<M extends FileMethod>(method: M, params: FileMethods[M]["params"], data?: Uint8Array, options?: FileCallOptions & { owner?: string }): Promise<FileReply<FileMethods[M]["result"]>> {
     if (this.#closed) return Promise.reject(fileError("File connection is closed", "closed"))
     const next = this.#running.then(async () => {
       if (this.#closed) throw fileError("File connection is closed", "closed")
+      options?.signal?.throwIfAborted()
       if (!params || typeof params !== "object" || Array.isArray(params)) throw fileError("Invalid file request", "invalid")
       if (method !== "write" && data?.byteLength) throw fileError("Unexpected file data", "invalid")
-      return this.#call(method, params, data, owner)
+      return this.#call(method, params, data, options?.owner)
     })
     this.#running = next.catch(() => {})
     return next as Promise<FileReply<FileMethods[M]["result"]>>
