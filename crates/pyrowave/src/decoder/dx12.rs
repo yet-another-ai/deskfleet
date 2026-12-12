@@ -86,6 +86,8 @@ impl PyroWaveDecoder {
                 // released it to COMMON and waited for all writes. On DX12 the PRESENT
                 // state maps to COMMON. wgpu owns the COM reference through rendering.
                 unsafe {
+                    // wgpu 31+: optional drop callback notifies when wgpu releases the
+                    // shared COM ref; the producer already waited on GENERAL → COMMON.
                     let texture = hal::dx12::Device::texture_from_raw(
                         resource,
                         desc.format,
@@ -93,6 +95,7 @@ impl PyroWaveDecoder {
                         desc.size,
                         1,
                         1,
+                        None,
                     );
                     // wgpu 31+: `cleared: true` — the DX12 decode path wrote valid plane data.
                     device.create_texture_from_hal::<Dx12>(
