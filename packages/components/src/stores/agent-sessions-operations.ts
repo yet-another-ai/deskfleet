@@ -12,7 +12,7 @@ interface AgentSessionOperationsOptions {
   draftAttachments: Ref<Record<string, ComposerAttachment[]>>
   draftMentions: Ref<Record<string, ComposerMention[]>>
   draftErrors: Ref<Record<string, string>>
-  snapshotReceived(snapshot: AgentSnapshot): void
+  snapshotReceived(snapshot: AgentSnapshot, method: PendingAgentOperation["method"]): void
   open(id: string): Promise<void>
   isConnected(): boolean
 }
@@ -94,7 +94,12 @@ export function useAgentSessionOperations({ call, drafts, draftAttachments, draf
     if (!pending) return
     const received = async (result: unknown): Promise<unknown> => {
       const resolved = await resolveCommandResult(result)
-      if (isSnapshotReference(result) || pending.method === "_deskfleet/session/fork" || pending.method === "_deskfleet/session/rename" || pending.method === "_deskfleet/session/yolo" || pending.method === "_deskfleet/session/read" || pending.method === "_deskfleet/session/unread") snapshotReceived(resolved as AgentSnapshot)
+      const { method } = pending
+      if (isSnapshotReference(result) || method === "_deskfleet/session/create" || method === "_deskfleet/session/fork"
+        || method === "_deskfleet/session/rename" || method === "_deskfleet/session/yolo"
+        || method === "_deskfleet/session/read" || method === "_deskfleet/session/unread") {
+        snapshotReceived(resolved as AgentSnapshot, method)
+      }
       completeOperation(operationId)
       return resolved
     }

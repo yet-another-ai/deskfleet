@@ -63,14 +63,14 @@ export function useAgentSessionArchive({ api, sessions, activity, views, deleted
       applyArchiveState(sessionId, state.archiveState, state.lastEventSeq)
     }
   }
-  async function fetchAuthoritativeArchiveStates(): Promise<boolean> {
+  async function fetchAuthoritativeArchiveStates() {
     const states = await fetchAuthoritativeSessionArchiveStates({
       api,
       isDisposed,
     })
-    if (!states || isDisposed()) return false
+    if (!states || isDisposed()) return undefined
     reconcileArchiveStates(states)
-    return true
+    return states
   }
   function forgetArchiveOverride(sessionId: string): void {
     archiveOverrides.delete(sessionId)

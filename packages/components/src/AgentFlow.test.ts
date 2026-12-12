@@ -312,6 +312,42 @@ test("a workspace prompt creates a Session, keeps shared candidates, streams too
   expect(transport.call.mock.calls.some(([method]) => method === "_deskfleet/session/stop" || method === "_deskfleet/turn/cancel")).toBe(false)
 })
 
+test("a running Session stays visible while Central history and catalog lag behind creation", async () => {
+  const { history, control } = platformClient.agent
+  const list = vi.fn(async () => [])
+  vi.mocked(platformClient.catalog.list).mockResolvedValue(catalogFixture())
+  platformClient.agent.history = { available: () => true, list, snapshot: async () => snapshot, events: async () => [] }
+  platformClient.agent.control = (method, params) => method === "_deskfleet/session/list" ? transport.call(method, params) : undefined
+  try {
+    snapshot.session.title = ""
+    await useAgentSessionsStore(pinia).refresh()
+    await wrapper.get("textarea").setValue("Review the changes")
+    await wrapper.get('[aria-label="Send"]').trigger("click")
+    await flushPromises()
+    const turn = { id: "70", sessionId: "30", initialInputId: "40", dispatchCommandId: "50", runGeneration: 1, state: "running" as const, startedAt: "now" }
+    snapshot.turns = [turn]
+    emit("turn", turn)
+    const chunk = (text: string) => emit("acp", { sessionId: "provider", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } })
+    const conversation = () => wrapper.get('[aria-label="Conversation"]').text()
+    const row = '[data-sidebar-session="30"]'
+    chunk("Reading the diff")
+    await vi.waitFor(() => expect(conversation()).toContain("Reading the diff"))
+    expect(wrapper.get(row).text()).toContain("Review the changes")
+
+    list.mockClear()
+    window.dispatchEvent(new Event("focus"))
+    await flushPromises()
+    expect(list).toHaveBeenCalled()
+    expect(wrapper.find(row).exists()).toBe(true)
+    expect(conversation()).toContain("Reading the diff")
+    chunk(" and checking tests")
+    await vi.waitFor(() => expect(conversation()).toContain("Reading the diff and checking tests"))
+  } finally {
+    platformClient.agent.history = history
+    platformClient.agent.control = control
+  }
+})
+
 test("a pending Session creation completes in its retained store without navigating a replacement machine view", async () => {
   const ownerState = pinia
   const owner = useAgentSessionsStore(ownerState)
