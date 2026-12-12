@@ -1,4 +1,3 @@
-import { TestAgentQuotas } from "../fixtures/agent-quotas.ts"
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
 import { EventEmitter, once } from "node:events"
@@ -9,7 +8,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
 import { setImmediate } from "node:timers/promises"
-import { openInMemoryCatalog } from "@deskfleet/native"
+import { openCatalog, openInMemoryCatalog } from "@deskfleet/native"
 import { startDaemon } from "../daemon.ts"
 import { DaemonClient } from "../control/client.ts"
 import { CentralClient } from "./client.ts"
@@ -24,10 +23,9 @@ function journalIds() {
 
 test("local discovery grants only host setup and never imports development resources", async context => {
   const directory = await mkdtemp(join(tmpdir(), "df-central-auth-"))
-  const development = await startDaemon(0, { controlDirectory: directory, agentQuotas: new TestAgentQuotas(), allowLocalControlForTests: true, permissionPlatform: "darwin" as const, requestScreenCaptureAccess: async () => null, requestAccessibilityAccess: async () => null, requestFullDiskAccess: async () => null })
-  const old = await DaemonClient.connect(() => {}, () => {}, directory)
-  await old.call("workspaceCreate", { name: "Development data", directories: [{ path: directory }] })
-  old.close(); await development.close()
+  const development = await openCatalog(join(directory, "catalog.db"), "Development")
+  await development.createWorkspace("Development data", [{ path: directory }])
+  await development.close()
   const daemon = await startDaemon(0, { controlDirectory: directory, permissionPlatform: "darwin" as const, requestScreenCaptureAccess: async () => null, requestAccessibilityAccess: async () => null, requestFullDiskAccess: async () => null })
   const client = await DaemonClient.connect(() => {}, () => {}, directory)
   context.after(async () => {
@@ -37,6 +35,7 @@ test("local discovery grants only host setup and never imports development resou
   })
   const status = await client.call("centralStatus", {})
   assert.deepEqual(status.registrations, [])
+  assert.deepEqual((await daemon.registrations.current.catalog.snapshot()).workspaces, [])
   for (const method of ["catalogList", "providerList", "terminalList", "systemStatus"] as const) await assert.rejects(client.call(method, {}), /Sign in and select a team/)
   await assert.rejects(client.call("providerDiscoverMcpServers", { providerId: "agent" }), /Sign in and select a team/)
   await assert.rejects(client.call("workspaceCreate", { name: "Unauthorized", directories: [{ path: directory }] }), /backend API/)

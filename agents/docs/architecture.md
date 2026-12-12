@@ -20,6 +20,11 @@ and stays in the tray after its windows close. The local discovery socket serves
 host setup, enrollment, and shutdown; it does not authorize team resource access.
 Session-scoped MCP tools and Scheduled Tasks run alongside those daemon services.
 
+Desktop smoke tests use the discovery socket for host lifetime and supply a
+fixture registration for resource operations. That registration calls
+`MachineOperations` and binds grants to `AuthorizedPeers`. Discovery has no
+test mode that grants machine access.
+
 On Windows, macOS, and Linux, Electron supplies Chromium's HTTP and WebSocket
 transports to the account client and hosted daemon's backend connections. Both
 follow the system proxy configuration, including PAC, without proxy environment
@@ -268,6 +273,13 @@ after five seconds and starts retrying at two seconds; the client uses a
 two-second close grace and one-second initial retry. Both bound their backoff.
 The daemon reports `connected` false as soon as the link is declared dead, so a
 lost link cannot leave a machine offline until its process restarts.
+
+The shared UI can mount with only a `HostApi` for account, settings, and device
+capabilities. A browser has no implicit machine. Each opened Team registration
+provides its own machine adapter to its stores. A view captures that adapter
+before starting asynchronous work, so switching machines cannot retarget it.
+The local-only shell supplies its adapter directly. Editable provider snapshots
+belong to the settings page and stay separate from the machine's display cache.
 
 After client signaling reconnects, opened machine adapters wait for the account's
 shared machine roster read before refreshing their catalog, history, providers,

@@ -22,22 +22,22 @@ async function saveJson(path: string, value: unknown): Promise<void> {
   await rename(temporary, path)
 }
 
-function validDirectory(value: unknown, testing: boolean): value is string {
-  return value === "machine" || (testing && value === ".") || typeof value === "string" && /^machines\/[a-f0-9-]{36}$/u.test(value)
+function validDirectory(value: unknown): value is string {
+  return value === "machine" || typeof value === "string" && /^machines\/[a-f0-9-]{36}$/u.test(value)
 }
 
 /** Adopt the old active catalog in place; generated checkouts retain their paths. */
-export async function loadMachineRegistrations(hostDirectory: string, testing: boolean): Promise<{
+export async function loadMachineRegistrations(hostDirectory: string): Promise<{
   registrations: MachineRegistration[]; identityToken: string; initialDirectory: string
 }> {
   await mkdir(hostDirectory, { recursive: true, mode: 0o700 })
   const saved = await readJson(join(hostDirectory, REGISTRATIONS))
-  let initialDirectory = testing ? "." : "machine"
+  let initialDirectory = "machine"
   let legacy: MachineCredentials | undefined
   if (saved === undefined) {
     const pointer = await readJson(join(hostDirectory, "active-machine.json"))
-    const previous = testing ? "." : pointer === undefined ? "machine" : (pointer as { directory?: unknown }).directory
-    if (!validDirectory(previous, testing)) throw new Error("Invalid active machine directory")
+    const previous = pointer === undefined ? "machine" : (pointer as { directory?: unknown }).directory
+    if (!validDirectory(previous)) throw new Error("Invalid active machine directory")
     initialDirectory = previous
     legacy = await readJson(join(hostDirectory, initialDirectory, "central.json")) as MachineCredentials | undefined
   }
@@ -57,7 +57,7 @@ export async function loadMachineRegistrations(hostDirectory: string, testing: b
     registrations = saved.map((value: unknown) => {
       if (!value || typeof value !== "object") throw new Error("Invalid machine registration")
       const record = value as Record<string, unknown>
-      if (typeof record.serverUrl !== "string" || typeof record.teamId !== "string" || !record.teamId || !validDirectory(record.directory, testing)) {
+      if (typeof record.serverUrl !== "string" || typeof record.teamId !== "string" || !record.teamId || !validDirectory(record.directory)) {
         throw new Error("Invalid machine registration")
       }
       const registration = { serverUrl: centralUrl(record.serverUrl), teamId: record.teamId, directory: record.directory }

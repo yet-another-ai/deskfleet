@@ -3,10 +3,11 @@ import { createHash } from "node:crypto"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { startDaemon } from "@deskfleet/daemon"
+import { createMachineFixture } from "../../../daemon/src/fixtures/machine-caller.ts"
 import { configureAdapterHost } from "@deskfleet/daemon/adapters"
 import { DaemonClient } from "@deskfleet/daemon/control-client"
 import { readDaemonDiscovery } from "@deskfleet/daemon/control-discovery"
-import { installDesktopMediaIpc } from "../../src/main/desktop-media.ts"
+import { installSmokeMachine } from "./smoke-machine-client.ts"
 import { attachMainRenderer } from "../../src/main/ipc.ts"
 import { keepRunningInBackground } from "../../src/main/lifecycle.ts"
 import { KeepAwakeController } from "../../src/main/keep-awake.ts"
@@ -29,6 +30,7 @@ export interface LocalAgentSmokeContext {
   profileDirectory: string
   daemonDirectory: string
   checkoutPath: string
+  customCodex: string
   workspaceId?: string
   terminalId?: string
   providerId?: string
@@ -161,9 +163,11 @@ async function exerciseSettings(context: LocalAgentSmokeContext): Promise<LocalA
   async function providerAction(id: string, action: string): Promise<void> {
     const row = document.querySelector(`[data-provider-id="${id}"]`)
     require(row, "Provider was not rendered")
-    row.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!.click()
-    await until(() => !!document.querySelector('[role="menu"]'), "Provider actions")
-    button(action, document.querySelector('[role="menu"]')!).click()
+    const trigger = row.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!
+    const menu = () => document.getElementById(trigger.getAttribute("aria-controls") ?? "")
+    trigger.click()
+    await until(() => menu()?.getAttribute("data-state") === "open", "Provider actions")
+    button(action, menu()!).click()
     await until(() => !!document.querySelector("[role=dialog][data-state=open]"), `${action} dialog`)
   }
   async function removeProvider(id: string): Promise<void> {
@@ -193,18 +197,18 @@ async function exerciseSettings(context: LocalAgentSmokeContext): Promise<LocalA
     require(dialog.querySelector("[data-provider-template]")?.textContent?.includes("Codex") && !dialog.querySelector("[data-provider-template-choice]"), "Existing provider templates must not be editable")
     await chooseProviderIcon(dialog, "claude")
     input('[name="provider-name"]', "Work Codex updated")
-    input('[name="provider-binary"]', `${context.checkoutPath}/custom-codex`)
-    // The bundled Codex adapter starts in Electron's Node mode and reports the missing CLI.
+    input('[name="provider-binary"]', context.customCodex)
+    // The bundled Codex adapter starts in Electron's Node mode and surfaces the CLI's error.
     dialog.querySelector<HTMLButtonElement>("[data-provider-test]")!.click()
     await until(() => !!dialog.querySelector('[data-provider-test-result][role="alert"]'), "Failed provider test")
-    // The short summary can describe process exit; the missing path remains in its details.
+    // The underlying provider error can appear in the expanded details.
     dialog.querySelector<HTMLButtonElement>("[data-provider-test-details-toggle]")?.click()
-    await until(() => dialog.querySelector('[data-provider-test-result][role="alert"]')?.textContent?.includes("custom-codex") ?? false, "Failed provider test")
+    await until(() => dialog.querySelector('[data-provider-test-result][role="alert"]')?.textContent?.includes("custom-codex rejected the provider test") ?? false, "Provider test error details")
     require((await api.providers.list()).providers.find(provider => provider.id === created.id)?.binaryPath === codexBinaryPath, "Testing a provider must not save its settings")
     input('[data-environment-row] input:nth-child(2)', "updated")
     await saveProvider(dialog)
     const edited = (await api.providers.list()).providers.find(provider => provider.id === created.id)
-    require(edited?.template === "codex" && edited.icon === "claude" && edited.name === "Work Codex updated" && edited.binaryPath === `${context.checkoutPath}/custom-codex` && edited.env.DESKFLEET_SMOKE_PROFILE === "updated", "Provider edits were not persisted")
+    require(edited?.template === "codex" && edited.icon === "claude" && edited.name === "Work Codex updated" && edited.binaryPath === context.customCodex && edited.env.DESKFLEET_SMOKE_PROFILE === "updated", "Provider edits were not persisted")
     require(document.querySelector(`[data-provider-id="${created.id}"] [data-provider-icon="claude"]`), "Edited provider did not display its updated icon")
     dialog = await addProvider("cursor")
     await until(() => dialog.querySelector("[data-provider-icon]")?.getAttribute("data-provider-icon") === "cursor"
@@ -282,7 +286,7 @@ async function exerciseSettings(context: LocalAgentSmokeContext): Promise<LocalA
   else {
     await openProviders()
     const provider = (await api.providers.list()).providers.find(provider => provider.id === context.providerId)
-    require(provider?.name === "Work Codex updated" && provider.template === "codex" && provider.icon === "claude" && provider.binaryPath === `${context.checkoutPath}/custom-codex` && provider.env.DESKFLEET_SMOKE_PROFILE === "updated", "Provider configuration did not survive the app restart")
+    require(provider?.name === "Work Codex updated" && provider.template === "codex" && provider.icon === "claude" && provider.binaryPath === context.customCodex && provider.env.DESKFLEET_SMOKE_PROFILE === "updated", "Provider configuration did not survive the app restart")
     require(document.querySelector(`[data-provider-id="${provider.id}"]`)?.textContent?.includes("Work Codex updated"), "Restored provider was not rendered")
     require(document.querySelector(`[data-provider-id="${provider.id}"] [data-provider-icon="claude"]`), "Restored provider icon was not rendered")
     await removeProvider(provider.id)
@@ -327,10 +331,20 @@ registerRendererScheme()
 keepRunningInBackground(app, () => {})
 
 void app.whenReady().then(async () => {
+  let hosted: Awaited<ReturnType<typeof startDaemon>> | undefined
   const controller = new LocalAgentController(
     join(app.getPath("userData"), "settings.json"),
     // Automated smoke runs must never display operating-system permission prompts.
-    createLocalAgentRuntime({ directory: context.daemonDirectory, start: controlDirectory => startDaemon(0, { allowLocalControlForTests: true, controlDirectory, requestScreenCaptureAccess: async () => false, requestAccessibilityAccess: async () => false, requestFullDiskAccess: async () => null }) }),
+    createLocalAgentRuntime({
+      directory: context.daemonDirectory,
+      async start(controlDirectory) {
+        hosted = await startDaemon(0, {
+          controlDirectory, requestScreenCaptureAccess: async () => false,
+          requestAccessibilityAccess: async () => false, requestFullDiskAccess: async () => null,
+        })
+        return hosted
+      },
+    }),
     publishLocalAgentState,
   )
   let blockerId: number | undefined
@@ -342,11 +356,20 @@ void app.whenReady().then(async () => {
     },
     stop(id) { return powerSaveBlocker.stop(id) },
   })
-  installDesktopMediaIpc()
+  installSmokeMachine(context.phase === "external" ? undefined : async (emit, disconnected) => {
+    let machine: ReturnType<typeof createMachineFixture> | undefined
+    const monitor = await DaemonClient.connect(emit, error => {
+      void machine?.close()
+      disconnected(error)
+    }, context.daemonDirectory)
+    if (monitor.closed) throw new Error("Local Agent disconnected during discovery")
+    machine = createMachineFixture(hosted!, emit)
+    return { info: monitor.info, get closed() { return monitor.closed }, call: machine.call, close: () => monitor.close() }
+  })
   installSettings(controller, keepAwake, new NotificationSettingsController(join(app.getPath("userData"), "notifications.json")), new HostSettingsController(context.daemonDirectory), new UpdateSettingsController(join(app.getPath("userData"), "updates.json")))
   // Quitting the app closes the daemon it hosts, as client.ts does on will-quit.
   const exit = () => { void controller.close().finally(() => { keepAwake.close(); app.exit(0) }) }
-  process.on("message", exit)
+  process.on("message", (message: { close?: boolean }) => { if (message.close) exit() })
   process.on("disconnect", exit)
   keepAwake.get()
   if (context.phase === "restart" && (blockerId === undefined || !powerSaveBlocker.isStarted(blockerId))) {
@@ -379,9 +402,7 @@ void app.whenReady().then(async () => {
   if (context.phase === "start") {
     // Closing every window leaves the app, and the daemon it hosts, running.
     window.destroy()
-    const observer = await DaemonClient.connect(() => {}, () => {}, context.daemonDirectory)
-    try { result.survivedWindowClose = (await observer.call("catalogList", {})).workspaces.some(value => value.id === result.workspaceId) }
-    finally { observer.close() }
+    result.survivedWindowClose = (await hosted!.registrations.current.catalog.snapshot()).workspaces.some(value => value.id === result.workspaceId)
   }
   if ((blockerId !== undefined && powerSaveBlocker.isStarted(blockerId)) !== (context.phase === "start")) {
     throw new Error("Keep Awake must preserve its blocker after window close and release it when disabled")

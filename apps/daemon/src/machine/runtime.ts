@@ -47,7 +47,6 @@ interface MachineOptions {
   auvPath?: string
   workspaceDirectory?: string
   terminals?: TerminalSessions
-  allowLocalControlForTests?: boolean
   openCatalog?: Parameters<DaemonCatalog["init"]>[0]
   peerUpdates?: (current: ProviderUpdates) => Iterable<ProviderUpdates>
   centralTransport?: CentralTransport
@@ -294,7 +293,7 @@ export class MachineRuntime {
 
   /** The caller owns discovery before opening catalogs or migrating the registration index. */
   async init(): Promise<void> {
-    const saved = await loadMachineRegistrations(this.#directory, this.#options.allowLocalControlForTests === true)
+    const saved = await loadMachineRegistrations(this.#directory)
     this.#identityToken = saved.identityToken
     try {
       for (const registration of saved.registrations) {

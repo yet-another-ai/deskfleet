@@ -1,3 +1,4 @@
+import { serveSmokeMachine } from "./fixtures/smoke-machine.ts"
 import assert from "node:assert/strict"
 import { spawn, type ChildProcess } from "node:child_process"
 import { randomFillSync } from "node:crypto"
@@ -35,6 +36,7 @@ async function launchClient(context: Record<string, unknown>): Promise<Record<st
     env: process.env,
     stdio: ["ignore", "ignore", "pipe", "ipc"],
   })
+  const closeMachine = serveSmokeMachine(electron, daemon!)
   exited = new Promise(resolveExit => { electron!.once("exit", () => resolveExit()); electron!.once("error", () => resolveExit()) })
   electron.stderr?.setEncoding("utf8").on("data", (data: string) => { diagnostics += data })
   try {
@@ -50,6 +52,7 @@ async function launchClient(context: Record<string, unknown>): Promise<Record<st
     })
   } finally {
     await stopClient()
+    await closeMachine()
   }
 }
 
@@ -69,16 +72,16 @@ try {
   await writeFile(join(directory, "index.html"), `<!doctype html>
 <meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${rendererContentSecurityPolicy(true)}">
 <link rel="stylesheet" href="/renderer.css"><div id="terminal"></div><script type="module" src="/renderer.js"></script>`)
-  daemon = await startDaemon(0, { allowLocalControlForTests: true, controlDirectory, requestScreenCaptureAccess: async () => null, requestAccessibilityAccess: async () => null, requestFullDiskAccess: async () => null })
+  daemon = await startDaemon(0, { controlDirectory, requestScreenCaptureAccess: async () => null, requestAccessibilityAccess: async () => null, requestFullDiskAccess: async () => null })
   const first = await launchClient({ phase: "write", imagePath })
   assert.equal(daemon.terminals.list().length, 2)
-  assert.ok((await stat(join(controlDirectory, "terminals", String(first.terminalId), "output.bin"))).size > 1_048_576)
+  assert.ok((await stat(join(controlDirectory, "machine", "terminals", String(first.terminalId), "output.bin"))).size > 1_048_576)
   const result = await launchClient({ ...first, phase: "resume" })
   assert.equal(result.dataOnly, true)
   assert.equal(result.exitCode, 7)
   assert.equal(result.imageReplayed, true)
   for (const id of [first.terminalId, first.secondId]) {
-    await assert.rejects(stat(join(controlDirectory, "terminals", String(id))), { code: "ENOENT" })
+    await assert.rejects(stat(join(controlDirectory, "machine", "terminals", String(id))), { code: "ENOENT" })
   }
   console.log("Electron/native PTY: dial, independent shells, icat image pixels, durable full replay on a fresh client, and signaling hangup passed", result)
 } catch (error) {

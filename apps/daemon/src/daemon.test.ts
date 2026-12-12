@@ -1,3 +1,4 @@
+import { machineCaller } from "./fixtures/machine-caller.ts"
 import { TestAgentQuotas } from "./fixtures/agent-quotas.ts"
 import assert from "node:assert/strict"
 import test from "node:test"
@@ -21,7 +22,7 @@ function deferred<T>() {
 
 test("headless daemon serves information from the Rust addon", async context => {
   const directory = await mkdtemp(join(tmpdir(), "df-daemon-test-"))
-  const starting = startDaemon(0, { agentQuotas: new TestAgentQuotas(), allowLocalControlForTests: true, controlDirectory: directory,
+  const starting = startDaemon(0, { agentQuotas: new TestAgentQuotas(), controlDirectory: directory,
     openCatalog: (_path, name) => openInMemoryCatalog(name),
     requestScreenCaptureAccess: async () => null, requestAccessibilityAccess: async () => null, requestFullDiskAccess: async () => null,
   })
@@ -67,7 +68,7 @@ test("authenticated shutdown acknowledges before cleanup and releases discovery 
   context.after(() => { reportAbort(); bodyFinished = true; context.signal.removeEventListener("abort", reportAbort) })
   const directory = await phase("create control directory", () => mkdtemp(join(tmpdir(), "df-daemon-shutdown-")))
   const options = (label: string): Parameters<typeof startDaemon>[1] => ({
-    agentQuotas: new TestAgentQuotas(), allowLocalControlForTests: true, controlDirectory: directory,
+    agentQuotas: new TestAgentQuotas(), controlDirectory: directory,
     openCatalog: (path, name) => phase(`${label} file catalog open`, () => openCatalog(path, name)),
     requestScreenCaptureAccess: async () => null, requestAccessibilityAccess: async () => null, requestFullDiskAccess: async () => null,
   })
@@ -93,8 +94,9 @@ test("authenticated shutdown acknowledges before cleanup and releases discovery 
   }
   const client = await phase("initial client connection", () => DaemonClient.connect(() => {}, () => {}, directory))
   context.after(() => client.close())
-  await phase("persist workspace", () => client.call("workspaceCreate", { name: "Persistent workspace", directories: [{ path: directory }] }))
-  await phase("create native terminal", () => client.call("terminalDial", { mode: "create", terminalId: "shutdown-terminal", cols: 80, rows: 24, cwd: directory }))
+  const manage = machineCaller(daemon.registrations.current.operations)
+  await phase("persist workspace", () => manage("workspaceCreate", { name: "Persistent workspace", directories: [{ path: directory }] }))
+  await phase("create native terminal", () => manage("terminalDial", { mode: "create", terminalId: "shutdown-terminal", cols: 80, rows: 24, cwd: directory }))
   const discovery = await phase("read initial discovery", () => readDaemonDiscovery(directory))
 
   assert.equal(await phase("receive shutdown acknowledgement", () => client.call("shutdown", {})), null)
@@ -115,9 +117,7 @@ test("authenticated shutdown acknowledges before cleanup and releases discovery 
   restarting = phase("restart daemon", () => startDaemon(0, options("restart")))
   const restarted = await restarting
   context.signal.throwIfAborted()
-  const next = await phase("reconnect client", () => DaemonClient.connect(() => {}, () => {}, directory))
-  context.after(() => next.close())
-  assert.equal((await phase("read persisted workspace", () => next.call("catalogList", {}))).workspaces[0]?.name, "Persistent workspace")
+  assert.equal((await phase("read persisted workspace", () => restarted.registrations.current.catalog.snapshot())).workspaces[0]?.name, "Persistent workspace")
   await phase("close restarted daemon", () => restarted.close())
   bodyFinished = true
 })
@@ -128,7 +128,7 @@ test("startup requests file and desktop permissions once without blocking health
   const accessibility = deferred<boolean | null>()
   const files = deferred<boolean | null>()
   const requests = { screen: 0, accessibility: 0, files: 0 }
-  const starting = startDaemon(0, { agentQuotas: new TestAgentQuotas(), allowLocalControlForTests: true,
+  const starting = startDaemon(0, { agentQuotas: new TestAgentQuotas(),
     controlDirectory: directory,
     openCatalog: (_path, name) => openInMemoryCatalog(name),
     requestScreenCaptureAccess: () => { requests.screen++; return screen.promise },
@@ -159,11 +159,12 @@ test("startup requests file and desktop permissions once without blocking health
   assert.deepEqual(client.info?.accessibilityPermission, { status: "requesting" })
   assert.deepEqual(client.info?.fullDiskAccessPermission, { status: "requesting" })
   assert.equal((await fetch(`${daemon.address}/healthz`)).status, 200)
-  const workspace = await client.call("workspaceCreate", { name: "During permission request", directories: [{ path: directory }] })
-  assert.equal((await client.call("catalogList", {})).workspaces[0]?.id, workspace.id)
+  const manage = machineCaller(daemon.registrations.current.operations)
+  const workspace = await manage("workspaceCreate", { name: "During permission request", directories: [{ path: directory }] })
+  assert.equal((await manage("catalogList", {})).workspaces[0]?.id, workspace.id)
 
   let competingRequests = 0
-  await assert.rejects(startDaemon(0, { agentQuotas: new TestAgentQuotas(), allowLocalControlForTests: true,
+  await assert.rejects(startDaemon(0, { agentQuotas: new TestAgentQuotas(),
     controlDirectory: directory,
     openCatalog: (_path, name) => openInMemoryCatalog(name),
     requestScreenCaptureAccess: async () => { competingRequests++; return null },
@@ -198,7 +199,7 @@ test("daemon shutdown does not wait for file or desktop permission responses", {
   const accessibility = deferred<boolean | null>()
   const files = deferred<boolean | null>()
   const starting = startDaemon(0, {
-    agentQuotas: new TestAgentQuotas(), allowLocalControlForTests: true, controlDirectory: directory,
+    agentQuotas: new TestAgentQuotas(), controlDirectory: directory,
     openCatalog: (_path, name) => openInMemoryCatalog(name),
     requestScreenCaptureAccess: () => screen.promise,
     requestAccessibilityAccess: () => accessibility.promise,
@@ -238,7 +239,7 @@ test("hosted Wayland startup authorizes screen and input once while IPC remains 
   let access = { screenCapture: true, control: true }
   const daemon = await startDaemon(0, {
     permissionPlatform: "linux", linuxDesktopBackend: "wayland", permissionMode: "guided", controlDirectory: directory,
-    agentQuotas: new TestAgentQuotas(), allowLocalControlForTests: true, openCatalog: (_path, name) => openInMemoryCatalog(name),
+    agentQuotas: new TestAgentQuotas(), openCatalog: (_path, name) => openInMemoryCatalog(name),
     linuxDesktopAccess: {
       request: path => { requested.push(path); return consent.promise },
       check: async () => { checks++; return access },
@@ -260,7 +261,7 @@ test("hosted Wayland startup authorizes screen and input once while IPC remains 
   await client.call("permissionsRefresh", {})
   assert.deepEqual(requested, [directory])
   assert.equal(checks, 0)
-  assert.deepEqual((await client.call("catalogList", {})).workspaces, [])
+  assert.deepEqual((await daemon.registrations.current.catalog.snapshot()).workspaces, [])
   assert.equal((await fetch(`${daemon.address}/healthz`)).status, 200)
   consent.resolve({ screenCapture: true, control: true })
   await granted.promise
@@ -291,7 +292,7 @@ for (const beforeConsentSettles of [false, true]) test(`connected clients learn 
   let access = { screenCapture: true, control: true }
   const daemon = await startDaemon(0, {
     permissionPlatform: "linux", linuxDesktopBackend: "wayland", controlDirectory: directory,
-    agentQuotas: new TestAgentQuotas(), allowLocalControlForTests: true, openCatalog: (_path, name) => openInMemoryCatalog(name),
+    agentQuotas: new TestAgentQuotas(), openCatalog: (_path, name) => openInMemoryCatalog(name),
     linuxDesktopAccess: {
       request: path => { requested.push(path); return consent.promise },
       check: async () => { checks++; return access },
@@ -405,7 +406,7 @@ for (const permissionKey of permissionKeys) {
       const permission = deferred<boolean | null>()
       const otherKeys = permissionKeys.filter(key => key !== permissionKey)
       const starting = startDaemon(0, {
-        agentQuotas: new TestAgentQuotas(), allowLocalControlForTests: true, controlDirectory: directory,
+        agentQuotas: new TestAgentQuotas(), controlDirectory: directory,
         openCatalog: (_path, name) => openInMemoryCatalog(name),
         requestScreenCaptureAccess: permissionKey === "screenCapturePermission" ? () => permission.promise : async () => true,
         requestAccessibilityAccess: permissionKey === "accessibilityPermission" ? () => permission.promise : async () => true,
@@ -429,7 +430,7 @@ for (const permissionKey of permissionKeys) {
       else permission.resolve(outcome.value)
       assert.deepEqual(await changed.promise, outcome.expected)
       assert.equal((await fetch(`${daemon.address}/healthz`)).status, 200)
-      assert.deepEqual((await client.call("catalogList", {})).workspaces, [])
+      assert.deepEqual((await daemon.registrations.current.catalog.snapshot()).workspaces, [])
       const observer = await DaemonClient.connect(() => {}, () => {}, directory)
       context.after(() => observer.close())
       assert.deepEqual(observer.info?.[permissionKey], outcome.expected)

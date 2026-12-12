@@ -1,3 +1,4 @@
+import { serveSmokeMachine } from "./fixtures/smoke-machine.ts"
 import assert from "node:assert/strict"
 import { execFile, spawn, type ChildProcess } from "node:child_process"
 import { randomUUID } from "node:crypto"
@@ -40,10 +41,10 @@ class ScriptedProvider implements AgentProvider {
   readonly promptConfigurations: { model: string; reasoningEffort: string; launch: AgentConfig }[] = []
   readonly connectionConfigurations: AgentConfig[] = []
   readonly failures: unknown[] = []
-  connections = 0
+  sessionConnections = 0
 
   async connect(config: AgentConfig, client: AgentClient): Promise<AgentConnection> {
-    this.connections++
+    if (client.terminals?.worktreeId) this.sessionConnections++
     this.connectionConfigurations.push(structuredClone(config))
     let model = "balanced"
     let reasoningEffort = "medium"
@@ -82,7 +83,13 @@ class ScriptedProvider implements AgentProvider {
         return { configOptions }
       },
       prompt: async params => {
-        const text = params.prompt.map(block => block.type === "text" ? block.text : "").join("")
+        const [input, ...instructions] = params.prompt
+        assert.ok(input?.type === "text")
+        const text = input.text
+        if (text === "Smoke first prompt") {
+          assert.equal(instructions.length, 1)
+          assert.ok(instructions[0]?.type === "text" && instructions[0].text.includes("Generated checkouts:"), "The first Worktree prompt must include branch naming instructions")
+        } else assert.deepEqual(instructions, [])
         this.prompts.push(text)
         this.promptConfigurations.push({ model, reasoningEffort, launch: structuredClone(config) })
         if (text === "Smoke first prompt") {
@@ -181,6 +188,7 @@ async function launchClient(phase: AgentSmokeContext["phase"], previous?: AgentS
   electron = spawn(executable, [join(directory, "main.mjs"), `--user-data-dir=${profileDirectory}`, `--agent-smoke-context=${JSON.stringify(context)}`], {
     cwd: resolve(import.meta.dirname, "../../.."), env: process.env, stdio: ["ignore", "ignore", "pipe", "ipc"],
   })
+  const closeMachine = serveSmokeMachine(electron, daemon!)
   exited = new Promise(resolveExit => { electron!.once("exit", () => resolveExit()); electron!.once("error", () => resolveExit()) })
   electron.stderr?.setEncoding("utf8").on("data", (data: string) => { diagnostics += data })
   try {
@@ -194,7 +202,10 @@ async function launchClient(phase: AgentSmokeContext["phase"], previous?: AgentS
         if (message.result) { clearTimeout(timer); resolveResult(message.result) }
       })
     })
-  } finally { await stopClient() }
+  } finally {
+    await stopClient()
+    await closeMachine()
+  }
 }
 
 try {
@@ -206,28 +217,28 @@ try {
   await execute("git", ["-C", repository, "add", "."])
   await execute("git", ["-C", repository, "-c", "user.name=Smoke", "-c", "user.email=smoke@example.invalid", "commit", "-m", "fixture"])
   await build({ entryPoints: [join(import.meta.dirname, "fixtures/agent-main.ts")], outfile: join(directory, "main.mjs"), bundle: true, platform: "node", format: "esm", external: ["electron"], target: "node24" })
-  daemon = await startDaemon(0, { allowLocalControlForTests: true, controlDirectory, requestScreenCaptureAccess: async () => null, requestAccessibilityAccess: async () => null, requestFullDiskAccess: async () => null, agentProvider: provider, agentQuotas })
+  daemon = await startDaemon(0, { controlDirectory, requestScreenCaptureAccess: async () => null, requestAccessibilityAccess: async () => null, requestFullDiskAccess: async () => null, agentProvider: provider, agentQuotas })
   const first = await launchClient("create")
   assert.deepEqual(provider.failures, [])
   assert.deepEqual(provider.prompts, ["Smoke first prompt", "Smoke queued candidate", "Smoke changed model prompt"])
   const launch = { name: "Smoke Codex", binaryPath: `${repository}/smoke-codex`, env: { DESKFLEET_SMOKE_PROFILE: "configured" } }
   const configuredConnections = provider.connectionConfigurations.filter(config => config.name === launch.name)
   assert.ok(configuredConnections.length >= 2, "Draft discovery and Session startup must both use the configured provider")
-  for (const config of configuredConnections) assert.deepEqual(config, launch, "Configured provider launch settings must reach discovery and startup")
-  assert.deepEqual(provider.promptConfigurations, [
+  for (const config of configuredConnections) assert.partialDeepStrictEqual(config, launch, "Configured provider launch settings must reach discovery and startup")
+  assert.partialDeepStrictEqual(provider.promptConfigurations, [
     { model: "fast", reasoningEffort: "high", launch },
     { model: "fast", reasoningEffort: "high", launch },
     { model: "balanced", reasoningEffort: "medium", launch },
   ], "The first prompt must use draft selections and later prompts must use the Session's confirmed configuration")
   assert.deepEqual(provider.steers, ["Smoke selected steer"])
-  assert.ok((await stat(join(controlDirectory, "catalog.db"))).size > 0)
-  const connections = provider.connections
+  assert.ok((await stat(join(controlDirectory, "machine", "catalog.db"))).size > 0)
+  assert.equal(provider.sessionConnections, 1, "The prompts must share their Session provider")
   await daemon.close()
   daemon = undefined
-  daemon = await startDaemon(0, { allowLocalControlForTests: true, controlDirectory, requestScreenCaptureAccess: async () => null, requestAccessibilityAccess: async () => null, requestFullDiskAccess: async () => null, agentProvider: provider, agentQuotas })
+  daemon = await startDaemon(0, { controlDirectory, requestScreenCaptureAccess: async () => null, requestAccessibilityAccess: async () => null, requestFullDiskAccess: async () => null, agentProvider: provider, agentQuotas })
   const restored = await launchClient("restore", first)
   assert.deepEqual(restored, first)
-  assert.equal(provider.connections, connections, "Reconnecting must not restart the provider")
+  assert.equal(provider.sessionConnections, 1, "Reconnecting must not restart the Session provider")
   assert.deepEqual(provider.prompts, ["Smoke first prompt", "Smoke queued candidate", "Smoke changed model prompt"])
   console.log("Production Electron Agent: configured providers, dynamic configuration, file/command/skill completions, streaming, backlog, steering, permissions, user question forms, read-only ACP client and provider terminal output, simultaneous terminal viewers, route reattachment, live Git status/diffs, and SQLite replay after daemon/client restart passed", { ...restored, screenshotPath, questionScreenshotPath, completionScreenshotPath })
 } catch (error) {

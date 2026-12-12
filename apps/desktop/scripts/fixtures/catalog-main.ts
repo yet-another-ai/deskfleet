@@ -1,6 +1,6 @@
 import { app, BrowserWindow, net, protocol } from "electron"
 import { pathToFileURL } from "node:url"
-import { installDesktopMediaIpc } from "../../src/main/desktop-media.ts"
+import { installSmokeMachine } from "./smoke-machine-client.ts"
 import { attachMainRenderer } from "../../src/main/ipc.ts"
 import { installRendererPermissions, registerRendererScheme, resolveRendererResourcePath } from "../../src/main/renderer-protocol.ts"
 import { BUNDLED_RENDERER_URL, RENDERER_SCHEME } from "../../src/shared/renderer-security.ts"
@@ -131,6 +131,12 @@ async function exerciseCatalog(context: CatalogSmokeContext): Promise<CatalogSmo
   }
 
   require((await api.catalog.list()).workspaces.length === 0, "Smoke daemon catalog was not empty")
+  const gitInspections: string[] = []
+  const control = api.agent.control
+  api.agent.control = (method, params) => {
+    if (["_deskfleet/git/status", "_deskfleet/git/diff", "_deskfleet/git/subscribe"].includes(method)) gitInspections.push(method)
+    return control?.(method, params)
+  }
   await click("Add workspace")
   const workspaceInput = await fill("workspace-name", "Catalog smoke workspace")
   workspaceInput.form!.requestSubmit()
@@ -160,8 +166,8 @@ async function exerciseCatalog(context: CatalogSmokeContext): Promise<CatalogSmo
   require((await api.providers.list()).providers.length === 0, "A new machine must start without configured Agents")
   const targets = [...document.querySelectorAll("[data-composer-context]")].map(chip => chip.textContent?.trim())
   // Machine, Workspace, the choice of a new Session context, and the empty Agent selection.
-  require(targets.length === 4 && targets.includes(created.name) && targets.includes("New worktree") && targets.includes("Agent"), "The composer must target the selected workspace and show an unconfigured Agent selection")
-  require(document.querySelector('aside[aria-label="Changes"]')!.textContent?.includes("Git changes are available within a session."), "Composer must not inspect a workspace as a Session Worktree")
+  require(targets.includes(created.name) && targets.includes("New worktree") && targets.includes("Agent"), "The composer must target the selected workspace and show an unconfigured Agent selection: " + JSON.stringify(targets))
+  require(!document.querySelector('aside[aria-label="Changes"], [data-git-mode-toggle]'), "Composer must not show Session Git changes for a workspace")
   const row = workspaceButton(created.name)
   require(row, "Created workspace must remain available in the sidebar")
   row.click()
@@ -189,9 +195,10 @@ async function exerciseCatalog(context: CatalogSmokeContext): Promise<CatalogSmo
   const terminalId = terminals[0].id
   const query = new URLSearchParams(location.hash.split("?", 2)[1])
   require(query.get("tab") === "terminal" && query.get("terminal") === terminalId, "Default terminal route must select its control tab and terminal ID")
-  await until(() => document.querySelector('[role="tablist"][aria-label="Local control"] [aria-selected="true"]')?.textContent?.trim() === "Terminal", "Selected Terminal control tab")
-  require(![...document.querySelectorAll('[role="tablist"][aria-label="Local control"] [role="tab"]')].some(tab => tab.textContent?.trim() === "Desktop"), "Local controls must hide Desktop")
-  await until(() => document.querySelector(`[role="tab"][data-terminal-id="${terminalId}"]`)?.getAttribute("aria-selected") === "true", "Selected default shell")
+  await until(() => !!document.querySelector("[data-machine-control-header]")?.textContent?.includes("Local control"), "Local machine control")
+  await until(() => document.querySelector(`[data-window-tab-id="terminal:${terminalId}"]`)?.closest('[role="tab"]')?.getAttribute("aria-selected") === "true", "Selected default shell")
+  require(!document.querySelector('[data-window-tab-id="desktop"]'), "Local controls must hide Desktop")
+  require(gitInspections.length === 0, `A workspace without a Session must not request Git changes: ${gitInspections.join(", ")}`)
   return { workspaceId: workspace.id, worktreeId: main.id, terminalId }
 
 }
@@ -209,7 +216,7 @@ void app.whenReady().then(async () => {
     if (!path) return new Response(null, { status: 400 })
     return net.fetch(pathToFileURL(path).toString())
   })
-  installDesktopMediaIpc()
+  installSmokeMachine()
   const window = new BrowserWindow({
     show: false,
     width: 1200,
@@ -225,7 +232,7 @@ void app.whenReady().then(async () => {
   })
   attachMainRenderer(window)
   window.webContents.on("render-process-gone", (_event, details) => process.send?.({ error: `Renderer exited: ${details.reason}` }))
-  process.on("message", () => app.quit())
+  process.on("message", (message: { close?: boolean }) => { if (message.close) app.quit() })
   process.on("disconnect", () => app.quit())
   await window.loadURL(BUNDLED_RENDERER_URL)
   const result = await window.webContents.executeJavaScript(`(${exerciseCatalog.toString()})(${JSON.stringify(context)})`) as CatalogSmokeResult
