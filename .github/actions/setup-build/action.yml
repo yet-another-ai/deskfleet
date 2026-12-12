@@ -66,8 +66,7 @@ runs:
       if: runner.os == 'Linux' && inputs.install-native-deps == 'true'
       shell: bash
       run: |
-        sudo apt-get update
-        sudo apt-get install --yes --no-install-recommends \
+        sudo bash scripts/ci-apt-install.sh --no-install-recommends \
           pkg-config libasound2-dev libfontconfig1-dev libfreetype6-dev \
           libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev
 

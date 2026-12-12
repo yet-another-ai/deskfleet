@@ -31,6 +31,7 @@ export function isDocumentationDiff(raw: string): boolean {
 
 export function isPackagingPath(path: string): boolean {
   return /^(?:packaging|nix)\//u.test(path) ||
+    path === "scripts/ci-apt-install.sh" ||
     /^(?:flake\.nix|flake\.lock)$/u.test(path) ||
     /^scripts\/(?:package-(?:aur|linux|nix)-release|check-(?:aur|linux-release)|smoke-linux-package|stage-native-binaries|windows-service-signing)\.ts$/u.test(path) ||
     /^\.github\/workflows\/(?:build|publish|nix|aur|aur-publish|linux-packages)\.yml$/u.test(path) ||

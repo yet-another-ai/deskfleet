@@ -865,6 +865,11 @@ mise checks the downloaded bytes against that checksum. Linux and Windows keep
 using nodejs.org. Test and Build jobs give mise their read-only job token for
 GitHub release metadata during tool installation, including on pull requests.
 
+Native Linux dependencies, RPM tooling and the Ubuntu package check use
+`scripts/ci-apt-install.sh`. It bounds index and package downloads and retries
+once with fresh indexes from the signed Ubuntu archive. Installation runs
+once from the downloaded packages so dpkg failures stay visible.
+
 Android CI jobs install `.github/actions/setup-gradle-mirror` into Gradle's
 `init.d` directory so hosted runners prefer Google's Maven Central mirror
 (`https://maven-central.storage-download.googleapis.com/maven2/`) with

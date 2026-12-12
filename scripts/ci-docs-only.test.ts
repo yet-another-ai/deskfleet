@@ -110,6 +110,7 @@ test("packaging, Nix server, Super Agent, and mobile detectors route to their ow
     "apps/server/src/cloud_agent/client.rs",
     "scripts/package-linux-release.ts",
     "scripts/check-linux-release.ts",
+    "scripts/ci-apt-install.sh",
     "packaging/aur/PKGBUILD.in",
     "packaging/linux/deb-control.in",
     ".github/workflows/build.yml",
