@@ -35,7 +35,14 @@ test("the installed Claude bridge advertises guarded steering and returns idle i
   const steer = method(claude, "steer", 4, { mayBeAdapterCommand })
   const session = { turnQueue: [] }
   let prompted = false
-  const result = await steer.call({ sessions: { root: session }, respawnSignedOutSession() {}, prompt() { prompted = true } }, {
+  // 0.116.0+ checks session writers before idle/active branching; this fixture
+  // is not an AIR client, so the guard stays off and the opt-in idle path runs.
+  const result = await steer.call({
+    sessions: { root: session },
+    guardsWriters() { return false },
+    respawnSignedOutSession() {},
+    prompt() { prompted = true },
+  }, {
     sessionId: "root", prompt: [{ type: "text", text: "Follow up" }], _meta: { steering: { idleBehavior: "promptRequired" } },
   })
   assert.deepEqual(JSON.parse(JSON.stringify(result)), { outcome: "promptRequired", reason: "noRunningTurn" })

@@ -1,7 +1,7 @@
 diff --git a/dist/v1/acp-agent.js b/dist/v1/acp-agent.js
 --- a/dist/v1/acp-agent.js
 +++ b/dist/v1/acp-agent.js
-@@ -646,6 +646,7 @@
+@@ -667,6 +667,7 @@
                      : {}),
                  steering: {
                      supported: true,
