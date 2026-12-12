@@ -123,6 +123,10 @@ export function hasMatchingChanges(raw: string, matcher: (path: string) => boole
 }
 
 export function isPlatformPath(path: string): boolean {
+  // Native app sources and resources already run on the corresponding mobile
+  // platform. Project settings, build scripts and shared bridges stay broad.
+  if (/^apps\/web\/ios\/App\/(?:App|BroadcastUpload)\/.+\.(?:swift|plist|storyboard|entitlements)$/u.test(path) ||
+      /^apps\/web\/android\/app\/src\/[^/]+\/(?:(?:java|kotlin)\/.+\.(?:kt|java)|res\/.+\.(?:xml|png|webp))$/u.test(path)) return false
   return path.endsWith(".rs") ||
     /^(?:crates|apps\/desktop|apps\/desktop-service|apps\/maintenance-service|apps\/daemon|apps\/web\/(?:android|ios)|packages\/agents|packages\/capacitor-bridge|packages\/client|packages\/mcp|packages\/dsh-runtime|vendor)\//u.test(path) ||
     path === "apps/web/capacitor.config.ts" ||

@@ -55,7 +55,11 @@ DEB/RPM validation also runs after packaging builds in `ci.yml`.
   run only when backend, server, database, or shared protocol files are touched
   (`apps/server/`, `crates/`, `compose.yaml`, etc.); Android and iOS test/build
   jobs run independently only when their respective mobile, Capacitor bridge,
-  native viewer, or shared manifest/lockfile paths change. `specs_only` changes
+  native viewer, or shared manifest/lockfile paths change. Edits limited to
+  native app sources or resources such as Swift, Kotlin, or Android resource XML
+  keep Linux and the corresponding mobile checks but skip desktop Windows and
+  macOS. Project files and the shared bridge retain desktop coverage.
+  `specs_only` changes
   run preflight only. Daily scheduled runs and manual dispatches always run the
   full matrix and all integration suites. Once Preflight passes, active platform
   tests run in parallel. Linux uses `mise run test`, including the renderer Vitest
