@@ -876,7 +876,9 @@ GitHub release metadata during tool installation, including on pull requests.
 Native Linux dependencies, RPM tooling and the Ubuntu package check use
 `scripts/ci-apt-install.sh`. It bounds index and package downloads and retries
 once with fresh indexes from the signed Ubuntu archive. Installation runs
-once from the downloaded packages so dpkg failures stay visible.
+once so dpkg failures stay visible. Only repository packages use
+`--no-download` because Ubuntu 24.04 loses the absolute path to local DEBs
+with this flag.
 
 Android CI jobs install `.github/actions/setup-gradle-mirror` into Gradle's
 `init.d` directory so hosted runners prefer Google's Maven Central mirror
@@ -951,8 +953,13 @@ Local builds retain their normal target paths.
 | `test` | Tests on each platform; Static checks and PostgreSQL restore Linux's entry | Tests only |
 | `release` | Build | Main Linux x64 smoke builds and scheduled Intel macOS builds |
 
-Watch cache sizes and restore times after toolchain updates. If the extra Intel
-entry starts evicting platform test caches, disable its save in Build.
+The steady-state budget is 7 GiB. This leaves about 3 GiB for overlapping
+uploads. After removing superseded entries, cleanup evicts the scheduled
+Intel release cache first, then Linux release, then the least recently used
+platform tests. Other active tools count toward the budget. Budget eviction
+only targets DeskFleet Cargo entries. Concurrent uploads may temporarily
+exceed the budget.
+
 Preflight and tagged production builds use fresh Cargo directories. The Rust
 cache action saves compiled dependencies after a failed test as well. Per-crate
 sccache entries previously filled the quota and evicted Cargo target caches.

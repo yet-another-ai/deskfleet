@@ -31,3 +31,47 @@ test("stale caches include retired downloads, off-main entries, and older entrie
   assert.deepEqual(new Set(stale), new Set([cargoDownloads, pnpmStore, electron, mise, oldRust, middleRust, retiredStatic, pullRequest, tag]))
   assert.deepEqual(staleCaches([newRust, release]), [])
 })
+
+function entry(id: number, family: string, mib: number, accessed = id): Cache {
+  return {
+    id,
+    key: `v0-rust-${family}-11111111-${String(id).padStart(8, "0")}`,
+    ref: "refs/heads/main",
+    created_at: new Date(id * 1_000).toISOString(),
+    last_accessed_at: new Date(accessed * 1_000).toISOString(),
+    size_in_bytes: mib * 1024 ** 2,
+  }
+}
+
+test("only completed uploads replace a platform entry and identical timestamps break ties by ID", () => {
+  const old = entry(1, "test-Linux-x64", 1420)
+  const newer = { ...entry(2, "test-Linux-x64", 1420), created_at: old.created_at }
+  const pending = entry(3, "test-Linux-x64", 0)
+  assert.deepEqual(staleCaches([old, pending]), [])
+  assert.deepEqual(staleCaches([old, pending, newer]), [old])
+  assert.deepEqual(staleCaches([newer, old, pending]), [old])
+})
+
+test("7 GiB applies after deduplication, with Intel then Linux release caches sacrificed before tests", () => {
+  const windows = entry(1, "test-Windows_NT-x64", 1650)
+  const linux = entry(2, "test-Linux-x64", 1420)
+  const mac = entry(3, "test-Darwin-arm64", 1260)
+  const smoke = entry(4, "release-Linux-x64", 1306)
+  const intel = entry(5, "release-Darwin-x64", 1532)
+  const atLimit = [windows, linux, mac, smoke, intel]
+  assert.deepEqual(staleCaches(atLimit), [])
+  const replacement = entry(6, "test-Linux-x64", 1420)
+  assert.deepEqual(staleCaches([...atLimit, replacement]), [linux])
+  const extraByte = { ...replacement, size_in_bytes: replacement.size_in_bytes + 1 }
+  assert.deepEqual(staleCaches([...atLimit, extraByte]), [linux, intel])
+  assert.deepEqual(staleCaches([...atLimit, entry(7, "test-Linux-x64", 3000)]), [linux, intel, smoke])
+})
+
+test("an oversized test set keeps the most recently used platforms and respects unrelated caches", () => {
+  const active = entry(1, "test-Windows_NT-x64", 2500, 8)
+  const idle = entry(2, "test-Darwin-arm64", 2300)
+  const linux = entry(3, "test-Linux-x64", 2000)
+  const other = { ...entry(4, "other", 500), key: "other-tool" }
+  assert.deepEqual(staleCaches([active, idle, linux, other]), [idle])
+  assert.deepEqual(staleCaches([{ ...other, size_in_bytes: 8 * 1024 ** 3 }]), [])
+})
