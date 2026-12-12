@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { MemoryFollowUpStore } from "./follow-up-store.ts"
 import { commitFollowUp, planFollowUp } from "./follow-up-delivery.ts"
 
 const run = {
@@ -41,6 +42,7 @@ test("a persisted notice refreshes the room once even when the receipt write fai
     deps: {
       superStore: { async update(_user, initial, edit) { effects.push("message"); return edit(initial()) } },
       followUpStore: {
+        getAuth: () => undefined,
         async upsertRun(record) { effects.push("run"); return { ...record, id: "run" } },
         async upsertAction() { effects.push("action"); throw new Error("write failed") },
       },
@@ -49,4 +51,21 @@ test("a persisted notice refreshes the room once even when the receipt write fai
   }, { run: { ...run, sourceKind: "session" }, action, triage })
   await assert.rejects(result, /write failed/u)
   assert.deepEqual(effects, ["message", "run", "action", "refresh"])
+})
+
+test("switching to shadow while triage runs suppresses a previously active session decision", async () => {
+  const store = new MemoryFollowUpStore()
+  await store.updateAuth(run.userId, state => { state.ordinarySessionRuleMode = "shadow" })
+  const metrics = { deliveredRuns: 0, quietRuns: 0, shadowDecisions: 0 }
+  await commitFollowUp({
+    nowIso: () => run.updatedAt, metrics,
+    deps: {
+      superStore: { async update() { throw new Error("unexpected chat message") } },
+      followUpStore: store,
+    },
+  }, { run: { ...run, sourceKind: "session" }, action, triage })
+  const [record] = await store.listActions(run.userId, undefined, 1)
+  assert.equal(record?.status, "shadow")
+  assert.equal(record?.mode, "shadow")
+  assert.equal(metrics.shadowDecisions, 1)
 })

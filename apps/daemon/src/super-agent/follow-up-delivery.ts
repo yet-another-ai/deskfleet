@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import type { FollowUpActionRecord, FollowUpProvenance, FollowUpRunRecord } from "@deskfleet/protocol/super-agent-follow-up"
+import type { FollowUpActionRecord, FollowUpProvenance, FollowUpRuleMode, FollowUpRunRecord } from "@deskfleet/protocol/super-agent-follow-up"
 import { allocateTicketAccent } from "./accent.ts"
 import type { FollowUpProcessorContext } from "./follow-up-context.ts"
 import { bumpVisibleSeq, note, roomFor } from "./state.ts"
@@ -47,15 +47,25 @@ type DeliveryContext = {
   nowIso: () => string
   deps: {
     superStore: Pick<FollowUpProcessorContext["deps"]["superStore"], "update">
-    followUpStore: Pick<FollowUpProcessorContext["deps"]["followUpStore"], "upsertRun" | "upsertAction">
+    followUpStore: Pick<FollowUpProcessorContext["deps"]["followUpStore"], "upsertRun" | "upsertAction" | "getAuth">
     onRoomChanged?: FollowUpProcessorContext["deps"]["onRoomChanged"]
   }
   metrics: Pick<FollowUpProcessorContext["metrics"], "shadowDecisions" | "deliveredRuns" | "quietRuns">
 }
 
+/** Rule changes do not change the device grant version. Either shadow setting suppresses delivery. */
+export function sessionRuleMode(
+  store: Pick<DeliveryContext["deps"]["followUpStore"], "getAuth">, userId: string, initial: FollowUpRuleMode = "active",
+): FollowUpRuleMode {
+  return initial === "shadow" ? initial : store.getAuth(userId)?.ordinarySessionRuleMode ?? "active"
+}
+
 /** Link the receipt to its durable run and notify once, even on a partial write. */
 export async function commitFollowUp(ctx: DeliveryContext, decision: Decision): Promise<void> {
-  const { notice, run, action } = planFollowUp(decision)
+  const mode = decision.run.sourceKind === "session"
+    ? sessionRuleMode(ctx.deps.followUpStore, decision.run.userId, decision.action.mode)
+    : decision.action.mode
+  const { notice, run, action } = planFollowUp({ ...decision, action: { ...decision.action, mode } })
   const { userId, workspaceId } = run
   const delivery = notice && await deliverToMainChat(ctx, userId, workspaceId, notice)
   const ticketId = delivery?.ticketId ?? run.ticketId

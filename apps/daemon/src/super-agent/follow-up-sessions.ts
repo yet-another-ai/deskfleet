@@ -16,7 +16,7 @@ import {
 } from "./follow-up-evidence.ts"
 import type { FollowUpEvidenceAvailability, FollowUpPrRef, FollowUpProvenance, FollowUpSourceState } from "@deskfleet/protocol/super-agent-follow-up"
 import type { FollowUpProcessorContext } from "./follow-up-context.ts"
-import { commitFollowUp } from "./follow-up-delivery.ts"
+import { commitFollowUp, sessionRuleMode } from "./follow-up-delivery.ts"
 import { isDeepStrictEqual } from "node:util"
 import { bumpVisibleSeq, note, roomFor } from "./state.ts"
 import { ownedByActor } from "./target.ts"
@@ -544,8 +544,7 @@ export async function processSubscribedSession(
   const events = batch.events
   if (BigInt(batch.lastSeq) <= BigInt(fromSeq)) return
 
-  const auth = ctx.deps.followUpStore.getAuth(userId)
-  const ruleMode = auth?.ordinarySessionRuleMode ?? "active"
+  const ruleMode = sessionRuleMode(ctx.deps.followUpStore, userId)
   const now = ctx.nowIso()
   let latestPrRefs = sub.state.prRefs ?? []
 
@@ -611,7 +610,15 @@ export async function processSubscribedSession(
       if (!postReqSub?.state.enabled || postReqSub.state.pausedReason) return
       const postReqAuthVersion = ctx.authVersion(userId)
 
-      if (ruleMode === "shadow" && !isPermission) {
+      const response = !isPermission && triage.kind === "supplement_worker"
+        && sessionRuleMode(ctx.deps.followUpStore, userId, ruleMode) === "active"
+        ? answerFactualForm((req as AgentElicitation).request, crossMatches.compatible) : undefined
+      if (response && await answerFollowedQuestion(ctx, userId, workspaceId, req as AgentElicitation, response,
+        actionKey, evidenceVersion, capturedAuthVersion, crossMatches.compatible[0]!)) continue
+
+      if (response && (!ctx.isTakeoverActive(userId) || ctx.authVersion(userId) !== capturedAuthVersion)) return
+      const mode = sessionRuleMode(ctx.deps.followUpStore, userId, ruleMode)
+      if (!isPermission && mode === "shadow") {
         ctx.metrics.shadowDecisions += 1
         await ctx.deps.followUpStore.upsertAction({
           userId, workspaceId, sourceKind: "session", sourceId: sessionId, actionKey, evidenceVersion,
@@ -621,16 +628,11 @@ export async function processSubscribedSession(
         continue
       }
 
-      const response = !isPermission && triage.kind === "supplement_worker"
-        ? answerFactualForm((req as AgentElicitation).request, crossMatches.compatible) : undefined
-      if (response && await answerFollowedQuestion(ctx, userId, workspaceId, req as AgentElicitation, response,
-        actionKey, evidenceVersion, capturedAuthVersion, crossMatches.compatible[0]!)) continue
-
       ctx.metrics.humanQuestions += 1
       const msgId = await postOrdinaryRequestNotice(ctx, userId, workspaceId, sessionId, snapshot.session.title, isPermission ? "permission" : "question", req.id, req.turnId, title)
       await ctx.deps.followUpStore.upsertAction({
         userId, workspaceId, sourceKind: "session", sourceId: sessionId, actionKey, evidenceVersion,
-        authVersion: postReqAuthVersion, actionKind: "ask_human", mode: ruleMode, status: "completed",
+        authVersion: postReqAuthVersion, actionKind: "ask_human", mode, status: "completed",
         sessionId, turnId: req.turnId, messageId: msgId, reason: triage.reason, createdAt: now, updatedAt: now,
       })
     }
@@ -852,8 +854,7 @@ export async function checkStalledSession(
     return
   }
 
-  const auth = ctx.deps.followUpStore.getAuth(userId)
-  const ruleMode = auth?.ordinarySessionRuleMode ?? "active"
+  const ruleMode = sessionRuleMode(ctx.deps.followUpStore, userId)
   const stalledMinutes = Math.max(1, Math.round((thresholdMs * 2) / 60_000))
   const stallDetail = runningTurn
     ? `Turn "${runningTurn.id}" has stayed ${runningTurn.state} with no new progress events across consecutive periodic checks (~${stalledMinutes} min without output). Open the execution session to inspect or cancel.`
@@ -929,6 +930,7 @@ async function answerFollowedQuestion(
   if (!evidenceSource?.state.enabled || evidenceSource.state.pausedReason || evidenceSource.state.ownerUserId !== userId) return false
   const subscription = ctx.deps.followUpStore.getSource(userId, workspaceId, "session", sessionId)
   if (!ctx.isTakeoverActive(userId) || ctx.authVersion(userId) !== authVersion
+    || sessionRuleMode(ctx.deps.followUpStore, userId) === "shadow"
     || !subscription?.state.enabled || subscription.state.pausedReason
     || snapshot.session.archiveState !== "active" || !turnId || !inspectTurnOwnership(snapshot, turnId, userId).readable
     || !snapshot.turns.some(turn => turn.id === turnId && activeTurn(turn))) return false
