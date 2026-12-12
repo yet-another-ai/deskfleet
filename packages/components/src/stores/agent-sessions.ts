@@ -76,6 +76,8 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   const retainedDisplays = new Set<string>()
   // Central history and in-flight reads can arrive after a successful deletion.
   const deletedSessions = new Set<string>()
+  // Create and fork can return before either Central inventory has seen the ID.
+  const awaitingReplication = new Set<string>()
   const loads = new Map<string, Promise<void>>()
   const reads = new Map<string, Promise<void>>()
   const previewCache = new Map<string, { seq: string; preview: SessionMessagePreview }>()
@@ -174,8 +176,11 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
       if (!disposed) await refresh(undefined, { background: true })
     })().finally(() => { reconcilingList = null })
   }
-  function snapshotReceived(snapshot: AgentSnapshot): void {
+  function snapshotReceived(snapshot: AgentSnapshot, method?: AgentMethod): void {
     if (deletedSessions.has(snapshot.session.id)) return
+    if (api.history && (method === "_deskfleet/session/create" || method === "_deskfleet/session/fork")) {
+      awaitingReplication.add(snapshot.session.id)
+    }
     const current = view(snapshot.session.id)
     if (sequenceCompare(snapshot.session.lastEventSeq, current.snapshotSeq) < 0) return
     if (snapshot.inputs.length) delete optimisticInputs.value[snapshot.session.id]
@@ -300,8 +305,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     const readOptions = background ? { background: true } : undefined
     // Catalog activity must not depend on opening every conversation's live channel.
     const listPromise: Promise<(AgentSessionRecord & { working?: boolean | SessionActivity })[]> = api.history ? api.history.list(readOptions) : call("_deskfleet/session/list", {})
-    const authoritativePromise = api.history ? fetchAuthoritativeArchiveStates() : Promise.resolve(false)
-    const [records] = await Promise.all([listPromise, authoritativePromise])
+    const [records, daemonStates] = await Promise.all([listPromise, api.history && fetchAuthoritativeArchiveStates()])
     if (disposed) return
     const listed = new Set(records.map(session => session.id))
     let catalogSessions = new Set<string>()
@@ -312,6 +316,9 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
       if (disposed) return
       if (catalog.sessionArchiveStates) reconcileArchiveStates(catalog.sessionArchiveStates)
       catalogSessions = new Set(catalog.sessionIds)
+    }
+    for (const id of awaitingReplication) {
+      if (listed.has(id) || catalogSessions.has(id)) awaitingReplication.delete(id)
     }
     const received = new Map(records.filter(session => !deletedSessions.has(session.id)).map(session => [session.id, session]))
     for (const record of records) {
@@ -326,8 +333,18 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
       }
     }
     for (const current of Object.values(sessions.value)) {
-      const record = received.get(current.id)
-      if (record ? sequenceCompare(current.lastEventSeq, record.lastEventSeq) > 0 : catalogSessions.has(current.id) || !listedBefore.has(current.id) || sequenceCompare(current.lastEventSeq, listedBefore.get(current.id)!) > 0) received.set(current.id, current)
+      const { id, lastEventSeq } = current
+      const record = received.get(id)
+      if (record) {
+        if (sequenceCompare(lastEventSeq, record.lastEventSeq) > 0) received.set(id, current)
+        continue
+      }
+      // An unavailable daemon list cannot confirm deletion before the first sync.
+      const keepUntilSync = daemonStates ? Object.hasOwn(daemonStates, id) : awaitingReplication.has(id)
+      const before = listedBefore.get(id)
+      if (keepUntilSync || catalogSessions.has(id) || before === undefined || sequenceCompare(lastEventSeq, before) > 0) {
+        received.set(id, current)
+      }
     }
     if (api.history) for (const id of listedBefore.keys()) {
       if (!received.has(id) && !catalogSessions.has(id)) forgetSession(id)
@@ -565,7 +582,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     }, track)
     resetDraftOverrides()
     applySessionDefaultsToDraft(sessionDefaults.value)
-    snapshotReceived(snapshot)
+    snapshotReceived(snapshot, "_deskfleet/session/create")
     return snapshot
   }
   async function fork(sessionId: string, context: AgentSessionContext, expectedTurnId?: string): Promise<AgentSnapshot> {
@@ -573,7 +590,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     const pending = Object.values(operations.value).find(operation => operation.method === "_deskfleet/session/fork" && operation.sessionId === sessionId)
     const source = sessions.value[sessionId]
     const snapshot = await capacityAction("fork", { context, ...(source ? { scope: source.workspaceId ? "workspace" : "machine" } as const : {}) }, () => pending ? checkOperation(pending.operationId) as Promise<AgentSnapshot> : mutation("_deskfleet/session/fork", { sessionId, context, ...(expectedTurnId && { expectedTurnId }), ...followUpOriginParam(source?.workspaceId) }), track)
-    snapshotReceived(snapshot)
+    snapshotReceived(snapshot, "_deskfleet/session/fork")
     return snapshot
   }
   const submit = async (sessionId: string, content: string | AgentInput["content"], delivery: "backlog" | "steer", turnId?: string, draftText?: string, submittedDraft?: SubmittedAgentDraft) => {
@@ -684,6 +701,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     forgetSession(sessionId)
   }
   function forgetSession(sessionId: string): void {
+    awaitingReplication.delete(sessionId)
     cacheDirty.delete(sessionId)
     void cache?.remove(sessionId)
     for (const elicitation of views.value[sessionId]?.snapshot?.elicitations ?? []) delete elicitationDrafts.value[elicitation.id]
