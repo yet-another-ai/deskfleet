@@ -14,9 +14,10 @@ DEB/RPM validation also runs after packaging builds in `ci.yml`.
   jobs (`Build`, `Nix server`, and `Linux packages`) when classification
   requests them. On scheduled runs, `scripts/ci-check-existing-run.ts schedule`
   skips downstream jobs if `Publish` or an earlier scheduled run already
-  succeeded on the exact `HEAD` commit. `Linux packages` still waits on `Build`
-  because it downloads the same-run desktop archive artifact. `Gate` requires
-  every selected job to succeed.
+  succeeded on the exact `HEAD` commit. Each `Linux packages` matrix entry calls
+  Build for its architecture and then verifies the same-run desktop archive.
+  Mobile jobs and full-matrix macOS and Windows builds run in parallel in a
+  separate Build call. `Gate` requires every selected job to succeed.
   Both pull requests and pushes to `main` apply path-based classification so
   unchanged desktop packaging, Nix server, Super Agent, Android, iOS,
   cross-platform, or backend suites are skipped; daily scheduled runs and manual
@@ -157,8 +158,9 @@ DEB/RPM validation also runs after packaging builds in `ci.yml`.
   archives into Debian `.deb` and RPM packages for the native architecture. It
   installs, reinstalls, smoke-tests, and removes each package in disposable
   Ubuntu and Fedora containers, then uploads the validated packages. CI runs the
-  x64 variant after packaging builds; Publish validates both architectures and
-  includes the uploaded packages in the draft release.
+  x64 variant for packaging changes and both architectures in full runs. Publish
+  already has both release archives from Build, so it skips the nested archive
+  job and verifies both before including the packages in the draft release.
 - `.github/actions/setup-mise/action.yml` is the only place that installs mise
   and its locked tools. Jobs that need only Node pass `tools: node`. It selects
   the CI mise environment and retries the install once after a transient
@@ -845,10 +847,10 @@ full tier. Manual and scheduled runs use full validation. Classification uses
 the hosted runner's Node and does not install a toolchain. An older runtime or
 missing output keeps the full tier.
 
-`Gate` requires successful classification and Test. Skipped Build, Nix server,
-and Linux package workflows are accepted for a positively classified
-documentation-only change or pull requests without packaging changes. Failed,
-cancelled, or unexpectedly skipped required work fails the gate.
+`Gate` requires successful classification and Test. It checks the selected
+Linux package, Nix server, and mobile or desktop Build calls independently.
+A desktop-only smoke build requires Linux packages and skips the separate
+Build call. Failed, cancelled, or unexpectedly skipped required work fails the gate.
 
 ## Toolchains and caches
 

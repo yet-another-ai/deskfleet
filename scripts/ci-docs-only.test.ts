@@ -505,14 +505,24 @@ function workflowScript(job: string, stepId?: string): string {
   return block.replace(/^ {10}/gm, "")
 }
 
-test("packaging jobs run independently of Test and only Linux packages waits on Build", () => {
+test("CI builds and verifies each Linux archive independently of mobile and desktop builds", () => {
   const yaml = workflowYaml("../.github/workflows/ci.yml")
   const build = yaml.match(/^  build:[\s\S]*?(?=^  [a-z])/m)?.[0]
   assert.ok(build, "Missing build job")
   assert.match(build, /needs:\s*changes\b/)
   assert.doesNotMatch(build, /needs:\s*\[[^\]]*test/)
   assert.doesNotMatch(build, /needs\.test\.result/)
-  assert.match(build, /needs\.changes\.outputs\.run_build\s*==\s*'true'\s*\|\|\s*needs\.changes\.outputs\.run_android\s*==\s*'true'\s*\|\|\s*needs\.changes\.outputs\.run_ios\s*==\s*'true'/)
+  const condition = build.match(/if: >-\n\s*\$\{\{([\s\S]*?)\}\}/)?.[1]
+  assert.ok(condition)
+  const enabled = (event: string, mobile: boolean) => runInNewContext(condition, {
+    cancelled: () => false,
+    github: { event_name: event },
+    needs: { changes: { result: "success", outputs: { run_build: "true", run_ios: String(mobile) } } },
+  })
+  assert.equal(enabled("push", false), false)
+  assert.equal(enabled("pull_request", true), true)
+  assert.equal(enabled("schedule", false), true)
+  assert.equal(enabled("workflow_dispatch", false), true)
 
   const nixServer = yaml.match(/^  nix_server:[\s\S]*?(?=^  [a-z])/m)?.[0]
   assert.ok(nixServer, "Missing nix_server job")
@@ -522,10 +532,20 @@ test("packaging jobs run independently of Test and only Linux packages waits on 
 
   const linuxPackages = yaml.match(/^  linux_packages:[\s\S]*?(?=^  [a-z])/m)?.[0]
   assert.ok(linuxPackages, "Missing linux_packages job")
-  assert.match(linuxPackages, /needs:\s*\[changes,\s*build\]/)
-  assert.doesNotMatch(linuxPackages, /needs\.test\.result/)
-  assert.match(linuxPackages, /needs\.build\.result\s*==\s*'success'/)
+  assert.match(linuxPackages, /needs:\s*changes\b/)
+  assert.match(linuxPackages, /ci_platform: \$\{\{ matrix\.platform \}\}/)
   assert.match(linuxPackages, /needs\.changes\.outputs\.run_build\s*==\s*'true'/)
+  const packages = workflowYaml("../.github/workflows/linux-packages.yml")
+  const check = packages.match(/needs: archive\n\s*if: \$\{\{ (.+) \}\}/)?.[1]
+  assert.ok(check)
+  const verify = (platform: string, result: string) => runInNewContext(check, {
+    cancelled: () => false,
+    inputs: { ci_platform: platform },
+    needs: { archive: { result } },
+  })
+  assert.equal(verify("", "skipped"), true, "Publish supplies both archives")
+  assert.equal(verify("linux-arm64", "success"), true)
+  for (const result of ["skipped", "failure", "cancelled"]) assert.equal(verify("linux-x64", result), false)
 })
 
 test("website deployment skips spec-only runs without an uploaded artifact", () => {
@@ -577,11 +597,13 @@ test("failed classification keeps the full Test matrix and backend jobs", () => 
   )
 })
 
-test("actual Gate accepts only successful required jobs and explicitly allowed skips", { skip: process.platform === "win32" }, () => {
+test("actual Gate accepts only successful required jobs and explicitly allowed skips", () => {
   const script = workflowScript("gate")
-  const expected = (state: NodeJS.ProcessEnv) => spawnSync("bash", ["-c", script], {
+  const bash = process.platform === "win32" ? join(process.env.ProgramFiles ?? "C:\\Program Files", "Git/bin/bash.exe") : "bash"
+  const expected = (state: NodeJS.ProcessEnv) => spawnSync(bash, ["-c", script], {
     env: {
       ...process.env,
+      GITHUB_EVENT_NAME: "push",
       CHANGES_RESULT: "success",
       SKIP_SCHEDULE: "false",
       TEST_RESULT: "success",
@@ -625,12 +647,11 @@ test("actual Gate accepts only successful required jobs and explicitly allowed s
     true,
     "iOS-only build skips Nix server and Linux packages",
   )
-  // Desktop-only packaging change runs Build + Linux packages without Nix server
-  assert.equal(
-    expected({ RUN_BUILD: "true", RUN_NIX_SERVER: "false", RUN_ANDROID: "false", RUN_IOS: "false", BUILD_RESULT: "success", NIX_SERVER_RESULT: "skipped", LINUX_PACKAGES_RESULT: "success" }),
-    true,
-    "desktop packaging skips Nix server when Nix inputs are unchanged",
-  )
+  const linuxOnly = { RUN_ANDROID: "false", RUN_IOS: "false", BUILD_RESULT: "skipped" }
+  assert.equal(expected(linuxOnly), true, "Linux packages owns the entire desktop smoke build")
+  assert.equal(expected({ ...linuxOnly, LINUX_PACKAGES_RESULT: "skipped" }), false)
+  assert.equal(expected({ ...linuxOnly, GITHUB_EVENT_NAME: "schedule" }), false)
+  assert.equal(expected({ ...linuxOnly, GITHUB_EVENT_NAME: "workflow_dispatch", BUILD_RESULT: "success" }), true)
   // Scheduled deduplication expects every downstream job skipped
   assert.equal(
     expected({ SKIP_SCHEDULE: "true", TEST_RESULT: "skipped", BUILD_RESULT: "skipped", NIX_SERVER_RESULT: "skipped", LINUX_PACKAGES_RESULT: "skipped" }),
