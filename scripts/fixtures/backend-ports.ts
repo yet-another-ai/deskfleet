@@ -34,17 +34,25 @@ export async function smokePortForwarding(backend: string, login: FixtureLogin, 
       ...events, candidate(value) { candidates.push(value.candidate); events.candidate(value) },
     }), failed, signal)
   })
-  const sockets = new Set<Socket>()
+  const sockets = new Map<Socket, number>()
+  let accepted = 0
   const greeting = Buffer.from([0, 255, 1, 128, 13, 10])
   const server = createServer({ allowHalfOpen: true }, socket => {
-    sockets.add(socket)
+    accepted++
+    sockets.set(socket, performance.now())
     socket.on("close", () => sockets.delete(socket))
     socket.on("error", () => {})
     socket.write(greeting)
     const hash = createHash("sha256")
-    socket.on("data", chunk => hash.update(chunk))
+    socket.on("data", chunk => {
+      sockets.set(socket, performance.now())
+      hash.update(chunk)
+    })
     // The response is sent only after the client's FIN, exercising half-close.
-    socket.on("end", () => socket.end(hash.digest()))
+    socket.on("end", () => {
+      sockets.set(socket, performance.now())
+      socket.end(hash.digest())
+    })
   })
   server.listen(0, "127.0.0.1")
   await once(server, "listening")
@@ -53,7 +61,19 @@ export async function smokePortForwarding(backend: string, login: FixtureLogin, 
     const socket = createConnection({ host: "127.0.0.1", port: localPort })
     // The native listener can buffer the upload before TURN finishes delivering it.
     // Local TCP idleness does not measure relay progress; bound the whole exchange.
-    const deadline = setTimeout(() => socket.destroy(new Error("Forwarded TCP exchange timed out")), 60_000)
+    const deadline = setTimeout(() => {
+      // Concurrent connections can reach the target in any order. Report all
+      // active uploads alongside the stalled client's progress.
+      const progress = {
+        relayOnly, payloadBytes: payload.length, accepted,
+        client: { connected: !socket.connecting, sent: socket.bytesWritten, received: socket.bytesRead, fin: socket.writableFinished },
+        targets: [...sockets].map(([target, last]) => ({
+          received: target.bytesRead, fin: target.readableEnded, sent: target.bytesWritten,
+          idleMs: Math.round(performance.now() - last),
+        })),
+      }
+      socket.destroy(new Error(`Forwarded TCP exchange timed out ${JSON.stringify(progress)}`))
+    }, 60_000)
     try {
       await once(socket, "connect")
       socket.end(payload)
@@ -96,7 +116,7 @@ export async function smokePortForwarding(backend: string, login: FixtureLogin, 
     live?.destroy()
     await forwards.close()
     unsubscribe(); central.dispose()
-    for (const socket of sockets) socket.destroy()
+    for (const socket of sockets.keys()) socket.destroy()
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
   }
 }
