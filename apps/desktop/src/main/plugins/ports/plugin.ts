@@ -7,7 +7,7 @@ import {
   pluginMainEventaKey,
   type PluginDefinition,
 } from "../../sdk/index.ts"
-import { openNativePortForward } from "./ports-peer.ts"
+import { openNativePortForward } from "@deskfleet/daemon/ports-peer"
 
 function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid port forwarding request")

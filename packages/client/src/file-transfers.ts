@@ -262,6 +262,7 @@ export class FileTransferManager implements FilesApi {
       this.#check(job)
       const committed = await destination.call("commit", { transferId })
       transferId = undefined
+      if (!committed.value.skipped) job.value.destinationPath = committed.value.path
       job.value.state = committed.value.skipped ? "cancelled" : "completed"
     } catch (error) {
       if (job.cancelled || this.#closed) {

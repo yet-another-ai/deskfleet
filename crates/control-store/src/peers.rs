@@ -3,8 +3,11 @@ use crate::entities::{
     cp_peers as peers, cp_teams as teams, cp_users as users,
 };
 use crate::policies::{MachineAction, MachinePolicy, authorize};
-use crate::{ControlStore, Error, Result, json_query, now_ms, one_query, resource_id};
+use crate::{
+    ControlStore, Error, MachineRegistration, Result, json_query, now_ms, one_query, resource_id,
+};
 use deskfleet_protocol::control::PeerAuthorization;
+use sea_orm::sea_query::extension::postgres::PgExpr;
 use sea_orm::sea_query::{Alias, Expr, ExprTrait, JoinType, LockType, Query};
 use sea_orm::{ConnectionTrait, TransactionTrait};
 
@@ -281,11 +284,16 @@ impl ControlStore {
         .map(|v| serde_json::from_value(v).map_err(crate::Error::from))
         .collect()
     }
-    pub async fn peer_login(&self, id: &str, machine_id: &str) -> Result<String> {
+    /// Resolve the signaling recipient from the stored grant, never the event.
+    pub async fn peer_owner(
+        &self,
+        id: &str,
+        machine_id: &str,
+    ) -> Result<(String, PeerAuthorization)> {
         let row = one_query(
             &self.db,
             Query::select()
-                .column(peers::Column::LoginSessionId)
+                .columns([peers::Column::LoginSessionId, peers::Column::GrantJson])
                 .from(peers::Entity)
                 .and_where(Expr::col(peers::Column::Id).eq(id))
                 .and_where(Expr::col(peers::Column::RegistrationId).eq(resource_id(machine_id)?))
@@ -293,7 +301,10 @@ impl ControlStore {
                 .and_where(Expr::col(peers::Column::ExpiresAt).gt(now_ms())),
         )
         .await?;
-        Ok(row.try_get("", "login_session_id")?)
+        Ok((
+            row.try_get("", "login_session_id")?,
+            serde_json::from_value(row.try_get("", "grant_json")?)?,
+        ))
     }
     pub async fn revoke_peer(&self, id: &str) -> Result<Vec<PeerAuthorization>> {
         self.revoke(Expr::col(peers::Column::Id).eq(id)).await
@@ -302,9 +313,22 @@ impl ControlStore {
         self.revoke(Expr::col(peers::Column::LoginSessionId).eq(id))
             .await
     }
-    pub async fn revoke_machine_peers(&self, id: &str) -> Result<Vec<PeerAuthorization>> {
-        self.revoke(Expr::col(peers::Column::RegistrationId).eq(resource_id(id)?))
-            .await
+    pub async fn revoke_machine_peers(
+        &self,
+        machine: &MachineRegistration,
+    ) -> Result<Vec<PeerAuthorization>> {
+        // A removed registration may own either end of a delegated peer.
+        let source = Expr::col(peers::Column::GrantJson)
+            .get_json_field("actor")
+            .get_json_field("sourceMachine");
+        self.revoke(
+            Expr::col(peers::Column::RegistrationId)
+                .eq(resource_id(&machine.id)?)
+                .or(Expr::col(peers::Column::TeamId)
+                    .eq(resource_id(&machine.team_id)?)
+                    .and(source.cast_json_field("id").eq(&machine.machine_id))),
+        )
+        .await
     }
     pub async fn revoke_member_peers(
         &self,

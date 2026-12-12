@@ -5,6 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import test, { type TestContext } from "node:test"
+import type { AgentActor } from "@deskfleet/protocol/agent"
 import type { MachineOperations } from "../machine/operations.ts"
 import { McpServers } from "./servers.ts"
 import { RemoteMcp } from "./remote.ts"
@@ -13,8 +14,8 @@ import { readRemoteAgentSettings, writeRemoteAgentSettings } from "../machine/ho
 const target = { teamId: "team", machineId: "target" }
 const source = { teamId: "team", machineId: "source", sessionId: "source-session" }
 const actor = { kind: "user" as const, userId: "user", deviceId: "login", sourceMachine: { id: "source", originId: "origin" } }
-const noAccess = { allowRead: false, allowOperate: false, allowSessions: false, allowWorkspaces: false }
-const fullAccess = { allowRead: true, allowOperate: true, allowSessions: true, allowWorkspaces: true }
+const noAccess = { allowPortForwarding: false, allowRead: false, allowOperate: false, allowSessions: false, allowWorkspaces: false }
+const fullAccess = { allowPortForwarding: false, allowRead: true, allowOperate: true, allowSessions: true, allowWorkspaces: true }
 
 async function fixture(t: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), "df-remote-mcp-"))
@@ -174,7 +175,7 @@ test("real MCP discovery paginates; even a read-only tool needs operate permissi
   assert.deepEqual(await f.call("machine"), {
     catalog: { machineId: "local-target", workspaces: [{ id: "workspace" }] },
     providers: { providers: [{ id: "agent", name: "Agent" }] },
-    access: { allowRead: false, allowOperate: false, allowSessions: false, allowWorkspaces: true },
+    access: { ...noAccess, allowWorkspaces: true },
   })
   await assert.rejects(f.call("sessions"), /read it/)
   await assert.rejects(f.call("sessionCreate", { requestId: randomUUID(), provider: "agent" }), /start or message Sessions/)
@@ -184,6 +185,26 @@ test("real MCP discovery paginates; even a read-only tool needs operate permissi
   })
   assert.deepEqual(f.calls[workspaceCallIndex], ["catalog", { method: "workspaceCreate", params: { name: "Remote repo", directories: [{ path: "/srv/repo" }] } }])
   await assert.rejects(f.call("workspaceCreate", { name: "Dupes", directories: [{ path: "/srv/repo" }, { path: "/srv/repo" }] }), /unique/)
+})
+
+test("only an explicit machine port opt-in allows delegated peers, without disclosing other machine data", async t => {
+  const f = await fixture(t)
+  const byoa = { ...source, kind: "superAgent" }
+  const authorize = (from: object, who: AgentActor = actor) =>
+    f.service.handle("remoteMcp", { source: from, operation: "portForward", arguments: {} }, who, target)
+  await writeRemoteAgentSettings(f.directory, { ...fullAccess, allowSuperAgent: true })
+  await assert.rejects(f.call("portForward"), /forward TCP ports/)
+  await assert.rejects(authorize(byoa), /forward TCP ports/)
+  const portsOnly = { ...noAccess, allowPortForwarding: true }
+  await writeRemoteAgentSettings(f.directory, portsOnly)
+  assert.deepEqual(await f.service.handle("remoteMcpDiscover", source, actor, target), portsOnly)
+  assert.deepEqual(await authorize(source), { allowed: true })
+  await assert.rejects(f.call("portForward", { action: "create" }), /Unrecognized key/)
+  await assert.rejects(f.call("machine"), /does not allow/)
+  await assert.rejects(authorize({ teamId: "team", sessionId: "hosted", kind: "superAgent" },
+    { kind: "user", userId: "user", deviceId: "login" }), /source machine/)
+  await writeRemoteAgentSettings(f.directory, noAccess)
+  await assert.rejects(authorize(source), /forward TCP ports/)
 })
 
 test("a permission change during MCP startup prevents tool dispatch", async t => {

@@ -155,6 +155,43 @@ test("ports require their own action and enable native forwarding before negotia
   assert.deepEqual(f.forwardingDeadlines, [Date.parse(authorization.expiresAt)])
 })
 
+test("a delegated ports peer cannot enable forwarding without the host permission check", async context => {
+  const f = fixture(); context.after(() => f.peers.closeAll())
+  const authorization: PeerAuthorization = {
+    ...grant(), purpose: "ports", actions: ["ports:forward"],
+    actor: { ...grant().actor, sourceMachine: { originId: "remote", id: "source" } },
+  }
+  await assert.rejects(f.peers.offer({ peerId: "peer", sdp, authorization, iceServers: [] }), /MCP port forwarding is unavailable/)
+  assert.deepEqual(f.negotiation, ["create"])
+  assert.equal(f.closeCalls(), 1)
+})
+
+test("outgoing MCP transports share registration capacity until closed and cannot reuse grants", async context => {
+  let release!: () => void
+  const f = fixture(new Promise<void>(resolve => { release = resolve }))
+  const open = (id: string) => f.peers.openPortTransport(id, grant().expiresAt, {})
+  const outgoing = await Promise.all(Array.from({ length: 64 }, (_, i) => open(`out-${i}`)))
+  context.after(async () => {
+    release()
+    await Promise.all(outgoing.map(transport => transport.close()))
+    await f.peers.closeAll()
+  })
+  await f.peers.reconcile([])
+  assert.equal(f.closeCalls(), 0)
+  await assert.rejects(open("overflow"), /Registration peer capacity/)
+  const closing = outgoing[0]!.close()
+  await f.closeStarted
+  const incoming = () => f.peers.offer({ peerId: "peer", sdp, authorization: grant(), iceServers: [] })
+  await assert.rejects(incoming(), /Registration peer capacity/)
+  release()
+  await closing
+  await outgoing[0]!.close()
+  assert.equal(f.closeCalls(), 1)
+  await assert.rejects(open("out-0"), /new peer/)
+  await incoming()
+  await assert.rejects(open("overflow"), /Registration peer capacity/)
+})
+
 test("another peer purpose cannot enable forwarding through a channel label or action", async context => {
   const f = fixture(); context.after(() => f.peers.closeAll())
   await f.peers.offer({ peerId: "peer", sdp, authorization: { ...grant(), actions: [...grant().actions, "ports:forward"] }, iceServers: [] })

@@ -41,7 +41,7 @@ impl PeerEvents {
                     // The ID is untrusted until checked against this registration.
                     // Failed/stale events must not revoke another Machine's grant.
                     if !state.hub.is_current(&machine, &connection).await
-                        || state.store.peer_login(peer_id, &machine).await.is_err()
+                        || state.store.peer_owner(peer_id, &machine).await.is_err()
                         || !state.hub.is_current(&machine, &connection).await
                     {
                         continue;

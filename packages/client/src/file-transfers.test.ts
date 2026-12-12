@@ -53,11 +53,12 @@ test("same-name conflicts leave the original intact and retry can keep both", as
   await writeFile(join(source, "file.txt"), "new")
   await writeFile(join(destination, "file.txt"), "original")
   const id = await manager.enqueue({ source: { target: { kind: "local" }, path: join(source, "file.txt") }, destination: { target: remote, path: destination } })
-  await settled(manager, id, "conflict")
+  expect((await settled(manager, id, "conflict")).destinationPath).toBeUndefined()
   expect(await readFile(join(destination, "file.txt"), "utf8")).toBe("original")
   await manager.retry(id, "rename")
-  await settled(manager, id, "completed")
+  const result = await settled(manager, id, "completed")
   const copied = (await readdir(destination)).find(name => name !== "file.txt")!
+  expect(result.destinationPath).toBe(join(await realpath(destination), copied))
   expect(await readFile(join(destination, copied), "utf8")).toBe("new")
 })
 

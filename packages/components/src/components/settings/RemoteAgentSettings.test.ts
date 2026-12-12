@@ -46,7 +46,7 @@ test("loads permissions and only shows a change after it is saved", async () => 
   expect(workspaces!.attributes("aria-checked")).toBe("true")
 })
 
-test("Super Agent access defaults to off and can be changed independently", async () => {
+test("Super Agent, local delegation and port forwarding can be changed independently", async () => {
   let current = makeSnapshot({ "remoteAgents.allowRead": true, "remoteAgents.allowWorkspaces": true })
   vi.spyOn(client.settings, "getHostSettings").mockImplementation(async () => structuredClone(current))
   const save = vi.spyOn(client.settings, "patchHostSettings").mockImplementation(async patch => {
@@ -67,6 +67,13 @@ test("Super Agent access defaults to off and can be changed independently", asyn
   await flushPromises()
   expect(save).toHaveBeenLastCalledWith({ "remoteAgents.allowLocalCrossWorkspace": true })
   expect(crossWorkspace.attributes("aria-checked")).toBe("true")
+  const ports = wrapper.get('[aria-labelledby="remote-agents-allowPortForwarding-label"]')
+  expect(ports.attributes("aria-checked")).toBe("false")
+  expect(ports.attributes("aria-describedby")).toBe("remote-agents-allowPortForwarding-description")
+  await ports.trigger("click")
+  await flushPromises()
+  expect(save).toHaveBeenLastCalledWith({ "remoteAgents.allowPortForwarding": true })
+  expect(ports.attributes("aria-checked")).toBe("true")
   await wrapper.get('[aria-labelledby="remote-agents-allowRead-label"]').trigger("click")
   await flushPromises()
   expect(save).toHaveBeenLastCalledWith({ "remoteAgents.allowRead": false })
@@ -99,6 +106,7 @@ test("Chinese preferences explain the separate permissions", async () => {
   expect(wrapper.text()).toContain("允许其它机器上的 Agent 操作本机")
   expect(wrapper.text()).toContain("允许其它机器上的 Agent 在本机启动会话并发送消息")
   expect(wrapper.text()).toContain("允许其它机器上的 Agent 在本机创建工作区")
+  expect(wrapper.text()).toContain("允许其它机器上的 Agent 转发本机端口")
   expect(wrapper.text()).toContain("允许工作区会话跨本地工作区委派任务")
   expect(wrapper.text()).toContain("读取对话由独立开关控制")
 })

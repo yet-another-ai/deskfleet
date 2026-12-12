@@ -19,10 +19,11 @@ export interface PortPeer extends PortConnection {
   candidate(candidate: IceCandidate): Promise<void>
 }
 export type PortPeerFactory = (iceServers: RTCIceServer[], events: PortPeerEvents) => Promise<PortPeer>
+export type PortSignaling = Pick<CentralApi, "createPeer" | "offerPeer" | "candidatePeer" | "closePeer" | "onEvent">
 
 /** Main-process signaling owns a tunnel independently of renderer navigation. */
 export async function connectPortPeer(
-  central: CentralApi, target: { teamId: string; machineId: string }, factory: PortPeerFactory,
+  central: PortSignaling, target: { teamId: string; machineId: string }, factory: PortPeerFactory,
   failed: (error: Error) => void, signal?: AbortSignal,
 ): Promise<PortConnection> {
   let peerId: string | undefined, peer: PortPeer | undefined

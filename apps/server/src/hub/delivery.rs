@@ -176,16 +176,26 @@ impl Hub {
                             peer_id: peer.peer_id,
                             reason: reason.clone(),
                         };
-                        if let Some(daemon) = routes.daemons.values().find(|daemon| {
+                        let source = peer
+                            .actor
+                            .source_machine
+                            .as_ref()
+                            .and_then(|machine| machine["id"].as_str());
+                        for daemon in routes.daemons.values().filter(|daemon| {
                             daemon.team_id == peer.team_id
-                                && daemon.public_machine_id == peer.target_machine.id
-                        }) && daemon.sender.try_send(message.clone())
-                            == Err(outbox::SendError::Full)
-                        {
-                            // Revocation is already durable. Fetch a fresh grant
-                            // snapshot through the ordered registration gate;
-                            // unrelated active peers and the Machine stay live.
-                            daemon.sender.request_reconciliation();
+                                && (daemon.public_machine_id == peer.target_machine.id
+                                    || Some(daemon.public_machine_id.as_str()) == source)
+                        }) {
+                            if daemon.sender.try_send(message.clone())
+                                == Err(outbox::SendError::Full)
+                            {
+                                // Revocation is already durable. Fetch a fresh grant
+                                // snapshot through the ordered registration gate.
+                                daemon.sender.request_reconciliation();
+                            }
+                        }
+                        if source.is_some() {
+                            continue;
                         }
                         for clients in routes.clients.values() {
                             for client in clients.values() {

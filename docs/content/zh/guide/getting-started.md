@@ -96,7 +96,7 @@ Intel 桌面 Cask 需要先合并配套的 Tap 打包变更（[`yet-another-ai/h
 ./deskfleet-daemon settings reset worktrees.root                 # 重置单个键或分组
 ```
 
-- **远程 Agent 权限**（`true` \| `false`，默认全为 `false`）：`remoteAgents.allowRead`（读取）、`remoteAgents.allowOperate`（操作 MCP 工具）、`remoteAgents.allowSessions`（启动/发送会话）、`remoteAgents.allowWorkspaces`（创建工作区）、`remoteAgents.allowSuperAgent`（允许 Super Agent）、`remoteAgents.allowLocalCrossWorkspace`（跨本地工作区委派）。
+- **远程 Agent 权限**（`true` \| `false`，默认全为 `false`）：`remoteAgents.allowRead`（读取）、`remoteAgents.allowOperate`（操作 MCP 工具）、`remoteAgents.allowPortForwarding`、`remoteAgents.allowSessions`（启动/发送会话）、`remoteAgents.allowWorkspaces`（创建工作区）、`remoteAgents.allowSuperAgent`（允许 Super Agent）、`remoteAgents.allowLocalCrossWorkspace`（跨本地工作区委派）。
 - **Worktree 设置**：`worktrees.root`、`worktrees.branchNaming`（`semantic` \| `session`）、`worktrees.cleanup.<archived|merged|inactive|settled|unchanged>`、`worktrees.cleanup.inactiveDays`（`1`–`3650`）、`worktrees.cleanup.settledDays`（`0`–`3650`）、`worktrees.cleanup.keepLocalChanges`（`uncommitted` \| `all` \| `none`）。完整说明可运行 `./deskfleet-daemon settings --help`。
 
 ## 从源码运行（本地开发栈）

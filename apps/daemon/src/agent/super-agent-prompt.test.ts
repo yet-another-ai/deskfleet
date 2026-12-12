@@ -142,6 +142,8 @@ test("ordinary Sessions with built-in DeskFleet MCP receive delegation guidance,
   assert.equal(standard.opened[1]?.systemPrompt?.mode, "append")
   assert.match(promptText, /CommonMark/)
   assert.match(promptText, /deskfleet_session_create/)
+  assert.match(promptText, /deskfleet_remote_file_copy.*destinationPath/)
+  assert.match(promptText, /deskfleet_remote_port_forward_stop/)
   assert.match(promptText, /deskfleet_provider_configuration/)
   assert.match(promptText, /deskfleet_session_ask without a target/)
   assert.match(promptText, /task orchestration/i)

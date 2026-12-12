@@ -52,10 +52,10 @@ async function writeSettings(directory: string, filename: string, value: unknown
 /** Host-wide consent is read for every remote request. */
 export function readRemoteAgentSettings(directory: string) {
   return readSettings(directory, REMOTE_AGENT_SETTINGS, value => {
-    // A headless host may configure hosted access or local cross-workspace delegation without peer Agent preferences.
+    // A headless host may enable these permissions without configuring read or operate access.
     if (value && typeof value === "object" && !Array.isArray(value)) {
       const keys = Object.keys(value)
-      if (keys.length > 0 && keys.every(key => key === "allowSuperAgent" || key === "allowLocalCrossWorkspace")) {
+      if (keys.length > 0 && keys.every(key => key === "allowSuperAgent" || key === "allowLocalCrossWorkspace" || key === "allowPortForwarding")) {
         return remoteAgentSettings({ allowRead: false, allowOperate: false, ...value })
       }
     }

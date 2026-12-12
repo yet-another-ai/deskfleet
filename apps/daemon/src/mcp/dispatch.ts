@@ -10,6 +10,7 @@ import { validateAgentConfigurationSelection, type AgentConfiguration, type Agen
 import { validateCatalogParams } from "@deskfleet/protocol/catalog"
 import { validateProviderId } from "@deskfleet/protocol/provider"
 import type { MachineOperations } from "../machine/operations.ts"
+import type { McpCallContext } from "../agent/mcp.ts"
 import { dispatchRemoteFiles, dispatchRemoteFileTransfer } from "./files.ts"
 import {
   cancelMcpSessionTurn, forkMcpSession, runMcpSessionLifecycle,
@@ -376,6 +377,7 @@ export async function dispatchMcp(
   remote?: (request: RemoteMcpRequest) => Promise<unknown>,
   allowLocalCrossWorkspace?: () => Promise<boolean> | boolean,
   scheduleBridge?: McpScheduleBridge,
+  context?: McpCallContext,
 ): Promise<unknown> {
   const params = object(value)
   const source = await operations.agents.requireActive(scope.sessionId)
@@ -412,9 +414,18 @@ export async function dispatchMcp(
   }
   if (method.startsWith("remoteMcp/")) {
     const operation = method.slice("remoteMcp/".length)
-    const lifecycle = sessionLifecycleTools.find(tool => tool.operation === operation)
-    if (!lifecycle && !["machines", "machine", "providerConfiguration", "providerProbe", "agentUsage", "sessions", "session", "history", "sessionCreate", "sessionSend", "sessionCancel", "sessionFork", "sessionAnswer", "workspaceCreate", "workspaceUpdate", "workspaceDelete", "gitBranches", "gitStatus", "gitDiff", "fileList", "fileReadText", "schedules", "scheduleCreate", "scheduleUpdate", "scheduleDelete", "scheduleRun", "mcpServers", "mcpTools", "mcpCall", "files", "fileUpload", "fileDownload"].includes(operation)) throw new Error("Unsupported remote MCP operation")
     if (!remote || actor.kind !== "user" || !actor.userId || !actor.deviceId) throw new Error("Remote Agent delegation is unavailable")
+    const { userId, deviceId } = actor
+    if (operation === "fileCopy" || operation === "fileUpload" || operation === "fileDownload") {
+      return dispatchRemoteFileTransfer(operation, params, machineId => (operation, args) =>
+        remote({ userId, deviceId, sessionId: scope.sessionId, operation, machineId, arguments: args }), context?.signal)
+    }
+    if (operation === "portForward" || operation === "portForwards" || operation === "portForwardStop") {
+      if (!context?.ports) throw new Error("Session port forwarding is unavailable")
+      return context.ports.dispatch(operation, params, context.signal)
+    }
+    const lifecycle = sessionLifecycleTools.find(tool => tool.operation === operation)
+    if (!lifecycle && !["machines", "machine", "providerConfiguration", "providerProbe", "agentUsage", "sessions", "session", "history", "sessionCreate", "sessionSend", "sessionCancel", "sessionFork", "sessionAnswer", "workspaceCreate", "workspaceUpdate", "workspaceDelete", "gitBranches", "gitStatus", "gitDiff", "fileList", "fileReadText", "schedules", "scheduleCreate", "scheduleUpdate", "scheduleDelete", "scheduleRun", "mcpServers", "mcpTools", "mcpCall", "files"].includes(operation)) throw new Error("Unsupported remote MCP operation")
     const { machineId, ...args } = params
     if (operation !== "machines" && (typeof machineId !== "string" || !machineId)) throw new Error("A target machine is required")
     if (operation === "machines" && machineId !== undefined) throw new Error("Machine discovery takes no target")
@@ -445,13 +456,9 @@ export async function dispatchMcp(
     if (operation === "scheduleCreate") remoteArgs = validateRemoteScheduleCreate(args)
     if (operation === "scheduleUpdate") remoteArgs = validateRemoteScheduleUpdate(args)
     if (operation === "scheduleDelete" || operation === "scheduleRun") remoteArgs = validateRemoteScheduleId(args)
-    const { userId, deviceId } = actor
     const callRemote = (remoteOperation: RemoteMcpOperation, callArgs: Record<string, unknown>) =>
       remote({ userId, deviceId, sessionId: scope.sessionId, operation: remoteOperation, ...(typeof machineId === "string" ? { machineId } : {}), arguments: callArgs })
     if (operation === "files") return dispatchRemoteFiles(args, callRemote)
-    if (operation === "fileUpload" || operation === "fileDownload") {
-      return dispatchRemoteFileTransfer(operation === "fileUpload" ? "upload" : "download", machineId as string, args, callRemote)
-    }
     if (operation === "sessionCreate" || operation === "sessionSend") {
       return dispatchAssignment(operations.agents.journal, scope.sessionId, actor, requestIdSchema.parse(remoteArgs.requestId), method,
         { ...remoteArgs, machineId }, ({ machineId: _boundTarget, ...bound }) => callRemote(operation, bound),

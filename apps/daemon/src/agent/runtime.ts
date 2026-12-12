@@ -399,6 +399,7 @@ export class AgentRuntime {
           )
         }
         appendedInstructions.push(
+          "To hand off files or directories between machines, use deskfleet_remote_file_upload, deskfleet_remote_file_download, or deskfleet_remote_file_copy between two remote machines. Give the receiving Agent the returned destinationPath after a successful transfer. To access a remote loopback service from this machine, use deskfleet_remote_port_forward and stop it with deskfleet_remote_port_forward_stop when done.",
           "Use the DeskFleet MCP Session tools (deskfleet_session_create, deskfleet_session_send, deskfleet_sessions, deskfleet_session, and deskfleet_session_history, plus their remote equivalents) for task orchestration—such as coordinating independent tasks, cross-workspace or cross-machine workflows, or dispatching work to specific Agents and models—not for subagent scenarios; keep routine in-task subagent work in your native subagents instead of spawning separate DeskFleet Sessions. Inspect available Agents and model parameters with deskfleet_providers and deskfleet_provider_configuration (or deskfleet_remote_machine and deskfleet_remote_provider_configuration) before selecting provider or model configuration.",
         )
       }

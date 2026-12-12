@@ -65,6 +65,12 @@ const directories = {
   description: "Ordered absolute directory paths; the first directory is the Workspace default.",
 }
 
+const transferFields = {
+  sourcePath: { ...id, description: "Absolute path of the source file or directory." },
+  destinationDirectory: { ...id, description: "Existing absolute directory on the receiving machine." },
+  conflict: { enum: ["ask", "replace", "rename", "skip"], description: "Defaults to ask, which reports a conflict without overwriting anything." },
+}
+
 /** The tool surface is independent of an ACP provider and of daemon implementation details. */
 export const DESKFLEET_TOOLS: (Tool & { method: string })[] = [
   ...remoteTools.flatMap<Tool & { method: string }>(entry => {
@@ -73,8 +79,41 @@ export const DESKFLEET_TOOLS: (Tool & { method: string })[] = [
     return [{ ...ToolSchema.parse(definition), method: `remoteMcp/${operation}` }]
   }),
   { name: "deskfleet_remote_files", method: "remoteMcp/files", description: "List a directory or stat a file or directory on another machine. Omit path when listing to inspect the remote machine's home directory and filesystem roots. Requires read or operate permission.", inputSchema: object({ machineId: id, operation: { enum: ["list", "stat"] }, path: id }, ["machineId"]) },
-  { name: "deskfleet_remote_file_upload", method: "remoteMcp/fileUpload", description: "Upload a local file or directory to a destination directory on another machine. Requires the target's operate permission.", inputSchema: object({ machineId: id, sourcePath: id, destinationDirectory: id, conflict: { enum: ["ask", "replace", "rename", "skip"] } }, ["machineId", "sourcePath", "destinationDirectory"]) },
-  { name: "deskfleet_remote_file_download", method: "remoteMcp/fileDownload", description: "Download a file or directory from another machine into a local destination directory. Requires the target's read or operate permission.", inputSchema: object({ machineId: id, sourcePath: id, destinationDirectory: id, conflict: { enum: ["ask", "replace", "rename", "skip"] } }, ["machineId", "sourcePath", "destinationDirectory"]) },
+  {
+    name: "deskfleet_remote_file_upload", method: "remoteMcp/fileUpload",
+    description: "Upload a local file or directory to another machine. Requires the target's operate permission. Give the receiving Agent the returned destinationPath on success.",
+    inputSchema: object({ machineId: id, ...transferFields }, ["machineId", "sourcePath", "destinationDirectory"]),
+  },
+  {
+    name: "deskfleet_remote_file_download", method: "remoteMcp/fileDownload",
+    description: "Download a file or directory from another machine into a local directory. Requires the target's read or operate permission. Returns destinationPath on success.",
+    inputSchema: object({ machineId: id, ...transferFields }, ["machineId", "sourcePath", "destinationDirectory"]),
+  },
+  {
+    name: "deskfleet_remote_file_copy", method: "remoteMcp/fileCopy",
+    description: "Copy a file or directory between two other machines in this Team via the calling daemon. Requires read or operate on the source and operate on the destination. Give the receiving Agent the returned destinationPath on success.",
+    inputSchema: object({ sourceMachineId: id, destinationMachineId: id, ...transferFields },
+      ["sourceMachineId", "destinationMachineId", "sourcePath", "destinationDirectory"]),
+  },
+  {
+    name: "deskfleet_remote_port_forward", method: "remoteMcp/portForward",
+    description: "Forward a TCP service on another machine's loopback interface to 127.0.0.1 on this Agent's machine. Requires allowPortForwarding and a live user login. Returns id and localPort. Stop when done. Expires with the MCP lease or after at most one hour.",
+    inputSchema: object({
+      machineId: id, targetPort: { type: "integer", minimum: 1, maximum: 65535 },
+      targetHost: { enum: ["127.0.0.1", "::1", "localhost"], default: "127.0.0.1" },
+      localPort: { type: "integer", minimum: 0, maximum: 65535, default: 0, description: "Omit or pass zero for an available local port." },
+    }, ["machineId", "targetPort"]),
+  },
+  {
+    name: "deskfleet_remote_port_forwards", method: "remoteMcp/portForwards",
+    description: "List this Agent's active TCP forwards with IDs, local addresses and remote targets.",
+    inputSchema: object({}),
+  },
+  {
+    name: "deskfleet_remote_port_forward_stop", method: "remoteMcp/portForwardStop",
+    description: "Close this Agent's TCP forward and its connections by id. The target service keeps running.",
+    inputSchema: object({ id: { type: "string", format: "uuid" } }, ["id"]),
+  },
   { name: "deskfleet_context", method: "catalogList", description: "Read this Agent's authorized machine and Workspace context, including available directories and (for machine-scoped or Super Agent Sessions) live system status, active terminals, and workload summary.", inputSchema: object({}) },
   { name: "deskfleet_workspace_create", method: "workspaceCreate", description: "Create a Workspace on this machine from one or more existing absolute directory paths; the first path is the default directory. Available to machine-scoped Sessions.", inputSchema: object({ name: id, directories }, ["name", "directories"]) },
   { name: "deskfleet_workspace_update", method: "workspaceUpdate", description: "Update a Workspace's name and ordered directories on this machine. Available to machine-scoped and Super Agent Sessions.", inputSchema: object({ workspaceId: id, name: id, directories }, ["workspaceId", "name", "directories"]) },

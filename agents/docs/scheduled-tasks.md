@@ -160,8 +160,9 @@ initiating turn and client connection have ended.
 
 In desktop **Preferences → This computer**, **Allow Super Agent to use this
 computer** grants all hosted machine tools with one switch. Agents running on
-other machines have four independent switches for reading this computer,
-operating it, starting and messaging Sessions, and creating Workspaces.
+other machines have separate switches for reading this computer, operating it,
+forwarding loopback TCP ports, starting and messaging Sessions, and creating
+Workspaces.
 All switches default to off.
 
 Headless operators can configure these switches with
@@ -190,7 +191,7 @@ or credential.
 
 | Tool | Permission for Agents on other machines | Result |
 | --- | --- | --- |
-| `deskfleet_remote_machines` | Read, operate, session, or workspace | Other online machines in the same Team and their current permissions |
+| `deskfleet_remote_machines` | Read, operate, port forwarding, session, or workspace | Other online machines in the same Team and their current permissions |
 | `deskfleet_remote_machine` | Read, session, or workspace | Catalog, Workspaces, directories, and public provider identities |
 | `deskfleet_remote_provider_configuration` | Read or session | Available models, reasoning efforts, modes, and provider configuration options (optionally scoped to a Workspace or partial configuration) |
 | `deskfleet_remote_sessions` | Read | Sessions, optionally filtered by Workspace |
@@ -205,6 +206,48 @@ or credential.
 | `deskfleet_remote_files` | Read or operate | Directory listing (including home directory and filesystem roots) or file/directory stat |
 | `deskfleet_remote_file_upload` | Operate | Upload a local file or directory to a destination directory on the target machine |
 | `deskfleet_remote_file_download` | Read or operate | Download a remote file or directory into a local destination directory |
+| `deskfleet_remote_file_copy` | Read or operate on the source and operate on the destination | Copy a file or directory between two other machines |
+| `deskfleet_remote_port_forward` | Port forwarding | Bind a local TCP listener and connect it to a remote loopback service |
+| `deskfleet_remote_port_forwards` | Issuing lease | List this Agent's active forwards |
+| `deskfleet_remote_port_forward_stop` | Issuing lease | Release the specified listener and connections |
+
+### Handing results to another Agent
+
+For a build on Machine B and a test run on Machine C, the coordinator on
+Machine A calls `deskfleet_remote_file_copy` with the two IDs returned by
+`deskfleet_remote_machines`. Use absolute paths in each host's filesystem.
+
+```json
+{
+  "sourceMachineId": "2",
+  "sourcePath": "/build/output",
+  "destinationMachineId": "3",
+  "destinationDirectory": "/tests/incoming",
+  "conflict": "rename"
+}
+```
+
+On success, pass the returned `destinationPath` to the receiving Session in its
+next prompt. The receiving host chooses the final path, including any rename.
+The default `ask` reports a conflict. Use `skip` to leave an existing item alone
+(check `skipped`), or `replace` to overwrite it. If A is one endpoint, use
+`deskfleet_remote_file_upload` or `deskfleet_remote_file_download` with a single
+`machineId`. All three operations use the [file transfer manager](files.md).
+The daemon streams file chunks through the authenticated backend management
+route. A remote copy passes through A in memory. The MCP result contains
+metadata, so the Agent can hand off a path without including bytes in its prompt.
+The local MCP gateway allows 15 minutes per transfer. Closing the lease or
+disconnecting the caller cancels outstanding work and initiates cleanup.
+
+For a live service on B, the Agent that needs the connection calls
+`deskfleet_remote_port_forward` with B's `machineId` and `targetPort`. Use
+`127.0.0.1` and the returned `localPort` on the caller's machine, then pass the
+returned `id` to `deskfleet_remote_port_forward_stop`. See
+[TCP forwarding](ports.md) for the independent host permission and lifetime.
+File transfers and TCP listeners require a machine-hosted Agent. Hosted
+coordinators can delegate these steps to a worker.
+
+### Remote tool activity
 
 Chat displays remote MCP calls as cards with the target's name from the current
 Team directory (or its Machine ID when unavailable), the tool/action, and returned
