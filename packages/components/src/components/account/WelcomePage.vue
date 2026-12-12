@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import UiButton from "../common/UiButton.vue"
 import UiScrollArea from "../common/UiScrollArea.vue"
-import { Bot, Check, ChevronRight, FolderOpen, KeyRound, Monitor, MousePointer2, Network, RotateCcw, ShieldCheck } from "@lucide/vue"
+import { ArrowRight, Bot, Check, ChevronRight, FolderOpen, KeyRound, Monitor, MousePointer2, Network, RotateCcw, ShieldCheck } from "@lucide/vue"
 import { useEventListener, whenever } from "@vueuse/core"
 import { computed, onBeforeUnmount, ref } from "vue"
 import { useI18n } from "vue-i18n"
@@ -11,6 +11,7 @@ import { readMarketingAttribution, readStoredTelemetryConsent } from "@deskfleet
 import { DESKTOP_ONBOARDING_PERMISSIONS, type OnboardingPermission, type OnboardingPermissionsState, type OnboardingState, type OnboardingStep } from "@deskfleet/client/onboarding"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
 import { setUserTelemetryConsent, userTelemetryConsent } from "../../services/analytics.ts"
+import OnboardingCard from "./OnboardingCard.vue"
 import BrandLogo from "../common/BrandLogo.vue"
 import AuvPermissionControls from "../common/AuvPermissionControls.vue"
 import WindowsDesktopServiceOnboarding from "./WindowsDesktopServiceOnboarding.vue"
@@ -57,6 +58,7 @@ const steps = computed<OnboardingStep[]>(() => firstRun ? ["account", "machineCo
 const icons = { localNetwork: Network, fullDiskAccess: FolderOpen, screenCapture: Monitor, accessibility: MousePointer2, windowsDesktopService: ShieldCheck, auv: Bot, account: KeyRound, machineControl: Monitor, complete: Check }
 const currentIndex = computed(() => steps.value.indexOf(step.value))
 const message = (reason: unknown) => reason instanceof Error ? reason.message : String(reason)
+const showDemo = computed(() => step.value === "account" && !session.account.value.user)
 const stepLabel = (value: OnboardingStep) => t(wayland.value && (value === "screenCapture" || value === "accessibility")
   ? `welcome.wayland.${value}.title` : `welcome.steps.${value}`)
 
@@ -205,15 +207,15 @@ onBeforeUnmount(() => { unsubscribe?.() })
   <div class="app-drag titlebar-overlay-inset flex h-12 shrink-0 items-center gap-2 px-5 text-[13px] font-medium" :class="host.platform === 'darwin' && 'pl-20'">
     <BrandLogo :size="24" decorative />{{ session.site.value?.siteName ?? 'DeskFleet' }}
   </div>
-  <UiScrollArea as="main" class="min-h-0 flex-1" content-class="flex min-h-full flex-col justify-center p-5 sm:p-8">
-    <div class="ui-card mx-auto my-auto grid w-full max-w-4xl overflow-hidden md:grid-cols-[0.9fr_1.1fr]">
-      <aside class="flex flex-col gap-6 border-b border-ui-border bg-ui-sidebar p-7 md:border-b-0 md:border-r md:p-9">
-        <div>
+  <UiScrollArea as="main" class="min-h-0 flex-1" content-class="flex min-h-full flex-col p-4 sm:p-8">
+    <OnboardingCard :demo="showDemo">
+      <aside :class="showDemo ? (firstRun ? 'mb-7' : 'sr-only') : 'flex flex-col gap-6 border-b border-ui-border bg-ui-sidebar p-7 md:border-b-0 md:border-r md:p-9'">
+        <div v-if="!showDemo">
           <BrandLogo :size="52" class="mb-5" />
           <p class="m-0 text-2xl font-semibold tracking-tight">{{ t("welcome.title") }}</p>
           <p class="m-0 mt-3 max-w-xs text-sm leading-relaxed text-ui-text-muted">{{ t(firstRun ? "welcome.description" : "account.signInDescription") }}</p>
         </div>
-        <ol class="m-0 flex list-none flex-wrap gap-3 p-0 md:flex-col md:gap-4" :aria-label="t('welcome.progress')">
+        <ol class="m-0 flex list-none flex-wrap gap-3 p-0 md:gap-4" :class="!showDemo && 'md:flex-col'" :aria-label="t('welcome.progress')">
           <li v-for="(item, index) in steps" :key="item" class="flex items-center gap-3 text-sm" :aria-current="item === step ? 'step' : undefined" :class="item === step ? 'font-medium text-ui-text' : 'text-ui-text-muted'">
             <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-ui-border" :class="item === step && 'bg-ui-canvas shadow-sm'">
               <Check v-if="index < currentIndex" :size="15" aria-hidden="true" />
@@ -223,7 +225,7 @@ onBeforeUnmount(() => { unsubscribe?.() })
           </li>
         </ol>
       </aside>
-      <section class="flex min-w-0 flex-col justify-center p-7 md:min-h-110 md:p-9">
+      <section :class="!showDemo && 'flex min-w-0 flex-col justify-center p-7 md:min-h-110 md:p-9'">
         <template v-if="step === 'machineControl'">
           <Monitor :size="30" :stroke-width="1.5" class="mb-5 text-ui-text-muted" aria-hidden="true" />
           <p class="m-0 mb-2 text-xs text-ui-text-muted">{{ t("welcome.stepCount", { current: currentIndex + 1, total: steps.length }) }}</p>
@@ -296,7 +298,8 @@ onBeforeUnmount(() => { unsubscribe?.() })
         </template>
         <form v-else class="flex flex-col gap-5" @submit.prevent="submit">
           <div>
-            <h1 class="m-0 text-xl font-semibold">{{ t("account.signIn") }}</h1>
+            <BrandLogo v-if="showDemo && !firstRun" :size="46" class="mb-5 hidden md:block" decorative />
+            <h1 class="m-0 text-2xl font-semibold tracking-tight">{{ t("account.signIn") }}</h1>
             <p class="m-0 mt-3 text-sm leading-relaxed text-ui-text-muted">{{ t("account.signInDescription") }}</p>
           </div>
           <label v-if="session.site.value?.telemetryEnabled" class="flex cursor-pointer items-start gap-3 rounded-lg border border-ui-border bg-ui-sidebar p-3.5 text-sm">
@@ -313,11 +316,12 @@ onBeforeUnmount(() => { unsubscribe?.() })
             </span>
           </label>
           <p v-if="error" role="alert" class="m-0 break-words text-sm text-ui-danger">{{ error }}</p>
-          <UiButton variant="primary" class="min-h-9 text-sm" type="submit" :disabled="pending || refreshing">
+          <UiButton variant="primary" class="h-11 text-sm" type="submit" :disabled="pending || refreshing">
             {{ session.account.value.user ? t("welcome.continueAs", { name: session.account.value.user.name }) : t(pending ? "account.signingIn" : "account.continueSignIn") }}
+            <ArrowRight v-if="showDemo && !pending" :size="16" aria-hidden="true" />
           </UiButton>
         </form>
       </section>
-    </div>
+    </OnboardingCard>
   </UiScrollArea>
 </template>

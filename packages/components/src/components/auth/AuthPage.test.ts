@@ -4,6 +4,7 @@ import { HttpError, type HttpCentralClient } from "@deskfleet/client/http-centra
 import { writeStoredTelemetryConsent } from "@deskfleet/client/marketing-attribution"
 import { i18n } from "../../i18n/index.ts"
 import { setErrorReportingUser } from "../../services/error-reporting.ts"
+import OnboardingReel from "../account/OnboardingReel.vue"
 import AuthPage from "./AuthPage.vue"
 
 vi.mock("../../services/error-reporting.ts", () => ({ setErrorReportingUser: vi.fn() }))
@@ -221,6 +222,7 @@ test("password sign-in shows a localized invalid-credentials message", async () 
     return {}
   })
   await flushPromises()
+  expect(view!.findComponent(OnboardingReel).exists()).toBe(true)
   await view!.get('input[type="email"]').setValue("ada@example.test")
   await view!.get('input[type="password"]').setValue("not-the-right-password")
   await view!.get("form").trigger("submit"); await flushPromises()
@@ -413,6 +415,7 @@ test("registration with no configured terms does not require a checkbox", async 
 test("recovery does not request consent even when registration terms are configured", async () => {
   const request = mountAt("/auth/recovery", async () => ({ registrationEnabled: true, termsOfServiceUrl: "https://example.test/terms", privacyTermsUrl: "https://example.test/privacy" }))
   await flushPromises()
+  expect(view!.findComponent(OnboardingReel).exists()).toBe(false)
   expect(view!.find('[role="checkbox"]').exists()).toBe(false)
   expect(view!.find('a[target="_blank"]').exists()).toBe(false)
   await view!.get('input[type="email"]').setValue("grace@example.test")

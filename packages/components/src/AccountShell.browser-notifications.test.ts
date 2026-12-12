@@ -5,6 +5,7 @@ import { getClient } from "@deskfleet/client/platform"
 import { getBrowserNotificationPermission, requestBrowserNotificationPermission } from "@deskfleet/client/browser-notifications"
 import { i18n } from "./i18n/index.ts"
 import AccountShell from "./AccountShell.vue"
+import OnboardingReel from "./components/account/OnboardingReel.vue"
 import { fakeCentral } from "./test/central.ts"
 
 vi.mock("@deskfleet/client/browser-notifications", () => ({
@@ -43,6 +44,7 @@ test.each(["granted", "denied", "default"] as const)("web onboarding requests on
   vi.mocked(requestBrowserNotificationPermission).mockResolvedValue(result)
   const fake = await render()
   expect(view!.get("h1").text()).toBe("Stay up to date with your tasks")
+  expect(view!.findComponent(OnboardingReel).exists()).toBe(true)
   expect(requestBrowserNotificationPermission).not.toHaveBeenCalled()
   expect(localStorage.getItem(storageKey)).toBeNull()
   await click("Enable notifications")
@@ -55,6 +57,7 @@ test.each(["granted", "denied", "default"] as const)("web onboarding requests on
 test("signed-in users can skip the one-time notification prompt across remounts", async () => {
   await render(true)
   expect(view!.get("h1").text()).toBe("Stay up to date with your tasks")
+  expect(view!.findComponent(OnboardingReel).exists()).toBe(false)
   await click("Skip for now")
   expect(requestBrowserNotificationPermission).not.toHaveBeenCalled()
   expect(localStorage.getItem(storageKey)).toBe("true")

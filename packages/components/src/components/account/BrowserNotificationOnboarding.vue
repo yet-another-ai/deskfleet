@@ -4,11 +4,12 @@ import { ref } from "vue"
 import { useI18n } from "vue-i18n"
 import { requestBrowserNotificationPermission } from "@deskfleet/client/browser-notifications"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
+import OnboardingCard from "./OnboardingCard.vue"
 import BrandLogo from "../common/BrandLogo.vue"
 import UiButton from "../common/UiButton.vue"
 import UiScrollArea from "../common/UiScrollArea.vue"
 
-defineProps<{ siteName: string }>()
+defineProps<{ siteName: string; showDemo: boolean }>()
 const emit = defineEmits<{ complete: [] }>()
 const client = usePlatformClient()
 const { t } = useI18n()
@@ -36,16 +37,16 @@ async function enable(): Promise<void> {
   <div class="flex h-12 shrink-0 items-center gap-2 px-5 text-[13px] font-medium">
     <BrandLogo :size="24" decorative />{{ siteName }}
   </div>
-  <UiScrollArea as="main" class="min-h-0 flex-1" content-class="flex min-h-full flex-col justify-center p-5 sm:p-8">
-    <div class="ui-card mx-auto my-auto grid w-full max-w-4xl overflow-hidden md:grid-cols-[0.9fr_1.1fr]">
-      <aside class="flex flex-col gap-6 border-b border-ui-border bg-ui-sidebar p-7 md:border-b-0 md:border-r md:p-9">
+  <UiScrollArea as="main" class="min-h-0 flex-1" content-class="flex min-h-full flex-col p-4 sm:p-8">
+    <OnboardingCard :demo="showDemo">
+      <aside v-if="!showDemo" class="flex flex-col gap-6 border-b border-ui-border bg-ui-sidebar p-7 md:border-b-0 md:border-r md:p-9">
         <div>
           <BrandLogo :size="52" class="mb-5" />
           <p class="m-0 text-2xl font-semibold tracking-tight">{{ t("welcome.title") }}</p>
           <p class="m-0 mt-3 max-w-xs text-sm leading-relaxed text-ui-text-muted">{{ t("welcome.notificationsDescription") }}</p>
         </div>
       </aside>
-      <section class="flex min-w-0 flex-col justify-center p-7 md:min-h-110 md:p-9">
+      <section :class="!showDemo && 'flex min-w-0 flex-col justify-center p-7 md:min-h-110 md:p-9'">
         <Bell :size="30" :stroke-width="1.5" class="mb-5 text-ui-text-muted" aria-hidden="true" />
         <h1 class="m-0 text-xl font-semibold">{{ t("welcome.notificationsTitle") }}</h1>
         <p class="m-0 mt-3 text-sm leading-relaxed text-ui-text-muted">{{ t(client.mobile ? "welcome.mobileNotificationsDetails" : "welcome.notificationsDetails") }}</p>
@@ -55,6 +56,6 @@ async function enable(): Promise<void> {
           <UiButton :disabled="pending" @click="emit('complete')">{{ t("welcome.skip") }}</UiButton>
         </div>
       </section>
-    </div>
+    </OnboardingCard>
   </UiScrollArea>
 </template>

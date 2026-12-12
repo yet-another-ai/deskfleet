@@ -7,6 +7,7 @@ import type { DesktopPermissionsState, LocalAgentState } from "@deskfleet/client
 import { onboardingPermissions, type OnboardingApi, type OnboardingPermission, type OnboardingPermissionsState, type OnboardingState, type OnboardingStep } from "@deskfleet/client/onboarding"
 import { i18n } from "./i18n/index.ts"
 import AccountShell from "./AccountShell.vue"
+import OnboardingReel from "./components/account/OnboardingReel.vue"
 import { fakeCentral } from "./test/central.ts"
 
 let view: VueWrapper | undefined
@@ -382,6 +383,7 @@ test("welcome signs in, asks about this machine, then guides permissions", async
   app.mount()
   await flushPromises()
   expect(view!.get("h1").text()).toBe("Sign in to DeskFleet")
+  expect(view!.findComponent(OnboardingReel).exists()).toBe(true)
   expect(view!.find('[name="server-url"]').exists()).toBe(false)
   expect(app.onboarding.permissions).not.toHaveBeenCalled()
   app.fake.central.login.mockRejectedValueOnce(new Error("Sign-in cancelled"))
@@ -392,6 +394,7 @@ test("welcome signs in, asks about this machine, then guides permissions", async
   expect(app.fake.central.login).toHaveBeenCalledTimes(2)
   expect(app.onboarding.advanceAccount).toHaveBeenCalledOnce()
   expect(view!.get("h1").text()).toBe("Allow this machine to be controlled?")
+  expect(view!.findComponent(OnboardingReel).exists()).toBe(false)
   expect(view!.findAll("ol li").map(item => item.text())).toEqual(["Your account", "This machine"])
   window.dispatchEvent(new Event("focus"))
   await flushPromises()
@@ -400,6 +403,7 @@ test("welcome signs in, asks about this machine, then guides permissions", async
   await click("Yes, allow control")
   expect(app.onboarding.setMachineControlEnabled).toHaveBeenCalledExactlyOnceWith(true)
   expect(view!.get("h1").text()).toBe("Local network")
+  expect(view!.findComponent(OnboardingReel).exists()).toBe(false)
   await click("Skip for now")
   expect(view!.get("h1").text()).toBe("Full Disk Access")
   expect(view!.findAll("ol li").map(item => item.text())).toEqual(["Your account", "This machine", "Local network", "Full Disk Access", "Screen recording", "Mouse and keyboard control"])
@@ -625,6 +629,7 @@ test("completed setup shows the same welcome sign-in without repeating permissio
   await flushPromises()
   expect(view!.get("h1").text()).toBe("Sign in to DeskFleet")
   expect(view!.text()).toContain("Welcome to DeskFleet")
+  expect(view!.findComponent(OnboardingReel).exists()).toBe(true)
   expect(view!.text()).not.toContain("Full Disk Access")
   expect(view!.find('input[type="url"]').exists()).toBe(false)
   await submit()
