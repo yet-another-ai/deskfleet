@@ -1,3 +1,5 @@
+import { isAgentManagementMethod } from "@deskfleet/protocol/management"
+import { SCHEDULE_METHODS } from "@deskfleet/protocol/schedule"
 import { readSystemStatus } from "./system-status.ts"
 import type { AgentSessions } from "../agent/sessions.ts"
 import type { AgentActor, AgentMethod } from "@deskfleet/protocol/agent"
@@ -18,14 +20,10 @@ import type { McpServers } from "../mcp/servers.ts"
 import { mcpServerInput, validateMcpServerId } from "../mcp/server-input.ts"
 import type { SystemStatus } from "@deskfleet/protocol/system"
 
-const MANAGEMENT = new Set<AgentMethod>([
-  "_deskfleet/agent/configuration", "_deskfleet/agent/usage",
+// Only daemon callers can use these operations through this dispatcher.
+const INTERNAL_AGENT_METHODS = new Set<AgentMethod>([
   "_deskfleet/session-defaults/get", "_deskfleet/session-defaults/set", "_deskfleet/session-defaults/coordinator-options",
-  "_deskfleet/session/configuration", "_deskfleet/session/configure", "_deskfleet/session/switch-agent",
-  "_deskfleet/session/create", "_deskfleet/session/fork", "_deskfleet/session/archive", "_deskfleet/session/restore", "_deskfleet/session/rename", "_deskfleet/session/yolo", "_deskfleet/session/delete",
-  "_deskfleet/session/list", "_deskfleet/session/subscribe", "_deskfleet/session/history", "_deskfleet/command/get",
-  "_deskfleet/session/read", "_deskfleet/session/unread",
-  "_deskfleet/git/branches",
+  "_deskfleet/session/subscribe", "_deskfleet/session/history",
 ])
 
 /** The authenticated server selects the actor; request params never supply identity. */
@@ -94,12 +92,12 @@ export class MachineOperations {
       await this.mcpServers.remove(input.serverId)
       return null
     }
-    if (["scheduleList", "scheduleCreate", "scheduleUpdate", "scheduleDelete", "scheduleRun"].includes(method)) {
+    if (SCHEDULE_METHODS.has(method)) {
       if (!this.schedules) throw new Error("Scheduled tasks are unavailable")
       if (method === "scheduleCreate") return this.#workspaceMutation(() => this.schedules!.handle(method, params, actor))
       return this.schedules.handle(method, params, actor)
     }
-    if (MANAGEMENT.has(method as AgentMethod)) return this.agents.handle(method as AgentMethod, params, actor)
+    if (isAgentManagementMethod(method) || INTERNAL_AGENT_METHODS.has(method as AgentMethod)) return this.agents.handle(method as AgentMethod, params, actor)
     const request = parseMachineRequest(method, params)
     switch (request.method) {
       case "catalogList":

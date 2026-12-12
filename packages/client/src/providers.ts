@@ -4,6 +4,7 @@ import type {
   AgentProviderInput,
   AgentProviderSettings,
   ProviderSnapshot,
+  ProviderMethods,
   ProviderTemplateUpdates,
   ProviderTestResult,
   ProviderProbeResult,
@@ -45,11 +46,11 @@ export interface ProvidersApi {
 }
 
 /** The transport owns read policy and subscriptions. Both adapters encode writes identically. */
-export function providerActions(call: <T>(method: string, params: unknown) => Promise<T>): Omit<ProvidersApi, "list" | "display" | "onChanged"> {
+export function providerActions(call: <M extends keyof ProviderMethods>(method: M, params: ProviderMethods[M]["params"]) => Promise<ProviderMethods[M]["result"]>): Omit<ProvidersApi, "list" | "display" | "onChanged"> {
   return {
     create: provider => call("providerCreate", { provider }),
     update: (providerId, changes) => call("providerUpdate", { providerId, changes }),
-    remove: providerId => call("providerRemove", { providerId }),
+    remove: async providerId => { await call("providerRemove", { providerId }) },
     test: provider => call("providerTest", { provider }),
     probe: provider => call("providerProbe", { provider }),
     discoverWorkspaces: providerId => call("providerDiscoverWorkspaces", { providerId }),

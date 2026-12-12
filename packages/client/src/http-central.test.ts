@@ -593,7 +593,7 @@ test("fetch failures retain request context and a caller stack before Electron s
 test("HTTP errors keep their status and code instead of becoming fetch failures", async () => {
   const f = setup()
   f.fetch.mockResolvedValueOnce(new Response(JSON.stringify({ error: { code: "operation_failed", message: "fetch failed" } }), { status: 502 }))
-  const failure = await f.client.rpc("team", "machine", "_deskfleet/agent/configuration", {}).catch(error => error)
+  const failure = await f.client.rpc("team", "machine", "_deskfleet/agent/configuration", { provider: "fixture" }).catch(error => error)
   expect(failure).toBeInstanceOf(HttpError)
   expect(failure).toMatchObject({ name: "Error", message: "fetch failed", status: 502, code: "operation_failed" })
   expect(serializeCentralRequestError(failure)).toMatchObject({ diagnostics: {
@@ -627,7 +627,7 @@ test.each([['AbortError', 'cancelled'], ['TimeoutError', 'timeout']] as const)("
 test("HTTP errors preserve supported desktop recovery reasons", async () => {
   const f = setup()
   f.fetch.mockResolvedValueOnce(new Response(JSON.stringify({ error: { code: "daemon_error", message: "desktop control needs Accessibility permission on the remote Mac", reason: "accessibility" } }), { status: 422 }))
-  await expect(f.client.rpc("team", "machine", "desktop.start", {})).rejects.toMatchObject({ status: 422, reason: "accessibility" })
+  await expect(f.client.startPeer("peer", { displayId: 0, control: true })).rejects.toMatchObject({ status: 422, reason: "accessibility" })
 })
 
 test("transfers Team ownership with the encoded Team ID and selected member", async () => {

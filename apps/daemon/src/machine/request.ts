@@ -9,19 +9,8 @@ type MachineRequest = {
 
 export function parseMachineRequest(method: string, value: unknown): MachineRequest {
   const params = object(value)
+  if (validateProviderParams(method, params)) return { method, params } as MachineRequest
   switch (method) {
-    case "providerList":
-    case "providerCreate":
-    case "providerUpdate":
-    case "providerRemove":
-    case "providerTest":
-    case "providerProbe":
-    case "providerDiscoverWorkspaces":
-    case "providerDiscoverMcpServers":
-    case "providerInstall":
-    case "providerLogin":
-      validateProviderParams(method, params)
-      break
     case "directoryList":
       if (params.path !== undefined && (typeof params.path !== "string" || !params.path || params.path.includes("\0") || params.path.length > 4096)) {
         throw new Error("Invalid directory path")

@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron"
 import { DEFAULT_LOCALE, isAppLocale, LOCALE_ARGUMENT_PREFIX } from "@deskfleet/client/i18n"
 import { providerActions } from "@deskfleet/client/providers"
-import { agentManagementMethods } from "@deskfleet/client/remote"
+import { isAgentManagementMethod } from "@deskfleet/protocol/management"
 import type { DesktopMediaApi } from "@deskfleet/client/desktop-media"
 import type { MachineFixtureEvent } from "../../../daemon/src/fixtures/machine-caller.ts"
 import { isMainRendererUrl, MAIN_IPC_CHANNEL, MAIN_IPC_ERROR_CHANNEL, WINDOW_IPC_CHANNEL, WINDOW_IPC_ERROR_CHANNEL, type DesktopIpcBridge } from "../../src/shared/renderer-security.ts"
@@ -31,7 +31,7 @@ function machineAdapter(): NonNullable<DesktopIpcBridge["localMachine"]> {
     agent: {
       ...signaling,
       offer: request => call("agentOffer", request),
-      control: (method, params) => agentManagementMethods.has(method) ? call(method, params) : undefined,
+      control: (method, params) => isAgentManagementMethod(method) ? call(method, params) : undefined,
     },
     terminal: {
       ...signaling,

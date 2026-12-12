@@ -11,10 +11,11 @@ const disposers: (() => void)[] = []
 afterEach(() => { for (const dispose of disposers.splice(0)) dispose(); setPeerTelemetrySink(undefined); vi.useRealTimers() })
 function fixture(host: Partial<DeskfleetDesktopApi> = {}, local = false) {
   let listener!: (event: CentralEvent) => void
+  const rpc = vi.fn<(...args: Parameters<CentralApi["rpc"]>) => Promise<unknown>>().mockResolvedValue({ result: true })
   const central = {
     onEvent: (value: typeof listener) => { listener = value; return () => {} },
     createPeer: vi.fn(async () => ({ peerId: "peer1", authorization: { expiresAt: new Date(Date.now() + 86_400_000).toISOString() }, iceServers: [{ urls: ["turn:relay.example"], username: "user", credential: "temporary" }] })),
-    closePeer: vi.fn(async () => {}), rpc: vi.fn(async () => ({ result: true })),
+    closePeer: vi.fn(async () => {}), rpc,
     offerPeer: vi.fn(async () => ({ sdp: "answer" })),
     startPeer: vi.fn(async () => {}),
     sessions: vi.fn(async () => [{ session: { id: "1" }, turns: [] }] as never),
@@ -22,7 +23,7 @@ function fixture(host: Partial<DeskfleetDesktopApi> = {}, local = false) {
   const machine: Machine = { id: "central7", teamId: "team2", name: "Remote", originId: "origin", localMachineId: "1", capabilities: {}, online: false }
   const remote = remoteMachineClient({ platform: "web", locale: "en-US", ...host } as DeskfleetDesktopApi, central, machine, { local })
   disposers.push(remote.dispose)
-  return { remote, central, machine, emit: (event: CentralEvent) => listener(event) }
+  return { remote, central, rpc, machine, emit: (event: CentralEvent) => listener(event) }
 }
 
 function offerHttpFixture() {
@@ -42,7 +43,7 @@ test("automatic read acknowledgements and explicit mutations retain their trigge
   const f = fixture()
   const failure = () => centralRequestFailure(new TypeError("fetch failed"), { method: "POST", path: "/api/teams/team2/machines/central7/rpc", elapsedMs: 10 })
   const read = failure(), mutation = failure()
-  vi.mocked(f.central.rpc).mockRejectedValueOnce(read).mockRejectedValueOnce(mutation)
+  f.rpc.mockRejectedValueOnce(read).mockRejectedValueOnce(mutation)
   await expect(f.remote.api.agent.control!("_deskfleet/session/read", { sessionId: "1", operationId: "read-op", throughSeq: "42" })).rejects.toBe(read)
   await expect(f.remote.api.catalog.createWorkspace("Workspace", [{ path: "/tmp/project" }])).rejects.toBe(mutation)
   expect(read.diagnostics.trigger).toBe("background")
@@ -52,7 +53,7 @@ test("automatic read acknowledgements and explicit mutations retain their trigge
 test("workspace discovery uses the provider's Team and Machine without opening a peer", async () => {
   const f = fixture()
   const discovery = { supported: true, candidates: [{ name: "Project", path: "/code/project", source: "config.toml" }], warnings: [] }
-  vi.mocked(f.central.rpc).mockResolvedValueOnce(discovery)
+  f.rpc.mockResolvedValueOnce(discovery)
   await expect(f.remote.api.providers.discoverWorkspaces("configured-agent")).resolves.toEqual(discovery)
   expect(f.central.rpc).toHaveBeenCalledWith("team2", "central7", "providerDiscoverWorkspaces", { providerId: "configured-agent" })
   expect(f.central.createPeer).not.toHaveBeenCalled()
@@ -61,7 +62,7 @@ test("workspace discovery uses the provider's Team and Machine without opening a
 test("MCP discovery uses the provider's Team and Machine without opening a peer", async () => {
   const f = fixture()
   const discovery = { supported: true, candidates: [{ id: "candidate", name: "Docs", scope: "user", source: "config.toml", server: { name: "Docs", enabled: true, transport: "http", url: "https://example.com/mcp", headers: {} } }], warnings: [] }
-  vi.mocked(f.central.rpc).mockResolvedValueOnce(discovery)
+  f.rpc.mockResolvedValueOnce(discovery)
   await expect(f.remote.api.providers.discoverMcpServers("configured-agent")).resolves.toEqual(discovery)
   expect(f.central.rpc).toHaveBeenCalledWith("team2", "central7", "providerDiscoverMcpServers", { providerId: "configured-agent" })
   expect(f.central.createPeer).not.toHaveBeenCalled()
@@ -72,7 +73,7 @@ test("live catalog reads bypass a stale replica while ordinary browsing retains 
   const snapshot = { teamId: "team2", machineId: "central7", machineName: "Remote", sessionIds: [], sessions: [], workspaces: [] }
   f.central.catalog = vi.fn(async () => ({ machineId: "central7", snapshot, lastObservedAt: "2026-11-14T00:00:00Z" }))
   const live = { ...snapshot, machineName: "Daemon hostname", workspaces: [{ id: "1", name: "Created just now", worktrees: [{ id: "1", directories: [{ path: "/code/project" }] }] }] }
-  vi.mocked(f.central.rpc).mockResolvedValueOnce(live)
+  f.rpc.mockResolvedValueOnce(live)
   await expect(f.remote.api.catalog.list()).resolves.toEqual(snapshot)
   await expect(f.remote.api.catalog.list({ live: true })).resolves.toEqual({ ...live, machineName: "Remote" })
   expect(f.central.catalog).toHaveBeenCalledExactlyOnceWith("team2", "central7")
@@ -184,7 +185,7 @@ test("local Agent and terminal traffic survives control outages and reconnection
   f.remote.updateMachine(machine)
   f.central.machines = vi.fn(async () => [machine])
   const terminals = [{ id: "shell1", status: "running" }]
-  vi.mocked(f.central.rpc).mockResolvedValue(terminals)
+  f.rpc.mockResolvedValue(terminals)
   const agent = f.remote.api.agent.connectChannel!("agent")
   const terminal = f.remote.api.terminal.connectChannel!("terminal")
   const incoming: unknown[] = []
@@ -229,7 +230,7 @@ test("viewer reconnection waits for the authoritative roster before refreshing r
   f.remote.api.catalog.onChanged(catalog)
   f.remote.api.providers.onChanged(providers)
   await f.remote.api.agent.prepare!("retained-agent")
-  vi.mocked(f.central.rpc).mockResolvedValue([{ id: "retained-terminal" }])
+  f.rpc.mockResolvedValue([{ id: "retained-terminal" }])
   await f.remote.api.terminal.list()
   f.emit({ type: "connection", connected: false })
   f.emit({ type: "connection", connected: true })
@@ -357,7 +358,7 @@ test("an offer failure records a failed attempt without exporting its error", as
 test("retains known terminal tabs during a daemon signaling outage", async () => {
   const f = fixture()
   const shells = [{ id: "shell1", status: "running" }]
-  vi.mocked(f.central.rpc).mockResolvedValue(shells)
+  f.rpc.mockResolvedValue(shells)
   f.emit({ type: "presence", teamId: "team2", machineId: "central7", online: true })
   expect(await f.remote.api.terminal.list()).toEqual(shells)
   f.emit({ type: "presence", teamId: "team2", machineId: "central7", online: false })
@@ -368,11 +369,11 @@ test("retains known terminal tabs during a daemon signaling outage", async () =>
 test("system status reads the selected remote machine without opening a peer", async () => {
   const f = fixture()
   const status = { sampledAt: 1_793_000_000_000, cpuUsagePercent: 37.5, daemonVersion: "2.3.4" }
-  vi.mocked(f.central.rpc).mockResolvedValue(status)
+  f.rpc.mockResolvedValue(status)
   expect(await f.remote.api.system!.status()).toEqual(status)
   expect(f.central.rpc).toHaveBeenCalledWith("team2", "central7", "systemStatus", {})
   expect(f.central.createPeer).not.toHaveBeenCalled()
-  vi.mocked(f.central.rpc).mockRejectedValueOnce(new Error("Machine is offline"))
+  f.rpc.mockRejectedValueOnce(new Error("Machine is offline"))
   await expect(f.remote.api.system!.status()).rejects.toThrow("Machine is offline")
 })
 
@@ -455,7 +456,7 @@ test("authoritative _deskfleet/session/list control RPC runs only when machine i
   expect(f.remote.api.agent.history!.liveReady!()).toBe(false)
   expect(f.remote.api.agent.control!("_deskfleet/session/list", {})).toBeUndefined()
   const records = [{ id: "85", archiveState: "archived", lastEventSeq: "494" }]
-  vi.mocked(f.central.rpc).mockResolvedValueOnce(records)
+  f.rpc.mockResolvedValueOnce(records)
   f.remote.updateMachine({ ...f.machine, online: true }, true)
   expect(f.remote.api.agent.history!.liveReady!()).toBe(true)
   await expect(f.remote.api.agent.control!("_deskfleet/session/list", {})).resolves.toEqual(records)
@@ -477,7 +478,7 @@ test("background live catalog read waits for roster and uses automatic trigger w
   f.remote.updateMachine({ ...f.machine, online: true }, true)
   const failure = () => centralRequestFailure(new TypeError("fetch failed"), { method: "POST", path: "/api/teams/team2/machines/central7/rpc", elapsedMs: 10 })
   const bg = failure(), fg = failure()
-  vi.mocked(f.central.rpc).mockRejectedValueOnce(bg).mockRejectedValueOnce(fg)
+  f.rpc.mockRejectedValueOnce(bg).mockRejectedValueOnce(fg)
   await expect(f.remote.api.catalog.list({ live: true, background: true })).rejects.toBe(bg)
   await expect(f.remote.api.catalog.list({ live: true })).rejects.toBe(fg)
   expect(bg.diagnostics.trigger).toBe("background")
@@ -497,7 +498,7 @@ test("draft configuration probe releases use background trigger while configurat
     body: { method: "_deskfleet/agent/configuration", params: { provider: "codex" } }, elapsedMs: 10,
   })
   const releaseError = failure(), readError = failure()
-  vi.mocked(f.central.rpc).mockRejectedValueOnce(releaseError).mockRejectedValueOnce(readError)
+  f.rpc.mockRejectedValueOnce(releaseError).mockRejectedValueOnce(readError)
   await expect(reported.api.agent.control!("_deskfleet/agent/configuration", { provider: "codex", probeId: "11111111-1111-4111-8111-111111111111", release: true })).rejects.toBe(releaseError)
   await expect(reported.api.agent.control!("_deskfleet/agent/configuration", { provider: "codex", cache: true })).rejects.toBe(readError)
   expect(releaseError.diagnostics.trigger).toBe("background")
