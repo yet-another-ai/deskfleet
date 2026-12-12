@@ -1981,6 +1981,18 @@
       "details": "Call details",
       "screenshot": "{machine} · {action}"
     },
+    "sessionMcp": {
+      "created": "Created session",
+      "createdWithProvider": "Created {provider} session",
+      "sent": "Sent prompt",
+      "steered": "Steered active turn"
+    },
+    "origin": {
+      "openParent": "Open parent session",
+      "openForkSource": "Open source session"
+    },
+    "sessionFallback": "Session #{id}",
+    "archivedBadge": "Archived",
     "thinking": "Thinking",
     "activity": {
       "tools": "{n} tool call | {n} tool calls",

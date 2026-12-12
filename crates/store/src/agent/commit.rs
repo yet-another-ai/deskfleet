@@ -63,6 +63,7 @@ impl LocalCatalog {
                         || next.context != current.context
                         || next.super_agent != current.super_agent
                         || next.created_by != current.created_by
+                        || next.origin != current.origin
                         || next.created_at != current.created_at
                         || next.inherited_turn_count != current.inherited_turn_count
                     {

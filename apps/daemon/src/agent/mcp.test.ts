@@ -350,6 +350,7 @@ test("local and remote MCP session tools create Workspace or machine-scoped Sess
   assert.equal(localCreated.inputs.length, 1)
   const localSender = { ...actor, via: "mcp" }
   assert.deepEqual(localCreated.session.createdBy, localSender)
+  assert.deepEqual(localCreated.session.origin, { kind: "delegated", sessionId: parent.session.id })
   assert.deepEqual(localCreated.inputs[0]?.author, localSender)
 
   const localSent = await call("deskfleet_session_send", { requestId: randomUUID(), sessionId: localCreated.session.id, prompt: "Second local message" }) as { sessionId: string; inputId: string }
@@ -367,6 +368,7 @@ test("local and remote MCP session tools create Workspace or machine-scoped Sess
   assert.equal(remoteWorkspaceCreated.inputs.length, 1)
   const remoteSender = { ...localSender, sourceMachine: { id: "1", originId: "source-origin" } }
   assert.deepEqual(remoteWorkspaceCreated.session.createdBy, remoteSender)
+  assert.deepEqual(remoteWorkspaceCreated.session.origin, { kind: "delegated", sessionId: parent.session.id, machineId: "1" })
   assert.deepEqual(remoteWorkspaceCreated.inputs[0]?.author, remoteSender)
 
   const remoteHomeCreated = await call("deskfleet_remote_session_create", { requestId: randomUUID(), machineId: "2", provider: "codex", title: "Remote home task", prompt: "Inspect remote home" }) as AgentSnapshot
@@ -402,7 +404,15 @@ test("local and remote MCP session tools create Workspace or machine-scoped Sess
   const child = await superCall("deskfleet_session_create", { requestId: randomUUID(), workspaceId: localWorkspace.id, provider: "codex", prompt: "Review" }) as AgentSnapshot
   const superSender = { ...actor, via: "super_agent_mcp" }
   assert.deepEqual(child.session.createdBy, superSender)
+  assert.deepEqual(child.session.origin, { kind: "delegated", sessionId: superSession.session.id, ownerAgent: true })
   assert.deepEqual(child.inputs[0]?.author, superSender)
+  await assert.rejects(
+    localSessions.handle("_deskfleet/session/create", {
+      workspaceId: localWorkspace.id, operationId: randomUUID(), provider: "codex", context: "directory",
+      origin: { kind: "delegated", sessionId: parent.session.id },
+    }, actor),
+    /Only delegated MCP Session creation/,
+  )
   const childCall = invoke({ servers: localProvider.servers.at(-1)!, close() {} })
   const reply = await childCall("deskfleet_session_send", { requestId: randomUUID(), sessionId: superSession.session.id, prompt: "Reviewed" }) as { inputId: string }
   assert.deepEqual((await localSessions.journal.read(superSession.session.id)).inputs.find(input => input.id === reply.inputId)?.author, localSender)

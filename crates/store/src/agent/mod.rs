@@ -310,6 +310,7 @@ impl LocalCatalog {
             yolo_actor: request.yolo_actor,
             super_agent: request.super_agent,
             created_by: Some(request.command.actor.clone()),
+            origin: request.origin,
             created_at: request.command.received_at.clone(),
             updated_at: request.command.received_at.clone(),
             capabilities: None,

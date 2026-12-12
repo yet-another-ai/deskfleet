@@ -131,6 +131,7 @@ test("real MCP discovery paginates; even a read-only tool needs operate permissi
   assert.partialDeepStrictEqual(await f.call("sessionCreate", { requestId: randomUUID(), workspaceId: "workspace", provider: "agent", context: "worktree", title: "Remote task", prompt: "Build and test" }), { conversation: "hello" })
   assert.deepEqual({ ...(f.calls[0] as [string, Record<string, unknown>])[1], operationId: "op" }, {
     workspaceId: "workspace", operationId: "op", title: "Remote task", provider: "agent", context: "worktree", yolo: false,
+    origin: { kind: "delegated", sessionId: "source-session", machineId: "source" },
   })
   assert.partialDeepStrictEqual({ ...(f.calls[1] as [string, Record<string, unknown>])[1], operationId: "op" }, {
     sessionId: "created-session", operationId: "op", content: [{ type: "text", text: "Build and test" }], delivery: "backlog",
@@ -139,10 +140,12 @@ test("real MCP discovery paginates; even a read-only tool needs operate permissi
   await f.call("sessionCreate", { requestId: randomUUID(), provider: "agent" })
   assert.deepEqual({ ...(f.calls[3] as [string, Record<string, unknown>])[1], operationId: "op" }, {
     operationId: "op", provider: "agent", context: "directory", yolo: false,
+    origin: { kind: "delegated", sessionId: "source-session", machineId: "source" },
   })
   await f.call("sessionCreate", { requestId: randomUUID(), provider: "agent", yolo: true })
   assert.deepEqual({ ...(f.calls[4] as [string, Record<string, unknown>])[1], operationId: "op" }, {
     operationId: "op", provider: "agent", context: "directory", yolo: true,
+    origin: { kind: "delegated", sessionId: "source-session", machineId: "source" },
   })
   const sent = await f.call("sessionSend", { requestId: randomUUID(), sessionId: "created-session", prompt: "Continue" }) as { sessionId: string; inputId: string }
   assert.equal(sent.sessionId, "created-session")

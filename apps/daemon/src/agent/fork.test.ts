@@ -103,6 +103,7 @@ test("fork creates an independent conversation, history and owned context, and r
   assert.notEqual(child.session.providerSessionId, original.session.providerSessionId)
   assert.equal(child.session.provider, original.session.provider)
   assert.equal(child.session.workspaceId, original.session.workspaceId)
+  assert.deepEqual(child.session.origin, { kind: "fork", sessionId: original.session.id, sourceSeq: original.session.lastEventSeq })
   assert.equal(f.provider.created, 1, "fork must never fall back to a blank conversation")
   assert.equal(f.provider.forks[0]!.sessionId, original.session.providerSessionId)
   const tree = await f.catalog.sessionWorktree(child.session.id)
@@ -121,6 +122,9 @@ test("fork creates an independent conversation, history and owned context, and r
     sessionId: child.session.id, operationId, context: "directory",
   }, f.actor) as Promise<AgentSnapshot>)
   assert.equal(grandchild.session.inheritedTurnCount, 2, "fork-of-fork includes inherited and own dispatched turns")
+  assert.equal(grandchild.session.origin?.kind, "fork")
+  assert.equal(grandchild.session.origin?.sessionId, child.session.id)
+  assert.ok(grandchild.session.origin?.sourceSeq)
   assert.ok(child.runs.at(-1)!.generation > original.runs.at(-1)!.generation)
   assert.equal((await f.fork("worktree", operationId)).session.id, child.session.id)
   assert.equal(f.provider.forks.length, 2)

@@ -33,6 +33,10 @@ states!(ActorVia {
     Mcp => "mcp",
     SuperAgentMcp => "super_agent_mcp",
 });
+states!(SessionOriginKind {
+    Delegated => "delegated",
+    Fork => "fork",
+});
 states!(
     /// Sessions recorded before the execution context was selectable used a worktree.
     #[derive(Default)]
@@ -158,6 +162,20 @@ pub struct AgentCapabilities {
     pub additional_directories: Option<bool>,
 }
 
+/// Immutable lineage pointing to the parent or forked source Session.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionOrigin {
+    pub kind: SessionOriginKind,
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub owner_agent: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_seq: Option<String>,
+}
+
 /// One person who has opened a Session. Repeat visits keep the first record.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -227,6 +245,9 @@ pub struct AgentSessionRecord {
     /// Actor recorded with the creation command. Absent on older Sessions.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub created_by: Option<AgentActor>,
+    /// Immutable parent or fork source captured at creation time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<SessionOrigin>,
     pub created_at: String,
     pub updated_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -471,6 +492,8 @@ pub struct AgentCreateSession {
     pub yolo_actor: Option<AgentActor>,
     #[serde(default)]
     pub super_agent: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<SessionOrigin>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

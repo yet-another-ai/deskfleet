@@ -6,9 +6,15 @@ import { DESKFLEET_SA_WORKER_TOOLS, DESKFLEET_TOOLS } from "./tools.ts"
 
 export type ToolInvoker = (name: string, args: Record<string, unknown>) => Promise<unknown>
 
+const DESKFLEET_MCP_INSTRUCTIONS =
+  "When referencing a DeskFleet Session in Markdown replies, link it using `[Title](deskfleet://sessions/<sessionId>)` for a Session on this machine or `[Title](deskfleet://machines/<machineId>/sessions/<sessionId>)` for a Session on another machine."
+
 export function createMcpServer(invoke: ToolInvoker, options: { enableSaReport?: boolean } = {}): Server {
   const available = options.enableSaReport ? [...DESKFLEET_TOOLS, ...DESKFLEET_SA_WORKER_TOOLS] : DESKFLEET_TOOLS
-  const server = new Server({ name: "deskfleet", title: "DeskFleet", version: "0.31.0" }, { capabilities: { tools: {} } })
+  const server = new Server(
+    { name: "deskfleet", title: "DeskFleet", version: "0.31.0" },
+    { capabilities: { tools: {} }, instructions: DESKFLEET_MCP_INSTRUCTIONS },
+  )
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: available.map(({ method: _method, ...tool }) => tool),
   }))

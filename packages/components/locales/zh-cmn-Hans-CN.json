@@ -1981,6 +1981,18 @@
       "details": "调用详情",
       "screenshot": "{machine} · {action}"
     },
+    "sessionMcp": {
+      "created": "创建会话",
+      "createdWithProvider": "创建 {provider} 会话",
+      "sent": "发送消息",
+      "steered": "引导当前轮次"
+    },
+    "origin": {
+      "openParent": "打开父会话",
+      "openForkSource": "打开源会话"
+    },
+    "sessionFallback": "会话 #{id}",
+    "archivedBadge": "已归档",
     "thinking": "思考",
     "activity": {
       "tools": "{n} 次工具调用",

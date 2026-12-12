@@ -1,5 +1,6 @@
 import { createConversationProjector } from "./conversation-projector.ts"
 import { isRemoteMcpTool } from "./remote-mcp-tool.ts"
+import { isSessionMcpTool } from "./session-mcp-tool.ts"
 import type { AgentElicitation, AgentEvent, AgentInput, AgentPermission, AgentSessionRecord, AgentSnapshot, AgentTurn } from "@deskfleet/protocol/agent"
 import type { CompactionUpdate, PlanUpdateContent, SessionMessage, SubagentUpdate } from "@agentclientprotocol/sdk/unstable"
 
@@ -49,12 +50,12 @@ export interface ConversationActivity {
   steps: ConversationActivityStep[]
 }
 
-/** Fold adjacent tools and thoughts, keeping remote operation cards directly visible. */
+/** Fold adjacent tools and thoughts, keeping remote and session orchestration cards directly visible. */
 export function groupResponseActivity(steps: ConversationStep[]): (ConversationStep | ConversationActivity)[] {
   const groups: (ConversationStep | ConversationActivity)[] = []
   let activity: ConversationActivity | undefined
   for (const step of steps) {
-    if ((step.kind === "tool" && !isRemoteMcpTool(step.tool)) || (step.kind === "message" && step.role === "thought")) {
+    if ((step.kind === "tool" && !isRemoteMcpTool(step.tool) && !isSessionMcpTool(step.tool)) || (step.kind === "message" && step.role === "thought")) {
       if (!activity) {
         activity = { id: step.id, kind: "activity", steps: [] }
         groups.push(activity)

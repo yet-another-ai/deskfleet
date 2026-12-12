@@ -5,11 +5,8 @@ const remoteToolNames = [
   "deskfleet_remote_files",
   "deskfleet_remote_file_upload",
   "deskfleet_remote_file_download",
-  "deskfleet_remote_session_create",
-  "deskfleet_remote_session_send",
   "deskfleet_remote_workspace_create",
 ] as const
-type RemoteToolName = (typeof remoteToolNames)[number]
 
 export interface RemoteMcpImage {
   data: string
@@ -29,7 +26,7 @@ function record(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined
 }
 
-function inputRecord(value: unknown): Record<string, unknown> | undefined {
+export function inputRecord(value: unknown): Record<string, unknown> | undefined {
   if (typeof value !== "string") return record(value)
   try { return record(JSON.parse(value)) } catch { return undefined }
 }
@@ -38,26 +35,27 @@ function text(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value : undefined
 }
 
-function matchToolName(title: string | null | undefined): RemoteToolName | undefined {
-  if (!title) return undefined
-  return remoteToolNames.find(name =>
-    title === name
-    || new RegExp(`^mcp\\.[^.]+\\.${name}$`, "u").test(title)
-    || new RegExp(`^(?:functions\\.)?mcp__.+__${name}$`, "u").test(title),
-  )
-}
-
-function parseRemoteCall(tool: ConversationTool): Omit<RemoteMcpTool, "images" | "isError"> | undefined {
+export function parseMcpToolCall<T extends string>(
+  tool: ConversationTool,
+  names: readonly T[],
+): { name: T; args: Record<string, unknown> } | undefined {
   const input = inputRecord(tool.rawInput)
   if (!input) return undefined
   // Codex wraps the MCP arguments; Claude and other ACP providers send them directly.
-  const wrappedName = typeof input.tool === "string" && (remoteToolNames as readonly string[]).includes(input.tool)
-    ? input.tool as RemoteToolName
-    : undefined
-  const kind = wrappedName ?? matchToolName(tool.title)
-  const args = wrappedName ? inputRecord(input.arguments) : input
-  const machineId = text(args?.machineId)
-  if (!kind || !args || !machineId) return undefined
+  const wrapped = typeof input.tool === "string" && (names as readonly string[]).includes(input.tool) ? input.tool as T : undefined
+  const title = tool.title ?? ""
+  const matched = wrapped ?? names.find(name =>
+    title === name || title.endsWith(`.${name}`) || title.endsWith(`__${name}`),
+  )
+  const args = wrapped ? inputRecord(input.arguments) : input
+  return matched && args ? { name: matched, args } : undefined
+}
+
+function parseRemoteCall(tool: ConversationTool): Omit<RemoteMcpTool, "images" | "isError"> | undefined {
+  const parsed = parseMcpToolCall(tool, remoteToolNames)
+  const machineId = text(parsed?.args.machineId)
+  if (!parsed || !machineId) return undefined
+  const { name: kind, args } = parsed
   if (kind === "deskfleet_remote_mcp_call") {
     const serverId = text(args.serverId), toolName = text(args.name), nested = inputRecord(args.arguments)
     if (!serverId || !toolName) return undefined
@@ -68,18 +66,6 @@ function parseRemoteCall(tool: ConversationTool): Omit<RemoteMcpTool, "images" |
     const path = text(args.path)
     if ((operation !== "list" && operation !== "stat") || (operation === "stat" && !path)) return undefined
     return { machineId, serverId: "deskfleet", toolName: kind, action: path ? `${operation} ${path}` : operation }
-  }
-  if (kind === "deskfleet_remote_session_create") {
-    const provider = text(args.provider)
-    if (!provider) return undefined
-    const label = text(args.title) ?? text(args.workspaceId)
-    return { machineId, serverId: "deskfleet", toolName: kind, action: label ? `create ${provider} (${label})` : `create ${provider}` }
-  }
-  if (kind === "deskfleet_remote_session_send") {
-    const sessionId = text(args.sessionId), prompt = text(args.prompt)
-    if (!sessionId || !prompt) return undefined
-    const delivery = text(args.delivery) === "steer" ? "steer" : "send"
-    return { machineId, serverId: "deskfleet", toolName: kind, action: `${delivery} ${sessionId}` }
   }
   if (kind === "deskfleet_remote_workspace_create") {
     const name = text(args.name)
