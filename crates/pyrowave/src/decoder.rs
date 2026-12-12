@@ -438,6 +438,8 @@ fn plane_descriptor(width: u32, height: u32) -> wgpu::TextureDescriptor<'static>
         format: wgpu::TextureFormat::R8Unorm,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        // wgpu 31+: None infers D2 from dimension and layer count.
+        texture_binding_view_dimension: None,
     }
 }
 

@@ -162,6 +162,7 @@ pub(crate) fn import_plane(
         usage: uses,
         memory_flags: hal::MemoryFlags::empty(),
         view_formats: Vec::new(),
+        texture_binding_view_dimension: None,
     };
     // SAFETY: HAL takes ownership of both the dedicated memory and the matching image.
     let texture = unsafe {
@@ -175,6 +176,8 @@ pub(crate) fn import_plane(
     drop(hal);
     // SAFETY: both codec export paths initialize the allocation before release.
     // The caller supplies the tracked state matching its initial image layout.
-    let texture = unsafe { device.create_texture_from_hal::<Vulkan>(texture, desc, initial_state) };
+    // wgpu 31+: `cleared: true` because those paths leave defined image contents.
+    let texture =
+        unsafe { device.create_texture_from_hal::<Vulkan>(texture, desc, initial_state, true) };
     Ok((texture, image))
 }

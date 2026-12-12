@@ -106,6 +106,7 @@ impl Converter {
             format: wgpu::TextureFormat::Bgra8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let upload = gpu.create_buffer(&wgpu::BufferDescriptor {
             label: Some("PyroWave reusable BGRA upload"),
@@ -216,10 +217,11 @@ impl Converter {
             // Queue submission preserves their order around the wgpu render pass.
             let acquire = self.targets.prepare(&self.gpu)?;
             let release = self.targets.release(&self.gpu)?;
+            // wgpu 31+: submit returns Option<SubmissionIndex>.
             let submission = self.queue.submit([acquire, commands.finish(), release]);
             self.gpu
                 .poll(wgpu::PollType::Wait {
-                    submission_index: Some(submission),
+                    submission_index: submission,
                     timeout: None,
                 })
                 .map_err(|_| PyroWaveError::ExternalHandle("Vulkan conversion did not complete"))?;

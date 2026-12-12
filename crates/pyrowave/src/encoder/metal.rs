@@ -53,6 +53,7 @@ impl Targets {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                     | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         });
         // SAFETY: retain each native object while its HAL guard is live.

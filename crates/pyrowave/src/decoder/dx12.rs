@@ -94,10 +94,12 @@ impl PyroWaveDecoder {
                         1,
                         1,
                     );
+                    // wgpu 31+: `cleared: true` — the DX12 decode path wrote valid plane data.
                     device.create_texture_from_hal::<Dx12>(
                         texture,
                         &desc,
                         wgpu::TextureUses::PRESENT,
+                        true,
                     )
                 }
             }),
