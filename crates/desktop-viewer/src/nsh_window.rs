@@ -52,7 +52,8 @@ pub(crate) fn run() -> Result<(), Error> {
             }
         })
         .detach();
-        let result = cx.open_window(
+        let open_error = window_error.clone();
+        let opening = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
@@ -70,7 +71,7 @@ pub(crate) fn run() -> Result<(), Error> {
                 inactive_frame_interval: None,
                 ..Default::default()
             },
-            |window, cx| {
+            move |window, cx| {
                 cx.new(|cx| {
                     Viewer::new(
                         frames,
@@ -84,10 +85,14 @@ pub(crate) fn run() -> Result<(), Error> {
                 })
             },
         );
-        if let Err(reason) = result {
-            *window_error.borrow_mut() = Some(reason.to_string());
-            cx.quit();
-        }
+        // gpui-fast 0.1.22 opens windows asynchronously.
+        cx.spawn(async move |cx| {
+            if let Err(reason) = opening.await {
+                *open_error.borrow_mut() = Some(reason.to_string());
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
         cx.activate(true);
     });
     let session = host.finish();

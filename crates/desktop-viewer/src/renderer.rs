@@ -147,7 +147,7 @@ impl Renderer {
             .get_capabilities(&adapter)
             .formats
             .into_iter()
-            .find(wgpu::TextureFormat::is_srgb)
+            .find(wgpu::TextureFormat::has_srgb_suffix)
             .unwrap_or(config.format);
         surface.configure(&device, &config);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -281,6 +281,7 @@ impl Renderer {
                 format: wgpu::TextureFormat::Rgba8UnormSrgb,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let view = texture.create_view(&Default::default());
             let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {

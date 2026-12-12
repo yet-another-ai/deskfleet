@@ -38,4 +38,6 @@ objc2-metal = { version = "0.3.2", default-features = false, features = [
 ash = { version = "0.38", default-features = false, optional = true }
 
 [target.'cfg(windows)'.dependencies]
+# Match wgpu-hal 31's `windows` 0.62 so DX12 COM types share identity across
+# `as_hal` / `texture_from_raw`. Other crates keep workspace `windows` 0.101.
 windows = { version = "0.62", default-features = false, features = ["Win32_Foundation", "Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi_Common", "Win32_Security"], optional = true }

@@ -29,7 +29,8 @@ test("release upload uses exact URL prefixes and distributions, then removes onl
   assert.deepEqual(calls.map(args => [args[args.indexOf("--url-prefix") + 1], args[args.indexOf("--dist") + 1]]), [
     ["~/", "web"], ["app:///", "macos-arm64"], ["deskfleet-app://bundle/", "macos-arm64"],
   ])
-  assert.ok(calls.every(args => args.includes("deskfleet@v0.7.3") && args.includes("--strict") && args.includes("--wait")))
+  assert.ok(calls.every(args => args[0] === "sourcemap" && args.includes("deskfleet@v0.7.3") && args.includes("--wait")))
+  assert.ok(calls.every(args => !args.includes("--validate") && !args.includes("--strict")))
   assert.ok(!JSON.stringify(calls).includes("private-token"))
   for (const file of f.files) {
     assert.equal(readFileSync(join(f.root, file), "utf8"), "throw new Error('fixture')")

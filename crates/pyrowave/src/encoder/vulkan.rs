@@ -113,6 +113,7 @@ impl Targets {
             format: wgpu::TextureFormat::R8Unorm,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         };
         let import = |plane| {
             vulkan_plane::import_plane(

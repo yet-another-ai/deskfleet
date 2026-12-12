@@ -11,7 +11,7 @@ package_manager = "pnpm"
 apm = "0.35.0"
 java = "temurin-21.0.13+9.0.LTS"
 rust = { version = "1.100.1", profile = "minimal", components = ["clippy", "rustfmt"], targets = ["aarch64-linux-android"] }
-node = "24.23.0"
+node = "24.24.0"
 bun = "1.4.5"
 pnpm = "12.28.0"
 "npm:@informalsystems/quint" = "0.33.1"

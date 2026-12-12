@@ -228,7 +228,13 @@ impl MetalFrame {
                     },
                     None,
                 );
-                device.create_texture_from_hal::<Metal>(texture, &desc, wgpu::TextureUses::RESOURCE)
+                // wgpu 31+: `cleared: true` — the Metal decode path wrote valid plane data.
+                device.create_texture_from_hal::<Metal>(
+                    texture,
+                    &desc,
+                    wgpu::TextureUses::RESOURCE,
+                    true,
+                )
             }
         }))
     }

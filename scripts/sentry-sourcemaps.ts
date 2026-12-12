@@ -18,7 +18,8 @@ export function uploadSourceMaps(root: string, platform: string, env: NodeJS.Pro
     return { ...group, directory, maps }
   })
   const execute: Run = run ?? ((args, cliEnv) => {
-    const result = spawnSync(process.execPath, [resolve(root, "node_modules/@sentry/cli/bin/sentry-cli"), ...args], { env: cliEnv, stdio: "inherit" })
+    // @sentry/cli 4.x ships the Node entry as dist/bin.cjs (v3 used bin/sentry-cli).
+    const result = spawnSync(process.execPath, [resolve(root, "node_modules/@sentry/cli/dist/bin.cjs"), ...args], { env: cliEnv, stdio: "inherit" })
     if (result.error) throw result.error
     if (result.status !== 0) throw new Error("Sentry source-map upload failed")
   })
@@ -31,8 +32,10 @@ export function uploadSourceMaps(root: string, platform: string, env: NodeJS.Pro
       // Publish takes the Web bundle from Linux x64. Intel only needs its desktop maps.
       if (platform === "macos-x64" && group.dist === "web") continue
       if (!group.maps.length) throw new Error(`No JavaScript source maps in ${group.directory}`)
-      execute(["sourcemaps", "upload", "--release", env.VITE_SENTRY_RELEASE!.trim(), "--dist", group.dist,
-        "--url-prefix", group.prefix, "--validate", "--strict", "--wait", group.directory],
+      // v4 dropped --validate/--strict; upload already errors on empty pairs, and --wait
+      // still waits for processing. Prefer the native `sourcemap` command (not the v3 alias).
+      execute(["sourcemap", "upload", "--release", env.VITE_SENTRY_RELEASE!.trim(), "--dist", group.dist,
+        "--url-prefix", group.prefix, "--wait", group.directory],
       { ...env, SENTRY_URL: env.SENTRY_URL?.trim() || "https://sentry.io/" })
     }
   } finally {
