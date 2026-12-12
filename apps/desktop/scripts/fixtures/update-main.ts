@@ -27,15 +27,20 @@ export interface UpdateSmokeResult { downloads: number; installs: number; shutdo
 
 async function inspectNotice(expected: string | null) {
   const deadline = Date.now() + 12_000
+  let opening = false
   while (true) {
     const sidebar = document.querySelector("aside")
+    const toggle = document.querySelector('[data-sidebar-icon="bottom"]')?.closest("button")
+    if (!sidebar && toggle && !opening) { opening = true; toggle.click() }
     const notice = sidebar?.querySelector<HTMLElement>("[data-app-update]")
     const button = notice?.querySelector<HTMLButtonElement>("button")
     if (sidebar && (expected === null ? !notice : button?.textContent?.trim() === expected)) {
       if (notice && button) {
+        const panel = sidebar.closest(".bottom-sheet-stage")
+        if (panel) await Promise.allSettled(panel.getAnimations().map(animation => animation.finished))
         const bounds = notice.getBoundingClientRect()
         const footer = notice.nextElementSibling?.getBoundingClientRect()
-        if (!footer || bounds.bottom > footer.top + 1 || bounds.left > 20 || bounds.width < 180) throw new Error("Update notice must sit above the bottom-left footer")
+        if (!footer || bounds.bottom > footer.top + 1 || bounds.left - sidebar.getBoundingClientRect().left > 20 || bounds.width < 180) throw new Error("Update notice must sit above the sidebar footer")
         if (button.scrollWidth > button.clientWidth || bounds.bottom > innerHeight) throw new Error("Update notice overflows")
       }
       await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
@@ -156,15 +161,7 @@ void app.whenReady().then(async () => {
   await inspect(local, "更新并重启")
   // At the minimum window size the sidebar moves into the compact bottom sheet.
   local.setSize(960, 700)
-  await local.webContents.executeJavaScript(`new Promise(resolve => {
-    const open = () => {
-      const toggle = document.querySelector('[data-sidebar-icon="bottom"]')?.closest("button")
-      if (!toggle) return requestAnimationFrame(open)
-      toggle.click()
-      resolve()
-    }
-    open()
-  })`)
+  await local.webContents.executeJavaScript(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`)
   await inspect(local, "更新并重启")
   await screenshot(local, "updates-minimum-zh-dark")
   const click = () => local.webContents.executeJavaScript(`document.querySelector('[data-app-update] button').click()`)
