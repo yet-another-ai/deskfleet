@@ -4,6 +4,7 @@ import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { BackendAgent } from "../../../../scripts/fixtures/backend-agent.ts"
 import type { AgentActor } from "@deskfleet/protocol/agent"
+import type { ScheduleRun, ScheduledTask } from "@deskfleet/protocol/schedule"
 import { AgentProviders } from "../providers/providers.ts"
 import { AgentSessions } from "../agent/sessions.ts"
 import { DaemonCatalog } from "../machine/catalog.ts"
@@ -104,6 +105,65 @@ export function makeAcpToolBackend(planFor: (prompt: string) => ScriptedPlan) {
 }
 
 export type FollowUpHarness = Awaited<ReturnType<typeof openHarness>>
+
+export async function runToCompletion(h: FollowUpHarness, scheduleId: string, actor: AgentActor): Promise<ScheduleRun> {
+  const { id } = await h.operations.handle("scheduleRun", { scheduleId }, actor) as ScheduleRun
+  const current = () => h.schedules.inspectTask(scheduleId)?.task.runs.find(run => run.id === id)
+  const result = await new Promise<ScheduleRun>((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      unsubscribe()
+      reject(new Error(`Schedule run ${id} still pending: ${JSON.stringify(current())}`))
+    }, 12_000)
+    const check = () => {
+      const run = current()
+      if (!run || run.state === "claimed" || run.state === "running") return
+      clearTimeout(timeout)
+      unsubscribe()
+      resolve(run)
+    }
+    const unsubscribe = h.schedules.onChanged(check)
+    check()
+  })
+  assert.equal(result.state, "completed", `Schedule run ${id} ${result.state}: ${result.error}`)
+  return result
+}
+
+/** Exercise the real scheduler and its 50-run retention limit. Only the middle Workers
+ * replay the first paused result, avoiding repeated provider startup and journal commits. */
+export async function fillPausedHistory(h: FollowUpHarness, task: ScheduledTask, actor: AgentActor, count: number) {
+  const first = await runToCompletion(h, task.id, actor)
+  const snapshot = await h.agents.journal.read(first.sessionId!)
+  const input = snapshot.inputs.find(item => item.id === first.inputId)!
+  const turn = snapshot.turns.find(item => item.id === first.turnId)!
+  const handle = h.agents.handle
+  const read = h.agents.journal.read
+  try {
+    for (let i = 1; i < count - 1; i++) {
+      const sessionId = randomUUID()
+      const inputId = randomUUID()
+      const turnId = randomUUID()
+      h.agents.handle = async (method, value, who) => {
+        const params = value as Record<string, unknown>
+        if (method === "_deskfleet/session/create" && params.workspaceId === task.workspaceId && params.title === task.title) {
+          return { session: { id: sessionId, lifecycle: "ready" } }
+        }
+        if (method === "_deskfleet/input/submit" && params.sessionId === sessionId) return { sessionId, inputId }
+        return handle.call(h.agents, method, value, who)
+      }
+      h.agents.journal.read = async id => id !== sessionId ? read.call(h.agents.journal, id) : {
+        ...snapshot,
+        session: { ...snapshot.session, id },
+        inputs: [{ ...input, id: inputId, sessionId, turnId }],
+        turns: [{ ...turn, id: turnId, sessionId, initialInputId: inputId, endedAt: new Date().toISOString() }],
+      }
+      await runToCompletion(h, task.id, actor)
+    }
+  } finally {
+    h.agents.handle = handle
+    h.agents.journal.read = read
+  }
+  await runToCompletion(h, task.id, actor)
+}
 
 export async function openHarness(directory: string, options: {
   backend?: BackendAgent

@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import test from "node:test"
 import { HttpError } from "@deskfleet/client/request-diagnostics"
 import type { AgentActor } from "@deskfleet/protocol/agent"
-import { eventually, makeAcpToolBackend, openHarness, type FollowUpHarness, type ScriptedPlan } from "../fixtures/follow-up-harness.ts"
+import { eventually, fillPausedHistory, makeAcpToolBackend, openHarness, runToCompletion, type FollowUpHarness, type ScriptedPlan } from "../fixtures/follow-up-harness.ts"
 import type { ScheduleRun, ScheduledTask } from "@deskfleet/protocol/schedule"
 import type { FollowUpRunsPage } from "@deskfleet/protocol/super-agent-follow-up"
 import type { SuperSnapshot } from "@deskfleet/protocol/super-agent"
@@ -24,15 +24,6 @@ async function settle<T>(read: () => Promise<T>, ready: (value: T) => boolean, t
     if (ready(value) || Date.now() >= deadline) return value
     await delay(20)
   }
-}
-
-async function runToCompletion(h: FollowUpHarness, scheduleId: string): Promise<ScheduleRun> {
-  const run = await h.operations.handle("scheduleRun", { scheduleId }, userA) as ScheduleRun
-  await eventually(
-    () => Promise.resolve(h.schedules.inspectTask(scheduleId)!.task.runs),
-    runs => runs.some(r => r.id === run.id && r.state === "completed"),
-  )
-  return run
 }
 
 const snapshotOf = (h: FollowUpHarness, workspaceId: string, actor = userA) =>
@@ -83,7 +74,7 @@ async function runPausedBackfillScenario(t: test.TestContext, pausedRuns: number
 
   // Pre-pause run completes while follow-up delegation is transiently failing.
   auth503 = true
-  const prePause = await runToCompletion(h1, task.id)
+  const prePause = await runToCompletion(h1, task.id, userA)
   await eventually(() => Promise.resolve(h1.schedules.pendingPrivateEvents()), e => e.some(x => x.runId === prePause.id && x.kind === "run_finished"))
   await h1.followUp.drainScheduleEvents()
   assert.equal((await runsOf(h1, wsId, task.id)).runs.length, 0)
@@ -99,8 +90,12 @@ async function runPausedBackfillScenario(t: test.TestContext, pausedRuns: number
   assert.equal(h1.schedules.pendingPrivateEvents().length, 0)
   assert.equal((await snapshotOf(h1, wsId)).messages.length, 0)
 
-  // The same plan runs N more times during the pause through the native "Run now" entry.
-  for (let i = 0; i < pausedRuns; i += 1) await runToCompletion(h1, task.id)
+  // Keep a full Worker loop at the exact eviction boundary.
+  if (pausedRuns === 50) {
+    for (let i = 0; i < pausedRuns; i++) await runToCompletion(h1, task.id, userA)
+  } else {
+    await fillPausedHistory(h1, task, userA, pausedRuns)
+  }
   const nativeRuns = h1.schedules.inspectTask(task.id)!.task.runs
   const evicted = !nativeRuns.some(r => r.id === prePause.id)
   assert.equal(evicted, pausedRuns >= 50, `native recent history retains 50 runs (pausedRuns=${pausedRuns})`)

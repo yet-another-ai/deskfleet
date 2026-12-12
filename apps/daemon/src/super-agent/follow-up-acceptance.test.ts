@@ -7,6 +7,7 @@ import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { promisify } from "node:util"
 import test from "node:test"
+import { openInMemoryCatalog, type openCatalog } from "@deskfleet/native"
 import { BackendAgent } from "../../../../scripts/fixtures/backend-agent.ts"
 import type { AgentActor, AgentSnapshot } from "@deskfleet/protocol/agent"
 import { AgentProviders } from "../providers/providers.ts"
@@ -37,12 +38,12 @@ const exec = promisify(execFile)
 const userA: AgentActor = { kind: "user", userId: "user-a", deviceId: "login-a" }
 const userB: AgentActor = { kind: "user", userId: "user-b", deviceId: "login-b" }
 
-async function eventually<T>(read: () => Promise<T>, ready: (value: T) => boolean, timeoutMs = 12_000): Promise<T> {
-  const deadline = Date.now() + timeoutMs
+async function eventually<T>(read: () => Promise<T>, ready: (value: T) => boolean, describe?: (value: T) => string): Promise<T> {
+  const deadline = Date.now() + 12_000
   for (;;) {
     const value = await read()
     if (ready(value)) return value
-    assert.ok(Date.now() < deadline, "Timed out waiting for expected state")
+    if (Date.now() >= deadline) assert.fail(describe?.(value) ?? "Timed out waiting for expected state")
     await delay(15)
   }
 }
@@ -56,6 +57,7 @@ async function initGitRepo(dir: string) {
 }
 
 interface HarnessOptions {
+  openCatalog?: typeof openCatalog
   backend?: BackendAgent
   quotas?: TestAgentQuotas
   authorize?: (actor: AgentActor) => Promise<AgentActor>
@@ -68,7 +70,7 @@ interface HarnessOptions {
 
 async function openHarness(directory: string, options: HarnessOptions = {}) {
   const catalog = new DaemonCatalog(directory)
-  await catalog.init()
+  await catalog.init(options.openCatalog)
   const backend = options.backend ?? new BackendAgent()
   const providers = new AgentProviders(directory, backend)
   await providers.init()
@@ -381,6 +383,7 @@ test("A3: Worker MCP deduplication, legacy schedule adoption, default handoff, u
   const backend = makeAutoReplyBackend(() => ({ text: "Done." }))
   const h = await openHarness(dir, {
     backend,
+    openCatalog: (_path, name) => openInMemoryCatalog(name),
     model: async () => ({ reason: "route", actions: nextActions }),
   })
   t.after(async () => { await h.close(); await rm(dir, { recursive: true, force: true }) })
@@ -412,7 +415,15 @@ test("A3: Worker MCP deduplication, legacy schedule adoption, default handoff, u
   await h.frontDesk.handle("_deskfleet/super-agent/send", { workspaceId: wsA, messageId: "delegated-1", text: "Set up schedule" }, userA)
   const delegatedSnap = await eventually(
     () => h.frontDesk.handle("_deskfleet/super-agent/snapshot", { workspaceId: wsA }, userA) as Promise<SuperSnapshot>,
-    s => !!s.tickets[0]?.sessionId,
+    s => {
+      const message = s.messages.find(m => m.id === "delegated-1")
+      assert.notEqual(message?.state, "failed", message?.reason)
+      return !!s.tickets[0]?.sessionId
+    },
+    s => {
+      const message = s.messages.find(m => m.id === "delegated-1")
+      return `Worker session missing. Message ${message?.state} (${message?.reason}), ticket ${s.tickets[0]?.status}`
+    },
   )
   const workerSid = delegatedSnap.tickets[0]!.sessionId!
   const mcpPayload = {
