@@ -17,7 +17,9 @@ DEB/RPM validation also runs after packaging builds in `ci.yml`.
   succeeded on the exact `HEAD` commit. Each `Linux packages` matrix entry calls
   Build for its architecture and then verifies the same-run desktop archive.
   Mobile jobs and full-matrix macOS and Windows builds run in parallel in a
-  separate Build call. `Gate` requires every selected job to succeed.
+  separate Build call. `Gate` requires every selected job to succeed. Failed jobs link their logs from the run
+  summary as they finish, so the first failure is visible while the other
+  platforms continue. Cancellation and hard timeouts may prevent this final step.
   Both pull requests and pushes to `main` apply path-based classification so
   unchanged desktop packaging, Nix server, Super Agent, Android, iOS,
   cross-platform, or backend suites are skipped; daily scheduled runs and manual

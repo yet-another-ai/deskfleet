@@ -101,6 +101,10 @@ jobs:
       - name: Run preflight checks
         run: mise run ci:preflight
 
+      - &failed-job
+        if: failure()
+        uses: ./.github/actions/failed-job
+
   # Clippy, native type checks, and bundle builds run beside the platform
   # tests instead of ahead of them.
   static:
@@ -132,6 +136,8 @@ jobs:
         uses: actions/upload-pages-artifact@v5
         with:
           path: docs/.vitepress/dist
+
+      - *failed-job
 
   checks:
     name: Tests (${{ matrix.name }})
@@ -207,6 +213,8 @@ jobs:
           mise exec -- cargo test -p deskfleet-x11 -p deskfleet-capture
           --locked x11_ -- --ignored --test-threads=1
 
+      - *failed-job
+
   android:
     name: Tests (Android)
     needs: preflight
@@ -233,6 +241,8 @@ jobs:
 
       - name: Run Android unit tests and lint
         run: mise run android:test
+
+      - *failed-job
 
   ios:
     name: Tests (iOS)
@@ -261,6 +271,8 @@ jobs:
         env:
           DESKFLEET_IOS_TARGETS: aarch64-apple-ios-sim
         run: mise run ios:test
+
+      - *failed-job
 
   backend:
     name: PostgreSQL and remote backend
@@ -377,3 +389,5 @@ jobs:
       - name: Stop the test relay
         if: ${{ always() }}
         run: docker rm --force deskfleet-turn-test || true
+
+      - *failed-job
