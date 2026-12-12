@@ -172,7 +172,8 @@ DEB/RPM validation also runs after packaging builds in `ci.yml`.
 The build matrix covers Linux x64/arm64, macOS arm64/x64, and Windows x64. The
 Apple Silicon builds and platform tests use the Xcode 27 SDKs on the
 `xcode-27` runner. Intel packages build natively on `macos-26-intel` with Xcode 26.6
-because Xcode 27 requires an Apple Silicon host. Each server/daemon archive, such as
+because Xcode 27 requires an Apple Silicon host. Intel builds get 90 minutes
+for cold compiles on both CI and release runs. Each server/daemon archive, such as
 `deskfleet-macos-x64.tar.gz`, contains `deskfleet-server` and `deskfleet-daemon`
 (`.exe` on Windows).
 Separate desktop artifacts contain macOS arm64/x64 DMG/ZIP, Windows x64 NSIS, and
@@ -929,8 +930,10 @@ profiles and features share one entry per platform and role.
 | Role | Jobs | Saves |
 | --- | --- | --- |
 | `test` | Tests on each platform; Static checks and PostgreSQL restore Linux's entry | Tests only |
-| `release` | Build | Main smoke build only |
+| `release` | Build | Main Linux x64 smoke builds and scheduled Intel macOS builds |
 
+Watch cache sizes and restore times after toolchain updates. If the extra Intel
+entry starts evicting platform test caches, disable its save in Build.
 Preflight and tagged production builds use fresh Cargo directories. The Rust
 cache action saves compiled dependencies after a failed test as well. Per-crate
 sccache entries previously filled the quota and evicted Cargo target caches.

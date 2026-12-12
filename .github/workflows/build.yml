@@ -108,8 +108,8 @@ jobs:
     name: Build (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
     environment: ${{ inputs.production_release && 'production' || '' }}
-    # Intel releases compile Rust from scratch before signing and notarizing the app.
-    timeout-minutes: ${{ inputs.production_release && matrix.platform == 'macos-x64' && 90 || 60 }}
+    # Cold Intel builds can exceed an hour even without signing and notarization.
+    timeout-minutes: ${{ matrix.platform == 'macos-x64' && 90 || 60 }}
     strategy:
       fail-fast: false
       matrix:
@@ -150,11 +150,10 @@ jobs:
         with:
           github-token: ${{ github.token }}
           tools: node pnpm rust bun cmake
-          # Main's Linux x64 smoke build keeps a release target entry for later
-          # smoke builds; full builds only restore it, so other platforms do not
-          # take quota. Production releases build without a target cache.
+          # Limit main's release caches to Linux smoke and slow scheduled Intel
+          # builds. Tagged releases always build from scratch.
           rust-cache: ${{ !inputs.production_release && 'release' || '' }}
-          rust-cache-save: ${{ inputs.smoke_build }}
+          rust-cache-save: ${{ inputs.smoke_build || (matrix.platform == 'macos-x64' && github.event_name == 'schedule') }}
 
       - name: Build the server, daemon, Web client, and Electron bundles
         if: ${{ !inputs.production_release }}
