@@ -8,7 +8,7 @@
     "typecheck": "tsc --noEmit && tsc -p packages/protocol --noEmit"
   },
   "devDependencies": {
-    "@sentry/cli": "3.8.2",
+    "@sentry/cli": "4.7.0",
     "@types/node": "24.19.4",
     "esbuild": "0.28.2",
     "typescript": "7.0.2",

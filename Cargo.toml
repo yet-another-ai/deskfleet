@@ -95,7 +95,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 parking_lot = "0.13"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time"] }
 webrtc = "0.21.1"
-wgpu = { version = "=30.0.1", default-features = false, features = ["std", "vulkan", "metal", "dx12"] }
+wgpu = { version = "=31.0.1", default-features = false, features = ["std", "vulkan", "metal", "dx12"] }
 rtc = { version = "0.21.1", default-features = false }
 rand = "0.10"
 opus = "0.4"
@@ -122,7 +122,7 @@ objc2-io-kit = "0.3"
 objc2-io-surface = "0.3"
 objc2-screen-capture-kit = "0.3"
 objc2-video-toolbox = "0.3"
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Devices_Display",
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",

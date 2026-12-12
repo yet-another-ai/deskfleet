@@ -8,7 +8,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@agentclientprotocol/sdk": "2.12.0",
+    "@agentclientprotocol/sdk": "2.13.2",
     "@deskfleet/protocol": "workspace:*"
   }
 }

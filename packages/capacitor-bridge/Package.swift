@@ -14,7 +14,7 @@ let package = Package(
         // Cap sync rewrites this for the apps/web/node_modules/@deskfleet/capacitor-bridge
         // symlink CapApp-SPM consumes; keep the path relative to that symlink entry.
         .package(name: "capacitor-ios", path: "../../@capacitor/ios"),
-        .package(url: "https://github.com/firebase/firebase-ios-sdk.git", exact: "13.2.0")
+        .package(url: "https://github.com/firebase/firebase-ios-sdk.git", exact: "13.3.0")
     ],
     targets: [
         .binaryTarget(

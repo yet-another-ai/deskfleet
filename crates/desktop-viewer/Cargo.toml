@@ -32,13 +32,13 @@ serde_json.workspace = true
 tokio = { workspace = true, features = ["io-util", "io-std"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
-nsh-core = "=0.7.2"
-nsh-base = { version = "=0.7.2", default-features = false }
+nsh-core = "=0.9.0"
+nsh-base = { version = "=0.9.0", default-features = false }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
-gpui = { package = "gpui-fast", version = "=0.1.19", default-features = false, features = ["font-kit", "wayland", "x11"] }
-gpui_platform = { package = "gpui-fast-platform", version = "=0.1.19", default-features = false, features = ["font-kit", "wayland", "x11"] }
-nsh-platform-gpui = { version = "=0.7.2", default-features = false, features = ["svg"] }
+gpui = { package = "gpui-fast", version = "=0.1.22", default-features = false, features = ["font-kit", "wayland", "x11"] }
+gpui_platform = { package = "gpui-fast-platform", version = "=0.1.22", default-features = false, features = ["font-kit", "wayland", "x11"] }
+nsh-platform-gpui = { version = "=0.9.0", default-features = false, features = ["svg"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 raw-window-handle = { version = "0.6", features = ["std"] }
 
@@ -46,7 +46,7 @@ raw-window-handle = { version = "0.6", features = ["std"] }
 pollster = "1.0"
 
 [target.'cfg(target_os = "android")'.dependencies]
-nsh_android_platform = { package = "nsh-platform-android", version = "=0.7.2", default-features = false, features = ["svg"] }
+nsh_android_platform = { package = "nsh-platform-android", version = "=0.9.0", default-features = false, features = ["svg"] }
 jni = "0.22.4"
 ndk = { version = "0.9.0", features = ["media", "nativewindow", "api-level-33"] }
 
@@ -60,7 +60,7 @@ objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
     "UITouch", "UICommand", "UIKey", "UIKeyConstants", "UIPress", "UIPressesEvent", "UIPasteboard", "UIApplication",
 ] }
 objc2-metal = { version = "0.3.2", default-features = false, features = ["MTLPixelFormat"] }
-nsh-platform-ios = { version = "=0.7.2", default-features = false, features = ["svg"] }
+nsh-platform-ios = { version = "=0.9.0", default-features = false, features = ["svg"] }
 objc2.workspace = true
 objc2-foundation = { workspace = true, features = ["NSArray", "NSEnumerator", "NSGeometry", "NSNotification", "NSOperation", "NSSet", "NSString", "block2"] }
 
@@ -104,7 +104,7 @@ windows = { workspace = true, features = [
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-gpui_wgpu = { package = "gpui-fast-wgpu", version = "=0.1.19", default-features = false }
+gpui_wgpu = { package = "gpui-fast-wgpu", version = "=0.1.22", default-features = false }
 deskfleet-gstreamer-media.workspace = true
 nix = { workspace = true, features = ["poll"] }
 wayland-backend = { version = "0.3", features = ["client_system", "dlopen"] }
