@@ -23,6 +23,13 @@ test("MCP clients discover scheduling tools and receive operation failures as to
   assert.ok(listed.tools.some(tool => tool.name === "deskfleet_schedule_create"))
   assert.ok(listed.tools.some(tool => tool.name === "deskfleet_providers"))
   assert.ok(listed.tools.every(tool => !("method" in tool)))
+  for (const action of ["stop", "archive", "restore", "delete"]) {
+    const local = listed.tools.find(tool => tool.name === `deskfleet_session_${action}`)!.inputSchema
+    const remote = listed.tools.find(tool => tool.name === `deskfleet_remote_session_${action}`)!.inputSchema
+    assert.deepEqual(local.required, ["requestId", "sessionId"])
+    assert.deepEqual(remote.properties, { ...local.properties, machineId: { type: "string", minLength: 1 } })
+    assert.deepEqual(remote.required, ["requestId", "machineId", "sessionId"])
+  }
   const schedules = await client.callTool({ name: "deskfleet_schedules", arguments: {} })
   assert.deepEqual(schedules.content, [{ type: "text", text: '[{"id":"12"}]' }])
   const failed = await client.callTool({ name: "deskfleet_schedule_run", arguments: { scheduleId: "12" } })

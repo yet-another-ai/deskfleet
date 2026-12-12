@@ -6,6 +6,7 @@
   "license": "Apache-2.0",
   "exports": {
     ".": "./src/server.ts",
+    "./session-lifecycle": "./src/session-lifecycle.ts",
     "./tools": "./src/tools.ts",
     "./client": "./src/client.ts"
   },

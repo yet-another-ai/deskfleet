@@ -1,3 +1,4 @@
+import { localSessionLifecycleSchema, type SessionLifecycleTool } from "@deskfleet/mcp/session-lifecycle"
 import { z } from "zod"
 import type { AgentActor, AgentTurn } from "@deskfleet/protocol/agent"
 import type { MachineOperations } from "../machine/operations.ts"
@@ -7,10 +8,8 @@ import { releaseResourceLocks } from "./resource-locks.ts"
 const nonEmpty = z.string().refine(v => v.trim().length > 0)
 const requestIdSchema = z.uuid().transform(id => id.toLowerCase())
 
-const sessionTargetSchema = z.strictObject({
-  requestId: requestIdSchema,
-  sessionId: nonEmpty,
-})
+const sessionTargetSchema = z.fromJSONSchema(localSessionLifecycleSchema as z.core.JSONSchema.JSONSchema) as
+  z.ZodType<Record<keyof typeof localSessionLifecycleSchema.properties, string>>
 
 const sessionCancelSchema = z.strictObject({
   requestId: requestIdSchema,
@@ -30,7 +29,8 @@ export function validateSessionCancel(params: Record<string, unknown>) {
 }
 
 export function validateSessionLifecycleTarget(params: Record<string, unknown>) {
-  return sessionTargetSchema.parse(params)
+  const target = sessionTargetSchema.parse(params)
+  return { ...target, requestId: target.requestId.toLowerCase() }
 }
 
 export function validateSessionFork(params: Record<string, unknown>) {
@@ -63,44 +63,18 @@ export async function cancelMcpSessionTurn(
   return agents.handle("_deskfleet/turn/cancel", { sessionId, turnId: resolvedTurnId, operationId }, sender)
 }
 
-export async function stopMcpSession(
+export async function runMcpSessionLifecycle(
+  tool: SessionLifecycleTool,
   agents: MachineOperations["agents"],
   params: Record<string, unknown>,
   actor: AgentActor,
   source: DelegationSource,
 ): Promise<unknown> {
   const { requestId, sessionId } = validateSessionLifecycleTarget(params)
-  const sender = mcpSender(actor, source.kind === "superAgent")
-  const operationId = delegationOperationId(source, actor, requestId, "stop")
-  const result = await agents.handle("_deskfleet/session/stop", { sessionId, operationId }, sender)
-  releaseResourceLocks(agents, sessionId)
+  const operationId = delegationOperationId(source, actor, requestId, tool.action)
+  const result = await agents.handle(tool.method, { sessionId, operationId }, mcpSender(actor, source.kind === "superAgent"))
+  if (tool.action !== "restore") releaseResourceLocks(agents, sessionId)
   return result
-}
-
-export async function archiveMcpSession(
-  agents: MachineOperations["agents"],
-  params: Record<string, unknown>,
-  actor: AgentActor,
-  source: DelegationSource,
-): Promise<unknown> {
-  const { requestId, sessionId } = validateSessionLifecycleTarget(params)
-  const sender = mcpSender(actor, source.kind === "superAgent")
-  const operationId = delegationOperationId(source, actor, requestId, "archive")
-  const result = await agents.handle("_deskfleet/session/archive", { sessionId, operationId }, sender)
-  releaseResourceLocks(agents, sessionId)
-  return result
-}
-
-export async function restoreMcpSession(
-  agents: MachineOperations["agents"],
-  params: Record<string, unknown>,
-  actor: AgentActor,
-  source: DelegationSource,
-): Promise<unknown> {
-  const { requestId, sessionId } = validateSessionLifecycleTarget(params)
-  const sender = mcpSender(actor, source.kind === "superAgent")
-  const operationId = delegationOperationId(source, actor, requestId, "restore")
-  return agents.handle("_deskfleet/session/restore", { sessionId, operationId }, sender)
 }
 
 export async function forkMcpSession(
@@ -118,18 +92,4 @@ export async function forkMcpSession(
     context,
     ...(title ? { title } : {}),
   }, sender)
-}
-
-export async function deleteMcpSession(
-  agents: MachineOperations["agents"],
-  params: Record<string, unknown>,
-  actor: AgentActor,
-  source: DelegationSource,
-): Promise<unknown> {
-  const { requestId, sessionId } = validateSessionLifecycleTarget(params)
-  const sender = mcpSender(actor, source.kind === "superAgent")
-  const operationId = delegationOperationId(source, actor, requestId, "delete")
-  const result = await agents.handle("_deskfleet/session/delete", { sessionId, operationId }, sender)
-  releaseResourceLocks(agents, sessionId)
-  return result
 }

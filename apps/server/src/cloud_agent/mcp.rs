@@ -8,15 +8,51 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use deskfleet_protocol::control::RemoteMcpOperation;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 // Keep the cloud and stdio tool names, descriptions and schemas in sync.
 static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
-    serde_json::from_str(include_str!(
+    let entries: Vec<CatalogEntry> = serde_json::from_str(include_str!(
         "../../../../packages/mcp/src/remote-tools.json"
     ))
-    .expect("valid bundled DeskFleet MCP tool catalog")
+    .expect("valid bundled DeskFleet MCP tool catalog");
+    let mut tools = Vec::new();
+    for entry in entries {
+        match entry {
+            CatalogEntry::Tool(tool) => tools.push(tool),
+            CatalogEntry::SessionLifecycle {
+                session_lifecycle,
+                remote_input_schema,
+            } => {
+                tools.extend(session_lifecycle.into_iter().map(|(action, tool)| Tool {
+                    name: format!("deskfleet_remote_session_{action}"),
+                    description: tool.remote_description,
+                    operation: tool.operation,
+                    input_schema: remote_input_schema.clone(),
+                }));
+            }
+        }
+    }
+    tools
 });
+
+#[derive(Deserialize)]
+#[serde(untagged, rename_all_fields = "camelCase")]
+enum CatalogEntry {
+    Tool(Tool),
+    SessionLifecycle {
+        session_lifecycle: BTreeMap<String, LifecycleTool>,
+        remote_input_schema: Value,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LifecycleTool {
+    operation: RemoteMcpOperation,
+    remote_description: String,
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -185,5 +221,19 @@ mod tests {
             .expect("deskfleet_remote_session_send tool");
         assert!(send.input_schema["properties"]["provider"].is_object());
         assert!(send.input_schema["properties"]["configuration"].is_object());
+        for (action, expected) in [
+            ("stop", RemoteMcpOperation::SessionStop),
+            ("archive", RemoteMcpOperation::SessionArchive),
+            ("restore", RemoteMcpOperation::SessionRestore),
+            ("delete", RemoteMcpOperation::SessionDelete),
+        ] {
+            let name = format!("deskfleet_remote_session_{action}");
+            let tool = TOOLS.iter().find(|tool| tool.name == name).unwrap();
+            assert_eq!(tool.operation, expected);
+            assert_eq!(
+                tool.input_schema["required"],
+                json!(["requestId", "machineId", "sessionId"])
+            );
+        }
     }
 }

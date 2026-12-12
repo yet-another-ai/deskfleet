@@ -1,4 +1,5 @@
 import remoteTools from "./remote-tools.json" with { type: "json" }
+import { sessionLifecycleTools } from "./session-lifecycle.ts"
 import { ToolSchema, type Tool } from "@modelcontextprotocol/sdk/types.js"
 
 const id = { type: "string", minLength: 1 }
@@ -66,9 +67,11 @@ const directories = {
 
 /** The tool surface is independent of an ACP provider and of daemon implementation details. */
 export const DESKFLEET_TOOLS: (Tool & { method: string })[] = [
-  ...remoteTools.map(({ operation, ...definition }) => ({
-    ...ToolSchema.parse(definition), method: `remoteMcp/${operation}`,
-  })),
+  ...remoteTools.flatMap<Tool & { method: string }>(entry => {
+    if (entry.sessionLifecycle) return sessionLifecycleTools.map(tool => tool.remote)
+    const { operation, ...definition } = entry
+    return [{ ...ToolSchema.parse(definition), method: `remoteMcp/${operation}` }]
+  }),
   { name: "deskfleet_remote_files", method: "remoteMcp/files", description: "List a directory or stat a file or directory on another machine. Omit path when listing to inspect the remote machine's home directory and filesystem roots. Requires read or operate permission.", inputSchema: object({ machineId: id, operation: { enum: ["list", "stat"] }, path: id }, ["machineId"]) },
   { name: "deskfleet_remote_file_upload", method: "remoteMcp/fileUpload", description: "Upload a local file or directory to a destination directory on another machine. Requires the target's operate permission.", inputSchema: object({ machineId: id, sourcePath: id, destinationDirectory: id, conflict: { enum: ["ask", "replace", "rename", "skip"] } }, ["machineId", "sourcePath", "destinationDirectory"]) },
   { name: "deskfleet_remote_file_download", method: "remoteMcp/fileDownload", description: "Download a file or directory from another machine into a local destination directory. Requires the target's read or operate permission.", inputSchema: object({ machineId: id, sourcePath: id, destinationDirectory: id, conflict: { enum: ["ask", "replace", "rename", "skip"] } }, ["machineId", "sourcePath", "destinationDirectory"]) },
@@ -92,11 +95,8 @@ export const DESKFLEET_TOOLS: (Tool & { method: string })[] = [
     ] } },
   }, ["sessionId", "assignmentRequestId", "elicitationId", "content"]) },
   { name: "deskfleet_session_cancel", method: "_deskfleet/turn/cancel", description: "Cancel an active turn in a Session in this Agent's delegation scope. Omit turnId to cancel the Session's currently active turn.", inputSchema: object({ requestId, sessionId: id, turnId: id }, ["requestId", "sessionId"]) },
-  { name: "deskfleet_session_stop", method: "_deskfleet/session/stop", description: "Stop the running provider process for another Session in this Agent's delegation scope while preserving its history and files.", inputSchema: object({ requestId, sessionId: id }, ["requestId", "sessionId"]) },
-  { name: "deskfleet_session_archive", method: "_deskfleet/session/archive", description: "Archive another Session in this Agent's delegation scope, stopping its provider/terminals and applying host worktree cleanup while preserving history and committed HEAD refs.", inputSchema: object({ requestId, sessionId: id }, ["requestId", "sessionId"]) },
-  { name: "deskfleet_session_restore", method: "_deskfleet/session/restore", description: "Restore an archived Session in this Agent's delegation scope, recreating cleaned worktrees at their saved committed HEADs without starting the provider.", inputSchema: object({ requestId, sessionId: id }, ["requestId", "sessionId"]) },
+  ...sessionLifecycleTools.map(tool => tool.local),
   { name: "deskfleet_session_fork", method: "_deskfleet/session/fork", description: "Fork an idle Session in this Agent's delegation scope into a new Session inheriting its conversation history in a fresh worktree (default) or directory context.", inputSchema: object({ requestId, sessionId: id, context: { enum: ["worktree", "directory"] }, title: id }, ["requestId", "sessionId"]) },
-  { name: "deskfleet_session_delete", method: "_deskfleet/session/delete", description: "Permanently delete another Session and its disposable worktree checkouts in this Agent's delegation scope (never deletes Workspace source directories).", inputSchema: object({ requestId, sessionId: id }, ["requestId", "sessionId"]) },
   { name: "deskfleet_git_branches", method: "_deskfleet/git/branches", description: "List Git branches and default branch metadata for a Workspace on this machine before choosing a baseBranch for a worktree Session.", inputSchema: object({ workspaceId: id }) },
   { name: "deskfleet_git_status", method: "_deskfleet/git/status", description: "Inspect Git repository branch, staged/unstaged/untracked changes, or branch diff summary for a Session in this Agent's delegation scope.", inputSchema: object({ sessionId: id, mode: { enum: ["uncommitted", "base"] }, force: { type: "boolean" } }, ["sessionId"]) },
   { name: "deskfleet_git_diff", method: "_deskfleet/git/diff", description: "Read a file diff from a Session's Git repository on this machine using a repositoryId and path returned by deskfleet_git_status.", inputSchema: object({ sessionId: id, repositoryId: id, path: id, kind: { enum: ["branch", "staged", "unstaged", "untracked"] }, mode: { enum: ["uncommitted", "base"] } }, ["sessionId", "repositoryId", "path", "kind"]) },
