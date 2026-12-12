@@ -35,5 +35,13 @@ EOF
   fetch_packages "$@"
 fi
 
-# Install exactly once. Package errors and failed maintainer scripts must fail CI.
-apt-get "${options[@]}" install -y --no-download "$@"
+# Ubuntu 24.04 APT loses the absolute filename of local .debs with --no-download.
+# Keep the normal acquisition step for those files and reuse cached dependencies.
+install_flags=(-y --no-download)
+for package in "$@"; do
+  if [[ $package == *.deb ]]; then
+    install_flags=(-y)
+    break
+  fi
+done
+apt-get "${options[@]}" install "${install_flags[@]}" "$@"

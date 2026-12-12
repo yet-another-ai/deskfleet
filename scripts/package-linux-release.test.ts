@@ -136,7 +136,7 @@ test("APT refreshes stale indexes once and never retries a failed installation",
     : "bash"
   const directory = temporary(context, "deskfleet-apt-")
   const script = readFileSync(join(repository, "scripts/ci-apt-install.sh"), "utf8").replaceAll("\r\n", "\n")
-  function run(arch: string, ...results: number[]) {
+  function run(arch: string, results: number[], ...packages: string[]) {
     const result = spawnSync(bash, ["-c", `
       source() { VERSION_CODENAME=noble; }
       dpkg() { echo "${arch}"; }
@@ -147,7 +147,8 @@ test("APT refreshes stale indexes once and never retries a failed installation",
         case "$*" in
           *update*) echo update; if [[ -f ubuntu.sources ]]; then sed -n 's|^URIs: .*://||p' ubuntu.sources; fi ;;
           *--download-only*) echo fetch ;;
-          *--no-download*) echo install ;;
+          *--no-download*) echo offline-install ;;
+          *install*/package/deskfleet.deb*) echo install ;;
           *) exit 2 ;;
         esac
         local code=\${results[0]}
@@ -155,14 +156,16 @@ test("APT refreshes stale indexes once and never retries a failed installation",
         return "$code"
       }
       ${script}
-    `, "ci-apt-install.sh", "/package/deskfleet.deb", "xvfb"], { cwd: directory, encoding: "utf8" })
+    `, "ci-apt-install.sh", ...packages], { cwd: directory, encoding: "utf8" })
     assert.ifError(result.error)
     assert.equal(result.status, results.at(-1), result.stderr)
     return result.stdout.trim().split("\n")
   }
-  assert.deepEqual(run("amd64", 0, 100, 0, 0, 0), ["update", "fetch", "update", "archive.ubuntu.com/ubuntu", "fetch", "install"])
-  assert.deepEqual(run("arm64", 124, 0, 100), ["update", "update", "ports.ubuntu.com/ubuntu-ports", "fetch"])
-  assert.deepEqual(run("amd64", 0, 0, 100), ["update", "fetch", "install"])
+  assert.deepEqual(run("amd64", [0, 100, 0, 0, 0], "/package/deskfleet.deb", "xvfb"),
+    ["update", "fetch", "update", "archive.ubuntu.com/ubuntu", "fetch", "install"])
+  assert.deepEqual(run("arm64", [124, 0, 100], "rpm"), ["update", "update", "ports.ubuntu.com/ubuntu-ports", "fetch"])
+  assert.deepEqual(run("amd64", [0, 0, 100], "xvfb", "/package/deskfleet.deb"), ["update", "fetch", "install"])
+  assert.deepEqual(run("amd64", [0, 0, 0], "--no-install-recommends", "rpm"), ["update", "fetch", "offline-install"])
 })
 
 test("builds installable deb and rpm packages from desktop archives", { skip: !buildable }, async context => {
