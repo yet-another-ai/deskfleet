@@ -43,6 +43,7 @@ git = [
 
 [[example]]
 name = "media_smoke"
+path = "examples/media_smoke.rs"
 required-features = ["host"]
 
 [dependencies]
