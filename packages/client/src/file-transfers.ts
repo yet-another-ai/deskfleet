@@ -138,30 +138,38 @@ export class FileTransferManager implements FilesApi {
   #check(job: Job): void { if (job.cancelled || this.#closed) throw new Error("Transfer cancelled") }
 
   async #scan(endpoint: FileEndpoint, root: FileEntry, job: Job): Promise<ManifestEntry[]> {
+    this.#check(job)
     const limiter = createChunkLimiter(FOLDER_DIRECTORY_CONCURRENCY)
     const abortLimiter = () => limiter.abort()
     job.stop.signal.addEventListener("abort", abortLimiter, { once: true })
     const visit = async (file: FileEntry, relative: string): Promise<ManifestEntry[]> => {
-      this.#check(job)
       if (file.kind === "file") return [{ file, relative }]
       await limiter.acquire()
       let listing: FileListing
       try {
-        this.#check(job)
-        listing = (await endpoint.call("list", { path: file.path, strict: true })).value
-      } finally { limiter.release() }
-      this.#check(job)
-      for (const entry of listing.entries) {
-        if (!entry.name || /[\\/:]/u.test(entry.name) || entry.name === "." || entry.name === "..") {
-          throw new Error(`Cannot transfer this filename: ${entry.name}`)
+        if (limiter.signal.aborted) return []
+        listing = (await endpoint.call("list", { path: file.path, strict: true }, undefined, { signal: limiter.signal })).value
+        if (limiter.signal.aborted) return []
+        for (const entry of listing.entries) {
+          if (!entry.name || /[\\/:]/u.test(entry.name) || entry.name === "." || entry.name === "..") {
+            throw new Error(`Cannot transfer this filename: ${entry.name}`)
+          }
         }
-      }
+      } catch (error) {
+        // Let Promise.all drain sibling listings before a retry can start.
+        limiter.abort(error)
+        return []
+      } finally { limiter.release() }
       const children = await Promise.all(listing.entries.map(entry =>
         visit(entry, relative ? `${relative}/${entry.name}` : entry.name),
       ))
       return [{ file, relative }, ...children.flat()]
     }
-    try { return await visit(root, "") }
+    try {
+      const manifest = await visit(root, "")
+      limiter.signal.throwIfAborted()
+      return manifest
+    }
     finally { job.stop.signal.removeEventListener("abort", abortLimiter) }
   }
 
@@ -231,23 +239,21 @@ export class FileTransferManager implements FilesApi {
       const limiter = createChunkLimiter()
       const abortLimiter = () => limiter.abort()
       job.stop.signal.addEventListener("abort", abortLimiter, { once: true })
-      let fileError: { error: unknown } | undefined
+      const check = () => this.#check(job)
       try {
         await runBounded(files, FOLDER_FILE_CONCURRENCY, async entry => {
-          const check = () => { this.#check(job); if (fileError) throw fileError.error }
           try {
-            check()
             await copyFileChunks({
               source, destination: receiver, transferId: activeTransferId, file: entry.file, path: entry.relative,
               limiter, check,
               progress: bytes => { job.value.transferredBytes += bytes; sample() },
             })
             check()
-            await receiver.call("finish", { transferId: activeTransferId, path: entry.relative, size: entry.file.size })
+            limiter.signal.throwIfAborted()
+            await receiver.call("finish", { transferId: activeTransferId, path: entry.relative, size: entry.file.size }, undefined, { signal: limiter.signal })
           } catch (error) {
-            fileError ??= { error }
-            limiter.abort()
-            throw error
+            limiter.abort(error)
+            throw limiter.signal.reason
           }
         })
       } finally {

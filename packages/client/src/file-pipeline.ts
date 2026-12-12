@@ -3,22 +3,25 @@ import { FILE_CHUNK_BYTES, FILE_PIPELINE_CHUNKS, type FileEndpoint, type FileEnt
 export { FILE_PIPELINE_CHUNKS } from "@deskfleet/protocol/files"
 
 export interface ChunkLimiter {
+  readonly signal: AbortSignal
   acquire(): void | Promise<void>
   release(): void
-  abort(): void
+  abort(error?: unknown): void
 }
 
 export function createChunkLimiter(limit = FILE_PIPELINE_CHUNKS): ChunkLimiter {
-  let active = 0, aborted = false
+  const stop = new AbortController()
+  let active = 0
   const waiters: Array<() => void> = []
   return {
+    signal: stop.signal,
     acquire() {
-      if (aborted || active < limit) {
+      if (stop.signal.aborted || active < limit) {
         active++
         return
       }
       return (async () => {
-        while (!aborted && active >= limit) {
+        while (!stop.signal.aborted && active >= limit) {
           await new Promise<void>(resolve => { waiters.push(resolve) })
         }
         active++
@@ -28,8 +31,9 @@ export function createChunkLimiter(limit = FILE_PIPELINE_CHUNKS): ChunkLimiter {
       active--
       waiters.shift()?.()
     },
-    abort() {
-      aborted = true
+    abort(error) {
+      if (stop.signal.aborted) return
+      stop.abort(error)
       for (const wake of waiters.splice(0)) wake()
     },
   }
@@ -40,35 +44,35 @@ export async function copyFileChunks(options: {
   limiter?: ChunkLimiter; check(): void; progress(bytes: number): void
 }): Promise<void> {
   const { source, destination, file, transferId, path } = options
-  const localLimiter = options.limiter ? undefined : createChunkLimiter()
-  const limiter = options.limiter ?? localLimiter!
+  const limiter = options.limiter ?? createChunkLimiter()
+  const request = { signal: limiter.signal }
   const active = new Set<Promise<void>>()
   let submitting = Promise.resolve()
-  let failure: { error: unknown } | undefined
-  const fail = (error: unknown) => {
-    if (!failure) {
-      failure = { error }
-      localLimiter?.abort()
-    }
-  }
-  const check = () => { options.check(); if (failure) throw failure.error }
+  // Stop all files sharing the window before draining this file's outstanding IO.
+  const fail = (error: unknown) => limiter.abort(error)
+  const check = () => { options.check(); limiter.signal.throwIfAborted() }
   check()
-  const { readId } = (await source.call("openRead", { path: file.path, modifiedAt: file.modifiedAt })).value
+  const { readId } = (await source.call("openRead", { path: file.path, modifiedAt: file.modifiedAt }, undefined, request)).value
+
+  // Validate reads as they arrive, even when an earlier offset is still pending.
+  async function read(offset: number, length: number): Promise<Uint8Array | undefined> {
+    if (!length) return new Uint8Array()
+    try {
+      const chunk = await source.call("read", { path: file.path, offset, length, modifiedAt: file.modifiedAt, readId }, undefined, request)
+      if (!chunk.data || chunk.data.byteLength !== length || chunk.value.bytes !== length) throw new Error(`File changed during transfer: ${file.name}`)
+      return chunk.data
+    } catch (error) { fail(error) }
+  }
 
   function queue(offset: number, length: number): void {
-    // Observe read failures immediately, including reads ahead of a slower chunk.
-    const reading = (length
-      ? source.call("read", { path: file.path, offset, length, modifiedAt: file.modifiedAt, readId })
-      : Promise.resolve({ value: { bytes: 0 }, data: new Uint8Array() })
-    ).catch(error => { fail(error); return undefined })
+    const reading = read(offset, length)
     let writing: Promise<FileReply<{ bytes: number }>> | undefined
     const submitted = submitting.then(async () => {
-      const chunk = await reading
+      const data = await reading
       check()
-      if (!chunk?.data || chunk.data.byteLength !== length || chunk.value.bytes !== length) throw new Error(`File changed during transfer: ${file.name}`)
       // Submit writes in offset order, but let the next chunk enter the channel
       // before this acknowledgement returns. Receivers serialize disk mutations.
-      writing = destination.call("write", { transferId, path, offset }, chunk.data)
+      writing = destination.call("write", { transferId, path, offset }, data, request)
       void writing.catch(fail)
     })
     submitting = submitted.catch(fail)
@@ -107,7 +111,7 @@ export async function copyFileChunks(options: {
     // No finish/commit/next item may race requests from this file, even on error.
     await Promise.all(active)
     try { await source.call("closeRead", { readId }) }
-    catch (error) { if (!failure) throw error }
+    catch (error) { if (!limiter.signal.aborted) throw error }
   }
 }
 
@@ -117,21 +121,23 @@ export async function writeBufferChunks(options: {
 }): Promise<void> {
   const { destination, data, transferId, path = "", signal } = options
   const active = new Set<Promise<void>>()
+  const stop = new AbortController()
+  const request = { signal: stop.signal }
   let available: (() => void) | undefined
   let submitting = Promise.resolve()
-  let failure: { error: unknown } | undefined
-  const fail = (error: unknown) => { failure ??= { error } }
-  const check = () => { options.check(); if (failure) throw failure.error }
+  const fail = (error: unknown) => stop.abort(error)
+  const check = () => { options.check(); stop.signal.throwIfAborted() }
   const wake = () => { available?.(); available = undefined }
-  signal?.addEventListener("abort", wake, { once: true })
-  check()
+  const cancel = () => { fail(signal?.reason); wake() }
+  signal?.throwIfAborted()
+  signal?.addEventListener("abort", cancel, { once: true })
 
   function queue(offset: number, length: number): void {
     const chunk = data.subarray(offset, offset + length)
     let writing: Promise<FileReply<{ bytes: number }>> | undefined
     const submitted = submitting.then(() => {
       check()
-      writing = destination.call("write", { transferId, path, offset }, chunk)
+      writing = destination.call("write", { transferId, path, offset }, chunk, request)
       void writing.catch(fail)
     })
     submitting = submitted.catch(fail)
@@ -161,7 +167,7 @@ export async function writeBufferChunks(options: {
     fail(error)
     throw error
   } finally {
-    signal?.removeEventListener("abort", wake)
+    signal?.removeEventListener("abort", cancel)
     await Promise.all(active)
   }
 }

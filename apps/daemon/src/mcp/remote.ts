@@ -250,7 +250,7 @@ export class RemoteMcp {
           method: z.enum(["list", "stat", "openRead", "read", "closeRead"]),
           params: record.default({}),
         }).parse(params)
-        const reply = await this.#files.call(fileMethod, fileParams as never, undefined, fileOwner)
+        const reply = await this.#files.call(fileMethod, fileParams as never, undefined, { owner: fileOwner })
         return reply.data ? { value: reply.value, data: Buffer.from(reply.data).toString("base64") } : { value: reply.value }
       }
       case "filesWrite": {
@@ -260,7 +260,7 @@ export class RemoteMcp {
           data: z.string().optional(),
         }).parse(params)
         if (fileMethod === "begin" && "sessionId" in fileParams) throw new Error("Session attachment uploads are not supported over remote MCP")
-        const reply = await this.#files.call(fileMethod, fileParams as never, data !== undefined ? Buffer.from(data, "base64") : undefined, fileOwner)
+        const reply = await this.#files.call(fileMethod, fileParams as never, data !== undefined ? Buffer.from(data, "base64") : undefined, { owner: fileOwner })
         return { value: reply.value }
       }
       default: throw new Error("Unsupported remote MCP operation")

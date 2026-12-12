@@ -134,8 +134,13 @@ disk work. The slot count is derived from a fixed 64 MiB file-content budget, so
 larger operations do not increase the in-flight payload limit. This is a payload
 budget; protocol copies and other buffers add to process memory. Only acknowledged
 bytes advance progress. File completion waits for
-all outstanding operations, including when cancellation or an error stops new
-work. Native and browser receivers serialize each upload's mutations; browser
+all outstanding operations. The first failed directory listing or file operation
+stops new work across that folder immediately, even while another read or write
+is pending. On failure or cancellation, the RPC queue drops unsent listings
+and file chunks for that transfer. Frames already started finish on the ordered
+stream so unrelated operations can continue. Retry waits for outstanding
+operations and cleanup to settle.
+Native and browser receivers serialize each upload's mutations; browser
 abort bypasses that queue to interrupt publication and reject pending writes.
 
 The endpoint operations are `list`, `stat`, `resolve`, `openRead`, `read`,

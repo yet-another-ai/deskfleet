@@ -2,7 +2,7 @@ import { FileTransferManager } from "@deskfleet/client/file-transfers"
 import type { FileTransfer } from "@deskfleet/client/files"
 import { z } from "zod"
 import type { RemoteMcpOperation } from "@deskfleet/protocol/generated/central-control"
-import type { FileEndpoint, FileMethod, FileMethods, FileReply } from "@deskfleet/protocol/files"
+import type { FileCallOptions, FileEndpoint, FileMethod, FileMethods, FileReply } from "@deskfleet/protocol/files"
 import { fileError } from "../files/paths.ts"
 import { FilesService } from "../files/service.ts"
 
@@ -20,10 +20,11 @@ export class RemoteMcpFileEndpoint implements FileEndpoint {
 
   constructor(remote: RemoteMcpCaller) { this.#remote = remote }
 
-  call<M extends FileMethod>(method: M, params: FileMethods[M]["params"], data?: Uint8Array): Promise<FileReply<FileMethods[M]["result"]>> {
+  call<M extends FileMethod>(method: M, params: FileMethods[M]["params"], data?: Uint8Array, options?: FileCallOptions): Promise<FileReply<FileMethods[M]["result"]>> {
     if (this.#closed) return Promise.reject(fileError("File connection is closed", "closed"))
     const next = this.#running.then(async () => {
       if (this.#closed) throw fileError("File connection is closed", "closed")
+      options?.signal?.throwIfAborted()
       const operation: RemoteMcpOperation = READ_METHODS.has(method) ? "filesRead"
         : WRITE_METHODS.has(method) ? "filesWrite"
           : (() => { throw fileError("Unsupported remote file method", "invalid") })()

@@ -1,5 +1,7 @@
 import { expect, test, vi } from "vitest"
+import { setImmediate as nextTurn } from "node:timers/promises"
 import { FilesRpcClient } from "./files-rpc.ts"
+import { FileTransferManager } from "./file-transfers.ts"
 import { encodeFileFrame, FileFrameDecoder, FILE_WIRE_CHUNK_BYTES } from "@deskfleet/protocol/files-wire"
 import { FILE_CHUNK_BYTES, FILE_MAX_PENDING_REQUESTS, FILE_PIPELINE_CHUNKS } from "@deskfleet/protocol/files"
 
@@ -65,6 +67,38 @@ test("a maximum-sized write uses two transport messages without a tiny final fra
     expect(packets[1]!.length).toBeGreaterThan(63 * 1024)
     expect(packets[1]!.length).toBeLessThanOrEqual(FILE_WIRE_CHUNK_BYTES)
   } finally { await client.close() }
+})
+
+test("a failed upload finishes a partial frame, drops unsent writes and keeps the shared file stream usable", async () => {
+  const decoder = new FileFrameDecoder()
+  const methods: string[] = []
+  let firstWrite = 0
+  const client = new FilesRpcClient(async receive => ({
+    async send(bytes) {
+      if (firstWrite && methods.length === 2) {
+        // The receiver rejects the first write after the next frame has started.
+        receive(encodeFileFrame({ id: firstWrite, error: { message: "Disk full" } }))
+        firstWrite = 0
+        await nextTurn()
+      }
+      for (const { header, data } of decoder.push(bytes)) {
+        methods.push(header.method!)
+        if (header.method === "write" && methods.length === 2) { firstWrite = header.id; continue }
+        const value = header.method === "begin" ? { transferId: "copy" } : { bytes: data.length }
+        receive(encodeFileFrame({ id: header.id, value }))
+      }
+    },
+    async close() {},
+  }))
+  const manager = new FileTransferManager({ endpoint: async () => client, chooseLocalDirectory: async () => null })
+  const target = { kind: "machine", teamId: "1", machineId: "2" } as const
+  try {
+    await expect(manager.uploadAttachment({
+      target, sessionId: "42", name: "test.bin", data: new Uint8Array(10 * FILE_CHUNK_BYTES),
+    })).rejects.toThrow("Disk full")
+    await client.call("stat", { path: "/other" })
+    expect(methods).toEqual(["begin", "write", "write", "abort", "stat"])
+  } finally { await manager.close() }
 })
 
 test("a blocked transport accepts a complete 64 MiB window and leaves room for control requests", async () => {

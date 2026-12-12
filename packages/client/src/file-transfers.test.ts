@@ -1,9 +1,10 @@
 import { mkdtemp, mkdir, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { setImmediate as nextTurn } from "node:timers/promises"
 import { afterEach, expect, test, vi } from "vitest"
 import { FilesService } from "../../../apps/daemon/src/files/service.ts"
-import type { FileEndpoint } from "@deskfleet/protocol/files"
+import { FILE_CHUNK_BYTES, type FileEndpoint, type FileMethods } from "@deskfleet/protocol/files"
 import type { FileTarget, FileTransfer } from "./files.ts"
 import { FileTransferManager } from "./file-transfers.ts"
 
@@ -107,6 +108,105 @@ test("a rejected pipelined write drains outstanding chunks and removes staging w
   expect(result.error).toBe("Destination write failed")
   expect(commits).toBe(0)
   expect(await readdir(destination)).toEqual([])
+})
+
+test.each(["read", "write", "short read"] as const)("a failed %s stops sibling files before outstanding chunks drain", async stage => {
+  const failed = Promise.withResolvers<void>(), drain = Promise.withResolvers<void>()
+  const sibling = Promise.withResolvers<void>()
+  const chunk = new Uint8Array(FILE_CHUNK_BYTES)
+  const root = { name: "folder", path: "/folder", kind: "directory", size: 0, modifiedAt: 0 }
+  const entries = [
+    { ...root, kind: "file", name: "bad", path: "/folder/bad", size: 2 * chunk.length },
+    { ...root, kind: "file", name: "large", path: "/folder/large", size: 1024 ** 3 },
+  ]
+  const closed: string[] = [], operations: string[] = []
+  let reads = 0, written = 0
+  const fail = () => { failed.resolve(); throw new Error(`${stage} failed`) }
+  const source = {
+    async close() {},
+    async call(method: string, params: FileMethods["read"]["params"]) {
+      if (method === "stat") return { value: root }
+      if (method === "list") return { value: { entries } }
+      if (method === "openRead") return { value: { readId: params.path } }
+      if (method === "closeRead") { closed.push(params.readId!); return { value: null } }
+      if (params.path === "/folder/bad") {
+        if (stage === "short read" && params.offset) {
+          failed.resolve()
+          return { value: { bytes: 0 }, data: new Uint8Array() }
+        }
+        if (params.offset || stage === "short read") await drain.promise
+        else if (stage === "read") fail()
+      } else { reads++; await sibling.promise }
+      return { value: { bytes: params.length }, data: chunk.subarray(0, params.length) }
+    },
+  } as unknown as FileEndpoint
+  const destination = {
+    async close() {},
+    async call(method: string, params: FileMethods["write"]["params"], data: Uint8Array) {
+      if (method === "begin") return { value: { transferId: "folder" } }
+      if (method === "write") {
+        if (params.path === "bad") fail()
+        written += data.length
+        return { value: { bytes: data.length } }
+      }
+      operations.push(method)
+      return { value: null }
+    },
+  } as unknown as FileEndpoint
+  const manager = new FileTransferManager({
+    endpoint: async target => target.kind === "machine" ? source : destination,
+    chooseLocalDirectory: async () => null,
+  })
+  cleanups.push(() => manager.close())
+  const id = await manager.enqueue({ source: { target: remote, path: root.path }, destination: { target: { kind: "local" }, path: "/out" } })
+  try {
+    await failed.promise
+    await nextTurn()
+    const issued = reads
+    expect(issued).toBeGreaterThan(0)
+    sibling.resolve()
+    await nextTurn()
+    expect(written).toBe(0)
+    expect(reads).toBe(issued)
+    expect(closed).not.toContain("/folder/bad")
+    expect(operations).toEqual(["mkdir"])
+  } finally { sibling.resolve(); drain.resolve() }
+  const error = stage === "short read" ? "File changed during transfer: bad" : `${stage} failed`
+  expect(await settled(manager, id, "failed")).toMatchObject({ error, transferredBytes: 0 })
+  expect(closed.sort()).toEqual(["/folder/bad", "/folder/large"])
+  expect(operations).toEqual(["mkdir", "abort"])
+})
+
+test("a failed scan drains pending listings without starting queued directories or their descendants", async () => {
+  const pending = Promise.withResolvers<void>()
+  const root = { name: "root", path: "/root", kind: "directory", size: 0, modifiedAt: 0 }
+  const paths: string[] = []
+  const source = {
+    async close() {},
+    async call(method: string, { path }: { path: string }) {
+      if (method === "stat") return { value: root }
+      paths.push(path)
+      if (path === root.path) return { value: { entries: Array.from({ length: 24 }, (_, i) => ({ ...root, name: String(i), path: `/root/${i}` })) } }
+      if (path === "/root/0") throw new Error("Cannot list directory")
+      await pending.promise
+      return { value: { entries: path.endsWith("/child") ? [] : [{ ...root, name: "child", path: `${path}/child` }] } }
+    },
+  } as unknown as FileEndpoint
+  const destination = { call: vi.fn(), async close() {} }
+  const manager = new FileTransferManager({
+    endpoint: async target => target.kind === "machine" ? source : destination,
+    chooseLocalDirectory: async () => null,
+  })
+  cleanups.push(() => manager.close())
+  const id = await manager.enqueue({ source: { target: remote, path: root.path }, destination: { target: { kind: "local" }, path: "/out" } })
+  await nextTurn()
+  const state = (await manager.transfers())[0]!.state
+  pending.resolve()
+  await nextTurn()
+  expect(paths).toHaveLength(1 + 16)
+  expect(state).toBe("preparing")
+  expect(await settled(manager, id, "failed")).toMatchObject({ error: "Cannot list directory" })
+  expect(destination.call).not.toHaveBeenCalled()
 })
 
 test("a source changed after its last chunk fails final validation before destination finish or commit", async () => {
