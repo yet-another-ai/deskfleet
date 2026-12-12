@@ -14,9 +14,14 @@ DEB/RPM validation also runs after packaging builds in `ci.yml`.
   jobs (`Build`, `Nix server`, and `Linux packages`) when classification
   requests them. On scheduled runs, `scripts/ci-check-existing-run.ts schedule`
   skips downstream jobs if `Publish` or an earlier scheduled run already
-  succeeded on the exact `HEAD` commit. `Linux packages` still waits on `Build`
-  because it downloads the same-run desktop archive artifact. `Gate` requires
-  every selected job to succeed.
+  succeeded on the exact `HEAD` commit. Each `Linux packages` matrix entry calls
+  Build for its architecture and then verifies the same-run desktop archive.
+  Mobile jobs and full-matrix macOS and Windows builds run in parallel in a
+  separate Build call. Scheduled Intel builds have their own call so cache
+  cleanup can start as soon as they finish. `Gate` requires every selected
+  check to succeed. Failed jobs link their logs from the run
+  summary as they finish, so the first failure is visible while the other
+  platforms continue. Cancellation and hard timeouts may prevent this final step.
   Both pull requests and pushes to `main` apply path-based classification so
   unchanged desktop packaging, Nix server, Super Agent, Android, iOS,
   cross-platform, or backend suites are skipped; daily scheduled runs and manual
@@ -32,8 +37,8 @@ DEB/RPM validation also runs after packaging builds in `ci.yml`.
   resolves the last passing `CI` ancestor commit so classification diffs the
   entire unvalidated commit range across any cancelled or failed intermediate
   runs (failing closed to full CI if unresolved). Scheduled and manual runs
-  finish once started. Reusable workflows inherit the caller's group. After each
-  run on `main`, `Prune caches` removes retired and superseded entries as
+  finish once started. Reusable workflows inherit the caller's group. On
+  `main`, `Prune caches` removes retired and superseded entries as
   described under [Toolchains and caches](#toolchains-and-caches).
 - `.github/workflows/test.yml` runs a staged test pipeline. `Preflight` runs
   the checks that need no Rust compilation on Linux with `mise run ci:preflight`:
@@ -54,7 +59,11 @@ DEB/RPM validation also runs after packaging builds in `ci.yml`.
   run only when backend, server, database, or shared protocol files are touched
   (`apps/server/`, `crates/`, `compose.yaml`, etc.); Android and iOS test/build
   jobs run independently only when their respective mobile, Capacitor bridge,
-  native viewer, or shared manifest/lockfile paths change. `specs_only` changes
+  native viewer, or shared manifest/lockfile paths change. Edits limited to
+  native app sources or resources such as Swift, Kotlin, or Android resource XML
+  keep Linux and the corresponding mobile checks but skip desktop Windows and
+  macOS. Project files and the shared bridge retain desktop coverage.
+  `specs_only` changes
   run preflight only. Daily scheduled runs and manual dispatches always run the
   full matrix and all integration suites. Once Preflight passes, active platform
   tests run in parallel. Linux uses `mise run test`, including the renderer Vitest
@@ -157,8 +166,9 @@ DEB/RPM validation also runs after packaging builds in `ci.yml`.
   archives into Debian `.deb` and RPM packages for the native architecture. It
   installs, reinstalls, smoke-tests, and removes each package in disposable
   Ubuntu and Fedora containers, then uploads the validated packages. CI runs the
-  x64 variant after packaging builds; Publish validates both architectures and
-  includes the uploaded packages in the draft release.
+  x64 variant for packaging changes and both architectures in full runs. Publish
+  already has both release archives from Build, so it skips the nested archive
+  job and verifies both before including the packages in the draft release.
 - `.github/actions/setup-mise/action.yml` is the only place that installs mise
   and its locked tools. Jobs that need only Node pass `tools: node`. It selects
   the CI mise environment and retries the install once after a transient
@@ -172,7 +182,8 @@ DEB/RPM validation also runs after packaging builds in `ci.yml`.
 The build matrix covers Linux x64/arm64, macOS arm64/x64, and Windows x64. The
 Apple Silicon builds and platform tests use the Xcode 27 SDKs on the
 `xcode-27` runner. Intel packages build natively on `macos-26-intel` with Xcode 26.6
-because Xcode 27 requires an Apple Silicon host. Each server/daemon archive, such as
+because Xcode 27 requires an Apple Silicon host. Intel builds get 90 minutes
+for cold compiles on both CI and release runs. Each server/daemon archive, such as
 `deskfleet-macos-x64.tar.gz`, contains `deskfleet-server` and `deskfleet-daemon`
 (`.exe` on Windows).
 Separate desktop artifacts contain macOS arm64/x64 DMG/ZIP, Windows x64 NSIS, and
@@ -844,10 +855,10 @@ full tier. Manual and scheduled runs use full validation. Classification uses
 the hosted runner's Node and does not install a toolchain. An older runtime or
 missing output keeps the full tier.
 
-`Gate` requires successful classification and Test. Skipped Build, Nix server,
-and Linux package workflows are accepted for a positively classified
-documentation-only change or pull requests without packaging changes. Failed,
-cancelled, or unexpectedly skipped required work fails the gate.
+`Gate` requires successful classification and Test. It checks the selected
+Linux package, Nix server, and mobile or desktop Build calls independently.
+A desktop-only smoke build requires Linux packages and skips the separate
+Build call. Failed, cancelled, or unexpectedly skipped required work fails the gate.
 
 ## Toolchains and caches
 
@@ -863,6 +874,13 @@ macOS only. The lockfile still records the nodejs.org URL and checksum, and
 mise checks the downloaded bytes against that checksum. Linux and Windows keep
 using nodejs.org. Test and Build jobs give mise their read-only job token for
 GitHub release metadata during tool installation, including on pull requests.
+
+Native Linux dependencies, RPM tooling and the Ubuntu package check use
+`scripts/ci-apt-install.sh`. It bounds index and package downloads and retries
+once with fresh indexes from the signed Ubuntu archive. Installation runs
+once so dpkg failures stay visible. Only repository packages use
+`--no-download` because Ubuntu 24.04 loses the absolute path to local DEBs
+with this flag.
 
 Android CI jobs install `.github/actions/setup-gradle-mirror` into Gradle's
 `init.d` directory so hosted runners prefer Google's Maven Central mirror
@@ -926,10 +944,23 @@ eligible jobs on `main` write entries. Eligible pull request jobs can restore
 main's entries, and a save skips an exact hit. Jobs that compile the same
 profiles and features share one entry per platform and role.
 
+All consumers of the test cache set `CARGO_BUILD_TARGET` to the host triple
+before restoring it. This matches napi's explicit target and lets Cargo reuse
+dependencies when profiles and features match. Backend smoke tests point
+`DESKFLEET_SERVER_BINARY` at the resulting host-specific debug executable.
+Local builds retain their normal target paths.
+
 | Role | Jobs | Saves |
 | --- | --- | --- |
 | `test` | Tests on each platform; Static checks and PostgreSQL restore Linux's entry | Tests only |
-| `release` | Build | Main smoke build only |
+| `release` | Build | Main Linux x64 smoke builds and scheduled Intel macOS builds |
+
+The steady-state budget is 7 GiB. This leaves about 3 GiB for overlapping
+uploads. After removing superseded entries, cleanup evicts the scheduled
+Intel release cache first, then Linux release, then the least recently used
+platform tests. Other active tools count toward the budget. Budget eviction
+only targets DeskFleet Cargo entries. Concurrent uploads may temporarily
+exceed the budget.
 
 Preflight and tagged production builds use fresh Cargo directories. The Rust
 cache action saves compiled dependencies after a failed test as well. Per-crate
@@ -946,8 +977,18 @@ missing dependencies on demand, and jobs that launch Electron install its
 binary at first use. Keep the job's pnpm store intact after the frozen install
 because offline DeepSeek Harness deployment uses its package snapshots.
 
-After each completed run on `main`, `Prune caches` runs
-`scripts/ci-prune-caches.ts`. It removes the retired mise, standalone Cargo
+Main CI runs `scripts/ci-prune-caches.ts` after classification to pick up
+leftovers from interrupted runs. Each platform test in `test-platform.yml`
+and each eligible release build also requests a sweep after a cache miss
+or fallback. The sweeps depend on their own writer job because rust-cache
+uploads in a post step. They check the actual cache list, so a missing or
+empty upload cannot replace a working entry. Sweeps queue one at a time
+across main runs. Maintenance failures do not block successful tests.
+
+Only the isolated `prune-caches.yml` job runs with Actions write access,
+on `main` outside pull requests. Reusable workflow callers pass the
+permission ceiling through the call chain. Runtime, build and package jobs
+keep read-only tokens. The script removes retired mise, standalone Cargo
 download, pnpm store, and Electron archive entries, plus entries outside
 `main`. For active families it retains the newest key, grouping keys without
 their changing input hashes. Run it locally with `GITHUB_REPOSITORY` and

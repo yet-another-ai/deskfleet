@@ -101,6 +101,10 @@ jobs:
       - name: Run preflight checks
         run: mise run ci:preflight
 
+      - &failed-job
+        if: failure()
+        uses: ./.github/actions/failed-job
+
   # Clippy, native type checks, and bundle builds run beside the platform
   # tests instead of ahead of them.
   static:
@@ -133,6 +137,8 @@ jobs:
         with:
           path: docs/.vitepress/dist
 
+      - *failed-job
+
   checks:
     name: Tests (${{ matrix.name }})
     needs: preflight
@@ -140,72 +146,17 @@ jobs:
       ${{ !inputs.specs_only && !inputs.draft_pr && !(inputs.docs_only &&
           (github.event_name == 'pull_request' ||
           (github.event_name == 'push' && github.ref == 'refs/heads/main'))) }}
-    runs-on: ${{ matrix.os }}
-    # Leave room for cold Windows Rust builds and the cache upload.
-    timeout-minutes: ${{ startsWith(matrix.os, 'windows-') && 45 || 30 }}
     strategy:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(inputs.all_platforms && '[{"name":"Linux x64","os":"ubuntu-26.04","test-task":"test"},{"name":"Windows x64","os":"windows-latest","test-task":"ci:test:platform"},{"name":"macOS arm64","os":"xcode-27","test-task":"ci:test:platform"}]' || '[{"name":"Linux x64","os":"ubuntu-26.04","test-task":"test"}]') }}
-    steps:
-      # Rust tests can exhaust low-disk hosted images. Reclaim the unused
-      # Android SDK only when the root volume has less than 45 GB free.
-      - name: Free unused Android SDK space
-        if: runner.os == 'Linux'
-        run: |
-          df -h /
-          avail_gb=$(df -BG --output=avail / | tail -n 1 | tr -dc '0-9')
-          if [[ -n "$avail_gb" && "$avail_gb" -lt 45 ]]; then
-            sudo rm -rf /usr/local/lib/android
-            df -h /
-          else
-            echo "Skipping Android SDK removal (${avail_gb}G free)."
-          fi
-
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Set up build environment
-        id: setup_build
-        uses: ./.github/actions/setup-build
-        with:
-          github-token: ${{ github.token }}
-          tools: node pnpm rust cmake
-          rust-cache: test
-
-      - name: Run tests
-        run: mise run ${{ matrix.test-task }}
-
-      - name: Verify Windows service ML-DSA-65 signing interoperability
-        if: runner.os == 'Windows'
-        run: mise exec -- cargo test --locked -p deskfleet-windows-desktop --test ml_dsa_interop -- --ignored
-
-      - name: Verify DeepSeek Harness on Electron
-        run: mise run desktop:smoke-dsh
-
-      - name: Verify Electron backend proxy transport (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          mise exec -- pnpm --filter @deskfleet/desktop exec install-electron
-          electron_sandbox=$(mise exec -- pnpm --filter @deskfleet/desktop exec node -p 'require.resolve("electron/dist/chrome-sandbox")')
-          sudo chown root:root "$electron_sandbox"
-          sudo chmod 4755 "$electron_sandbox"
-          xvfb-run -a mise run desktop:smoke-proxy
-
-      - name: Verify Electron backend proxy transport (Windows and macOS)
-        if: runner.os != 'Linux'
-        run: mise run desktop:smoke-proxy
-
-      # Tests close their last X client between cases; keep Xvfb from resetting
-      # while the next case opens its connection.
-      - name: Verify X11 capture and input
-        if: runner.os == 'Linux'
-        run: >-
-          xvfb-run -a --server-args="-screen 0 1280x1024x24 -noreset"
-          env -u WAYLAND_DISPLAY XDG_SESSION_TYPE=x11
-          mise exec -- cargo test -p deskfleet-x11 -p deskfleet-capture
-          --locked x11_ -- --ignored --test-threads=1
+    uses: ./.github/workflows/test-platform.yml
+    with:
+      os: ${{ matrix.os }}
+      test_task: ${{ matrix.test-task }}
+    permissions:
+      contents: read
+      actions: write
 
   android:
     name: Tests (Android)
@@ -234,6 +185,8 @@ jobs:
       - name: Run Android unit tests and lint
         run: mise run android:test
 
+      - *failed-job
+
   ios:
     name: Tests (iOS)
     needs: preflight
@@ -261,6 +214,8 @@ jobs:
         env:
           DESKFLEET_IOS_TARGETS: aarch64-apple-ios-sim
         run: mise run ios:test
+
+      - *failed-job
 
   backend:
     name: PostgreSQL and remote backend
@@ -315,6 +270,9 @@ jobs:
           # dependencies with the backend packages, but leave writing it to Tests.
           rust-cache: test
           rust-cache-save: "false"
+
+      - name: Locate the host-target server for backend smoke tests
+        run: echo "DESKFLEET_SERVER_BINARY=$GITHUB_WORKSPACE/target/$CARGO_BUILD_TARGET/debug/deskfleet-server" >> "$GITHUB_ENV"
 
       - name: Run PostgreSQL and Valkey integration tests
         run: mise run backend:test
@@ -374,3 +332,5 @@ jobs:
       - name: Stop the test relay
         if: ${{ always() }}
         run: docker rm --force deskfleet-turn-test || true
+
+      - *failed-job

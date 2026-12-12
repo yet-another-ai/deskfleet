@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto"
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
 import { setTimeout as delay } from "node:timers/promises"
 import test from "node:test"
 import { BackendAgent } from "../../../../scripts/fixtures/backend-agent.ts"
@@ -573,12 +574,13 @@ test("R3 21-P2: late run_started for an early completed run cannot downgrade his
   assert.match(originalRecord.summary, /最早的真实日报/)
   assert.equal(snap1.messages.length, 1)
 
-  // 2. Seed 1,005 newer run records for the exact same schedule directly into real SQLite!
+  // 2. Populate only the synthetic page fillers in one transaction, with the native catalog closed.
+  await h1.close()
   const baseMs = Date.parse(originalRecord.createdAt) + 10_000
-  for (let i = 0; i < 1_005; i++) {
+  const newerRuns = Array.from({ length: 1_005 }, (_, i): FollowUpRunRecord => {
     const ts = new Date(baseMs + i * 1_000).toISOString()
     const newerRunId = `newer-${String(i).padStart(4, "0")}`
-    const rec: FollowUpRunRecord = {
+    return {
       id: randomUUID(),
       userId: userA.userId!,
       workspaceId: wsId,
@@ -598,19 +600,20 @@ test("R3 21-P2: late run_started for an early completed run cannot downgrade his
       createdAt: ts,
       updatedAt: ts,
     }
-    await h1.catalog.native.upsertSuperAgentFollowUpRun({
-      id: rec.id,
-      userId: rec.userId,
-      workspaceId: rec.workspaceId,
-      sourceKind: rec.sourceKind,
-      sourceId: rec.sourceId,
-      runKey: rec.runKey,
-      createdAt: rec.createdAt,
-      updatedAt: rec.updatedAt,
-      recordJson: JSON.stringify(rec),
-    })
+  })
+  const db = new DatabaseSync(join(dir, "catalog.db"))
+  try {
+    const insert = db.prepare(`INSERT INTO super_agent_follow_up_run
+      (id, user_id, workspace_id, source_kind, source_id, run_key, created_at, updated_at, record_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    db.exec("BEGIN")
+    for (const rec of newerRuns) {
+      insert.run(rec.id, rec.userId, rec.workspaceId, rec.sourceKind, rec.sourceId, rec.runKey, rec.createdAt, rec.updatedAt, JSON.stringify(rec))
+    }
+    db.exec("COMMIT")
+  } finally {
+    db.close()
   }
-  await h1.close()
 
   // 3. Inject late retried `run_started` (`claimed` and `running`) for `earlyRun` into scheduled-tasks.json
   const scheduleFile = join(dir, "scheduled-tasks.json")

@@ -834,6 +834,28 @@ async fn audio_burst_does_not_evict_video_and_audio_lag_recovers_without_video_k
     }
     capture.emit(42, false);
     until(|| viewer.values().contains(&42)).await;
+
+    // The video marker follows the whole burst. With only one subscriber, the
+    // audio queue empties when it discards the backlog and resubscribes.
+    let source = pool
+        .sources
+        .lock()
+        .values()
+        .next()
+        .unwrap()
+        .upgrade()
+        .unwrap();
+    assert_eq!(source.audio_packets.len(), AUDIO_BUFFER_CAPACITY);
+    viewer.audio_blocked.send_replace(false);
+    until(|| source.audio_packets.is_empty()).await;
+    let resumed_audio = audio_end + 1;
+    capture.commands.lock().push_back(Ok(vec![Packet::Audio(
+        Bytes::from(vec![resumed_audio]),
+        Duration::from_millis(20),
+        u64::from(resumed_audio) * 20_000_000,
+    )]));
+    until(|| viewer.audio_values().contains(&resumed_audio)).await;
+    assert_eq!(viewer.audio_values(), [1, resumed_audio]);
     assert!(
         !capture
             .feedback
@@ -843,14 +865,6 @@ async fn audio_burst_does_not_evict_video_and_audio_lag_recovers_without_video_k
         "audio lag must not request a video keyframe"
     );
 
-    viewer.audio_blocked.send_replace(false);
-    let resumed_audio = audio_end + 1;
-    capture.commands.lock().push_back(Ok(vec![Packet::Audio(
-        Bytes::from(vec![resumed_audio]),
-        Duration::from_millis(20),
-        u64::from(resumed_audio) * 20_000_000,
-    )]));
-    until(|| viewer.audio_values().contains(&resumed_audio)).await;
     assert!(!stream.is_finished());
     assert!(viewer.errors.lock().is_empty());
     stream.stop().await.unwrap();

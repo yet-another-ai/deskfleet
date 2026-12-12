@@ -41,10 +41,10 @@ try {
   ], { stdio: "inherit" })
 
   if (debs.length > 0) {
+    copyFileSync(new URL("./ci-apt-install.sh", import.meta.url), join(staging, "scripts/ci-apt-install.sh"))
     run("ubuntu:24.04", `
       export DEBIAN_FRONTEND=noninteractive
-      apt-get update
-      apt-get install -y /package/*.deb xvfb xauth dbus
+      bash /verification/scripts/ci-apt-install.sh /package/*.deb xvfb xauth dbus
       apt-get remove -y deskfleet
       test ! -e /usr/lib/deskfleet
       apt-get install -y /package/*.deb

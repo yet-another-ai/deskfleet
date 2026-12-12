@@ -3,8 +3,16 @@ name: Linux packages
 on:
   workflow_call:
     inputs:
+      ci_platform:
+        description: Build this Linux archive before checking it. Publish already built both architectures.
+        type: string
+        required: false
+      run_super_agent:
+        description: Include the Super Agent image smoke check in the Linux build.
+        type: boolean
+        default: false
       smoke_build:
-        description: Verify Linux x64 only when Build uses the smoke matrix.
+        description: Use fast compression for CI smoke builds.
         type: boolean
         required: false
         default: false
@@ -13,14 +21,29 @@ permissions:
   contents: read
 
 jobs:
+  archive:
+    if: inputs.ci_platform != ''
+    uses: ./.github/workflows/build.yml
+    permissions:
+      contents: read
+      actions: write
+    with:
+      platforms: ${{ format('["{0}"]', inputs.ci_platform) }}
+      smoke_build: ${{ inputs.smoke_build }}
+      run_super_agent: ${{ inputs.run_super_agent }}
+      run_android: false
+      run_ios: false
+
   packages:
+    needs: archive
+    if: ${{ !cancelled() && (needs.archive.result == 'success' || (inputs.ci_platform == '' && needs.archive.result == 'skipped')) }}
     name: DEB and RPM (${{ matrix.platform }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.platform == 'linux-arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.smoke_build && '[{"platform":"linux-x64","os":"ubuntu-26.04"}]' || '[{"platform":"linux-x64","os":"ubuntu-26.04"},{"platform":"linux-arm64","os":"ubuntu-26.04-arm"}]') }}
+        platform: ${{ fromJSON(inputs.ci_platform && format('["{0}"]', inputs.ci_platform) || '["linux-x64","linux-arm64"]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -39,9 +62,7 @@ jobs:
           path: desktop-artifacts
 
       - name: Install RPM packaging tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends rpm
+        run: sudo bash scripts/ci-apt-install.sh --no-install-recommends rpm
 
       - name: Build DEB and RPM packages from the same-run archive
         run: >-
@@ -64,3 +85,6 @@ jobs:
           path: ${{ runner.temp }}/linux-packages/*
           if-no-files-found: error
           retention-days: 14
+
+      - if: failure()
+        uses: ./.github/actions/failed-job

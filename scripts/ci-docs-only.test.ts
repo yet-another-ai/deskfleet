@@ -110,6 +110,7 @@ test("packaging, Nix server, Super Agent, and mobile detectors route to their ow
     "apps/server/src/cloud_agent/client.rs",
     "scripts/package-linux-release.ts",
     "scripts/check-linux-release.ts",
+    "scripts/ci-apt-install.sh",
     "packaging/aur/PKGBUILD.in",
     "packaging/linux/deb-control.in",
     ".github/workflows/build.yml",
@@ -289,11 +290,11 @@ test("classifies draft PRs, granular packaging/mobile paths, and main pushes", c
   }, cwd), baseFlags)
 
   // iOS-only change runs iOS tests/build without triggering Linux desktop packaging, Nix server, or Android
-  save("apps/web/ios/App/Info.plist", "<plist/>\n")
+  save("apps/web/ios/App/App/Info.plist", "<plist/>\n")
   const iosSha = snapshot()
   assert.deepEqual(classifyChanges("pull_request", "refs/pull/1/merge", {
     pull_request: { base: { sha: frontendSha }, head: { sha: iosSha } }
-  }, cwd), { ...baseFlags, runIos: true, allPlatforms: true })
+  }, cwd), { ...baseFlags, runIos: true })
 
   // Desktop electron-builder change triggers desktop packaging without Nix server, Super Agent, or mobile builds
   save("apps/desktop/electron-builder.yml", "appId: test\n")
@@ -347,7 +348,6 @@ test("classifies draft PRs, granular packaging/mobile paths, and main pushes", c
   }, cwd, { mainBaseSha: frontendSha, requireMainBaseSha: true }), {
     ...baseFlags,
     runIos: true,
-    allPlatforms: true,
   })
   // Missing or unresolved mainBaseSha when required fails closed to full validation
   assert.deepEqual(classifyChanges("push", "refs/heads/main", {
@@ -363,6 +363,21 @@ test("classifies draft PRs, granular packaging/mobile paths, and main pushes", c
     allPlatforms: true,
     runBackend: true,
   })
+})
+
+test("native mobile sources retain their platform checks without desktop fan-out", () => {
+  for (const path of [
+    "apps/web/ios/App/App/RootViewController.swift",
+    "apps/web/ios/App/BroadcastUpload/Info.plist",
+    "apps/web/android/app/src/main/java/io/deskfleet/MainActivity.kt",
+    "apps/web/android/app/src/main/res/values/strings.xml",
+  ]) {
+    assert.equal(isPlatformPath(path), false, path)
+    assert.equal(isIosPath(path), path.startsWith("apps/web/ios/"))
+    assert.equal(isAndroidPath(path), path.startsWith("apps/web/android/"))
+  }
+  assert.equal(isPlatformPath("apps/web/ios/App/CapApp-SPM/Package.swift"), true)
+  assert.equal(isPlatformPath("apps/web/android/app/src/main/rust/lib.rs"), true)
 })
 
 test("platform and backend detectors cover shared actions and build-env paths", () => {
@@ -504,14 +519,24 @@ function workflowScript(job: string, stepId?: string): string {
   return block.replace(/^ {10}/gm, "")
 }
 
-test("packaging jobs run independently of Test and only Linux packages waits on Build", () => {
+test("CI builds and verifies each Linux archive independently of mobile and desktop builds", () => {
   const yaml = workflowYaml("../.github/workflows/ci.yml")
   const build = yaml.match(/^  build:[\s\S]*?(?=^  [a-z])/m)?.[0]
   assert.ok(build, "Missing build job")
   assert.match(build, /needs:\s*changes\b/)
   assert.doesNotMatch(build, /needs:\s*\[[^\]]*test/)
   assert.doesNotMatch(build, /needs\.test\.result/)
-  assert.match(build, /needs\.changes\.outputs\.run_build\s*==\s*'true'\s*\|\|\s*needs\.changes\.outputs\.run_android\s*==\s*'true'\s*\|\|\s*needs\.changes\.outputs\.run_ios\s*==\s*'true'/)
+  const condition = build.match(/if: >-\n\s*\$\{\{([\s\S]*?)\}\}/)?.[1]
+  assert.ok(condition)
+  const enabled = (event: string, mobile: boolean) => runInNewContext(condition, {
+    cancelled: () => false,
+    github: { event_name: event },
+    needs: { changes: { result: "success", outputs: { run_build: "true", run_ios: String(mobile) } } },
+  })
+  assert.equal(enabled("push", false), false)
+  assert.equal(enabled("pull_request", true), true)
+  assert.equal(enabled("schedule", false), true)
+  assert.equal(enabled("workflow_dispatch", false), true)
 
   const nixServer = yaml.match(/^  nix_server:[\s\S]*?(?=^  [a-z])/m)?.[0]
   assert.ok(nixServer, "Missing nix_server job")
@@ -521,10 +546,50 @@ test("packaging jobs run independently of Test and only Linux packages waits on 
 
   const linuxPackages = yaml.match(/^  linux_packages:[\s\S]*?(?=^  [a-z])/m)?.[0]
   assert.ok(linuxPackages, "Missing linux_packages job")
-  assert.match(linuxPackages, /needs:\s*\[changes,\s*build\]/)
-  assert.doesNotMatch(linuxPackages, /needs\.test\.result/)
-  assert.match(linuxPackages, /needs\.build\.result\s*==\s*'success'/)
+  assert.match(linuxPackages, /needs:\s*changes\b/)
+  assert.match(linuxPackages, /ci_platform: \$\{\{ matrix\.platform \}\}/)
   assert.match(linuxPackages, /needs\.changes\.outputs\.run_build\s*==\s*'true'/)
+  const packages = workflowYaml("../.github/workflows/linux-packages.yml")
+  const check = packages.match(/needs: archive\n\s*if: \$\{\{ (.+) \}\}/)?.[1]
+  assert.ok(check)
+  const verify = (platform: string, result: string) => runInNewContext(check, {
+    cancelled: () => false,
+    inputs: { ci_platform: platform },
+    needs: { archive: { result } },
+  })
+  assert.equal(verify("", "skipped"), true, "Publish supplies both archives")
+  assert.equal(verify("linux-arm64", "success"), true)
+  for (const result of ["skipped", "failure", "cancelled"]) assert.equal(verify("linux-x64", result), false)
+})
+
+test("scheduled Intel cleanup is independent without duplicating mobile or desktop builds", () => {
+  const build = workflowYaml("../.github/workflows/ci.yml").split("\n  build:\n")[1]!.split("\n  nix_server:")[0]!
+  function calls(event: string) {
+    const evaluate = (key: string, group?: string) => {
+      const expression = build.trim().split("\n").find(line => line.trim().startsWith(key + ":"))
+        ?.match(/\$\{\{ (.+) \}\}/)?.[1]
+      assert.ok(expression, key)
+      return runInNewContext(expression, {
+        github: { event_name: event },
+        needs: { changes: { outputs: { run_build: "true", run_android: "true", run_ios: "true" } } },
+        matrix: { group },
+        fromJSON: JSON.parse,
+      })
+    }
+    return (evaluate("group") as string[]).map(group => ({
+      targets: evaluate("run_package", group) ? JSON.parse(evaluate("platforms", group)) : [],
+      android: evaluate("run_android", group),
+      ios: evaluate("run_ios", group),
+    }))
+  }
+  assert.deepEqual(calls("schedule"), [
+    { targets: ["macos-arm64", "windows-x64"], android: true, ios: true },
+    { targets: ["macos-x64"], android: false, ios: false },
+  ])
+  assert.deepEqual(calls("workflow_dispatch"), [
+    { targets: ["macos-arm64", "macos-x64", "windows-x64"], android: true, ios: true },
+  ])
+  assert.deepEqual(calls("pull_request"), [{ targets: [], android: true, ios: true }])
 })
 
 test("website deployment skips spec-only runs without an uploaded artifact", () => {
@@ -576,11 +641,13 @@ test("failed classification keeps the full Test matrix and backend jobs", () => 
   )
 })
 
-test("actual Gate accepts only successful required jobs and explicitly allowed skips", { skip: process.platform === "win32" }, () => {
+test("actual Gate accepts only successful required jobs and explicitly allowed skips", () => {
   const script = workflowScript("gate")
-  const expected = (state: NodeJS.ProcessEnv) => spawnSync("bash", ["-c", script], {
+  const bash = process.platform === "win32" ? join(process.env.ProgramFiles ?? "C:\\Program Files", "Git/bin/bash.exe") : "bash"
+  const expected = (state: NodeJS.ProcessEnv) => spawnSync(bash, ["-c", script], {
     env: {
       ...process.env,
+      GITHUB_EVENT_NAME: "push",
       CHANGES_RESULT: "success",
       SKIP_SCHEDULE: "false",
       TEST_RESULT: "success",
@@ -624,12 +691,11 @@ test("actual Gate accepts only successful required jobs and explicitly allowed s
     true,
     "iOS-only build skips Nix server and Linux packages",
   )
-  // Desktop-only packaging change runs Build + Linux packages without Nix server
-  assert.equal(
-    expected({ RUN_BUILD: "true", RUN_NIX_SERVER: "false", RUN_ANDROID: "false", RUN_IOS: "false", BUILD_RESULT: "success", NIX_SERVER_RESULT: "skipped", LINUX_PACKAGES_RESULT: "success" }),
-    true,
-    "desktop packaging skips Nix server when Nix inputs are unchanged",
-  )
+  const linuxOnly = { RUN_ANDROID: "false", RUN_IOS: "false", BUILD_RESULT: "skipped" }
+  assert.equal(expected(linuxOnly), true, "Linux packages owns the entire desktop smoke build")
+  assert.equal(expected({ ...linuxOnly, LINUX_PACKAGES_RESULT: "skipped" }), false)
+  assert.equal(expected({ ...linuxOnly, GITHUB_EVENT_NAME: "schedule" }), false)
+  assert.equal(expected({ ...linuxOnly, GITHUB_EVENT_NAME: "workflow_dispatch", BUILD_RESULT: "success" }), true)
   // Scheduled deduplication expects every downstream job skipped
   assert.equal(
     expected({ SKIP_SCHEDULE: "true", TEST_RESULT: "skipped", BUILD_RESULT: "skipped", NIX_SERVER_RESULT: "skipped", LINUX_PACKAGES_RESULT: "skipped" }),

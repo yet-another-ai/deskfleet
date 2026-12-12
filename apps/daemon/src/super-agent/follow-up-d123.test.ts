@@ -9,7 +9,7 @@ import { BackendAgent } from "../../../../scripts/fixtures/backend-agent.ts"
 import type { AgentActor, AgentSnapshot } from "@deskfleet/protocol/agent"
 import type { CatalogWorkspace } from "@deskfleet/protocol/catalog"
 import { TestAgentQuotas } from "../fixtures/agent-quotas.ts"
-import { eventually, makeAcpToolBackend, openHarness, type FollowUpHarness } from "../fixtures/follow-up-harness.ts"
+import { eventually, fillPausedHistory, makeAcpToolBackend, openHarness, runToCompletion, type FollowUpHarness } from "../fixtures/follow-up-harness.ts"
 import { MachineRuntime } from "../machine/runtime.ts"
 import type { ScheduleRun, ScheduledTask } from "@deskfleet/protocol/schedule"
 import type { FollowUpAuthReceipt, FollowUpRunsPage } from "@deskfleet/protocol/super-agent-follow-up"
@@ -95,8 +95,7 @@ test("D1a: turning off master switch mid-flight during journal read preserves pr
   // Trigger Run #1 at T1; let native execution finish while follow-up consumer pauses mid-flight inside transcript read.
   await delay(15)
   holdArmed = true
-  const run1 = await h.operations.handle("scheduleRun", { scheduleId: task.id }, userA) as ScheduleRun
-  await eventually(() => Promise.resolve(h.schedules.inspectTask(task.id)!.task.runs), runs => runs.some(r => r.id === run1.id && r.state === "completed"))
+  const run1 = await runToCompletion(h, task.id, userA)
   await inJournalRead
 
   // At T2 > T1, turn OFF the master switch while journal.history is still suspended!
@@ -122,10 +121,7 @@ test("D1a: turning off master switch mid-flight during journal read preserves pr
   )
 
   // Execute 52 more runs while OFF so Run #1 rolls completely out of the native scheduler's 50-run cap!
-  for (let i = 0; i < 52; i += 1) {
-    const offRun = await h.operations.handle("scheduleRun", { scheduleId: task.id }, userA) as ScheduleRun
-    await eventually(() => Promise.resolve(h.schedules.inspectTask(task.id)!.task.runs), runs => runs.some(r => r.id === offRun.id && r.state === "completed"))
-  }
+  await fillPausedHistory(h, task, userA, 52)
   await h.followUp.drainScheduleEvents()
   assert.equal(h.schedules.inspectTask(task.id)!.task.runs.some(r => r.id === run1.id), false, "Run #1 rolled out of native 50-run history")
   assert.equal(

@@ -60,6 +60,9 @@ jobs:
     uses: ./.github/workflows/test.yml
     permissions:
       contents: read
+      # Match nested workflow permission ceilings. Only main's cache
+      # maintenance job requests a token with Actions write access.
+      actions: write
 
   build:
     name: Build
@@ -69,6 +72,7 @@ jobs:
       production_release: true
     permissions:
       contents: read
+      actions: write
     secrets:
       SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
       MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
@@ -107,6 +111,7 @@ jobs:
     uses: ./.github/workflows/linux-packages.yml
     permissions:
       contents: read
+      actions: write
 
   release:
     name: Create draft GitHub release

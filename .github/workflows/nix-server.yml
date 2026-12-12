@@ -64,3 +64,6 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 3
+
+      - if: failure()
+        uses: ./.github/actions/failed-job

@@ -30,8 +30,12 @@ on:
         default: true
   workflow_call:
     inputs:
+      platforms:
+        description: JSON array of desktop targets. Publish and standalone builds use all targets.
+        type: string
+        required: false
       smoke_build:
-        description: Build Linux x64 only for ordinary PR and main CI runs.
+        description: Use fast Linux packaging for ordinary PR and main CI runs.
         type: boolean
         required: false
         default: false
@@ -105,18 +109,18 @@ permissions:
 jobs:
   package:
     if: ${{ !inputs.signed_ios && (inputs.production_release || inputs.run_package) }}
+    outputs:
+      cache_write_pending: ${{ steps.setup_build.outputs.cache-write-pending }}
     name: Build (${{ matrix.platform }})
-    runs-on: ${{ matrix.os }}
+    # Build on the oldest supported Ubuntu LTS to preserve the glibc floor.
+    runs-on: ${{ fromJSON('{"linux-x64":"ubuntu-24.04","linux-arm64":"ubuntu-24.04-arm","macos-arm64":"xcode-27","macos-x64":"macos-26-intel","windows-x64":"windows-latest"}')[matrix.platform] }}
     environment: ${{ inputs.production_release && 'production' || '' }}
-    # Intel releases compile Rust from scratch before signing and notarizing the app.
-    timeout-minutes: ${{ inputs.production_release && matrix.platform == 'macos-x64' && 90 || 60 }}
+    # Cold Intel builds can exceed an hour even without signing and notarization.
+    timeout-minutes: ${{ matrix.platform == 'macos-x64' && 90 || 60 }}
     strategy:
       fail-fast: false
       matrix:
-        # Linux release binaries link against the build host's glibc. Keep these
-        # two builds on the oldest supported Ubuntu LTS so the packages still
-        # install on it; every other Linux job uses the newest Ubuntu image.
-        include: ${{ fromJSON(inputs.smoke_build && '[{"platform":"linux-x64","os":"ubuntu-24.04"}]' || '[{"platform":"linux-x64","os":"ubuntu-24.04"},{"platform":"linux-arm64","os":"ubuntu-24.04-arm"},{"platform":"macos-arm64","os":"xcode-27"},{"platform":"macos-x64","os":"macos-26-intel"},{"platform":"windows-x64","os":"windows-latest"}]') }}
+        platform: ${{ fromJSON(inputs.platforms || '["linux-x64","linux-arm64","macos-arm64","macos-x64","windows-x64"]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -150,11 +154,10 @@ jobs:
         with:
           github-token: ${{ github.token }}
           tools: node pnpm rust bun cmake
-          # Main's Linux x64 smoke build keeps a release target entry for later
-          # smoke builds; full builds only restore it, so other platforms do not
-          # take quota. Production releases build without a target cache.
+          # Limit main's release caches to Linux smoke and slow scheduled Intel
+          # builds. Tagged releases always build from scratch.
           rust-cache: ${{ !inputs.production_release && 'release' || '' }}
-          rust-cache-save: ${{ inputs.smoke_build }}
+          rust-cache-save: ${{ inputs.smoke_build || (matrix.platform == 'macos-x64' && github.event_name == 'schedule') }}
 
       - name: Build the server, daemon, Web client, and Electron bundles
         if: ${{ !inputs.production_release }}
@@ -394,6 +397,18 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - &failed-job
+        if: failure()
+        uses: ./.github/actions/failed-job
+
+  prune:
+    needs: package
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.package.outputs.cache_write_pending == 'true' }}
+    uses: ./.github/workflows/prune-caches.yml
+    permissions:
+      contents: read
+      actions: write
+
   android:
     if: ${{ !inputs.signed_ios && (inputs.production_release || inputs.run_android) }}
     name: Build (android-arm64)
@@ -523,6 +538,8 @@ jobs:
           path: apps/web/android/app/build/outputs/apk/release/app-release-signed.apk
           if-no-files-found: error
           retention-days: 14
+
+      - *failed-job
 
   ios:
     if: ${{ inputs.signed_ios || inputs.production_release || inputs.run_ios }}
@@ -657,3 +674,5 @@ jobs:
             apps/web/ios/App/output/release.json
           if-no-files-found: error
           retention-days: 14
+
+      - *failed-job

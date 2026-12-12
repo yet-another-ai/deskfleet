@@ -4,9 +4,9 @@ import { appendFileSync } from "node:fs"
 export const REQUIRED_PUBLISH_TEST_JOBS = [
   "Test / Preflight",
   "Test / Static checks",
-  "Test / Tests (Linux x64)",
-  "Test / Tests (Windows x64)",
-  "Test / Tests (macOS arm64)",
+  "Test / Tests (Linux x64) / Runtime",
+  "Test / Tests (Windows x64) / Runtime",
+  "Test / Tests (macOS arm64) / Runtime",
   "Test / Tests (Android)",
   "Test / Tests (iOS)",
   "Test / PostgreSQL and remote backend",

@@ -1,0 +1,12 @@
+name: Link failed job
+description: Surface the failing job's logs on the run summary while other jobs finish.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        CHECK_ID: ${{ job.check_run_id }}
+      run: |
+        url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/job/$CHECK_ID"
+        printf '**Failed** · [%s (%s %s) — view logs](%s)\n' \
+          "$GITHUB_JOB" "$RUNNER_OS" "$RUNNER_ARCH" "$url" >> "$GITHUB_STEP_SUMMARY"

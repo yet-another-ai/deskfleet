@@ -119,23 +119,30 @@ jobs:
       run_ios: ${{ needs.changes.result != 'success' || needs.changes.outputs.run_ios == 'true' }}
     permissions:
       contents: read
+      actions: write # Forwarded only to main's isolated cache maintenance job.
 
   build:
     name: Build
-    # Run in parallel with Test. #390 staged Build after Test; that serialization
-    # is rolled back so packaging smoke can overlap runtime tests. Classification
-    # still skips Build when docs-only or when packaging/mobile paths are unchanged.
+    # Linux has its own archive -> package chain for each selected architecture.
     needs: changes
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.skip_schedule != 'true' && (needs.changes.outputs.run_build == 'true' || needs.changes.outputs.run_android == 'true' || needs.changes.outputs.run_ios == 'true') }}
+    if: >-
+      ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.skip_schedule != 'true' &&
+          (needs.changes.outputs.run_android == 'true' || needs.changes.outputs.run_ios == 'true' ||
+          (needs.changes.outputs.run_build == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'))) }}
+    # Give the scheduled Intel cache writer its own post-build cleanup.
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ${{ fromJSON(github.event_name == 'schedule' && '["standard","intel"]' || '["standard"]') }}
     uses: ./.github/workflows/build.yml
     with:
-      smoke_build: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
-      run_package: ${{ needs.changes.outputs.run_build == 'true' }}
-      run_super_agent: ${{ needs.changes.outputs.run_super_agent == 'true' }}
-      run_android: ${{ needs.changes.outputs.run_android == 'true' }}
-      run_ios: ${{ needs.changes.outputs.run_ios == 'true' }}
+      platforms: ${{ matrix.group == 'intel' && '["macos-x64"]' || github.event_name == 'schedule' && '["macos-arm64","windows-x64"]' || '["macos-arm64","macos-x64","windows-x64"]' }}
+      run_package: ${{ needs.changes.outputs.run_build == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+      run_android: ${{ matrix.group == 'standard' && needs.changes.outputs.run_android == 'true' }}
+      run_ios: ${{ matrix.group == 'standard' && needs.changes.outputs.run_ios == 'true' }}
     permissions:
       contents: read
+      actions: write
 
   nix_server:
     name: Nix server
@@ -151,15 +158,20 @@ jobs:
 
   linux_packages:
     name: Linux packages
-    # True dependency: downloads deskfleet-desktop-* from Build. Does not wait on
-    # Test; once Build finishes, DEB/RPM validation can overlap remaining tests.
-    needs: [changes, build]
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.skip_schedule != 'true' && needs.build.result == 'success' && needs.changes.outputs.run_build == 'true' }}
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.skip_schedule != 'true' && needs.changes.outputs.run_build == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON((github.event_name == 'pull_request' || github.event_name == 'push') && '["linux-x64"]' || '["linux-x64","linux-arm64"]') }}
     uses: ./.github/workflows/linux-packages.yml
     with:
+      ci_platform: ${{ matrix.platform }}
+      run_super_agent: ${{ needs.changes.outputs.run_super_agent == 'true' }}
       smoke_build: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
     permissions:
       contents: read
+      actions: write
 
   gate:
     name: Gate
@@ -202,7 +214,8 @@ jobs:
               expected_nix_server=skipped
               expected_linux_packages=skipped
             else
-              if [[ "$RUN_BUILD" != "true" && "$RUN_ANDROID" != "true" && "$RUN_IOS" != "true" ]]; then
+              if [[ "$RUN_ANDROID" != "true" && "$RUN_IOS" != "true" &&
+                    ( "$RUN_BUILD" != "true" || "$GITHUB_EVENT_NAME" == "push" || "$GITHUB_EVENT_NAME" == "pull_request" ) ]]; then
                 expected_build=skipped
               fi
               if [[ "$RUN_NIX_SERVER" != "true" ]]; then
@@ -219,31 +232,14 @@ jobs:
           fi
 
   prune_caches:
-    name: Prune caches
-    needs: [changes, gate]
-    # Only main writes caches, so only main's runs leave superseded entries.
-    # Run after every job has saved, whatever Gate decided.
+    # Sweep once on main to catch abandoned uploads and old cache families.
+    # Individual writers also prune after their uploads, independently of Gate.
+    needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.skip_schedule != 'true' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
-    runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    uses: ./.github/workflows/prune-caches.yml
     permissions:
       contents: read
       actions: write
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Install locked Node
-        uses: ./.github/actions/setup-mise
-        with:
-          tools: node
-          github-token: ${{ github.token }}
-
-      - name: Delete retired and superseded caches
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: mise exec node -- node scripts/ci-prune-caches.ts
 
   deploy-pages:
     name: Deploy website
