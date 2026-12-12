@@ -78,8 +78,9 @@ export class SessionConversation {
     })
     if (retained) return receipt(command)
     if (delivery === "steer") this.#steerLater(command, inputId, command.params.turnId as string | undefined)
-    else if (!provisioning.inProgress(sessionId)) this.#deliver(sessionId)
+    else if (!provisioning.inProgress(sessionId) && command.params.defer !== true) this.#deliver(sessionId)
     return result
+
   }
 
   /** Steers, withdraws, or retries an input the Agent has not consumed. */

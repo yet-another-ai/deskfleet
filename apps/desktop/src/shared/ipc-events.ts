@@ -1,7 +1,7 @@
 import { defineEventa, defineInvokeEventa, type InvokeEventa } from "@moeru/eventa"
 import type { AgentSignalingApi } from "@deskfleet/client/agent"
 import type { AppearanceApi, AppearanceSettings } from "@deskfleet/client/appearance"
-import type { ApplicationEditAction } from "@deskfleet/client/application"
+import type { ApplicationEditAction, ApplicationExitDecision, ApplicationExitPrompt } from "@deskfleet/client/application"
 import type { LocalApplicationsApi } from "@deskfleet/client/applications"
 import type { CatalogApi } from "@deskfleet/client/catalog"
 import type { CentralApi, CentralEvent } from "@deskfleet/client/central"
@@ -65,8 +65,12 @@ export const applicationEvents = {
   devtoolsIsOpen: defineInvokeEventa<boolean, []>("deskfleet:application:devtools:isOpen"),
   devtoolsToggle: defineInvokeEventa<boolean, [{ x: number; y: number }?]>("deskfleet:application:devtools:toggle"),
   devtoolsInspect: defineInvokeEventa<void, [{ x: number; y: number }]>("deskfleet:application:devtools:inspect"),
+  exitGetPrompt: defineInvokeEventa<ApplicationExitPrompt | null, []>("deskfleet:application:exit:getPrompt"),
+  exitRespond: defineInvokeEventa<void, [ApplicationExitDecision]>("deskfleet:application:exit:respond"),
 }
 export const applicationDevtoolsChangedEvent = defineEventa<boolean>("deskfleet:application:devtools:changed")
+export const applicationExitPromptChangedEvent = defineEventa<ApplicationExitPrompt | null>("deskfleet:application:exit:changed")
+
 export const googleTagEvents = { send: defineInvokeEventa<void, [GoogleTagMessage]>("deskfleet:google-tag:send") }
 export const applicationsEvents = defineApiEvents<LocalApplicationsApi, ["scan", "openWorkspace"]>("deskfleet:applications", ["scan", "openWorkspace"])
 export const networkDiagnosticsEvents = defineApiEvents<NetworkDiagnosticsApi, ["testNat"]>("deskfleet:network-diagnostics", ["testNat"])

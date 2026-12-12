@@ -44,6 +44,7 @@ export async function installUpdates(
   beforeInstall: () => Promise<void>,
   onStateChange?: (state: UpdateState) => void,
   ctx: MainIpcContext = getMainIpc(),
+  confirmInstall?: () => Promise<boolean>,
 ): Promise<UpdateController> {
   const enabled = resolveDesktopInstallSource() === "desktop_installer"
   let driver: UpdateDriver | null = null
@@ -69,6 +70,8 @@ export async function installUpdates(
     }
   }
   const controller = new UpdateController(driver, state => { publishUpdateState(state, ctx); onStateChange?.(state) }, beforeInstall, app.getVersion(), true, isNetworkMetered)
+  if (confirmInstall) controller.setConfirmInstall(confirmInstall)
   installUpdateIpc(controller, ctx)
+
   return controller
 }

@@ -2416,3 +2416,35 @@ test("cancelled and replaced provider callbacks cannot select a Session permissi
   assert.equal((await f.read()).permissions.length, 0)
   assert.equal((await f.provider.askPermission()).outcome.outcome, "selected")
 })
+
+test("exit interruption ignores idle sessions, marks active work interrupted, and resumes system auto-continue once", async t => {
+  const f = await setup(t)
+  const idle = await f.service.handle("_deskfleet/session/create", { ...f.create, operationId: randomUUID(), context: "directory" }, f.actor) as AgentSnapshot
+  await f.service.handle("_deskfleet/input/submit", { sessionId: idle.session.id, operationId: randomUUID(), content: [{ type: "text", text: "done" }], delivery: "backlog" }, f.actor)
+  await until(() => f.service.journal.read(idle.session.id), s => s.turns[0]?.state === "running")
+  f.provider.finish("end_turn")
+  await until(() => f.service.journal.read(idle.session.id), s => s.turns[0]?.state === "completed")
+
+  await f.submit("active work").result
+  await until(f.read, s => s.turns[0]?.state === "running")
+  assert.deepEqual((await f.service.runningSessions()).map(s => s.sessionId), [f.sessionId])
+
+  const promptText = "上一轮会话因为用户主动退出 DeskFleet 而中断，现在请你继续任务"
+  assert.deepEqual(await f.service.interruptRunningSessions(promptText), [f.sessionId])
+  const interrupted = await f.read()
+  assert.equal(interrupted.turns[0]?.state, "interrupted")
+  assert.equal(interrupted.runs[0]?.state, "interrupted")
+  assert.equal(interrupted.inputs.at(-1)?.author.kind, "system")
+  assert.equal(interrupted.inputs.at(-1)?.state, "pending")
+
+  await f.service.close()
+  const restarted = new AgentSessions(f.catalog, f.catalog.native, f.provider, f.providers, undefined, undefined, new TestAgentQuotas())
+  await restarted.init()
+  try {
+    const before = f.provider.prompts.length
+    await restarted.resumeSystemBacklogs()
+    await until(() => restarted.journal.read(f.sessionId), s => s.turns.length === 2 && f.provider.prompts.length === before + 1)
+    assert.ok(f.provider.prompts.at(-1)?.includes(promptText))
+  } finally { await restarted.close() }
+})
+

@@ -11,7 +11,7 @@ import { RelayConnectionError, type RelayDeniedReason } from "@deskfleet/client/
 import { reportingCentral } from "@deskfleet/client/reporting-central"
 import { deserializeCentralRequestError, type CentralRequestError, type SerializedCentralRequestError } from "@deskfleet/client/request-diagnostics"
 import {
-  agentEvents, appearanceChangedEvent, appearanceEvents, applicationDevtoolsChangedEvent, applicationEvents, applicationsEvents,
+  agentEvents, appearanceChangedEvent, appearanceEvents, applicationDevtoolsChangedEvent, applicationEvents, applicationExitPromptChangedEvent, applicationsEvents,
   catalogChangedEvent, catalogEvents, centralContextEvent, centralEvent, centralEvents,
   desktopEvents, desktopMediaEvent, filesChangedEvent, filesEvents, filesReadResourceEvent,
   filesUploadAttachmentEvent, filesystemEvents, googleTagEvents, localChannelEvents,
@@ -184,7 +184,13 @@ export function createDesktopRendererClient(
         inspect: point => appRaw.devtoolsInspect({ x: point.x, y: point.y }),
         onChanged: l => onEvent(mainCtx, applicationDevtoolsChangedEvent, l),
       },
+      exit: {
+        getPrompt: appRaw.exitGetPrompt,
+        respond: appRaw.exitRespond,
+        onPromptChanged: l => onEvent(mainCtx, applicationExitPromptChangedEvent, l),
+      },
     },
+
     appearance: { ...invokeApi(windowCtx, appearanceEvents), onChanged: l => onEvent(windowCtx, appearanceChangedEvent, l) },
     applications: invokeApi(mainCtx, applicationsEvents),
     networkDiagnostics: invokeApi(mainCtx, networkDiagnosticsEvents),

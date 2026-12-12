@@ -2987,5 +2987,18 @@
     },
     "confirmAutoApproveTitle": "将新会话默认工具授权设为自动批准？",
     "confirmAutoApproveDescription": "启用后，今后在当前机器上新建的会话默认自动批准工具调用请求，无需逐项确认。已有会话不受影响，且配置失效或受限策略下会自动回退为手动确认。"
+  },
+  "exitPrompt": {
+    "quitTitle": "退出 DeskFleet？",
+    "quitAndUpdateTitle": "退出并更新 DeskFleet？",
+    "restartTitle": "重启 DeskFleet？",
+    "description": "当前有 {count} 个本地 Agent 会话正在运行。现在退出会中断这些会话；点击任意会话可跳转到对应对话。",
+    "quitConfirm": "中断并退出",
+    "quitAndUpdateConfirm": "中断并更新",
+    "restartConfirm": "中断并重启",
+    "autoContinue": "下次启动 DeskFleet 时自动继续这些会话",
+    "notResumable": "不支持自动继续",
+    "continuePrompt": "上一轮会话因为用户主动退出 DeskFleet 而中断，现在请你继续任务"
   }
 }
+

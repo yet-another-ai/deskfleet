@@ -14,7 +14,7 @@ import { LocalSuperStore } from "../super-agent/store.ts"
 import { createCoordinatorTriageModel } from "../super-agent/triage.ts"
 import { superWorkspaces } from "../super-agent/workspaces.ts"
 import { AgentProviders } from "../providers/providers.ts"
-import { AgentSessions } from "../agent/sessions.ts"
+import { AgentSessions, type RunningAgentSession } from "../agent/sessions.ts"
 import { SessionDefaultsStore } from "../agent/session-defaults.ts"
 import { CentralAgentQuotas, type AgentQuotaAuthority } from "../agent/quotas.ts"
 import { AgentMcp } from "../agent/mcp.ts"
@@ -240,6 +240,7 @@ async function openMachine(directory: string, hostDirectory: string, options: Ma
     const stopCentralReady = central.onReady(() => {
       followUp?.notifyAuthorizeRecovered()
       void resultsDelivery!.recover().catch(error => console.warn("Session result recovery failed", error))
+      void agents!.resumeSystemBacklogs().catch(error => console.warn("Session auto-continue recovery failed", error))
     })
     await central.init()
     await followUp.init()
@@ -263,6 +264,15 @@ async function openMachine(directory: string, hostDirectory: string, options: Ma
 }
 
 type Machine = Awaited<ReturnType<typeof openMachine>>
+
+export interface HostedRunningSession extends RunningAgentSession {
+  serverUrl: string
+  teamId: string
+  machineId: string
+  workspaceName?: string
+  providerName?: string
+  providerIcon?: string
+}
 
 /** One host owns independent Team execution contexts and one stable enrollment identity. */
 export class MachineRuntime {
@@ -384,7 +394,48 @@ export class MachineRuntime {
     for (const machine of this.#all()) machine.central.desktopCapabilitiesChanged()
   }
 
+  async runningSessions(): Promise<HostedRunningSession[]> {
+    const results: HostedRunningSession[] = []
+    for (const { registration, machine } of this.#machines.values()) {
+      const status = machine.central.status()
+      if (!status.configured || status.revoked || !status.machineId) continue
+      const running = await machine.agents.runningSessions()
+      if (!running.length) continue
+      const workspaces = new Map((await machine.catalog.native.snapshot()).workspaces.map(w => [w.id, w.name]))
+      const providers = new Map(machine.providers.metadata().providers.map(p => [p.id, p]))
+      for (const session of running) {
+        const providerMeta = providers.get(session.provider)
+        results.push({
+          ...session,
+          provider: providerMeta?.template ?? session.provider,
+          serverUrl: registration.serverUrl,
+          teamId: registration.teamId,
+          machineId: status.machineId,
+          workspaceName: session.workspaceId ? workspaces.get(session.workspaceId) : undefined,
+          providerName: providerMeta?.name,
+          providerIcon: providerMeta?.icon,
+        })
+      }
+
+    }
+    return results
+  }
+
+  async interruptRunningSessions(
+    filter: (registration: { serverUrl: string; teamId: string; machineId: string }) => boolean,
+    continuePrompt?: string,
+  ): Promise<void> {
+    for (const { registration, machine } of this.#machines.values()) {
+      const status = machine.central.status()
+      if (status.configured && !status.revoked && status.machineId
+        && filter({ serverUrl: registration.serverUrl, teamId: registration.teamId, machineId: status.machineId })) {
+        await machine.agents.interruptRunningSessions(continuePrompt)
+      }
+    }
+  }
+
   #all(): Machine[] {
+
     return [...this.#machines.values()].map(entry => entry.machine).concat(this.#initial ? [this.#initial.machine] : [])
   }
 

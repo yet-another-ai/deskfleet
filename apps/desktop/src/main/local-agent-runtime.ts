@@ -1,6 +1,6 @@
 import { stat } from "node:fs/promises"
 import { setTimeout as delay } from "node:timers/promises"
-import { startDaemon } from "@deskfleet/daemon"
+import { startDaemon, type HostedRunningSession } from "@deskfleet/daemon"
 import { DaemonClient } from "@deskfleet/daemon/control-client"
 import { daemonDiscoveryPath } from "@deskfleet/daemon/control-discovery"
 import type { LocalAgentRuntime } from "./local-agent-controller.ts"
@@ -11,6 +11,13 @@ export interface HostedDaemon {
   /** Settles after discovery and all native/server resources have closed. */
   readonly closed: Promise<void>
   close(): Promise<void>
+  readonly registrations?: {
+    runningSessions(): Promise<HostedRunningSession[]>
+    interruptRunningSessions(
+      filter: (registration: { serverUrl: string; teamId: string; machineId: string }) => boolean,
+      continuePrompt?: string,
+    ): Promise<void>
+  }
 }
 
 export interface LocalAgentRuntimeOptions {
@@ -21,8 +28,13 @@ export interface LocalAgentRuntimeOptions {
   start?: (directory: string) => Promise<HostedDaemon>
 }
 
+export interface HostedLocalAgentRuntime extends LocalAgentRuntime {
+  readonly registrations?: HostedDaemon["registrations"]
+}
+
 /** Hosts the daemon library in the app process: it outlives windows, not the app. */
-export function createLocalAgentRuntime(options: LocalAgentRuntimeOptions): LocalAgentRuntime {
+export function createLocalAgentRuntime(options: LocalAgentRuntimeOptions): HostedLocalAgentRuntime {
+
   // The daemon preserves startup Portal authorization on Wayland; guided mode
   // applies to the macOS welcome flow.
   const start = options.start ?? (directory => startDaemon(0, {
@@ -34,7 +46,9 @@ export function createLocalAgentRuntime(options: LocalAgentRuntimeOptions): Loca
   }))
   let hosted: HostedDaemon | undefined
   return {
+    get registrations() { return hosted?.registrations },
     async connect(onDisconnect, onPermissionsChanged) {
+
       let permissions: DesktopPermissionsState | undefined
       let permissionsRevision = 0
       const client = await DaemonClient.connect(event => {
