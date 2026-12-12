@@ -562,6 +562,36 @@ test("CI builds and verifies each Linux archive independently of mobile and desk
   for (const result of ["skipped", "failure", "cancelled"]) assert.equal(verify("linux-x64", result), false)
 })
 
+test("scheduled Intel cleanup is independent without duplicating mobile or desktop builds", () => {
+  const build = workflowYaml("../.github/workflows/ci.yml").split("\n  build:\n")[1]!.split("\n  nix_server:")[0]!
+  function calls(event: string) {
+    const evaluate = (key: string, group?: string) => {
+      const expression = build.trim().split("\n").find(line => line.trim().startsWith(key + ":"))
+        ?.match(/\$\{\{ (.+) \}\}/)?.[1]
+      assert.ok(expression, key)
+      return runInNewContext(expression, {
+        github: { event_name: event },
+        needs: { changes: { outputs: { run_build: "true", run_android: "true", run_ios: "true" } } },
+        matrix: { group },
+        fromJSON: JSON.parse,
+      })
+    }
+    return (evaluate("group") as string[]).map(group => ({
+      targets: evaluate("run_package", group) ? JSON.parse(evaluate("platforms", group)) : [],
+      android: evaluate("run_android", group),
+      ios: evaluate("run_ios", group),
+    }))
+  }
+  assert.deepEqual(calls("schedule"), [
+    { targets: ["macos-arm64", "windows-x64"], android: true, ios: true },
+    { targets: ["macos-x64"], android: false, ios: false },
+  ])
+  assert.deepEqual(calls("workflow_dispatch"), [
+    { targets: ["macos-arm64", "macos-x64", "windows-x64"], android: true, ios: true },
+  ])
+  assert.deepEqual(calls("pull_request"), [{ targets: [], android: true, ios: true }])
+})
+
 test("website deployment skips spec-only runs without an uploaded artifact", () => {
   const yaml = workflowYaml("../.github/workflows/ci.yml")
   const job = yaml.match(/^  deploy-pages:[\s\S]*?(?=^  [a-z]|(?![\s\S]))/m)?.[0]

@@ -24,6 +24,9 @@ jobs:
   archive:
     if: inputs.ci_platform != ''
     uses: ./.github/workflows/build.yml
+    permissions:
+      contents: read
+      actions: write
     with:
       platforms: ${{ format('["{0}"]', inputs.ci_platform) }}
       smoke_build: ${{ inputs.smoke_build }}

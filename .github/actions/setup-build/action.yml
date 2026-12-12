@@ -34,6 +34,11 @@ inputs:
     required: false
     default: "true"
 
+outputs:
+  cache-write-pending:
+    description: The post-job Cargo action may save a new cache entry.
+    value: ${{ steps.rust-cache.outcome == 'success' && steps.rust-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main' && inputs.rust-cache-save == 'true' }}
+
 runs:
   using: composite
   steps:

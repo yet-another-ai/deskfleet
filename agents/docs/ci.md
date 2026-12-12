@@ -17,7 +17,9 @@ DEB/RPM validation also runs after packaging builds in `ci.yml`.
   succeeded on the exact `HEAD` commit. Each `Linux packages` matrix entry calls
   Build for its architecture and then verifies the same-run desktop archive.
   Mobile jobs and full-matrix macOS and Windows builds run in parallel in a
-  separate Build call. `Gate` requires every selected job to succeed. Failed jobs link their logs from the run
+  separate Build call. Scheduled Intel builds have their own call so cache
+  cleanup can start as soon as they finish. `Gate` requires every selected
+  check to succeed. Failed jobs link their logs from the run
   summary as they finish, so the first failure is visible while the other
   platforms continue. Cancellation and hard timeouts may prevent this final step.
   Both pull requests and pushes to `main` apply path-based classification so
@@ -35,8 +37,8 @@ DEB/RPM validation also runs after packaging builds in `ci.yml`.
   resolves the last passing `CI` ancestor commit so classification diffs the
   entire unvalidated commit range across any cancelled or failed intermediate
   runs (failing closed to full CI if unresolved). Scheduled and manual runs
-  finish once started. Reusable workflows inherit the caller's group. After each
-  run on `main`, `Prune caches` removes retired and superseded entries as
+  finish once started. Reusable workflows inherit the caller's group. On
+  `main`, `Prune caches` removes retired and superseded entries as
   described under [Toolchains and caches](#toolchains-and-caches).
 - `.github/workflows/test.yml` runs a staged test pipeline. `Preflight` runs
   the checks that need no Rust compilation on Linux with `mise run ci:preflight`:
@@ -975,8 +977,18 @@ missing dependencies on demand, and jobs that launch Electron install its
 binary at first use. Keep the job's pnpm store intact after the frozen install
 because offline DeepSeek Harness deployment uses its package snapshots.
 
-After each completed run on `main`, `Prune caches` runs
-`scripts/ci-prune-caches.ts`. It removes the retired mise, standalone Cargo
+Main CI runs `scripts/ci-prune-caches.ts` after classification to pick up
+leftovers from interrupted runs. Each platform test in `test-platform.yml`
+and each eligible release build also requests a sweep after a cache miss
+or fallback. The sweeps depend on their own writer job because rust-cache
+uploads in a post step. They check the actual cache list, so a missing or
+empty upload cannot replace a working entry. Sweeps queue one at a time
+across main runs. Maintenance failures do not block successful tests.
+
+Only the isolated `prune-caches.yml` job runs with Actions write access,
+on `main` outside pull requests. Reusable workflow callers pass the
+permission ceiling through the call chain. Runtime, build and package jobs
+keep read-only tokens. The script removes retired mise, standalone Cargo
 download, pnpm store, and Electron archive entries, plus entries outside
 `main`. For active families it retains the newest key, grouping keys without
 their changing input hashes. Run it locally with `GITHUB_REPOSITORY` and

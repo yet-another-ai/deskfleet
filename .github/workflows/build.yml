@@ -109,6 +109,8 @@ permissions:
 jobs:
   package:
     if: ${{ !inputs.signed_ios && (inputs.production_release || inputs.run_package) }}
+    outputs:
+      cache_write_pending: ${{ steps.setup_build.outputs.cache-write-pending }}
     name: Build (${{ matrix.platform }})
     # Build on the oldest supported Ubuntu LTS to preserve the glibc floor.
     runs-on: ${{ fromJSON('{"linux-x64":"ubuntu-24.04","linux-arm64":"ubuntu-24.04-arm","macos-arm64":"xcode-27","macos-x64":"macos-26-intel","windows-x64":"windows-latest"}')[matrix.platform] }}
@@ -398,6 +400,14 @@ jobs:
       - &failed-job
         if: failure()
         uses: ./.github/actions/failed-job
+
+  prune:
+    needs: package
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.package.outputs.cache_write_pending == 'true' }}
+    uses: ./.github/workflows/prune-caches.yml
+    permissions:
+      contents: read
+      actions: write
 
   android:
     if: ${{ !inputs.signed_ios && (inputs.production_release || inputs.run_android) }}

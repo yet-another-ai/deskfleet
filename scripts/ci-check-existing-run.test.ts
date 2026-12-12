@@ -68,6 +68,11 @@ test("shouldSkipScheduledRun skips only when Publish or a prior schedule succeed
 test("shouldSkipPublishTest requires every full-matrix test job to succeed on the exact SHA", async () => {
   const fullJobs = REQUIRED_PUBLISH_TEST_JOBS.map(name => ({ name, conclusion: "success" }))
   assert.equal(hasFullPassingTestSuite(fullJobs), true)
+  const withoutWindows = fullJobs.filter(job => job.name !== "Test / Tests (Windows x64) / Runtime")
+  assert.equal(hasFullPassingTestSuite([
+    ...withoutWindows,
+    { name: "Test / Tests (Windows x64) / prune / prune", conclusion: "success" },
+  ]), false, "a successful cache sweep cannot stand in for the Windows runtime")
   assert.equal(
     hasFullPassingTestSuite(fullJobs.map(job => job.name === "Test / Tests (iOS)" ? { ...job, conclusion: "skipped" } : job)),
     false,

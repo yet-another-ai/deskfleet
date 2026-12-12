@@ -1,0 +1,37 @@
+name: Prune caches
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  prune:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-26.04
+    # Cache maintenance must not fail a successful build or test.
+    continue-on-error: true
+    timeout-minutes: 5
+    # Every sweep covers all families. Serialize deletions across platforms
+    # and main runs without cancelling a sweep that has already started.
+    concurrency:
+      group: cargo-cache-maintenance
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install locked Node
+        uses: ./.github/actions/setup-mise
+        with:
+          tools: node
+          github-token: ${{ github.token }}
+
+      - name: Remove superseded caches and enforce the retained budget
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: mise exec node -- node scripts/ci-prune-caches.ts

@@ -119,6 +119,7 @@ jobs:
       run_ios: ${{ needs.changes.result != 'success' || needs.changes.outputs.run_ios == 'true' }}
     permissions:
       contents: read
+      actions: write # Forwarded only to main's isolated cache maintenance job.
 
   build:
     name: Build
@@ -128,14 +129,20 @@ jobs:
       ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.skip_schedule != 'true' &&
           (needs.changes.outputs.run_android == 'true' || needs.changes.outputs.run_ios == 'true' ||
           (needs.changes.outputs.run_build == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'))) }}
+    # Give the scheduled Intel cache writer its own post-build cleanup.
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ${{ fromJSON(github.event_name == 'schedule' && '["standard","intel"]' || '["standard"]') }}
     uses: ./.github/workflows/build.yml
     with:
-      platforms: '["macos-arm64","macos-x64","windows-x64"]'
+      platforms: ${{ matrix.group == 'intel' && '["macos-x64"]' || github.event_name == 'schedule' && '["macos-arm64","windows-x64"]' || '["macos-arm64","macos-x64","windows-x64"]' }}
       run_package: ${{ needs.changes.outputs.run_build == 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
-      run_android: ${{ needs.changes.outputs.run_android == 'true' }}
-      run_ios: ${{ needs.changes.outputs.run_ios == 'true' }}
+      run_android: ${{ matrix.group == 'standard' && needs.changes.outputs.run_android == 'true' }}
+      run_ios: ${{ matrix.group == 'standard' && needs.changes.outputs.run_ios == 'true' }}
     permissions:
       contents: read
+      actions: write
 
   nix_server:
     name: Nix server
@@ -164,6 +171,7 @@ jobs:
       smoke_build: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
     permissions:
       contents: read
+      actions: write
 
   gate:
     name: Gate
@@ -224,31 +232,14 @@ jobs:
           fi
 
   prune_caches:
-    name: Prune caches
-    needs: [changes, gate]
-    # Only main writes caches, so only main's runs leave superseded entries.
-    # Run after every job has saved, whatever Gate decided.
+    # Sweep once on main to catch abandoned uploads and old cache families.
+    # Individual writers also prune after their uploads, independently of Gate.
+    needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.skip_schedule != 'true' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
-    runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    uses: ./.github/workflows/prune-caches.yml
     permissions:
       contents: read
       actions: write
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - name: Install locked Node
-        uses: ./.github/actions/setup-mise
-        with:
-          tools: node
-          github-token: ${{ github.token }}
-
-      - name: Delete retired and superseded caches
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: mise exec node -- node scripts/ci-prune-caches.ts
 
   deploy-pages:
     name: Deploy website
