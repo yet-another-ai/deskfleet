@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { MemoryFollowUpStore } from "./follow-up-store.ts"
+import { emptyState, note, roomFor } from "./state.ts"
 import { commitFollowUp, planFollowUp } from "./follow-up-delivery.ts"
 
 const run = {
@@ -68,4 +69,26 @@ test("switching to shadow while triage runs suppresses a previously active sessi
   assert.equal(record?.status, "shadow")
   assert.equal(record?.mode, "shadow")
   assert.equal(metrics.shadowDecisions, 1)
+})
+
+test("distinct turns keep separate results when an input is reused, and replay only updates its own result", async () => {
+  const state = emptyState()
+  const room = roomFor(state, run.workspaceId)
+  const ids = { sessionId: "worker", inputId: "same-input" }
+  const previous = note(room, "Previous result", { ...ids, turnId: "first", workerEvent: "result" })
+  const store = new MemoryFollowUpStore()
+  const deliver = () => commitFollowUp({
+    nowIso: () => run.updatedAt,
+    metrics: { deliveredRuns: 0, quietRuns: 0, shadowDecisions: 0 },
+    deps: {
+      superStore: { async update(_user, _initial, edit) { return edit(state) } },
+      followUpStore: store,
+    },
+  }, { run: { ...run, ...ids, sourceKind: "schedule", turnId: "second" }, action, triage })
+  await deliver()
+  await deliver()
+  assert.deepEqual(room.messages.map(m => [m.turnId, m.text]), [["first", "Previous result"], ["second", triage.summary]])
+  assert.equal(previous.provenance, undefined)
+  const receipt = await store.getRun(run.userId, run.workspaceId, "schedule", run.sourceId, run.runKey)
+  assert.equal(receipt?.deliveredMessageId, room.messages[1]?.id)
 })

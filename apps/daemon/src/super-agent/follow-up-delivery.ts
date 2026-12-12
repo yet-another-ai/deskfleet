@@ -117,24 +117,27 @@ async function deliverToMainChat(
   }
   return ctx.deps.superStore.update(userId, () => ({ rooms: [], intents: [] }), state => {
     const room = roomFor(state, workspaceId)
-    // 1. Deduplicate ONLY against an existing final Worker/follow-up delivery for the exact same
-    //    (sessionId, turnId/inputId). Never let a permission/question card or stall notice swallow
-    //    a final scheduled report or a post-approval Worker failure.
+    // Retried inputs can span distinct turns. Fall back to the input only
+    // when one side lacks a turn ID. A prior merge may have recorded it in provenance.
     if (payload.sessionId && (payload.turnId || payload.inputId)) {
-      const existingFinalMsg = room.messages.findLast(m =>
-        m.sessionId === payload.sessionId
-        && ((payload.turnId && m.turnId === payload.turnId) || (payload.inputId && m.inputId === payload.inputId))
-        && m.workerEvent !== "permission"
-        && m.workerEvent !== "question"
-        && !m.workerRequestId
-        && !m.provenance?.issueKey?.startsWith("stall:")
-        && (m.workerEvent === "result" || (m.provenance?.origin === "sa_follow_up" && m.role === "assistant")))
+      const existingFinalMsg = room.messages.findLast(m => {
+        const turnId = m.turnId ?? m.provenance?.turnId
+        const sameDelivery = payload.turnId && turnId
+          ? payload.turnId === turnId
+          : !!payload.inputId && payload.inputId === m.inputId
+        return m.sessionId === payload.sessionId && sameDelivery
+          && m.workerEvent !== "permission"
+          && m.workerEvent !== "question"
+          && !m.workerRequestId
+          && !m.provenance?.issueKey?.startsWith("stall:")
+          && (m.workerEvent === "result" || (m.provenance?.origin === "sa_follow_up" && m.role === "assistant"))
+      })
       if (existingFinalMsg) {
         existingFinalMsg.provenance = { ...existingFinalMsg.provenance, ...provenance }
         return { messageId: existingFinalMsg.id, ticketId: existingFinalMsg.ticketId }
       }
     }
-    // 2. Merge repeated identical operational issue (consecutive skip / stall / repeated error) or same run
+    // Merge repeated identical operational issue (consecutive skip / stall / repeated error) or same run
     //    into its existing card rather than spamming chat — NEVER overwrite a different completed schedule run's message!
     if (payload.issueKey) {
       const isOperationalRepeat = payload.issueKey.startsWith("skip:")
