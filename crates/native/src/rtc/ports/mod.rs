@@ -678,8 +678,15 @@ async fn wait_for_data_capacity(
     deadline: Deadline,
     outgoing_ctrl: &mut mpsc::Receiver<Frame>,
 ) -> Result<()> {
+    // Match lan probe pacing: yield first so Windows' ~15.6 ms sleep quantum does
+    // not throttle every CHUNK_BYTES retry near the soft send cap.
+    let mut short_spins = 0u32;
     loop {
         deadline.check()?;
+        while let Ok(ctrl) = outgoing_ctrl.try_recv() {
+            short_spins = 0;
+            enqueue_frame(channel, ctrl, deadline).await?;
+        }
         let outstanding = channel.outstanding_bytes().await?;
         if outstanding == 0 || outstanding.saturating_add(need) <= MAX_BUFFERED_AMOUNT {
             return Ok(());
@@ -688,32 +695,37 @@ async fn wait_for_data_capacity(
             biased;
             ctrl = outgoing_ctrl.recv() => {
                 let Some(ctrl) = ctrl else {
-                    // Control queue closed; wait for the next buffer drain.
                     channel.writable().await?;
-                    tokio::time::sleep(Duration::from_millis(1)).await;
+                    pace_send_retry(&mut short_spins).await;
                     continue;
                 };
+                short_spins = 0;
                 enqueue_frame(channel, ctrl, deadline).await?;
             }
             result = channel.writable() => {
                 result?;
-                // writable can succeed with less free space than `need`. Pace the
-                // retry so the SCTP driver and Tokio timers keep running.
+                // writable can succeed with less free space than `need`. Keep
+                // preferring control frames, then yield before sleeping.
+                while let Ok(ctrl) = outgoing_ctrl.try_recv() {
+                    short_spins = 0;
+                    enqueue_frame(channel, ctrl, deadline).await?;
+                }
                 let outstanding = channel.outstanding_bytes().await?;
                 if outstanding == 0 || outstanding.saturating_add(need) <= MAX_BUFFERED_AMOUNT {
                     return Ok(());
                 }
-                tokio::select! {
-                    biased;
-                    ctrl = outgoing_ctrl.recv() => {
-                        if let Some(ctrl) = ctrl {
-                            enqueue_frame(channel, ctrl, deadline).await?;
-                        }
-                    }
-                    _ = tokio::time::sleep(Duration::from_millis(1)) => {}
-                }
+                pace_send_retry(&mut short_spins).await;
             }
         }
+    }
+}
+
+async fn pace_send_retry(short_spins: &mut u32) {
+    *short_spins = short_spins.saturating_add(1);
+    if *short_spins <= 64 {
+        tokio::task::yield_now().await;
+    } else {
+        tokio::time::sleep(Duration::from_millis(1)).await;
     }
 }
 
