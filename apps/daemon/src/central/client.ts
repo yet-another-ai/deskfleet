@@ -155,11 +155,11 @@ export class CentralClient {
   }
 
   /** The credential fixes the source registration; the backend authorizes the target in that Team. */
-  async remoteMcp(request: RemoteMcpRequest): Promise<unknown> {
+  async remoteMcp(request: RemoteMcpRequest, signal?: AbortSignal): Promise<unknown> {
     const credentials = this.#credentials
     if (!credentials || credentials.revoked || this.#stopping || this.#closed) throw new Error("Remote Agent delegation is unavailable")
     return this.#api(credentials, "/api/daemon/mcp", {
-      method: "POST", redirect: "error", json: request, timeoutMs: 105_000, totalTimeoutMs: 105_000,
+      method: "POST", redirect: "error", json: request, signal, timeoutMs: 105_000, totalTimeoutMs: 105_000,
       errorPrefix: "Remote MCP request failed",
     })
   }
@@ -173,7 +173,7 @@ export class CentralClient {
     const originId = this.#operations.agents.journal.identity.originId
     return new McpPortForwards({ serverId, teamId, machineId, originId },
       { userId: actor.userId, deviceId: actor.deviceId, sessionId }, this.#peers,
-      request => this.remoteMcp(request), listener => {
+      (request, signal) => this.remoteMcp(request, signal), listener => {
         this.#portListeners.add(listener)
         return () => { this.#portListeners.delete(listener) }
       })
@@ -255,7 +255,8 @@ export class CentralClient {
   async #api<T>(credentials: MachineCredentials, path: string, options: ApiRequestOptions): Promise<T> {
     try {
       return await apiRequest<T>(`${credentials.serverUrl}${path}`, {
-        ...options, headers: { authorization: `Bearer ${credentials.token}` }, signal: this.#httpClosing.signal,
+        ...options, headers: { authorization: `Bearer ${credentials.token}` },
+        signal: options.signal ? AbortSignal.any([options.signal, this.#httpClosing.signal]) : this.#httpClosing.signal,
         fetch: this.#transport?.fetch, transport: this.#transport?.transport,
       })
     } catch (error) {

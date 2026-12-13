@@ -58,8 +58,14 @@ test("a grant for another Team or lease cannot start a listener", async t => {
   }
 })
 
-for (const recovery of ["initial omission", "later omission", "changed grant"] as const) {
-  test(`source reconciliation retires a listener after a missed revocation: ${recovery}`, { timeout: 5_000 }, async t => {
+function gate() {
+  let resolve!: () => void
+  const promise = new Promise<void>(done => { resolve = done })
+  return { promise, resolve }
+}
+
+for (const recovery of ["initial omission", "omission during check", "close during check", "later omission", "changed grant"] as const) {
+  test(`source reconciliation retires a listener once: ${recovery}`, { timeout: 5_000 }, async t => {
     const authorization: PeerAuthorization = { ...grant.authorization, peerId: grant.peerId }
     let reconcile!: (current?: PeerAuthorization) => Promise<void>
     let finish!: (value: null) => void
@@ -77,18 +83,31 @@ for (const recovery of ["initial omission", "later omission", "changed grant"] a
     } as unknown as NativePeer
     const close = t.mock.fn(async () => { finish(null) })
     const checks: RemoteMcpRequest[] = []
+    const started = gate(), release = gate()
     let status = 200
     const ports = new McpPortForwards(source, delegation, {
       async openPortTransport(_id, _expires, _config, onSnapshot) {
         reconcile = onSnapshot
         return { peer, close }
       },
-    }, async request => {
+    }, async (request, signal) => {
       switch (request.arguments.action) {
         case "create": return { ...grant, authorization }
         case "offer": return { sdp: "answer" }
         case "check":
           checks.push(request)
+          if (recovery === "close during check") {
+            assert.ok(signal)
+            signal.addEventListener("abort", release.resolve, { once: true })
+            started.resolve()
+            await release.promise
+            signal.throwIfAborted()
+          }
+          if (recovery === "omission during check" && checks.length === 1) {
+            started.resolve()
+            await release.promise
+            return { active: true }
+          }
           if (status !== 200) throw new HttpError(status, "check failed")
           return { active: true }
         case "close": return
@@ -110,6 +129,23 @@ for (const recovery of ["initial omission", "later omission", "changed grant"] a
       status = 403
       await reconcile()
       assert.equal(checks.length, 3)
+    } else if (recovery === "omission during check") {
+      const first = reconcile()
+      await started.promise
+      status = 404
+      const newer = [reconcile(), reconcile()]
+      await Promise.resolve()
+      assert.equal(checks.length, 1)
+      release.resolve()
+      await Promise.all([first, ...newer])
+      assert.equal(checks.length, 2)
+    } else if (recovery === "close during check") {
+      const first = reconcile()
+      await started.promise
+      const next = reconcile()
+      await ports.close()
+      await Promise.all([first, next])
+      assert.equal(checks.length, 1)
     } else {
       await reconcile(structuredClone(authorization))
       assert.deepEqual(await list(), [forward])
@@ -122,11 +158,6 @@ for (const recovery of ["initial omission", "later omission", "changed grant"] a
 }
 
 test("revoking the MCP lease cancels pending setup and releases the late grant", { timeout: 5_000 }, async t => {
-  function gate() {
-    let resolve!: () => void
-    const promise = new Promise<void>(done => { resolve = done })
-    return { promise, resolve }
-  }
   const creating = gate(), release = gate(), closed = gate()
   const requests: RemoteMcpRequest[] = []
   const remote = async (request: RemoteMcpRequest) => {

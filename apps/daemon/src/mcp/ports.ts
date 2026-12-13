@@ -25,7 +25,7 @@ export class McpPortForwards {
   constructor(
     source: { serverId: string; teamId: string; machineId: string; originId: string }, delegation: Delegation,
     peers: Pick<AuthorizedPeers, "openPortTransport">,
-    remote: (request: RemoteMcpRequest) => Promise<unknown>, onEvent: CentralApi["onEvent"],
+    remote: (request: RemoteMcpRequest, signal?: AbortSignal) => Promise<unknown>, onEvent: CentralApi["onEvent"],
   ) {
     this.#teamId = source.teamId
     this.#machineId = source.machineId
@@ -34,12 +34,28 @@ export class McpPortForwards {
     })
     this.#forwards = new PortForwards({ onEvent }, (request, failed, signal) => {
       const machineId = request.target.machineId
-      const call = (args: Record<string, unknown>) => remote({
+      const call = (args: Record<string, unknown>, cancel?: AbortSignal) => remote({
         ...delegation, operation: "portForward", machineId, arguments: args,
-      })
+      }, cancel)
       let authorization: PeerGrant["authorization"]
-      let observed = false, checking: Promise<void> | undefined
+      let observed = false, checkRequested = false
+      let checking: Promise<void> | undefined
       const revoked = () => failed(new Error("Port forwarding authorization was revoked"))
+      const checkMissing = async () => {
+        try {
+          while (checkRequested && !observed && !signal.aborted) {
+            checkRequested = false
+            try {
+              await call({ action: "check", peerId: authorization.peerId }, signal)
+            } catch (error) {
+              if (error instanceof HttpError && [401, 403, 404].includes(error.status)) return revoked()
+              // A transient signaling failure leaves the next snapshot to retry.
+            }
+          }
+        } finally {
+          checking = undefined
+        }
+      }
       const reconcile = async (current?: PeerGrant["authorization"]) => {
         if (signal.aborted) return
         if (current) {
@@ -50,11 +66,10 @@ export class McpPortForwards {
         if (observed) return revoked()
         // The HTTP grant can overtake a queued WebSocket snapshot. Until a
         // snapshot has included this ID, confirm absence with the issuer.
-        checking ??= call({ action: "check", peerId: authorization.peerId }).then(() => {}, error => {
-          if (error instanceof HttpError && [401, 403, 404].includes(error.status)) revoked()
-          // A transient signaling failure leaves the next snapshot to retry.
-        }).finally(() => { checking = undefined })
-        await checking
+        // An omission after a check started may reflect a newer revocation.
+        checkRequested = true
+        checking ??= Promise.resolve().then(checkMissing)
+        return checking
       }
       const signaling: PeerSignaling = {
         onEvent,
