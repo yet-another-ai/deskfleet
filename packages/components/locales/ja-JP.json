@@ -2437,6 +2437,8 @@
     "downloadResource": "ダウンロード",
     "preview": "プレビュー",
     "viewSource": "ソース",
+    "viewSplit": "分割",
+    "addBlockComment": "{block} 行目のブロックにコメント",
     "pdfLoading": "PDF を読み込み中…",
     "pdfUnavailable": "この PDF を表示できませんでした。",
     "pdfPasswordRequired": "この PDF にはパスワードが必要です。PDF リーダーで開いてください。",

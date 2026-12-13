@@ -2439,6 +2439,8 @@
     "downloadResource": "下载",
     "preview": "预览",
     "viewSource": "源码",
+    "viewSplit": "分栏",
+    "addBlockComment": "评论第 {block} 行所在的块",
     "pdfLoading": "正在加载 PDF…",
     "pdfUnavailable": "无法显示此 PDF。",
     "pdfPasswordRequired": "此 PDF 需要密码。请在 PDF 阅读器中打开。",

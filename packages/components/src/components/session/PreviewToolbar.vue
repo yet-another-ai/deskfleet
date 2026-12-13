@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { AppWindow, Download, ExternalLink, Eye, FileCode, FolderOpen, LocateFixed, Maximize2, PanelRight } from "@lucide/vue"
+import { AppWindow, Columns2, Download, ExternalLink, Eye, FileCode, FolderOpen, LocateFixed, Maximize2, PanelRight } from "@lucide/vue"
 import { computed } from "vue"
 import { useI18n } from "vue-i18n"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { revealResourceLabel } from "../../services/agent-resources.ts"
-import type { PreviewMode, PreviewToolbarAction, PreviewView } from "../../services/preview.ts"
+import type { PreviewMode, PreviewToolbarAction, PreviewView, PreviewViewLayout } from "../../services/preview.ts"
 import UiButton from "../common/UiButton.vue"
 
 const props = withDefaults(defineProps<{
@@ -14,6 +14,8 @@ const props = withDefaults(defineProps<{
   actions?: PreviewToolbarAction[]
   views?: readonly PreviewView[]
   activeView?: PreviewView
+  layout?: PreviewViewLayout
+  canSplit?: boolean
   canFocus?: boolean
   canDownload?: boolean
   canOpen?: boolean
@@ -25,10 +27,12 @@ const props = withDefaults(defineProps<{
 }>(), {
   actions: () => [],
   views: () => [],
+  layout: "single",
 })
 
 const emit = defineEmits<{
   selectView: [view: PreviewView]
+  selectLayout: [layout: PreviewViewLayout]
   focus: []
   download: []
   open: []
@@ -40,7 +44,15 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const client = usePlatformClient()
-const showViewSwitch = computed(() => props.views.length > 1)
+type ToolbarSegment = PreviewView | "split"
+const segments = computed<ToolbarSegment[]>(() => {
+  if (!props.canSplit || props.views.length !== 2) return [...props.views]
+  const [primary, secondary] = props.views
+  // Source reads left of the rendered lens, matching the split panes.
+  const ordered = props.views.includes("source") && primary !== "source" ? ["source" as const, primary!] : [primary!, secondary!]
+  return [ordered[0]!, "split", ordered[1]!]
+})
+const showViewSwitch = computed(() => segments.value.length > 1)
 const showFocus = computed(() => Boolean(props.canFocus && props.mode === "inline"))
 const showLocate = computed(() => Boolean(props.canLocateMessage && props.mode !== "inline" && props.mode !== "dialog"))
 const showRightTab = computed(() => Boolean(props.canShowInRightTab && props.mode !== "tab" && props.mode !== "dialog"))
@@ -54,6 +66,7 @@ const hasChromeActions = computed(() =>
 const revealLabel = computed(() => revealResourceLabel(client.platform, t))
 const viewLabel = (view: PreviewView) => t(view === "source" ? "files.viewSource" : "files.preview")
 const viewActionId = (view: PreviewView) => view === "source" ? "source" : `preview-${view}`
+
 </script>
 
 <template>
@@ -87,15 +100,18 @@ const viewActionId = (view: PreviewView) => view === "source" ? "source" : `prev
 
       <div v-if="showViewSwitch" role="group" :aria-label="t('files.preview')" data-preview-view-switch class="ui-segmented shrink-0 p-0.5">
         <button
-          v-for="view in views"
-          :key="view"
+          v-for="segment in segments"
+          :key="segment"
           type="button"
-          :aria-pressed="activeView === view ? 'true' : 'false'"
-          :data-preview-action="viewActionId(view)"
+          :aria-pressed="segment === 'split' ? (layout === 'split' ? 'true' : 'false') : (layout !== 'split' && activeView === segment ? 'true' : 'false')"
+          :data-preview-action="segment === 'split' ? 'split' : viewActionId(segment)"
           class="ui-segment inline-flex min-h-6 min-w-6 items-center gap-1 border-0 bg-transparent px-2 py-0.5 font-medium"
-          :class="activeView === view && 'ui-segment-active'"
-          @click="emit('selectView', view)"
-        ><component :is="view === 'source' ? FileCode : Eye" :size="13" :stroke-width="1.75" aria-hidden="true" /><span>{{ viewLabel(view) }}</span></button>
+          :class="(segment === 'split' ? layout === 'split' : layout !== 'split' && activeView === segment) && 'ui-segment-active'"
+          @click="segment === 'split' ? emit('selectLayout', 'split') : emit('selectView', segment)"
+        >
+          <component :is="segment === 'split' ? Columns2 : segment === 'source' ? FileCode : Eye" :size="13" :stroke-width="1.75" aria-hidden="true" />
+          <span>{{ segment === 'split' ? t('files.viewSplit') : viewLabel(segment) }}</span>
+        </button>
       </div>
 
       <span v-if="showViewSwitch && hasChromeActions" role="separator" aria-orientation="vertical" class="mx-1 h-3.5 border-l border-ui-border" />

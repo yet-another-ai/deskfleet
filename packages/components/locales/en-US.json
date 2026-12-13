@@ -2439,6 +2439,8 @@
     "downloadResource": "Download",
     "preview": "Preview",
     "viewSource": "Source",
+    "viewSplit": "Split",
+    "addBlockComment": "Comment on block at line {block}",
     "pdfLoading": "Loading PDF…",
     "pdfUnavailable": "This PDF could not be displayed.",
     "pdfPasswordRequired": "This PDF requires a password. Open it in a PDF reader to continue.",

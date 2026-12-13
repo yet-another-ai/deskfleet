@@ -8,6 +8,10 @@ const props = withDefaults(defineProps<{
   node: { code?: unknown; loading?: boolean }
   indexKey?: string | number
   loading?: boolean
+  /** Markdown filename parsed from the fence info string, used as the document title. */
+  filename?: string
+  /** Document title when the fence has no filename. */
+  title?: string
 }>(), {
   indexKey: "",
   loading: false,
@@ -23,6 +27,8 @@ const isLoading = computed(() => Boolean(props.loading ?? props.node.loading))
   <PreviewViewer
     :kind="previewId"
     :text="rawCode"
+    :filename="filename"
+    :title="title"
     :source="{ itemId: `${previewId}-${blockId}` }"
     mode="inline"
     :loading="isLoading"
