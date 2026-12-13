@@ -43,7 +43,6 @@ export interface RunningAgentSession {
   sessionId: string
   workspaceId?: string
   title: string
-  provider: string
   activity: RunningSessionActivity
   resumable: boolean
   participantUserIds: string[]
@@ -275,7 +274,7 @@ export class AgentSessions {
         ].filter((id): id is string => Boolean(id)))
         active.push({
           sessionId: snapshot.session.id, workspaceId: snapshot.session.workspaceId, title: snapshot.session.title,
-          provider: snapshot.session.provider, activity,
+          activity,
           resumable: !snapshot.session.providerSessionId || Boolean(snapshot.session.capabilities?.resume),
           participantUserIds: [...users],
         })

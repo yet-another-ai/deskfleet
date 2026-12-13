@@ -11,9 +11,6 @@ const session = (overrides: Partial<HostedRunningSession> = {}): HostedRunningSe
   sessionId: "s-1",
   workspaceName: "DeskFleet",
   title: "Active task",
-  provider: "codex",
-  providerName: "Codex",
-  providerIcon: "openai",
   activity: "working",
   resumable: true,
   participantUserIds: ["u-1"],
@@ -52,7 +49,6 @@ test("skips window wakeup without accessible running sessions and filters by tea
   running = [session({ teamId: "team-a", sessionId: "s-1" }), session({ teamId: "other-team", sessionId: "s-2" })]
   const cancelled = controller.confirmOrPrompt("quitAndUpdate")
   await vi.waitFor(() => expect(showWindow).toHaveBeenCalledOnce())
-  expect(controller.getPrompt()?.sessions.map(s => [s.teamName, s.sessionId, s.provider, s.providerIcon])).toEqual([["Alpha", "s-1", "codex", "openai"]])
   await controller.respond({ confirmed: false })
   await expect(cancelled).resolves.toBe(false)
   expect(interrupted).toHaveLength(0)

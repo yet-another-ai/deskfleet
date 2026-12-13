@@ -2990,14 +2990,14 @@
   },
   "exitPrompt": {
     "quitTitle": "Quit DeskFleet?",
-    "quitAndUpdateTitle": "Quit and update DeskFleet?",
+    "quitAndUpdateTitle": "Quit and update?",
     "restartTitle": "Restart DeskFleet?",
-    "description": "Running local Agent sessions ({count}) will be interrupted if you exit now. Select a session to open its conversation.",
-    "quitConfirm": "Interrupt and quit",
-    "quitAndUpdateConfirm": "Interrupt and update",
-    "restartConfirm": "Interrupt and restart",
-    "autoContinue": "Automatically continue these sessions when DeskFleet opens again",
+    "description": "1 running session will be interrupted. | {count} running sessions will be interrupted.",
+    "quitConfirm": "Quit",
+    "quitAndUpdateConfirm": "Update",
+    "restartConfirm": "Restart",
+    "autoContinue": "Auto-continue on next launch",
     "notResumable": "Cannot auto-continue",
-    "continuePrompt": "The previous turn was interrupted because the user exited DeskFleet. Please continue the task now."
+    "continuePrompt": "The previous turn was interrupted because DeskFleet exited. Please continue."
   }
 }

@@ -13,9 +13,6 @@ export interface ExitRunningSession {
   sessionId: string
   workspaceName?: string
   title: string
-  provider: string
-  providerName?: string
-  providerIcon?: string
   activity: "working" | "permission" | "question"
   resumable: boolean
 }

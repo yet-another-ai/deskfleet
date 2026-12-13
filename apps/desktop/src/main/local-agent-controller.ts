@@ -1,6 +1,15 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
 import { dirname } from "node:path"
 import type { LocalAgentState, DesktopPermissionKind, DesktopPermissionsState } from "@deskfleet/client/local-agent"
+import type { HostedRunningSession } from "@deskfleet/daemon"
+
+export interface LocalAgentRegistrations {
+  runningSessions(): Promise<HostedRunningSession[]>
+  interruptRunningSessions(
+    filter: (registration: { serverUrl: string; teamId: string; machineId: string }) => boolean,
+    continuePrompt?: string,
+  ): Promise<void>
+}
 
 export interface LocalAgentConnection {
   readonly closed: boolean
@@ -12,6 +21,7 @@ export interface LocalAgentConnection {
 }
 
 export interface LocalAgentRuntime {
+  readonly registrations?: LocalAgentRegistrations
   connect(onDisconnect: (error: Error) => void, onPermissionsChanged: (permissions: DesktopPermissionsState) => void): Promise<LocalAgentConnection>
   /** Starts the daemon in this process; it is ready to accept connections once this resolves. */
   start(): Promise<void>
@@ -43,6 +53,7 @@ export class LocalAgentController {
   }
 
   get state(): LocalAgentState { return { ...this.#state } }
+  get registrations(): LocalAgentRegistrations | undefined { return this.#runtime.registrations }
 
   async initialize(options: { start?: boolean } = {}): Promise<LocalAgentState> {
     try {

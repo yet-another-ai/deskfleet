@@ -2990,14 +2990,14 @@
   },
   "exitPrompt": {
     "quitTitle": "退出 DeskFleet？",
-    "quitAndUpdateTitle": "退出并更新 DeskFleet？",
+    "quitAndUpdateTitle": "退出并更新？",
     "restartTitle": "重启 DeskFleet？",
-    "description": "当前有 {count} 个本地 Agent 会话正在运行。现在退出会中断这些会话；点击任意会话可跳转到对应对话。",
-    "quitConfirm": "中断并退出",
-    "quitAndUpdateConfirm": "中断并更新",
-    "restartConfirm": "中断并重启",
-    "autoContinue": "下次启动 DeskFleet 时自动继续这些会话",
-    "notResumable": "不支持自动继续",
-    "continuePrompt": "上一轮会话因为用户主动退出 DeskFleet 而中断，现在请你继续任务"
+    "description": "有 {count} 个运行中的会话将被中断。",
+    "quitConfirm": "仍然退出",
+    "quitAndUpdateConfirm": "更新",
+    "restartConfirm": "重启",
+    "autoContinue": "下次启动时自动继续",
+    "notResumable": "无法自动继续",
+    "continuePrompt": "上一轮因退出 DeskFleet 而中断，请继续任务。"
   }
 }

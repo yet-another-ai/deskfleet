@@ -1,9 +1,9 @@
 import { stat } from "node:fs/promises"
 import { setTimeout as delay } from "node:timers/promises"
-import { startDaemon, type HostedRunningSession } from "@deskfleet/daemon"
+import { startDaemon } from "@deskfleet/daemon"
 import { DaemonClient } from "@deskfleet/daemon/control-client"
 import { daemonDiscoveryPath } from "@deskfleet/daemon/control-discovery"
-import type { LocalAgentRuntime } from "./local-agent-controller.ts"
+import type { LocalAgentRegistrations, LocalAgentRuntime } from "./local-agent-controller.ts"
 import type { DesktopPermissionsState } from "@deskfleet/client/local-agent"
 import { desktopCentralTransport } from "./central-transport.ts"
 
@@ -11,13 +11,7 @@ export interface HostedDaemon {
   /** Settles after discovery and all native/server resources have closed. */
   readonly closed: Promise<void>
   close(): Promise<void>
-  readonly registrations?: {
-    runningSessions(): Promise<HostedRunningSession[]>
-    interruptRunningSessions(
-      filter: (registration: { serverUrl: string; teamId: string; machineId: string }) => boolean,
-      continuePrompt?: string,
-    ): Promise<void>
-  }
+  readonly registrations?: LocalAgentRegistrations
 }
 
 export interface LocalAgentRuntimeOptions {
@@ -28,12 +22,8 @@ export interface LocalAgentRuntimeOptions {
   start?: (directory: string) => Promise<HostedDaemon>
 }
 
-export interface HostedLocalAgentRuntime extends LocalAgentRuntime {
-  readonly registrations?: HostedDaemon["registrations"]
-}
-
 /** Hosts the daemon library in the app process: it outlives windows, not the app. */
-export function createLocalAgentRuntime(options: LocalAgentRuntimeOptions): HostedLocalAgentRuntime {
+export function createLocalAgentRuntime(options: LocalAgentRuntimeOptions): LocalAgentRuntime {
   // The daemon preserves startup Portal authorization on Wayland; guided mode
   // applies to the macOS welcome flow.
   const start = options.start ?? (directory => startDaemon(0, {

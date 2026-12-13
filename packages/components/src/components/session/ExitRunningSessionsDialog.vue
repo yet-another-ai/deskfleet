@@ -3,7 +3,6 @@ import type { ApplicationExitIntent, ApplicationExitPrompt, ExitRunningSession }
 import { computed, ref, useId, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import ConfirmDialog from "../common/ConfirmDialog.vue"
-import ProviderIcon from "../common/ProviderIcon.vue"
 import UiCheckbox from "../common/UiCheckbox.vue"
 import UiScrollArea from "../common/UiScrollArea.vue"
 import SessionWorkingIndicator from "../sidebar/SessionWorkingIndicator.vue"
@@ -32,7 +31,7 @@ const confirms: Record<ApplicationExitIntent, string> = {
   restart: "exitPrompt.restartConfirm",
 }
 const subtitle = (s: ExitRunningSession) =>
-  [s.teamName, s.workspaceName, s.providerName ?? s.provider, s.resumable ? undefined : t("exitPrompt.notResumable")].filter(Boolean).join(" · ")
+  [s.teamName, s.workspaceName, s.resumable ? undefined : t("exitPrompt.notResumable")].filter(Boolean).join(" · ")
 
 async function handleConfirm(): Promise<void> {
   settled = true
@@ -57,7 +56,7 @@ function handleClose(): void {
 <template>
   <ConfirmDialog
     :title="t(titles[prompt.intent])"
-    :description="t('exitPrompt.description', { count: prompt.sessions.length })"
+    :description="t('exitPrompt.description', { count: prompt.sessions.length }, prompt.sessions.length)"
     :confirm-label="t(confirms[prompt.intent])"
     :confirm="handleConfirm"
     @close="handleClose"
@@ -71,7 +70,6 @@ function handleClose(): void {
             class="flex w-full cursor-pointer items-center gap-2.5 bg-transparent px-3 py-2.5 text-left text-sm text-ui-text transition-colors hover:bg-ui-text/6 focus-visible:bg-ui-text/6 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ui-action"
             @click="selectSession(item)"
           >
-            <ProviderIcon :icon="item.providerIcon" :template="item.provider" :size="16" />
             <span class="min-w-0 flex-1">
               <span class="block truncate font-medium">{{ item.title || t("session.label", { id: item.sessionId }) }}</span>
               <span v-if="subtitle(item)" class="block truncate text-xs text-ui-text-muted">{{ subtitle(item) }}</span>

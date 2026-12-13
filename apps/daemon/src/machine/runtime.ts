@@ -270,8 +270,6 @@ export interface HostedRunningSession extends RunningAgentSession {
   teamId: string
   machineId: string
   workspaceName?: string
-  providerName?: string
-  providerIcon?: string
 }
 
 /** One host owns independent Team execution contexts and one stable enrollment identity. */
@@ -402,18 +400,13 @@ export class MachineRuntime {
       const running = await machine.agents.runningSessions()
       if (!running.length) continue
       const workspaces = new Map((await machine.catalog.native.snapshot()).workspaces.map(w => [w.id, w.name]))
-      const providers = new Map(machine.providers.metadata().providers.map(p => [p.id, p]))
       for (const session of running) {
-        const providerMeta = providers.get(session.provider)
         results.push({
           ...session,
-          provider: providerMeta?.template ?? session.provider,
           serverUrl: registration.serverUrl,
           teamId: registration.teamId,
           machineId: status.machineId,
           workspaceName: session.workspaceId ? workspaces.get(session.workspaceId) : undefined,
-          providerName: providerMeta?.name,
-          providerIcon: providerMeta?.icon,
         })
       }
     }

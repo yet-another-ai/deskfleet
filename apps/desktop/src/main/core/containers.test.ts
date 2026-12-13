@@ -14,7 +14,7 @@ import type { UpdateController } from "../update-controller.ts"
 import { centralApiSdkKey, defineDesktopMainPlugin, pluginMainEventaKey } from "../sdk/index.ts"
 import { httpCentralSystemKey } from "../sdk/system/index.ts"
 import { createDesktopAccountContainer, createDesktopCoreContainer } from "./containers.ts"
-import { keepAwakeCoreKey } from "./keys.ts"
+import { exitPromptCoreKey, keepAwakeCoreKey } from "./keys.ts"
 
 vi.mock("electron", () => ({ ipcMain: {} }))
 
@@ -109,7 +109,9 @@ test("starts Stage 1 local daemon before Stage 2 touches CentralAccount and tear
 
   // User-level main plugin is physically isolated from core private keys and system SDK keys.
   expect(peek(account.pluginContainers[0]!, keepAwakeCoreKey).kind).toBe("missing")
+  expect(peek(account.pluginContainers[0]!, exitPromptCoreKey).kind).toBe("missing")
   expect(peek(account.pluginContainers[0]!, httpCentralSystemKey).kind).toBe("missing")
+  expect(account.exitPrompt()).toBeDefined()
 
   // Scoped per-container Eventa round-trip between main plugin and client plugin.
   let callEcho!: (message: string) => Promise<string>
