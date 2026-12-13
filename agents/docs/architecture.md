@@ -2059,30 +2059,38 @@ check:package-boundaries` enforces this for shipped source and keeps the
 protocol package a leaf. Tests, fixtures, and tool configuration may reach
 into other packages but must still declare the dependency.
 
-Client and desktop TypeScript runtimes assemble dependencies and teardown
-lifecycles through explicit `injeca` containers split into `core/`, `sdk/`, and
-`plugins/` across `apps/desktop/src/main/`, `packages/client/src/`, and
-`packages/components/src/` (Vue `app.use` plugins live in
-`packages/components/src/vue-plugins/`). `injeca/global` is forbidden, and
-domain `*-controller.ts` modules stay free of `injeca` imports. Desktop main
-runs a two-stage container hierarchy: `DesktopCoreContainer` starts `KeepAwake`
-and the hosted `LocalAgent` before `DesktopAccountContainer` accesses Electron
-`safeStorage`, ensuring a locked Linux keyring cannot block the hosted daemon
-or hang shutdown. Plugin child containers enforce a two-tier privilege boundary
-with `injeca`'s `isolate` list: built-in system plugins (`builtin: true`) may
-consume `sdk/system` host extension points (such as `systemWindowsKey` for
-permanent/companion or dynamic `<WindowManager>` tabs) while core-private keys
-remain isolated, whereas user-level plugins have both core-private and
-`sdk/system` keys isolated and consume only the public `sdk`
-(`instances: "per-container"` Eventa channels prefixed with
-`deskfleet:plugin:<pluginId>:*`, scoped storage, `windowsSdkKey` for removable
-custom windows across Session and Machine surfaces, and `previewSdkKey` for
-preview plugins declaring their viewer, format metadata, inline Markdown
-syntax, comment selection, and ACP `AgentInput` modality normalization). `mise run check:architecture-ratchet`
-enforces these boundaries and freezes shrink-only allowlists on legacy flat
-files in `apps/desktop/src/main/`, top-level fields on `DeskfleetDesktopApi`,
-procedural `install*` and `openMachine()` wiring, and direct `getMainIpc()` or
-`will-quit` call sites.
+Daemon, client, and desktop TypeScript runtimes assemble dependencies and teardown
+lifecycles through explicit `injeca` containers (`core/`, `sdk/`, and `plugins/`
+across `apps/desktop/src/main/`, `packages/client/src/`, and
+`packages/components/src/`, with Vue `app.use` plugins in
+`packages/components/src/vue-plugins/`, and `apps/daemon/src/daemon.ts` plus
+`apps/daemon/src/core/machine-container.ts` for the daemon). `injeca/global` is
+forbidden, and domain `*-controller.ts` modules stay free of `injeca` imports.
+The daemon runs two-stage containers at both levels: `startDaemon()` splits the
+host shell (holding discovery and IPC socket lifetime) from active host services
+so Wayland Portal and control connections stop before discovery is removed, and
+mounts each Team registration as a child `MachineContainer` (`storageContainer`
+keeping durable SQLite catalogs and stores open across `stop()` and hot-reload
+restarts, and child `runtimeContainer` owning active services, `CentralClient`,
+ACP providers, and terminals). Desktop main runs a two-stage container hierarchy:
+`DesktopCoreContainer` starts `KeepAwake` and the hosted `LocalAgent` before
+`DesktopAccountContainer` accesses Electron `safeStorage`, ensuring a locked
+Linux keyring cannot block the hosted daemon or hang shutdown. Plugin child
+containers enforce a two-tier privilege boundary with `injeca`'s `isolate` list:
+built-in system plugins (`builtin: true`) may consume `sdk/system` host
+extension points (such as `systemWindowsKey` for permanent/companion or dynamic
+`<WindowManager>` tabs) while core-private keys remain isolated, whereas
+user-level plugins have both core-private and `sdk/system` keys isolated and
+consume only the public `sdk` (`instances: "per-container"` Eventa channels
+prefixed with `deskfleet:plugin:<pluginId>:*`, scoped storage, `windowsSdkKey`
+for removable custom windows across Session and Machine surfaces, and
+`previewSdkKey` for preview plugins declaring their viewer, format metadata,
+inline Markdown syntax, comment selection, and ACP `AgentInput` modality
+normalization). `mise run check:architecture-ratchet` enforces these boundaries
+and freezes shrink-only allowlists on legacy flat files in
+`apps/desktop/src/main/`, top-level fields on `DeskfleetDesktopApi`, procedural
+`install*` and `openMachine()` wiring, and direct `getMainIpc()` or `will-quit`
+call sites.
 
 `PROTOCOL_VERSION` stays at `1` until the first freeze is explicitly declared.
 Contracts evolve in place, including incompatible changes. Do not add version
