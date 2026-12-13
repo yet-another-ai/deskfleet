@@ -2072,9 +2072,10 @@ remain isolated, whereas user-level plugins have both core-private and
 `sdk/system` keys isolated and consume only the public `sdk`
 (`instances: "per-container"` Eventa channels prefixed with
 `deskfleet:plugin:<pluginId>:*`, scoped storage, `windowsSdkKey` for removable
-custom windows across Session and Machine surfaces, and `previewSdkKey` for
-preview plugins declaring their viewer, format metadata, inline Markdown
-syntax, comment selection, and ACP `AgentInput` modality normalization). `mise run check:architecture-ratchet`
+custom windows across Session and Machine surfaces, `commentsSdkKey` for custom
+comment origins and ACP normalization, and `previewSdkKey` for preview plugins
+declaring their viewer, format metadata, inline Markdown syntax, comment
+selection, and ACP `AgentInput` modality normalization). `mise run check:architecture-ratchet`
 enforces these boundaries and freezes shrink-only allowlists on legacy flat
 files in `apps/desktop/src/main/`, top-level fields on `DeskfleetDesktopApi`,
 procedural `install*` and `openMachine()` wiring, and direct `getMainIpc()` or

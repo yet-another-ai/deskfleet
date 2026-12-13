@@ -19,9 +19,11 @@ const props = withDefaults(defineProps<{
   mode?: PreviewMode
   loading?: boolean
   commentTarget?: PreviewCommentTarget
+  commentMode?: boolean
 }>(), {
   mode: "inline",
   loading: false,
+  commentMode: false,
 })
 
 const diagramCode = computed(() => props.text ?? props.code ?? "")
@@ -43,6 +45,7 @@ const { canComment, regions, mediaBox, updateMediaBox, removeRegion, cancelSelec
   media: () => stage.value?.querySelector<SVGSVGElement>("[data-mermaid-content] > svg"),
   scale: () => scale.value,
   target: () => (svg.value ? props.commentTarget : undefined),
+  enabled: () => props.commentMode,
   kindLabel: () => "mermaid",
   previewId: "mermaid",
   selectables: MERMAID_COMMENT_SELECTABLES,

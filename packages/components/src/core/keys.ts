@@ -1,5 +1,6 @@
 import { defineKey, type KeyReference } from "injeca"
 import type { ComputedRef, ShallowRef } from "vue"
+import type { CommentOriginContribution } from "../sdk/comments.ts"
 import type {
   SystemDynamicWindowHostRegistration,
   SystemStaticWindowRegistration,
@@ -21,6 +22,7 @@ export interface UiShellRegistryState {
   readonly customWindows: ShallowRef<readonly CustomWindowContribution[]>
   readonly activeWindowHosts: ShallowRef<readonly ActiveWindowHostRecord[]>
   readonly lastWindowOpenRequest: ShallowRef<DispatchedCustomWindowRequest | undefined>
+  readonly commentOrigins: ShallowRef<readonly CommentOriginContribution[]>
 }
 
 export const uiShellStateCoreKey = defineKey<UiShellRegistryState>(
