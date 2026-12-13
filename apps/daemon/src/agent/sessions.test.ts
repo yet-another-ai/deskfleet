@@ -2421,12 +2421,13 @@ test("exit interruption ignores idle sessions, marks active work interrupted, an
   const f = await setup(t)
   const idle = await f.service.handle("_deskfleet/session/create", { ...f.create, operationId: randomUUID(), context: "directory" }, f.actor) as AgentSnapshot
   await f.service.handle("_deskfleet/input/submit", { sessionId: idle.session.id, operationId: randomUUID(), content: [{ type: "text", text: "done" }], delivery: "backlog" }, f.actor)
-  await until(() => f.service.journal.read(idle.session.id), s => s.turns[0]?.state === "running")
+  // Turn becomes "running" before the fixture prompt registers; wait for both.
+  await until(() => f.service.journal.read(idle.session.id), s => s.turns[0]?.state === "running" && f.provider.prompts.length === 1)
   f.provider.finish("end_turn")
   await until(() => f.service.journal.read(idle.session.id), s => s.turns[0]?.state === "completed")
 
   await f.submit("active work").result
-  await until(f.read, s => s.turns[0]?.state === "running")
+  await until(f.read, s => s.turns[0]?.state === "running" && f.provider.prompts.length === 2)
   assert.deepEqual((await f.service.runningSessions()).map(s => s.sessionId), [f.sessionId])
 
   const promptText = "上一轮会话因为用户主动退出 DeskFleet 而中断，现在请你继续任务"
