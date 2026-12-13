@@ -15,6 +15,28 @@ use sea_orm::{ConnectionTrait, TransactionTrait};
 // final authorization/activation, without retaining abandoned grants all day.
 const PROVISIONING_LEASE_MS: i64 = 120_000;
 
+/// Reconciliation and revocation cover the same two ends of a delegated port.
+/// Source attribution on other grants does not transfer ownership to a Machine.
+fn registration_peers(registration: Expr, team: Expr, machine: Expr, origin: Expr) -> Expr {
+    let grant = Expr::col((peers::Entity, peers::Column::GrantJson));
+    let source = grant
+        .clone()
+        .get_json_field("actor")
+        .get_json_field("sourceMachine");
+    let outgoing = grant
+        .cast_json_field("purpose")
+        .eq("ports")
+        .and(source.clone().cast_json_field("id").eq(machine))
+        .and(source.cast_json_field("originId").eq(origin));
+    Expr::col((peers::Entity, peers::Column::TeamId))
+        .eq(team)
+        .and(
+            Expr::col((peers::Entity, peers::Column::RegistrationId))
+                .eq(registration)
+                .or(outgoing),
+        )
+}
+
 impl ControlStore {
     /// Reserve capacity while external provisioning is in flight. Cancellation
     /// and process loss leave at most two minutes of quota occupancy, without
@@ -246,7 +268,10 @@ impl ControlStore {
         .await?;
         Ok(serde_json::from_value(row.try_get("", "grant_json")?)?)
     }
-    pub async fn valid_machine_peers(&self, machine_id: &str) -> Result<Vec<PeerAuthorization>> {
+    pub async fn valid_machine_peers(
+        &self,
+        registration_id: &str,
+    ) -> Result<Vec<PeerAuthorization>> {
         json_query(
             &self.db,
             Query::select()
@@ -255,6 +280,17 @@ impl ControlStore {
                     Alias::new("record"),
                 )
                 .from(peers::Entity)
+                .join(
+                    JoinType::InnerJoin,
+                    registrations::Entity,
+                    registration_peers(
+                        Expr::col((registrations::Entity, registrations::Column::Id)),
+                        Expr::col((registrations::Entity, registrations::Column::TeamId)),
+                        Expr::col((registrations::Entity, registrations::Column::MachineId))
+                            .cast_as("text"),
+                        Expr::col((registrations::Entity, registrations::Column::OriginId)),
+                    ),
+                )
                 .join(
                     JoinType::InnerJoin,
                     members::Entity,
@@ -272,9 +308,10 @@ impl ControlStore {
                         .equals((peers::Entity, peers::Column::LoginSessionId)),
                 )
                 .and_where(
-                    Expr::col((peers::Entity, peers::Column::RegistrationId))
-                        .eq(resource_id(machine_id)?),
+                    Expr::col((registrations::Entity, registrations::Column::Id))
+                        .eq(resource_id(registration_id)?),
                 )
+                .and_where(Expr::col((registrations::Entity, registrations::Column::Revoked)).not())
                 .and_where(Expr::col((peers::Entity, peers::Column::Revoked)).not())
                 .and_where(Expr::col((peers::Entity, peers::Column::ExpiresAt)).gt(now_ms()))
                 .and_where(Expr::col((logins::Entity, logins::Column::Revoked)).not()),
@@ -317,21 +354,12 @@ impl ControlStore {
         &self,
         machine: &MachineRegistration,
     ) -> Result<Vec<PeerAuthorization>> {
-        // Only delegated ports peers are owned by both registrations. Other
-        // grants can carry source attribution without granting it ownership.
-        let grant = Expr::col(peers::Column::GrantJson);
-        let source = grant
-            .clone()
-            .get_json_field("actor")
-            .get_json_field("sourceMachine");
-        self.revoke(
-            Expr::col(peers::Column::RegistrationId)
-                .eq(resource_id(&machine.id)?)
-                .or(Expr::col(peers::Column::TeamId)
-                    .eq(resource_id(&machine.team_id)?)
-                    .and(grant.cast_json_field("purpose").eq("ports"))
-                    .and(source.cast_json_field("id").eq(&machine.machine_id))),
-        )
+        self.revoke(registration_peers(
+            Expr::val(resource_id(&machine.id)?),
+            Expr::val(resource_id(&machine.team_id)?),
+            Expr::val(&machine.machine_id),
+            Expr::val(&machine.origin_id),
+        ))
         .await
     }
     pub async fn revoke_member_peers(

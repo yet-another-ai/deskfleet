@@ -61,6 +61,13 @@ events to the source registration. The ordinary client peer API cannot
 signal a delegated peer. Revocation targets both registrations. The MCP
 tool receives only the forward ID, listener and destination details.
 
+Grant snapshots cover both ends of a delegated forward. If a revocation
+notification is lost during reconnect or queue saturation, the next snapshot
+retires the listener. A new HTTP grant can arrive before an older control
+snapshot. Until the source sees its grant in a snapshot, it checks a missing
+ID with the backend under the same Session delegation. A transient check
+failure is retried on the next snapshot.
+
 ## Remote control UI
 
 The tab is available on remote Machines and can be opened directly with

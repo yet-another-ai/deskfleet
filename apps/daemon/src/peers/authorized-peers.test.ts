@@ -169,14 +169,19 @@ test("a delegated ports peer cannot enable forwarding without the host permissio
 test("outgoing MCP transports share registration capacity until closed and cannot reuse grants", async context => {
   let release!: () => void
   const f = fixture(new Promise<void>(resolve => { release = resolve }))
-  const open = (id: string) => f.peers.openPortTransport(id, grant().expiresAt, {})
+  const reconcile = context.mock.fn(async (_grant?: PeerAuthorization) => {})
+  const open = (id: string) => f.peers.openPortTransport(id, grant().expiresAt, {}, reconcile)
   const outgoing = await Promise.all(Array.from({ length: 64 }, (_, i) => open(`out-${i}`)))
   context.after(async () => {
     release()
     await Promise.all(outgoing.map(transport => transport.close()))
     await f.peers.closeAll()
   })
-  await f.peers.reconcile([])
+  const active = { ...grant(), peerId: "out-0", purpose: "ports" as const, actions: ["ports:forward"] }
+  await f.peers.reconcile([active])
+  assert.equal(reconcile.mock.callCount(), 64)
+  assert.deepEqual(reconcile.mock.calls[0]?.arguments, [active])
+  assert.deepEqual(reconcile.mock.calls[1]?.arguments, [undefined])
   assert.equal(f.closeCalls(), 0)
   await assert.rejects(open("overflow"), /Registration peer capacity/)
   const closing = outgoing[0]!.close()
@@ -187,6 +192,9 @@ test("outgoing MCP transports share registration capacity until closed and canno
   await closing
   await outgoing[0]!.close()
   assert.equal(f.closeCalls(), 1)
+  reconcile.mock.resetCalls()
+  await f.peers.reconcile([])
+  assert.equal(reconcile.mock.callCount(), 63)
   await assert.rejects(open("out-0"), /new peer/)
   await incoming()
   await assert.rejects(open("overflow"), /Registration peer capacity/)

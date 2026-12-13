@@ -1,5 +1,6 @@
 //! A machine credential can signal only its own Session's ports peer.
 use super::*;
+use crate::hub::outbox::Outbound;
 use deskfleet_protocol::control::{RemoteMcpOperation, RemoteMcpRequest};
 
 #[actix_web::test]
@@ -56,6 +57,15 @@ async fn source_attribution_does_not_transfer_ownership_of_an_agent_peer() {
         fixture
             .a
             .store
+            .valid_machine_peers(&source.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        fixture
+            .a
+            .store
             .revoke_machine_peers(&source)
             .await
             .unwrap()
@@ -68,6 +78,100 @@ async fn source_attribution_does_not_transfer_ownership_of_an_agent_peer() {
     )
     .await
     .unwrap();
+    fixture.close().await;
+}
+
+#[actix_web::test]
+#[ignore = "requires a real PostgreSQL TEST_DATABASE_URL"]
+async fn full_source_outbox_reconciles_only_the_registrations_own_ports() {
+    let fixture = Fixture::new().await;
+    let store = &fixture.a.store;
+    let original = fixture.peer().await;
+    let mut grant = store.peer(&original, &fixture.login).await.unwrap();
+    let identity = deskfleet_control_store::secret();
+    let other_team = store
+        .create_team(&grant.actor.user_id, "Other")
+        .await
+        .unwrap();
+    let enroll = async |team: &str| {
+        let (source, _) = store
+            .enroll(
+                &grant.actor.user_id,
+                team,
+                "Source",
+                &uuid::Uuid::new_v4().to_string(),
+                "1",
+                json!({}),
+                &identity,
+            )
+            .await
+            .unwrap();
+        source
+    };
+    let source = enroll(&fixture.team).await;
+    let other = enroll(&other_team.id).await;
+    assert_eq!(source.machine_id, other.machine_id);
+    grant.purpose = "ports".into();
+    grant.actions = vec!["ports:forward".into()];
+    // The second row matches the requested Team but has the other catalog's
+    // origin. It belongs to neither source registration.
+    for (id, origin) in [
+        ("active", &source.origin_id),
+        ("wrong-origin", &other.origin_id),
+    ] {
+        grant.peer_id = id.into();
+        grant.actor.source_machine =
+            Some(json!({"id": source.machine_id, "originId": origin, "sessionId": "one"}));
+        store
+            .save_peer(&grant, &fixture.login, now_ms() + 60_000)
+            .await
+            .unwrap();
+    }
+    assert!(
+        store
+            .valid_machine_peers(&other.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(store.revoke_machine_peers(&other).await.unwrap().is_empty());
+
+    let hub = &fixture.a.hub;
+    let (send, mut messages) = mpsc::channel(1);
+    let (shutdown, _shutdown) = watch::channel(None);
+    hub.add_daemon(
+        &source.id,
+        &source.team_id,
+        &source.machine_id,
+        "source",
+        send.clone(),
+        shutdown,
+    )
+    .await
+    .unwrap();
+    hub.reconcile_daemon(&source.id, "source").await.unwrap();
+    assert!(
+        matches!(messages.try_recv(), Ok(ControlMessage::ReconcilePeers { peers })
+        if peers.len() == 1 && peers[0].peer_id == "active")
+    );
+
+    send.try_send(ControlMessage::Ping).unwrap();
+    let revoked = store.revoke_machine_peers(&source).await.unwrap();
+    assert_eq!(revoked.len(), 1);
+    assert_eq!(revoked[0].peer_id, "active");
+    hub.revoke(revoked, "logout").await.unwrap();
+    assert!(matches!(
+        messages.try_recv_outbound(),
+        Ok(Outbound::Reconcile)
+    ));
+    hub.reconcile_daemon(&source.id, "source").await.unwrap();
+    assert!(matches!(messages.try_recv(), Ok(ControlMessage::Ping)));
+    assert!(
+        matches!(messages.try_recv(), Ok(ControlMessage::ReconcilePeers { peers }) if peers.is_empty())
+    );
+    assert!(store.peer("wrong-origin", &fixture.login).await.is_ok());
+    assert!(store.peer(&original, &fixture.login).await.is_ok());
+    hub.remove_daemon(&source.id, "source").await;
     fixture.close().await;
 }
 
@@ -165,6 +269,25 @@ async fn postgres_mcp_ports_bind_the_session_and_signal_between_registrations() 
 
     // Direction matters, even for the same logged-in user and target.
     let ordinary = fixture.peer().await;
+    let check = |peer: &str| json!({"action":"check","peerId":peer});
+    assert_eq!(
+        call("one", check(peer_id))
+            .await
+            .unwrap()
+            .unwrap()
+            .into_inner(),
+        json!({"active": true})
+    );
+    for (session, peer) in [("other", peer_id), ("one", ordinary.as_str())] {
+        assert_eq!(
+            call(session, check(peer))
+                .await
+                .unwrap()
+                .unwrap_err()
+                .status,
+            StatusCode::FORBIDDEN
+        );
+    }
     let close = |peer: &str| json!({"action":"close","peerId":peer});
     assert_eq!(
         call("one", close(&ordinary))
@@ -245,6 +368,14 @@ async fn postgres_mcp_ports_bind_the_session_and_signal_between_registrations() 
     assert!(fixture.events.try_recv().is_err());
 
     call("one", close(peer_id)).await.unwrap().unwrap();
+    assert_eq!(
+        call("one", check(peer_id))
+            .await
+            .unwrap()
+            .unwrap_err()
+            .status,
+        StatusCode::NOT_FOUND
+    );
     for queue in [&mut fixture.requests, &mut source_events] {
         let revoked = tokio::time::timeout(Duration::from_secs(5), queue.recv())
             .await

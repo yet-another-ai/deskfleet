@@ -1,7 +1,10 @@
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
 import test from "node:test"
+import { HttpError } from "@deskfleet/client/request-diagnostics"
 import { gatewayInvoker } from "@deskfleet/mcp"
+import type { NativePeer } from "@deskfleet/native"
+import type { PeerAuthorization } from "@deskfleet/protocol/central"
 import type { RemoteMcpRequest } from "@deskfleet/protocol/generated/central-control"
 import { AgentMcp } from "../agent/mcp.ts"
 import type { MachineOperations } from "../machine/operations.ts"
@@ -15,10 +18,11 @@ const peers = { async openPortTransport(): Promise<never> { assert.fail("Unexpec
 const grant = {
   peerId: randomUUID(), iceServers: [],
   authorization: {
-    serverId: source.serverId, teamId: source.teamId, purpose: "ports", transport: "webrtc", actions: ["ports:forward"],
-    targetMachine: { id: args.machineId },
-    actor: { kind: "user", userId: delegation.userId, deviceId: delegation.deviceId,
+    serverId: source.serverId, teamId: source.teamId, purpose: "ports" as const, transport: "webrtc" as const, actions: ["ports:forward"],
+    targetMachine: { id: args.machineId, originId: "target-origin", localMachineId: "1" },
+    actor: { kind: "user" as const, userId: delegation.userId, deviceId: delegation.deviceId,
       sourceMachine: { originId: source.originId, id: source.machineId, sessionId: delegation.sessionId } },
+    issuedAt: new Date().toISOString(),
     expiresAt: new Date(Date.now() + 60_000).toISOString(),
   },
 }
@@ -53,6 +57,69 @@ test("a grant for another Team or lease cannot start a listener", async t => {
     assert.deepEqual(await ports.dispatch("portForwards", {}, signal), [])
   }
 })
+
+for (const recovery of ["initial omission", "later omission", "changed grant"] as const) {
+  test(`source reconciliation retires a listener after a missed revocation: ${recovery}`, { timeout: 5_000 }, async t => {
+    const authorization: PeerAuthorization = { ...grant.authorization, peerId: grant.peerId }
+    let reconcile!: (current?: PeerAuthorization) => Promise<void>
+    let finish!: (value: null) => void
+    const ended = new Promise<null>(done => { finish = done })
+    let opened = false
+    const peer = {
+      async listenPortForward() { return 41000 },
+      async createOffer() { return "offer" },
+      async acceptAnswer() {},
+      async nextEvent() {
+        if (opened) return ended
+        opened = true
+        return { kind: "dataChannelOpen", label: "deskfleet-ports" }
+      },
+    } as unknown as NativePeer
+    const close = t.mock.fn(async () => { finish(null) })
+    const checks: RemoteMcpRequest[] = []
+    let status = 200
+    const ports = new McpPortForwards(source, delegation, {
+      async openPortTransport(_id, _expires, _config, onSnapshot) {
+        reconcile = onSnapshot
+        return { peer, close }
+      },
+    }, async request => {
+      switch (request.arguments.action) {
+        case "create": return { ...grant, authorization }
+        case "offer": return { sdp: "answer" }
+        case "check":
+          checks.push(request)
+          if (status !== 200) throw new HttpError(status, "check failed")
+          return { active: true }
+        case "close": return
+        default: assert.fail("Unexpected signaling request")
+      }
+    }, () => () => {})
+    t.after(() => ports.close())
+    const { signal } = new AbortController()
+    const forward = await ports.dispatch("portForward", args, signal)
+    const list = () => ports.dispatch("portForwards", {}, signal)
+    if (recovery === "initial omission") {
+      // The HTTP response can arrive ahead of an older control snapshot.
+      await Promise.all([reconcile(), reconcile()])
+      assert.deepEqual(checks, [{ ...delegation, machineId: args.machineId, operation: "portForward",
+        arguments: { action: "check", peerId: grant.peerId } }])
+      status = 503
+      await reconcile()
+      assert.deepEqual(await list(), [forward])
+      status = 403
+      await reconcile()
+      assert.equal(checks.length, 3)
+    } else {
+      await reconcile(structuredClone(authorization))
+      assert.deepEqual(await list(), [forward])
+      await reconcile(recovery === "later omission" ? undefined : { ...authorization, teamId: "different" })
+      assert.equal(checks.length, 0)
+    }
+    assert.deepEqual(await list(), [])
+    assert.equal(close.mock.callCount(), 1)
+  })
+}
 
 test("revoking the MCP lease cancels pending setup and releases the late grant", { timeout: 5_000 }, async t => {
   function gate() {

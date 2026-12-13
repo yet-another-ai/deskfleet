@@ -1,4 +1,6 @@
+import { isDeepStrictEqual } from "node:util"
 import type { CentralApi, PeerGrant } from "@deskfleet/client/central"
+import { HttpError } from "@deskfleet/client/request-diagnostics"
 import { PortForwards } from "@deskfleet/client/ports-controller"
 import type { PeerSignaling } from "@deskfleet/client/peer-signaling"
 import type { RemoteMcpRequest } from "@deskfleet/protocol/generated/central-control"
@@ -36,6 +38,24 @@ export class McpPortForwards {
         ...delegation, operation: "portForward", machineId, arguments: args,
       })
       let authorization: PeerGrant["authorization"]
+      let observed = false, checking: Promise<void> | undefined
+      const revoked = () => failed(new Error("Port forwarding authorization was revoked"))
+      const reconcile = async (current?: PeerGrant["authorization"]) => {
+        if (signal.aborted) return
+        if (current) {
+          if (!isDeepStrictEqual(current, authorization)) return revoked()
+          observed = true
+          return
+        }
+        if (observed) return revoked()
+        // The HTTP grant can overtake a queued WebSocket snapshot. Until a
+        // snapshot has included this ID, confirm absence with the issuer.
+        checking ??= call({ action: "check", peerId: authorization.peerId }).then(() => {}, error => {
+          if (error instanceof HttpError && [401, 403, 404].includes(error.status)) revoked()
+          // A transient signaling failure leaves the next snapshot to retry.
+        }).finally(() => { checking = undefined })
+        await checking
+      }
       const signaling: PeerSignaling = {
         onEvent,
         createPeer: async () => {
@@ -56,7 +76,7 @@ export class McpPortForwards {
         closePeer: async peerId => { await call({ action: "close", peerId }) },
       }
       return openNativePortForward(signaling, request, failed, signal,
-        config => peers.openPortTransport(authorization.peerId, authorization.expiresAt, config))
+        config => peers.openPortTransport(authorization.peerId, authorization.expiresAt, config, reconcile))
     })
   }
 

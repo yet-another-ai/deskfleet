@@ -1,5 +1,5 @@
 //! Session-scoped access to the same admitted, login-bound peers as the desktop.
-use super::{Create, close_peer, create_webrtc, signaling};
+use super::{Create, authorize_webrtc, close_peer, create_webrtc, signaling};
 use crate::{
     AppState, auth,
     error::{ApiError, Result},
@@ -118,6 +118,7 @@ pub(super) async fn signal(
 )]
 enum Action {
     Create {},
+    Check { peer_id: String },
     Offer { peer_id: String, sdp: String },
     Candidate { peer_id: String, candidate: Value },
     Close { peer_id: String },
@@ -171,6 +172,12 @@ pub(crate) async fn port_forward(
                 },
             )
             .await
+        }
+        Action::Check { peer_id } => {
+            // The HTTP grant can reach the source before an older WebSocket
+            // snapshot. Resolve missing peers against the live grant.
+            authorize_webrtc(&caller, state, &peer_id).await?;
+            Ok(web::Json(json!({"active": true})))
         }
         Action::Offer { peer_id, sdp } => {
             signaling::offer_peer(

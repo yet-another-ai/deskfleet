@@ -108,7 +108,7 @@ export class AuthorizedPeers {
   readonly #peers = new Map<string, AuthorizedPeer>()
   readonly #closing = new Map<string, Promise<void>>()
   readonly #used = new Map<string, number>()
-  #initiators = 0
+  readonly #initiators = new Map<string, (grant?: PeerAuthorization) => Promise<void>>()
   #credentials: MachineCredentials | undefined
   #desktopStreams: RegistrationDesktopStreams | undefined
   #identity: { originId: string; machineId: string }
@@ -456,11 +456,13 @@ export class AuthorizedPeers {
 
   async reconcile(grants: PeerAuthorization[]): Promise<void> {
     const valid = new Map(grants.map(grant => [grant.peerId, grant]))
-    await Promise.all([...this.#peers].map(async ([id, peer]) => {
+    const outgoing = [...this.#initiators].map(([id, reconcile]) => reconcile(valid.get(id)))
+    const incoming = [...this.#peers].map(async ([id, peer]) => {
       const grant = valid.get(id)
       // Reconciliation never replaces or extends an existing authorization.
       if (!grant || !isDeepStrictEqual(grant, peer.authorization) || Date.parse(grant.expiresAt) <= this.#now()) await this.close(id)
-    }))
+    })
+    await Promise.all([...incoming, ...outgoing])
   }
 
   async #events(id: string, owned: AuthorizedPeer, peer: NativePeer): Promise<void> {
@@ -536,14 +538,15 @@ export class AuthorizedPeers {
     finally { this.#closing.delete(id); peer.release() }
   }
 
-  /** Outgoing MCP peers share daemon admission. Their Session lease owns
-   * teardown, so incoming-grant reconciliation must leave them alone. */
-  async openPortTransport(id: string, expiresAt: string, config: PeerConfig) {
+  /** The issuing lease reconciles outgoing grants and owns listener teardown. */
+  async openPortTransport(
+    id: string, expiresAt: string, config: PeerConfig, reconcile: (grant?: PeerAuthorization) => Promise<void>,
+  ) {
     const expires = Date.parse(expiresAt)
     if (!id || !Number.isFinite(expires) || expires <= this.#now()) throw new Error("Invalid port grant")
     const release = this.#reserve(id, expiresAt)
-    this.#initiators++
-    const finish = () => { this.#initiators--; release() }
+    this.#initiators.set(id, reconcile)
+    const finish = () => { this.#initiators.delete(id); release() }
     try {
       const peer = await this.#native.create(id, config)
       let closing: Promise<void> | undefined
@@ -558,7 +561,7 @@ export class AuthorizedPeers {
     const now = this.#now(), expires = Date.parse(expiresAt)
     for (const [used, deadline] of this.#used) if (deadline <= now) this.#used.delete(used)
     if (this.#used.has(id)) throw new Error("Create a new peer for another connection")
-    if (this.#initiators + this.#peers.size + this.#closing.size >= 64 || this.#used.size >= 4096) throw new Error("Registration peer capacity exceeded")
+    if (this.#initiators.size + this.#peers.size + this.#closing.size >= 64 || this.#used.size >= 4096) throw new Error("Registration peer capacity exceeded")
     const release = this.#admission.reserve(id, expires, now)
     this.#used.set(id, expires)
     return release
