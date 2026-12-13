@@ -4,6 +4,75 @@ use deskfleet_protocol::control::{RemoteMcpOperation, RemoteMcpRequest};
 
 #[actix_web::test]
 #[ignore = "requires a real PostgreSQL TEST_DATABASE_URL"]
+async fn source_attribution_does_not_transfer_ownership_of_an_agent_peer() {
+    let mut fixture = Fixture::new().await;
+    let original = fixture.peer().await;
+    let mut grant = fixture
+        .a
+        .store
+        .peer(&original, &fixture.login)
+        .await
+        .unwrap();
+    let (source, _) = fixture
+        .a
+        .store
+        .enroll(
+            &grant.actor.user_id,
+            &fixture.team,
+            "Source",
+            &uuid::Uuid::new_v4().to_string(),
+            "1",
+            json!({}),
+            &deskfleet_control_store::secret(),
+        )
+        .await
+        .unwrap();
+    grant.peer_id = uuid::Uuid::new_v4().to_string();
+    grant.actor.source_machine =
+        Some(json!({"id": source.machine_id, "originId": source.origin_id}));
+    fixture
+        .a
+        .store
+        .save_peer(&grant, &fixture.login, now_ms() + 60_000)
+        .await
+        .unwrap();
+
+    daemon_event(
+        &fixture.b,
+        &fixture.registration,
+        "daemon-b",
+        grant.peer_id.clone(),
+        json!({"kind":"stateChanged", "state":"connected"}),
+    )
+    .await
+    .unwrap();
+    let message = tokio::time::timeout(Duration::from_secs(5), fixture.events.recv())
+        .await
+        .unwrap();
+    assert!(
+        matches!(message, Some(ControlMessage::PeerEvent { peer_id, .. }) if peer_id == grant.peer_id)
+    );
+    assert!(
+        fixture
+            .a
+            .store
+            .revoke_machine_peers(&source)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    peers::close(
+        request(&fixture.token),
+        fixture.a.clone(),
+        grant.peer_id.into(),
+    )
+    .await
+    .unwrap();
+    fixture.close().await;
+}
+
+#[actix_web::test]
+#[ignore = "requires a real PostgreSQL TEST_DATABASE_URL"]
 async fn postgres_mcp_ports_bind_the_session_and_signal_between_registrations() {
     let mut fixture = Fixture::new().await;
     let login = fixture.a.store.authenticate(&fixture.token).await.unwrap();
@@ -184,6 +253,10 @@ async fn postgres_mcp_ports_bind_the_session_and_signal_between_registrations() 
             matches!(revoked, Some(ControlMessage::PeerRevoked{ peer_id: id, .. }) if id==peer_id)
         );
     }
+    assert!(
+        fixture.events.try_recv().is_err(),
+        "delegated revocation belongs to the two daemons"
+    );
     assert!(fixture.a.store.peer(peer_id, &fixture.login).await.is_err());
     assert!(
         fixture

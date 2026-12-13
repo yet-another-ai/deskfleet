@@ -317,8 +317,11 @@ impl ControlStore {
         &self,
         machine: &MachineRegistration,
     ) -> Result<Vec<PeerAuthorization>> {
-        // A removed registration may own either end of a delegated peer.
-        let source = Expr::col(peers::Column::GrantJson)
+        // Only delegated ports peers are owned by both registrations. Other
+        // grants can carry source attribution without granting it ownership.
+        let grant = Expr::col(peers::Column::GrantJson);
+        let source = grant
+            .clone()
             .get_json_field("actor")
             .get_json_field("sourceMachine");
         self.revoke(
@@ -326,6 +329,7 @@ impl ControlStore {
                 .eq(resource_id(&machine.id)?)
                 .or(Expr::col(peers::Column::TeamId)
                     .eq(resource_id(&machine.team_id)?)
+                    .and(grant.cast_json_field("purpose").eq("ports"))
                     .and(source.cast_json_field("id").eq(&machine.machine_id))),
         )
         .await

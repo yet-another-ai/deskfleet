@@ -24,7 +24,7 @@ mod mux;
 mod signaling;
 pub use local::create as create_local;
 use mcp::Caller;
-pub(crate) use mcp::port_forward;
+pub(crate) use mcp::{mcp_port_source, port_forward};
 pub(crate) use mux::advertise as advertise_mux;
 pub(crate) use signaling::daemon_event;
 pub use signaling::{candidate, offer};

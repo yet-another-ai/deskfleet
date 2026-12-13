@@ -263,7 +263,7 @@ pub(crate) async fn daemon_event(
     let closed = event["kind"] == "stateChanged"
         && matches!(event["state"].as_str(), Some("closed" | "failed"));
     let (login, grant) = owner;
-    let delivered = if grant.actor.source_machine.is_some() {
+    let delivered = if super::mcp_port_source(&grant).is_some() {
         super::mcp::signal(s, &grant, event).await
     } else {
         s.hub

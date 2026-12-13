@@ -10,6 +10,15 @@ use deskfleet_protocol::control::{PeerActor, PeerAuthorization, PeerTransport};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+/// Agent RPCs can carry source attribution even on a login-owned peer.
+/// Only ports grants delegate the initiator role to a source Machine.
+pub(crate) fn mcp_port_source(grant: &PeerAuthorization) -> Option<&str> {
+    if grant.purpose != "ports" {
+        return None;
+    }
+    grant.actor.source_machine.as_ref()?.get("id")?.as_str()
+}
+
 pub(super) enum Caller<'a> {
     User(&'a HttpRequest),
     Agent {
@@ -39,10 +48,10 @@ impl Caller<'_> {
     /// may signal a delegated listener. The source includes its Session ID.
     pub(super) fn check(&self, grant: &PeerAuthorization) -> Result<()> {
         let allowed = match self {
-            Self::User(_) => grant.actor.source_machine.is_none(),
+            Self::User(_) => mcp_port_source(grant).is_none(),
             Self::Agent { actor, target } => {
                 grant.transport == PeerTransport::Webrtc
-                    && grant.purpose == "ports"
+                    && mcp_port_source(grant).is_some()
                     && grant.actions == ["ports:forward"]
                     && grant.team_id == target.team_id
                     && grant.target_machine.id == target.machine_id

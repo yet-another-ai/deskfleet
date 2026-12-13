@@ -172,15 +172,11 @@ impl Hub {
                     let routes = self.inner.lock().await;
                     let mut deliveries = Vec::new();
                     for peer in peers {
+                        let source = crate::peers::mcp_port_source(&peer);
                         let message = ControlMessage::PeerRevoked {
-                            peer_id: peer.peer_id,
+                            peer_id: peer.peer_id.clone(),
                             reason: reason.clone(),
                         };
-                        let source = peer
-                            .actor
-                            .source_machine
-                            .as_ref()
-                            .and_then(|machine| machine["id"].as_str());
                         for daemon in routes.daemons.values().filter(|daemon| {
                             daemon.team_id == peer.team_id
                                 && (daemon.public_machine_id == peer.target_machine.id
