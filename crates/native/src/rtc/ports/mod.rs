@@ -13,11 +13,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bytes::BytesMut;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use webrtc::data_channel::{DataChannel, DataChannelEvent, RTCDataChannelState};
 
+use super::channels::MAX_BUFFERED_AMOUNT;
 use super::{PeerError, PeerEvent, Result};
 use connection::{Connection, Incoming};
 use wire::{Frame, ResolvedTarget, Target};
@@ -632,35 +634,34 @@ async fn send_data_frame(
     outgoing_ctrl: &mut mpsc::Receiver<Frame>,
 ) -> Result<()> {
     debug_assert!(!frame.is_control());
-    let bytes = frame.encode();
+    // Retain a reusable payload: `try_send` consumes the buffer on rejection.
+    let bytes = frame.encode().freeze();
+    let need = bytes.len();
     let send = async {
-        // Wait for send capacity, but keep service control frames. Do not cancel
-        // `channel.send` itself: it may have already enqueued under the lock.
+        // Never block inside `channel.send` for Data/Fin. A soft writable wake can
+        // be followed by control-frame enqueues that push outstanding back over the
+        // limit; a subsequent blocking data send would then stall without draining
+        // newly queued Window credits, and saturated duplex peers deadlock.
+        //
+        // `writable` only means `outstanding < limit`, which can still be too full
+        // for a CHUNK_BYTES payload. Retry with `try_send` and wait for either
+        // control traffic or enough headroom — never busy-spin on writable alone.
         loop {
             deadline.check()?;
             while let Ok(ctrl) = outgoing_ctrl.try_recv() {
                 enqueue_frame(channel, ctrl, deadline).await?;
             }
-            tokio::select! {
-                biased;
-                ctrl = outgoing_ctrl.recv() => {
-                    let Some(ctrl) = ctrl else {
-                        break;
-                    };
-                    enqueue_frame(channel, ctrl, deadline).await?;
+            match channel.try_send(BytesMut::from(bytes.as_ref())).await {
+                Ok(()) => {
+                    deadline.check()?;
+                    return Ok(());
                 }
-                result = channel.writable() => {
-                    result?;
-                    break;
+                Err(webrtc::error::Error::ErrSendBufferFull) => {
+                    wait_for_data_capacity(channel, need, deadline, outgoing_ctrl).await?;
                 }
+                Err(error) => return Err(error.into()),
             }
         }
-        while let Ok(ctrl) = outgoing_ctrl.try_recv() {
-            enqueue_frame(channel, ctrl, deadline).await?;
-        }
-        channel.send(bytes).await?;
-        deadline.check()?;
-        Ok(())
     };
     match tokio::time::timeout(send_timeout(deadline)?, send).await {
         Ok(result) => result,
@@ -668,6 +669,63 @@ async fn send_data_frame(
             deadline.check()?;
             Err(error("data channel send timed out"))
         }
+    }
+}
+
+async fn wait_for_data_capacity(
+    channel: &dyn DataChannel,
+    need: usize,
+    deadline: Deadline,
+    outgoing_ctrl: &mut mpsc::Receiver<Frame>,
+) -> Result<()> {
+    // Match lan probe pacing: yield first so Windows' ~15.6 ms sleep quantum does
+    // not throttle every CHUNK_BYTES retry near the soft send cap.
+    let mut short_spins = 0u32;
+    loop {
+        deadline.check()?;
+        while let Ok(ctrl) = outgoing_ctrl.try_recv() {
+            short_spins = 0;
+            enqueue_frame(channel, ctrl, deadline).await?;
+        }
+        let outstanding = channel.outstanding_bytes().await?;
+        if outstanding == 0 || outstanding.saturating_add(need) <= MAX_BUFFERED_AMOUNT {
+            return Ok(());
+        }
+        tokio::select! {
+            biased;
+            ctrl = outgoing_ctrl.recv() => {
+                let Some(ctrl) = ctrl else {
+                    channel.writable().await?;
+                    pace_send_retry(&mut short_spins).await;
+                    continue;
+                };
+                short_spins = 0;
+                enqueue_frame(channel, ctrl, deadline).await?;
+            }
+            result = channel.writable() => {
+                result?;
+                // writable can succeed with less free space than `need`. Keep
+                // preferring control frames, then yield before sleeping.
+                while let Ok(ctrl) = outgoing_ctrl.try_recv() {
+                    short_spins = 0;
+                    enqueue_frame(channel, ctrl, deadline).await?;
+                }
+                let outstanding = channel.outstanding_bytes().await?;
+                if outstanding == 0 || outstanding.saturating_add(need) <= MAX_BUFFERED_AMOUNT {
+                    return Ok(());
+                }
+                pace_send_retry(&mut short_spins).await;
+            }
+        }
+    }
+}
+
+async fn pace_send_retry(short_spins: &mut u32) {
+    *short_spins = short_spins.saturating_add(1);
+    if *short_spins <= 64 {
+        tokio::task::yield_now().await;
+    } else {
+        tokio::time::sleep(Duration::from_millis(1)).await;
     }
 }
 

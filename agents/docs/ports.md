@@ -152,10 +152,11 @@ flushed immediately when the socket receive queue drains—allowing a slow
 receiver to stop upstream reads without per-chunk control overhead. Outbound
 sends split control frames (`Open`, `Window`, `Reset`) into a high-priority
 queue ahead of bulk `Data`/`Fin` frames (preserving per-connection `Data` before
-`Fin` ordering) and use event-driven `DataChannel::send` backpressure. While a
-`Data`/`Fin` send waits for send-buffer capacity, the sender keeps draining the
-control queue so `Window` credits are not starved behind large payloads. For
-`localhost` targets, the responder probes `[::1]` and `127.0.0.1` concurrently
+`Fin` ordering) and use event-driven `DataChannel` backpressure. Bulk frames use
+non-blocking `try_send` and wait on `writable` only while still draining the
+control queue, so a soft capacity wake that is spent on `Window` credits cannot
+leave a blocking `Data`/`Fin` send holding the sender without returning credits.
+For `localhost` targets, the responder probes `[::1]` and `127.0.0.1` concurrently
 with a 15 ms Happy Eyeballs stagger on first connect and caches the winning
 loopback family per bridge, automatically falling back to the other family if a
 cached connect fails. Connection errors reset only that TCP connection; closing
