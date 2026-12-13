@@ -5,16 +5,19 @@ import type { McpServer } from "@agentclientprotocol/sdk/unstable"
 import { DESKFLEET_SA_WORKER_TOOLS, DESKFLEET_TOOLS } from "@deskfleet/mcp/tools"
 import { adapterProcess, DESKFLEET_MCP_ARGUMENT } from "../acp/adapter-host.ts"
 import type { AgentActor } from "@deskfleet/protocol/agent"
+import type { McpPortForwards } from "../mcp/ports.ts"
 
+export interface McpCallContext { signal: AbortSignal; readonly ports?: McpPortForwards }
 export interface AgentMcpScope { sessionId: string; workspaceId?: string; superAgent?: boolean }
 export interface AgentMcpLease { servers: McpServer[]; close(): void }
 export interface AgentMcpOptions {
   servers?(signal?: AbortSignal): McpServer[] | Promise<McpServer[]>
   isSaWorkerSession?(sessionId: string, creationOperationId?: string): boolean
   authorize(actor: AgentActor, scope: AgentMcpScope): Promise<void>
-  dispatch(method: string, params: Record<string, unknown>, actor: AgentActor, scope: AgentMcpScope): Promise<unknown>
+  ports?(actor: AgentActor, scope: AgentMcpScope): McpPortForwards
+  dispatch(method: string, params: Record<string, unknown>, actor: AgentActor, scope: AgentMcpScope, context: McpCallContext): Promise<unknown>
 }
-interface Grant { actor: AgentActor; scope: AgentMcpScope }
+interface Grant { actor: AgentActor; scope: AgentMcpScope; lifetime: AbortController; ports?: McpPortForwards }
 const MAX_BODY_BYTES = 1024 * 1024
 
 /** A provider receives only its own revocable delegation, never host discovery or account credentials. */
@@ -55,7 +58,10 @@ export class AgentMcp {
     const token = randomBytes(32).toString("hex")
     // The grant carries the user's authority. Each call records its own origin.
     const { via: _via, ...principal } = actor
-    this.#grants.set(token, { actor: structuredClone(principal), scope: { sessionId, ...(workspaceId ? { workspaceId } : {}), ...(superAgent ? { superAgent: true } : {}) } })
+    this.#grants.set(token, {
+      actor: structuredClone(principal), lifetime: new AbortController(),
+      scope: { sessionId, ...(workspaceId ? { workspaceId } : {}), ...(superAgent ? { superAgent: true } : {}) },
+    })
     const launch = adapterProcess(DESKFLEET_MCP_ARGUMENT)
     const env = Object.entries(launch.env ?? {}).flatMap(([name, value]) => value === undefined ? [] : [{ name, value }])
     const saWorker = this.#options.isSaWorkerSession?.(sessionId, creationOperationId) === true
@@ -67,7 +73,19 @@ export class AgentMcp {
         ] },
         ...extraServers,
       ],
-      close: () => { this.#grants.delete(token) },
+      close: () => this.#revoke(token),
+    }
+  }
+
+  #revoke(token: string): void {
+    const grant = this.#grants.get(token)
+    if (!grant) return
+    this.#grants.delete(token)
+    grant.lifetime.abort(new Error("Agent MCP delegation has ended"))
+    if (grant.ports) {
+      const closing = grant.ports.close().catch(error => console.error("MCP port cleanup failed", error))
+        .finally(() => this.#requests.delete(closing))
+      this.#requests.add(closing)
     }
   }
 
@@ -101,15 +119,27 @@ export class AgentMcp {
     if (!tool) throw new Error("Unknown DeskFleet tool")
     const args = value.arguments ?? {}
     if (!args || typeof args !== "object" || Array.isArray(args)) throw new Error("Expected tool arguments")
+    const cancelled = new AbortController()
+    response.once("close", () => {
+      if (!response.writableEnded) cancelled.abort(new Error("MCP caller disconnected"))
+    })
     // Central authorization is intentionally repeated for each operation.
     await this.#options.authorize(grant.actor, grant.scope)
     if (this.#grants.get(token) !== grant) { this.#reply(response, 401, { error: "Agent MCP delegation has ended" }); return }
-    const result = await this.#options.dispatch(tool.method, args as Record<string, unknown>, grant.actor, grant.scope)
+    const signal = AbortSignal.any([grant.lifetime.signal, cancelled.signal])
+    const options = this.#options
+    const result = await options.dispatch(tool.method, args as Record<string, unknown>, grant.actor, grant.scope, {
+      signal,
+      get ports() {
+        signal.throwIfAborted()
+        return grant.ports ??= options.ports?.(grant.actor, grant.scope)
+      },
+    })
     this.#reply(response, 200, { result: result ?? null })
   }
 
   async close(): Promise<void> {
-    this.#grants.clear()
+    for (const token of this.#grants.keys()) this.#revoke(token)
     this.#endpoint = undefined
     const server = this.#server
     this.#server = undefined

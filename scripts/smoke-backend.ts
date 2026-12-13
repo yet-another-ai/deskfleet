@@ -15,6 +15,7 @@ import { BackendAgent } from "./fixtures/backend-agent.ts"
 import { connectBackendPeer, until, type BackendRequest } from "./fixtures/backend-peer.ts"
 import type { FixtureLogin } from "./fixtures/backend-auth.ts"
 import { startBackendFixture } from "./fixtures/backend-server.ts"
+import { smokeMcpHandoff } from "./fixtures/backend-mcp.ts"
 import { smokePortForwarding } from "./fixtures/backend-ports.ts"
 
 const fixture = await startBackendFixture()
@@ -65,7 +66,7 @@ try {
   const workspaces: CatalogWorkspace[] = []
   const sessions: AgentSnapshot[] = []
   const rpc = <T>(machineId: string, method: string, params: unknown, request: BackendRequest = admin!): Promise<T> => request<T>(`/teams/${teamId}/machines/${machineId}/rpc`, { method, params })
-  for (let index = 0; index < 2; index++) {
+  for (let index = 0; index < 3; index++) {
     const repository = join(directory, `repository-${index}`)
     const controlDirectory = join(directory, `daemon-${index}`)
     await mkdir(repository)
@@ -114,6 +115,7 @@ try {
   await assert.rejects(member(`/teams/${teamId}/machines/${machines[0]}`, undefined, "DELETE"), /403/u)
   console.log("Two API processes: daemon registrations, cross-process control RPC, Provider settings, team authorization, and equal local IDs passed")
 
+  await smokeMcpHandoff(directory, machines[1]!, machines[2]!, providers[0]!.mcp, providers[2]!.mcp)
   await smokePortForwarding(backend, bob, teamId, machines[0]!)
 
   const sessionId = sessions[0]!.session.id
@@ -260,7 +262,7 @@ try {
 
   // Shut down immediately after acceptance, before the coalesced upload timer.
   await agent.rpc("_deskfleet/input/submit", { sessionId, operationId: randomUUID(), delivery: "backlog", content: [{ type: "text", text: "Final accepted input before daemon shutdown" }] })
-  await daemons[0]!.close()
+  await Promise.all([daemons[0]!.close(), daemons[2]!.close()])
   for (const close of closePeers) await close()
   console.log("Shutdown releases blocked control RPCs and flushes the final durable history")
   await until(() => member<{ id: string; online: boolean }[]>(`/teams/${teamId}/machines`), values => values.every(value => !value.online), "offline machine presence")

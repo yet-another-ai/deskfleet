@@ -6,7 +6,7 @@ import type { PortPeerEvents, PortPeerFactory } from "@deskfleet/client/ports-si
 const mocked = vi.hoisted(() => ({ createPeer: vi.fn(), connectPortPeer: vi.fn() }))
 vi.mock("@deskfleet/native", () => ({ createPeer: mocked.createPeer }))
 vi.mock("@deskfleet/client/ports-signaling", () => ({ connectPortPeer: mocked.connectPortPeer }))
-import { openNativePortForward } from "./ports-peer.ts"
+import { openNativePortForward } from "@deskfleet/daemon/ports-peer"
 
 afterEach(() => { mocked.createPeer.mockReset(); mocked.connectPortPeer.mockReset() })
 function fixture() {

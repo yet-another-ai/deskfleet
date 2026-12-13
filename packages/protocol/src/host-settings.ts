@@ -18,6 +18,7 @@ export const hostSettingsSchema = z.strictObject({
     allowOperate: z.boolean().default(false).meta({ localOnly: true }),
     allowSessions: z.boolean().default(false).meta({ localOnly: true }),
     allowWorkspaces: z.boolean().default(false).meta({ localOnly: true }),
+    allowPortForwarding: z.boolean().default(false).meta({ localOnly: true }),
     allowSuperAgent: z.boolean().default(false).meta({ localOnly: true }),
     allowLocalCrossWorkspace: z.boolean().default(false).meta({ localOnly: true }),
   }).prefault({}),

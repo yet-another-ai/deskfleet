@@ -3,14 +3,39 @@ use crate::entities::{
     cp_peers as peers, cp_teams as teams, cp_users as users,
 };
 use crate::policies::{MachineAction, MachinePolicy, authorize};
-use crate::{ControlStore, Error, Result, json_query, now_ms, one_query, resource_id};
+use crate::{
+    ControlStore, Error, MachineRegistration, Result, json_query, now_ms, one_query, resource_id,
+};
 use deskfleet_protocol::control::PeerAuthorization;
+use sea_orm::sea_query::extension::postgres::PgExpr;
 use sea_orm::sea_query::{Alias, Expr, ExprTrait, JoinType, LockType, Query};
 use sea_orm::{ConnectionTrait, TransactionTrait};
 
 // The daemon RPC may take 60 seconds. Leave another minute for routing and
 // final authorization/activation, without retaining abandoned grants all day.
 const PROVISIONING_LEASE_MS: i64 = 120_000;
+
+/// Reconciliation and revocation cover the same two ends of a delegated port.
+/// Source attribution on other grants does not transfer ownership to a Machine.
+fn registration_peers(registration: Expr, team: Expr, machine: Expr, origin: Expr) -> Expr {
+    let grant = Expr::col((peers::Entity, peers::Column::GrantJson));
+    let source = grant
+        .clone()
+        .get_json_field("actor")
+        .get_json_field("sourceMachine");
+    let outgoing = grant
+        .cast_json_field("purpose")
+        .eq("ports")
+        .and(source.clone().cast_json_field("id").eq(machine))
+        .and(source.cast_json_field("originId").eq(origin));
+    Expr::col((peers::Entity, peers::Column::TeamId))
+        .eq(team)
+        .and(
+            Expr::col((peers::Entity, peers::Column::RegistrationId))
+                .eq(registration)
+                .or(outgoing),
+        )
+}
 
 impl ControlStore {
     /// Reserve capacity while external provisioning is in flight. Cancellation
@@ -243,7 +268,10 @@ impl ControlStore {
         .await?;
         Ok(serde_json::from_value(row.try_get("", "grant_json")?)?)
     }
-    pub async fn valid_machine_peers(&self, machine_id: &str) -> Result<Vec<PeerAuthorization>> {
+    pub async fn valid_machine_peers(
+        &self,
+        registration_id: &str,
+    ) -> Result<Vec<PeerAuthorization>> {
         json_query(
             &self.db,
             Query::select()
@@ -252,6 +280,17 @@ impl ControlStore {
                     Alias::new("record"),
                 )
                 .from(peers::Entity)
+                .join(
+                    JoinType::InnerJoin,
+                    registrations::Entity,
+                    registration_peers(
+                        Expr::col((registrations::Entity, registrations::Column::Id)),
+                        Expr::col((registrations::Entity, registrations::Column::TeamId)),
+                        Expr::col((registrations::Entity, registrations::Column::MachineId))
+                            .cast_as("text"),
+                        Expr::col((registrations::Entity, registrations::Column::OriginId)),
+                    ),
+                )
                 .join(
                     JoinType::InnerJoin,
                     members::Entity,
@@ -269,9 +308,10 @@ impl ControlStore {
                         .equals((peers::Entity, peers::Column::LoginSessionId)),
                 )
                 .and_where(
-                    Expr::col((peers::Entity, peers::Column::RegistrationId))
-                        .eq(resource_id(machine_id)?),
+                    Expr::col((registrations::Entity, registrations::Column::Id))
+                        .eq(resource_id(registration_id)?),
                 )
+                .and_where(Expr::col((registrations::Entity, registrations::Column::Revoked)).not())
                 .and_where(Expr::col((peers::Entity, peers::Column::Revoked)).not())
                 .and_where(Expr::col((peers::Entity, peers::Column::ExpiresAt)).gt(now_ms()))
                 .and_where(Expr::col((logins::Entity, logins::Column::Revoked)).not()),
@@ -281,11 +321,16 @@ impl ControlStore {
         .map(|v| serde_json::from_value(v).map_err(crate::Error::from))
         .collect()
     }
-    pub async fn peer_login(&self, id: &str, machine_id: &str) -> Result<String> {
+    /// Resolve the signaling recipient from the stored grant, never the event.
+    pub async fn peer_owner(
+        &self,
+        id: &str,
+        machine_id: &str,
+    ) -> Result<(String, PeerAuthorization)> {
         let row = one_query(
             &self.db,
             Query::select()
-                .column(peers::Column::LoginSessionId)
+                .columns([peers::Column::LoginSessionId, peers::Column::GrantJson])
                 .from(peers::Entity)
                 .and_where(Expr::col(peers::Column::Id).eq(id))
                 .and_where(Expr::col(peers::Column::RegistrationId).eq(resource_id(machine_id)?))
@@ -293,7 +338,10 @@ impl ControlStore {
                 .and_where(Expr::col(peers::Column::ExpiresAt).gt(now_ms())),
         )
         .await?;
-        Ok(row.try_get("", "login_session_id")?)
+        Ok((
+            row.try_get("", "login_session_id")?,
+            serde_json::from_value(row.try_get("", "grant_json")?)?,
+        ))
     }
     pub async fn revoke_peer(&self, id: &str) -> Result<Vec<PeerAuthorization>> {
         self.revoke(Expr::col(peers::Column::Id).eq(id)).await
@@ -302,9 +350,17 @@ impl ControlStore {
         self.revoke(Expr::col(peers::Column::LoginSessionId).eq(id))
             .await
     }
-    pub async fn revoke_machine_peers(&self, id: &str) -> Result<Vec<PeerAuthorization>> {
-        self.revoke(Expr::col(peers::Column::RegistrationId).eq(resource_id(id)?))
-            .await
+    pub async fn revoke_machine_peers(
+        &self,
+        machine: &MachineRegistration,
+    ) -> Result<Vec<PeerAuthorization>> {
+        self.revoke(registration_peers(
+            Expr::val(resource_id(&machine.id)?),
+            Expr::val(resource_id(&machine.team_id)?),
+            Expr::val(&machine.machine_id),
+            Expr::val(&machine.origin_id),
+        ))
+        .await
     }
     pub async fn revoke_member_peers(
         &self,

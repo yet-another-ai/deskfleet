@@ -15,7 +15,7 @@ import type { OnboardingController } from "../../onboarding-controller.ts"
 import type { UpdateController } from "../../update-controller.ts"
 
 vi.mock("electron", () => ({ ipcMain: {} }))
-vi.mock("./ports-peer.ts", () => ({ openNativePortForward: vi.fn() }))
+vi.mock("@deskfleet/daemon/ports-peer", () => ({ openNativePortForward: vi.fn() }))
 import { portsDesktopMainPlugin, validatePortForwardRequest } from "./plugin.ts"
 
 const target = { teamId: "team", machineId: "machine" }

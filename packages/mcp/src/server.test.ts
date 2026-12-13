@@ -123,6 +123,12 @@ test("remote tools are discoverable and retain the remote MCP result, including 
   assert.ok(tools.includes("deskfleet_remote_files"))
   assert.ok(tools.includes("deskfleet_remote_file_upload"))
   assert.ok(tools.includes("deskfleet_remote_file_download"))
+  assert.deepEqual(listed.tools.find(tool => tool.name === "deskfleet_remote_file_copy")?.inputSchema.required,
+    ["sourceMachineId", "destinationMachineId", "sourcePath", "destinationDirectory"])
+  assert.deepEqual(listed.tools.find(tool => tool.name === "deskfleet_remote_port_forward")?.inputSchema.required,
+    ["machineId", "targetPort"])
+  assert.ok(tools.includes("deskfleet_remote_port_forwards"))
+  assert.ok(tools.includes("deskfleet_remote_port_forward_stop"))
   assert.ok(!tools.includes("deskfleet_sa_report"), "classic sessions must not see SA report tool")
   const findTool = (name: string) => listed.tools.find(tool => tool.name === name)
   for (const name of ["deskfleet_session_create", "deskfleet_remote_session_create"]) {

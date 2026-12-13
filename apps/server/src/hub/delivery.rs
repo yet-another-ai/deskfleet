@@ -172,20 +172,26 @@ impl Hub {
                     let routes = self.inner.lock().await;
                     let mut deliveries = Vec::new();
                     for peer in peers {
+                        let source = crate::peers::mcp_port_source(&peer);
                         let message = ControlMessage::PeerRevoked {
-                            peer_id: peer.peer_id,
+                            peer_id: peer.peer_id.clone(),
                             reason: reason.clone(),
                         };
-                        if let Some(daemon) = routes.daemons.values().find(|daemon| {
+                        for daemon in routes.daemons.values().filter(|daemon| {
                             daemon.team_id == peer.team_id
-                                && daemon.public_machine_id == peer.target_machine.id
-                        }) && daemon.sender.try_send(message.clone())
-                            == Err(outbox::SendError::Full)
-                        {
-                            // Revocation is already durable. Fetch a fresh grant
-                            // snapshot through the ordered registration gate;
-                            // unrelated active peers and the Machine stay live.
-                            daemon.sender.request_reconciliation();
+                                && (daemon.public_machine_id == peer.target_machine.id
+                                    || Some(daemon.public_machine_id.as_str()) == source)
+                        }) {
+                            if daemon.sender.try_send(message.clone())
+                                == Err(outbox::SendError::Full)
+                            {
+                                // Revocation is already durable. Fetch a fresh grant
+                                // snapshot through the ordered registration gate.
+                                daemon.sender.request_reconciliation();
+                            }
+                        }
+                        if source.is_some() {
+                            continue;
                         }
                         for clients in routes.clients.values() {
                             for client in clients.values() {

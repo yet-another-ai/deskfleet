@@ -53,11 +53,12 @@ test("same-name conflicts leave the original intact and retry can keep both", as
   await writeFile(join(source, "file.txt"), "new")
   await writeFile(join(destination, "file.txt"), "original")
   const id = await manager.enqueue({ source: { target: { kind: "local" }, path: join(source, "file.txt") }, destination: { target: remote, path: destination } })
-  await settled(manager, id, "conflict")
+  expect((await settled(manager, id, "conflict")).destinationPath).toBeUndefined()
   expect(await readFile(join(destination, "file.txt"), "utf8")).toBe("original")
   await manager.retry(id, "rename")
-  await settled(manager, id, "completed")
+  const result = await settled(manager, id, "completed")
   const copied = (await readdir(destination)).find(name => name !== "file.txt")!
+  expect(result.destinationPath).toBe(join(await realpath(destination), copied))
   expect(await readFile(join(destination, copied), "utf8")).toBe("new")
 })
 
@@ -80,6 +81,34 @@ test("cancellation waits for the current write and removes receiver staging", as
   resume(); await cancellation
   await settled(manager, id, "cancelled")
   expect(await readdir(destination)).toEqual([])
+})
+
+test("cancelBeforeCommit waits for an in-flight commit without emitting a cancelled state", async () => {
+  const committing = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
+  const { source, destination, manager } = await fixture(endpoint => ({
+    close: () => endpoint.close(),
+    async call(method, params, data) {
+      if (method === "commit") { committing.resolve(); await release.promise }
+      return endpoint.call(method, params, data)
+    },
+  }))
+  const states: FileTransfer["state"][] = []
+  manager.onChanged(([job]) => { if (job) states.push(job.state) })
+  const path = join(source, "artifact.bin")
+  await writeFile(path, "result")
+  const id = await manager.enqueue({ source: { target: { kind: "local" }, path }, destination: { target: remote, path: destination } })
+  await committing.promise
+  let settled = false
+  const cancellation = manager.cancelBeforeCommit(id).finally(() => { settled = true })
+  try {
+    await nextTurn()
+    expect(settled).toBe(false)
+    expect(states.at(-1)).toBe("transferring")
+  } finally { release.resolve() }
+  expect(await cancellation).toBe(false)
+  expect(states.at(-1)).toBe("completed")
+  expect(states).not.toContain("cancelled")
+  expect(await readFile(join(destination, "artifact.bin"), "utf8")).toBe("result")
 })
 
 test("a rejected pipelined write drains outstanding chunks and removes staging without committing", async () => {

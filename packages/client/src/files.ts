@@ -7,6 +7,8 @@ export interface FileLocation { target: FileTarget; path: string }
 export interface FileTransferRequest { source: FileLocation; destination: FileLocation; conflict?: FileConflict; kind?: FileKind }
 export interface FileTransfer {
   id: string; name: string; kind: FileKind; source: FileLocation; destination: FileLocation
+  /** Actual published path, including any rename chosen by the receiver. */
+  destinationPath?: string
   state: "queued" | "preparing" | "transferring" | "completed" | "failed" | "cancelled" | "conflict"
   transferredBytes: number; totalBytes: number | null; bytesPerSecond: number; error?: string
 }

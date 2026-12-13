@@ -1,21 +1,30 @@
-import { createPeer } from "@deskfleet/native"
-import type { CentralApi } from "@deskfleet/client/central"
+import { createPeer, type NativePeer, type PeerConfig } from "@deskfleet/native"
 import type { PortForwardRequest } from "@deskfleet/client/ports"
+import type { PeerSignaling } from "@deskfleet/client/peer-signaling"
 import { connectPortPeer, type PortConnection, type PortPeerFactory } from "@deskfleet/client/ports-signaling"
 
-/** The native listener and byte pump stay in main when the renderer goes away. */
+export type OpenPortTransport = (config: PeerConfig) => Promise<{ peer: NativePeer; close(): Promise<void> }>
+
+async function standalone(config: PeerConfig) {
+  const peer = await createPeer(config)
+  return { peer, close: () => peer.close() }
+}
+
+/** Shared by Desktop and daemon MCP. TCP payloads stay inside the native peer. */
 export function createNativePortPeer(
-  request: PortForwardRequest, signal: AbortSignal, options: { relayOnly?: boolean } = {},
+  request: PortForwardRequest, signal: AbortSignal, options: { relayOnly?: boolean; open?: OpenPortTransport } = {},
 ): PortPeerFactory {
   return async (iceServers, events) => {
-    const peer = await createPeer({ ...options, iceServers: iceServers.map(server => ({
+    const { open = standalone, ...config } = options
+    const transport = await open({ ...config, iceServers: iceServers.map(server => ({
       urls: typeof server.urls === "string" ? [server.urls] : server.urls,
       username: server.username, credential: server.credential,
     })) })
+    const { peer } = transport
     let closing: Promise<void> | undefined
     const close = () => {
       signal.removeEventListener("abort", abort)
-      return closing ??= peer.close()
+      return closing ??= transport.close()
     }
     const abort = () => { void close().catch(() => {}) }
     signal.addEventListener("abort", abort, { once: true })
@@ -45,7 +54,8 @@ export function createNativePortPeer(
 }
 
 export function openNativePortForward(
-  central: CentralApi, request: PortForwardRequest, failed: (error: Error) => void, signal: AbortSignal,
+  central: PeerSignaling, request: PortForwardRequest, failed: (error: Error) => void, signal: AbortSignal,
+  open?: OpenPortTransport,
 ): Promise<PortConnection> {
-  return connectPortPeer(central, request.target, createNativePortPeer(request, signal), failed, signal)
+  return connectPortPeer(central, request.target, createNativePortPeer(request, signal, { open }), failed, signal)
 }

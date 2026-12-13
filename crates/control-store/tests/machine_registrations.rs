@@ -384,7 +384,7 @@ async fn one_public_machine_has_independent_team_resources_and_revocation() {
     );
     store.revoke_machine(&alice.id, &ra.id).await.unwrap();
     assert_eq!(
-        store.revoke_machine_peers(&ra.id).await.unwrap()[0].peer_id,
+        store.revoke_machine_peers(&ra).await.unwrap()[0].peer_id,
         peer_a.peer_id
     );
     assert_eq!(

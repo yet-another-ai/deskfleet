@@ -7,6 +7,13 @@ use the same file contracts and transfer queue. The backend authorizes peers and
 relays signaling; file contents travel directly over WebRTC, with TURN fallback.
 File contents are not synchronized into central conversation history.
 
+Machine-hosted Agents also use the transfer manager through
+[built-in MCP tools](scheduled-tasks.md#handing-results-to-another-agent).
+Those endpoints send chunks over the authenticated management route with
+independent host permissions on each machine. The calling daemon coordinates
+remote copies, so file contents pass through it and the backend. A transfer
+returns the actual published path and byte counts to the model.
+
 ## Ownership and access
 
 `FilesService` owns filesystem operations on the executing machine. Its paths

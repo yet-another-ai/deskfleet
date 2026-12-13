@@ -261,7 +261,7 @@ pub async fn remove_machine(
         .authorized_registration(&a.user.id, &p.0, &p.1)
         .await?;
     s.store.revoke_machine(&a.user.id, &machine.id).await?;
-    let peers = s.store.revoke_machine_peers(&machine.id).await?;
+    let peers = s.store.revoke_machine_peers(&machine).await?;
     s.hub.revoke(peers, "machine_removed").await?;
     s.hub.disconnect_machine(&machine.id).await?;
     s.notify_team(

@@ -96,7 +96,7 @@ Intel 向けデスクトップ Cask は、コンパニオン Tap のパッケー
 ./deskfleet-daemon settings reset worktrees.root                 # キーまたはセクションをリセット
 ```
 
-- **リモートエージェント権限**（`true` \| `false`、すべて初期値 `false`）：`remoteAgents.allowRead`、`remoteAgents.allowOperate`、`remoteAgents.allowSessions`、`remoteAgents.allowWorkspaces`、`remoteAgents.allowSuperAgent`、`remoteAgents.allowLocalCrossWorkspace`。
+- **リモートエージェント権限**（`true` \| `false`、すべて初期値 `false`）：`remoteAgents.allowRead`、`remoteAgents.allowOperate`、`remoteAgents.allowPortForwarding`、`remoteAgents.allowSessions`、`remoteAgents.allowWorkspaces`、`remoteAgents.allowSuperAgent`、`remoteAgents.allowLocalCrossWorkspace`。
 - **ワークツリー設定**：`worktrees.root`、`worktrees.branchNaming`（`semantic` \| `session`）、`worktrees.cleanup.<archived|merged|inactive|settled|unchanged>`、`worktrees.cleanup.inactiveDays`（`1`–`3650`）、`worktrees.cleanup.settledDays`（`0`–`3650`）、`worktrees.cleanup.keepLocalChanges`（`uncommitted` \| `all` \| `none`）。詳細は `./deskfleet-daemon settings --help` を参照してください。
 
 ## ソースコードから実行する（ローカル開発環境）

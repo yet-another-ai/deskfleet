@@ -105,7 +105,7 @@ On headless machines (including Android via Termux), use `./deskfleet-daemon set
 ./deskfleet-daemon settings reset worktrees.root                 # Reset one key or section
 ```
 
-- **Remote Agent permissions** (`true` \| `false`, all default `false`): `remoteAgents.allowRead`, `remoteAgents.allowOperate`, `remoteAgents.allowSessions`, `remoteAgents.allowWorkspaces`, `remoteAgents.allowSuperAgent`, `remoteAgents.allowLocalCrossWorkspace`.
+- **Remote Agent permissions** (`true` \| `false`, all default `false`): `remoteAgents.allowRead`, `remoteAgents.allowOperate`, `remoteAgents.allowPortForwarding`, `remoteAgents.allowSessions`, `remoteAgents.allowWorkspaces`, `remoteAgents.allowSuperAgent`, `remoteAgents.allowLocalCrossWorkspace`.
 - **Worktree settings**: `worktrees.root`, `worktrees.branchNaming` (`semantic` \| `session`), `worktrees.cleanup.<archived|merged|inactive|settled|unchanged>`, `worktrees.cleanup.inactiveDays` (`1`–`3650`), `worktrees.cleanup.settledDays` (`0`–`3650`), `worktrees.cleanup.keepLocalChanges` (`uncommitted` \| `all` \| `none`). Run `./deskfleet-daemon settings --help` for full details.
 
 ## Run from source (local development stack)

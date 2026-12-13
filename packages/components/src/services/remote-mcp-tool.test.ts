@@ -79,6 +79,31 @@ test("activity detection never reads screenshot output", () => {
   expect(isRemoteMcpTool(call)).toBe(true)
 })
 
+test("identifies the destination machine and both paths of a remote copy", () => {
+  const title = "deskfleet_remote_file_copy"
+  const args = { sourceMachineId: "builder", destinationMachineId: "tester", sourcePath: "/tmp/dist", destinationDirectory: "D:\\builds" }
+  const call = tool({ title, rawInput: { server: "deskfleet", tool: title, arguments: args } })
+  expect(remoteMcpTool(call)).toMatchObject({
+    machineId: "tester", serverId: "deskfleet", toolName: title, action: "copy builder:/tmp/dist → tester:D:\\builds",
+  })
+  for (const patch of [{ destinationMachineId: "" }, { sourceMachineId: null }, { sourceMachineId: "tester" }, { sourcePath: "" }]) {
+    expect(isRemoteMcpTool(tool({ title, rawInput: { ...args, ...patch } }))).toBe(false)
+  }
+})
+
+test("shows explicit and automatic loopback port requests and rejects malformed arguments", () => {
+  const title = "mcp__deskfleet__deskfleet_remote_port_forward"
+  const args = { machineId: "server", targetPort: 3000 }
+  expect(remoteMcpTool(tool({ title, rawInput: args }))).toMatchObject({
+    machineId: "server", serverId: "deskfleet", toolName: "deskfleet_remote_port_forward", action: "forward 127.0.0.1:auto → 127.0.0.1:3000",
+  })
+  expect(remoteMcpTool(tool({ title, rawInput: { ...args, targetHost: "::1", localPort: 9000 } }))?.action)
+    .toBe("forward 127.0.0.1:9000 → [::1]:3000")
+  for (const patch of [{ targetPort: 0 }, { targetPort: "3000" }, { localPort: 65536 }, { targetHost: "0.0.0.0" }]) {
+    expect(isRemoteMcpTool(tool({ title, rawInput: { ...args, ...patch } }))).toBe(false)
+  }
+})
+
 test("normalizes remote file list, stat, upload, and download tools into remote cards", () => {
   expect(remoteMcpTool({
     toolCallId: "files-list",

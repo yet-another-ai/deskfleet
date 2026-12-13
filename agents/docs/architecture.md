@@ -1491,7 +1491,7 @@ created on demand.
 | Interactive operations, Git queries, terminal I/O and resize | WebRTC DataChannel remotely; direct authenticated channel locally |
 | Agent prompts, steering, permissions, and live Session events | ACP and DeskFleet extensions over the remote DataChannel or local channel |
 | File browsing, transfer, and Agent file references | Authorized files stream on the shared Mux peer, or a legacy files WebRTC DataChannel |
-| Desktop loopback TCP port forwarding | Independently authorized ports WebRTC DataChannel; byte transport stays in Rust |
+| Client and machine-hosted Agent loopback TCP forwarding | Independently authorized ports WebRTC DataChannel; byte transport stays in Rust |
 | Desktop video/audio | WebRTC media tracks |
 | Desktop input | WebRTC DataChannel |
 | Local discovery, host setup, and enrollment | Authenticated IPC; discovery credentials do not authorize Team resources |
@@ -1808,11 +1808,15 @@ Sessions. Its built-in tools share the same operations as human clients, with a
 local delegation restricted to the issuing Session's Workspace and current Team
 membership checked on every call. Separate remote tools discover other online
 machines in that same Team, read their catalogs and Agent history, and invoke
-their configured MCP tools. Host-wide Preferences independently opt into remote
-Agent reads and operations; both default off. The target daemon reads this
+their configured MCP tools. Host-wide Preferences separately enable Agent
+reads, operations, Session and Workspace management, and loopback TCP
+forwarding. Each defaults to off. The target daemon reads this
 consent on every request. These tools use the authenticated backend management
 RPC route with the source Machine, Team, user, and Session bound by the issuing
-daemon. Settings configures additional MCP servers separately; the built-in
+daemon. Agent file copies stream over this authenticated route through the
+calling daemon. [Agent port forwards](ports.md#built-in-agent-mcp) use it
+for signaling, with WebRTC carrying TCP bytes and the originating provider
+lease owning each listener. Settings configures additional MCP servers separately. The built-in
 server is always injected. Addressed Session questions and delegated results return
 through the Team control plane. The control store binds each exchange to its
 originating conversation and recipient. Target registrations own their execution

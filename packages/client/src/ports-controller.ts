@@ -12,7 +12,7 @@ interface OwnedForward {
   closing?: Promise<void>
 }
 
-/** App-owned listeners survive window navigation and close on account changes. */
+/** Listeners belong to one host or Session lease and close on account changes. */
 export class PortForwards implements PortsApi {
   readonly #open: OpenPortForward
   readonly #entries = new Map<string, OwnedForward>()
@@ -27,7 +27,8 @@ export class PortForwards implements PortsApi {
     })
   }
 
-  async start(request: PortForwardRequest): Promise<PortForward> {
+  async start(request: PortForwardRequest, signal?: AbortSignal): Promise<PortForward> {
+    signal?.throwIfAborted()
     if (this.#closed) throw new Error("Port forwarding is closed")
     const id = globalThis.crypto.randomUUID()
     // Copy caller-owned values before negotiation yields.
@@ -40,6 +41,8 @@ export class PortForwards implements PortsApi {
       }, entry.abort.signal)),
     }
     this.#entries.set(id, entry)
+    const cancel = () => { void this.#retire(id, entry).catch(() => {}) }
+    signal?.addEventListener("abort", cancel, { once: true })
     try {
       const connection = await entry.pending
       if (this.#entries.get(id) !== entry) throw new Error("Port forwarding was cancelled")
@@ -51,6 +54,8 @@ export class PortForwards implements PortsApi {
     } catch (error) {
       await this.#retire(id, entry)
       throw error
+    } finally {
+      signal?.removeEventListener("abort", cancel)
     }
   }
 

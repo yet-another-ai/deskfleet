@@ -5,6 +5,8 @@ const remoteToolNames = [
   "deskfleet_remote_files",
   "deskfleet_remote_file_upload",
   "deskfleet_remote_file_download",
+  "deskfleet_remote_file_copy",
+  "deskfleet_remote_port_forward",
   "deskfleet_remote_session_create",
   "deskfleet_remote_session_send",
   "deskfleet_remote_workspace_create",
@@ -56,7 +58,7 @@ function parseRemoteCall(tool: ConversationTool): Omit<RemoteMcpTool, "images" |
     : undefined
   const kind = wrappedName ?? matchToolName(tool.title)
   const args = wrappedName ? inputRecord(input.arguments) : input
-  const machineId = text(args?.machineId)
+  const machineId = text(kind === "deskfleet_remote_file_copy" ? args?.destinationMachineId : args?.machineId)
   if (!kind || !args || !machineId) return undefined
   if (kind === "deskfleet_remote_mcp_call") {
     const serverId = text(args.serverId), toolName = text(args.name), nested = inputRecord(args.arguments)
@@ -68,6 +70,14 @@ function parseRemoteCall(tool: ConversationTool): Omit<RemoteMcpTool, "images" |
     const path = text(args.path)
     if ((operation !== "list" && operation !== "stat") || (operation === "stat" && !path)) return undefined
     return { machineId, serverId: "deskfleet", toolName: kind, action: path ? `${operation} ${path}` : operation }
+  }
+  if (kind === "deskfleet_remote_port_forward") {
+    const { targetHost = "127.0.0.1", targetPort, localPort = 0 } = args
+    if (targetHost !== "localhost" && targetHost !== "127.0.0.1" && targetHost !== "::1") return undefined
+    if (typeof targetPort !== "number" || !Number.isInteger(targetPort) || targetPort < 1 || targetPort > 65535) return undefined
+    if (typeof localPort !== "number" || !Number.isInteger(localPort) || localPort < 0 || localPort > 65535) return undefined
+    const remote = `${targetHost === "::1" ? "[::1]" : targetHost}:${targetPort}`
+    return { machineId, serverId: "deskfleet", toolName: kind, action: `forward 127.0.0.1:${localPort || "auto"} → ${remote}` }
   }
   if (kind === "deskfleet_remote_session_create") {
     const provider = text(args.provider)
@@ -90,6 +100,11 @@ function parseRemoteCall(tool: ConversationTool): Omit<RemoteMcpTool, "images" |
   }
   const sourcePath = text(args.sourcePath), destinationDirectory = text(args.destinationDirectory)
   if (!sourcePath || !destinationDirectory) return undefined
+  if (kind === "deskfleet_remote_file_copy") {
+    const sourceMachineId = text(args.sourceMachineId)
+    if (!sourceMachineId || sourceMachineId === machineId) return undefined
+    return { machineId, serverId: "deskfleet", toolName: kind, action: `copy ${sourceMachineId}:${sourcePath} → ${machineId}:${destinationDirectory}` }
+  }
   const verb = kind === "deskfleet_remote_file_upload" ? "upload" : "download"
   return { machineId, serverId: "deskfleet", toolName: kind, action: `${verb} ${sourcePath} → ${destinationDirectory}` }
 }

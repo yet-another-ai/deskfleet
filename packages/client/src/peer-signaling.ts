@@ -4,6 +4,8 @@ import { bindIceCandidate, bufferIceCandidates, createPeerDisconnectGuard, PEER_
 import { observePeerGrant, type PeerConnectionTelemetry } from "./peer-telemetry.ts"
 import { relayFailureError } from "./relay.ts"
 
+export type PeerSignaling = Pick<CentralApi, "createPeer" | "offerPeer" | "candidatePeer" | "closePeer" | "onEvent">
+
 export interface SignaledPeer {
   offer(): Promise<string>
   answer(sdp: string): Promise<void>
@@ -35,7 +37,7 @@ export class UnsupportedPeerPurpose extends Error {}
 
 /** Own one grant from issuance through revocation, including late native and server responses. */
 export async function connectSignaledPeer<P extends SignaledPeer>(
-  central: CentralApi, target: { teamId: string; machineId: string }, options: PeerSetup<P>,
+  central: PeerSignaling, target: { teamId: string; machineId: string }, options: PeerSetup<P>,
 ) {
   const { purpose, signal } = options
   const label = { files: "File", ports: "Port", mux: "Machine" }[purpose]

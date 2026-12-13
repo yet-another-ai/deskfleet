@@ -1,3 +1,4 @@
+import { gatewayInvoker, type ToolInvoker } from "../../packages/mcp/src/server.ts"
 import type { AgentClient, AgentConfig, AgentConnection, AgentProvider } from "../../apps/daemon/src/acp/connection.ts"
 
 /** Fixture ACP provider deliberately waits for approval so archive must cancel a live turn. */
@@ -7,6 +8,7 @@ export class BackendAgent implements AgentProvider {
   closes = 0
   managedStarts = 0
   managedCloses = 0
+  mcp?: ToolInvoker
   prompts: string[] = []
   resumes: string[] = []
   blockNextCreation = false
@@ -18,7 +20,12 @@ export class BackendAgent implements AgentProvider {
     let releaseCreation: (() => void) | undefined
     return {
       initialization: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } } },
-      newSession: async () => {
+      newSession: async params => {
+        const server = params.mcpServers.find(entry => entry.name === "deskfleet")
+        if (server && "env" in server) {
+          const env = Object.fromEntries(server.env.map(({ name, value }) => [name, value]))
+          this.mcp = gatewayInvoker(env.DESKFLEET_MCP_ENDPOINT!, env.DESKFLEET_MCP_TOKEN!)
+        }
         if (managed && this.blockNextCreation) {
           this.blockNextCreation = false; this.blockedCreations++
           await new Promise<void>(resolve => { releaseCreation = resolve })

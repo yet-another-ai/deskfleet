@@ -10,6 +10,14 @@ Session. Each running Session receives its own revocable credential, restricted
 to its Workspace. Closing the provider process, archiving the Session, or
 stopping the daemon revokes it. Configuration probes do not receive tools.
 
+For [cross-machine handoffs](../../agents/docs/scheduled-tasks.md#handing-results-to-another-agent),
+use `deskfleet_remote_file_upload`, `deskfleet_remote_file_download` or
+`deskfleet_remote_file_copy` and pass the returned `destinationPath` to the
+next Agent. For a live service, `deskfleet_remote_port_forward` opens a
+Session-owned loopback listener. List it with `deskfleet_remote_port_forwards`
+and release it with `deskfleet_remote_port_forward_stop`. The target must
+enable `remoteAgents.allowPortForwarding` separately.
+
 The built-in `deskfleet` server is always included and cannot be disabled or
 replaced. Machine settings can add other stdio, HTTP, or SSE servers. Their
 commands, environment, URLs, and headers are stored in the machine's

@@ -1,5 +1,4 @@
-import type { CentralApi } from "./central.ts"
-import { connectSignaledPeer, type PeerEvents, type SignaledPeer } from "./peer-signaling.ts"
+import { connectSignaledPeer, type PeerEvents, type PeerSignaling, type SignaledPeer } from "./peer-signaling.ts"
 
 export type PortPeerEvents = PeerEvents
 export interface PortConnection {
@@ -11,7 +10,7 @@ export type PortPeerFactory = (iceServers: RTCIceServer[], events: PortPeerEvent
 
 /** Main-process signaling owns a tunnel independently of renderer navigation. */
 export async function connectPortPeer(
-  central: CentralApi, target: { teamId: string; machineId: string }, factory: PortPeerFactory,
+  central: PeerSignaling, target: { teamId: string; machineId: string }, factory: PortPeerFactory,
   failed: (error: Error) => void, signal?: AbortSignal,
 ): Promise<PortConnection> {
   const { peer, close } = await connectSignaledPeer(central, target, { purpose: "ports", create: factory, failed, signal })

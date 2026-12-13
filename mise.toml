@@ -73,7 +73,7 @@ description = "Run persistence, API, and TURN collection tests against TEST_DATA
 run = "cargo test -p deskfleet-control-store -p deskfleet-server --locked -- --ignored --skip cloud_agent::tests::image::"
 
 [tasks."backend:smoke"]
-description = "Verify owned login, two authenticated daemons, WebRTC, and synchronized history against PostgreSQL"
+description = "Verify login, three-daemon MCP handoff, WebRTC, and synchronized history against PostgreSQL"
 depends = ["native:debug", "backend:build"]
 run = "node scripts/smoke-backend.ts"
 

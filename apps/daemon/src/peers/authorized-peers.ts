@@ -1,4 +1,4 @@
-import { createDesktopStreamPool, type DesktopStreamPool, type NativePeer } from "@deskfleet/native"
+import { createDesktopStreamPool, type DesktopStreamPool, type NativePeer, type PeerConfig } from "@deskfleet/native"
 import { timingSafeEqual } from "node:crypto"
 import { isDeepStrictEqual } from "node:util"
 import { AgentChannel, type AgentChannelSessions } from "../agent/channel.ts"
@@ -49,6 +49,7 @@ interface AuthorizedPeer extends AuthorizedChannels {
   authorization: PeerAuthorization
   native?: Promise<NativePeer>
   timer: ReturnType<typeof setTimeout>
+  portConsentTimer?: ReturnType<typeof setTimeout>
   remoteSdp?: string
   localSdp?: string
   mux?: AuthorizedMux
@@ -95,6 +96,7 @@ export function normalizeCandidate(candidate: IceCandidate, sdp: string): IceCan
 /** Peer lifetime belongs to its immutable grant, never to a signaling socket. */
 export class AuthorizedPeers {
   readonly #admission: PeerAdmission
+  readonly #authorizeMcpPorts?: () => Promise<void>
   readonly #native: ControlPeers
   readonly #agents: AgentChannelSessions
   readonly #superAgent: AgentChannelSessions["superAgent"]
@@ -106,6 +108,7 @@ export class AuthorizedPeers {
   readonly #peers = new Map<string, AuthorizedPeer>()
   readonly #closing = new Map<string, Promise<void>>()
   readonly #used = new Map<string, number>()
+  readonly #initiators = new Map<string, (grant?: PeerAuthorization) => Promise<void>>()
   #credentials: MachineCredentials | undefined
   #desktopStreams: RegistrationDesktopStreams | undefined
   #identity: { originId: string; machineId: string }
@@ -117,11 +120,13 @@ export class AuthorizedPeers {
     superAgentFeedback?: AgentChannelSessions["superAgentFeedback"]
     signal: (peerId: string, event: PeerSignal) => void; now?: () => number
     desktopErrorDrainMs?: number
+    authorizeMcpPorts?: () => Promise<void>
   }) {
     this.#native = options.peers; this.#agents = options.agents; this.#terminals = options.terminals
     this.#superAgent = options.superAgent
     this.#superAgentFeedback = options.superAgentFeedback
     this.#admission = PeerAdmission.for(options.peers)
+    this.#authorizeMcpPorts = options.authorizeMcpPorts
     this.#identity = options.identity
     this.#signal = (id, event) => {
       if (event.kind === "error") {
@@ -165,15 +170,29 @@ export class AuthorizedPeers {
     return peer
   }
 
+  // The host-wide switch can be changed from another process. Recheck it
+  // even while an established channel carries no further signaling calls.
+  async #checkPortConsent(id: string, owned: AuthorizedPeer): Promise<void> {
+    if (!this.#authorizeMcpPorts) throw new Error("MCP port forwarding is unavailable")
+    await this.#authorizeMcpPorts()
+    this.#live(id, "ports:forward")
+    owned.portConsentTimer = setTimeout(() => {
+      void this.#checkPortConsent(id, owned).catch(() => {
+        if (this.#peers.get(id) !== owned) return
+        this.#signal(id, { kind: "error", error: "Remote Agent port forwarding permission was withdrawn" })
+        void this.close(id).catch(error => console.error("MCP port cleanup failed", error))
+      })
+    }, 5_000)
+    owned.portConsentTimer.unref()
+  }
+
   async offer(params: PeerOffer): Promise<{ sdp: string }> {
     this.#validate(params.authorization)
     if (params.authorization.transport !== "webrtc") throw new Error("A WebRTC authorization is required")
     if (params.peerId !== params.authorization.peerId || !params.peerId) throw new Error("Peer ID does not match its authorization")
-    for (const [id, expires] of this.#used) if (expires <= this.#now()) this.#used.delete(id)
-    if (this.#used.has(params.peerId)) throw new Error("Create a new peer for another negotiation")
     if (!/^a=fingerprint:sha-256 [\dA-Fa-f:]+\r?$/mu.test(params.sdp)) throw new Error("An authenticated DTLS SHA-256 fingerprint is required")
     const purpose = params.authorization.purpose
-    const release = this.#reserve(params.peerId, params.authorization)
+    const release = this.#reserve(params.peerId, params.authorization.expiresAt)
     let native: Promise<NativePeer>
     try {
     native = this.#native.create(params.peerId, {
@@ -189,7 +208,6 @@ export class AuthorizedPeers {
       timer: setTimeout(() => { void this.close(params.peerId).catch(error => console.error("Expired peer cleanup failed", error)) }, Date.parse(params.authorization.expiresAt) - this.#now()),
     }
     owned.timer.unref()
-    this.#used.set(params.peerId, Date.parse(params.authorization.expiresAt))
     this.#peers.set(params.peerId, owned)
     try {
       const peer = await native
@@ -235,6 +253,7 @@ export class AuthorizedPeers {
         () => { this.#live(params.peerId, "desktop:control") })
       if (purpose === "ports") {
         this.#live(params.peerId, "ports:forward")
+        if (owned.authorization.actor.sourceMachine) await this.#checkPortConsent(params.peerId, owned)
         await peer.enablePortForwarding(Date.parse(owned.authorization.expiresAt))
         this.#live(params.peerId, "ports:forward")
       }
@@ -346,15 +365,12 @@ export class AuthorizedPeers {
     }
     if (!params.peerId || params.peerId !== params.authorization.peerId) throw new Error("Peer ID does not match its authorization")
     if (typeof params.token !== "string" || params.token.length < 32 || params.token.length > 256) throw new Error("Invalid local channel claim token")
-    for (const [id, expires] of this.#used) if (expires <= this.#now()) this.#used.delete(id)
-    if (this.#used.has(params.peerId)) throw new Error("Create a new peer for another connection")
     if ([...this.#peers.values()].filter(peer => peer.local?.token).length >= 16) throw new Error("Local peer claim capacity exceeded")
-    const release = this.#reserve(params.peerId, params.authorization)
+    const release = this.#reserve(params.peerId, params.authorization.expiresAt)
     const expires = Date.parse(params.authorization.expiresAt)
     const claimBy = Math.min(expires, this.#now() + 30_000)
     const timer = setTimeout(() => { void this.close(params.peerId).catch(() => {}) }, claimBy - this.#now())
     timer.unref()
-    this.#used.set(params.peerId, expires)
     this.#peers.set(params.peerId, {
       release,
       authorization: structuredClone(params.authorization), timer,
@@ -440,11 +456,13 @@ export class AuthorizedPeers {
 
   async reconcile(grants: PeerAuthorization[]): Promise<void> {
     const valid = new Map(grants.map(grant => [grant.peerId, grant]))
-    await Promise.all([...this.#peers].map(async ([id, peer]) => {
+    const outgoing = [...this.#initiators].map(([id, reconcile]) => reconcile(valid.get(id)))
+    const incoming = [...this.#peers].map(async ([id, peer]) => {
       const grant = valid.get(id)
       // Reconciliation never replaces or extends an existing authorization.
       if (!grant || !isDeepStrictEqual(grant, peer.authorization) || Date.parse(grant.expiresAt) <= this.#now()) await this.close(id)
-    }))
+    })
+    await Promise.all([...incoming, ...outgoing])
   }
 
   async #events(id: string, owned: AuthorizedPeer, peer: NativePeer): Promise<void> {
@@ -507,6 +525,7 @@ export class AuthorizedPeers {
     this.#peers.delete(id)
     clearTimeout(peer.timer)
     clearTimeout(peer.terminalErrorTimer)
+    clearTimeout(peer.portConsentTimer)
     peer.agent?.close(); peer.terminal?.close()
     peer.input?.close()
     peer.local?.close?.(error)
@@ -519,9 +538,33 @@ export class AuthorizedPeers {
     finally { this.#closing.delete(id); peer.release() }
   }
 
-  #reserve(id: string, grant: PeerAuthorization): () => void {
-    if (this.#peers.size + this.#closing.size >= 64 || this.#used.size >= 4096) throw new Error("Registration peer capacity exceeded")
-    return this.#admission.reserve(id, Date.parse(grant.expiresAt), this.#now())
+  /** The issuing lease reconciles outgoing grants and owns listener teardown. */
+  async openPortTransport(
+    id: string, expiresAt: string, config: PeerConfig, reconcile: (grant?: PeerAuthorization) => Promise<void>,
+  ) {
+    const expires = Date.parse(expiresAt)
+    if (!id || !Number.isFinite(expires) || expires <= this.#now()) throw new Error("Invalid port grant")
+    const release = this.#reserve(id, expiresAt)
+    this.#initiators.set(id, reconcile)
+    const finish = () => { this.#initiators.delete(id); release() }
+    try {
+      const peer = await this.#native.create(id, config)
+      let closing: Promise<void> | undefined
+      return { peer, close: () => closing ??= this.#native.close(id).finally(finish) }
+    } catch (error) {
+      finish()
+      throw error
+    }
+  }
+
+  #reserve(id: string, expiresAt: string): () => void {
+    const now = this.#now(), expires = Date.parse(expiresAt)
+    for (const [used, deadline] of this.#used) if (deadline <= now) this.#used.delete(used)
+    if (this.#used.has(id)) throw new Error("Create a new peer for another connection")
+    if (this.#initiators.size + this.#peers.size + this.#closing.size >= 64 || this.#used.size >= 4096) throw new Error("Registration peer capacity exceeded")
+    const release = this.#admission.reserve(id, expires, now)
+    this.#used.set(id, expires)
+    return release
   }
 
   async closeAll(): Promise<void> {
