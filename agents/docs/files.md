@@ -337,14 +337,16 @@ Markdown `.md` and `.markdown` files open in the rendered preview first and offe
 source toggle. Line locations (`#Lline`, `#Lstart-Lend`, and trailing
 `:line[:column]`) still open the highlighted source view. Switching lenses and
 turning the split layout on or off restores the block at the top of the view, so
-readers do not return to the start of the document. Tabs, focus views, and
-separate windows switch to the split layout automatically when the viewer is at
-least 640 px wide, and the toolbar can pin both lenses at any width. Inline
-embeds and dialogs keep one lens at a time. Both lenses follow each other's scroll
+readers do not return to the start of the document. Tabs, focus views, separate
+windows, and inline Markdown cards switch to the split layout automatically when
+the viewer is at least 640 px wide, and the toolbar can pin both lenses at any
+width. Dialogs keep one lens at a time. Both lenses follow each other's scroll
 position while split.
 
-Tab and inline Markdown previews also accept block comments. Hovering a rendered block shows a gutter
-control that selects the block; dragging selects consecutive blocks. A block
+Tab and inline Markdown previews also accept block comments. Inline Markdown
+accepts them from either lens, while a tab keeps line comments in its source
+lens. Hovering a rendered block shows a gutter control that selects the block;
+dragging selects consecutive blocks. A block
 comment quotes the block's source lines in the same `@@ path (Lstart-Lend) @@`
 form as a source line comment, so the Agent receives the Markdown the file actually
 contains. The source lens highlights the matching lines. Block targets are built

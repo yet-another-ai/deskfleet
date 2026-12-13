@@ -12,6 +12,7 @@ import { useOptionalMachineClient, usePlatformClient } from "../../composables/u
 import { useUiShell } from "../../core/container.ts"
 import { router } from "../../router/index.ts"
 import { agentResourceContextKey, isFileResource, type AgentResourceContext } from "../../services/agent-resources.ts"
+import { markdownBlockRanges } from "../../services/markdown-blocks.ts"
 import {
   conversationEntryIdKey,
   decodeDataUrlText,
@@ -155,7 +156,12 @@ const requestedLayout = ref<PreviewViewLayout>()
 const measuredWidth = ref(0)
 const viewLayout = computed(() => resolvePreviewLayout(format.value, requestedLayout.value, measuredWidth.value, props.mode))
 const isSplit = computed(() => viewLayout.value === "split")
-const canSplit = computed(() => Boolean(format.value?.splittable && sourceText.value !== undefined && props.mode !== "inline" && props.mode !== "dialog"))
+const canSplit = computed(() => Boolean(format.value?.splittable && sourceText.value !== undefined && props.mode !== "dialog"))
+const sourceBlockRanges = computed(() =>
+  props.mode === "inline" && format.value?.id === "markdown" && sourceText.value !== undefined
+    ? markdownBlockRanges(sourceText.value)
+    : undefined,
+)
 /** Source line at the top of the last pane the reader used, restored when lenses change. */
 const pinnedLine = ref<number | undefined>(props.requestedLines?.start)
 const blockCommentRanges = ref<{ start: number; end: number }[]>([])
@@ -440,7 +446,7 @@ onBeforeUnmount(() => {
     />
     <div v-if="ready" class="relative flex min-h-0 flex-1 flex-col">
       <p v-if="actionError" role="alert" class="m-0 shrink-0 px-3 py-2 text-sm text-ui-danger">{{ actionError }}</p>
-      <div class="flex min-h-0 flex-1" :class="isSplit ? 'flex-row' : 'flex-col'">
+      <div class="flex min-h-0 flex-1" :class="[isSplit ? 'flex-row' : 'flex-col', isSplit && mode === 'inline' && 'max-h-[60vh]']">
         <template v-if="isSplit">
           <CodeSourcePreview
             ref="sourcePane"
@@ -450,8 +456,9 @@ onBeforeUnmount(() => {
             :requested-lines="requestedLines"
             :comment-target="sourceCommentTarget"
             :comment-ranges="blockCommentRanges"
+            :block-ranges="sourceBlockRanges"
           />
-          <div class="w-px shrink-0 bg-ui-border" role="separator" aria-orientation="vertical" />
+          <div class="w-px shrink-0 bg-ui-border" role="separator" aria-orientation="vertical" data-preview-split />
           <MarkdownPreview
             ref="markdownPane"
             data-markdown-preview
@@ -466,7 +473,7 @@ onBeforeUnmount(() => {
           />
         </template>
         <template v-else>
-          <CodeSourcePreview v-if="activeView === 'source' && sourceText !== undefined" :content="sourceText" :filename="filename" :requested-lines="requestedLines" :compact="compact" :comment-target="activeCommentTarget" :comment-ranges="blockCommentRanges" />
+          <CodeSourcePreview v-if="activeView === 'source' && sourceText !== undefined" :content="sourceText" :filename="filename" :requested-lines="requestedLines" :compact="compact" :comment-target="activeCommentTarget" :comment-ranges="blockCommentRanges" :block-ranges="sourceBlockRanges" />
           <iframe v-else-if="activeView === 'html' && sourceText !== undefined" data-html-preview src="./html-preview.html" sandbox="allow-scripts allow-forms" :title="title" class="w-full bg-white" :class="compact ? 'h-[60vh] rounded border border-ui-border' : 'min-h-0 flex-1 border-0'" @load="sendHtmlPreview" />
           <MarkdownPreview v-else-if="activeView === 'markdown' && sourceText !== undefined" data-markdown-preview :text="sourceText" :api="filesApi" :base-path="basePath" :compact="compact" :comment-target="markdownCommentTarget" @scroll="onPaneScroll" />
           <component

@@ -257,18 +257,23 @@ export function resolvePreviewLayout(
   mode: PreviewMode,
 ): PreviewViewLayout {
   const splittable = Boolean(format?.splittable) && format?.views.length === 2 && format.views.includes("source")
-  if (!splittable || mode === "inline" || mode === "dialog") return "single"
+  if (!splittable || mode === "dialog") return "single"
   if (requested) return requested
   return Number.isFinite(width) && width >= PREVIEW_SPLIT_MIN_WIDTH ? "split" : "single"
 }
 
 export function resolvePreviewCommentKind(format: PreviewFormat | undefined, view: PreviewView, mode: PreviewMode): PreviewCommentKind | undefined {
-  if (view === "source") return mode === "tab" ? "lines" : undefined
+  const documentBlocks = format?.comments?.markdown === "blocks"
+  if (view === "source") {
+    if (mode === "tab") return "lines"
+    // Inline Markdown source selects blocks; other inline sources stay read-only.
+    return mode === "inline" && documentBlocks ? "blocks" : undefined
+  }
   const kind = format?.comments?.[view]
   if (!kind) return undefined
-  // Source, focus, and standalone windows defer commenting until an inline
-  // comment input UI exists. Rendered document blocks post to the composer,
-  // which is visible in tab and inline modes.
+  // Focus and standalone windows defer commenting until an inline comment input
+  // UI exists. Rendered document blocks post to the composer, which is visible
+  // in tab and inline modes.
   if (mode === "tab") return kind
   return mode === "inline" && kind === "blocks" ? kind : undefined
 }

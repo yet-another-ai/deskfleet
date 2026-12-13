@@ -34,6 +34,38 @@ function setup(): HTMLElement {
   return host
 }
 
+test("splits inline Markdown when the card has room, like a Markdown tab", async () => {
+  const { locale, settings } = getClient()
+  const target = setup()
+  wrapper = mount(PreviewViewer, {
+    attachTo: target,
+    props: {
+      text: "# Plan\n\nShip it.\n",
+      mimeType: "text/markdown",
+      filename: "plan.md",
+      mode: "inline",
+      source: { sessionId: "s1", itemId: "plan.md" },
+    },
+    global: {
+      plugins: [createPinia(), i18n, router],
+      provide: { ...uiShell!.provide, [platformClientKey as symbol]: { platform: "web", locale, settings } },
+    },
+  })
+  await flushPromises()
+
+  await wrapper.get('[data-preview-action="split"]').trigger("click")
+  await flushPromises()
+
+  expect(wrapper.get('[data-preview-action="split"]').attributes("aria-pressed")).toBe("true")
+  expect(wrapper.get("[data-preview-split]").attributes("aria-orientation")).toBe("vertical")
+  expect(wrapper.findAll("pre [data-line]").length).toBe(3)
+  expect(wrapper.find("[data-markdown-preview]").exists()).toBe(true)
+
+  await wrapper.get('[data-preview-action="preview-markdown"]').trigger("click")
+  await flushPromises()
+  expect(wrapper.find("[data-preview-split]").exists()).toBe(false)
+})
+
 test("pins Markdown source and preview side by side and returns to a single lens", async () => {
   const { locale, settings } = getClient()
   const target = setup()
@@ -61,7 +93,7 @@ test("pins Markdown source and preview side by side and returns to a single lens
   await flushPromises()
 
   expect(wrapper.get('[data-preview-action="split"]').attributes("aria-pressed")).toBe("true")
-  expect(wrapper.get("[role='separator']").attributes("aria-orientation")).toBe("vertical")
+  expect(wrapper.get("[data-preview-split]").attributes("aria-orientation")).toBe("vertical")
   expect(wrapper.findAll("pre [data-line]").length).toBe(3)
   expect(wrapper.find("[data-markdown-preview]").exists()).toBe(true)
 

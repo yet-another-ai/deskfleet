@@ -157,6 +157,37 @@ test("inline Markdown documents accept block comments without opening a tab", as
   expect(attachment.comment).toMatchObject({ kind: "blocks", startIndex: 1, endIndex: 1, startLine: 3, endLine: 3 })
 })
 
+test("inline Markdown source selects whole blocks for comments", async () => {
+  const { pinia, store, target } = setup()
+  await router.push("/sessions/s2")
+  const markdown = "# Plan\n\nShip it now.\nWith details.\n"
+  wrapper = mount(PreviewViewer, {
+    attachTo: target,
+    props: {
+      text: markdown,
+      mimeType: "text/markdown",
+      filename: "plan.md",
+      basePath: "/workspace/plan.md",
+      mode: "inline",
+      source: { sessionId: "s2", itemId: "markdown-0" },
+    },
+    global: { plugins: [pinia, i18n, router] },
+  })
+  await flushPromises()
+  await wrapper.get('[data-preview-action="source"]').trigger("click")
+  await flushPromises()
+
+  const lines = wrapper.findAll("[data-source-line-select]")
+  expect(lines).toHaveLength(4)
+  await lines[2]!.trigger("click")
+  await flushPromises()
+
+  const attachment = store.draftAttachments["s2"]![0] as Extract<ComposerAttachment, { kind: "pasted_text" }>
+  expect(attachment.label).toBe("plan.md · L3-L4")
+  expect(attachment.text).toBe("@@ /workspace/plan.md (L3-L4) @@\nShip it now.\nWith details.")
+  expect(attachment.comment).toMatchObject({ kind: "blocks", startIndex: 1, endIndex: 1, startLine: 3, endLine: 4 })
+})
+
 test("SVG, Mermaid, and Source comments extract filePath + elements, expand pre-send payload, and bidirectionally zoom-locate", async () => {
   vi.useFakeTimers()
   const { pinia, store, textarea, target } = setup()

@@ -2,9 +2,8 @@
 import { useMutationObserver, useResizeObserver } from "@vueuse/core"
 import type { FilesApi } from "@deskfleet/client/files"
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from "vue"
-import { countLines } from "../../services/composer-attachments.ts"
-import { focusComposerInput, hoveredCommentId, pendingCommentLocate, pulseComment, pulsedCommentId, selectedCommentBlockIndices, syncBlockCommentAttachments, useBlockCommentSelection, useCommentSessionStore } from "../../composables/useInlineComments.ts"
-import { markdownBlockMatches, markdownBlockRanges, markdownSourceLines, MAX_MARKDOWN_COMMENT_BLOCKS } from "../../services/markdown-blocks.ts"
+import { focusComposerInput, hoveredCommentId, markdownBlockCommentAttachment, pendingCommentLocate, pulseComment, pulsedCommentId, selectedCommentBlockIndices, syncBlockCommentAttachments, useBlockCommentSelection, useCommentSessionStore } from "../../composables/useInlineComments.ts"
+import { markdownBlockMatches, markdownBlockRanges, MAX_MARKDOWN_COMMENT_BLOCKS } from "../../services/markdown-blocks.ts"
 import type { PreviewCommentTarget } from "../../services/preview.ts"
 import UiScrollArea from "../common/UiScrollArea.vue"
 import MarkdownBlockCommentRail, { type MarkdownBlockCommentRow } from "./MarkdownBlockCommentRail.vue"
@@ -57,33 +56,13 @@ function commitIndices(next: Set<number>): void {
     targetKey: target.targetKey,
     blockCount: blocks.value.length,
     indices: next,
-    buildAttachment: (selection, id = crypto.randomUUID()) => {
-      const first = blocks.value[selection.startIndex]
-      const last = blocks.value[selection.endIndex]
-      const startLine = first?.startLine ?? 1
-      const endLine = last?.endLine ?? startLine
-      const range = startLine === endLine ? `L${startLine}` : `L${startLine}-L${endLine}`
-      const label = `${target.displayTitle} · ${range}`
-      const body = markdownSourceLines(props.text).slice(startLine - 1, endLine).join("\n")
-      const text = [`@@ ${target.filePath ?? target.displayTitle} (${range}) @@`, body].join("\n")
-      return {
-        id,
-        kind: "pasted_text" as const,
-        label,
-        uri: `deskfleet://comment/blocks/${encodeURIComponent(label)}`,
-        text,
-        lines: countLines(text),
-        comment: {
-          kind: "blocks" as const,
-          targetKey: target.targetKey,
-          startIndex: selection.startIndex,
-          endIndex: selection.endIndex,
-          startLine,
-          endLine,
-          ...(target.window ? { origin: { kind: "preview" as const, window: target.window } } : {}),
-        },
-      }
-    },
+    buildAttachment: (selection, id) => markdownBlockCommentAttachment({
+      target,
+      source: props.text,
+      blocks: blocks.value,
+      selection,
+      id,
+    }),
   })
   if (next.size) focusComposerInput()
 }
@@ -239,7 +218,7 @@ defineExpose({
 
 <template>
   <UiScrollArea ref="scroll" :fade-size="compact ? 'sm' : undefined" :class="['min-h-0 min-w-0 flex-1', compact ? 'max-h-[60vh]' : '']">
-    <div ref="surface" class="relative" :class="[compact ? 'px-3 py-2.5' : 'p-4', canComment ? 'pl-10' : '']">
+    <div ref="surface" class="relative" :class="[compact ? 'py-2.5' : 'p-4', canComment ? 'pl-10' : '']">
       <AgentMarkdown :text="text" :api="api" :base-path="basePath" class="min-w-0 text-sm" />
       <MarkdownBlockCommentRail
         v-if="canComment && rows.length"

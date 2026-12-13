@@ -113,6 +113,42 @@ export function selectedCommentBlockIndices(current: readonly ComposerAttachment
   return indices
 }
 
+/** Builds the composer attachment for a selected block range, quoting the source slice. */
+export function markdownBlockCommentAttachment(params: {
+  target: PreviewCommentTarget
+  source: string
+  blocks: readonly { startLine: number; endLine: number }[]
+  selection: LineCommentSelection
+  id?: string
+}): PastedCommentAttachment {
+  const { target, selection } = params
+  const first = params.blocks[selection.startIndex]
+  const last = params.blocks[selection.endIndex]
+  const startLine = first?.startLine ?? 1
+  const endLine = last?.endLine ?? startLine
+  const range = startLine === endLine ? `L${startLine}` : `L${startLine}-L${endLine}`
+  const label = `${target.displayTitle} · ${range}`
+  const body = params.source.split(/\r\n|\r|\n/u).slice(startLine - 1, endLine).join("\n")
+  const text = [`@@ ${target.filePath ?? target.displayTitle} (${range}) @@`, body].join("\n")
+  return {
+    id: params.id ?? crypto.randomUUID(),
+    kind: "pasted_text",
+    label,
+    uri: `deskfleet://comment/blocks/${encodeURIComponent(label)}`,
+    text,
+    lines: countLines(text),
+    comment: {
+      kind: "blocks",
+      targetKey: target.targetKey,
+      startIndex: selection.startIndex,
+      endIndex: selection.endIndex,
+      startLine,
+      endLine,
+      ...(target.window ? { origin: { kind: "preview", window: target.window } } : {}),
+    },
+  }
+}
+
 /** Groups selected block indices into contiguous ranges and rebuilds their attachments. */
 export function syncBlockCommentAttachments(params: {
   current: readonly ComposerAttachment[]
