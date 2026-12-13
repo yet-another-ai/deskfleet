@@ -10,7 +10,11 @@ export type PreviewView = BuiltinPreviewView | (string & {})
 export type PreviewKind = Exclude<BuiltinPreviewView, "source"> | (string & {})
 export type MediaPreviewKind = "image" | "audio" | "video" | "model" | "csv" | "pdf" | OfficePreviewKind
 export type PreviewMode = "inline" | "focus" | "tab" | "window" | "dialog"
-export type PreviewCommentKind = "lines" | "region"
+export type PreviewCommentKind = "lines" | "region" | "blocks"
+/** One lens at a time, or both lenses side by side for splittable formats. */
+export type PreviewViewLayout = "single" | "split"
+/** Minimum viewer width that still leaves both split panes readable. */
+export const PREVIEW_SPLIT_MIN_WIDTH = 640
 
 export type PreviewCommentWindow =
   | { kind: "preview"; item: PreviewDescriptor }
@@ -27,11 +31,13 @@ export interface PreviewFormat {
   extensions?: readonly string[]
   /** Supported views in priority order; views[0] is the default without a #L anchor. */
   views: readonly PreviewView[]
+  /** Formats with a rendered lens and a source lens can show both at once in wide surfaces. */
+  splittable?: boolean
   comments?: Partial<Record<string, PreviewCommentKind>>
 }
 
 export const BUILTIN_PREVIEW_FORMATS: readonly PreviewFormat[] = [
-  { id: "markdown", payload: "text", mimes: ["text/markdown"], extensions: ["md", "markdown"], views: ["source", "markdown"] },
+  { id: "markdown", payload: "text", mimes: ["text/markdown"], extensions: ["md", "markdown"], views: ["markdown", "source"], splittable: true, comments: { markdown: "blocks" } },
   { id: "html", payload: "text", mimes: ["text/html"], extensions: ["html", "htm"], views: ["source", "html"] },
   { id: "svg", payload: "url", mediaKind: "image", mimes: ["image/svg+xml"], extensions: ["svg"], views: ["image", "source"], comments: { image: "region" } },
   { id: "csv", payload: "binary", mediaKind: "csv", mimes: ["text/csv"], extensions: ["csv"], views: ["csv", "source"] },
@@ -233,6 +239,22 @@ export function resolveAvailableViews(format: PreviewFormat | undefined, hasText
 
 export function resolveInitialView(views: readonly PreviewView[], hasLineAnchor: boolean): PreviewView {
   return (hasLineAnchor && views.includes("source")) ? "source" : (views[0] ?? "source")
+}
+
+/**
+ * Resolves the two-lens layout. Auto-split needs enough width for two readable
+ * panes; inline embeds and dialogs never split, and an explicit choice wins.
+ */
+export function resolvePreviewLayout(
+  format: PreviewFormat | undefined,
+  requested: PreviewViewLayout | undefined,
+  width: number,
+  mode: PreviewMode,
+): PreviewViewLayout {
+  const splittable = Boolean(format?.splittable) && format?.views.length === 2 && format.views.includes("source")
+  if (!splittable || mode === "inline" || mode === "dialog") return "single"
+  if (requested) return requested
+  return Number.isFinite(width) && width >= PREVIEW_SPLIT_MIN_WIDTH ? "split" : "single"
 }
 
 export function resolvePreviewCommentKind(format: PreviewFormat | undefined, view: PreviewView, mode: PreviewMode): PreviewCommentKind | undefined {

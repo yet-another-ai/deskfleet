@@ -12,6 +12,7 @@ export const PASTED_TEXT_LINE_THRESHOLD = 25
 export const PASTED_TEXT_CHAR_THRESHOLD = 1500
 
 export interface LineCommentSelection { startIndex: number; endIndex: number }
+export interface BlockCommentSelection extends LineCommentSelection { startLine: number; endLine: number }
 export interface RegionBounds { x: number; y: number; width: number; height: number }
 export interface CommentPreviewImage { mimeType: string; data: string }
 export type CommentOrigin =
@@ -20,6 +21,7 @@ export type CommentOrigin =
 export type CommentAnchor =
   | ({ kind: "lines"; targetKey: string; previewId?: string; origin?: CommentOrigin } & LineCommentSelection)
   | ({ kind: "region"; targetKey: string; previewId?: string; origin?: CommentOrigin } & RegionBounds)
+  | ({ kind: "blocks"; targetKey: string; previewId?: string; origin?: CommentOrigin } & BlockCommentSelection)
 
 export type ComposerAttachment =
   | { id: string; kind: "github"; item: GithubRepositoryItem }

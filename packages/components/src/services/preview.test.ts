@@ -12,8 +12,10 @@ import {
   previewResourceRequestToQuery,
   resolveAvailableViews,
   resolveInitialView,
+  resolvePreviewCommentKind,
   resolvePreviewFormat,
   resolvePreviewKind,
+  resolvePreviewLayout,
 } from "./preview.ts"
 
 let uiShell: TestUiShellContext | undefined
@@ -91,7 +93,9 @@ test("local window grants are never placed in preview URLs", () => {
 
 test("resolves declared switchable formats, view availability, and #L initial views", () => {
   const md = resolvePreviewFormat("README.md", "text/markdown")
-  expect(md?.views).toEqual(["source", "markdown"])
+  expect(md?.views).toEqual(["markdown", "source"])
+  expect(resolveInitialView(md!.views, false)).toBe("markdown")
+  expect(resolveInitialView(md!.views, true)).toBe("source")
   expect(previewKindFromMime("text/markdown")).toBeUndefined()
 
   const html = resolvePreviewFormat("index.htm", "text/html")
@@ -118,4 +122,21 @@ test("resolves declared switchable formats, view availability, and #L initial vi
   const png = resolvePreviewFormat("photo.png", "image/png")
   expect(png?.views).toEqual(["image"])
   expect(resolveInitialView(resolveAvailableViews(png, false), true)).toBe("image")
+})
+
+test("auto-splits splittable documents by width and mode, and routes comments per lens", () => {
+  const md = resolvePreviewFormat("README.md", "text/markdown")
+  expect(resolvePreviewLayout(md, undefined, 1000, "tab")).toBe("split")
+  expect(resolvePreviewLayout(md, undefined, 639, "tab")).toBe("single")
+  expect(resolvePreviewLayout(md, undefined, 0, "tab")).toBe("single")
+  expect(resolvePreviewLayout(md, "single", 1000, "tab")).toBe("single")
+  expect(resolvePreviewLayout(md, "split", 500, "tab")).toBe("split")
+  expect(resolvePreviewLayout(md, undefined, 1000, "inline")).toBe("single")
+  expect(resolvePreviewLayout(md, undefined, 1000, "dialog")).toBe("single")
+  expect(resolvePreviewLayout(resolvePreviewFormat("index.html"), undefined, 1000, "tab")).toBe("single")
+  expect(resolvePreviewLayout(undefined, undefined, 1000, "tab")).toBe("single")
+
+  expect(resolvePreviewCommentKind(md, "markdown", "tab")).toBe("blocks")
+  expect(resolvePreviewCommentKind(md, "source", "tab")).toBe("lines")
+  expect(resolvePreviewCommentKind(md, "markdown", "focus")).toBeUndefined()
 })

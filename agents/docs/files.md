@@ -333,6 +333,25 @@ its location with an opaque-origin Blob document inside its own policy container
 so inline scripts run without inheriting the host renderer's `script-src` policy.
 Other authorized files can be opened locally or downloaded from that tab or dialog.
 
+Markdown `.md` and `.markdown` files open in the rendered preview first and offer a
+source toggle. Line locations (`#Lline`, `#Lstart-Lend`, and trailing
+`:line[:column]`) still open the highlighted source view. Switching lenses and
+turning the split layout on or off restores the block at the top of the view, so
+readers do not return to the start of the document. Tabs, focus views, and
+separate windows switch to the split layout automatically when the viewer is at
+least 640 px wide, and the toolbar can pin both lenses at any width. Inline
+embeds and dialogs keep one lens at a time. Both lenses follow each other's scroll
+position while split.
+
+Tab previews also accept block comments. Hovering a rendered block shows a gutter
+control that selects the block; dragging selects consecutive blocks. A block
+comment quotes the block's source lines in the same `@@ path (Lstart-Lend) @@`
+form as a source line comment, so the Agent receives the Markdown the file actually
+contains. The source lens highlights the matching lines. Block targets are built
+from the parser's top-level block map and verified against the rendered node order;
+when the two cannot be aligned, only headings remain selectable instead of risking
+a comment on the wrong block.
+
 UTF-8 CSV previews display a read-only, scrollable table with the first record as
 the column headers. The preview shows up to 200 records and 50 columns and
 indicates when it shows part of the file.
