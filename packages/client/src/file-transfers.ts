@@ -7,7 +7,7 @@ const FOLDER_FILE_CONCURRENCY = 8
 const PREVIEW_PIPELINE_CHUNKS = 16
 const targetKey = (target: FileTarget) => target.kind === "local" ? `local/${target.grantId ?? ""}` : `${target.teamId}/${target.machineId}`
 const reasonOf = (error: unknown) => error instanceof Error ? error.message : String(error)
-interface Job { value: FileTransfer; conflict: FileConflict; cancelled: boolean; stop: AbortController; run?: Promise<void>; abort?: () => Promise<void> }
+interface Job { value: FileTransfer; conflict: FileConflict; cancelled: boolean; committing?: boolean; stop: AbortController; run?: Promise<void>; abort?: () => Promise<void> }
 interface ManifestEntry { file: FileEntry; relative: string }
 
 async function runBounded<T>(items: readonly T[], concurrency: number, worker: (item: T) => Promise<void>): Promise<void> {
@@ -98,6 +98,17 @@ export class FileTransferManager implements FilesApi {
     const job = this.#jobs.find(job => job.value.id === id)
     if (!job) throw new Error("Unknown file transfer")
     return job
+  }
+  /** A daemon's commit may publish atomically before its reply arrives. Only
+   * report cancellation if we stopped the job before dispatching that call. */
+  async cancelBeforeCommit(id: string): Promise<boolean> {
+    const job = this.#job(id)
+    if (job.committing || !["queued", "preparing", "transferring"].includes(job.value.state)) {
+      await job.run
+      return false
+    }
+    await this.cancel(id)
+    return true
   }
   async cancel(id: string): Promise<void> {
     const job = this.#job(id)
@@ -260,6 +271,7 @@ export class FileTransferManager implements FilesApi {
         job.stop.signal.removeEventListener("abort", abortLimiter)
       }
       this.#check(job)
+      job.committing = true
       const committed = await destination.call("commit", { transferId })
       transferId = undefined
       if (!committed.value.skipped) job.value.destinationPath = committed.value.path
@@ -279,6 +291,7 @@ export class FileTransferManager implements FilesApi {
         catch (error) { if (!this.#closed) job.value.error = [job.value.error, `Partial transfer cleanup failed: ${reasonOf(error)}`].filter(Boolean).join("; ") }
       }
       job.abort = undefined
+      job.committing = false
       job.value.bytesPerSecond = 0
       // A terminal failure observed through transfers() also means receiver
       // cleanup has settled, including any cleanup error reported above.

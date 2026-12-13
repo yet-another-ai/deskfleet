@@ -236,8 +236,12 @@ The default `ask` reports a conflict. Use `skip` to leave an existing item alone
 The daemon streams file chunks through the authenticated backend management
 route. A remote copy passes through A in memory. The MCP result contains
 metadata, so the Agent can hand off a path without including bytes in its prompt.
-The local MCP gateway allows 15 minutes per transfer. Closing the lease or
-disconnecting the caller cancels outstanding work and initiates cleanup.
+The local MCP gateway allows 15 minutes per transfer. Before the daemon
+sends `commit`, closing the lease or disconnecting the caller cancels the
+transfer and initiates cleanup. Once commit starts, the daemon waits for
+the receiver's published path, skip decision or error. If the caller
+disconnected before receiving that result, inspect the destination before
+retrying.
 
 For a live service on B, the Agent that needs the connection calls
 `deskfleet_remote_port_forward` with B's `machineId` and `targetPort`. Use

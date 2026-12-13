@@ -100,16 +100,15 @@ export async function dispatchRemoteFileTransfer(
       destination: { target: destination, path: destinationDirectory },
       conflict,
     })
-    let cancelling: Promise<void> | undefined
-    const cancel = () => { cancelling = manager.cancel(id) }
+    let cancelling: Promise<boolean> | undefined
+    const cancel = () => { cancelling = manager.cancelBeforeCommit(id) }
     if (signal?.aborted) cancel()
     else signal?.addEventListener("abort", cancel, { once: true })
     const job = await settled
     signal?.removeEventListener("abort", cancel)
-    // Cancellation publishes its state before reads and receiver cleanup drain.
-    // Keep both endpoints open until the owning Session has released them.
-    if (cancelling) await cancelling
-    signal?.throwIfAborted()
+    // Wait for cancellation cleanup. Once commit starts the receiver's actual
+    // result wins, even if the lease ends while its reply is in flight.
+    if (await cancelling) signal?.throwIfAborted()
     if (job.state !== "completed" && job.state !== "cancelled") throw new Error(job.error ?? "File transfer failed")
     return {
       name: job.name,

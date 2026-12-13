@@ -114,3 +114,52 @@ test("revoking the coordinator lease aborts the transfer and drains cleanup on b
   assert.ok(!methods.includes("write"))
   assert.deepEqual(await readdir(params.destinationDirectory), [])
 })
+
+test("cancellation after the last file finishes still prevents publication", async t => {
+  const { copy, params, methods, relay } = await fixture(t)
+  const controller = new AbortController()
+  await assert.rejects(copy({}, async request => {
+    const result = await relay(request)
+    if (request.arguments.method === "finish") controller.abort(new Error("Lease ended"))
+    return result
+  }, controller.signal), /Lease ended/)
+  assert.ok(!methods.includes("commit"))
+  assert.ok(methods.includes("abort"))
+  assert.deepEqual(await readdir(params.destinationDirectory), [])
+})
+
+test("a lease ending while the commit reply is in flight preserves the actual published path", async t => {
+  const { copy, params, methods, relay, bytes } = await fixture(t)
+  await mkdir(join(params.destinationDirectory, "results"))
+  const controller = new AbortController()
+  const result = await copy({ conflict: "rename" }, async request => {
+    const response = await relay(request)
+    if (request.arguments.method === "commit") controller.abort(new Error("Lease ended"))
+    return response
+  }, controller.signal)
+  const destinationPath = join(params.destinationDirectory, "results (1)")
+  assert.ok(controller.signal.aborted)
+  assert.partialDeepStrictEqual(result, { destinationPath, skipped: false })
+  assert.deepEqual(await readFile(join(destinationPath, "build.bin")), bytes)
+  assert.ok(!methods.includes("abort"))
+})
+
+for (const conflict of ["ask", "skip"]) {
+  test(`cancellation during commit preserves the receiver's ${conflict} conflict outcome`, async t => {
+    const { copy, params, methods, relay } = await fixture(t)
+    const controller = new AbortController()
+    const pending = copy({ conflict }, async request => {
+      if (request.arguments.method === "commit") {
+        controller.abort(new Error("Lease ended"))
+        await mkdir(join(params.destinationDirectory, "results"))
+      }
+      return relay(request)
+    }, controller.signal)
+    if (conflict === "ask") await assert.rejects(pending, /already exists/)
+    else assert.partialDeepStrictEqual(await pending, { skipped: true })
+    assert.ok(controller.signal.aborted)
+    assert.equal(methods.includes("abort"), conflict === "ask")
+    assert.deepEqual(await readdir(params.destinationDirectory), ["results"])
+    assert.deepEqual(await readdir(join(params.destinationDirectory, "results")), [])
+  })
+}
