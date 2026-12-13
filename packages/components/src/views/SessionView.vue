@@ -6,7 +6,7 @@ import UiButton from "../components/common/UiButton.vue"
 import UiDropdownMenu from "../components/common/UiDropdownMenu.vue"
 import { UiMenuItem, UiMenuSeparator } from "../components/common/ui-menu.ts"
 import ErrorNotice from "../components/common/ErrorNotice.vue"
-import { Archive, ArchiveRestore, ArrowLeft, Bot, Ellipsis, ExternalLink, GitFork, LoaderCircle, Pencil, Search, Square, SquareTerminal } from "@lucide/vue"
+import { Archive, ArchiveRestore, ArrowLeft, Bot, Ellipsis, ExternalLink, GitFork, Laptop, LoaderCircle, Monitor, Pencil, Search, Square, SquareTerminal, Unplug } from "@lucide/vue"
 import { storeToRefs } from "pinia"
 import { watchImmediate } from "@vueuse/core"
 import { computed, inject, onScopeDispose, ref, shallowRef, useTemplateRef } from "vue"
@@ -32,6 +32,8 @@ import AgentPermissions from "../components/session/AgentPermissions.vue"
 import RenameSessionDialog from "../components/session/RenameSessionDialog.vue"
 import ForkSessionDialog from "../components/session/ForkSessionDialog.vue"
 import SessionConfirmDialog from "../components/session/SessionConfirmDialog.vue"
+import SessionUnreadIndicator from "../components/sidebar/SessionUnreadIndicator.vue"
+import SessionWorkingIndicator from "../components/sidebar/SessionWorkingIndicator.vue"
 import { useFleetStore } from "../stores/fleet.ts"
 import { useLayoutStore } from "../stores/layout.ts"
 import { useAgentSessionsStore } from "../stores/agent-sessions.ts"
@@ -43,6 +45,7 @@ import { useFileTarget } from "../composables/useFileTarget.ts"
 import { useSessionDraft } from "../composables/useSessionDraft.ts"
 import { useSessionLabel } from "../composables/useSessionLabel.ts"
 import { useSessionRead } from "../composables/useSessionRead.ts"
+import { useSessionReference } from "../composables/useSessionReference.ts"
 import { useSessionFaces } from "../composables/useSessionFaces.ts"
 import UserAvatarStack from "../components/common/UserAvatarStack.vue"
 import { liveTurnStates, promotedPendingInputs } from "../services/agent-conversation.ts"
@@ -76,6 +79,12 @@ watchImmediate(
 const resourceTarget = useFileTarget(() => location.value?.machine.id)
 const view = computed(() => props.sessionId ? agents.views[props.sessionId] : undefined)
 const snapshot = computed(() => view.value?.snapshot)
+const sessionOrigin = computed(() => snapshot.value?.session.origin)
+const { state: originState, open: openOrigin } = useSessionReference(() => {
+  const origin = sessionOrigin.value
+  return origin ? { kind: origin.ownerAgent ? "owner_agent" : "session", sessionId: origin.sessionId, machineId: origin.machineId } : undefined
+})
+const originHasStatus = computed(() => Boolean(originState.value.working || originState.value.unread || originState.value.archiveState === "archived" || originState.value.offline))
 const workspaceMode = useWorkspaceAgentMode()
 const saSummaryStore = useWorkspaceAgentSummary()
 const summaryMachineId = computed(() => location.value?.machine.id ?? fleet.targetId)
@@ -342,7 +351,7 @@ function restoreSessionMenuFocus(event: Event): void { event.preventDefault(); s
           <OpenWithMenu v-if="applicationTarget" ref="openWithMenu" :key="applicationTarget.worktreeId" v-bind="applicationTarget" :disabled="!location?.machine.online" split hide-error />
           <UiButton v-if="newTerminalWindow && !compact" variant="ghost" size="icon" :label="t('terminal.new')" :disabled="!location?.worktree" :class="applicationTarget && 'ml-0.5'" data-new-terminal-window @click="newTerminalWindow"><SquareTerminal :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
           <div class="app-no-drag">
-            <UiDropdownMenu ref="sessionMenu" :label="t('agent.sessionActions')" trigger-variant="icon" align="end" menu-class="w-44" :prevent-outside-dismiss="!!confirmingAction" :close-auto-focus="onSessionMenuCloseAutoFocus">
+            <UiDropdownMenu ref="sessionMenu" :label="t('agent.sessionActions')" trigger-variant="icon" align="end" :menu-class="sessionOrigin ? 'w-56' : 'w-44'" :prevent-outside-dismiss="!!confirmingAction" :close-auto-focus="onSessionMenuCloseAutoFocus">
               <template #trigger><Ellipsis :size="16" :stroke-width="1.75" aria-hidden="true" /></template>
               <UiMenuItem :icon="Search" data-session-action="search" @select="openSearch">{{ t("agent.contextMenu.search") }}</UiMenuItem>
               <UiMenuItem v-if="canOpenInNewWindow" :icon="ExternalLink" data-session-action="open-in-new-window" @select="openInNewWindow">{{ t("agent.openInNewWindow") }}</UiMenuItem>
@@ -352,6 +361,27 @@ function restoreSessionMenuFocus(event: Event): void { event.preventDefault(); s
               <UiMenuItem v-if="canStop" :icon="Square" :disabled="sessionActionsDisabled" @select="confirmingAction = 'stop'">{{ t("agent.stop") }}</UiMenuItem>
               <UiMenuItem v-if="snapshot.session.archiveState === 'archived'" :icon="ArchiveRestore" :disabled="sessionActionsDisabled" @select="confirmingAction = 'restore'">{{ t("agent.restore") }}</UiMenuItem>
               <UiMenuItem v-else :icon="Archive" :disabled="sessionActionsDisabled" @select="confirmingAction = 'archive'">{{ t(snapshot.session.archiveState === "archiving" ? "agent.retryArchive" : "agent.archive") }}</UiMenuItem>
+              <template v-if="sessionOrigin">
+                <UiMenuSeparator />
+                <UiMenuItem :disabled="!originState.canOpen" data-session-action="open-origin" @select="openOrigin()">
+                  <span class="min-w-0 flex-1 text-left">
+                    <span class="block truncate">{{ t(sessionOrigin.kind === "fork" ? "agent.origin.openForkSource" : "agent.origin.openParent") }}</span>
+                    <span class="mt-0.5 block truncate text-xs text-ui-text-muted" :title="originState.title">{{ originState.title }}</span>
+                    <span v-if="originState.machineName || originHasStatus" class="mt-1 flex items-center justify-between gap-2 text-[11px] text-ui-text-muted/80">
+                      <span v-if="originState.machineName" class="inline-flex min-w-0 items-center gap-1" :title="originState.machineName">
+                        <component :is="originState.machineLocal ? Laptop : Monitor" :size="11" :stroke-width="1.75" class="shrink-0" aria-hidden="true" />
+                        <span class="truncate">{{ originState.machineName }}</span>
+                      </span>
+                      <span v-if="originHasStatus" class="inline-flex shrink-0 items-center gap-1">
+                        <SessionWorkingIndicator v-if="originState.working" :state="originState.working" />
+                        <SessionUnreadIndicator v-else-if="originState.unread" />
+                        <Archive v-else-if="originState.archiveState === 'archived'" :size="12" :stroke-width="1.9" class="shrink-0 text-ui-text-muted" :aria-label="t('agent.archivedBadge')" />
+                        <Unplug v-if="originState.offline" :size="12" :stroke-width="1.9" class="shrink-0 text-ui-warning" :aria-label="t('machine.offline')" />
+                      </span>
+                    </span>
+                  </span>
+                </UiMenuItem>
+              </template>
             </UiDropdownMenu>
             <SessionConfirmDialog :action="confirmingAction" :context="snapshot.session.context" @close="confirmingAction = null" @confirm="confirmSessionAction" @close-auto-focus="restoreSessionMenuFocus" />
           </div>
