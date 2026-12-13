@@ -26,7 +26,9 @@ let
   lines = map (lib.removeSuffix "\r") (lib.splitString "\n" (builtins.readFile lockFile));
 
   packageKeyMatch = builtins.match "  ('([^']+)'|\"([^\"]+)\"|([^[:space:]:]+)):";
-  integrityMatch = builtins.match "    resolution: [{]integrity: (.*)[}]";
+  integrityMatch = builtins.match "    resolution: [{]integrity: ([^,}]+)[}]";
+  integrityTarballMatch = builtins.match "    resolution: [{]integrity: ([^,}]+), tarball: ([^,}]+)[}]";
+  tarballIntegrityMatch = builtins.match "    resolution: [{]tarball: ([^,}]+), integrity: ([^,}]+)[}]";
   resolutionMatch = builtins.match "    resolution: (.*)";
   lockfileVersionMatch = builtins.match "lockfileVersion: ['\"]?([^'\"]+)['\"]?";
   topLevelKeyMatch = builtins.match "([A-Za-z][^:]*):";
@@ -63,6 +65,8 @@ let
           versionHit = lockfileVersionMatch line;
           keyHit = packageNameFromMatch (packageKeyMatch line);
           integrityHit = integrityMatch line;
+          integrityTarballHit = integrityTarballMatch line;
+          tarballIntegrityHit = tarballIntegrityMatch line;
           resolutionHit = resolutionMatch line;
           topLevelHit = topLevelKeyMatch line;
         in
@@ -93,6 +97,32 @@ let
               ${state.current} = {
                 resolution = {
                   integrity = builtins.head integrityHit;
+                };
+              };
+            };
+            current = null;
+          }
+        else if state.inPackages && state.current != null && integrityTarballHit != null then
+          state
+          // {
+            packages = state.packages // {
+              ${state.current} = {
+                resolution = {
+                  integrity = builtins.elemAt integrityTarballHit 0;
+                  tarball = builtins.elemAt integrityTarballHit 1;
+                };
+              };
+            };
+            current = null;
+          }
+        else if state.inPackages && state.current != null && tarballIntegrityHit != null then
+          state
+          // {
+            packages = state.packages // {
+              ${state.current} = {
+                resolution = {
+                  tarball = builtins.elemAt tarballIntegrityHit 0;
+                  integrity = builtins.elemAt tarballIntegrityHit 1;
                 };
               };
             };
