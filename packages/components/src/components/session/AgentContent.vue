@@ -5,7 +5,8 @@ import { useConversationDisclosures } from "../../stores/conversation-reading.ts
 import { useI18n } from "vue-i18n"
 import { isGithubItemUri } from "@deskfleet/protocol/composer-reference"
 import type { AgentInput } from "@deskfleet/protocol/agent"
-import { previewKindFromUri, type MediaPreviewKind } from "../../services/preview.ts"
+import { isFileResource } from "../../services/agent-resources.ts"
+import { markdownPreviewKind, previewKindFromUri, type PreviewKind } from "../../services/preview.ts"
 import UiScrollArea from "../common/UiScrollArea.vue"
 import AgentMarkdown from "./AgentMarkdown.vue"
 import AgentResourceLink from "./AgentResourceLink.vue"
@@ -18,6 +19,8 @@ const disclosures = useConversationDisclosures()
 const localId = useId()
 const resourceKey = (index: number) => `pasted:${props.disclosureId ?? localId}:${index}`
 const isExpanded = (index: number) => !!disclosures()[resourceKey(index)]
+/** Inline documents are files; remote pages keep their link card. */
+const isMarkdownResource = (uri: string, mimeType?: string | null) => isFileResource(uri) && Boolean(markdownPreviewKind(uri, mimeType))
 
 function toggleResource(index: number): void {
   const key = resourceKey(index)
@@ -36,8 +39,19 @@ function lineCount(text: string): number {
   return text.split(/\r\n|\r|\n/u).length
 }
 
-function resourcePreviewKind(block: Extract<AgentInput["content"][number], { type: "resource_link" }>): MediaPreviewKind | undefined {
-  return previewKindFromUri(block.name || block.uri, block.mimeType) ?? previewKindFromUri(block.uri, block.mimeType)
+function resourcePreviewKind(block: Extract<AgentInput["content"][number], { type: "resource_link" }>): PreviewKind | undefined {
+  const mime = block.mimeType ?? undefined
+  const markdown = (uri: string) => isFileResource(uri) ? markdownPreviewKind(uri, mime) : undefined
+  return previewKindFromUri(block.name || block.uri, mime)
+    ?? previewKindFromUri(block.uri, mime)
+    ?? markdown(block.name || block.uri)
+    ?? (block.name ? markdown(block.uri) : undefined)
+}
+
+function resourceFileName(uri: string): string | undefined {
+  const raw = uri.replace(/[?#].*$/u, "").split(/[\\/]/u).filter(Boolean).at(-1)
+  if (!raw) return undefined
+  try { return decodeURIComponent(raw) } catch { return raw }
 }
 </script>
 
@@ -64,6 +78,16 @@ function resourcePreviewKind(block: Extract<AgentInput["content"][number], { typ
         :mime-type="block.mimeType ?? undefined"
         mode="inline"
       />
+      <PreviewViewer
+        v-else-if="block.type === 'resource' && 'text' in block.resource && isMarkdownResource(block.resource.uri, block.resource.mimeType)"
+        :source="{ itemId: `resource-${index}` }"
+        kind="markdown"
+        :text="block.resource.text"
+        :title="resourceLabel(block.resource.uri, block.resource.text)"
+        :filename="resourceFileName(block.resource.uri)"
+        :mime-type="block.resource.mimeType ?? undefined"
+        mode="inline"
+      />
       <div v-else-if="block.type === 'resource' && 'text' in block.resource" class="overflow-hidden rounded-lg border border-ui-border bg-ui-surface/80" data-pasted-resource>
         <div class="flex items-center">
           <button type="button" class="flex min-w-0 flex-1 cursor-pointer items-center gap-2 px-3 py-2 text-left text-xs ui-motion hover:bg-ui-hover" :aria-expanded="isExpanded(index)" @click="toggleResource(index)">
@@ -88,6 +112,7 @@ function resourcePreviewKind(block: Extract<AgentInput["content"][number], { typ
         :kind="resourcePreviewKind(block)"
         :content="block.uri"
         :title="block.name ?? undefined"
+        :filename="block.name ?? resourceFileName(block.uri)"
         :mime-type="block.mimeType ?? undefined"
         mode="inline"
       />

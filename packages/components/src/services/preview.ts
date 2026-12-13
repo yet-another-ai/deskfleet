@@ -208,6 +208,11 @@ export function previewKindFromUri(uri: string, explicitMime?: string | null, sh
   return formatFromUri(allPreviewFormats(shell), uri, explicitMime, true)?.mediaKind
 }
 
+/** Rendered document lens for a referenced file, so conversations can inline Markdown. */
+export function markdownPreviewKind(uri: string, explicitMime?: string | null, shell?: UiShellHandle): PreviewKind | undefined {
+  return formatFromUri(allPreviewFormats(shell), uri, explicitMime)?.id === "markdown" ? "markdown" : undefined
+}
+
 export function resolvePreviewKind(content: string, explicitKind?: string | null, explicitMime?: string | null, shell?: UiShellHandle): PreviewKind {
   const formats = allPreviewFormats(shell)
   const explicit = explicitKind ? formats.find(f => f.id === explicitKind) : undefined

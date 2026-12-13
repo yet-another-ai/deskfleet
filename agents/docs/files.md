@@ -352,6 +352,11 @@ from the parser's top-level block map and verified against the rendered node ord
 when the two cannot be aligned, only headings remain selectable instead of risking
 a comment on the wrong block.
 
+Messages render Markdown content inline. An embedded Markdown resource and a
+Markdown `resource_link` both use the same document card with the Source and
+Preview lenses, capped to the reading column. Other pasted text keeps its
+collapsible raw card, and non-Markdown links keep their link card.
+
 UTF-8 CSV previews display a read-only, scrollable table with the first record as
 the column headers. The preview shows up to 200 records and 50 columns and
 indicates when it shows part of the file.

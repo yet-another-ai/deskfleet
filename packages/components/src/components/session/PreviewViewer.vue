@@ -17,7 +17,6 @@ import {
   decodeDataUrlText,
   decodeUtf8Text,
   previewDefaultTitle,
-  previewKindFromUri,
   previewResourceRequestToQuery,
   registerPreviewActionsKey,
   resolveAvailableViews,
@@ -295,7 +294,7 @@ function loadResource(): void {
   if (!filesApi.value || !request.value) { loadError.value = t("files.resourceUnavailable"); return }
   void filesApi.value.readResource(request.value).then(result => {
     if (disposed || version !== loadGeneration) return
-    if (!previewKindFromUri(result.name, result.mimeType, uiShell)) throw new Error(t("files.previewUnavailable"))
+    if (!resolvePreviewFormat(result.name, result.mimeType, undefined, uiShell)) throw new Error(t("files.previewUnavailable"))
     loadedName.value = result.name
     loadedCanOpen.value = result.canOpen
     loadedMime.value = result.mimeType
