@@ -11,8 +11,7 @@ import { answerMcpSession, createMcpSession, createMcpWorkspace, queryMcpProvide
 import { cancelMcpSessionTurn, forkMcpSession, runMcpSessionLifecycle } from "./lifecycle.ts"
 import {
   readBoundedTextFile, validateFileList, validateFileReadText, validateProviderTarget,
-  validateRemoteScheduleCreate, validateRemoteScheduleId, validateRemoteScheduleList,
-  validateRemoteScheduleUpdate, validateWorkspaceDelete, validateWorkspaceUpdate,
+  isRemoteSchedule, remoteSchedules, validateWorkspaceDelete, validateWorkspaceUpdate,
 } from "./inspection.ts"
 import { readRemoteAgentSettings } from "../machine/host-settings.ts"
 import { collectMachineRuntimeStatus, enrichSessionRecords } from "./telemetry.ts"
@@ -110,8 +109,7 @@ export class RemoteMcp {
       const current = await readAccess()
       if (lifecycle || operation === "sessionCreate" || operation === "sessionSend"
         || operation === "sessionCancel" || operation === "sessionFork" || operation === "sessionAnswer"
-        || operation === "scheduleCreate" || operation === "scheduleUpdate"
-        || operation === "scheduleDelete" || operation === "scheduleRun") {
+        || (isRemoteSchedule(operation) && operation !== "schedules")) {
         if (!current.allowSessions) throw new Error("This machine does not allow remote Agents to start or message Sessions on it")
       } else if (operation === "workspaceCreate" || operation === "workspaceUpdate" || operation === "workspaceDelete") {
         if (!current.allowWorkspaces) throw new Error("This machine does not allow remote Agents to create Workspaces on it")
@@ -179,22 +177,21 @@ export class RemoteMcp {
       case "fileReadText":
         return readBoundedTextFile(validateFileReadText(params))
       case "schedules": {
-        const { workspaceId } = validateRemoteScheduleList(params)
+        const { workspaceId } = remoteSchedules[operation].parse(params)
         const tasks = await this.#operations.handle("scheduleList", {}, actor) as { workspaceId: string }[]
         return workspaceId === undefined ? tasks : tasks.filter(task => task.workspaceId === workspaceId)
       }
       case "scheduleCreate": {
-        const { workspaceId, schedule } = validateRemoteScheduleCreate(params)
+        const { workspaceId, schedule } = remoteSchedules[operation].parse(params)
         return this.#operations.handle("scheduleCreate", { schedule: { ...schedule, workspaceId } }, actor)
       }
       case "scheduleUpdate": {
-        const { scheduleId, changes } = validateRemoteScheduleUpdate(params)
+        const { scheduleId, changes } = remoteSchedules[operation].parse(params)
         return this.#operations.handle("scheduleUpdate", { scheduleId, changes }, actor)
       }
       case "scheduleDelete":
-        return this.#operations.handle("scheduleDelete", validateRemoteScheduleId(params), actor)
       case "scheduleRun":
-        return this.#operations.handle("scheduleRun", validateRemoteScheduleId(params), actor)
+        return this.#operations.handle(operation, remoteSchedules[operation].parse(params), actor)
       case "providerProbe": {
         const { provider } = validateProviderTarget(params)
         const config = this.#operations.providers.get(provider)

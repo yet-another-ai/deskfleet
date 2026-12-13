@@ -7,6 +7,7 @@ import type { AgentSessionRecord } from "@deskfleet/protocol/agent"
 import { useAccountSession } from "../composables/useAccountSession.ts"
 import { useAgentSessionsStore } from "./agent-sessions.ts"
 import { useFleetStore } from "./fleet.ts"
+import { createRefreshQueue } from "./refresh-queue.ts"
 
 export interface PinnedSession {
   machineId: string
@@ -42,7 +43,7 @@ export const usePinnedSessionsStore = defineStore("pinned-sessions", () => {
     : ref<Record<string, PinnedSession[]>>({})
   const pins = computed(() => account && !scope.value ? [] : saved.value[scope.value ?? "local"] ?? [])
   const metadata = ref<Record<string, Metadata>>({})
-  let revision = 0
+  const refreshes = createRefreshQueue()
   let disposed = false
   const machines = computed(() => account ? account.machines.value : fleet.machines)
 
@@ -81,17 +82,19 @@ export const usePinnedSessionsStore = defineStore("pinned-sessions", () => {
     save([...pins.value, { machineId, sessionId, title }])
   }
   function unpin(machineId: string, sessionId: string): void {
+    refreshes.cancel(key(machineId, sessionId))
     save(pins.value.filter(pin => pin.machineId !== machineId || pin.sessionId !== sessionId))
     delete metadata.value[key(machineId, sessionId)]
   }
-  async function refresh(): Promise<void> {
-    const selected = scope.value
-    const current = ++revision
-    if (!account || !selected) return
-    await Promise.all(items.value.filter(item => !item.loaded).map(async item => {
+  async function refresh(changed?: { machineId: string; sessionId?: string }): Promise<void> {
+    const teamId = account?.teamId.value
+    if (disposed || !automatic || !scope.value || !teamId) return
+    const remote = items.value.filter(item => !item.loaded && (!changed ||
+      (changed.machineId === item.machineId && (!changed.sessionId || changed.sessionId === item.sessionId))))
+    await Promise.all(remote.map(item => refreshes.request(key(item.machineId, item.sessionId), async current => {
       try {
-        const { snapshot } = await automatic!.session(account.teamId.value!, item.machineId, item.sessionId)
-        if (disposed || selected !== scope.value || current !== revision || !isPinned(item.machineId, item.sessionId)) return
+        const { snapshot } = await automatic.session(teamId, item.machineId, item.sessionId)
+        if (!current() || !isPinned(item.machineId, item.sessionId) || fleet.machines.some(machine => machine.id === item.machineId)) return
         metadata.value[key(item.machineId, item.sessionId)] = {
           working: snapshotIsWorking(snapshot), title: snapshot.session.title, archiveState: snapshot.session.archiveState, context: snapshot.session.context,
           lastCompletedSeq: snapshot.session.lastCompletedSeq, lastReadSeq: snapshot.session.lastReadSeq,
@@ -100,10 +103,10 @@ export const usePinnedSessionsStore = defineStore("pinned-sessions", () => {
           save(pins.value.filter(pin => pin.machineId !== item.machineId || pin.sessionId !== item.sessionId))
         }
       } catch { /* Keep the cached title when this machine's retained history is unavailable. */ }
-    }))
+    })))
   }
 
-  watch(scope, () => { revision++; metadata.value = {} }, { flush: "sync" })
+  watch(scope, () => { refreshes.clear(); metadata.value = {} }, { flush: "sync" })
   watch(() => JSON.stringify([scope.value, pins.value.map(pin => key(pin.machineId, pin.sessionId)),
     machines.value.map(machine => machine.id), fleet.machines.map(machine => machine.id)]), () => { void refresh() }, { immediate: true })
   watch(items, values => {
@@ -120,11 +123,9 @@ export const usePinnedSessionsStore = defineStore("pinned-sessions", () => {
     }
   }, { immediate: true })
   const unsubscribe = account?.central.onEvent(event => {
-    if (event.type === "connection" && event.connected
-      || event.type === "catalogChanged" && event.teamId === account.teamId.value && pins.value.some(pin => pin.machineId === event.machineId && (!event.sessionId || pin.sessionId === event.sessionId))) {
-      void refresh()
-    }
+    if (event.type === "connection" && event.connected) void refresh()
+    else if (event.type === "catalogChanged" && event.teamId === account.teamId.value) void refresh(event)
   })
-  onScopeDispose(() => { disposed = true; revision++; unsubscribe?.() })
+  onScopeDispose(() => { disposed = true; refreshes.clear(); unsubscribe?.() })
   return { pins, items, isPinned, pin, unpin, refresh }
 })

@@ -1,4 +1,5 @@
 import type { IceCandidate } from "./desktop-media.ts"
+import type { SignaledPeer } from "./peer-signaling.ts"
 import { MUX_LABELS, type MuxLane } from "@deskfleet/protocol/mux"
 
 export interface MuxPeerEvents {
@@ -8,12 +9,8 @@ export interface MuxPeerEvents {
   state(value: string): void
   fail(error: Error): void
 }
-export interface MuxPeer {
-  offer(): Promise<string>
-  answer(sdp: string): Promise<void>
-  candidate(value: IceCandidate): Promise<void>
+export interface MuxPeer extends SignaledPeer {
   send(lane: MuxLane, bytes: Uint8Array): Promise<void>
-  close(): Promise<void>
 }
 export type MuxPeerFactory = (iceServers: RTCIceServer[], events: MuxPeerEvents) => Promise<MuxPeer>
 

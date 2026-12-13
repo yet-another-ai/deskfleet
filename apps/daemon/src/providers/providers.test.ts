@@ -9,7 +9,7 @@ import type * as acp from "@agentclientprotocol/sdk/unstable"
 import { agentConfiguration } from "@deskfleet/protocol/agent-configuration"
 import { AgentProviders } from "./providers.ts"
 import { configureAdapterHost } from "../acp/adapter-host.ts"
-import { validateControlParams } from "../control/request.ts"
+import { parseMachineRequest } from "../machine/request.ts"
 import type { AgentProviderSettings } from "@deskfleet/protocol/provider"
 
 test("new machines start with no configured providers and remain empty after restart", async t => {
@@ -462,23 +462,23 @@ test("provider tests open a prompt-free session from unsaved settings and report
   assert.deepEqual(registry.snapshot().providers, [])
 })
 
-test("invalid provider inputs and template edits are rejected by the IPC boundary", () => {
+test("machine management rejects invalid provider inputs and template edits", () => {
   for (const method of ["providerProbe", "providerInstall", "providerLogin"] as const) {
-    assert.throws(() => validateControlParams(method, { provider: { template: "unknown", name: "Agent", env: {} } }), /Unknown Agent provider template/u)
-    assert.throws(() => validateControlParams(method, { provider: { template: "codex", name: "Agent", binaryPath: "bad\0path", env: {} } }), /binary path/u)
+    assert.throws(() => parseMachineRequest(method, { provider: { template: "unknown", name: "Agent", env: {} } }), /Unknown Agent provider template/u)
+    assert.throws(() => parseMachineRequest(method, { provider: { template: "codex", name: "Agent", binaryPath: "bad\0path", env: {} } }), /binary path/u)
   }
-  assert.throws(() => validateControlParams("providerCreate", { provider: { template: "unknown", name: "Agent", env: {} } }), /Unknown Agent provider template/u)
-  assert.throws(() => validateControlParams("providerCreate", { provider: { template: "codex", name: " ", env: {} } }), /Provider names/u)
-  assert.throws(() => validateControlParams("providerCreate", { provider: { template: "codex", name: "Agent", binaryPath: "bad\0path", env: {} } }), /binary path/u)
-  assert.throws(() => validateControlParams("providerCreate", { provider: { template: "codex", name: "Agent", env: { "BAD=KEY": "yes" } } }), /variable name/u)
-  assert.throws(() => validateControlParams("providerCreate", { provider: { template: "codex", name: "Agent", env: { TOKEN: 12 } } }), /values must be strings/u)
-  assert.throws(() => validateControlParams("providerUpdate", { providerId: "codex", changes: { template: "acp", name: "Agent", env: {} } }), /template is fixed/u)
-  assert.throws(() => validateControlParams("providerRemove", { providerId: "../codex" }), /provider ID/u)
-  assert.throws(() => validateControlParams("providerTest", { provider: { template: "unknown", name: "Agent", env: {} } }), /Unknown Agent provider template/u)
-  assert.throws(() => validateControlParams("providerTest", { provider: { template: "acp", name: "Agent", binaryPath: "bad\0path", env: {} } }), /binary path/u)
+  assert.throws(() => parseMachineRequest("providerCreate", { provider: { template: "unknown", name: "Agent", env: {} } }), /Unknown Agent provider template/u)
+  assert.throws(() => parseMachineRequest("providerCreate", { provider: { template: "codex", name: " ", env: {} } }), /Provider names/u)
+  assert.throws(() => parseMachineRequest("providerCreate", { provider: { template: "codex", name: "Agent", binaryPath: "bad\0path", env: {} } }), /binary path/u)
+  assert.throws(() => parseMachineRequest("providerCreate", { provider: { template: "codex", name: "Agent", env: { "BAD=KEY": "yes" } } }), /variable name/u)
+  assert.throws(() => parseMachineRequest("providerCreate", { provider: { template: "codex", name: "Agent", env: { TOKEN: 12 } } }), /values must be strings/u)
+  assert.throws(() => parseMachineRequest("providerUpdate", { providerId: "codex", changes: { template: "acp", name: "Agent", env: {} } }), /template is fixed/u)
+  assert.throws(() => parseMachineRequest("providerRemove", { providerId: "../codex" }), /provider ID/u)
+  assert.throws(() => parseMachineRequest("providerTest", { provider: { template: "unknown", name: "Agent", env: {} } }), /Unknown Agent provider template/u)
+  assert.throws(() => parseMachineRequest("providerTest", { provider: { template: "acp", name: "Agent", binaryPath: "bad\0path", env: {} } }), /binary path/u)
   for (const icon of ["", "../openai", "https://example.com/icon.svg", "OpenAI", "bad--slug", "a".repeat(81), 12]) {
-    assert.throws(() => validateControlParams("providerCreate", { provider: { template: "codex", name: "Agent", icon, env: {} } }), /provider icon/u)
-    assert.throws(() => validateControlParams("providerUpdate", { providerId: "codex", changes: { name: "Agent", icon, env: {} } }), /provider icon/u)
+    assert.throws(() => parseMachineRequest("providerCreate", { provider: { template: "codex", name: "Agent", icon, env: {} } }), /provider icon/u)
+    assert.throws(() => parseMachineRequest("providerUpdate", { providerId: "codex", changes: { name: "Agent", icon, env: {} } }), /provider icon/u)
   }
 })
 

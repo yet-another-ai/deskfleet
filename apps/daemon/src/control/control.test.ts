@@ -9,10 +9,10 @@ import test from "node:test"
 import { createPeer, openInMemoryCatalog } from "@deskfleet/native"
 import { daemonDiscoveryPath, readDaemonDiscovery } from "./discovery.ts"
 import { isDesktopErrorReason, type ControlMessage, type ControlMethod, type ControlMethods, type DaemonEvent } from "@deskfleet/protocol/control"
-import { validateControlParams, validateRelayedDesktopStart } from "./request.ts"
+import { validateRelayedDesktopStart } from "./request.ts"
 import { startControlServer as createControlServer, type ControlPeers } from "./server.ts"
 import { startDaemon } from "../daemon.ts"
-import { createMachineFixture, machineCaller } from "../fixtures/machine-caller.ts"
+import { createMachineFixture, machineCaller, type MachineFixtureEvent } from "../fixtures/machine-caller.ts"
 
 function startControlServer(...args: Parameters<typeof createControlServer>) {
   args[7] = { ...args[7], agentQuotas: new TestAgentQuotas(), openCatalog: (_path, name) => openInMemoryCatalog(name) }
@@ -97,7 +97,7 @@ test("local control authenticates before native calls and privately publishes di
   }
   const unauthenticated = new Client(discovery.endpoint)
   context.after(() => unauthenticated.close())
-  await assert.rejects(unauthenticated.call("offer", offer), /Authenticate/)
+  await assert.rejects(unauthenticated.request("offer", offer), /Authenticate/)
   const unauthorizedShutdown = new Client(discovery.endpoint)
   context.after(() => unauthorizedShutdown.close())
   await assert.rejects(unauthorizedShutdown.call("shutdown", {}), /Authenticate/)
@@ -156,15 +156,15 @@ test("authorized peers exchange real native SDP and ICE without initializing cap
   const directory = await mkdtemp(join(tmpdir(), "df-control-test-"))
   const daemon = await startDaemon(0, { agentQuotas: new TestAgentQuotas(), openCatalog: (_path, name) => openInMemoryCatalog(name), controlDirectory: directory, permissionPlatform: "darwin" as const, requestScreenCaptureAccess: async () => null, requestAccessibilityAccess: async () => null, requestFullDiskAccess: async () => null })
   const peer = await createPeer({ video: "h264" })
-  const queued: DaemonEvent[] = []
-  let receive = (event: DaemonEvent) => { queued.push(event) }
+  const queued: MachineFixtureEvent[] = []
+  let receive = (event: MachineFixtureEvent) => { queued.push(event) }
   const client = createMachineFixture(daemon, event => receive(event))
   context.after(async () => { await client.close(); await peer.close(); await daemon.close(); await rm(directory, { recursive: true, force: true }) })
   const answer = await client.call("offer", { ...offer, sdp: await peer.createOffer() })
   assert.match(answer.sdp, /H264\/90000/)
   await peer.acceptAnswer(answer.sdp)
   const connected = deferred<void>()
-  const received = (event: DaemonEvent) => {
+  const received = (event: MachineFixtureEvent) => {
     if (event.kind === "iceCandidate") void peer.addIceCandidate(event.candidate).catch(connected.reject)
     if (event.kind === "stateChanged" && event.state === "connected") connected.resolve()
     if (event.kind === "error") connected.reject(new Error(event.error))
@@ -198,13 +198,6 @@ test("a stale discovery record can be replaced and is removed at shutdown", asyn
   await assert.rejects(readFile(path), { code: "ENOENT" })
 })
 
-test("local control rejects malformed native settings before crossing the binding", () => {
-  assert.throws(() => validateControlParams("offer", { ...offer, codec: "vp8" }), /codec/)
-  assert.throws(() => validateControlParams("start", { sessionId: "screen", displayId: 1, fps: 0 }), /frame rate/)
-  assert.throws(() => validateControlParams("start", { sessionId: "screen", displayId: -1 }), /display ID/)
-  assert.throws(() => validateControlParams("candidate", { sessionId: "screen", candidate: { candidate: "ice", sdpMlineIndex: 1.5 } }), /media index/)
-})
-
 test("relayed desktop starts treat JSON null as an omitted option and validate the rest", () => {
   // The backend forwards a client's omitted fps and bitrate as null.
   assert.deepEqual(validateRelayedDesktopStart({ peerId: "peer", displayId: 1, fps: null, bitrateBps: null }), { displayId: 1, fps: undefined, bitrateBps: undefined })
@@ -214,26 +207,22 @@ test("relayed desktop starts treat JSON null as an omitted option and validate t
   assert.throws(() => validateRelayedDesktopStart({ displayId: 2, control: "true" }), /control setting/)
   assert.equal(validateRelayedDesktopStart({ displayId: 2, forceCodec: true }).forceCodec, true)
   assert.throws(() => validateRelayedDesktopStart({ displayId: 2, forceCodec: "true" }), /force codec setting/)
-  assert.throws(() => validateControlParams("start", { sessionId: "desktop", displayId: 2, control: 1 }), /control setting/)
   assert.equal(validateRelayedDesktopStart({ displayId: 2, audio: false }).audio, false)
   assert.equal(validateRelayedDesktopStart({ displayId: 2, audio: true }).audio, true)
   assert.equal(validateRelayedDesktopStart({ displayId: 2, audio: null }).audio, undefined)
   assert.throws(() => validateRelayedDesktopStart({ displayId: 2, audio: "false" }), /audio setting/)
-  assert.throws(() => validateControlParams("start", { sessionId: "desktop", displayId: 2, audio: 0 }), /audio setting/)
   assert.throws(() => validateRelayedDesktopStart({ peerId: "peer", displayId: null }), /display ID/)
   assert.throws(() => validateRelayedDesktopStart({ peerId: "peer", displayId: 1, fps: 0 }), /frame rate/)
   assert.throws(() => validateRelayedDesktopStart({ peerId: "peer", displayId: 1, bitrateBps: "fast" }), /bitrate/)
 })
 
-test("preview dimensions survive relay and local validation and require paired positive bounds", () => {
+test("preview dimensions survive relay and require paired positive bounds", () => {
   const options = { displayId: 2, fps: 1, bitrateBps: 150_000, maxWidth: 320, maxHeight: 180, control: false }
   assert.deepEqual(validateRelayedDesktopStart({ peerId: "peer", ...options }), options)
-  assert.deepEqual(validateControlParams("start", { sessionId: "preview", ...options }), { sessionId: "preview", ...options })
   assert.deepEqual(validateRelayedDesktopStart({ displayId: 2, maxWidth: null, maxHeight: null }), { displayId: 2, fps: undefined, bitrateBps: undefined })
   for (const bounds of [{ maxWidth: 320 }, { maxHeight: 180 }, { maxWidth: 0, maxHeight: 180 },
     { maxWidth: 320, maxHeight: 1 }, { maxWidth: "320", maxHeight: 180 }, { maxWidth: 320, maxHeight: 1.5 }]) {
     assert.throws(() => validateRelayedDesktopStart({ displayId: 2, ...bounds }), /preview dimensions/)
-    assert.throws(() => validateControlParams("start", { sessionId: "preview", displayId: 2, ...bounds }), /preview dimensions/)
   }
 })
 
@@ -249,9 +238,9 @@ test("directory browsing requires authentication and uses the daemon filesystem 
   const blocked = new Client(discovery.endpoint)
   const client = new Client(discovery.endpoint)
   context.after(() => { blocked.close(); client.close() })
-  await assert.rejects(blocked.call("directoryList", { path: folders }), /Authenticate/u)
+  await assert.rejects(blocked.request("directoryList", { path: folders }), /Authenticate/u)
   await client.call("hello", { token: discovery.token })
-  await assert.rejects(client.call("directoryList", { path: folders }), /select a team/u)
+  await assert.rejects(client.request("directoryList", { path: folders }), /Unknown local daemon operation/u)
   const manage = machineCaller(server.registrations.current.operations)
   const listing = await manage("directoryList", { path: folders })
   assert.equal(listing.path, folders)
@@ -270,6 +259,9 @@ test("request validation errors retain authenticated discovery connections", asy
   const client = new Client(discovery.endpoint)
   context.after(() => client.close())
   await client.call("hello", { token: discovery.token })
+  for (const method of ["catalogList", "providerList", "terminalList", "systemStatus", "workspaceCreate", "agentOffer", "offer"]) {
+    await assert.rejects(client.request(method, {}), /Unknown local daemon operation/u)
+  }
   await assert.rejects(client.request("futureOperation", {}), /Unknown local daemon operation: futureOperation/u)
   assert.deepEqual(await client.call("capabilities", {}), await capabilities())
   await assert.rejects(client.request("permissionRequest", { permission: "unknown" }), /Unknown system permission/u)

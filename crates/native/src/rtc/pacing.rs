@@ -55,6 +55,7 @@ impl PacingHandle {
 
     /// Pause raw-frame submission, preserving the encoded reference chain. Both
     /// queued duration and actual age matter when feedback cuts the send rate.
+    #[cfg(any(feature = "host", test))]
     pub(super) fn is_congested(&self) -> bool {
         let state = self.0.lock();
         state.pending_bytes as f64 * 8.0 / state.pacing_bps >= MAX_PENDING_TIME.as_secs_f64()

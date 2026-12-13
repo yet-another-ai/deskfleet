@@ -10,7 +10,7 @@ publish.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 deskfleet-windows-desktop.workspace = true
-deskfleet-native.workspace = true
+deskfleet-native = { workspace = true, features = ["host"] }
 
 [lints]
 workspace = true

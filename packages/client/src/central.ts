@@ -1,3 +1,4 @@
+import type { ManagementMethod, ManagementMethods } from "@deskfleet/protocol/management"
 import type { RelayDeniedReason } from "./relay.ts"
 import type { PeerTelemetryEvent } from "./peer-telemetry.ts"
 import type { ProviderDisplaySnapshot } from "./providers.ts"
@@ -176,7 +177,7 @@ export interface CentralApi {
   sessions(teamId: string, machineId: string, sessionId?: string): Promise<AgentSessionSummary[]>
   session(teamId: string, machineId: string, sessionId: string): Promise<{ snapshot: AgentSnapshot; lastEventSeq: string; lastObservedAt: string }>
   events(teamId: string, machineId: string, sessionId: string, after: string, limit: number): Promise<{ events: AgentEvent[]; lastEventSeq: string }>
-  rpc<T = unknown>(teamId: string, machineId: string, method: string, params: unknown): Promise<T>
+  rpc<M extends ManagementMethod>(teamId: string, machineId: string, method: M, params: ManagementMethods[M]["params"]): Promise<ManagementMethods[M]["result"]>
   createPeer(teamId: string, machineId: string, purpose: "agent" | "terminal" | "desktop" | "files" | "ports" | "mux"): Promise<PeerGrant>
   offerPeer(peerId: string, sdp: string, options?: PeerOfferOptions): Promise<{ sdp: string }>
   startPeer(peerId: string, options: PeerStartOptions): Promise<void>

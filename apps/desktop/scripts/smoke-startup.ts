@@ -9,7 +9,6 @@ import { promisify } from "node:util"
 import { DaemonClient } from "@deskfleet/daemon/control-client"
 import { startDaemon } from "../../daemon/src/daemon.ts"
 import { connectAcpProcess } from "../../daemon/src/acp/connection.ts"
-import { createPeer } from "@deskfleet/native"
 import type { OnboardingState } from "@deskfleet/client/onboarding"
 import type { LocalEnrollment, LocalMachineStatus } from "@deskfleet/client/central"
 
@@ -186,18 +185,13 @@ async function probeHostedDaemon(otherIdentity: LocalEnrollment["identity"]): Pr
       throw error
     }
   })
-  const peer = await createPeer()
   try {
     const status = await control.call("centralStatus", {})
     assert.deepEqual(status.registrations, [])
     const prepared = await control.call("centralPrepareEnrollment", enrollmentTarget)
     assert.ok(prepared.identity.originId && prepared.identity.machineId)
     assert.notDeepEqual(prepared.identity, otherIdentity, "Distinct Electron profiles must own distinct daemon identities")
-    await peer.createDataChannel("deskfleet-acp")
-    await assert.rejects(control.call("agentOffer", { sessionId: "unauthorized-agent", sdp: await peer.createOffer() }), /central|backend|authorized/iu)
-    await assert.rejects(control.call("catalogList", {}), /central|backend|authorized/iu)
   } finally {
-    await peer.close()
     control.close()
   }
   const timer = setTimeout(() => client?.kill("SIGKILL"), 15_000)
@@ -220,6 +214,7 @@ try {
   const headlessDiscovery = await readFile(join(headlessDirectory, "daemon.json"), "utf8")
   await mkdir(profile)
   await inspectRenderer()
+  assert.equal(await evaluate('["catalog", "filesystem", "providers", "terminal", "agent", "desktop", "system"].some(key => key in window.deskfleet)'), false)
   const initial = await evaluate<OnboardingState>("window.deskfleet.onboarding.get()")
   assert.equal(initial.step, "account")
   assert.deepEqual(initial.permissionSteps, [])

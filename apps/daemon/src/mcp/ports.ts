@@ -1,6 +1,6 @@
 import type { CentralApi, PeerGrant } from "@deskfleet/client/central"
 import { PortForwards } from "@deskfleet/client/ports-controller"
-import type { PortSignaling } from "@deskfleet/client/ports-signaling"
+import type { PeerSignaling } from "@deskfleet/client/peer-signaling"
 import type { RemoteMcpRequest } from "@deskfleet/protocol/generated/central-control"
 import { z } from "zod"
 import type { AuthorizedPeers } from "../peers/authorized-peers.ts"
@@ -36,7 +36,7 @@ export class McpPortForwards {
         ...delegation, operation: "portForward", machineId, arguments: args,
       })
       let authorization: PeerGrant["authorization"]
-      const signaling: PortSignaling = {
+      const signaling: PeerSignaling = {
         onEvent,
         createPeer: async () => {
           const grant = await call({ action: "create" }) as PeerGrant

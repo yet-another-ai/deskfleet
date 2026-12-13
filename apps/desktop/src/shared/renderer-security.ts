@@ -1,3 +1,4 @@
+import type { DeskfleetDesktopApi, HostApi } from "@deskfleet/client/desktop-api"
 import type { AppLocale } from "@deskfleet/client/i18n"
 
 export const RENDERER_SCHEME = "deskfleet-app"
@@ -15,6 +16,8 @@ export interface DesktopIpcBridge {
   readonly platform: "darwin" | "linux" | "win32"
   readonly locale: AppLocale
   readonly includeCentral: boolean
+  /** A local-only shell can supply its own registration without a Central account. */
+  readonly localMachine?: Omit<DeskfleetDesktopApi, keyof HostApi>
   send(channel: string, payload: unknown): void
   on(channel: string, listener: (event: unknown, payload: unknown) => void): () => void
   pathForFile?(file: File): string

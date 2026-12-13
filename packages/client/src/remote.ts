@@ -4,7 +4,7 @@ import { relayFailureMessage, type RelayDeniedReason } from "./relay.ts"
 import { observePeerGrant, type PeerConnectionTelemetry } from "./peer-telemetry.ts"
 import type { DeskfleetDesktopApi, HostApi } from "./desktop-api.ts"
 import type { CentralApi, CentralEvent, Machine } from "./central.ts"
-import type { CatalogSnapshot } from "./catalog.ts"
+import { isAgentManagementMethod, type AgentManagementMethod, type ManagementMethod, type ManagementMethods } from "@deskfleet/protocol/management"
 import type { DesktopEvent, DesktopOffer, DesktopStart, IceCandidate } from "./desktop-media.ts"
 import type { TerminalOffer } from "@deskfleet/protocol/control"
 import type { AgentMethod, AgentMethods } from "@deskfleet/protocol/agent"
@@ -15,11 +15,6 @@ import { getMachineMux, supportsMachineMux } from "./mux-client.ts"
 import { MuxDataChannel } from "./mux-data-channel.ts"
 
 interface Peer { id: string; relayDeniedReason?: RelayDeniedReason | null; timer: ReturnType<typeof setTimeout>; telemetry: PeerConnectionTelemetry }
-export const agentManagementMethods: ReadonlySet<string> = new Set<string>([
-  "_deskfleet/agent/configuration", "_deskfleet/agent/usage", "_deskfleet/session/configuration", "_deskfleet/session/configure", "_deskfleet/session/switch-agent",
-  "_deskfleet/session/list", "_deskfleet/session/create", "_deskfleet/session/fork", "_deskfleet/session/archive", "_deskfleet/session/restore", "_deskfleet/session/rename", "_deskfleet/session/yolo", "_deskfleet/session/read", "_deskfleet/session/unread", "_deskfleet/session/delete", "_deskfleet/command/get",
-  "_deskfleet/git/branches",
-])
 
 const managementReads = new Set<string>(["_deskfleet/agent/configuration", "_deskfleet/agent/usage", "_deskfleet/session/configuration", "_deskfleet/session/list", "_deskfleet/command/get", "_deskfleet/git/branches"])
 
@@ -135,17 +130,19 @@ export function remoteMachineClient(host: HostApi, central: CentralApi, machine:
     },
     onEvent(listener: (event: DesktopEvent) => void) { events.add(listener); return () => { events.delete(listener) } },
   })
-  const rpc = <T>(method: string, params: unknown = {}) => central.rpc<T>(machine.teamId, machine.id, method, params)
-  const userRpc = <T>(method: string, params: unknown = {}) => user.rpc<T>(machine.teamId, machine.id, method, params)
+  const rpc = <M extends ManagementMethod>(method: M, params: ManagementMethods[M]["params"]) =>
+    central.rpc(machine.teamId, machine.id, method, params)
+  const userRpc = <M extends ManagementMethod>(method: M, params: ManagementMethods[M]["params"]) =>
+    user.rpc(machine.teamId, machine.id, method, params)
   const control = <M extends AgentMethod>(method: M, params: AgentMethods[M]["params"]) => {
-    if (!agentManagementMethods.has(method) || local && method === "_deskfleet/git/branches") return undefined
+    if (!isAgentManagementMethod(method) || local && method === "_deskfleet/git/branches") return undefined
     if (method === "_deskfleet/session/list" && (!online || awaitingRoster)) return undefined
     // Read project menu choices over the selected local registration's granted Agent channel.
     if (local && host.localChannels && method === "_deskfleet/agent/configuration"
       && "includeMatrix" in params && params.includeMatrix === false) return undefined
     const backgroundRelease = method === "_deskfleet/agent/configuration" && "release" in params && params.release === true
     const api = method === "_deskfleet/session/read" || method === "_deskfleet/session/list" || backgroundRelease ? automatic : managementReads.has(method) ? central : user
-    return api.rpc<AgentMethods[M]["result"]>(machine.teamId, machine.id, method, params)
+    return api.rpc<M & AgentManagementMethod>(machine.teamId, machine.id, method, params as ManagementMethods[M & AgentManagementMethod]["params"])
   }
   const api: DeskfleetDesktopApi = {
     ...host,
@@ -154,7 +151,7 @@ export function remoteMachineClient(host: HostApi, central: CentralApi, machine:
       list: async options => {
         if (options?.live && (!options.background || (online && !awaitingRoster))) {
           const rpcClient = options.background ? automatic : user
-          return { ...await rpcClient.rpc<CatalogSnapshot>(machine.teamId, machine.id, "catalogList", {}), machineName: name }
+          return { ...await rpcClient.rpc(machine.teamId, machine.id, "catalogList", {}), machineName: name }
         }
         const { snapshot } = await (options?.background ? automatic : central).catalog(machine.teamId, machine.id)
         name = snapshot.machineName
@@ -162,11 +159,11 @@ export function remoteMachineClient(host: HostApi, central: CentralApi, machine:
       },
       createWorkspace: (name, directories) => userRpc("workspaceCreate", { name, directories }),
       updateWorkspace: (workspaceId, name, directories) => userRpc("workspaceUpdate", { workspaceId, name, directories }),
-      deleteWorkspace: workspaceId => userRpc("workspaceDelete", { workspaceId }),
+      deleteWorkspace: async workspaceId => { await userRpc("workspaceDelete", { workspaceId }) },
       onChanged: listener => { catalogEvents.add(listener); return () => { catalogEvents.delete(listener) } },
     },
     filesystem: { listDirectories: path => rpc("directoryList", path === undefined ? {} : { path }) },
-    system: { status: () => rpc("systemStatus") },
+    system: { status: () => rpc("systemStatus", {}) },
     providers: {
       display: async options => (await (options?.background ? automatic : central).catalog(machine.teamId, machine.id)).providers ?? { providers: [] },
       list: options => (options?.background ? automatic : central).rpc(machine.teamId, machine.id, "providerList", {}),
@@ -198,7 +195,7 @@ export function remoteMachineClient(host: HostApi, central: CentralApi, machine:
         return knownTerminals
       },
       multiplexed: !local && !!messageChannel("terminal"),
-      dial: options => userRpc("terminalDial", options), hangup: terminalId => userRpc("terminalHangup", { terminalId }),
+      dial: options => userRpc("terminalDial", options), hangup: async terminalId => { await userRpc("terminalHangup", { terminalId }) },
       onSessionEvent: () => () => {},
     },
     desktop: {
@@ -217,7 +214,7 @@ export function remoteMachineClient(host: HostApi, central: CentralApi, machine:
           ...(typeof current.capabilities.platform === "string" ? { platform: current.capabilities.platform } : {}),
         }
       },
-      capabilities: () => rpc("capabilities"),
+      capabilities: () => rpc("capabilities", {}),
       start: ({ sessionId, ...options }: DesktopStart) => {
         const peer = peers.get(sessionId)
         if (!peer) return Promise.reject(new Error("Peer authorization is missing"))

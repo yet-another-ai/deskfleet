@@ -73,6 +73,25 @@ test("only explicit unsupported grant errors select legacy and cache the result"
   expect(f.central.createPeer).toHaveBeenCalledOnce()
 })
 
+test("a Mux peer cannot open logical streams before every physical lane opens", async () => {
+  vi.useFakeTimers()
+  const f = fixture()
+  const send = vi.fn(async () => {}), close = vi.fn(async () => {})
+  vi.mocked(f.factory).mockImplementationOnce(async (_ice, events) => ({
+    offer: async () => sdp,
+    answer: async () => {
+      for (const lane of Object.keys(MUX_LABELS) as MuxLane[]) if (lane !== "bulk") events.open(lane)
+    },
+    candidate: async () => {}, send, close,
+  }))
+  const rejected = expect(f.registry.open(target, "terminal")).rejects.toThrow("Direct connection failed")
+  await vi.advanceTimersByTimeAsync(PEER_SETUP_TIMEOUT_MS)
+  await rejected
+  expect(send).not.toHaveBeenCalled()
+  expect(close).toHaveBeenCalledOnce()
+  expect(f.central.closePeer).toHaveBeenCalledExactlyOnceWith("peer-1")
+})
+
 test("a daemon rollback rejects the offer explicitly and releases the unused peer before fallback", async () => {
   const f = fixture()
   vi.mocked(f.central.offerPeer).mockImplementationOnce(async () => {

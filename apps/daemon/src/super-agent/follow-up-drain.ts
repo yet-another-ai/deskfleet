@@ -1,8 +1,5 @@
-import {
-  processSchedulePrivateEvent,
-  reconcileSubscribedScheduleStates,
-  type FollowUpProcessorContext,
-} from "./follow-up-schedules.ts"
+import type { FollowUpProcessorContext } from "./follow-up-context.ts"
+import { processSchedulePrivateEvent, reconcileSubscribedScheduleStates } from "./follow-up-schedules.ts"
 
 export interface FollowUpScheduleDrainOptions {
   proc: FollowUpProcessorContext

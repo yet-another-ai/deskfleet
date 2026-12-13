@@ -1504,6 +1504,11 @@ Locality follows that specific registration, never a hostname, loopback API URL,
 or LAN address. Enrollment changes update a retained Machine's transport choice without
 discarding its stores or drafts. Web clients and other machines use WebRTC.
 
+The renderer composes host services with the client for that registration.
+Discovery IPC owns enrollment, permissions, daemon control, capabilities and
+the authenticated local channel. Catalog, provider and terminal operations use
+the selected registration even when the daemon shares the Electron process.
+
 The shared [DataChannel interface](../../packages/client/src/data-channel.ts)
 covers `readyState`, `binaryType`, `bufferedAmount`,
 `bufferedAmountLowThreshold`, `send`, `close`, and open/message/error/close and
@@ -1599,6 +1604,12 @@ This capability profile does not change `PROTOCOL_VERSION`. The grant/action
 checks and rollout constraints are described in [peer authorization](webrtc-security.md).
 Local Electron IPC, native TCP port forwarding, and desktop media retain their
 existing transport ownership.
+
+Files, ports and Mux use one [signaling lifecycle](../../packages/client/src/peer-signaling.ts)
+for grants, ICE buffering, negotiation deadlines, expiry and revocation. A late
+grant or peer is closed by the attempt that requested it. Each transport owns
+its channel readiness, stream flow control and local resources. Port shutdown
+releases its listener independently of the server close response.
 
 Deploy STUN and TURN alongside signaling. TURN provides relay access when peers
 cannot connect directly. Desktop streaming, terminal traffic, and bulk results
@@ -1786,6 +1797,11 @@ and request operations on an explicit target. Remotely created sessions belong
 to worktrees on that target machine. The agent coordinates related work across
 machines; DeskFleet does not create a global Project or synchronize repository
 contents automatically.
+
+[Schedule tool definitions](../../packages/mcp/src/remote-tools.json) supply both
+remote and local MCP tools. Local tools inherit their Workspace and expose the
+detailed schedule fields. Both daemons validate the relay request, and the
+destination checks the caller's permissions before operating on its schedules.
 
 The independent `@deskfleet/mcp` stdio server is injected into managed ACP
 Sessions. Its built-in tools share the same operations as human clients, with a
@@ -2004,6 +2020,14 @@ speaks a wire contract `-> @deskfleet/protocol`. Linux capture/input delegate to
 `gstreamer-media`; Windows and macOS encoding also use its optional x264 pipeline
 after native H.264 hardware startup fails. Capture ownership stays with the
 native worker, which reads back surfaces only for software encoding.
+
+The workspace dependency on `deskfleet-native` leaves its default features off.
+Standalone viewers use the peer transport without pulling in host capture, PTY
+or system services. The Node binding and desktop service opt into `host`.
+Direct native builds enable it by default. Cargo can unify these features when
+building multiple targets together. Only local catalog crates enable SeaORM's
+SQLite backend. The central control store uses PostgreSQL.
+
 The pnpm workspace contains the daemon,
 Electron and Web applications, the native package, `packages/protocol` for wire
 contracts, `packages/client` for client stores and transports,
@@ -2012,12 +2036,16 @@ provider adapters, and `packages/mcp` for the independent Agent tool server.
 
 `@deskfleet/protocol` is the only home for TypeScript wire contracts: daemon IPC
 and WebRTC channel messages, Agent adapter contracts, and the pure validators
-both ends share. It is a platform-neutral leaf. It depends only on the ACP SDK
-and zod, imports no `node:` module or workspace package, and is type-checked
+both ends share. It is a platform-neutral leaf. It depends only on the ACP SDK,
+pathe and zod, imports no `node:` module or workspace package, and is type-checked
 without Node globals. Validation that needs the local host, such as absolute
 executable paths or local IPC framing, stays with the daemon. TypeScript central
 control types are generated from the Rust protocol crate into
-`packages/protocol/src/generated/`. Catalog and system records restate the napi
+`packages/protocol/src/generated/`. The same generator exports the server's
+management allowlist. [The TypeScript mapping](../../packages/protocol/src/management.ts)
+selects request and response types from the domain contracts. The daemon still
+validates untrusted parameters and derives the actor from authenticated state.
+Catalog and system records restate the napi
 declarations, and the daemon's `native-contracts.ts` fails type checking when
 the two drift apart.
 

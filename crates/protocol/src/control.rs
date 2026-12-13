@@ -312,7 +312,58 @@ pub enum ControlMessage {
     Pong,
 }
 
-/// Type-only bindings consumed by the browser and daemon. JSON resource payloads
+/// Public RPC names. Only the server grants management access to a registration.
+pub const MANAGEMENT_METHODS: &[&str] = &[
+    "catalogList",
+    "workspaceCreate",
+    "workspaceUpdate",
+    "workspaceDelete",
+    "directoryList",
+    "providerList",
+    "providerCreate",
+    "providerUpdate",
+    "providerRemove",
+    "providerTest",
+    "providerProbe",
+    "providerDiscoverWorkspaces",
+    "providerDiscoverMcpServers",
+    "providerInstall",
+    "providerLogin",
+    "providerUpgrade",
+    "capabilities",
+    "systemStatus",
+    "terminalList",
+    "terminalDial",
+    "terminalHangup",
+    "_deskfleet/session/create",
+    "_deskfleet/session/list",
+    "_deskfleet/session/fork",
+    "_deskfleet/session/archive",
+    "_deskfleet/session/restore",
+    "_deskfleet/session/rename",
+    "_deskfleet/session/yolo",
+    "_deskfleet/session/read",
+    "_deskfleet/session/unread",
+    "_deskfleet/session/delete",
+    "_deskfleet/session/configuration",
+    "_deskfleet/session/configure",
+    "_deskfleet/session/switch-agent",
+    "_deskfleet/agent/configuration",
+    "_deskfleet/agent/usage",
+    "_deskfleet/command/get",
+    "_deskfleet/git/branches",
+    "scheduleList",
+    "scheduleCreate",
+    "scheduleUpdate",
+    "scheduleDelete",
+    "scheduleRun",
+    "mcpServerList",
+    "mcpServerCreate",
+    "mcpServerUpdate",
+    "mcpServerRemove",
+];
+
+/// Bindings consumed by the browser and daemon. JSON resource payloads
 /// deliberately remain opaque here; their feature owners validate those models.
 pub fn typescript() -> String {
     let config = ts_rs::Config::default();
@@ -348,6 +399,9 @@ pub fn typescript() -> String {
         output.push_str(&declaration);
         output.push('\n');
     }
+    output.push_str("export const MANAGEMENT_METHODS = ");
+    output.push_str(&serde_json::to_string(MANAGEMENT_METHODS).expect("serializable RPC names"));
+    output.push_str(" as const\n");
     output
 }
 

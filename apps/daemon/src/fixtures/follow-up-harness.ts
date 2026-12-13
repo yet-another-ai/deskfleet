@@ -23,13 +23,17 @@ import type { TriageModel } from "../super-agent/triage.ts"
 import { superWorkspaces } from "../super-agent/workspaces.ts"
 import { TerminalSessions } from "../terminals/terminals.ts"
 
-/** Shared scheduled follow-up harness: temporary SQLite, real scheduler, real Worker journal, scripted ACP provider. */
-export async function eventually<T>(read: () => Promise<T>, ready: (value: T) => boolean, timeoutMs = 12_000): Promise<T> {
+export async function eventually<T>(
+  read: () => Promise<T>,
+  ready: (value: T) => boolean,
+  timeoutMs = 12_000,
+  describe?: (value: T) => string,
+): Promise<T> {
   const deadline = Date.now() + timeoutMs
   for (;;) {
     const value = await read()
     if (ready(value)) return value
-    assert.ok(Date.now() < deadline, "Timed out waiting for expected state")
+    if (Date.now() >= deadline) assert.fail(describe?.(value) ?? "Timed out waiting for expected state")
     await delay(15)
   }
 }
@@ -41,6 +45,9 @@ export type ScriptedEvent =
 export interface ScriptedPlan {
   events?: ScriptedEvent[]
   text?: string
+  error?: string
+  onStarted?: () => void
+  waitFor?: () => Promise<void>
 }
 
 export function makeAcpToolBackend(planFor: (prompt: string) => ScriptedPlan) {
@@ -53,6 +60,9 @@ export function makeAcpToolBackend(planFor: (prompt: string) => ScriptedPlan) {
       prompt: async params => {
         const promptText = params.prompt.flatMap(b => b.type === "text" ? [b.text] : []).join("\n")
         const plan = planFor(promptText)
+        plan.onStarted?.()
+        if (plan.waitFor) await plan.waitFor()
+        if (plan.error) throw new Error(plan.error)
         if (plan.events) {
           for (const step of plan.events) {
             if (step.kind === "tool") {
@@ -165,80 +175,93 @@ export async function fillPausedHistory(h: FollowUpHarness, task: ScheduledTask,
   await runToCompletion(h, task.id, actor)
 }
 
-export async function openHarness(directory: string, options: {
+interface HarnessOptions {
+  /** The scheduler can recover before either store, before subscriptions load,
+   * with explicit subscriptions, or with the full takeover policy. */
+  startup?: "schedulerFirst" | "reconcile" | "explicit" | "takeover"
+  openCatalog?: Parameters<DaemonCatalog["init"]>[0]
+  quotas?: TestAgentQuotas
   backend?: BackendAgent
   model?: SuperDecisionModel
+  interactive?: boolean
   triageModel?: (userId: string) => TriageModel | undefined
+  scheduleAuthorize?: (actor: AgentActor) => Promise<AgentActor>
   followUpAuthorize?: (actor: AgentActor) => Promise<AgentActor>
   workspaces?: (userId: string) => Promise<{ id: string; name: string; roots: string[] }[]>
   now?: () => Date
   retryBaseMs?: number
   retryMaxMs?: number
+  historyPageSize?: number
+  historyMaxPages?: number
   stallThresholdMs?: number
   stallCheckIntervalMs?: number
-} = {}) {
+}
+
+/** A temporary SQLite catalog with the real scheduler, Worker journal and a scripted ACP provider. */
+export async function openHarness(directory: string, options: HarnessOptions = {}) {
+  const startup = options.startup ?? "takeover"
+  const takeover = startup === "takeover"
   const catalog = new DaemonCatalog(directory)
-  await catalog.init()
+  await catalog.init(options.openCatalog)
   const backend = options.backend ?? new BackendAgent()
   const providers = new AgentProviders(directory, backend)
   await providers.init()
-  const quotas = new TestAgentQuotas()
+  const quotas = options.quotas ?? new TestAgentQuotas()
   const agents = new AgentSessions(catalog, catalog.native, backend, providers, undefined, undefined, quotas)
   await agents.init()
   const terminals = new TerminalSessions({ directory: join(directory, "terminals") })
   await terminals.init()
   const setup = new ProviderSetup(terminals, { directory })
-  const scheduleAuth = async (actor: AgentActor) => actor
+  const scheduleAuth = options.scheduleAuthorize ?? (async actor => actor)
   const followUpAuth = options.followUpAuthorize ?? scheduleAuth
   const superStore = new LocalSuperStore<SuperUserState>(catalog.native)
-  await superStore.init()
+  if (startup !== "schedulerFirst") await superStore.init()
   const followUpStore = new LocalFollowUpStore(catalog.native)
-  await followUpStore.init()
+  const preload = takeover || startup === "explicit"
+  if (preload) await followUpStore.init()
+  const isActive = (uid: string) => {
+    const auth = followUpStore.getAuth(uid)
+    return !!auth && !auth.globalDisabled && (!takeover || auth.takeoverAllSessions === true) && Object.values(auth.grants).some(g => g.enabled)
+  }
   const schedules = new ScheduledTasks(directory, {
     agents, catalog, providers, authorize: scheduleAuth, now: options.now,
-    isSubscribed: (scheduleId, ownerUserId) => {
+    isSubscribed: !preload ? undefined : (scheduleId, ownerUserId) => {
       const sources = followUpStore.listSources().filter(src => src.sourceKind === "schedule" && src.sourceId === scheduleId)
-      const isActive = (uid: string) => {
-        const auth = followUpStore.getAuth(uid)
-        return !!auth && !auth.globalDisabled && auth.takeoverAllSessions === true && Object.values(auth.grants).some(g => g.enabled)
-      }
       if (sources.some(src => src.state.enabled && !src.state.pausedReason && isActive(src.userId))) return true
-      if (ownerUserId && isActive(ownerUserId) && !sources.some(src => src.userId === ownerUserId)) {
-        return true
-      }
-      return false
+      return takeover && !!ownerUserId && isActive(ownerUserId) && !sources.some(src => src.userId === ownerUserId)
     },
-    shouldEmitCreated: ownerUserId => {
-      const auth = followUpStore.getAuth(ownerUserId)
-      return !!auth && !auth.globalDisabled && auth.takeoverAllSessions === true && Object.values(auth.grants).some(g => g.enabled)
-    },
+    shouldEmitCreated: takeover ? isActive : undefined,
   })
   await schedules.init()
   const operations = new MachineOperations({ agents, catalog, providers, terminals, setup, schedules, capabilities: async () => ({ displays: [], audio: false }) })
+  if (startup === "schedulerFirst") await superStore.init()
   const ws = superWorkspaces(catalog, directory)
   let frontDesk: SuperAgentService | undefined
   const followUp = new SuperFollowUpService({
     followUpStore, superStore, agents, schedules, authorize: followUpAuth,
     workspaces: options.workspaces ?? ws.workspaces,
-    historyCatalog: ws.historyCatalog,
-    onCatalogChanged: listener => catalog.onChange(() => listener()),
+    historyCatalog: takeover ? ws.historyCatalog : undefined,
+    onCatalogChanged: takeover ? listener => catalog.onChange(() => listener()) : undefined,
     triageModel: options.triageModel,
-    onRoomChanged: (uid, wid, sourceId) => frontDesk?.notifySnapshotDirty(uid, wid, sourceId),
+    onRoomChanged: takeover ? (uid, wid, sourceId) => frontDesk?.notifySnapshotDirty(uid, wid, sourceId) : undefined,
+    isInteractiveBusy: options.interactive ? (uid, wid) => frontDesk?.isInteractiveBusy(uid, wid) ?? false : undefined,
     now: options.now,
-    retryBaseMs: options.retryBaseMs ?? 60_000,
-    retryMaxMs: options.retryMaxMs ?? 60_000,
+    retryBaseMs: options.retryBaseMs ?? (takeover ? 60_000 : undefined),
+    retryMaxMs: options.retryMaxMs ?? (takeover ? 60_000 : undefined),
+    historyPageSize: options.historyPageSize,
+    historyMaxPages: options.historyMaxPages,
     stallThresholdMs: options.stallThresholdMs,
-    stallCheckIntervalMs: options.stallCheckIntervalMs ?? 0,
+    stallCheckIntervalMs: options.stallCheckIntervalMs ?? (takeover ? 0 : undefined),
   })
   const scheduleHost: ScheduleCommandHost = {
     handleSchedule: (method, params, actor) => operations.handle(method, params, actor),
     listSchedules: () => schedules.snapshot(),
     subscribeSchedule: params => followUp.subscribeSchedule(params).then(() => {}),
-    setAdoptAllSchedules: (enabled, actor, opts) => followUp.setAdoptAllSchedules(enabled, actor, opts),
-    isFollowUpAuthorized: uid => followUp.isTakeoverActive(uid),
+    setAdoptAllSchedules: takeover ? (enabled, actor, opts) => followUp.setAdoptAllSchedules(enabled, actor, opts) : undefined,
+    isFollowUpAuthorized: uid => takeover ? followUp.isTakeoverActive(uid) : followUp.isAuthorized(uid),
     getScheduleSubscription: (uid, wid, sid) => followUp.getScheduleSubscription(uid, wid, sid),
     listScheduleRuns: async (uid, wid, sid, limit) => (await followUp.listRuns({ userId: uid, workspaceId: wid, sourceKind: "schedule", sourceId: sid, limit })).runs,
-    getScheduleRun: (uid, wid, sid, runId) => followUp.getScheduleRun(uid, wid, sid, runId),
+    getScheduleRun: takeover ? (uid, wid, sid, runId) => followUp.getScheduleRun(uid, wid, sid, runId) : undefined,
   }
   frontDesk = new SuperAgentService({
     registration: () => ({ teamId: "team-1", machineId: "machine-1" }),
@@ -251,11 +274,11 @@ export async function openHarness(directory: string, options: {
   await frontDesk.init()
   return {
     catalog, providers, agents, schedules, operations, superStore, followUpStore, followUp, frontDesk,
-    enableAuth: (actor: AgentActor, installationId: string, opts?: { takeoverAllSessions?: boolean }) =>
+    enableAuth: (actor: AgentActor, installationId: string, opts?: { takeoverAllSessions?: boolean; deviceLabel?: string }) =>
       frontDesk.handle("_deskfleet/super-agent/followUpAuth", {
         action: "enable",
         installationId,
-        deviceLabel: installationId,
+        deviceLabel: opts?.deviceLabel ?? installationId,
         takeoverAllSessions: opts?.takeoverAllSessions ?? true,
       }, actor) as Promise<FollowUpAuthReceipt>,
     disableAuth: (actor: AgentActor, installationId: string) =>
@@ -278,6 +301,7 @@ export async function openHarness(directory: string, options: {
       await schedules.close()
       await agents.close()
       await terminals.close()
+      await superStore.close()
       await catalog.close()
     },
   }

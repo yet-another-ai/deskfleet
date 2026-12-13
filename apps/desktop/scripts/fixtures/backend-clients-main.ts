@@ -7,7 +7,6 @@ import { installCentralAccount } from "../../src/main/central-account.ts"
 import { installLocalChannels } from "../../src/main/local-channels.ts"
 import { installMuxChannels } from "../../src/main/mux-channels.ts"
 import { nativeMuxPeer } from "../../src/main/mux-peer.ts"
-import { installDesktopMediaIpc } from "../../src/main/desktop-media.ts"
 import { attachMainRenderer } from "../../src/main/ipc.ts"
 import { installSettings, publishLocalAgentState } from "../../src/main/settings.ts"
 import { LocalAgentController } from "../../src/main/local-agent-controller.ts"
@@ -377,7 +376,6 @@ void app.whenReady().then(async () => {
   let localChannels: ReturnType<typeof installLocalChannels> | undefined
   let muxChannels: ReturnType<typeof installMuxChannels> | undefined
   if (context.mode === "electron") {
-    installDesktopMediaIpc()
     controller = new LocalAgentController(join(context.profileDirectory, "settings.json"), createLocalAgentRuntime({ directory: context.daemonDirectory }), publishLocalAgentState)
     keepAwake = new KeepAwakeController(join(context.profileDirectory, "keep-awake.json"), powerSaveBlocker)
     installSettings(controller, keepAwake, new NotificationSettingsController(join(app.getPath("userData"), "notifications.json")), new HostSettingsController(context.daemonDirectory))

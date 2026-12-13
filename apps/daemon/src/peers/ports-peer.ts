@@ -1,6 +1,7 @@
 import { createPeer, type NativePeer, type PeerConfig } from "@deskfleet/native"
 import type { PortForwardRequest } from "@deskfleet/client/ports"
-import { connectPortPeer, type PortConnection, type PortPeerFactory, type PortSignaling } from "@deskfleet/client/ports-signaling"
+import type { PeerSignaling } from "@deskfleet/client/peer-signaling"
+import { connectPortPeer, type PortConnection, type PortPeerFactory } from "@deskfleet/client/ports-signaling"
 
 export type OpenPortTransport = (config: PeerConfig) => Promise<{ peer: NativePeer; close(): Promise<void> }>
 
@@ -53,7 +54,7 @@ export function createNativePortPeer(
 }
 
 export function openNativePortForward(
-  central: PortSignaling, request: PortForwardRequest, failed: (error: Error) => void, signal: AbortSignal,
+  central: PeerSignaling, request: PortForwardRequest, failed: (error: Error) => void, signal: AbortSignal,
   open?: OpenPortTransport,
 ): Promise<PortConnection> {
   return connectPortPeer(central, request.target, createNativePortPeer(request, signal, { open }), failed, signal)

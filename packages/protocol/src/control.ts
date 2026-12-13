@@ -1,11 +1,11 @@
-import type { TerminalDial, TerminalSessionEvent, TerminalSummary } from "./terminal.ts"
-import type { CatalogEvent, CatalogMethods } from "./catalog.ts"
+import type { TerminalDial, TerminalSummary } from "./terminal.ts"
+import type { CatalogMethods } from "./catalog.ts"
 import type { FilesystemMethods } from "./filesystem.ts"
-import type { ProviderEvent, ProviderMethods } from "./provider.ts"
+import type { ProviderMethods } from "./provider.ts"
 import type { CentralStatus, EnrollmentTarget, HostCentralStatus, MachineEnrollment, PreparedEnrollment } from "./central.ts"
 import type { SystemMethods } from "./system.ts"
 
-/** Provisional local IPC contract. Media remains on WebRTC. */
+/** Desktop signaling payloads. Media remains on WebRTC. */
 export type VideoCodec = "h264" | "h265" | "av1" | "pyrowave"
 
 export interface IceCandidate {
@@ -142,12 +142,13 @@ export interface LocalDaemonInfo extends DesktopPermissionsState {
   desktop: boolean
 }
 
-export type DaemonEvent = DesktopEvent | TerminalSessionEvent | CatalogEvent | ProviderEvent
+export type DaemonEvent =
   | { kind: "desktopPermissionsChanged"; permissions: DesktopPermissionsState }
   | { kind: "localChannelMessage"; peerId: string; sequence: number; data: string; isString: boolean }
   | { kind: "localChannelClosed"; peerId: string; error?: string }
 
-export interface ControlMethods extends CatalogMethods, FilesystemMethods, ProviderMethods, SystemMethods {
+/** Host setup and authenticated local channel claims. Team resources require a registration. */
+export interface ControlMethods {
   permissionsRefresh: { params: Record<string, never>; result: DesktopPermissionsState }
   permissionRequest: { params: { permission: DesktopPermissionKind }; result: DesktopPermissionsState }
   centralStatus: { params: Record<string, never>; result: HostCentralStatus }
@@ -161,15 +162,15 @@ export interface ControlMethods extends CatalogMethods, FilesystemMethods, Provi
   hello: { params: { token: string }; result: LocalDaemonInfo }
   shutdown: { params: Record<string, never>; result: null }
   capabilities: { params: Record<string, never>; result: DesktopCapabilities }
-  offer: { params: DesktopOffer; result: { sdp: string } }
-  terminalOffer: { params: TerminalOffer; result: { sdp: string } }
-  agentOffer: { params: TerminalOffer; result: { sdp: string } }
+}
+
+/** Validated by the machine selected by the backend, independent of discovery framing. */
+export interface MachineMethods extends Pick<CatalogMethods, "catalogList" | "workspaceCreate" | "workspaceUpdate" | "workspaceDelete">,
+  FilesystemMethods, ProviderMethods, SystemMethods {
+  capabilities: ControlMethods["capabilities"]
   terminalList: { params: Record<string, never>; result: TerminalSummary[] }
   terminalDial: { params: TerminalDial; result: TerminalSummary }
   terminalHangup: { params: { terminalId: string }; result: null }
-  candidate: { params: { sessionId: string; candidate: IceCandidate }; result: null }
-  start: { params: DesktopStart; result: null }
-  close: { params: { sessionId: string }; result: null }
 }
 
 export type ControlMethod = keyof ControlMethods
@@ -186,7 +187,7 @@ export interface DaemonDiscovery {
   token: string
 }
 
-/** Limit client requests; accumulated catalog responses may be larger. */
+/** Maximum serialized discovery request size, including framing. */
 export const MAX_CONTROL_MESSAGE_BYTES = 256 * 1024
 /** DataChannel messages are chunked before crossing the discovery IPC socket. */
 export const MAX_LOCAL_MESSAGE_BYTES = 64 * 1024

@@ -6,154 +6,18 @@ import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import test from "node:test"
 import { HttpError } from "@deskfleet/client/request-diagnostics"
-import { BackendAgent } from "../../../../scripts/fixtures/backend-agent.ts"
 import type { AgentActor } from "@deskfleet/protocol/agent"
-import { AgentProviders } from "../providers/providers.ts"
-import { AgentSessions } from "../agent/sessions.ts"
-import { DaemonCatalog } from "../machine/catalog.ts"
-import { TestAgentQuotas } from "../fixtures/agent-quotas.ts"
-import { MachineOperations } from "../machine/operations.ts"
-import { ProviderSetup } from "../providers/setup.ts"
+import { eventually, makeAcpToolBackend, openHarness } from "../fixtures/follow-up-harness.ts"
 import type { SchedulePrivateEvent, ScheduleRun, ScheduledTask } from "@deskfleet/protocol/schedule"
-import { ScheduledTasks } from "../schedules/scheduled-tasks.ts"
 import { classifyJournalReadError } from "./follow-up-evidence.ts"
-import type { FollowUpAuthReceipt, FollowUpRunsPage } from "@deskfleet/protocol/super-agent-follow-up"
-import { LocalFollowUpStore, MemoryFollowUpStore } from "./follow-up-store.ts"
-import { SuperFollowUpService } from "./follow-up.ts"
+import type { FollowUpRunsPage } from "@deskfleet/protocol/super-agent-follow-up"
+import { MemoryFollowUpStore } from "./follow-up-store.ts"
 import type { SuperSnapshot } from "@deskfleet/protocol/super-agent"
-import type { ScheduleCommandHost } from "./schedule.ts"
-import { SuperAgentService, type SuperUserState } from "./service.ts"
-import { LocalSuperStore } from "./store.ts"
-import { looksCleanNoRisk, type TriageModel } from "./triage.ts"
-import { superWorkspaces } from "./workspaces.ts"
-import { TerminalSessions } from "../terminals/terminals.ts"
+import { looksCleanNoRisk } from "./triage.ts"
+
+const retry = { retryBaseMs: 40, retryMaxMs: 200 }
 
 const userA: AgentActor = { kind: "user", userId: "user-a", deviceId: "login-a" }
-
-async function eventually<T>(read: () => Promise<T>, ready: (value: T) => boolean, timeoutMs = 12_000): Promise<T> {
-  const deadline = Date.now() + timeoutMs
-  for (;;) {
-    const value = await read()
-    if (ready(value)) return value
-    assert.ok(Date.now() < deadline, "Timed out waiting for expected state")
-    await delay(15)
-  }
-}
-
-function makeBackend(replyFor: (prompt: string) => { text?: string; error?: string }) {
-  const backend = new BackendAgent()
-  const baseConnect = backend.connect.bind(backend)
-  backend.connect = async (config, client) => {
-    const conn = await baseConnect(config, client)
-    return {
-      ...conn,
-      prompt: async params => {
-        const promptText = params.prompt.flatMap(b => b.type === "text" ? [b.text] : []).join("\n")
-        const plan = replyFor(promptText)
-        if (plan.error) throw new Error(plan.error)
-        if (plan.text && plan.text.length > 0) {
-          await client.onUpdate({
-            sessionId: params.sessionId,
-            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: plan.text } },
-          })
-        }
-        return { stopReason: "end_turn" }
-      },
-    }
-  }
-  return backend
-}
-
-interface HarnessOptions {
-  backend?: BackendAgent
-  scheduleAuthorize?: (actor: AgentActor) => Promise<AgentActor>
-  followUpAuthorize?: (actor: AgentActor) => Promise<AgentActor>
-  triageModel?: (userId: string) => TriageModel | undefined
-  /** When true, mimics production `machine-runtime.ts` order (`followUpStore.init()` before `ScheduledTasks`). */
-  productionInitOrder?: boolean
-  retryBaseMs?: number
-  retryMaxMs?: number
-}
-
-async function openHarness(directory: string, options: HarnessOptions = {}) {
-  const catalog = new DaemonCatalog(directory)
-  await catalog.init()
-  const backend = options.backend ?? new BackendAgent()
-  const providers = new AgentProviders(directory, backend)
-  await providers.init()
-  const quotas = new TestAgentQuotas()
-  const agents = new AgentSessions(catalog, catalog.native, backend, providers, undefined, undefined, quotas)
-  await agents.init()
-  const terminals = new TerminalSessions({ directory: join(directory, "terminals") })
-  await terminals.init()
-  const setup = new ProviderSetup(terminals, { directory })
-  const scheduleAuth = options.scheduleAuthorize ?? (async actor => actor)
-  const followUpAuth = options.followUpAuthorize ?? scheduleAuth
-  const superStore = new LocalSuperStore<SuperUserState>(catalog.native)
-  await superStore.init()
-  const followUpStore = new LocalFollowUpStore(catalog.native)
-  let schedules: ScheduledTasks
-  if (options.productionInitOrder) {
-    await followUpStore.init()
-    schedules = new ScheduledTasks(directory, {
-      agents, catalog, providers, authorize: scheduleAuth,
-      isSubscribed: scheduleId => followUpStore.listSources().some(src =>
-        src.sourceKind === "schedule"
-        && src.sourceId === scheduleId
-        && src.state.enabled
-        && !src.state.pausedReason
-        && (() => {
-          const auth = followUpStore.getAuth(src.userId)
-          return !!auth && !auth.globalDisabled && Object.values(auth.grants).some(g => g.enabled)
-        })()),
-    })
-    await schedules.init()
-  } else {
-    schedules = new ScheduledTasks(directory, { agents, catalog, providers, authorize: scheduleAuth })
-    await schedules.init()
-  }
-  const operations = new MachineOperations({ agents, catalog, providers, terminals, setup, schedules, capabilities: async () => ({ displays: [], audio: false }) })
-  const ws = superWorkspaces(catalog, directory)
-  const followUp = new SuperFollowUpService({
-    followUpStore, superStore, agents, schedules, authorize: followUpAuth,
-    workspaces: ws.workspaces,
-    triageModel: options.triageModel,
-    retryBaseMs: options.retryBaseMs ?? 40,
-    retryMaxMs: options.retryMaxMs ?? 200,
-  })
-  const scheduleHost: ScheduleCommandHost = {
-    handleSchedule: (method, params, actor) => operations.handle(method, params, actor),
-    listSchedules: () => schedules.snapshot(),
-    subscribeSchedule: params => followUp.subscribeSchedule(params).then(() => {}),
-    isFollowUpAuthorized: uid => followUp.isAuthorized(uid),
-    getScheduleSubscription: (uid, wid, sid) => followUp.getScheduleSubscription(uid, wid, sid),
-    listScheduleRuns: async (uid, wid, sid, limit) => (await followUp.listRuns({ userId: uid, workspaceId: wid, sourceKind: "schedule", sourceId: sid, limit })).runs,
-  }
-  const frontDesk = new SuperAgentService({
-    registration: () => ({ teamId: "team-1", machineId: "machine-1" }),
-    coordinatorOptions: async () => ({ models: [], defaultReasoningEfforts: [] }),
-    coordinatorModel: () => (async () => ({ reason: "default", actions: [{ kind: "answer", text: "ok" }] })),
-    agents, store: superStore, followUp, schedules: scheduleHost, authorize: followUpAuth,
-    providers: () => providers.metadata().providers, ...ws,
-  })
-  await followUp.init()
-  await frontDesk.init()
-  return {
-    catalog, providers, agents, schedules, operations, superStore, followUpStore, followUp, frontDesk,
-    enableAuth: (actor: AgentActor, installationId: string) =>
-      frontDesk.handle("_deskfleet/super-agent/followUpAuth", { action: "enable", installationId, deviceLabel: installationId, takeoverAllSessions: true }, actor) as Promise<FollowUpAuthReceipt>,
-    disableAuth: (actor: AgentActor, installationId: string) =>
-      frontDesk.handle("_deskfleet/super-agent/followUpAuth", { action: "disable", installationId }, actor) as Promise<FollowUpAuthReceipt>,
-    async close() {
-      await followUp.close()
-      await frontDesk.close()
-      await schedules.close()
-      await agents.close()
-      await terminals.close()
-      await catalog.close()
-    },
-  }
-}
 
 // ============================================================================
 // 14 · P1 (Daemon): Unknown/classic disable is strictly idempotent (no authVersion bump),
@@ -170,7 +34,8 @@ test("R2 14-P1 daemon: idempotent disable does not bump authVersion and concurre
   let pauseNextTriage = false
 
   const h = await openHarness(dir, {
-    backend: makeBackend(() => ({ text: "Daily Risk Digest: 4 commits audited, 1 slow query in billing.ts" })),
+    ...retry, startup: "reconcile",
+    backend: makeAcpToolBackend(() => ({ text: "Daily Risk Digest: 4 commits audited, 1 slow query in billing.ts" })),
     triageModel: () => async (input, signal) => {
       if (pauseNextTriage) {
         pauseNextTriage = false
@@ -275,7 +140,8 @@ for (const productionInitOrder of [true, false]) {
     await mkdir(project, { recursive: true })
 
     // Phase 1: Create schedule, enable SA & subscribe, then close cleanly.
-    const h1 = await openHarness(dir, { productionInitOrder })
+    const startup = productionInitOrder ? "explicit" : "reconcile"
+    const h1 = await openHarness(dir, { ...retry, startup })
     const wsId = (await h1.catalog.native.createWorkspace("CrashRecovery", [{ path: project }])).id
     const provider = (await h1.providers.create({ template: "codex", name: "Codex", env: {} })).id
     await h1.enableAuth(userA, "inst-mac")
@@ -317,7 +183,7 @@ for (const productionInitOrder of [true, false]) {
     await writeFile(scheduleFile, JSON.stringify(saved, null, 2))
 
     // Phase 3: First restart after crash -> native `interrupted`, SA history `interrupted`, main chat gets EXACTLY 1 notice!
-    const h2 = await openHarness(dir, { productionInitOrder })
+    const h2 = await openHarness(dir, { ...retry, startup })
     try {
       const nativeTask = h2.schedules.snapshot().find(item => item.id === task.id)!
       const nativeRun = nativeTask.runs.find(r => r.id === crashedRunId)!
@@ -344,7 +210,7 @@ for (const productionInitOrder of [true, false]) {
     }
 
     // Phase 4: Consecutive SECOND restart -> ZERO duplicate notices, history stays interrupted!
-    const h3 = await openHarness(dir, { productionInitOrder })
+    const h3 = await openHarness(dir, { ...retry, startup })
     try {
       await h3.followUp.drainScheduleEvents()
       await delay(80)
@@ -402,8 +268,8 @@ test("R2 11-P1: late run_started retrying after run_finished never downgrades de
   // 3) Restart/replay stale `run_started` (`claimed`), late `run_started` (`running`), and duplicate `run_finished` (`completed`).
   let failFirstRunStartedAuth = true
   const h1 = await openHarness(dir, {
-    productionInitOrder: true,
-    backend: makeBackend(() => ({ text: "Morning Digest: 3 PRs merged, latency p99 120ms" })),
+    ...retry, startup: "explicit",
+    backend: makeAcpToolBackend(() => ({ text: "Morning Digest: 3 PRs merged, latency p99 120ms" })),
     followUpAuthorize: async actor => {
       if (actor.deviceId === "follow-up-delegation" && failFirstRunStartedAuth) {
         failFirstRunStartedAuth = false
@@ -469,7 +335,7 @@ test("R2 11-P1: late run_started retrying after run_finished never downgrades de
   await writeFile(scheduleFile, JSON.stringify(saved, null, 2))
 
   // Reopen & drain -> stale events are cleanly acked WITHOUT downgrading state or duplicating delivery!
-  const h2 = await openHarness(dir, { productionInitOrder: true })
+  const h2 = await openHarness(dir, { ...retry, startup: "explicit" })
   try {
     await h2.followUp.drainScheduleEvents()
     assert.equal(h2.schedules.pendingPrivateEvents().length, 0, "Stale/duplicate events must drain cleanly")
@@ -521,7 +387,7 @@ test("R2 13-P1: transient SQLITE_BUSY defers delivery without fabricating empty/
   }
 
   const h = await openHarness(dir, {
-    productionInitOrder: true,
+    startup: "explicit",
     retryBaseMs: 60_000, // Keep retry manual so we can assert exact pre-recovery state deterministically!
     retryMaxMs: 60_000,
     followUpAuthorize: async actor => {
@@ -530,7 +396,7 @@ test("R2 13-P1: transient SQLITE_BUSY defers delivery without fabricating empty/
       }
       return actor
     },
-    backend: makeBackend(() => replyMode === "full"
+    backend: makeAcpToolBackend(() => replyMode === "full"
       ? { text: "Evening Summary: deployed v2.4.1 with zero regressions" }
       : { text: "" }),
   })
@@ -722,8 +588,8 @@ test("R2 9-P2: exceptions_only stays quiet on negated clean reports while delive
   let idx = 0
 
   const h = await openHarness(dir, {
-    productionInitOrder: true,
-    backend: makeBackend(() => scriptedReplies[idx++] ?? { text: "ok" }),
+    ...retry, startup: "explicit",
+    backend: makeAcpToolBackend(() => scriptedReplies[idx++] ?? { text: "ok" }),
   })
   t.after(async () => { await h.close(); await rm(dir, { recursive: true, force: true }) })
 
