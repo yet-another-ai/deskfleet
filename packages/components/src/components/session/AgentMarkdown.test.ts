@@ -324,6 +324,29 @@ test("renders mermaid diagrams, toolbar controls, and LaTeX copy button", async 
   expect(copyButton.attributes("data-copied")).toBe("true")
 })
 
+test("renders generated Markdown fences as inline documents with a source lens", async () => {
+  const view = render({}, "```markdown\n# Plan\n\nShip it.\n```")
+  await vi.waitFor(() => expect(view.find("[data-markdown-preview]").exists()).toBe(true))
+  await vi.waitFor(() => expect(view.text()).toContain("Ship it."))
+
+  expect(view.find("[data-code-block]").exists()).toBe(false)
+  expect(view.get('[data-preview-action="preview-markdown"]').attributes("aria-pressed")).toBe("true")
+
+  await view.get('[data-preview-action="source"]').trigger("click")
+  await flushPromises()
+  expect(view.get("pre code").text()).toBe("# Plan\n\nShip it.")
+})
+
+test("uses a Markdown filename fence as the document title and keeps other fences as code", async () => {
+  const view = render({}, "```notes/release.md\n# Notes\n```\n\n```ts\nconst value = 1\n```")
+  await vi.waitFor(() => expect(view.find("[data-markdown-preview]").exists()).toBe(true))
+  await vi.waitFor(() => expect(view.text()).toContain("Notes"))
+
+  expect(view.text()).toContain("release.md")
+  expect(view.findAll("[data-code-block]")).toHaveLength(1)
+  expect(view.get("[data-code-block]").text()).toContain("const value = 1")
+})
+
 test("renders Mermaid with the selected application theme and updates existing diagrams", async () => {
   const appearance = useAppearanceStore()
   appearance.settings.theme = "light"
