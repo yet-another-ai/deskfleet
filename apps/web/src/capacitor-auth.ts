@@ -63,7 +63,7 @@ async function openCapacitorExternal(url: string): Promise<void> {
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
     throw new Error("Invalid external URL")
   }
-  if (Capacitor.getPlatform() === "android") {
+  if (Capacitor.getPlatform() === "android" || Capacitor.getPlatform() === "ohos") {
     await DeskFleetBridge.openExternal({ url: parsed.toString() })
     return
   }

@@ -1,4 +1,5 @@
 //! Native Opus playout. The output device clock determines when each 20 ms packet is decoded.
+#![cfg_attr(target_env = "ohos", allow(unsafe_code))]
 
 use parking_lot::Mutex;
 use std::sync::Arc;
@@ -6,7 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
+#[cfg(not(target_env = "ohos"))]
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+#[cfg(not(target_env = "ohos"))]
 use cpal::{FromSample, SampleFormat, SizedSample};
 use deskfleet_native::rtc::AudioReceiver;
 use tokio::sync::watch;
@@ -139,6 +142,7 @@ impl Playout {
         [self.pcm[i], self.pcm[i + 1]]
     }
 
+    #[cfg(not(target_env = "ohos"))]
     fn render<T: SizedSample + FromSample<f32>>(
         &mut self,
         output: &mut [T],
@@ -169,14 +173,39 @@ impl Playout {
             }
         }
     }
+
+    #[cfg(target_env = "ohos")]
+    fn render_s16le(&mut self, output: &mut [u8], muted: bool) {
+        for frame in output.as_chunks_mut::<4>().0 {
+            while self.phase >= self.rate {
+                self.phase -= self.rate;
+                self.previous = self.current;
+                self.current = self.read_frame();
+            }
+            let fraction = self.phase as f32 / self.rate as f32;
+            self.phase += u64::from(RATE);
+            if muted {
+                frame.fill(0);
+            } else {
+                let left = self.previous[0] + (self.current[0] - self.previous[0]) * fraction;
+                let right = self.previous[1] + (self.current[1] - self.previous[1]) * fraction;
+                let l_i16 = (left.clamp(-1.0, 1.0) * 32767.0) as i16;
+                let r_i16 = (right.clamp(-1.0, 1.0) * 32767.0) as i16;
+                frame[0..2].copy_from_slice(&l_i16.to_le_bytes());
+                frame[2..4].copy_from_slice(&r_i16.to_le_bytes());
+            }
+        }
+    }
 }
 
+#[cfg(not(target_env = "ohos"))]
 struct Output {
     _stream: cpal::Stream,
     failed: Arc<AtomicBool>,
     buffer: Arc<Mutex<JitterBuffer>>,
 }
 
+#[cfg(not(target_env = "ohos"))]
 impl Output {
     fn open(muted: Arc<AtomicBool>) -> Result<Self, Error> {
         #[cfg(target_os = "android")]
@@ -227,6 +256,7 @@ impl Output {
     }
 }
 
+#[cfg(not(target_env = "ohos"))]
 fn stream<T: SizedSample + FromSample<f32>>(
     device: &cpal::Device,
     config: cpal::StreamConfig,
@@ -244,6 +274,194 @@ fn stream<T: SizedSample + FromSample<f32>>(
         None,
     )
 }
+
+#[cfg(target_env = "ohos")]
+mod ohos_audio {
+    use super::*;
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    struct OH_AudioStreamBuilder {
+        _private: [u8; 0],
+    }
+
+    #[repr(C)]
+    struct OH_AudioRenderer {
+        _private: [u8; 0],
+    }
+
+    type WriteDataCallback =
+        extern "C" fn(*mut OH_AudioRenderer, *mut c_void, *mut c_void, i32) -> i32;
+
+    const AUDIOSTREAM_SUCCESS: i32 = 0;
+    const AUDIOSTREAM_TYPE_RENDERER: i32 = 1;
+    const AUDIOSTREAM_SAMPLE_S16LE: i32 = 1;
+    const AUDIOSTREAM_ENCODING_TYPE_RAW: i32 = 0;
+    const AUDIOSTREAM_USAGE_GAME: i32 = 3;
+    const AUDIO_DATA_CALLBACK_RESULT_INVALID: i32 = -1;
+    const AUDIO_DATA_CALLBACK_RESULT_VALID: i32 = 0;
+
+    #[link(name = "ohaudio")]
+    unsafe extern "C" {
+        fn OH_AudioStreamBuilder_Create(
+            builder: *mut *mut OH_AudioStreamBuilder,
+            stream_type: i32,
+        ) -> i32;
+        fn OH_AudioStreamBuilder_Destroy(builder: *mut OH_AudioStreamBuilder) -> i32;
+        fn OH_AudioStreamBuilder_SetSamplingRate(
+            builder: *mut OH_AudioStreamBuilder,
+            rate: i32,
+        ) -> i32;
+        fn OH_AudioStreamBuilder_SetChannelCount(
+            builder: *mut OH_AudioStreamBuilder,
+            channel_count: i32,
+        ) -> i32;
+        fn OH_AudioStreamBuilder_SetSampleFormat(
+            builder: *mut OH_AudioStreamBuilder,
+            format: i32,
+        ) -> i32;
+        fn OH_AudioStreamBuilder_SetEncodingType(
+            builder: *mut OH_AudioStreamBuilder,
+            encoding_type: i32,
+        ) -> i32;
+        fn OH_AudioStreamBuilder_SetRendererInfo(
+            builder: *mut OH_AudioStreamBuilder,
+            usage: i32,
+        ) -> i32;
+        fn OH_AudioStreamBuilder_SetRendererWriteDataCallback(
+            builder: *mut OH_AudioStreamBuilder,
+            callback: WriteDataCallback,
+            user_data: *mut c_void,
+        ) -> i32;
+        fn OH_AudioStreamBuilder_GenerateRenderer(
+            builder: *mut OH_AudioStreamBuilder,
+            renderer: *mut *mut OH_AudioRenderer,
+        ) -> i32;
+        fn OH_AudioRenderer_Start(renderer: *mut OH_AudioRenderer) -> i32;
+        fn OH_AudioRenderer_Stop(renderer: *mut OH_AudioRenderer) -> i32;
+        fn OH_AudioRenderer_Release(renderer: *mut OH_AudioRenderer) -> i32;
+    }
+
+    struct CallbackContext {
+        playout: Playout,
+        muted: Arc<AtomicBool>,
+    }
+
+    extern "C" fn on_write_data(
+        _renderer: *mut OH_AudioRenderer,
+        user_data: *mut c_void,
+        audio_data: *mut c_void,
+        audio_data_size: i32,
+    ) -> i32 {
+        if user_data.is_null() || audio_data.is_null() || audio_data_size <= 0 {
+            return AUDIO_DATA_CALLBACK_RESULT_INVALID;
+        }
+        let len = match usize::try_from(audio_data_size) {
+            Ok(len) => len,
+            Err(_) => return AUDIO_DATA_CALLBACK_RESULT_INVALID,
+        };
+        // SAFETY: `user_data` points to `CallbackContext` kept alive until after
+        // `OH_AudioRenderer_Release` joins the OHAudio callback thread; `audio_data`
+        // points to `len` writable PCM bytes owned by OHAudio for this callback.
+        unsafe {
+            let ctx = &mut *user_data.cast::<CallbackContext>();
+            let bytes = std::slice::from_raw_parts_mut(audio_data.cast::<u8>(), len);
+            ctx.playout
+                .render_s16le(bytes, ctx.muted.load(Ordering::Relaxed));
+        }
+        AUDIO_DATA_CALLBACK_RESULT_VALID
+    }
+
+    pub(super) struct OhosOutput {
+        renderer: *mut OH_AudioRenderer,
+        ctx: *mut CallbackContext,
+        pub(super) failed: Arc<AtomicBool>,
+        pub(super) buffer: Arc<Mutex<JitterBuffer>>,
+    }
+
+    // SAFETY: `OH_AudioRenderer` and `CallbackContext` are accessed only through
+    // OHAudio's serialized renderer lifecycle (`Start` on open, `Stop`/`Release` on drop).
+    unsafe impl Send for OhosOutput {}
+    // SAFETY: Shared references only read `failed` (`AtomicBool`) and `buffer` (`Mutex`).
+    unsafe impl Sync for OhosOutput {}
+
+    impl OhosOutput {
+        pub(super) fn open(muted: Arc<AtomicBool>) -> Result<Self, Error> {
+            let buffer = Arc::new(Mutex::new(JitterBuffer::default()));
+            let playout = Playout::new(Arc::clone(&buffer), RATE)?;
+            let ctx = Box::into_raw(Box::new(CallbackContext { playout, muted }));
+
+            let mut builder: *mut OH_AudioStreamBuilder = std::ptr::null_mut();
+            // SAFETY: `builder` is an out-pointer initialized by OHAudio.
+            let create_rc =
+                unsafe { OH_AudioStreamBuilder_Create(&mut builder, AUDIOSTREAM_TYPE_RENDERER) };
+            if create_rc != AUDIOSTREAM_SUCCESS || builder.is_null() {
+                // SAFETY: `ctx` was not handed to any live renderer.
+                unsafe { drop(Box::from_raw(ctx)) };
+                return Err(format!("OH_AudioStreamBuilder_Create failed ({create_rc})").into());
+            }
+
+            let mut renderer: *mut OH_AudioRenderer = std::ptr::null_mut();
+            // SAFETY: `builder` is valid until `OH_AudioStreamBuilder_Destroy`.
+            let gen_rc = unsafe {
+                let _ = OH_AudioStreamBuilder_SetSamplingRate(builder, RATE as i32);
+                let _ = OH_AudioStreamBuilder_SetChannelCount(builder, 2);
+                let _ = OH_AudioStreamBuilder_SetSampleFormat(builder, AUDIOSTREAM_SAMPLE_S16LE);
+                let _ =
+                    OH_AudioStreamBuilder_SetEncodingType(builder, AUDIOSTREAM_ENCODING_TYPE_RAW);
+                let _ = OH_AudioStreamBuilder_SetRendererInfo(builder, AUDIOSTREAM_USAGE_GAME);
+                let _ = OH_AudioStreamBuilder_SetRendererWriteDataCallback(
+                    builder,
+                    on_write_data,
+                    ctx.cast::<c_void>(),
+                );
+                let rc = OH_AudioStreamBuilder_GenerateRenderer(builder, &mut renderer);
+                let _ = OH_AudioStreamBuilder_Destroy(builder);
+                rc
+            };
+
+            if gen_rc != AUDIOSTREAM_SUCCESS || renderer.is_null() {
+                // SAFETY: No renderer was generated, so `on_write_data` will never run.
+                unsafe { drop(Box::from_raw(ctx)) };
+                return Err(
+                    format!("OH_AudioStreamBuilder_GenerateRenderer failed ({gen_rc})").into(),
+                );
+            }
+
+            // SAFETY: `renderer` is a valid generated `OH_AudioRenderer`.
+            let start_rc = unsafe { OH_AudioRenderer_Start(renderer) };
+            if start_rc != AUDIOSTREAM_SUCCESS {
+                // SAFETY: Release the unstarted renderer before reclaiming `ctx`.
+                unsafe {
+                    let _ = OH_AudioRenderer_Release(renderer);
+                    drop(Box::from_raw(ctx));
+                }
+                return Err(format!("OH_AudioRenderer_Start failed ({start_rc})").into());
+            }
+
+            Ok(Self {
+                renderer,
+                ctx,
+                failed: Arc::new(AtomicBool::new(false)),
+                buffer,
+            })
+        }
+    }
+
+    impl Drop for OhosOutput {
+        fn drop(&mut self) {
+            // SAFETY: `Stop` + `Release` terminates the OHAudio callback thread before `ctx` drops.
+            unsafe {
+                let _ = OH_AudioRenderer_Stop(self.renderer);
+                let _ = OH_AudioRenderer_Release(self.renderer);
+                drop(Box::from_raw(self.ctx));
+            }
+        }
+    }
+}
+
+#[cfg(target_env = "ohos")]
+use ohos_audio::OhosOutput as Output;
 
 pub(crate) async fn receive(
     mut receiver: AudioReceiver,

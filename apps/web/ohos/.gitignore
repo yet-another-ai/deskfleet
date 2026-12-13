@@ -1,0 +1,18 @@
+/node_modules
+/oh_modules
+/.hvigor
+/build
+/entry/build
+/entry/oh_modules
+/local.properties
+oh-package-lock.json5
+.DS_Store
+
+# Copied web assets
+/entry/src/main/resources/rawfile/public
+
+# Generated Capacitor config and plugin manifests
+/entry/src/main/resources/rawfile/capacitor.config.json
+/entry/src/main/ets/capacitor/GeneratedPlugins.ets
+/entry/oh-package.json5
+/oh-package.json5

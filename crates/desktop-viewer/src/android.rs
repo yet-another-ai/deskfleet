@@ -23,12 +23,13 @@ use tokio::sync::{mpsc, watch};
 use crate::input::TouchInput;
 use crate::input_queue;
 use crate::protocol::{self, Command};
-#[cfg(target_os = "ios")]
+#[cfg(any(target_os = "ios", target_env = "ohos"))]
 use crate::renderer::NativeWindow;
 use crate::renderer::{PhysicalSize, Renderer};
 use crate::session::{self, Frames};
 use crate::zoom::{self, Zoom};
 use crate::{Error, WindowEvent};
+#[cfg(any(target_os = "android", target_os = "ios"))]
 use deskfleet_native::rtc::mobile_ports;
 
 #[derive(Clone)]
@@ -46,6 +47,30 @@ impl AndroidNotifier {
 
 pub(crate) fn send_pointer(phase: crate::input::PointerPhase, position: (f64, f64)) {
     send_render(RenderCommand::Pointer { phase, position });
+}
+
+#[cfg(target_env = "ohos")]
+pub(crate) fn attach_surface(window: NativeWindow, width: u32, height: u32) {
+    send_render(RenderCommand::SurfaceAttached {
+        window,
+        width,
+        height,
+    });
+}
+
+#[cfg(target_env = "ohos")]
+pub(crate) fn resize_surface(width: u32, height: u32) {
+    send_render(RenderCommand::SurfaceResized { width, height });
+}
+
+#[cfg(target_env = "ohos")]
+pub(crate) fn destroy_surface() {
+    send_render(RenderCommand::SurfaceDestroyed);
+}
+
+#[cfg(target_env = "ohos")]
+pub(crate) fn send_touch(kind: i32, x: f64, y: f64, dx: f64, dy: f64) {
+    send_render(RenderCommand::Touch { kind, x, y, dx, dy });
 }
 
 enum RenderCommand {
@@ -365,7 +390,7 @@ fn send_render(cmd: RenderCommand) {
     }
 }
 
-fn start_session(emitter: Box<dyn Fn(String) -> io::Result<()> + Send + Sync>) {
+pub(crate) fn start_session(emitter: Box<dyn Fn(String) -> io::Result<()> + Send + Sync>) {
     let previous = active_slot().lock().take();
     if let Some(mut previous) = previous {
         previous.stop();
@@ -468,9 +493,9 @@ pub(crate) fn send_view_input(events: Vec<InputEvent>) {
     send_render(RenderCommand::ViewInput(events));
 }
 
-fn send_command(raw: &str) {
+pub(crate) fn send_command(raw: &str) {
     match serde_json::from_str::<Command>(raw) {
-        #[cfg(target_os = "android")]
+        #[cfg(any(target_os = "android", target_env = "ohos"))]
         Ok(Command::Input {
             event: InputEvent::ReleaseAll,
         }) => {
@@ -526,7 +551,7 @@ fn send_command(raw: &str) {
     }
 }
 
-fn stop_session() {
+pub(crate) fn stop_session() {
     let session = active_slot().lock().take();
     if let Some(mut session) = session {
         session.stop();
@@ -684,7 +709,7 @@ fn format_nat_response(result: Result<deskfleet_native::nat::NatTestResult, Stri
     }
 }
 
-fn test_nat_json(server: &str) -> String {
+pub(crate) fn test_nat_json(server: &str) -> String {
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

@@ -1,4 +1,5 @@
 //! Electron owns authorization and signaling. This pipe carries no video pixels.
+#![cfg_attr(target_env = "ohos", allow(dead_code))]
 
 use std::io::{self, Write};
 
@@ -205,7 +206,7 @@ pub(crate) type Emitter = Box<dyn Fn(String) -> io::Result<()> + Send + Sync>;
 
 static EMITTER: OnceLock<Mutex<Option<Emitter>>> = OnceLock::new();
 
-#[cfg(any(target_os = "android", target_os = "ios"))]
+#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
 pub(crate) fn set_emitter(emitter: Option<Emitter>) {
     *EMITTER.get_or_init(|| Mutex::new(None)).lock() = emitter;
 }

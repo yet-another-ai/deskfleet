@@ -1,9 +1,94 @@
 //! Mobile GPU drawing is independent of frame selection.
 
-#![cfg_attr(target_os = "ios", allow(unsafe_code))]
+#![cfg_attr(any(target_os = "ios", target_env = "ohos"), allow(unsafe_code))]
 
 #[cfg(target_os = "android")]
 pub(crate) use ndk::native_window::NativeWindow;
+
+#[cfg(target_env = "ohos")]
+#[link(name = "native_window")]
+unsafe extern "C" {
+    fn OH_NativeWindow_NativeObjectReference(obj: *mut std::ffi::c_void) -> i32;
+    fn OH_NativeWindow_NativeObjectUnreference(obj: *mut std::ffi::c_void) -> i32;
+}
+
+#[cfg(target_env = "ohos")]
+#[derive(Debug)]
+pub(crate) struct NativeWindow(std::ptr::NonNull<std::ffi::c_void>);
+
+#[cfg(target_env = "ohos")]
+// SAFETY: `OHNativeWindow` reference counting and surface queue operations are
+// thread-safe across HarmonyOS Graphic2D (`libnative_window.so`) and `wgpu`.
+unsafe impl Send for NativeWindow {}
+#[cfg(target_env = "ohos")]
+// SAFETY: Shared references only expose the immutable retained `OHNativeWindow` pointer.
+unsafe impl Sync for NativeWindow {}
+
+#[cfg(target_env = "ohos")]
+impl NativeWindow {
+    /// Retain a live `OHNativeWindow*` delivered by `OH_NativeXComponent`.
+    ///
+    /// # Safety
+    /// `ptr` must point to a valid `OHNativeWindow` instance provided by ArkUI.
+    pub(crate) unsafe fn retain_raw(ptr: std::ptr::NonNull<std::ffi::c_void>) -> Self {
+        // SAFETY: `ptr` is a valid `OHNativeWindow*` guaranteed by the caller.
+        unsafe {
+            let _ = OH_NativeWindow_NativeObjectReference(ptr.as_ptr());
+        }
+        Self(ptr)
+    }
+
+    fn width(&self) -> i32 {
+        0
+    }
+
+    fn height(&self) -> i32 {
+        0
+    }
+}
+
+#[cfg(target_env = "ohos")]
+impl Clone for NativeWindow {
+    fn clone(&self) -> Self {
+        // SAFETY: `self.0` was retained on construction and remains live while `self` exists.
+        unsafe {
+            let _ = OH_NativeWindow_NativeObjectReference(self.0.as_ptr());
+        }
+        Self(self.0)
+    }
+}
+
+#[cfg(target_env = "ohos")]
+impl Drop for NativeWindow {
+    fn drop(&mut self) {
+        // SAFETY: Balances `OH_NativeWindow_NativeObjectReference` from `retain_raw` / `clone`.
+        unsafe {
+            let _ = OH_NativeWindow_NativeObjectUnreference(self.0.as_ptr());
+        }
+    }
+}
+
+#[cfg(target_env = "ohos")]
+impl wgpu::rwh::HasWindowHandle for NativeWindow {
+    fn window_handle(&self) -> Result<wgpu::rwh::WindowHandle<'_>, wgpu::rwh::HandleError> {
+        let handle = wgpu::rwh::OhosNdkWindowHandle::new(self.0);
+        // SAFETY: `self.0` remains retained for the lifetime of `self`.
+        Ok(unsafe {
+            wgpu::rwh::WindowHandle::borrow_raw(wgpu::rwh::RawWindowHandle::OhosNdk(handle))
+        })
+    }
+}
+
+#[cfg(target_env = "ohos")]
+impl wgpu::rwh::HasDisplayHandle for NativeWindow {
+    fn display_handle(&self) -> Result<wgpu::rwh::DisplayHandle<'_>, wgpu::rwh::HandleError> {
+        let handle = wgpu::rwh::OhosDisplayHandle::new();
+        // SAFETY: `OhosDisplayHandle` carries no borrowed pointers.
+        Ok(unsafe {
+            wgpu::rwh::DisplayHandle::borrow_raw(wgpu::rwh::RawDisplayHandle::Ohos(handle))
+        })
+    }
+}
 
 #[cfg(target_os = "ios")]
 #[derive(Clone, Debug)]
@@ -97,6 +182,10 @@ fn create_surface(
     {
         instance.create_surface(AndroidSurfaceWindow(window.clone()))
     }
+    #[cfg(target_env = "ohos")]
+    {
+        instance.create_surface(window.clone())
+    }
     #[cfg(target_os = "ios")]
     {
         // SAFETY: `window` holds a retained `CAMetalLayer` pointer.
@@ -110,7 +199,17 @@ fn create_surface(
 
 impl Renderer {
     pub(crate) async fn new(window: NativeWindow, size: PhysicalSize<u32>) -> Result<Self, Error> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let mut instance_desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        #[cfg(target_env = "ohos")]
+        {
+            // Keep both Vulkan (`VK_OHOS_surface` on physical devices) and GLES (`EGL` on the
+            // OHOS emulator, where the virtualized Vulkan ICD lacks `VK_OHOS_surface`), while
+            // clearing debug/validation flags because `InstanceFlags::DEBUG` triggers a NULL
+            // dereference inside the OHOS emulator's `libdgles.z.so` (`d_eglCreateDebugMessageBuffer`).
+            instance_desc.backends = wgpu::Backends::VULKAN | wgpu::Backends::GL;
+            instance_desc.flags = wgpu::InstanceFlags::empty();
+        }
+        let instance = wgpu::Instance::new(instance_desc);
         let surface = create_surface(&instance, &window)?;
         Self::init(instance, surface, window, size).await
     }
@@ -129,11 +228,13 @@ impl Renderer {
                 ..Default::default()
             })
             .await?;
+        let adapter_limits = adapter.limits();
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("desktop viewer"),
                 required_limits: wgpu::Limits::downlevel_defaults()
-                    .using_resolution(adapter.limits()),
+                    .using_resolution(adapter_limits.clone())
+                    .or_worse_values_from(&adapter_limits),
                 ..Default::default()
             })
             .await?;

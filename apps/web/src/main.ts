@@ -35,9 +35,11 @@ import "virtual:uno.css"
 initializeErrorReporting("web")
 installVitePreloadRecovery()
 const configuredServerUrl = import.meta.env.VITE_DESKFLEET_SERVER_URL ?? (import.meta.env.DEV ? "http://localhost:8080" : location.origin)
+const nativePlatform = Capacitor.isNativePlatform() ? Capacitor.getPlatform() : null
+const hasNativeFilesBridge = nativePlatform === "ios" || nativePlatform === "android"
 const adapter = await browserClient(configuredServerUrl, captureCentralRequestError, {
   ...capacitorClientOptions(configuredServerUrl),
-  ...(Capacitor.isNativePlatform() ? { createFiles: createCapacitorFilesApi } : {}),
+  ...(hasNativeFilesBridge ? { createFiles: createCapacitorFilesApi } : {}),
 })
 if (Capacitor.isNativePlatform()) {
   void listenForNativeResume((event, listener) => CapApp.addListener(event, listener))

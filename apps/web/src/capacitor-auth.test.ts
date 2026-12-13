@@ -77,6 +77,30 @@ test("authorize preserves Android external browser + appUrlOpen flow", async () 
   expect(remove).toHaveBeenCalledOnce()
 })
 
+test("authorize supports OHOS (HarmonyOS NEXT) external browser + appUrlOpen flow", async () => {
+  mocks.platform = "ohos"
+  let urlListener: ((event: { url: string }) => void) | undefined
+  const remove = vi.fn(async () => {})
+  mocks.addListener.mockImplementation(async (_event: string, fn: (event: { url: string }) => void) => {
+    urlListener = fn
+    return { remove }
+  })
+  mocks.openExternal.mockImplementation(async () => {
+    urlListener?.({ url: "ai.yetanother.deskfleet://auth/callback#loginCode=ohos-code" })
+  })
+
+  const options = capacitorClientOptions("https://deskfleet.yetanother.ai")
+  const { client, exchange } = mockClient("ohos-1", "verifier-ohos")
+
+  await options.authorize!(client)
+  expect(mocks.authenticate).not.toHaveBeenCalled()
+  expect(mocks.openExternal).toHaveBeenCalledExactlyOnceWith({
+    url: "https://deskfleet.yetanother.ai/auth/desktop?attempt=ohos-1",
+  })
+  expect(exchange).toHaveBeenCalledExactlyOnceWith("ohos-code", "verifier-ohos")
+  expect(remove).toHaveBeenCalledOnce()
+})
+
 test("subscribeAccount notifies sibling Capacitor windows when saved credentials change", () => {
   const store = new Map<string, string>()
   vi.stubGlobal("localStorage", {

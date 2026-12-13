@@ -86,9 +86,9 @@ fn finish_peer(
 }
 
 pub(crate) fn ui(proxy: &WindowNotifier, state: protocol::UiState) {
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     let _ = proxy.send_event(crate::WindowEvent::Ui(state));
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
     let _ = (proxy, state);
 }
 
@@ -99,13 +99,16 @@ fn stopped(proxy: &WindowNotifier) -> Result<(), Error> {
 }
 
 fn session_ended(proxy: &WindowNotifier) {
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     let _ = proxy.send_event(crate::WindowEvent::SessionEnded);
-    #[cfg(any(target_os = "android", target_os = "ios"))]
+    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
     let _ = proxy;
 }
 
-#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+#[cfg(all(
+    test,
+    not(any(target_os = "android", target_os = "ios", target_env = "ohos"))
+))]
 mod tests {
     use super::*;
     use session::{PeerExit, PeerFailure, PeerOutcome};

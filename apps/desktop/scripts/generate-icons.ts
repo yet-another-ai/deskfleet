@@ -1,13 +1,16 @@
 // Derives every product icon from the shared static SVG brand artwork.
 // Run with `mise exec -- pnpm --filter @deskfleet/desktop icons` and commit the output.
+import { existsSync } from "node:fs"
 import { copyFile, mkdir, writeFile } from "node:fs/promises"
 import { resolve } from "node:path"
 import sharp from "sharp"
 import { composeMacAppIcon } from "./mac-app-icon.ts"
+import { writeOhosProjectIcons } from "./ohos-app-icon.ts"
 
 const root = resolve(import.meta.dirname, "../../..")
 const artwork = resolve(root, "packages/components/src/assets/deskfleet.svg")
 const desktopBuild = resolve(root, "apps/desktop/build")
+const ohosProject = resolve(root, "apps/web/ohos")
 const publicDirectories = [
   resolve(root, "apps/web/public"),
   resolve(root, "apps/desktop/src/renderer/public"),
@@ -81,3 +84,7 @@ await copyFile(artwork, resolve(websitePublic, "logo.svg"))
 // The AUR package installs this PNG in the 256x256 hicolor icon directory.
 await resize(resolve(websitePublic, "logo.png"), 256)
 await sharp(artwork).png().toFile(resolve(websitePublic, "og.png"))
+
+if (existsSync(ohosProject)) {
+  await writeOhosProjectIcons(artwork, ohosProject)
+}

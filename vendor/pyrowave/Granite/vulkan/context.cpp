@@ -1411,11 +1411,15 @@ bool Context::create_device(VkPhysicalDevice gpu_, VkSurfaceKHR surface,
 		}
 	}
 
+#ifndef __OHOS__
+	// OpenHarmony's Vulkan loader aborts inside terminator_GetPhysicalDeviceCalibrateableTimeDomainsKHR
+	// when a device advertises VK_KHR_calibrated_timestamps without an ICD entry point.
 	if (has_extension(VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME))
 	{
 		ext.supports_calibrated_timestamps = true;
 		enabled_extensions.push_back(VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
 	}
+#endif
 
 	if (has_extension(VK_EXT_CONSERVATIVE_RASTERIZATION_EXTENSION_NAME))
 	{
