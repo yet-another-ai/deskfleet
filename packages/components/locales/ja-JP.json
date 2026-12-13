@@ -2977,5 +2977,17 @@
     },
     "confirmAutoApproveTitle": "新規セッションの既定のツール承認を自動承認にしますか？",
     "confirmAutoApproveDescription": "有効にすると、このマシンで今後作成されるセッションは既定でツール権限要求を自動承認します。既存のセッションは変更されず、設定が無効または制限されたポリシー下では手動確認へフォールバックします。"
+  },
+  "exitPrompt": {
+    "quitTitle": "DeskFleet を終了？",
+    "quitAndUpdateTitle": "終了して更新？",
+    "restartTitle": "DeskFleet を再起動？",
+    "description": "実行中のセッション {count} 件が中断されます。",
+    "quitConfirm": "終了",
+    "quitAndUpdateConfirm": "更新",
+    "restartConfirm": "再起動",
+    "autoContinue": "次回起動時に自動続行",
+    "notResumable": "自動続行不可",
+    "continuePrompt": "前回のターンは DeskFleet の終了により中断されました。続行してください。"
   }
 }

@@ -1,5 +1,6 @@
 import { join } from "node:path"
 import { hostname } from "node:os"
+import type { RunningAgentSession } from "../agent/sessions.ts"
 import type { CentralClient } from "../central/client.ts"
 import { centralUrl, type CentralStatus, type EnrollmentTarget, type HostCentralStatus, type MachineEnrollment, type PreparedEnrollment } from "@deskfleet/protocol/central"
 import { loadMachineRegistrations, newMachineDirectory, registrationKey, saveMachineRegistrations, type MachineRegistration } from "./directory.ts"
@@ -8,6 +9,13 @@ import { createMachineContainer, type MachineContainer, type MachineOptions } fr
 export type { MachineOptions }
 
 type Machine = MachineContainer
+
+export interface HostedRunningSession extends RunningAgentSession {
+  serverUrl: string
+  teamId: string
+  machineId: string
+  workspaceName?: string
+}
 
 /** One host owns independent Team execution contexts and one stable enrollment identity. */
 export class MachineRuntime {
@@ -138,6 +146,40 @@ export class MachineRuntime {
 
   desktopCapabilitiesChanged(): void {
     for (const machine of this.#all()) machine.central.desktopCapabilitiesChanged()
+  }
+
+  async runningSessions(): Promise<HostedRunningSession[]> {
+    const results: HostedRunningSession[] = []
+    for (const { registration, machine } of this.#machines.values()) {
+      const status = machine.central.status()
+      if (!status.configured || status.revoked || !status.machineId) continue
+      const running = await machine.agents.runningSessions()
+      if (!running.length) continue
+      const workspaces = new Map((await machine.catalog.native.snapshot()).workspaces.map(w => [w.id, w.name]))
+      for (const session of running) {
+        results.push({
+          ...session,
+          serverUrl: registration.serverUrl,
+          teamId: registration.teamId,
+          machineId: status.machineId,
+          workspaceName: session.workspaceId ? workspaces.get(session.workspaceId) : undefined,
+        })
+      }
+    }
+    return results
+  }
+
+  async interruptRunningSessions(
+    filter: (registration: { serverUrl: string; teamId: string; machineId: string }) => boolean,
+    continuePrompt?: string,
+  ): Promise<void> {
+    for (const { registration, machine } of this.#machines.values()) {
+      const status = machine.central.status()
+      if (status.configured && !status.revoked && status.machineId
+        && filter({ serverUrl: registration.serverUrl, teamId: registration.teamId, machineId: status.machineId })) {
+        await machine.agents.interruptRunningSessions(continuePrompt)
+      }
+    }
   }
 
   /** Restart runtime containers across all registrations while keeping durable storage open. */

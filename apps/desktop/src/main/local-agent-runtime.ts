@@ -3,7 +3,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import { startDaemon } from "@deskfleet/daemon"
 import { DaemonClient } from "@deskfleet/daemon/control-client"
 import { daemonDiscoveryPath } from "@deskfleet/daemon/control-discovery"
-import type { LocalAgentRuntime } from "./local-agent-controller.ts"
+import type { LocalAgentRegistrations, LocalAgentRuntime } from "./local-agent-controller.ts"
 import type { DesktopPermissionsState } from "@deskfleet/client/local-agent"
 import { desktopCentralTransport } from "./central-transport.ts"
 
@@ -11,6 +11,7 @@ export interface HostedDaemon {
   /** Settles after discovery and all native/server resources have closed. */
   readonly closed: Promise<void>
   close(): Promise<void>
+  readonly registrations?: LocalAgentRegistrations
 }
 
 export interface LocalAgentRuntimeOptions {
@@ -34,6 +35,7 @@ export function createLocalAgentRuntime(options: LocalAgentRuntimeOptions): Loca
   }))
   let hosted: HostedDaemon | undefined
   return {
+    get registrations() { return hosted?.registrations },
     async connect(onDisconnect, onPermissionsChanged) {
       let permissions: DesktopPermissionsState | undefined
       let permissionsRevision = 0

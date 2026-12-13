@@ -62,6 +62,7 @@ export class AgentRuntime {
   #pumpAgain = false
   #quotaPaused = false
   #stopping = false
+  #interrupting = false
   #starting?: Promise<void>
   #startupAbort?: AbortController
   #stop?: Promise<void>
@@ -847,9 +848,10 @@ export class AgentRuntime {
       const snapshot = await this.journal.read(this.sessionId)
       const current = snapshot.turns.find(value => value.id === turn.id)
       if (!current || !liveTurn(current)) return
+      const interrupted = Boolean(error) || (this.#interrupting && result?.stopReason === "cancelled")
       const finished: AgentTurn = {
-        ...current, state: error ? "interrupted" : result?.stopReason === "cancelled" ? "cancelled" : "completed",
-        endedAt: timestamp(), stopReason: result?.stopReason, error: error ? errorMessage(error) : undefined,
+        ...current, state: interrupted ? "interrupted" : result?.stopReason === "cancelled" ? "cancelled" : "completed",
+        endedAt: timestamp(), stopReason: interrupted ? undefined : result?.stopReason, error: error ? errorMessage(error) : undefined,
         usage: result?.usage ?? undefined,
       }
       await this.journal.commit(snapshot, { turns: [finished], events: [this.journal.event(this.sessionId, "turn", finished)] })
@@ -894,14 +896,16 @@ export class AgentRuntime {
     })
   }
 
-  stop(): Promise<void> {
+  stop(reason: "stopped" | "interrupted" = "stopped"): Promise<void> {
+    if (reason === "interrupted") this.#interrupting = true
     if (this.#stop) return this.#stop
-    const stopping = this.#stopRun()
+    const stopping = this.#stopRun().finally(() => { this.#interrupting = false })
     this.#stop = stopping
     void stopping.catch(() => { if (this.#stop === stopping) this.#stop = undefined })
     return stopping
   }
   async #stopRun(): Promise<void> {
+    const interruptRun = this.#interrupting && Boolean(this.#active || this.#starting || this.#run?.state === "starting")
     this.#stopping = true
     this.#startupAbort?.abort(new Error("Agent startup was stopped"))
     if (this.#run) this.journal.live.auth(this.sessionId, this.#run.generation, null)
@@ -927,7 +931,7 @@ export class AgentRuntime {
     await this.cancelPermissions()
     await this.elicitations.cancel()
     const connection = this.#connection
-    if (this.#active) await this.cancel(this.#active.turn.id)
+    if (!this.#interrupting && this.#active) await this.cancel(this.#active.turn.id)
     await connection?.close()
     await this.#delivery?.catch(() => {})
     await this.#active?.completion
@@ -935,7 +939,7 @@ export class AgentRuntime {
     await this.journal.serial(this.sessionId, async () => {
       const session = await this.journal.session(this.sessionId)
       if (!this.#run) return
-      this.#run = { ...this.#run, state: "stopped", endedAt: timestamp() }
+      this.#run = { ...this.#run, state: interruptRun ? "interrupted" : "stopped", endedAt: timestamp() }
       await this.journal.commit(session, { runs: [this.#run], events: [this.journal.event(this.sessionId, "run", this.#run)] })
     })
   }

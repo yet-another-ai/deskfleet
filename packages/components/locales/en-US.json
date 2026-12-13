@@ -3002,5 +3002,17 @@
     },
     "confirmAutoApproveTitle": "Enable automatic tool approval by default for new sessions?",
     "confirmAutoApproveDescription": "Newly created sessions on this machine will automatically approve tool permission requests by default. Existing sessions will not change, and stale configurations or restricted policies will fall back to manual confirmation."
+  },
+  "exitPrompt": {
+    "quitTitle": "Quit DeskFleet?",
+    "quitAndUpdateTitle": "Quit and update?",
+    "restartTitle": "Restart DeskFleet?",
+    "description": "1 running session will be interrupted. | {count} running sessions will be interrupted.",
+    "quitConfirm": "Quit",
+    "quitAndUpdateConfirm": "Update",
+    "restartConfirm": "Restart",
+    "autoContinue": "Auto-continue on next launch",
+    "notResumable": "Cannot auto-continue",
+    "continuePrompt": "The previous turn was interrupted because DeskFleet exited. Please continue."
   }
 }

@@ -418,6 +418,7 @@ export function createMachineContainer(
       effect(() => dependsOn.central.onReady(() => {
         dependsOn.followUp.notifyAuthorizeRecovered()
         void value.recover().catch(error => console.warn("Session result recovery failed", error))
+        void dependsOn.agents.resumeSystemBacklogs().catch(error => console.warn("Session auto-continue recovery failed", error))
       }))
       on("stop", registerStop(value, () => value.close()))
       return value
