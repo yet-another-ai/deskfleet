@@ -71,7 +71,7 @@ test("a standalone Web window renders source and image previews without selectin
   expect(wrapper.get("img").attributes("src")).toBe(content)
 })
 
-test("format registry enables commenting only in tab mode and 0.5s hold ring gates panning", async () => {
+test("format registry enables matching comment kinds per surface and 0.5s hold ring gates panning", async () => {
   const svg = resolvePreviewFormat("diagram.svg"), mmd = resolvePreviewFormat("flow.mmd"), md = resolvePreviewFormat("README.md")
   expect([resolvePreviewCommentKind(svg, "image", "tab"), resolvePreviewCommentKind(svg, "source", "tab"), resolvePreviewCommentKind(mmd, "mermaid", "tab"), resolvePreviewCommentKind(md, "markdown", "tab")]).toEqual(["region", "lines", "region", "blocks"])
   expect(resolvePreviewCommentKind(svg, "image", "inline")).toBeUndefined()
@@ -127,6 +127,34 @@ test("Markdown preview offers block comments that quote the source block", async
   expect(workspacePromptAttachments([attachment])).toEqual([
     { type: "resource", resource: { uri: "deskfleet://comment/blocks/plan.md%20%C2%B7%20L3", mimeType: "text/plain", text: attachment.text } },
   ])
+})
+
+test("inline Markdown documents accept block comments without opening a tab", async () => {
+  const { pinia, store, target } = setup()
+  await router.push("/sessions/s2")
+  const markdown = "# Plan\n\nShip it.\n\nSecond paragraph.\n"
+  wrapper = mount(PreviewViewer, {
+    attachTo: target,
+    props: {
+      text: markdown,
+      mimeType: "text/markdown",
+      filename: "plan.md",
+      basePath: "/workspace/plan.md",
+      mode: "inline",
+      source: { sessionId: "s2", itemId: "markdown-0" },
+    },
+    global: { plugins: [pinia, i18n, router] },
+  })
+  await flushPromises()
+  await vi.waitFor(() => expect(wrapper!.findAll("[data-markdown-block-comment]").length).toBe(3))
+
+  await wrapper.findAll("[data-markdown-block-comment]")[1]!.trigger("click")
+  await flushPromises()
+
+  const attachment = store.draftAttachments["s2"]![0] as Extract<ComposerAttachment, { kind: "pasted_text" }>
+  expect(attachment.label).toBe("plan.md · L3")
+  expect(attachment.text).toBe("@@ /workspace/plan.md (L3) @@\nShip it.")
+  expect(attachment.comment).toMatchObject({ kind: "blocks", startIndex: 1, endIndex: 1, startLine: 3, endLine: 3 })
 })
 
 test("SVG, Mermaid, and Source comments extract filePath + elements, expand pre-send payload, and bidirectionally zoom-locate", async () => {

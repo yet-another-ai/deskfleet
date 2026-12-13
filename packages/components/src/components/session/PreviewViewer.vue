@@ -217,7 +217,7 @@ const resolvedFilePath = computed(() => {
   const raw = (request.value?.uri ?? (isLocalResource.value ? props.content : undefined))?.split(/[?#]/u, 1)[0]
   return raw ? raw.replace(/^file:\/\/\/?(?=[a-z]:\/|\/)/iu, "") : (props.filename && /[\\/]/u.test(props.filename) ? props.filename : undefined)
 })
-const viewerTargetPrefix = computed(() => `preview:${props.basePath || request.value?.uri || props.source?.itemId || resolvedName.value || props.content || title.value}`)
+const viewerTargetPrefix = computed(() => `preview:${injectedEntryId.value ? `${injectedEntryId.value}/` : ""}${props.basePath || request.value?.uri || props.source?.itemId || resolvedName.value || props.content || title.value}`)
 const commentsAvailable = computed(() => Boolean(sessionId.value && machine))
 /** Each lens owns its own comment space, so source lines and rendered blocks never collide. */
 function commentTargetFor(view: PreviewView): PreviewCommentTarget | undefined {

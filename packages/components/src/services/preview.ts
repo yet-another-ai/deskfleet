@@ -263,8 +263,14 @@ export function resolvePreviewLayout(
 }
 
 export function resolvePreviewCommentKind(format: PreviewFormat | undefined, view: PreviewView, mode: PreviewMode): PreviewCommentKind | undefined {
-  // Inline, focus, dialog, and standalone window modes defer commenting until an inline comment input UI exists.
-  return mode === "tab" ? (view === "source" ? "lines" : format?.comments?.[view]) : undefined
+  if (view === "source") return mode === "tab" ? "lines" : undefined
+  const kind = format?.comments?.[view]
+  if (!kind) return undefined
+  // Source, focus, and standalone windows defer commenting until an inline
+  // comment input UI exists. Rendered document blocks post to the composer,
+  // which is visible in tab and inline modes.
+  if (mode === "tab") return kind
+  return mode === "inline" && kind === "blocks" ? kind : undefined
 }
 
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true })

@@ -343,7 +343,7 @@ least 640 px wide, and the toolbar can pin both lenses at any width. Inline
 embeds and dialogs keep one lens at a time. Both lenses follow each other's scroll
 position while split.
 
-Tab previews also accept block comments. Hovering a rendered block shows a gutter
+Tab and inline Markdown previews also accept block comments. Hovering a rendered block shows a gutter
 control that selects the block; dragging selects consecutive blocks. A block
 comment quotes the block's source lines in the same `@@ path (Lstart-Lend) @@`
 form as a source line comment, so the Agent receives the Markdown the file actually
@@ -352,8 +352,9 @@ from the parser's top-level block map and verified against the rendered node ord
 when the two cannot be aligned, only headings remain selectable instead of risking
 a comment on the wrong block.
 
-Messages render Markdown content inline. An embedded Markdown resource and a
-Markdown `resource_link` both use the same document card with the Source and
+Messages render Markdown content inline. A fenced Markdown document, including a
+fence whose info string names a `.md` file, an embedded Markdown resource, and a
+Markdown `resource_link` all use the same document card with the Source and
 Preview lenses, capped to the reading column. Other pasted text keeps its
 collapsible raw card, and non-Markdown links keep their link card.
 

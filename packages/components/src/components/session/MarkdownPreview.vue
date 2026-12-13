@@ -239,7 +239,7 @@ defineExpose({
 
 <template>
   <UiScrollArea ref="scroll" :fade-size="compact ? 'sm' : undefined" :class="['min-h-0 min-w-0 flex-1', compact ? 'max-h-[60vh]' : '']">
-    <div ref="surface" class="relative" :class="[compact ? 'py-2.5' : 'p-4', canComment ? 'pl-10' : '']">
+    <div ref="surface" class="relative" :class="[compact ? 'px-3 py-2.5' : 'p-4', canComment ? 'pl-10' : '']">
       <AgentMarkdown :text="text" :api="api" :base-path="basePath" class="min-w-0 text-sm" />
       <MarkdownBlockCommentRail
         v-if="canComment && rows.length"

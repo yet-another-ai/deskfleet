@@ -138,5 +138,8 @@ test("auto-splits splittable documents by width and mode, and routes comments pe
 
   expect(resolvePreviewCommentKind(md, "markdown", "tab")).toBe("blocks")
   expect(resolvePreviewCommentKind(md, "source", "tab")).toBe("lines")
+  expect(resolvePreviewCommentKind(md, "markdown", "inline")).toBe("blocks")
+  expect(resolvePreviewCommentKind(md, "source", "inline")).toBeUndefined()
   expect(resolvePreviewCommentKind(md, "markdown", "focus")).toBeUndefined()
+  expect(resolvePreviewCommentKind(resolvePreviewFormat("logo.svg"), "image", "inline")).toBeUndefined()
 })
