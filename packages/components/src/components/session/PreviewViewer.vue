@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { Pipette } from "@lucide/vue"
-import { watchImmediate } from "@vueuse/core"
+import { MessageSquarePlus, Pipette } from "@lucide/vue"
+import { onKeyStroke, watchImmediate } from "@vueuse/core"
 import { getActivePinia } from "pinia"
 import { computed, defineAsyncComponent, inject, onBeforeUnmount, provide, ref, shallowRef, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
@@ -117,6 +117,7 @@ const loadError = ref<string>()
 const actionError = ref<string>()
 const registeredActions = shallowRef<PreviewToolbarAction[]>([])
 const pickingVideoColor = ref(false)
+const commentMode = ref(false)
 let htmlPreviewSent = false
 let loadGeneration = 0
 let disposed = false
@@ -208,6 +209,36 @@ const commentTarget = computed<PreviewCommentTarget | undefined>(() =>
       }
     : undefined,
 )
+const canToggleRegionComment = computed(() => Boolean(ready.value && commentTarget.value && commentKind.value === "region"))
+const toolbarActions = computed<PreviewToolbarAction[]>(() =>
+  canToggleRegionComment.value
+    ? [
+        ...registeredActions.value,
+        {
+          id: "comment-mode",
+          icon: MessageSquarePlus,
+          label: t("mermaid.commentRegion"),
+          pressed: commentMode.value,
+          onClick: () => { commentMode.value = !commentMode.value },
+        },
+      ]
+    : registeredActions.value,
+)
+watch([canToggleRegionComment, viewerTargetPrefix], ([canToggle], [, prevPrefix]) => {
+  if (!canToggle || (prevPrefix !== undefined && viewerTargetPrefix.value !== prevPrefix)) {
+    commentMode.value = false
+  }
+})
+watch(registeredActions, actions => {
+  if (commentMode.value && actions.some(action => action.id === "color-picker" && action.pressed)) {
+    commentMode.value = false
+  }
+})
+onKeyStroke("Escape", event => {
+  if (!commentMode.value || event.defaultPrevented) return
+  event.preventDefault()
+  commentMode.value = false
+})
 watch([pendingCommentLocate, ready, availableViews], ([req, isReady, views]) => {
   if (!req || !isReady || props.mode !== "tab" || (req.sessionId && req.sessionId !== sessionId.value)) return
   const prefix = `${viewerTargetPrefix.value}:`
@@ -354,7 +385,7 @@ onBeforeUnmount(() => {
       :mode="mode"
       :title="title"
       :title-tooltip="basePath ?? request?.uri ?? title"
-      :actions="ready ? registeredActions : []"
+      :actions="ready ? toolbarActions : []"
       :views="ready ? availableViews : []"
       :active-view="activeView"
       :can-focus="ready"
@@ -393,8 +424,9 @@ onBeforeUnmount(() => {
         :filename="filename"
         :loading="loading"
         :comment-target="commentTarget"
+        :comment-mode="commentMode"
       />
-      <ImagePreview v-else-if="activeView === 'image' && url" :src="url" :alt="alt || title" :mode="mode" :svg-source="format?.id === 'svg' ? sourceText : undefined" :comment-target="commentTarget" @focus="showFocused" />
+      <ImagePreview v-else-if="activeView === 'image' && url" :src="url" :alt="alt || title" :mode="mode" :svg-source="format?.id === 'svg' ? sourceText : undefined" :comment-target="commentTarget" :comment-mode="commentMode" @focus="showFocused" />
       <ModelPreview v-else-if="activeView === 'model' && (url || activeBytes)" :src="url ?? ''" :data="activeBytes" :mime-type="resolvedMime" :filename="filename" :mode="mode" />
       <OfficePreview v-else-if="isOfficeView(activeView) && (url || activeBytes)" :kind="activeView" :src="url ?? ''" :data="activeBytes" :mode="mode" />
       <CsvPreview v-else-if="activeView === 'csv' && (url || activeBytes)" :src="url ?? ''" :data="activeBytes" :mode="mode" :title="title" :local-actions="canOpenResource || canRevealResource" />

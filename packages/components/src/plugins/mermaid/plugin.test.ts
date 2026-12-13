@@ -15,6 +15,7 @@ import { UI_CORE_PRIVATE_KEYS } from "../../core/keys.ts"
 import { i18n } from "../../i18n/index.ts"
 import { router } from "../../router/index.ts"
 import {
+  commentsSdkKey,
   defineUiPlugin,
   previewSdkKey,
   type PluginDefinition,
@@ -79,6 +80,7 @@ test("isolates core-private and system SDK keys from user-level mermaidUiPlugin"
     expect(peek(mermaidContainer, key).kind).toBe("missing")
   }
   expect(peek(mermaidContainer, previewSdkKey).kind).toBe("resolved")
+  expect(peek(mermaidContainer, commentsSdkKey).kind).toBe("resolved")
 })
 
 test("registers and tears down Mermaid viewer, format, inline Markdown, region comments, and ACP content normalization", async () => {
@@ -150,6 +152,7 @@ test("registers and tears down Mermaid viewer, format, inline Markdown, region c
   mockRect(nodes[0]!.element, 10, 10, 90, 40)
   mockRect(nodes[1]!.element, 180, 60, 90, 40)
 
+  await viewer.get('[data-preview-action="comment-mode"]').trigger("click")
   const canvasEl = viewer.get("[data-mermaid-canvas]").element
   canvasEl.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 5, clientY: 5 }))
   document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, button: 0, clientX: 110, clientY: 55 }))
