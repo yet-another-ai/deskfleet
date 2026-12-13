@@ -3,6 +3,7 @@ import { useEventListener, useResizeObserver } from "@vueuse/core"
 import { getActivePinia } from "pinia"
 import { nodeBBox, parseSvg, rectsIntersect } from "svg-core"
 import { computed, nextTick, onScopeDispose, ref, shallowRef, toValue, watch, type ComputedRef, type MaybeRefOrGetter, type ShallowRef, type WatchSource } from "vue"
+import { getActiveCommentsSdk } from "../core/container.ts"
 import { countLines, type CommentAnchor, type CommentPreviewImage, type ComposerAttachment, type LineCommentSelection, type RegionBounds } from "../services/composer-attachments.ts"
 import type { PreviewCommentTarget } from "../services/preview.ts"
 import { useAgentSessionsStore } from "../stores/agent-sessions.ts"
@@ -47,6 +48,11 @@ export function locateCommentOrigin(sessionId: string | undefined, item: Compose
   if (item.kind !== "pasted_text" || !item.comment) return false
   if (item.comment.origin?.kind === "preview") layout?.requestSessionWindow({ ...item.comment.origin.window, reuseExisting: true })
   else if (item.comment.origin?.kind === "git-diff") layout?.requestDetailsOpen()
+  else if (item.comment.origin?.kind === "plugin") {
+    getActiveCommentsSdk()?.resolveOrigin(item.comment.origin.originId)?.locate?.({
+      sessionId, attachmentId: item.id, comment: item.comment, params: item.comment.origin.params ?? {},
+    })
+  }
   pendingCommentLocate.value = { seq: ++locateSeq, id: item.id, sessionId: sessionId ?? "", comment: item.comment }
   return true
 }
@@ -359,6 +365,7 @@ export function useRegionComments(options: {
   media: () => HTMLImageElement | SVGSVGElement | null | undefined
   scale: () => number
   target: () => PreviewCommentTarget | undefined
+  enabled?: MaybeRefOrGetter<boolean>
   kindLabel: () => string
   previewId?: string
   svgSource?: () => string | undefined
@@ -374,7 +381,7 @@ export function useRegionComments(options: {
 }) {
   const agents = useCommentSessionStore()
   const mediaBox = shallowRef<{ left: number; top: number; width: number; height: number } | null>(null)
-  const canComment = computed(() => Boolean(options.target() && agents && !options.disabled?.()))
+  const canComment = computed(() => Boolean(options.target() && agents && (options.enabled === undefined || toValue(options.enabled)) && !options.disabled?.()))
   const regions = computed<RegionCommentItem[]>(() => {
     const t = options.target()
     return !t || !agents ? [] : (agents.draftAttachments[t.sessionId] ?? []).flatMap(item =>

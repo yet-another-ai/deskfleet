@@ -1,13 +1,15 @@
 import { createClientContainer } from "@deskfleet/client/core/container"
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
 import { defineSystemClientPlugin } from "@deskfleet/client/sdk/system/index"
-import { defineKey, graph, invoke, peek, provide } from "injeca"
+import { defineKey, graph, invoke, peek, provide, stop } from "injeca"
 import { defineComponent } from "vue"
 import { expect, test, vi } from "vitest"
-import { createUiShellContainer } from "./container.ts"
-import { uiShellStateCoreKey } from "./keys.ts"
-import { defineSystemUiPlugin, defineUiPlugin, windowsSdkKey } from "../sdk/index.ts"
+import { locateCommentOrigin, pendingCommentLocate } from "../composables/useInlineComments.ts"
+import { commentsSdkKey, defineSystemUiPlugin, defineUiPlugin, windowsSdkKey } from "../sdk/index.ts"
 import { systemWindowsKey } from "../sdk/system/index.ts"
+import { workspacePromptAttachments, type ComposerAttachment } from "../services/composer-attachments.ts"
+import { createUiShellContainer, pushScopedUiShell } from "./container.ts"
+import { uiShellStateCoreKey } from "./keys.ts"
 
 const stubApi = {
   platform: "linux",
@@ -84,6 +86,7 @@ test("UI shell inherits client SDK keys, provides universal windowsSdkKey, and i
   expect(peek(uiShell.pluginContainers[1]!, uiShellStateCoreKey).kind).toBe("missing")
   expect(peek(uiShell.pluginContainers[1]!, systemWindowsKey).kind).toBe("missing")
   expect(peek(uiShell.pluginContainers[1]!, windowsSdkKey).kind).toBe("resolved")
+  expect(peek(uiShell.pluginContainers[1]!, commentsSdkKey).kind).toBe("resolved")
 
   const blockedExplanation = graph(uiShell.container).units().find(
     unit => unit.owner.kind === "plugin" && unit.owner.pluginId === "attempt-system",
@@ -96,4 +99,68 @@ test("UI shell inherits client SDK keys, provides universal windowsSdkKey, and i
 
   await uiShell.dispose()
   await clientHandle.dispose()
+})
+
+test("user-level plugins register comment origins for locate and ACP normalization via commentsSdkKey", async () => {
+  const locateSpy = vi.fn(() => true)
+  const webPreviewCommentPlugin = defineUiPlugin("web-preview", container => {
+    invoke(container, {
+      dependsOn: { comments: commentsSdkKey },
+      callback({ comments }, { effect }) {
+        effect(() => comments.registerOrigin({
+          id: "web-preview",
+          locate: locateSpy,
+          normalizeToLlmContent: ctx => [{
+            type: "resource",
+            resource: { uri: ctx.uri, mimeType: "application/vnd.deskfleet.web-comment+json", text: ctx.text },
+          }],
+        }))
+      },
+    })
+  })
+
+  const clientHandle = createClientContainer({ api: stubApi, plugins: [] })
+  await clientHandle.start()
+  const uiShell = createUiShellContainer({ parent: clientHandle.container, plugins: [webPreviewCommentPlugin] })
+  await uiShell.start()
+  const popScoped = pushScopedUiShell(uiShell)
+
+  try {
+    const attachment: ComposerAttachment = {
+      id: "att-web-1",
+      kind: "pasted_text",
+      label: "localhost:5173 · 10%, 20% (30%×40%)",
+      uri: "deskfleet://comment/region/web-1",
+      text: "@@ http://localhost:5173/ @@",
+      lines: 1,
+      comment: {
+        kind: "region",
+        targetKey: "web-preview:http://localhost:5173/",
+        origin: { kind: "plugin", originId: "web-preview", params: { url: "http://localhost:5173/" } },
+        x: 0.1, y: 0.2, width: 0.3, height: 0.4,
+      },
+    }
+
+    expect(workspacePromptAttachments([attachment])).toEqual([{
+      type: "resource",
+      resource: { uri: "deskfleet://comment/region/web-1", mimeType: "application/vnd.deskfleet.web-comment+json", text: "@@ http://localhost:5173/ @@" },
+    }])
+
+    expect(locateCommentOrigin("sess-1", attachment)).toBe(true)
+    expect(locateSpy).toHaveBeenCalledWith({
+      sessionId: "sess-1",
+      attachmentId: "att-web-1",
+      comment: attachment.comment,
+      params: { url: "http://localhost:5173/" },
+    })
+    expect(pendingCommentLocate.value?.id).toBe("att-web-1")
+
+    await stop(uiShell.pluginContainers[0]!)
+    expect(workspacePromptAttachments([attachment])[0]).toMatchObject({ type: "resource", resource: { mimeType: "text/plain" } })
+  } finally {
+    pendingCommentLocate.value = null
+    popScoped()
+    await uiShell.dispose()
+    await clientHandle.dispose()
+  }
 })

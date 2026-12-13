@@ -24,6 +24,13 @@ export {
   type UiPluginViewHelper,
 } from "./vue.ts"
 export {
+  commentsSdkKey,
+  type CommentNormalizationContext,
+  type CommentOriginContribution,
+  type CommentOriginLocateContext,
+  type CommentsSdk,
+} from "./comments.ts"
+export {
   previewSdkKey,
   type PreviewCommentNormalizationContext,
   type PreviewCommentSpec,

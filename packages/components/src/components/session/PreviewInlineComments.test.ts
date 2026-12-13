@@ -207,7 +207,30 @@ test("SVG, Mermaid, and Source comments extract filePath + elements, expand pre-
   }
   Object.defineProperties(wrapper.get("img").element, { naturalWidth: { value: 200, configurable: true }, naturalHeight: { value: 100, configurable: true } })
   bindRects()
+
+  // Region selection stays off until the toolbar comment-mode toggle is turned on
+  const commentToggle = () => wrapper!.get('[data-preview-action="comment-mode"]')
+  expect(commentToggle().attributes("aria-pressed")).toBe("false")
+  expect(wrapper.get("[data-preview-canvas]").classes()).toContain("cursor-grab")
   await drag(wrapper.get("[data-preview-canvas]").element, 100, 50, 150, 100)
+  expect(store.draftAttachments["s2"] ?? []).toHaveLength(0)
+
+  // Enable comment mode: stays active after a selection, mutually excludes color picker, and exits on Escape
+  await wrapper.get('[data-preview-action="color-picker"]').trigger("click")
+  expect(wrapper.get('[data-preview-action="color-picker"]').attributes("aria-pressed")).toBe("true")
+  await commentToggle().trigger("click")
+  expect(commentToggle().attributes("aria-pressed")).toBe("true")
+  expect(wrapper.get('[data-preview-action="color-picker"]').attributes("aria-pressed")).toBe("false")
+  expect(wrapper.get("[data-preview-canvas]").classes()).toContain("cursor-crosshair")
+
+  await drag(wrapper.get("[data-preview-canvas]").element, 100, 50, 150, 100)
+  expect(commentToggle().attributes("aria-pressed")).toBe("true")
+
+  // Escape exits comment mode while keeping committed region badges visible and clickable
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))
+  await flushPromises()
+  expect(commentToggle().attributes("aria-pressed")).toBe("false")
+  expect(wrapper.findAll("[data-comment-region]")).toHaveLength(1)
 
   const first = store.draftAttachments["s2"]![0] as Extract<ComposerAttachment, { kind: "pasted_text" }>
   expect(first.text).toContain("@@ /workspace/app/login.svg (svg region:")
@@ -217,9 +240,10 @@ test("SVG, Mermaid, and Source comments extract filePath + elements, expand pre-
   expect(await buildPromptContent({ draft: "Check", attachments: [first], sessionId: "s2" })).toHaveLength(3)
   expect(workspacePromptAttachments([first])).toHaveLength(2)
 
-  // Switch to Source, preserve raw pre code text, merge L2-L4 then split L3
+  // Switch to Source: region toggle hides, raw pre code text is preserved, and gutter remains always clickable
   await wrapper.get('[data-preview-action="source"]').trigger("click")
   await flushPromises()
+  expect(wrapper.find('[data-preview-action="comment-mode"]').exists()).toBe(false)
   expect(wrapper.get("pre code").element.textContent).toBe(svgText)
   const lines = wrapper.findAll("[data-source-line-select]")
   await lines[1]!.trigger("pointerdown", { button: 0 })
@@ -266,6 +290,9 @@ test("SVG, Mermaid, and Source comments extract filePath + elements, expand pre-
   mockRect(wrapper.get("[data-mermaid-content] > svg").element, 0, 0, 300, 120)
   const nodes = wrapper.findAll("[data-mermaid-content] .node")
   mockRect(nodes[0]!.element, 10, 10, 90, 40); mockRect(nodes[1]!.element, 180, 60, 90, 40)
+  await drag(wrapper.get("[data-mermaid-canvas]").element, 5, 5, 110, 55)
+  expect(store.draftAttachments["s3"] ?? []).toHaveLength(0)
+  await wrapper.get('[data-preview-action="comment-mode"]').trigger("click")
   await drag(wrapper.get("[data-mermaid-canvas]").element, 5, 5, 110, 55)
   expect((store.draftAttachments["s3"]![0] as Extract<ComposerAttachment, { kind: "pasted_text" }>).text).toContain('node PV: "PreviewViewer"')
 })
