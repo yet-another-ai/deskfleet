@@ -46,6 +46,7 @@ pub enum RemoteMcpOperation {
     McpCall,
     FilesRead,
     FilesWrite,
+    PortForward,
 }
 
 #[derive(Debug, Deserialize, TS)]

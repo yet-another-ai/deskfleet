@@ -358,13 +358,13 @@ void app.whenReady().then(async () => {
   })
   installSmokeMachine(context.phase === "external" ? undefined : async (emit, disconnected) => {
     let machine: ReturnType<typeof createMachineFixture> | undefined
-    const monitor = await DaemonClient.connect(emit, error => {
+    const monitor = await DaemonClient.connect(() => {}, () => {
       void machine?.close()
-      disconnected(error)
+      disconnected()
     }, context.daemonDirectory)
     if (monitor.closed) throw new Error("Local Agent disconnected during discovery")
     machine = createMachineFixture(hosted!, emit)
-    return { info: monitor.info, get closed() { return monitor.closed }, call: machine.call, close: () => monitor.close() }
+    return { info: monitor.info, call: machine.dispatch, close: () => monitor.close() }
   })
   installSettings(controller, keepAwake, new NotificationSettingsController(join(app.getPath("userData"), "notifications.json")), new HostSettingsController(context.daemonDirectory), new UpdateSettingsController(join(app.getPath("userData"), "updates.json")))
   // Quitting the app closes the daemon it hosts, as client.ts does on will-quit.

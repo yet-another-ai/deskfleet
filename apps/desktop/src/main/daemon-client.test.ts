@@ -56,20 +56,20 @@ async function fixture() {
   return { profile, directory, token, requests, sockets }
 }
 
-test("local IPC authenticates before operations and delivers fragmented trickle ICE", async () => {
+test("local IPC authenticates before operations and delivers fragmented channel messages", async () => {
   const server = await fixture()
   const event = vi.fn()
   const client = await DaemonClient.connect(event, vi.fn())
   cleanups.push(() => client.close())
   expect(server.requests[0]).toMatchObject({ method: "hello", params: { token: server.token } })
   expect(client.info).toEqual({ name: "local fixture", desktop: true })
-  const payload = JSON.stringify({ event: { kind: "iceCandidate", sessionId: "session", candidate: { candidate: "candidate:fixture" } } })
+  const payload = JSON.stringify({ event: { kind: "localChannelMessage", peerId: "session", sequence: 1, isString: true, data: "fixture" } })
   const socket = [...server.sockets][0]!
   socket.write(payload.slice(0, 29))
   socket.write(`${payload.slice(29)}\n`)
   await vi.waitFor(() => expect(event).toHaveBeenCalledWith(JSON.parse(payload).event))
-  await client.call("close", { sessionId: "session" })
-  expect(server.requests[1]?.method).toBe("close")
+  await client.call("localClose", { peerId: "session" })
+  expect(server.requests[1]?.method).toBe("localClose")
 })
 
 test("losing the daemon rejects outstanding operations and reports disconnection once", async () => {

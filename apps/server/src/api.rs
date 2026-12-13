@@ -261,7 +261,7 @@ pub async fn remove_machine(
         .authorized_registration(&a.user.id, &p.0, &p.1)
         .await?;
     s.store.revoke_machine(&a.user.id, &machine.id).await?;
-    let peers = s.store.revoke_machine_peers(&machine.id).await?;
+    let peers = s.store.revoke_machine_peers(&machine).await?;
     s.hub.revoke(peers, "machine_removed").await?;
     s.hub.disconnect_machine(&machine.id).await?;
     s.notify_team(
@@ -279,55 +279,6 @@ pub struct Rpc {
     method: String,
     params: Value,
 }
-const MANAGEMENT: &[&str] = &[
-    "catalogList",
-    "workspaceCreate",
-    "workspaceUpdate",
-    "workspaceDelete",
-    "directoryList",
-    "providerList",
-    "providerCreate",
-    "providerUpdate",
-    "providerRemove",
-    "providerTest",
-    "providerProbe",
-    "providerDiscoverWorkspaces",
-    "providerDiscoverMcpServers",
-    "providerInstall",
-    "providerLogin",
-    "providerUpgrade",
-    "capabilities",
-    "systemStatus",
-    "terminalList",
-    "terminalDial",
-    "terminalHangup",
-    "_deskfleet/session/create",
-    "_deskfleet/session/list",
-    "_deskfleet/session/fork",
-    "_deskfleet/session/archive",
-    "_deskfleet/session/restore",
-    "_deskfleet/session/rename",
-    "_deskfleet/session/yolo",
-    "_deskfleet/session/read",
-    "_deskfleet/session/unread",
-    "_deskfleet/session/delete",
-    "_deskfleet/session/configuration",
-    "_deskfleet/session/configure",
-    "_deskfleet/session/switch-agent",
-    "_deskfleet/agent/configuration",
-    "_deskfleet/agent/usage",
-    "_deskfleet/command/get",
-    "_deskfleet/git/branches",
-    "scheduleList",
-    "scheduleCreate",
-    "scheduleUpdate",
-    "scheduleDelete",
-    "scheduleRun",
-    "mcpServerList",
-    "mcpServerCreate",
-    "mcpServerUpdate",
-    "mcpServerRemove",
-];
 pub async fn rpc(
     req: HttpRequest,
     s: web::Data<AppState>,
@@ -339,7 +290,9 @@ pub async fn rpc(
         .store
         .authorize_registration(&a.user.id, &p.0, &p.1, MachineAction::Manage)
         .await?;
-    if !MANAGEMENT.contains(&b.method.as_str()) || !b.params.is_object() {
+    if !deskfleet_protocol::control::MANAGEMENT_METHODS.contains(&b.method.as_str())
+        || !b.params.is_object()
+    {
         return Err(ApiError::bad("unsupported management method"));
     }
     let b = b.into_inner();

@@ -207,6 +207,7 @@ pub(crate) async fn dispatch(
                 };
                 if access["allowRead"] != true
                     && access["allowOperate"] != true
+                    && access["allowPortForwarding"] != true
                     && access["allowSessions"] != true
                     && access["allowWorkspaces"] != true
                 {
@@ -271,6 +272,7 @@ pub(crate) async fn dispatch(
             | RemoteMcpOperation::ScheduleRun
             | RemoteMcpOperation::McpCall
             | RemoteMcpOperation::FilesWrite
+            | RemoteMcpOperation::PortForward
     ) {
         MachineAction::Manage
     } else {
@@ -280,6 +282,9 @@ pub(crate) async fn dispatch(
         .store
         .authorize_registration(&actor.user_id, source.team_id, machine_id, action)
         .await?;
+    if operation == RemoteMcpOperation::PortForward {
+        return crate::peers::port_forward(state, actor, &source_context, &target, arguments).await;
+    }
     if operation == RemoteMcpOperation::SessionAnswer {
         exchanges::authorize_worker_answer(state, &source, &actor, &target, arguments).await?;
     }

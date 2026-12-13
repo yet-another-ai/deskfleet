@@ -34,6 +34,40 @@ the target service. Forwards are ephemeral and are not catalog resources. They
 target a Machine's network environment, without a Workspace or Session ownership
 association. A Worktree does not provide a separate network namespace.
 
+## Built-in Agent MCP
+
+An Agent running on another enrolled Machine can start a forward when the
+target host explicitly enables **Allow Agents on other machines to forward
+ports on this computer**. Headless hosts use
+`deskfleet-daemon settings set remoteAgents.allowPortForwarding true`.
+The switch defaults to off across all registrations and is independent of
+read, operate and Super Agent access. Enabling it permits access to any
+loopback TCP service, including those that rely on local-only access.
+
+The [MCP tools](scheduled-tasks.md#handing-results-to-another-agent) use the
+same loopback hosts, port ranges, WebRTC transport and relay policy as Desktop.
+The calling daemon owns a separate `PortForwards` collection per provider lease.
+Only that lease can list and stop its listeners. Other processes on the same
+machine can connect to a bound local TCP port. The listener ends when the
+lease closes, the peer fails or is revoked, the originating login expires,
+or one hour elapses, whichever happens first. The target rechecks its
+permission at negotiation and every five seconds while forwarding.
+
+The backend checks a live login matching the delegated user and device,
+both registrations in the same Team, and target consent before issuing a
+`ports:forward` grant. The grant also binds the source Machine, origin and
+Session. Signaling uses the authenticated daemon MCP route and sends peer
+events to the source registration. The ordinary client peer API cannot
+signal a delegated peer. Revocation targets both registrations. The MCP
+tool receives only the forward ID, listener and destination details.
+
+Grant snapshots cover both ends of a delegated forward. If a revocation
+notification is lost during reconnect or queue saturation, the next snapshot
+retires the listener. A new HTTP grant can arrive before an older control
+snapshot. Until the source sees its grant in a snapshot, it checks a missing
+ID with the backend under the same Session delegation. A transient check
+failure is retried on the next snapshot.
+
 ## Remote control UI
 
 The tab is available on remote Machines and can be opened directly with
@@ -145,8 +179,10 @@ cover early ICE, revocation, expiry, account changes, setup cancellation, and
 signaling outages.
 
 The existing backend smoke workflow also exercises port forwarding through the
-real owned-account/PostgreSQL backend and daemon, with concurrent binary streams, a
-response after TCP half-close, explicit stop, and server revocation. Run it
+real owned-account/PostgreSQL backend and daemons, with concurrent binary streams, a
+response after TCP half-close, explicit stop, and server revocation. It also checks
+MCP transfers across three registrations, Session isolation, and withdrawing
+the target switch during a live forward. Run it
 directly and with a configured TURN service:
 
 ```sh

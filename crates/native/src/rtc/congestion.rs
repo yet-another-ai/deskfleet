@@ -124,19 +124,7 @@ impl BitrateController {
         Self::with_initial(ceiling_bps, INITIAL_BITRATE_BPS)
     }
 
-    /// Create a controller with a codec-appropriate starting target (200 Mbps
-    /// for PyroWave on high-bandwidth LANs, 8 Mbps for standard codecs).
-    #[must_use]
-    pub fn for_codec(codec: deskfleet_encoder::Codec, ceiling_bps: u32) -> Self {
-        let initial = if codec == deskfleet_encoder::Codec::PyroWave {
-            PYROWAVE_INITIAL_BITRATE_BPS
-        } else {
-            INITIAL_BITRATE_BPS
-        };
-        Self::with_initial(ceiling_bps, initial)
-    }
-
-    fn with_initial(ceiling_bps: u32, initial_bps: u32) -> Self {
+    pub(crate) fn with_initial(ceiling_bps: u32, initial_bps: u32) -> Self {
         let ceiling_bps = ceiling_bps.max(1);
         let floor_bps = MIN_BITRATE_BPS.min(ceiling_bps);
         let applied_bps = initial_bps.clamp(floor_bps, ceiling_bps);

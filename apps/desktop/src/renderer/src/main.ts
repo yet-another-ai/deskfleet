@@ -8,7 +8,12 @@ import "virtual:uno.css"
 
 const client = createDesktopRendererClient(window.__deskfleetIpc, captureCentralRequestError)
 const setInterfaceTextScale = desktopInterfaceTextScaleHandler(window.__deskfleetIpc.platform)
-const api = setInterfaceTextScale ? { ...client.api, setInterfaceTextScale } : client.api
+const local = !client.api.central && window.__deskfleetIpc.localMachine
+const api = {
+  ...client.api,
+  ...(local && { ...local, agent: { ...local.agent } }),
+  ...(setInterfaceTextScale && { setInterfaceTextScale }),
+}
 window.deskfleet = api
 setGoogleTagTransport(message => { void client.sendGoogleTag(message).catch(() => {}) })
 initializeErrorReporting("desktop", await client.errorReportingContext())

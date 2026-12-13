@@ -278,8 +278,14 @@ native TCP responder. Forwarding accepts only literal `127.0.0.1` or `::1`
 destinations with a nonzero port. A connected peer or a `deskfleet-ports` channel
 label alone never enables that responder. The native byte path checks the
 grant's absolute expiry independently of the JavaScript event loop; revocation
-closes the peer and all its sockets. Desktop listeners bind only `127.0.0.1`.
-This grants access to Machine loopback services, not a Workspace network sandbox.
+closes the peer and all its sockets. Desktop and Agent listeners bind only
+`127.0.0.1`. Other processes on the initiating Machine can use that port.
+
+For MCP, the backend binds the initiating registration and Session to the
+delegated user's login in the grant. The target daemon checks its separate
+`remoteAgents.allowPortForwarding` permission before enabling forwarding
+and every five seconds while the peer is live. The initiating MCP lease
+owns the listener. Its peer shares daemon admission and replay limits.
 See [TCP forwarding](ports.md) for ownership and flow control.
 
 Files peers and Mux file streams require `files:read` or `files:write` on each operation and

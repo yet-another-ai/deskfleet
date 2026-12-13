@@ -1,6 +1,6 @@
 //! Trusted signaling binds each exact SDP exchange to one immutable authorization.
 use crate::{
-    AppState, api, auth,
+    AppState, api,
     config::ServerConfig,
     error::{ApiError, Result},
 };
@@ -19,9 +19,12 @@ use std::io::Cursor;
 
 pub(crate) mod events;
 mod local;
+mod mcp;
 mod mux;
 mod signaling;
 pub use local::create as create_local;
+use mcp::Caller;
+pub(crate) use mcp::{mcp_port_source, port_forward};
 pub(crate) use mux::advertise as advertise_mux;
 pub(crate) use signaling::daemon_event;
 pub use signaling::{candidate, offer};
@@ -38,7 +41,11 @@ pub async fn create(
     s: web::Data<AppState>,
     b: web::Json<Create>,
 ) -> Result<web::Json<Value>> {
-    let (authorization, a, expires, _) = create_grant(&req, &s, &b, PeerTransport::Webrtc).await?;
+    create_webrtc(&Caller::User(&req), &s, &b).await
+}
+
+async fn create_webrtc(caller: &Caller<'_>, s: &AppState, b: &Create) -> Result<web::Json<Value>> {
+    let (authorization, a, expires, _) = create_grant(caller, s, b, PeerTransport::Webrtc).await?;
     let id = &authorization.peer_id;
     s.store.reserve_peer(&authorization, &a.id, expires).await?;
     let result = async {
@@ -50,7 +57,7 @@ pub async fn create(
     };
     let relay_allowed = relay_denied_reason.is_none();
     let mut ice_servers =
-        grant_ice_servers(&s, id, expires, relay_allowed, team_turn.as_ref()).await?;
+        grant_ice_servers(s, id, expires, relay_allowed, team_turn.as_ref()).await?;
     if relay_allowed && team_turn.is_none() {
         ice_servers.extend(
             s.cloudflare_turn
@@ -60,25 +67,25 @@ pub async fn create(
     }
     s.store.save_peer_relay_decision(id, relay_allowed).await?;
     let ice_servers = s.store.save_peer_ice_servers(id, &ice_servers).await?;
-    authorize(&req, &s, id).await?;
+    authorize(caller, s, id).await?;
     s.store.activate_peer(id).await?;
     Ok::<_, ApiError>(web::Json(
         json!({"peerId":id,"authorization":authorization,"iceServers":ice_servers,"relayAllowed":relay_allowed,"relayDeniedReason":relay_denied_reason}),
     ))
     }.await;
     if let Err(error) = &result {
-        revoke_failed_setup(&s, &authorization, "peer_creation_failed", error).await;
+        revoke_failed_setup(s, &authorization, "peer_creation_failed", error).await;
     }
     result
 }
 
 async fn create_grant(
-    req: &HttpRequest,
+    caller: &Caller<'_>,
     s: &AppState,
     b: &Create,
     transport: PeerTransport,
 ) -> Result<(PeerAuthorization, AuthSession, i64, String)> {
-    let a = auth::user(req, s).await?;
+    let a = caller.login(s).await?;
     let machine = s
         .store
         .authorize_registration(
@@ -101,13 +108,16 @@ async fn create_grant(
         _ => return Err(ApiError::bad("unsupported peer purpose")),
     };
     let now = now_ms();
-    let expires = now + 24 * 60 * 60 * 1000;
+    let (actor, expires) = match caller {
+        Caller::User(_) => (api::actor(&a), now + 24 * 60 * 60 * 1000),
+        Caller::Agent { actor, .. } => ((*actor).clone(), a.expires_at.min(now + 60 * 60 * 1000)),
+    };
     let id = uuid::Uuid::new_v4().to_string();
     let authorization = PeerAuthorization {
         peer_id: id.clone(),
         server_id: s.config.public_url.clone(),
         team_id: b.team_id.clone(),
-        actor: api::actor(&a),
+        actor,
         target_machine: PeerTarget {
             id: machine.machine_id,
             origin_id: machine.origin_id,
@@ -119,6 +129,7 @@ async fn create_grant(
         issued_at: timestamp(now),
         expires_at: timestamp(expires),
     };
+    caller.check(&authorization)?;
     Ok((authorization, a, expires, machine.id))
 }
 async fn grant_ice_servers(
@@ -191,12 +202,13 @@ fn ice_servers(
     Ok(servers)
 }
 async fn authorize(
-    req: &HttpRequest,
+    caller: &Caller<'_>,
     s: &AppState,
     id: &str,
 ) -> Result<(PeerAuthorization, String)> {
-    let a = auth::user(req, s).await?;
+    let a = caller.login(s).await?;
     let p = s.store.peer(id, &a.id).await?;
+    caller.check(&p)?;
     let registration_id = s
         .store
         .authorize_registration(
@@ -210,11 +222,11 @@ async fn authorize(
     Ok((p, registration_id))
 }
 async fn authorize_webrtc(
-    req: &HttpRequest,
+    caller: &Caller<'_>,
     s: &AppState,
     id: &str,
 ) -> Result<(PeerAuthorization, String)> {
-    let (grant, registration_id) = authorize(req, s, id).await?;
+    let (grant, registration_id) = authorize(caller, s, id).await?;
     if grant.transport != PeerTransport::Webrtc {
         return Err(ApiError::forbidden());
     }
@@ -271,7 +283,7 @@ pub async fn start(
     p: web::Path<String>,
     b: web::Json<Start>,
 ) -> Result<web::Json<Value>> {
-    let (authorization, registration_id) = authorize(&req, &s, &p).await?;
+    let (authorization, registration_id) = authorize(&Caller::User(&req), &s, &p).await?;
     if authorization.purpose != "desktop"
         || !authorization
             .actions
@@ -292,10 +304,15 @@ pub async fn close(
     s: web::Data<AppState>,
     p: web::Path<String>,
 ) -> Result<web::Json<Value>> {
-    let actor = auth::user(&req, &s).await?;
+    close_peer(&Caller::User(&req), &s, &p).await
+}
+
+async fn close_peer(caller: &Caller<'_>, s: &AppState, id: &str) -> Result<web::Json<Value>> {
+    let actor = caller.login(s).await?;
     // A prior revocation or expiry must not skip the daemon's cleanup receipt.
     // This lookup remains bound to the original login and current machine access.
-    let authorization = s.store.peer_for_close(&p, &actor.id).await?;
+    let authorization = s.store.peer_for_close(id, &actor.id).await?;
+    caller.check(&authorization)?;
     let registration_id = s
         .store
         .authorize_registration(
@@ -306,18 +323,13 @@ pub async fn close(
         )
         .await?
         .id;
-    let peers = s.store.revoke_peer(&p).await?;
+    let peers = s.store.revoke_peer(id).await?;
     s.hub.revoke(peers, "closed").await?;
     // Desktop reconnects can acquire exclusive native input. Revocation delivery
     // alone does not acknowledge that the previous controller released its keys.
     if authorization.purpose == "desktop" {
         s.hub
-            .request(
-                &registration_id,
-                "peer.close",
-                json!({"peerId": p.as_str()}),
-                None,
-            )
+            .request(&registration_id, "peer.close", json!({"peerId": id}), None)
             .await?;
     }
     Ok(web::Json(json!({})))

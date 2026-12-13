@@ -149,7 +149,7 @@ async fn legacy_grants_recover_deployment_ice_without_replacing_empty_snapshots(
 
     for empty_snapshot in [true, false] {
         let (authorization, login, expires, _) = peers::create_grant(
-            &request(&fixture.token),
+            &peers::Caller::User(&request(&fixture.token)),
             &fixture.a,
             &peers::Create {
                 team_id: fixture.team.clone(),

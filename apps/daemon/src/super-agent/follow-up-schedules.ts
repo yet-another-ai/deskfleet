@@ -1,9 +1,6 @@
-import { randomUUID } from "node:crypto"
-import type { CatalogSnapshot } from "@deskfleet/native"
-import type { AgentActor, AgentSnapshot } from "@deskfleet/protocol/agent"
-import type { GithubPullRequest, GithubPullRequestQuery } from "@deskfleet/client/central"
+import type { FollowUpProcessorContext } from "./follow-up-context.ts"
+import { commitFollowUp } from "./follow-up-delivery.ts"
 import type { SchedulePrivateEvent } from "@deskfleet/protocol/schedule"
-import type { ScheduledTasks } from "../schedules/scheduled-tasks.ts"
 import {
   classifyAuthorizeError,
   classifyJournalReadError,
@@ -16,200 +13,14 @@ import {
 import {
   inferDefaultDeliveryPolicy,
   type FollowUpDeferredRunReceipt,
-  type FollowUpDeliveryPolicy,
   type FollowUpEvidenceAvailability,
   type FollowUpInactiveWindow,
-  type FollowUpMetricsSnapshot,
   type FollowUpPrRef,
-  type FollowUpProvenance,
   type FollowUpRunRecord,
-  type FollowUpSourceKind,
 } from "@deskfleet/protocol/super-agent-follow-up"
 import { isTerminalRunStatus, RUN_STATE_RANK, type FollowUpStore } from "./follow-up-store.ts"
-import type { SuperWorkerRequest, SuperWorkspace, SuperWorkspaceId } from "@deskfleet/protocol/super-agent"
-import { allocateTicketAccent } from "./accent.ts"
-import { bumpVisibleSeq, note, roomFor, type SuperStateStore } from "./state.ts"
-import { computeEvidenceVersion, triageFollowUpEvent, type TriageModel } from "./triage.ts"
-import type { SuperWorkers } from "./worker.ts"
-
-export interface FollowUpServiceDeps {
-  followUpStore: FollowUpStore
-  superStore: SuperStateStore
-  agents: SuperWorkers
-  schedules?: Pick<ScheduledTasks, "snapshot" | "inspectTask" | "pendingPrivateEvents" | "ackPrivateEvents" | "onPrivateEvent" | "setSubscriberCheck" | "setAutoAdoptCheck"> & {
-    isScheduleSession?: (sessionId: string, createOperationId?: string) => boolean
-    isScheduleRunInput?: (sessionId: string, inputId?: string, inputOperationId?: string) => boolean
-  }
-  authorize: (actor: AgentActor) => Promise<AgentActor>
-  workspaces: (userId: string, includeDefaultWorker?: boolean) => Promise<SuperWorkspace[]>
-  historyCatalog?: () => Promise<CatalogSnapshot>
-  onCatalogChanged?: (listener: () => void) => () => void
-  triageModel?: (userId: string) => TriageModel | undefined
-  githubPullRequest?: (actor: AgentActor, query: GithubPullRequestQuery) => Promise<{ pullRequest: GithubPullRequest | null }>
-  isInteractiveBusy?: (userId: string, workspaceId: SuperWorkspaceId) => boolean
-  /** Notifies active room feedback subscribers after durable background follow-up state settles. */
-  onRoomChanged?: (userId: string, workspaceId: SuperWorkspaceId, sourceMessageId?: string) => void
-  now?: () => Date
-  retryBaseMs?: number
-  retryMaxMs?: number
-  historyPageSize?: number
-  historyMaxPages?: number
-  /** Idle duration without new journal events before a running ordinary Worker triggers quiet recheck / stall alert (default 10m). */
-  stallThresholdMs?: number
-  /** Periodic sweep interval for silently stalled ordinary Workers (default 60s; 0 disables background timer). */
-  stallCheckIntervalMs?: number
-}
-
-export interface DeliverMainChatPayload {
-  text: string
-  sourceKind: FollowUpSourceKind
-  sourceId: string
-  scheduleId?: string
-  scheduleTitle?: string
-  runId?: string
-  runKey?: string
-  runStatus?: FollowUpRunRecord["status"]
-  provider?: string
-  detail?: string
-  startedAt?: string
-  finishedAt?: string
-  sessionId?: string
-  inputId?: string
-  turnId?: string
-  targetKind?: "worktree" | "directory" | "existing"
-  deliveryPolicy?: FollowUpDeliveryPolicy
-  issueKey?: string
-  evidenceAvailability: FollowUpEvidenceAvailability
-  createTicketTitle?: string
-  createTicketScope?: string
-  options?: string[]
-}
-
-export type PendingFollowUpRequest = SuperWorkerRequest & {
-  ticketId: string
-  sourceKind?: FollowUpSourceKind
-  sourceId?: string
-  sourceTitle?: string
-}
-
-export interface FollowUpProcessorContext {
-  deps: FollowUpServiceDeps
-  metrics: FollowUpMetricsSnapshot
-  now: () => Date
-  nowIso: () => string
-  bump: (map: Record<string, number>, key: string) => void
-  isAuthorized: (userId: string) => boolean
-  isTakeoverActive: (userId: string) => boolean
-  resolveSessionWorkspace: (userId: string, snapshot: AgentSnapshot) => Promise<string | undefined>
-  syncScheduleSessionRequests?: (sessionId: string) => Promise<void>
-  waitForTakeoverSync?: () => Promise<void>
-  lastSessionActivityMs?: (sessionId: string) => number | undefined
-  authVersion: (userId: string) => number
-  runBoundedTriage: <T>(userId: string, workspaceId: string, work: (signal: AbortSignal) => Promise<T>) => Promise<T | undefined>
-  pendingRequests: Map<string, PendingFollowUpRequest[]>
-}
-
-/**
- * Deliver a proactive message to the user's workspace room without stealing chat focus.
- * Deduplicates against existing Ticket-bound Worker result for the same `(sessionId, turnId/inputId)`
- * and updates an existing open issue card when `issueKey` matches.
- */
-export async function deliverToMainChat(
-  ctx: FollowUpProcessorContext,
-  userId: string,
-  workspaceId: string,
-  payload: DeliverMainChatPayload,
-): Promise<{ messageId: string; ticketId?: string }> {
-  const provenance: FollowUpProvenance = {
-    origin: "sa_follow_up",
-    sourceKind: payload.sourceKind,
-    sourceId: payload.sourceId,
-    ...(payload.scheduleId ? { scheduleId: payload.scheduleId } : {}),
-    ...(payload.scheduleTitle ? { scheduleTitle: payload.scheduleTitle } : {}),
-    ...(payload.runId ? { runId: payload.runId } : {}),
-    ...(payload.runKey ? { runKey: payload.runKey } : {}),
-    ...(payload.runStatus ? { runStatus: payload.runStatus } : {}),
-    ...(payload.provider ? { provider: payload.provider } : {}),
-    ...(payload.detail ? { detail: payload.detail } : {}),
-    ...(payload.startedAt ? { startedAt: payload.startedAt } : {}),
-    ...(payload.finishedAt ? { finishedAt: payload.finishedAt } : {}),
-    ...(payload.sessionId ? { sessionId: payload.sessionId } : {}),
-    ...(payload.inputId ? { inputId: payload.inputId } : {}),
-    ...(payload.turnId ? { turnId: payload.turnId } : {}),
-    ...(payload.targetKind ? { targetKind: payload.targetKind } : {}),
-    ...(payload.deliveryPolicy ? { deliveryPolicy: payload.deliveryPolicy } : {}),
-    ...(payload.issueKey ? { issueKey: payload.issueKey } : {}),
-    evidenceAvailability: payload.evidenceAvailability,
-  }
-  const result = await ctx.deps.superStore.update(userId, () => ({ rooms: [], intents: [] }), state => {
-    const room = roomFor(state, workspaceId)
-    // 1. Deduplicate ONLY against an existing final Worker/follow-up delivery for the exact same
-    //    (sessionId, turnId/inputId). Never let a permission/question card or stall notice swallow
-    //    a final scheduled report or a post-approval Worker failure.
-    if (payload.sessionId && (payload.turnId || payload.inputId)) {
-      const existingFinalMsg = room.messages.findLast(m =>
-        m.sessionId === payload.sessionId
-        && ((payload.turnId && m.turnId === payload.turnId) || (payload.inputId && m.inputId === payload.inputId))
-        && m.workerEvent !== "permission"
-        && m.workerEvent !== "question"
-        && !m.workerRequestId
-        && !m.provenance?.issueKey?.startsWith("stall:")
-        && (m.workerEvent === "result" || (m.provenance?.origin === "sa_follow_up" && m.role === "assistant")))
-      if (existingFinalMsg) {
-        existingFinalMsg.provenance = { ...existingFinalMsg.provenance, ...provenance }
-        return { messageId: existingFinalMsg.id, ticketId: existingFinalMsg.ticketId }
-      }
-    }
-    // 2. Merge repeated identical operational issue (consecutive skip / stall / repeated error) or same run
-    //    into its existing card rather than spamming chat — NEVER overwrite a different completed schedule run's message!
-    if (payload.issueKey) {
-      const isOperationalRepeat = payload.issueKey.startsWith("skip:")
-        || payload.issueKey.startsWith("stall:")
-        || payload.issueKey.startsWith("err:")
-      const existingIssue = room.messages.findLast(m =>
-        m.provenance?.issueKey === payload.issueKey
-        && m.provenance?.sourceId === payload.sourceId
-        && (isOperationalRepeat || !payload.runId || !m.provenance?.runId || m.provenance.runId === payload.runId))
-      if (existingIssue) {
-        existingIssue.text = payload.text
-        existingIssue.provenance = { ...existingIssue.provenance, ...provenance }
-        bumpVisibleSeq(room, existingIssue)
-        return { messageId: existingIssue.id, ticketId: existingIssue.ticketId }
-      }
-    }
-    let ticketId: string | undefined = payload.sessionId
-      ? room.tickets.find(t => t.sessionId === payload.sessionId)?.id
-      : undefined
-    if (!ticketId && payload.createTicketTitle && payload.createTicketScope) {
-      const ticket = {
-        id: randomUUID(),
-        title: payload.createTicketTitle,
-        scope: payload.createTicketScope,
-        summary: payload.text.slice(0, 700),
-        status: "attention" as const,
-        provider: payload.provider || room.provider,
-        updatedAt: ctx.nowIso(),
-      }
-      allocateTicketAccent(room, ticket)
-      room.tickets.push(ticket)
-      ticketId = ticket.id
-    }
-    // Background deliveries NEVER overwrite `room.focusTicketId`.
-    const msg = note(room, payload.text, {
-      role: "assistant",
-      ticketId,
-      sessionId: payload.sessionId,
-      inputId: payload.inputId,
-      turnId: payload.turnId,
-      provenance,
-      ...(payload.options?.length ? { options: payload.options } : {}),
-    })
-    bumpVisibleSeq(room, msg)
-    return { messageId: msg.id, ticketId }
-  })
-  ctx.deps.onRoomChanged?.(userId, workspaceId)
-  return result
-}
+import { bumpVisibleSeq, note, roomFor } from "./state.ts"
+import { computeEvidenceVersion, triageFollowUpEvent } from "./triage.ts"
 
 async function preservePrePauseDeferredRun(
   ctx: FollowUpProcessorContext,
@@ -678,78 +489,30 @@ export async function processSchedulePrivateEvent(
       : (crossUserRestricted ? "restricted" : (event.runState ?? "completed"))
     const startedAt = event.startedAt ?? now
     const finishedAt = event.finishedAt ?? now
-    const runDetail = crossUserRestricted ? undefined : triage.detail
-
-    let deliveredMessageId: string | undefined
-    let linkedTicketId: string | undefined = event.sessionId
+    const ticketId = event.sessionId
       ? ctx.deps.superStore.get(uid)?.rooms.find(r => r.workspaceId === event.workspaceId)?.tickets.find(t => t.sessionId === event.sessionId)?.id
       : undefined
-    const shouldPostNotice = triage.kind !== "record_quietly"
-    const reportDelivered = shouldPostNotice && triage.reportDelivered !== false
-
-    if (shouldPostNotice) {
-      const delivery = await deliverToMainChat(ctx, uid, event.workspaceId, {
-        text: triage.summary,
-        scheduleId: event.scheduleId,
-        scheduleTitle: event.scheduleTitle,
-        runId,
-        runKey,
-        runStatus,
+    await commitFollowUp(ctx, {
+      triage: crossUserRestricted ? { ...triage, detail: undefined } : triage,
+      targetKind: event.targetKind,
+      action: { actionKey, evidenceVersion, authVersion: effectiveAuthVersion, mode: "active" },
+      run: {
+        userId: uid, workspaceId: event.workspaceId, sourceKind: "schedule", sourceId: event.scheduleId,
+        runKey, scheduleId: event.scheduleId, scheduleTitle: event.scheduleTitle, runId,
+        sessionId: event.sessionId, inputId: event.inputId, turnId, ticketId,
         ...(provider ? { provider } : {}),
-        ...(runDetail ? { detail: runDetail } : {}),
-        startedAt,
-        finishedAt,
-        sessionId: event.sessionId,
-        inputId: event.inputId,
-        turnId,
-        targetKind: event.targetKind,
-        deliveryPolicy: sub.state.deliveryPolicy,
-        issueKey: triage.issueKey,
-        evidenceAvailability,
-        sourceKind: "schedule",
-        sourceId: event.scheduleId,
-        createTicketTitle: triage.kind === "create_ticket" ? triage.ticketTitle : undefined,
-        createTicketScope: triage.kind === "create_ticket" ? triage.ticketScope : undefined,
-        options: triage.options,
-      })
-      deliveredMessageId = delivery.messageId
-      linkedTicketId = delivery.ticketId ?? linkedTicketId
-      if (reportDelivered) ctx.metrics.deliveredRuns += 1
-      else ctx.metrics.quietRuns += 1
-    } else {
-      ctx.metrics.quietRuns += 1
-    }
-
-    await ctx.deps.followUpStore.upsertRun({
-      userId: uid, workspaceId: event.workspaceId, sourceKind: "schedule", sourceId: event.scheduleId,
-      runKey, scheduleId: event.scheduleId, scheduleTitle: event.scheduleTitle, runId,
-      sessionId: event.sessionId, inputId: event.inputId, turnId,
-      ...(provider ? { provider } : {}),
-      scheduledFor: event.scheduledFor,
-      startedAt, finishedAt,
-      status: runStatus,
-      deliveryPolicy: sub.state.deliveryPolicy, delivered: reportDelivered, deliveredMessageId, ticketId: linkedTicketId,
-      issueKey: triage.issueKey, summary: triage.summary,
-      ...(runDetail ? { detail: runDetail } : {}),
-      error: event.error, evidenceAvailability,
-      evidenceRefs: {
-        ...(event.sessionId ? { sessionId: event.sessionId } : {}),
-        ...(event.inputId ? { inputId: event.inputId } : {}),
-        ...(turnId ? { turnId } : {}),
-        ...(prRefs.length ? { prRefs } : {}),
-        ...(commitShas.length ? { commitShas } : {}),
+        scheduledFor: event.scheduledFor, startedAt, finishedAt, status: runStatus,
+        deliveryPolicy: sub.state.deliveryPolicy, error: event.error, evidenceAvailability,
+        evidenceRefs: {
+          ...(event.sessionId ? { sessionId: event.sessionId } : {}),
+          ...(event.inputId ? { inputId: event.inputId } : {}),
+          ...(turnId ? { turnId } : {}),
+          ...(prRefs.length ? { prRefs } : {}),
+          ...(commitShas.length ? { commitShas } : {}),
+        },
+        createdAt: startedAt, updatedAt: now,
       },
-      createdAt: startedAt, updatedAt: now,
     })
-
-    await ctx.deps.followUpStore.upsertAction({
-      userId: uid, workspaceId: event.workspaceId, sourceKind: "schedule", sourceId: event.scheduleId,
-      actionKey, evidenceVersion, authVersion: effectiveAuthVersion, actionKind: triage.kind,
-      mode: "active", status: "completed", sessionId: event.sessionId, inputId: event.inputId, turnId,
-      ticketId: linkedTicketId, messageId: deliveredMessageId, reason: triage.reason,
-      createdAt: now, updatedAt: now,
-    })
-    ctx.deps.onRoomChanged?.(uid, event.workspaceId)
     if (event.sessionId) {
       await ctx.syncScheduleSessionRequests?.(event.sessionId)
     }

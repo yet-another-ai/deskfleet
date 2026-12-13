@@ -3,7 +3,9 @@ import Foundation
 
 /// Cross-process 512-byte memory-mapped spectrum file inside the shared App Group container.
 final class OutlineAudioSharedStore {
-    static let appGroupId = "group.ai.yetanother.deskfleet"
+    /// The App and BroadcastUpload Info.plists name their shared group, which follows `DESKFLEET_IOS_APP_ID`.
+    static let appGroupId = Bundle.main.object(forInfoDictionaryKey: "DeskFleetAppGroupIdentifier") as? String
+        ?? "group.ai.yetanother.deskfleet"
     static let spectrumBins = 224
     static let stereoSpectrumBytes = spectrumBins * 2
     static let heartbeatTimeoutMs: UInt64 = 5_000

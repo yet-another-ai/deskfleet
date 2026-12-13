@@ -1,7 +1,7 @@
 //! Shared SDP exchanges without retaining SQL locks while awaiting a daemon.
 
 use super::{
-    authorize_webrtc, binding, issued_ice_servers, normalize_candidate, revoke_failed_setup,
+    Caller, authorize_webrtc, binding, issued_ice_servers, normalize_candidate, revoke_failed_setup,
 };
 use crate::{
     AppState,
@@ -22,9 +22,9 @@ static EVENT_WORK: Semaphore = Semaphore::const_new(256);
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Offer {
-    sdp: String,
+    pub(super) sdp: String,
     #[serde(default)]
-    options: Value,
+    pub(super) options: Value,
 }
 
 pub async fn offer(
@@ -33,18 +33,27 @@ pub async fn offer(
     p: web::Path<String>,
     b: web::Json<Offer>,
 ) -> Result<web::Json<Value>> {
-    let (authorization, registration_id) = authorize_webrtc(&req, &s, &p).await?;
+    offer_peer(&Caller::User(&req), &s, &p, &b).await
+}
+
+pub(super) async fn offer_peer(
+    caller: &Caller<'_>,
+    s: &AppState,
+    id: &str,
+    b: &Offer,
+) -> Result<web::Json<Value>> {
+    let (authorization, registration_id) = authorize_webrtc(caller, s, id).await?;
     binding(&b.sdp)?;
-    let state = s.store.prepare_peer_offer(&p, &b.sdp, &b.options).await?;
+    let state = s.store.prepare_peer_offer(id, &b.sdp, &b.options).await?;
     let answer = match state {
         PeerOfferState::Answered(answer) => Ok(answer),
         PeerOfferState::Start | PeerOfferState::Waiting => {
-            negotiate(&s, &p, &b, &authorization, &registration_id, state).await
+            negotiate(s, id, b, &authorization, &registration_id, state).await
         }
     };
     // The grant can be revoked while the first request waits on another host.
     let answer = match answer {
-        Ok(answer) => authorize_webrtc(&req, &s, &p).await.map(|_| answer),
+        Ok(answer) => authorize_webrtc(caller, s, id).await.map(|_| answer),
         failed => failed,
     };
     if let Err(error) = &answer
@@ -53,7 +62,7 @@ pub async fn offer(
         // That revocation's notice can reach the daemon before this offer creates
         // its peer and close nothing. Notify again now that the offer was answered
         // or abandoned.
-        revoke_failed_setup(&s, &authorization, "negotiation_failed", error).await;
+        revoke_failed_setup(s, &authorization, "negotiation_failed", error).await;
     }
     Ok(web::Json(json!({"sdp":answer?})))
 }
@@ -139,7 +148,7 @@ async fn exchange_offer(
     let pending = s.store.finish_peer_offer(peer_id, answer).await?;
     for candidate in pending {
         let candidate = normalize_candidate(&offer.sdp, candidate)?;
-        s.store.peer_login(peer_id, registration_id).await?;
+        s.store.peer_owner(peer_id, registration_id).await?;
         send_candidate(s, peer_id, registration_id, candidate).await?;
     }
     Ok(answer.into())
@@ -169,12 +178,21 @@ pub async fn candidate(
     p: web::Path<String>,
     b: web::Json<Candidate>,
 ) -> Result<web::Json<Value>> {
-    let (_authorization, registration_id) = authorize_webrtc(&req, &s, &p).await?;
+    candidate_peer(&Caller::User(&req), &s, &p, b.into_inner().candidate).await
+}
+
+pub(super) async fn candidate_peer(
+    caller: &Caller<'_>,
+    s: &AppState,
+    id: &str,
+    candidate: Value,
+) -> Result<web::Json<Value>> {
+    let (_authorization, registration_id) = authorize_webrtc(caller, s, id).await?;
     if let PeerCandidateState::Ready { offer } =
-        s.store.queue_peer_candidate(&p, &b.candidate).await?
+        s.store.queue_peer_candidate(id, &candidate).await?
     {
-        let candidate = normalize_candidate(&offer, b.candidate.clone())?;
-        send_candidate(&s, &p, &registration_id, candidate).await?;
+        let candidate = normalize_candidate(&offer, candidate)?;
+        send_candidate(s, id, &registration_id, candidate).await?;
     }
     Ok(web::Json(json!({})))
 }
@@ -228,7 +246,7 @@ pub(crate) async fn daemon_event(
             EVENT_WINDOW_MS - deskfleet_control_store::now_ms().rem_euclid(EVENT_WINDOW_MS);
         tokio::time::sleep(Duration::from_millis(remaining_ms as u64)).await;
     };
-    let mut login = s.store.peer_login(&peer_id, machine).await?;
+    let mut owner = s.store.peer_owner(&peer_id, machine).await?;
     if !s.hub.is_current(machine, connection).await {
         return Err(ApiError::unavailable());
     }
@@ -240,20 +258,24 @@ pub(crate) async fn daemon_event(
         if !s.hub.is_current(machine, connection).await {
             return Err(ApiError::unavailable());
         }
-        login = s.store.peer_login(&peer_id, machine).await?;
+        owner = s.store.peer_owner(&peer_id, machine).await?;
     }
     let closed = event["kind"] == "stateChanged"
         && matches!(event["state"].as_str(), Some("closed" | "failed"));
-    let delivered = s
-        .hub
-        .send_client(
-            &login,
-            ControlMessage::PeerEvent {
-                peer_id: peer_id.clone(),
-                event: event.clone(),
-            },
-        )
-        .await;
+    let (login, grant) = owner;
+    let delivered = if super::mcp_port_source(&grant).is_some() {
+        super::mcp::signal(s, &grant, event).await
+    } else {
+        s.hub
+            .send_client(
+                &login,
+                ControlMessage::PeerEvent {
+                    peer_id: peer_id.clone(),
+                    event,
+                },
+            )
+            .await
+    };
     // Revoke even when the client notify fails so heartbeat reconcile cannot
     // keep advertising a peer the daemon already shut down.
     if closed {

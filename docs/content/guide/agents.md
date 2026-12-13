@@ -105,6 +105,25 @@ DeskFleet automatically injects the built-in `@deskfleet/mcp` stdio server into 
 
 You can also configure additional **stdio**, **HTTP**, or **SSE** MCP servers for a machine under **Settings → MCP Servers**. Their commands, environment variables, and headers are stored locally on that machine outside synchronized history.
 
+### Hand off files and services between agents
+
+An agent on a team machine can upload or download a file or folder with
+`deskfleet_remote_file_upload` and `deskfleet_remote_file_download`.
+A coordinator can also call `deskfleet_remote_file_copy` to copy output from
+a build machine to a test machine. The source needs read or operate access
+and the destination needs operate access. Give the next agent the returned
+`destinationPath`, which includes any rename. File chunks pass through the
+coordinator and the DeskFleet server.
+
+To test a service on a different machine, enable **Allow Agents on other
+machines to forward ports on this computer** on the service host. This
+allows access to any loopback TCP service on that machine. The agent calls
+`deskfleet_remote_port_forward` with the machine ID and target port. It can
+then connect to `127.0.0.1` at the returned local port on its own machine.
+List forwards with `deskfleet_remote_port_forwards` and close one by ID
+with `deskfleet_remote_port_forward_stop`. Each forward requires a live
+login and ends with the agent's MCP connection or after at most one hour.
+
 ### Scheduled tasks
 
 Scheduled tasks automate recurring agent prompts on a specific Machine and Workspace:

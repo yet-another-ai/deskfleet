@@ -6,41 +6,17 @@ import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import test from "node:test"
 import { CentralRequestError, HttpError } from "@deskfleet/client/request-diagnostics"
-import { BackendAgent } from "../../../../scripts/fixtures/backend-agent.ts"
 import type { AgentActor, AgentSnapshot } from "@deskfleet/protocol/agent"
-import { AgentProviders } from "../providers/providers.ts"
-import { AgentSessions } from "../agent/sessions.ts"
-import { DaemonCatalog } from "../machine/catalog.ts"
-import { TestAgentQuotas } from "../fixtures/agent-quotas.ts"
-import { MachineOperations } from "../machine/operations.ts"
-import { ProviderSetup } from "../providers/setup.ts"
+import { eventually, makeAcpToolBackend, openHarness, type ScriptedPlan } from "../fixtures/follow-up-harness.ts"
 import type { ScheduleRun, ScheduledTask } from "@deskfleet/protocol/schedule"
-import { ScheduledTasks } from "../schedules/scheduled-tasks.ts"
 import { classifyAuthorizeError } from "./follow-up-evidence.ts"
-import type { FollowUpAuthReceipt, FollowUpRunsPage } from "@deskfleet/protocol/super-agent-follow-up"
-import { LocalFollowUpStore } from "./follow-up-store.ts"
-import { SuperFollowUpService } from "./follow-up.ts"
+import type { FollowUpRunsPage } from "@deskfleet/protocol/super-agent-follow-up"
 import type { SuperSnapshot } from "@deskfleet/protocol/super-agent"
-import type { ScheduleCommandHost } from "./schedule.ts"
-import { SuperAgentService, type SuperUserState } from "./service.ts"
-import { LocalSuperStore } from "./store.ts"
-import { superWorkspaces } from "./workspaces.ts"
-import { TerminalSessions } from "../terminals/terminals.ts"
 
 const userA: AgentActor = { kind: "user", userId: "user-a", deviceId: "login-a" }
 
-async function eventually<T>(read: () => Promise<T>, ready: (value: T) => boolean, timeoutMs = 12_000): Promise<T> {
-  const deadline = Date.now() + timeoutMs
-  for (;;) {
-    const value = await read()
-    if (ready(value)) return value
-    assert.ok(Date.now() < deadline, "Timed out waiting for expected state")
-    await delay(15)
-  }
-}
-
-function makeBackend(replyFor: (prompt: string) => { chunks?: string[]; text?: string; error?: string; askPermission?: boolean }) {
-  const backend = new BackendAgent()
+function makeForkingBackend(replyFor: (prompt: string) => ScriptedPlan) {
+  const backend = makeAcpToolBackend(replyFor)
   const baseConnect = backend.connect.bind(backend)
   backend.connect = async (config, client) => {
     const conn = await baseConnect(config, client)
@@ -54,106 +30,9 @@ function makeBackend(replyFor: (prompt: string) => { chunks?: string[]; text?: s
         },
       },
       forkSession: async () => ({ sessionId: `fork-${randomUUID()}`, configOptions: [] }),
-      prompt: async params => {
-        const promptText = params.prompt.flatMap(b => b.type === "text" ? [b.text] : []).join("\n")
-        const plan = replyFor(promptText)
-        if (plan.error) throw new Error(plan.error)
-        if (plan.askPermission) {
-          const res = await client.requestPermission!({
-            sessionId: params.sessionId,
-            toolCall: { toolCallId: `tc-${randomUUID()}`, title: `Approve ${promptText.slice(0, 40)}` },
-            options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Reject", kind: "reject_once" }],
-          }, new AbortController().signal)
-          const outcome = res.outcome.outcome === "selected" ? res.outcome.optionId : "cancelled"
-          await client.onUpdate({ sessionId: params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `Permission outcome: ${outcome}` } } })
-          return { stopReason: "end_turn" }
-        }
-        if (plan.chunks) {
-          for (const chunk of plan.chunks) {
-            await client.onUpdate({ sessionId: params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: chunk } } })
-          }
-        } else if (plan.text !== undefined) {
-          if (plan.text.length > 0) {
-            await client.onUpdate({ sessionId: params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: plan.text } } })
-          }
-        }
-        return { stopReason: "end_turn" }
-      },
     }
   }
   return backend
-}
-
-async function openHarness(directory: string, options: {
-  backend?: BackendAgent
-  scheduleAuthorize?: (actor: AgentActor) => Promise<AgentActor>
-  followUpAuthorize?: (actor: AgentActor) => Promise<AgentActor>
-  retryBaseMs?: number
-  retryMaxMs?: number
-  historyPageSize?: number
-  historyMaxPages?: number
-} = {}) {
-  const catalog = new DaemonCatalog(directory)
-  await catalog.init()
-  const backend = options.backend ?? new BackendAgent()
-  const providers = new AgentProviders(directory, backend)
-  await providers.init()
-  const quotas = new TestAgentQuotas()
-  const agents = new AgentSessions(catalog, catalog.native, backend, providers, undefined, undefined, quotas)
-  await agents.init()
-  const terminals = new TerminalSessions({ directory: join(directory, "terminals") })
-  await terminals.init()
-  const setup = new ProviderSetup(terminals, { directory })
-  const scheduleAuth = options.scheduleAuthorize ?? (async actor => actor)
-  const followUpAuth = options.followUpAuthorize ?? scheduleAuth
-  const schedules = new ScheduledTasks(directory, { agents, catalog, providers, authorize: scheduleAuth })
-  await schedules.init()
-  const operations = new MachineOperations({ agents, catalog, providers, terminals, setup, schedules, capabilities: async () => ({ displays: [], audio: false }) })
-  const superStore = new LocalSuperStore<SuperUserState>(catalog.native)
-  await superStore.init()
-  const followUpStore = new LocalFollowUpStore(catalog.native)
-  const ws = superWorkspaces(catalog, directory)
-  let frontDesk!: SuperAgentService
-  const followUp = new SuperFollowUpService({
-    followUpStore, superStore, agents, schedules, authorize: followUpAuth,
-    workspaces: ws.workspaces,
-    retryBaseMs: options.retryBaseMs,
-    retryMaxMs: options.retryMaxMs,
-    historyPageSize: options.historyPageSize,
-    historyMaxPages: options.historyMaxPages,
-  })
-  const scheduleHost: ScheduleCommandHost = {
-    handleSchedule: (method, params, actor) => operations.handle(method, params, actor),
-    listSchedules: () => schedules.snapshot(),
-    subscribeSchedule: params => followUp.subscribeSchedule(params).then(() => {}),
-    isFollowUpAuthorized: uid => followUp.isAuthorized(uid),
-    getScheduleSubscription: (uid, wid, sid) => followUp.getScheduleSubscription(uid, wid, sid),
-    listScheduleRuns: async (uid, wid, sid, limit) => (await followUp.listRuns({ userId: uid, workspaceId: wid, sourceKind: "schedule", sourceId: sid, limit })).runs,
-  }
-  frontDesk = new SuperAgentService({
-    registration: () => ({ teamId: "team-1", machineId: "machine-1" }),
-    coordinatorOptions: async () => ({ models: [], defaultReasoningEfforts: [] }),
-    coordinatorModel: () => (async () => ({ reason: "default", actions: [{ kind: "answer", text: "ok" }] })),
-    agents, store: superStore, followUp, schedules: scheduleHost, authorize: followUpAuth,
-    providers: () => providers.metadata().providers, ...ws,
-  })
-  await followUp.init()
-  await frontDesk.init()
-  return {
-    catalog, providers, agents, schedules, operations, superStore, followUpStore, followUp, frontDesk,
-    enableAuth: (actor: AgentActor, installationId: string) =>
-      frontDesk.handle("_deskfleet/super-agent/followUpAuth", { action: "enable", installationId, deviceLabel: installationId, takeoverAllSessions: true }, actor) as Promise<FollowUpAuthReceipt>,
-    disableAuth: (actor: AgentActor, installationId: string) =>
-      frontDesk.handle("_deskfleet/super-agent/followUpAuth", { action: "disable", installationId }, actor) as Promise<FollowUpAuthReceipt>,
-    async close() {
-      await followUp.close()
-      await frontDesk.close()
-      await schedules.close()
-      await agents.close()
-      await terminals.close()
-      await catalog.close()
-    },
-  }
 }
 
 // ============================================================================
@@ -174,8 +53,9 @@ test("P1-1: transient 503/network auth outage preserves pending schedule events 
   await mkdir(workDir)
 
   let authMode: "ok" | "503" | "network" | "403" = "ok"
-  const backend = makeBackend(prompt => ({ text: `Daily Digest Body: ${prompt}` }))
+  const backend = makeForkingBackend(prompt => ({ text: `Daily Digest Body: ${prompt}` }))
   const h = await openHarness(dir, {
+    startup: "schedulerFirst",
     backend,
     // Schedule itself runs and completes while follow-up delegation verification experiences a transient 503!
     scheduleAuthorize: async actor => actor,
@@ -248,8 +128,9 @@ test("P1-1b: transient network outage automatically retries via bounded backoff 
 
   let failing = false
   let failedAttempts = 0
-  const backend = makeBackend(() => ({ text: "Recovered via backoff retry" }))
+  const backend = makeForkingBackend(() => ({ text: "Recovered via backoff retry" }))
   const h = await openHarness(dir, {
+    startup: "schedulerFirst",
     backend,
     scheduleAuthorize: async actor => actor,
     followUpAuthorize: async actor => {
@@ -295,15 +176,15 @@ test("P1-2: reused existing session with >1,050 prior events delivers full repor
   const workDir = join(dir, "work")
   await mkdir(workDir)
 
-  const backend = makeBackend(prompt => {
+  const backend = makeForkingBackend(prompt => {
     if (prompt.includes("EMPTY_OUTPUT")) return { text: "" }
     if (prompt.includes("MULTI_CHUNK_ORDINARY")) {
-      return { chunks: Array.from({ length: 260 }, (_, idx) => idx === 259 ? "FINAL_ORDINARY_REPORT_TOKEN" : "x") }
+      return { events: Array.from({ length: 260 }, (_, idx) => ({ kind: "text", text: idx === 259 ? "FINAL_ORDINARY_REPORT_TOKEN" : "x" })) }
     }
     if (prompt.includes("DAILY_LONG_SESSION")) return { text: "LONG_SESSION_DAILY_REPORT: 3 commits reviewed, 0 blockers." }
     return { text: `ok:${prompt}` }
   })
-  const h = await openHarness(dir, { backend })
+  const h = await openHarness(dir, { startup: "schedulerFirst", backend })
   t.after(async () => { await h.close(); await rm(dir, { recursive: true, force: true }) })
 
   const provider = (await h.providers.create({ template: "codex", name: "Codex", env: {} })).id
@@ -387,7 +268,8 @@ test("P1-2: reused existing session with >1,050 prior events delivers full repor
   const workDirPartial = join(dirPartial, "work")
   await mkdir(workDirPartial)
   const hp = await openHarness(dirPartial, {
-    backend: makeBackend(() => ({ chunks: ["part-1 ", "part-2 ", "part-3 ", "part-4 ", "part-5 "] })),
+    startup: "schedulerFirst",
+    backend: makeForkingBackend(() => ({ events: ["part-1 ", "part-2 ", "part-3 ", "part-4 ", "part-5 "].map(text => ({ kind: "text", text })) })),
     historyPageSize: 2,
     historyMaxPages: 1, // Forces incomplete transcript read before turn terminal event!
   })
@@ -426,11 +308,11 @@ test("P1-3 & P1-4 daemon: host-verified device origin prevents classic Worker au
   const sharedDir = join(dir, "shared-repo")
   await mkdir(sharedDir)
 
-  const backend = makeBackend(prompt => {
+  const backend = makeForkingBackend(prompt => {
     if (prompt.includes("BOOM")) return { error: `Fatal failure in ${prompt}` }
     return { text: `Done: ${prompt}` }
   })
-  const h = await openHarness(dir, { backend })
+  const h = await openHarness(dir, { startup: "schedulerFirst", backend })
   t.after(async () => { await h.close(); await rm(dir, { recursive: true, force: true }) })
 
   const provider = (await h.providers.create({ template: "codex", name: "Codex", env: {} })).id

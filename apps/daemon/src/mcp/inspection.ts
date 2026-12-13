@@ -33,23 +33,18 @@ const fileReadTextSchema = z.strictObject({
   maxLines: z.number().int().min(1).max(MAX_LINES_LIMIT).default(DEFAULT_MAX_LINES),
 })
 
-const remoteScheduleListSchema = z.strictObject({
-  workspaceId: nonEmpty.optional(),
-})
+const scheduleId = z.strictObject({ scheduleId: nonEmpty })
+export const remoteSchedules = {
+  schedules: z.strictObject({ workspaceId: nonEmpty.optional() }),
+  scheduleCreate: z.strictObject({ workspaceId: nonEmpty, schedule: z.record(z.string(), z.unknown()) }),
+  scheduleUpdate: z.strictObject({ scheduleId: nonEmpty, changes: z.record(z.string(), z.unknown()) }),
+  scheduleDelete: scheduleId,
+  scheduleRun: scheduleId,
+}
 
-const remoteScheduleCreateSchema = z.strictObject({
-  workspaceId: nonEmpty,
-  schedule: z.record(z.string(), z.unknown()),
-})
-
-const remoteScheduleUpdateSchema = z.strictObject({
-  scheduleId: nonEmpty,
-  changes: z.record(z.string(), z.unknown()),
-})
-
-const remoteScheduleIdSchema = z.strictObject({
-  scheduleId: nonEmpty,
-})
+export function isRemoteSchedule(operation: string): operation is keyof typeof remoteSchedules {
+  return Object.hasOwn(remoteSchedules, operation)
+}
 
 const providerIdSchema = z.strictObject({
   provider: nonEmpty,
@@ -77,22 +72,6 @@ export function validateFileReadText(params: Record<string, unknown>) {
     throw new Error("An absolute file path is required")
   }
   return parsed
-}
-
-export function validateRemoteScheduleList(params: Record<string, unknown>) {
-  return remoteScheduleListSchema.parse(params)
-}
-
-export function validateRemoteScheduleCreate(params: Record<string, unknown>) {
-  return remoteScheduleCreateSchema.parse(params)
-}
-
-export function validateRemoteScheduleUpdate(params: Record<string, unknown>) {
-  return remoteScheduleUpdateSchema.parse(params)
-}
-
-export function validateRemoteScheduleId(params: Record<string, unknown>) {
-  return remoteScheduleIdSchema.parse(params)
 }
 
 export function validateProviderTarget(params: Record<string, unknown>) {

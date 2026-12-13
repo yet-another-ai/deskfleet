@@ -49,7 +49,6 @@ import {
   auvBinaryCoreKey,
   auvPermissionsCoreKey,
   DESKTOP_MAIN_CORE_PRIVATE_KEYS,
-  desktopMediaCoreKey,
   exitPromptCoreKey,
   googleTagCoreKey,
   keepAwakeCoreKey,
@@ -114,7 +113,6 @@ export interface DesktopCoreContainerOptions {
   readonly windowIpc: MainIpcContext
   readonly createKeepAwake: () => KeepAwakeController
   readonly createGoogleTag: () => ClosableResource
-  readonly createDesktopMedia: () => ClosableResource
   readonly createWindowsDesktopService: () => WindowsDesktopServiceController | undefined
   readonly prepareAuvBinary: () => Promise<string>
   readonly createAuvPermissions: (auvBinary: string) => AuvPermissionsController | undefined
@@ -190,15 +188,6 @@ export function createDesktopCoreContainer(
       const googleTag = options.createGoogleTag()
       on("stop", () => googleTag.close())
       return googleTag
-    },
-  })
-
-  provide(container, desktopMediaCoreKey, {
-    dependsOn: { keepAwake: keepAwakeCoreKey },
-    build({ on }) {
-      const desktopMedia = options.createDesktopMedia()
-      on("stop", () => desktopMedia.close())
-      return desktopMedia
     },
   })
 

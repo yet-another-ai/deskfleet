@@ -16,6 +16,8 @@ mod creation_failure_tests;
 mod ingress_tests;
 #[path = "local_tests.rs"]
 mod local_tests;
+#[path = "mcp_tests.rs"]
+mod mcp_tests;
 #[path = "mux_tests.rs"]
 mod mux_tests;
 #[path = "turn_settings_tests.rs"]

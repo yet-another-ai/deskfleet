@@ -1,29 +1,22 @@
 import { defineEventa, defineInvokeEventa, type InvokeEventa } from "@moeru/eventa"
-import type { AgentSignalingApi } from "@deskfleet/client/agent"
 import type { AppearanceApi, AppearanceSettings } from "@deskfleet/client/appearance"
 import type { ApplicationEditAction, ApplicationExitDecision, ApplicationExitPrompt } from "@deskfleet/client/application"
 import type { LocalApplicationsApi } from "@deskfleet/client/applications"
-import type { CatalogApi } from "@deskfleet/client/catalog"
 import type { CentralApi, CentralEvent } from "@deskfleet/client/central"
 import { CENTRAL_METHODS } from "@deskfleet/client/central-bridge"
-import type { DesktopEvent, DesktopMediaApi } from "@deskfleet/client/desktop-media"
 import type { DesktopErrorReportingContext } from "@deskfleet/client/error-reporting-context"
 import type {
   FileAttachmentUploadRequest, FileAttachmentUploadResult, FileReadResourceProgress,
   FileResourceRequest, FilesApi, FileTransfer,
 } from "@deskfleet/client/files"
-import type { FilesystemApi } from "@deskfleet/client/filesystem"
 import type { GoogleTagMessage } from "@deskfleet/client/google-tag"
 import type { LocalAgentState } from "@deskfleet/client/local-agent"
 import type { LocalChannelEvent, LocalChannelOpen } from "@deskfleet/client/local-channels"
 import type { NativeDesktopRequest } from "@deskfleet/client/native-desktop"
 import type { NetworkDiagnosticsApi } from "@deskfleet/client/network-diagnostics"
 import type { OnboardingApi } from "@deskfleet/client/onboarding"
-import type { ProvidersApi } from "@deskfleet/client/providers"
 import type { SettingsApi } from "@deskfleet/client/settings"
 import type { SpeechApi, SpeechEvent } from "@deskfleet/client/speech"
-import type { SystemApi } from "@deskfleet/client/system"
-import type { TerminalSessionEvent, TerminalSignalingApi } from "@deskfleet/client/terminal"
 import type { UpdateApi, UpdateState } from "@deskfleet/client/updates"
 import type { WindowsDesktopServiceApi, WindowsDesktopServiceState } from "@deskfleet/client/windows-desktop-service"
 
@@ -112,22 +105,6 @@ export const filesChangedEvent = defineEventa<FileTransfer[]>("deskfleet:files:c
 
 export const localChannelEvents = createChannelEvents("deskfleet:local-channel")
 export const muxChannelEvents = createChannelEvents("deskfleet:mux-channel")
-
-export const desktopEvents = defineApiEvents<DesktopMediaApi, ["target", "capabilities", "offer", "start", "candidate", "close"]>("deskfleet:desktop", ["target", "capabilities", "offer", "start", "candidate", "close"])
-export const desktopMediaEvent = defineEventa<DesktopEvent>("deskfleet:desktop:event")
-export const agentEvents = defineApiEvents<AgentSignalingApi, ["offer"]>("deskfleet:agent", ["offer"])
-export const terminalEvents = defineApiEvents<TerminalSignalingApi, ["list", "dial", "hangup", "offer"]>("deskfleet:terminal", ["list", "dial", "hangup", "offer"])
-export const terminalSessionEvent = defineEventa<TerminalSessionEvent>("deskfleet:terminal:session")
-export const catalogEvents = defineApiEvents<CatalogApi, ["list", "createWorkspace", "updateWorkspace", "deleteWorkspace"]>("deskfleet:catalog", ["list", "createWorkspace", "updateWorkspace", "deleteWorkspace"])
-export const catalogChangedEvent = defineEventa<void>("deskfleet:catalog:changed")
-export const filesystemEvents = defineApiEvents<FilesystemApi, ["listDirectories"]>("deskfleet:filesystem", ["listDirectories"])
-export const systemEvents = defineApiEvents<SystemApi, ["status"]>("deskfleet:system", ["status"])
-export const providersEvents = defineApiEvents<ProvidersApi, [
-  "list", "create", "update", "remove", "test", "probe", "discoverWorkspaces", "discoverMcpServers", "install", "login",
-]>("deskfleet:providers", [
-  "list", "create", "update", "remove", "test", "probe", "discoverWorkspaces", "discoverMcpServers", "install", "login",
-])
-export const providersChangedEvent = defineEventa<void>("deskfleet:providers:changed")
 
 export const centralEvents = defineApiEvents<CentralApi, typeof CENTRAL_METHODS>("deskfleet:central", CENTRAL_METHODS)
 export const centralContextEvent = defineInvokeEventa<DesktopErrorReportingContext, []>("deskfleet:central:context")

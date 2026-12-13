@@ -59,6 +59,19 @@ test("settings CLI gets, sets, and resets remote agent and worktree settings", a
   assert.equal(await readDefaultShell(host), null)
 })
 
+test("a headless host can allow loopback forwarding without remote read or operate access", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "df-settings-ports-"))
+  context.after(() => rm(directory, { recursive: true, force: true }))
+  const initial = await readRemoteAgentSettings(directory)
+  assert.equal(initial.allowPortForwarding, false)
+  await writeFile(join(directory, "remote-agent-settings.json"), JSON.stringify({ allowPortForwarding: true }))
+  assert.deepEqual(await readRemoteAgentSettings(directory), { ...initial, allowPortForwarding: true })
+  await invoke(directory, ["reset", "remoteAgents.allowPortForwarding"])
+  assert.deepEqual(await readRemoteAgentSettings(directory), initial)
+  await invoke(directory, ["set", "remoteAgents.allowOperate", "true"])
+  assert.equal((await readRemoteAgentSettings(directory)).allowPortForwarding, false)
+})
+
 test("settings CLI validates input and prints help", async context => {
   const directory = await mkdtemp(join(tmpdir(), "df-settings-cli-"))
   context.after(() => rm(directory, { recursive: true, force: true }))

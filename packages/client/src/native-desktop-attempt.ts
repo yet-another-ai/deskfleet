@@ -262,7 +262,7 @@ export function openNativeDesktopAttempt(
         if (!target) throw new Error("Machine is no longer available in this team")
         return target
       }),
-      central.rpc<DesktopCapabilities>(request.target.teamId, request.target.machineId, "capabilities", {}),
+      central.rpc(request.target.teamId, request.target.machineId, "capabilities", {}),
     ])
     if (closed) return
     displays = capabilities.displays

@@ -1,27 +1,40 @@
 //! Native platform capabilities, independent of Node.js and the HTTP server.
 
-#[cfg(any(target_os = "linux", test))]
+pub mod nat;
+pub mod network_cost;
+pub mod rtc;
+
+#[cfg(all(feature = "host", any(target_os = "linux", test)))]
 pub(crate) mod android_scrcpy;
+#[cfg(feature = "host")]
 pub mod credential_pipe;
+#[cfg(feature = "host")]
 pub mod desktop_access;
+#[cfg(feature = "host")]
 pub mod filesystem_permissions;
 #[cfg(feature = "git")]
 pub mod git;
+#[cfg(feature = "host")]
 pub mod input;
+#[cfg(feature = "host")]
 pub mod local_applications;
+#[cfg(feature = "host")]
 pub mod local_network;
+#[cfg(feature = "host")]
 pub mod media;
-pub mod nat;
-pub mod network_cost;
+#[cfg(feature = "host")]
 pub mod notification_permissions;
-#[cfg(target_os = "macos")]
+#[cfg(all(feature = "host", target_os = "macos"))]
 mod permission_settings;
-pub mod rtc;
+#[cfg(feature = "host")]
 pub(crate) mod screen_bridge;
+#[cfg(feature = "host")]
 pub mod speech;
+#[cfg(feature = "host")]
 pub mod system_status;
+#[cfg(feature = "host")]
 pub mod terminal;
-#[cfg(any(windows, test))]
+#[cfg(all(feature = "host", any(windows, test)))]
 pub mod windows_desktop;
 
 /// The operating system and architecture this library was built for.

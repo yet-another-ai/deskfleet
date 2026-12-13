@@ -1445,31 +1445,84 @@ test.each(["before", "during"] as const)("history failure and recovery preserve 
   } finally { platformClient.agent.history = previous }
 })
 
-test.each(["history", "event", "snapshot"] as const)("a newly created session omitted by central sync reappears from its next %s", async source => {
+test.each([
+  { method: "create", firstSync: "history" },
+  { method: "fork", firstSync: "catalog" },
+] as const)("a $method result stays visible until $firstSync catches up without a live list", async ({ method, firstSync }) => {
   const previous = platformClient.agent.history
   const snapshot = agentSnapshot()
   const list = vi.fn().mockResolvedValue([])
   platformClient.agent.history = { available: () => true, list, snapshot: async () => snapshot, events: async () => [] }
   const normalCall = mock.call.getMockImplementation()!
-  mock.call.mockImplementation(async (method: string, params: unknown) => method === "_deskfleet/session/create" ? snapshot : normalCall(method, params))
+  mock.call.mockImplementation(async (name: string, params: unknown) => name === `_deskfleet/session/${method}` ? structuredClone(snapshot) : normalCall(name, params))
   try {
-    const store = useAgentSessionsStore()
+    const { store, persistence } = cachedStore()
+    if (method === "create") await store.create("20", snapshot.session.title, "worktree", "codex")
+    else await store.fork("29", "worktree")
+    const view = store.views["30"]
+    receive(agentEvent(1, "input", agentInput()))
+    await store.refresh()
+    await store.refresh("30", { background: true })
+    expect(store.sessions["30"]?.lastEventSeq).toBe("1")
+    expect(store.views["30"]).toBe(view)
+    expect(view?.snapshot?.inputs).toEqual([agentInput()])
+    expect(persistence.remove).not.toHaveBeenCalled()
+    expect(persistence.retain).toHaveBeenLastCalledWith(["30"])
+
+    if (firstSync === "history") list.mockResolvedValueOnce([snapshot.session])
+    else vi.mocked(platformClient.catalog.list).mockResolvedValueOnce({ ...catalogFixture(), sessionIds: ["30"] })
+    await store.refresh()
+    expect(store.sessions["30"]?.lastEventSeq).toBe("1")
+    await store.refresh()
+    expect(store.sessions["30"]).toBeUndefined()
+    expect(store.views["30"]).toBeUndefined()
+    expect(persistence.remove).toHaveBeenCalledWith("30")
+  } finally { platformClient.agent.history = previous }
+})
+
+test("a daemon list failure preserves a new session while a confirmed removal clears it before replication", async () => {
+  const { history, control } = platformClient.agent
+  const snapshot = agentSnapshot()
+  platformClient.agent.history = { available: () => true, list: async () => [], snapshot: async () => snapshot, events: async () => [] }
+  const daemonList = vi.fn().mockRejectedValueOnce(new Error("Timeout")).mockResolvedValueOnce([])
+  platformClient.agent.control = method => method === "_deskfleet/session/list" ? daemonList() : undefined
+  const normalCall = mock.call.getMockImplementation()!
+  mock.call.mockImplementation(async (method, params) => method === "_deskfleet/session/create" ? snapshot : normalCall(method, params))
+  try {
+    const { store } = cachedStore()
     await store.create("20", snapshot.session.title, "worktree", "codex")
+    await store.refresh()
+    expect(store.sessions["30"]).toEqual(snapshot.session)
+    await store.refresh()
+    expect(store.sessions["30"]).toBeUndefined()
+    expect(store.views["30"]).toBeUndefined()
+  } finally { Object.assign(platformClient.agent, { history, control }) }
+})
+
+test.each(["history", "event", "snapshot"] as const)("a session missing from all lists can reappear from its next %s", async source => {
+  const { history, control } = platformClient.agent
+  const snapshot = agentSnapshot()
+  const list = vi.fn().mockResolvedValue([])
+  const daemonList = vi.fn().mockResolvedValueOnce([snapshot.session]).mockResolvedValue([])
+  platformClient.agent.history = { available: () => true, list, snapshot: async () => snapshot, events: async () => [] }
+  platformClient.agent.control = method => method === "_deskfleet/session/list" ? daemonList() : undefined
+  try {
+    const { store } = cachedStore()
+    await store.open("30", false)
+    await store.refresh()
     expect(store.sessions["30"]).toEqual(snapshot.session)
     await store.refresh()
     expect(store.sessions["30"]).toBeUndefined()
     expect(store.views["30"]).toBeUndefined()
 
     list.mockResolvedValue([snapshot.session])
-    vi.mocked(platformClient.catalog.list).mockResolvedValue({ ...catalogFixture(), sessionIds: ["30"] })
     if (source === "history") await store.refresh("30")
     else if (source === "event") receive(agentEvent(1, "session", { ...snapshot.session, lastEventSeq: "1" }))
     else await store.open("30")
     expect(store.sessions["30"]?.title).toBe(snapshot.session.title)
     expect(store.sessions["30"]?.archiveState).toBe("active")
-  } finally { platformClient.agent.history = previous }
+  } finally { Object.assign(platformClient.agent, { history, control }) }
 })
-
 
 test("catalog removal drops an opened session without reopening its cached snapshot", async () => {
   const previous = platformClient.agent.history

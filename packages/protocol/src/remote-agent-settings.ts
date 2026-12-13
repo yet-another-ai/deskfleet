@@ -5,6 +5,7 @@ const settingsSchema = z.strictObject({
   allowOperate: z.boolean(),
   allowSessions: z.boolean().default(false),
   allowWorkspaces: z.boolean().default(false),
+  allowPortForwarding: z.boolean().default(false),
   allowSuperAgent: z.boolean().default(false),
   allowLocalCrossWorkspace: z.boolean().default(false),
 })
