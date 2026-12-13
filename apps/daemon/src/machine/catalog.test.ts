@@ -15,7 +15,7 @@ import type { ManagedWorkspaceSession } from "@deskfleet/protocol/catalog"
 import { machineCaller } from "../fixtures/machine-caller.ts"
 import { BackendAgent } from "../../../../scripts/fixtures/backend-agent.ts"
 import { readDaemonDiscovery } from "../control/discovery.ts"
-import { parseControlRequest, validateControlParams } from "../control/request.ts"
+import { parseMachineRequest } from "./request.ts"
 import { startDaemon } from "../daemon.ts"
 
 const exec = promisify(execFile)
@@ -126,15 +126,15 @@ test("catalog operations require local authentication and exclusive daemon owner
 })
 
 test("catalog requests require paths and bigint IDs, and expose no manual Worktree operations", () => {
-  assert.deepEqual(validateControlParams("workspaceDelete", { workspaceId: "9007199254740993" }), { workspaceId: "9007199254740993" })
+  assert.deepEqual(parseMachineRequest("workspaceDelete", { workspaceId: "9007199254740993" }).params, { workspaceId: "9007199254740993" })
   for (const id of [9007199254740993, "0", "-1", "1.5", "9223372036854775808", "other"]) {
-    assert.throws(() => validateControlParams("workspaceDelete", { workspaceId: id }), /resource ID/u)
+    assert.throws(() => parseMachineRequest("workspaceDelete", { workspaceId: id }), /resource ID/u)
   }
-  assert.throws(() => validateControlParams("workspaceCreate", { name: "project", directories: [] }), /at least one/u)
-  assert.throws(() => validateControlParams("workspaceCreate", { name: "project", directories: [{ name: "root", path: "/a" }] }), /only paths/u)
-  assert.throws(() => validateControlParams("workspaceCreate", { name: "project", directories: [{ path: "/a" }, { path: "/a" }] }), /unique/u)
+  assert.throws(() => parseMachineRequest("workspaceCreate", { name: "project", directories: [] }), /at least one/u)
+  assert.throws(() => parseMachineRequest("workspaceCreate", { name: "project", directories: [{ name: "root", path: "/a" }] }), /only paths/u)
+  assert.throws(() => parseMachineRequest("workspaceCreate", { name: "project", directories: [{ path: "/a" }, { path: "/a" }] }), /unique/u)
   for (const method of ["worktreeCreate", "worktreeUpdate", "worktreeDelete"]) {
-    assert.throws(() => parseControlRequest({ id: 1, method, params: {} }), /Unknown local daemon operation/u)
+    assert.throws(() => parseMachineRequest(method, {}), /unavailable through machine management/u)
   }
 })
 

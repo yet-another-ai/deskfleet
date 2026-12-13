@@ -74,7 +74,7 @@ async function loadMachineOptions(targetMachineId: string): Promise<void> {
     const machine = props.machines.find(item => item.id === targetMachineId)
     const [catalogResult, liveProvidersResult] = await Promise.allSettled([
       props.api.catalog(props.teamId, targetMachineId),
-      machine?.online ? withCentralRequestTrigger(props.api, "background").rpc<{ providers?: ProviderOption[] }>(props.teamId, targetMachineId, "providerList", {}) : Promise.resolve(undefined),
+      machine?.online ? withCentralRequestTrigger(props.api, "background").rpc(props.teamId, targetMachineId, "providerList", {}) : Promise.resolve(undefined),
     ])
     if (revision !== discoveryRevision) return
     const catalog = catalogResult.status === "fulfilled" ? catalogResult.value : undefined

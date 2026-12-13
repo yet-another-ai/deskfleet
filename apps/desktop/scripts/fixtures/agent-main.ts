@@ -1,11 +1,11 @@
-import { app, BrowserWindow, ipcMain, net, protocol } from "electron"
+import { app, BrowserWindow, net, protocol } from "electron"
 import { execFile } from "node:child_process"
 import { writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { promisify } from "node:util"
-import { installSmokeMachine, requestMachine } from "./smoke-machine-client.ts"
-import { attachMainRenderer, isMainRendererSender } from "../../src/main/ipc.ts"
+import { installSmokeMachine } from "./smoke-machine-client.ts"
+import { attachMainRenderer } from "../../src/main/ipc.ts"
 import { installRendererPermissions, registerRendererScheme, resolveRendererResourcePath } from "../../src/main/renderer-protocol.ts"
 import { BUNDLED_RENDERER_URL, RENDERER_SCHEME } from "../../src/shared/renderer-security.ts"
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
@@ -129,7 +129,6 @@ async function exerciseGitChanges(phase: "initial" | "live" | "restore"): Promis
 // Evaluate in the production renderer with its production sandboxed preload.
 async function exerciseAgent(context: AgentSmokeContext): Promise<AgentSmokeResult> {
   const api = (window as unknown as { deskfleet: DeskfleetDesktopApi }).deskfleet
-  api.agent.control = (window as unknown as { smokeAgentControl: typeof api.agent.control }).smokeAgentControl
   function require(condition: unknown, message: string): asserts condition {
     if (!condition) throw new Error(message)
   }
@@ -481,10 +480,6 @@ void app.whenReady().then(async () => {
     webPreferences: { preload: context.preloadPath, sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false, offscreen: true, webgl: false, additionalArguments: ["--deskfleet-locale=en-US"] },
   })
   attachMainRenderer(window)
-  ipcMain.handle("smoke:manage", (event, method: string, params: unknown) => {
-    if (event.sender !== window.webContents || !isMainRendererSender(event)) throw new Error("Unexpected smoke caller")
-    return requestMachine(method, params)
-  })
   let previewCaptured = false
   async function screenshot(path: string): Promise<void> {
     // Fresh offscreen paints support multiple previews without stalling the

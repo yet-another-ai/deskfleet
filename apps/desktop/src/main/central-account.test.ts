@@ -456,7 +456,7 @@ test("central IPC distinguishes HTTP failures from network failures", async () =
   const f = await setup()
   await f.install()
   f.fetch.mockResolvedValueOnce(new Response(JSON.stringify({ error: { code: "operation_failed", message: "Provider unavailable" } }), { status: 502 }))
-  const failure = await f.api.rpc("team", "machine", "_deskfleet/agent/configuration", {}).catch(error => error)
+  const failure = await f.api.rpc("team", "machine", "_deskfleet/agent/configuration", { provider: "fixture" }).catch(error => error)
   expect(failure).toBeInstanceOf(CentralRequestError)
   expect(failure).toMatchObject({
     message: "Error invoking remote method 'deskfleet:central': Error: Provider unavailable",

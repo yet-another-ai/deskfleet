@@ -10,7 +10,7 @@ use deskfleet_encoder::{
     OpusEncoderConfig, OpusPacket,
 };
 
-use crate::rtc::BitrateController;
+use crate::rtc::{BitrateController, PYROWAVE_INITIAL_BITRATE_BPS};
 
 use super::{DesktopConfig, MediaError, Packet};
 
@@ -96,7 +96,12 @@ impl CapturePipeline {
             },
         )?;
         let generation = capture.desktop_generation();
-        let bitrate = BitrateController::for_codec(codec, config.bitrate_ceiling());
+        let ceiling = config.bitrate_ceiling();
+        let bitrate = if codec == Codec::PyroWave {
+            BitrateController::with_initial(ceiling, PYROWAVE_INITIAL_BITRATE_BPS)
+        } else {
+            BitrateController::new(ceiling)
+        };
         Ok(Self {
             encoder: None,
             retained: RetainedVideoFrame::new(),

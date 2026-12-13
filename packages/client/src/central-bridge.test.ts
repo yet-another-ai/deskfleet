@@ -25,7 +25,7 @@ test("diagnostic errors cross serialization and are reported before reaching the
   const result = structuredClone(centralIpcFailure(original))
   const report = vi.fn()
   const api = centralBridgeClient(bridge(result), report)
-  const failure = await api.rpc("team", "private-machine", "_deskfleet/session/configure", {}).catch(error => error)
+  const failure = await api.rpc("team", "private-machine", "_deskfleet/session/configure", { operationId: "op", sessionId: "session" }).catch(error => error)
   if (!(failure instanceof CentralRequestError)) throw new Error("Expected a central transport failure")
   expect(report).toHaveBeenCalledExactlyOnceWith(failure)
   expect(failure.diagnostics.causes).toEqual([{ name: "TypeError" }, { name: "Error", code: "ECONNREFUSED" }])

@@ -44,7 +44,7 @@ function setup(cookieAuth = false, signalingReady = true) {
 function operations(client: HttpCentralClient, team = "team") {
   return [
     client.createPeer(team, "machine", "mux"),
-    client.rpc(team, "machine", "_deskfleet/session/create", {}),
+    client.rpc(team, "machine", "_deskfleet/session/create", { operationId: "op", provider: "provider", context: "directory" }),
     client.rpc(team, "machine", "systemStatus", {}),
   ].map(result => result.catch(error => error))
 }
@@ -186,7 +186,7 @@ test("recovered rosters remain Team scoped", async () => {
 
 test("a wake inside the HTTP transport preparation still fences the actual fetch", async () => {
   const f = setup()
-  const result = f.client.rpc("team", "machine", "_deskfleet/session/create", {}).catch(error => error)
+  const result = f.client.rpc("team", "machine", "_deskfleet/session/create", { operationId: "op", provider: "provider", context: "directory" }).catch(error => error)
   queueMicrotask(f.resume)
   const error = await result
   expect(error).toMatchObject({ message: expect.stringMatching(/recovering/) })
@@ -198,7 +198,7 @@ test("a wake while acquiring CSRF does not dispatch the pending write", async ()
   const f = setup(true)
   const csrf = Promise.withResolvers<Response>()
   f.fetch.mockImplementationOnce(input => { f.requests.push(input as Request); return csrf.promise })
-  const result = f.client.rpc("team", "machine", "_deskfleet/session/create", {}).catch(error => error)
+  const result = f.client.rpc("team", "machine", "_deskfleet/session/create", { operationId: "op", provider: "provider", context: "directory" }).catch(error => error)
   await vi.waitFor(() => expect(f.requests).toHaveLength(1))
   f.resume()
   csrf.resolve(Response.json({ csrfToken: "fixture-csrf" }))

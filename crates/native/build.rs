@@ -1,5 +1,19 @@
 fn main() {
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap();
+    if target_os == "macos" {
+        println!("cargo:rerun-if-changed=src/network_cost/macos.m");
+        cc::Build::new()
+            .file("src/network_cost/macos.m")
+            .flag("-fobjc-arc")
+            .flag("-fblocks")
+            .compile("deskfleet_network_cost");
+        println!("cargo:rustc-link-lib=framework=Foundation");
+        println!("cargo:rustc-link-lib=framework=Network");
+    }
+    if !cfg!(feature = "host") {
+        return;
+    }
+    if target_os == "windows" {
         println!("cargo:rerun-if-changed=src/askpass_windows.rs");
         let output =
             std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("askpass.exe");
@@ -19,24 +33,16 @@ fn main() {
             .expect("build Windows askpass launcher");
         assert!(status.success(), "Windows askpass launcher build failed");
     }
-    println!("cargo:rerun-if-changed=src/speech/macos.m");
-    println!("cargo:rerun-if-changed=src/network_cost/macos.m");
-    println!("cargo:rerun-if-changed=src/notification_permissions/macos.m");
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+    if target_os == "macos" {
+        println!("cargo:rerun-if-changed=src/speech/macos.m");
+        println!("cargo:rerun-if-changed=src/notification_permissions/macos.m");
         cc::Build::new()
             .file("src/speech/macos.m")
             .flag("-fobjc-arc")
             .flag("-fblocks")
             .compile("deskfleet_speech");
-        println!("cargo:rustc-link-lib=framework=Foundation");
         println!("cargo:rustc-link-lib=framework=AVFoundation");
         println!("cargo:rustc-link-lib=framework=Speech");
-        cc::Build::new()
-            .file("src/network_cost/macos.m")
-            .flag("-fobjc-arc")
-            .flag("-fblocks")
-            .compile("deskfleet_network_cost");
-        println!("cargo:rustc-link-lib=framework=Network");
         cc::Build::new()
             .file("src/notification_permissions/macos.m")
             .flag("-fobjc-arc")

@@ -90,6 +90,7 @@ pub struct Peer {
     /// TWCC/GCC target bitrate (bits/sec) for sending video peers; `None` otherwise.
     target_bitrate: Option<watch::Receiver<f64>>,
     pacing: Option<pacing::PacingHandle>,
+    #[cfg(feature = "host")]
     media_failure: StdMutex<Option<(String, Option<String>)>>,
     closing: AtomicBool,
     closed: watch::Sender<bool>,
@@ -264,6 +265,7 @@ impl Peer {
             keyframe_requested,
             target_bitrate,
             pacing,
+            #[cfg(feature = "host")]
             media_failure: StdMutex::new(None),
             closing: AtomicBool::new(false),
             closed,
@@ -379,6 +381,7 @@ impl Peer {
         self.keyframe_requested.swap(false, Ordering::Relaxed)
     }
 
+    #[cfg(any(feature = "host", test))]
     pub(crate) fn video_send_congested(&self) -> bool {
         self.pacing
             .as_ref()
@@ -397,6 +400,7 @@ impl Peer {
     ///
     /// The latest failure stays available to the `startDesktop` caller because
     /// that RPC can return before the event loop forwards the same failure.
+    #[cfg(feature = "host")]
     pub(crate) fn report_media_error(&self, message: String, reason: Option<&str>) {
         let reason = reason.map(str::to_owned);
         *self.media_failure.lock() = Some((message.clone(), reason.clone()));
@@ -404,6 +408,7 @@ impl Peer {
     }
 
     /// Take the media failure reported by the capture worker, if any.
+    #[cfg(feature = "host")]
     pub fn take_media_failure(&self) -> Option<(String, Option<String>)> {
         self.media_failure.lock().take()
     }
@@ -570,6 +575,7 @@ impl Peer {
     }
 
     /// Preserve capture-time gaps when raw frames are skipped under send pressure.
+    #[cfg(feature = "host")]
     pub(crate) async fn write_video_at(
         &self,
         data: Bytes,

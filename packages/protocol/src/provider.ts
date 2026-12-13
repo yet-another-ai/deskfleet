@@ -165,8 +165,27 @@ export function providerInput(value: unknown): AgentProviderInput {
   return { ...providerSettings(settings), template: known.id }
 }
 
-export function validateProviderParams(method: keyof ProviderMethods, params: Record<string, unknown>): void {
-  if (["providerUpdate", "providerRemove", "providerDiscoverWorkspaces", "providerDiscoverMcpServers"].includes(method)) validateProviderId(params.providerId)
-  if (["providerCreate", "providerTest", "providerProbe", "providerInstall", "providerLogin"].includes(method)) providerInput(params.provider)
-  if (method === "providerUpdate") providerSettings(params.changes)
+type Params = Record<string, unknown>
+
+const checkTarget = (params: Params) => validateProviderId(params.providerId)
+const checkDraft = (params: Params) => { providerInput(params.provider) }
+
+/** Require a runtime validator for every provider method in the wire contract. */
+const validators = {
+  providerList: () => {},
+  providerCreate: checkDraft,
+  providerUpdate(params) { checkTarget(params); providerSettings(params.changes) },
+  providerRemove: checkTarget,
+  providerTest: checkDraft,
+  providerProbe: checkDraft,
+  providerDiscoverWorkspaces: checkTarget,
+  providerDiscoverMcpServers: checkTarget,
+  providerInstall: checkDraft,
+  providerLogin: checkDraft,
+} satisfies Record<keyof ProviderMethods, (params: Params) => void>
+
+export function validateProviderParams(method: string, params: Params): method is keyof ProviderMethods {
+  if (!Object.hasOwn(validators, method)) return false
+  validators[method as keyof ProviderMethods](params)
+  return true
 }

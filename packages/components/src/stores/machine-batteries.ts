@@ -93,7 +93,7 @@ export const useMachineBatteriesStore = defineStore("machine-batteries", () => {
     const entry = entries.value[key]
     const ttl = entry?.battery ? MACHINE_BATTERY_INTERVAL / 2 : MACHINE_BATTERY_MISSING_INTERVAL
     if (!force && entry && Date.now() - entry.checkedAt < ttl) return Promise.resolve()
-    const request = automatic.value!.rpc<SystemStatus>(teamId, machineId, "systemStatus", {}).then(status => {
+    const request = automatic.value!.rpc(teamId, machineId, "systemStatus", {}).then(status => {
       if (current !== generation || disposed || account.value?.teamId.value !== teamId || !observed.value.has(machineId)) return
       entries.value = {
         ...entries.value,

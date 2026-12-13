@@ -56,6 +56,24 @@ test("expiry closes file access without depending on another command", async () 
   expect(failed).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining("expired") }))
 })
 
+test("a file grant issued after sign-out is released without opening the old account's peer", async () => {
+  let listener!: (event: CentralEvent) => void
+  let issue!: (grant: { peerId: string }) => void
+  const central = {
+    createPeer: () => new Promise(resolve => { issue = resolve }),
+    onEvent: (fn: typeof listener) => { listener = fn; return () => {} },
+    closePeer: vi.fn(async () => {}),
+  } as unknown as CentralApi
+  const factory = vi.fn(), failed = vi.fn()
+  const pending = connectFilePeer(central, { kind: "machine", machineId: "3", teamId: "1" }, factory, vi.fn(), failed)
+  listener({ type: "accountChanged" })
+  await expect(pending).rejects.toThrow("Account changed")
+  issue({ peerId: "late" })
+  await vi.waitFor(() => expect(central.closePeer).toHaveBeenCalledExactlyOnceWith("late"))
+  expect(factory).not.toHaveBeenCalled()
+  expect(failed).toHaveBeenCalledOnce()
+})
+
 test("the setup deadline rejects a stalled offer without waiting for signaling to respond", async () => {
   vi.useFakeTimers()
   const close = vi.fn(async () => {}), failed = vi.fn()

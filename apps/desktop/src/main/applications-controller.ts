@@ -1,6 +1,5 @@
 import type { CentralApi, LocalMachineStatus } from "@deskfleet/client/central"
 import type { LocalApplicationsApi, OpenWorkspaceRequest } from "@deskfleet/client/applications"
-import type { CatalogSnapshot } from "@deskfleet/client/catalog"
 
 export interface ApplicationLauncher {
   scan: LocalApplicationsApi["scan"]
@@ -34,7 +33,7 @@ export class LocalApplicationsController implements LocalApplicationsApi {
     if (!account.user || !local?.configured || local.revoked || local.serverUrl !== account.serverUrl || local.machineId !== request.machineId) {
       throw new Error("Only Workspaces on this client's local machine can be opened")
     }
-    const catalog = await this.#central.rpc<CatalogSnapshot>(request.teamId, request.machineId, "catalogList", {})
+    const catalog = await this.#central.rpc(request.teamId, request.machineId, "catalogList", {})
     if (catalog.machineId !== local.identity.machineId) throw new Error("Workspace machine does not match the local machine")
     const worktrees = request.worktreeId !== undefined
       ? [...catalog.sessions, ...catalog.workspaces.flatMap(workspace => workspace.worktrees)]

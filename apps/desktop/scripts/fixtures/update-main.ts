@@ -12,7 +12,7 @@ import { UpdateController, type UpdateDriver } from "../../src/main/update-contr
 import { installUpdateIpc, publishUpdateState } from "../../src/main/updates.ts"
 import { windowChromeOptions } from "../../src/main/window-chrome.ts"
 import {
-  catalogEvents, centralContextEvent, centralEvents, desktopEvents, onboardingEvents, providersEvents,
+  centralContextEvent, centralEvents, onboardingEvents,
 } from "../../src/shared/ipc-events.ts"
 import { installOfflineSmokeStubs } from "./smoke-stubs.ts"
 import { BUNDLED_RENDERER_URL, RENDERER_SCHEME } from "../../src/shared/renderer-security.ts"
@@ -27,15 +27,20 @@ export interface UpdateSmokeResult { downloads: number; installs: number; shutdo
 
 async function inspectNotice(expected: string | null) {
   const deadline = Date.now() + 12_000
+  let opening = false
   while (true) {
     const sidebar = document.querySelector("aside")
+    const toggle = document.querySelector('[data-sidebar-icon="bottom"]')?.closest("button")
+    if (!sidebar && toggle && !opening) { opening = true; toggle.click() }
     const notice = sidebar?.querySelector<HTMLElement>("[data-app-update]")
     const button = notice?.querySelector<HTMLButtonElement>("button")
     if (sidebar && (expected === null ? !notice : button?.textContent?.trim() === expected)) {
       if (notice && button) {
+        const panel = sidebar.closest(".bottom-sheet-stage")
+        if (panel) await Promise.allSettled(panel.getAnimations().map(animation => animation.finished))
         const bounds = notice.getBoundingClientRect()
         const footer = notice.nextElementSibling?.getBoundingClientRect()
-        if (!footer || bounds.bottom > footer.top + 1 || bounds.left > 20 || bounds.width < 180) throw new Error("Update notice must sit above the bottom-left footer")
+        if (!footer || bounds.bottom > footer.top + 1 || bounds.left - sidebar.getBoundingClientRect().left > 20 || bounds.width < 180) throw new Error("Update notice must sit above the sidebar footer")
         if (button.scrollWidth > button.clientWidth || bounds.bottom > innerHeight) throw new Error("Update notice overflows")
       }
       await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
@@ -88,17 +93,15 @@ void app.whenReady().then(async () => {
     shutdowns++
   }, undefined, false)
   installUpdateIpc(controller)
-  installOfflineSmokeStubs("/projects/worktrees")
+  installOfflineSmokeStubs("/projects/worktrees", {
+    teamId: "1", machineId: "1", machineName: "Development computer", sessions: [], sessionIds: [], workspaces: [
+      { id: "1", name: "DeskFleet", worktrees: [{ id: "1", workspaceId: "1", directories: [{ path: "/projects/deskfleet" }] }] },
+    ],
+  })
   handleApi(getMainIpc(), {
-    target: desktopEvents.target, listCatalog: catalogEvents.list, listProviders: providersEvents.list,
     onboardingGet: onboardingEvents.get, centralStatus: centralEvents.status, centralSite: centralEvents.site,
     centralTeams: centralEvents.teams, centralMachines: centralEvents.machines, centralMembers: centralEvents.members, centralContext: centralContextEvent,
   }, {
-    target: () => ({ id: "local-daemon", name: "Development computer", online: true, desktop: false }),
-    listCatalog: () => ({ teamId: "1", machineId: "1", machineName: "Development computer", sessions: [], sessionIds: [], workspaces: [
-      { id: "1", name: "DeskFleet", worktrees: [{ id: "1", workspaceId: "1", directories: [{ path: "/projects/deskfleet" }] }] },
-    ] }),
-    listProviders: () => ({ revision: "updates-smoke", shellEnvironmentDefault: true, templates: [], providers: [] }),
     onboardingGet: () => ({ step: "complete", permissionSteps: [] }),
     centralStatus: () => ({ serverUrl: "https://fleet.example", siteAdmin: false, user: { id: "user-1", name: "Ada", email: "ada@example.test" } }),
     centralSite: () => ({ siteName: "DeskFleet", announcement: "", allowTeamCreation: true, termsOfServiceUrl: "", privacyTermsUrl: "", telemetryEnabled: false }),
@@ -151,11 +154,14 @@ void app.whenReady().then(async () => {
   await local.webContents.executeJavaScript(`(${setAppearance.toString()})("dark", "zh-cmn-Hans-CN")`)
   await inspect(local, "更新并重启")
   await screenshot(local, "updates-available-zh-dark")
-  local.setSize(960, 700)
   await local.webContents.executeJavaScript(`(() => {
     const separator = document.querySelector('[role="separator"][aria-orientation="vertical"]')
     for (let index = 0; index < 4; index++) separator.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
   })()`)
+  await inspect(local, "更新并重启")
+  // At the minimum window size the sidebar moves into the compact bottom sheet.
+  local.setSize(960, 700)
+  await local.webContents.executeJavaScript(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`)
   await inspect(local, "更新并重启")
   await screenshot(local, "updates-minimum-zh-dark")
   const click = () => local.webContents.executeJavaScript(`document.querySelector('[data-app-update] button').click()`)

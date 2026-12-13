@@ -1,13 +1,12 @@
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
-import { EventEmitter, once } from "node:events"
+import { EventEmitter, on, once } from "node:events"
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { setTimeout as delay } from "node:timers/promises"
 import test from "node:test"
 import { BackendAgent } from "../../../../scripts/fixtures/backend-agent.ts"
-import type { AgentActor, AgentSnapshot } from "@deskfleet/protocol/agent"
+import type { AgentActor, AgentReceipt, AgentSnapshot } from "@deskfleet/protocol/agent"
 import type { SessionDefaultsSnapshot } from "@deskfleet/protocol/session-defaults"
 import type { SuperCoordinatorOptions, SuperSnapshot } from "@deskfleet/protocol/super-agent"
 import { AgentChannel } from "./channel.ts"
@@ -23,16 +22,6 @@ import { superWorkspaces } from "../super-agent/workspaces.ts"
 import { TestAgentQuotas } from "../fixtures/agent-quotas.ts"
 
 const actor: AgentActor = { kind: "user", userId: "alice", deviceId: "dev-1" }
-
-async function eventually<T>(read: () => Promise<T>, ready: (result: T) => boolean): Promise<T> {
-  const deadline = Date.now() + 12_000
-  for (;;) {
-    const value = await read()
-    if (ready(value)) return value
-    assert.ok(Date.now() < deadline, "Timed out waiting for condition")
-    await delay(10)
-  }
-}
 
 interface ObservedPrompt {
   providerName: string
@@ -152,6 +141,7 @@ async function openHarness(directory: string, backend: BackendAgent, onRoute?: (
     coordinatorModel: () => async () => { throw new Error("stub route used") },
     agents,
     store: superStore,
+    enableReplyFeedback: true,
     sessionDefaults,
     providers: () => providers.metadata().providers,
     ...superWorkspaces(catalog, directory),
@@ -199,10 +189,40 @@ async function openHarness(directory: string, backend: BackendAgent, onRoute?: (
     if (reply.error) throw new Error(reply.error.message)
     return reply.result as T
   }
+  // Subscribe before submission so even a prompt that finishes before its RPC
+  // reply is covered. The journal publishes events after committing the writes.
+  async function submit(sessionId: string, text: string, approval: "pending" | "resolved") {
+    let unsubscribe!: () => void
+    const settled = new Promise<void>(resolve => {
+      unsubscribe = agents.onEvent(event => {
+        if (event.sessionId !== sessionId || !("state" in event.payload)) return
+        const { state } = event.payload
+        // Manual prompts stop at approval. Auto-approved prompts must also finish their turn.
+        if (event.kind === "permission" && (approval === "pending" || state !== "resolved")) resolve()
+        if (event.kind === "turn" && "endedAt" in event.payload) resolve()
+        if (state === "failed" || state === "interrupted" || state === "uncertain") resolve()
+      })
+    })
+    try {
+      const { inputId } = await call<AgentReceipt>("_deskfleet/input/submit", {
+        sessionId, operationId: randomUUID(), content: [{ type: "text", text }], delivery: "backlog",
+      })
+      assert.ok(inputId, text)
+      await settled
+      const snapshot = await agents.journal.read(sessionId)
+      const turn = snapshot.turns.find(item => item.initialInputId === inputId)
+      assert.ok(turn, snapshot.runs.at(-1)?.error ?? text)
+      if (approval === "resolved") assert.equal(turn.state, "completed", turn.error ?? text)
+      assert.equal(snapshot.permissions.find(item => item.turnId === turn.id)?.state, approval, turn.error ?? text)
+      return snapshot
+    } finally {
+      unsubscribe()
+    }
+  }
   await call("initialize", { protocolVersion: 1 })
 
   return {
-    catalog, providers, sessionDefaults, agents, frontDesk, schedules, call,
+    catalog, providers, sessionDefaults, agents, frontDesk, schedules, call, submit,
     async close() {
       channel.close()
       try {
@@ -243,14 +263,7 @@ test("new session defaults persist across reload, apply separately to coordinato
     workspaceId: workspace.id, operationId: randomUUID(), provider: codex.id, context: "directory", title: "Baseline",
   })
   assert.equal(baselineSession.session.yolo, undefined)
-  await h.call("_deskfleet/input/submit", {
-    sessionId: baselineSession.session.id, operationId: randomUUID(),
-    content: [{ type: "text", text: "Baseline prompt" }], delivery: "backlog",
-  })
-  const baselinePending = await eventually(
-    () => h.agents.journal.read(baselineSession.session.id),
-    snap => snap.permissions.some(p => p.state === "pending"),
-  )
+  const baselinePending = await h.submit(baselineSession.session.id, "Baseline prompt", "pending")
   assert.equal(baselinePending.session.yolo, undefined)
   assert.equal(observed[0]?.model, "gpt-5.4")
   assert.equal(observed[0]?.mode, "auto")
@@ -286,14 +299,7 @@ test("new session defaults persist across reload, apply separately to coordinato
   // Existing baseline session MUST still require manual confirmation and keep original model/mode after reload.
   const baselineAfter = await h.agents.journal.read(baselineSession.session.id)
   assert.equal(baselineAfter.session.yolo, undefined)
-  await h.call("_deskfleet/input/submit", {
-    sessionId: baselineSession.session.id, operationId: randomUUID(),
-    content: [{ type: "text", text: "Baseline follow-up after reload" }], delivery: "backlog",
-  })
-  const baselineAfterPrompt = await eventually(
-    () => h.agents.journal.read(baselineSession.session.id),
-    snap => snap.permissions.some(p => p.state === "pending"),
-  )
+  const baselineAfterPrompt = await h.submit(baselineSession.session.id, "Baseline follow-up after reload", "pending")
   assert.equal(baselineAfterPrompt.session.yolo, undefined)
   assert.equal(observed.at(-1)?.model, "gpt-5.4")
   assert.equal(observed.at(-1)?.mode, "auto")
@@ -304,15 +310,7 @@ test("new session defaults persist across reload, apply separately to coordinato
   })
   assert.equal(defaultedSession.session.yolo, true)
   assert.deepEqual(defaultedSession.session.yoloActor, actor)
-  await h.call("_deskfleet/input/submit", {
-    sessionId: defaultedSession.session.id, operationId: randomUUID(),
-    content: [{ type: "text", text: "Defaulted prompt" }], delivery: "backlog",
-  })
-  const defaultedDone = await eventually(
-    () => h.agents.journal.read(defaultedSession.session.id),
-    snap => snap.turns.some(turn => turn.state === "completed"),
-  )
-  assert.equal(defaultedDone.permissions[0]?.state, "resolved")
+  await h.submit(defaultedSession.session.id, "Defaulted prompt", "resolved")
   assert.deepEqual(observed.at(-1), { providerName: "Codex", model: "o3", effort: "high", mode: "read-only" })
 
   // 5. Single-creation explicit override takes precedence (model, mode, and explicit yolo: false!).
@@ -321,14 +319,7 @@ test("new session defaults persist across reload, apply separately to coordinato
     model: "gpt-5.4", mode: "full-access", yolo: false,
   })
   assert.equal(overriddenSession.session.yolo, undefined)
-  await h.call("_deskfleet/input/submit", {
-    sessionId: overriddenSession.session.id, operationId: randomUUID(),
-    content: [{ type: "text", text: "Overridden prompt" }], delivery: "backlog",
-  })
-  await eventually(
-    () => h.agents.journal.read(overriddenSession.session.id),
-    snap => snap.permissions.some(p => p.state === "pending"),
-  )
+  await h.submit(overriddenSession.session.id, "Overridden prompt", "pending")
   assert.equal(observed.at(-1)?.model, "gpt-5.4")
   assert.equal(observed.at(-1)?.mode, "full-access")
 
@@ -340,15 +331,28 @@ test("new session defaults persist across reload, apply separately to coordinato
   assert.deepEqual(superSnapBefore.workerSelection, { model: "o3", reasoningEffort: "high", mode: "read-only" })
   assert.equal(superSnapBefore.workerAutoApprove, true)
 
-  await h.call("_deskfleet/super-agent/send", { workspaceId: workspace.id, messageId: randomUUID(), text: "Run via SA" })
-  const superDone = await eventually(
-    () => h.call<SuperSnapshot>("_deskfleet/super-agent/snapshot", { workspaceId: workspace.id }),
-    snap => snap.tickets.some(ticket => ticket.title === "Run via SA" && ticket.sessionId && !ticket.status),
-  )
+  // Ticket projection commits after the Worker turn. Queue its invalidations
+  // while the send or snapshot RPC is in flight.
+  const feedback = new EventEmitter()
+  const dirty = on(feedback, "dirty")
+  const subscription = await h.frontDesk.subscribeFeedback({ workspaceId: workspace.id }, actor, push => {
+    if (push.event.type === "snapshot_dirty") feedback.emit("dirty")
+  })
+  let workerId: string | undefined
+  try {
+    await h.call("_deskfleet/super-agent/send", { workspaceId: workspace.id, messageId: randomUUID(), text: "Run via SA" })
+    for await (const _ of dirty) {
+      const snap = await h.call<SuperSnapshot>("_deskfleet/super-agent/snapshot", { workspaceId: workspace.id })
+      const ticket = snap.tickets.find(item => item.title === "Run via SA")
+      if (ticket?.sessionId && !ticket.status) { workerId = ticket.sessionId; break }
+    }
+  } finally {
+    subscription.unsubscribe()
+  }
+  assert.ok(workerId)
   assert.equal(routeSeen.at(-1)?.coordinator, claude.id)
   assert.equal(routeSeen.at(-1)?.coordinatorSelection?.model, "claude-haiku-4-5")
   assert.equal(routeSeen.at(-1)?.coordinatorSelection?.reasoningEffort, "low")
-  const workerId = superDone.tickets.find(ticket => ticket.title === "Run via SA")!.sessionId!
   const workerSnap = await h.agents.journal.read(workerId)
   assert.equal(workerSnap.session.provider, codex.id)
   assert.equal(workerSnap.session.yolo, true)
