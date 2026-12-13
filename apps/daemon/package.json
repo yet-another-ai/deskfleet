@@ -33,6 +33,7 @@
     "@deskfleet/mcp": "workspace:*",
     "@deskfleet/native": "workspace:*",
     "@deskfleet/protocol": "workspace:*",
+    "injeca": "0.5.2",
     "zod": "4.6.7"
   }
 }

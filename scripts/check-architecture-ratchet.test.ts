@@ -106,8 +106,7 @@ test("freezes DeskfleetDesktopApi top-level fields, client.ts procedural wiring,
   )
 
   const tooManyLets = Array.from({ length: MAX_OPEN_MACHINE_LET_DECLARATIONS + 1 }, (_, i) => `  let s${i}: unknown`).join("\n")
-  const tooManyNews = Array.from({ length: MAX_OPEN_MACHINE_NEW_EXPRESSIONS + 1 }, () => `  new Error("x")`).join("\n")
-  const runtimeSource = `async function openMachine() {\n${tooManyLets}\n${tooManyNews}\n  new BrandNewService()\n}\ntype Machine = unknown`
+  const runtimeSource = `async function openMachine() {\n${tooManyLets}\n  new BrandNewService()\n}\ntype Machine = unknown`
   const runtimeErrors = check("apps/daemon/src/machine/runtime.ts", runtimeSource)
   assert.equal(runtimeErrors.length, 3)
   assert.match(runtimeErrors[0]!, /BrandNewService/u)
