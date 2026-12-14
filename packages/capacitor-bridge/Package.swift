@@ -42,6 +42,7 @@ let package = Package(
                 .linkedFramework("CoreMedia"),
                 .linkedFramework("CoreVideo"),
                 .linkedFramework("Foundation"),
+                .linkedFramework("GameController"),
                 .linkedFramework("IOSurface"),
                 .linkedFramework("ImageIO"),
                 .linkedFramework("Metal"),

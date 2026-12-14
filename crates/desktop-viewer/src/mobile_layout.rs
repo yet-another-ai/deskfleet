@@ -3,6 +3,7 @@
 use crate::nsh_controls::{
     MOBILE_CONTROL_HEIGHT, MOBILE_GRIP_WIDTH, PADDING, PANEL_WIDTH, ToolbarState,
 };
+use crate::nsh_keyboard::INPUT_BAR_HEIGHT;
 use crate::protocol::Status;
 
 type Point = (f32, f32);
@@ -26,6 +27,7 @@ pub(crate) struct MobileLayout {
     toolbar: Rect,
     panel: Rect,
     keyboard: Rect,
+    input_bar: Rect,
     panel_height: f32,
     keyboard_height: f32,
     modal: bool,
@@ -41,6 +43,7 @@ impl Default for MobileLayout {
             },
             panel: Rect::default(),
             keyboard: Rect::default(),
+            input_bar: Rect::default(),
             panel_height: 320.,
             keyboard_height: 260.,
             modal: true,
@@ -91,15 +94,33 @@ impl MobileLayout {
         let min_x = left + 12.;
         let min_y = top + 12.;
         let bottom = min_y + inner_height;
+        let show_input_bar = state.mobile && state.keyboard_open && state.controls_enabled();
+        let bar_width = inner_width.min(520.);
+        self.input_bar = if show_input_bar {
+            Rect {
+                origin: (left + (width - bar_width) / 2., bottom - INPUT_BAR_HEIGHT),
+                size: (bar_width, INPUT_BAR_HEIGHT),
+            }
+        } else {
+            Rect::default()
+        };
+        state.input_bar_position = self.input_bar.origin;
+        state.input_bar_width = bar_width;
+
+        let content_bottom = if show_input_bar {
+            self.input_bar.origin.1 - 8.
+        } else {
+            bottom
+        };
         let toolbar_height = self.toolbar.size.1;
-        let keyboard_limit = (inner_height - toolbar_height - 8.).clamp(0., 400.);
+        let keyboard_limit = ((content_bottom - min_y) - toolbar_height - 8.).clamp(0., 400.);
         let keyboard_width = inner_width.min(520.);
         let keyboard_height = keyboard_limit.min(self.keyboard_height);
         self.keyboard = if state.hacker_open {
             Rect {
                 origin: (
                     left + (width - keyboard_width) / 2.,
-                    bottom - keyboard_height,
+                    content_bottom - keyboard_height,
                 ),
                 size: (keyboard_width, keyboard_height),
             }
@@ -112,7 +133,7 @@ impl MobileLayout {
         let available_bottom = if state.hacker_open {
             self.keyboard.origin.1 - 8.
         } else {
-            bottom
+            content_bottom
         };
         let clamp_x = |x: f32, w: f32| x.clamp(min_x, min_x + (inner_width - w).max(0.));
         let (x, y) = self.toolbar.origin;
@@ -155,6 +176,7 @@ impl MobileLayout {
             || self.toolbar.contains(x, y)
             || self.panel.contains(x, y)
             || self.keyboard.contains(x, y)
+            || self.input_bar.contains(x, y)
     }
 
     pub(crate) fn hit_grip(&self, x: f32, y: f32) -> bool {

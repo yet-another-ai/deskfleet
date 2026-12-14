@@ -253,6 +253,8 @@ class DeskFleetBridge : Plugin() {
     fun onViewerEvent(payload: String) {
         if (payload.contains("\"type\":\"clipboard\"")) {
             activeActivity?.get()?.applyRemoteClipboard(payload)
+        } else if (payload.contains("\"type\":\"textInputFocus\"")) {
+            activeActivity?.get()?.applyRemoteTextInputFocus(payload)
         }
         notifyListeners("viewerEvent", JSObject().put("payload", payload))
     }

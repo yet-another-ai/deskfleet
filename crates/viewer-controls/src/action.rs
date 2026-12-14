@@ -44,7 +44,18 @@ pub enum Action<Key, Chord> {
     SyncClipboard,
     Close,
     ToggleKeyboard,
+    KeyboardHidden,
+    RemoteTextInputFocus {
+        focused: bool,
+        #[serde(default)]
+        secure: bool,
+        #[serde(default)]
+        activated: bool,
+        #[serde(default)]
+        hardware_keyboard: bool,
+    },
     ToggleHackerKeyboard,
+    SetAutoKeyboard(bool),
     SetPasteShift(bool),
     ToggleModifier(Key),
     Key(Key),

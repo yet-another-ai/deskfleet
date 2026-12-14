@@ -365,3 +365,43 @@ fn panel_contract_and_bitrate_formatting() {
     assert_eq!(monitor::bitrate(4_240_000), ("4.2".into(), "Mbps"));
     assert_eq!(monitor::bitrate(812_400), ("812".into(), "kbps"));
 }
+
+#[test]
+fn mobile_input_bar_renders_placeholder_and_composing_text_with_nonzero_bounds() {
+    let mut state = connected(true);
+    state.keyboard_open = true;
+    state.input_bar_position = (12., 340.);
+    state.input_bar_width = 366.;
+    let (sender, bridge) = ControlsBridge::new(state, |_| {});
+    let mut core = Core::new(ApproxTextEngine, size(px(390.), px(400.)));
+    core.mount_root(&controls_root(bridge));
+    let mounted = core.commit().expect("input bar mounted");
+    let mounted_frame = mounted
+        .items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Frame { id, frame, .. } => {
+                let is_text = mounted.items.iter().any(|t| {
+                    matches!(t, MountItem::Text { id: tid, text, .. } if tid == id && text.text == "Type to send to remote desktop…")
+                });
+                is_text.then_some((*id, *frame))
+            }
+            _ => None,
+        })
+        .expect("mounted placeholder has frame");
+    assert!(
+        mounted_frame.1.size.width.0 > 100. && mounted_frame.1.size.height.0 > 10.,
+        "placeholder bounds: {mounted_frame:?}"
+    );
+    core.run_component_tasks();
+    sender.send_modify(|s| s.composing_text = "nihao".into());
+    core.run_component_tasks();
+    let updated = core.commit().expect("composing text updated");
+    assert!(
+        updated
+            .items
+            .iter()
+            .any(|item| matches!(item, MountItem::Text { text, .. } if text.text == "nihao")),
+        "expected composing text update to render nihao"
+    );
+}

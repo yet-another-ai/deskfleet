@@ -244,5 +244,8 @@ fn surface(state: &ToolbarState, live: Live) -> impl IntoElement + use<> {
     if state.hacker_open {
         root = root.child(crate::nsh_keyboard::panel(state, p));
     }
+    if state.mobile && state.keyboard_open && state.controls_enabled() {
+        root = root.child(crate::nsh_keyboard::input_bar(state, p));
+    }
     root
 }

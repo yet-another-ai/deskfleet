@@ -183,6 +183,9 @@ pub(crate) fn icon(name: &str, color: u32, extent: f32) -> impl IntoElement + us
         "refresh" => {
             r#"<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>"#
         }
+        "lock" => {
+            r#"<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>"#
+        }
         _ => {
             r#"<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4m-4 0h8m-5-14 5 3-5 3z"/>"#
         }
@@ -200,7 +203,7 @@ pub(crate) fn icon(name: &str, color: u32, extent: f32) -> impl IntoElement + us
 mod tests {
     use super::*;
 
-    const CONTROL_ICONS: [&str; 24] = [
+    const CONTROL_ICONS: [&str; 25] = [
         "grip",
         "maximize",
         "minimize",
@@ -225,6 +228,7 @@ mod tests {
         "command",
         "eye",
         "refresh",
+        "lock",
     ];
 
     #[component]
@@ -268,6 +272,9 @@ mod tests {
                 "hackerKeyboard",
                 "keyboardModifiersHint",
                 "systemKeyboard",
+                "autoKeyboard",
+                "inputBoxPlaceholder",
+                "passwordInputPlaceholder",
                 "hideKeyboard",
                 "terminalPaste",
                 "dragMouse",

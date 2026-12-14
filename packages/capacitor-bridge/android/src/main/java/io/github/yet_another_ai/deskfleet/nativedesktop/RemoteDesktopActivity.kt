@@ -96,6 +96,12 @@ class RemoteDesktopActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
     }
 
+    internal fun applyRemoteTextInputFocus(payload: String) {
+        runOnUiThread {
+            if (::controls.isInitialized) controls.applyRemoteTextInputFocus(payload)
+        }
+    }
+
     internal fun resetClipboardSession() {
         runOnUiThread {
             clipboardSync.resetSession()

@@ -1,3 +1,4 @@
+import GameController
 import QuartzCore
 import UIKit
 
@@ -33,6 +34,11 @@ final class RemoteDesktopViewController: UIViewController, UIGestureRecognizerDe
     private var inputState = RemoteDesktopInputState()
     private var reverseScroll = false
     private var clipboardSharing = true
+    private var autoKeyboard = true
+    private var inputSecure = false
+    private var composingText = ""
+    private var textFocus = RemoteDesktopControlState.defaultTextFocus
+    private var suppressingKeyboardDismiss = false
     private var pinchZoom = true
     private var pinching = false
     /// Set once a gesture pinches; its remaining pan never scrolls or drags the remote.
@@ -79,6 +85,7 @@ final class RemoteDesktopViewController: UIViewController, UIGestureRecognizerDe
         metalView = Unmanaged<UIView>.fromOpaque(video).takeUnretainedValue()
         keyboard.video = metalView
         keyboard.canForwardShortcut = { [weak self] in self?.inputEnabled == true }
+        keyboard.isModifierShortcut = { [weak self] text in self?.modifiers.code(for: text) != nil }
         controls.action = { [weak self] action in self?.handleAction(action) }
         keyboard.sendText = { [weak self] text in
             guard let self, self.inputEnabled else { return }
@@ -92,7 +99,17 @@ final class RemoteDesktopViewController: UIViewController, UIGestureRecognizerDe
             }
         }
         keyboard.sendKey = { [weak self] code in self?.pressKey(code) }
-        keyboard.visibilityChanged = { [weak self] _ in
+        keyboard.composingTextChanged = { [weak self] text in
+            guard let self, self.composingText != text else { return }
+            self.composingText = text
+            self.updateControls()
+        }
+        keyboard.visibilityChanged = { [weak self] visible in
+            guard let self else { return }
+            if !visible && !self.suppressingKeyboardDismiss {
+                self.handleAction(["type": "keyboardHidden"])
+                return
+            }
             // UIKit must finish changing the text responder before restoring hardware focus.
             DispatchQueue.main.async { [weak self] in self?.updateControls() }
         }
@@ -220,9 +237,32 @@ final class RemoteDesktopViewController: UIViewController, UIGestureRecognizerDe
 
     private var controlState: RemoteDesktopControlState {
         RemoteDesktopControlState(ui: state, relativeMouse: relative, paused: paused, dragging: dragLocked,
-                                  keyboardOpen: keyboard.isFirstResponder, hackerOpen: hackerOpen,
-                                  pasteShift: terminalPaste, modifiers: modifiers, reverseScroll: reverseScroll,
-                                  clipboardSharing: clipboardSharing, fullscreen: fullscreen, pinchZoom: pinchZoom)
+                                  keyboardOpen: keyboard.isFirstResponder, autoKeyboard: autoKeyboard,
+                                  inputSecure: inputSecure, composingText: composingText, textFocus: textFocus,
+                                  hackerOpen: hackerOpen, pasteShift: terminalPaste, modifiers: modifiers,
+                                  reverseScroll: reverseScroll, clipboardSharing: clipboardSharing,
+                                  fullscreen: fullscreen, pinchZoom: pinchZoom)
+    }
+
+    private func closeKeyboardSilently() {
+        suppressingKeyboardDismiss = true
+        keyboard.resignFirstResponder()
+        suppressingKeyboardDismiss = false
+    }
+
+    func applyRemoteTextInputFocus(_ payload: String) {
+        precondition(Thread.isMainThread)
+        guard !stopped,
+              let data = payload.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              object["type"] as? String == "textInputFocus",
+              let focused = object["focused"] as? Bool else { return }
+        let secure = object["secure"] as? Bool ?? false
+        let activated = object["activated"] as? Bool ?? false
+        handleAction(["type": "remoteTextInputFocus", "value": [
+            "focused": focused, "secure": secure, "activated": activated,
+            "hardwareKeyboard": GCKeyboard.coalesced != nil,
+        ]])
     }
 
     private func updateControls() {
@@ -261,7 +301,13 @@ final class RemoteDesktopViewController: UIViewController, UIGestureRecognizerDe
                 setNeedsUpdateOfHomeIndicatorAutoHidden()
             case "keyboard":
                 if effect["value"] as? Bool == true { keyboard.becomeFirstResponder() }
-                else { keyboard.resignFirstResponder() }
+                else { closeKeyboardSilently() }
+            case "keyboardSecure":
+                inputSecure = effect["value"] as? Bool == true
+                keyboard.configure(secure: inputSecure)
+            case "textFocus":
+                if let next = effect["value"] as? [String: Bool] { textFocus = next }
+            case "autoKeyboard": autoKeyboard = effect["value"] as? Bool == true
             case "pasteShift": terminalPaste = effect["value"] as? Bool == true
             case "reverseScroll": reverseScroll = effect["value"] as? Bool == true
             case "clipboardSharing": clipboardSharing = effect["value"] as? Bool == true
@@ -479,6 +525,11 @@ final class RemoteDesktopViewController: UIViewController, UIGestureRecognizerDe
     }
 
     private func resetSession() {
+        textFocus = RemoteDesktopControlState.defaultTextFocus
+        inputSecure = false
+        composingText = ""
+        keyboard.reset(clearPreview: true)
+        keyboard.configure(secure: false)
         guard !stopped, let metalView else { return }
         resetVideoSession(Unmanaged.passUnretained(metalView).toOpaque())
     }

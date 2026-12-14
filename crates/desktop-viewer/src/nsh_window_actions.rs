@@ -125,6 +125,9 @@ impl Viewer {
                     return;
                 }
                 Effect::Keyboard(_)
+                | Effect::KeyboardSecure(_)
+                | Effect::TextFocus(_)
+                | Effect::AutoKeyboard(_)
                 | Effect::PinchZoom(_)
                 | Effect::ResetZoom
                 | Effect::RelativeMouse(_)
