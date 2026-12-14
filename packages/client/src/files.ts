@@ -17,6 +17,15 @@ export interface FileResourceRequest { target: FileTarget; sessionId: string; ur
 export interface FileResource extends FileEntry { canOpen?: boolean }
 export interface FileAttachmentUploadRequest { target: FileTarget; sessionId?: string; draftId?: string; name: string; data: Uint8Array }
 export interface FileAttachmentUploadResult { path: string; uri: string; name: string; size: number; attachmentGrant?: string }
+/** Narrow surface exposed to the separate transfer mini window; it has no filesystem authority of its own. */
+export interface TransferMiniApi {
+  transfers(): Promise<FileTransfer[]>
+  cancel(id: string): Promise<void>
+  retry(id: string, conflict?: FileConflict): Promise<void>
+  setCollapsed(collapsed: boolean): Promise<void>
+  close(): Promise<void>
+  onChanged(listener: (transfers: FileTransfer[]) => void): () => void
+}
 
 export function filePathToUri(path: string): string {
   const normalized = path.replaceAll("\\", "/")
@@ -59,6 +68,8 @@ export interface FilesApi {
   chooseLocalDirectory(): Promise<FileListing | null>
   enqueue(request: FileTransferRequest): Promise<string>
   enqueueDropped?(dataTransfer: DroppedFileTransfer, destination: FileLocation): Promise<string[]>
+  /** Opens the desktop's separate transfer mini window for this document's queue. */
+  openTransferMiniWindow?(): Promise<void>
   transfers(): Promise<FileTransfer[]>
   cancel(id: string): Promise<void>
   retry(id: string, conflict?: FileConflict): Promise<void>

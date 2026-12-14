@@ -15,9 +15,9 @@ let mainWindow: BrowserWindow | null = null
 let startupWindow: BrowserWindow | null = null
 const sessionWindows = new Map<string, BrowserWindow>()
 
-export function secureWebPreferences(): WebPreferences {
+export function secureWebPreferences(preload = join(import.meta.dirname, "../preload/index.cjs")): WebPreferences {
   return {
-    preload: join(import.meta.dirname, "../preload/index.cjs"),
+    preload,
     additionalArguments: [`${LOCALE_ARGUMENT_PREFIX}${resolveAppLocale(app.getPreferredSystemLanguages())}`],
     contextIsolation: true,
     nodeIntegration: false,

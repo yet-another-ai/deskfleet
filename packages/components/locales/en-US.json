@@ -2460,6 +2460,17 @@
       "cancelled": "Cancelled",
       "conflict": "Exists"
     },
+    "mini": {
+      "title": "Transfers",
+      "open": "Open transfer mini window",
+      "close": "Close transfer mini window",
+      "collapse": "Collapse",
+      "expand": "Expand",
+      "empty": "No transfers",
+      "emptyHint": "Send files from the File transfer panel.",
+      "active": "{count} active",
+      "finished": "All transfers finished"
+    },
     "showHidden": "Show hidden items"
   },
   "welcome": {

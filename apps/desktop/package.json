@@ -10,7 +10,7 @@
   "main": "./out/main/index.js",
   "scripts": {
     "dev": "node scripts/dev.ts",
-    "build": "node scripts/stage-auv.ts && node scripts/prepare-dsh.ts && vite build --config vite.main.config.ts && vite build --config vite.preload.config.ts && vite build --config vite.renderer.config.ts",
+    "build": "node scripts/stage-auv.ts && node scripts/prepare-dsh.ts && vite build --config vite.main.config.ts && vite build --config vite.preload.config.ts && vite build --config vite.preload-transfer-mini.config.ts && vite build --config vite.renderer.config.ts",
     "typecheck": "vue-tsc --noEmit",
     "test": "vitest run",
     "icons": "node scripts/generate-icons.ts",

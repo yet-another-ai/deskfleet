@@ -7,6 +7,7 @@ import { DaemonClient } from "./daemon-client.ts"
 import { WindowFiles } from "./files-controller.ts"
 import { isLocalFileTarget } from "./files-local.ts"
 import { createNativeFileEndpoint } from "./files-peer.ts"
+import { createTransferMiniController, type TransferMiniController } from "./core/transfer-mini-window.ts"
 import { DocumentScope, getMainIpc, handleApi, handleStreamInvoke, senderOf, targetWebContents, type MainIpcContext } from "./ipc.ts"
 
 function object(value: unknown): Record<string, unknown> {
@@ -54,6 +55,7 @@ export const localDraftAttachmentDirectory = localSessionDirectory
 
 /** Main owns queues; each renderer document receives its own revocable authority. */
 export function installFiles(central: CentralApi, ctx: MainIpcContext = getMainIpc()): { close(): Promise<void> } {
+  let mini: TransferMiniController | undefined
   const scope = new DocumentScope<{ manager: WindowFiles; uploads: Set<AbortController> }>({
     create: contents => {
       const window = BrowserWindow.fromWebContents(contents)
@@ -82,17 +84,27 @@ export function installFiles(central: CentralApi, ctx: MainIpcContext = getMainI
       })
       const owner = { manager, uploads }
       manager.onChanged((transfers: FileTransfer[]) => {
-        if (scope.isCurrent(contents, owner)) void ctx.emit(filesChangedEvent, transfers, targetWebContents(contents))
+        if (!scope.isCurrent(contents, owner)) return
+        void ctx.emit(filesChangedEvent, transfers, targetWebContents(contents))
+        mini?.publish(contents, transfers)
       })
       return owner
     },
     dispose: (owner, contents) => {
+      mini?.closeForHost(contents)
       for (const controller of owner.uploads) controller.abort()
       owner.uploads.clear()
       if (!contents.isDestroyed()) void ctx.emit(filesChangedEvent, [], targetWebContents(contents))
       return owner.manager.close().catch(error => console.error("File transfer cleanup failed", error))
     },
     closedError: "File window has closed",
+  })
+  mini = createTransferMiniController({
+    queueFor: host => {
+      const owner = scope.get(host)
+      if (!owner) throw new Error("File transfers are unavailable")
+      return owner.manager
+    },
   })
   const unsubscribe = central.onEvent(event => { if (event.type === "accountChanged") scope.retireAll() })
   const mgr = () => scope.ensure(senderOf()).manager
@@ -104,6 +116,11 @@ export function installFiles(central: CentralApi, ctx: MainIpcContext = getMainI
       const r = object(req)
       if (r.kind !== undefined && r.kind !== "file" && r.kind !== "directory") throw new Error("Invalid file kind")
       return mgr().enqueue({ source: location(r.source), destination: location(r.destination), conflict: conflict(r.conflict), ...(r.kind ? { kind: r.kind } : {}) })
+    },
+    openTransferMiniWindow: async () => {
+      const host = senderOf()
+      scope.ensure(host)
+      await mini!.open(host)
     },
     transfers: () => mgr().transfers(),
     cancel: id => mgr().cancel(text(id)),
@@ -147,5 +164,5 @@ export function installFiles(central: CentralApi, ctx: MainIpcContext = getMainI
       owner.uploads.delete(controller)
     }
   }))
-  return { async close() { unsubscribe(); disposeInvokes(); disposeRead(); disposeUpload(); await scope.close() } }
+  return { async close() { unsubscribe(); mini?.closeAll(); disposeInvokes(); disposeRead(); disposeUpload(); await scope.close() } }
 }

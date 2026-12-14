@@ -1,9 +1,13 @@
 import { expect, test } from "vitest"
 import {
   BUNDLED_RENDERER_URL,
+  BUNDLED_TRANSFER_MINI_URL,
   DEVELOPMENT_RENDERER_URL,
+  DEVELOPMENT_TRANSFER_MINI_URL,
   isMainRendererUrl,
+  isTransferMiniRendererUrl,
   resolveRendererEntrypoint,
+  resolveTransferMiniUrl,
 } from "./renderer-security.ts"
 
 test("packaged builds ignore the development renderer URL", () => {
@@ -24,4 +28,19 @@ test("the main renderer is identified independently of its route", () => {
   expect(isMainRendererUrl(`${BUNDLED_RENDERER_URL}?inject=1`)).toBe(false)
   expect(isMainRendererUrl("deskfleet-app://bundle/other.html")).toBe(false)
   expect(isMainRendererUrl("https://bundle/index.html")).toBe(false)
+})
+
+test("the transfer mini document is a separate, narrowly identified renderer", () => {
+  expect(isTransferMiniRendererUrl(BUNDLED_TRANSFER_MINI_URL)).toBe(true)
+  expect(isTransferMiniRendererUrl(DEVELOPMENT_TRANSFER_MINI_URL)).toBe(true)
+  expect(isTransferMiniRendererUrl(`${BUNDLED_TRANSFER_MINI_URL}#anything`)).toBe(true)
+  expect(isTransferMiniRendererUrl(`${BUNDLED_TRANSFER_MINI_URL}?inject=1`)).toBe(false)
+  expect(isTransferMiniRendererUrl(BUNDLED_RENDERER_URL)).toBe(false)
+  expect(isMainRendererUrl(BUNDLED_TRANSFER_MINI_URL)).toBe(false)
+  expect(isTransferMiniRendererUrl("https://127.0.0.1:5173/transfer-mini.html")).toBe(false)
+})
+
+test("the transfer mini URL stays on the renderer entrypoint origin", () => {
+  expect(resolveTransferMiniUrl({ url: BUNDLED_RENDERER_URL, mode: "bundle" })).toBe(BUNDLED_TRANSFER_MINI_URL)
+  expect(resolveTransferMiniUrl({ url: DEVELOPMENT_RENDERER_URL, mode: "development" })).toBe(DEVELOPMENT_TRANSFER_MINI_URL)
 })

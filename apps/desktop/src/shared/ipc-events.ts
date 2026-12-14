@@ -7,7 +7,7 @@ import { CENTRAL_METHODS } from "@deskfleet/client/central-bridge"
 import type { DesktopErrorReportingContext } from "@deskfleet/client/error-reporting-context"
 import type {
   FileAttachmentUploadRequest, FileAttachmentUploadResult, FileReadResourceProgress,
-  FileResourceRequest, FilesApi, FileTransfer,
+  FileResourceRequest, FilesApi, FileTransfer, TransferMiniApi,
 } from "@deskfleet/client/files"
 import type { GoogleTagMessage } from "@deskfleet/client/google-tag"
 import type { LocalAgentState } from "@deskfleet/client/local-agent"
@@ -22,7 +22,8 @@ import type { WindowsDesktopServiceApi, WindowsDesktopServiceState } from "@desk
 
 export {
   MAIN_IPC_CHANNEL, MAIN_IPC_ERROR_CHANNEL, WINDOW_IPC_CHANNEL, WINDOW_IPC_ERROR_CHANNEL,
-  type DesktopIpcBridge,
+  TRANSFER_MINI_IPC_CHANNEL, TRANSFER_MINI_IPC_ERROR_CHANNEL,
+  type DesktopIpcBridge, type TransferMiniIpcBridge,
 } from "./renderer-security.ts"
 
 export type MethodEvents<T, K extends keyof T> = {
@@ -93,15 +94,21 @@ export const settingsEvents = defineApiEvents<SettingsApi, [
 export const settingsChangedEvent = defineEventa<LocalAgentState>("deskfleet:settings:changed")
 
 export const filesEvents = defineApiEvents<FilesApi, [
-  "list", "chooseLocalDirectory", "enqueue", "transfers", "cancel", "retry",
+  "list", "chooseLocalDirectory", "enqueue", "openTransferMiniWindow", "transfers", "cancel", "retry",
   "resolveResource", "saveResource", "openResource", "revealResource",
 ]>("deskfleet:files", [
-  "list", "chooseLocalDirectory", "enqueue", "transfers", "cancel", "retry",
+  "list", "chooseLocalDirectory", "enqueue", "openTransferMiniWindow", "transfers", "cancel", "retry",
   "resolveResource", "saveResource", "openResource", "revealResource",
 ])
 export const filesReadResourceEvent = defineInvokeEventa<FileStreamChunk<Awaited<ReturnType<FilesApi["readResource"]>>>, FileResourceRequest>("deskfleet:files:readResource")
 export const filesUploadAttachmentEvent = defineInvokeEventa<FileStreamChunk<FileAttachmentUploadResult>, FileAttachmentUploadRequest>("deskfleet:files:uploadAttachment")
 export const filesChangedEvent = defineEventa<FileTransfer[]>("deskfleet:files:changed")
+
+export const transferMiniEvents = defineApiEvents<TransferMiniApi, ["transfers", "cancel", "retry", "setCollapsed", "close"]>(
+  "deskfleet:transfer-mini",
+  ["transfers", "cancel", "retry", "setCollapsed", "close"],
+)
+export const transferMiniChangedEvent = defineEventa<FileTransfer[]>("deskfleet:transfer-mini:changed")
 
 export const localChannelEvents = createChannelEvents("deskfleet:local-channel")
 export const muxChannelEvents = createChannelEvents("deskfleet:mux-channel")

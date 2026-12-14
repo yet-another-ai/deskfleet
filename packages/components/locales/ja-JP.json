@@ -2458,6 +2458,17 @@
       "cancelled": "キャンセル済み",
       "conflict": "既存ファイルあり"
     },
+    "mini": {
+      "title": "転送",
+      "open": "転送ミニウィンドウを開く",
+      "close": "転送ミニウィンドウを閉じる",
+      "collapse": "折りたたむ",
+      "expand": "展開する",
+      "empty": "転送はありません",
+      "emptyHint": "ファイル転送パネルからファイルを送信してください。",
+      "active": "{count} 件進行中",
+      "finished": "すべての転送が完了しました"
+    },
     "showHidden": "隠し項目を表示"
   },
   "welcome": {
