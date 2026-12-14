@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import UiButton from "../common/UiButton.vue"
-import { LoaderCircle, RotateCw } from "@lucide/vue"
+import { ChevronRight, LoaderCircle, RotateCw } from "@lucide/vue"
 import { useTimeoutFn, watchImmediate } from "@vueuse/core"
 import { computed, onBeforeUnmount, ref, watch } from "vue"
 import { useI18n } from "vue-i18n"
@@ -8,6 +8,7 @@ import type { AgentProviderInput, ProviderProbeResult } from "@deskfleet/protoco
 import type { TerminalSummary } from "@deskfleet/protocol/terminal"
 import { useTerminalsStore } from "../../stores/terminals.ts"
 import LiveTerminal, { type TerminalConnection } from "../terminal/LiveTerminal.vue"
+import { providerFailureLine, setupOutputTail } from "./provider-setup-failure.ts"
 
 const props = defineProps<{
   provider: AgentProviderInput | null
@@ -26,6 +27,10 @@ const result = ref<ProviderProbeResult | null>(null)
 const probing = ref(false)
 const probeError = ref<string | null>(null)
 const error = ref<string | null>(null)
+/** A setup terminal that exited unsuccessfully, shown as a friendly alert rather than a status code. */
+const terminalFailure = ref<{ kind: "install" | "login"; exitCode?: number } | null>(null)
+/** The tail of a failed setup terminal, extracted once its replayed output has finished parsing. */
+const failureOutput = ref("")
 const starting = ref(false)
 const finishing = ref(false)
 const stopping = ref(false)
@@ -63,6 +68,19 @@ const summary = computed((): { tone: "success" | "warning" | "danger" | "muted";
   }
 })
 const dot = { success: "text-ui-success", warning: "text-ui-warning", danger: "text-ui-danger", muted: "text-ui-text-faint" }
+/** Lead with what happened and the provider's own message; keep the exit status and full tail in details. */
+const setupFailure = computed(() => {
+  const failure = terminalFailure.value
+  if (!failure) return null
+  const login = failure.kind === "login"
+  return {
+    title: t(login ? "providers.setup.loginFailedTitle" : "providers.setup.installFailedTitle"),
+    description: t(login ? "providers.setup.loginFailedDescription" : "providers.setup.installFailedDescription"),
+    detail: providerFailureLine(failureOutput.value),
+    output: setupOutputTail(failureOutput.value),
+    exitCode: failure.exitCode ?? t("providers.setup.unknownExit"),
+  }
+})
 let revision = 0
 let disposed = false
 let resumeProbe = false
@@ -127,7 +145,7 @@ watchImmediate(() => [props.provider?.template, props.provider?.binaryPath, JSON
     probeError.value = null
     emit("resolved", undefined)
   } else probeError.value = null
-  if (!busy.value) { error.value = null; operation.value = null; terminalConnection.value = null }
+  if (!busy.value) { error.value = null; terminalFailure.value = null; failureOutput.value = ""; operation.value = null; terminalConnection.value = null }
   if (!value[4] || props.disabled || busy.value) return
   if (templateChanged || (previous != null && value[3] !== previous[3])) void probe()
   else {
@@ -141,6 +159,8 @@ async function start(kind: "install" | "login"): Promise<void> {
   const provider = { ...props.provider, binaryPath: kind === "login" ? result.value!.binaryPath : props.provider.binaryPath }
   starting.value = true
   error.value = null
+  terminalFailure.value = null
+  failureOutput.value = ""
   terminalConnection.value = null
   operation.value = null
   try {
@@ -160,10 +180,13 @@ watch(terminal, async summary => {
     await probe(active.kind === "install")
     // The refreshed status reports the outcome; the output is only worth keeping when something went wrong.
     if (!disposed && !error.value && operation.value === active) operation.value = null
+  } else if (summary.status === "interrupted") {
+    error.value = t("providers.setup.interrupted")
   } else {
-    error.value = summary.status === "interrupted"
-      ? t("providers.setup.interrupted")
-      : t("providers.setup.failed", { code: summary.exitCode ?? t("providers.setup.unknownExit") })
+    terminalFailure.value = {
+      kind: active.kind,
+      ...(summary.exitCode === undefined ? {} : { exitCode: summary.exitCode }),
+    }
   }
   if (!disposed) finishing.value = false
 }, { deep: true })
@@ -214,7 +237,22 @@ onBeforeUnmount(() => { disposed = true; revision++; cancelProbe() })
         <UiButton v-if="canLogin" :variant="result?.auth === 'authenticated' ? 'ghost' : 'default'" :size="result?.auth === 'authenticated' ? 'sm' : 'default'" :disabled="actionsDisabled" data-provider-login @click="start('login')">{{ t("providers.setup.login") }}</UiButton>
       </div>
     </div>
-    <p v-if="error" role="alert" class="m-0 border-t border-ui-border px-3.5 py-2.5 whitespace-pre-wrap break-words text-[13px] text-ui-danger">{{ error }}</p>
+    <div v-if="setupFailure" role="alert" class="border-t border-ui-border bg-ui-danger/5 px-3.5 py-2.5" data-provider-setup-error>
+      <p class="m-0 text-[13px] font-medium text-ui-danger">{{ setupFailure.title }}</p>
+      <p class="m-0 mt-1 text-[13px] leading-relaxed text-ui-text-muted">{{ setupFailure.description }}</p>
+      <p v-if="setupFailure.detail" class="m-0 mt-1.5 whitespace-pre-wrap break-words font-mono text-xs text-ui-text" data-provider-error-detail>{{ setupFailure.detail }}</p>
+      <details class="group mt-2 text-xs text-ui-text-muted">
+        <summary class="flex w-fit cursor-pointer list-none items-center gap-1 rounded-sm outline-offset-2 ui-motion hover:text-ui-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-ui-accent">
+          <ChevronRight :size="13" class="shrink-0 ui-motion duration-[var(--ui-duration-base)] group-open:rotate-90" aria-hidden="true" />
+          {{ t("providers.setup.details") }}
+        </summary>
+        <div class="mt-2 rounded-md bg-ui-canvas/70 p-2" data-provider-error-output>
+          <p class="m-0 text-[11px]">{{ t("providers.setup.exitCode", { code: setupFailure.exitCode }) }}</p>
+          <pre v-if="setupFailure.output" class="m-0 mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed">{{ setupFailure.output }}</pre>
+        </div>
+      </details>
+    </div>
+    <p v-else-if="error" role="alert" class="m-0 border-t border-ui-border px-3.5 py-2.5 whitespace-pre-wrap break-words text-[13px] text-ui-danger">{{ error }}</p>
     <div v-if="running || operation" class="flex flex-col gap-2.5 px-3.5 py-3" :class="fill ? 'min-h-0 flex-1' : 'border-t border-ui-border'" data-provider-operation>
       <div class="flex min-h-7 items-center gap-2">
         <LoaderCircle v-if="running" :size="14" :stroke-width="2" class="shrink-0 animate-spin text-ui-text-muted" aria-hidden="true" />
@@ -227,7 +265,7 @@ onBeforeUnmount(() => { disposed = true; revision++; cancelProbe() })
       <p v-if="provider?.template === 'codebuddy' && operation?.kind === 'login' && !operation.completed" class="m-0 text-xs text-ui-text-muted" data-provider-login-hint>{{ t("providers.setup.codebuddyLoginHint") }}</p>
       <p v-if="terminalConnection" role="alert" class="m-0 text-xs text-ui-danger">{{ terminalConnection }}</p>
       <div v-if="operation" class="flex flex-1 overflow-hidden rounded-lg border border-ui-border" :class="fill ? 'min-h-0' : 'min-h-56'" data-provider-terminal>
-        <LiveTerminal :key="operation.terminal.id" :terminal-id="operation.terminal.id" @connection="connection" />
+        <LiveTerminal :key="operation.terminal.id" :terminal-id="operation.terminal.id" capture-output @connection="connection" @settled="failureOutput = $event" />
       </div>
     </div>
   </section>

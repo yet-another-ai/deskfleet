@@ -2270,7 +2270,12 @@
       "output": "Setup output",
       "installNotFound": "The installer finished, but the executable wasn't found. Check the output or set its path under Advanced.",
       "interrupted": "Setup was interrupted.",
-      "failed": "Setup exited with status {code}.",
+      "loginFailedTitle": "Sign-in didn't complete",
+      "loginFailedDescription": "The provider stopped before sign-in finished. Try again; if it keeps failing, check the details below.",
+      "installFailedTitle": "Installation didn't complete",
+      "installFailedDescription": "The installer stopped before it finished. Try again; if it keeps failing, check the details below.",
+      "details": "Setup details",
+      "exitCode": "Exit code: {code}",
       "unknownExit": "unknown",
       "stop": "Stop"
     }

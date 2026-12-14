@@ -2268,7 +2268,12 @@
       "codebuddyLoginHint": "CodeBuddy の起動時の案内に従うか、/login を入力してログインし、/exit で戻ってください。",
       "installNotFound": "インストーラーは終了しましたが、実行ファイルが見つかりません。出力を確認するか、詳細設定でパスを指定してください。",
       "interrupted": "セットアップが中断されました。",
-      "failed": "セットアップがステータス {code} で終了しました。",
+      "loginFailedTitle": "ログインが完了しませんでした",
+      "loginFailedDescription": "プロバイダーがログイン完了前に終了しました。もう一度お試しください。解決しない場合は、以下の詳細を確認してください。",
+      "installFailedTitle": "インストールが完了しませんでした",
+      "installFailedDescription": "インストーラーが完了前に終了しました。もう一度お試しください。解決しない場合は、以下の詳細を確認してください。",
+      "details": "セットアップの詳細",
+      "exitCode": "終了コード: {code}",
       "unknownExit": "不明",
       "stop": "停止"
     }

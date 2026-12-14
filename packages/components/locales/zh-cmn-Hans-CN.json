@@ -2270,7 +2270,12 @@
       "output": "设置输出",
       "installNotFound": "安装程序已结束，但未找到可执行文件。请查看输出，或在“高级”中设置路径。",
       "interrupted": "设置已中断。",
-      "failed": "设置进程已退出，状态码为 {code}。",
+      "loginFailedTitle": "登录未完成",
+      "loginFailedDescription": "提供方在登录完成前退出。请重试；如果仍然失败，请查看下方详细信息。",
+      "installFailedTitle": "安装未完成",
+      "installFailedDescription": "安装程序在完成前退出。请重试；如果仍然失败，请查看下方详细信息。",
+      "details": "设置详情",
+      "exitCode": "退出码：{code}",
       "unknownExit": "未知",
       "stop": "停止"
     }

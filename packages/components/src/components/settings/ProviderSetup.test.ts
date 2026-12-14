@@ -1,5 +1,6 @@
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils"
 import { createPinia } from "pinia"
+import { defineComponent, h, onMounted, type Component } from "vue"
 import { afterEach, expect, test, vi } from "vitest"
 import type { AgentProviderInput, ProviderProbeResult } from "@deskfleet/protocol/provider"
 import type { TerminalSummary } from "@deskfleet/protocol/terminal"
@@ -13,14 +14,18 @@ const found: ProviderProbeResult = { status: "found", binaryPath: "/home/user/.l
 const terminal: TerminalSummary = { id: "setup-1", title: "Codex setup", cwd: "/home/user", cols: 80, rows: 24, status: "running" }
 let wrapper: VueWrapper | undefined
 
-function render(probe = vi.fn<(provider: AgentProviderInput) => Promise<ProviderProbeResult>>().mockResolvedValue(missing), input = provider) {
+function render(
+  probe = vi.fn<(provider: AgentProviderInput) => Promise<ProviderProbeResult>>().mockResolvedValue(missing),
+  input = provider,
+  stubs: Record<string, Component | boolean> = { LiveTerminal: true },
+) {
   const pinia = createPinia()
   const terminals = useTerminalsStore(pinia)
   const install = vi.fn().mockResolvedValue(terminal)
   const login = vi.fn().mockResolvedValue(terminal)
   wrapper = mount(ProviderSetup, {
     props: { provider: input, machineName: "build-machine", probe, install, login },
-    global: { plugins: [pinia, i18n], stubs: { LiveTerminal: true } },
+    global: { plugins: [pinia, i18n], stubs },
   })
   return { view: wrapper, probe, install, login, terminals }
 }
@@ -151,18 +156,43 @@ test.each([...([
   expect(view.emitted("active")?.at(-1)).toEqual([false])
 })
 
-test("a failed installer retains its output and reports its exit without adopting a path", async () => {
+test("a failed installer retains its output and reports a friendly failure without adopting a path", async () => {
   const { view, probe, terminals } = render()
   await flushPromises()
   await view.get("[data-provider-install]").trigger("click")
   await flushPromises()
   terminals.sessions.push({ ...terminal, status: "exited", exitCode: 7 })
   await flushPromises()
-  expect(view.get('[role="alert"]').text()).toContain("status 7")
+  expect(view.get("[data-provider-setup-error]").text()).toContain("Installation didn't complete")
+  expect(view.get("[data-provider-error-output]").text()).toContain("Exit code: 7")
   expect(view.find("[data-provider-terminal]").exists()).toBe(true)
   expect(view.emitted("binaryPath")).toBeUndefined()
   expect(probe).toHaveBeenCalledOnce()
   expect(view.emitted("busy")?.at(-1)).toEqual([false])
+})
+
+test("a failed sign-in leads with the provider's own error instead of the exit status", async () => {
+  const output = "Opening browser for Google sign-in…\nError: invalid_grant: Token has been expired or revoked."
+  const LiveTerminalStub = defineComponent({
+    emits: ["settled"],
+    setup(_props, { emit }) {
+      onMounted(() => emit("settled", output))
+      return () => h("div")
+    },
+  })
+  const probe = vi.fn<(provider: AgentProviderInput) => Promise<ProviderProbeResult>>().mockResolvedValue(found)
+  const { view, terminals } = render(probe, provider, { LiveTerminal: LiveTerminalStub })
+  await flushPromises()
+  await view.get("[data-provider-login]").trigger("click")
+  await flushPromises()
+  terminals.sessions.push({ ...terminal, status: "exited", exitCode: 1 })
+  await flushPromises()
+  const alert = view.get("[data-provider-setup-error]").text()
+  expect(alert).toContain("Sign-in didn't complete")
+  expect(alert).toContain("Error: invalid_grant: Token has been expired or revoked.")
+  expect(alert).toContain("Setup details")
+  expect(alert).toContain("Exit code: 1")
+  expect(view.get("[data-provider-error-detail]").text()).toBe("Error: invalid_grant: Token has been expired or revoked.")
 })
 
 test("Stop explicitly hangs up the setup terminal and allows the form to continue", async () => {
