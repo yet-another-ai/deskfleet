@@ -1983,6 +1983,18 @@
       "details": "Call details",
       "screenshot": "{machine} · {action}"
     },
+    "sessionMcp": {
+      "created": "Created session",
+      "createdWithProvider": "Created {provider} session",
+      "sent": "Sent prompt",
+      "steered": "Steered active turn"
+    },
+    "origin": {
+      "openParent": "Open parent session",
+      "openForkSource": "Open source session"
+    },
+    "sessionFallback": "Session #{id}",
+    "archivedBadge": "Archived",
     "thinking": "Thinking",
     "activity": {
       "tools": "{n} tool call | {n} tool calls",
@@ -2427,6 +2439,8 @@
     "downloadResource": "Download",
     "preview": "Preview",
     "viewSource": "Source",
+    "viewSplit": "Split",
+    "addBlockComment": "Comment on block at line {block}",
     "pdfLoading": "Loading PDF…",
     "pdfUnavailable": "This PDF could not be displayed.",
     "pdfPasswordRequired": "This PDF requires a password. Open it in a PDF reader to continue.",
@@ -2596,6 +2610,7 @@
     "zoomOut": "Zoom out",
     "resetView": "Reset zoom and position",
     "pickColor": "Pick color",
+    "commentRegion": "Select region to comment",
     "locateRegionComment": "Locate selected region #{index} in composer",
     "removeRegionComment": "Remove selected region #{index}",
     "locateMessage": "Locate original message",
@@ -3018,5 +3033,17 @@
     "terminalActions": "Terminal actions",
     "focusTicket": "Focus ticket",
     "locateTicketMessage": "Locate related message"
+  },
+  "exitPrompt": {
+    "quitTitle": "Quit DeskFleet?",
+    "quitAndUpdateTitle": "Quit and update?",
+    "restartTitle": "Restart DeskFleet?",
+    "description": "1 running session will be interrupted. | {count} running sessions will be interrupted.",
+    "quitConfirm": "Quit",
+    "quitAndUpdateConfirm": "Update",
+    "restartConfirm": "Restart",
+    "autoContinue": "Auto-continue on next launch",
+    "notResumable": "Cannot auto-continue",
+    "continuePrompt": "The previous turn was interrupted because DeskFleet exited. Please continue."
   }
 }

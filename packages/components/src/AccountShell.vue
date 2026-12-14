@@ -7,6 +7,7 @@ import { useEventListener, useStorage, useTitle } from "@vueuse/core"
 import { useI18n } from "vue-i18n"
 import { RouterView } from "vue-router"
 import { Monitor, Orbit } from "@lucide/vue"
+import type { ApplicationExitPrompt } from "@deskfleet/client/application"
 import type { HostApi } from "@deskfleet/client/desktop-api"
 import type { OnboardingState } from "@deskfleet/client/onboarding"
 import { getBrowserNotificationPermission } from "@deskfleet/client/browser-notifications"
@@ -18,6 +19,7 @@ import AppContextMenu from "./components/common/AppContextMenu.vue"
 import BrandLogo from "./components/common/BrandLogo.vue"
 import TeamAccessDialog from "./components/account/TeamAccessDialog.vue"
 import TeamOnboarding from "./components/account/TeamOnboarding.vue"
+import ExitRunningSessionsDialog from "./components/session/ExitRunningSessionsDialog.vue"
 import AccountFooter from "./components/sidebar/AccountFooter.vue"
 import AccountNotices from "./components/sidebar/AccountNotices.vue"
 import AppUpdateNotice from "./components/sidebar/AppUpdateNotice.vue"
@@ -136,19 +138,19 @@ const stopLocalAgentUpdates = props.host.platform !== "web" ? props.host.setting
   if (account.value.user) void session.refreshMachines()
 }) : undefined
 onBeforeUnmount(() => { stopLocalAgentUpdates?.() })
-let pendingNotificationTarget: { teamId: string; machineId: string; sessionId: string } | undefined
-async function navigateToNotificationSession(): Promise<void> {
-  if (!pendingNotificationTarget || !notificationsEnabled.value || !ready.value || !account.value.user) return
-  const target = pendingNotificationTarget
-  if (!teams.value.some(value => value.id === target.teamId)) {
-    pendingNotificationTarget = undefined
-    return
-  }
-  pendingNotificationTarget = undefined
+async function openTargetSession(target: { teamId: string; machineId: string; sessionId: string }): Promise<void> {
+  if (!teams.value.some(value => value.id === target.teamId)) return
   if (session.teamId.value !== target.teamId) {
     await session.selectTeam(target.teamId)
   }
   session.openSession(target.machineId, target.sessionId)
+}
+let pendingNotificationTarget: { teamId: string; machineId: string; sessionId: string } | undefined
+async function navigateToNotificationSession(): Promise<void> {
+  if (!pendingNotificationTarget || !notificationsEnabled.value || !ready.value || !account.value.user) return
+  const target = pendingNotificationTarget
+  pendingNotificationTarget = undefined
+  await openTargetSession(target)
 }
 if (props.host.onOpenNotificationSession) {
   const stopNotificationNavigation = props.host.onOpenNotificationSession(target => {
@@ -157,6 +159,13 @@ if (props.host.onOpenNotificationSession) {
   })
   onBeforeUnmount(stopNotificationNavigation)
   watch([ready, account, teams, notificationsEnabled], () => { void navigateToNotificationSession() }, { immediate: true })
+}
+const exitPrompt = ref<ApplicationExitPrompt | null>(null)
+if (props.host.application?.exit) {
+  const exitApi = props.host.application.exit
+  const stopExitPrompt = exitApi.onPromptChanged(prompt => { exitPrompt.value = prompt })
+  onBeforeUnmount(stopExitPrompt)
+  void exitApi.getPrompt().then(prompt => { if (prompt && !exitPrompt.value) exitPrompt.value = prompt }).catch(() => {})
 }
 const machineScopeKey = computed(() => JSON.stringify([account.value.serverUrl, account.value.user?.id, session.teamId.value, machine.value?.id]))
 const route = router.currentRoute
@@ -249,6 +258,13 @@ if (props.host.onboarding) void loadOnboarding()
     </div>
     <TeamAccessDialog v-if="dialog === 'create-team' || dialog === 'join-team'" :mode="dialog === 'create-team' ? 'create' : 'join'" @close="dialog = undefined" />
     <AddMachineDialog v-if="dialog === 'add-machine' && team" @close="dialog = undefined" />
+      <ExitRunningSessionsDialog
+        v-if="exitPrompt && host.application?.exit"
+        :prompt="exitPrompt"
+        :confirm="autoContinue => host.application!.exit!.respond({ confirmed: true, autoContinue })"
+        :cancel="() => { exitPrompt = null; return host.application!.exit!.respond({ confirmed: false }) }"
+        @open-session="openTargetSession"
+      />
     </div>
   </AppContextMenu>
 </template>

@@ -12,6 +12,7 @@ import {
   createContainer,
   createNoopLogger,
   dispose,
+  peek,
   provide,
   start,
   stop,
@@ -25,6 +26,11 @@ import {
   type App,
   type InjectionKey,
 } from "vue"
+import {
+  commentsSdkKey,
+  type CommentOriginContribution,
+  type CommentsSdk,
+} from "../sdk/comments.ts"
 import {
   systemWindowsKey,
   UI_SYSTEM_SDK_KEYS,
@@ -91,6 +97,7 @@ function createRegistryState(): UiShellRegistryState {
     customWindows: shallowRef<readonly CustomWindowContribution[]>([]),
     activeWindowHosts: shallowRef<readonly ActiveWindowHostRecord[]>([]),
     lastWindowOpenRequest: shallowRef<DispatchedCustomWindowRequest | undefined>(),
+    commentOrigins: shallowRef<readonly CommentOriginContribution[]>([]),
   }
 }
 
@@ -197,6 +204,29 @@ export function createUiShellContainer(options: CreateUiShellOptions = {}): UiSh
     },
   })
 
+  provide(container, commentsSdkKey, {
+    dependsOn: { state: uiShellStateCoreKey },
+    build({ dependsOn }): CommentsSdk {
+      return {
+        origins: dependsOn.state.commentOrigins,
+        registerOrigin(contribution) {
+          assertValidPluginId(contribution.id)
+          dependsOn.state.commentOrigins.value = [
+            ...dependsOn.state.commentOrigins.value.filter(entry => entry.id !== contribution.id),
+            contribution,
+          ]
+          return () => {
+            dependsOn.state.commentOrigins.value =
+              dependsOn.state.commentOrigins.value.filter(entry => entry !== contribution)
+          }
+        },
+        resolveOrigin(originId) {
+          return originId ? dependsOn.state.commentOrigins.value.find(entry => entry.id === originId) : undefined
+        },
+      }
+    },
+  })
+
   // Defer the builtin plugin module graph (ports UI → recoverable async → spring)
   // until `start()` so renderer test setup can import this container without
   // evaluating real Vue ahead of vapor directive mocks.
@@ -263,4 +293,12 @@ export function useUiShell(): UiShellHandle {
   defaultUiShell = fallback
   void fallback.start()
   return fallback
+}
+
+export function getActiveCommentsSdk(
+  shell: UiShellHandle | undefined = getActiveUiShell(),
+): CommentsSdk | undefined {
+  if (!shell) return undefined
+  const resolved = peek(shell.container, commentsSdkKey)
+  return resolved.kind === "resolved" ? resolved.value : undefined
 }

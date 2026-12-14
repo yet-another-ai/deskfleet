@@ -110,34 +110,12 @@ export const ALLOWED_DESKTOP_CLIENT_INSTALL_CALLS = new Set([
 
 /**
  * Shrink-only baseline for `openMachine()` in `apps/daemon/src/machine/runtime.ts`.
- * Do not add new direct service instantiations or mutable `let` bindings to `openMachine()`.
+ * `openMachine()` has been migrated to `apps/daemon/src/core/machine-container.ts`;
+ * keep this baseline at zero so procedural wiring cannot return.
  */
-export const ALLOWED_OPEN_MACHINE_CONSTRUCTORS = new Set([
-  "AgentMcp",
-  "AgentProviders",
-  "AgentSessions",
-  "AggregateError",
-  "CentralAgentQuotas",
-  "CentralClient",
-  "DaemonCatalog",
-  "Error",
-  "LocalFollowUpStore",
-  "MachineOperations",
-  "McpServers",
-  "ProviderSetup",
-  "ProviderUpdates",
-  "RemoteMcp",
-  "ScheduledTasks",
-  "SessionDefaultsStore",
-  "SessionResultDelivery",
-  "SuperAgentService",
-  "SuperAttachmentStore",
-  "SuperFollowUpService",
-  "TerminalSessions",
-  "WorktreeCleanup",
-])
-export const MAX_OPEN_MACHINE_NEW_EXPRESSIONS = 25
-export const MAX_OPEN_MACHINE_LET_DECLARATIONS = 15
+export const ALLOWED_OPEN_MACHINE_CONSTRUCTORS = new Set<string>([])
+export const MAX_OPEN_MACHINE_NEW_EXPRESSIONS = 0
+export const MAX_OPEN_MACHINE_LET_DECLARATIONS = 0
 
 /**
  * Shrink-only allowlist of top-level fields on `DeskfleetDesktopApi` (`packages/client/src/desktop-api.ts`).

@@ -49,6 +49,7 @@ import { installWindowsDesktopService } from "./windows-desktop-service.ts"
 import { hideMainWindow, openMainWindowNotificationSession, showMainWindow, showStartupWindow } from "./windows.ts"
 import { t } from "./i18n.ts"
 import { installApplication } from "./application.ts"
+import type { ExitPrompt } from "./core/exit-prompt.ts"
 import { installGoogleTag } from "./google-tag.ts"
 
 function startDesktopClient(): void {
@@ -73,7 +74,14 @@ function startDesktopClient(): void {
     ? () => startAppImageRestart(process.env.APPIMAGE!, process.argv.slice(1), process.env)
     : () => app.relaunch({ args: process.argv.slice(1) })
   const lifecycle = keepRunningInBackground(app, hideMainWindow, relaunch)
-  installApplication(lifecycle)
+  let exitPrompt: ExitPrompt | undefined
+  installApplication(lifecycle, getMainIpc(), {
+    requestRestart: async () => { if (await (exitPrompt?.confirmOrPrompt("restart") ?? true)) await lifecycle.restart() },
+    exit: {
+      getPrompt: () => exitPrompt?.getPrompt() ?? null,
+      respond: decision => exitPrompt?.respond(decision) ?? Promise.resolve(),
+    },
+  })
   let initialized = false
   let startupVisible = false
   let initialHash = ""
@@ -107,7 +115,14 @@ function startDesktopClient(): void {
     installAppearance(new AppearanceSettingsController(join(app.getPath("userData"), "appearance.json")))
     installRendererProtocol()
     app.on("activate", reopen)
-    createTray({ show: reopen, quit: () => { userQuit = true; lifecycle.quit() } })
+    createTray({
+      show: reopen,
+      quit: () => {
+        void Promise.resolve(exitPrompt?.confirmOrPrompt(updates?.canInstallOnQuit() ? "quitAndUpdate" : "quit") ?? true)
+          .then(confirmed => { if (confirmed) { userQuit = true; lifecycle.quit() } })
+          .catch(error => { console.error(error); userQuit = true; lifecycle.quit() })
+      },
+    })
     if (process.platform === "darwin") {
       startupTimer = setTimeout(() => {
         startupVisible = true
@@ -122,6 +137,7 @@ function startDesktopClient(): void {
     // replaces them.
     const abortQuitUpdate = (): void => {
       userQuit = false
+      exitPrompt?.abort()
       updates?.close()
       lifecycle.quit()
     }
@@ -225,6 +241,10 @@ function startDesktopClient(): void {
     const account = createDesktopAccountContainer({
       core,
       openCentralAccount: ctx => installCentralAccount({ ctx }),
+      exitPrompt: {
+        showWindow: () => showMainWindow(lifecycle),
+        continuePrompt: () => t("exitPrompt.continuePrompt"),
+      },
       createNativeDesktop: central => installNativeDesktop(central),
       installLocalApplications: central => installLocalApplications(central),
       installNetworkDiagnostics: central => installNetworkDiagnostics(central),
@@ -252,10 +272,10 @@ function startDesktopClient(): void {
           },
         }
       },
-      createUpdatesAndSettings: async ({ keepAwake, localAgent }) => {
+      createUpdatesAndSettings: async ({ keepAwake, localAgent, exitPrompt: accountExitPrompt }) => {
         const installedUpdates = await installUpdates(lifecycle, closeServices, state => {
           setTrayUpdateVersion(state.status === "downloaded" && state.installOnQuit && state.version ? state.version : null)
-        })
+        }, getMainIpc(), () => accountExitPrompt.confirmOrPrompt("restart"))
         const updateSettings = new UpdateSettingsController(
           join(userData, "updates.json"),
           state => installedUpdates.setDownloadPreferences(state.enabled, state.pauseOnMetered, state.installOnQuit),
@@ -282,6 +302,7 @@ function startDesktopClient(): void {
 
     await account.start()
     updates = account.updates()
+    exitPrompt = account.exitPrompt()
     if (lifecycle.quitting) return
     initialized = true
     updates?.start()

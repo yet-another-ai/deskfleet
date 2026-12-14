@@ -40,6 +40,13 @@ const language = computed(() => rawInfo.value.toLowerCase())
 const rawCode = computed(() => String(props.node.code ?? ""))
 const code = computed(() => rawCode.value.replace(/\n$/u, ""))
 const matchedPreview = computed(() => resolveMarkdownCodePreview(language.value, uiShell))
+/** A fence whose info string is a Markdown filename is a generated document. */
+const documentName = computed(() => /\.(?:md|markdown)$/iu.test(rawInfo.value) ? rawInfo.value : undefined)
+const documentTitle = computed(() => {
+  if (documentName.value) return documentName.value
+  return /^#[ \t]+(.+)$/mu.exec(rawCode.value)?.[1]?.trim() || undefined
+})
+const isMarkdownDocument = computed(() => documentName.value !== undefined || ["markdown", "md", "gfm"].includes(language.value))
 const isMath = computed(() => ["math", "latex", "tex", "katex"].includes(language.value))
 const languageName = computed(() => codeLanguageName(language.value) ?? rawInfo.value)
 const copyLabel = computed(() => t("common.copy"))
@@ -110,7 +117,16 @@ onBeforeUnmount(() => {
 
 <template>
   <MarkdownPreviewBlockNode
-    v-if="matchedPreview"
+    v-if="isMarkdownDocument"
+    preview-id="markdown"
+    :node="node"
+    :index-key="indexKey"
+    :loading="loading"
+    :filename="documentName"
+    :title="documentTitle"
+  />
+  <MarkdownPreviewBlockNode
+    v-else-if="matchedPreview"
     :preview-id="matchedPreview.id"
     :node="node"
     :index-key="indexKey"

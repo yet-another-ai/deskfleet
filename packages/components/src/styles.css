@@ -422,7 +422,8 @@ textarea {
   pointer-events: none;
   position: absolute;
   inset: 0;
-  overflow: hidden;
+  overflow: clip;
+  container-type: size;
   z-index: -1;
 }
 .ui-aurora::before,
@@ -431,24 +432,31 @@ textarea {
   position: absolute;
   left: 50%;
   top: 50%;
-  width: min(30rem, 80%);
-  aspect-ratio: 1.5;
-  filter: blur(40px);
+  inline-size: min(40rem, 84cqi);
+  block-size: min(28rem, 84cqb, 78cqi);
+  background: radial-gradient(
+    closest-side,
+    color-mix(in oklab, var(--_aurora-color) 78%, transparent) 0%,
+    color-mix(in oklab, var(--_aurora-color) 58%, transparent) 28%,
+    color-mix(in oklab, var(--_aurora-color) 26%, transparent) 56%,
+    color-mix(in oklab, var(--_aurora-color) 7%, transparent) 80%,
+    transparent 100%
+  );
   animation: ui-aurora-drift 18s var(--ui-ease-in-out) infinite alternate;
 }
 .ui-aurora::before {
-  background: radial-gradient(closest-side, var(--ui-aurora-a), transparent);
-  translate: -62% -58%;
+  --_aurora-color: var(--ui-aurora-a);
+  translate: -56% -55%;
 }
 .ui-aurora::after {
-  background: radial-gradient(closest-side, var(--ui-aurora-b), transparent);
-  translate: -36% -42%;
+  --_aurora-color: var(--ui-aurora-b);
+  translate: -44% -45%;
   animation-delay: -9s;
   animation-direction: alternate-reverse;
 }
 @keyframes ui-aurora-drift {
-  from { transform: translate(-5%, 4%) scale(1) rotate(0deg); }
-  to { transform: translate(7%, -5%) scale(1.12) rotate(10deg); }
+  from { transform: translate(-3%, 2.5%) scale(0.96) rotate(0deg); }
+  to { transform: translate(4%, -3%) scale(1.06) rotate(8deg); }
 }
 
 /* Headline text with a soft vertical tint. */

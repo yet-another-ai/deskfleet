@@ -71,9 +71,9 @@ test("a standalone Web window renders source and image previews without selectin
   expect(wrapper.get("img").attributes("src")).toBe(content)
 })
 
-test("format registry enables commenting only in tab mode and 0.5s hold ring gates panning", async () => {
+test("format registry enables matching comment kinds per surface and 0.5s hold ring gates panning", async () => {
   const svg = resolvePreviewFormat("diagram.svg"), mmd = resolvePreviewFormat("flow.mmd"), md = resolvePreviewFormat("README.md")
-  expect([resolvePreviewCommentKind(svg, "image", "tab"), resolvePreviewCommentKind(svg, "source", "tab"), resolvePreviewCommentKind(mmd, "mermaid", "tab"), resolvePreviewCommentKind(md, "markdown", "tab")]).toEqual(["region", "lines", "region", undefined])
+  expect([resolvePreviewCommentKind(svg, "image", "tab"), resolvePreviewCommentKind(svg, "source", "tab"), resolvePreviewCommentKind(mmd, "mermaid", "tab"), resolvePreviewCommentKind(md, "markdown", "tab")]).toEqual(["region", "lines", "region", "blocks"])
   expect(resolvePreviewCommentKind(svg, "image", "inline")).toBeUndefined()
 
   vi.useFakeTimers()
@@ -98,6 +98,96 @@ test("format registry enables commenting only in tab mode and 0.5s hold ring gat
   await canvas.trigger("pointerup", { pointerId: 2 })
 })
 
+test("Markdown preview offers block comments that quote the source block", async () => {
+  const { pinia, store, target } = setup()
+  await router.push("/sessions/s2")
+  const markdown = "# Title\n\nShip the thing.\n\nSecond paragraph.\n"
+  wrapper = mount(PreviewViewer, {
+    attachTo: target,
+    props: {
+      text: markdown,
+      mimeType: "text/markdown",
+      filename: "plan.md",
+      basePath: "/workspace/plan.md",
+      mode: "tab",
+      source: { sessionId: "s2", itemId: "plan.md" },
+    },
+    global: { plugins: [pinia, i18n, router] },
+  })
+  await flushPromises()
+  await vi.waitFor(() => expect(wrapper!.findAll("[data-markdown-block-comment]").length).toBe(3))
+
+  await wrapper.findAll("[data-markdown-block-comment]")[1]!.trigger("click")
+  await flushPromises()
+
+  const attachment = store.draftAttachments["s2"]![0] as Extract<ComposerAttachment, { kind: "pasted_text" }>
+  expect(attachment.label).toBe("plan.md · L3")
+  expect(attachment.text).toBe("@@ /workspace/plan.md (L3) @@\nShip the thing.")
+  expect(attachment.comment).toMatchObject({ kind: "blocks", startIndex: 1, endIndex: 1, startLine: 3, endLine: 3 })
+  expect(workspacePromptAttachments([attachment])).toEqual([
+    { type: "resource", resource: { uri: "deskfleet://comment/blocks/plan.md%20%C2%B7%20L3", mimeType: "text/plain", text: attachment.text } },
+  ])
+})
+
+test("inline Markdown documents accept block comments without opening a tab", async () => {
+  const { pinia, store, target } = setup()
+  await router.push("/sessions/s2")
+  const markdown = "# Plan\n\nShip it.\n\nSecond paragraph.\n"
+  wrapper = mount(PreviewViewer, {
+    attachTo: target,
+    props: {
+      text: markdown,
+      mimeType: "text/markdown",
+      filename: "plan.md",
+      basePath: "/workspace/plan.md",
+      mode: "inline",
+      source: { sessionId: "s2", itemId: "markdown-0" },
+    },
+    global: { plugins: [pinia, i18n, router] },
+  })
+  await flushPromises()
+  await vi.waitFor(() => expect(wrapper!.findAll("[data-markdown-block-comment]").length).toBe(3))
+
+  await wrapper.findAll("[data-markdown-block-comment]")[1]!.trigger("click")
+  await flushPromises()
+
+  const attachment = store.draftAttachments["s2"]![0] as Extract<ComposerAttachment, { kind: "pasted_text" }>
+  expect(attachment.label).toBe("plan.md · L3")
+  expect(attachment.text).toBe("@@ /workspace/plan.md (L3) @@\nShip it.")
+  expect(attachment.comment).toMatchObject({ kind: "blocks", startIndex: 1, endIndex: 1, startLine: 3, endLine: 3 })
+})
+
+test("inline Markdown source selects whole blocks for comments", async () => {
+  const { pinia, store, target } = setup()
+  await router.push("/sessions/s2")
+  const markdown = "# Plan\n\nShip it now.\nWith details.\n"
+  wrapper = mount(PreviewViewer, {
+    attachTo: target,
+    props: {
+      text: markdown,
+      mimeType: "text/markdown",
+      filename: "plan.md",
+      basePath: "/workspace/plan.md",
+      mode: "inline",
+      source: { sessionId: "s2", itemId: "markdown-0" },
+    },
+    global: { plugins: [pinia, i18n, router] },
+  })
+  await flushPromises()
+  await wrapper.get('[data-preview-action="source"]').trigger("click")
+  await flushPromises()
+
+  const lines = wrapper.findAll("[data-source-line-select]")
+  expect(lines).toHaveLength(4)
+  await lines[2]!.trigger("click")
+  await flushPromises()
+
+  const attachment = store.draftAttachments["s2"]![0] as Extract<ComposerAttachment, { kind: "pasted_text" }>
+  expect(attachment.label).toBe("plan.md · L3-L4")
+  expect(attachment.text).toBe("@@ /workspace/plan.md (L3-L4) @@\nShip it now.\nWith details.")
+  expect(attachment.comment).toMatchObject({ kind: "blocks", startIndex: 1, endIndex: 1, startLine: 3, endLine: 4 })
+})
+
 test("SVG, Mermaid, and Source comments extract filePath + elements, expand pre-send payload, and bidirectionally zoom-locate", async () => {
   vi.useFakeTimers()
   const { pinia, store, textarea, target } = setup()
@@ -117,7 +207,30 @@ test("SVG, Mermaid, and Source comments extract filePath + elements, expand pre-
   }
   Object.defineProperties(wrapper.get("img").element, { naturalWidth: { value: 200, configurable: true }, naturalHeight: { value: 100, configurable: true } })
   bindRects()
+
+  // Region selection stays off until the toolbar comment-mode toggle is turned on
+  const commentToggle = () => wrapper!.get('[data-preview-action="comment-mode"]')
+  expect(commentToggle().attributes("aria-pressed")).toBe("false")
+  expect(wrapper.get("[data-preview-canvas]").classes()).toContain("cursor-grab")
   await drag(wrapper.get("[data-preview-canvas]").element, 100, 50, 150, 100)
+  expect(store.draftAttachments["s2"] ?? []).toHaveLength(0)
+
+  // Enable comment mode: stays active after a selection, mutually excludes color picker, and exits on Escape
+  await wrapper.get('[data-preview-action="color-picker"]').trigger("click")
+  expect(wrapper.get('[data-preview-action="color-picker"]').attributes("aria-pressed")).toBe("true")
+  await commentToggle().trigger("click")
+  expect(commentToggle().attributes("aria-pressed")).toBe("true")
+  expect(wrapper.get('[data-preview-action="color-picker"]').attributes("aria-pressed")).toBe("false")
+  expect(wrapper.get("[data-preview-canvas]").classes()).toContain("cursor-crosshair")
+
+  await drag(wrapper.get("[data-preview-canvas]").element, 100, 50, 150, 100)
+  expect(commentToggle().attributes("aria-pressed")).toBe("true")
+
+  // Escape exits comment mode while keeping committed region badges visible and clickable
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }))
+  await flushPromises()
+  expect(commentToggle().attributes("aria-pressed")).toBe("false")
+  expect(wrapper.findAll("[data-comment-region]")).toHaveLength(1)
 
   const first = store.draftAttachments["s2"]![0] as Extract<ComposerAttachment, { kind: "pasted_text" }>
   expect(first.text).toContain("@@ /workspace/app/login.svg (svg region:")
@@ -127,9 +240,10 @@ test("SVG, Mermaid, and Source comments extract filePath + elements, expand pre-
   expect(await buildPromptContent({ draft: "Check", attachments: [first], sessionId: "s2" })).toHaveLength(3)
   expect(workspacePromptAttachments([first])).toHaveLength(2)
 
-  // Switch to Source, preserve raw pre code text, merge L2-L4 then split L3
+  // Switch to Source: region toggle hides, raw pre code text is preserved, and gutter remains always clickable
   await wrapper.get('[data-preview-action="source"]').trigger("click")
   await flushPromises()
+  expect(wrapper.find('[data-preview-action="comment-mode"]').exists()).toBe(false)
   expect(wrapper.get("pre code").element.textContent).toBe(svgText)
   const lines = wrapper.findAll("[data-source-line-select]")
   await lines[1]!.trigger("pointerdown", { button: 0 })
@@ -176,6 +290,9 @@ test("SVG, Mermaid, and Source comments extract filePath + elements, expand pre-
   mockRect(wrapper.get("[data-mermaid-content] > svg").element, 0, 0, 300, 120)
   const nodes = wrapper.findAll("[data-mermaid-content] .node")
   mockRect(nodes[0]!.element, 10, 10, 90, 40); mockRect(nodes[1]!.element, 180, 60, 90, 40)
+  await drag(wrapper.get("[data-mermaid-canvas]").element, 5, 5, 110, 55)
+  expect(store.draftAttachments["s3"] ?? []).toHaveLength(0)
+  await wrapper.get('[data-preview-action="comment-mode"]').trigger("click")
   await drag(wrapper.get("[data-mermaid-canvas]").element, 5, 5, 110, 55)
   expect((store.draftAttachments["s3"]![0] as Extract<ComposerAttachment, { kind: "pasted_text" }>).text).toContain('node PV: "PreviewViewer"')
 })

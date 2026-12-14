@@ -14,6 +14,7 @@ const props = defineProps<{
   mode: PreviewMode
   svgSource?: string
   commentTarget?: PreviewCommentTarget
+  commentMode?: boolean
 }>()
 
 const emit = defineEmits<{ focus: [] }>()
@@ -23,6 +24,9 @@ const canvas = useTemplateRef<HTMLElement>("canvas")
 const stage = useTemplateRef<HTMLElement>("stage")
 const image = useTemplateRef<HTMLImageElement>("image")
 const pickingColor = ref(false)
+watch(() => props.commentMode, active => {
+  if (active && pickingColor.value) pickingColor.value = false
+})
 let cancelRegion = () => {}
 const { scale, panX, panY, dragging, moved, holdRing, cancelHold, zoomIn, zoomOut, resetView, setView, startDrag, moveDrag, endDrag } = usePanZoom({
   disabled: () => pickingColor.value,
@@ -30,6 +34,7 @@ const { scale, panX, panY, dragging, moved, holdRing, cancelHold, zoomIn, zoomOu
 })
 const { canComment, regions, mediaBox, updateMediaBox, removeRegion, cancelSelection } = useRegionComments({
   canvas, stage, media: () => image.value, scale: () => scale.value, target: () => props.commentTarget,
+  enabled: () => Boolean(props.commentMode),
   kindLabel: () => (props.svgSource ? "svg" : "image"), svgSource: () => props.svgSource,
   disabled: () => pickingColor.value || dragging.value, onStartDrag: cancelHold, focusView: setView,
 })

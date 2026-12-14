@@ -1,7 +1,7 @@
 import type { AgentInput } from "@deskfleet/protocol/agent"
 import { defineKey } from "injeca"
 import type { Component, ShallowRef } from "vue"
-import type { CommentAnchor, CommentPreviewImage } from "../services/composer-attachments.ts"
+import type { CommentNormalizationContext } from "./comments.ts"
 import type {
   MediaPreviewKind,
   PreviewCommentKind,
@@ -24,6 +24,7 @@ export interface PreviewViewerPluginProps {
   readonly filename?: string
   readonly loading?: boolean
   readonly commentTarget?: PreviewCommentTarget
+  readonly commentMode?: boolean
 }
 
 /**
@@ -54,13 +55,7 @@ export type PreviewMarkdownSpec =
       readonly codeLanguages: readonly string[]
     }
 
-export interface PreviewCommentNormalizationContext {
-  readonly uri: string
-  readonly text: string
-  readonly label?: string
-  readonly comment: CommentAnchor
-  readonly previewImage?: CommentPreviewImage
-}
+export type PreviewCommentNormalizationContext = CommentNormalizationContext
 
 /**
  * Comment selection mode in `tab` previews and normalization into ACP `AgentInput["content"]` blocks

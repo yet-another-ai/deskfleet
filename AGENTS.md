@@ -39,7 +39,9 @@ product website and user manual.
 - Runtime dependency and lifecycle assembly across `apps/desktop/src/main/`,
   `packages/client/src/`, and `packages/components/src/` uses explicit `injeca`
   containers organized under `core/`, `sdk/`, and `plugins/` (Vue `app.use`
-  helpers live in `packages/components/src/vue-plugins/`). Never use
+  helpers live in `packages/components/src/vue-plugins/`); `apps/daemon/src/`
+  also assembles its host (`daemon.ts`) and per-registration runtimes
+  (`core/machine-container.ts`) with explicit `injeca` containers. Never use
   `injeca/global` or global container singletons, and keep `*-controller.ts`
   domain services free of `injeca` imports. Built-in system plugins may consume
   `sdk/system` surfaces; user-level plugins run in child containers with
@@ -48,9 +50,12 @@ product website and user manual.
   storage, and content contribution points). Preserve Desktop main's two-stage
   startup (`DesktopCoreContainer` before Electron `safeStorage`, then
   `DesktopAccountContainer`) so a locked OS keyring never blocks the hosted
-  local daemon. `mise run check:architecture-ratchet` enforces shrink-only
-  allowlists on legacy flat files, `DeskfleetDesktopApi` fields, procedural
-  `install*` wiring, and direct global IPC/quit hooks.
+  local daemon, and preserve the daemon's two-stage host and per-registration
+  containers (storage vs active runtime) so discovery outlives cleanup and
+  runtime services can restart without closing durable catalogs. `mise run
+  check:architecture-ratchet` enforces shrink-only allowlists on legacy flat
+  files, `DeskfleetDesktopApi` fields, procedural `install*` wiring, and direct
+  global IPC/quit hooks.
 - `PROTOCOL_VERSION` remains `1` until maintainers explicitly declare the first
   protocol freeze. Evolve provisional contracts in place. Do not add version-bump
   tasks or compatibility layers for earlier provisional shapes.

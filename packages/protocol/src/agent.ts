@@ -23,6 +23,20 @@ export interface AgentActor {
 export type AgentSessionContext = "worktree" | "directory"
 export type TurnLimitCode = "turn_limit_reached" | "authority_unavailable"
 
+export type SessionOriginKind = "delegated" | "fork"
+
+/** Immutable lineage pointing to the parent or forked source Session. */
+export interface SessionOrigin {
+  kind: SessionOriginKind
+  sessionId: string
+  /** Source Machine ID when delegated across machines; absent for local or hosted Owner Agent sources. */
+  machineId?: string
+  /** True when the source Session is an Owner Agent conversation. */
+  ownerAgent?: boolean
+  /** Source Session journal sequence recorded when the child was created or forked. */
+  sourceSeq?: string
+}
+
 export interface AgentSessionRecord {
   id: string
   /** Absent for machine-scoped Sessions started without a Workspace. */
@@ -63,6 +77,8 @@ export interface AgentSessionRecord {
   superAgent?: boolean
   /** Actor recorded with the creation command. Absent on older Sessions. */
   createdBy?: AgentActor
+  /** Immutable parent or fork source captured at creation time. */
+  origin?: SessionOrigin
   createdAt: string
   updatedAt: string
   capabilities?: { steering: boolean; resume: boolean; fork?: boolean; additionalDirectories?: boolean; promptCapabilities?: AgentPromptCapabilities }
@@ -231,7 +247,7 @@ export interface AgentMethods {
   "_deskfleet/session/configure": { params: AgentMutation & AgentConfigurationSelection; result: AgentConfiguration }
   "_deskfleet/session/switch-agent": { params: AgentMutation & { provider: string }; result: AgentSnapshot }
   "_deskfleet/session/list": { params: Record<string, never>; result: AgentSessionRecord[] }
-  "_deskfleet/session/create": { params: { workspaceId?: string; operationId: string; title?: string; provider: string; context: AgentSessionContext; /** Absolute directory used as the Session's primary cwd; only with `directory` context. */ cwd?: string; baseBranch?: string; baseRevisions?: GitPreparedRevision[]; deferStartup?: boolean; yolo?: boolean; superAgent?: boolean } & AgentConfigurationSelection; result: AgentSnapshot }
+  "_deskfleet/session/create": { params: { workspaceId?: string; operationId: string; title?: string; provider: string; context: AgentSessionContext; /** Absolute directory used as the Session's primary cwd; only with `directory` context. */ cwd?: string; baseBranch?: string; baseRevisions?: GitPreparedRevision[]; deferStartup?: boolean; yolo?: boolean; superAgent?: boolean; origin?: SessionOrigin } & AgentConfigurationSelection; result: AgentSnapshot }
   "_deskfleet/session/fork": { params: AgentMutation & { context: AgentSessionContext; title?: string }; result: AgentSnapshot }
   "_deskfleet/session/subscribe": { params: { sessionId: string }; result: AgentSnapshot }
   "_deskfleet/session/history": { params: { sessionId: string; afterSeq: string; limit?: number }; result: AgentEvent[] }

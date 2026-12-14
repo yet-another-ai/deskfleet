@@ -3,6 +3,7 @@ import { useEventListener, useResizeObserver } from "@vueuse/core"
 import { getActivePinia } from "pinia"
 import { nodeBBox, parseSvg, rectsIntersect } from "svg-core"
 import { computed, nextTick, onScopeDispose, ref, shallowRef, toValue, watch, type ComputedRef, type MaybeRefOrGetter, type ShallowRef, type WatchSource } from "vue"
+import { getActiveCommentsSdk } from "../core/container.ts"
 import { countLines, type CommentAnchor, type CommentPreviewImage, type ComposerAttachment, type LineCommentSelection, type RegionBounds } from "../services/composer-attachments.ts"
 import type { PreviewCommentTarget } from "../services/preview.ts"
 import { useAgentSessionsStore } from "../stores/agent-sessions.ts"
@@ -47,6 +48,11 @@ export function locateCommentOrigin(sessionId: string | undefined, item: Compose
   if (item.kind !== "pasted_text" || !item.comment) return false
   if (item.comment.origin?.kind === "preview") layout?.requestSessionWindow({ ...item.comment.origin.window, reuseExisting: true })
   else if (item.comment.origin?.kind === "git-diff") layout?.requestDetailsOpen()
+  else if (item.comment.origin?.kind === "plugin") {
+    getActiveCommentsSdk()?.resolveOrigin(item.comment.origin.originId)?.locate?.({
+      sessionId, attachmentId: item.id, comment: item.comment, params: item.comment.origin.params ?? {},
+    })
+  }
   pendingCommentLocate.value = { seq: ++locateSeq, id: item.id, sessionId: sessionId ?? "", comment: item.comment }
   return true
 }
@@ -102,6 +108,140 @@ export function syncLineCommentAttachments(params: {
   }
   if (ranges.length) attachments.splice(insertAt === -1 ? attachments.length : insertAt, 0, ...ranges.map((r, i) => params.buildAttachment(r, existingIds[i])))
   return attachments
+}
+
+export function selectedCommentBlockIndices(current: readonly ComposerAttachment[], targetKey: string, blockCount: number): Set<number> {
+  const indices = new Set<number>()
+  for (const item of current) {
+    if (item.kind !== "pasted_text" || item.comment?.kind !== "blocks" || item.comment.targetKey !== targetKey) continue
+    for (let i = Math.max(0, item.comment.startIndex); i <= Math.min(blockCount - 1, item.comment.endIndex); i++) indices.add(i)
+  }
+  return indices
+}
+
+/** Builds the composer attachment for a selected block range, quoting the source slice. */
+export function markdownBlockCommentAttachment(params: {
+  target: PreviewCommentTarget
+  source: string
+  blocks: readonly { startLine: number; endLine: number }[]
+  selection: LineCommentSelection
+  id?: string
+}): PastedCommentAttachment {
+  const { target, selection } = params
+  const first = params.blocks[selection.startIndex]
+  const last = params.blocks[selection.endIndex]
+  const startLine = first?.startLine ?? 1
+  const endLine = last?.endLine ?? startLine
+  const range = startLine === endLine ? `L${startLine}` : `L${startLine}-L${endLine}`
+  const label = `${target.displayTitle} · ${range}`
+  const body = params.source.split(/\r\n|\r|\n/u).slice(startLine - 1, endLine).join("\n")
+  const text = [`@@ ${target.filePath ?? target.displayTitle} (${range}) @@`, body].join("\n")
+  return {
+    id: params.id ?? crypto.randomUUID(),
+    kind: "pasted_text",
+    label,
+    uri: `deskfleet://comment/blocks/${encodeURIComponent(label)}`,
+    text,
+    lines: countLines(text),
+    comment: {
+      kind: "blocks",
+      targetKey: target.targetKey,
+      startIndex: selection.startIndex,
+      endIndex: selection.endIndex,
+      startLine,
+      endLine,
+      ...(target.window ? { origin: { kind: "preview", window: target.window } } : {}),
+    },
+  }
+}
+
+/** Groups selected block indices into contiguous ranges and rebuilds their attachments. */
+export function syncBlockCommentAttachments(params: {
+  current: readonly ComposerAttachment[]
+  targetKey: string
+  blockCount: number
+  indices: Iterable<number>
+  buildAttachment: (selection: LineCommentSelection, id?: string) => PastedCommentAttachment
+}): ComposerAttachment[] {
+  const sorted = [...new Set(params.indices)].filter(i => i >= 0 && i < params.blockCount).sort((a, b) => a - b)
+  const ranges: LineCommentSelection[] = []
+  for (let i = 0; i < sorted.length;) {
+    const start = sorted[i]!
+    let end = start
+    while (i + 1 < sorted.length && sorted[i + 1] === end + 1) end = sorted[++i]!
+    i++
+    ranges.push({ startIndex: start, endIndex: end })
+  }
+  const existingIds: string[] = [], attachments: ComposerAttachment[] = []
+  let insertAt = -1
+  for (const item of params.current) {
+    if (item.kind === "pasted_text" && item.comment?.kind === "blocks" && item.comment.targetKey === params.targetKey) {
+      if (insertAt === -1) insertAt = attachments.length
+      existingIds.push(item.id)
+    } else attachments.push(item)
+  }
+  if (ranges.length) attachments.splice(insertAt === -1 ? attachments.length : insertAt, 0, ...ranges.map((r, i) => params.buildAttachment(r, existingIds[i])))
+  return attachments
+}
+
+/** Block-level selection for rendered documents; mirrors `useLineCommentSelection`. */
+export function useBlockCommentSelection(options: {
+  enabled: MaybeRefOrGetter<boolean>
+  blockCount: MaybeRefOrGetter<number>
+  committedIndices: ComputedRef<Set<number>>
+  commitIndices: (next: Set<number>) => void
+  attachments?: () => readonly ComposerAttachment[]
+  targetKey?: () => string | undefined
+  resetSource?: WatchSource<unknown>
+}) {
+  const drag = ref<{ anchor: number; focus: number } | null>(null)
+  const lastAnchor = ref<number | null>(null)
+  const clamp = (i: number) => Math.max(0, Math.min(toValue(options.blockCount) - 1, i))
+  const dragSelection = computed<LineCommentSelection | null>(() => {
+    const count = toValue(options.blockCount)
+    if (!drag.value || count <= 0) return null
+    return { startIndex: Math.min(drag.value.anchor, drag.value.focus), endIndex: Math.max(drag.value.anchor, drag.value.focus) }
+  })
+  const isBlockSelected = (i: number) => options.committedIndices.value.has(i) || Boolean(dragSelection.value && i >= dragSelection.value.startIndex && i <= dragSelection.value.endIndex)
+  const isBlockActive = (i: number) => {
+    const activeId = hoveredCommentId.value ?? pulsedCommentId.value, key = options.targetKey?.()
+    return Boolean(activeId && key && options.attachments?.().some(a => a.id === activeId && a.kind === "pasted_text" && a.comment?.kind === "blocks" && a.comment.targetKey === key && i >= a.comment.startIndex && i <= a.comment.endIndex))
+  }
+
+  function addRange(start: number, end: number): void {
+    const count = toValue(options.blockCount)
+    if (count <= 0) return
+    const next = new Set(options.committedIndices.value)
+    for (let i = Math.max(0, Math.min(start, end)); i <= Math.min(count - 1, Math.max(start, end)); i++) next.add(i)
+    options.commitIndices(next)
+  }
+  function onBlockPointerDown(index: number, event: PointerEvent): void {
+    if (event.button !== 0 || event.shiftKey || !toValue(options.enabled)) return
+    event.preventDefault()
+    drag.value = { anchor: clamp(index), focus: clamp(index) }
+  }
+  function onBlockPointerEnter(index: number): void {
+    if (drag.value) drag.value.focus = clamp(index)
+  }
+  useEventListener("pointerup", () => {
+    const current = drag.value
+    drag.value = null
+    if (current && current.anchor !== current.focus) { lastAnchor.value = current.focus; addRange(current.anchor, current.focus) }
+  })
+  useEventListener("pointercancel", () => { drag.value = null })
+
+  function onBlockClick(index: number, event: MouseEvent): void {
+    if (!toValue(options.enabled)) return
+    const target = clamp(index)
+    if (event.shiftKey && lastAnchor.value !== null) return addRange(lastAnchor.value, target)
+    const next = new Set(options.committedIndices.value)
+    lastAnchor.value = next.delete(target) ? null : (next.add(target), target)
+    options.commitIndices(next)
+  }
+
+  watch(options.committedIndices, indices => { if (lastAnchor.value !== null && !indices.has(lastAnchor.value)) lastAnchor.value = null })
+  if (options.resetSource) watch(options.resetSource, () => { drag.value = null; lastAnchor.value = null })
+  return { isBlockSelected, isBlockActive, onBlockPointerDown, onBlockPointerEnter, onBlockClick, dragSelection }
 }
 
 export function useLineCommentSelection(options: {
@@ -225,6 +365,7 @@ export function useRegionComments(options: {
   media: () => HTMLImageElement | SVGSVGElement | null | undefined
   scale: () => number
   target: () => PreviewCommentTarget | undefined
+  enabled?: MaybeRefOrGetter<boolean>
   kindLabel: () => string
   previewId?: string
   svgSource?: () => string | undefined
@@ -240,7 +381,7 @@ export function useRegionComments(options: {
 }) {
   const agents = useCommentSessionStore()
   const mediaBox = shallowRef<{ left: number; top: number; width: number; height: number } | null>(null)
-  const canComment = computed(() => Boolean(options.target() && agents && !options.disabled?.()))
+  const canComment = computed(() => Boolean(options.target() && agents && (options.enabled === undefined || toValue(options.enabled)) && !options.disabled?.()))
   const regions = computed<RegionCommentItem[]>(() => {
     const t = options.target()
     return !t || !agents ? [] : (agents.draftAttachments[t.sessionId] ?? []).flatMap(item =>

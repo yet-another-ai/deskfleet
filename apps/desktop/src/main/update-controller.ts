@@ -17,6 +17,7 @@ export class UpdateController {
   readonly #publish: (state: UpdateState) => void
   readonly #beforeInstall: () => Promise<void>
   readonly #currentVersion: string | undefined
+  #confirmInstall: (() => Promise<boolean>) | undefined
   #autoDownload: boolean
   #pauseOnMetered = true
   #installOnQuit = true
@@ -43,6 +44,10 @@ export class UpdateController {
     this.#autoDownload = autoDownload
     this.#isNetworkMetered = isNetworkMetered
     this.#state = { status: driver ? "idle" : "disabled" }
+  }
+
+  setConfirmInstall(confirm?: () => Promise<boolean>): void {
+    this.#confirmInstall = confirm
   }
 
   get #effectiveInstallOnQuit(): boolean {
@@ -176,6 +181,10 @@ export class UpdateController {
     if (this.#downloadedVersion !== version) {
       await this.#download(version)
       if (this.#closed) return
+    }
+    if (this.#confirmInstall && !await this.#confirmInstall()) {
+      if (!this.#closed) this.#update({ status: "downloaded", version, percent: 100 })
+      return
     }
     this.#update({ status: "installing", version, percent: 100 })
     await this.#beforeInstall()

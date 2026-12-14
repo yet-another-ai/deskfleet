@@ -1983,6 +1983,18 @@
       "details": "调用详情",
       "screenshot": "{machine} · {action}"
     },
+    "sessionMcp": {
+      "created": "创建会话",
+      "createdWithProvider": "创建 {provider} 会话",
+      "sent": "发送消息",
+      "steered": "引导当前轮次"
+    },
+    "origin": {
+      "openParent": "打开父会话",
+      "openForkSource": "打开源会话"
+    },
+    "sessionFallback": "会话 #{id}",
+    "archivedBadge": "已归档",
     "thinking": "思考",
     "activity": {
       "tools": "{n} 次工具调用",
@@ -2427,6 +2439,8 @@
     "downloadResource": "下载",
     "preview": "预览",
     "viewSource": "源码",
+    "viewSplit": "分栏",
+    "addBlockComment": "评论第 {block} 行所在的块",
     "pdfLoading": "正在加载 PDF…",
     "pdfUnavailable": "无法显示此 PDF。",
     "pdfPasswordRequired": "此 PDF 需要密码。请在 PDF 阅读器中打开。",
@@ -2596,6 +2610,7 @@
     "zoomOut": "缩小",
     "resetView": "重置缩放与位置",
     "pickColor": "取色器",
+    "commentRegion": "框选区域评论",
     "locateRegionComment": "在输入框中定位选区 #{index}",
     "removeRegionComment": "移除选区 #{index}",
     "locateMessage": "定位到原始消息",
@@ -3018,5 +3033,17 @@
     "terminalActions": "终端操作",
     "focusTicket": "聚焦此事项",
     "locateTicketMessage": "定位到相关消息"
+  },
+  "exitPrompt": {
+    "quitTitle": "退出 DeskFleet？",
+    "quitAndUpdateTitle": "退出并更新？",
+    "restartTitle": "重启 DeskFleet？",
+    "description": "有 {count} 个运行中的会话将被中断。",
+    "quitConfirm": "仍然退出",
+    "quitAndUpdateConfirm": "更新",
+    "restartConfirm": "重启",
+    "autoContinue": "下次启动时自动继续",
+    "notResumable": "无法自动继续",
+    "continuePrompt": "上一轮因退出 DeskFleet 而中断，请继续任务。"
   }
 }

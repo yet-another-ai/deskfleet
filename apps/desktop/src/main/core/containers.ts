@@ -41,12 +41,15 @@ import {
   mainIpcSystemKey,
   windowIpcSystemKey,
 } from "../sdk/system/index.ts"
+import { applicationExitPromptChangedEvent } from "../../shared/ipc-events.ts"
 import type { UpdateController } from "../update-controller.ts"
 import type { WindowsDesktopServiceController } from "../windows-desktop-service-controller.ts"
+import { createExitPrompt, type ExitPrompt } from "./exit-prompt.ts"
 import {
   auvBinaryCoreKey,
   auvPermissionsCoreKey,
   DESKTOP_MAIN_CORE_PRIVATE_KEYS,
+  exitPromptCoreKey,
   googleTagCoreKey,
   keepAwakeCoreKey,
   localAgentCoreKey,
@@ -280,6 +283,10 @@ export function createDesktopCoreContainer(
 export interface DesktopAccountContainerOptions {
   readonly core: DesktopCoreContainerHandle
   readonly openCentralAccount: (ctx: MainIpcContext) => Promise<HttpCentralClient>
+  readonly exitPrompt?: {
+    readonly showWindow: () => Promise<void>
+    readonly continuePrompt: () => string
+  }
   readonly createNativeDesktop: (central: HttpCentralClient) => ClosableResource
   readonly installLocalApplications: (central: CentralApi) => void
   readonly installNetworkDiagnostics: (central: HttpCentralClient) => void
@@ -292,6 +299,7 @@ export interface DesktopAccountContainerOptions {
     central: HttpCentralClient
     keepAwake: KeepAwakeController
     localAgent: LocalAgentController
+    exitPrompt: ExitPrompt
   }) => Promise<UpdateController>
   readonly plugins?: readonly PluginDefinition[]
   readonly logger?: Logger
@@ -301,6 +309,7 @@ export interface DesktopAccountContainerHandle {
   readonly container: Container
   readonly pluginContainers: readonly Container[]
   readonly updates: () => UpdateController | undefined
+  readonly exitPrompt: () => ExitPrompt | undefined
   start(): Promise<void>
   stop(): Promise<void>
   dispose(): Promise<void>
@@ -364,11 +373,31 @@ export function createDesktopAccountContainer(
     },
   })
 
+  provide(container, exitPromptCoreKey, {
+    dependsOn: {
+      central: httpCentralSystemKey,
+      localAgent: localAgentCoreKey,
+      mainIpc: mainIpcCoreKey,
+    },
+    build({ dependsOn, on }) {
+      const prompt = createExitPrompt({
+        registrations: () => dependsOn.localAgent.registrations,
+        central: () => dependsOn.central,
+        showWindow: () => options.exitPrompt?.showWindow() ?? Promise.resolve(),
+        continuePrompt: () => options.exitPrompt?.continuePrompt() ?? "",
+        publish: value => { void dependsOn.mainIpc.emit(applicationExitPromptChangedEvent, value) },
+      })
+      on("stop", () => prompt.abort())
+      return prompt
+    },
+  })
+
   provide(container, updatesCoreKey, {
     dependsOn: {
       central: httpCentralSystemKey,
       keepAwake: keepAwakeCoreKey,
       localAgent: localAgentCoreKey,
+      exitPrompt: exitPromptCoreKey,
     },
     async build({ dependsOn }) {
       return options.createUpdatesAndSettings(dependsOn)
@@ -385,6 +414,10 @@ export function createDesktopAccountContainer(
     pluginContainers,
     updates() {
       const result = peek(container, updatesCoreKey)
+      return result.kind === "resolved" ? result.value : undefined
+    },
+    exitPrompt() {
+      const result = peek(container, exitPromptCoreKey)
       return result.kind === "resolved" ? result.value : undefined
     },
     async start() {

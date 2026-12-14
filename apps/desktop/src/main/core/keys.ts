@@ -6,6 +6,7 @@ import type { LocalAgentController } from "../local-agent-controller.ts"
 import type { OnboardingController } from "../onboarding-controller.ts"
 import type { UpdateController } from "../update-controller.ts"
 import type { WindowsDesktopServiceController } from "../windows-desktop-service-controller.ts"
+import type { ExitPrompt } from "./exit-prompt.ts"
 
 export interface ClosableResource {
   close(): void | Promise<void>
@@ -56,6 +57,11 @@ export const onboardingCoreKey = defineKey<OnboardingController>(
   { exclusive: true },
 )
 
+export const exitPromptCoreKey = defineKey<ExitPrompt>(
+  "deskfleet:desktop-main:core:exit-prompt",
+  { exclusive: true },
+)
+
 export const updatesCoreKey = defineKey<UpdateController>(
   "deskfleet:desktop-main:core:updates",
   { exclusive: true },
@@ -72,5 +78,6 @@ export const DESKTOP_MAIN_CORE_PRIVATE_KEYS: readonly KeyReference[] = [
   auvPermissionsCoreKey,
   localAgentCoreKey,
   onboardingCoreKey,
+  exitPromptCoreKey,
   updatesCoreKey,
 ]

@@ -5,6 +5,7 @@ import type { GitChangeKind } from "@deskfleet/protocol/git"
 import type { SuperAttachmentInfo, SuperAttachmentRequest } from "@deskfleet/protocol/super-agent"
 import { truncateGeneratedTitle } from "@deskfleet/protocol/titles"
 import { filePathToUri, type FileEntry, type FilesApi, type FileTarget } from "@deskfleet/client/files"
+import { getActiveCommentsSdk } from "../core/container.ts"
 import { githubReferenceLabel } from "./github-composer-reference.ts"
 import { resolvePreviewContribution, type PreviewCommentWindow } from "./preview.ts"
 
@@ -12,14 +13,17 @@ export const PASTED_TEXT_LINE_THRESHOLD = 25
 export const PASTED_TEXT_CHAR_THRESHOLD = 1500
 
 export interface LineCommentSelection { startIndex: number; endIndex: number }
+export interface BlockCommentSelection extends LineCommentSelection { startLine: number; endLine: number }
 export interface RegionBounds { x: number; y: number; width: number; height: number }
 export interface CommentPreviewImage { mimeType: string; data: string }
 export type CommentOrigin =
   | { kind: "preview"; window: PreviewCommentWindow }
   | { kind: "git-diff"; repositoryId: string; path: string; changeKind: GitChangeKind }
+  | { kind: "plugin"; originId: string; params?: Readonly<Record<string, unknown>> }
 export type CommentAnchor =
   | ({ kind: "lines"; targetKey: string; previewId?: string; origin?: CommentOrigin } & LineCommentSelection)
   | ({ kind: "region"; targetKey: string; previewId?: string; origin?: CommentOrigin } & RegionBounds)
+  | ({ kind: "blocks"; targetKey: string; previewId?: string; origin?: CommentOrigin } & BlockCommentSelection)
 
 export type ComposerAttachment =
   | { id: string; kind: "github"; item: GithubRepositoryItem }
@@ -255,18 +259,25 @@ function attachmentToBlocks(item: Exclude<ComposerAttachment, { kind: "stored_wo
   if (item.kind === "pasted_text") {
     const resourceUri = item.uri ?? `deskfleet://pasted-text/${item.id}.txt`
     if (item.comment) {
+      const normalizeContext = {
+        uri: resourceUri,
+        text: item.text,
+        label: item.label,
+        comment: item.comment,
+        previewImage: item.previewImage,
+      }
+      if (item.comment.origin?.kind === "plugin") {
+        const originContribution = getActiveCommentsSdk()?.resolveOrigin(item.comment.origin.originId)
+        if (originContribution?.normalizeToLlmContent) {
+          return originContribution.normalizeToLlmContent(normalizeContext)
+        }
+      }
       const colonIndex = item.comment.targetKey.lastIndexOf(":")
       const inferredPreviewId = item.comment.previewId
         ?? (colonIndex >= 0 ? item.comment.targetKey.slice(colonIndex + 1) : undefined)
       const contribution = resolvePreviewContribution(inferredPreviewId)
       if (contribution?.comments) {
-        return contribution.comments.normalizeToLlmContent({
-          uri: resourceUri,
-          text: item.text,
-          label: item.label,
-          comment: item.comment,
-          previewImage: item.previewImage,
-        })
+        return contribution.comments.normalizeToLlmContent(normalizeContext)
       }
     }
     const resource: AgentInput["content"][number] = {

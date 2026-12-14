@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import type { AgentActor, AgentCommand, AgentEvent, AgentMethod, AgentPreview, AgentSnapshot } from "@deskfleet/protocol/agent"
 import { isSnapshotReference } from "@deskfleet/protocol/agent-command-results"
 import { validateAgentConfigurationSelection, type AgentConfigurationSelection } from "@deskfleet/protocol/agent-configuration"
@@ -35,7 +35,32 @@ import {
 } from "./session-defaults.ts"
 import { markSessionRead, markSessionUnread, rememberSessionViewer, renameSession } from "./session-metadata.ts"
 import { SessionTransitions } from "./session-transitions.ts"
-import { AgentJournal, errorMessage, requireActiveSession, timestamp, type AgentPersistence } from "./store.ts"
+import { AgentJournal, errorMessage, liveTurn, requireActiveSession, sessionIdPages, timestamp, type AgentPersistence } from "./store.ts"
+
+export type RunningSessionActivity = "working" | "permission" | "question"
+
+export interface RunningAgentSession {
+  sessionId: string
+  workspaceId?: string
+  title: string
+  activity: RunningSessionActivity
+  resumable: boolean
+  participantUserIds: string[]
+}
+
+function snapshotRunningActivity(snapshot: AgentSnapshot, provisioning: boolean): RunningSessionActivity | undefined {
+  if (snapshot.session.archiveState !== "active") return undefined
+  if (snapshot.session.lifecycle !== "ready" && snapshot.session.lifecycle !== "provisioning") return undefined
+  if (snapshot.permissions.some(permission => permission.state === "pending")) return "permission"
+  if (snapshot.elicitations.some(elicitation => elicitation.state === "pending")) return "question"
+  if (snapshot.turns.some(liveTurn)) return "working"
+  if (snapshot.session.lifecycle === "provisioning" && provisioning) return "working"
+  if (snapshot.runs.some(run => run.state === "starting" || run.state === "running")
+    && snapshot.inputs.some(input => (input.state === "pending" && !input.error && !snapshot.session.turnLimitReason) || input.state === "dispatching")) {
+    return "working"
+  }
+  return undefined
+}
 
 export interface AgentSessionDefaultsHost {
   store: SessionDefaultsStore
@@ -217,6 +242,68 @@ export class AgentSessions {
         await this.#transitions.continueArchive(session.id).catch(error => console.error(`Could not finish archiving Session ${session.id}`, error))
       }
     })())
+  }
+
+  /** Resumes active Sessions queued with a system auto-continue backlog input before a previous exit. */
+  resumeSystemBacklogs(): Promise<void> {
+    return this.#track((async () => {
+      for (const session of await this.journal.list()) {
+        if (this.#closed || session.archiveState !== "active" || session.lifecycle !== "ready" || session.turnLimitReason) continue
+        if (session.providerSessionId && !session.capabilities?.resume) continue
+        const snapshot = await this.journal.read(session.id)
+        if (!snapshot.inputs.some(input => input.state === "pending" && !input.error && input.author.kind === "system")) continue
+        const runtime = this.#runtime(session.id)
+        if (runtime.running) runtime.resumeBacklog()
+        else await runtime.start().catch(error => console.error(`Could not auto-continue Session ${session.id}`, error))
+      }
+    })())
+  }
+
+  async runningSessions(): Promise<RunningAgentSession[]> {
+    const ids = await this.journal.recoveryIds()
+    if (!ids.length) return []
+    const active: RunningAgentSession[] = []
+    for (const page of sessionIdPages(ids)) {
+      for (const snapshot of await this.journal.readMany(page)) {
+        const activity = snapshotRunningActivity(snapshot, this.#provisioning.inProgress(snapshot.session.id))
+        if (!activity) continue
+        const users = new Set([
+          snapshot.session.createdBy?.userId,
+          ...snapshot.inputs.map(input => input.author.userId),
+          ...(snapshot.session.viewers ?? []).map(viewer => viewer.userId),
+        ].filter((id): id is string => Boolean(id)))
+        active.push({
+          sessionId: snapshot.session.id, workspaceId: snapshot.session.workspaceId, title: snapshot.session.title,
+          activity,
+          resumable: !snapshot.session.providerSessionId || Boolean(snapshot.session.capabilities?.resume),
+          participantUserIds: [...users],
+        })
+      }
+    }
+    return active
+  }
+
+  async interruptRunningSessions(continuePrompt?: string): Promise<string[]> {
+    const running = await this.runningSessions()
+    if (!running.length) return []
+    for (const item of running) {
+      this.#provisioning.stopBeforeStart(item.sessionId)
+      await this.#runtimes.get(item.sessionId)?.stop("interrupted")
+    }
+    await recoverInterruptedSessions(this.journal)
+    const interrupted: string[] = []
+    const systemActor: AgentActor = { ...this.journal.actor(), kind: "system" }
+    for (const item of running) {
+      const snapshot = await this.journal.read(item.sessionId)
+      if (snapshot.turns.at(-1)?.state !== "interrupted" && snapshot.runs.at(-1)?.state !== "interrupted") continue
+      interrupted.push(item.sessionId)
+      if (!continuePrompt || snapshot.session.archiveState !== "active" || snapshot.session.lifecycle !== "ready" || !item.resumable) continue
+      if (snapshot.inputs.some(input => input.state === "pending" && input.author.kind === "system")) continue
+      await this.handle("_deskfleet/input/submit", {
+        sessionId: item.sessionId, operationId: randomUUID(), content: [{ type: "text", text: continuePrompt }], delivery: "backlog", defer: true,
+      }, systemActor)
+    }
+    return interrupted
   }
 
   /** Listeners close resources bound to a Worktree before its Session is archived. */

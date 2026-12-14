@@ -1,9 +1,14 @@
-import type { ApplicationEditAction } from "@deskfleet/client/application"
+import type { ApplicationEditAction, ApplicationExitDecision, ApplicationExitPrompt } from "@deskfleet/client/application"
 import { applicationEvents } from "../shared/ipc-events.ts"
 import { getMainIpc, handleApi, senderOf, type MainIpcContext } from "./ipc.ts"
 import type { BackgroundLifecycle } from "./lifecycle.ts"
 
 const EDIT_ACTIONS = new Set<ApplicationEditAction>(["undo", "redo", "cut", "copy", "paste", "selectAll"])
+
+export interface ApplicationExitHost {
+  getPrompt(): ApplicationExitPrompt | null
+  respond(decision: ApplicationExitDecision): Promise<void>
+}
 
 function inspectAt(point: unknown, sender: ReturnType<typeof senderOf>): void {
   if (!point || typeof point !== "object" || Array.isArray(point)) return
@@ -13,9 +18,13 @@ function inspectAt(point: unknown, sender: ReturnType<typeof senderOf>): void {
   }
 }
 
-export function installApplication(lifecycle: BackgroundLifecycle, ctx: MainIpcContext = getMainIpc()): () => void {
+export function installApplication(
+  lifecycle: BackgroundLifecycle,
+  ctx: MainIpcContext = getMainIpc(),
+  options?: { requestRestart?: () => void | Promise<void>; exit?: ApplicationExitHost },
+): () => void {
   return handleApi(ctx, applicationEvents, {
-    restart: () => lifecycle.restart(),
+    restart: () => options?.requestRestart ? options.requestRestart() : lifecycle.restart(),
     edit: action => {
       if (typeof action !== "string" || !EDIT_ACTIONS.has(action as ApplicationEditAction)) {
         throw new Error("Unknown edit operation")
@@ -34,6 +43,13 @@ export function installApplication(lifecycle: BackgroundLifecycle, ctx: MainIpcC
       const sender = senderOf()
       if (!sender.isDevToolsOpened()) sender.openDevTools({ mode: "detach", activate: true })
       inspectAt(point, sender)
+    },
+    exitGetPrompt: () => options?.exit?.getPrompt() ?? null,
+    exitRespond: async decision => {
+      if (!decision || typeof decision !== "object" || typeof decision.confirmed !== "boolean") {
+        throw new Error("Invalid exit prompt response")
+      }
+      await options?.exit?.respond({ confirmed: decision.confirmed, autoContinue: decision.autoContinue })
     },
   })
 }
