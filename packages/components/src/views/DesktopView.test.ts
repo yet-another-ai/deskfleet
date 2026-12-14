@@ -1033,3 +1033,45 @@ test("clipboard sharing syncs in both directions when control is active and can 
   await flushPromises()
   expect(writeText).toHaveBeenCalledTimes(1)
 })
+
+test("remote textInputFocus auto-opens the mobile input bar and can be toggled in stream settings", async () => {
+  const originalMatchMedia = window.matchMedia
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    value: vi.fn((query: string) => ({
+      matches: query === "(any-pointer: coarse)",
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })),
+  })
+  try {
+    const { wrapper, peer } = await connectDesktop()
+    peer.input.ready()
+    await flushPromises()
+
+    peer.input.onmessage?.({ data: JSON.stringify({ type: "textInputFocus", focused: true, secure: false }) })
+    await flushPromises()
+    expect(wrapper.find("[data-desktop-input-bar]").exists()).toBe(true)
+
+    peer.input.onmessage?.({ data: JSON.stringify({ type: "textInputFocus", focused: false, secure: false }) })
+    await flushPromises()
+    expect(wrapper.find("[data-desktop-input-bar]").exists()).toBe(false)
+
+    await openStreamSettings(wrapper)
+    const checkbox = wrapper.get("[data-desktop-auto-keyboard]")
+    expect(checkbox.attributes("aria-checked")).toBe("true")
+    await checkbox.trigger("click")
+    expect(checkbox.attributes("aria-checked")).toBe("false")
+
+    peer.input.onmessage?.({ data: JSON.stringify({ type: "textInputFocus", focused: true, secure: false }) })
+    await flushPromises()
+    expect(wrapper.find("[data-desktop-input-bar]").exists()).toBe(false)
+  } finally {
+    Object.defineProperty(window, "matchMedia", { configurable: true, value: originalMatchMedia })
+  }
+})
