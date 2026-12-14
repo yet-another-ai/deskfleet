@@ -294,10 +294,22 @@ description = "Build the Vue Web client and sync Capacitor HarmonyOS NEXT plugin
 depends = ["web:build"]
 run = "pnpm --filter @deskfleet/web exec cap sync ohos"
 
-[tasks."ohos:build"]
-description = "Build the HarmonyOS NEXT HAP package with Capacitor and Hvigor"
+[tasks."ohos:test"]
+description = "Sync Capacitor HarmonyOS NEXT, lint the OHOS Rust viewer, and verify the Debug HAP build"
 depends = ["ohos:sync"]
-run = "pnpm --filter @deskfleet/web exec cap build ohos --configuration Debug"
+run = [
+    "node scripts/build-ohos-viewer.ts --clippy",
+    "pnpm --filter @deskfleet/web exec cap build ohos --configuration Debug",
+]
+
+[tasks."ohos:build"]
+description = "Build the release HarmonyOS NEXT HAP package with Capacitor and Hvigor"
+depends = ["web:build"]
+env.DESKFLEET_OHOS_RELEASE = "1"
+run = [
+    "pnpm --filter @deskfleet/web exec cap sync ohos",
+    "pnpm --filter @deskfleet/web exec cap build ohos --configuration Release",
+]
 
 [tasks."web:build"]
 description = "Build the Vue Web client"

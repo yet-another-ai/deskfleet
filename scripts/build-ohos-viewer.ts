@@ -8,6 +8,7 @@ export const OHOS_VIEWER_TARGET = "aarch64-unknown-linux-ohos"
 export function findOhosNdkRoot(env: NodeJS.ProcessEnv = process.env, home: string = homedir()): string {
   const directCandidates = [
     env.OHOS_NDK_HOME,
+    env.OHOS_NDK_HOME ? join(env.OHOS_NDK_HOME, "native") : undefined,
     env.OHOS_SDK_NATIVE,
     env.DEVECO_SDK_HOME ? join(env.DEVECO_SDK_HOME, "default/openharmony/native") : undefined,
     env.DEVECO_SDK_HOME ? join(env.DEVECO_SDK_HOME, "openharmony/native") : undefined,
@@ -92,6 +93,9 @@ export function verifyOhosNeededLibraries(
   if (disallowed.length > 0) {
     throw new Error(`${soPath} depends on non-system shared libraries not bundled in HAR libs: ${disallowed.join(", ")}`)
   }
+  if (!/\(INIT_ARRAY\)/u.test(dynamicSectionOutput)) {
+    throw new Error(`${soPath} is missing ELF DT_INIT_ARRAY required for OpenHarmony N-API module registration`)
+  }
 }
 
 if (import.meta.main) {
@@ -100,6 +104,7 @@ if (import.meta.main) {
   }
 
   const repoRoot = resolve(import.meta.dirname, "..")
+  const clippy = process.argv.includes("--clippy")
   const release = process.argv.includes("--release") || process.env.DESKFLEET_OHOS_RELEASE === "1"
   const ndkRoot = findOhosNdkRoot()
   const binDir = join(ndkRoot, "llvm/bin")
@@ -126,6 +131,33 @@ if (import.meta.main) {
     })
   }
 
+  const cargoEnv = buildOhosViewerEnv(process.env, ndkRoot, binDir, clang, clangxx, release)
+
+  if (clippy) {
+    execFileSync(
+      "cargo",
+      [
+        "clippy",
+        "-p",
+        "deskfleet-desktop-viewer",
+        "--lib",
+        "--target",
+        OHOS_VIEWER_TARGET,
+        "--locked",
+        ...(release ? ["--release"] : []),
+        "--",
+        "-D",
+        "warnings",
+      ],
+      {
+        cwd: repoRoot,
+        stdio: "inherit",
+        env: cargoEnv,
+      },
+    )
+    process.exit(0)
+  }
+
   execFileSync(
     "cargo",
     [
@@ -141,7 +173,7 @@ if (import.meta.main) {
     {
       cwd: repoRoot,
       stdio: "inherit",
-      env: buildOhosViewerEnv(process.env, ndkRoot, binDir, clang, clangxx, release),
+      env: cargoEnv,
     },
   )
 

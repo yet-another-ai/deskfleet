@@ -1,0 +1,74 @@
+name: Set up HarmonyOS NEXT Command Line Tools
+description: Download and verify the pinned HarmonyOS NEXT Command Line Tools and OpenHarmony NDK on Linux.
+
+inputs:
+  github-token:
+    description: Token used when downloading the pinned SDK archive from GitHub Releases.
+    required: false
+    default: ${{ github.token }}
+
+runs:
+  using: composite
+  steps:
+    - name: Ensure free disk space and Linux OpenGL library
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        df -h /
+        avail_gb=$(df -BG --output=avail / | tail -n 1 | tr -dc '0-9')
+        if [[ -n "$avail_gb" && "$avail_gb" -lt 45 ]]; then
+          sudo rm -rf /usr/local/lib/android
+          df -h /
+        else
+          echo "Skipping Android SDK removal (${avail_gb}G free)."
+        fi
+        if ! dpkg -s libgl1 >/dev/null 2>&1; then
+          sudo bash scripts/ci-apt-install.sh --no-install-recommends libgl1
+        fi
+
+    - name: Install pinned HarmonyOS NEXT Command Line Tools (26.0.1.450)
+      if: runner.os == 'Linux'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: |
+        set -euo pipefail
+        version="26.0.1.450"
+        work_dir="$HOME/ohos-sdk"
+        cli_dir="$work_dir/command-line-tools"
+        if [[ ! -x "$cli_dir/bin/hvigorw" ]]; then
+          tmp_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/ohos-sdk.XXXXXX")"
+          trap 'rm -rf "$tmp_dir"' EXIT
+          gh release download "$version" \
+            -R ErBWs/ohos-sdk \
+            -p "ohos-sdk-linux-amd64.tar.gz.aa" \
+            -p "ohos-sdk-linux-amd64.tar.gz.ab" \
+            -D "$tmp_dir"
+          (
+            cd "$tmp_dir"
+            printf '%s\n' \
+              "55a490dcdea26ad51a6cc2522bd4ab1bde6bac0bfcea61bf3f010e0368ae3806  ohos-sdk-linux-amd64.tar.gz.aa" \
+              "d815f5a154ffe989dc260bf6fdb4a0c26e701a81402a242834f8f3b0fa0a85f0  ohos-sdk-linux-amd64.tar.gz.ab" \
+              | sha256sum -c -
+          )
+          mkdir -p "$work_dir"
+          cat "$tmp_dir/ohos-sdk-linux-amd64.tar.gz.aa" "$tmp_dir/ohos-sdk-linux-amd64.tar.gz.ab" | tar -xz -C "$work_dir"
+          rm -rf "$tmp_dir"
+          trap - EXIT
+        fi
+
+        sdk_dir="$cli_dir/sdk"
+        ndk_dir="$sdk_dir/default/openharmony/native"
+        node_dir="$cli_dir/tool/node"
+
+        "$ndk_dir/llvm/bin/aarch64-unknown-linux-ohos-clang" --version
+        "$cli_dir/bin/ohpm" -v
+
+        {
+          echo "OHOS_CLI_TOOLS_HOME=$cli_dir"
+          echo "DEVECO_SDK_HOME=$sdk_dir"
+          echo "HOS_SDK_HOME=$sdk_dir"
+          echo "OHOS_NDK_HOME=$ndk_dir"
+          echo "DEVECO_NODE_HOME=$node_dir"
+        } >> "$GITHUB_ENV"
+        echo "$cli_dir/bin" >> "$GITHUB_PATH"

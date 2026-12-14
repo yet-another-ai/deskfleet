@@ -112,6 +112,23 @@ export function isIosPath(path: string): boolean {
     /^(?:Cargo\.toml|Cargo\.lock|mise\.toml|mise\.ci\.toml|mise\.lock|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml)$/u.test(path)
 }
 
+export function isOhosPath(path: string): boolean {
+  return path.startsWith("apps/web/ohos/") ||
+    path === "apps/web/capacitor.config.ts" ||
+    path.startsWith("packages/capacitor-bridge/") ||
+    path.startsWith("crates/desktop-viewer/") ||
+    path.startsWith("crates/viewer-controls/") ||
+    path.startsWith("crates/pyrowave/") ||
+    path.startsWith("vendor/pyrowave/") ||
+    path.startsWith("vendor/webrtc/") ||
+    path === "scripts/build-ohos-viewer.ts" ||
+    path.startsWith(".github/actions/setup-ohos-sdk/") ||
+    path.startsWith(".github/actions/setup-build/") ||
+    path.startsWith(".github/actions/setup-mise/") ||
+    /^\.github\/workflows\/(?:build|test|publish)\.yml$/u.test(path) ||
+    /^(?:Cargo\.toml|Cargo\.lock|mise\.toml|mise\.ci\.toml|mise\.lock|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml)$/u.test(path)
+}
+
 export function hasMatchingChanges(raw: string, matcher: (path: string) => boolean): boolean {
   const records = raw.split("\0")
   if (records.pop() !== "" || records.length === 0 || records.length % 2 !== 0) return true
@@ -126,9 +143,10 @@ export function isPlatformPath(path: string): boolean {
   // Native app sources and resources already run on the corresponding mobile
   // platform. Project settings, build scripts and shared bridges stay broad.
   if (/^apps\/web\/ios\/App\/(?:App|BroadcastUpload)\/.+\.(?:swift|plist|storyboard|entitlements)$/u.test(path) ||
-      /^apps\/web\/android\/app\/src\/[^/]+\/(?:(?:java|kotlin)\/.+\.(?:kt|java)|res\/.+\.(?:xml|png|webp))$/u.test(path)) return false
+      /^apps\/web\/android\/app\/src\/[^/]+\/(?:(?:java|kotlin)\/.+\.(?:kt|java)|res\/.+\.(?:xml|png|webp))$/u.test(path) ||
+      /^apps\/web\/ohos\/(?:entry\/src|AppScope\/resources)\/.+\.(?:ets|json|json5|png|webp|svg)$/u.test(path)) return false
   return path.endsWith(".rs") ||
-    /^(?:crates|apps\/desktop|apps\/desktop-service|apps\/maintenance-service|apps\/daemon|apps\/web\/(?:android|ios)|packages\/agents|packages\/capacitor-bridge|packages\/client|packages\/mcp|packages\/dsh-runtime|vendor)\//u.test(path) ||
+    /^(?:crates|apps\/desktop|apps\/desktop-service|apps\/maintenance-service|apps\/daemon|apps\/web\/(?:android|ios|ohos)|packages\/agents|packages\/capacitor-bridge|packages\/client|packages\/mcp|packages\/dsh-runtime|vendor)\//u.test(path) ||
     path === "apps/web/capacitor.config.ts" ||
     /^(?:Cargo\.toml|Cargo\.lock|mise\.toml|mise\.ci\.toml|mise\.lock|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml)$/u.test(path) ||
     /^(?:\.github\/(?:workflows|actions)|scripts)\//u.test(path) ||
@@ -163,6 +181,10 @@ export function hasAndroidChanges(raw: string): boolean {
 
 export function hasIosChanges(raw: string): boolean {
   return hasMatchingChanges(raw, isIosPath)
+}
+
+export function hasOhosChanges(raw: string): boolean {
+  return hasMatchingChanges(raw, isOhosPath)
 }
 
 export function hasPlatformChanges(raw: string): boolean {
@@ -204,6 +226,7 @@ const fullValidation: ClassificationResult = {
   runSuperAgent: true,
   runAndroid: true,
   runIos: true,
+  runOhos: true,
   allPlatforms: true,
   runBackend: true,
 }
@@ -214,6 +237,7 @@ const skipAllSuites = {
   runSuperAgent: false,
   runAndroid: false,
   runIos: false,
+  runOhos: false,
   allPlatforms: false,
   runBackend: false,
 }
@@ -226,6 +250,7 @@ export interface ClassificationResult {
   runSuperAgent: boolean
   runAndroid: boolean
   runIos: boolean
+  runOhos: boolean
   allPlatforms: boolean
   runBackend: boolean
 }
@@ -307,6 +332,7 @@ export function classifyChanges(
       runSuperAgent: hasSuperAgentChanges(raw),
       runAndroid: hasAndroidChanges(raw),
       runIos: hasIosChanges(raw),
+      runOhos: hasOhosChanges(raw),
       allPlatforms: hasPlatformChanges(raw),
       runBackend: hasBackendChanges(raw),
     }
@@ -351,6 +377,7 @@ if (import.meta.main) {
             `backend=${res.runBackend ? "yes" : "skip"}`,
             `android=${res.runAndroid ? "yes" : "skip"}`,
             `ios=${res.runIos ? "yes" : "skip"}`,
+            `ohos=${res.runOhos ? "yes" : "skip"}`,
             `packaging_build=${res.runBuild ? "yes" : "skip"}`,
             `super_agent=${res.runSuperAgent ? "yes" : "skip"}`,
             `nix_server=${res.runNixServer ? "yes" : "skip"}`,
@@ -367,6 +394,7 @@ if (import.meta.main) {
         `run_super_agent=${res.runSuperAgent}`,
         `run_android=${res.runAndroid}`,
         `run_ios=${res.runIos}`,
+        `run_ohos=${res.runOhos}`,
         `all_platforms=${res.allPlatforms}`,
         `run_backend=${res.runBackend}`,
       ].join("\n") + "\n"

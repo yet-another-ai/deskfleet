@@ -38,6 +38,11 @@ on:
         type: boolean
         required: false
         default: true
+      run_ohos:
+        description: Lint the OHOS Rust viewer and verify the HarmonyOS NEXT Debug HAP build.
+        type: boolean
+        required: false
+        default: true
   workflow_call:
     inputs:
       docs_only:
@@ -72,6 +77,11 @@ on:
         default: true
       run_ios:
         description: Build and verify the iOS Simulator app.
+        type: boolean
+        required: false
+        default: true
+      run_ohos:
+        description: Lint the OHOS Rust viewer and verify the HarmonyOS NEXT Debug HAP build.
         type: boolean
         required: false
         default: true
@@ -214,6 +224,37 @@ jobs:
         env:
           DESKFLEET_IOS_TARGETS: aarch64-apple-ios-sim
         run: mise run ios:test
+
+      - *failed-job
+
+  ohos:
+    name: Tests (OHOS)
+    needs: preflight
+    if: >-
+      ${{ inputs.run_ohos && !inputs.specs_only && !inputs.draft_pr && !(inputs.docs_only &&
+          (github.event_name == 'pull_request' ||
+          (github.event_name == 'push' && github.ref == 'refs/heads/main'))) }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up build environment
+        uses: ./.github/actions/setup-build
+        with:
+          github-token: ${{ github.token }}
+          tools: node pnpm java rust cmake
+          install-native-deps: "false"
+
+      - name: Set up HarmonyOS NEXT Command Line Tools
+        uses: ./.github/actions/setup-ohos-sdk
+        with:
+          github-token: ${{ github.token }}
+
+      - name: Lint OHOS Rust viewer and build Debug HAP
+        run: mise run ohos:test
 
       - *failed-job
 
