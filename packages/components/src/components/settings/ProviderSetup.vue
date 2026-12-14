@@ -8,7 +8,7 @@ import type { AgentProviderInput, ProviderProbeResult } from "@deskfleet/protoco
 import type { TerminalSummary } from "@deskfleet/protocol/terminal"
 import { useTerminalsStore } from "../../stores/terminals.ts"
 import LiveTerminal, { type TerminalConnection } from "../terminal/LiveTerminal.vue"
-import { providerFailureLine, setupOutputContext } from "./provider-setup-failure.ts"
+import { setupOutputTail } from "./provider-setup-failure.ts"
 
 const props = defineProps<{
   provider: AgentProviderInput | null
@@ -70,17 +70,15 @@ const summary = computed((): { tone: "success" | "warning" | "danger" | "muted";
   }
 })
 const dot = { success: "text-ui-success", warning: "text-ui-warning", danger: "text-ui-danger", muted: "text-ui-text-faint" }
-/** Lead with what happened and the provider's own message; keep the exit status and full tail in details. */
+/** Lead with what happened; keep the exit status and full output in details. */
 const setupFailure = computed(() => {
   const failure = terminalFailure.value
   if (!failure) return null
   const login = failure.kind === "login"
-  const detail = providerFailureLine(failureOutput.value)
   return {
     title: t(login ? "providers.setup.loginFailedTitle" : "providers.setup.installFailedTitle"),
     description: t(login ? "providers.setup.loginFailedDescription" : "providers.setup.installFailedDescription"),
-    detail,
-    output: setupOutputContext(failureOutput.value, detail),
+    output: setupOutputTail(failureOutput.value),
     exitCode: failure.exitCode ?? t("providers.setup.unknownExit"),
   }
 })
@@ -199,7 +197,7 @@ watch(terminal, async summary => {
 function capture(output: string): void {
   failureOutput.value = output
   outputCaptured.value = true
-  // Hide the terminal replay: the alert already quotes the failure line and keeps the rest in details.
+  // Hide the terminal replay: the alert keeps the full transcript in details instead.
   if (!disposed && terminalFailure.value) operation.value = null
 }
 
@@ -252,7 +250,6 @@ onBeforeUnmount(() => { disposed = true; revision++; cancelProbe() })
     <div v-if="setupFailure" role="alert" class="border-t border-ui-border bg-ui-danger/5 px-3.5 py-2.5" data-provider-setup-error>
       <p class="m-0 text-[13px] font-medium text-ui-danger">{{ setupFailure.title }}</p>
       <p class="m-0 mt-1 text-[13px] leading-relaxed text-ui-text-muted">{{ setupFailure.description }}</p>
-      <p v-if="setupFailure.detail" class="m-0 mt-1.5 whitespace-pre-wrap break-words font-mono text-xs text-ui-text" data-provider-error-detail>{{ setupFailure.detail }}</p>
       <details class="group mt-2 text-xs text-ui-text-muted">
         <summary class="flex w-fit cursor-pointer list-none items-center gap-1 rounded-sm outline-offset-2 ui-motion hover:text-ui-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-ui-accent">
           <ChevronRight :size="13" class="shrink-0 ui-motion duration-[var(--ui-duration-base)] group-open:rotate-90" aria-hidden="true" />
@@ -266,7 +263,7 @@ onBeforeUnmount(() => { disposed = true; revision++; cancelProbe() })
     </div>
     <p v-else-if="error" role="alert" class="m-0 border-t border-ui-border px-3.5 py-2.5 whitespace-pre-wrap break-words text-[13px] text-ui-danger">{{ error }}</p>
     <template v-if="running || operation">
-      <div v-show="(starting || terminal?.status === 'running') && !setupFailure && !outputCaptured" class="flex flex-col gap-2.5 px-3.5 py-3" :class="fill ? 'min-h-0 flex-1' : 'border-t border-ui-border'" data-provider-operation>
+      <div v-show="running && !setupFailure && !outputCaptured" class="flex flex-col gap-2.5 px-3.5 py-3" :class="fill ? 'min-h-0 flex-1' : 'border-t border-ui-border'" data-provider-operation>
         <div class="flex min-h-7 items-center gap-2">
           <LoaderCircle v-if="running" :size="14" :stroke-width="2" class="shrink-0 animate-spin text-ui-text-muted" aria-hidden="true" />
           <p role="status" class="m-0 min-w-0 flex-1 text-[13px] text-ui-text-muted">

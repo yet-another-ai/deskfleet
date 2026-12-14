@@ -523,8 +523,8 @@ support is found.
 Installation and login run in dedicated machine-owned terminals, with output, interactive
 input, and explicit cancellation in the dialog. Output closes after a successful
 exit once the refreshed status appears. A failed setup replaces the terminal with
-an alert that leads with what stopped, quotes the provider's own error line, and
-keeps the exit status and remaining output under its details. The daemon selects the command
+an alert that leads with what stopped and keeps the exit status and full output
+under its details. The daemon selects the command
 and passes environment overrides directly to the process. Installation does not
 imply authentication: completion triggers a new probe, and successful installation
 fills the executable's absolute path. Custom ACP providers have discovery but no
