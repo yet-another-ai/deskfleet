@@ -14,13 +14,11 @@ const props = defineProps<{
   provider: AgentProviderInput | null
   machineName: string
   disabled?: boolean
-  /** A running operation lets the setup card and its terminal fill the host window. */
-  fill?: boolean
   probe(provider: AgentProviderInput): Promise<ProviderProbeResult>
   install(provider: AgentProviderInput): Promise<TerminalSummary>
   login(provider: AgentProviderInput): Promise<TerminalSummary>
 }>()
-const emit = defineEmits<{ active: [value: boolean]; busy: [value: boolean]; resolved: [path: string | undefined]; binaryPath: [path: string]; editPath: [] }>()
+const emit = defineEmits<{ busy: [value: boolean]; resolved: [path: string | undefined]; binaryPath: [path: string]; editPath: [] }>()
 const { t } = useI18n()
 const terminals = useTerminalsStore()
 const result = ref<ProviderProbeResult | null>(null)
@@ -39,9 +37,8 @@ const stopping = ref(false)
 const terminalConnection = ref<string | null>(null)
 const operation = ref<{ kind: "install" | "login"; terminal: TerminalSummary; completed: boolean } | null>(null)
 const terminalView = useTemplateRef<InstanceType<typeof LiveTerminal>>("terminalView")
-/** True only while the setup terminal is still running; a completed failure returns the form. */
-const active = computed(() => operation.value !== null && !operation.value.completed)
-watch(active, value => emit("active", value), { immediate: true })
+/** The terminal stays mounted while setup runs so its output can be captured, but only appears after success. */
+const terminalVisible = ref(false)
 const busy = computed(() => starting.value || finishing.value || stopping.value || !!(operation.value && !operation.value.completed))
 const running = computed(() => starting.value || !!(operation.value && !operation.value.completed))
 const terminal = computed(() => {
@@ -149,7 +146,7 @@ watchImmediate(() => [props.provider?.template, props.provider?.binaryPath, JSON
     probeError.value = null
     emit("resolved", undefined)
   } else probeError.value = null
-  if (!busy.value) { error.value = null; terminalFailure.value = null; failureOutput.value = ""; outputCaptured.value = false; operation.value = null; terminalConnection.value = null }
+  if (!busy.value) { error.value = null; terminalFailure.value = null; failureOutput.value = ""; outputCaptured.value = false; terminalVisible.value = false; operation.value = null; terminalConnection.value = null }
   if (!value[4] || props.disabled || busy.value) return
   if (templateChanged || (previous != null && value[3] !== previous[3])) void probe()
   else {
@@ -166,6 +163,7 @@ async function start(kind: "install" | "login"): Promise<void> {
   terminalFailure.value = null
   failureOutput.value = ""
   outputCaptured.value = false
+  terminalVisible.value = false
   terminalConnection.value = null
   operation.value = null
   try {
@@ -182,11 +180,12 @@ watch(terminal, async summary => {
   active.completed = true
   finishing.value = true
   if (summary.status === "exited" && summary.exitCode === 0) {
+    // Reveal the captured transcript now that the setup command finished successfully.
+    terminalVisible.value = true
     await probe(active.kind === "install")
-    // The refreshed status reports the outcome; the output is only worth keeping when something went wrong.
-    if (!disposed && !error.value && operation.value === active) operation.value = null
   } else if (summary.status === "interrupted") {
     error.value = t("providers.setup.interrupted")
+    operation.value = null
   } else {
     terminalFailure.value = {
       kind: active.kind,
@@ -233,8 +232,8 @@ onBeforeUnmount(() => { disposed = true; revision++; cancelProbe() })
 </script>
 
 <template>
-  <section class="flex flex-col rounded-xl border border-ui-border text-sm" :class="fill && 'min-h-0 flex-1'" :aria-label="t('providers.setup.title', { machine: machineName })" data-provider-setup>
-    <div v-if="!fill" class="flex min-h-14 shrink-0 flex-wrap items-center gap-3 px-3.5 py-2.5 sm:flex-nowrap">
+  <section class="flex flex-col rounded-xl border border-ui-border text-sm" :aria-label="t('providers.setup.title', { machine: machineName })" data-provider-setup>
+    <div class="flex min-h-14 shrink-0 flex-wrap items-center gap-3 px-3.5 py-2.5 sm:flex-nowrap">
       <template v-if="probing">
         <LoaderCircle :size="14" :stroke-width="2" class="shrink-0 animate-spin text-ui-text-muted" aria-hidden="true" />
         <p role="status" class="m-0 min-w-0 flex-1 text-ui-text-muted">{{ t("providers.setup.probing", { machine: machineName }) }}</p>
@@ -271,8 +270,8 @@ onBeforeUnmount(() => { disposed = true; revision++; cancelProbe() })
       </details>
     </div>
     <p v-else-if="error" role="alert" class="m-0 border-t border-ui-border px-3.5 py-2.5 whitespace-pre-wrap break-words text-[13px] text-ui-danger">{{ error }}</p>
-    <template v-if="running">
-      <div class="flex flex-col gap-2.5 px-3.5 py-3" :class="fill ? 'min-h-0 flex-1' : 'border-t border-ui-border'" data-provider-operation>
+    <template v-if="running || operation">
+      <div class="flex flex-col gap-2.5 border-t border-ui-border px-3.5 py-3" data-provider-operation>
         <div class="flex min-h-7 items-center gap-2">
           <LoaderCircle v-if="running" :size="14" :stroke-width="2" class="shrink-0 animate-spin text-ui-text-muted" aria-hidden="true" />
           <p role="status" class="m-0 min-w-0 flex-1 text-[13px] text-ui-text-muted">
@@ -283,7 +282,7 @@ onBeforeUnmount(() => { disposed = true; revision++; cancelProbe() })
         <p v-if="(provider?.template === 'pi' || provider?.template === 'omp') && operation?.kind === 'login' && !operation.completed" class="m-0 text-xs text-ui-text-muted" data-provider-login-hint>{{ t("providers.setup.interactiveLoginHint") }}</p>
         <p v-if="provider?.template === 'codebuddy' && operation?.kind === 'login' && !operation.completed" class="m-0 text-xs text-ui-text-muted" data-provider-login-hint>{{ t("providers.setup.codebuddyLoginHint") }}</p>
         <p v-if="terminalConnection" role="alert" class="m-0 text-xs text-ui-danger">{{ terminalConnection }}</p>
-        <div v-if="operation" class="flex flex-1 overflow-hidden rounded-lg border border-ui-border" :class="fill ? 'min-h-0' : 'min-h-56'" data-provider-terminal>
+        <div v-if="operation" v-show="terminalVisible" class="flex min-h-56 flex-1 overflow-hidden rounded-lg border border-ui-border" data-provider-terminal>
           <LiveTerminal ref="terminalView" :key="operation.terminal.id" :terminal-id="operation.terminal.id" capture-output @connection="connection" @settled="capture" />
         </div>
       </div>

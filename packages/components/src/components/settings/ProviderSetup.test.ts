@@ -77,6 +77,7 @@ test("installs and reinstalls in separate terminals, refreshing the installed pa
   expect(install).toHaveBeenCalledExactlyOnceWith(input)
   expect(login).not.toHaveBeenCalled()
   expect(view.find("[data-provider-terminal]").exists()).toBe(true)
+  expect((view.get("[data-provider-terminal]").element as HTMLElement).style.display).toBe("none")
   // The running operation's Stop is the only action until it finishes.
   expect(view.find("[data-provider-probe]").exists()).toBe(false)
   expect(view.find("[data-provider-install]").exists()).toBe(false)
@@ -88,7 +89,7 @@ test("installs and reinstalls in separate terminals, refreshing the installed pa
   expect(view.emitted("resolved")?.at(-1)).toEqual([found.binaryPath])
   expect(view.emitted("busy")?.at(-1)).toEqual([false])
   expect(view.get("[data-provider-status]").text()).toContain("Not signed in")
-  expect(view.find("[data-provider-terminal]").exists()).toBe(false)
+  expect((view.get("[data-provider-terminal]").element as HTMLElement).style.display).not.toBe("none")
   expect(view.get("[data-provider-install]").text()).toBe("Reinstall")
 
   await view.get("[data-provider-install]").trigger("click")
@@ -96,6 +97,7 @@ test("installs and reinstalls in separate terminals, refreshing the installed pa
   expect(install).toHaveBeenCalledTimes(2)
   expect(install).toHaveBeenLastCalledWith(input)
   expect(view.find("[data-provider-terminal]").exists()).toBe(true)
+  expect((view.get("[data-provider-terminal]").element as HTMLElement).style.display).toBe("none")
   expect(view.find("[data-provider-install]").exists()).toBe(false)
   expect(view.find("[data-provider-login]").exists()).toBe(false)
   terminals.sessions.push({ ...reinstallTerminal, status: "exited", exitCode: 0 })
@@ -106,7 +108,7 @@ test("installs and reinstalls in separate terminals, refreshing the installed pa
   expect(view.emitted("resolved")?.at(-1)).toEqual([updated.binaryPath])
   expect(view.get("[data-provider-status]").text()).toBe("Readycodex-cli 2.0")
   expect(view.get("[data-provider-install]").text()).toBe("Reinstall")
-  expect(view.find("[data-provider-terminal]").exists()).toBe(false)
+  expect((view.get("[data-provider-terminal]").element as HTMLElement).style.display).not.toBe("none")
   expect(view.emitted("busy")?.at(-1)).toEqual([false])
 })
 
@@ -149,11 +151,9 @@ test.each([...([
   await view.get("[data-provider-login]").trigger("click")
   await flushPromises()
   expect(view.get("[data-provider-login-hint]").text()).toBe(hint)
-  expect(view.emitted("active")?.at(-1)).toEqual([true])
   terminals.sessions.push({ ...terminal, status: "exited", exitCode: 0 })
   await flushPromises()
   expect(view.find("[data-provider-login-hint]").exists()).toBe(false)
-  expect(view.emitted("active")?.at(-1)).toEqual([false])
 })
 
 test("a failed installer removes the setup terminal and reports a friendly failure without adopting a path", async () => {
