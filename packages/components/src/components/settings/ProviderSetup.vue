@@ -8,7 +8,7 @@ import type { AgentProviderInput, ProviderProbeResult } from "@deskfleet/protoco
 import type { TerminalSummary } from "@deskfleet/protocol/terminal"
 import { useTerminalsStore } from "../../stores/terminals.ts"
 import LiveTerminal, { type TerminalConnection } from "../terminal/LiveTerminal.vue"
-import { providerFailureLine, setupOutputContext } from "./provider-setup-failure.ts"
+import { providerFailureLine, setupOutputTail } from "./provider-setup-failure.ts"
 
 const props = defineProps<{
   provider: AgentProviderInput | null
@@ -80,7 +80,7 @@ const setupFailure = computed(() => {
     title: t(login ? "providers.setup.loginFailedTitle" : "providers.setup.installFailedTitle"),
     description: t(login ? "providers.setup.loginFailedDescription" : "providers.setup.installFailedDescription"),
     detail,
-    output: setupOutputContext(failureOutput.value, detail),
+    output: setupOutputTail(failureOutput.value),
     exitCode: failure.exitCode ?? t("providers.setup.unknownExit"),
   }
 })
@@ -266,7 +266,7 @@ onBeforeUnmount(() => { disposed = true; revision++; cancelProbe() })
     </div>
     <p v-else-if="error" role="alert" class="m-0 border-t border-ui-border px-3.5 py-2.5 whitespace-pre-wrap break-words text-[13px] text-ui-danger">{{ error }}</p>
     <template v-if="running || operation">
-      <div v-show="!setupFailure" class="flex flex-col gap-2.5 px-3.5 py-3" :class="fill ? 'min-h-0 flex-1' : 'border-t border-ui-border'" data-provider-operation>
+      <div v-show="(starting || terminal?.status === 'running') && !setupFailure && !outputCaptured" class="flex flex-col gap-2.5 px-3.5 py-3" :class="fill ? 'min-h-0 flex-1' : 'border-t border-ui-border'" data-provider-operation>
         <div class="flex min-h-7 items-center gap-2">
           <LoaderCircle v-if="running" :size="14" :stroke-width="2" class="shrink-0 animate-spin text-ui-text-muted" aria-hidden="true" />
           <p role="status" class="m-0 min-w-0 flex-1 text-[13px] text-ui-text-muted">

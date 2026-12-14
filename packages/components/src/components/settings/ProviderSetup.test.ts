@@ -193,8 +193,26 @@ test("a failed sign-in leads with the provider's own error instead of the exit s
   expect(alert).toContain("Setup details")
   expect(alert).toContain("Exit code: 1")
   expect(view.get("[data-provider-error-detail]").text()).toBe("Error: invalid_grant: Token has been expired or revoked.")
-  expect(view.get("[data-provider-error-output] pre").text()).toBe("Opening browser for Google sign-in…")
-  expect(view.get("[data-provider-error-output]").text()).not.toContain("Error: invalid_grant")
+  expect(view.get("[data-provider-error-output] pre").text()).toBe(output)
+  expect(view.find("[data-provider-terminal]").exists()).toBe(false)
+})
+
+test("a failure shown before its terminal settles still fills details with the output", async () => {
+  const output = "Opening browser for Google sign-in…\nError: invalid_grant: Token has been expired or revoked."
+  const LiveTerminalStub = defineComponent({ emits: ["settled"], setup: () => () => h("div") })
+  const probe = vi.fn<(provider: AgentProviderInput) => Promise<ProviderProbeResult>>().mockResolvedValue(found)
+  const { view, terminals } = render(probe, provider, { LiveTerminal: LiveTerminalStub })
+  await flushPromises()
+  await view.get("[data-provider-login]").trigger("click")
+  await flushPromises()
+  terminals.sessions.push({ ...terminal, status: "exited", exitCode: 1 })
+  await flushPromises()
+  expect(view.find("[data-provider-setup-error]").exists()).toBe(true)
+  expect((view.get("[data-provider-operation]").element as HTMLElement).style.display).toBe("none")
+  expect(view.find("[data-provider-error-output] pre").exists()).toBe(false)
+  view.findComponent(LiveTerminalStub).vm.$emit("settled", output)
+  await flushPromises()
+  expect(view.get("[data-provider-error-output] pre").text()).toBe(output)
   expect(view.find("[data-provider-terminal]").exists()).toBe(false)
 })
 
