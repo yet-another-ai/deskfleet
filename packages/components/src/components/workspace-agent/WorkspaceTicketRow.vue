@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { Archive, ChevronRight, Focus, MapPin } from "@lucide/vue"
+import { Archive, ArchiveRestore, ChevronRight, Copy, ExternalLink, Focus, MapPin } from "@lucide/vue"
 import { computed } from "vue"
 import { useI18n } from "vue-i18n"
-import { RouterLink, type RouteLocationRaw } from "vue-router"
+import { RouterLink, useRouter, type RouteLocationRaw } from "vue-router"
 import { hasTicketStatus } from "../../services/workspace-message-timeline.ts"
 import { isValidAccentSlot, type FollowUpRunRecord, type SuperTicket } from "@deskfleet/protocol/super-agent"
 import UiButton from "../common/UiButton.vue"
+import UiContextMenu from "../common/UiContextMenu.vue"
+import { copyClipboardText, UiMenuItem, UiMenuSeparator } from "../common/ui-menu.ts"
 import WorkspaceTicketStatus from "./WorkspaceTicketStatus.vue"
 import "../../styles/sa-ticket-accents.css"
 
@@ -37,6 +39,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{ focus: []; locate: []; archive: [] }>()
 const { t } = useI18n()
+const router = useRouter()
 
 const accentSlot = computed(() => isValidAccentSlot(props.ticket.accentSlot) ? props.ticket.accentSlot : undefined)
 const archiving = computed(() => props.ticket.archiveState === "archiving")
@@ -48,12 +51,14 @@ const progress = computed(() => {
 </script>
 
 <template>
-  <div
-    :data-archived-item="archived ? 'ticket' : undefined"
-    :data-archived-ticket="archived ? ticket.id : undefined"
-    class="group/ticket squircle-lg -mx-1 px-1 ui-motion hover:bg-ui-hover/50"
-    :class="focused && 'bg-ui-accent/8 hover:bg-ui-accent/12'"
-  >
+  <UiContextMenu :label="ticket.title" menu-class="w-48">
+    <div
+      :data-archived-item="archived ? 'ticket' : undefined"
+      :data-archived-ticket="archived ? ticket.id : undefined"
+      :data-ticket-row="ticket.id"
+      class="group/ticket squircle-lg -mx-1 px-1 ui-motion hover:bg-ui-hover/50"
+      :class="focused && 'bg-ui-accent/8 hover:bg-ui-accent/12'"
+    >
     <div class="flex items-start gap-1">
       <details class="min-w-0 flex-1 break-words py-1.5">
         <summary
@@ -147,5 +152,16 @@ const progress = computed(() => {
         </UiButton>
       </div>
     </div>
-  </div>
+    </div>
+    <template #menu>
+      <UiMenuItem :icon="Focus" data-ticket-action="focus" @select="emit('focus')">{{ t(focused ? "superAgent.showAll" : "contextMenu.focusTicket") }}</UiMenuItem>
+      <UiMenuItem :icon="MapPin" :disabled="!canLocate" data-ticket-action="locate" @select="emit('locate')">{{ t("contextMenu.locateTicketMessage") }}</UiMenuItem>
+      <UiMenuItem v-if="sessionTo" :icon="ExternalLink" data-ticket-action="open-session" @select="router.push(sessionTo)">{{ t("superAgent.openSession") }}</UiMenuItem>
+      <UiMenuItem :icon="Copy" data-ticket-action="copy-title" @select="copyClipboardText(ticket.title)">{{ t("contextMenu.copyTitle") }}</UiMenuItem>
+      <template v-if="canArchive">
+        <UiMenuSeparator />
+        <UiMenuItem :icon="ticket.archiveState === 'archived' ? ArchiveRestore : Archive" :disabled="busy" data-ticket-action="archive" @select="emit('archive')">{{ t(ticket.archiveState === "archived" ? "superAgent.restoreTicket" : "superAgent.archiveTicket") }}</UiMenuItem>
+      </template>
+    </template>
+  </UiContextMenu>
 </template>

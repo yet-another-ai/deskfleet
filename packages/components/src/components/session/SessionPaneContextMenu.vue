@@ -8,36 +8,19 @@ export function registerMessageCopyText(target: Element | { $el?: unknown } | nu
 </script>
 
 <script setup lang="ts">
-import type { ApplicationEditAction } from "@deskfleet/client/application"
 import { ArrowDown, Clipboard, Code2, Copy, CornerUpLeft, ExternalLink, FileText, Link2, Redo2, Scissors, Search, SquareCode, TextSelect, Undo2 } from "@lucide/vue"
 import { computed, inject, shallowRef } from "vue"
 import { useI18n } from "vue-i18n"
-import { usePlatformClient } from "../../composables/usePlatformClient.ts"
+import { useTextContextMenu } from "../../composables/useTextContextMenu.ts"
+import { sessionConversationLinkKey } from "../../services/preview.ts"
 import {
   findActiveComposer,
   quoteTextIntoComposer,
-  resolveEditableTextElement,
   singleLineSelectionText,
   targetElement,
-  type EditableTextElement,
 } from "../../services/session-selection.ts"
-import { sessionConversationLinkKey } from "../../services/preview.ts"
 import UiContextMenu from "../common/UiContextMenu.vue"
-import { UiMenuItem, UiMenuSeparator } from "../common/ui-menu.ts"
-
-interface EditableSnapshot { element: EditableTextElement; start: number; end: number; readOnly: boolean }
-interface LinkSnapshot { element: HTMLAnchorElement; href: string; external: boolean }
-interface ContextSnapshot {
-  editable?: EditableSnapshot
-  selectedText: string
-  link?: LinkSnapshot
-  codeText?: string
-  messageText?: string
-  composer?: HTMLTextAreaElement
-  point: { x: number; y: number }
-  returnFocusTo?: HTMLElement
-  canWriteClipboard: boolean
-}
+import { copyClipboardText, UiMenuItem, UiMenuSeparator } from "../common/ui-menu.ts"
 
 const props = defineProps<{
   getContentElement: () => HTMLElement | undefined
@@ -47,26 +30,9 @@ const props = defineProps<{
 const emit = defineEmits<{ search: [initialQuery?: string]; scrollToBottom: [] }>()
 
 const { t } = useI18n()
-const client = usePlatformClient()
 const openLoopbackLink = inject(sessionConversationLinkKey, undefined)
-const snapshot = shallowRef<ContextSnapshot>({ selectedText: "", point: { x: 0, y: 0 }, canWriteClipboard: false })
-let skipCloseFocus = false
-
-function resolveEditable(target: EventTarget | null): EditableSnapshot | undefined {
-  const el = resolveEditableTextElement(target)
-  if (!el) return undefined
-  return { element: el, start: el.selectionStart ?? el.value.length, end: el.selectionEnd ?? el.value.length, readOnly: el.readOnly }
-}
-
-function findLink(target: EventTarget | null): LinkSnapshot | undefined {
-  const anchor = targetElement(target)?.closest<HTMLAnchorElement>("a[href]")
-  if (!anchor) return undefined
-  const resource = anchor.dataset.resourceLink
-  if (resource) return { element: anchor, href: resource, external: false }
-  const rawHref = anchor.getAttribute("href")?.trim()
-  if (!rawHref || rawHref === "#") return undefined
-  return { element: anchor, href: anchor.href || rawHref, external: /^https?:/iu.test(rawHref) }
-}
+const { snapshot, isEditable, hasSelection, canInspect, prepare, runEdit, copySelection, selectAll, openLink, inspectElement, closeFocus, skipNextCloseFocus } = useTextContextMenu()
+const pane = shallowRef<{ codeText?: string; messageText?: string; composer?: HTMLTextAreaElement }>({})
 
 function findCodeText(target: EventTarget | null): string | undefined {
   const el = targetElement(target)
@@ -84,106 +50,20 @@ function findMessageCopyText(target: EventTarget | null): string | undefined {
   }
 }
 
-function findComposer(): HTMLTextAreaElement | undefined {
-  return findActiveComposer(props.getPaneElement?.())
-}
-
 function prepareMenu(event: Event): boolean | void {
-  const editable = resolveEditable(event.target)
-  // On hosts without native edit commands (e.g. Web), let the browser show its native input menu.
-  if (editable && !client.application?.edit) return false
-  const selectedText = editable ? editable.element.value.slice(editable.start, editable.end) : (window.getSelection()?.toString() ?? "")
-  const active = document.activeElement instanceof HTMLElement ? document.activeElement : undefined
-  const point = event instanceof MouseEvent ? { x: event.clientX, y: event.clientY } : { x: 0, y: 0 }
-  snapshot.value = {
-    editable,
-    selectedText,
-    link: editable ? undefined : findLink(event.target),
-    codeText: editable ? undefined : findCodeText(event.target),
-    messageText: editable ? undefined : findMessageCopyText(event.target),
-    composer: editable ? undefined : findComposer(),
-    point,
-    returnFocusTo: editable?.element ?? active,
-    canWriteClipboard: typeof navigator.clipboard?.writeText === "function",
-  }
-  skipCloseFocus = false
+  const next = prepare(event)
+  if (!next) return false
+  pane.value = next.editable
+    ? {}
+    : {
+        codeText: findCodeText(event.target),
+        messageText: findMessageCopyText(event.target),
+        composer: findActiveComposer(props.getPaneElement?.()),
+      }
 }
 
-const isEditable = computed(() => !!snapshot.value.editable && !snapshot.value.editable.readOnly)
-const hasSelection = computed(() => snapshot.value.selectedText.length > 0)
-const canQuote = computed(() => !snapshot.value.editable && !!snapshot.value.selectedText.trim() && !!snapshot.value.composer)
+const canQuote = computed(() => Boolean(!snapshot.value.editable && snapshot.value.selectedText.trim() && pane.value.composer))
 const singleLineSelection = computed(() => singleLineSelectionText(snapshot.value.selectedText))
-const canInspect = computed(() => Boolean(client.application?.devtools?.inspect))
-
-function runEdit(action: ApplicationEditAction): void {
-  const { editable } = snapshot.value
-  const edit = client.application?.edit
-  if (!editable || !edit) return
-  skipCloseFocus = true
-  editable.element.focus({ preventScroll: true })
-  if (action === "cut" || action === "copy" || action === "paste") {
-    editable.element.setSelectionRange(editable.start, editable.end)
-  }
-  void edit(action).catch(() => {})
-}
-
-async function copyText(text?: string): Promise<void> {
-  if (text) await navigator.clipboard?.writeText(text).catch(() => {})
-}
-
-function copySelection(): void {
-  if (snapshot.value.editable && client.application?.edit) runEdit("copy")
-  else void copyText(snapshot.value.selectedText)
-}
-
-function quoteSelection(): void {
-  const { composer, selectedText } = snapshot.value
-  if (quoteTextIntoComposer(composer, selectedText)) skipCloseFocus = true
-}
-
-function selectAll(): void {
-  if (snapshot.value.editable && client.application?.edit) {
-    runEdit("selectAll")
-    return
-  }
-  skipCloseFocus = true
-  const content = props.getContentElement()
-  if (content) window.getSelection()?.selectAllChildren(content)
-}
-
-function openLink(): void {
-  const { link } = snapshot.value
-  if (!link) return
-  if (link.external) {
-    if (openLoopbackLink?.(link.href)) {
-      skipCloseFocus = true
-      return
-    }
-    if (client.openExternal) void client.openExternal(link.href).catch(() => {})
-    else window.open(link.href, "_blank", "noopener,noreferrer")
-    return
-  }
-  skipCloseFocus = true
-  link.element.click()
-}
-
-function searchInSession(): void {
-  skipCloseFocus = true
-  emit("search", singleLineSelection.value)
-}
-
-function inspectElement(): void {
-  skipCloseFocus = true
-  const { x, y } = snapshot.value.point
-  void client.application?.devtools?.inspect?.({ x, y }).catch(() => {})
-}
-
-function closeFocus(event: Event): void {
-  event.preventDefault()
-  if (skipCloseFocus) { skipCloseFocus = false; return }
-  const target = snapshot.value.returnFocusTo
-  if (target?.isConnected && target !== document.body) target.focus({ preventScroll: true })
-}
 </script>
 
 <template>
@@ -200,8 +80,8 @@ function closeFocus(event: Event): void {
       <UiMenuItem v-if="isEditable" :icon="Scissors" data-pane-action="cut" :disabled="!hasSelection" @select="runEdit('cut')">{{ t("agent.contextMenu.cut") }}</UiMenuItem>
       <UiMenuItem v-if="isEditable || hasSelection" :icon="Copy" data-pane-action="copy" :disabled="!hasSelection || (!snapshot.editable && !snapshot.canWriteClipboard)" @select="copySelection">{{ t("agent.contextMenu.copy") }}</UiMenuItem>
       <UiMenuItem v-if="isEditable" :icon="Clipboard" data-pane-action="paste" @select="runEdit('paste')">{{ t("agent.contextMenu.paste") }}</UiMenuItem>
-      <UiMenuItem v-if="canQuote" :icon="CornerUpLeft" data-pane-action="quote" @select="quoteSelection">{{ t("agent.contextMenu.quoteSelection") }}</UiMenuItem>
-      <UiMenuItem :icon="TextSelect" data-pane-action="select-all" @select="selectAll">{{ t("agent.contextMenu.selectAll") }}</UiMenuItem>
+      <UiMenuItem v-if="canQuote" :icon="CornerUpLeft" data-pane-action="quote" @select="() => { if (quoteTextIntoComposer(pane.composer, snapshot.selectedText)) skipNextCloseFocus() }">{{ t("agent.contextMenu.quoteSelection") }}</UiMenuItem>
+      <UiMenuItem :icon="TextSelect" data-pane-action="select-all" @select="selectAll(getContentElement())">{{ t("agent.contextMenu.selectAll") }}</UiMenuItem>
       <template v-if="isEditable">
         <UiMenuSeparator />
         <UiMenuItem :icon="Undo2" data-pane-action="undo" @select="runEdit('undo')">{{ t("agent.contextMenu.undo") }}</UiMenuItem>
@@ -209,17 +89,17 @@ function closeFocus(event: Event): void {
       </template>
       <template v-if="snapshot.link">
         <UiMenuSeparator />
-        <UiMenuItem :icon="ExternalLink" data-pane-action="open-link" @select="openLink">{{ t("agent.contextMenu.openLink") }}</UiMenuItem>
-        <UiMenuItem :icon="Link2" data-pane-action="copy-link" :disabled="!snapshot.canWriteClipboard" @select="copyText(snapshot.link.href)">{{ t("agent.contextMenu.copyLink") }}</UiMenuItem>
+        <UiMenuItem :icon="ExternalLink" data-pane-action="open-link" @select="openLink(openLoopbackLink)">{{ t("agent.contextMenu.openLink") }}</UiMenuItem>
+        <UiMenuItem :icon="Link2" data-pane-action="copy-link" :disabled="!snapshot.canWriteClipboard" @select="copyClipboardText(snapshot.link.href)">{{ t("agent.contextMenu.copyLink") }}</UiMenuItem>
       </template>
-      <template v-if="snapshot.codeText || snapshot.messageText">
+      <template v-if="pane.codeText || pane.messageText">
         <UiMenuSeparator />
-        <UiMenuItem v-if="snapshot.codeText" :icon="Code2" data-pane-action="copy-code" :disabled="!snapshot.canWriteClipboard" @select="copyText(snapshot.codeText)">{{ t("agent.contextMenu.copyCode") }}</UiMenuItem>
-        <UiMenuItem v-if="snapshot.messageText" :icon="FileText" data-pane-action="copy-message" :disabled="!snapshot.canWriteClipboard" @select="copyText(snapshot.messageText)">{{ t("agent.contextMenu.copyMessage") }}</UiMenuItem>
+        <UiMenuItem v-if="pane.codeText" :icon="Code2" data-pane-action="copy-code" :disabled="!snapshot.canWriteClipboard" @select="copyClipboardText(pane.codeText)">{{ t("agent.contextMenu.copyCode") }}</UiMenuItem>
+        <UiMenuItem v-if="pane.messageText" :icon="FileText" data-pane-action="copy-message" :disabled="!snapshot.canWriteClipboard" @select="copyClipboardText(pane.messageText)">{{ t("agent.contextMenu.copyMessage") }}</UiMenuItem>
       </template>
       <template v-if="!snapshot.editable">
         <UiMenuSeparator />
-        <UiMenuItem :icon="Search" data-pane-action="search" @select="searchInSession">{{ t(singleLineSelection ? "agent.contextMenu.searchSelection" : "agent.contextMenu.search") }}</UiMenuItem>
+        <UiMenuItem :icon="Search" data-pane-action="search" @select="() => { skipNextCloseFocus(); emit('search', singleLineSelection) }">{{ t(singleLineSelection ? "agent.contextMenu.searchSelection" : "agent.contextMenu.search") }}</UiMenuItem>
         <UiMenuItem v-if="canScrollToBottom" :icon="ArrowDown" data-pane-action="scroll-to-bottom" @select="emit('scrollToBottom')">{{ t("agent.scrollToBottom") }}</UiMenuItem>
       </template>
       <template v-if="canInspect">

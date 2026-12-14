@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import UiButton from "../common/UiButton.vue"
-import { SquareTerminal } from "@lucide/vue"
+import UiContextMenu from "../common/UiContextMenu.vue"
+import { copyClipboardText, UiMenuItem, UiMenuSeparator } from "../common/ui-menu.ts"
+import { Copy, GitBranch, SquareTerminal } from "@lucide/vue"
 import { ref } from "vue"
 import { useI18n } from "vue-i18n"
 import { useRouter } from "vue-router"
@@ -49,17 +51,27 @@ async function open(cwd?: string): Promise<void> {
       </UiButton>
     </div>
     <ul class="ui-card">
-      <li v-for="(directory, index) in directories" :key="index" class="ui-card-row gap-3">
-        <div class="min-w-0 flex-1">
-          <span v-if="index === 0" class="ui-badge mb-1 inline-block">{{ t("catalog.defaultDirectory") }}</span>
-          <div class="break-all font-mono text-xs text-ui-text-muted select-text">{{ directory.path }}</div>
-          <div v-if="directory.git" class="font-mono text-xs text-ui-text-faint">{{ directory.git.branch }}</div>
-          <div v-else-if="directory.git === null" class="text-xs text-ui-text-faint">{{ t("panel.notGit") }}</div>
-        </div>
-        <OpenWithMenu v-if="applicationTarget && index > 0" :key="directory.path" v-bind="applicationTarget" :directory-index="index" :directory-path="directory.path" :disabled="disabled" compact />
-        <UiButton type="button" class="shrink-0" :disabled="disabled || launching" :aria-label="t('worktree.openTerminalAt', { path: directory.path })" @click="open(directory.path)">
-          <SquareTerminal :size="15" aria-hidden="true" />{{ t("worktree.openTerminal") }}
-        </UiButton>
+      <li v-for="(directory, index) in directories" :key="index" :data-directory-path="directory.path">
+        <UiContextMenu :label="directory.path" menu-class="w-48">
+          <div class="ui-card-row gap-3">
+            <div class="min-w-0 flex-1">
+              <span v-if="index === 0" class="ui-badge mb-1 inline-block">{{ t("catalog.defaultDirectory") }}</span>
+              <div class="break-all font-mono text-xs text-ui-text-muted select-text">{{ directory.path }}</div>
+              <div v-if="directory.git" class="font-mono text-xs text-ui-text-faint">{{ directory.git.branch }}</div>
+              <div v-else-if="directory.git === null" class="text-xs text-ui-text-faint">{{ t("panel.notGit") }}</div>
+            </div>
+            <OpenWithMenu v-if="applicationTarget && index > 0" :key="directory.path" v-bind="applicationTarget" :directory-index="index" :directory-path="directory.path" :disabled="disabled" compact />
+            <UiButton type="button" class="shrink-0" :disabled="disabled || launching" :aria-label="t('worktree.openTerminalAt', { path: directory.path })" @click="open(directory.path)">
+              <SquareTerminal :size="15" aria-hidden="true" />{{ t("worktree.openTerminal") }}
+            </UiButton>
+          </div>
+          <template #menu>
+            <UiMenuItem :icon="SquareTerminal" :disabled="disabled || launching" data-directory-action="open-terminal" @select="open(directory.path)">{{ t("worktree.openTerminal") }}</UiMenuItem>
+            <UiMenuSeparator />
+            <UiMenuItem :icon="Copy" data-directory-action="copy-path" @select="copyClipboardText(directory.path)">{{ t("contextMenu.copyPath") }}</UiMenuItem>
+            <UiMenuItem v-if="directory.git?.branch" :icon="GitBranch" data-directory-action="copy-branch" @select="copyClipboardText(directory.git.branch)">{{ t("contextMenu.copyBranch") }}</UiMenuItem>
+          </template>
+        </UiContextMenu>
       </li>
     </ul>
     <p v-if="error" role="alert" class="m-0 text-sm text-ui-danger">{{ error }}</p>

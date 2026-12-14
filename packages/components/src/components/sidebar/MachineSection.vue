@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {
   ChevronRight,
+  Copy,
   EllipsisVertical,
   Eye,
   EyeOff,
@@ -12,6 +13,7 @@ import {
   MonitorPlay,
   SquarePen,
   SquareTerminal,
+  Trash2,
   Unplug,
 } from "@lucide/vue"
 import { computedAsync } from "@vueuse/core"
@@ -35,7 +37,7 @@ import { usePinnedSessionsStore } from "../../stores/pinned-sessions.ts"
 import { useTerminalsStore } from "../../stores/terminals.ts"
 import UiButton from "../common/UiButton.vue"
 import UiContextMenu from "../common/UiContextMenu.vue"
-import { UiMenuItem } from "../common/ui-menu.ts"
+import { copyClipboardText, UiMenuItem, UiMenuSeparator } from "../common/ui-menu.ts"
 import WorkspaceCreateDialog from "../catalog/WorkspaceCreateDialog.vue"
 import WorkspaceContextMenu from "../catalog/WorkspaceContextMenu.vue"
 import { sessionIsUnread, type SessionActivity } from "../../services/agent-conversation.ts"
@@ -371,6 +373,11 @@ const lastSeen = computed(() => props.machine.lastSeen
   ? t("machine.lastSeen", { time: new Intl.DateTimeFormat(intlLocale(locale.value as AppLocale), { dateStyle: "medium", timeStyle: "short" }).format(new Date(props.machine.lastSeen)) })
   : undefined)
 const terminalLink = (terminalId: string) => ({ name: "terminal", params: { terminalId } })
+async function closeWorkspaceTerminal(terminalId: string): Promise<void> {
+  if (!props.machine.online) return
+  try { await terminals.hangup(terminalId) }
+  catch (reason) { console.warn("[deskfleet] close terminal failed:", reason) }
+}
 const machineIndicator = computed(() => {
   if (!collapsed.value) return false
   if (projectHome.value) return saSidebarSummary.value?.machineWorking ?? false
@@ -463,6 +470,28 @@ const machineSummaryUnknown = computed(() => Boolean(projectHome.value && saSide
           </div>
         </SidebarReorderRow>
         <template #menu>
+          <UiMenuItem
+            v-if="projectHome || machine.online"
+            :icon="FolderPlus"
+            class="whitespace-nowrap"
+            :disabled="projectHome ? !machine.online : (unopened || !fleet.canManageCatalog)"
+            data-machine-action="add-workspace"
+            @select="projectHome ? openRoute(newProject) : (addingWorkspace = true)"
+          >{{ t(projectHome ? "superAgent.newProject" : "machine.addWorkspace") }}</UiMenuItem>
+          <UiMenuItem
+            :icon="SquarePen"
+            class="whitespace-nowrap"
+            :disabled="!machine.online"
+            data-machine-action="new-session"
+            @select="startSession(null)"
+          >{{ t("workspace.newSession") }}</UiMenuItem>
+          <UiMenuItem
+            :icon="machine.local ? SquareTerminal : MonitorPlay"
+            class="whitespace-nowrap"
+            data-machine-action="open-control"
+            @select="openRoute({ name: 'machine-control', params: { machineId: machine.id } })"
+          >{{ t(machine.local ? "machine.localControl" : "machine.remoteControl") }}</UiMenuItem>
+          <UiMenuSeparator />
           <UiMenuItem :icon="showingHidden ? EyeOff : Eye" class="whitespace-nowrap" :disabled="!showingHidden && !hasHiddenWorkspaces" data-machine-action="toggle-hidden-workspaces" :data-machine-id="machine.id" @select="(showingHidden || hasHiddenWorkspaces) && toggleHiddenWorkspaces()">{{ t(showingHidden ? "machine.hideHiddenWorkspaces" : "machine.showHiddenWorkspaces") }}</UiMenuItem>
         </template>
       </UiContextMenu>
@@ -480,17 +509,23 @@ const machineSummaryUnknown = computed(() => Boolean(projectHome.value && saSide
         @update:open="setFolderOpen(DEFAULT_GROUP, $event)"
       >
         <div class="sidebar-sticky-header sidebar-sticky-folder" data-sidebar-sticky="folder">
-          <div class="group/default flex min-h-8 items-center rounded-lg py-1 pl-4 pr-1 ui-motion" :class="route.name === 'workspace-agent' && !route.params.workspaceId && selectedMachine ? 'ui-nav-active hover:bg-ui-accent/20' : 'text-ui-text hover:bg-ui-hover'">
-            <button type="button" data-open-default-workspace class="flex min-h-full min-w-0 flex-1 cursor-pointer items-center gap-2.5 pr-1 text-left text-[13px] text-current ui-motion" @click="openRoute(workspaceAgentRoute(machine.id, null, account?.teamId.value))">
-              <MessageCircle :size="15" :stroke-width="1.75" class="shrink-0" aria-hidden="true" />
-              <span class="min-w-0 flex-1 truncate">{{ t("superAgent.defaultWorkspace") }}</span>
-              <SessionWorkingIndicator v-if="defaultWorkspaceIndicator" :state="defaultWorkspaceIndicator" />
-              <SessionUnreadIndicator v-else-if="saSidebarSummary?.defaultWorkspace.saUnread" />
-            </button>
-            <CollapsibleTrigger v-if="defaultWorkspaceSessions.length" type="button" :aria-label="t('superAgent.toggleSessions', { name: t('superAgent.defaultWorkspace') })" :class="CHEVRON_BTN">
-              <ChevronRight :size="14" :stroke-width="1.75" class="ui-motion" :class="defaultWorkspaceExpanded && 'rotate-90'" aria-hidden="true" />
-            </CollapsibleTrigger>
-          </div>
+          <UiContextMenu :label="t('superAgent.defaultWorkspace')" menu-class="w-48">
+            <div class="group/default flex min-h-8 items-center rounded-lg py-1 pl-4 pr-1 ui-motion" :class="route.name === 'workspace-agent' && !route.params.workspaceId && selectedMachine ? 'ui-nav-active hover:bg-ui-accent/20' : 'text-ui-text hover:bg-ui-hover'">
+              <button type="button" data-open-default-workspace class="flex min-h-full min-w-0 flex-1 cursor-pointer items-center gap-2.5 pr-1 text-left text-[13px] text-current ui-motion" @click="openRoute(workspaceAgentRoute(machine.id, null, account?.teamId.value))">
+                <MessageCircle :size="15" :stroke-width="1.75" class="shrink-0" aria-hidden="true" />
+                <span class="min-w-0 flex-1 truncate">{{ t("superAgent.defaultWorkspace") }}</span>
+                <SessionWorkingIndicator v-if="defaultWorkspaceIndicator" :state="defaultWorkspaceIndicator" />
+                <SessionUnreadIndicator v-else-if="saSidebarSummary?.defaultWorkspace.saUnread" />
+              </button>
+              <CollapsibleTrigger v-if="defaultWorkspaceSessions.length" type="button" :aria-label="t('superAgent.toggleSessions', { name: t('superAgent.defaultWorkspace') })" :class="CHEVRON_BTN">
+                <ChevronRight :size="14" :stroke-width="1.75" class="ui-motion" :class="defaultWorkspaceExpanded && 'rotate-90'" aria-hidden="true" />
+              </CollapsibleTrigger>
+            </div>
+            <template #menu>
+              <UiMenuItem :icon="MessageCircle" data-default-workspace-action="open" @select="openRoute(workspaceAgentRoute(machine.id, null, account?.teamId.value))">{{ t("contextMenu.open") }}</UiMenuItem>
+              <UiMenuItem :icon="SquarePen" :disabled="!machine.online" data-default-workspace-action="new-session" @select="startSession(null)">{{ t("workspace.newSession") }}</UiMenuItem>
+            </template>
+          </UiContextMenu>
         </div>
         <div class="sidebar-sticky-fade sidebar-sticky-fade-folder" aria-hidden="true" />
         <CollapsibleContent as="ul" class="m-0 mt-1 flex list-none flex-col gap-1 p-0 empty:hidden">
@@ -515,28 +550,33 @@ const machineSummaryUnknown = computed(() => Boolean(projectHome.value && saSide
         @update:open="setFolderOpen('', $event)"
       >
         <div class="sidebar-sticky-header sidebar-sticky-folder" data-sidebar-sticky="folder">
-          <div class="group/chat flex min-h-8 items-center rounded-lg py-1 pl-4 pr-1 ui-motion hover:bg-ui-hover">
-            <CollapsibleTrigger
-              type="button"
-              :data-unassigned-sessions="projectHome ? '' : undefined"
-              :aria-label="t(projectHome ? 'superAgent.machineNav.unassigned' : 'sidebar.chat')"
-              class="flex min-h-full min-w-0 flex-1 cursor-pointer items-center gap-2.5 pr-1 text-left text-[13px] text-ui-text ui-motion"
-            >
-              <MessageCircle :size="15" :stroke-width="1.75" class="shrink-0" aria-hidden="true" />
-              <span class="min-w-0 flex-1 truncate">{{ t(projectHome ? "superAgent.machineNav.unassigned" : "sidebar.chat") }}</span>
-              <SessionWorkingIndicator v-if="!open && sessionsIndicator(sessions)" :state="sessionsIndicator(sessions)" />
-            </CollapsibleTrigger>
-            <div class="flex shrink-0 items-center gap-0.5">
-              <div class="flex shrink-0 items-center gap-0.5 text-ui-text-faint ui-motion can-hover:max-w-0 can-hover:overflow-hidden can-hover:op-0 can-hover:pointer-events-none group-hover/chat:max-w-7 group-hover/chat:op-100 group-hover/chat:pointer-events-auto group-has-[:focus-visible]/chat:max-w-7 group-has-[:focus-visible]/chat:op-100 group-has-[:focus-visible]/chat:pointer-events-auto">
-                <UiButton variant="ghost" size="icon" :label="t('workspace.newSession')" :class="ICON_BTN" :disabled="!machine.online" @click="startSession(null)">
-                  <SquarePen :size="14" :stroke-width="1.75" aria-hidden="true" />
-                </UiButton>
-              </div>
-              <CollapsibleTrigger type="button" tabindex="-1" aria-hidden="true" :class="CHEVRON_BTN">
-                <ChevronRight :size="14" :stroke-width="1.75" class="ui-motion" :class="open && 'rotate-90'" aria-hidden="true" />
+          <UiContextMenu :label="t(projectHome ? 'superAgent.machineNav.unassigned' : 'sidebar.chat')" menu-class="w-44">
+            <div class="group/chat flex min-h-8 items-center rounded-lg py-1 pl-4 pr-1 ui-motion hover:bg-ui-hover">
+              <CollapsibleTrigger
+                type="button"
+                :data-unassigned-sessions="projectHome ? '' : undefined"
+                :aria-label="t(projectHome ? 'superAgent.machineNav.unassigned' : 'sidebar.chat')"
+                class="flex min-h-full min-w-0 flex-1 cursor-pointer items-center gap-2.5 pr-1 text-left text-[13px] text-ui-text ui-motion"
+              >
+                <MessageCircle :size="15" :stroke-width="1.75" class="shrink-0" aria-hidden="true" />
+                <span class="min-w-0 flex-1 truncate">{{ t(projectHome ? "superAgent.machineNav.unassigned" : "sidebar.chat") }}</span>
+                <SessionWorkingIndicator v-if="!open && sessionsIndicator(sessions)" :state="sessionsIndicator(sessions)" />
               </CollapsibleTrigger>
+              <div class="flex shrink-0 items-center gap-0.5">
+                <div class="flex shrink-0 items-center gap-0.5 text-ui-text-faint ui-motion can-hover:max-w-0 can-hover:overflow-hidden can-hover:op-0 can-hover:pointer-events-none group-hover/chat:max-w-7 group-hover/chat:op-100 group-hover/chat:pointer-events-auto group-has-[:focus-visible]/chat:max-w-7 group-has-[:focus-visible]/chat:op-100 group-has-[:focus-visible]/chat:pointer-events-auto">
+                  <UiButton variant="ghost" size="icon" :label="t('workspace.newSession')" :class="ICON_BTN" :disabled="!machine.online" @click="startSession(null)">
+                    <SquarePen :size="14" :stroke-width="1.75" aria-hidden="true" />
+                  </UiButton>
+                </div>
+                <CollapsibleTrigger type="button" tabindex="-1" aria-hidden="true" :class="CHEVRON_BTN">
+                  <ChevronRight :size="14" :stroke-width="1.75" class="ui-motion" :class="open && 'rotate-90'" aria-hidden="true" />
+                </CollapsibleTrigger>
+              </div>
             </div>
-          </div>
+            <template #menu>
+              <UiMenuItem :icon="SquarePen" :disabled="!machine.online" data-chat-group-action="new-session" @select="startSession(null)">{{ t("workspace.newSession") }}</UiMenuItem>
+            </template>
+          </UiContextMenu>
         </div>
         <div class="sidebar-sticky-fade sidebar-sticky-fade-folder" aria-hidden="true" />
         <CollapsibleContent as="ul" class="m-0 mt-1 flex list-none flex-col gap-1 p-0 empty:hidden">
@@ -625,8 +665,16 @@ const machineSummaryUnknown = computed(() => Boolean(projectHome.value && saSide
           <p v-if="terminalError?.workspaceId === workspace.id" role="alert" class="m-0 mt-1 break-words px-2.5 text-xs text-ui-danger">{{ terminalError.message }}</p>
           <CollapsibleContent as="ul" class="m-0 mt-1 flex list-none flex-col gap-1 p-0 empty:hidden">
             <template v-if="!filtering">
-              <li v-for="terminal in workspace.terminals" :key="terminal.id" class="sidebar-session-row">
-                <TreeLink :machine-id="machine.id" :to="terminalLink(terminal.id)" :icon="SquareTerminal" :label="terminal.title" :depth="2" />
+              <li v-for="terminal in workspace.terminals" :key="terminal.id" class="sidebar-session-row" :data-sidebar-terminal="terminal.id">
+                <UiContextMenu :label="terminal.title" menu-class="w-48">
+                  <TreeLink :machine-id="machine.id" :to="terminalLink(terminal.id)" :icon="SquareTerminal" :label="terminal.title" :depth="2" />
+                  <template #menu>
+                    <UiMenuItem :icon="SquareTerminal" data-sidebar-terminal-action="open" @select="openRoute(terminalLink(terminal.id))">{{ t("contextMenu.open") }}</UiMenuItem>
+                    <UiMenuItem v-if="terminal.cwd" :icon="Copy" data-sidebar-terminal-action="copy-cwd" @select="copyClipboardText(terminal.cwd)">{{ t("contextMenu.copyDirectory") }}</UiMenuItem>
+                    <UiMenuSeparator />
+                    <UiMenuItem :icon="Trash2" danger :disabled="!machine.online" data-sidebar-terminal-action="close" @select="closeWorkspaceTerminal(terminal.id)">{{ t("contextMenu.closeTerminal") }}</UiMenuItem>
+                  </template>
+                </UiContextMenu>
               </li>
             </template>
             <SidebarReorderRow v-for="session in visibleOf(workspace.id, workspace.sessions)" :key="session.id" v-slot="{ source }" as="li" :group="sessionGroup(workspace.id)" :id="session.id" :items="workspace.unpinnedSessions" class="sidebar-session-row" :data-sidebar-session="session.id" :data-sidebar-session-active="activeSessionId === session.id ? 'true' : undefined">
