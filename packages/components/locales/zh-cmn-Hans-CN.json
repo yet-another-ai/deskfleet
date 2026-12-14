@@ -2268,6 +2268,8 @@
       "interactiveLoginHint": "输入 /login 登录，完成后输入 /quit 返回。",
       "codebuddyLoginHint": "按照 CodeBuddy 的启动提示或输入 /login 登录，完成后输入 /exit 返回。",
       "output": "设置输出",
+      "showOutput": "显示输出",
+      "hideOutput": "隐藏输出",
       "installNotFound": "安装程序已结束，但未找到可执行文件。请查看输出，或在“高级”中设置路径。",
       "interrupted": "设置已中断。",
       "loginFailedTitle": "登录未完成",

@@ -2268,6 +2268,8 @@
       "interactiveLoginHint": "Enter /login to sign in, then /quit to return.",
       "codebuddyLoginHint": "Follow CodeBuddy's startup prompts or enter /login to sign in, then /exit to return.",
       "output": "Setup output",
+      "showOutput": "Show output",
+      "hideOutput": "Hide output",
       "installNotFound": "The installer finished, but the executable wasn't found. Check the output or set its path under Advanced.",
       "interrupted": "Setup was interrupted.",
       "loginFailedTitle": "Sign-in didn't complete",

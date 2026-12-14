@@ -277,6 +277,7 @@ onBeforeUnmount(() => { disposed = true; revision++; cancelProbe() })
           <p role="status" class="m-0 min-w-0 flex-1 text-[13px] text-ui-text-muted">
             {{ starting ? t("providers.setup.starting") : running ? t(operation?.kind === "install" ? "providers.setup.installing" : "providers.setup.loggingIn") : t("providers.setup.output") }}
           </p>
+          <UiButton v-if="operation" variant="ghost" size="sm" type="button" :disabled="stopping" :aria-expanded="terminalVisible" data-provider-output-toggle @click="terminalVisible = !terminalVisible">{{ t(terminalVisible ? "providers.setup.hideOutput" : "providers.setup.showOutput") }}</UiButton>
           <UiButton v-if="operation && !operation.completed" type="button" :disabled="stopping" data-provider-stop @click="stop">{{ t("providers.setup.stop") }}</UiButton>
         </div>
         <p v-if="(provider?.template === 'pi' || provider?.template === 'omp') && operation?.kind === 'login' && !operation.completed" class="m-0 text-xs text-ui-text-muted" data-provider-login-hint>{{ t("providers.setup.interactiveLoginHint") }}</p>

@@ -156,6 +156,26 @@ test.each([...([
   expect(view.find("[data-provider-login-hint]").exists()).toBe(false)
 })
 
+test("shows and hides the running setup output on demand", async () => {
+  const probe = vi.fn<(provider: AgentProviderInput) => Promise<ProviderProbeResult>>().mockResolvedValue(found)
+  const { view, terminals } = render(probe)
+  await flushPromises()
+  await view.get("[data-provider-login]").trigger("click")
+  await flushPromises()
+  const output = () => view.get("[data-provider-terminal]").element as HTMLElement
+  expect(output().style.display).toBe("none")
+  expect(view.get("[data-provider-output-toggle]").text()).toBe("Show output")
+  await view.get("[data-provider-output-toggle]").trigger("click")
+  expect(output().style.display).not.toBe("none")
+  expect(view.get("[data-provider-output-toggle]").text()).toBe("Hide output")
+  await view.get("[data-provider-output-toggle]").trigger("click")
+  expect(output().style.display).toBe("none")
+  expect(view.get("[data-provider-output-toggle]").text()).toBe("Show output")
+  terminals.sessions.push({ ...terminal, status: "exited", exitCode: 0 })
+  await flushPromises()
+  expect(output().style.display).not.toBe("none")
+})
+
 test("a failed installer removes the setup terminal and reports a friendly failure without adopting a path", async () => {
   const { view, probe, terminals } = render()
   await flushPromises()

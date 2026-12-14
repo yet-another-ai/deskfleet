@@ -2265,6 +2265,8 @@
       "loggingIn": "ログインを待っています。以下の案内に従ってください。",
       "interactiveLoginHint": "/login を入力してログインし、/quit で戻ってください。",
       "output": "セットアップの出力",
+      "showOutput": "出力を表示",
+      "hideOutput": "出力を隠す",
       "codebuddyLoginHint": "CodeBuddy の起動時の案内に従うか、/login を入力してログインし、/exit で戻ってください。",
       "installNotFound": "インストーラーは終了しましたが、実行ファイルが見つかりません。出力を確認するか、詳細設定でパスを指定してください。",
       "interrupted": "セットアップが中断されました。",
