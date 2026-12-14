@@ -89,6 +89,13 @@ async function setup(options: SetupOptions = {}) {
   return wrapper
 }
 
+test.each(["darwin", "win32", "linux", "web"] as const)("%s reserves native window controls in the compact header", async platform => {
+  const view = await setup({ platform })
+  const header = view.get("[data-mobile-windows] > header")
+  expect(header.classes()).toContain(platform === "darwin" ? "pl-20" : "pl-3")
+  expect(header.classes().includes("titlebar-overlay-inset")).toBe(platform === "win32" || platform === "linux")
+})
+
 test("mobile overview does not mount desktop previews until explicitly selected", async () => {
   const view = await setup()
   expect(view.find("[data-session-desktops]").exists()).toBe(false)
