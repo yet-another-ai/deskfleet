@@ -121,6 +121,8 @@ export function useDesktopConnection(api: DesktopMediaApi) {
   const inputReady = ref(false)
   const remoteClipboard = shallowRef<{ id: number; text: string } | null>(null)
   let clipboardSequence = 0
+  const remoteTextInputFocus = shallowRef<{ id: number; focused: boolean; secure: boolean; activated: boolean } | null>(null)
+  let textInputFocusSequence = 0
   let current: Session | null = null
   let generation = 0
   let running = false
@@ -163,6 +165,7 @@ export function useDesktopConnection(api: DesktopMediaApi) {
       current = null
       stream.value = null
       inputReady.value = false
+      remoteTextInputFocus.value = null
     }
   }
 
@@ -397,12 +400,22 @@ export function useDesktopConnection(api: DesktopMediaApi) {
                 active.configurationTimeout = null
                 active.inputReady = message.control && !!active.options.control
                 inputReady.value = active.inputReady
+                if (!active.inputReady) remoteTextInputFocus.value = null
                 sessionSettingsFailure.value = null
                 sendSettings(active, settled.next)
               }
             } else if (message.type === "clipboard" && typeof (message as { text?: unknown }).text === "string") {
               if (active.inputReady) {
                 remoteClipboard.value = { id: ++clipboardSequence, text: (message as { text: string }).text }
+              }
+            } else if (message.type === "textInputFocus" && typeof (message as { focused?: unknown }).focused === "boolean") {
+              if (active.inputReady) {
+                remoteTextInputFocus.value = {
+                  id: ++textInputFocusSequence,
+                  focused: (message as { focused: boolean }).focused,
+                  secure: (message as { secure?: unknown }).secure === true,
+                  activated: (message as { activated?: unknown }).activated === true,
+                }
               }
             } else if (message.type === "inputError" && typeof message.error === "string") {
               inputFailure.value = { kind: "operation", detail: message.error }
@@ -601,7 +614,7 @@ export function useDesktopConnection(api: DesktopMediaApi) {
   }
 
   onScopeDispose(() => { void disconnect() })
-  return { state, failure, inputFailure, settingsFailure, stream, codec, inputReady, remoteClipboard, connect, reconfigure, disconnect, sendInput }
+  return { state, failure, inputFailure, settingsFailure, stream, codec, inputReady, remoteClipboard, remoteTextInputFocus, connect, reconfigure, disconnect, sendInput }
 }
 
 function sameTransportOptions(current: DesktopConnectOptions | null, next: DesktopConnectOptions): boolean {

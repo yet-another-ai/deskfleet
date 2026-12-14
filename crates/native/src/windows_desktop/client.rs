@@ -99,9 +99,14 @@ impl Client {
         self.ready(Request::Input { event })
     }
 
-    pub(crate) fn refresh_input(&mut self) -> Result<Option<String>, MediaError> {
+    pub(crate) fn refresh_input(
+        &mut self,
+    ) -> Result<(Option<String>, Option<deskfleet_input::TextInputFocus>), MediaError> {
         match self.call(Request::RefreshInput)? {
-            Reply::Ready { clipboard } => Ok(clipboard),
+            Reply::Ready {
+                clipboard,
+                text_input_focus,
+            } => Ok((clipboard, text_input_focus)),
             _ => Err(failure("unexpected response from desktop helper")),
         }
     }
