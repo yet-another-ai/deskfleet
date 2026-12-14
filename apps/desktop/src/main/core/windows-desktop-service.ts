@@ -46,7 +46,3 @@ export function openWindowsDesktopService(
   const dispose = installWindowsDesktopServiceIpc(controller, ctx)
   return { controller, dispose }
 }
-
-export function installWindowsDesktopService(ctx: MainIpcContext): WindowsDesktopServiceController | undefined {
-  return openWindowsDesktopService(ctx)?.controller
-}

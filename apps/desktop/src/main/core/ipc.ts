@@ -5,7 +5,6 @@ import { applicationDevtoolsChangedEvent, MAIN_IPC_CHANNEL, MAIN_IPC_ERROR_CHANN
 import { isMainRendererUrl } from "../../shared/renderer-security.ts"
 
 export type MainIpcContext = ReturnType<typeof createContext>["context"]
-
 export interface DesktopIpc {
   readonly mainIpc: MainIpcContext
   readonly windowIpc: MainIpcContext
@@ -51,41 +50,31 @@ function adapter(current: ReturnType<typeof createContext> | undefined, channel:
 }
 
 export function createDesktopIpc(): DesktopIpc {
-  const mainRenderers = new Set<WebContents>()
-  const windowRenderers = new Set<WebContents>()
-  let mainAdapter: ReturnType<typeof createContext> | undefined
-  let windowAdapter: ReturnType<typeof createContext> | undefined
-
-  const ensureMainIpc = (): MainIpcContext =>
-    (mainAdapter = adapter(mainAdapter, MAIN_IPC_CHANNEL, MAIN_IPC_ERROR_CHANNEL, mainRenderers)).context
-  const ensureWindowIpc = (): MainIpcContext =>
-    (windowAdapter = adapter(windowAdapter, WINDOW_IPC_CHANNEL, WINDOW_IPC_ERROR_CHANNEL, windowRenderers)).context
-
+  const mainRenderers = new Set<WebContents>(), windowRenderers = new Set<WebContents>()
+  let mainAdapter: ReturnType<typeof createContext> | undefined, windowAdapter: ReturnType<typeof createContext> | undefined
+  const main = () => (mainAdapter = adapter(mainAdapter, MAIN_IPC_CHANNEL, MAIN_IPC_ERROR_CHANNEL, mainRenderers)).context
+  const win = () => (windowAdapter = adapter(windowAdapter, WINDOW_IPC_CHANNEL, WINDOW_IPC_ERROR_CHANNEL, windowRenderers)).context
   return {
-    get mainIpc() { return ensureMainIpc() },
-    get windowIpc() { return ensureWindowIpc() },
-    attachMainRenderer(window: BrowserWindow): void {
+    get mainIpc() { return main() },
+    get windowIpc() { return win() },
+    attachMainRenderer(window) {
       const contents = window.webContents
       mainRenderers.add(contents); windowRenderers.add(contents)
-      const mainCtx = ensureMainIpc()
-      ensureWindowIpc()
-      const onDevtoolsOpened = () => { if (!contents.isDestroyed()) void mainCtx.emit(applicationDevtoolsChangedEvent, true, targetWebContents(contents)) }
-      const onDevtoolsClosed = () => { if (!contents.isDestroyed()) void mainCtx.emit(applicationDevtoolsChangedEvent, false, targetWebContents(contents)) }
-      contents.on("devtools-opened", onDevtoolsOpened)
-      contents.on("devtools-closed", onDevtoolsClosed)
+      const ctx = main(); win()
+      const onOpened = () => { if (!contents.isDestroyed()) void ctx.emit(applicationDevtoolsChangedEvent, true, targetWebContents(contents)) }
+      const onClosed = () => { if (!contents.isDestroyed()) void ctx.emit(applicationDevtoolsChangedEvent, false, targetWebContents(contents)) }
+      contents.on("devtools-opened", onOpened); contents.on("devtools-closed", onClosed)
       contents.once("destroyed", () => {
-        contents.removeListener("devtools-opened", onDevtoolsOpened)
-        contents.removeListener("devtools-closed", onDevtoolsClosed)
+        contents.removeListener("devtools-opened", onOpened); contents.removeListener("devtools-closed", onClosed)
         mainRenderers.delete(contents); windowRenderers.delete(contents)
       })
     },
-    attachWindowRenderer(window: BrowserWindow): void {
+    attachWindowRenderer(window) {
       const contents = window.webContents
-      windowRenderers.add(contents)
-      ensureWindowIpc()
+      windowRenderers.add(contents); win()
       contents.once("destroyed", () => { windowRenderers.delete(contents) })
     },
-    dispose(): void {
+    dispose() {
       mainAdapter?.dispose(); windowAdapter?.dispose()
       mainAdapter = undefined; windowAdapter = undefined
       mainRenderers.clear(); windowRenderers.clear()
@@ -94,17 +83,12 @@ export function createDesktopIpc(): DesktopIpc {
 }
 
 let defaultIpc: DesktopIpc | undefined
-const ensureDefaultIpc = (): DesktopIpc => (defaultIpc ??= createDesktopIpc())
-
-export const attachMainRenderer = (window: BrowserWindow): void => ensureDefaultIpc().attachMainRenderer(window)
-export const attachWindowRenderer = (window: BrowserWindow): void => ensureDefaultIpc().attachWindowRenderer(window)
-export const getMainIpc = (): MainIpcContext => ensureDefaultIpc().mainIpc
-export const getWindowIpc = (): MainIpcContext => ensureDefaultIpc().windowIpc
-
-export function resetDesktopIpc(): void {
-  defaultIpc?.dispose()
-  defaultIpc = undefined
-}
+const shared = () => (defaultIpc ??= createDesktopIpc())
+export const attachMainRenderer = (window: BrowserWindow): void => shared().attachMainRenderer(window)
+export const attachWindowRenderer = (window: BrowserWindow): void => shared().attachWindowRenderer(window)
+export const getMainIpc = (): MainIpcContext => shared().mainIpc
+export const getWindowIpc = (): MainIpcContext => shared().windowIpc
+export function resetDesktopIpc(): void { defaultIpc?.dispose(); defaultIpc = undefined }
 
 let activeIpcOptions: ElectronMainEmitOptions | undefined
 

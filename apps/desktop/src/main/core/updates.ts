@@ -39,13 +39,14 @@ export function resolveDesktopInstallSource(): Extract<UpdateInstallSource, "des
   return "desktop_installer"
 }
 
-export async function openUpdates(
+export async function installUpdates(
   lifecycle: BackgroundLifecycle,
   beforeInstall: () => Promise<void>,
   onStateChange: ((state: UpdateState) => void) | undefined,
   ctx: MainIpcContext,
   confirmInstall?: () => Promise<boolean>,
-): Promise<{ controller: UpdateController; dispose: () => void }> {
+  onDispose?: (dispose: () => void) => void,
+): Promise<UpdateController> {
   const enabled = resolveDesktopInstallSource() === "desktop_installer"
   let driver: UpdateDriver | null = null
   if (enabled) {
@@ -72,15 +73,6 @@ export async function openUpdates(
   const controller = new UpdateController(driver, state => { publishUpdateState(state, ctx); onStateChange?.(state) }, beforeInstall, app.getVersion(), true, isNetworkMetered)
   if (confirmInstall) controller.setConfirmInstall(confirmInstall)
   const dispose = installUpdateIpc(controller, ctx)
-  return { controller, dispose }
-}
-
-export async function installUpdates(
-  lifecycle: BackgroundLifecycle,
-  beforeInstall: () => Promise<void>,
-  onStateChange: ((state: UpdateState) => void) | undefined,
-  ctx: MainIpcContext,
-  confirmInstall?: () => Promise<boolean>,
-): Promise<UpdateController> {
-  return (await openUpdates(lifecycle, beforeInstall, onStateChange, ctx, confirmInstall)).controller
+  onDispose?.(dispose)
+  return controller
 }

@@ -11,12 +11,7 @@ import { buildResourcePath } from "./paths.ts"
 import { followSystemTheme, windowChromeOptions } from "./window-chrome.ts"
 import { getMainLocale, t } from "./i18n.ts"
 
-export interface DesktopWindows {
-  showStartupWindow(foreground?: boolean): void
-  showMainWindow(hash?: string): Promise<void>
-  hideMainWindow(): void
-  openNotificationSession(target: NotificationSessionTarget): Promise<void>
-}
+export type DesktopWindows = ReturnType<typeof createDesktopWindows>
 
 export function secureWebPreferences(): WebPreferences {
   return {
@@ -37,7 +32,7 @@ export function secureWebPreferences(): WebPreferences {
 export function createDesktopWindows(
   lifecycle: BackgroundLifecycle,
   ipc: Pick<DesktopIpc, "mainIpc" | "attachMainRenderer" | "attachWindowRenderer">,
-): DesktopWindows {
+) {
   let mainWindow: BrowserWindow | null = null
   let startupWindow: BrowserWindow | null = null
   const sessionWindows = new Map<string, BrowserWindow>()
@@ -197,10 +192,5 @@ export function createDesktopWindows(
     }
   }
 
-  return {
-    showStartupWindow,
-    showMainWindow,
-    hideMainWindow,
-    openNotificationSession,
-  }
+  return { showStartupWindow, showMainWindow, hideMainWindow, openNotificationSession }
 }
