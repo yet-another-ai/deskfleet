@@ -19,3 +19,16 @@ export function setupOutputTail(output: string): string {
   const tail = lines.slice(-MAX_OUTPUT_LINES).join("\n")
   return tail.length > MAX_OUTPUT_CHARS ? tail.slice(-MAX_OUTPUT_CHARS) : tail
 }
+
+/** Drop the line already quoted above the disclosure so the details add context instead of repeating the message. */
+export function setupOutputContext(output: string, detail: string | undefined): string {
+  if (!detail) return setupOutputTail(output)
+  const lines = output.split(/\r?\n/u)
+  const truncated = detail.endsWith("…")
+  const prefix = truncated ? detail.slice(0, -1) : detail
+  const remaining = lines.filter(line => {
+    const value = line.trim()
+    return !(value === detail || (truncated && value.startsWith(prefix)))
+  })
+  return setupOutputTail(remaining.join("\n"))
+}

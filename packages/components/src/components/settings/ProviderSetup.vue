@@ -8,7 +8,7 @@ import type { AgentProviderInput, ProviderProbeResult } from "@deskfleet/protoco
 import type { TerminalSummary } from "@deskfleet/protocol/terminal"
 import { useTerminalsStore } from "../../stores/terminals.ts"
 import LiveTerminal, { type TerminalConnection } from "../terminal/LiveTerminal.vue"
-import { providerFailureLine, setupOutputTail } from "./provider-setup-failure.ts"
+import { providerFailureLine, setupOutputContext } from "./provider-setup-failure.ts"
 
 const props = defineProps<{
   provider: AgentProviderInput | null
@@ -73,11 +73,12 @@ const setupFailure = computed(() => {
   const failure = terminalFailure.value
   if (!failure) return null
   const login = failure.kind === "login"
+  const detail = providerFailureLine(failureOutput.value)
   return {
     title: t(login ? "providers.setup.loginFailedTitle" : "providers.setup.installFailedTitle"),
     description: t(login ? "providers.setup.loginFailedDescription" : "providers.setup.installFailedDescription"),
-    detail: providerFailureLine(failureOutput.value),
-    output: setupOutputTail(failureOutput.value),
+    detail,
+    output: setupOutputContext(failureOutput.value, detail),
     exitCode: failure.exitCode ?? t("providers.setup.unknownExit"),
   }
 })

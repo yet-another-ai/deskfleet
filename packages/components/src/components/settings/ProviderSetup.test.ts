@@ -193,6 +193,8 @@ test("a failed sign-in leads with the provider's own error instead of the exit s
   expect(alert).toContain("Setup details")
   expect(alert).toContain("Exit code: 1")
   expect(view.get("[data-provider-error-detail]").text()).toBe("Error: invalid_grant: Token has been expired or revoked.")
+  expect(view.get("[data-provider-error-output] pre").text()).toBe("Opening browser for Google sign-in…")
+  expect(view.get("[data-provider-error-output]").text()).not.toContain("Error: invalid_grant")
 })
 
 test("Stop explicitly hangs up the setup terminal and allows the form to continue", async () => {
