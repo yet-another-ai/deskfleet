@@ -65,8 +65,13 @@ const outputEnded = ref(false)
 function settle(): void {
   if (!props.captureOutput || disposed || settled || !replayed.value || !outputEnded.value || pendingWrites.value > 0) return
   settled = true
+  emit("settled", snapshot())
+}
+
+/** Read the currently parsed buffer; callers capture a failure before unmounting the surface. */
+function snapshot(): string {
   const terminal = surface.value?.terminal
-  emit("settled", terminal ? extractTerminalBufferText(terminal).text : "")
+  return terminal ? extractTerminalBufferText(terminal).text : ""
 }
 watch([replayed, outputEnded, pendingWrites], settle)
 
@@ -239,13 +244,15 @@ onBeforeUnmount(() => {
   pendingInput = ""
   attachment?.detach()
 })
+
+defineExpose({ snapshot })
 </script>
 
 <template>
   <div class="flex min-h-0 min-w-0 flex-1 flex-col">
     <ErrorNotice v-if="failure !== null" class="m-2 shrink-0" :error="failure" :title="t('terminal.disconnected')" :relay-denied-reason="failureRelayDeniedReason" />
     <!-- Use overflow-clip so mobile focus-scroll cannot shift the surface with a stuck scrollTop. -->
-    <div data-terminal-output class="min-h-0 flex-1 overflow-clip bg-ui-terminal" :class="props.captureOutput && outputEnded && 'invisible'">
+    <div class="min-h-0 flex-1 overflow-clip bg-ui-terminal">
       <TerminalSurface
         ref="surface"
         tools

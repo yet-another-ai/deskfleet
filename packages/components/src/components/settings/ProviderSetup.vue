@@ -2,7 +2,7 @@
 import UiButton from "../common/UiButton.vue"
 import { ChevronRight, LoaderCircle, RotateCw } from "@lucide/vue"
 import { useTimeoutFn, watchImmediate } from "@vueuse/core"
-import { computed, onBeforeUnmount, ref, watch } from "vue"
+import { computed, onBeforeUnmount, ref, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import type { AgentProviderInput, ProviderProbeResult } from "@deskfleet/protocol/provider"
 import type { TerminalSummary } from "@deskfleet/protocol/terminal"
@@ -38,6 +38,7 @@ const finishing = ref(false)
 const stopping = ref(false)
 const terminalConnection = ref<string | null>(null)
 const operation = ref<{ kind: "install" | "login"; terminal: TerminalSummary; completed: boolean } | null>(null)
+const terminalView = useTemplateRef<InstanceType<typeof LiveTerminal>>("terminalView")
 /** True only while the setup terminal is still running; a completed failure returns the form. */
 const active = computed(() => operation.value !== null && !operation.value.completed)
 watch(active, value => emit("active", value), { immediate: true })
@@ -191,7 +192,12 @@ watch(terminal, async summary => {
       kind: active.kind,
       ...(summary.exitCode === undefined ? {} : { exitCode: summary.exitCode }),
     }
-    if (outputCaptured.value) operation.value = null
+    // Capture the parsed buffer before the terminal unmounts with its operation.
+    if (!outputCaptured.value) {
+      const snapshot = terminalView.value?.snapshot
+      capture(typeof snapshot === "function" ? snapshot() : "")
+    }
+    operation.value = null
   }
   if (!disposed) finishing.value = false
 }, { deep: true })
@@ -265,8 +271,8 @@ onBeforeUnmount(() => { disposed = true; revision++; cancelProbe() })
       </details>
     </div>
     <p v-else-if="error" role="alert" class="m-0 border-t border-ui-border px-3.5 py-2.5 whitespace-pre-wrap break-words text-[13px] text-ui-danger">{{ error }}</p>
-    <template v-if="running || operation">
-      <div v-show="running && !setupFailure && !outputCaptured" class="flex flex-col gap-2.5 px-3.5 py-3" :class="fill ? 'min-h-0 flex-1' : 'border-t border-ui-border'" data-provider-operation>
+    <template v-if="running">
+      <div class="flex flex-col gap-2.5 px-3.5 py-3" :class="fill ? 'min-h-0 flex-1' : 'border-t border-ui-border'" data-provider-operation>
         <div class="flex min-h-7 items-center gap-2">
           <LoaderCircle v-if="running" :size="14" :stroke-width="2" class="shrink-0 animate-spin text-ui-text-muted" aria-hidden="true" />
           <p role="status" class="m-0 min-w-0 flex-1 text-[13px] text-ui-text-muted">
@@ -278,7 +284,7 @@ onBeforeUnmount(() => { disposed = true; revision++; cancelProbe() })
         <p v-if="provider?.template === 'codebuddy' && operation?.kind === 'login' && !operation.completed" class="m-0 text-xs text-ui-text-muted" data-provider-login-hint>{{ t("providers.setup.codebuddyLoginHint") }}</p>
         <p v-if="terminalConnection" role="alert" class="m-0 text-xs text-ui-danger">{{ terminalConnection }}</p>
         <div v-if="operation" class="flex flex-1 overflow-hidden rounded-lg border border-ui-border" :class="fill ? 'min-h-0' : 'min-h-56'" data-provider-terminal>
-          <LiveTerminal :key="operation.terminal.id" :terminal-id="operation.terminal.id" capture-output @connection="connection" @settled="capture" />
+          <LiveTerminal ref="terminalView" :key="operation.terminal.id" :terminal-id="operation.terminal.id" capture-output @connection="connection" @settled="capture" />
         </div>
       </div>
     </template>

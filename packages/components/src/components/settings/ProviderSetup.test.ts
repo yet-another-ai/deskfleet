@@ -1,6 +1,6 @@
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils"
 import { createPinia } from "pinia"
-import { defineComponent, h, onMounted, type Component } from "vue"
+import { defineComponent, h, type Component } from "vue"
 import { afterEach, expect, test, vi } from "vitest"
 import type { AgentProviderInput, ProviderProbeResult } from "@deskfleet/protocol/provider"
 import type { TerminalSummary } from "@deskfleet/protocol/terminal"
@@ -156,7 +156,7 @@ test.each([...([
   expect(view.emitted("active")?.at(-1)).toEqual([false])
 })
 
-test("a failed installer hides the setup terminal and reports a friendly failure without adopting a path", async () => {
+test("a failed installer removes the setup terminal and reports a friendly failure without adopting a path", async () => {
   const { view, probe, terminals } = render()
   await flushPromises()
   await view.get("[data-provider-install]").trigger("click")
@@ -165,18 +165,17 @@ test("a failed installer hides the setup terminal and reports a friendly failure
   await flushPromises()
   expect(view.get("[data-provider-setup-error]").text()).toContain("Installation didn't complete")
   expect(view.get("[data-provider-error-output]").text()).toContain("Exit code: 7")
-  expect((view.get("[data-provider-operation]").element as HTMLElement).style.display).toBe("none")
+  expect(view.find("[data-provider-operation]").exists()).toBe(false)
   expect(view.emitted("binaryPath")).toBeUndefined()
   expect(probe).toHaveBeenCalledOnce()
   expect(view.emitted("busy")?.at(-1)).toEqual([false])
 })
 
-test("a failed sign-in quotes the provider error once and hides the terminal", async () => {
+test("a failed sign-in quotes the provider error once and removes the terminal when it exits", async () => {
   const output = "Opening browser for Google sign-in…\nError: invalid_grant: Token has been expired or revoked."
   const LiveTerminalStub = defineComponent({
-    emits: ["settled"],
-    setup(_props, { emit }) {
-      onMounted(() => emit("settled", output))
+    setup(_props, { expose }) {
+      expose({ snapshot: () => output })
       return () => h("div")
     },
   })
@@ -195,27 +194,7 @@ test("a failed sign-in quotes the provider error once and hides the terminal", a
   expect(view.get("[data-provider-error-detail]").text()).toBe("Error: invalid_grant: Token has been expired or revoked.")
   expect(view.get("[data-provider-error-output] pre").text()).toBe("Opening browser for Google sign-in…")
   expect(view.get("[data-provider-error-output]").text()).not.toContain("Error: invalid_grant")
-  expect(view.find("[data-provider-terminal]").exists()).toBe(false)
-})
-
-test("a failure shown before its terminal settles still fills details with the output", async () => {
-  const output = "Opening browser for Google sign-in…\nError: invalid_grant: Token has been expired or revoked."
-  const LiveTerminalStub = defineComponent({ emits: ["settled"], setup: () => () => h("div") })
-  const probe = vi.fn<(provider: AgentProviderInput) => Promise<ProviderProbeResult>>().mockResolvedValue(found)
-  const { view, terminals } = render(probe, provider, { LiveTerminal: LiveTerminalStub })
-  await flushPromises()
-  await view.get("[data-provider-login]").trigger("click")
-  await flushPromises()
-  terminals.sessions.push({ ...terminal, status: "exited", exitCode: 1 })
-  await flushPromises()
-  expect(view.find("[data-provider-setup-error]").exists()).toBe(true)
-  expect((view.get("[data-provider-operation]").element as HTMLElement).style.display).toBe("none")
-  expect(view.find("[data-provider-error-output] pre").exists()).toBe(false)
-  view.findComponent(LiveTerminalStub).vm.$emit("settled", output)
-  await flushPromises()
-  expect(view.get("[data-provider-error-detail]").text()).toBe("Error: invalid_grant: Token has been expired or revoked.")
-  expect(view.get("[data-provider-error-output] pre").text()).toBe("Opening browser for Google sign-in…")
-  expect(view.get("[data-provider-error-output]").text()).not.toContain("Error: invalid_grant")
+  expect(view.find("[data-provider-operation]").exists()).toBe(false)
   expect(view.find("[data-provider-terminal]").exists()).toBe(false)
 })
 

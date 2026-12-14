@@ -119,15 +119,13 @@ test("reports captured output only after replay, exit, and parsed writes when as
   fixture.emit({ kind: "output", sessionId: "terminal-1", data: encodeTerminalBytes(new TextEncoder().encode("Error: invalid_grant")), offset: 19 }, acknowledge)
   fixture.emit({ kind: "ready", sessionId: "terminal-1" }, () => {})
   fixture.emit({ kind: "exit", sessionId: "terminal-1", exitCode: 1 }, () => {})
-  await flushPromises()
-  // Captured setup output hides the surface as soon as the process ends, but stays mounted to finish parsing.
-  expect(fixture.wrapper.get("[data-terminal-output]").classes()).toContain("invisible")
   // The final buffer is not authoritative until xterm parses the queued output.
   expect(fixture.wrapper.emitted("settled")).toBeUndefined()
   fixture.write.mock.calls[0]![1]()
   await flushPromises()
   expect(acknowledge).toHaveBeenCalledOnce()
   expect(fixture.wrapper.emitted("settled")).toEqual([["Error: invalid_grant"]])
+  expect(fixture.wrapper.vm.snapshot()).toBe("Error: invalid_grant")
   fixture.wrapper.unmount()
 })
 
