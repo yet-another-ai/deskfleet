@@ -1967,11 +1967,13 @@ bool Context::create_device(VkPhysicalDevice gpu_, VkSurfaceKHR surface,
 		ext.supports_post_mortem = true;
 	}
 
+#if !defined(__OHOS__)
 	if (has_extension(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME))
 	{
 		enabled_extensions.push_back(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
 		ADD_CHAIN(ext.cooperative_matrix_features, COOPERATIVE_MATRIX_FEATURES_KHR);
 	}
+#endif
 
 	if (has_extension(VK_VALVE_SHADER_MIXED_FLOAT_DOT_PRODUCT_EXTENSION_NAME))
 	{

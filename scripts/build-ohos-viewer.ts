@@ -1,9 +1,29 @@
 import { execFileSync } from "node:child_process"
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readSync } from "node:fs"
 import { homedir } from "node:os"
-import { join, resolve } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
+import { prepareOhosNsh } from "./prepare-ohos-nsh.ts"
 
 export const OHOS_VIEWER_TARGET = "aarch64-unknown-linux-ohos"
+
+interface OhosArchSpec {
+  rustTarget: string
+  sysrootTriple: string
+  abiDir: string
+}
+
+const OHOS_ARCH_SPECS: Record<string, OhosArchSpec> = {
+  "aarch64-unknown-linux-ohos": {
+    rustTarget: "aarch64-unknown-linux-ohos",
+    sysrootTriple: "aarch64-linux-ohos",
+    abiDir: "arm64-v8a",
+  },
+  "x86_64-unknown-linux-ohos": {
+    rustTarget: "x86_64-unknown-linux-ohos",
+    sysrootTriple: "x86_64-linux-ohos",
+    abiDir: "x86_64",
+  },
+}
 
 export function findOhosNdkRoot(env: NodeJS.ProcessEnv = process.env, home: string = homedir()): string {
   const directCandidates = [
@@ -41,16 +61,21 @@ export function buildOhosViewerEnv(
   clang: string,
   clangxx: string,
   release: boolean,
+  rustTarget: string = OHOS_VIEWER_TARGET,
 ): NodeJS.ProcessEnv {
   const exe = process.platform === "win32" ? ".exe" : ""
+  const targetSnake = rustTarget.replaceAll("-", "_")
+  const targetUpper = targetSnake.toUpperCase()
+  // `napi-build-ohos` appends `/native/sysroot/usr/lib/<triple>` to `OHOS_NDK_HOME`.
+  const ohosNdkHome = basename(ndkRoot) === "native" ? dirname(ndkRoot) : ndkRoot
   return {
     ...baseEnv,
-    OHOS_NDK_HOME: ndkRoot,
-    CC_aarch64_unknown_linux_ohos: clang,
-    CXX_aarch64_unknown_linux_ohos: clangxx,
-    AR_aarch64_unknown_linux_ohos: join(binDir, `llvm-ar${exe}`),
-    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_LINKER: clang,
-    CMAKE_TOOLCHAIN_FILE_aarch64_unknown_linux_ohos: join(ndkRoot, "build/cmake/ohos.toolchain.cmake"),
+    OHOS_NDK_HOME: ohosNdkHome,
+    [`CC_${targetSnake}`]: clang,
+    [`CXX_${targetSnake}`]: clangxx,
+    [`AR_${targetSnake}`]: join(binDir, `llvm-ar${exe}`),
+    [`CARGO_TARGET_${targetUpper}_LINKER`]: clang,
+    [`CMAKE_TOOLCHAIN_FILE_${targetSnake}`]: join(ndkRoot, "build/cmake/ohos.toolchain.cmake"),
     CMAKE_POLICY_VERSION_MINIMUM: "3.5",
     ...(release
       ? {
@@ -98,6 +123,20 @@ export function verifyOhosNeededLibraries(
   }
 }
 
+function resolveTargetsFromArgv(argv: readonly string[]): OhosArchSpec[] {
+  const targetFlagIdx = argv.indexOf("--target")
+  const rawTargets = targetFlagIdx >= 0 && argv[targetFlagIdx + 1]
+    ? argv[targetFlagIdx + 1]!.split(",").map(s => s.trim()).filter(Boolean)
+    : (process.env.DESKFLEET_OHOS_TARGETS?.split(",").map(s => s.trim()).filter(Boolean) ?? [OHOS_VIEWER_TARGET])
+  return rawTargets.map(target => {
+    const spec = OHOS_ARCH_SPECS[target]
+    if (!spec) {
+      throw new Error(`Unsupported OHOS target ${target}; expected one of ${Object.keys(OHOS_ARCH_SPECS).join(", ")}`)
+    }
+    return spec
+  })
+}
+
 if (import.meta.main) {
   if (process.env.CAPACITOR_PLATFORM_NAME && process.env.CAPACITOR_PLATFORM_NAME !== "ohos") {
     process.exit(0)
@@ -106,15 +145,13 @@ if (import.meta.main) {
   const repoRoot = resolve(import.meta.dirname, "..")
   const clippy = process.argv.includes("--clippy")
   const release = process.argv.includes("--release") || process.env.DESKFLEET_OHOS_RELEASE === "1"
+  const targets = resolveTargetsFromArgv(process.argv.slice(2))
   const ndkRoot = findOhosNdkRoot()
   const binDir = join(ndkRoot, "llvm/bin")
   const cmdExt = process.platform === "win32" ? ".cmd" : ""
   const exeExt = process.platform === "win32" ? ".exe" : ""
-  const clang = join(binDir, `aarch64-unknown-linux-ohos-clang${cmdExt}`)
-  const clangxx = join(binDir, `aarch64-unknown-linux-ohos-clang++${cmdExt}`)
-  if (!existsSync(clang)) {
-    throw new Error(`Missing OHOS aarch64 clang wrapper at ${clang}`)
-  }
+
+  prepareOhosNsh(repoRoot)
 
   const installedTargets = execFileSync("rustup", ["target", "list", "--installed"], {
     cwd: repoRoot,
@@ -124,30 +161,58 @@ if (import.meta.main) {
     .map(line => line.trim())
     .filter(Boolean)
 
-  if (!installedTargets.includes(OHOS_VIEWER_TARGET)) {
-    execFileSync("rustup", ["target", "add", OHOS_VIEWER_TARGET], {
-      cwd: repoRoot,
-      stdio: "inherit",
-    })
-  }
+  for (const spec of targets) {
+    const clang = join(binDir, `${spec.rustTarget}-clang${cmdExt}`)
+    const clangxx = join(binDir, `${spec.rustTarget}-clang++${cmdExt}`)
+    if (!existsSync(clang)) {
+      throw new Error(`Missing OHOS clang wrapper at ${clang}`)
+    }
 
-  const cargoEnv = buildOhosViewerEnv(process.env, ndkRoot, binDir, clang, clangxx, release)
+    if (!installedTargets.includes(spec.rustTarget)) {
+      execFileSync("rustup", ["target", "add", spec.rustTarget], {
+        cwd: repoRoot,
+        stdio: "inherit",
+      })
+    }
 
-  if (clippy) {
+    const cargoEnv = buildOhosViewerEnv(process.env, ndkRoot, binDir, clang, clangxx, release, spec.rustTarget)
+
+    if (clippy) {
+      execFileSync(
+        "cargo",
+        [
+          "clippy",
+          "-p",
+          "deskfleet-desktop-viewer",
+          "--lib",
+          "--target",
+          spec.rustTarget,
+          "--locked",
+          ...(release ? ["--release"] : []),
+          "--",
+          "-D",
+          "warnings",
+        ],
+        {
+          cwd: repoRoot,
+          stdio: "inherit",
+          env: cargoEnv,
+        },
+      )
+      continue
+    }
+
     execFileSync(
       "cargo",
       [
-        "clippy",
+        "build",
         "-p",
         "deskfleet-desktop-viewer",
         "--lib",
         "--target",
-        OHOS_VIEWER_TARGET,
+        spec.rustTarget,
         "--locked",
         ...(release ? ["--release"] : []),
-        "--",
-        "-D",
-        "warnings",
       ],
       {
         cwd: repoRoot,
@@ -155,47 +220,27 @@ if (import.meta.main) {
         env: cargoEnv,
       },
     )
-    process.exit(0)
+
+    const builtSo = join(
+      repoRoot,
+      "target",
+      spec.rustTarget,
+      release ? "release" : "debug",
+      "libdeskfleet_desktop_viewer.so",
+    )
+    const sysrootLibDir = join(ndkRoot, "sysroot/usr/lib", spec.sysrootTriple)
+    const dynamicSection = execFileSync(join(binDir, `llvm-readelf${exeExt}`), ["-d", "--wide", builtSo], {
+      encoding: "utf8",
+    })
+    verifyOhosNeededLibraries(dynamicSection, ohosSystemLibraries(sysrootLibDir), builtSo)
+
+    const outDir = join(repoRoot, "packages/capacitor-bridge/ohos/libs", spec.abiDir)
+    mkdirSync(outDir, { recursive: true })
+    const targetSo = join(outDir, "libnsh_platform_harmonyos.so")
+    copyFileSync(builtSo, targetSo)
+    if (!release) {
+      execFileSync(join(binDir, `llvm-strip${exeExt}`), ["--strip-debug", targetSo], { stdio: "inherit" })
+    }
+    console.log(`Staged ${targetSo} (${spec.rustTarget}, ${release ? "release" : "debug"})`)
   }
-
-  execFileSync(
-    "cargo",
-    [
-      "build",
-      "-p",
-      "deskfleet-desktop-viewer",
-      "--lib",
-      "--target",
-      OHOS_VIEWER_TARGET,
-      "--locked",
-      ...(release ? ["--release"] : []),
-    ],
-    {
-      cwd: repoRoot,
-      stdio: "inherit",
-      env: cargoEnv,
-    },
-  )
-
-  const builtSo = join(
-    repoRoot,
-    "target",
-    OHOS_VIEWER_TARGET,
-    release ? "release" : "debug",
-    "libdeskfleet_desktop_viewer.so",
-  )
-  const sysrootLibDir = join(ndkRoot, "sysroot/usr/lib/aarch64-linux-ohos")
-  const dynamicSection = execFileSync(join(binDir, `llvm-readelf${exeExt}`), ["-d", "--wide", builtSo], {
-    encoding: "utf8",
-  })
-  verifyOhosNeededLibraries(dynamicSection, ohosSystemLibraries(sysrootLibDir), builtSo)
-
-  const outDir = join(repoRoot, "packages/capacitor-bridge/ohos/libs/arm64-v8a")
-  mkdirSync(outDir, { recursive: true })
-  const targetSo = join(outDir, "libdeskfleet_viewer.so")
-  copyFileSync(builtSo, targetSo)
-  if (!release) {
-    execFileSync(join(binDir, `llvm-strip${exeExt}`), ["--strip-debug", targetSo], { stdio: "inherit" })
-  }
-  console.log(`Staged ${targetSo} (${OHOS_VIEWER_TARGET}, ${release ? "release" : "debug"})`)
 }

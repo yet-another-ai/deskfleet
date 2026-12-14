@@ -1,7 +1,10 @@
 //! Local pinch zoom for mobile viewers. Zoom changes presentation only: the
 //! remote display keeps its size, and touch input maps through the zoomed rect.
 //! Desktop hosts only read the published scale.
-#![cfg_attr(not(any(target_os = "android", target_os = "ios")), allow(dead_code))]
+#![cfg_attr(
+    not(any(target_os = "android", target_os = "ios", target_env = "ohos")),
+    allow(dead_code)
+)]
 
 use std::sync::LazyLock;
 

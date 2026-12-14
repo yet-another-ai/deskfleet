@@ -88,7 +88,7 @@ impl ToolbarState {
     }
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
 impl From<&ToolbarState> for deskfleet_viewer_controls::ControlState {
     fn from(state: &ToolbarState) -> Self {
         Self {

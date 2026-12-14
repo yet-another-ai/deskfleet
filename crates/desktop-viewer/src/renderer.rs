@@ -202,11 +202,12 @@ impl Renderer {
         let mut instance_desc = wgpu::InstanceDescriptor::new_without_display_handle();
         #[cfg(target_env = "ohos")]
         {
-            // Keep both Vulkan (`VK_OHOS_surface` on physical devices) and GLES (`EGL` on the
-            // OHOS emulator, where the virtualized Vulkan ICD lacks `VK_OHOS_surface`), while
-            // clearing debug/validation flags because `InstanceFlags::DEBUG` triggers a NULL
-            // dereference inside the OHOS emulator's `libdgles.z.so` (`d_eglCreateDebugMessageBuffer`).
-            instance_desc.backends = wgpu::Backends::VULKAN | wgpu::Backends::GL;
+            // Use OpenHarmony's universal EGL/GLES3 backend (`OHNativeWindow` + `libEGL.so`).
+            // Probing Vulkan on HarmonyOS emulators aborts inside `libvulkan.so` loader
+            // terminators (such as `terminator_GetPhysicalDeviceCooperativeMatrixPropertiesKHR`)
+            // when virtualized ICDs advertise host extensions without guest entry points,
+            // and `InstanceFlags::DEBUG` dereferences NULL in `libdgles.z.so`.
+            instance_desc.backends = wgpu::Backends::GL;
             instance_desc.flags = wgpu::InstanceFlags::empty();
         }
         let instance = wgpu::Instance::new(instance_desc);

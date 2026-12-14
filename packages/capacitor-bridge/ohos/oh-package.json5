@@ -1,12 +1,12 @@
 {
   "name": "@deskfleet/capacitor-bridge",
-  "version": "0.32.0",
+  "version": "0.33.0",
   "description": "DeskFleet native Capacitor plugin HAR for HarmonyOS NEXT (ohos)",
   "main": "Index.ets",
   "author": "Yet Another AI",
   "license": "MIT",
   "dependencies": {
     "@yet-another-ai/cap-ohos": "^9.1.1",
-    "libdeskfleet_viewer.so": "file:./src/main/cpp/types/libdeskfleet_viewer"
+    "libnsh_platform_harmonyos.so": "file:./build/generated/types/libnsh_platform_harmonyos"
   }
 }

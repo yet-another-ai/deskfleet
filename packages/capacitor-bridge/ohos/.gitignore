@@ -3,4 +3,5 @@
 /build
 /BuildProfile.ets
 /libs
+/src/main/ets/generated
 oh-package-lock.json5

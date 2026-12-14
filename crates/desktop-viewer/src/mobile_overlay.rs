@@ -82,7 +82,7 @@ impl MobileOverlay {
         self.panel.is_some() || self.select_open
     }
 
-    #[cfg(any(target_os = "android", test))]
+    #[cfg(any(target_os = "android", target_env = "ohos", test))]
     pub(crate) fn dismiss_panel(&mut self) -> bool {
         if !self.owns_focus() {
             return false;

@@ -247,6 +247,7 @@ test("packaging, Nix server, Super Agent, and mobile detectors route to their ow
     "crates/pyrowave/src/lib.rs",
     "vendor/pyrowave/Granite/vulkan/context.cpp",
     "scripts/build-ohos-viewer.ts",
+    "scripts/prepare-ohos-nsh.ts",
     "vendor/webrtc/src/peer_connection/driver.rs",
     ".github/actions/setup-ohos-sdk/action.yml",
     "Cargo.lock",

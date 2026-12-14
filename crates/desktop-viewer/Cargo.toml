@@ -31,11 +31,19 @@ serde_json.workspace = true
 tokio = { workspace = true, features = ["io-util", "io-std"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
+nsh-core = "=0.9.0"
+nsh-base = { version = "=0.9.0", default-features = false }
+
+[build-dependencies]
+napi-build-ohos = "1.2"
 
 [target.'cfg(not(target_env = "ohos"))'.dependencies]
 cpal = "0.18.2"
-nsh-core = "=0.9.0"
-nsh-base = { version = "=0.9.0", default-features = false }
+
+[target.'cfg(target_env = "ohos")'.dependencies]
+nsh-platform-harmonyos = { git = "https://github.com/huacnlee/nsh-platform-harmonyos", rev = "2794adb82bb02af5a75dcf654836d5b9dcfe9bad", default-features = false, features = ["clipboard"] }
+napi-ohos = { version = "1.2", default-features = false, features = ["napi8", "serde-json", "tokio_rt"] }
+napi-derive-ohos = "1.2"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))'.dependencies]
 gpui = { package = "gpui-fast", version = "=0.1.22", default-features = false, features = ["font-kit", "wayland", "x11"] }

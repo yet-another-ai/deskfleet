@@ -1,6 +1,0 @@
-{
-  "name": "libdeskfleet_viewer.so",
-  "types": "./index.d.ts",
-  "version": "1.0.0",
-  "description": "DeskFleet native remote desktop viewer & port forwarding N-API bindings"
-}

@@ -121,7 +121,7 @@ export function isOhosPath(path: string): boolean {
     path.startsWith("crates/pyrowave/") ||
     path.startsWith("vendor/pyrowave/") ||
     path.startsWith("vendor/webrtc/") ||
-    path === "scripts/build-ohos-viewer.ts" ||
+    /^scripts\/(?:build-ohos-viewer|prepare-ohos-nsh)\.ts$/u.test(path) ||
     path.startsWith(".github/actions/setup-ohos-sdk/") ||
     path.startsWith(".github/actions/setup-build/") ||
     path.startsWith(".github/actions/setup-mise/") ||

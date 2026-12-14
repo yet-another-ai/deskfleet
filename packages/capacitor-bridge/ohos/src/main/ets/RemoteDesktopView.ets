@@ -1,70 +1,555 @@
-import viewer from 'libdeskfleet_viewer.so';
+import { common } from '@kit.AbilityKit';
+import { KeyboardAvoidMode, window } from '@kit.ArkUI';
+import { deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import {
-  createDefaultViewerUiSnapshot,
+  viewerAttachControls,
+  viewerControlEffects,
+  viewerControlsHit,
+  viewerControlsOwnFocus,
+  viewerDetachControls,
+  viewerDismissPanel,
+  viewerDragToolbar,
+  viewerSendChord,
+  viewerSendCommand,
+  viewerSendPointer,
+  viewerSendSequence,
+  viewerSendTouch,
+  viewerSurfaceChanged,
+  viewerSurfaceCreated,
+  viewerSurfaceDestroyed,
+  viewerUpdateControls,
+} from 'libnsh_platform_harmonyos.so';
+import { NshSurface } from './generated/nsh';
+import {
+  OhosRemoteDesktopInput,
+  parseControlEffectsJson,
+  ParsedControlEffect,
+  serializeClipboardCommand,
+  serializePauseInputCommand,
+  serializeSessionChangedAction,
+  serializeViewerErrorEvent,
+} from './RemoteDesktopInput';
+import {
+  createDefaultViewerUiEnvelope,
   emitViewerJsonEvent,
   mapOhosKeyCodeToDomCode,
   requestCloseRemoteDesktopAbility,
-  serializeInputKeyCommand,
   serializeInputWheelCommand,
-  serializeSelectCodecEvent,
-  serializeSelectDisplayEvent,
-  serializeSetAudioMutedEvent,
-  serializeSetControlEvent,
-  serializeSimpleViewerEvent,
-  serializeTextCommitCommand,
-  subscribeViewerUiSnapshot,
-  ViewerDisplayOption,
-  ViewerUiSnapshot,
+  setClipboardSharingEnabled,
+  setRemoteDesktopBackHandler,
+  subscribeViewerUiEnvelope,
+  ViewerUiEnvelope,
 } from './ViewerProtocol';
 
+const IME_SENTINEL: string = ' ';
+
+class DesktopSurfaceController extends XComponentController {
+  onCreated: ((surfaceId: string, width: number, height: number) => void) | null = null;
+  onChanged: ((surfaceId: string, width: number, height: number) => void) | null = null;
+  onDestroyed: ((surfaceId: string) => void) | null = null;
+
+  override onSurfaceCreated(surfaceId: string): void {
+    const rect = this.getXComponentSurfaceRect();
+    if (this.onCreated) {
+      this.onCreated(surfaceId, rect.surfaceWidth, rect.surfaceHeight);
+    }
+  }
+
+  override onSurfaceChanged(surfaceId: string, rect: SurfaceRect): void {
+    if (this.onChanged) {
+      this.onChanged(surfaceId, rect.surfaceWidth, rect.surfaceHeight);
+    }
+  }
+
+  override onSurfaceDestroyed(surfaceId: string): void {
+    if (this.onDestroyed) {
+      this.onDestroyed(surfaceId);
+    }
+  }
+}
+
+/** Thin platform adapter for the shared Rust NSH remote desktop controls; no toolbar or keyboard UI lives here. */
 @Component
 export struct RemoteDesktopView {
-  @State private ui: ViewerUiSnapshot = createDefaultViewerUiSnapshot();
-  @State private toolbarCollapsed: boolean = false;
-  @State private textBarOpen: boolean = false;
-  @State private textDraft: string = '';
-  @State private trackpadMode: boolean = false;
-  private xComponentController: XComponentController = new XComponentController();
+  @State private imeBuffer: string = IME_SENTINEL;
+  private surface: NshSurface = new NshSurface(this.getUIContext(), { passThroughTouches: true });
+  private xComponentController: DesktopSurfaceController = new DesktopSurfaceController();
+  private input: OhosRemoteDesktopInput = new OhosRemoteDesktopInput(
+    (cmd: string): void => {
+      viewerSendCommand(cmd);
+    },
+    (seq: string): void => {
+      viewerSendSequence(seq);
+    },
+    (): void => {
+      this.syncLocalClipboardToRemote(false);
+    },
+  );
+  private ui: ViewerUiEnvelope = createDefaultViewerUiEnvelope();
   private unsubscribeUi: (() => void) | null = null;
+  private mainWindow: window.Window | null = null;
+  private controlsHandle: number = 0;
+  private destroyed: boolean = false;
+  private closeSent: boolean = false;
+
+  private paused: boolean = false;
+  private relativeMouse: boolean = false;
+  private reverseScroll: boolean = false;
+  private clipboardSharing: boolean = true;
+  private dragging: boolean = false;
+  private pinchZoom: boolean = true;
+  private fullscreen: boolean = deviceInfo.deviceType !== '2in1';
+  private hackerOpen: boolean = false;
+  private imeFocused: boolean = false;
+  private imeVisible: boolean = false;
+  private suppressImeChange: boolean = false;
+
+  private viewportW: number = 960;
+  private viewportH: number = 640;
+  private insets: Array<number> = [0, 0, 0, 0];
+
   private heldMouseMask: number = 0;
   private activeTouchX: number = 0;
   private activeTouchY: number = 0;
   private activeTouchMoved: boolean = false;
   private activeTouchMulti: boolean = false;
   private prevPinchScale: number = 1.0;
+  private prevDragOffsetX: number = 0;
+  private prevDragOffsetY: number = 0;
+
+  private readonly onAvoidAreaChange = (_opts: window.AvoidAreaOptions): void => {
+    this.refreshWindowInsets();
+  };
+
+  private readonly onKeyboardHeightChange = (heightPx: number): void => {
+    const wasVisible = this.imeVisible;
+    this.imeVisible = heightPx > 0;
+    if (wasVisible && !this.imeVisible && this.imeFocused) {
+      this.focusVideoSurface();
+    }
+    this.refreshWindowInsets();
+  };
 
   aboutToAppear(): void {
-    this.unsubscribeUi = subscribeViewerUiSnapshot((snapshot: ViewerUiSnapshot): void => {
-      this.ui = snapshot;
+    try {
+      this.getUIContext().setKeyboardAvoidMode(KeyboardAvoidMode.NONE);
+    } catch {
+      // Optional on older runtimes.
+    }
+
+    this.xComponentController.onCreated = (id: string, w: number, h: number): void => {
+      try {
+        viewerSurfaceCreated(id, w, h);
+      } catch (e) {
+        const err = e as Error;
+        emitViewerJsonEvent(serializeViewerErrorEvent(err.message ?? String(e)));
+      }
+    };
+    this.xComponentController.onChanged = (id: string, w: number, h: number): void => {
+      viewerSurfaceChanged(id, w, h);
+    };
+    this.xComponentController.onDestroyed = (id: string): void => {
+      viewerSurfaceDestroyed(id);
+    };
+
+    this.surface.setErrorHandler((message: string): void => {
+      if (!this.destroyed) {
+        emitViewerJsonEvent(serializeViewerErrorEvent(message));
+      }
+    });
+
+    this.controlsHandle = viewerAttachControls(
+      this.surface,
+      this.snapshotJson(),
+      (actionJson: string): void => {
+        if (!this.destroyed) {
+          this.dispatchAction(actionJson);
+        }
+      },
+    );
+
+    this.bindWindowMetrics();
+    setRemoteDesktopBackHandler((): boolean => this.handleBackPress());
+
+    this.unsubscribeUi = subscribeViewerUiEnvelope((next: ViewerUiEnvelope): void => {
+      this.applyUiState(next);
     });
   }
 
   aboutToDisappear(): void {
+    if (this.destroyed) {
+      return;
+    }
+    setRemoteDesktopBackHandler(null);
     if (this.unsubscribeUi) {
       this.unsubscribeUi();
       this.unsubscribeUi = null;
     }
+    this.unbindWindowMetrics();
+    this.releaseInput(false);
+    this.destroyed = true;
+    if (this.controlsHandle !== 0) {
+      viewerDetachControls(this.controlsHandle);
+      this.controlsHandle = 0;
+    }
+    this.surface.dispose();
   }
 
-  private isZh(): boolean {
-    return this.ui.locale.toLowerCase().startsWith('zh');
+  private bindWindowMetrics(): void {
+    const host = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+    const stage = host?.windowStage;
+    if (!stage) {
+      return;
+    }
+    stage.getMainWindow()
+      .then((win: window.Window): void => {
+        if (this.destroyed) {
+          return;
+        }
+        this.mainWindow = win;
+        try {
+          win.on('avoidAreaChange', this.onAvoidAreaChange);
+        } catch {}
+        try {
+          win.on('keyboardHeightChange', this.onKeyboardHeightChange);
+        } catch {}
+        this.refreshWindowInsets();
+      })
+      .catch((): void => {});
   }
 
-  private statusLabel(): string {
-    const codecSuffix = this.ui.codec.length > 0 ? ` · ${this.ui.codec.toUpperCase()}` : '';
-    if (this.ui.status === 'connected') {
-      return (this.isZh() ? '已连接' : 'Connected') + codecSuffix;
+  private unbindWindowMetrics(): void {
+    const win = this.mainWindow;
+    this.mainWindow = null;
+    if (!win) {
+      return;
     }
-    if (this.ui.status === 'starting') {
-      return (this.isZh() ? '正在启动画面...' : 'Starting stream...') + codecSuffix;
+    try {
+      win.off('avoidAreaChange', this.onAvoidAreaChange);
+    } catch {}
+    try {
+      win.off('keyboardHeightChange', this.onKeyboardHeightChange);
+    } catch {}
+  }
+
+  private refreshWindowInsets(): void {
+    const win = this.mainWindow;
+    if (!win || this.destroyed) {
+      return;
     }
-    if (this.ui.status === 'error') {
-      return this.isZh() ? '连接失败' : 'Connection failed';
+    const uiCtx = this.getUIContext();
+    let leftPx = 0;
+    let topPx = 0;
+    let rightPx = 0;
+    let bottomPx = 0;
+    const types: Array<window.AvoidAreaType> = [
+      window.AvoidAreaType.TYPE_SYSTEM,
+      window.AvoidAreaType.TYPE_CUTOUT,
+      window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR,
+      window.AvoidAreaType.TYPE_KEYBOARD,
+    ];
+    for (let i = 0; i < types.length; i++) {
+      try {
+        const area = win.getWindowAvoidArea(types[i]);
+        if (area.visible) {
+          leftPx = Math.max(leftPx, area.leftRect.width);
+          topPx = Math.max(topPx, area.topRect.height);
+          rightPx = Math.max(rightPx, area.rightRect.width);
+          bottomPx = Math.max(bottomPx, area.bottomRect.height);
+        }
+      } catch {
+        // Ignore unsupported avoid-area category on desktop/emulator.
+      }
     }
-    if (this.ui.status === 'disconnected') {
-      return this.isZh() ? '已断开' : 'Disconnected';
+    this.insets = [
+      uiCtx.px2vp(leftPx),
+      uiCtx.px2vp(topPx),
+      uiCtx.px2vp(rightPx),
+      uiCtx.px2vp(bottomPx),
+    ];
+    this.publishControls();
+  }
+
+  private applyUiState(next: ViewerUiEnvelope): void {
+    if (this.destroyed) {
+      return;
     }
-    return this.isZh() ? '正在连接远程桌面...' : 'Connecting to remote desktop...';
+    const wasEnabled = this.input.enabled;
+    const displayChanged = next.displayId !== this.ui.displayId;
+    this.ui = next;
+    this.input.pasteCode = (next.platform === 'darwin' || next.platform === 'macos') ? 'MetaLeft' : 'ControlLeft';
+    if (this.input.pasteCode === 'MetaLeft') {
+      this.input.pasteShift = false;
+    }
+    this.dispatchAction(serializeSessionChangedAction(wasEnabled, displayChanged));
+  }
+
+  private isInputAvailable(): boolean {
+    return this.ui.status === 'connected' && this.ui.control && this.ui.inputReady;
+  }
+
+  private snapshotJson(): string {
+    return `{"ui":${this.ui.rawJson},"mobile":true,"paused":${this.paused},"reverseScroll":${this.reverseScroll},"clipboardSharing":${this.clipboardSharing},"fullscreen":${this.fullscreen},"dark":${this.ui.dark},"pinchZoom":${this.pinchZoom},"relativeMouse":${this.relativeMouse},"keyboardOpen":${this.imeVisible || this.imeFocused},"hackerOpen":${this.hackerOpen},"pasteShift":${this.input.pasteShift},"dragging":${this.dragging},"modifiers":${JSON.stringify(this.input.modifiers)},"viewport":[${this.viewportW},${this.viewportH}],"insets":${JSON.stringify(this.insets)}}`;
+  }
+
+  private publishControls(): void {
+    if (!this.destroyed && this.controlsHandle !== 0) {
+      try {
+        viewerUpdateControls(this.controlsHandle, this.snapshotJson());
+      } catch {
+        // Ignore transient teardown race.
+      }
+    }
+  }
+
+  private dispatchAction(actionJson: string): void {
+    if (this.destroyed) {
+      return;
+    }
+    let effects: Array<ParsedControlEffect> = [];
+    try {
+      effects = parseControlEffectsJson(viewerControlEffects(this.snapshotJson(), actionJson));
+    } catch {
+      return;
+    }
+    for (let i = 0; i < effects.length; i++) {
+      this.executeEffect(effects[i]);
+    }
+    this.input.enabled = this.isInputAvailable() && !this.paused;
+    this.publishControls();
+  }
+
+  private executeEffect(effect: ParsedControlEffect): void {
+    const kind = effect.type;
+    if (kind === 'release') {
+      this.releaseInput(effect.boolValue);
+      return;
+    }
+    if (kind === 'paused') {
+      this.paused = effect.boolValue;
+      viewerSendCommand(serializePauseInputCommand(this.paused));
+      return;
+    }
+    if (kind === 'relativeMouse') {
+      this.relativeMouse = effect.boolValue;
+      return;
+    }
+    if (kind === 'dragButton') {
+      this.dragging = effect.boolValue;
+      viewerSendTouch(this.dragging ? 11 : 12, 0, 0, 0, 0);
+      return;
+    }
+    if (kind === 'resetPointer') {
+      viewerSendTouch(14, 0, 0, 0, 0);
+      return;
+    }
+    if (kind === 'hackerOpen') {
+      this.hackerOpen = effect.boolValue;
+      return;
+    }
+    if (kind === 'modifiers') {
+      this.input.setModifiers(effect.modifiers);
+      return;
+    }
+    if (kind === 'chord') {
+      this.resetLocalPointerAndKeyHolds(false);
+      this.dragging = false;
+      if (this.input.enabled && effect.chordCodes.length > 0) {
+        if (effect.chordCodes.includes('KeyV') || effect.chordCodes.includes('Insert')) {
+          this.syncLocalClipboardToRemote(false);
+        }
+        viewerSendChord(effect.chordCodes);
+      }
+      return;
+    }
+    if (kind === 'fullscreen') {
+      this.fullscreen = effect.boolValue;
+      this.applyWindowFullscreen(this.fullscreen);
+      return;
+    }
+    if (kind === 'keyboard') {
+      this.setSoftKeyboardOpen(effect.boolValue);
+      return;
+    }
+    if (kind === 'pasteShift') {
+      this.input.pasteShift = effect.boolValue;
+      return;
+    }
+    if (kind === 'reverseScroll') {
+      this.reverseScroll = effect.boolValue;
+      return;
+    }
+    if (kind === 'clipboardSharing') {
+      this.clipboardSharing = effect.boolValue;
+      setClipboardSharingEnabled(this.clipboardSharing);
+      return;
+    }
+    if (kind === 'syncClipboard') {
+      this.syncLocalClipboardToRemote(true);
+      return;
+    }
+    if (kind === 'pinchZoom') {
+      this.pinchZoom = effect.boolValue;
+      return;
+    }
+    if (kind === 'resetZoom') {
+      viewerSendTouch(17, 0, 0, 0, 0);
+      return;
+    }
+    if (kind === 'secureAttention') {
+      if (this.input.enabled) {
+        viewerSendCommand('{"type":"input","event":{"type":"secureAttention"}}');
+      }
+      return;
+    }
+    if (kind === 'emit') {
+      if (effect.emitJson !== null) {
+        emitViewerJsonEvent(effect.emitJson);
+      }
+      return;
+    }
+    if (kind === 'close') {
+      this.requestCloseAndFinish();
+    }
+  }
+
+  private applyWindowFullscreen(enable: boolean): void {
+    const win = this.mainWindow;
+    if (!win) {
+      return;
+    }
+    try {
+      if (deviceInfo.deviceType === '2in1') {
+        if (enable) {
+          win.maximize().catch((): void => {});
+        } else {
+          win.recover().catch((): void => {});
+        }
+      } else {
+        win.setWindowLayoutFullScreen(true).catch((): void => {});
+        win.setWindowSystemBarEnable(enable ? [] : ['status', 'navigation']).catch((): void => {});
+      }
+    } catch {
+      // Ignore on unsupported window managers.
+    }
+  }
+
+  private setSoftKeyboardOpen(open: boolean): void {
+    if (open) {
+      this.resetImeBuffer();
+      try {
+        this.getUIContext().getFocusController().requestFocus('deskfleet_hidden_ime');
+      } catch {}
+    } else {
+      this.focusVideoSurface();
+    }
+  }
+
+  private focusVideoSurface(): void {
+    try {
+      this.getUIContext().getFocusController().requestFocus('deskfleet_viewer');
+    } catch {}
+  }
+
+  private resetImeBuffer(): void {
+    this.suppressImeChange = true;
+    this.imeBuffer = IME_SENTINEL;
+    this.suppressImeChange = false;
+  }
+
+  private syncLocalClipboardToRemote(force: boolean): void {
+    if (!this.input.enabled || (!force && !this.clipboardSharing)) {
+      return;
+    }
+    try {
+      pasteboard.getSystemPasteboard().getData()
+        .then((data: pasteboard.PasteData): void => {
+          const text = data.getPrimaryText();
+          if (typeof text === 'string' && text.length > 0 && !this.destroyed) {
+            viewerSendCommand(serializeClipboardCommand(text));
+          }
+        })
+        .catch((): void => {});
+    } catch {
+      // Ignore pasteboard permission/availability errors.
+    }
+  }
+
+  private resetLocalPointerAndKeyHolds(preserveModifiers: boolean): void {
+    if (this.heldMouseMask !== 0) {
+      this.heldMouseMask = 0;
+      viewerSendPointer(3, 0, 0, 0);
+    }
+    this.activeTouchMoved = false;
+    this.activeTouchMulti = false;
+    this.input.clearHolds(preserveModifiers);
+  }
+
+  private releaseInput(preserveModifiers: boolean): void {
+    this.resetLocalPointerAndKeyHolds(preserveModifiers);
+    if (this.dragging) {
+      this.dragging = false;
+      viewerSendTouch(12, 0, 0, 0, 0);
+    }
+    viewerSendCommand('{"type":"input","event":{"type":"releaseAll"}}');
+  }
+
+  private handleBackPress(): boolean {
+    if (this.imeVisible || this.imeFocused) {
+      this.focusVideoSurface();
+      return true;
+    }
+    if (this.hackerOpen) {
+      this.hackerOpen = false;
+      this.input.clearModifiers();
+      this.publishControls();
+      return true;
+    }
+    if (this.controlsHandle !== 0 && viewerDismissPanel(this.controlsHandle)) {
+      return true;
+    }
+    this.requestCloseAndFinish();
+    return true;
+  }
+
+  private requestCloseAndFinish(): void {
+    this.releaseInput(false);
+    if (!this.closeSent) {
+      this.closeSent = true;
+      viewerSendTouch(7, 0, 0, 0, 0);
+    }
+    requestCloseRemoteDesktopAbility();
+  }
+
+  private handleImeTextChange(next: string): void {
+    if (this.suppressImeChange || next === IME_SENTINEL) {
+      return;
+    }
+    if (next.length === 0) {
+      this.input.stroke('Backspace');
+      this.publishControls();
+      this.resetImeBuffer();
+      return;
+    }
+    const added = next.startsWith(IME_SENTINEL) ? next.slice(IME_SENTINEL.length) : next;
+    if (added.length > 0) {
+      this.input.commitText(added);
+      this.publishControls();
+    }
+    this.resetImeBuffer();
+  }
+
+  private handleHardwareKeyEvent(event: KeyEvent): void {
+    if (!this.input.enabled || this.destroyed) {
+      return;
+    }
+    if (!this.imeFocused && this.controlsHandle !== 0 && viewerControlsOwnFocus(this.controlsHandle)) {
+      return;
+    }
+    const domCode = mapOhosKeyCodeToDomCode(event.keyCode);
+    if (domCode !== null && this.input.hardwareKey(domCode, event.type === KeyType.Down)) {
+      this.publishControls();
+    }
   }
 
   private mouseButtonBit(btn: MouseButton): number {
@@ -75,31 +560,45 @@ export struct RemoteDesktopView {
   }
 
   private handleMouseEvent(event: MouseEvent): void {
+    if (this.heldMouseMask === 0 && this.controlsHandle !== 0 && viewerControlsHit(this.controlsHandle, event.x, event.y, false)) {
+      return;
+    }
     const pxX = this.getUIContext().vp2px(event.x);
     const pxY = this.getUIContext().vp2px(event.y);
     const bit = this.mouseButtonBit(event.button);
 
     if (event.action === MouseAction.Press && bit !== 0) {
+      if (this.input.enabled && !this.imeFocused && this.controlsHandle !== 0) {
+        viewerDismissPanel(this.controlsHandle);
+        this.focusVideoSurface();
+      }
       const wasEmpty = this.heldMouseMask === 0;
       this.heldMouseMask = this.heldMouseMask | bit;
-      viewer.viewerSendPointer(wasEmpty ? 1 : 2, this.heldMouseMask, pxX, pxY);
+      viewerSendPointer(wasEmpty ? 1 : 2, this.heldMouseMask, pxX, pxY);
       return;
     }
     if (event.action === MouseAction.Release && bit !== 0) {
       this.heldMouseMask = this.heldMouseMask & (~bit);
-      if (this.heldMouseMask === 0) {
-        viewer.viewerSendPointer(3, 0, pxX, pxY);
-      } else {
-        viewer.viewerSendPointer(2, this.heldMouseMask, pxX, pxY);
-      }
+      viewerSendPointer(this.heldMouseMask === 0 ? 3 : 2, this.heldMouseMask, pxX, pxY);
       return;
     }
     if (event.action === MouseAction.Move) {
-      if (this.heldMouseMask !== 0) {
-        viewer.viewerSendPointer(2, this.heldMouseMask, pxX, pxY);
-      } else {
-        viewer.viewerSendPointer(0, 0, pxX, pxY);
-      }
+      viewerSendPointer(this.heldMouseMask !== 0 ? 2 : 0, this.heldMouseMask, pxX, pxY);
+    }
+  }
+
+  private handleAxisEvent(event: AxisEvent): void {
+    if (this.controlsHandle !== 0 && viewerControlsHit(this.controlsHandle, event.x, event.y, false)) {
+      return;
+    }
+    if (!this.input.enabled) {
+      return;
+    }
+    const scale = this.reverseScroll ? -12 : 12;
+    const dx = event.getHorizontalAxisValue() * scale;
+    const dy = event.getVerticalAxisValue() * scale;
+    if (dx !== 0 || dy !== 0) {
+      viewerSendCommand(serializeInputWheelCommand(dx, dy));
     }
   }
 
@@ -116,6 +615,10 @@ export struct RemoteDesktopView {
     const pxY = this.getUIContext().vp2px(t.y);
 
     if (event.type === TouchType.Down) {
+      if (this.input.enabled && !this.imeFocused && this.controlsHandle !== 0) {
+        viewerDismissPanel(this.controlsHandle);
+        this.focusVideoSurface();
+      }
       this.activeTouchX = pxX;
       this.activeTouchY = pxY;
       this.activeTouchMoved = false;
@@ -130,15 +633,11 @@ export struct RemoteDesktopView {
       }
       if (!this.activeTouchMoved) {
         this.activeTouchMoved = true;
-        if (!this.trackpadMode) {
-          viewer.viewerSendTouch(2, this.activeTouchX, this.activeTouchY, 0, 0);
+        if (!this.relativeMouse) {
+          viewerSendTouch(2, this.activeTouchX, this.activeTouchY, 0, 0);
         }
       }
-      if (this.trackpadMode) {
-        viewer.viewerSendTouch(8, pxX, pxY, dx, dy);
-      } else {
-        viewer.viewerSendTouch(3, pxX, pxY, dx, dy);
-      }
+      viewerSendTouch(this.relativeMouse ? 8 : 3, pxX, pxY, dx, dy);
       this.activeTouchX = pxX;
       this.activeTouchY = pxY;
       return;
@@ -146,11 +645,17 @@ export struct RemoteDesktopView {
     if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
       if (!this.activeTouchMulti) {
         if (this.activeTouchMoved) {
-          if (!this.trackpadMode) {
-            viewer.viewerSendTouch(4, pxX, pxY, 0, 0);
+          if (!this.relativeMouse) {
+            viewerSendTouch(4, pxX, pxY, 0, 0);
           }
         } else if (event.type === TouchType.Up) {
-          viewer.viewerSendTouch(this.trackpadMode ? 9 : 0, pxX, pxY, 0, 0);
+          if (this.dragging) {
+            this.dragging = false;
+            viewerSendTouch(12, 0, 0, 0, 0);
+            this.publishControls();
+          } else {
+            viewerSendTouch(this.relativeMouse ? 9 : 0, pxX, pxY, 0, 0);
+          }
         }
       }
       this.activeTouchMoved = false;
@@ -158,56 +663,33 @@ export struct RemoteDesktopView {
     }
   }
 
-  private cycleDisplay(): void {
-    if (this.ui.displays.length <= 1) {
-      return;
-    }
-    let idx = 0;
-    for (let i = 0; i < this.ui.displays.length; i++) {
-      if (this.ui.displays[i].id === this.ui.displayId) {
-        idx = (i + 1) % this.ui.displays.length;
-        break;
-      }
-    }
-    const next: ViewerDisplayOption = this.ui.displays[idx];
-    emitViewerJsonEvent(serializeSelectDisplayEvent(next.id));
-  }
-
-  private cycleCodec(): void {
-    const choices: Array<string> = ['auto'];
-    for (let i = 0; i < this.ui.availableCodecs.length; i++) {
-      choices.push(this.ui.availableCodecs[i]);
-    }
-    let idx = 0;
-    for (let i = 0; i < choices.length; i++) {
-      if (choices[i] === this.ui.codecPreference) {
-        idx = (i + 1) % choices.length;
-        break;
-      }
-    }
-    emitViewerJsonEvent(serializeSelectCodecEvent(choices[idx]));
-  }
-
-  private commitDraftText(): void {
-    if (this.textDraft.length === 0) {
-      return;
-    }
-    viewer.viewerSendCommand(serializeTextCommitCommand(this.textDraft, this.ui.platform));
-    this.textDraft = '';
-    this.textBarOpen = false;
-  }
-
-  private disconnectAndClose(): void {
-    emitViewerJsonEvent(serializeSimpleViewerEvent('closeRequested'));
-    requestCloseRemoteDesktopAbility();
-  }
-
   build() {
-    Stack({ alignContent: Alignment.Top }) {
+    Stack({ alignContent: Alignment.TopStart }) {
+      TextInput({ text: this.imeBuffer })
+        .id('deskfleet_hidden_ime')
+        .width(1)
+        .height(1)
+        .opacity(0)
+        .enableKeyboardOnFocus(true)
+        .onFocus((): void => {
+          this.imeFocused = true;
+          this.publishControls();
+        })
+        .onBlur((): void => {
+          this.imeFocused = false;
+          this.publishControls();
+        })
+        .onChange((val: string): void => {
+          this.handleImeTextChange(val);
+        })
+        .onSubmit((): void => {
+          this.input.stroke('Enter');
+          this.publishControls();
+        })
+
       XComponent({
         id: 'deskfleet_viewer',
         type: XComponentType.SURFACE,
-        libraryname: 'deskfleet_viewer',
         controller: this.xComponentController,
       })
         .width('100%')
@@ -215,22 +697,8 @@ export struct RemoteDesktopView {
         .backgroundColor('#050A20')
         .focusable(true)
         .defaultFocus(true)
-        .onMouse((event: MouseEvent): void => {
-          this.handleMouseEvent(event);
-        })
-        .onAxisEvent((event: AxisEvent): void => {
-          const dx = event.getHorizontalAxisValue() * 12;
-          const dy = event.getVerticalAxisValue() * 12;
-          if (dx !== 0 || dy !== 0) {
-            viewer.viewerSendCommand(serializeInputWheelCommand(dx, dy));
-          }
-        })
         .onKeyEvent((event: KeyEvent): void => {
-          const domCode = mapOhosKeyCodeToDomCode(event.keyCode);
-          if (domCode !== null) {
-            const pressed = event.type === KeyType.Down;
-            viewer.viewerSendCommand(serializeInputKeyCommand(domCode, pressed, false));
-          }
+          this.handleHardwareKeyEvent(event);
         })
         .onTouch((event: TouchEvent): void => {
           this.handleTouchEvent(event);
@@ -241,200 +709,69 @@ export struct RemoteDesktopView {
               this.prevPinchScale = 1.0;
             })
             .onActionUpdate((event: GestureEvent): void => {
-              if (event.scale > 0 && this.prevPinchScale > 0) {
+              if (this.pinchZoom && event.scale > 0 && this.prevPinchScale > 0) {
                 const ratio = event.scale / this.prevPinchScale;
                 this.prevPinchScale = event.scale;
                 const cx = this.getUIContext().vp2px(event.pinchCenterX);
                 const cy = this.getUIContext().vp2px(event.pinchCenterY);
-                viewer.viewerSendTouch(15, cx, cy, ratio, 0);
+                viewerSendTouch(15, cx, cy, ratio, 0);
               }
             })
             .onActionEnd((): void => {
-              viewer.viewerSendTouch(16, 0, 0, 0, 0);
+              if (this.pinchZoom) {
+                viewerSendTouch(16, 0, 0, 0, 0);
+              }
             }),
         )
 
-      if (this.ui.status !== 'connected') {
-        Column({ space: 14 }) {
-          Text(this.ui.title)
-            .fontSize(17)
-            .fontWeight(FontWeight.Medium)
-            .fontColor('#E7E9EF')
-          Text(this.statusLabel())
-            .fontSize(14)
-            .fontColor('#A3A9B7')
-          if (this.ui.error.length > 0) {
-            Text(this.ui.error)
-              .fontSize(13)
-              .fontColor('#F47C71')
-              .textAlign(TextAlign.Center)
-          }
-          Row({ space: 12 }) {
-            if (this.ui.status === 'error' || this.ui.status === 'disconnected') {
-              Button(this.isZh() ? '重新连接' : 'Reconnect')
-                .height(36)
-                .backgroundColor('#4A5BD4')
-                .fontColor('#FFFFFF')
-                .fontSize(13)
-                .onClick((): void => {
-                  emitViewerJsonEvent(serializeSimpleViewerEvent('reconnect'));
-                })
-            }
-            Button(this.isZh() ? '关闭窗口' : 'Close')
-              .height(36)
-              .backgroundColor('#2A2E38')
-              .fontColor('#F47C71')
-              .fontSize(13)
-              .onClick((): void => {
-                this.disconnectAndClose();
-              })
-          }
-        }
-        .padding(24)
-        .backgroundColor('#E61F222A')
-        .borderRadius(14)
-        .border({ width: 1, color: '#2C303A' })
-        .constraintSize({ maxWidth: 420 })
-        .margin({ top: 96 })
-      }
-
-      Column({ space: 8 }) {
-        Row({ space: 8 }) {
-          Button(this.toolbarCollapsed ? '▸' : '▾')
-            .height(32)
-            .backgroundColor('#23262F')
-            .fontColor('#E7E9EF')
-            .fontSize(13)
-            .onClick((): void => {
-              this.toolbarCollapsed = !this.toolbarCollapsed;
-            })
-
-          Text(this.toolbarCollapsed ? this.ui.title : `${this.ui.title} · ${this.statusLabel()}`)
-            .fontSize(13)
-            .fontColor('#E7E9EF')
-            .maxLines(1)
-            .constraintSize({ maxWidth: 260 })
-
-          if (!this.toolbarCollapsed) {
-            if (this.ui.displays.length > 1) {
-              Button(this.isZh() ? '切换屏幕' : 'Display')
-                .height(32)
-                .backgroundColor('#23262F')
-                .fontColor('#E7E9EF')
-                .fontSize(12)
-                .onClick((): void => {
-                  this.cycleDisplay();
-                })
-            }
-
-            Button(`${this.isZh() ? '编码' : 'Codec'}: ${this.ui.codecPreference.toUpperCase()}`)
-              .height(32)
-              .backgroundColor('#23262F')
-              .fontColor('#E7E9EF')
-              .fontSize(12)
-              .onClick((): void => {
-                this.cycleCodec();
-              })
-
-            Button(this.ui.control ? (this.isZh() ? '操控中' : 'Control') : (this.isZh() ? '仅观看' : 'View Only'))
-              .height(32)
-              .backgroundColor(this.ui.control ? '#2B3566' : '#23262F')
-              .fontColor(this.ui.control ? '#8E9BFF' : '#A3A9B7')
-              .fontSize(12)
-              .onClick((): void => {
-                emitViewerJsonEvent(serializeSetControlEvent(!this.ui.control));
-              })
-
-            Button(this.trackpadMode ? (this.isZh() ? '触控板' : 'Trackpad') : (this.isZh() ? '直触' : 'Touch'))
-              .height(32)
-              .backgroundColor('#23262F')
-              .fontColor('#E7E9EF')
-              .fontSize(12)
-              .onClick((): void => {
-                this.trackpadMode = !this.trackpadMode;
-              })
-
-            if (this.ui.audioAvailable) {
-              Button(this.ui.audioMuted ? (this.isZh() ? '已静音' : 'Muted') : (this.isZh() ? '声音' : 'Audio'))
-                .height(32)
-                .backgroundColor('#23262F')
-                .fontColor(this.ui.audioMuted ? '#A3A9B7' : '#4CC38A')
-                .fontSize(12)
-                .onClick((): void => {
-                  emitViewerJsonEvent(serializeSetAudioMutedEvent(!this.ui.audioMuted));
-                })
-            }
-
-            Button(this.isZh() ? '输入/粘贴' : 'Type/Paste')
-              .height(32)
-              .backgroundColor(this.textBarOpen ? '#2B3566' : '#23262F')
-              .fontColor('#E7E9EF')
-              .fontSize(12)
-              .onClick((): void => {
-                this.textBarOpen = !this.textBarOpen;
-              })
-
-            Button('100%')
-              .height(32)
-              .backgroundColor('#23262F')
-              .fontColor('#A3A9B7')
-              .fontSize(12)
-              .onClick((): void => {
-                viewer.viewerSendTouch(17, 0, 0, 0, 0);
-              })
-          }
-
-          Button(this.isZh() ? '断开' : 'Disconnect')
-            .height(32)
-            .backgroundColor('#3A2024')
-            .fontColor('#F47C71')
-            .fontSize(12)
-            .onClick((): void => {
-              this.disconnectAndClose();
-            })
-        }
-        .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-        .backgroundColor('#E61F222A')
-        .borderRadius(12)
-        .border({ width: 1, color: '#2C303A' })
-
-        if (this.textBarOpen) {
-          Row({ space: 8 }) {
-            TextInput({
-              text: this.textDraft,
-              placeholder: this.isZh() ? '输入或粘贴要发送到远程桌面的文本...' : 'Type or paste text to send to remote desktop...',
-            })
-              .width(300)
-              .height(36)
-              .fontColor('#E7E9EF')
-              .placeholderColor('#7C8393')
-              .backgroundColor('#23262F')
-              .onChange((val: string): void => {
-                this.textDraft = val;
-              })
-              .onSubmit((): void => {
-                this.commitDraftText();
-              })
-
-            Button(this.isZh() ? '发送' : 'Send')
-              .height(36)
-              .backgroundColor('#4A5BD4')
-              .fontColor('#FFFFFF')
-              .fontSize(12)
-              .onClick((): void => {
-                this.commitDraftText();
-              })
-          }
-          .padding(8)
-          .backgroundColor('#E61F222A')
-          .borderRadius(12)
-          .border({ width: 1, color: '#2C303A' })
-        }
-      }
-      .margin({ top: 12 })
+      ContentSlot(this.surface.content)
     }
     .width('100%')
     .height('100%')
     .backgroundColor('#050A20')
+    .onAreaChange((_oldArea: Area, newArea: Area): void => {
+      const w = Number(newArea.width);
+      const h = Number(newArea.height);
+      if (w > 0 && h > 0 && (w !== this.viewportW || h !== this.viewportH)) {
+        this.viewportW = w;
+        this.viewportH = h;
+        this.publishControls();
+      }
+    })
+    .onMouse((event: MouseEvent): void => {
+      this.handleMouseEvent(event);
+    })
+    .onAxisEvent((event: AxisEvent): void => {
+      this.handleAxisEvent(event);
+    })
+    .priorityGesture(
+      PanGesture({ fingers: 1, distance: 3 })
+        .onActionStart((event: GestureEvent): void => {
+          this.prevDragOffsetX = event.offsetX;
+          this.prevDragOffsetY = event.offsetY;
+          this.releaseInput(false);
+        })
+        .onActionUpdate((event: GestureEvent): void => {
+          if (this.controlsHandle !== 0) {
+            const dx = event.offsetX - this.prevDragOffsetX;
+            const dy = event.offsetY - this.prevDragOffsetY;
+            this.prevDragOffsetX = event.offsetX;
+            this.prevDragOffsetY = event.offsetY;
+            viewerDragToolbar(this.controlsHandle, dx, dy);
+          }
+        }),
+    )
+    .onGestureJudgeBegin((gestureInfo: GestureInfo, event: BaseGestureEvent): GestureJudgeResult => {
+      if (gestureInfo.type === GestureControl.GestureType.PAN_GESTURE) {
+        if (this.controlsHandle !== 0 && event.fingerList.length > 0) {
+          const finger = event.fingerList[0];
+          if (finger && viewerControlsHit(this.controlsHandle, finger.localX, finger.localY, true)) {
+            return GestureJudgeResult.CONTINUE;
+          }
+        }
+        return GestureJudgeResult.REJECT;
+      }
+      return GestureJudgeResult.CONTINUE;
+    })
   }
 }

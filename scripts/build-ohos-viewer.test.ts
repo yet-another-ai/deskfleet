@@ -52,7 +52,7 @@ test("buildOhosViewerEnv configures OHOS toolchain paths and release symbol pres
     "/sdk/default/openharmony/native/llvm/bin/aarch64-unknown-linux-ohos-clang++",
     true,
   )
-  assert.equal(releaseEnv.OHOS_NDK_HOME, "/sdk/default/openharmony/native")
+  assert.equal(releaseEnv.OHOS_NDK_HOME, "/sdk/default/openharmony")
   assert.equal(
     releaseEnv.CMAKE_TOOLCHAIN_FILE_aarch64_unknown_linux_ohos,
     join("/sdk/default/openharmony/native", "build/cmake/ohos.toolchain.cmake"),

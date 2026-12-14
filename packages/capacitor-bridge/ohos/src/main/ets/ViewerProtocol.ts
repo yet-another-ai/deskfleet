@@ -1,23 +1,11 @@
-export interface ViewerDisplayOption {
-  id: number;
-  label: string;
-}
-
-export interface ViewerUiSnapshot {
+export interface ViewerUiEnvelope {
+  rawJson: string;
   status: string;
-  title: string;
   platform: string;
-  codec: string;
-  codecPreference: string;
-  availableCodecs: Array<string>;
-  displays: Array<ViewerDisplayOption>;
   displayId: number;
   control: boolean;
-  audioAvailable: boolean;
-  audioMuted: boolean;
   inputReady: boolean;
-  error: string;
-  locale: string;
+  secureAttention: boolean;
   dark: boolean;
 }
 
@@ -31,50 +19,44 @@ export interface ParsedPortMeta {
   peerId: string;
 }
 
-export interface ParsedCommandMeta {
-  type: string;
-  uiState: ViewerUiSnapshot | null;
-}
-
-export function createDefaultViewerUiSnapshot(): ViewerUiSnapshot {
+export function createDefaultViewerUiEnvelope(): ViewerUiEnvelope {
   return {
+    rawJson: '{"status":"connecting","title":"DeskFleet","displays":[],"displayId":0,"control":false,"inputReady":false,"secureAttention":false}',
     status: 'connecting',
-    title: 'DeskFleet',
     platform: '',
-    codec: '',
-    codecPreference: 'auto',
-    availableCodecs: [],
-    displays: [],
     displayId: 0,
     control: false,
-    audioAvailable: false,
-    audioMuted: false,
     inputReady: false,
-    error: '',
-    locale: 'zh',
+    secureAttention: false,
     dark: true,
   };
 }
 
-let currentUiSnapshot: ViewerUiSnapshot = createDefaultViewerUiSnapshot();
-const uiListeners: Set<(snapshot: ViewerUiSnapshot) => void> = new Set<(snapshot: ViewerUiSnapshot) => void>();
+let currentUiEnvelope: ViewerUiEnvelope = createDefaultViewerUiEnvelope();
+const uiListeners: Set<(envelope: ViewerUiEnvelope) => void> = new Set<(envelope: ViewerUiEnvelope) => void>();
 let viewerEventEmitter: ((payloadJson: string) => void) | null = null;
 let abilityCloseHandler: (() => void) | null = null;
+let abilityBackHandler: (() => boolean) | null = null;
+let clipboardSharingEnabled: boolean = true;
 
-export function getViewerUiSnapshot(): ViewerUiSnapshot {
-  return currentUiSnapshot;
+export function isClipboardSharingEnabled(): boolean {
+  return clipboardSharingEnabled;
 }
 
-export function setViewerUiSnapshot(next: ViewerUiSnapshot): void {
-  currentUiSnapshot = next;
-  uiListeners.forEach((fn: (snapshot: ViewerUiSnapshot) => void) => {
+export function setClipboardSharingEnabled(enabled: boolean): void {
+  clipboardSharingEnabled = enabled;
+}
+
+export function setViewerUiEnvelope(next: ViewerUiEnvelope): void {
+  currentUiEnvelope = next;
+  uiListeners.forEach((fn: (envelope: ViewerUiEnvelope) => void): void => {
     fn(next);
   });
 }
 
-export function subscribeViewerUiSnapshot(fn: (snapshot: ViewerUiSnapshot) => void): () => void {
+export function subscribeViewerUiEnvelope(fn: (envelope: ViewerUiEnvelope) => void): () => void {
   uiListeners.add(fn);
-  fn(currentUiSnapshot);
+  fn(currentUiEnvelope);
   return (): void => {
     uiListeners.delete(fn);
   };
@@ -100,6 +82,17 @@ export function requestCloseRemoteDesktopAbility(): void {
     abilityCloseHandler = null;
     fn();
   }
+}
+
+export function setRemoteDesktopBackHandler(handler: (() => boolean) | null): void {
+  abilityBackHandler = handler;
+}
+
+export function dispatchRemoteDesktopBackPress(): boolean {
+  if (abilityBackHandler) {
+    return abilityBackHandler();
+  }
+  return false;
 }
 
 export function parseNatResponse(rawJson: string): ParsedNatResponse {
@@ -164,97 +157,26 @@ export function isViewerClosedEvent(eventJson: string): boolean {
   }
 }
 
-export function parseViewerCommandMeta(rawJson: string): ParsedCommandMeta {
+export function parseViewerUiCommand(rawJson: string): ViewerUiEnvelope | null {
   try {
     const parsed = JSON.parse(rawJson) as Record<string, unknown>;
-    const type = typeof parsed.type === 'string' ? parsed.type : '';
-    if (type !== 'ui' || !parsed.state || typeof parsed.state !== 'object') {
-      return { type, uiState: null };
+    if (parsed.type !== 'ui' || !parsed.state || typeof parsed.state !== 'object') {
+      return null;
     }
     const s = parsed.state as Record<string, unknown>;
-    const displaysRaw = Array.isArray(s.displays) ? s.displays : [];
-    const displays: Array<ViewerDisplayOption> = [];
-    for (let i = 0; i < displaysRaw.length; i++) {
-      const item = displaysRaw[i] as Record<string, unknown>;
-      if (!item || typeof item !== 'object') continue;
-      const id = typeof item.id === 'number' ? item.id : 0;
-      const num = typeof item.displayNumber === 'number' ? item.displayNumber : i + 1;
-      const name = typeof item.name === 'string' && item.name.length > 0 ? ` · ${item.name}` : '';
-      const w = typeof item.width === 'number' ? item.width : 0;
-      const h = typeof item.height === 'number' ? item.height : 0;
-      const dim = w > 0 && h > 0 ? ` (${w}×${h})` : '';
-      displays.push({
-        id,
-        label: `#${num}${name}${dim}`,
-      });
-    }
-    const codecsRaw = Array.isArray(s.availableCodecs) ? s.availableCodecs : [];
-    const availableCodecs: Array<string> = [];
-    for (let i = 0; i < codecsRaw.length; i++) {
-      if (typeof codecsRaw[i] === 'string') {
-        availableCodecs.push(codecsRaw[i] as string);
-      }
-    }
-    const errStr =
-      (typeof s.error === 'string' && s.error.length > 0 ? s.error : '') ||
-      (typeof s.settingsError === 'string' && s.settingsError.length > 0 ? s.settingsError : '') ||
-      (typeof s.inputError === 'string' && s.inputError.length > 0 ? s.inputError : '');
-
     return {
-      type,
-      uiState: {
-        status: typeof s.status === 'string' ? s.status : 'connecting',
-        title: typeof s.title === 'string' && s.title.length > 0 ? s.title : 'DeskFleet',
-        platform: typeof s.platform === 'string' ? s.platform : '',
-        codec: typeof s.codec === 'string' ? s.codec : '',
-        codecPreference: typeof s.codecPreference === 'string' ? s.codecPreference : 'auto',
-        availableCodecs,
-        displays,
-        displayId: typeof s.displayId === 'number' ? s.displayId : 0,
-        control: s.control === true,
-        audioAvailable: s.audioAvailable === true,
-        audioMuted: s.audioMuted === true,
-        inputReady: s.inputReady === true,
-        error: errStr,
-        locale: typeof s.locale === 'string' ? s.locale : 'en',
-        dark: s.theme !== 'light',
-      },
+      rawJson: JSON.stringify(s),
+      status: typeof s.status === 'string' ? s.status : 'connecting',
+      platform: typeof s.platform === 'string' ? s.platform : '',
+      displayId: typeof s.displayId === 'number' ? s.displayId : 0,
+      control: s.control === true,
+      inputReady: s.inputReady === true,
+      secureAttention: s.secureAttention === true,
+      dark: s.theme !== 'light',
     };
   } catch {
-    return { type: '', uiState: null };
+    return null;
   }
-}
-
-export function serializeSelectDisplayEvent(displayId: number): string {
-  return JSON.stringify({ type: 'selectDisplay', displayId });
-}
-
-export function serializeSelectCodecEvent(codec: string): string {
-  return JSON.stringify({ type: 'selectCodec', codec });
-}
-
-export function serializeSetControlEvent(control: boolean): string {
-  return JSON.stringify({ type: 'setControl', control });
-}
-
-export function serializeSetAudioMutedEvent(muted: boolean): string {
-  return JSON.stringify({ type: 'setAudioMuted', muted });
-}
-
-export function serializeSimpleViewerEvent(type: string): string {
-  return JSON.stringify({ type });
-}
-
-export function serializeInputKeyCommand(code: string, pressed: boolean, repeat: boolean): string {
-  return JSON.stringify({
-    type: 'input',
-    event: {
-      type: 'key',
-      code,
-      pressed,
-      repeat,
-    },
-  });
 }
 
 export function serializeInputWheelCommand(deltaX: number, deltaY: number): string {
@@ -268,13 +190,12 @@ export function serializeInputWheelCommand(deltaX: number, deltaY: number): stri
   });
 }
 
-export function serializeTextCommitCommand(text: string, remotePlatform: string): string {
-  const pasteCode = remotePlatform === 'macos' ? 'MetaLeft' : 'ControlLeft';
+export function serializeTextCommitCommand(text: string, pasteCode: string, pasteShift: boolean): string {
   return JSON.stringify({
     type: 'text',
     text,
     pasteCode,
-    pasteShift: false,
+    pasteShift,
   });
 }
 
@@ -329,4 +250,32 @@ export function mapOhosKeyCodeToDomCode(keyCode: number): string | null {
   }
   const mapped = SPECIAL_KEY_MAP[keyCode];
   return typeof mapped === 'string' ? mapped : null;
+}
+
+export function mapAsciiCharToDomCode(ch: string): string | null {
+  if (ch.length !== 1) {
+    return null;
+  }
+  const code = ch.charCodeAt(0);
+  if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) {
+    return `Key${ch.toUpperCase()}`;
+  }
+  if (code >= 48 && code <= 57) {
+    return `Digit${ch}`;
+  }
+  if (ch === ' ') return 'Space';
+  if (ch === '\n' || ch === '\r') return 'Enter';
+  if (ch === '\t') return 'Tab';
+  if (ch === '-' || ch === '_') return 'Minus';
+  if (ch === '=' || ch === '+') return 'Equal';
+  if (ch === '[' || ch === '{') return 'BracketLeft';
+  if (ch === ']' || ch === '}') return 'BracketRight';
+  if (ch === '\\' || ch === '|') return 'Backslash';
+  if (ch === ';' || ch === ':') return 'Semicolon';
+  if (ch === '\'' || ch === '"') return 'Quote';
+  if (ch === ',' || ch === '<') return 'Comma';
+  if (ch === '.' || ch === '>') return 'Period';
+  if (ch === '/' || ch === '?') return 'Slash';
+  if (ch === '`' || ch === '~') return 'Backquote';
+  return null;
 }

@@ -9,19 +9,29 @@ import {
   PluginCall,
   readWantStringParam,
 } from '@yet-another-ai/cap-ohos';
-import viewer from 'libdeskfleet_viewer.so';
 import {
-  createDefaultViewerUiSnapshot,
+  portsCall as nativePortsCall,
+  portsCloseAll as nativePortsCloseAll,
+  portsInit as nativePortsInit,
+  testNat as nativeTestNat,
+  viewerSendCommand,
+  viewerStart,
+  viewerStop,
+} from 'libnsh_platform_harmonyos.so';
+import {
+  createDefaultViewerUiEnvelope,
   extractRemoteClipboardText,
+  isClipboardSharingEnabled,
   isViewerClosedEvent,
   parseNatResponse,
   parsePortCommandMeta,
-  parseViewerCommandMeta,
+  parseViewerUiCommand,
   requestCloseRemoteDesktopAbility,
   serializeClosePortPeer,
+  setClipboardSharingEnabled,
   setRemoteDesktopCloseHandler,
   setViewerEventEmitter,
-  setViewerUiSnapshot,
+  setViewerUiEnvelope,
 } from './ViewerProtocol';
 
 let nextPluginInstanceId: number = 1;
@@ -46,7 +56,7 @@ export function detachRemoteDesktopAbilityContext(): void {
     const owner = activeViewerPlugin;
     activeViewerOwnerId = 0;
     activeViewerPlugin = null;
-    viewer.viewerStop();
+    viewerStop();
     setViewerEventEmitter(null);
     owner.notifyListeners('viewerEvent', new JSObject().put('payload', '{"type":"closed"}'), true);
   }
@@ -70,7 +80,7 @@ export class DeskFleetBridgePlugin extends CapacitorPlugin {
       if (portsInitialized) {
         portsInitialized = false;
         try {
-          viewer.portsCloseAll();
+          nativePortsCloseAll();
         } catch {
           // Ignore native teardown error.
         }
@@ -78,7 +88,7 @@ export class DeskFleetBridgePlugin extends CapacitorPlugin {
     } else {
       this.ownedPortPeers.forEach((peerId: string): void => {
         try {
-          viewer.portsCall(serializeClosePortPeer(peerId));
+          nativePortsCall(serializeClosePortPeer(peerId));
         } catch {
           // Ignore already-closed peer.
         }
@@ -210,19 +220,22 @@ export class DeskFleetBridgePlugin extends CapacitorPlugin {
     }
     activeViewerOwnerId = this.instanceId;
     activeViewerPlugin = this;
-    setViewerUiSnapshot(createDefaultViewerUiSnapshot());
+    setClipboardSharingEnabled(true);
+    setViewerUiEnvelope(createDefaultViewerUiEnvelope());
 
     const emitToWeb = (payload: string): void => {
       if (activeViewerOwnerId !== this.instanceId) {
         return;
       }
-      const clipText = extractRemoteClipboardText(payload);
-      if (clipText !== null) {
-        try {
-          const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, clipText);
-          pasteboard.getSystemPasteboard().setData(data).catch((): void => {});
-        } catch {
-          // Ignore pasteboard write errors.
+      if (isClipboardSharingEnabled()) {
+        const clipText = extractRemoteClipboardText(payload);
+        if (clipText !== null) {
+          try {
+            const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, clipText);
+            pasteboard.getSystemPasteboard().setData(data).catch((): void => {});
+          } catch {
+            // Ignore pasteboard write errors.
+          }
         }
       }
       this.notifyListeners('viewerEvent', new JSObject().put('payload', payload), true);
@@ -232,7 +245,7 @@ export class DeskFleetBridgePlugin extends CapacitorPlugin {
     };
 
     setViewerEventEmitter(emitToWeb);
-    viewer.viewerStart((payload: string): void => {
+    viewerStart((payload: string): void => {
       emitToWeb(payload);
     });
 
@@ -261,12 +274,12 @@ export class DeskFleetBridgePlugin extends CapacitorPlugin {
       call.reject('Viewer session is no longer active in this window');
       return;
     }
-    const meta = parseViewerCommandMeta(command);
-    if (meta.uiState !== null) {
-      setViewerUiSnapshot(meta.uiState);
+    const uiEnvelope = parseViewerUiCommand(command);
+    if (uiEnvelope !== null) {
+      setViewerUiEnvelope(uiEnvelope);
     }
     try {
-      viewer.viewerSendCommand(command);
+      viewerSendCommand(command);
       call.resolve();
     } catch (e) {
       const err = e as Error;
@@ -288,7 +301,7 @@ export class DeskFleetBridgePlugin extends CapacitorPlugin {
     activeViewerPlugin = null;
     setViewerEventEmitter(null);
     try {
-      viewer.viewerStop();
+      viewerStop();
     } catch {
       // Ignore native stop failure.
     }
@@ -311,7 +324,7 @@ export class DeskFleetBridgePlugin extends CapacitorPlugin {
     }
     if (!portsInitialized) {
       portsInitialized = true;
-      viewer.portsInit((payload: string): void => {
+      nativePortsInit((payload: string): void => {
         const obj = new JSObject().put('payload', payload);
         livePlugins.forEach((plugin: DeskFleetBridgePlugin): void => {
           plugin.notifyListeners('portsEvent', obj);
@@ -319,7 +332,7 @@ export class DeskFleetBridgePlugin extends CapacitorPlugin {
       });
     }
     try {
-      const response = viewer.portsCall(request);
+      const response = nativePortsCall(request);
       call.resolve(new JSObject().put('response', response));
     } catch (e) {
       const err = e as Error;
@@ -333,7 +346,7 @@ export class DeskFleetBridgePlugin extends CapacitorPlugin {
       call.reject('Missing STUN server');
       return;
     }
-    viewer.testNat(server, (rawJson: string): void => {
+    nativeTestNat(server, (rawJson: string): void => {
       const parsed = parseNatResponse(rawJson);
       if (parsed.error !== null) {
         call.reject(parsed.error);

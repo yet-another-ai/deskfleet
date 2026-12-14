@@ -1,6 +1,8 @@
 //! Shared PyroWave GPU device handle with reference-counted lifetime safety.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
+#[cfg(not(target_env = "ohos"))]
+use std::sync::OnceLock;
 
 use crate::PyroWaveError;
 
@@ -58,20 +60,27 @@ pub fn api_version() -> (u32, u32, u32) {
 /// creating Vulkan/Metal devices during capability discovery.
 #[must_use]
 pub fn is_available() -> bool {
-    if matches!(
-        std::env::var("DESKFLEET_PYROWAVE").as_deref(),
-        Ok("0" | "false" | "FALSE" | "off" | "OFF")
-    ) {
-        return false;
+    #[cfg(target_env = "ohos")]
+    {
+        false
     }
-    static AVAILABLE: OnceLock<bool> = OnceLock::new();
-    *AVAILABLE.get_or_init(|| match Device::default_device() {
-        Ok(_) => true,
-        Err(error) => {
-            tracing::debug!(%error, "PyroWave GPU device probe unavailable");
-            false
+    #[cfg(not(target_env = "ohos"))]
+    {
+        if matches!(
+            std::env::var("DESKFLEET_PYROWAVE").as_deref(),
+            Ok("0" | "false" | "FALSE" | "off" | "OFF")
+        ) {
+            return false;
         }
-    })
+        static AVAILABLE: OnceLock<bool> = OnceLock::new();
+        *AVAILABLE.get_or_init(|| match Device::default_device() {
+            Ok(_) => true,
+            Err(error) => {
+                tracing::debug!(%error, "PyroWave GPU device probe unavailable");
+                false
+            }
+        })
+    }
 }
 
 /// Reference-counted handle to a PyroWave GPU device (Vulkan or Metal).
@@ -140,7 +149,17 @@ impl Device {
     /// Returns [`PyroWaveError::Unavailable`] when no compatible Vulkan 1.1+
     /// (Windows/Linux/Android) or Apple7+ Metal (macOS/iOS) GPU is available.
     pub fn default_device() -> Result<Self, PyroWaveError> {
-        #[cfg(any(target_os = "windows", target_os = "linux", target_os = "android"))]
+        #[cfg(target_env = "ohos")]
+        {
+            Err(PyroWaveError::Unavailable(
+                "PyroWave Vulkan probing is disabled on OpenHarmony (GLES3 renderer)",
+            ))
+        }
+
+        #[cfg(all(
+            any(target_os = "windows", target_os = "linux", target_os = "android"),
+            not(target_env = "ohos")
+        ))]
         {
             Self::vulkan_device(None, None, None)
         }
