@@ -1238,33 +1238,47 @@ they can describe permission policies or workflows such as Plan, and are not
 mapped onto a shared permission scale. A provider that offers no mode choices
 has no selectable modes.
 
-Each registration warms draft configuration matrices in the background when the
-daemon starts and when Agents settings change. It visits every configured
-provider in the home directory and each Workspace's default directory; catalog
-changes also warm newly added or moved Workspace directories. Startup does not
-wait for discovery. Temporary ACP sessions use existing credentials, empty MCP
-server lists, and no prompts, login flow, or managed Session/worktree allocation.
-Completed warmups close their provider processes and retain only in-memory
-configuration snapshots.
+Each Team registration warms draft model catalogs in the background at startup,
+after provider settings change, and for new or moved Workspace directories.
+Discovery visits each configured provider in the home directory and each
+Workspace's default directory. Temporary ACP sessions use existing credentials
+and empty MCP server lists. They never prompt, log in, or allocate a managed
+Session or Worktree. Startup proceeds independently.
 
-ACP returns the current catalog rather than a bulk matrix. Discovery explores
-advertised model, reasoning, mode, select, and boolean choices, recording each
-provider-confirmed transition and its dependent defaults. Before exploring an
-edge it restores and checks the source configuration; a declined or changed
-restore does not establish that edge. Warmup runs two providers/contexts at a
-time, bounded to 256 configurations, 4,096 transition attempts, and two minutes
-per context. A dynamic or larger matrix remains usable for its confirmed paths;
-missing paths use independent foreground discovery and retain the result.
-Unavailable providers do not block other providers or retry on ordinary catalog
-traffic. A foreground request or explicit reload can retry them.
+The daemon keys each catalog by provider, adapter, launch settings, Workspace
+ID, and resolved directory. It saves the default options and up to 64 confirmed
+model variations under a digest of that key in the registration directory.
+Files are replaced atomically and limited to 512 KiB each and 128 per
+registration. The projection excludes raw launch settings, ACP extensions,
+commands, and skills. Missing, malformed, or oversized files fall back to live
+discovery. A saved catalog can supply a display preview only. Configuration
+validation, including permission defaults, requires a live discovery result.
 
-The daemon cache belongs to one Team registration and keys entries by provider,
-launch settings, Workspace ID, and resolved directory. Client matrices belong
-to the selected machine runtime and Workspace. Once a matrix is available,
-draft selections follow its confirmed transitions locally without a request or
-loading state. Uncached selections restore that draft's confirmed choices into
-a fresh probe; separate drafts never share mutable ACP state. Existing Session
-configuration writes still wait for the live provider's authoritative response.
+Discovery publishes the initial options as soon as ACP opens the session.
+Only command consumers wait for command discovery. Warmup restores and checks
+the default configuration before trying each alternative model, records its
+confirmed dependent options, and closes the process. Two contexts warm at a
+time with a two-minute budget each. Other selections use a private foreground
+probe that restores the draft's confirmed choices. The in-memory graph retains
+up to 256 configurations and 4,096 transitions per context, then keeps up to
+32 recent exact requests. Separate drafts never share mutable ACP state.
+
+Successful warmups renew after six hours. Failures retry after 30 seconds with
+exponential backoff capped at 30 minutes. A matching directory Session can
+report a changed model list on open, resume, or `config_option_update`. This
+triggers fresh discovery. The Session's own selections never become draft
+defaults. Changes outside the daemon can go unnoticed until the next signal,
+scheduled refresh, or explicit reload.
+
+Draft menus request `cache: true`, `includeMatrix: false`, and `preview: true`
+through the existing local or remote configuration route. A `selectionPending`
+reply exposes model choices while a regular read confirms the draft. A
+`stale` preview can predate the requested model. The client waits for fresh
+confirmation before reporting its removal and preserves the user's preference
+until a replacement is chosen. A machine runtime reuses an exact confirmed
+selection for up to one minute within its Workspace and provider revision.
+Reopening an expired draft menu rechecks it in the background. Existing Session
+configuration writes still wait for the live provider's response.
 
 The configuration API also retains caller-scoped `probeId` sessions for direct
 clients that do not request the cache. Their keys include the verified user and
@@ -1301,12 +1315,12 @@ the previous Agent and are not reapplied.
 
 Public provider metadata includes a random registry revision that changes only
 when settings change or the daemon reloads them. The UI uses that revision to
-invalidate matrices; ordinary catalog/history notifications do not discard
-unchanged configuration contexts. Provider edits cancel the previous daemon
-cache generation before warming the new settings. Commands and skills remain
-Workspace-specific; moving a Workspace's primary directory also discards its
-client matrices and ignores pending replies for the old directory. Explicit
-reload replaces that provider/Workspace matrix.
+invalidate cached selections. Ordinary catalog and history notifications
+retain unchanged contexts. Provider edits cancel the old generation and clear
+its disk cache before warming new settings. Commands and skills remain
+Workspace-specific. Moving a Workspace's primary directory cancels its old
+discovery and invalidates pending client replies. Explicit reload replaces
+that provider's catalog for the current Workspace.
 The revision is not derived from credentials or environment values.
 
 Uncached changes on one draft run sequentially. The model picker can show a pending model

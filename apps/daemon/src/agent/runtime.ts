@@ -9,6 +9,7 @@ import { autoApprovePermission, type AgentCommand, type AgentInput, type AgentPe
 import { applyAgentConfiguration, readAgentConfiguration } from "./configuration.ts"
 import { agentComposerCatalog, agentConfiguration, agentPromptCapabilities, normalizeAgentConfigurationSelection, selectAgentOption, type AgentConfiguration, type AgentConfigurationSelection } from "@deskfleet/protocol/agent-configuration"
 import { AgentComposerCommands } from "./composer-commands.ts"
+import type { AgentDiscovery } from "./discovery.ts"
 import { savedAgentConfiguration, selectReadOnlyMode } from "./session-configuration.ts"
 import { withRestoredSessionMode } from "@deskfleet/agent-core"
 import { AgentElicitations } from "./elicitations.ts"
@@ -24,6 +25,7 @@ import { workerReplyPrompt } from "./adhd-skill.ts"
 import { prepareWorktreeBranchPrompt, providerPromptContent } from "../worktrees/branch-naming.ts"
 
 export type ResolveAgentProvider = (providerId: string) => { provider: AgentProvider; config: AgentConfig }
+type RuntimeDiscovery = Pick<AgentDiscovery, "resolveProvider" | "modelObserver">
 const systemCommand = async (journal: AgentJournal, sessionId: string, inputId: string): Promise<AgentCommand> => ({
   id: await journal.id(), operationId: randomUUID(), actor: { ...journal.actor(), kind: "system" },
   sessionId, method: "dispatch", params: { inputId }, isCanonical: true,
@@ -36,7 +38,7 @@ export class AgentRuntime {
   readonly sessionId: string
   readonly elicitations: AgentElicitations
   readonly #catalog: DaemonCatalog
-  readonly #resolveProvider: ResolveAgentProvider
+  readonly #discovery: RuntimeDiscovery
   readonly #mcp?: AgentMcp
   readonly #terminals?: TerminalSessions
   readonly #quotas: AgentQuotaAuthority
@@ -72,10 +74,10 @@ export class AgentRuntime {
   readonly #subagents = new Set<string>()
   readonly #discoveries = new Set<{ controller: AbortController; signal: AbortSignal; pending: Promise<AgentConfiguration> }>()
 
-  constructor(journal: AgentJournal, catalog: DaemonCatalog, resolveProvider: ResolveAgentProvider, sessionId: string, mcp?: AgentMcp, terminals?: TerminalSessions, quotas: AgentQuotaAuthority = unavailableAgentQuotas, clients?: CredentialClients) {
+  constructor(journal: AgentJournal, catalog: DaemonCatalog, discovery: RuntimeDiscovery, sessionId: string, mcp?: AgentMcp, terminals?: TerminalSessions, quotas: AgentQuotaAuthority = unavailableAgentQuotas, clients?: CredentialClients) {
     this.journal = journal
     this.#catalog = catalog
-    this.#resolveProvider = resolveProvider
+    this.#discovery = discovery
     this.#mcp = mcp
     this.#terminals = terminals
     this.#quotas = quotas
@@ -124,7 +126,7 @@ export class AgentRuntime {
     // Reading a removed provider's history remains possible. Only a new process
     // requires that its launch settings still exist.
     try {
-      const launch = this.#resolveProvider(providerId)
+      const launch = this.#discovery.resolveProvider(providerId)
       this.#providerName = launch.config.name
       this.#providerKind = launch.provider.id
     } catch {}
@@ -154,7 +156,7 @@ export class AgentRuntime {
         const controller = new AbortController()
         const discoverySignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
         const pending = readAgentConfiguration({ provider: providerId, ...saved.selection, composer }, worktree.directories[0]!.path,
-          { ...this.#resolveProvider(providerId), signal: discoverySignal, recoverSelection: true,
+          { ...this.#discovery.resolveProvider(providerId), signal: discoverySignal, recoverSelection: true,
             onOptions: options => { this.#availableConfiguration = options },
           })
         const discovery = { controller, signal: discoverySignal, pending }
@@ -220,7 +222,7 @@ export class AgentRuntime {
     // Retrying an accepted switch after a lost response must not replace it again.
     if (session.provider === providerId) return
     // Reject an unavailable provider before stopping the current Agent.
-    this.#resolveProvider(providerId)
+    this.#discovery.resolveProvider(providerId)
     await this.stop()
     await this.journal.serial(this.sessionId, async () => {
       const current = await this.journal.session(this.sessionId)
@@ -319,7 +321,9 @@ export class AgentRuntime {
     try {
       // Resolve at process launch so edits apply to the next run, while an
       // existing process keeps the settings with which it was started.
-      const { provider, config } = this.#resolveProvider(snapshot.session.provider)
+      const launch = this.#discovery.resolveProvider(snapshot.session.provider)
+      const observeModels = this.#discovery.modelObserver(snapshot.session, worktree.directories[0].path, launch)
+      const { provider, config } = launch
       this.#providerName = config.name
       this.#providerKind = provider.id
       const connection = await provider.connect({ ...config, cwd: worktree.directories[0].path }, {
@@ -339,7 +343,7 @@ export class AgentRuntime {
             },
           }) } : {}),
         } } : {}),
-        onUpdate: params => this.#update(params, run.generation),
+        onUpdate: params => this.#update(params, run.generation, observeModels),
         onSubagentSession: id => {
           if (this.#run?.generation === run.generation && !this.#stopping) this.#subagents.add(id)
         },
@@ -443,6 +447,8 @@ export class AgentRuntime {
       } finally {
         this.#openingConfiguration = false
       }
+      // Report only this process's catalog, even if applying a removed model fails below.
+      if (!this.#stopping) observeModels?.(responseOptions ?? this.#availableConfiguration ?? [])
       // ACP may omit the catalog on resume, or return model options without modes.
       // Saved options still identify the setters, but their current values do not
       // describe this provider process.
@@ -501,7 +507,7 @@ export class AgentRuntime {
     }
   }
 
-  async #update(params: acp.SessionNotification, generation: number): Promise<void> {
+  async #update(params: acp.SessionNotification, generation: number, observeModels?: (options: acp.SessionConfigOption[]) => void): Promise<void> {
     if (this.#run?.generation !== generation || this.#stopping) return
     if (params.update.sessionUpdate === "subagent_update") this.#subagents.add(params.update.sessionId)
     if (params.update.sessionUpdate === "notice") {
@@ -552,6 +558,7 @@ export class AgentRuntime {
           || this.#configuring || configurationEpoch !== this.#configurationEpoch) return
         this.#configuration = params.update.configOptions
         this.#availableConfiguration = params.update.configOptions
+        observeModels?.(params.update.configOptions)
       }
       const current = await this.journal.session(this.sessionId)
       const turnId = this.#active?.turn.id

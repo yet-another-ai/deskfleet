@@ -76,7 +76,6 @@ export interface AgentSessionDefaultsHost {
 export class AgentSessions {
   readonly journal: AgentJournal
   readonly #catalog: DaemonCatalog
-  readonly #resolveProvider: ResolveAgentProvider
   readonly #providersMeta: () => SessionDefaultsProviderInfo[]
   readonly #sessionDefaults?: AgentSessionDefaultsHost
   readonly #mcp?: AgentMcp
@@ -109,7 +108,7 @@ export class AgentSessions {
     this.#quotas = quotas
     this.#sessionDefaults = sessionDefaults
     this.#admissions = new SessionAdmissions(this.journal, quotas)
-    this.#resolveProvider = providers ? id => providers.resolve(id) : id => {
+    const resolveProvider: ResolveAgentProvider = providers ? id => providers.resolve(id) : id => {
       if (id !== "codex") throw new Error("Agent provider is unavailable")
       return { provider, config: { name: "Codex" } }
     }
@@ -117,7 +116,7 @@ export class AgentSessions {
       ? () => providers.metadata().providers.map(({ id, name, template }) => ({ id, name, template }))
       : () => [{ id: "codex", name: "Codex", template: "codex" }]
     const configuredProviderIds = () => this.#providersMeta().map(entry => entry.id)
-    this.#discovery = new AgentDiscovery(catalog, this.#resolveProvider, configuredProviderIds, this.#closing.signal)
+    this.#discovery = new AgentDiscovery(catalog, resolveProvider, configuredProviderIds, this.#closing.signal)
     this.#unsubscribeProviders = providers?.onChanged(() => this.#discovery.providersChanged())
     const host = {
       journal: this.journal,
@@ -125,7 +124,7 @@ export class AgentSessions {
       admissions: this.#admissions,
       presence: this.#presence,
       terminals,
-      resolveProvider: this.#resolveProvider,
+      resolveProvider,
       resolveCreationDefaults: sessionDefaults
         ? (command: AgentCommand, targetProvider: string) => resolveCreationDefaults(
             sessionDefaults.store.get(command.actor),
@@ -641,7 +640,7 @@ export class AgentSessions {
     let runtime = this.#runtimes.get(sessionId)
     if (!runtime) {
       if (this.#closed) throw new Error("Agent service is stopping")
-      runtime = new AgentRuntime(this.journal, this.#catalog, this.#resolveProvider, sessionId, this.#mcp, this.#terminals, this.#quotas, {
+      runtime = new AgentRuntime(this.journal, this.#catalog, this.#discovery, sessionId, this.#mcp, this.#terminals, this.#quotas, {
         attached: id => this.#presence.attached(id),
         onChange: listener => this.#presence.onAttachmentChange(listener),
       })

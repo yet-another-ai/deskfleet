@@ -1214,6 +1214,23 @@ test("configuration reads require metadata while releasing a draft probe accepts
   expect(mock.call).toHaveBeenLastCalledWith("_deskfleet/agent/configuration", { ...params, release: true })
 })
 
+test("an in-flight model preview cannot satisfy a request for confirmed configuration", async () => {
+  const store = useAgentSessionsStore()
+  const config = { provider: { id: "codex", name: "Codex" }, models: null, reasoningEfforts: null, modes: null }
+  const preview = { ...config, selectionPending: true as const, stale: true as const }
+  const waiting = deferred<typeof preview>()
+  mock.call.mockImplementation(async (method: string, params: { preview?: boolean }) => {
+    if (method === "initialize") return { _meta: { deskfleet: { identity: actor } } }
+    if (method === "_deskfleet/agent/configuration") return params.preview ? waiting.promise : config
+    return null
+  })
+  const params = { provider: "codex", cache: true, includeMatrix: false }
+  const pending = store.agentConfiguration({ ...params, preview: true })
+  const confirmed = store.agentConfiguration(params)
+  waiting.resolve(preview)
+  expect(await Promise.all([pending, confirmed])).toEqual([preview, config])
+})
+
 test("deduplicates concurrent stateless agentConfiguration reads without coalescing probes or refreshes", async () => {
   const store = useAgentSessionsStore()
   const config = { provider: { id: "codex", name: "Codex" }, models: null, reasoningEfforts: null, modes: null }
