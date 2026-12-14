@@ -9,6 +9,7 @@ import { RUNNING_SEND_BEHAVIOR_STORAGE_KEY } from "../../composables/useRunningS
 import type { ComposerMention } from "../../services/composer-mentions.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
 import type { WorkspaceLocation } from "../../stores/fleet.ts"
+import { PROMPT_SNIPPETS_STORAGE_KEY } from "../../stores/prompt-snippets.ts"
 import SessionComposer from "./SessionComposer.vue"
 
 let pinia: ReturnType<typeof createPinia> | undefined
@@ -18,6 +19,7 @@ afterEach(() => {
   if (pinia) disposePinia(pinia)
   pinia = undefined
   localStorage.removeItem(RUNNING_SEND_BEHAVIOR_STORAGE_KEY)
+  localStorage.removeItem(PROMPT_SNIPPETS_STORAGE_KEY)
   vi.useRealTimers()
   vi.restoreAllMocks()
 })
@@ -29,7 +31,7 @@ const location: WorkspaceLocation = {
 const fileResult: ComposerReferenceResult = { items: [{ name: "README.md", description: "/repo/README.md", reference: { kind: "file", originId: "origin", workspaceId: "1", directoryIndex: 0, sourceDirectory: "/repo", relativePath: "README.md" } }], truncated: false }
 const sessionResult: ComposerReferenceResult = { items: [{ name: "Earlier design", description: "Archived session", archived: true, reference: { kind: "session", originId: "origin", workspaceId: "1", sessionId: "30" } }], truncated: false }
 
-function fixture(configuration?: AgentConfiguration) {
+function fixture(configuration?: AgentConfiguration, initial?: { draft?: string; mentions?: ComposerMention[] }) {
   vi.useFakeTimers()
   pinia = createPinia()
   setActivePinia(pinia)
@@ -45,7 +47,7 @@ function fixture(configuration?: AgentConfiguration) {
   })
   const wrapper = mount(SessionComposer, {
     attachTo: document.body,
-    props: { location, modelValue: "", mentions: [], canSteer: true,
+    props: { location, modelValue: initial?.draft ?? "", mentions: initial?.mentions ?? [], canSteer: true,
       "onUpdate:modelValue": (value: string) => { void wrapper.setProps({ modelValue: value }) },
       "onUpdate:mentions": (mentions: ComposerMention[]) => { void wrapper.setProps({ mentions }) },
     },
@@ -202,6 +204,70 @@ test("command and skill completion shares configuration discovery, limits slash 
   await type("Continue with the tests")
   await wrapper.get('button[aria-label="Steer now"]:has(.lucide-corner-down-right)').trigger("click")
   expect(wrapper.emitted("submit")?.at(-1)).toEqual(["steer"])
+})
+
+test("registered prompt snippets expand inline without offering provider commands mid-message", async () => {
+  localStorage.setItem(PROMPT_SNIPPETS_STORAGE_KEY, JSON.stringify([
+    { id: "review", command: "review", description: "Review a diff", content: "Review the diff carefully." },
+  ]))
+  const configuration: AgentConfiguration = {
+    provider: { id: "test", name: "Test" }, models: null, modes: null, reasoningEfforts: null,
+    commands: [{ name: "review", description: "Provider review" }], skills: [],
+  }
+  const { wrapper, textarea, type } = fixture(configuration)
+  await type("Please /rev")
+  expect(wrapper.findAll('[data-completion-kind="command"]')).toHaveLength(0)
+  expect(wrapper.get('[role="group"][aria-label="Prompt snippets"]').text()).toContain("Review a diff")
+  await textarea.trigger("keydown", { key: "Tab" })
+  await flushPromises()
+  expect(wrapper.props("modelValue")).toBe("Please Review the diff carefully.")
+  expect(wrapper.props("mentions")).toEqual([])
+  expect(textarea.element.selectionStart).toBe("Please Review the diff carefully.".length)
+  await type("Open /usr")
+  expect(wrapper.find("[data-composer-completions]").exists()).toBe(false)
+})
+
+test("expanding a snippet before a reference keeps the mention aligned", async () => {
+  localStorage.setItem(PROMPT_SNIPPETS_STORAGE_KEY, JSON.stringify([
+    { id: "review", command: "review", description: "", content: "Review the diff carefully." },
+  ]))
+  const mentions: ComposerMention[] = [{ id: "file", start: 12, end: 22, token: "@README.md", reference: fileResult.items[0]!.reference }]
+  const { wrapper, textarea, type } = fixture(undefined, { draft: "Please /rev @README.md", mentions })
+  await type("Please /rev @README.md", 11)
+  await textarea.trigger("keydown", { key: "Tab" })
+  await flushPromises()
+  expect(wrapper.props("modelValue")).toBe("Please Review the diff carefully. @README.md")
+  expect(wrapper.props("mentions")).toEqual([{ ...mentions[0], start: 34, end: 44 }])
+})
+
+test("prompt snippets filter by description and insert their content", async () => {
+  localStorage.setItem(PROMPT_SNIPPETS_STORAGE_KEY, JSON.stringify([
+    { id: "audit", command: "security", description: "Audit the change", content: "Audit the change for vulnerabilities." },
+  ]))
+  const { wrapper, type } = fixture()
+  await type("/aud")
+  expect(wrapper.findAll('[data-completion-kind="command"]')).toHaveLength(0)
+  expect(wrapper.get('[data-completion-kind="snippet"]').text()).toContain("/security")
+  await wrapper.get('[data-completion-kind="snippet"]').trigger("click")
+  await flushPromises()
+  expect(wrapper.props("modelValue")).toBe("Audit the change for vulnerabilities.")
+})
+
+test("a snippet sharing a provider command name stays in its own group", async () => {
+  localStorage.setItem(PROMPT_SNIPPETS_STORAGE_KEY, JSON.stringify([
+    { id: "compact", command: "compact", description: "Custom compaction", content: "Summarize the current work." },
+  ]))
+  const configuration: AgentConfiguration = {
+    provider: { id: "test", name: "Test" }, models: null, modes: null, reasoningEfforts: null,
+    commands: [{ name: "compact", description: "Compact context" }], skills: [],
+  }
+  const { wrapper, type } = fixture(configuration)
+  await type("/co")
+  expect(wrapper.get('[role="group"][aria-label="Commands"]').text()).toContain("Compact context")
+  expect(wrapper.get('[role="group"][aria-label="Prompt snippets"]').text()).toContain("Custom compaction")
+  await wrapper.get('[data-completion-kind="snippet"]').trigger("click")
+  await flushPromises()
+  expect(wrapper.props("modelValue")).toBe("Summarize the current work.")
 })
 
 test("a Worker menu offers one DeskFleet entry even when the provider reports the same skill", async () => {
