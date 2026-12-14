@@ -156,7 +156,7 @@ test.each([...([
   expect(view.emitted("active")?.at(-1)).toEqual([false])
 })
 
-test("a failed installer retains its output and reports a friendly failure without adopting a path", async () => {
+test("a failed installer hides the setup terminal and reports a friendly failure without adopting a path", async () => {
   const { view, probe, terminals } = render()
   await flushPromises()
   await view.get("[data-provider-install]").trigger("click")
@@ -165,7 +165,7 @@ test("a failed installer retains its output and reports a friendly failure witho
   await flushPromises()
   expect(view.get("[data-provider-setup-error]").text()).toContain("Installation didn't complete")
   expect(view.get("[data-provider-error-output]").text()).toContain("Exit code: 7")
-  expect(view.find("[data-provider-terminal]").exists()).toBe(true)
+  expect((view.get("[data-provider-operation]").element as HTMLElement).style.display).toBe("none")
   expect(view.emitted("binaryPath")).toBeUndefined()
   expect(probe).toHaveBeenCalledOnce()
   expect(view.emitted("busy")?.at(-1)).toEqual([false])
@@ -195,6 +195,7 @@ test("a failed sign-in leads with the provider's own error instead of the exit s
   expect(view.get("[data-provider-error-detail]").text()).toBe("Error: invalid_grant: Token has been expired or revoked.")
   expect(view.get("[data-provider-error-output] pre").text()).toBe("Opening browser for Google sign-in…")
   expect(view.get("[data-provider-error-output]").text()).not.toContain("Error: invalid_grant")
+  expect(view.find("[data-provider-terminal]").exists()).toBe(false)
 })
 
 test("Stop explicitly hangs up the setup terminal and allows the form to continue", async () => {

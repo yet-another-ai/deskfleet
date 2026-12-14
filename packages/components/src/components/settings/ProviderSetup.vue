@@ -31,6 +31,8 @@ const error = ref<string | null>(null)
 const terminalFailure = ref<{ kind: "install" | "login"; exitCode?: number } | null>(null)
 /** The tail of a failed setup terminal, extracted once its replayed output has finished parsing. */
 const failureOutput = ref("")
+/** The failure alert carries the transcript, so the terminal only stays mounted until it is captured. */
+const outputCaptured = ref(false)
 const starting = ref(false)
 const finishing = ref(false)
 const stopping = ref(false)
@@ -146,7 +148,7 @@ watchImmediate(() => [props.provider?.template, props.provider?.binaryPath, JSON
     probeError.value = null
     emit("resolved", undefined)
   } else probeError.value = null
-  if (!busy.value) { error.value = null; terminalFailure.value = null; failureOutput.value = ""; operation.value = null; terminalConnection.value = null }
+  if (!busy.value) { error.value = null; terminalFailure.value = null; failureOutput.value = ""; outputCaptured.value = false; operation.value = null; terminalConnection.value = null }
   if (!value[4] || props.disabled || busy.value) return
   if (templateChanged || (previous != null && value[3] !== previous[3])) void probe()
   else {
@@ -162,6 +164,7 @@ async function start(kind: "install" | "login"): Promise<void> {
   error.value = null
   terminalFailure.value = null
   failureOutput.value = ""
+  outputCaptured.value = false
   terminalConnection.value = null
   operation.value = null
   try {
@@ -188,9 +191,17 @@ watch(terminal, async summary => {
       kind: active.kind,
       ...(summary.exitCode === undefined ? {} : { exitCode: summary.exitCode }),
     }
+    if (outputCaptured.value) operation.value = null
   }
   if (!disposed) finishing.value = false
 }, { deep: true })
+
+function capture(output: string): void {
+  failureOutput.value = output
+  outputCaptured.value = true
+  // Hide the terminal replay: the alert already quotes the failure line and keeps the rest in details.
+  if (!disposed && terminalFailure.value) operation.value = null
+}
 
 async function stop(): Promise<void> {
   const active = operation.value
@@ -254,20 +265,22 @@ onBeforeUnmount(() => { disposed = true; revision++; cancelProbe() })
       </details>
     </div>
     <p v-else-if="error" role="alert" class="m-0 border-t border-ui-border px-3.5 py-2.5 whitespace-pre-wrap break-words text-[13px] text-ui-danger">{{ error }}</p>
-    <div v-if="running || operation" class="flex flex-col gap-2.5 px-3.5 py-3" :class="fill ? 'min-h-0 flex-1' : 'border-t border-ui-border'" data-provider-operation>
-      <div class="flex min-h-7 items-center gap-2">
-        <LoaderCircle v-if="running" :size="14" :stroke-width="2" class="shrink-0 animate-spin text-ui-text-muted" aria-hidden="true" />
-        <p role="status" class="m-0 min-w-0 flex-1 text-[13px] text-ui-text-muted">
-          {{ starting ? t("providers.setup.starting") : running ? t(operation?.kind === "install" ? "providers.setup.installing" : "providers.setup.loggingIn") : t("providers.setup.output") }}
-        </p>
-        <UiButton v-if="operation && !operation.completed" type="button" :disabled="stopping" data-provider-stop @click="stop">{{ t("providers.setup.stop") }}</UiButton>
+    <template v-if="running || operation">
+      <div v-show="!setupFailure" class="flex flex-col gap-2.5 px-3.5 py-3" :class="fill ? 'min-h-0 flex-1' : 'border-t border-ui-border'" data-provider-operation>
+        <div class="flex min-h-7 items-center gap-2">
+          <LoaderCircle v-if="running" :size="14" :stroke-width="2" class="shrink-0 animate-spin text-ui-text-muted" aria-hidden="true" />
+          <p role="status" class="m-0 min-w-0 flex-1 text-[13px] text-ui-text-muted">
+            {{ starting ? t("providers.setup.starting") : running ? t(operation?.kind === "install" ? "providers.setup.installing" : "providers.setup.loggingIn") : t("providers.setup.output") }}
+          </p>
+          <UiButton v-if="operation && !operation.completed" type="button" :disabled="stopping" data-provider-stop @click="stop">{{ t("providers.setup.stop") }}</UiButton>
+        </div>
+        <p v-if="(provider?.template === 'pi' || provider?.template === 'omp') && operation?.kind === 'login' && !operation.completed" class="m-0 text-xs text-ui-text-muted" data-provider-login-hint>{{ t("providers.setup.interactiveLoginHint") }}</p>
+        <p v-if="provider?.template === 'codebuddy' && operation?.kind === 'login' && !operation.completed" class="m-0 text-xs text-ui-text-muted" data-provider-login-hint>{{ t("providers.setup.codebuddyLoginHint") }}</p>
+        <p v-if="terminalConnection" role="alert" class="m-0 text-xs text-ui-danger">{{ terminalConnection }}</p>
+        <div v-if="operation" class="flex flex-1 overflow-hidden rounded-lg border border-ui-border" :class="fill ? 'min-h-0' : 'min-h-56'" data-provider-terminal>
+          <LiveTerminal :key="operation.terminal.id" :terminal-id="operation.terminal.id" capture-output @connection="connection" @settled="capture" />
+        </div>
       </div>
-      <p v-if="(provider?.template === 'pi' || provider?.template === 'omp') && operation?.kind === 'login' && !operation.completed" class="m-0 text-xs text-ui-text-muted" data-provider-login-hint>{{ t("providers.setup.interactiveLoginHint") }}</p>
-      <p v-if="provider?.template === 'codebuddy' && operation?.kind === 'login' && !operation.completed" class="m-0 text-xs text-ui-text-muted" data-provider-login-hint>{{ t("providers.setup.codebuddyLoginHint") }}</p>
-      <p v-if="terminalConnection" role="alert" class="m-0 text-xs text-ui-danger">{{ terminalConnection }}</p>
-      <div v-if="operation" class="flex flex-1 overflow-hidden rounded-lg border border-ui-border" :class="fill ? 'min-h-0' : 'min-h-56'" data-provider-terminal>
-        <LiveTerminal :key="operation.terminal.id" :terminal-id="operation.terminal.id" capture-output @connection="connection" @settled="failureOutput = $event" />
-      </div>
-    </div>
+    </template>
   </section>
 </template>
