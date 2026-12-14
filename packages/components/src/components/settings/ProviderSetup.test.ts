@@ -171,7 +171,7 @@ test("a failed installer hides the setup terminal and reports a friendly failure
   expect(view.emitted("busy")?.at(-1)).toEqual([false])
 })
 
-test("a failed sign-in keeps the provider output in setup details instead of the alert summary", async () => {
+test("a failed sign-in quotes the provider error once and hides the terminal", async () => {
   const output = "Opening browser for Google sign-in…\nError: invalid_grant: Token has been expired or revoked."
   const LiveTerminalStub = defineComponent({
     emits: ["settled"],
@@ -189,10 +189,12 @@ test("a failed sign-in keeps the provider output in setup details instead of the
   await flushPromises()
   const alert = view.get("[data-provider-setup-error]").text()
   expect(alert).toContain("Sign-in didn't complete")
+  expect(alert).toContain("Error: invalid_grant: Token has been expired or revoked.")
   expect(alert).toContain("Setup details")
   expect(alert).toContain("Exit code: 1")
-  expect(view.find("[data-provider-error-detail]").exists()).toBe(false)
-  expect(view.get("[data-provider-error-output] pre").text()).toBe(output)
+  expect(view.get("[data-provider-error-detail]").text()).toBe("Error: invalid_grant: Token has been expired or revoked.")
+  expect(view.get("[data-provider-error-output] pre").text()).toBe("Opening browser for Google sign-in…")
+  expect(view.get("[data-provider-error-output]").text()).not.toContain("Error: invalid_grant")
   expect(view.find("[data-provider-terminal]").exists()).toBe(false)
 })
 
@@ -211,7 +213,9 @@ test("a failure shown before its terminal settles still fills details with the o
   expect(view.find("[data-provider-error-output] pre").exists()).toBe(false)
   view.findComponent(LiveTerminalStub).vm.$emit("settled", output)
   await flushPromises()
-  expect(view.get("[data-provider-error-output] pre").text()).toBe(output)
+  expect(view.get("[data-provider-error-detail]").text()).toBe("Error: invalid_grant: Token has been expired or revoked.")
+  expect(view.get("[data-provider-error-output] pre").text()).toBe("Opening browser for Google sign-in…")
+  expect(view.get("[data-provider-error-output]").text()).not.toContain("Error: invalid_grant")
   expect(view.find("[data-provider-terminal]").exists()).toBe(false)
 })
 

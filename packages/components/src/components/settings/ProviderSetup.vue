@@ -8,7 +8,7 @@ import type { AgentProviderInput, ProviderProbeResult } from "@deskfleet/protoco
 import type { TerminalSummary } from "@deskfleet/protocol/terminal"
 import { useTerminalsStore } from "../../stores/terminals.ts"
 import LiveTerminal, { type TerminalConnection } from "../terminal/LiveTerminal.vue"
-import { setupOutputTail } from "./provider-setup-failure.ts"
+import { providerFailureLine, setupOutputContext } from "./provider-setup-failure.ts"
 
 const props = defineProps<{
   provider: AgentProviderInput | null
@@ -70,15 +70,17 @@ const summary = computed((): { tone: "success" | "warning" | "danger" | "muted";
   }
 })
 const dot = { success: "text-ui-success", warning: "text-ui-warning", danger: "text-ui-danger", muted: "text-ui-text-faint" }
-/** Lead with what happened; keep the exit status and full output in details. */
+/** Lead with what happened and the provider's own message; keep the exit status and remaining output in details. */
 const setupFailure = computed(() => {
   const failure = terminalFailure.value
   if (!failure) return null
   const login = failure.kind === "login"
+  const detail = providerFailureLine(failureOutput.value)
   return {
     title: t(login ? "providers.setup.loginFailedTitle" : "providers.setup.installFailedTitle"),
     description: t(login ? "providers.setup.loginFailedDescription" : "providers.setup.installFailedDescription"),
-    output: setupOutputTail(failureOutput.value),
+    detail,
+    output: setupOutputContext(failureOutput.value, detail),
     exitCode: failure.exitCode ?? t("providers.setup.unknownExit"),
   }
 })
@@ -250,6 +252,7 @@ onBeforeUnmount(() => { disposed = true; revision++; cancelProbe() })
     <div v-if="setupFailure" role="alert" class="border-t border-ui-border bg-ui-danger/5 px-3.5 py-2.5" data-provider-setup-error>
       <p class="m-0 text-[13px] font-medium text-ui-danger">{{ setupFailure.title }}</p>
       <p class="m-0 mt-1 text-[13px] leading-relaxed text-ui-text-muted">{{ setupFailure.description }}</p>
+      <p v-if="setupFailure.detail" class="m-0 mt-1.5 whitespace-pre-wrap break-words font-mono text-xs text-ui-text" data-provider-error-detail>{{ setupFailure.detail }}</p>
       <details class="group mt-2 text-xs text-ui-text-muted">
         <summary class="flex w-fit cursor-pointer list-none items-center gap-1 rounded-sm outline-offset-2 ui-motion hover:text-ui-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-ui-accent">
           <ChevronRight :size="13" class="shrink-0 ui-motion duration-[var(--ui-duration-base)] group-open:rotate-90" aria-hidden="true" />
