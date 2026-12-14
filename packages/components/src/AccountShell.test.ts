@@ -523,7 +523,7 @@ test.each([
   expect(settingsLinks().map(link => link.attributes("href"))).toEqual([
     "#/settings/preferences",
     ...(platform === "web" ? [] : ["#/settings/worktrees"]),
-    "#/settings/appearance", "#/settings/notifications", "#/settings/github",
+    "#/settings/appearance", "#/settings/prompts", "#/settings/notifications", "#/settings/github",
     ...(hasMachine ? ["#/settings/agents", "#/settings/mcp-servers"] : []),
     "#/settings/developer", "#/settings/about",
   ])

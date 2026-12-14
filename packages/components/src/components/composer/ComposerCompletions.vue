@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { File, LoaderCircle, MessageSquare, Slash, Sparkles } from "@lucide/vue"
+import { File, LoaderCircle, MessageSquare, Slash, Sparkles, TextQuote } from "@lucide/vue"
 import { computed, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import UiScrollArea from "../common/UiScrollArea.vue"
@@ -8,8 +8,8 @@ const props = defineProps<{ id: string; candidates: ComposerCandidate[]; selecte
 const emit = defineEmits<{ select: [candidate: ComposerCandidate]; highlight: [index: number] }>()
 const { t } = useI18n()
 const root = useTemplateRef<HTMLElement>("root")
-const kinds = ["file", "session", "skill", "command"] as const
-const icons = { file: File, session: MessageSquare, skill: Sparkles, command: Slash }
+const kinds = ["file", "session", "skill", "command", "snippet"] as const
+const icons = { file: File, session: MessageSquare, skill: Sparkles, command: Slash, snippet: TextQuote }
 const groups = computed(() => kinds.map(kind => ({ kind, candidates: props.candidates.map((candidate, index) => ({ candidate, index })).filter(item => item.candidate.kind === kind) })).filter(group => group.candidates.length))
 watch(() => props.selected, () => root.value?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" }), { flush: "post" })
 </script>
@@ -27,7 +27,7 @@ watch(() => props.selected, () => root.value?.querySelector<HTMLElement>('[aria-
         </div>
       </div>
       <p v-if="loading" role="status" class="m-0 flex items-center gap-2 px-2 py-2 text-xs text-ui-text-muted"><LoaderCircle :size="13" class="animate-spin" aria-hidden="true" />{{ t('composer.completions.loading') }}</p>
-      <p v-else-if="!candidates.length && !error" role="status" class="m-0 px-2 py-2 text-xs text-ui-text-muted">{{ t(kind === 'reference' ? 'composer.completions.empty' : kind === 'skill' ? 'composer.completions.noSkills' : 'composer.completions.noCommands') }}</p>
+      <p v-else-if="!candidates.length && !error" role="status" class="m-0 px-2 py-2 text-xs text-ui-text-muted">{{ t(kind === 'reference' ? 'composer.completions.empty' : kind === 'skill' ? 'composer.completions.noSkills' : 'composer.completions.noShortcuts') }}</p>
       <p v-if="error" role="alert" class="m-0 px-2 py-2 text-xs text-ui-danger">{{ error }}</p>
       <p v-if="truncated" class="m-0 px-2 py-1 text-xs text-ui-text-muted">{{ t('composer.completions.refine') }}</p>
       <p v-if="candidates.length" class="m-0 border-t border-ui-border px-2 pt-1.5 pb-1 text-[11px] text-ui-text-muted">{{ t('composer.completions.keyboard') }}</p>
