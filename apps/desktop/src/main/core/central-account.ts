@@ -17,7 +17,7 @@ import { enrollLocalMachine } from "./local-enrollment.ts"
 import { backendUrl } from "./backend.ts"
 import { desktopErrorReportingContext } from "./error-reporting-context.ts"
 import { desktopCentralTransport } from "./central-transport.ts"
-import { handleApi, type MainIpcContext } from "./ipc.ts"
+import { handleApi } from "./ipc.ts"
 import { keepAwakeCoreKey, mainIpcCoreKey } from "./keys.ts"
 import { peek, provide, type Container } from "injeca"
 
@@ -226,20 +226,14 @@ export function raceAbortSignal<T>(work: () => Promise<T>, signal: AbortSignal, 
 
 export function provideCentralAccount(
   container: Container,
-  options: { openAuthorization?: (url: string) => Promise<unknown>; authCallback?: AuthCallback; open?: (ctx: MainIpcContext) => Promise<HttpCentralClient> } = {},
-): void {
+  options: { openAuthorization?: (url: string) => Promise<unknown>; authCallback?: AuthCallback } = {},
+) {
   const dependsOn = (peek(container, keepAwakeCoreKey).kind !== "missing"
     ? { ctx: mainIpcCoreKey, keepAwake: keepAwakeCoreKey }
     : { ctx: mainIpcCoreKey }) as { ctx: typeof mainIpcCoreKey }
-  provide(container, httpCentralSystemKey, {
+  const central = provide(container, httpCentralSystemKey, {
     dependsOn,
-    async build({ dependsOn, on, effect, signal }) {
-      const { ctx } = dependsOn
-      if (options.open) {
-        const custom = await raceAbortSignal(() => options.open!(ctx), signal, late => late.dispose())
-        on("stop", () => custom.dispose())
-        return custom
-      }
+    async build({ dependsOn: { ctx }, on, effect, signal }) {
       const path = join(app.getPath("userData"), "account.json")
       const authCallback = options.authCallback ?? (process.platform === "darwin" && app.isPackaged ? "scheme" : "loopback")
       let suspendEpoch = 0
@@ -300,8 +294,9 @@ export function provideCentralAccount(
     },
   })
 
-  provide(container, centralApiSdkKey, {
+  const api = provide(container, centralApiSdkKey, {
     dependsOn: { central: httpCentralSystemKey },
     build: ({ dependsOn }) => dependsOn.central,
   })
+  return { central, api }
 }

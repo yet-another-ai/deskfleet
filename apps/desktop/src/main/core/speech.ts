@@ -1,7 +1,7 @@
 import { BrowserWindow, type WebContents } from "electron"
 import { createSpeech, speechStatus } from "@deskfleet/native"
 import type { SpeechEvent } from "@deskfleet/client/speech"
-import { invoke, type Container } from "injeca"
+import { provide, type Container } from "injeca"
 import { speechEvent, speechEvents } from "../../shared/ipc-events.ts"
 import { handleApi, senderOf, targetWebContents } from "./ipc.ts"
 import { mainIpcCoreKey } from "./keys.ts"
@@ -13,10 +13,10 @@ const text = (value: unknown, name: string): string => {
 const locale = (value: unknown): string => Intl.getCanonicalLocales(text(value, "locale"))[0]!
 
 /** This service belongs to the viewing device, independently of its selected Team or Machine. */
-export function invokeSpeech(container: Container): void {
-  invoke(container, {
+export function provideSpeech(container: Container) {
+  return provide(container, "deskfleet:desktop-main:core:speech", {
     dependsOn: { ctx: mainIpcCoreKey },
-    callback({ ctx }, { on, effect }) {
+    build({ dependsOn: { ctx }, on, effect }) {
       type NativeSpeech = Awaited<ReturnType<typeof createSpeech>>
       interface Active { owner: WebContents; id: string; pending: Promise<NativeSpeech>; cancelled: boolean; dispose(): void }
       let active: Active | undefined

@@ -1,5 +1,5 @@
 import type { ApplicationEditAction, ApplicationExitDecision, ApplicationExitPrompt } from "@deskfleet/client/application"
-import { invoke, type Container } from "injeca"
+import { provide, type Container } from "injeca"
 import { applicationEvents } from "../../shared/ipc-events.ts"
 import { desktopLifecycleSystemKey } from "../sdk/system/index.ts"
 import { handleApi, senderOf } from "./ipc.ts"
@@ -20,14 +20,14 @@ function inspectAt(point: unknown, sender: ReturnType<typeof senderOf>): void {
   }
 }
 
-export function invokeApplication(
+export function provideApplication(
   container: Container,
   options?: { requestRestart?: () => void | Promise<void>; exit?: ApplicationExitHost },
-): void {
-  invoke(container, {
+) {
+  return provide(container, "deskfleet:desktop-main:core:application", {
     dependsOn: { lifecycle: desktopLifecycleSystemKey, ctx: mainIpcCoreKey },
-    callback({ lifecycle, ctx }, { on }) {
-      on("stop", handleApi(ctx, applicationEvents, {
+    build({ dependsOn: { lifecycle, ctx }, effect }) {
+      effect(() => handleApi(ctx, applicationEvents, {
         restart: () => options?.requestRestart ? options.requestRestart() : lifecycle.restart(),
         edit: action => {
           if (typeof action !== "string" || !EDIT_ACTIONS.has(action as ApplicationEditAction)) {

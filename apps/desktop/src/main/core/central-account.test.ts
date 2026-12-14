@@ -22,16 +22,13 @@ vi.mock("electron", () => ({
 vi.mock("./daemon-client.ts", () => ({ DaemonClient: { connect: vi.fn() } }))
 vi.mock("./backend.ts", () => ({ backendUrl: "https://fleet.example/" }))
 import { app, BrowserWindow, net, powerMonitor, safeStorage } from "electron"
-import { createContainer, peek, provide, start, stop, type Container } from "injeca"
-import { httpCentralSystemKey } from "../sdk/system/index.ts"
+import { createTestMainContainer } from "../test/container.ts"
 import { provideCentralAccount, receiveAuthCallback } from "./central-account.ts"
-import { mainIpcCoreKey } from "./keys.ts"
 
 const user = { id: "user-1", name: "Ada" }
 const serverUrl = "https://fleet.example"
 const bridge = { platform: "linux" as const, locale: "en-US" as const, includeCentral: true, send() {}, on: () => () => {} }
 const roots: string[] = []
-const containers: Container[] = []
 const networkFetch = globalThis.fetch
 function sentRequest(fetch: ReturnType<typeof vi.fn<typeof globalThis.fetch>>, index = -1): Request {
   const input = fetch.mock.calls.at(index)?.[0]
@@ -39,7 +36,6 @@ function sentRequest(fetch: ReturnType<typeof vi.fn<typeof globalThis.fetch>>, i
   return input as Request
 }
 afterEach(async () => {
-  await Promise.all(containers.splice(0).map(c => stop(c)))
   setPeerTelemetrySink(undefined)
   vi.unstubAllGlobals()
   vi.clearAllMocks()
@@ -62,20 +58,14 @@ async function setup(stored: Record<string, unknown> = {}) {
   const ctx = createContext() as unknown as MainIpcContext
   const report = vi.fn()
   const renderer = createDesktopRendererClient(bridge, report, { main: ctx, window: ctx })
-  let activeContainer: Container | undefined
+  let activeStop: (() => Promise<void>) | undefined
   return {
     path, fetch, ctx, report, api: renderer.api.central!,
-    stop: async () => { if (activeContainer) await stop(activeContainer) },
+    stop: async () => { await activeStop?.() },
     install: async (options: Parameters<typeof provideCentralAccount>[1] = {}): Promise<HttpCentralClient> => {
-      const container = createContainer()
-      activeContainer = container
-      provide(container, mainIpcCoreKey, () => ctx)
-      provideCentralAccount(container, options)
-      await start(container)
-      containers.push(container)
-      const resolved = peek(container, httpCentralSystemKey)
-      if (resolved.kind !== "resolved") throw new Error("httpCentralSystemKey was not resolved")
-      return resolved.value
+      const { container, stop, resolve } = createTestMainContainer({ ctx })
+      activeStop = stop
+      return (await resolve(provideCentralAccount(container, options))).central
     },
   }
 }

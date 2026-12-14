@@ -1,5 +1,5 @@
 import { desktopCapturer, net, protocol, session, type Protocol, type Session, type WebContents } from "electron"
-import { invoke, type Container } from "injeca"
+import { provide, type Container } from "injeca"
 import { isAbsolute, relative, resolve, sep } from "node:path"
 import { pathToFileURL } from "node:url"
 import { isMainRendererUrl, RENDERER_HOST, RENDERER_SCHEME } from "../../shared/renderer-security.ts"
@@ -141,8 +141,8 @@ export function configureRendererPermissions(
   })
 }
 
-export function invokeRendererSecurity(container: Container): void {
-  invoke(container, () => {
+export function provideRendererSecurity(container: Container) {
+  return provide(container, "deskfleet:desktop-main:core:renderer-security", () => {
     configureRendererProtocol()
     configureRendererDownloadGuard()
     configureRendererPermissions()

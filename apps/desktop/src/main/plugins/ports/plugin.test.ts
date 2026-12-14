@@ -80,16 +80,13 @@ test("ports desktop main plugin and client Eventa plugin serve forwarding operat
     await core.start()
 
     const account = createDesktopAccountContainer({
-      core,
-      userData,
-      platform: "linux",
-      openCentralAccount: async () => ({
-        status: async () => ({ serverUrl: "https://fleet.example", siteAdmin: false }),
-        onEvent: vi.fn(() => vi.fn()),
-        dispose: vi.fn(),
-      }) as unknown as HttpCentralClient,
-      plugins: [portsDesktopMainPlugin],
+      core, userData, platform: "linux", plugins: [portsDesktopMainPlugin],
     })
+    await account.units.central.replace(() => ({
+      status: async () => ({ serverUrl: "https://fleet.example", siteAdmin: false }),
+      onEvent: vi.fn(() => vi.fn()),
+      dispose: vi.fn(),
+    }) as unknown as HttpCentralClient)
     await account.start()
 
     const clientHandle = createClientContainer({

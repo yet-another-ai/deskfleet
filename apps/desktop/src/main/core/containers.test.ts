@@ -13,6 +13,7 @@ import { createDesktopRendererClient } from "../../renderer/src/desktop-api.ts"
 import { BUNDLED_RENDERER_URL } from "../../shared/renderer-security.ts"
 import { centralApiSdkKey, defineDesktopMainPlugin, pluginMainEventaKey } from "../sdk/index.ts"
 import { httpCentralSystemKey } from "../sdk/system/index.ts"
+import { raceAbortSignal } from "./central-account.ts"
 import { createDesktopAccountContainer, createDesktopCoreContainer } from "./containers.ts"
 import { createDesktopIpc } from "./ipc.ts"
 import { exitPromptCoreKey, keepAwakeCoreKey, notificationSettingsCoreKey } from "./keys.ts"
@@ -91,18 +92,19 @@ test("starts Stage 1 local daemon before Stage 2 touches CentralAccount and tear
   })
 
   const account = createDesktopAccountContainer({
-    core,
-    userData,
-    platform: "darwin",
-    openCentralAccount: async () => {
+    core, userData, platform: "darwin", plugins: [mainEchoPlugin],
+  })
+  await account.units.central.replace({
+    dependsOn: { keepAwake: keepAwakeCoreKey },
+    async build({ on }) {
       events.push("centralAccount:open")
+      on("stop", () => { events.push("centralAccount:stop") })
       return {
         status: async () => ({ serverUrl: "https://fleet.example", siteAdmin: false }),
         onEvent: () => () => {},
-        dispose: async () => { events.push("centralAccount:stop") },
+        dispose: async () => {},
       } as unknown as HttpCentralClient
     },
-    plugins: [mainEchoPlugin],
   })
 
   await account.start()
@@ -185,14 +187,14 @@ test("stopping Stage 1 while Stage 2 waits on a locked keyring aborts Stage 2 wi
   await core.start()
   expect(events).toEqual(["localAgent:start"])
 
-  const account = createDesktopAccountContainer({
-    core,
-    userData,
-    platform: "linux",
-    openCentralAccount: () => {
+  const account = createDesktopAccountContainer({ core, userData, platform: "linux" })
+  await account.units.central.replace(async ({ on, signal }) => {
+    const client = await raceAbortSignal(() => {
       events.push("centralAccount:waiting-on-keyring")
       return lockedKeyring.promise
-    },
+    }, signal, late => late.dispose())
+    on("stop", () => client.dispose())
+    return client
   })
 
   const accountStart = account.start().catch(error => error)
@@ -209,6 +211,27 @@ test("stopping Stage 1 while Stage 2 waits on a locked keyring aborts Stage 2 wi
   lockedKeyring.resolve({ dispose: lateDispose } as unknown as HttpCentralClient)
   await accountStart
   await vi.waitFor(() => expect(lateDispose).toHaveBeenCalledOnce())
+  await core.dispose()
+  ipc.dispose()
+})
+
+test("partial resolve with unit.replace builds only the requested dependency subgraph", async () => {
+  const events: string[] = []
+  const ipc = createDesktopIpc()
+  const core = createDesktopCoreContainer({
+    lifecycle: stubLifecycle, mainIpc: ipc.mainIpc, windowIpc: ipc.windowIpc,
+    userData: "/unused", platform: "linux", auvPath: "/tmp/auv",
+    powerSaveBlocker: { start: () => { events.push("keepAwake:start"); return 1 }, stop: () => true },
+    localAgentRuntime: stubRuntime(events),
+  })
+  const account = createDesktopAccountContainer({ core, userData: "/unused", platform: "linux" })
+  await account.units.central.replace(() => ({ networkConfiguration: async () => ({ stunUrls: [] }) }) as unknown as HttpCentralClient)
+
+  await account.resolve("networkDiagnostics")
+  expect(events).toEqual([])
+  expect(peek(core.container, keepAwakeCoreKey).kind).toBe("not-running")
+  expect(peek(account.container, exitPromptCoreKey).kind).toBe("not-running")
+
   await core.dispose()
   ipc.dispose()
 })

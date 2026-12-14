@@ -1,32 +1,23 @@
-import { createContext, defineInvoke } from "@moeru/eventa"
-import { afterEach, beforeEach, expect, test, vi } from "vitest"
+import { defineInvoke } from "@moeru/eventa"
+import { beforeEach, expect, test, vi } from "vitest"
 import type { NatTestResult } from "@deskfleet/client/network-diagnostics"
 import { networkDiagnosticsEvents } from "../../shared/ipc-events.ts"
-import type { MainIpcContext } from "./ipc.ts"
 import { createDesktopRendererClient } from "../../renderer/src/desktop-api.ts"
+import { httpCentralSystemKey } from "../sdk/system/index.ts"
+import { createTestMainContainer } from "../test/container.ts"
 
 vi.mock("electron", () => ({ ipcMain: {} }))
 vi.mock("@deskfleet/native", () => ({ testNat: vi.fn() }))
 import { testNat } from "@deskfleet/native"
-import { createContainer, provide, start, stop, type Container } from "injeca"
-import { httpCentralSystemKey } from "../sdk/system/index.ts"
-import { mainIpcCoreKey } from "./keys.ts"
-import { invokeNetworkDiagnostics } from "./network-diagnostics.ts"
+import { provideNetworkDiagnostics } from "./network-diagnostics.ts"
 
 const bridge = { platform: "linux" as const, locale: "en-US" as const, includeCentral: false, send() {}, on: () => () => {} }
-const containers: Container[] = []
 beforeEach(() => vi.clearAllMocks())
-afterEach(async () => { await Promise.all(containers.splice(0).map(c => stop(c))) })
 
 async function setup(stunUrls = ["stun:owned.example:3478"]) {
-  const ctx = createContext() as unknown as MainIpcContext
   const networkConfiguration = vi.fn(async () => ({ stunUrls }))
-  const container = createContainer()
-  provide(container, mainIpcCoreKey, () => ctx)
-  provide(container, httpCentralSystemKey, () => ({ networkConfiguration }) as never)
-  invokeNetworkDiagnostics(container)
-  await start(container)
-  containers.push(container)
+  const { container, ctx, resolve } = createTestMainContainer({ provide: [[httpCentralSystemKey, { networkConfiguration }]] })
+  await resolve({ ipc: provideNetworkDiagnostics(container) })
   const { api } = createDesktopRendererClient(bridge, () => {}, { main: ctx, window: ctx })
   return { ctx, api: api.networkDiagnostics!, networkConfiguration }
 }

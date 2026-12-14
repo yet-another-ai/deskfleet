@@ -10,15 +10,14 @@ import { readDaemonDiscovery } from "@deskfleet/daemon/control-discovery"
 import { installSmokeMachine } from "./smoke-machine-client.ts"
 import { createContainer, provide, start, stop } from "injeca"
 import { attachMainRenderer, getMainIpc } from "../../src/main/core/ipc.ts"
-import { keepAwakeCoreKey, localAgentCoreKey, mainIpcCoreKey, notificationSettingsCoreKey } from "../../src/main/core/keys.ts"
+import { keepAwakeCoreKey, localAgentCoreKey, mainIpcCoreKey, notificationSettingsCoreKey, updatesCoreKey } from "../../src/main/core/keys.ts"
 import { keepRunningInBackground } from "../../src/main/core/lifecycle.ts"
 import { KeepAwakeController } from "../../src/main/core/keep-awake.ts"
 import { NotificationSettingsController } from "../../src/main/core/notification-settings.ts"
 import { UpdateSettingsController } from "../../src/main/core/update-settings.ts"
-import { HostSettingsController } from "../../src/main/core/host-settings-controller.ts"
 import { LocalAgentController } from "../../src/main/core/local-agent-controller.ts"
 import { createLocalAgentRuntime } from "../../src/main/core/local-agent-runtime.ts"
-import { invokeSettings, publishLocalAgentState } from "../../src/main/core/settings.ts"
+import { provideSettings, publishLocalAgentState } from "../../src/main/core/settings.ts"
 import { configureRendererPermissions, registerRendererScheme, resolveRendererResourcePath } from "../../src/main/core/renderer-protocol.ts"
 import { BUNDLED_RENDERER_URL, RENDERER_SCHEME } from "../../src/shared/renderer-security.ts"
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
@@ -373,10 +372,11 @@ void app.whenReady().then(async () => {
   provide(container, localAgentCoreKey, () => controller)
   provide(container, keepAwakeCoreKey, () => keepAwake)
   provide(container, notificationSettingsCoreKey, () => new NotificationSettingsController(join(app.getPath("userData"), "notifications.json")))
-  invokeSettings(container, {
-    hostSettings: new HostSettingsController(context.daemonDirectory),
-    updateSettings: new UpdateSettingsController(join(app.getPath("userData"), "updates.json")),
-  })
+  provide(container, updatesCoreKey, () => ({
+    controller: {} as never,
+    settings: new UpdateSettingsController(join(app.getPath("userData"), "updates.json")),
+  }))
+  provideSettings(container, { daemonDirectory: context.daemonDirectory })
   await start(container)
   // Quitting the app closes the daemon it hosts, as client.ts does on will-quit.
   const exit = () => { void Promise.all([stop(container), controller.close()]).finally(() => { keepAwake.close(); app.exit(0) }) }

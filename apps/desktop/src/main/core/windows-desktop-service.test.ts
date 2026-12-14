@@ -1,29 +1,25 @@
-import { createContext } from "@moeru/eventa"
 import { expect, test, vi } from "vitest"
 import { windowsDesktopServiceEvents } from "../../shared/ipc-events.ts"
-import type { MainIpcContext } from "./ipc.ts"
 import type { WindowsDesktopServiceController } from "./windows-desktop-service-controller.ts"
 import { createDesktopRendererClient } from "../../renderer/src/desktop-api.ts"
+import { createTestMainContainer } from "../test/container.ts"
 
 vi.mock("electron", () => ({ app: {}, ipcMain: {} }))
-import { createContainer, provide, start, stop } from "injeca"
-import { mainIpcCoreKey } from "./keys.ts"
 import { provideWindowsDesktopService, publishWindowsDesktopServiceState } from "./windows-desktop-service.ts"
 
 const bridge = { platform: "win32" as const, locale: "en-US" as const, includeCentral: false, send() {}, on: () => () => {} }
 
 test("Windows desktop service IPC exposes only fixed validated operations", async () => {
-  const ctx = createContext() as unknown as MainIpcContext
   const state = { available: true, installed: false, running: false }
   const controller = {
     get: vi.fn(async () => state),
     setEnabled: vi.fn(async () => ({ ...state, installed: true, running: true })),
     update: vi.fn(async () => ({ ...state, installed: true, running: true, maintenanceInstalled: true, updateAvailable: false })),
   }
-  const container = createContainer()
-  provide(container, mainIpcCoreKey, () => ctx)
-  provideWindowsDesktopService(container, { controller: controller as unknown as WindowsDesktopServiceController, reconcile: false })
-  await start(container)
+  const { container, ctx, resolve } = createTestMainContainer()
+  const svc = provideWindowsDesktopService(container)
+  await svc.controller.replace(() => controller as unknown as WindowsDesktopServiceController)
+  await resolve({ ipc: svc.ipc })
   const api = createDesktopRendererClient(bridge, () => {}, { main: ctx, window: ctx }).api.windowsDesktopService!
 
   for (const value of [undefined, "install", "true", {}, 1]) {
@@ -47,5 +43,4 @@ test("Windows desktop service IPC exposes only fixed validated operations", asyn
   publishWindowsDesktopServiceState(updated, ctx)
   await vi.waitFor(() => expect(seen).toEqual([updated]))
   unsubscribe()
-  await stop(container)
 })

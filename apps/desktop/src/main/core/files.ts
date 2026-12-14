@@ -1,7 +1,7 @@
 import { BrowserWindow, dialog, shell } from "electron"
 import { toStreamHandler } from "@moeru/eventa"
 import type { FileAttachmentUploadRequest, FileConflict, FileLocation, FileResourceRequest, FileTarget, FileTransfer } from "@deskfleet/client/files"
-import { invoke, type Container } from "injeca"
+import { provide, type Container } from "injeca"
 import { filesChangedEvent, filesEvents, filesReadResourceEvent, filesUploadAttachmentEvent } from "../../shared/ipc-events.ts"
 import { centralApiSdkKey } from "../sdk/account.ts"
 import { DaemonClient } from "./daemon-client.ts"
@@ -55,10 +55,10 @@ export const localSessionAttachmentDirectory = localSessionDirectory
 export const localDraftAttachmentDirectory = localSessionDirectory
 
 /** Main owns queues; each renderer document receives its own revocable authority. */
-export function invokeFiles(container: Container): void {
-  invoke(container, {
+export function provideFiles(container: Container) {
+  return provide(container, "deskfleet:desktop-main:core:files", {
     dependsOn: { central: centralApiSdkKey, ctx: mainIpcCoreKey },
-    callback({ central, ctx }, { on, effect }) {
+    build({ dependsOn: { central, ctx }, on, effect }) {
       const scope = new DocumentScope<{ manager: WindowFiles; uploads: Set<AbortController> }>({
         create: contents => {
           const window = BrowserWindow.fromWebContents(contents)

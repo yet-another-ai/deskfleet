@@ -1,7 +1,7 @@
 import { app } from "electron"
 import { join, resolve } from "node:path"
 import type { NativeDesktopRequest } from "@deskfleet/client/native-desktop"
-import { invoke, type Container } from "injeca"
+import { provide, type Container } from "injeca"
 import { nativeDesktopEvents } from "../../shared/ipc-events.ts"
 import { httpCentralSystemKey } from "../sdk/system/index.ts"
 import { handleApi } from "./ipc.ts"
@@ -30,10 +30,10 @@ export function nativeDesktopRequest(value: unknown): NativeDesktopRequest {
   }
 }
 
-export function invokeNativeDesktop(container: Container): void {
-  invoke(container, {
+export function provideNativeDesktop(container: Container) {
+  return provide(container, "deskfleet:desktop-main:core:native-desktop", {
     dependsOn: { central: httpCentralSystemKey, ctx: mainIpcCoreKey },
-    callback({ central, ctx }, { on, effect }) {
+    build({ dependsOn: { central, ctx }, on, effect }) {
       const sessions = new Set<ReturnType<typeof openNativeDesktopSession>>()
       let closed = false
       effect(() => handleApi(ctx, nativeDesktopEvents, {

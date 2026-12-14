@@ -1,9 +1,10 @@
+import { join } from "node:path"
 import { app, nativeTheme } from "electron"
 import { DEFAULT_APPEARANCE_SETTINGS, validateAppearanceSettings, type AppearanceSettings } from "@deskfleet/client/appearance"
 import { resolveAppLocale } from "@deskfleet/client/i18n"
-import { invoke, type Container } from "injeca"
+import { provide, type Container } from "injeca"
 import { appearanceChangedEvent, appearanceEvents } from "../../shared/ipc-events.ts"
-import type { AppearanceSettingsController } from "./appearance-settings.ts"
+import { AppearanceSettingsController } from "./appearance-settings.ts"
 import { setMainLocale } from "./i18n.ts"
 import { handleApi } from "./ipc.ts"
 import { windowIpcCoreKey } from "./keys.ts"
@@ -15,24 +16,22 @@ function applyAppearance(settings: AppearanceSettings): void {
   refreshTrayMenu()
 }
 
-export function invokeAppearance(
-  container: Container,
-  controller: AppearanceSettingsController,
-  onReady?: () => void,
-): void {
-  invoke(container, {
-    dependsOn: { ctx: windowIpcCoreKey },
-    callback({ ctx }, { on }) {
+export function provideAppearance(container: Container, userData: string, onReady?: () => void) {
+  const controller = provide(container, "deskfleet:desktop-main:core:appearance-controller", () =>
+    new AppearanceSettingsController(join(userData, "appearance.json")))
+  const ipc = provide(container, "deskfleet:desktop-main:core:appearance", {
+    dependsOn: { controller, ctx: windowIpcCoreKey },
+    build({ dependsOn: { controller: ctrl, ctx }, effect }) {
       // Load native colors and language before constructing windows or the tray.
-      try { applyAppearance(controller.get()) } catch (error) {
+      try { applyAppearance(ctrl.get()) } catch (error) {
         console.error(error)
         applyAppearance(DEFAULT_APPEARANCE_SETTINGS)
       }
       onReady?.()
-      on("stop", handleApi(ctx, appearanceEvents, {
-        get: () => controller.get(),
+      effect(() => handleApi(ctx, appearanceEvents, {
+        get: () => ctrl.get(),
         set: value => {
-          const settings = controller.set(validateAppearanceSettings(value))
+          const settings = ctrl.set(validateAppearanceSettings(value))
           applyAppearance(settings)
           void ctx.emit(appearanceChangedEvent, settings)
           return settings
@@ -40,4 +39,5 @@ export function invokeAppearance(
       }))
     },
   })
+  return { controller, ipc }
 }

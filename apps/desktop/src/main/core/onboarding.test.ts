@@ -1,29 +1,25 @@
-import { createContext } from "@moeru/eventa"
 import { beforeEach, expect, test, vi } from "vitest"
 import { onboardingEvents } from "../../shared/ipc-events.ts"
-import type { MainIpcContext } from "./ipc.ts"
 import type { OnboardingController } from "./onboarding-controller.ts"
 import { createDesktopRendererClient } from "../../renderer/src/desktop-api.ts"
+import { createTestMainContainer } from "../test/container.ts"
 
 vi.mock("electron", () => ({ ipcMain: {} }))
-import { createContainer, provide, start, stop } from "injeca"
-import { mainIpcCoreKey } from "./keys.ts"
-import { invokeOnboarding } from "./onboarding.ts"
+import { provideOnboarding } from "./onboarding.ts"
 
 const bridge = { platform: "linux" as const, locale: "en-US" as const, includeCentral: true, send() {}, on: () => () => {} }
 beforeEach(() => vi.clearAllMocks())
 
 test("welcome IPC validates inputs and exposes only known permission actions", async () => {
-  const ctx = createContext() as unknown as MainIpcContext
   const controller = {
     get: vi.fn(async () => ({ step: "account", permissionSteps: [] })),
     advanceAccount: vi.fn(), setMachineControlEnabled: vi.fn(), permissions: vi.fn(),
     requestPermission: vi.fn(), openLocalNetworkSettings: vi.fn(), advancePermission: vi.fn(),
   }
-  const container = createContainer()
-  provide(container, mainIpcCoreKey, () => ctx)
-  invokeOnboarding(container, { controller: controller as unknown as OnboardingController })
-  await start(container)
+  const { container, ctx, resolve } = createTestMainContainer()
+  const onboarding = provideOnboarding(container, { userData: "", platform: "linux" })
+  await onboarding.controller.replace(() => controller as unknown as OnboardingController)
+  await resolve({ ipc: onboarding.ipc })
   const api = createDesktopRendererClient(bridge, () => {}, { main: ctx, window: ctx }).api.onboarding!
 
   await expect(api.get()).resolves.toEqual({ step: "account", permissionSteps: [] })
@@ -46,5 +42,4 @@ test("welcome IPC validates inputs and exposes only known permission actions", a
   await expect(api.requestPermission("https://example.org/" as never)).rejects.toThrow("Invalid welcome permission")
   expect("saveServer" in onboardingEvents).toBe(false)
   expect("openExternal" in onboardingEvents).toBe(false)
-  await stop(container)
 })

@@ -45,21 +45,11 @@ export function resolveDesktopInstallSource(): Extract<UpdateInstallSource, "des
 
 export function provideUpdates(
   container: Container,
-  options: { controller: UpdateController } | { userData?: string; beforeInstall?: () => Promise<void>; onStateChange?: (state: UpdateState) => void } = {},
-): void {
-  if ("controller" in options) {
-    provide(container, updatesCoreKey, {
-      dependsOn: { ctx: mainIpcCoreKey },
-      build({ dependsOn, effect }) {
-        effect(() => bindUpdateIpc(options.controller, dependsOn.ctx))
-        return { controller: options.controller, settings: undefined }
-      },
-    })
-    return
-  }
-  provide(container, updatesCoreKey, {
+  options: { userData?: string; beforeInstall?: () => Promise<void>; onStateChange?: (state: UpdateState) => void } = {},
+) {
+  const updates = provide(container, updatesCoreKey, {
     dependsOn: { ctx: mainIpcCoreKey, lifecycle: desktopLifecycleSystemKey },
-    async build({ dependsOn, effect }) {
+    async build({ dependsOn }) {
       const installSource = resolveDesktopInstallSource()
       let driver: UpdateDriver | null = null
       if (installSource === "desktop_installer") {
@@ -94,9 +84,13 @@ export function provideUpdates(
       const settings = options.userData
         ? new UpdateSettingsController(join(options.userData, "updates.json"), s => controller.setDownloadPreferences(s.enabled, s.pauseOnMetered, s.installOnQuit), installSource)
         : undefined
-      effect(() => bindUpdateIpc(controller, dependsOn.ctx))
       try { settings?.get() } catch (error) { console.error(error) }
       return { controller, settings }
     },
   })
+  const ipc = provide(container, "deskfleet:desktop-main:core:updates-ipc", {
+    dependsOn: { updates, ctx: mainIpcCoreKey },
+    build({ dependsOn, effect }) { effect(() => bindUpdateIpc(dependsOn.updates.controller, dependsOn.ctx)) },
+  })
+  return { updates, ipc }
 }

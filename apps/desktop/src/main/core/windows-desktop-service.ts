@@ -19,42 +19,39 @@ export function publishWindowsDesktopServiceState(
   void ctx.emit(windowsDesktopServiceChangedEvent, state)
 }
 
-export function provideWindowsDesktopService(
-  container: Container,
-  options: { platform?: NodeJS.Platform; controller?: WindowsDesktopServiceController; reconcile?: boolean } = {},
-): void {
-  provide(container, windowsDesktopServiceCoreKey, {
+export function provideWindowsDesktopService(container: Container, platform: NodeJS.Platform = process.platform) {
+  const controller = provide(container, windowsDesktopServiceCoreKey, {
     dependsOn: { ctx: mainIpcCoreKey },
-    build({ dependsOn, effect }) {
-      const controller = options.controller ?? (() => {
-        if ((options.platform ?? process.platform) !== "win32") return undefined
-        const executable = app.isPackaged
-          ? join(process.resourcesPath, "windows", "deskfleet-desktop-service.exe")
-          : join(import.meta.dirname, "../windows/deskfleet-desktop-service.exe")
-        return new WindowsDesktopServiceController(existsSync(executable), async command => {
-          const { stdout } = await execute(executable, [command], {
-            windowsHide: true, maxBuffer: 64 * 1024,
-            ...(command === "status" ? { timeout: 10_000 } : {}),
-            ...(command === "maintenance-update" ? { timeout: 90_000 } : {}),
-          })
-          return stdout
-        }, state => publishWindowsDesktopServiceState(state, dependsOn.ctx))
-      })()
-      if (!controller) return undefined
-      effect(() => handleApi(dependsOn.ctx, windowsDesktopServiceEvents, {
-        get: () => controller.get(),
-        update: () => controller.update(),
-        setEnabled: enabled => {
-          if (typeof enabled !== "boolean") throw new Error("Windows desktop service setting must be a boolean")
-          return controller.setEnabled(enabled)
-        },
-      }))
-      if (options.reconcile !== false) {
-        void controller.reconcileOnStartup().catch(error => {
-          console.warn("Windows desktop service maintenance update failed", error)
+    build({ dependsOn }) {
+      if (platform !== "win32") return undefined
+      const executable = app.isPackaged
+        ? join(process.resourcesPath, "windows", "deskfleet-desktop-service.exe")
+        : join(import.meta.dirname, "../windows/deskfleet-desktop-service.exe")
+      const ctrl = new WindowsDesktopServiceController(existsSync(executable), async command => {
+        const { stdout } = await execute(executable, [command], {
+          windowsHide: true, maxBuffer: 64 * 1024,
+          ...(command === "status" ? { timeout: 10_000 } : {}),
+          ...(command === "maintenance-update" ? { timeout: 90_000 } : {}),
         })
-      }
-      return controller
+        return stdout
+      }, state => publishWindowsDesktopServiceState(state, dependsOn.ctx))
+      void ctrl.reconcileOnStartup().catch(error => console.warn("Windows desktop service maintenance update failed", error))
+      return ctrl
     },
   })
+  const ipc = provide(container, "deskfleet:desktop-main:core:windows-desktop-service-ipc", {
+    dependsOn: { controller, ctx: mainIpcCoreKey },
+    build({ dependsOn: { controller: ctrl, ctx }, effect }) {
+      if (!ctrl) return
+      effect(() => handleApi(ctx, windowsDesktopServiceEvents, {
+        get: () => ctrl.get(),
+        update: () => ctrl.update(),
+        setEnabled: enabled => {
+          if (typeof enabled !== "boolean") throw new Error("Windows desktop service setting must be a boolean")
+          return ctrl.setEnabled(enabled)
+        },
+      }))
+    },
+  })
+  return { controller, ipc }
 }

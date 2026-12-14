@@ -5,18 +5,17 @@ import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { createContainer, provide, start, stop, type Container } from "injeca"
 import { provideCentralAccount } from "../../src/main/core/central-account.ts"
-import { invokeLocalChannels } from "../../src/main/core/local-channels.ts"
-import { invokeMuxChannels } from "../../src/main/core/mux-channels.ts"
+import { provideLocalChannels } from "../../src/main/core/local-channels.ts"
+import { provideMuxChannels } from "../../src/main/core/mux-channels.ts"
 import { nativeMuxPeer } from "../../src/main/core/mux-peer.ts"
 import { attachMainRenderer, getMainIpc } from "../../src/main/core/ipc.ts"
 import { keepAwakeCoreKey, localAgentCoreKey, mainIpcCoreKey, notificationSettingsCoreKey } from "../../src/main/core/keys.ts"
-import { invokeSettings, publishLocalAgentState } from "../../src/main/core/settings.ts"
+import { provideSettings, publishLocalAgentState } from "../../src/main/core/settings.ts"
 import { LocalAgentController } from "../../src/main/core/local-agent-controller.ts"
 import { OnboardingController } from "../../src/main/core/onboarding-controller.ts"
-import { invokeOnboarding } from "../../src/main/core/onboarding.ts"
+import { provideOnboarding } from "../../src/main/core/onboarding.ts"
 import { KeepAwakeController } from "../../src/main/core/keep-awake.ts"
 import { NotificationSettingsController } from "../../src/main/core/notification-settings.ts"
-import { HostSettingsController } from "../../src/main/core/host-settings-controller.ts"
 import { createLocalAgentRuntime } from "../../src/main/core/local-agent-runtime.ts"
 import { configureRendererPermissions, registerRendererScheme, resolveRendererResourcePath } from "../../src/main/core/renderer-protocol.ts"
 import { BUNDLED_RENDERER_URL, RENDERER_SCHEME } from "../../src/shared/renderer-security.ts"
@@ -392,7 +391,7 @@ void app.whenReady().then(async () => {
     provide(container, localAgentCoreKey, () => agent)
     provide(container, keepAwakeCoreKey, () => awake)
     provide(container, notificationSettingsCoreKey, () => new NotificationSettingsController(join(app.getPath("userData"), "notifications.json")))
-    invokeSettings(container, { hostSettings: new HostSettingsController(context.daemonDirectory) })
+    provideSettings(container, { daemonDirectory: context.daemonDirectory })
     provideCentralAccount(container, { openAuthorization: async url => {
       const browser = new BrowserWindow({ show: false, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } })
       authorizations.push(browser)
@@ -400,13 +399,14 @@ void app.whenReady().then(async () => {
       await browser.loadURL(url)
       await authenticateWindow(browser, context, true)
     } })
-    invokeLocalChannels(container)
-    invokeMuxChannels(container, (iceServers, events) =>
+    provideLocalChannels(container)
+    provideMuxChannels(container, (iceServers, events) =>
       nativeMuxPeer(iceServers, events, { relayOnly: context.forceRelay }))
-    invokeOnboarding(container, { controller: new OnboardingController({
+    const onboarding = provideOnboarding(container, { userData: context.profileDirectory, platform: process.platform })
+    await onboarding.controller.replace(() => new OnboardingController({
       path: onboardingPath, platform: process.platform, localAgent: agent,
       localNetwork: { request: requestLocalNetworkAccess, openSettings: openLocalNetworkSettings },
-    }) })
+    }))
     await start(container)
     protocol.handle(RENDERER_SCHEME, request => {
       const path = resolveRendererResourcePath(request.url, context.rendererDirectory)

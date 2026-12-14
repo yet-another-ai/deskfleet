@@ -1,28 +1,28 @@
 import { desktopAccountOwner, desktopCoreOwner, requirePluginOwner } from "@deskfleet/client/core/owner"
 import { mountPlugin, startPluginContainers, type PluginBoundary, type PluginDefinition } from "@deskfleet/client/core/plugin-host"
-import type { HttpCentralClient } from "@deskfleet/client/http-central"
 import { TaskNotificationMonitor } from "@deskfleet/client/task-notification-monitor"
 import type { UpdateState } from "@deskfleet/client/updates"
 import { app, powerSaveBlocker, type PowerSaveBlocker } from "electron"
-import { createContainer, createNoopLogger, dispose, invoke, peek, provide, start, stop, type Container, type Logger } from "injeca"
+import {
+  createContainer, createNoopLogger, dispose, peek, provide, resolve, start, stop,
+  type KeyReference, type Logger, type ProvidedKey,
+} from "injeca"
 import { join } from "node:path"
 import { applicationExitPromptChangedEvent, type NotificationSessionTarget } from "../../shared/ipc-events.ts"
 import { builtinDesktopAccountPlugins, builtinDesktopCorePlugins } from "../plugins/index.ts"
 import { centralApiSdkKey } from "../sdk/account.ts"
 import { createScopedPluginMainEventa, pluginMainEventaKey } from "../sdk/eventa.ts"
 import { DESKTOP_MAIN_SYSTEM_SDK_KEYS, desktopLifecycleSystemKey, httpCentralSystemKey, mainIpcSystemKey, windowIpcSystemKey } from "../sdk/system/index.ts"
-import { AppearanceSettingsController } from "./appearance-settings.ts"
-import { invokeAppearance } from "./appearance.ts"
-import { invokeApplication, type ApplicationExitHost } from "./application.ts"
-import { invokeLocalApplications } from "./applications.ts"
+import { provideAppearance } from "./appearance.ts"
+import { provideApplication, type ApplicationExitHost } from "./application.ts"
+import { provideLocalApplications } from "./applications.ts"
 import { AuvPermissionsController } from "./auv-permissions-controller.ts"
 import { prepareAuv } from "./auv.ts"
 import { provideCentralAccount } from "./central-account.ts"
 import { desktopDaemonDirectory } from "./daemon-directory.ts"
-import { createExitPrompt, type ExitPrompt } from "./exit-prompt.ts"
-import { invokeFiles } from "./files.ts"
-import { invokeGoogleTag } from "./google-tag.ts"
-import { HostSettingsController } from "./host-settings-controller.ts"
+import { createExitPrompt } from "./exit-prompt.ts"
+import { provideFiles } from "./files.ts"
+import { provideGoogleTag } from "./google-tag.ts"
 import { t } from "./i18n.ts"
 import type { MainIpcContext } from "./ipc.ts"
 import { KeepAwakeController } from "./keep-awake.ts"
@@ -31,26 +31,30 @@ import {
   keepAwakeCoreKey, localAgentCoreKey, mainIpcCoreKey, notificationSettingsCoreKey, updatesCoreKey, windowIpcCoreKey,
 } from "./keys.ts"
 import type { BackgroundLifecycle } from "./lifecycle.ts"
-import { LinuxKeyringSettingsController } from "./linux-keyring-settings.ts"
 import { LocalAgentController, type LocalAgentRuntime } from "./local-agent-controller.ts"
 import { createLocalAgentRuntime } from "./local-agent-runtime.ts"
-import { invokeLocalChannels } from "./local-channels.ts"
-import { invokeMuxChannels } from "./mux-channels.ts"
-import { invokeNativeDesktop } from "./native-desktop.ts"
-import { invokeNetworkDiagnostics } from "./network-diagnostics.ts"
+import { provideLocalChannels } from "./local-channels.ts"
+import { provideMuxChannels } from "./mux-channels.ts"
+import { provideNativeDesktop } from "./native-desktop.ts"
+import { provideNetworkDiagnostics } from "./network-diagnostics.ts"
 import { NotificationSettingsController } from "./notification-settings.ts"
 import { DesktopNotifications } from "./notifications.ts"
-import { invokeOnboarding } from "./onboarding.ts"
-import { invokeRendererSecurity } from "./renderer-protocol.ts"
-import { invokeSettings, publishLocalAgentState } from "./settings.ts"
-import { invokeSpeech } from "./speech.ts"
-import type { UpdateController } from "./update-controller.ts"
+import { provideOnboarding } from "./onboarding.ts"
+import { provideRendererSecurity } from "./renderer-protocol.ts"
+import { provideSettings, publishLocalAgentState } from "./settings.ts"
+import { provideSpeech } from "./speech.ts"
 import { provideUpdates } from "./updates.ts"
 import { provideWindowsDesktopService } from "./windows-desktop-service.ts"
 
 export const DESKTOP_MAIN_PLUGIN_BOUNDARY: PluginBoundary = {
   corePrivateKeys: DESKTOP_MAIN_CORE_PRIVATE_KEYS,
   systemSdkKeys: DESKTOP_MAIN_SYSTEM_SDK_KEYS,
+}
+
+function pickKeys<U extends Record<string, ProvidedKey<string, any, any>>>(units: U, names: readonly (keyof U)[]): Partial<U> {
+  const picked: Partial<U> = {}
+  for (const name of names) picked[name] = units[name]
+  return picked
 }
 
 export interface DesktopCoreContainerOptions {
@@ -71,26 +75,16 @@ export interface DesktopCoreContainerOptions {
   readonly logger?: Logger
 }
 
-export interface DesktopCoreContainerHandle {
-  readonly container: Container
-  readonly pluginContainers: readonly Container[]
-  readonly keepAwake: () => KeepAwakeController
-  readonly localAgent: () => LocalAgentController
-  start(): Promise<void>
-  stop(): Promise<void>
-  dispose(): Promise<void>
-}
-
-export function createDesktopCoreContainer(options: DesktopCoreContainerOptions): DesktopCoreContainerHandle {
+export function createDesktopCoreContainer(options: DesktopCoreContainerOptions) {
   const logger = options.logger ?? createNoopLogger()
   const container = createContainer({ owner: desktopCoreOwner(), logger })
   const platform = options.platform ?? process.platform
   const daemonDirectory = options.daemonDirectory ?? (options.userData ? join(options.userData, "daemon") : desktopDaemonDirectory())
   const workspaceDirectory = options.workspaceDirectory ?? daemonDirectory
 
-  provide(container, mainIpcCoreKey, () => options.mainIpc)
-  provide(container, windowIpcCoreKey, () => options.windowIpc)
-  provide(container, desktopLifecycleSystemKey, () => options.lifecycle)
+  const mainIpc = provide(container, mainIpcCoreKey, () => options.mainIpc)
+  const windowIpc = provide(container, windowIpcCoreKey, () => options.windowIpc)
+  const lifecycle = provide(container, desktopLifecycleSystemKey, () => options.lifecycle)
   provide(container, mainIpcSystemKey, { dependsOn: { ipc: mainIpcCoreKey }, build: ({ dependsOn }) => dependsOn.ipc })
   provide(container, windowIpcSystemKey, { dependsOn: { ipc: windowIpcCoreKey }, build: ({ dependsOn }) => dependsOn.ipc })
   provide(container, pluginMainEventaKey, {
@@ -103,23 +97,23 @@ export function createDesktopCoreContainer(options: DesktopCoreContainerOptions)
     },
   })
 
-  invokeApplication(container, options.application)
-  invokeAppearance(container, new AppearanceSettingsController(join(options.userData, "appearance.json")), options.onAppearanceReady)
-  if (options.configureRendererSecurity) invokeRendererSecurity(container)
+  const application = provideApplication(container, options.application)
+  const appearance = provideAppearance(container, options.userData, options.onAppearanceReady)
+  const rendererSecurity = options.configureRendererSecurity ? provideRendererSecurity(container) : undefined
 
-  provide(container, keepAwakeCoreKey, ({ on }) => {
-    const keepAwake = new KeepAwakeController(join(options.userData, "keep-awake.json"), options.powerSaveBlocker ?? powerSaveBlocker)
-    on("start", () => { try { keepAwake.get() } catch (error) { console.error(error) } })
-    on("stop", () => keepAwake.close())
-    return keepAwake
+  const keepAwake = provide(container, keepAwakeCoreKey, ({ on }) => {
+    const ctrl = new KeepAwakeController(join(options.userData, "keep-awake.json"), options.powerSaveBlocker ?? powerSaveBlocker)
+    on("start", () => { try { ctrl.get() } catch (error) { console.error(error) } })
+    on("stop", () => ctrl.close())
+    return ctrl
   })
 
-  invokeGoogleTag(container)
-  provideWindowsDesktopService(container, { platform })
-  provide(container, auvBinaryCoreKey, () => options.auvPath !== undefined
+  const googleTag = provideGoogleTag(container)
+  const windowsDesktopService = provideWindowsDesktopService(container, platform)
+  const auvBinary = provide(container, auvBinaryCoreKey, () => options.auvPath !== undefined
     ? Promise.resolve(options.auvPath)
     : prepareAuv({ isPackaged: app.isPackaged, appPath: app.getAppPath(), resourcesPath: process.resourcesPath }))
-  provide(container, auvPermissionsCoreKey, {
+  const auvPermissions = provide(container, auvPermissionsCoreKey, {
     dependsOn: { keepAwake: keepAwakeCoreKey, auvBinary: auvBinaryCoreKey },
     build({ dependsOn, on }) {
       const auv = platform === "linux" ? new AuvPermissionsController(dependsOn.auvBinary) : undefined
@@ -127,22 +121,38 @@ export function createDesktopCoreContainer(options: DesktopCoreContainerOptions)
       return auv
     },
   })
-  provide(container, localAgentCoreKey, {
+  const localAgent = provide(container, localAgentCoreKey, {
     dependsOn: { keepAwake: keepAwakeCoreKey, mainIpc: mainIpcCoreKey, auvBinary: auvBinaryCoreKey },
     build({ dependsOn, on }) {
-      const localAgent = new LocalAgentController(
+      const ctrl = new LocalAgentController(
         join(options.userData, "settings.json"),
         options.localAgentRuntime ?? createLocalAgentRuntime({ directory: daemonDirectory, workspaceDirectory, auvPath: dependsOn.auvBinary }),
         state => publishLocalAgentState(state, dependsOn.mainIpc),
       )
-      on("stop", () => localAgent.close())
-      return localAgent
+      on("stop", () => ctrl.close())
+      return ctrl
     },
   })
-  invokeOnboarding(container, { userData: options.userData, platform })
+  const onboarding = provideOnboarding(container, { userData: options.userData, platform })
 
+  const units = {
+    mainIpc, windowIpc, lifecycle, application,
+    appearanceController: appearance.controller, appearance: appearance.ipc,
+    keepAwake, googleTag,
+    windowsDesktopServiceController: windowsDesktopService.controller, windowsDesktopService: windowsDesktopService.ipc,
+    auvBinary, auvPermissions, localAgent,
+    onboardingController: onboarding.controller, onboarding: onboarding.ipc,
+  }
+  const { lifecycle: _systemLifecycle, ...privateCoreUnits } = units
+  const corePrivateKeys: readonly KeyReference[] = [
+    ...DESKTOP_MAIN_CORE_PRIVATE_KEYS,
+    ...Object.values(privateCoreUnits),
+    ...(rendererSecurity ? [rendererSecurity] : []),
+  ]
+  const boundary: PluginBoundary = { corePrivateKeys, systemSdkKeys: DESKTOP_MAIN_SYSTEM_SDK_KEYS }
   const pluginContainers = (options.plugins ?? builtinDesktopCorePlugins).map(plugin =>
-    mountPlugin(container, plugin, DESKTOP_MAIN_PLUGIN_BOUNDARY, { logger }))
+    mountPlugin(container, plugin, boundary, { logger }))
+
   const readUnit = <T>(key: Parameters<typeof peek>[1], label: string): T => {
     const r = peek(container, key)
     if (r.kind !== "resolved") throw new Error(`DesktopCoreContainer unit '${label}' is not running (${r.kind})`)
@@ -151,14 +161,19 @@ export function createDesktopCoreContainer(options: DesktopCoreContainerOptions)
 
   return {
     container,
+    units,
+    corePrivateKeys,
     pluginContainers,
     keepAwake: () => readUnit<KeepAwakeController>(keepAwakeCoreKey, "keepAwake"),
     localAgent: () => readUnit<LocalAgentController>(localAgentCoreKey, "localAgent"),
+    resolve: <K extends keyof typeof units>(...names: K[]) => resolve(container, pickKeys(units, names) as Pick<typeof units, K>),
     async start() { await start(container); await startPluginContainers(container, pluginContainers) },
     stop: () => stop(container),
     dispose: () => dispose(container),
   }
 }
+
+export type DesktopCoreContainerHandle = ReturnType<typeof createDesktopCoreContainer>
 
 export interface DesktopAccountContainerOptions {
   readonly core: DesktopCoreContainerHandle
@@ -171,50 +186,40 @@ export interface DesktopAccountContainerOptions {
   readonly onNotificationSession?: (target: NotificationSessionTarget) => void
   readonly linuxKeyring?: { path: string; appliedUseSystemKeyring: boolean; overriddenExternally: boolean }
   readonly exitPrompt?: { showWindow: () => Promise<void>; continuePrompt?: () => string }
-  readonly openCentralAccount?: (ctx: MainIpcContext) => Promise<HttpCentralClient>
   readonly plugins?: readonly PluginDefinition[]
   readonly logger?: Logger
 }
 
-export interface DesktopAccountContainerHandle {
-  readonly container: Container
-  readonly pluginContainers: readonly Container[]
-  readonly updates: () => UpdateController | undefined
-  readonly exitPrompt: () => ExitPrompt | undefined
-  start(): Promise<void>
-  stop(): Promise<void>
-  dispose(): Promise<void>
-}
-
-export function createDesktopAccountContainer(options: DesktopAccountContainerOptions): DesktopAccountContainerHandle {
+export function createDesktopAccountContainer(options: DesktopAccountContainerOptions) {
   const logger = options.logger ?? options.core.container.logger ?? createNoopLogger()
   const container = createContainer({ parent: options.core.container, owner: desktopAccountOwner(), logger })
   const platform = options.platform ?? process.platform
   const daemonDirectory = options.daemonDirectory ?? join(options.userData, "daemon")
   const workspaceDirectory = options.workspaceDirectory ?? daemonDirectory
 
-  provideCentralAccount(container, { open: options.openCentralAccount })
-  invokeNativeDesktop(container)
-  invokeLocalApplications(container)
-  invokeNetworkDiagnostics(container)
-  invokeSpeech(container)
-  invokeFiles(container)
-  invokeLocalChannels(container)
-  invokeMuxChannels(container)
+  const centralAccount = provideCentralAccount(container)
+  const nativeDesktop = provideNativeDesktop(container)
+  const applications = provideLocalApplications(container)
+  const networkDiagnostics = provideNetworkDiagnostics(container)
+  const speech = provideSpeech(container)
+  const files = provideFiles(container)
+  const localChannels = provideLocalChannels(container)
+  const muxChannels = provideMuxChannels(container)
 
-  provide(container, notificationSettingsCoreKey, () => new NotificationSettingsController(join(options.userData, "notifications.json")))
-  invoke(container, {
+  const notificationSettings = provide(container, notificationSettingsCoreKey, () =>
+    new NotificationSettingsController(join(options.userData, "notifications.json")))
+  const notifications = provide(container, "deskfleet:desktop-main:core:notifications", {
     dependsOn: { central: centralApiSdkKey, notificationSettings: notificationSettingsCoreKey },
-    callback({ central, notificationSettings }, { on }) {
-      const notifications = new DesktopNotifications(notificationSettings, event => options.onNotificationSession?.(event))
-      const monitor = new TaskNotificationMonitor(central, n => notifications.notify(n), console.error)
+    build({ dependsOn, on }) {
+      const notifier = new DesktopNotifications(dependsOn.notificationSettings, event => options.onNotificationSession?.(event))
+      const monitor = new TaskNotificationMonitor(dependsOn.central, n => notifier.notify(n), console.error)
       if (platform === "win32") app.setAppUserModelId("io.github.yet-another-ai.deskfleet")
       void monitor.start().catch(console.error)
-      on("stop", () => { monitor.close(); notifications.close() })
+      on("stop", () => { monitor.close(); notifier.close() })
     },
   })
 
-  provide(container, exitPromptCoreKey, {
+  const exitPrompt = provide(container, exitPromptCoreKey, {
     dependsOn: { central: httpCentralSystemKey, localAgent: localAgentCoreKey, mainIpc: mainIpcCoreKey },
     build({ dependsOn, on }) {
       const prompt = createExitPrompt({
@@ -229,24 +234,35 @@ export function createDesktopAccountContainer(options: DesktopAccountContainerOp
     },
   })
 
-  provideUpdates(container, { userData: options.userData, beforeInstall: options.closeServices, onStateChange: options.onUpdateState })
-  invokeSettings(container, {
-    hostSettings: new HostSettingsController(daemonDirectory, workspaceDirectory === daemonDirectory ? daemonDirectory : join(workspaceDirectory, "worktrees")),
-    linuxKeyring: platform === "linux" && options.linuxKeyring
-      ? new LinuxKeyringSettingsController(options.linuxKeyring.path, options.linuxKeyring.appliedUseSystemKeyring, options.linuxKeyring.overriddenExternally)
-      : undefined,
-  })
+  const updates = provideUpdates(container, { userData: options.userData, beforeInstall: options.closeServices, onStateChange: options.onUpdateState })
+  const settings = provideSettings(container, { daemonDirectory, workspaceDirectory, platform, linuxKeyring: options.linuxKeyring })
 
+  const units = {
+    central: centralAccount.central, centralApi: centralAccount.api,
+    nativeDesktop, applications, networkDiagnostics, speech, files, localChannels, muxChannels,
+    notificationSettings, notifications, exitPrompt,
+    updates: updates.updates, updatesIpc: updates.ipc,
+    hostSettings: settings.hostSettings, linuxKeyring: settings.linuxKeyring, settings: settings.ipc,
+  }
+  const { central: _systemCentral, centralApi: _publicApi, ...privateAccountUnits } = units
+  const boundary: PluginBoundary = {
+    corePrivateKeys: [...options.core.corePrivateKeys, ...Object.values(privateAccountUnits)],
+    systemSdkKeys: DESKTOP_MAIN_SYSTEM_SDK_KEYS,
+  }
   const pluginContainers = (options.plugins ?? builtinDesktopAccountPlugins).map(plugin =>
-    mountPlugin(container, plugin, DESKTOP_MAIN_PLUGIN_BOUNDARY, { logger }))
+    mountPlugin(container, plugin, boundary, { logger }))
 
   return {
     container,
+    units,
     pluginContainers,
     updates: () => { const r = peek(container, updatesCoreKey); return r.kind === "resolved" ? r.value.controller : undefined },
     exitPrompt: () => { const r = peek(container, exitPromptCoreKey); return r.kind === "resolved" ? r.value : undefined },
+    resolve: <K extends keyof typeof units>(...names: K[]) => resolve(container, pickKeys(units, names) as Pick<typeof units, K>),
     async start() { await start(container); await startPluginContainers(container, pluginContainers) },
     stop: () => stop(container),
     dispose: () => dispose(container),
   }
 }
+
+export type DesktopAccountContainerHandle = ReturnType<typeof createDesktopAccountContainer>

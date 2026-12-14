@@ -10,10 +10,9 @@ vi.mock("electron", () => ({ ipcMain, BrowserWindow: { fromWebContents: vi.fn() 
 vi.mock("@deskfleet/native", () => ({ createSpeech: vi.fn(), speechStatus: vi.fn() }))
 import { BrowserWindow as ElectronWindow } from "electron"
 import { createSpeech, speechStatus } from "@deskfleet/native"
-import { createContainer, provide, start, stop } from "injeca"
+import { createTestMainContainer } from "../test/container.ts"
 import { attachMainRenderer, getMainIpc, resetDesktopIpc } from "./ipc.ts"
-import { mainIpcCoreKey } from "./keys.ts"
-import { invokeSpeech } from "./speech.ts"
+import { provideSpeech } from "./speech.ts"
 
 const closers: Array<() => Promise<void> | void> = []
 beforeEach(() => vi.resetAllMocks())
@@ -37,13 +36,10 @@ function connect() {
 async function fixture() {
   const window = new EventEmitter()
   vi.mocked(ElectronWindow.fromWebContents).mockReturnValue(window as unknown as BrowserWindow)
-  const container = createContainer()
-  provide(container, mainIpcCoreKey, () => getMainIpc())
-  invokeSpeech(container)
-  await start(container)
-  const service = { close: () => stop(container) }
-  closers.push(service.close)
-  return { ...connect(), window, service }
+  const { container, start, stop } = createTestMainContainer({ ctx: getMainIpc() })
+  provideSpeech(container)
+  await start()
+  return { ...connect(), window, service: { close: stop } }
 }
 
 function native() {

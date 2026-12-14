@@ -6,7 +6,7 @@ import { app, BrowserWindow, net, protocol } from "electron"
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
 import { createContainer, provide, start } from "injeca"
 import { AppearanceSettingsController } from "../../src/main/core/appearance-settings.ts"
-import { invokeAppearance } from "../../src/main/core/appearance.ts"
+import { provideAppearance } from "../../src/main/core/appearance.ts"
 import { attachMainRenderer, getMainIpc, getWindowIpc, handleApi } from "../../src/main/core/ipc.ts"
 import { mainIpcCoreKey, windowIpcCoreKey } from "../../src/main/core/keys.ts"
 import { configureRendererPermissions, registerRendererScheme, resolveRendererResourcePath } from "../../src/main/core/renderer-protocol.ts"
@@ -73,7 +73,7 @@ void app.whenReady().then(async () => {
   const container = createContainer()
   provide(container, mainIpcCoreKey, () => getMainIpc())
   provide(container, windowIpcCoreKey, () => getWindowIpc())
-  invokeAppearance(container, appearance)
+  provideAppearance(container, context.profileDirectory)
   let version: string | null = null
   let downloads = 0
   let installs = 0
@@ -97,7 +97,8 @@ void app.whenReady().then(async () => {
     await new Promise<void>(resolve => { releaseShutdown = resolve })
     shutdowns++
   }, undefined, false)
-  provideUpdates(container, { controller })
+  const updates = provideUpdates(container)
+  await updates.updates.replace(() => ({ controller, settings: undefined }))
   await start(container)
   installOfflineSmokeStubs("/projects/worktrees", {
     teamId: "1", machineId: "1", machineName: "Development computer", sessions: [], sessionIds: [], workspaces: [

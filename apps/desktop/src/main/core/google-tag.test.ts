@@ -13,10 +13,9 @@ vi.mock("electron", () => ({ ipcMain }))
 vi.mock("./google-tag-host.ts", () => ({
   DesktopGoogleTagHost: class { send = vi.fn().mockResolvedValue(undefined); close = vi.fn(); constructor() { createdHosts.push(this) } },
 }))
-import { createContainer, provide, start, stop } from "injeca"
+import { createTestMainContainer } from "../test/container.ts"
 import { attachMainRenderer, getMainIpc, resetDesktopIpc } from "./ipc.ts"
-import { invokeGoogleTag } from "./google-tag.ts"
-import { mainIpcCoreKey } from "./keys.ts"
+import { provideGoogleTag } from "./google-tag.ts"
 
 const closers: Array<() => Promise<void> | void> = []
 beforeEach(() => { vi.clearAllMocks(); createdHosts.length = 0 })
@@ -40,11 +39,8 @@ function renderer(attach = true) {
 }
 
 test("only a registered main renderer can send Google Tag commands", async () => {
-  const container = createContainer()
-  provide(container, mainIpcCoreKey, () => getMainIpc())
-  invokeGoogleTag(container)
-  await start(container)
-  closers.push(() => stop(container))
+  const { container, resolve } = createTestMainContainer({ ctx: getMainIpc() })
+  await resolve({ ipc: provideGoogleTag(container) })
   const r = renderer(false)
   const message: GoogleTagMessage = { type: "gtag", args: ["event", "app_opened", { app_platform: "windows" }] }
   void r.client.sendGoogleTag(message).catch(() => {})
@@ -64,11 +60,8 @@ test("only a registered main renderer can send Google Tag commands", async () =>
 })
 
 test("closes only the owning tag host on document navigation, renderer exit, or destruction", async () => {
-  const container = createContainer()
-  provide(container, mainIpcCoreKey, () => getMainIpc())
-  invokeGoogleTag(container)
-  await start(container)
-  closers.push(() => stop(container))
+  const { container, resolve } = createTestMainContainer({ ctx: getMainIpc() })
+  await resolve({ ipc: provideGoogleTag(container) })
   const first = renderer(), second = renderer()
   const message: GoogleTagMessage = { type: "gtag", args: ["event", "app_opened"] }
   await first.client.sendGoogleTag(message); await second.client.sendGoogleTag(message)

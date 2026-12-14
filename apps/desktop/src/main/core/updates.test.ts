@@ -17,14 +17,12 @@ vi.mock("electron-updater", () => { loadUpdater(); return { default: { autoUpdat
 vi.mock("./electron-update-driver.ts", () => ({ electronUpdateDriver: createDriver }))
 vi.mock("@deskfleet/native", () => ({ isNetworkMetered }))
 vi.mock("./appimage-updater.ts", () => ({ RestartingAppImageUpdater: class { constructor() { createAppImageUpdater(); return appImageUpdater } } }))
-import { createContainer, peek, provide, start, stop, type Container } from "injeca"
 import { desktopLifecycleSystemKey } from "../sdk/system/index.ts"
-import { mainIpcCoreKey, updatesCoreKey } from "./keys.ts"
+import { createTestMainContainer } from "../test/container.ts"
 import { provideUpdates, publishUpdateState, resolveDesktopInstallSource } from "./updates.ts"
 
 const bridge = { platform: "linux" as const, locale: "en-US" as const, includeCentral: false, send() {}, on: () => () => {} }
 const controllers: UpdateController[] = []
-const containers: Container[] = []
 const originalPlatform = process.platform
 beforeEach(() => {
   vi.clearAllMocks()
@@ -36,8 +34,7 @@ beforeEach(() => {
   driver.install.mockReset()
   isNetworkMetered.mockReset().mockResolvedValue(false)
 })
-afterEach(async () => {
-  await Promise.all(containers.splice(0).map(c => stop(c)))
+afterEach(() => {
   for (const controller of controllers.splice(0)) controller.close()
   Object.defineProperty(process, "platform", { value: originalPlatform })
   vi.unstubAllEnvs()
@@ -51,21 +48,17 @@ const makeCtx = () => {
 const lifecycle = (): BackgroundLifecycle => ({ quitting: false, quit: vi.fn(), restart: vi.fn(), setInstallingUpdate: vi.fn() })
 
 async function startUpdates(bg: BackgroundLifecycle, beforeInstall: () => Promise<void>, onStateChange: ((state: UpdateState) => void) | undefined, ctx: MainIpcContext): Promise<UpdateController> {
-  const container = createContainer()
-  provide(container, mainIpcCoreKey, () => ctx); provide(container, desktopLifecycleSystemKey, () => bg)
-  provideUpdates(container, { beforeInstall, onStateChange })
-  await start(container); containers.push(container)
-  const unit = peek(container, updatesCoreKey)
-  if (unit.kind !== "resolved") throw new Error("updatesCoreKey was not resolved")
-  return unit.value.controller
+  const { container, resolve } = createTestMainContainer({ ctx, provide: [[desktopLifecycleSystemKey, bg]] })
+  return (await resolve(provideUpdates(container, { beforeInstall, onStateChange }))).updates.controller
 }
 
 async function setupIpc() {
   const { ctx, api } = makeCtx()
   const controller = { get: vi.fn((): UpdateState => ({ status: "available", version: "0.2.0" })), check: vi.fn().mockResolvedValue(undefined), install: vi.fn().mockResolvedValue(undefined) }
-  const container = createContainer()
-  provide(container, mainIpcCoreKey, () => ctx); provideUpdates(container, { controller: controller as unknown as UpdateController })
-  await start(container); containers.push(container)
+  const { container, resolve } = createTestMainContainer({ ctx })
+  const u = provideUpdates(container)
+  await u.updates.replace(() => ({ controller: controller as unknown as UpdateController, settings: undefined }))
+  await resolve({ ipc: u.ipc })
   return { controller, api, ctx }
 }
 
