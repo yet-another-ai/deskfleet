@@ -332,7 +332,7 @@ export class DeskFleetBridgePlugin extends CapacitorPlugin {
       });
     }
     try {
-      const response = nativePortsCall(request);
+      const response: string = nativePortsCall(request);
       call.resolve(new JSObject().put('response', response));
     } catch (e) {
       const err = e as Error;

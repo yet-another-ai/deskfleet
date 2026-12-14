@@ -86,15 +86,22 @@ export function prepareOhosNsh(repoRoot: string): string {
   writeFileSync(hostPath, rewrittenHost, "utf8")
 
   const typesSourceDir = join(arktsRoot, "src/main/cpp/types/libnsh_platform_harmonyos")
+  // Stage outside `build/` so Hvigor `:deskfleet_capacitor_bridge:clean` never deletes the linked types package,
+  // and emit lowercase `index.d.ts` for case-sensitive Linux ArkTS resolution.
   const typesDestDir = join(
     repoRoot,
-    "packages/capacitor-bridge/ohos/build/generated/types/libnsh_platform_harmonyos",
+    "packages/capacitor-bridge/ohos/src/main/cpp/types/libnsh_platform_harmonyos",
   )
   rmSync(typesDestDir, { recursive: true, force: true })
   mkdirSync(typesDestDir, { recursive: true })
   const upstreamDts = readFileSync(join(typesSourceDir, "Index.d.ts"), "utf8")
-  writeFileSync(join(typesDestDir, "Index.d.ts"), `${upstreamDts.trimEnd()}\n${DESKFLEET_VIEWER_TYPES}`, "utf8")
-  cpSync(join(typesSourceDir, "oh-package.json5"), join(typesDestDir, "oh-package.json5"))
+  writeFileSync(join(typesDestDir, "index.d.ts"), `${upstreamDts.trimEnd()}\n${DESKFLEET_VIEWER_TYPES}`, "utf8")
+  const upstreamPkg = JSON.parse(readFileSync(join(typesSourceDir, "oh-package.json5"), "utf8")) as Record<
+    string,
+    unknown
+  >
+  upstreamPkg.types = "./index.d.ts"
+  writeFileSync(join(typesDestDir, "oh-package.json5"), `${JSON.stringify(upstreamPkg, null, 2)}\n`, "utf8")
 
   console.log(`Prepared pinned NSH HarmonyOS ArkTS bindings at ${etsDest}`)
   return etsDest

@@ -3,5 +3,6 @@
 /build
 /BuildProfile.ets
 /libs
+/src/main/cpp/types/libnsh_platform_harmonyos
 /src/main/ets/generated
 oh-package-lock.json5

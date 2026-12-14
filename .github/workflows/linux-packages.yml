@@ -33,6 +33,7 @@ jobs:
       run_super_agent: ${{ inputs.run_super_agent }}
       run_android: false
       run_ios: false
+      run_ohos: false
 
   packages:
     needs: archive

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import test from "node:test"
-import { ohosNshArktsSource } from "./prepare-ohos-nsh.ts"
+import { ohosNshArktsSource, prepareOhosNsh } from "./prepare-ohos-nsh.ts"
 
 test("HarmonyOS NSH bindings come from the resolved Cargo package", context => {
   const directory = mkdtempSync(join(tmpdir(), "deskfleet-ohos-nsh-source-"))
@@ -40,4 +40,13 @@ test("missing dependency or ArkTS sources stop packaging instead of producing a 
       }),
     /does not contain/,
   )
+})
+
+test("prepareOhosNsh stages native declarations outside build/ with lowercase index.d.ts", () => {
+  const repoRoot = resolve(import.meta.dirname, "..")
+  prepareOhosNsh(repoRoot)
+  const typesDir = join(repoRoot, "packages/capacitor-bridge/ohos/src/main/cpp/types/libnsh_platform_harmonyos")
+  assert.equal(existsSync(join(typesDir, "index.d.ts")), true)
+  const pkg = JSON.parse(readFileSync(join(typesDir, "oh-package.json5"), "utf8")) as { types?: string }
+  assert.equal(pkg.types, "./index.d.ts")
 })

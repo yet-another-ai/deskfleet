@@ -7,6 +7,6 @@
   "license": "MIT",
   "dependencies": {
     "@yet-another-ai/cap-ohos": "^9.1.1",
-    "libnsh_platform_harmonyos.so": "file:./build/generated/types/libnsh_platform_harmonyos"
+    "libnsh_platform_harmonyos.so": "file:./src/main/cpp/types/libnsh_platform_harmonyos"
   }
 }

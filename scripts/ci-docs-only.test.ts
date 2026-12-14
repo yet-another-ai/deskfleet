@@ -592,6 +592,11 @@ test("CI builds and verifies each Linux archive independently of mobile and desk
   assert.match(linuxPackages, /ci_platform: \$\{\{ matrix\.platform \}\}/)
   assert.match(linuxPackages, /needs\.changes\.outputs\.run_build\s*==\s*'true'/)
   const packages = workflowYaml("../.github/workflows/linux-packages.yml")
+  const archive = packages.match(/^  archive:[\s\S]*?(?=^  packages:)/m)?.[0]
+  assert.ok(archive, "Missing archive job in linux-packages.yml")
+  assert.match(archive, /run_android:\s*false\b/)
+  assert.match(archive, /run_ios:\s*false\b/)
+  assert.match(archive, /run_ohos:\s*false\b/)
   const check = packages.match(/needs: archive\n\s*if: \$\{\{ (.+) \}\}/)?.[1]
   assert.ok(check)
   const verify = (platform: string, result: string) => runInNewContext(check, {
