@@ -10,12 +10,16 @@ import { setPeerTelemetrySink } from "@deskfleet/client/peer-telemetry"
 import { serializeCentralRequestError } from "@deskfleet/client/request-diagnostics"
 import type { ControlMethods } from "@deskfleet/protocol/control"
 import { centralContextEvent, centralEvent, centralEvents } from "../../shared/ipc-events.ts"
+import { centralApiSdkKey } from "../sdk/account.ts"
+import { httpCentralSystemKey } from "../sdk/system/index.ts"
 import { DaemonClient } from "./daemon-client.ts"
 import { enrollLocalMachine } from "./local-enrollment.ts"
 import { backendUrl } from "./backend.ts"
 import { desktopErrorReportingContext } from "./error-reporting-context.ts"
 import { desktopCentralTransport } from "./central-transport.ts"
 import { handleApi, type MainIpcContext } from "./ipc.ts"
+import { keepAwakeCoreKey, mainIpcCoreKey } from "./keys.ts"
+import { peek, provide, type Container } from "injeca"
 
 interface StoredAccount { serverUrl: string; encryptedToken?: string; user?: SavedAccount["user"] }
 
@@ -85,7 +89,7 @@ interface AuthReceiver {
 let pendingAuthCallback: ((code: string | undefined) => void) | undefined
 
 /** Registers the packaged macOS deep link before Electron becomes ready. */
-export function installDesktopProtocol(): void {
+export function registerDesktopProtocol(): void {
   if (process.platform !== "darwin") return
   app.on("open-url", (event, url) => {
     event.preventDefault()
@@ -203,67 +207,101 @@ function centralIpcError(error: unknown): Error {
   return wrapped
 }
 
-export async function installCentralAccount(options: { openAuthorization?: (url: string) => Promise<unknown>; authCallback?: AuthCallback; ctx: MainIpcContext }): Promise<HttpCentralClient> {
-  const { ctx } = options
-  const path = join(app.getPath("userData"), "account.json")
-  const authCallback = options.authCallback ?? (process.platform === "darwin" && app.isPackaged ? "scheme" : "loopback")
-  let suspendEpoch = 0
-  let suspended = false
-  // Initial window creation and duplicate focus notifications are not a resume.
-  let blurred = false
-  const hasFocusedWindow = () => BrowserWindow.getAllWindows().some(
-    window => !window.isDestroyed() && window.isFocused(),
-  )
-  const client = new HttpCentralClient({ ...desktopCentralTransport, suspendEpoch: () => suspendEpoch, isForeground: () => !suspended && hasFocusedWindow(), account: await readAccount(path), persist: account => saveAccount(path, account), authorize: client => authorize(client, options.openAuthorization ?? shell.openExternal, authCallback), openExternal: shell.openExternal })
-  const localEnrollment = () => daemonCall("centralStatus", {})
-  const enrollLocal = (teamId: string, name?: string) => enrollLocalMachine(client, {
-    status: localEnrollment,
-    prepare: target => daemonCall("centralPrepareEnrollment", target),
-    enroll: credentials => daemonCall("centralEnroll", credentials),
-  }, teamId, name)
-  const methods: Record<string, (...args: never[]) => unknown> = Object.fromEntries(CENTRAL_METHODS
-    .filter(method => method !== "localEnrollment" && method !== "enrollLocal")
-    .map(method => [method, (client[method as keyof HttpCentralClient] as (...args: never[]) => unknown).bind(client)]))
-  methods.localEnrollment = localEnrollment
-  methods.enrollLocal = enrollLocal
+export function raceAbortSignal<T>(work: () => Promise<T>, signal: AbortSignal, onLateResolve?: (value: T) => void | Promise<void>): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason ?? new Error("Operation aborted"))
+  let aborted = false
+  let onAbort!: () => void
+  const abort = new Promise<never>((_, reject) => {
+    onAbort = () => { aborted = true; reject(signal.reason ?? new Error("Operation aborted")) }
+    signal.addEventListener("abort", onAbort, { once: true })
+  })
+  return Promise.race([
+    work().finally(() => signal.removeEventListener("abort", onAbort)).then(v => {
+      if (aborted) void Promise.resolve(onLateResolve?.(v)).catch(() => {})
+      return v
+    }),
+    abort,
+  ])
+}
 
-  const disposeCentral = handleApi(ctx, centralEvents, Object.fromEntries(
-    CENTRAL_METHODS.map(method => [method, async (...args: unknown[]) => {
-      try { return await methods[method]!(...args as never[]) }
-      catch (error) { throw centralIpcError(error) }
-    }]),
-  ) as never)
-  const disposeContext = handleApi(ctx, { context: centralContextEvent }, { context: () => desktopErrorReportingContext() })
-  const broadcast = (event: CentralEvent) => { void ctx.emit(centralEvent, event) }
-  const stopClientEvents = client.onEvent(broadcast)
-  // File and port peers live in main; the renderer owns the analytics SDK.
-  const stopTelemetry = setPeerTelemetrySink(event => broadcast({ type: "peerTelemetry", event }))
-  const wake = () => client.wake()
-  const onSuspend = () => { suspendEpoch++; suspended = true }
-  const onResume = () => { suspendEpoch++; suspended = false; wake() }
-  const blur = () => { if (!hasFocusedWindow()) blurred = true }
-  const focus = () => {
-    if (!blurred) return
-    blurred = false
-    wake()
-  }
-  powerMonitor.on("suspend", onSuspend)
-  powerMonitor.on("resume", onResume)
-  app.on("browser-window-blur", blur)
-  app.on("browser-window-focus", focus)
-  const rawDispose = client.dispose.bind(client)
-  let disposed: Promise<void> | undefined
-  client.dispose = () => {
-    disposed ??= (() => {
-      disposeCentral(); disposeContext(); stopClientEvents()
-      powerMonitor.removeListener("suspend", onSuspend)
-      powerMonitor.removeListener("resume", onResume)
-      app.removeListener("browser-window-blur", blur)
-      app.removeListener("browser-window-focus", focus)
-      stopTelemetry()
-      return rawDispose()
-    })()
-    return disposed
-  }
-  return client
+export function provideCentralAccount(
+  container: Container,
+  options: { openAuthorization?: (url: string) => Promise<unknown>; authCallback?: AuthCallback; open?: (ctx: MainIpcContext) => Promise<HttpCentralClient> } = {},
+): void {
+  const dependsOn = (peek(container, keepAwakeCoreKey).kind !== "missing"
+    ? { ctx: mainIpcCoreKey, keepAwake: keepAwakeCoreKey }
+    : { ctx: mainIpcCoreKey }) as { ctx: typeof mainIpcCoreKey }
+  provide(container, httpCentralSystemKey, {
+    dependsOn,
+    async build({ dependsOn, on, effect, signal }) {
+      const { ctx } = dependsOn
+      if (options.open) {
+        const custom = await raceAbortSignal(() => options.open!(ctx), signal, late => late.dispose())
+        on("stop", () => custom.dispose())
+        return custom
+      }
+      const path = join(app.getPath("userData"), "account.json")
+      const authCallback = options.authCallback ?? (process.platform === "darwin" && app.isPackaged ? "scheme" : "loopback")
+      let suspendEpoch = 0
+      let suspended = false
+      // Initial window creation and duplicate focus notifications are not a resume.
+      let blurred = false
+      const hasFocusedWindow = () => BrowserWindow.getAllWindows().some(
+        window => !window.isDestroyed() && window.isFocused(),
+      )
+      const account = await raceAbortSignal(() => readAccount(path), signal)
+      const client = new HttpCentralClient({
+        ...desktopCentralTransport,
+        suspendEpoch: () => suspendEpoch,
+        isForeground: () => !suspended && hasFocusedWindow(),
+        account,
+        persist: next => saveAccount(path, next),
+        authorize: target => authorize(target, options.openAuthorization ?? shell.openExternal, authCallback),
+        openExternal: shell.openExternal,
+      })
+      const localEnrollment = () => daemonCall("centralStatus", {})
+      const enrollLocal = (teamId: string, name?: string) => enrollLocalMachine(client, {
+        status: localEnrollment,
+        prepare: target => daemonCall("centralPrepareEnrollment", target),
+        enroll: credentials => daemonCall("centralEnroll", credentials),
+      }, teamId, name)
+      const methods: Record<string, (...args: never[]) => unknown> = Object.fromEntries(CENTRAL_METHODS
+        .filter(method => method !== "localEnrollment" && method !== "enrollLocal")
+        .map(method => [method, (client[method as keyof HttpCentralClient] as (...args: never[]) => unknown).bind(client)]))
+      methods.localEnrollment = localEnrollment
+      methods.enrollLocal = enrollLocal
+
+      effect(() => handleApi(ctx, centralEvents, Object.fromEntries(
+        CENTRAL_METHODS.map(method => [method, async (...args: unknown[]) => {
+          try { return await methods[method]!(...args as never[]) }
+          catch (error) { throw centralIpcError(error) }
+        }]),
+      ) as never))
+      effect(() => handleApi(ctx, { context: centralContextEvent }, { context: () => desktopErrorReportingContext() }))
+      const broadcast = (event: CentralEvent) => { void ctx.emit(centralEvent, event) }
+      effect(() => client.onEvent(broadcast))
+      // File and port peers live in main; the renderer owns the analytics SDK.
+      effect(() => setPeerTelemetrySink(event => broadcast({ type: "peerTelemetry", event })))
+      const wake = () => client.wake()
+      const onSuspend = () => { suspendEpoch++; suspended = true }
+      const onResume = () => { suspendEpoch++; suspended = false; wake() }
+      const blur = () => { if (!hasFocusedWindow()) blurred = true }
+      const focus = () => { if (blurred) { blurred = false; wake() } }
+      effect(() => {
+        powerMonitor.on("suspend", onSuspend); powerMonitor.on("resume", onResume)
+        app.on("browser-window-blur", blur); app.on("browser-window-focus", focus)
+        return () => {
+          powerMonitor.removeListener("suspend", onSuspend); powerMonitor.removeListener("resume", onResume)
+          app.removeListener("browser-window-blur", blur); app.removeListener("browser-window-focus", focus)
+        }
+      })
+      on("stop", () => client.dispose())
+      return client
+    },
+  })
+
+  provide(container, centralApiSdkKey, {
+    dependsOn: { central: httpCentralSystemKey },
+    build: ({ dependsOn }) => dependsOn.central,
+  })
 }

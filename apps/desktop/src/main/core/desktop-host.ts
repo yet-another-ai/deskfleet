@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { startAppImageRestart } from "./appimage-restart.ts"
 import { configureApplicationDisplay } from "./application-display.ts"
 import { prepareAuv } from "./auv.ts"
-import { installDesktopProtocol } from "./central-account.ts"
+import { registerDesktopProtocol } from "./central-account.ts"
 import { createDesktopAccountContainer, createDesktopCoreContainer } from "./containers.ts"
 import { desktopDaemonDirectory, desktopWorkspaceDirectory } from "./daemon-directory.ts"
 import type { ExitPrompt } from "./exit-prompt.ts"
@@ -20,7 +20,7 @@ import { createDesktopWindows, type DesktopWindows } from "./windows.ts"
 
 export function startDesktopHost(): void {
   // Register before Electron is ready so a launch URL is not missed.
-  installDesktopProtocol()
+  registerDesktopProtocol()
   const linuxKeyringPath = join(app.getPath("userData"), "linux-keyring.json")
   const { appliedUseSystemKeyring, overriddenExternally } = configureLinuxPasswordStore({
     platform: process.platform,

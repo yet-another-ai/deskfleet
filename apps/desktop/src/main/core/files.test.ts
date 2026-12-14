@@ -15,10 +15,13 @@ vi.mock("electron", () => ({ app: { getPath: vi.fn() }, BrowserWindow: { fromWeb
 vi.mock("./files-peer.ts", () => ({ createNativeFileEndpoint: vi.fn() }))
 vi.mock("./daemon-client.ts", () => ({ DaemonClient: { connect: vi.fn() } }))
 import { BrowserWindow as ElectronWindow, dialog, shell } from "electron"
+import { createContainer, provide, start, stop } from "injeca"
+import { centralApiSdkKey } from "../sdk/account.ts"
 import { DaemonClient } from "./daemon-client.ts"
 import { createNativeFileEndpoint } from "./files-peer.ts"
 import { attachMainRenderer, getMainIpc, resetDesktopIpc } from "./ipc.ts"
-import { installFiles, localSessionAttachmentDirectory, localSessionDirectory } from "./files.ts"
+import { invokeFiles, localSessionAttachmentDirectory, localSessionDirectory } from "./files.ts"
+import { mainIpcCoreKey } from "./keys.ts"
 
 const closers: Array<() => Promise<void> | void> = []
 const fileRoots: string[] = []
@@ -52,12 +55,17 @@ async function hostFixture() {
     status: vi.fn(async () => ({ serverUrl: "https://fleet.example", user: { id: "user" }, siteAdmin: false })),
     onEvent: vi.fn((listener: (event: CentralEvent) => void) => { accountEvent = listener; return vi.fn() }),
   } as unknown as CentralApi
-  const host = installFiles(central, getMainIpc()); closers.push(() => host.close())
+  const container = createContainer()
+  provide(container, mainIpcCoreKey, () => getMainIpc())
+  provide(container, centralApiSdkKey, () => central)
+  invokeFiles(container)
+  await start(container)
+  closers.push(() => stop(container))
   vi.mocked(ElectronWindow.fromWebContents).mockImplementation(contents => ({ webContents: contents }) as unknown as BrowserWindow)
   vi.mocked(dialog.showOpenDialog).mockResolvedValue({ canceled: false, filePaths: [root] })
   vi.mocked(dialog.showMessageBox).mockResolvedValue({ response: 1, checkboxChecked: false })
   const choose = async (w: ReturnType<typeof connect>): Promise<FileTarget> => ({ kind: "local", grantId: (await w.api.chooseLocalDirectory())!.grantId })
-  return { root, host, choose, accountChanged: () => accountEvent({ type: "accountChanged" }) }
+  return { root, choose, accountChanged: () => accountEvent({ type: "accountChanged" }) }
 }
 
 test("files IPC validates write, grant, and resource requests", async () => {

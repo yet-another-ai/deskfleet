@@ -25,18 +25,18 @@ function openRequest(value: unknown): LocalChannelOpen {
 }
 
 /** A navigation or crashed renderer retires its authority before a replacement document opens. */
-export function installMessageChannels(
+export function bindMessageChannels(
   central: Pick<CentralApi, "onEvent">,
   events: MessageChannelEvents,
   create: (emit: (event: LocalChannelDelivery) => void) => WindowMessageChannels,
   ctx: MainIpcContext,
-): { close(): Promise<void> } {
+  hooks: { effect: (fn: () => () => void) => void; onStop: (fn: () => Promise<void>) => void },
+): void {
   const scope = new DocumentScope<WindowMessageChannels>({
     create: contents => create(event => { if (!contents.isDestroyed()) void ctx.emit(events.delivery, event, targetWebContents(contents)) }),
     dispose: owner => owner.dispose(),
     closedError: "Message channel window has closed",
   })
-  const unsubscribe = central.onEvent(event => { if (event.type === "accountChanged") scope.retireAll() })
   const wrapRelay = async (fn: () => Promise<void>) => {
     try { await fn() }
     catch (error) {
@@ -44,7 +44,8 @@ export function installMessageChannels(
       throw error
     }
   }
-  const dispose = handleApi(ctx, events.invokes, {
+  hooks.effect(() => central.onEvent(event => { if (event.type === "accountChanged") scope.retireAll() }))
+  hooks.effect(() => handleApi(ctx, events.invokes, {
     open: value => wrapRelay(() => scope.ensure(senderOf()).open(openRequest(value))),
     send: (id, data) => {
       if (typeof data !== "string" && !(data instanceof Uint8Array)) throw new Error("Invalid message channel data")
@@ -60,6 +61,6 @@ export function installMessageChannels(
       const owner = scope.get(senderOf())
       if (owner) return owner.close(identifier(id))
     },
-  })
-  return { async close() { unsubscribe(); dispose(); await scope.close() } }
+  }))
+  hooks.onStop(() => scope.close())
 }

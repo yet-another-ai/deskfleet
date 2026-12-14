@@ -22,13 +22,16 @@ vi.mock("electron", () => ({
 vi.mock("./daemon-client.ts", () => ({ DaemonClient: { connect: vi.fn() } }))
 vi.mock("./backend.ts", () => ({ backendUrl: "https://fleet.example/" }))
 import { app, BrowserWindow, net, powerMonitor, safeStorage } from "electron"
-import { installCentralAccount, receiveAuthCallback } from "./central-account.ts"
+import { createContainer, peek, provide, start, stop, type Container } from "injeca"
+import { httpCentralSystemKey } from "../sdk/system/index.ts"
+import { provideCentralAccount, receiveAuthCallback } from "./central-account.ts"
+import { mainIpcCoreKey } from "./keys.ts"
 
 const user = { id: "user-1", name: "Ada" }
 const serverUrl = "https://fleet.example"
 const bridge = { platform: "linux" as const, locale: "en-US" as const, includeCentral: true, send() {}, on: () => () => {} }
 const roots: string[] = []
-const clients: HttpCentralClient[] = []
+const containers: Container[] = []
 const networkFetch = globalThis.fetch
 function sentRequest(fetch: ReturnType<typeof vi.fn<typeof globalThis.fetch>>, index = -1): Request {
   const input = fetch.mock.calls.at(index)?.[0]
@@ -36,7 +39,7 @@ function sentRequest(fetch: ReturnType<typeof vi.fn<typeof globalThis.fetch>>, i
   return input as Request
 }
 afterEach(async () => {
-  for (const client of clients.splice(0)) client.dispose()
+  await Promise.all(containers.splice(0).map(c => stop(c)))
   setPeerTelemetrySink(undefined)
   vi.unstubAllGlobals()
   vi.clearAllMocks()
@@ -59,12 +62,20 @@ async function setup(stored: Record<string, unknown> = {}) {
   const ctx = createContext() as unknown as MainIpcContext
   const report = vi.fn()
   const renderer = createDesktopRendererClient(bridge, report, { main: ctx, window: ctx })
+  let activeContainer: Container | undefined
   return {
     path, fetch, ctx, report, api: renderer.api.central!,
-    install: async (options: Omit<Parameters<typeof installCentralAccount>[0], "ctx"> = {}) => {
-      const client = await installCentralAccount({ ...options, ctx })
-      clients.push(client)
-      return client
+    stop: async () => { if (activeContainer) await stop(activeContainer) },
+    install: async (options: Parameters<typeof provideCentralAccount>[1] = {}): Promise<HttpCentralClient> => {
+      const container = createContainer()
+      activeContainer = container
+      provide(container, mainIpcCoreKey, () => ctx)
+      provideCentralAccount(container, options)
+      await start(container)
+      containers.push(container)
+      const resolved = peek(container, httpCentralSystemKey)
+      if (resolved.kind !== "resolved") throw new Error("httpCentralSystemKey was not resolved")
+      return resolved.value
     },
   }
 }
@@ -72,12 +83,12 @@ async function setup(stored: Record<string, unknown> = {}) {
 test("main-process peer telemetry reaches the renderer without peer credentials", async () => {
   const f = await setup(), events = vi.fn()
   f.api.onEvent(events)
-  const client = await f.install()
+  await f.install()
   observePeerGrant("ports", { iceServers: [{ urls: "turn:private.example", username: "private-user", credential: "secret" }] }, "team").connected()
   expect(events).toHaveBeenCalledExactlyOnceWith({
     type: "peerTelemetry", event: { name: "peer_connection", teamId: "team", metadata: { feature: "ports", relay: "allowed", outcome: "connected" } },
   })
-  await client.dispose()
+  await f.stop()
   observePeerGrant("files", { iceServers: [] }, "team").connected()
   expect(events).toHaveBeenCalledTimes(1)
 })
@@ -105,7 +116,7 @@ test("desktop shutdown drains an explicit logout while the replacement token is 
   const logout = client.logout()
   const results = Promise.allSettled([exchange, logout])
   const closed = vi.fn()
-  const drain = client.dispose().then(closed)
+  const drain = f.stop().then(closed)
 
   encryption.resolve(Buffer.from("encrypted-new-token"))
   await vi.waitFor(() => expect(f.fetch).toHaveBeenCalledTimes(2))
@@ -481,7 +492,7 @@ test("desktop recovery follows blur then focus, ignores initial and repeated foc
   blurred()
   focused()
   expect(wake).toHaveBeenCalledTimes(3)
-  await client.dispose()
+  await f.stop()
   expect(powerMonitor.removeListener).toHaveBeenCalledWith("suspend", suspended)
   expect(powerMonitor.removeListener).toHaveBeenCalledWith("resume", resumed)
   expect(app.removeListener).toHaveBeenCalledWith("browser-window-focus", focused)

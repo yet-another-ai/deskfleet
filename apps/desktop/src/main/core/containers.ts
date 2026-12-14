@@ -1,128 +1,56 @@
-import {
-  desktopAccountOwner,
-  desktopCoreOwner,
-  requirePluginOwner,
-} from "@deskfleet/client/core/owner"
-import {
-  mountPlugin,
-  startPluginContainers,
-  type PluginBoundary,
-  type PluginDefinition,
-} from "@deskfleet/client/core/plugin-host"
+import { desktopAccountOwner, desktopCoreOwner, requirePluginOwner } from "@deskfleet/client/core/owner"
+import { mountPlugin, startPluginContainers, type PluginBoundary, type PluginDefinition } from "@deskfleet/client/core/plugin-host"
 import type { HttpCentralClient } from "@deskfleet/client/http-central"
 import { TaskNotificationMonitor } from "@deskfleet/client/task-notification-monitor"
 import type { UpdateState } from "@deskfleet/client/updates"
-import { openLocalNetworkSettings, requestLocalNetworkAccess } from "@deskfleet/native"
 import { app, powerSaveBlocker, type PowerSaveBlocker } from "electron"
-import {
-  createContainer,
-  createNoopLogger,
-  dispose,
-  invoke,
-  peek,
-  provide,
-  start,
-  stop,
-  type Container,
-  type Logger,
-} from "injeca"
+import { createContainer, createNoopLogger, dispose, invoke, peek, provide, start, stop, type Container, type Logger } from "injeca"
 import { join } from "node:path"
 import { applicationExitPromptChangedEvent, type NotificationSessionTarget } from "../../shared/ipc-events.ts"
 import { builtinDesktopAccountPlugins, builtinDesktopCorePlugins } from "../plugins/index.ts"
 import { centralApiSdkKey } from "../sdk/account.ts"
 import { createScopedPluginMainEventa, pluginMainEventaKey } from "../sdk/eventa.ts"
-import {
-  DESKTOP_MAIN_SYSTEM_SDK_KEYS,
-  desktopLifecycleSystemKey,
-  httpCentralSystemKey,
-  mainIpcSystemKey,
-  windowIpcSystemKey,
-} from "../sdk/system/index.ts"
+import { DESKTOP_MAIN_SYSTEM_SDK_KEYS, desktopLifecycleSystemKey, httpCentralSystemKey, mainIpcSystemKey, windowIpcSystemKey } from "../sdk/system/index.ts"
 import { AppearanceSettingsController } from "./appearance-settings.ts"
-import { installAppearance } from "./appearance.ts"
-import { installApplication, type ApplicationExitHost } from "./application.ts"
-import { installLocalApplications } from "./applications.ts"
+import { invokeAppearance } from "./appearance.ts"
+import { invokeApplication, type ApplicationExitHost } from "./application.ts"
+import { invokeLocalApplications } from "./applications.ts"
 import { AuvPermissionsController } from "./auv-permissions-controller.ts"
 import { prepareAuv } from "./auv.ts"
-import { installCentralAccount } from "./central-account.ts"
+import { provideCentralAccount } from "./central-account.ts"
 import { desktopDaemonDirectory } from "./daemon-directory.ts"
 import { createExitPrompt, type ExitPrompt } from "./exit-prompt.ts"
-import { installFiles } from "./files.ts"
-import { installGoogleTag } from "./google-tag.ts"
+import { invokeFiles } from "./files.ts"
+import { invokeGoogleTag } from "./google-tag.ts"
 import { HostSettingsController } from "./host-settings-controller.ts"
 import { t } from "./i18n.ts"
 import type { MainIpcContext } from "./ipc.ts"
 import { KeepAwakeController } from "./keep-awake.ts"
 import {
-  auvBinaryCoreKey,
-  auvPermissionsCoreKey,
-  DESKTOP_MAIN_CORE_PRIVATE_KEYS,
-  exitPromptCoreKey,
-  keepAwakeCoreKey,
-  localAgentCoreKey,
-  mainIpcCoreKey,
-  notificationSettingsCoreKey,
-  updatesCoreKey,
-  windowIpcCoreKey,
-  windowsDesktopServiceCoreKey,
+  auvBinaryCoreKey, auvPermissionsCoreKey, DESKTOP_MAIN_CORE_PRIVATE_KEYS, exitPromptCoreKey,
+  keepAwakeCoreKey, localAgentCoreKey, mainIpcCoreKey, notificationSettingsCoreKey, updatesCoreKey, windowIpcCoreKey,
 } from "./keys.ts"
 import type { BackgroundLifecycle } from "./lifecycle.ts"
 import { LinuxKeyringSettingsController } from "./linux-keyring-settings.ts"
 import { LocalAgentController, type LocalAgentRuntime } from "./local-agent-controller.ts"
 import { createLocalAgentRuntime } from "./local-agent-runtime.ts"
-import { installLocalChannels } from "./local-channels.ts"
-import { installMuxChannels } from "./mux-channels.ts"
-import { installNativeDesktop } from "./native-desktop.ts"
-import { installNetworkDiagnostics } from "./network-diagnostics.ts"
+import { invokeLocalChannels } from "./local-channels.ts"
+import { invokeMuxChannels } from "./mux-channels.ts"
+import { invokeNativeDesktop } from "./native-desktop.ts"
+import { invokeNetworkDiagnostics } from "./network-diagnostics.ts"
 import { NotificationSettingsController } from "./notification-settings.ts"
 import { DesktopNotifications } from "./notifications.ts"
-import { establishedDesktopProfile, OnboardingController } from "./onboarding-controller.ts"
-import { installOnboarding } from "./onboarding.ts"
-import {
-  installRendererDownloadGuard,
-  installRendererPermissions,
-  installRendererProtocol,
-} from "./renderer-protocol.ts"
-import { installSettings, publishLocalAgentState } from "./settings.ts"
-import { installSpeech } from "./speech.ts"
+import { invokeOnboarding } from "./onboarding.ts"
+import { invokeRendererSecurity } from "./renderer-protocol.ts"
+import { invokeSettings, publishLocalAgentState } from "./settings.ts"
+import { invokeSpeech } from "./speech.ts"
 import type { UpdateController } from "./update-controller.ts"
-import { UpdateSettingsController } from "./update-settings.ts"
-import { installUpdates, resolveDesktopInstallSource } from "./updates.ts"
-import { openWindowsDesktopService } from "./windows-desktop-service.ts"
+import { provideUpdates } from "./updates.ts"
+import { provideWindowsDesktopService } from "./windows-desktop-service.ts"
 
 export const DESKTOP_MAIN_PLUGIN_BOUNDARY: PluginBoundary = {
   corePrivateKeys: DESKTOP_MAIN_CORE_PRIVATE_KEYS,
   systemSdkKeys: DESKTOP_MAIN_SYSTEM_SDK_KEYS,
-}
-
-/** Races an operation (such as `safeStorage` keyring unlock) against an `AbortSignal`. */
-export function raceAbortSignal<T>(
-  work: () => Promise<T>,
-  signal: AbortSignal,
-  onLateResolve?: (value: T) => void | Promise<void>,
-): Promise<T> {
-  if (signal.aborted) return Promise.reject(signal.reason ?? new Error("Operation aborted"))
-  return new Promise<T>((resolveWork, rejectWork) => {
-    let settled = false
-    const onAbort = (): void => {
-      if (settled) return
-      settled = true
-      rejectWork(signal.reason ?? new Error("Operation aborted"))
-    }
-    signal.addEventListener("abort", onAbort, { once: true })
-    work().then(
-      value => {
-        signal.removeEventListener("abort", onAbort)
-        if (settled) { void Promise.resolve(onLateResolve?.(value)).catch(() => {}); return }
-        settled = true
-        resolveWork(value)
-      },
-      error => {
-        signal.removeEventListener("abort", onAbort)
-        if (!settled) { settled = true; rejectWork(error) }
-      },
-    )
-  })
 }
 
 export interface DesktopCoreContainerOptions {
@@ -165,7 +93,6 @@ export function createDesktopCoreContainer(options: DesktopCoreContainerOptions)
   provide(container, desktopLifecycleSystemKey, () => options.lifecycle)
   provide(container, mainIpcSystemKey, { dependsOn: { ipc: mainIpcCoreKey }, build: ({ dependsOn }) => dependsOn.ipc })
   provide(container, windowIpcSystemKey, { dependsOn: { ipc: windowIpcCoreKey }, build: ({ dependsOn }) => dependsOn.ipc })
-
   provide(container, pluginMainEventaKey, {
     instances: "per-container",
     dependsOn: { mainIpc: mainIpcCoreKey },
@@ -176,23 +103,9 @@ export function createDesktopCoreContainer(options: DesktopCoreContainerOptions)
     },
   })
 
-  invoke(container, {
-    dependsOn: { mainIpc: mainIpcCoreKey },
-    callback({ mainIpc }, { on }) { on("stop", installApplication(options.lifecycle, mainIpc, options.application)) },
-  })
-
-  invoke(container, {
-    dependsOn: { windowIpc: windowIpcCoreKey },
-    callback({ windowIpc }, { on }) {
-      const unbind = installAppearance(new AppearanceSettingsController(join(options.userData, "appearance.json")), windowIpc)
-      options.onAppearanceReady?.()
-      on("stop", unbind)
-    },
-  })
-
-  if (options.configureRendererSecurity) {
-    invoke(container, () => { installRendererProtocol(); installRendererDownloadGuard(); installRendererPermissions() })
-  }
+  invokeApplication(container, options.application)
+  invokeAppearance(container, new AppearanceSettingsController(join(options.userData, "appearance.json")), options.onAppearanceReady)
+  if (options.configureRendererSecurity) invokeRendererSecurity(container)
 
   provide(container, keepAwakeCoreKey, ({ on }) => {
     const keepAwake = new KeepAwakeController(join(options.userData, "keep-awake.json"), options.powerSaveBlocker ?? powerSaveBlocker)
@@ -201,28 +114,11 @@ export function createDesktopCoreContainer(options: DesktopCoreContainerOptions)
     return keepAwake
   })
 
-  invoke(container, {
-    dependsOn: { keepAwake: keepAwakeCoreKey, mainIpc: mainIpcCoreKey },
-    callback({ mainIpc }, { on }) {
-      const tag = installGoogleTag(mainIpc)
-      on("stop", () => tag.close())
-    },
-  })
-
-  provide(container, windowsDesktopServiceCoreKey, {
-    dependsOn: { mainIpc: mainIpcCoreKey },
-    build({ dependsOn, on }) {
-      const opened = platform === "win32" ? openWindowsDesktopService(dependsOn.mainIpc) : undefined
-      if (opened) on("stop", opened.dispose)
-      void opened?.controller.reconcileOnStartup().catch(error => console.warn("Windows desktop service maintenance update failed", error))
-      return opened?.controller
-    },
-  })
-
+  invokeGoogleTag(container)
+  provideWindowsDesktopService(container, { platform })
   provide(container, auvBinaryCoreKey, () => options.auvPath !== undefined
     ? Promise.resolve(options.auvPath)
     : prepareAuv({ isPackaged: app.isPackaged, appPath: app.getAppPath(), resourcesPath: process.resourcesPath }))
-
   provide(container, auvPermissionsCoreKey, {
     dependsOn: { keepAwake: keepAwakeCoreKey, auvBinary: auvBinaryCoreKey },
     build({ dependsOn, on }) {
@@ -231,7 +127,6 @@ export function createDesktopCoreContainer(options: DesktopCoreContainerOptions)
       return auv
     },
   })
-
   provide(container, localAgentCoreKey, {
     dependsOn: { keepAwake: keepAwakeCoreKey, mainIpc: mainIpcCoreKey, auvBinary: auvBinaryCoreKey },
     build({ dependsOn, on }) {
@@ -244,41 +139,14 @@ export function createDesktopCoreContainer(options: DesktopCoreContainerOptions)
       return localAgent
     },
   })
-
-  invoke(container, {
-    dependsOn: {
-      keepAwake: keepAwakeCoreKey,
-      mainIpc: mainIpcCoreKey,
-      localAgent: localAgentCoreKey,
-      windowsDesktopService: windowsDesktopServiceCoreKey,
-      auv: auvPermissionsCoreKey,
-    },
-    async callback(deps, { on }) {
-      const onboarding = new OnboardingController({
-        path: join(options.userData, "onboarding.json"),
-        platform,
-        localAgent: deps.localAgent,
-        windowsDesktopService: deps.windowsDesktopService,
-        auv: deps.auv,
-        localNetwork: { request: requestLocalNetworkAccess, openSettings: openLocalNetworkSettings },
-        established: () => establishedDesktopProfile(options.userData),
-      })
-      on("stop", installOnboarding(onboarding, deps.mainIpc))
-      await deps.localAgent.initialize({ start: false })
-      try {
-        const { step } = await onboarding.get()
-        if (step !== "account" && step !== "machineControl") await deps.localAgent.startIfEnabled()
-      } catch (error) { console.error(error) }
-    },
-  })
+  invokeOnboarding(container, { userData: options.userData, platform })
 
   const pluginContainers = (options.plugins ?? builtinDesktopCorePlugins).map(plugin =>
     mountPlugin(container, plugin, DESKTOP_MAIN_PLUGIN_BOUNDARY, { logger }))
-
   const readUnit = <T>(key: Parameters<typeof peek>[1], label: string): T => {
-    const result = peek(container, key)
-    if (result.kind !== "resolved") throw new Error(`DesktopCoreContainer unit '${label}' is not running (${result.kind})`)
-    return result.value as T
+    const r = peek(container, key)
+    if (r.kind !== "resolved") throw new Error(`DesktopCoreContainer unit '${label}' is not running (${r.kind})`)
+    return r.value as T
   }
 
   return {
@@ -325,52 +193,16 @@ export function createDesktopAccountContainer(options: DesktopAccountContainerOp
   const daemonDirectory = options.daemonDirectory ?? join(options.userData, "daemon")
   const workspaceDirectory = options.workspaceDirectory ?? daemonDirectory
 
-  provide(container, httpCentralSystemKey, {
-    dependsOn: { keepAwake: keepAwakeCoreKey, mainIpc: mainIpcCoreKey },
-    async build({ dependsOn, on, signal }) {
-      const open = options.openCentralAccount ?? (ctx => installCentralAccount({ ctx }))
-      const central = await raceAbortSignal(() => open(dependsOn.mainIpc), signal, late => late.dispose())
-      on("stop", () => central.dispose())
-      return central
-    },
-  })
+  provideCentralAccount(container, { open: options.openCentralAccount })
+  invokeNativeDesktop(container)
+  invokeLocalApplications(container)
+  invokeNetworkDiagnostics(container)
+  invokeSpeech(container)
+  invokeFiles(container)
+  invokeLocalChannels(container)
+  invokeMuxChannels(container)
 
-  provide(container, centralApiSdkKey, { dependsOn: { central: httpCentralSystemKey }, build: ({ dependsOn }) => dependsOn.central })
-
-  invoke(container, {
-    dependsOn: { central: httpCentralSystemKey, mainIpc: mainIpcCoreKey },
-    callback({ central, mainIpc }, { on }) { const res = installNativeDesktop(central, mainIpc); on("stop", () => res.close()) },
-  })
-  invoke(container, {
-    dependsOn: { central: centralApiSdkKey, mainIpc: mainIpcCoreKey },
-    callback({ central, mainIpc }, { on }) { on("stop", installLocalApplications(central, mainIpc)) },
-  })
-  invoke(container, {
-    dependsOn: { central: httpCentralSystemKey, mainIpc: mainIpcCoreKey },
-    callback({ central, mainIpc }, { on }) { on("stop", installNetworkDiagnostics(central, mainIpc)) },
-  })
-  invoke(container, {
-    dependsOn: { central: httpCentralSystemKey, mainIpc: mainIpcCoreKey },
-    callback({ mainIpc }, { on }) { const res = installSpeech(mainIpc); on("stop", () => res.close()) },
-  })
-  invoke(container, {
-    dependsOn: { central: centralApiSdkKey, mainIpc: mainIpcCoreKey },
-    callback({ central, mainIpc }, { on }) { const res = installFiles(central, mainIpc); on("stop", () => res.close()) },
-  })
-  invoke(container, {
-    dependsOn: { central: httpCentralSystemKey, mainIpc: mainIpcCoreKey },
-    callback({ central, mainIpc }, { on }) { const res = installLocalChannels(central, mainIpc); on("stop", () => res.close()) },
-  })
-  invoke(container, {
-    dependsOn: { central: centralApiSdkKey, mainIpc: mainIpcCoreKey },
-    callback({ central, mainIpc }, { on }) { const res = installMuxChannels(central, mainIpc); on("stop", () => res.close()) },
-  })
-
-  provide(container, notificationSettingsCoreKey, {
-    dependsOn: { central: httpCentralSystemKey },
-    build: () => new NotificationSettingsController(join(options.userData, "notifications.json")),
-  })
-
+  provide(container, notificationSettingsCoreKey, () => new NotificationSettingsController(join(options.userData, "notifications.json")))
   invoke(container, {
     dependsOn: { central: centralApiSdkKey, notificationSettings: notificationSettingsCoreKey },
     callback({ central, notificationSettings }, { on }) {
@@ -397,54 +229,12 @@ export function createDesktopAccountContainer(options: DesktopAccountContainerOp
     },
   })
 
-  provide(container, updatesCoreKey, {
-    dependsOn: {
-      central: httpCentralSystemKey,
-      keepAwake: keepAwakeCoreKey,
-      localAgent: localAgentCoreKey,
-      exitPrompt: exitPromptCoreKey,
-      mainIpc: mainIpcCoreKey,
-      lifecycle: desktopLifecycleSystemKey,
-    },
-    async build({ dependsOn, on }) {
-      let unbind = () => {}
-      const controller = await installUpdates(
-        dependsOn.lifecycle,
-        options.closeServices ?? (() => Promise.resolve()),
-        options.onUpdateState,
-        dependsOn.mainIpc,
-        () => dependsOn.exitPrompt.confirmOrPrompt("restart"),
-        fn => { unbind = fn },
-      )
-      const settings = new UpdateSettingsController(
-        join(options.userData, "updates.json"),
-        s => controller.setDownloadPreferences(s.enabled, s.pauseOnMetered, s.installOnQuit),
-        resolveDesktopInstallSource(),
-      )
-      on("stop", unbind)
-      try { settings.get() } catch (error) { console.error(error) }
-      return { controller, settings }
-    },
-  })
-
-  invoke(container, {
-    dependsOn: {
-      localAgent: localAgentCoreKey,
-      keepAwake: keepAwakeCoreKey,
-      notificationSettings: notificationSettingsCoreKey,
-      updates: updatesCoreKey,
-      mainIpc: mainIpcCoreKey,
-    },
-    callback(deps, { on }) {
-      const hostSettings = new HostSettingsController(
-        daemonDirectory,
-        workspaceDirectory === daemonDirectory ? daemonDirectory : join(workspaceDirectory, "worktrees"),
-      )
-      const keyring = platform === "linux" && options.linuxKeyring
-        ? new LinuxKeyringSettingsController(options.linuxKeyring.path, options.linuxKeyring.appliedUseSystemKeyring, options.linuxKeyring.overriddenExternally)
-        : undefined
-      on("stop", installSettings(deps.localAgent, deps.keepAwake, deps.notificationSettings, hostSettings, deps.updates.settings, keyring, deps.mainIpc))
-    },
+  provideUpdates(container, { userData: options.userData, beforeInstall: options.closeServices, onStateChange: options.onUpdateState })
+  invokeSettings(container, {
+    hostSettings: new HostSettingsController(daemonDirectory, workspaceDirectory === daemonDirectory ? daemonDirectory : join(workspaceDirectory, "worktrees")),
+    linuxKeyring: platform === "linux" && options.linuxKeyring
+      ? new LinuxKeyringSettingsController(options.linuxKeyring.path, options.linuxKeyring.appliedUseSystemKeyring, options.linuxKeyring.overriddenExternally)
+      : undefined,
   })
 
   const pluginContainers = (options.plugins ?? builtinDesktopAccountPlugins).map(plugin =>

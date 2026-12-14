@@ -3,20 +3,22 @@ import { openLocalNetworkSettings, requestLocalNetworkAccess } from "@deskfleet/
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
-import { installCentralAccount } from "../../src/main/core/central-account.ts"
-import { installLocalChannels } from "../../src/main/core/local-channels.ts"
-import { installMuxChannels } from "../../src/main/core/mux-channels.ts"
+import { createContainer, provide, start, stop, type Container } from "injeca"
+import { provideCentralAccount } from "../../src/main/core/central-account.ts"
+import { invokeLocalChannels } from "../../src/main/core/local-channels.ts"
+import { invokeMuxChannels } from "../../src/main/core/mux-channels.ts"
 import { nativeMuxPeer } from "../../src/main/core/mux-peer.ts"
 import { attachMainRenderer, getMainIpc } from "../../src/main/core/ipc.ts"
-import { installSettings, publishLocalAgentState } from "../../src/main/core/settings.ts"
+import { keepAwakeCoreKey, localAgentCoreKey, mainIpcCoreKey, notificationSettingsCoreKey } from "../../src/main/core/keys.ts"
+import { invokeSettings, publishLocalAgentState } from "../../src/main/core/settings.ts"
 import { LocalAgentController } from "../../src/main/core/local-agent-controller.ts"
 import { OnboardingController } from "../../src/main/core/onboarding-controller.ts"
-import { installOnboarding } from "../../src/main/core/onboarding.ts"
+import { invokeOnboarding } from "../../src/main/core/onboarding.ts"
 import { KeepAwakeController } from "../../src/main/core/keep-awake.ts"
 import { NotificationSettingsController } from "../../src/main/core/notification-settings.ts"
 import { HostSettingsController } from "../../src/main/core/host-settings-controller.ts"
 import { createLocalAgentRuntime } from "../../src/main/core/local-agent-runtime.ts"
-import { installRendererPermissions, registerRendererScheme, resolveRendererResourcePath } from "../../src/main/core/renderer-protocol.ts"
+import { configureRendererPermissions, registerRendererScheme, resolveRendererResourcePath } from "../../src/main/core/renderer-protocol.ts"
 import { BUNDLED_RENDERER_URL, RENDERER_SCHEME } from "../../src/shared/renderer-security.ts"
 
 const accountMenuSelector = "[data-account-menu] button"
@@ -369,36 +371,43 @@ registerRendererScheme()
 app.on("window-all-closed", () => {})
 
 void app.whenReady().then(async () => {
-  installRendererPermissions()
+  configureRendererPermissions()
   const authorizations: BrowserWindow[] = []
   let controller: LocalAgentController | undefined
   let keepAwake: KeepAwakeController | undefined
-  let localChannels: ReturnType<typeof installLocalChannels> | undefined
-  let muxChannels: ReturnType<typeof installMuxChannels> | undefined
+  let container: Container | undefined
   if (context.mode === "electron") {
     const mainIpc = getMainIpc()
-    controller = new LocalAgentController(join(context.profileDirectory, "settings.json"), createLocalAgentRuntime({ directory: context.daemonDirectory }), state => publishLocalAgentState(state, mainIpc))
-    keepAwake = new KeepAwakeController(join(context.profileDirectory, "keep-awake.json"), powerSaveBlocker)
-    installSettings(controller, keepAwake, new NotificationSettingsController(join(app.getPath("userData"), "notifications.json")), new HostSettingsController(context.daemonDirectory), undefined, undefined, mainIpc)
-    keepAwake.get()
-    await controller.initialize()
-    const central = await installCentralAccount({ ctx: mainIpc, openAuthorization: async url => {
+    const agent = new LocalAgentController(join(context.profileDirectory, "settings.json"), createLocalAgentRuntime({ directory: context.daemonDirectory }), state => publishLocalAgentState(state, mainIpc))
+    const awake = new KeepAwakeController(join(context.profileDirectory, "keep-awake.json"), powerSaveBlocker)
+    controller = agent
+    keepAwake = awake
+    awake.get()
+    await agent.initialize()
+    // This fixture exercises signed-in clients; smoke-startup covers first-run setup.
+    const onboardingPath = join(context.profileDirectory, "onboarding.json")
+    await writeFile(onboardingPath, JSON.stringify({ step: "complete" }))
+    container = createContainer()
+    provide(container, mainIpcCoreKey, () => mainIpc)
+    provide(container, localAgentCoreKey, () => agent)
+    provide(container, keepAwakeCoreKey, () => awake)
+    provide(container, notificationSettingsCoreKey, () => new NotificationSettingsController(join(app.getPath("userData"), "notifications.json")))
+    invokeSettings(container, { hostSettings: new HostSettingsController(context.daemonDirectory) })
+    provideCentralAccount(container, { openAuthorization: async url => {
       const browser = new BrowserWindow({ show: false, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } })
       authorizations.push(browser)
       browser.webContents.on("console-message", (event) => { if (event.level === "error") process.stderr.write(`${event.message}\n`) })
       await browser.loadURL(url)
       await authenticateWindow(browser, context, true)
     } })
-    localChannels = installLocalChannels(central, mainIpc)
-    muxChannels = installMuxChannels(central, mainIpc, (iceServers, events) =>
+    invokeLocalChannels(container)
+    invokeMuxChannels(container, (iceServers, events) =>
       nativeMuxPeer(iceServers, events, { relayOnly: context.forceRelay }))
-    // This fixture exercises signed-in clients; smoke-startup covers first-run setup.
-    const onboardingPath = join(context.profileDirectory, "onboarding.json")
-    await writeFile(onboardingPath, JSON.stringify({ step: "complete" }))
-    installOnboarding(new OnboardingController({
-      path: onboardingPath, platform: process.platform, localAgent: controller,
+    invokeOnboarding(container, { controller: new OnboardingController({
+      path: onboardingPath, platform: process.platform, localAgent: agent,
       localNetwork: { request: requestLocalNetworkAccess, openSettings: openLocalNetworkSettings },
-    }), mainIpc)
+    }) })
+    await start(container)
     protocol.handle(RENDERER_SCHEME, request => {
       const path = resolveRendererResourcePath(request.url, context.rendererDirectory)
       return path ? net.fetch(pathToFileURL(path).toString()) : new Response(null, { status: 400 })
@@ -470,7 +479,7 @@ void app.whenReady().then(async () => {
     if(window.__deskfleetRtcGuard.forbiddenAttempts)throw new Error('Local interaction attempted WebRTC');
   })()`)
   process.send?.({ phase: "online", result })
-  const exit = () => { void Promise.all([localChannels?.close(), muxChannels?.close(), controller?.close()]).finally(() => { keepAwake?.close(); app.exit(0) }) }
+  const exit = () => { void Promise.all([container ? stop(container) : undefined, controller?.close()]).finally(() => { keepAwake?.close(); app.exit(0) }) }
   process.on("message", message => {
     if (message && typeof message === "object" && "offline" in message) {
       void window.webContents.executeJavaScript(`(${exercise.toString()})(${JSON.stringify(context)},true)`).then(result => process.send?.({ result }), error => process.send?.({ error: String(error) }))

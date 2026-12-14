@@ -1,4 +1,5 @@
 import { desktopCapturer, net, protocol, session, type Protocol, type Session, type WebContents } from "electron"
+import { invoke, type Container } from "injeca"
 import { isAbsolute, relative, resolve, sep } from "node:path"
 import { pathToFileURL } from "node:url"
 import { isMainRendererUrl, RENDERER_HOST, RENDERER_SCHEME } from "../../shared/renderer-security.ts"
@@ -89,12 +90,12 @@ export async function handleRendererProtocolRequest(
   }
 }
 
-export function installRendererProtocol(target: Pick<Protocol, "handle"> = protocol): void {
+export function configureRendererProtocol(target: Pick<Protocol, "handle"> = protocol): void {
   target.handle(RENDERER_SCHEME, (request) => handleRendererProtocolRequest(request))
 }
 
 /** Alt-clicking an internal route must not save the application's HTML document. */
-export function installRendererDownloadGuard(
+export function configureRendererDownloadGuard(
   target: Pick<Session, "on"> = session.defaultSession,
 ): void {
   target.on("will-download", (event, item) => {
@@ -120,7 +121,7 @@ function allowsRendererPermission(
 }
 
 /** Allow the main renderer's copy, fullscreen, and system loopback audio actions (including output device observation); deny other permissions. */
-export function installRendererPermissions(
+export function configureRendererPermissions(
   target: Pick<Session, "setPermissionCheckHandler" | "setPermissionRequestHandler" | "setDisplayMediaRequestHandler"> = session.defaultSession,
 ): void {
   target.setPermissionCheckHandler((webContents, permission, _origin, details) =>
@@ -137,5 +138,13 @@ export function installRendererPermissions(
       sources => callback(sources[0] ? { video: sources[0], audio: "loopback" } : {}),
       () => callback({}),
     )
+  })
+}
+
+export function invokeRendererSecurity(container: Container): void {
+  invoke(container, () => {
+    configureRendererProtocol()
+    configureRendererDownloadGuard()
+    configureRendererPermissions()
   })
 }

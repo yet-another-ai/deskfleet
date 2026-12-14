@@ -6,7 +6,9 @@ import type { WindowsDesktopServiceController } from "./windows-desktop-service-
 import { createDesktopRendererClient } from "../../renderer/src/desktop-api.ts"
 
 vi.mock("electron", () => ({ app: {}, ipcMain: {} }))
-import { installWindowsDesktopServiceIpc, publishWindowsDesktopServiceState } from "./windows-desktop-service.ts"
+import { createContainer, provide, start, stop } from "injeca"
+import { mainIpcCoreKey } from "./keys.ts"
+import { provideWindowsDesktopService, publishWindowsDesktopServiceState } from "./windows-desktop-service.ts"
 
 const bridge = { platform: "win32" as const, locale: "en-US" as const, includeCentral: false, send() {}, on: () => () => {} }
 
@@ -18,7 +20,10 @@ test("Windows desktop service IPC exposes only fixed validated operations", asyn
     setEnabled: vi.fn(async () => ({ ...state, installed: true, running: true })),
     update: vi.fn(async () => ({ ...state, installed: true, running: true, maintenanceInstalled: true, updateAvailable: false })),
   }
-  installWindowsDesktopServiceIpc(controller as unknown as WindowsDesktopServiceController, ctx)
+  const container = createContainer()
+  provide(container, mainIpcCoreKey, () => ctx)
+  provideWindowsDesktopService(container, { controller: controller as unknown as WindowsDesktopServiceController, reconcile: false })
+  await start(container)
   const api = createDesktopRendererClient(bridge, () => {}, { main: ctx, window: ctx }).api.windowsDesktopService!
 
   for (const value of [undefined, "install", "true", {}, 1]) {
@@ -42,4 +47,5 @@ test("Windows desktop service IPC exposes only fixed validated operations", asyn
   publishWindowsDesktopServiceState(updated, ctx)
   await vi.waitFor(() => expect(seen).toEqual([updated]))
   unsubscribe()
+  await stop(container)
 })

@@ -21,32 +21,41 @@ const { ipcMain, showOpenDialog, fromWebContents, isSupported, checkNotification
 vi.mock("electron", () => ({ ipcMain, dialog: { showOpenDialog }, BrowserWindow: { fromWebContents }, Notification: { isSupported } }))
 vi.mock("@deskfleet/native", () => ({ checkNotificationAccess, requestNotificationAccess }))
 vi.mock("./launch-at-startup.ts", () => ({ getLaunchAtStartup: vi.fn(), setLaunchAtStartup: vi.fn() }))
+import { createContainer, provide, start, stop } from "injeca"
 import { getLaunchAtStartup, setLaunchAtStartup } from "./launch-at-startup.ts"
 import { attachMainRenderer, getMainIpc, resetDesktopIpc } from "./ipc.ts"
-import { installSettings, publishLocalAgentState } from "./settings.ts"
+import { keepAwakeCoreKey, localAgentCoreKey, mainIpcCoreKey, notificationSettingsCoreKey } from "./keys.ts"
+import { invokeSettings, publishLocalAgentState, type InvokeSettingsOptions } from "./settings.ts"
 
-const closers: Array<() => void> = []
+const closers: Array<() => Promise<void> | void> = []
 beforeEach(() => {
   vi.clearAllMocks()
   isSupported.mockReturnValue(true)
   checkNotificationAccess.mockResolvedValue(null)
   requestNotificationAccess.mockResolvedValue(null)
 })
-afterEach(() => {
-  for (const stop of closers.splice(0)) stop()
+afterEach(async () => {
+  await Promise.all(closers.splice(0).map(fn => fn()))
   resetDesktopIpc()
   ipcMain.removeAllListeners()
 })
 
-function setup(
-  controller: Parameters<typeof installSettings>[0],
-  keepAwake: Parameters<typeof installSettings>[1],
-  notifications: Parameters<typeof installSettings>[2],
-  hostSettings: Parameters<typeof installSettings>[3],
-  updates?: Parameters<typeof installSettings>[4],
-  linuxKeyring?: Parameters<typeof installSettings>[5],
+async function setup(
+  controller: LocalAgentController,
+  keepAwake: KeepAwakeController,
+  notifications: NotificationSettingsController,
+  hostSettings: HostSettingsController,
+  updateSettings?: InvokeSettingsOptions["updateSettings"],
+  linuxKeyring?: InvokeSettingsOptions["linuxKeyring"],
 ) {
-  closers.push(installSettings(controller, keepAwake, notifications, hostSettings, updates, linuxKeyring, getMainIpc()))
+  const container = createContainer()
+  provide(container, mainIpcCoreKey, () => getMainIpc())
+  provide(container, localAgentCoreKey, () => controller)
+  provide(container, keepAwakeCoreKey, () => keepAwake)
+  provide(container, notificationSettingsCoreKey, () => notifications)
+  invokeSettings(container, { hostSettings, updateSettings, linuxKeyring })
+  await start(container)
+  closers.push(() => stop(container))
   const mainFrame = { url: BUNDLED_RENDERER_URL }
   const ee = new EventEmitter()
   const sender = Object.assign(ee, {
@@ -83,7 +92,7 @@ test("host settings validate patches before persistence and support directory ch
       values: applyHostSettingsPatch(snapshot.values, patch),
     })),
   }
-  const { api, window } = setup(empty, empty, empty, hostSettings as unknown as HostSettingsController)
+  const { api, window } = await setup(empty, empty, empty, hostSettings as unknown as HostSettingsController)
 
   for (const invalid of [
     null,
@@ -136,7 +145,7 @@ test("host settings validate patches before persistence and support directory ch
 test("notification preferences validate all fields and report permission state", async () => {
   const preferences = { enabled: true, taskCompleted: false, taskNeedsInput: true }
   const notifications = { get: vi.fn(() => preferences), set: vi.fn(() => preferences) }
-  const { api } = setup(empty, empty, notifications as unknown as NotificationSettingsController, empty)
+  const { api } = await setup(empty, empty, notifications as unknown as NotificationSettingsController, empty)
   for (const value of [true, null, {}, { enabled: true }, { ...preferences, taskCompleted: "false" }, { ...preferences, taskNeedsInput: 1 }]) {
     await expect(api.setNotifications(value as never)).rejects.toThrow()
   }
@@ -157,7 +166,7 @@ test("notification preferences validate all fields and report permission state",
 test("local Agent, startup, and Keep Awake settings validate writes and broadcast state", async () => {
   const controller = { state: { enabled: true, status: "running" as const }, setEnabled: vi.fn(async () => ({ enabled: false, status: "stopped" as const })) }
   const keepAwake = { get: vi.fn(() => ({ enabled: false })), setEnabled: vi.fn((enabled: boolean) => ({ enabled })) }
-  const { api } = setup(controller as unknown as LocalAgentController, keepAwake as unknown as KeepAwakeController, empty, empty)
+  const { api } = await setup(controller as unknown as LocalAgentController, keepAwake as unknown as KeepAwakeController, empty, empty)
 
   const changed = vi.fn()
   api.onChanged(changed)
@@ -188,10 +197,11 @@ test("local Agent, startup, and Keep Awake settings validate writes and broadcas
 })
 
 test("automatic update and Linux keyring settings validate writes, report failures, and handle unavailability", async () => {
-  const unavailable = setup(empty, empty, empty, empty).api
+  const unavailable = (await setup(empty, empty, empty, empty)).api
   await expect(unavailable.setPauseUpdatesOnMetered(false)).rejects.toThrow("Automatic update settings are unavailable")
   await expect(unavailable.getLinuxKeyring!()).rejects.toThrow("Linux keyring settings are unavailable")
   await expect(unavailable.setLinuxKeyring!(false)).rejects.toThrow("Linux keyring settings are unavailable")
+  await Promise.all(closers.splice(0).map(fn => fn()))
   resetDesktopIpc(); ipcMain.removeAllListeners()
 
   const base = { enabled: true, pauseOnMetered: true, installOnQuit: true, installSource: "desktop_installer" as const }
@@ -205,7 +215,7 @@ test("automatic update and Linux keyring settings validate writes, report failur
     get: vi.fn(() => ({ useSystemKeyring: true, restartRequired: false })),
     setUseSystemKeyring: vi.fn((useSystemKeyring: boolean) => ({ useSystemKeyring, restartRequired: !useSystemKeyring })),
   }
-  const { api } = setup(empty, empty, empty, empty, updates, linuxKeyring)
+  const { api } = await setup(empty, empty, empty, empty, updates, linuxKeyring)
 
   await expect(api.setAutoDownloadUpdates("false" as never)).rejects.toThrow("Automatic update setting must be a boolean")
   for (const invalid of [undefined, "false", null, 0, {}]) {

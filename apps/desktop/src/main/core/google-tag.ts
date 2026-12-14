@@ -1,15 +1,22 @@
+import { invoke, type Container } from "injeca"
 import { googleTagEvents } from "../../shared/ipc-events.ts"
 import { DesktopGoogleTagHost } from "./google-tag-host.ts"
-import { DocumentScope, handleApi, senderOf, type MainIpcContext } from "./ipc.ts"
+import { DocumentScope, handleApi, senderOf } from "./ipc.ts"
+import { mainIpcCoreKey } from "./keys.ts"
 
-export function installGoogleTag(ctx: MainIpcContext): { close(): Promise<void> } {
-  const scope = new DocumentScope<DesktopGoogleTagHost>({
-    create: () => new DesktopGoogleTagHost(),
-    dispose: host => { host.close() },
-    closedError: "Google Tag host has closed",
+export function invokeGoogleTag(container: Container): void {
+  invoke(container, {
+    dependsOn: { ctx: mainIpcCoreKey },
+    callback({ ctx }, { on, effect }) {
+      const scope = new DocumentScope<DesktopGoogleTagHost>({
+        create: () => new DesktopGoogleTagHost(),
+        dispose: host => { host.close() },
+        closedError: "Google Tag host has closed",
+      })
+      effect(() => handleApi(ctx, googleTagEvents, {
+        send: message => scope.ensure(senderOf()).send(message),
+      }))
+      on("stop", () => scope.close())
+    },
   })
-  const dispose = handleApi(ctx, googleTagEvents, {
-    send: message => scope.ensure(senderOf()).send(message),
-  })
-  return { async close() { dispose(); await scope.close() } }
 }

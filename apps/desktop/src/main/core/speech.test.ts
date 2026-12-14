@@ -10,8 +10,10 @@ vi.mock("electron", () => ({ ipcMain, BrowserWindow: { fromWebContents: vi.fn() 
 vi.mock("@deskfleet/native", () => ({ createSpeech: vi.fn(), speechStatus: vi.fn() }))
 import { BrowserWindow as ElectronWindow } from "electron"
 import { createSpeech, speechStatus } from "@deskfleet/native"
+import { createContainer, provide, start, stop } from "injeca"
 import { attachMainRenderer, getMainIpc, resetDesktopIpc } from "./ipc.ts"
-import { installSpeech } from "./speech.ts"
+import { mainIpcCoreKey } from "./keys.ts"
+import { invokeSpeech } from "./speech.ts"
 
 const closers: Array<() => Promise<void> | void> = []
 beforeEach(() => vi.resetAllMocks())
@@ -32,10 +34,15 @@ function connect() {
   return { sender, api: client.api.speech!, events }
 }
 
-function fixture() {
+async function fixture() {
   const window = new EventEmitter()
   vi.mocked(ElectronWindow.fromWebContents).mockReturnValue(window as unknown as BrowserWindow)
-  const service = installSpeech(getMainIpc()); closers.push(() => service.close())
+  const container = createContainer()
+  provide(container, mainIpcCoreKey, () => getMainIpc())
+  invokeSpeech(container)
+  await start(container)
+  const service = { close: () => stop(container) }
+  closers.push(service.close)
   return { ...connect(), window, service }
 }
 
@@ -48,20 +55,20 @@ function native() {
 }
 
 test("rejects malformed speech locales without touching native speech", async () => {
-  const { api } = fixture()
+  const { api } = await fixture()
   await expect(api.start({ sessionId: "one", locale: "invalid_locale" })).rejects.toThrow()
   expect(speechStatus).not.toHaveBeenCalled(); expect(createSpeech).not.toHaveBeenCalled()
 })
 
 test("status does not create a recognizer and delegates the requested language", async () => {
-  const { api } = fixture()
+  const { api } = await fixture()
   vi.mocked(speechStatus).mockResolvedValue({ supported: true })
   await expect(api.status("en-us")).resolves.toEqual({ supported: true })
   expect(speechStatus).toHaveBeenCalledWith("en-US"); expect(createSpeech).not.toHaveBeenCalled()
 })
 
 test("another window cannot stop recording and hiding the owner releases the microphone", async () => {
-  const { api, window } = fixture(), recognition = native()
+  const { api, window } = await fixture(), recognition = native()
   await api.start({ sessionId: "one", locale: "en-US" })
   await connect().api.stop("one")
   expect(recognition.stop).not.toHaveBeenCalled()
@@ -70,7 +77,7 @@ test("another window cannot stop recording and hiding the owner releases the mic
 })
 
 test("hash and subframe navigation preserve dictation while leaving the main document cancels it", async () => {
-  const { api, sender } = fixture(), recognition = native()
+  const { api, sender } = await fixture(), recognition = native()
   await api.start({ sessionId: "one", locale: "en-US" })
   sender.emit("did-start-navigation", {}, `${BUNDLED_RENDERER_URL}#/settings`, true, true)
   sender.emit("did-start-navigation", {}, "https://frame.test", false, false)
@@ -80,7 +87,7 @@ test("hash and subframe navigation preserve dictation while leaving the main doc
 })
 
 test("closing while creation is pending cancels the native instance without delivering events", async () => {
-  const { api, service, events } = fixture(), recognition = native()
+  const { api, service, events } = await fixture(), recognition = native()
   let ready!: (value: Awaited<ReturnType<typeof createSpeech>>) => void
   vi.mocked(createSpeech).mockImplementationOnce(() => new Promise(resolve => { ready = resolve }))
   const starting = api.start({ sessionId: "one", locale: "en-US" }), closing = service.close()
@@ -90,7 +97,7 @@ test("closing while creation is pending cancels the native instance without deli
 })
 
 test("native ended stops polling, detaches lifetime handlers, and allows a new dictation", async () => {
-  const { api, sender, window, service, events } = fixture(), first = native()
+  const { api, sender, window, service, events } = await fixture(), first = native()
   first.nextEvent.mockResolvedValueOnce({ sessionId: "one", type: "ended" })
   await api.start({ sessionId: "one", locale: "en-US" })
   await vi.waitFor(() => expect(events).toContainEqual({ sessionId: "one", type: "ended" }))
@@ -101,7 +108,7 @@ test("native ended stops polling, detaches lifetime handlers, and allows a new d
 })
 
 test("a closed native event stream ends the renderer state", async () => {
-  const { api, events } = fixture(), recognition = native()
+  const { api, events } = await fixture(), recognition = native()
   recognition.nextEvent.mockResolvedValueOnce(null)
   await api.start({ sessionId: "one", locale: "en-US" })
   await vi.waitFor(() => expect(events).toEqual([{ sessionId: "one", type: "ended" }]))
@@ -109,7 +116,7 @@ test("a closed native event stream ends the renderer state", async () => {
 })
 
 test("a native event failure cancels capture before reporting the failure and ending", async () => {
-  const { api, events } = fixture(), recognition = native()
+  const { api, events } = await fixture(), recognition = native()
   recognition.nextEvent.mockRejectedValueOnce(new Error("native event failed"))
   await api.start({ sessionId: "one", locale: "en-US" })
   await vi.waitFor(() => expect(events).toHaveLength(2))

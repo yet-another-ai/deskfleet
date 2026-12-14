@@ -20,8 +20,11 @@ vi.mock("./local-channels-controller.ts", () => ({
     constructor(_c: unknown, _conn: unknown, emit: (e: LocalChannelDelivery) => void) { this.emit = emit; mocks.managers.push(this) }
   },
 }))
+import { createContainer, provide, start, stop } from "injeca"
+import { httpCentralSystemKey } from "../sdk/system/index.ts"
 import { attachMainRenderer, getMainIpc, resetDesktopIpc } from "./ipc.ts"
-import { installLocalChannels } from "./local-channels.ts"
+import { mainIpcCoreKey } from "./keys.ts"
+import { invokeLocalChannels } from "./local-channels.ts"
 
 const closers: Array<() => Promise<void> | void> = []
 afterEach(async () => { mocks.managers.length = 0; await Promise.all(closers.splice(0).map(fn => fn())); resetDesktopIpc(); mocks.ipcMain.removeAllListeners() })
@@ -43,7 +46,12 @@ function connect() {
 test("local channels IPC validates requests, scopes deliveries and errors, and releases document authority", async () => {
   let accountEvent!: (event: CentralEvent) => void
   const central = { onEvent: (listener: typeof accountEvent) => { accountEvent = listener; return vi.fn() } } as unknown as LocalChannelAuthority & { onEvent(listener: typeof accountEvent): () => void }
-  const host = installLocalChannels(central, getMainIpc()); closers.push(() => host.close())
+  const container = createContainer()
+  provide(container, mainIpcCoreKey, () => getMainIpc())
+  provide(container, httpCentralSystemKey, () => central as never)
+  invokeLocalChannels(container)
+  await start(container)
+  closers.push(() => stop(container))
   const first = connect(), second = connect(), firstEvents = vi.fn(), secondEvents = vi.fn()
   first.api.onEvent(firstEvents); second.api.onEvent(secondEvents)
 
@@ -72,5 +80,5 @@ test("local channels IPC validates requests, scopes deliveries and errors, and r
   accountEvent({ type: "accountChanged" }); expect(next.dispose).toHaveBeenCalledOnce()
   await first.api.open(request); const crashed = mocks.managers.at(-1)!
   first.sender.emit("render-process-gone"); expect(crashed.dispose).toHaveBeenCalledOnce()
-  await host.close(); expect(first.sender.listenerCount("did-start-navigation")).toBe(0)
+  await stop(container); expect(first.sender.listenerCount("did-start-navigation")).toBe(0)
 })

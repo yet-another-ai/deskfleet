@@ -12,7 +12,10 @@ const { app, spawnViewer } = vi.hoisted(() => ({
 }))
 vi.mock("electron", () => ({ app, ipcMain: {} }))
 vi.mock("./native-desktop-process.ts", () => ({ spawnDesktopViewer: spawnViewer }))
-import { installNativeDesktop, nativeDesktopRequest } from "./native-desktop.ts"
+import { createContainer, provide, start, stop } from "injeca"
+import { httpCentralSystemKey } from "../sdk/system/index.ts"
+import { mainIpcCoreKey } from "./keys.ts"
+import { invokeNativeDesktop, nativeDesktopRequest } from "./native-desktop.ts"
 
 const bridge = { platform: "darwin" as const, locale: "en-US" as const, includeCentral: false, send() {}, on: () => () => {} }
 const closing: Array<() => Promise<void>> = []
@@ -26,7 +29,7 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-function fixture() {
+async function fixture() {
   const ctx = createContext() as unknown as MainIpcContext
   const central = {
     onEvent: vi.fn(() => () => {}),
@@ -45,15 +48,20 @@ function fixture() {
     queueMicrotask(() => receive({ type: "capabilities", codecs: ["h264"] }))
     return viewer
   })
-  const host = installNativeDesktop(central as unknown as CentralApi, ctx)
-  closing.push(host.close)
+  const container = createContainer()
+  provide(container, mainIpcCoreKey, () => ctx)
+  provide(container, httpCentralSystemKey, () => central as unknown as CentralApi as never)
+  invokeNativeDesktop(container)
+  await start(container)
+  const close = () => stop(container)
+  closing.push(close)
   const { api } = createDesktopRendererClient(bridge, () => {}, { main: ctx, window: ctx })
-  return { central, viewer, host, api }
+  return { central, viewer, close, api }
 }
 
 test.each([true, false])("macOS exposes the native viewer and launches its executable (packaged=%s)", async packaged => {
   app.isPackaged = packaged
-  const f = fixture()
+  const f = await fixture()
   const request = { target: { teamId: "team", machineId: "machine" }, displayId: 7, control: true }
   expect(f.api.nativeDesktop).toBeDefined()
   await f.api.nativeDesktop!.open(request)
@@ -62,7 +70,7 @@ test.each([true, false])("macOS exposes the native viewer and launches its execu
     : resolve(app.getAppPath(), "../../target/debug/deskfleet-viewer"), expect.any(Function))
   await vi.waitFor(() => expect(f.central.startPeer).toHaveBeenCalledExactlyOnceWith("peer", { displayId: 7, control: true }))
   expect(f.viewer.close).not.toHaveBeenCalled()
-  await f.host.close()
+  await f.close()
   expect(f.viewer.close).toHaveBeenCalledOnce()
   expect(f.central.closePeer).toHaveBeenCalledExactlyOnceWith("peer")
 })

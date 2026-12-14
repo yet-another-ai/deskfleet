@@ -1,7 +1,9 @@
 import type { ApplicationEditAction, ApplicationExitDecision, ApplicationExitPrompt } from "@deskfleet/client/application"
+import { invoke, type Container } from "injeca"
 import { applicationEvents } from "../../shared/ipc-events.ts"
-import { handleApi, senderOf, type MainIpcContext } from "./ipc.ts"
-import type { BackgroundLifecycle } from "./lifecycle.ts"
+import { desktopLifecycleSystemKey } from "../sdk/system/index.ts"
+import { handleApi, senderOf } from "./ipc.ts"
+import { mainIpcCoreKey } from "./keys.ts"
 
 const EDIT_ACTIONS = new Set<ApplicationEditAction>(["undo", "redo", "cut", "copy", "paste", "selectAll"])
 
@@ -18,38 +20,42 @@ function inspectAt(point: unknown, sender: ReturnType<typeof senderOf>): void {
   }
 }
 
-export function installApplication(
-  lifecycle: BackgroundLifecycle,
-  ctx: MainIpcContext,
+export function invokeApplication(
+  container: Container,
   options?: { requestRestart?: () => void | Promise<void>; exit?: ApplicationExitHost },
-): () => void {
-  return handleApi(ctx, applicationEvents, {
-    restart: () => options?.requestRestart ? options.requestRestart() : lifecycle.restart(),
-    edit: action => {
-      if (typeof action !== "string" || !EDIT_ACTIONS.has(action as ApplicationEditAction)) {
-        throw new Error("Unknown edit operation")
-      }
-      senderOf()[action as ApplicationEditAction]()
-    },
-    devtoolsIsOpen: () => senderOf().isDevToolsOpened(),
-    devtoolsToggle: point => {
-      const sender = senderOf()
-      if (sender.isDevToolsOpened()) { sender.closeDevTools(); return false }
-      sender.openDevTools({ mode: "detach", activate: true })
-      inspectAt(point, sender)
-      return true
-    },
-    devtoolsInspect: point => {
-      const sender = senderOf()
-      if (!sender.isDevToolsOpened()) sender.openDevTools({ mode: "detach", activate: true })
-      inspectAt(point, sender)
-    },
-    exitGetPrompt: () => options?.exit?.getPrompt() ?? null,
-    exitRespond: async decision => {
-      if (!decision || typeof decision !== "object" || typeof decision.confirmed !== "boolean") {
-        throw new Error("Invalid exit prompt response")
-      }
-      await options?.exit?.respond({ confirmed: decision.confirmed, autoContinue: decision.autoContinue })
+): void {
+  invoke(container, {
+    dependsOn: { lifecycle: desktopLifecycleSystemKey, ctx: mainIpcCoreKey },
+    callback({ lifecycle, ctx }, { on }) {
+      on("stop", handleApi(ctx, applicationEvents, {
+        restart: () => options?.requestRestart ? options.requestRestart() : lifecycle.restart(),
+        edit: action => {
+          if (typeof action !== "string" || !EDIT_ACTIONS.has(action as ApplicationEditAction)) {
+            throw new Error("Unknown edit operation")
+          }
+          senderOf()[action as ApplicationEditAction]()
+        },
+        devtoolsIsOpen: () => senderOf().isDevToolsOpened(),
+        devtoolsToggle: point => {
+          const sender = senderOf()
+          if (sender.isDevToolsOpened()) { sender.closeDevTools(); return false }
+          sender.openDevTools({ mode: "detach", activate: true })
+          inspectAt(point, sender)
+          return true
+        },
+        devtoolsInspect: point => {
+          const sender = senderOf()
+          if (!sender.isDevToolsOpened()) sender.openDevTools({ mode: "detach", activate: true })
+          inspectAt(point, sender)
+        },
+        exitGetPrompt: () => options?.exit?.getPrompt() ?? null,
+        exitRespond: async decision => {
+          if (!decision || typeof decision !== "object" || typeof decision.confirmed !== "boolean") {
+            throw new Error("Invalid exit prompt response")
+          }
+          await options?.exit?.respond({ confirmed: decision.confirmed, autoContinue: decision.autoContinue })
+        },
+      }))
     },
   })
 }

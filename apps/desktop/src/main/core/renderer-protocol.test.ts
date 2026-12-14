@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events"
 import { join, resolve } from "node:path"
 import type { Session, WebContents } from "electron"
 import { expect, test, vi } from "vitest"
-import { handleRendererProtocolRequest, installRendererDownloadGuard, installRendererPermissions, resolveRendererResourcePath } from "./renderer-protocol.ts"
+import { configureRendererDownloadGuard, configureRendererPermissions, handleRendererProtocolRequest, resolveRendererResourcePath } from "./renderer-protocol.ts"
 
 // Outside Electron the package resolves to its executable path, not the API.
 vi.mock("electron", () => ({ net: {}, protocol: {}, session: {} }))
@@ -53,7 +53,7 @@ test.each([
   "http://127.0.0.1:5173/#/settings/appearance",
 ])("internal document downloads are canceled before the save dialog: %s", url => {
   const target = new EventEmitter()
-  installRendererDownloadGuard(target as unknown as Session)
+  configureRendererDownloadGuard(target as unknown as Session)
   const event = { preventDefault: vi.fn() }
   target.emit("will-download", event, { getURL: () => url })
   expect(event.preventDefault).toHaveBeenCalledOnce()
@@ -65,7 +65,7 @@ test.each([
   "https://example.com/index.html",
 ])("file exports and external downloads remain available: %s", url => {
   const target = new EventEmitter()
-  installRendererDownloadGuard(target as unknown as Session)
+  configureRendererDownloadGuard(target as unknown as Session)
   const event = { preventDefault: vi.fn() }
   target.emit("will-download", event, { getURL: () => url })
   expect(event.preventDefault).not.toHaveBeenCalled()
@@ -77,7 +77,7 @@ function permissionHandlers() {
     setPermissionRequestHandler: vi.fn<Session["setPermissionRequestHandler"]>(),
     setDisplayMediaRequestHandler: vi.fn<Session["setDisplayMediaRequestHandler"]>(),
   }
-  installRendererPermissions(target)
+  configureRendererPermissions(target)
   return {
     check: target.setPermissionCheckHandler.mock.calls[0]![0]!,
     request: target.setPermissionRequestHandler.mock.calls[0]![0]!,

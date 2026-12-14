@@ -9,10 +9,6 @@ import type { UpdateController } from "./update-controller.ts"
 import type { UpdateSettingsController } from "./update-settings.ts"
 import type { WindowsDesktopServiceController } from "./windows-desktop-service-controller.ts"
 
-export interface ClosableResource {
-  close(): void | Promise<void>
-}
-
 export interface DesktopUpdatesUnit {
   readonly controller: UpdateController
   readonly settings: Pick<UpdateSettingsController, "get" | "setEnabled" | "setPauseOnMetered" | "setInstallOnQuit"> | undefined

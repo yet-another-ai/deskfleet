@@ -8,7 +8,9 @@ import { configureAdapterHost } from "@deskfleet/daemon/adapters"
 import { DaemonClient } from "@deskfleet/daemon/control-client"
 import { readDaemonDiscovery } from "@deskfleet/daemon/control-discovery"
 import { installSmokeMachine } from "./smoke-machine-client.ts"
+import { createContainer, provide, start, stop } from "injeca"
 import { attachMainRenderer, getMainIpc } from "../../src/main/core/ipc.ts"
+import { keepAwakeCoreKey, localAgentCoreKey, mainIpcCoreKey, notificationSettingsCoreKey } from "../../src/main/core/keys.ts"
 import { keepRunningInBackground } from "../../src/main/core/lifecycle.ts"
 import { KeepAwakeController } from "../../src/main/core/keep-awake.ts"
 import { NotificationSettingsController } from "../../src/main/core/notification-settings.ts"
@@ -16,8 +18,8 @@ import { UpdateSettingsController } from "../../src/main/core/update-settings.ts
 import { HostSettingsController } from "../../src/main/core/host-settings-controller.ts"
 import { LocalAgentController } from "../../src/main/core/local-agent-controller.ts"
 import { createLocalAgentRuntime } from "../../src/main/core/local-agent-runtime.ts"
-import { installSettings, publishLocalAgentState } from "../../src/main/core/settings.ts"
-import { installRendererPermissions, registerRendererScheme, resolveRendererResourcePath } from "../../src/main/core/renderer-protocol.ts"
+import { invokeSettings, publishLocalAgentState } from "../../src/main/core/settings.ts"
+import { configureRendererPermissions, registerRendererScheme, resolveRendererResourcePath } from "../../src/main/core/renderer-protocol.ts"
 import { BUNDLED_RENDERER_URL, RENDERER_SCHEME } from "../../src/shared/renderer-security.ts"
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
 
@@ -366,9 +368,18 @@ void app.whenReady().then(async () => {
     machine = createMachineFixture(hosted!, emit)
     return { info: monitor.info, call: machine.dispatch, close: () => monitor.close() }
   })
-  installSettings(controller, keepAwake, new NotificationSettingsController(join(app.getPath("userData"), "notifications.json")), new HostSettingsController(context.daemonDirectory), new UpdateSettingsController(join(app.getPath("userData"), "updates.json")), undefined, getMainIpc())
+  const container = createContainer()
+  provide(container, mainIpcCoreKey, () => getMainIpc())
+  provide(container, localAgentCoreKey, () => controller)
+  provide(container, keepAwakeCoreKey, () => keepAwake)
+  provide(container, notificationSettingsCoreKey, () => new NotificationSettingsController(join(app.getPath("userData"), "notifications.json")))
+  invokeSettings(container, {
+    hostSettings: new HostSettingsController(context.daemonDirectory),
+    updateSettings: new UpdateSettingsController(join(app.getPath("userData"), "updates.json")),
+  })
+  await start(container)
   // Quitting the app closes the daemon it hosts, as client.ts does on will-quit.
-  const exit = () => { void controller.close().finally(() => { keepAwake.close(); app.exit(0) }) }
+  const exit = () => { void Promise.all([stop(container), controller.close()]).finally(() => { keepAwake.close(); app.exit(0) }) }
   process.on("message", (message: { close?: boolean }) => { if (message.close) exit() })
   process.on("disconnect", exit)
   keepAwake.get()
@@ -380,7 +391,7 @@ void app.whenReady().then(async () => {
   const identity = async () => createHash("sha256").update(JSON.stringify(await readDaemonDiscovery(context.daemonDirectory))).digest("hex")
   // These phases end with the hosted daemon switched off, so read its identity first.
   const reusedIdentity = context.phase === "restart" || context.phase === "external" ? await identity() : undefined
-  installRendererPermissions()
+  configureRendererPermissions()
   protocol.handle(RENDERER_SCHEME, async request => {
     if (request.method !== "GET") return new Response(null, { status: 405 })
     const path = resolveRendererResourcePath(request.url, context.rendererDirectory)

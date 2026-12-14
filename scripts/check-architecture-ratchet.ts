@@ -21,8 +21,8 @@ export const ALLOWED_DESKTOP_MAIN_FLAT_FILES = new Set([
 ])
 
 /**
- * Shrink-only allowlist of legacy procedural `install*` calls in `apps/desktop/src/main/client.ts`.
- * `client.ts` delegates to `DesktopCoreContainer` and `DesktopAccountContainer`; keep this baseline at zero.
+ * Shrink-only allowlist of legacy procedural `install*` wiring in `apps/desktop/src/main/`.
+ * All Desktop Main runtime features wire through `injeca` `provide*`/`invoke*` units or plugins; keep this baseline at zero.
  */
 export const ALLOWED_DESKTOP_CLIENT_INSTALL_CALLS = new Set<string>([])
 
@@ -189,7 +189,7 @@ function checkInjecaGlobalBan(file: SourceFile, specifiers: readonly string[], e
   }
 }
 
-function checkDesktopClientWiring(file: SourceFile, errors: string[]): void {
+function checkDesktopMainWiring(file: SourceFile, errors: string[]): void {
   if (/\b(?:closers|syncCleanups)\b/u.test(file.content)) {
     errors.push(`${file.path}: manual closers/syncCleanups arrays are forbidden; register lifecycle teardown in injeca containers`)
   }
@@ -333,8 +333,8 @@ export function checkArchitectureRatchet(files: readonly SourceFile[]): string[]
     }
 
     // 7. Specific legacy wiring ratchets.
-    if (file.path === "apps/desktop/src/main/client.ts") {
-      checkDesktopClientWiring(file, errors)
+    if (file.path.startsWith("apps/desktop/src/main/") && !file.path.endsWith("-controller.ts")) {
+      checkDesktopMainWiring(file, errors)
     } else if (file.path === "apps/daemon/src/machine/runtime.ts") {
       checkDaemonOpenMachine(file, errors)
     } else if (file.path === "packages/client/src/desktop-api.ts") {

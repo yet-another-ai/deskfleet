@@ -4,12 +4,14 @@ import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { app, BrowserWindow, net, protocol } from "electron"
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
+import { createContainer, provide, start } from "injeca"
 import { AppearanceSettingsController } from "../../src/main/core/appearance-settings.ts"
-import { installAppearance } from "../../src/main/core/appearance.ts"
+import { invokeAppearance } from "../../src/main/core/appearance.ts"
 import { attachMainRenderer, getMainIpc, getWindowIpc, handleApi } from "../../src/main/core/ipc.ts"
-import { installRendererPermissions, registerRendererScheme, resolveRendererResourcePath } from "../../src/main/core/renderer-protocol.ts"
+import { mainIpcCoreKey, windowIpcCoreKey } from "../../src/main/core/keys.ts"
+import { configureRendererPermissions, registerRendererScheme, resolveRendererResourcePath } from "../../src/main/core/renderer-protocol.ts"
 import { UpdateController, type UpdateDriver } from "../../src/main/core/update-controller.ts"
-import { installUpdateIpc, publishUpdateState } from "../../src/main/core/updates.ts"
+import { provideUpdates, publishUpdateState } from "../../src/main/core/updates.ts"
 import { windowChromeOptions } from "../../src/main/core/window-chrome.ts"
 import {
   centralContextEvent, centralEvents, onboardingEvents,
@@ -61,14 +63,17 @@ void app.whenReady().then(async () => {
   const argument = process.argv.find(value => value.startsWith("--updates-smoke-context="))
   if (!argument) throw new Error("Missing update smoke context")
   const context = JSON.parse(argument.slice("--updates-smoke-context=".length)) as UpdateSmokeContext
-  installRendererPermissions()
+  configureRendererPermissions()
   protocol.handle(RENDERER_SCHEME, request => {
     const path = resolveRendererResourcePath(request.url, context.rendererDirectory)
     return request.method === "GET" && path ? net.fetch(pathToFileURL(path).toString()) : new Response(null, { status: 400 })
   })
   const appearance = new AppearanceSettingsController(join(context.profileDirectory, "appearance.json"))
   appearance.set({ ...appearance.get(), theme: "light", language: "en-US" })
-  installAppearance(appearance, getWindowIpc())
+  const container = createContainer()
+  provide(container, mainIpcCoreKey, () => getMainIpc())
+  provide(container, windowIpcCoreKey, () => getWindowIpc())
+  invokeAppearance(container, appearance)
   let version: string | null = null
   let downloads = 0
   let installs = 0
@@ -92,7 +97,8 @@ void app.whenReady().then(async () => {
     await new Promise<void>(resolve => { releaseShutdown = resolve })
     shutdowns++
   }, undefined, false)
-  installUpdateIpc(controller, getMainIpc())
+  provideUpdates(container, { controller })
+  await start(container)
   installOfflineSmokeStubs("/projects/worktrees", {
     teamId: "1", machineId: "1", machineName: "Development computer", sessions: [], sessionIds: [], workspaces: [
       { id: "1", name: "DeskFleet", worktrees: [{ id: "1", workspaceId: "1", directories: [{ path: "/projects/deskfleet" }] }] },

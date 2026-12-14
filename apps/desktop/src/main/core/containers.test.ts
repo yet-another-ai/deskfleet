@@ -28,12 +28,7 @@ vi.mock("electron", () => ({
   protocol: {}, safeStorage: {}, session: {}, shell: {}, Tray: {}, WebContentsView: {},
 }))
 
-const stubLifecycle: BackgroundLifecycle = {
-  quitting: false,
-  quit() {},
-  restart() {},
-  setInstallingUpdate() {},
-}
+const stubLifecycle: BackgroundLifecycle = { quitting: false, quit() {}, restart() {}, setInstallingUpdate() {} }
 
 const roots: string[] = []
 afterEach(async () => {
@@ -49,12 +44,9 @@ function stubRuntime(events: string[]): LocalAgentRuntime {
     connect: async () => {
       if (!started) throw Object.assign(new Error("not running"), { code: "ENOENT" })
       return {
-        closed: false,
-        desktopPermissions: permissions,
-        refreshPermissions: async () => permissions,
-        requestPermission: async () => permissions,
-        shutdown: async () => { started = false },
-        close: () => {},
+        closed: false, desktopPermissions: permissions,
+        refreshPermissions: async () => permissions, requestPermission: async () => permissions,
+        shutdown: async () => { started = false }, close: () => {},
       }
     },
     start: async () => { started = true; events.push("localAgent:start") },
@@ -73,12 +65,8 @@ test("starts Stage 1 local daemon before Stage 2 touches CentralAccount and tear
   const ipc = createDesktopIpc()
 
   const core = createDesktopCoreContainer({
-    lifecycle: stubLifecycle,
-    mainIpc: ipc.mainIpc,
-    windowIpc: ipc.windowIpc,
-    userData,
-    platform: "darwin",
-    auvPath: "/tmp/auv",
+    lifecycle: stubLifecycle, mainIpc: ipc.mainIpc, windowIpc: ipc.windowIpc,
+    userData, platform: "darwin", auvPath: "/tmp/auv",
     powerSaveBlocker: {
       start: () => { events.push("keepAwake:start"); return 1 },
       stop: () => { events.push("keepAwake:stop"); return true },
@@ -188,12 +176,8 @@ test("stopping Stage 1 while Stage 2 waits on a locked keyring aborts Stage 2 wi
   const lateDispose = vi.fn()
 
   const core = createDesktopCoreContainer({
-    lifecycle: stubLifecycle,
-    mainIpc: ipc.mainIpc,
-    windowIpc: ipc.windowIpc,
-    userData,
-    platform: "linux",
-    auvPath: "/tmp/auv",
+    lifecycle: stubLifecycle, mainIpc: ipc.mainIpc, windowIpc: ipc.windowIpc,
+    userData, platform: "linux", auvPath: "/tmp/auv",
     powerSaveBlocker: { start: () => 1, stop: () => { events.push("keepAwake:stop"); return true } },
     localAgentRuntime: stubRuntime(events),
   })

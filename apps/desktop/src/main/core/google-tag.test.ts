@@ -13,8 +13,10 @@ vi.mock("electron", () => ({ ipcMain }))
 vi.mock("./google-tag-host.ts", () => ({
   DesktopGoogleTagHost: class { send = vi.fn().mockResolvedValue(undefined); close = vi.fn(); constructor() { createdHosts.push(this) } },
 }))
+import { createContainer, provide, start, stop } from "injeca"
 import { attachMainRenderer, getMainIpc, resetDesktopIpc } from "./ipc.ts"
-import { installGoogleTag } from "./google-tag.ts"
+import { invokeGoogleTag } from "./google-tag.ts"
+import { mainIpcCoreKey } from "./keys.ts"
 
 const closers: Array<() => Promise<void> | void> = []
 beforeEach(() => { vi.clearAllMocks(); createdHosts.length = 0 })
@@ -38,7 +40,11 @@ function renderer(attach = true) {
 }
 
 test("only a registered main renderer can send Google Tag commands", async () => {
-  const host = installGoogleTag(getMainIpc()); closers.push(() => host.close())
+  const container = createContainer()
+  provide(container, mainIpcCoreKey, () => getMainIpc())
+  invokeGoogleTag(container)
+  await start(container)
+  closers.push(() => stop(container))
   const r = renderer(false)
   const message: GoogleTagMessage = { type: "gtag", args: ["event", "app_opened", { app_platform: "windows" }] }
   void r.client.sendGoogleTag(message).catch(() => {})
@@ -58,7 +64,11 @@ test("only a registered main renderer can send Google Tag commands", async () =>
 })
 
 test("closes only the owning tag host on document navigation, renderer exit, or destruction", async () => {
-  const host = installGoogleTag(getMainIpc()); closers.push(() => host.close())
+  const container = createContainer()
+  provide(container, mainIpcCoreKey, () => getMainIpc())
+  invokeGoogleTag(container)
+  await start(container)
+  closers.push(() => stop(container))
   const first = renderer(), second = renderer()
   const message: GoogleTagMessage = { type: "gtag", args: ["event", "app_opened"] }
   await first.client.sendGoogleTag(message); await second.client.sendGoogleTag(message)

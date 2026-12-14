@@ -105,6 +105,12 @@ test("freezes DeskfleetDesktopApi top-level fields, client.ts procedural wiring,
       "apps/desktop/src/main/client.ts: new procedural call 'installBrandNewFeature(...)' is forbidden; wire new features as injeca plugins",
     ],
   )
+  assert.deepEqual(
+    check("apps/desktop/src/main/core/feature.ts", `export function installFeature() {}`),
+    [
+      "apps/desktop/src/main/core/feature.ts: new procedural call 'installFeature(...)' is forbidden; wire new features as injeca plugins",
+    ],
+  )
 
   const tooManyLets = Array.from({ length: MAX_OPEN_MACHINE_LET_DECLARATIONS + 1 }, (_, i) => `  let s${i}: unknown`).join("\n")
   const runtimeSource = `async function openMachine() {\n${tooManyLets}\n  new BrandNewService()\n}\ntype Machine = unknown`

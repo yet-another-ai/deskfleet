@@ -7,15 +7,23 @@ import { createDesktopRendererClient } from "../../renderer/src/desktop-api.ts"
 
 const { ipcMain } = await vi.hoisted(async () => ({ ipcMain: new (await import("node:events")).EventEmitter() }))
 vi.mock("electron", () => ({ ipcMain }))
+import { createContainer, provide, start, stop } from "injeca"
+import { desktopLifecycleSystemKey } from "../sdk/system/index.ts"
 import { attachMainRenderer, getMainIpc, resetDesktopIpc } from "./ipc.ts"
-import { installApplication } from "./application.ts"
+import { invokeApplication } from "./application.ts"
+import { mainIpcCoreKey } from "./keys.ts"
 
-const closers: Array<() => void> = []
-afterEach(() => { for (const stop of closers.splice(0)) stop(); resetDesktopIpc(); ipcMain.removeAllListeners() })
+const closers: Array<() => Promise<void> | void> = []
+afterEach(async () => { await Promise.all(closers.splice(0).map(fn => fn())); resetDesktopIpc(); ipcMain.removeAllListeners() })
 
 test("only a registered main renderer can restart, edit, or toggle DevTools", async () => {
   const lifecycle = { restart: vi.fn() } as unknown as BackgroundLifecycle
-  closers.push(installApplication(lifecycle, getMainIpc()))
+  const container = createContainer()
+  provide(container, mainIpcCoreKey, () => getMainIpc())
+  provide(container, desktopLifecycleSystemKey, () => lifecycle)
+  invokeApplication(container)
+  await start(container)
+  closers.push(() => stop(container))
 
   let opened = false
   const mainFrame = { url: BUNDLED_RENDERER_URL }
