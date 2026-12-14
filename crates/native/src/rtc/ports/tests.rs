@@ -508,3 +508,90 @@ async fn localhost_preferred_loopback_caches_and_falls_back_on_failure() {
         v6_accept.await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn dual_stack_local_listener_accepts_ipv4_and_ipv6_clients() {
+    if bind_ipv6_loopback(0).is_err() {
+        return;
+    }
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let (left, right, local) = pair(listener.local_addr().unwrap().port()).await;
+    let service = tokio::spawn(async move {
+        for _ in 0..2 {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut req = Vec::new();
+            socket.read_to_end(&mut req).await.unwrap();
+            socket.write_all(&req).await.unwrap();
+            socket.shutdown().await.unwrap();
+        }
+    });
+
+    for (addr, payload) in [
+        (
+            SocketAddr::from((Ipv4Addr::LOCALHOST, local)),
+            b"from-v4".as_slice(),
+        ),
+        (
+            SocketAddr::from((Ipv6Addr::LOCALHOST, local)),
+            b"from-v6".as_slice(),
+        ),
+    ] {
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        client.write_all(payload).await.unwrap();
+        client.shutdown().await.unwrap();
+        let mut buf = vec![0; payload.len()];
+        tokio::time::timeout(Duration::from_secs(5), client.read_exact(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(buf.as_slice(), payload);
+    }
+
+    service.await.unwrap();
+    left.close().await.unwrap();
+    right.close().await.unwrap();
+
+    assert!(
+        TcpStream::connect((Ipv4Addr::LOCALHOST, local))
+            .await
+            .is_err()
+    );
+    assert!(
+        TcpStream::connect((Ipv6Addr::LOCALHOST, local))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn explicit_local_port_fails_when_ipv6_loopback_port_is_occupied() {
+    let Ok(v6_blocker) = bind_ipv6_loopback(0) else {
+        return;
+    };
+    let port = v6_blocker.local_addr().unwrap().port();
+    let peer = Peer::new(PeerConfig::default()).await.unwrap();
+    assert!(
+        peer.listen_port_forward(port, "127.0.0.1", 80)
+            .await
+            .is_err()
+    );
+    peer.close().await.unwrap();
+    drop(v6_blocker);
+}
+
+#[test]
+fn transient_accept_errors_are_isolated() {
+    for kind in [
+        ErrorKind::ConnectionRefused,
+        ErrorKind::ConnectionAborted,
+        ErrorKind::ConnectionReset,
+        ErrorKind::Interrupted,
+        ErrorKind::WouldBlock,
+        ErrorKind::TimedOut,
+    ] {
+        assert!(is_transient_accept_error(&std::io::Error::from(kind)));
+    }
+    for kind in [ErrorKind::PermissionDenied, ErrorKind::InvalidInput] {
+        assert!(!is_transient_accept_error(&std::io::Error::from(kind)));
+    }
+}
