@@ -4,13 +4,13 @@ import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { app, BrowserWindow, net, protocol } from "electron"
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
-import { AppearanceSettingsController } from "../../src/main/appearance-settings.ts"
-import { installAppearance } from "../../src/main/appearance.ts"
-import { attachMainRenderer, getMainIpc, handleApi } from "../../src/main/ipc.ts"
-import { installRendererPermissions, registerRendererScheme, resolveRendererResourcePath } from "../../src/main/renderer-protocol.ts"
-import { UpdateController, type UpdateDriver } from "../../src/main/update-controller.ts"
-import { installUpdateIpc, publishUpdateState } from "../../src/main/updates.ts"
-import { windowChromeOptions } from "../../src/main/window-chrome.ts"
+import { AppearanceSettingsController } from "../../src/main/core/appearance-settings.ts"
+import { installAppearance } from "../../src/main/core/appearance.ts"
+import { attachMainRenderer, getMainIpc, getWindowIpc, handleApi } from "../../src/main/core/ipc.ts"
+import { installRendererPermissions, registerRendererScheme, resolveRendererResourcePath } from "../../src/main/core/renderer-protocol.ts"
+import { UpdateController, type UpdateDriver } from "../../src/main/core/update-controller.ts"
+import { installUpdateIpc, publishUpdateState } from "../../src/main/core/updates.ts"
+import { windowChromeOptions } from "../../src/main/core/window-chrome.ts"
 import {
   centralContextEvent, centralEvents, onboardingEvents,
 } from "../../src/shared/ipc-events.ts"
@@ -68,7 +68,7 @@ void app.whenReady().then(async () => {
   })
   const appearance = new AppearanceSettingsController(join(context.profileDirectory, "appearance.json"))
   appearance.set({ ...appearance.get(), theme: "light", language: "en-US" })
-  installAppearance(appearance)
+  installAppearance(appearance, getWindowIpc())
   let version: string | null = null
   let downloads = 0
   let installs = 0
@@ -88,11 +88,11 @@ void app.whenReady().then(async () => {
     install() { assert.equal(shutdowns, 1, "Installation must wait for shutdown"); installs++ },
     close() {},
   }
-  const controller = new UpdateController(driver, publishUpdateState, async () => {
+  const controller = new UpdateController(driver, state => publishUpdateState(state, getMainIpc()), async () => {
     await new Promise<void>(resolve => { releaseShutdown = resolve })
     shutdowns++
   }, undefined, false)
-  installUpdateIpc(controller)
+  installUpdateIpc(controller, getMainIpc())
   installOfflineSmokeStubs("/projects/worktrees", {
     teamId: "1", machineId: "1", machineName: "Development computer", sessions: [], sessionIds: [], workspaces: [
       { id: "1", name: "DeskFleet", worktrees: [{ id: "1", workspaceId: "1", directories: [{ path: "/projects/deskfleet" }] }] },

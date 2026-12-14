@@ -7,12 +7,14 @@ import { portsApiKey } from "@deskfleet/client/sdk/ports"
 import { peek } from "injeca"
 import { expect, test, vi } from "vitest"
 import { createDesktopAccountContainer, createDesktopCoreContainer } from "../../core/containers.ts"
-import type { MainIpcContext } from "../../ipc.ts"
-import type { KeepAwakeController } from "../../keep-awake.ts"
-import type { BackgroundLifecycle } from "../../lifecycle.ts"
-import type { LocalAgentController } from "../../local-agent-controller.ts"
-import type { OnboardingController } from "../../onboarding-controller.ts"
-import type { UpdateController } from "../../update-controller.ts"
+import type { HostSettingsController } from "../../core/host-settings-controller.ts"
+import type { MainIpcContext } from "../../core/ipc.ts"
+import type { KeepAwakeController } from "../../core/keep-awake.ts"
+import type { BackgroundLifecycle } from "../../core/lifecycle.ts"
+import type { LocalAgentController } from "../../core/local-agent-controller.ts"
+import type { NotificationSettingsController } from "../../core/notification-settings.ts"
+import type { OnboardingController } from "../../core/onboarding-controller.ts"
+import type { UpdateController } from "../../core/update-controller.ts"
 
 vi.mock("electron", () => ({ ipcMain: {} }))
 vi.mock("@deskfleet/daemon/ports-peer", () => ({ openNativePortForward: vi.fn() }))
@@ -76,7 +78,10 @@ test("ports desktop main plugin and client Eventa plugin serve forwarding operat
       startIfEnabled: async () => {},
       close: async () => {},
     }) as unknown as LocalAgentController,
-    createOnboarding: () => ({ get: async () => ({ step: "complete", permissionSteps: [] }) }) as unknown as OnboardingController,
+    createOnboarding: () => ({
+      value: { get: async () => ({ step: "complete", permissionSteps: [] }) } as unknown as OnboardingController,
+      dispose: () => {},
+    }),
   })
   await core.start()
 
@@ -87,14 +92,17 @@ test("ports desktop main plugin and client Eventa plugin serve forwarding operat
       dispose: vi.fn(),
     }) as unknown as HttpCentralClient,
     createNativeDesktop: () => ({ close: () => {} }),
-    installLocalApplications: () => {},
-    installNetworkDiagnostics: () => {},
+    bindLocalApplications: () => () => {},
+    bindNetworkDiagnostics: () => () => {},
     createSpeech: () => ({ close: () => {} }),
     createFiles: () => ({ close: () => {} }),
     createLocalChannels: () => ({ close: () => {} }),
     createMuxChannels: () => ({ close: () => {} }),
+    createNotificationSettings: () => ({}) as unknown as NotificationSettingsController,
     createNotifications: () => ({ close: () => {} }),
-    createUpdatesAndSettings: async () => ({}) as unknown as UpdateController,
+    createUpdates: async () => ({ value: { controller: {} as unknown as UpdateController, settings: undefined }, dispose: () => {} }),
+    createHostSettings: () => ({}) as unknown as HostSettingsController,
+    bindSettings: () => () => {},
     plugins: [portsDesktopMainPlugin],
   })
   await account.start()

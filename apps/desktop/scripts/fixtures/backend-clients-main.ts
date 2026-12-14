@@ -3,20 +3,20 @@ import { openLocalNetworkSettings, requestLocalNetworkAccess } from "@deskfleet/
 import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
-import { installCentralAccount } from "../../src/main/central-account.ts"
-import { installLocalChannels } from "../../src/main/local-channels.ts"
-import { installMuxChannels } from "../../src/main/mux-channels.ts"
-import { nativeMuxPeer } from "../../src/main/mux-peer.ts"
-import { attachMainRenderer } from "../../src/main/ipc.ts"
-import { installSettings, publishLocalAgentState } from "../../src/main/settings.ts"
-import { LocalAgentController } from "../../src/main/local-agent-controller.ts"
-import { OnboardingController } from "../../src/main/onboarding-controller.ts"
-import { installOnboarding } from "../../src/main/onboarding.ts"
-import { KeepAwakeController } from "../../src/main/keep-awake.ts"
-import { NotificationSettingsController } from "../../src/main/notification-settings.ts"
+import { installCentralAccount } from "../../src/main/core/central-account.ts"
+import { installLocalChannels } from "../../src/main/core/local-channels.ts"
+import { installMuxChannels } from "../../src/main/core/mux-channels.ts"
+import { nativeMuxPeer } from "../../src/main/core/mux-peer.ts"
+import { attachMainRenderer, getMainIpc } from "../../src/main/core/ipc.ts"
+import { installSettings, publishLocalAgentState } from "../../src/main/core/settings.ts"
+import { LocalAgentController } from "../../src/main/core/local-agent-controller.ts"
+import { OnboardingController } from "../../src/main/core/onboarding-controller.ts"
+import { installOnboarding } from "../../src/main/core/onboarding.ts"
+import { KeepAwakeController } from "../../src/main/core/keep-awake.ts"
+import { NotificationSettingsController } from "../../src/main/core/notification-settings.ts"
 import { HostSettingsController } from "../../src/main/core/host-settings-controller.ts"
-import { createLocalAgentRuntime } from "../../src/main/local-agent-runtime.ts"
-import { installRendererPermissions, registerRendererScheme, resolveRendererResourcePath } from "../../src/main/renderer-protocol.ts"
+import { createLocalAgentRuntime } from "../../src/main/core/local-agent-runtime.ts"
+import { installRendererPermissions, registerRendererScheme, resolveRendererResourcePath } from "../../src/main/core/renderer-protocol.ts"
 import { BUNDLED_RENDERER_URL, RENDERER_SCHEME } from "../../src/shared/renderer-security.ts"
 
 const accountMenuSelector = "[data-account-menu] button"
@@ -376,20 +376,21 @@ void app.whenReady().then(async () => {
   let localChannels: ReturnType<typeof installLocalChannels> | undefined
   let muxChannels: ReturnType<typeof installMuxChannels> | undefined
   if (context.mode === "electron") {
-    controller = new LocalAgentController(join(context.profileDirectory, "settings.json"), createLocalAgentRuntime({ directory: context.daemonDirectory }), publishLocalAgentState)
+    const mainIpc = getMainIpc()
+    controller = new LocalAgentController(join(context.profileDirectory, "settings.json"), createLocalAgentRuntime({ directory: context.daemonDirectory }), state => publishLocalAgentState(state, mainIpc))
     keepAwake = new KeepAwakeController(join(context.profileDirectory, "keep-awake.json"), powerSaveBlocker)
-    installSettings(controller, keepAwake, new NotificationSettingsController(join(app.getPath("userData"), "notifications.json")), new HostSettingsController(context.daemonDirectory))
+    installSettings(controller, keepAwake, new NotificationSettingsController(join(app.getPath("userData"), "notifications.json")), new HostSettingsController(context.daemonDirectory), undefined, undefined, mainIpc)
     keepAwake.get()
     await controller.initialize()
-    const central = await installCentralAccount({ openAuthorization: async url => {
+    const central = await installCentralAccount({ ctx: mainIpc, openAuthorization: async url => {
       const browser = new BrowserWindow({ show: false, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } })
       authorizations.push(browser)
       browser.webContents.on("console-message", (event) => { if (event.level === "error") process.stderr.write(`${event.message}\n`) })
       await browser.loadURL(url)
       await authenticateWindow(browser, context, true)
     } })
-    localChannels = installLocalChannels(central)
-    muxChannels = installMuxChannels(central, (iceServers, events) =>
+    localChannels = installLocalChannels(central, mainIpc)
+    muxChannels = installMuxChannels(central, mainIpc, (iceServers, events) =>
       nativeMuxPeer(iceServers, events, { relayOnly: context.forceRelay }))
     // This fixture exercises signed-in clients; smoke-startup covers first-run setup.
     const onboardingPath = join(context.profileDirectory, "onboarding.json")
@@ -397,7 +398,7 @@ void app.whenReady().then(async () => {
     installOnboarding(new OnboardingController({
       path: onboardingPath, platform: process.platform, localAgent: controller,
       localNetwork: { request: requestLocalNetworkAccess, openSettings: openLocalNetworkSettings },
-    }))
+    }), mainIpc)
     protocol.handle(RENDERER_SCHEME, request => {
       const path = resolveRendererResourcePath(request.url, context.rendererDirectory)
       return path ? net.fetch(pathToFileURL(path).toString()) : new Response(null, { status: 400 })

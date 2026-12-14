@@ -34,12 +34,13 @@ test("freezes flat files in apps/desktop/src/main/ while allowing core, sdk, plu
   ])
   assert.deepEqual(check("apps/desktop/src/main/brand-new-feature.test.ts", `export const x = 1`), [])
   assert.deepEqual(check("apps/desktop/src/main/plugins/ports/plugin.ts", `export const x = 1`), [])
-  assert.deepEqual(check("apps/desktop/src/main/ipc.ts", `export const x = 1`), [])
+  assert.deepEqual(check("apps/desktop/src/main/core/ipc.ts", `export const x = 1`), [])
+  assert.deepEqual(check("apps/desktop/src/main/index.ts", `export const x = 1`), [])
 })
 
 test("keeps domain *-controller.ts modules free of injeca imports", () => {
-  assert.deepEqual(check("apps/desktop/src/main/local-agent-controller.ts", `import { defineKey } from "injeca"`), [
-    "apps/desktop/src/main/local-agent-controller.ts: domain controller cannot import 'injeca'; keep injeca wiring in core/ or plugins/*/plugin.ts",
+  assert.deepEqual(check("apps/desktop/src/main/core/local-agent-controller.ts", `import { defineKey } from "injeca"`), [
+    "apps/desktop/src/main/core/local-agent-controller.ts: domain controller cannot import 'injeca'; keep injeca wiring in core/ or plugins/*/plugin.ts",
   ])
   assert.deepEqual(check("packages/client/src/ports-controller.ts", `export class PortForwards {}`), [])
 })

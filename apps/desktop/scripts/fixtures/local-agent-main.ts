@@ -8,16 +8,16 @@ import { configureAdapterHost } from "@deskfleet/daemon/adapters"
 import { DaemonClient } from "@deskfleet/daemon/control-client"
 import { readDaemonDiscovery } from "@deskfleet/daemon/control-discovery"
 import { installSmokeMachine } from "./smoke-machine-client.ts"
-import { attachMainRenderer } from "../../src/main/ipc.ts"
-import { keepRunningInBackground } from "../../src/main/lifecycle.ts"
-import { KeepAwakeController } from "../../src/main/keep-awake.ts"
-import { NotificationSettingsController } from "../../src/main/notification-settings.ts"
-import { UpdateSettingsController } from "../../src/main/update-settings.ts"
+import { attachMainRenderer, getMainIpc } from "../../src/main/core/ipc.ts"
+import { keepRunningInBackground } from "../../src/main/core/lifecycle.ts"
+import { KeepAwakeController } from "../../src/main/core/keep-awake.ts"
+import { NotificationSettingsController } from "../../src/main/core/notification-settings.ts"
+import { UpdateSettingsController } from "../../src/main/core/update-settings.ts"
 import { HostSettingsController } from "../../src/main/core/host-settings-controller.ts"
-import { LocalAgentController } from "../../src/main/local-agent-controller.ts"
-import { createLocalAgentRuntime } from "../../src/main/local-agent-runtime.ts"
-import { installSettings, publishLocalAgentState } from "../../src/main/settings.ts"
-import { installRendererPermissions, registerRendererScheme, resolveRendererResourcePath } from "../../src/main/renderer-protocol.ts"
+import { LocalAgentController } from "../../src/main/core/local-agent-controller.ts"
+import { createLocalAgentRuntime } from "../../src/main/core/local-agent-runtime.ts"
+import { installSettings, publishLocalAgentState } from "../../src/main/core/settings.ts"
+import { installRendererPermissions, registerRendererScheme, resolveRendererResourcePath } from "../../src/main/core/renderer-protocol.ts"
 import { BUNDLED_RENDERER_URL, RENDERER_SCHEME } from "../../src/shared/renderer-security.ts"
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
 
@@ -345,7 +345,7 @@ void app.whenReady().then(async () => {
         return hosted
       },
     }),
-    publishLocalAgentState,
+    state => publishLocalAgentState(state, getMainIpc()),
   )
   let blockerId: number | undefined
   const keepAwake = new KeepAwakeController(join(app.getPath("userData"), "keep-awake.json"), {
@@ -366,7 +366,7 @@ void app.whenReady().then(async () => {
     machine = createMachineFixture(hosted!, emit)
     return { info: monitor.info, call: machine.dispatch, close: () => monitor.close() }
   })
-  installSettings(controller, keepAwake, new NotificationSettingsController(join(app.getPath("userData"), "notifications.json")), new HostSettingsController(context.daemonDirectory), new UpdateSettingsController(join(app.getPath("userData"), "updates.json")))
+  installSettings(controller, keepAwake, new NotificationSettingsController(join(app.getPath("userData"), "notifications.json")), new HostSettingsController(context.daemonDirectory), new UpdateSettingsController(join(app.getPath("userData"), "updates.json")), undefined, getMainIpc())
   // Quitting the app closes the daemon it hosts, as client.ts does on will-quit.
   const exit = () => { void controller.close().finally(() => { keepAwake.close(); app.exit(0) }) }
   process.on("message", (message: { close?: boolean }) => { if (message.close) exit() })
