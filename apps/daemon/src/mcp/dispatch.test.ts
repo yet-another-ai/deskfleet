@@ -409,7 +409,7 @@ test("MCP provider configuration discovery enforces Workspace scope and strips m
     promptCapabilities: { image: true },
   })
   assert.deepEqual(calls[0], ["_deskfleet/agent/configuration", {
-    provider: "codex", workspaceId: "10", model: "gpt-5-mini", configValues: { fast_mode: true }, cache: true,
+    provider: "codex", workspaceId: "10", model: "gpt-5-mini", configValues: { fast_mode: true }, cache: true, includeMatrix: false,
   }, actor])
 
   await assert.rejects(dispatchMcp(operations, "_deskfleet/agent/configuration", { provider: "codex", workspaceId: "20" }, actor, scope), /outside/)

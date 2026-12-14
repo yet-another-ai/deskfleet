@@ -64,15 +64,19 @@ export interface AgentConfiguration {
   skills?: AgentComposerSkill[]
   /** Confirmed draft configurations and transitions, scoped to the provider and Workspace. */
   matrix?: AgentConfigurationMatrix
+  /** A preview of available choices. The requested draft selection still needs confirmation. */
+  selectionPending?: true
+  /** Display only. A fresh catalog may offer choices missing from this preview. */
+  stale?: true
 }
 
-export type AgentConfigurationSnapshot = Omit<AgentConfiguration, "matrix">
+export type AgentConfigurationSnapshot = Omit<AgentConfiguration, "matrix" | "selectionPending" | "stale">
 
 export interface AgentConfigurationMatrix {
   /** The first configuration is the provider's initial default. */
   configurations: AgentConfigurationSnapshot[]
   transitions: { from: number; selection: AgentConfigurationSelection; to: number }[]
-  /** False while warming or when a dynamic catalog exceeds the discovery budget. */
+  /** False when only model choices and previously requested transitions are known. */
   complete: boolean
 }
 
@@ -98,6 +102,8 @@ export interface AgentConfigurationParams extends AgentConfigurationSelection {
   cache?: boolean
   /** Omit the transition matrix when only this selection's configuration is needed. */
   includeMatrix?: boolean
+  /** Return the provider's catalog immediately if confirming this selection needs a private probe. */
+  preview?: boolean
   /** Discard this provider/Workspace matrix and discover fresh defaults. */
   refresh?: boolean
 }
@@ -112,6 +118,10 @@ export function validateAgentConfigurationParams(params: Record<string, unknown>
   if (params.composer !== undefined && typeof params.composer !== "boolean") throw new Error("Invalid Agent composer discovery")
   if (params.cache !== undefined && typeof params.cache !== "boolean") throw new Error("Invalid Agent configuration cache flag")
   if (params.includeMatrix !== undefined && typeof params.includeMatrix !== "boolean") throw new Error("Invalid Agent configuration matrix flag")
+  if (params.preview !== undefined && (typeof params.preview !== "boolean" || (params.preview &&
+    (!params.cache || params.includeMatrix !== false || params.composer || params.restore || params.refresh || params.release)))) {
+    throw new Error("Invalid Agent configuration preview")
+  }
   if (params.refresh !== undefined && typeof params.refresh !== "boolean") throw new Error("Invalid Agent configuration refresh flag")
   if (params.release && !params.probeId) throw new Error("Agent configuration release requires a probe ID")
   if (params.restore !== undefined) {
