@@ -1,6 +1,7 @@
 //! GPUI pointer input. Physical keyboard capture lives in `physical_input`.
 //! Local overlays consume events before this adapter.
 
+use crate::rotation::{VideoRotation, inverse_delta, inverse_point};
 use deskfleet_input::InputEvent;
 use gpui::{
     Bounds, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels,
@@ -11,6 +12,7 @@ use gpui::{
 pub(crate) struct Input {
     enabled: bool,
     reverse_scroll: bool,
+    rotation: VideoRotation,
     buttons: u8,
     release_pending: bool,
 }
@@ -57,6 +59,10 @@ impl Input {
         self.reverse_scroll = reverse_scroll;
     }
 
+    pub(crate) fn set_rotation(&mut self, rotation: VideoRotation) {
+        self.rotation = rotation;
+    }
+
     /// Clear remote state before local UI takes input, even while keys are held.
     pub(crate) fn release(&mut self) -> InputEvent {
         self.buttons = 0;
@@ -77,9 +83,10 @@ impl Input {
         if !self.enabled {
             return Vec::new();
         }
-        let Some((x, y)) = normalized_point(event.position, video, false) else {
+        let Some(point) = normalized_point(event.position, video, false) else {
             return Vec::new();
         };
+        let (x, y) = inverse_point(point, self.rotation);
         vec![InputEvent::PointerMove { x, y }]
     }
 
@@ -91,9 +98,10 @@ impl Input {
         if !self.enabled {
             return Vec::new();
         }
-        let Some((x, y)) = normalized_point(event.position, video, false) else {
+        let Some(point) = normalized_point(event.position, video, false) else {
             return Vec::new();
         };
+        let (x, y) = inverse_point(point, self.rotation);
         let button = mouse_button(event.button);
         self.buttons |= 1 << button;
         vec![InputEvent::PointerButton {
@@ -115,9 +123,10 @@ impl Input {
         }
         self.buttons &= !(1 << button);
         // A drag may end in the letterbox. Release its remote button there too.
-        let Some((x, y)) = normalized_point(event.position, video, true) else {
+        let Some(point) = normalized_point(event.position, video, true) else {
             return vec![self.release()];
         };
+        let (x, y) = inverse_point(point, self.rotation);
         vec![InputEvent::PointerButton {
             button,
             pressed: false,
@@ -137,6 +146,7 @@ impl Input {
         } else {
             (-x, -y)
         };
+        let (dx, dy) = inverse_delta((dx, dy), self.rotation);
         vec![InputEvent::Wheel {
             delta_x: dx.clamp(-10_000., 10_000.),
             delta_y: dy.clamp(-10_000., 10_000.),
@@ -426,5 +436,77 @@ mod tests {
                 delta_y: -80.
             }]
         );
+    }
+
+    #[test]
+    fn pointer_and_wheel_inverse_rotate_for_all_quarter_turns() {
+        let mut input = active();
+        // Displayed normalized (0.25, 0.2) inside 800×450 starting at (0, 75).
+        let pos = point(px(200.), px(165.));
+        let wheel = ScrollEvent {
+            position: point(px(400.), px(300.)),
+            delta: ScrollDelta::Pixels(point(px(2.), px(-12.))),
+            ..Default::default()
+        };
+        for (rotation, expected_pt, expected_wheel) in [
+            (VideoRotation::Deg0, (0.25, 0.2), (-2., 12.)),
+            (VideoRotation::Deg90, (0.2, 0.75), (12., 2.)),
+            (VideoRotation::Deg180, (0.75, 0.8), (2., -12.)),
+            (VideoRotation::Deg270, (0.8, 0.25), (-12., -2.)),
+        ] {
+            input.set_rotation(rotation);
+            input.set_reverse_scroll(false);
+            let close = |(x, y): (f64, f64), (ex, ey): (f64, f64)| {
+                assert!((x - ex).abs() < 1e-9 && (y - ey).abs() < 1e-9);
+            };
+            let InputEvent::PointerMove { x, y } = input.mouse_move(
+                &MouseMoveEvent {
+                    position: pos,
+                    ..Default::default()
+                },
+                video(),
+            )[0] else {
+                panic!("expected PointerMove");
+            };
+            close((x, y), expected_pt);
+            input.mouse_down(
+                &MouseDownEvent {
+                    position: pos,
+                    ..Default::default()
+                },
+                video(),
+            );
+            let InputEvent::PointerButton {
+                button: 0,
+                pressed: false,
+                x,
+                y,
+            } = input.mouse_up(
+                &MouseUpEvent {
+                    position: point(px(200.), px(10.)),
+                    ..Default::default()
+                },
+                video(),
+            )[0]
+            else {
+                panic!("expected PointerButton release");
+            };
+            close((x, y), inverse_point((0.25, 0.), rotation));
+            assert_eq!(
+                input.scroll(&wheel, video()),
+                vec![InputEvent::Wheel {
+                    delta_x: expected_wheel.0,
+                    delta_y: expected_wheel.1,
+                }]
+            );
+            input.set_reverse_scroll(true);
+            assert_eq!(
+                input.scroll(&wheel, video()),
+                vec![InputEvent::Wheel {
+                    delta_x: -expected_wheel.0,
+                    delta_y: -expected_wheel.1,
+                }]
+            );
+        }
     }
 }

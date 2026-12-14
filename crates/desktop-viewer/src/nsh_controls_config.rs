@@ -3,10 +3,13 @@
 use nsh_base::{SelectElement, SelectItem, select};
 use nsh_core::prelude::*;
 
-use super::widgets::{action_button, danger_button, note, section, shell, toggle_row};
+use super::widgets::{
+    Choice, action_button, danger_button, note, section, segmented, shell, toggle_row,
+};
 use super::{Panel, ToolbarAction, ToolbarState, control_extent, emit};
 use crate::nsh_ui::{self, Palette, icon, label};
 use crate::protocol::CodecPreference;
+use crate::rotation::VideoRotation;
 
 fn display(state: &ToolbarState, p: Palette) -> impl IntoElement + use<> {
     let ui = &state.ui;
@@ -112,6 +115,20 @@ pub(super) fn codec(state: &ToolbarState, p: Palette) -> impl IntoElement + use<
     section(caption, p).w_full().child(picker)
 }
 
+fn rotation(state: &ToolbarState, p: Palette) -> impl IntoElement + use<> {
+    let locale = state.ui.locale.as_deref();
+    let choices = VideoRotation::ALL
+        .into_iter()
+        .map(|angle| Choice {
+            title: angle.label().to_owned(),
+            icon: None,
+            selected: state.rotation == angle,
+            action: ToolbarAction::SetRotation(angle),
+        })
+        .collect();
+    section(label(locale, "rotation"), p).child(segmented(choices, false, p))
+}
+
 fn session(state: &ToolbarState, p: Palette) -> impl IntoElement + use<> {
     let locale = state.ui.locale.as_deref();
     let mut actions = view()
@@ -150,6 +167,7 @@ pub(super) fn panel(state: &ToolbarState, p: Palette) -> impl IntoElement + use<
     if !ui.available_codecs.is_empty() {
         body = body.child(codec(state, p));
     }
+    body = body.child(rotation(state, p));
     let mut settings = view().child(toggle_row(
         label(locale, "control"),
         ui.control,

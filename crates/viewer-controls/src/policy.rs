@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{Action, CodecPreference, Status};
+use crate::{Action, CodecPreference, Status, VideoRotation};
 
 pub const MODIFIERS: [&str; 4] = ["ControlLeft", "AltLeft", "ShiftLeft", "MetaLeft"];
 
@@ -108,6 +108,7 @@ pub enum Effect {
     SyncClipboard,
     PinchZoom(bool),
     ResetZoom,
+    Rotation(VideoRotation),
     SecureAttention,
     Emit(HostEvent),
     Close,
@@ -276,6 +277,13 @@ impl ControlState {
                 E::Release(false),
                 E::Emit(HostEvent::SelectCodec { codec: *codec }),
             ],
+            Action::SetRotation(rotation) => {
+                let mut effects = vec![E::Release(false), E::Rotation(*rotation)];
+                if self.mobile {
+                    effects.push(E::ResetZoom);
+                }
+                effects
+            }
             Action::SetControl(control) => {
                 let mut effects = vec![E::Release(false)];
                 if self.paused {

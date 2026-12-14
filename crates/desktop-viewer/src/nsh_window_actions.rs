@@ -97,6 +97,10 @@ impl Viewer {
                     }
                 }
                 Effect::ReverseScroll(on) => self.toolbar_state.reverse_scroll = on,
+                Effect::Rotation(rotation) => {
+                    self.toolbar_state.rotation = rotation;
+                    self.video.borrow_mut().set_rotation(rotation, window);
+                }
                 Effect::ClipboardSharing(on) => {
                     self.toolbar_state.clipboard_sharing = on;
                     if on {

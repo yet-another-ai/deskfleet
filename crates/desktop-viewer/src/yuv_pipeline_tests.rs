@@ -116,6 +116,7 @@ fn verify_quadrants(
         queue,
         &output.create_view(&Default::default()),
         &pipeline.bind(device, planes),
+        crate::rotation::VideoRotation::Deg0,
     );
     let mut commands = device.create_command_encoder(&Default::default());
     commands.copy_texture_to_buffer(

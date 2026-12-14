@@ -161,7 +161,7 @@ pub(super) fn toggle_row(
 
 pub(super) struct Choice {
     pub(super) title: String,
-    pub(super) icon: &'static str,
+    pub(super) icon: Option<&'static str>,
     pub(super) selected: bool,
     pub(super) action: ToolbarAction,
 }
@@ -197,9 +197,11 @@ pub(super) fn segmented(choices: Vec<Choice>, disabled: bool, p: Palette) -> imp
                 if !selected {
                     emit(action);
                 }
-            })
-            .child(icon(name, color, 14.))
-            .child(text(title).text_size(px(13.)).text_color(rgb(color)));
+            });
+        if let Some(name) = name {
+            segment = segment.child(icon(name, color, 14.));
+        }
+        segment = segment.child(text(title).text_size(px(13.)).text_color(rgb(color)));
         if selected {
             segment = segment
                 .bg(rgb(p.surface))

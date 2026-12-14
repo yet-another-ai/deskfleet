@@ -1,5 +1,6 @@
 //! Native mobile gestures mapped into the rendered video's display coordinates.
 
+use crate::rotation::{VideoRotation, inverse_delta, inverse_point};
 use deskfleet_input::InputEvent;
 
 #[derive(Clone, Copy)]
@@ -13,6 +14,7 @@ pub(crate) enum PointerPhase {
 pub(crate) struct TouchInput {
     buttons: u8,
     cursor: (f64, f64),
+    rotation: VideoRotation,
 }
 
 impl Default for TouchInput {
@@ -20,12 +22,17 @@ impl Default for TouchInput {
         Self {
             cursor: (0.5, 0.5),
             buttons: 0,
+            rotation: VideoRotation::Deg0,
         }
     }
 }
 
 impl TouchInput {
-    /// The relative-mode virtual cursor, normalized to the video.
+    pub(crate) fn set_rotation(&mut self, rotation: VideoRotation) {
+        self.rotation = rotation;
+    }
+
+    /// The relative-mode virtual cursor, normalized to the original video.
     pub(crate) fn cursor(&self) -> (f64, f64) {
         self.cursor
     }
@@ -46,7 +53,8 @@ impl TouchInput {
             PointerPhase::End if captured => 0,
             _ => return Vec::new(),
         };
-        let point = normalized_point(position, viewport, captured);
+        let point = normalized_point(position, viewport, captured)
+            .map(|point| inverse_point(point, self.rotation));
         // A release must also reach the host if the surface was resized away.
         let Some((x, y)) = point.or(captured.then_some(self.cursor)) else {
             return Vec::new();
@@ -105,14 +113,15 @@ impl TouchInput {
                 let Some(point) = normalized_point(position, viewport, false) else {
                     return Vec::new();
                 };
-                self.cursor = point;
+                self.cursor = inverse_point(point, self.rotation);
             }
             let (x, y) = self.cursor;
+            let (dx, dy) = inverse_delta(delta, self.rotation);
             return vec![
                 InputEvent::PointerMove { x, y },
                 InputEvent::Wheel {
-                    delta_x: delta.0.clamp(-10_000., 10_000.),
-                    delta_y: delta.1.clamp(-10_000., 10_000.),
+                    delta_x: dx.clamp(-10_000., 10_000.),
+                    delta_y: dy.clamp(-10_000., 10_000.),
                 },
             ];
         }
@@ -120,13 +129,14 @@ impl TouchInput {
             if !delta.0.is_finite() || !delta.1.is_finite() {
                 return Vec::new();
             }
-            self.cursor.0 = (self.cursor.0 + delta.0 / width).clamp(0., 1.);
-            self.cursor.1 = (self.cursor.1 + delta.1 / height).clamp(0., 1.);
+            let (du, dv) = inverse_delta((delta.0 / width, delta.1 / height), self.rotation);
+            self.cursor.0 = (self.cursor.0 + du).clamp(0., 1.);
+            self.cursor.1 = (self.cursor.1 + dv).clamp(0., 1.);
         } else if (0..=4).contains(&kind) {
             let Some(point) = normalized_point(position, viewport, kind == 2) else {
                 return Vec::new();
             };
-            self.cursor = point;
+            self.cursor = inverse_point(point, self.rotation);
         }
         let (x, y) = self.cursor;
         let button = |button, pressed| InputEvent::PointerButton {
@@ -379,6 +389,49 @@ mod tests {
         assert_eq!(
             input.events(9, (0., 0.), (0., 0.), VIEWPORT)[0],
             InputEvent::PointerMove { x: 0.75, y: 0.75 }
+        );
+    }
+
+    #[test]
+    fn touch_pointer_relative_and_wheel_inverse_rotate_for_all_quarter_turns() {
+        let mut input = TouchInput::default();
+        // Displayed normalized (0.25, 0.75) inside VIEWPORT (0, 75, 800, 450).
+        let pos = (200., 412.5);
+        for (rotation, (ex, ey)) in [
+            (VideoRotation::Deg0, (0.25, 0.75)),
+            (VideoRotation::Deg90, (0.75, 0.75)),
+            (VideoRotation::Deg180, (0.75, 0.25)),
+            (VideoRotation::Deg270, (0.25, 0.25)),
+        ] {
+            input.set_rotation(rotation);
+            assert_eq!(
+                input.pointer(PointerPhase::Hover, pos, VIEWPORT),
+                [InputEvent::PointerMove { x: ex, y: ey }]
+            );
+            assert_eq!(
+                input.events(0, pos, (0., 0.), VIEWPORT),
+                [InputEvent::PointerMove { x: ex, y: ey }]
+            );
+        }
+        input.set_rotation(VideoRotation::Deg90);
+        assert_eq!(
+            input.events(5, (600., 187.5), (10., 50.), VIEWPORT),
+            [
+                InputEvent::PointerMove { x: 0.25, y: 0.25 },
+                InputEvent::Wheel {
+                    delta_x: 50.,
+                    delta_y: -10.
+                }
+            ]
+        );
+        input.events(14, (0., 0.), (0., 0.), VIEWPORT);
+        assert_eq!(
+            input.events(8, (0., 0.), (200., 112.5), VIEWPORT),
+            [InputEvent::PointerMove { x: 0.75, y: 0.25 }]
+        );
+        assert_eq!(
+            crate::rotation::forward_point(input.cursor(), VideoRotation::Deg90),
+            (0.75, 0.75)
         );
     }
 }

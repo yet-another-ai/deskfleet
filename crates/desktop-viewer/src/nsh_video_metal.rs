@@ -20,7 +20,7 @@ use objc2_foundation::{NSPoint, NSRect, NSSize};
 use objc2_quartz_core::CAMetalLayer;
 
 use super::nsh_video_surface::Canvas;
-use crate::{Error, GpuTarget, session::Frames};
+use crate::{Error, GpuTarget, rotation::VideoRotation, session::Frames};
 
 define_class!(
     #[unsafe(super(NSView))]
@@ -202,12 +202,13 @@ impl Renderer {
     pub(super) fn paint(
         &mut self,
         bounds: Bounds<Pixels>,
+        rotation: VideoRotation,
         window: &mut Window,
     ) -> Result<bool, Error> {
         let Some(portal) = &self.portal else {
             return Ok(false);
         };
         self.canvas
-            .paint(&self.device, &self.queue, portal, bounds, window)
+            .paint(&self.device, &self.queue, portal, bounds, rotation, window)
     }
 }

@@ -357,10 +357,17 @@ fn panel_contract_and_bitrate_formatting() {
         serde_json::to_value(ToolbarAction::Shortcut(&["AltLeft", "Tab"])).unwrap(),
         serde_json::json!({"type":"shortcut","value":["AltLeft","Tab"]})
     );
-    let state: ToolbarState =
-        serde_json::from_value(serde_json::json!({"panel":"config","pinchZoom":false})).unwrap();
+    let state: ToolbarState = serde_json::from_value(
+        serde_json::json!({"panel":"config","pinchZoom":false,"rotation":"270"}),
+    )
+    .unwrap();
     assert_eq!(state.panel, Some(Panel::Config));
     assert!(!state.pinch_zoom);
+    assert_eq!(state.rotation, crate::rotation::VideoRotation::Deg270);
+    assert_eq!(
+        ToolbarState::default().rotation,
+        crate::rotation::VideoRotation::Deg0
+    );
     assert!(ToolbarState::default().pinch_zoom);
     assert_eq!(monitor::bitrate(4_240_000), ("4.2".into(), "Mbps"));
     assert_eq!(monitor::bitrate(812_400), ("812".into(), "kbps"));
@@ -403,5 +410,26 @@ fn mobile_input_bar_renders_placeholder_and_composing_text_with_nonzero_bounds()
             .iter()
             .any(|item| matches!(item, MountItem::Text { text, .. } if text.text == "nihao")),
         "expected composing text update to render nihao"
+    );
+}
+
+#[test]
+fn config_panel_exposes_rotation_controls_and_emits_selected_angle() {
+    use crate::rotation::VideoRotation;
+    let mut state = connected(false);
+    state.panel = Some(Panel::Config);
+    state.rotation = VideoRotation::Deg90;
+    let (mut core, mounted, actions) = mount(state);
+    press(&mut core, &mounted, "90°");
+    press(&mut core, &mounted, "270°");
+    press(&mut core, &mounted, "180°");
+    press(&mut core, &mounted, "0°");
+    assert_eq!(
+        *actions.lock().unwrap(),
+        [
+            ToolbarAction::SetRotation(VideoRotation::Deg270),
+            ToolbarAction::SetRotation(VideoRotation::Deg180),
+            ToolbarAction::SetRotation(VideoRotation::Deg0),
+        ]
     );
 }

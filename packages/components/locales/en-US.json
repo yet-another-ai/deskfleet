@@ -1800,7 +1800,8 @@
     "keyframeRequests": "Keyframe requests",
     "packetsLost": "Lost packets",
     "monitorHint": "Last 30 seconds",
-    "hidePanel": "Close panel"
+    "hidePanel": "Close panel",
+    "rotation": "Rotation"
   },
   "panel": {
     "chat": "Chat",

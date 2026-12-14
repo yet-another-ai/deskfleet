@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use gpui::{App, Bounds, Corners, Pixels, RenderImage, Window, point, px, size};
 use serde_json::json;
 
+use crate::rotation::{VideoRotation, rotate_image, rotated_dimensions};
 use crate::{Error, FramePixels, protocol, session::Frames};
 
 #[cfg(target_os = "linux")]
@@ -42,6 +43,8 @@ pub(crate) struct Video {
     ready_age_ms: f64,
     last_stats: Instant,
     pub(crate) dimensions: (u32, u32),
+    rotation: VideoRotation,
+    image_rotation: VideoRotation,
 }
 
 impl Video {
@@ -58,6 +61,30 @@ impl Video {
             ready_age_ms: 0.,
             last_stats: Instant::now(),
             dimensions: (0, 0),
+            rotation: VideoRotation::Deg0,
+            image_rotation: VideoRotation::Deg0,
+        }
+    }
+
+    pub(crate) fn set_rotation(&mut self, rotation: VideoRotation, window: &mut Window) {
+        if self.rotation == rotation {
+            return;
+        }
+        self.rotation = rotation;
+        let delta = rotation.relative_to(self.image_rotation);
+        let (w, h) = rotated_dimensions(self.dimensions, self.image_rotation);
+        if delta != VideoRotation::Deg0
+            && let Some(bytes) = self.image.as_ref().and_then(|img| img.as_bytes(0))
+            && let Some(buffer) = image::RgbaImage::from_raw(w, h, bytes.to_vec())
+        {
+            let rotated = rotate_image(buffer, delta);
+            let previous = self
+                .image
+                .replace(Arc::new(RenderImage::new(vec![image::Frame::new(rotated)])));
+            self.image_rotation = rotation;
+            if let Some(previous) = previous {
+                window.on_next_frame(move |window, cx| cx.drop_image(previous, Some(window)));
+            }
         }
     }
 
@@ -90,6 +117,13 @@ impl Video {
         {
             self.image_device = None;
             self.pending_ready_at = None;
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(gpu) = &mut self.gpu
+            && let Err(error) = gpu.set_rotation(self.rotation, window)
+        {
+            self.fallback(window, error);
+            return Ok(());
         }
         if self.pending_ready_at.is_some() {
             return Ok(());
@@ -129,7 +163,9 @@ impl Video {
             }
             let buffer = image::RgbaImage::from_raw(frame.width, frame.height, pixels)
                 .ok_or("invalid decoded video dimensions")?;
+            let buffer = rotate_image(buffer, self.rotation);
             self.image = Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])));
+            self.image_rotation = self.rotation;
         }
         if let Some(previous) = previous {
             window.on_next_frame(move |window, cx| cx.drop_image(previous, Some(window)));
@@ -143,7 +179,7 @@ impl Video {
         bounds: Bounds<Pixels>,
         window: &mut Window,
     ) -> Result<(), Error> {
-        let video = video_bounds(bounds, self.dimensions);
+        let video = video_bounds(bounds, self.dimensions, self.rotation);
         if let Some(image) = &self.image {
             window
                 .paint_image(bounds, video, Corners::default(), image.clone(), 0, false)
@@ -153,7 +189,7 @@ impl Video {
         if self.image_device.is_some()
             && let Some(gpu) = &mut self.gpu
         {
-            match gpu.paint(video, window) {
+            match gpu.paint(video, self.rotation, window) {
                 Ok(true) => self.record_submission(true),
                 Ok(false) => {}
                 Err(error) => self.fallback(window, error),
@@ -224,6 +260,7 @@ impl Video {
             gpu.clear(window);
         }
         self.dimensions = (0, 0);
+        self.image_rotation = VideoRotation::Deg0;
         self.gpu_sync_after = None;
         self.image_device = None;
         self.pending_ready_at = None;
@@ -234,7 +271,12 @@ impl Video {
     }
 }
 
-pub(crate) fn video_bounds(bounds: Bounds<Pixels>, dimensions: (u32, u32)) -> Bounds<Pixels> {
+pub(crate) fn video_bounds(
+    bounds: Bounds<Pixels>,
+    dimensions: (u32, u32),
+    rotation: VideoRotation,
+) -> Bounds<Pixels> {
+    let dimensions = rotated_dimensions(dimensions, rotation);
     if dimensions.0 == 0 || dimensions.1 == 0 {
         return Bounds::new(bounds.origin, size(px(0.), px(0.)));
     }
@@ -296,9 +338,35 @@ mod tests {
     fn video_is_centered_and_preserves_aspect_ratio() {
         let bounds = Bounds::new(point(px(10.), px(20.)), size(px(800.), px(600.)));
         assert_eq!(
-            video_bounds(bounds, (1920, 1080)),
+            video_bounds(bounds, (1920, 1080), VideoRotation::Deg0),
             Bounds::new(point(px(10.), px(95.)), size(px(800.), px(450.)))
         );
-        assert_eq!(video_bounds(bounds, (0, 0)).size, size(px(0.), px(0.)));
+        assert_eq!(
+            video_bounds(bounds, (1920, 1080), VideoRotation::Deg180),
+            Bounds::new(point(px(10.), px(95.)), size(px(800.), px(450.)))
+        );
+        // Rotating a 16:9 frame by 90° or 270° produces a 9:16 display centered horizontally.
+        assert_eq!(
+            video_bounds(bounds, (1920, 1080), VideoRotation::Deg90),
+            Bounds::new(point(px(241.25), px(20.)), size(px(337.5), px(600.)))
+        );
+        assert_eq!(
+            video_bounds(bounds, (1920, 1080), VideoRotation::Deg270),
+            Bounds::new(point(px(241.25), px(20.)), size(px(337.5), px(600.)))
+        );
+        // A portrait iPad frame (1640×2360) rotated 90° fills a landscape window horizontally.
+        let ipad = video_bounds(
+            Bounds::new(point(px(0.), px(0.)), size(px(1180.), px(900.))),
+            (1640, 2360),
+            VideoRotation::Deg90,
+        );
+        assert_eq!(
+            ipad,
+            Bounds::new(point(px(0.), px(40.)), size(px(1180.), px(820.)))
+        );
+        assert_eq!(
+            video_bounds(bounds, (0, 0), VideoRotation::Deg90).size,
+            size(px(0.), px(0.))
+        );
     }
 }

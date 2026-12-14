@@ -10,7 +10,7 @@ use windows::Win32::Graphics::DirectComposition::IDCompositionVisual;
 use windows::core::{IUnknown, Interface};
 
 use super::nsh_video_surface::Canvas;
-use crate::{Error, GpuTarget, session::Frames};
+use crate::{Error, GpuTarget, rotation::VideoRotation, session::Frames};
 
 pub(super) struct Renderer {
     instance: wgpu::Instance,
@@ -135,11 +135,12 @@ impl Renderer {
     pub(super) fn paint(
         &mut self,
         bounds: Bounds<Pixels>,
+        rotation: VideoRotation,
         window: &mut Window,
     ) -> Result<bool, Error> {
         let Some((portal, canvas)) = &mut self.video else {
             return Ok(false);
         };
-        canvas.paint(&self.device, &self.queue, portal, bounds, window)
+        canvas.paint(&self.device, &self.queue, portal, bounds, rotation, window)
     }
 }

@@ -137,13 +137,13 @@ fn pointer(state: &ToolbarState, live: Live, p: Palette) -> impl IntoElement + u
             vec![
                 Choice {
                     title: label(locale, "touchDirect"),
-                    icon: "pointer",
+                    icon: Some("pointer"),
                     selected: !state.relative_mouse,
                     action: ToolbarAction::ToggleMouseMode,
                 },
                 Choice {
                     title: label(locale, "touchTrackpad"),
-                    icon: "trackpad",
+                    icon: Some("trackpad"),
                     selected: state.relative_mouse,
                     action: ToolbarAction::ToggleMouseMode,
                 },
