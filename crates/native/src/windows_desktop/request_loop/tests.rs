@@ -103,7 +103,7 @@ fn capture_failure_still_ends_the_helper_before_queued_requests() {
     let mut pipe = MemoryPipe::new(&[
         Request::Poll {
             keyframe: false,
-            target_bitrate_bps: None,
+            budget: None,
             video_paused: false,
         },
         Request::Stop,

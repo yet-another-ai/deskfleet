@@ -30,7 +30,8 @@ messages, keyframe requests, and errors. The queue holds 4,096 events (with
 inbound DataChannel frames gated to 2,048 queued events) and reports
 an overrun when full. One consumer owns each peer's event loop.
 
-DataChannels are ordered and reliable. Messages are limited to 64 KiB, each
+DataChannels are ordered and reliable by default. Disposable desktop pointer
+movement uses an unordered channel without retransmission. Messages are limited to 64 KiB, each
 channel has an 8 MiB buffered-send budget, and SCTP advertises an 8 MiB receive window. A full buffer is an explicit error;
 callers must pace/chunk larger terminal or operation results. Default RTCP
 interceptors handle reports and retransmission. PLI/FIR requests and connection
@@ -674,17 +675,33 @@ mutual support.
 ### Congestion-driven bitrate
 
 Sending desktop peers install GCC/TWCC and a desktop pacer before the default
-NACK/report/TWCC-receiver interceptors. GCC starts at 8 Mb/s; the encoder starts
-at the same rate, clamped to the stream's configured ceiling (including the
-150 kb/s preview ceiling). The pacer starts at, and follows, 2.5 times the GCC
-estimate to accommodate IDR bursts and RTP overhead. This is a burst release
-budget, not a promise of network capacity; feedback still lowers the estimate.
+NACK/report/TWCC-receiver interceptors. Standard codecs start at 1.5 Mb/s.
+The pacer caps initial video at 550 kb/s for up to 400 ms or until feedback
+changes the target. It then follows 1.15 times the transport target with a
+4,800-byte burst limit. PyroWave retains its verified LAN budget and 2.5 times
+pacing multiplier.
 
-A `ReportingEstimator` publishes each peer's GCC target on a watch channel.
-Shared streams use the lowest active subscriber estimate; disconnecting a viewer
-removes its estimate. Keyframe requests from all subscribers are coalesced by the
-shared worker. The worker clamps the estimate into `[100 kb/s, configured ceiling]`
-and retargets only when both 10% and 50 kb/s hysteresis thresholds are met. This avoids frequent Linux
+`ReportingEstimator` publishes the same transport target to the pacer and the
+capture worker. During startup, TWCC packet spacing can identify a bottleneck
+before a full window arrives. Every 400 ms the standard-codec controller
+compares acknowledged bytes, missing packets, arrival order, feedback age
+and the GCC estimate. It cuts the target when a queue builds. After a hold
+period it probes with real media when the stream is busy and the queue has
+drained. An idle screen generates no padding. Feedback age includes the
+receiver reporting timer. Its excess over the observed minimum estimates
+queueing delay. ICE pair RTT is measured separately.
+
+Each standard-codec subscriber reserves 10% plus 4 kb/s for transport and
+control. Active audio also reserves 24 kb/s for packet overhead and 16–128 kb/s
+for Opus. Muting removes that subscriber's audio reservation. Shared video
+uses the smallest active video allocation, and shared audio uses the smallest
+allocation among listeners. Disconnecting removes both allocations. The
+encoder clamps video to its configured ceiling (including the 150 kb/s
+preview ceiling), with a 32 kb/s floor where the ceiling permits it. The
+transport floor remains 100 kb/s. The Android scrcpy source still sets its
+configured bitrate only at launch. The shared worker coalesces requests for
+keyframes at least 300 ms apart and retains a pending request across a pause.
+Live video retargeting requires both a 10% change and a 5 kb/s change to limit Linux
 VA encoder reconfiguration, which drains references and restarts its GOP.
 VideoToolbox, GStreamer and Media Foundation retarget live. Windows NVENC checks
 dynamic-bitrate capability and uses `NvEncReconfigureEncoder` without resetting
@@ -710,11 +727,21 @@ raw-frame slot, matching the latest-frame behavior of the Linux capture paths.
 A subscriber that overruns the video broadcast discards its pending dependent
 frames and resumes at a new keyframe while audio keeps flowing; a subscriber
 that overruns the audio broadcast jumps to the live edge using absolute capture
-timestamps. Retransmissions cannot enlarge an already congested pacing queue.
+timestamps. Native standard-codec receivers check for loss every 15 ms and
+request each missing packet once. The sender also enforces one repair per
+released sequence, a keyframe cutoff and a deadline based on feedback age
+plus 60 ms (at most 500 ms). Every eight original video bytes earn one byte
+of repair credit, initially one MTU and capped at four MTUs. A timely repair
+can precede the remaining IDR fragments and borrow at most one packet from
+the video pacer. It cannot complete a sample receipt.
 RTCP bypasses pacing, and TWCC/send history still record actual release times.
 Capture timestamp gaps are preserved in RTP across skipped raw frames.
 Sends taking at least 150 ms emit a debug diagnostic with media kind, encoded
-byte count and elapsed send time; no captured content is logged.
+byte count and elapsed send time. Structured debug logs record transport
+targets, delivery rate, queue delay, original and retransmitted bytes, rejected
+repairs and receiver timing. Viewer progress events distinguish freezes with
+incoming video from a silent desktop and record recovery duration. These
+diagnostics exclude screen contents, input payloads and clipboard text.
 
 The 150 ms threshold controls admission, not a hard end-to-end latency guarantee:
 an already encoded IDR still needs to cross the available network. Framerate
@@ -1023,8 +1050,11 @@ The window-to-session input queue holds at most 256 events and coalesces only
 adjacent pointer moves or clipboard updates, preserving key/button/wheel ordering. On overflow, it
 discards pending input and the overflowing action, then queues `ReleaseAll`
 without closing the video. Focus-loss release also clears pending presses.
-Any event already being sent precedes the reset on the ordered DataChannel;
-fresh input follows it. Actual transport send failures still close the peer.
+Reliable actions already being sent precede the reset; fresh actions follow it.
+The transport keeps the latest unsent pointer position and coalesces clipboard
+updates until a paste references them. Release discards unreferenced updates
+while preserving transfers needed by earlier pastes. Actual transport send
+failures still close the peer.
 
 The receive task and blocking decode worker run independently of the window.
 `deskfleet-gstreamer-media::RtpVideoDecoder` loads GStreamer on demand and feeds full
@@ -1035,7 +1065,8 @@ H.264 and HEVC constrain depayloader output to complete access units before the
 parser so loss recovery retains in-band SPS/PPS or VPS/SPS/PPS with the keyframe.
 AV1 retains OBU-aligned depayloader output until `av1parse` assembles temporal
 units; its depayloader preserves the sequence header at the RTP new-sequence bit.
-The RTP reorder budget is 10 ms; appsrc accepts at most 256 queued
+The jitter buffer starts at 150 ms and updates while playing. The appsrc
+accepts at most 256 queued
 packets and 1 MiB, returning backpressure to its caller instead of silently
 discarding compressed input. The depayloader waits for a keyframe after loss and
 its upstream refresh events become WebRTC PLI requests. The decoded appsink has
@@ -1047,8 +1078,8 @@ On Windows, the viewer uses synchronous system Media Foundation decoders with a
 D3D11 device manager and low-latency mode. HEVC and AV1 are discovered through
 `MFTEnumEx` and require their installed Windows codec extensions.
 HEVC samples carry explicit NAL length metadata so an idle final picture does
-not wait for a following sample. `rtp_video.rs` owns a bounded 64-packet,
-10 ms RTP reorder window and Annex B access-unit assembly for single NAL,
+not wait for a following sample. `rtp_video.rs` owns a reorder window bounded
+to 2,048 packets and 4 MiB and Annex B access-unit assembly for single NAL,
 STAP-A, and FU-A packets. Duplicate/late packets are ignored; loss or malformed
 fragmentation discards the incomplete picture, requests PLI, and waits for an
 IDR with cached SPS/PPS. Complete pictures are bounded to 8 MiB. A full reorder
@@ -1058,8 +1089,14 @@ recovery waits for an IRAP with cached VPS/SPS/PPS. AV1 reassembles sized OBUs
 using the transport's AV1 depacketizer, rejects orphaned fragments, and waits
 for a new coded sequence after loss. Fragmented OBUs share the picture bound.
 The assembler combines consecutive single-element middle fragments from the
-sender before depacketization. While waiting for a keyframe, it retries the
-picture loss indication once per second, including when the screen is idle.
+sender before depacketization. Native standard-codec viewers use the ICE
+round trip plus four times measured jitter and 20 ms, clamped to 20–500 ms.
+The wait grows immediately and falls by at most 10 ms per second. Each hole
+is timed from its earliest queued evidence, so a burst of independent losses
+does not accumulate a separate full wait per gap. Complete pictures can drain
+immediately. The viewer gives the initial keyframe at least 700 ms from the
+first packet. It suppresses requests superseded by decoding progress and
+backs off repeated PLIs from a minimum 250 ms to at most two seconds.
 Media Foundation output is polled while idle, without EOS flushing or a PTS
 playback scheduler. Output type changes renegotiate NV12; owned RGBA pixels
 honor the output color matrix and nominal range. Hardware mode requires DXGI
@@ -1319,8 +1356,30 @@ reports an error without closing the video connection. Native settings requests
 are serialized on the same channel, and input stays gated by the acknowledged
 remote control state.
 
-The viewer sends JSON events on the reliable, ordered `deskfleet-input`
-DataChannel. `pointerMove` and `pointerButton` use normalized display coordinates
+The viewer uses three DataChannels: reliable, ordered `deskfleet-input` for
+buttons, keys, wheel, release and settings; unordered `deskfleet-pointer` with no
+retransmission for pointer movement; and reliable, ordered `deskfleet-clipboard`
+for clipboard transfers. A sender sends pending movement and clipboard updates
+when the corresponding channel's buffer is empty. Reliable input
+has a 64 KiB buffered-send budget and fails the peer on overflow. Movement cannot
+fill this queue or queue ahead of clipboard transfer. The channels still share
+the SCTP association and available network bandwidth; separate queues do not
+reserve capacity for input during packet loss or clipboard fragmentation.
+
+Every reliable action advances an input epoch. Movement carries that epoch and
+a monotonically increasing sequence; the host retains at most one future position,
+rejects old epochs or reordered movement, and applies it only after its matching
+reliable action. Buttons carry their target position, and wheel actions snapshot
+the latest pointer position, so dropped movement cannot retarget those actions.
+The host bounds its ordered work queue to 256 entries. Clipboard writes run
+one at a time. While a write is in progress the host keeps the newest eligible
+update and at most one update per future epoch within the same 256-action limit.
+A future update becomes eligible only after its preceding action finishes,
+so another copy cannot replace text during an earlier paste. Native viewers
+flush pending updates on a persistent 16 ms interval. Browser viewers use
+channel-open and buffered-amount notifications.
+
+`pointerMove` and `pointerButton` use normalized display coordinates
 in [0, 1]; the viewer removes the video's letterboxing before mapping pointer
 positions. Buttons follow DOM numbering (left, middle, right, back, forward).
 `wheel` carries CSS pixel deltas (positive right/down), and `key` carries physical
@@ -1335,15 +1394,30 @@ the Windows helper continues serving subsequent input requests. Invalid channel
 framing, expired or revoked grants, and WebRTC transport failures still close the peer.
 `clipboard` carries plain-text UTF-8 payloads
 from 1 through 32,768 bytes (`MAX_CLIPBOARD_BYTES`) in both directions on
-`deskfleet-input` while control is active, deduplicating echoes so remote writes
+`deskfleet-clipboard` while control is active, deduplicating echoes so remote writes
 do not loop back. Both the embedded browser viewer and the native GPUI desktop
 window expose a **Clipboard sharing** setting (enabled by default) and sync on
 window focus and paste gestures. Android and iOS viewers expose the same setting
 for automatic `ClipboardManager` / `UIPasteboard` sync on focus and change events.
 On iOS the Rust video view observes the pasteboard on the main thread and
 uses its change count as the opening baseline. A paste gesture can read that
-baseline once. Hardware and toolbar paste keys carry the clipboard update in
-the same ordered input batch, after any leading release and before the keys.
+baseline once. Hardware and toolbar paste keys reference their clipboard
+sequence. Ordinary actions continue independently of clipboard transfer; only
+the paste shortcut waits, for up to three seconds, before its following ordered
+key releases proceed. Missing or superseded clipboard updates reject that paste
+instead of injecting KeyV against stale text. Each viewer retains up to 16
+distinct unsent clipboard updates referenced by accepted pastes in order,
+plus the newest unreferenced update. At capacity the viewer rejects a paste
+that needs another slot without consuming an input epoch.
+
+Release clears the sender's paste reference and fences earlier movement and
+clipboard epochs on the host. A disconnect also cancels waiting pastes and
+discards buffered updates. On reconnect or re-enabling control the host may
+request an ordered release with `resetInput`. A quick reconnect keeps
+movement and clipboard updates blocked until the host has released held
+input. The browser defers a reset received during startup settings changes
+until the host confirms control. This lets the viewer advance the epoch
+even if only the host observed the disconnect.
 The native floating toolbar's explicit clipboard action works independently of
 automatic sharing while input is enabled. Target clipboard integration uses Win32
 `CF_UNICODETEXT` on the bound input desktop (including across the Windows
@@ -1404,7 +1478,7 @@ reverse-scroll setting. The overlay handles clicks that begin on its controls.
 Hardware keyboards work as soon as the viewer has focus and the remote host
 acknowledges input control. UIKit supplies HID positions and Android supplies
 evdev scan codes or platform key codes. Both forward key presses, releases,
-and modifiers through the same ordered channel as the pointer. A shortcut can
+and modifiers through the same ordered channel as pointer buttons. A shortcut can
 recover a modifier already held when the viewer took focus. When the system
 editor is open, composing text and choosing an IME candidate stay local until
 commit. Switching modes, losing focus, pausing, and disconnecting release held
@@ -1552,6 +1626,27 @@ Two loopback peers exchange only the UDP proxy's candidates. In each direction
 the proxy drops the first ICE check and holds each subsequent datagram for
 50 ms before forwarding it. The test verifies receipt of a desktop input message
 on the host and an H.264 RTP payload on the viewer, without capture permissions.
+
+The same filter includes a short mixed-load smoke test. To exercise sustained
+load and bandwidth changes, run
+
+```sh
+mise exec -- cargo test --locked -p deskfleet-native --lib mixed_network_matrix -- --ignored --nocapture
+mise exec -- cargo test --locked -p deskfleet-native --lib mixed_network_reordering -- --ignored --nocapture
+```
+
+The seeded proxy serializes each direction independently with 250 ms of
+queue space. The matrix covers 12 Mb/s at 40 ms RTT and 0.1% loss, 5 and
+2 Mb/s at 80 ms and 0.5%, 1 Mb/s at 120 ms and 1%, 500 kb/s at 150 ms
+and 2%, and a 12→2→12 Mb/s step at 5 and 15 seconds with 80 ms and 0.5%.
+The separate step case adds independent ±10 ms packet jitter.
+
+Each JSON record measures a real loopback WebRTC connection carrying
+synthetic video and audio plus timed reliable input. Complete access units
+count all RTP fragments after connection setup. They do not establish
+successful decoding or presentation. The input p95 ends at host message
+receipt. The step records when the estimate exceeds 3 Mb/s and when a
+one-second interval delivers at least 2.4 Mb/s of video payload.
 
 To check a particular TURN path, set `DESKFLEET_TEST_TURN_URL`,
 `DESKFLEET_TEST_TURN_USERNAME` and `DESKFLEET_TEST_TURN_PASSWORD` to a TURN

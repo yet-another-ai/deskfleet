@@ -35,7 +35,17 @@ function fixture(closeGate?: Promise<void>, closeError?: Error, desktopErrorDrai
   const negotiation: string[] = [], forwardingDeadlines: number[] = []
   const gitListeners = new Set<(error?: string) => void>()
   let waiting: ((event: PeerEvent | null) => void) | undefined
-  const push = (event: PeerEvent) => { if (waiting) { const resolve = waiting; waiting = undefined; resolve(event) } else events.push(event) }
+  let inputEpoch = 0, clipboardSequence = 0
+  const push = (event: PeerEvent) => {
+    if (event.kind === "data" && event.label === "deskfleet-input" && event.data && event.isString) {
+      try {
+        const input = JSON.parse(event.data.toString()) as { type?: string }
+        if (input.type === "clipboard") event = { ...event, label: "deskfleet-clipboard", data: Buffer.from(JSON.stringify({ ...input, epoch: inputEpoch, sequence: ++clipboardSequence })) }
+        else if (input.type !== "configure") event = { ...event, data: Buffer.from(JSON.stringify({ type: "input", epoch: ++inputEpoch, event: input })) }
+      } catch { /* Leave invalid payloads intact. */ }
+    }
+    if (waiting) { const resolve = waiting; waiting = undefined; resolve(event) } else events.push(event)
+  }
   const native = {
     answerOffer: async () => { negotiation.push("answer"); return sdp }, addIceCandidate: async () => {}, startDesktop: async (options: unknown) => { starts.push(options) },
     stopDesktop: async () => { stopDesktopCalls++ },
@@ -299,6 +309,8 @@ test("desktop capture and control survive a transient disconnect while a relay c
   f.push({ kind: "iceCandidate", candidate: relay })
   f.push({ kind: "stateChanged", state: "connected" })
   press("KeyB")
+  // Input injection is ordered independently of polling signaling and clipboard.
+  for (let tries = 0; tries < 100 && f.input.length < 3; tries++) await delay(1)
   f.push({ kind: "stateChanged", state: "failed" })
   await f.closeStarted
   assert.deepEqual(f.signals, [

@@ -10,8 +10,9 @@ use deskfleet_encoder::{
     OpusEncoderConfig, OpusPacket,
 };
 
-use crate::rtc::{BitrateController, PYROWAVE_INITIAL_BITRATE_BPS};
+use crate::rtc::BitrateController;
 
+use super::budget::{CaptureBudget, MIN_AUDIO_BITRATE_BPS};
 use super::{DesktopConfig, MediaError, Packet};
 
 pub(crate) struct CaptureBatch {
@@ -97,11 +98,8 @@ impl CapturePipeline {
         )?;
         let generation = capture.desktop_generation();
         let ceiling = config.bitrate_ceiling();
-        let bitrate = if codec == Codec::PyroWave {
-            BitrateController::with_initial(ceiling, PYROWAVE_INITIAL_BITRATE_BPS)
-        } else {
-            BitrateController::new(ceiling)
-        };
+        let budget = CaptureBudget::initial(audio, codec == Codec::PyroWave);
+        let bitrate = BitrateController::with_initial(ceiling, budget.video_bps);
         Ok(Self {
             encoder: None,
             retained: RetainedVideoFrame::new(),
@@ -109,7 +107,12 @@ impl CapturePipeline {
             audio_clock: AudioClock::new(),
             capture: Some(capture),
             opus: audio
-                .then(|| OpusEncoder::new(&OpusEncoderConfig::default()))
+                .then(|| {
+                    OpusEncoder::new(&OpusEncoderConfig {
+                        bitrate_bps: budget.audio_bps.unwrap_or(MIN_AUDIO_BITRATE_BPS),
+                        ..OpusEncoderConfig::default()
+                    })
+                })
                 .transpose()?,
             config,
             codec,
@@ -122,12 +125,19 @@ impl CapturePipeline {
         })
     }
 
-    /// Apply a GCC/TWCC bandwidth estimate (bits/sec) to the live encoder.
+    /// Apply payload targets already divided from the peer's GCC/TWCC budget.
     ///
     /// Devices that cannot retarget live recreate once at the requested rate;
     /// capture admission then prevents their fixed rate from filling the pacer.
-    pub(crate) fn apply_bandwidth_estimate(&mut self, estimate_bps: f64) -> Result<(), MediaError> {
-        let Some(target) = self.bitrate.observe_estimate(estimate_bps) else {
+    pub(crate) fn apply_budget(&mut self, budget: CaptureBudget) -> Result<(), MediaError> {
+        if let Some(opus) = self.opus.as_mut()
+            && let Err(error) = opus.set_bitrate(budget.audio_bps.unwrap_or(MIN_AUDIO_BITRATE_BPS))
+        {
+            // Audio failure must not retire an otherwise healthy video source.
+            tracing::warn!(%error, "desktop audio bitrate update failed; video continues");
+            self.opus = None;
+        }
+        let Some(target) = self.bitrate.observe_estimate(f64::from(budget.video_bps)) else {
             return Ok(());
         };
         let result = self.apply_encoder_bitrate(target);

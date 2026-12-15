@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::ffi::{self, Api};
-use crate::pipeline::{Object, Pipeline};
+use crate::pipeline::{Object, Pipeline, set_property};
 use crate::pixels::packed_bgra;
 use crate::{Codec, Error, Result};
 
@@ -78,6 +78,7 @@ pub struct RtpVideoDecoder {
     // Stop streaming tasks before removing their keyframe-event probe.
     pipeline: Pipeline,
     input: Object,
+    jitter: Object,
     probe: KeyframeProbe,
     factory: &'static str,
 }
@@ -124,10 +125,12 @@ impl RtpVideoDecoder {
         }
         let pipeline = Pipeline::new(&codec_description(payload_type, codec, factory))?;
         let input = pipeline.child(c"input")?;
+        let jitter = pipeline.child(c"jitter")?;
         let probe = KeyframeProbe::new(&input)?;
         Ok(Self {
             pipeline,
             input,
+            jitter,
             probe,
             factory,
         })
@@ -206,6 +209,14 @@ impl RtpVideoDecoder {
             height,
             pixels,
         }))
+    }
+
+    /// Change the bounded packet recovery budget without restarting decoding.
+    pub fn set_reorder_window(&self, window: Duration) -> Result<()> {
+        let millis = window
+            .clamp(Duration::from_millis(20), Duration::from_millis(500))
+            .as_millis();
+        set_property(&self.jitter, c"latency", &millis.to_string())
     }
 
     /// Consume a coalesced startup/loss-recovery request for an upstream PLI.

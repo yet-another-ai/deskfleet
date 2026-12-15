@@ -110,6 +110,11 @@ impl RtpVideoDecoder {
         }
     }
 
+    pub(crate) fn set_reorder_window(&self, window: Duration) -> Result<(), Error> {
+        self.0.borrow_mut().assembler.set_reorder_window(window);
+        Ok(())
+    }
+
     pub(crate) fn take_keyframe_request(&self) -> bool {
         self.0.borrow_mut().assembler.take_request()
     }
