@@ -7,9 +7,6 @@ import {
   UNSUPPORTED_INSTALL_PLATFORM_MESSAGE,
   type AgentConnection, type AgentProvider, type AgentProviderPlugin, type AgentQuotaItem,
 } from "@deskfleet/agent-core"
-import { LEGACY_ANTIGRAVITY_BINARY, normalizeAntigravityBinaryPath } from "@deskfleet/protocol/agents/antigravity"
-
-export { LEGACY_ANTIGRAVITY_BINARY, normalizeAntigravityBinaryPath }
 
 function mergeUsage(a?: Usage | null, b?: Usage | null): Usage | undefined {
   if (!a || !b) return a ?? b ?? undefined
@@ -158,7 +155,7 @@ export function wrapAntigravityConnection(
   }
 }
 
-/** Parses `agy -p "/usage" --output-format json` output into quota buckets. */
+/** Parses `agy usage --json` output into quota buckets. */
 export function parseAntigravityUsage(stdout: string): AgentQuotaItem[] {
   const payload = JSON.parse(stdout.trim()) as {
     status?: string
@@ -202,17 +199,14 @@ export const antigravityProvider: AgentProvider = {
       ].join("\n"), { flag: "wx", mode: 0o600 })
       return connectAcpProcess(launchProviderCommand(config.binaryPath || "agy", [...baseArgs, "--agent", name, "--sandbox"], config.env), client)
     }
-    const args = geminiDir
-      ? ["acp", "--process-per-session", "--gemini-dir", geminiDir]
-      : ["acp", "--process-per-session"]
     const connection = await connectAcpProcess(
-      launchProviderCommand(config.binaryPath || "agy", args, config.env),
+      launchProviderCommand(config.binaryPath || "agy", baseArgs, config.env),
       client,
     )
     return wrapAntigravityConnection(connection, client.signal)
   },
   async readUsage(config, signal) {
-    return parseAntigravityUsage(await runUsageJsonCommand(config.binaryPath || "agy", ["-p", "/usage", "--output-format", "json"], config.env, signal))
+    return parseAntigravityUsage(await runUsageJsonCommand(config.binaryPath || "agy", ["usage", "--json"], config.env, signal))
   },
 }
 
@@ -220,7 +214,6 @@ export const antigravityPlugin: AgentProviderPlugin<"antigravity"> = {
   id: "antigravity",
   template: { id: "antigravity", name: "Antigravity", defaultBinaryPath: "agy", supportsUsage: true },
   provider: antigravityProvider,
-  normalizeBinaryPath: normalizeAntigravityBinaryPath,
   setup: {
     searchDirectories(ctx) {
       if (ctx.platform !== "win32") return []
@@ -228,6 +221,15 @@ export const antigravityPlugin: AgentProviderPlugin<"antigravity"> = {
       return [ctx.path.join(local, "agy", "bin")]
     },
     identityPattern: /\bagy\b|Antigravity/iu,
+    async checkAuth(binary, ctx) {
+      // `agy login --status` reads OS keyring credentials (no `--gemini-dir`): exit 0 = signed in, 1 = not signed in.
+      try {
+        const result = await ctx.run(binary, ["login", "--status"], ctx.env, ctx.home)
+        if (result.code === 0) return "authenticated"
+        if (result.code === 1) return "unauthenticated"
+      } catch { /* Unexpected execution errors cannot establish authentication. */ }
+      return "unknown"
+    },
     async resolveInstaller(ctx) {
       if (!supportsAutoInstallPlatform(ctx)) return UNSUPPORTED_INSTALL_PLATFORM_MESSAGE
       if (ctx.platform === "win32") {
