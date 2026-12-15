@@ -521,7 +521,7 @@ offer **Reinstall** to repeat installation for updates or repairs, regardless of
 sign-in status. **Log in** is a separate action once a CLI with interactive login
 support is found, and reads **Re-login** when the provider is already authenticated.
 The composer provider menu and the SuperAgent configuration dialog start the same
-login flow.
+login flow and hide it when the provider does not report login support.
 Installation and login run in dedicated machine-owned terminals, with captured output
 and explicit cancellation in the dialog. The terminal stays hidden while the command
 runs, can be shown for interactive prompts, and appears automatically after a

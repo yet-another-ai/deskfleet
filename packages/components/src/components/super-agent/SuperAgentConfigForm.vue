@@ -5,7 +5,7 @@ import { useI18n } from "vue-i18n"
 import type { CentralApi, Machine } from "@deskfleet/client/central"
 import { withCentralRequestTrigger } from "@deskfleet/client/reporting-central"
 import type { SuperAgentConfig, SuperAgentMode } from "@deskfleet/client/super-agent"
-import type { AgentProviderInput } from "@deskfleet/protocol/provider"
+import type { AgentProviderConfig, AgentProviderInput } from "@deskfleet/protocol/provider"
 import ErrorNotice from "../common/ErrorNotice.vue"
 import UiButton from "../common/UiButton.vue"
 import UiField from "../common/UiField.vue"
@@ -42,6 +42,9 @@ const saveError = ref<unknown>()
 const loginTarget = shallowRef<AgentProviderInput | null>(null)
 const loginBusy = ref(false)
 const loginError = ref<unknown>()
+const providerConfigs = shallowRef<AgentProviderConfig[]>([])
+const loginCapability = ref<{ available: boolean; authenticated: boolean } | null>(null)
+let loginStatusRevision = 0
 
 let discoveryRevision = 0
 
@@ -85,6 +88,7 @@ async function loadMachineOptions(targetMachineId: string): Promise<void> {
     const catalog = catalogResult.status === "fulfilled" ? catalogResult.value : undefined
     const live = liveProvidersResult.status === "fulfilled" ? liveProvidersResult.value : undefined
     const list = live?.providers?.length ? live.providers : (catalog?.providers?.providers ?? [])
+    providerConfigs.value = live?.providers?.length ? live.providers : []
     providers.value = list.map(item => ({ id: item.id, name: item.name }))
     if (catalogResult.status === "rejected" && liveProvidersResult.status === "rejected") {
       machineLoadError.value = catalogResult.reason
@@ -133,6 +137,38 @@ const changed = computed(() => {
 })
 const valid = computed(() => mode.value === "hosted" || (!!machineId.value && !!providerId.value))
 const selectedMachineName = computed(() => props.machines.find(machine => machine.id === machineId.value)?.name ?? machineId.value)
+const canLoginProvider = computed(() => mode.value === "byoa" && !!providerId.value && loginCapability.value?.available === true)
+const loginActionLabel = computed(() => t(loginCapability.value?.authenticated ? "providers.setup.relogin" : "providers.setup.login"))
+
+async function refreshLoginStatus(): Promise<void> {
+  const revision = ++loginStatusRevision
+  loginCapability.value = null
+  if (mode.value !== "byoa" || !machineId.value || !providerId.value) return
+  try {
+    let config = providerConfigs.value.find(item => item.id === providerId.value)
+    if (!config || typeof config.template !== "string") {
+      const snapshot = await props.api.rpc(props.teamId, machineId.value, "providerList", {})
+      if (revision !== loginStatusRevision) return
+      providerConfigs.value = snapshot.providers.filter(item => typeof item.template === "string")
+      config = providerConfigs.value.find(item => item.id === providerId.value)
+    }
+    if (!config || config.template === "acp") return
+    const { id: _providerId, ...input } = config
+    const result = await props.api.rpc(props.teamId, machineId.value, "providerProbe", { provider: input })
+    if (revision !== loginStatusRevision) return
+    loginCapability.value = {
+      available: result.status === "found" && result.loginAvailable,
+      authenticated: result.auth === "authenticated",
+    }
+  } catch {
+    if (revision === loginStatusRevision) loginCapability.value = { available: false, authenticated: false }
+  }
+}
+
+watch([mode, machineId, providerId], () => {
+  if (mode.value === "byoa") void refreshLoginStatus()
+  else { loginStatusRevision++; loginCapability.value = null }
+}, { immediate: true })
 
 async function openLogin(): Promise<void> {
   if (!machineId.value || !providerId.value || loginBusy.value) return
@@ -152,6 +188,7 @@ async function openLogin(): Promise<void> {
 }
 function closeLogin(): void {
   loginTarget.value = null
+  void refreshLoginStatus()
 }
 function probeProvider(provider: AgentProviderInput) {
   return props.api.rpc(props.teamId, machineId.value, "providerProbe", { provider })
@@ -264,8 +301,8 @@ async function submit(): Promise<void> {
             :portal-to="portalTo"
           />
           <p v-else-if="!loadingMachine" class="m-0 text-xs text-ui-text-muted">{{ t("superAgent.noProviders") }}</p>
-          <UiButton v-if="providerId" type="button" variant="ghost" size="sm" class="w-fit" :disabled="readonly || saving || loadingMachine || loginBusy" data-super-agent-provider-login @click="openLogin">
-            <LogIn :size="14" :stroke-width="1.75" aria-hidden="true" />{{ t("providers.setup.login") }}
+          <UiButton v-if="canLoginProvider" type="button" variant="ghost" size="sm" class="w-fit" :disabled="readonly || saving || loadingMachine || loginBusy" data-super-agent-provider-login @click="openLogin">
+            <LogIn :size="14" :stroke-width="1.75" aria-hidden="true" />{{ loginActionLabel }}
           </UiButton>
           <ErrorNotice v-if="loginError" :error="loginError" />
         </div>

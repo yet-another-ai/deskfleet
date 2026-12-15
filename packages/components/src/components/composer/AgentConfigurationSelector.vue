@@ -60,7 +60,40 @@ const machineClient = useMachineClient()
 const loginProvider = shallowRef<AgentProviderInput | null>(null)
 const loginBusy = ref(false)
 const loginError = ref<string | null>(null)
-const canLoginProvider = computed(() => !!selectedProvider.value && selectedProvider.value.template !== "acp")
+const loginCapability = ref<{ available: boolean; authenticated: boolean } | null>(null)
+let loginStatusProviderId: string | undefined
+let loginStatusRevision = 0
+const canLoginProvider = computed(() => !!selectedProvider.value && selectedProvider.value.template !== "acp" && loginCapability.value?.available === true)
+const loginActionLabel = computed(() => t(loginCapability.value?.authenticated ? "providers.setup.relogin" : "providers.setup.login"))
+
+async function refreshLoginStatus(): Promise<void> {
+  const revision = ++loginStatusRevision
+  loginCapability.value = null
+  const id = providerId.value
+  if (!id || !selectedProvider.value || selectedProvider.value.template === "acp") return
+  try {
+    const snapshot = await machineClient.providers.list()
+    if (revision !== loginStatusRevision) return
+    const provider = snapshot.providers.find(item => item.id === id)
+    if (!provider) return
+    const { id: _providerId, ...input } = provider
+    const result = await machineClient.providers.probe(input)
+    if (revision !== loginStatusRevision) return
+    loginCapability.value = {
+      available: result.status === "found" && result.loginAvailable,
+      authenticated: result.auth === "authenticated",
+    }
+  } catch {
+    if (revision === loginStatusRevision) loginCapability.value = { available: false, authenticated: false }
+  }
+}
+
+watch([expanded, providerId], ([open, id]) => {
+  if (!open || id === loginStatusProviderId && loginCapability.value !== null) return
+  loginStatusProviderId = id
+  void refreshLoginStatus()
+}, { immediate: true })
+
 async function openLogin(): Promise<void> {
   const id = providerId.value
   if (!id || loginBusy.value) return
@@ -81,7 +114,9 @@ async function openLogin(): Promise<void> {
 }
 function closeLogin(): void {
   loginProvider.value = null
+  loginStatusProviderId = providerId.value
   void reload()
+  void refreshLoginStatus()
 }
 type Control = "agent" | "model" | "reasoning" | "mode"
 interface ConfigurationControl { id: Control; label: string; value?: string; name?: string; options: AgentChoice[]; disabled: boolean }
@@ -241,12 +276,12 @@ function toggleSubmenu(key: string, value: boolean): void { active.value = value
       </template>
       <template v-if="canLoginProvider && !error">
         <UiMenuSeparator />
-        <UiMenuItem :icon="LogIn" prevent-close :disabled="loginBusy" data-agent-login @select="openLogin">{{ t("providers.setup.login") }}</UiMenuItem>
+        <UiMenuItem :icon="LogIn" prevent-close :disabled="loginBusy" data-agent-login @select="openLogin">{{ loginActionLabel }}</UiMenuItem>
       </template>
       <div v-if="error" class="-mx-1 mt-1 border-t border-ui-border px-1 pt-2 text-xs">
         <p role="alert" class="m-0 break-words px-2.5 text-ui-danger">{{ error }}</p>
         <UiMenuItem class="mt-2" prevent-close @select="reload">{{ t('composer.reloadConfiguration') }}</UiMenuItem>
-        <UiMenuItem v-if="canLoginProvider" :icon="LogIn" class="mt-2" prevent-close :disabled="loginBusy" data-agent-login-error @select="openLogin">{{ t("providers.setup.login") }}</UiMenuItem>
+        <UiMenuItem v-if="canLoginProvider" :icon="LogIn" class="mt-2" prevent-close :disabled="loginBusy" data-agent-login-error @select="openLogin">{{ loginActionLabel }}</UiMenuItem>
       </div>
       <p v-if="loginError" role="alert" class="mx-1 mt-1 border-t border-ui-border px-2.5 pt-2 text-xs break-words text-ui-danger">{{ loginError }}</p>
     </UiDropdownMenu>
