@@ -282,6 +282,31 @@ test("a newly observed dynamic catalog is not labeled a fully explored matrix", 
   assert.equal(returning.models?.currentValue, "first", "Switching back to this Agent uses its latest confirmed default")
 })
 
+test("an empty warmup waiting for commands cannot mark a replacement catalog complete", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const exploring = deferred(), finish = deferred()
+  const fake = fakeProvider({
+    commands: () => undefined,
+    options: (options, client) => client === fake.clients[0] ? [] : options,
+    async set() { exploring.resolve(); await finish.promise },
+  })
+  const cache = new AgentConfigurationCache()
+  t.after(async () => { finish.resolve(); await cache.close() })
+  const composer = cache.read({ ...params, composer: true }, "/workspace", fake)
+  const empty = await cache.read({ ...params, includeMatrix: false }, "/workspace", fake)
+  assert.equal(empty.models, null)
+
+  // A private probe supplies new defaults while the first session still owes its commands.
+  const replacement = await cache.read({ ...params, model: "first" }, "/workspace", fake)
+  assert.equal(replacement.models?.options.length, 2)
+  assert.equal(replacement.matrix?.complete, false)
+  await fake.clients[0]!.onUpdate({ sessionId: "probe", update: { sessionUpdate: "available_commands_update", availableCommands: [] } })
+  await composer
+  await exploring.promise
+  const current = await cache.read(params, "/workspace", fake)
+  assert.equal(current.matrix?.complete, false, "The new catalog is still exploring its second model")
+})
+
 test("fresh defaults discard old edges and an older warm traversal cannot restore its catalog", async t => {
   const restoring = deferred(), finishRestore = deferred()
   let advertise = false
