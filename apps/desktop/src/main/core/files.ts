@@ -9,7 +9,8 @@ import { WindowFiles } from "./files-controller.ts"
 import { isLocalFileTarget } from "./files-local.ts"
 import { createNativeFileEndpoint } from "./files-peer.ts"
 import { DocumentScope, handleApi, handleStreamInvoke, senderOf, targetWebContents } from "./ipc.ts"
-import { mainIpcCoreKey } from "./keys.ts"
+import { attachTransferMiniRendererCoreKey, mainIpcCoreKey, transferMiniIpcCoreKey } from "./keys.ts"
+import { createTransferMiniController, type TransferMiniController } from "./transfer-mini-window.ts"
 
 function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid file operation")
@@ -57,8 +58,9 @@ export const localDraftAttachmentDirectory = localSessionDirectory
 /** Main owns queues; each renderer document receives its own revocable authority. */
 export function provideFiles(container: Container) {
   return provide(container, "deskfleet:desktop-main:core:files", {
-    dependsOn: { central: centralApiSdkKey, ctx: mainIpcCoreKey },
-    build({ dependsOn: { central, ctx }, on, effect }) {
+    dependsOn: { central: centralApiSdkKey, ctx: mainIpcCoreKey, transferMiniIpc: transferMiniIpcCoreKey, attachTransferMiniRenderer: attachTransferMiniRendererCoreKey },
+    build({ dependsOn: { central, ctx, transferMiniIpc, attachTransferMiniRenderer }, on, effect }) {
+      let mini: TransferMiniController | undefined
       const scope = new DocumentScope<{ manager: WindowFiles; uploads: Set<AbortController> }>({
         create: contents => {
           const window = BrowserWindow.fromWebContents(contents)
@@ -87,17 +89,29 @@ export function provideFiles(container: Container) {
           })
           const owner = { manager, uploads }
           manager.onChanged((transfers: FileTransfer[]) => {
-            if (scope.isCurrent(contents, owner)) void ctx.emit(filesChangedEvent, transfers, targetWebContents(contents))
+            if (!scope.isCurrent(contents, owner)) return
+            void ctx.emit(filesChangedEvent, transfers, targetWebContents(contents))
+            mini?.publish(contents, transfers)
           })
           return owner
         },
         dispose: (owner, contents) => {
+          mini?.closeForHost(contents)
           for (const controller of owner.uploads) controller.abort()
           owner.uploads.clear()
           if (!contents.isDestroyed()) void ctx.emit(filesChangedEvent, [], targetWebContents(contents))
           return owner.manager.close().catch(error => console.error("File transfer cleanup failed", error))
         },
         closedError: "File window has closed",
+      })
+      mini = createTransferMiniController({
+        queueFor: host => {
+          const owner = scope.get(host)
+          if (!owner) throw new Error("File transfers are unavailable")
+          return owner.manager
+        },
+        transferMiniIpc,
+        attachTransferMiniRenderer,
       })
       const mgr = () => scope.ensure(senderOf()).manager
       effect(() => central.onEvent(event => { if (event.type === "accountChanged") scope.retireAll() }))
@@ -108,6 +122,11 @@ export function provideFiles(container: Container) {
           const r = object(req)
           if (r.kind !== undefined && r.kind !== "file" && r.kind !== "directory") throw new Error("Invalid file kind")
           return mgr().enqueue({ source: location(r.source), destination: location(r.destination), conflict: conflict(r.conflict), ...(r.kind ? { kind: r.kind } : {}) })
+        },
+        openTransferMiniWindow: async () => {
+          const host = senderOf()
+          scope.ensure(host)
+          await mini!.open(host)
         },
         transfers: () => mgr().transfers(),
         cancel: id => mgr().cancel(text(id)),
@@ -151,7 +170,10 @@ export function provideFiles(container: Container) {
           owner.uploads.delete(controller)
         }
       })))
-      on("stop", () => scope.close())
+      on("stop", () => {
+        mini?.closeAll()
+        return scope.close()
+      })
     },
   })
 }

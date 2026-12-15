@@ -13,9 +13,9 @@ import { getMainLocale, t } from "./i18n.ts"
 
 export type DesktopWindows = ReturnType<typeof createDesktopWindows>
 
-export function secureWebPreferences(): WebPreferences {
+export function secureWebPreferences(preload = join(import.meta.dirname, "../preload/index.cjs")): WebPreferences {
   return {
-    preload: join(import.meta.dirname, "../preload/index.cjs"),
+    preload,
     additionalArguments: [`${LOCALE_ARGUMENT_PREFIX}${resolveAppLocale(app.getPreferredSystemLanguages())}`],
     contextIsolation: true,
     nodeIntegration: false,

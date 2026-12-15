@@ -2472,6 +2472,17 @@
       "cancelled": "已取消",
       "conflict": "已存在"
     },
+    "mini": {
+      "title": "传输",
+      "open": "打开传输迷你窗口",
+      "close": "关闭传输迷你窗口",
+      "collapse": "折叠",
+      "expand": "展开",
+      "empty": "暂无传输",
+      "emptyHint": "在文件传输面板中发送文件。",
+      "active": "{count} 项进行中",
+      "finished": "所有传输已完成"
+    },
     "showHidden": "显示隐藏项目"
   },
   "welcome": {

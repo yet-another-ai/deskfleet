@@ -3,7 +3,7 @@ import UiButton from "../common/UiButton.vue"
 import UiScrollArea from "../common/UiScrollArea.vue"
 import ErrorNotice from "../common/ErrorNotice.vue"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
-import { ArrowLeft, ArrowRight, File, Folder, RotateCcw, X } from "@lucide/vue"
+import { ArrowLeft, ArrowRight, File, Folder, PictureInPicture2, RotateCcw, X } from "@lucide/vue"
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from "vue"
 import { useI18n } from "vue-i18n"
 import type { FileConflict, FileEntry, FileLocation, FilesApi, FileTarget, FileTransfer } from "@deskfleet/client/files"
@@ -13,6 +13,7 @@ import FileBrowserPane from "./FileBrowserPane.vue"
 const client = usePlatformClient()
 const props = defineProps<{ api: FilesApi; target: FileTarget; machineName: string }>()
 const { t } = useI18n()
+const miniWindowAvailable = client.platform !== "web" && !client.mobile && typeof props.api.openTransferMiniWindow === "function"
 const local: FileTarget = { kind: "local" }
 const paths = ref<{ local?: FileLocation; remote?: FileLocation }>({})
 const selection = ref<{ local: FileEntry[]; remote: FileEntry[] }>({ local: [], remote: [] })
@@ -92,7 +93,10 @@ onBeforeUnmount(() => { disposed = true; unsubscribe(); unsubscribeAccount?.() }
         <FileBrowserPane :api="api" :target="target" :name="machineName" :revision="revision" :reset-key="resetKey" :selection="selection.remote" :droppable="!!api.enqueueDropped" :drop-disabled="busy || !paths.remote" @selection="selection.remote = $event" @location="paths.remote = $event" @drop-files="dropRemote" />
       </div>
       <section class="mt-5 shrink-0" :aria-label="t('files.queue')">
-        <div class="mb-2 text-sm font-medium">{{ t('files.queue') }}<span v-if="activeCount" class="ml-1.5 text-xs font-normal text-ui-text-muted">({{ activeCount }})</span></div>
+        <div class="mb-2 flex min-h-7 items-center gap-2">
+          <div class="text-sm font-medium">{{ t('files.queue') }}<span v-if="activeCount" class="ml-1.5 text-xs font-normal text-ui-text-muted">({{ activeCount }})</span></div>
+          <UiButton v-if="miniWindowAvailable" variant="ghost" size="icon" :label="t('files.mini.open')" data-testid="open-transfer-mini" @click="operation(() => api.openTransferMiniWindow!())"><PictureInPicture2 :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
+        </div>
         <p v-if="!tasks.length" class="m-0 py-3 text-sm text-ui-text-muted">{{ t('files.noTransfers') }}</p>
         <UiScrollArea v-else fade-size="sm" class="max-h-64 border-t border-ui-border">
           <div v-for="task in tasks" :key="task.id" class="border-b border-ui-border last:border-0" :data-transfer-id="task.id">

@@ -1,15 +1,17 @@
 import { ipcMain, type BrowserWindow, type IpcMainEvent, type WebContents } from "electron"
 import { defineEventa, defineInvokeHandlers, defineStreamInvokeHandler, InvokeEventType, matchBy, type EventContext, type InvokeEventa, type toStreamHandler } from "@moeru/eventa"
 import { createContext, type ElectronMainEmitOptions } from "@moeru/eventa/adapters/electron/main"
-import { applicationDevtoolsChangedEvent, MAIN_IPC_CHANNEL, MAIN_IPC_ERROR_CHANNEL, WINDOW_IPC_CHANNEL, WINDOW_IPC_ERROR_CHANNEL } from "../../shared/ipc-events.ts"
-import { isMainRendererUrl } from "../../shared/renderer-security.ts"
+import { applicationDevtoolsChangedEvent, MAIN_IPC_CHANNEL, MAIN_IPC_ERROR_CHANNEL, TRANSFER_MINI_IPC_CHANNEL, TRANSFER_MINI_IPC_ERROR_CHANNEL, WINDOW_IPC_CHANNEL, WINDOW_IPC_ERROR_CHANNEL } from "../../shared/ipc-events.ts"
+import { isMainRendererUrl, isTransferMiniRendererUrl } from "../../shared/renderer-security.ts"
 
 export type MainIpcContext = ReturnType<typeof createContext>["context"]
 export interface DesktopIpc {
   readonly mainIpc: MainIpcContext
   readonly windowIpc: MainIpcContext
+  readonly transferMiniIpc: MainIpcContext
   attachMainRenderer(window: BrowserWindow): void
   attachWindowRenderer(window: BrowserWindow): void
+  attachTransferMiniRenderer(window: BrowserWindow): void
   dispose(): void
 }
 
@@ -21,16 +23,30 @@ function invokeRegistry(ctx: EventContext<any, any>): Set<string> {
   return set
 }
 
-export function isMainRendererSender(event: Pick<IpcMainEvent, "sender" | "senderFrame">): boolean {
-  return event.senderFrame !== null && event.senderFrame === event.sender.mainFrame && isMainRendererUrl(event.senderFrame.url)
+function isRendererSender(event: Pick<IpcMainEvent, "sender" | "senderFrame">, isUrl: (url: string) => boolean): boolean {
+  return event.senderFrame !== null && event.senderFrame === event.sender.mainFrame && isUrl(event.senderFrame.url)
 }
 
-function adapter(current: ReturnType<typeof createContext> | undefined, channel: string, errorChannel: string, set: Set<WebContents>) {
+export function isMainRendererSender(event: Pick<IpcMainEvent, "sender" | "senderFrame">): boolean {
+  return isRendererSender(event, isMainRendererUrl)
+}
+
+export function isTransferMiniRendererSender(event: Pick<IpcMainEvent, "sender" | "senderFrame">): boolean {
+  return isRendererSender(event, isTransferMiniRendererUrl)
+}
+
+function adapter(
+  current: ReturnType<typeof createContext> | undefined,
+  channel: string,
+  errorChannel: string,
+  set: Set<WebContents>,
+  isTrustedSender: (event: Pick<IpcMainEvent, "sender" | "senderFrame">) => boolean,
+) {
   if (current) return current
   const created = createContext(ipcMain, undefined, {
     messageEventName: channel,
     errorEventName: errorChannel,
-    allowSender: event => set.has(event.sender) && isMainRendererSender(event),
+    allowSender: event => set.has(event.sender) && isTrustedSender(event),
     targets: () => set,
   })
   const registry = invokeRegistry(created.context)
@@ -50,13 +66,17 @@ function adapter(current: ReturnType<typeof createContext> | undefined, channel:
 }
 
 export function createDesktopIpc(): DesktopIpc {
-  const mainRenderers = new Set<WebContents>(), windowRenderers = new Set<WebContents>()
-  let mainAdapter: ReturnType<typeof createContext> | undefined, windowAdapter: ReturnType<typeof createContext> | undefined
-  const main = () => (mainAdapter = adapter(mainAdapter, MAIN_IPC_CHANNEL, MAIN_IPC_ERROR_CHANNEL, mainRenderers)).context
-  const win = () => (windowAdapter = adapter(windowAdapter, WINDOW_IPC_CHANNEL, WINDOW_IPC_ERROR_CHANNEL, windowRenderers)).context
+  const mainRenderers = new Set<WebContents>(), windowRenderers = new Set<WebContents>(), transferMiniRenderers = new Set<WebContents>()
+  let mainAdapter: ReturnType<typeof createContext> | undefined
+  let windowAdapter: ReturnType<typeof createContext> | undefined
+  let transferMiniAdapter: ReturnType<typeof createContext> | undefined
+  const main = () => (mainAdapter = adapter(mainAdapter, MAIN_IPC_CHANNEL, MAIN_IPC_ERROR_CHANNEL, mainRenderers, isMainRendererSender)).context
+  const win = () => (windowAdapter = adapter(windowAdapter, WINDOW_IPC_CHANNEL, WINDOW_IPC_ERROR_CHANNEL, windowRenderers, isMainRendererSender)).context
+  const mini = () => (transferMiniAdapter = adapter(transferMiniAdapter, TRANSFER_MINI_IPC_CHANNEL, TRANSFER_MINI_IPC_ERROR_CHANNEL, transferMiniRenderers, isTransferMiniRendererSender)).context
   return {
     get mainIpc() { return main() },
     get windowIpc() { return win() },
+    get transferMiniIpc() { return mini() },
     attachMainRenderer(window) {
       const contents = window.webContents
       mainRenderers.add(contents); windowRenderers.add(contents)
@@ -74,10 +94,16 @@ export function createDesktopIpc(): DesktopIpc {
       windowRenderers.add(contents); win()
       contents.once("destroyed", () => { windowRenderers.delete(contents) })
     },
+    attachTransferMiniRenderer(window) {
+      const contents = window.webContents
+      transferMiniRenderers.add(contents)
+      mini()
+      contents.once("destroyed", () => { transferMiniRenderers.delete(contents) })
+    },
     dispose() {
-      mainAdapter?.dispose(); windowAdapter?.dispose()
-      mainAdapter = undefined; windowAdapter = undefined
-      mainRenderers.clear(); windowRenderers.clear()
+      mainAdapter?.dispose(); windowAdapter?.dispose(); transferMiniAdapter?.dispose()
+      mainAdapter = undefined; windowAdapter = undefined; transferMiniAdapter = undefined
+      mainRenderers.clear(); windowRenderers.clear(); transferMiniRenderers.clear()
     },
   }
 }
@@ -86,8 +112,10 @@ let defaultIpc: DesktopIpc | undefined
 const shared = () => (defaultIpc ??= createDesktopIpc())
 export const attachMainRenderer = (window: BrowserWindow): void => shared().attachMainRenderer(window)
 export const attachWindowRenderer = (window: BrowserWindow): void => shared().attachWindowRenderer(window)
+export const attachTransferMiniRenderer = (window: BrowserWindow): void => shared().attachTransferMiniRenderer(window)
 export const getMainIpc = (): MainIpcContext => shared().mainIpc
 export const getWindowIpc = (): MainIpcContext => shared().windowIpc
+export const getTransferMiniIpc = (): MainIpcContext => shared().transferMiniIpc
 export function resetDesktopIpc(): void { defaultIpc?.dispose(); defaultIpc = undefined }
 
 let activeIpcOptions: ElectronMainEmitOptions | undefined

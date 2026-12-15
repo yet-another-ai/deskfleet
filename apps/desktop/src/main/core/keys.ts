@@ -1,3 +1,4 @@
+import type { BrowserWindow } from "electron"
 import { defineKey, type KeyReference } from "injeca"
 import type { AuvPermissionsController } from "./auv-permissions-controller.ts"
 import type { ExitPrompt } from "./exit-prompt.ts"
@@ -16,6 +17,8 @@ export interface DesktopUpdatesUnit {
 
 export const mainIpcCoreKey = defineKey<MainIpcContext>("deskfleet:desktop-main:core:main-ipc", { exclusive: true })
 export const windowIpcCoreKey = defineKey<MainIpcContext>("deskfleet:desktop-main:core:window-ipc", { exclusive: true })
+export const transferMiniIpcCoreKey = defineKey<() => MainIpcContext>("deskfleet:desktop-main:core:transfer-mini-ipc", { exclusive: true })
+export const attachTransferMiniRendererCoreKey = defineKey<(window: BrowserWindow) => void>("deskfleet:desktop-main:core:attach-transfer-mini-renderer", { exclusive: true })
 export const keepAwakeCoreKey = defineKey<KeepAwakeController>("deskfleet:desktop-main:core:keep-awake", { exclusive: true })
 export const windowsDesktopServiceCoreKey = defineKey<WindowsDesktopServiceController | undefined>("deskfleet:desktop-main:core:windows-desktop-service", { exclusive: true })
 export const auvBinaryCoreKey = defineKey<string>("deskfleet:desktop-main:core:auv-binary", { exclusive: true })
@@ -29,6 +32,8 @@ export const updatesCoreKey = defineKey<DesktopUpdatesUnit>("deskfleet:desktop-m
 export const DESKTOP_MAIN_CORE_PRIVATE_KEYS: readonly KeyReference[] = [
   mainIpcCoreKey,
   windowIpcCoreKey,
+  transferMiniIpcCoreKey,
+  attachTransferMiniRendererCoreKey,
   keepAwakeCoreKey,
   windowsDesktopServiceCoreKey,
   auvBinaryCoreKey,

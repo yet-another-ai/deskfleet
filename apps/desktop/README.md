@@ -97,8 +97,8 @@ collection.
 | Path | Process | Bundle |
 | --- | --- | --- |
 | `src/main` | Electron main process | `out/main/index.js` (ESM) |
-| `src/preload` | Sandboxed preload | `out/preload/index.cjs` (CommonJS) |
-| `src/renderer` | Renderer bootstrap | `out/renderer` |
+| `src/preload` | Sandboxed preload scripts | `out/preload/index.cjs` and `out/preload-mini/index.cjs` (CommonJS) |
+| `src/renderer` | Renderer bootstrap and transfer mini document | `out/renderer` |
 | `src/shared` | Code imported by more than one process | Inlined into each bundle |
 | `packages/components` | Shared Vue UI and locale catalogs for desktop and web | Inlined into renderer |
 | `packages/client` | Platform contracts and remote transport | Inlined into host bundles |
@@ -106,7 +106,9 @@ collection.
 | `build` | Packaging input and runtime window and tray images | Selected files in `app.asar` |
 
 Each process has its own Vite configuration (`vite.main.config.ts`,
-`vite.preload.config.ts`, and `vite.renderer.config.ts`).
+`vite.preload.config.ts`, `vite.preload-transfer-mini.config.ts`, and
+`vite.renderer.config.ts`). The transfer mini preload builds separately so its
+sandboxed bundle does not share chunks with the main renderer preload.
 
 ## Interface layout
 

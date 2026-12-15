@@ -19,6 +19,7 @@ function setup(overrides: Partial<FilesApi> = {}) {
     list: vi.fn(async value => value.kind === "local" ? local : remote),
     chooseLocalDirectory: vi.fn(async () => local),
     enqueue: vi.fn(async (request: FileTransferRequest) => { structuredClone(request); return "new-transfer" }),
+    openTransferMiniWindow: vi.fn(async () => {}),
     transfers: vi.fn(async () => [task]), cancel: vi.fn(async () => {}), retry: vi.fn(async () => {}),
     onChanged: listener => { update = listener; return unsubscribe },
     resolveResource: vi.fn(), readResource: vi.fn(), saveResource: vi.fn(),
@@ -225,4 +226,11 @@ test("dropping external files onto the target machine pane enqueues transfers to
   await flushPromises()
   expect(subfolderRow.hasAttribute("data-dropping-into")).toBe(false)
   expect(enqueueDropped).toHaveBeenLastCalledWith(fileDrag, { target, path: subfolder.path })
+})
+
+test("asks the desktop to open the separate transfer mini window from the queue header", async () => {
+  const { view, api } = setup()
+  await flushPromises()
+  await view.get('[data-testid="open-transfer-mini"]').trigger("click")
+  expect(api.openTransferMiniWindow).toHaveBeenCalledOnce()
 })
