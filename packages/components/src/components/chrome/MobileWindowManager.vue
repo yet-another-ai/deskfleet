@@ -232,7 +232,14 @@ defineExpose({ focus })
 
 <template>
   <component :is="as" data-mobile-windows class="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-ui-canvas" @keydown.esc="dismissOverview">
-    <header class="box-content flex h-12 shrink-0 items-center gap-2 px-3" :class="{ 'titlebar-overlay-inset': platform === 'win32' || platform === 'linux' }">
+    <header
+      class="box-content flex h-12 shrink-0 items-center gap-2 pr-3"
+      :class="{
+        'titlebar-overlay-inset': platform === 'win32' || platform === 'linux',
+        'pl-20': platform === 'darwin',
+        'pl-3': platform !== 'darwin',
+      }"
+    >
       <WindowToolbar :history="false" />
       <slot name="prefix" />
       <h1 class="m-0 min-w-0 flex-1 truncate text-sm font-medium">{{ overviewOpen ? t('mobileViews.overview') : activeWindow?.title }}</h1>
