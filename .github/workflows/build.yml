@@ -28,6 +28,11 @@ on:
         type: boolean
         required: false
         default: true
+      run_ohos:
+        description: Build the HarmonyOS NEXT HAP package.
+        type: boolean
+        required: false
+        default: true
   workflow_call:
     inputs:
       platforms:
@@ -66,6 +71,11 @@ on:
         default: true
       run_ios:
         description: Build the iOS archive.
+        type: boolean
+        required: false
+        default: true
+      run_ohos:
+        description: Build the HarmonyOS NEXT HAP package.
         type: boolean
         required: false
         default: true
@@ -672,6 +682,55 @@ jobs:
           path: |
             apps/web/ios/App/output/*.ipa
             apps/web/ios/App/output/release.json
+          if-no-files-found: error
+          retention-days: 14
+
+      - *failed-job
+
+  ohos:
+    if: ${{ !inputs.signed_ios && (inputs.production_release || inputs.run_ohos) }}
+    name: Build (ohos-arm64)
+    runs-on: ubuntu-26.04
+    environment: ${{ inputs.production_release && 'production' || '' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up build environment
+        uses: ./.github/actions/setup-build
+        with:
+          github-token: ${{ github.token }}
+          tools: node pnpm java rust cmake
+          install-native-deps: "false"
+
+      - name: Set up HarmonyOS NEXT Command Line Tools
+        uses: ./.github/actions/setup-ohos-sdk
+        with:
+          github-token: ${{ github.token }}
+
+      - name: Build HarmonyOS NEXT HAP (smoke)
+        if: ${{ !inputs.production_release }}
+        run: mise run ohos:build
+
+      - name: Build production HarmonyOS NEXT Web assets and HAP
+        if: ${{ inputs.production_release }}
+        env:
+          VITE_DESKFLEET_SERVER_URL: ${{ vars.VITE_DESKFLEET_SERVER_URL }}
+          VITE_STATSIG_CLIENT_KEY: ${{ vars.VITE_STATSIG_CLIENT_KEY }}
+          VITE_STATSIG_ENVIRONMENT: ${{ vars.VITE_STATSIG_ENVIRONMENT }}
+          VITE_SENTRY_DSN: ${{ vars.VITE_SENTRY_DSN }}
+          VITE_SENTRY_ENVIRONMENT: ${{ vars.VITE_SENTRY_ENVIRONMENT }}
+          VITE_SENTRY_DIST: ohos
+          VITE_SENTRY_RELEASE: deskfleet@${{ github.ref_name }}
+        run: mise run ohos:build
+
+      - name: Upload HarmonyOS NEXT HAP
+        uses: actions/upload-artifact@v7
+        with:
+          name: deskfleet-ohos
+          path: apps/web/ohos/entry/build/default/outputs/default/entry-default-unsigned.hap
           if-no-files-found: error
           retention-days: 14
 

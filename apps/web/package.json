@@ -7,6 +7,7 @@
     "dev": "vite",
     "dev:ios": "cap-vite -- ios",
     "dev:android": "cap-vite -- android",
+    "dev:ohos": "cap-vite -- ohos",
     "build": "vite build",
     "typecheck": "vue-tsc --noEmit"
   },
@@ -18,14 +19,15 @@
     "@capacitor/keyboard": "^9.0.0",
     "@capacitor/push-notifications": "9.0.2",
     "@capawesome/capacitor-app-update": "8.1.1",
-    "@deskfleet/capacitor-bridge": "workspace:*"
+    "@deskfleet/capacitor-bridge": "workspace:*",
+    "@yet-another-ai/cap-ohos": "https://github.com/yet-another-ai/cap-ohos/releases/download/v9.1.1-ohos.1/yet-another-ai-cap-ohos-9.1.1.tgz"
   },
   "devDependencies": {
-    "@capacitor/cli": "9.1.1",
     "@deskfleet/client": "workspace:*",
     "@deskfleet/components": "workspace:*",
     "@intlify/unplugin-vue-i18n": "11.2.9",
-    "@proj-airi/cap-vite": "0.16.0",
+    "@yet-another-ai/cap-cli": "https://github.com/yet-another-ai/cap-ohos/releases/download/v9.1.1-ohos.1/yet-another-ai-cap-cli-9.1.1.tgz",
+    "@yet-another-ai/cap-vite": "https://github.com/yet-another-ai/cap-vite/releases/download/v0.18.0/yet-another-ai-cap-vite-0.18.0.tgz",
     "@types/node": "24.19.4",
     "@vitejs/plugin-vue": "6.1.1",
     "@vue/compiler-sfc": "3.6.0-rc.18",

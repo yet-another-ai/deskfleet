@@ -359,13 +359,13 @@ fn lookup_local_nic(target_ip: IpAddr) -> Option<LocalNicInfo> {
         let is_loopback = ifaddr.flags.contains(InterfaceFlags::IFF_LOOPBACK);
         let is_point_to_point = ifaddr.flags.contains(InterfaceFlags::IFF_POINTOPOINT);
 
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
         let (is_physical_hardware, link_speed_bps) = linux_inspect_sysfs(&name);
 
         #[cfg(target_os = "macos")]
         let (is_physical_hardware, link_speed_bps) = (is_bsd_physical_lan_name(&name), None);
 
-        #[cfg(any(target_os = "android", target_os = "ios"))]
+        #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
         let (is_physical_hardware, link_speed_bps) = (is_mobile_physical_lan_name(&name), None);
 
         #[cfg(not(any(
@@ -388,7 +388,7 @@ fn lookup_local_nic(target_ip: IpAddr) -> Option<LocalNicInfo> {
     None
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 fn linux_inspect_sysfs(iface: &str) -> (bool, Option<u64>) {
     use std::path::Path;
 
@@ -449,7 +449,7 @@ fn is_bsd_physical_lan_name(name: &str) -> bool {
         .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
 }
 
-#[cfg(any(target_os = "android", target_os = "ios", test))]
+#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos", test))]
 fn is_mobile_physical_lan_name(name: &str) -> bool {
     for prefix in ["wlan", "eth", "en"] {
         if let Some(rest) = name.strip_prefix(prefix)

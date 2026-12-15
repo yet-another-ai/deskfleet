@@ -1,0 +1,172 @@
+import { expect, test } from "vitest"
+import {
+  OhosRemoteDesktopInput,
+  parseControlEffectsJson,
+  serializeClipboardCommand,
+  serializePauseInputCommand,
+  serializeSessionChangedAction,
+} from "../ohos/src/main/ets/RemoteDesktopInput.ts"
+import {
+  extractRemoteClipboardText,
+  isViewerClosedEvent,
+  mapAsciiCharToDomCode,
+  mapOhosKeyCodeToDomCode,
+  parseNatResponse,
+  parsePortCommandMeta,
+  parseViewerUiCommand,
+  serializeClosePortPeer,
+  serializeInputWheelCommand,
+  serializeTextCommitCommand,
+} from "../ohos/src/main/ets/ViewerProtocol.ts"
+
+test("parseNatResponse parses result and error payloads without ArkTS dependency", () => {
+  const ok = parseNatResponse(
+    JSON.stringify({
+      result: {
+        natType: "endpointIndependent",
+        mappedAddress: "203.0.113.10:54321",
+      },
+    }),
+  )
+  expect(ok.error).toBeNull()
+  expect(JSON.parse(ok.resultJson ?? "{}")).toEqual({
+    natType: "endpointIndependent",
+    mappedAddress: "203.0.113.10:54321",
+  })
+
+  const failed = parseNatResponse(JSON.stringify({ error: "STUN timeout" }))
+  expect(failed.resultJson).toBeNull()
+  expect(failed.error).toBe("STUN timeout")
+})
+
+test("parseViewerUiCommand extracts UI envelope metadata and preserves raw JSON for NSH controls", () => {
+  const state = {
+    status: "connected",
+    title: "LemonBookPro",
+    platform: "macos",
+    codec: "hevc",
+    codecPreference: "auto",
+    availableCodecs: ["hevc", "h264", "pyrowave"],
+    displays: [{ id: 1, displayNumber: 1, name: "Built-in Retina Display", width: 3024, height: 1964 }],
+    displayId: 1,
+    control: true,
+    audioAvailable: true,
+    audioMuted: false,
+    inputReady: true,
+    secureAttention: true,
+    locale: "zh-CN",
+    theme: "dark",
+  }
+  const envelope = parseViewerUiCommand(JSON.stringify({ type: "ui", state }))
+  expect(envelope).not.toBeNull()
+  expect(envelope).toEqual({
+    rawJson: JSON.stringify(state),
+    status: "connected",
+    platform: "macos",
+    displayId: 1,
+    control: true,
+    inputReady: true,
+    secureAttention: true,
+    dark: true,
+  })
+  expect(parseViewerUiCommand(JSON.stringify({ type: "other" }))).toBeNull()
+})
+
+test("mapOhosKeyCodeToDomCode and mapAsciiCharToDomCode map HarmonyOS keys to DOM codes", () => {
+  expect(mapOhosKeyCodeToDomCode(2000)).toBe("Digit0")
+  expect(mapOhosKeyCodeToDomCode(2009)).toBe("Digit9")
+  expect(mapOhosKeyCodeToDomCode(2012)).toBe("ArrowUp")
+  expect(mapOhosKeyCodeToDomCode(2017)).toBe("KeyA")
+  expect(mapOhosKeyCodeToDomCode(2042)).toBe("KeyZ")
+  expect(mapOhosKeyCodeToDomCode(2070)).toBe("Escape")
+  expect(mapOhosKeyCodeToDomCode(2076)).toBe("MetaLeft")
+  expect(mapOhosKeyCodeToDomCode(2090)).toBe("F1")
+  expect(mapOhosKeyCodeToDomCode(2101)).toBe("F12")
+  expect(mapOhosKeyCodeToDomCode(9999)).toBeNull()
+
+  expect(mapAsciiCharToDomCode("c")).toBe("KeyC")
+  expect(mapAsciiCharToDomCode("7")).toBe("Digit7")
+  expect(mapAsciiCharToDomCode("/")).toBe("Slash")
+  expect(mapAsciiCharToDomCode("你")).toBeNull()
+})
+
+test("serializes viewer input, clipboard, close, and port forwarding payloads", () => {
+  expect(JSON.parse(serializeInputWheelCommand(0, -120))).toEqual({
+    type: "input",
+    event: { type: "wheel", deltaX: 0, deltaY: -120 },
+  })
+  expect(JSON.parse(serializeTextCommitCommand("你好", "MetaLeft", false))).toEqual({
+    type: "text",
+    text: "你好",
+    pasteCode: "MetaLeft",
+    pasteShift: false,
+  })
+  expect(JSON.parse(serializeTextCommitCommand("hello", "ControlLeft", true))).toEqual({
+    type: "text",
+    text: "hello",
+    pasteCode: "ControlLeft",
+    pasteShift: true,
+  })
+  expect(JSON.parse(serializePauseInputCommand(true))).toEqual({ type: "pauseInput", paused: true })
+  expect(JSON.parse(serializeClipboardCommand("copied"))).toEqual({ type: "clipboard", text: "copied" })
+  expect(JSON.parse(serializeSessionChangedAction(false, true))).toEqual({
+    type: "sessionChanged",
+    value: { wasEnabled: false, displayChanged: true },
+  })
+  expect(extractRemoteClipboardText(JSON.stringify({ type: "clipboard", text: "copied" }))).toBe("copied")
+  expect(isViewerClosedEvent(JSON.stringify({ type: "closed" }))).toBe(true)
+  expect(isViewerClosedEvent(JSON.stringify({ type: "closeRequested" }))).toBe(true)
+  expect(isViewerClosedEvent(JSON.stringify({ type: "ready" }))).toBe(false)
+  expect(parsePortCommandMeta(JSON.stringify({ op: "create", peerId: "peer-1" }))).toEqual({
+    op: "create",
+    peerId: "peer-1",
+  })
+  expect(JSON.parse(serializeClosePortPeer("peer-1"))).toEqual({
+    op: "close",
+    peerId: "peer-1",
+  })
+})
+
+test("OhosRemoteDesktopInput dispatches one-shot Hacker modifier chords, paste sync, and text commits", () => {
+  const commands: string[] = []
+  const sequences: unknown[] = []
+  let pasteSynced = 0
+  const input = new OhosRemoteDesktopInput(
+    cmd => commands.push(cmd),
+    seq => sequences.push(JSON.parse(seq)),
+    () => {
+      pasteSynced += 1
+    },
+  )
+  input.enabled = true
+  input.pasteCode = "MetaLeft"
+
+  const effects = parseControlEffectsJson(
+    JSON.stringify([
+      { type: "modifiers", value: [true, false, false, false] },
+      { type: "chord", value: ["ControlLeft", "AltLeft", "Delete"] },
+      { type: "emit", value: { type: "selectDisplay", displayId: 2 } },
+    ]),
+  )
+  expect(effects[0]?.modifiers).toEqual([true, false, false, false])
+  expect(effects[1]?.chordCodes).toEqual(["ControlLeft", "AltLeft", "Delete"])
+  expect(JSON.parse(effects[2]?.emitJson ?? "{}")).toEqual({ type: "selectDisplay", displayId: 2 })
+
+  input.setModifiers([true, false, false, false])
+  input.commitText("v")
+  expect(pasteSynced).toBe(1)
+  expect(input.modifiers).toEqual([false, false, false, false])
+  expect(sequences).toEqual([
+    [
+      { type: "key", code: "ControlLeft", pressed: true, repeat: false },
+      { type: "key", code: "KeyV", pressed: true, repeat: false },
+      { type: "key", code: "KeyV", pressed: false, repeat: false },
+      { type: "key", code: "ControlLeft", pressed: false, repeat: false },
+    ],
+  ])
+
+  input.commitText("你好")
+  expect(commands.map(c => JSON.parse(c))).toEqual([
+    { type: "text", text: "你好", pasteCode: "MetaLeft", pasteShift: false },
+  ])
+})

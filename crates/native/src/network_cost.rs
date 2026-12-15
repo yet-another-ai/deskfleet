@@ -1,6 +1,6 @@
 //! Operating-system cost hints for the current Internet connection.
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -12,7 +12,7 @@ mod windows;
 /// Unavailable platform services and unknown cost are treated as unmetered.
 /// This is a local OS query; it does not send an Internet connectivity probe.
 pub async fn is_network_metered() -> bool {
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     {
         match tokio::time::timeout(std::time::Duration::from_secs(2), linux::is_metered()).await {
             Ok(Ok(metered)) => metered,
@@ -41,7 +41,11 @@ pub async fn is_network_metered() -> bool {
             }
         }
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    #[cfg(not(any(
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "macos",
+        windows
+    )))]
     {
         false
     }

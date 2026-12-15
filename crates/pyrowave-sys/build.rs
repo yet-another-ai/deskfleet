@@ -76,10 +76,10 @@ fn build_vulkan(vendor_dir: &Path, target_os: &str, target_arch: &str, target_en
         build.define("VK_USE_PLATFORM_WIN32_KHR", None);
         build.define("NOMINMAX", None);
         build.define("WIN32_LEAN_AND_MEAN", None);
-    } else if target_os == "android" {
-        // Android's app linker namespace does not expose a system C++ runtime.
+    } else if target_os == "android" || target_env == "ohos" {
+        // Android and HarmonyOS app linker namespaces do not expose a system C++ runtime.
         // Link NDK's static libc++ into the single combined viewer library so
-        // dlopen("libnsh.so") does not require an unbundled libc++_shared.so.
+        // dlopen does not require an unbundled libc++_shared.so.
         build
             .cpp_link_stdlib("c++_static")
             .cpp_link_stdlib_static(true);
@@ -182,6 +182,11 @@ fn build_vulkan(vendor_dir: &Path, target_os: &str, target_arch: &str, target_en
 
     if target_os == "windows" {
         println!("cargo:rustc-link-lib=user32");
+    } else if target_env == "ohos" {
+        println!("cargo:rustc-link-lib=static:-bundle=c++abi");
+        println!("cargo:rustc-link-lib=dl");
+        println!("cargo:rustc-link-lib=pthread");
+        println!("cargo:rustc-link-lib=m");
     } else if target_os == "linux" {
         println!("cargo:rustc-link-lib=dl");
         println!("cargo:rustc-link-lib=pthread");

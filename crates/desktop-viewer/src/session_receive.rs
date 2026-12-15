@@ -25,8 +25,10 @@ mod decode_input;
 ))]
 enum ActiveDecoder {
     PyroWave(Box<crate::pyrowave_decoder::PyroWaveRtpDecoder>),
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     Platform(Box<deskfleet_gstreamer_media::RtpVideoDecoder>),
+    #[cfg(target_env = "ohos")]
+    Platform(Box<crate::ohos_decoder::RtpVideoDecoder>),
     #[cfg(target_os = "windows")]
     Platform(Box<crate::windows_decoder::RtpVideoDecoder>),
     #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -55,14 +57,18 @@ impl ActiveDecoder {
                 crate::pyrowave_decoder::PyroWaveRtpDecoder::new(payload_type, Arc::clone(frames))?,
             )));
         }
-        #[cfg(not(any(target_os = "windows", target_os = "android")))]
+        #[cfg(not(any(target_os = "windows", target_os = "android", target_env = "ohos")))]
         let _ = (width, height);
-        #[cfg(target_os = "linux")]
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
         return Ok(Self::Platform(Box::new(
             deskfleet_gstreamer_media::RtpVideoDecoder::with_codec(
                 payload_type,
                 linux_codec(codec),
             )?,
+        )));
+        #[cfg(target_env = "ohos")]
+        return Ok(Self::Platform(Box::new(
+            crate::ohos_decoder::RtpVideoDecoder::with_codec(payload_type, codec, width, height)?,
         )));
         #[cfg(target_os = "windows")]
         return Ok(Self::Platform(Box::new(
@@ -99,7 +105,7 @@ impl ActiveDecoder {
         match self {
             Self::PyroWave(decoder) => decoder.next_frame(timeout),
             Self::Platform(decoder) => {
-                #[cfg(target_os = "linux")]
+                #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
                 {
                     Ok(decoder.next_frame(timeout)?.map(|frame| Frame {
                         width: frame.width,
@@ -108,7 +114,7 @@ impl ActiveDecoder {
                         ready_at: Instant::now(),
                     }))
                 }
-                #[cfg(not(target_os = "linux"))]
+                #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
                 {
                     decoder.next_frame(timeout)
                 }
@@ -361,7 +367,7 @@ pub(super) async fn receive(
     Err("native desktop decoding is supported on Linux, Windows, macOS, Android, and iOS".into())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 fn linux_codec(codec: VideoCodec) -> deskfleet_gstreamer_media::Codec {
     match codec {
         VideoCodec::H264 => deskfleet_gstreamer_media::Codec::H264,

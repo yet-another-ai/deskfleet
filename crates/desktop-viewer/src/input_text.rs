@@ -11,7 +11,7 @@ pub(crate) enum PasteCode {
 
 /// Mobile IMEs clear their local held-input state when submitting a text commit.
 /// Keep the matching remote release in the input queue even if the text is rejected.
-#[cfg(any(target_os = "android", target_os = "ios", test))]
+#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos", test))]
 pub(crate) fn mobile_commit_events(text: String, code: PasteCode, shift: bool) -> Vec<InputEvent> {
     paste_events(text, code, shift).unwrap_or_else(|| vec![InputEvent::ReleaseAll])
 }

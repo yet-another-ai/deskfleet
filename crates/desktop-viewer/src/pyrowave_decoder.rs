@@ -203,12 +203,12 @@ impl PyroWaveRtpDecoder {
             Some(pixels) => pixels,
             None => {
                 let mut bytes = Vec::new();
-                #[cfg(any(target_os = "android", target_os = "ios"))]
+                #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
                 {
                     decoder.decode_rgba(&mut bytes)?;
                     FramePixels::Rgba(bytes)
                 }
-                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
                 {
                     decoder.decode_bgra(&mut bytes)?;
                     FramePixels::Bgra(bytes)

@@ -9,7 +9,7 @@
 ))]
 macro_rules! key_mapping {
     ($native:ty; $($code:literal $(| $alias:literal)* => $value:tt,)*) => {
-        #[cfg(any(not(target_os = "android"), test))]
+        #[cfg(any(not(any(target_os = "android", target_env = "ohos")), test))]
         pub(super) fn keycode(code: &str) -> Option<$native> {
             Some(match code {
                 $($code $(| $alias)* => $value,)*

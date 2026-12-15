@@ -137,7 +137,7 @@ pub(crate) async fn run_peer(
             let _ = proxy.send_event(WindowEvent::Start {
                 title,
                 control,
-                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
                 codec: codec.into(),
             });
             let mut input_wire = crate::input_wire::Sender::default();
@@ -147,7 +147,7 @@ pub(crate) async fn run_peer(
             let mut input_ready = false;
             let mut input_paused = false;
             let mut audio_enabled = audio && !audio_muted;
-            #[cfg(any(target_os = "android", target_os = "ios"))]
+            #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
             let mut rendered_input_enabled = false;
             input.clear()?;
             let mut configuration = crate::input_configuration::Configuration::default();
@@ -243,13 +243,13 @@ pub(crate) async fn run_peer(
                             Some(PeerEvent::StateChanged(PeerState::Connected)) if !connected => {
                                 connected = true;
                                 protocol::emit(json!({"type":"connected"}))?;
-                                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                                #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
                                 let _ = proxy.send_event(WindowEvent::Connected(true));
                             }
                             Some(PeerEvent::StateChanged(PeerState::Disconnected)) => {
                                 connected = false;
                                 protocol::emit(json!({"type":"disconnected"}))?;
-                                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                                #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
                                 let _ = proxy.send_event(WindowEvent::Connected(false));
                             }
                             Some(PeerEvent::StateChanged(PeerState::Failed | PeerState::Closed)) => {
@@ -280,7 +280,7 @@ pub(crate) async fn run_peer(
                                     Reply::Ready => {
                                         input_ready = true;
                                         protocol::emit(json!({"type":"inputReady"}))?;
-                                        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                                        #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
                                         let _ = proxy.send_event(WindowEvent::InputReady);
                                     }
                                     Reply::Error { error, reason } => {
@@ -322,9 +322,9 @@ pub(crate) async fn run_peer(
                                             if let Some(clipboard) = &clipboard {
                                                 clipboard.receive(&text);
                                             }
-                                            #[cfg(any(target_os = "android", target_os = "ios"))]
+                                            #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
                                             protocol::emit(json!({"type":"clipboard", "text":text}))?;
-                                            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                                            #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
                                             let _ = proxy.send_event(WindowEvent::RemoteClipboard(text));
                                         }
                                     }
@@ -347,7 +347,7 @@ pub(crate) async fn run_peer(
                             _ => {},
                         },
                     }
-                    #[cfg(any(target_os = "android", target_os = "ios"))]
+                    #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
                     {
                         let enabled = control && input_open && input_ready && !input_paused;
                         if enabled != rendered_input_enabled {
@@ -362,7 +362,7 @@ pub(crate) async fn run_peer(
             if let Some(clipboard) = &clipboard {
                 clipboard.stop();
             }
-            #[cfg(any(target_os = "android", target_os = "ios"))]
+            #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
             let _ = proxy.send_event(WindowEvent::InputEnabled(false));
             if input_open {
                 let _ = input_wire.send(&peer, &InputEvent::ReleaseAll).await;
@@ -402,7 +402,9 @@ pub(crate) fn supported_codecs() -> Result<Vec<VideoCodec>, Error> {
     let mut codecs = crate::macos_decoder::supported_codecs()?;
     #[cfg(target_os = "android")]
     let mut codecs = crate::android_decoder::supported_codecs()?;
-    #[cfg(target_os = "linux")]
+    #[cfg(target_env = "ohos")]
+    let mut codecs = crate::ohos_decoder::supported_codecs()?;
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     let mut codecs: Vec<VideoCodec> = deskfleet_gstreamer_media::supported_decoder_codecs()?
         .into_iter()
         .map(|codec| match codec {

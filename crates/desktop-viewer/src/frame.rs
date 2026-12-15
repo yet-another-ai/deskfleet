@@ -9,7 +9,7 @@ use crate::queue::FrameQueue;
 
 pub(crate) enum FramePixels {
     Rgba(Vec<u8>),
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     Bgra(Vec<u8>),
     Wgpu {
         planes: Box<[wgpu::Texture; 3]>,

@@ -1,0 +1,50 @@
+{
+  "app": {
+    "signingConfigs": [],
+    "products": [
+      {
+        "name": "default",
+        "signingConfig": "default",
+        "targetSdkVersion": "26.0.1",
+        "compatibleSdkVersion": "5.0.0(12)",
+        "runtimeOS": "HarmonyOS",
+        "buildOption": {
+          "strictMode": {
+            "caseSensitiveCheck": true,
+            "useNormalizedOHMUrl": true
+          }
+        }
+      }
+    ],
+    "buildModeSet": [
+      {
+        "name": "debug"
+      },
+      {
+        "name": "release"
+      }
+    ]
+  },
+  "modules": [
+    {
+      "name": "entry",
+      "srcPath": "./entry",
+      "targets": [
+        {
+          "name": "default",
+          "applyToProducts": [
+            "default"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "cap_ohos",
+      "srcPath": "../../../node_modules/.pnpm/@yet-another-ai+cap-ohos@https+++github.com+yet-another-ai+cap-ohos+releases+download+v_2444cc45887816d4c4a03cf33229c4a4/node_modules/@yet-another-ai/cap-ohos"
+    },
+    {
+      "name": "deskfleet_capacitor_bridge",
+      "srcPath": "../../../packages/capacitor-bridge/ohos"
+    }
+  ]
+}

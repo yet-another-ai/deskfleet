@@ -218,6 +218,10 @@ run = "node scripts/build-android-viewer.ts"
 description = "Build and stage the iOS native remote desktop viewer XCFramework"
 run = "node scripts/build-ios-viewer.ts"
 
+[tasks."viewer:build:ohos"]
+description = "Build and stage the OHOS (HarmonyOS NEXT) native remote desktop viewer library"
+run = "node scripts/build-ohos-viewer.ts"
+
 [tasks."desktop:smoke-native-viewer"]
 description = "Verify native WebRTC decoding and shallow FIFO window presentation"
 depends = ["viewer:build"]
@@ -237,6 +241,11 @@ run = "pnpm --filter @deskfleet/web dev:ios"
 description = "Run the Vue Web development server with Capacitor Android live reload"
 depends = ["install"]
 run = "pnpm --filter @deskfleet/web dev:android"
+
+[tasks."web:dev:ohos"]
+description = "Run the Vue Web development server with Capacitor HarmonyOS NEXT live reload"
+depends = ["install"]
+run = "pnpm --filter @deskfleet/web dev:ohos"
 
 [tasks."ios:sync"]
 description = "Build the Vue Web client and sync Capacitor iOS plugins and assets"
@@ -278,6 +287,28 @@ run = [
     "pnpm --filter @deskfleet/web exec cap sync android",
     "pnpm --filter @deskfleet/web exec cap build android --androidreleasetype AAB",
     "pnpm --filter @deskfleet/web exec cap build android --androidreleasetype APK --signing-type apksigner",
+]
+
+[tasks."ohos:sync"]
+description = "Build the Vue Web client and sync Capacitor HarmonyOS NEXT plugins and assets"
+depends = ["web:build"]
+run = "pnpm --filter @deskfleet/web exec cap sync ohos"
+
+[tasks."ohos:test"]
+description = "Sync Capacitor HarmonyOS NEXT, lint the OHOS Rust viewer, and verify the Debug HAP build"
+depends = ["ohos:sync"]
+run = [
+    "node scripts/build-ohos-viewer.ts --clippy",
+    "pnpm --filter @deskfleet/web exec cap build ohos --configuration Debug",
+]
+
+[tasks."ohos:build"]
+description = "Build the release HarmonyOS NEXT HAP package with Capacitor and Hvigor"
+depends = ["web:build"]
+env.DESKFLEET_OHOS_RELEASE = "1"
+run = [
+    "pnpm --filter @deskfleet/web exec cap sync ohos",
+    "pnpm --filter @deskfleet/web exec cap build ohos --configuration Release",
 ]
 
 [tasks."web:build"]

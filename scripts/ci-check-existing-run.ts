@@ -9,6 +9,7 @@ export const REQUIRED_PUBLISH_TEST_JOBS = [
   "Test / Tests (macOS arm64) / Runtime",
   "Test / Tests (Android)",
   "Test / Tests (iOS)",
+  "Test / Tests (OHOS)",
   "Test / PostgreSQL and remote backend",
 ] as const
 

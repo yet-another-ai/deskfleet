@@ -3,6 +3,7 @@
 //! The receive loop feeds every RTP packet into a [`Meter`] and publishes one
 //! [`StreamStats`] sample per second. One peer runs per viewer process, so a
 //! process-wide watch channel is the boundary between transport and controls.
+#![cfg_attr(target_env = "ohos", allow(dead_code))]
 
 use std::collections::VecDeque;
 use std::sync::LazyLock;

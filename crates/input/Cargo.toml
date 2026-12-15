@@ -31,7 +31,7 @@ objc2-core-foundation.workspace = true
 objc2-foundation = { workspace = true, features = ["NSString"] }
 objc2-io-kit = { workspace = true, features = ["pwr_mgt"] }
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies]
 deskfleet-linux-desktop.workspace = true
 deskfleet-x11.workspace = true
 deskfleet-wayland.workspace = true

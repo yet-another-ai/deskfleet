@@ -50,7 +50,7 @@ impl YuvPipeline {
         &self.pipeline
     }
 
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
     pub(crate) fn submit(
         &self,
         device: &wgpu::Device,

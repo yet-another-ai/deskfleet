@@ -1,11 +1,12 @@
 //! Clipboard policy shared by desktop and mobile viewers. Hosts own OS access.
+#![cfg_attr(target_env = "ohos", allow(dead_code))]
 
-#[cfg(any(not(target_os = "android"), test))]
+#[cfg(any(not(any(target_os = "android", target_env = "ohos")), test))]
 use deskfleet_input::InputEvent;
 use deskfleet_input::MAX_CLIPBOARD_BYTES;
 use serde::Deserialize;
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
 pub(crate) use crate::clipboard_gpui::ClipboardSync;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -93,7 +94,7 @@ impl ClipboardPolicy {
 
 /// Synchronize before paste keys and context/middle clicks, preserving ordering
 /// with the subsequent input events. Repeats and releases are not new pastes.
-#[cfg(any(not(target_os = "android"), test))]
+#[cfg(any(not(any(target_os = "android", target_env = "ohos")), test))]
 pub(crate) fn is_paste_candidate(event: &InputEvent) -> bool {
     match event {
         InputEvent::Key {

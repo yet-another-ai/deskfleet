@@ -1,10 +1,11 @@
-import type { CapacitorConfig } from "@capacitor/cli"
+import type { CapacitorConfig } from "@yet-another-ai/cap-cli"
 import { KeyboardResize } from "@capacitor/keyboard"
 import { env } from "node:process"
 
 const serverURL = env.CAPACITOR_DEV_SERVER_URL
 const isCleartext = serverURL?.startsWith("http://") ?? false
 const releaseType = env.ANDROID_RELEASE_TYPE === "APK" ? "APK" : env.ANDROID_RELEASE_TYPE === "AAB" ? "AAB" : undefined
+const ohosReleaseType = env.OHOS_RELEASE_TYPE === "APP" ? "APP" : env.OHOS_RELEASE_TYPE === "HAP" ? "HAP" : undefined
 const signingType = env.ANDROID_SIGNING_TYPE === "apksigner"
   ? "apksigner"
   : env.ANDROID_SIGNING_TYPE === "jarsigner"
@@ -31,6 +32,11 @@ const config: CapacitorConfig = {
       keystoreAliasPassword: env.ANDROID_KEY_PASSWORD,
       releaseType,
       signingType,
+    },
+  },
+  ohos: {
+    buildOptions: {
+      releaseType: ohosReleaseType,
     },
   },
   plugins: {

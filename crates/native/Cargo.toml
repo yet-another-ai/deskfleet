@@ -86,10 +86,10 @@ windows = { workspace = true, features = [
     "Networking_Connectivity",
 ] }
 
-[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
+[target.'cfg(any(all(target_os = "linux", not(target_env = "ohos")), target_os = "macos", target_os = "windows"))'.dependencies]
 starship-battery = { workspace = true, optional = true }
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(all(target_os = "linux", not(target_env = "ohos")))'.dependencies]
 deskfleet-linux-desktop = { workspace = true, optional = true }
 deskfleet-wayland = { workspace = true, optional = true }
 deskfleet-gstreamer-media = { workspace = true, optional = true }

@@ -37,15 +37,23 @@ mod windows_focus;
 mod windows_keys;
 #[cfg(target_os = "windows")]
 use windows::PlatformInput;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 mod linux;
 #[cfg(any(target_os = "linux", target_os = "android", test))]
 mod linux_keys;
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 use linux::PlatformInput;
-#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(
+    target_os = "windows",
+    target_os = "macos",
+    all(target_os = "linux", not(target_env = "ohos"))
+)))]
 mod unsupported;
-#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(
+    target_os = "windows",
+    target_os = "macos",
+    all(target_os = "linux", not(target_env = "ohos"))
+)))]
 use unsupported::PlatformInput;
 
 mod session;
@@ -258,11 +266,19 @@ impl Backend for OsBackend {
     fn key(&mut self, code: &str, pressed: bool, repeat: bool) -> Result<()> {
         self.0.key(code, pressed, repeat)
     }
-    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    #[cfg(any(
+        target_os = "windows",
+        target_os = "macos",
+        all(target_os = "linux", not(target_env = "ohos"))
+    ))]
     fn set_clipboard(&mut self, text: &str) -> Result<()> {
         self.0.set_clipboard(text)
     }
-    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    #[cfg(any(
+        target_os = "windows",
+        target_os = "macos",
+        all(target_os = "linux", not(target_env = "ohos"))
+    ))]
     fn poll_clipboard(&mut self) -> Result<Option<String>> {
         self.0.poll_clipboard()
     }
