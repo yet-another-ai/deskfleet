@@ -88,3 +88,86 @@ test("reliable input fails closed before exceeding its buffered byte budget", ()
   assert.throws(() => sender.send({ type: "releaseAll" }), /could not keep up/)
   assert.deepEqual(input.sent, [])
 })
+
+test("backpressured pastes pin their clipboard values across later copies and release", () => {
+  const { input, clipboard, sender } = fixture()
+  clipboard.bufferedAmount = 100
+  clipboard.send = function (text) { this.sent.push(text); this.bufferedAmount += new TextEncoder().encode(text).byteLength }
+  const paste = () => sender.send({ type: "key", code: "KeyV", pressed: true, repeat: false })
+  sender.send({ type: "clipboard", text: "first paste" })
+  sender.send({ type: "key", code: "ControlLeft", pressed: true, repeat: false })
+  paste()
+  sender.send({ type: "clipboard", text: "second paste" })
+  paste()
+  sender.send({ type: "clipboard", text: "unreferenced old" })
+  sender.send({ type: "clipboard", text: "unreferenced latest" })
+  sender.send({ type: "releaseAll" })
+  assert.deepEqual(input.sent.map(text => JSON.parse(text).clipboard).filter(Boolean), [1, 2])
+
+  clipboard.bufferedAmount = 0
+  sender.flush(DESKTOP_CLIPBOARD_CHANNEL)
+  assert.deepEqual(clipboard.sent.map(text => JSON.parse(text).text), ["first paste"])
+  sender.flush(DESKTOP_CLIPBOARD_CHANNEL)
+  assert.equal(clipboard.sent.length, 1, "the next pinned value waits for the current send to drain")
+  clipboard.bufferedAmount = 0
+  sender.flush(DESKTOP_CLIPBOARD_CHANNEL)
+  assert.deepEqual(clipboard.sent.map(text => JSON.parse(text).text), ["first paste", "second paste"])
+  clipboard.bufferedAmount = 0
+  sender.flush(DESKTOP_CLIPBOARD_CHANNEL)
+  assert.equal(clipboard.sent.length, 2, "release discarded only the unreferenced copy")
+})
+
+test("later unreferenced copies coalesce behind pinned pastes and flush when writable", () => {
+  const { clipboard, sender } = fixture()
+  clipboard.bufferedAmount = 100
+  sender.send({ type: "key", code: "MetaLeft", pressed: true, repeat: false })
+  sender.send({ type: "clipboard", text: "pinned" })
+  sender.send({ type: "key", code: "KeyV", pressed: true, repeat: false })
+  for (let n = 0; n < 1000; n++) sender.send({ type: "clipboard", text: `unreferenced ${n}` })
+  clipboard.bufferedAmount = 0
+  sender.flush(DESKTOP_CLIPBOARD_CHANNEL)
+  assert.deepEqual(clipboard.sent.map(text => JSON.parse(text).text), ["pinned", "unreferenced 999"])
+  sender.flush(DESKTOP_CLIPBOARD_CHANNEL)
+  assert.equal(clipboard.sent.length, 2)
+})
+
+test("clipboard pin overflow rejects one paste before consuming its epoch and leaves other input live", () => {
+  const { input, clipboard, sender } = fixture()
+  clipboard.bufferedAmount = 100
+  sender.send({ type: "key", code: "ControlLeft", pressed: true, repeat: false })
+  for (let n = 1; n <= 16; n++) {
+    sender.send({ type: "clipboard", text: `paste ${n}` })
+    sender.send({ type: "key", code: "KeyV", pressed: true, repeat: false })
+  }
+  sender.send({ type: "key", code: "KeyV", pressed: true, repeat: true })
+  assert.equal(JSON.parse(input.sent.at(-1)!).epoch, 18, "repeated paste references do not consume another slot")
+  sender.send({ type: "clipboard", text: "overflow" })
+  assert.throws(() => sender.send({ type: "key", code: "KeyV", pressed: true, repeat: false }), RangeError)
+  assert.equal(input.sent.length, 18)
+  sender.send({ type: "key", code: "KeyA", pressed: true, repeat: false })
+  assert.equal(JSON.parse(input.sent.at(-1)!).epoch, 19)
+  sender.send({ type: "pointerButton", x: 0.5, y: 0.5, button: 0, pressed: false })
+  sender.send({ type: "clipboard", text: "latest after rejection" })
+  clipboard.bufferedAmount = 0
+  sender.flush(DESKTOP_CLIPBOARD_CHANNEL)
+  assert.equal(clipboard.sent.length, 17)
+  assert.deepEqual(clipboard.sent.slice(0, 16).map(text => JSON.parse(text).text), Array.from({ length: 16 }, (_, n) => `paste ${n + 1}`))
+  assert.equal(JSON.parse(clipboard.sent[16]!).text, "latest after rejection")
+  sender.send({ type: "key", code: "KeyV", pressed: true, repeat: false })
+  assert.equal(JSON.parse(input.sent.at(-1)!).epoch, 21)
+})
+
+test("teardown discards pinned clipboard, unreferenced updates and movement", () => {
+  const { clipboard, pointer, sender } = fixture()
+  clipboard.bufferedAmount = pointer.bufferedAmount = 100
+  sender.send({ type: "key", code: "ControlLeft", pressed: true, repeat: false })
+  sender.send({ type: "clipboard", text: "pinned" })
+  sender.send({ type: "key", code: "KeyV", pressed: true, repeat: false })
+  sender.send({ type: "clipboard", text: "latest" })
+  sender.send({ type: "pointerMove", x: 0.2, y: 0.3 })
+  sender.clear()
+  clipboard.bufferedAmount = pointer.bufferedAmount = 0
+  sender.flush(DESKTOP_CLIPBOARD_CHANNEL)
+  sender.flush(DESKTOP_POINTER_CHANNEL)
+  assert.deepEqual([clipboard.sent, pointer.sent], [[], []])
+})

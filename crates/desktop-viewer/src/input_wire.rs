@@ -1,10 +1,22 @@
-//! Reject individual oversized input messages before they reach the transport.
+//! Keep clipboard values alive until the paste actions referencing them can arrive.
+
+use std::collections::{HashSet, VecDeque};
+use std::future::Future;
+use std::sync::Arc;
 
 use deskfleet_input::InputEvent;
 use deskfleet_native::rtc::{MAX_DATA_MESSAGE_SIZE, Peer};
 use serde_json::json;
 
 use crate::{Error, protocol};
+
+const MAX_PINNED_CLIPBOARDS: usize = 16;
+
+struct PendingClipboard {
+    sequence: u64,
+    message: Arc<str>,
+    pinned: bool,
+}
 
 #[derive(Default)]
 pub(crate) struct Sender {
@@ -13,13 +25,41 @@ pub(crate) struct Sender {
     clipboard: u64,
     paste_clipboard: u64,
     position: Option<(f64, f64)>,
-    keys: std::collections::HashSet<String>,
+    keys: HashSet<String>,
     pending_motion: Option<String>,
-    pending_clipboard: Option<String>,
+    pending_clipboards: VecDeque<PendingClipboard>,
 }
 
 impl Sender {
     fn encode(&mut self, event: &InputEvent) -> Result<String, Error> {
+        let paste = matches!(event, InputEvent::Key { code, pressed: true, .. } if code == "KeyV")
+            && self.paste_clipboard > 0
+            && ["ControlLeft", "ControlRight", "MetaLeft", "MetaRight"]
+                .iter()
+                .any(|code| self.keys.contains(*code));
+        // Only a paste that actually references a queued value pins it. A value
+        // already handed to the reliable clipboard channel needs no local copy.
+        let pin = if paste {
+            self.pending_clipboards
+                .iter()
+                .position(|pending| pending.sequence == self.paste_clipboard && !pending.pinned)
+        } else {
+            None
+        };
+        if pin.is_some()
+            && self
+                .pending_clipboards
+                .iter()
+                .filter(|pending| pending.pinned)
+                .count()
+                >= MAX_PINNED_CLIPBOARDS
+        {
+            // Reject before changing the reliable epoch or held-key state. Sending
+            // this paste without its reference could paste an older remote value.
+            return Err(
+                "too many pending desktop clipboard pastes; try again after they finish".into(),
+            );
+        }
         let packet = match event {
             InputEvent::PointerMove { x, y } => {
                 self.position = Some((*x, *y));
@@ -36,12 +76,7 @@ impl Sender {
                 {
                     packet["pointer"] = json!({"x":x,"y":y});
                 }
-                if matches!(event, InputEvent::Key { code, pressed: true, .. } if code == "KeyV")
-                    && self.paste_clipboard > 0
-                    && ["ControlLeft", "ControlRight", "MetaLeft", "MetaRight"]
-                        .iter()
-                        .any(|code| self.keys.contains(*code))
-                {
+                if paste {
                     packet["clipboard"] = json!(self.paste_clipboard);
                 }
                 packet
@@ -51,11 +86,27 @@ impl Sender {
         if message.len() > MAX_DATA_MESSAGE_SIZE {
             return Err("desktop input message exceeds the data channel size limit".into());
         }
+        if let Some(index) = pin {
+            self.pending_clipboards[index].pinned = true;
+        }
         match event {
             InputEvent::PointerMove { .. } => {}
             InputEvent::Clipboard { .. } => {
                 self.clipboard += 1;
                 self.paste_clipboard = self.clipboard;
+                // At most one unreferenced update exists, always at the tail.
+                if self
+                    .pending_clipboards
+                    .back()
+                    .is_some_and(|pending| !pending.pinned)
+                {
+                    self.pending_clipboards.pop_back();
+                }
+                self.pending_clipboards.push_back(PendingClipboard {
+                    sequence: self.clipboard,
+                    message: Arc::from(message.as_str()),
+                    pinned: false,
+                });
             }
             _ => {
                 self.epoch += 1;
@@ -64,7 +115,7 @@ impl Sender {
                     InputEvent::ReleaseAll => {
                         self.position = None;
                         self.keys.clear();
-                        self.pending_clipboard = None;
+                        self.pending_clipboards.retain(|pending| pending.pinned);
                         self.paste_clipboard = 0;
                     }
                     InputEvent::PointerButton { x, y, .. } => self.position = Some((*x, *y)),
@@ -82,7 +133,7 @@ impl Sender {
         Ok(message)
     }
 
-    /// False rejects one oversized operation; transport failures remain fatal.
+    /// False rejects one oversized operation or excess paste; transport failures remain fatal.
     pub(crate) async fn send(&mut self, peer: &Peer, event: &InputEvent) -> Result<bool, Error> {
         let message = match self.encode(event) {
             Ok(message) => message,
@@ -93,7 +144,7 @@ impl Sender {
         };
         match event {
             InputEvent::PointerMove { .. } => self.pending_motion = Some(message),
-            InputEvent::Clipboard { .. } => self.pending_clipboard = Some(message),
+            InputEvent::Clipboard { .. } => {}
             _ => peer.send_desktop_action(&message).await?,
         }
         self.flush(peer).await?;
@@ -101,7 +152,7 @@ impl Sender {
     }
 
     pub(crate) fn pending(&self) -> bool {
-        self.pending_motion.is_some() || self.pending_clipboard.is_some()
+        self.pending_motion.is_some() || !self.pending_clipboards.is_empty()
     }
 
     pub(crate) async fn flush(&mut self, peer: &Peer) -> Result<(), Error> {
@@ -110,10 +161,22 @@ impl Sender {
         {
             self.pending_motion = None;
         }
-        if let Some(message) = &self.pending_clipboard
-            && peer.send_desktop_update(true, message).await?
-        {
-            self.pending_clipboard = None;
+        self.flush_clipboards(|message| async move {
+            Ok(peer.send_desktop_update(true, &message).await?)
+        })
+        .await
+    }
+
+    async fn flush_clipboards<F, SendResult>(&mut self, mut send: F) -> Result<(), Error>
+    where
+        F: FnMut(Arc<str>) -> SendResult + Send,
+        SendResult: Future<Output = Result<bool, Error>> + Send,
+    {
+        while let Some(pending) = self.pending_clipboards.front() {
+            if !send(Arc::clone(&pending.message)).await? {
+                break;
+            }
+            self.pending_clipboards.pop_front();
         }
         Ok(())
     }
@@ -122,6 +185,42 @@ impl Sender {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::future::ready;
+
+    fn key(code: &str, pressed: bool) -> InputEvent {
+        InputEvent::Key {
+            code: code.into(),
+            pressed,
+            repeat: false,
+        }
+    }
+
+    fn clipboard(sender: &mut Sender, text: &str) {
+        sender
+            .encode(&InputEvent::Clipboard { text: text.into() })
+            .unwrap();
+    }
+
+    fn packet(message: &str) -> serde_json::Value {
+        serde_json::from_str(message).unwrap()
+    }
+
+    fn pending(sender: &Sender) -> Vec<(u64, String, bool)> {
+        sender
+            .pending_clipboards
+            .iter()
+            .map(|pending| {
+                (
+                    pending.sequence,
+                    packet(&pending.message)["text"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned(),
+                    pending.pinned,
+                )
+            })
+            .collect()
+    }
 
     #[test]
     fn reliable_actions_fence_motion_and_keep_wheel_position_after_a_dropped_move() {
@@ -173,14 +272,194 @@ mod tests {
         let paste: serde_json::Value =
             serde_json::from_str(&sender.encode(&key("KeyV")).unwrap()).unwrap();
         assert_eq!(paste["clipboard"], 1);
-        sender.pending_clipboard = Some("discard".into());
+        clipboard(&mut sender, "discard");
         sender.encode(&InputEvent::ReleaseAll).unwrap();
         assert!(sender.keys.is_empty());
-        assert!(sender.pending_clipboard.is_none());
+        assert_eq!(pending(&sender), [(1, "hello".into(), true)]);
         sender.encode(&key("MetaLeft")).unwrap();
         let paste: serde_json::Value =
             serde_json::from_str(&sender.encode(&key("KeyV")).unwrap()).unwrap();
         assert!(paste.get("clipboard").is_none());
+    }
+
+    #[test]
+    fn newest_unreferenced_clipboard_coalesces_without_replacing_a_paste_value() {
+        let mut sender = Sender::default();
+        clipboard(&mut sender, "unreferenced A");
+        clipboard(&mut sender, "unreferenced B");
+        sender.encode(&key("KeyV", true)).unwrap();
+        clipboard(&mut sender, "paste C");
+        assert_eq!(pending(&sender), [(3, "paste C".into(), false)]);
+
+        sender.encode(&key("ControlLeft", true)).unwrap();
+        let paste = packet(&sender.encode(&key("KeyV", true)).unwrap());
+        assert_eq!(paste["clipboard"], 3);
+        clipboard(&mut sender, "unreferenced D");
+        clipboard(&mut sender, "latest E");
+        assert_eq!(
+            pending(&sender),
+            [(3, "paste C".into(), true), (5, "latest E".into(), false)]
+        );
+    }
+
+    #[tokio::test]
+    async fn backpressure_keeps_referenced_pastes_in_fifo_order_across_releases() {
+        let mut sender = Sender::default();
+        clipboard(&mut sender, "first paste");
+        sender.encode(&key("ControlLeft", true)).unwrap();
+        let first = packet(&sender.encode(&key("KeyV", true)).unwrap());
+        // The mobile text path starts each paste with ReleaseAll. Its previous
+        // paste's value must still survive while the clipboard channel is busy.
+        sender.encode(&InputEvent::ReleaseAll).unwrap();
+        clipboard(&mut sender, "second paste");
+        sender.encode(&key("ControlLeft", true)).unwrap();
+        let second = packet(&sender.encode(&key("KeyV", true)).unwrap());
+        sender.flush_clipboards(|_| ready(Ok(false))).await.unwrap();
+        assert_eq!(
+            pending(&sender),
+            [
+                (1, "first paste".into(), true),
+                (2, "second paste".into(), true)
+            ]
+        );
+        clipboard(&mut sender, "unreferenced update");
+
+        let mut delivered = Vec::new();
+        sender
+            .flush_clipboards(|message| {
+                let accepted = delivered.is_empty();
+                if accepted {
+                    delivered.push(packet(&message));
+                }
+                ready(Ok(accepted))
+            })
+            .await
+            .unwrap();
+        assert_eq!(delivered[0]["sequence"], first["clipboard"]);
+        assert_eq!(
+            pending(&sender),
+            [
+                (2, "second paste".into(), true),
+                (3, "unreferenced update".into(), false)
+            ]
+        );
+
+        clipboard(&mut sender, "newest update");
+        sender
+            .flush_clipboards(|message| {
+                delivered.push(packet(&message));
+                ready(Ok(true))
+            })
+            .await
+            .unwrap();
+        assert_eq!(delivered[1]["sequence"], second["clipboard"]);
+        assert_eq!(
+            delivered
+                .iter()
+                .map(|value| value["text"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["first paste", "second paste", "newest update"]
+        );
+        assert!(!sender.pending());
+    }
+
+    #[tokio::test]
+    async fn excess_distinct_paste_rejects_without_consuming_epoch_and_recovers_after_drain() {
+        let mut sender = Sender::default();
+        sender.encode(&key("ControlLeft", true)).unwrap();
+        for index in 0..MAX_PINNED_CLIPBOARDS {
+            clipboard(&mut sender, &index.to_string());
+            sender.encode(&key("KeyV", true)).unwrap();
+            sender.encode(&key("KeyV", false)).unwrap();
+        }
+        // Reusing an existing pin does not consume another distinct slot.
+        assert_eq!(
+            packet(&sender.encode(&key("KeyV", true)).unwrap())["clipboard"],
+            16
+        );
+        sender.encode(&key("KeyV", false)).unwrap();
+        clipboard(&mut sender, "seventeenth");
+        assert_eq!(sender.pending_clipboards.len(), MAX_PINNED_CLIPBOARDS + 1);
+        let before = sender.epoch;
+        sender.pending_motion = Some("latest position".into());
+        assert!(sender.encode(&key("KeyV", true)).is_err());
+        assert_eq!(sender.epoch, before);
+        assert!(!sender.keys.contains("KeyV"));
+        assert_eq!(sender.paste_clipboard, 17);
+        assert_eq!(sender.pending_motion.as_deref(), Some("latest position"));
+        assert!(!sender.pending_clipboards.back().unwrap().pinned);
+
+        let mut accepted = false;
+        sender
+            .flush_clipboards(|_| ready(Ok(!std::mem::replace(&mut accepted, true))))
+            .await
+            .unwrap();
+        let paste = packet(&sender.encode(&key("KeyV", true)).unwrap());
+        assert_eq!(paste["epoch"], before + 1);
+        assert_eq!(paste["clipboard"], 17);
+        assert!(
+            sender
+                .pending_clipboards
+                .iter()
+                .all(|pending| pending.pinned)
+        );
+        assert_eq!(sender.pending_clipboards.len(), MAX_PINNED_CLIPBOARDS);
+    }
+
+    #[tokio::test]
+    async fn already_sent_clipboard_remains_referencable_without_a_pending_pin() {
+        let mut sender = Sender::default();
+        clipboard(&mut sender, "in the reliable channel");
+        sender.flush_clipboards(|_| ready(Ok(true))).await.unwrap();
+        sender.encode(&key("MetaRight", true)).unwrap();
+        assert_eq!(
+            packet(&sender.encode(&key("KeyV", true)).unwrap())["clipboard"],
+            1
+        );
+        assert!(sender.pending_clipboards.is_empty());
+    }
+
+    #[test]
+    fn rejected_synthetic_paste_releases_its_modifiers_and_preserves_earlier_pastes() {
+        let mut sender = Sender::default();
+        sender.encode(&key("ControlLeft", true)).unwrap();
+        for index in 0..MAX_PINNED_CLIPBOARDS {
+            clipboard(&mut sender, &index.to_string());
+            sender.encode(&key("KeyV", true)).unwrap();
+        }
+        let events = crate::input_text::paste_events(
+            "overflowing paste".into(),
+            crate::input_text::PasteCode::ControlLeft,
+            true,
+        )
+        .unwrap();
+        let mut rejected = false;
+        for event in events {
+            let epoch = sender.epoch;
+            if sender.encode(&event).is_err() {
+                assert!(
+                    matches!(event, InputEvent::Key { code, pressed: true, .. } if code == "KeyV")
+                );
+                assert_eq!(sender.epoch, epoch);
+                assert!(sender.keys.contains("ControlLeft"));
+                assert!(sender.keys.contains("ShiftLeft"));
+                // Command::Text sends this separate accepted release on rejection.
+                let release = packet(&sender.encode(&InputEvent::ReleaseAll).unwrap());
+                assert_eq!(release["epoch"], epoch + 1);
+                rejected = true;
+                break;
+            }
+        }
+        assert!(rejected);
+        assert!(sender.keys.is_empty());
+        assert_eq!(sender.paste_clipboard, 0);
+        assert_eq!(sender.pending_clipboards.len(), MAX_PINNED_CLIPBOARDS);
+        assert!(
+            sender
+                .pending_clipboards
+                .iter()
+                .all(|pending| pending.pinned)
+        );
     }
 
     #[test]
