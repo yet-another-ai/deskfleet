@@ -10,6 +10,7 @@ interface DraftRequest { id: number; choices: Choices; restore?: Choices; refres
 interface ConfigurationProbe {
   params: { provider: string; workspaceId?: string; probeId: string }
   pending?: Promise<AgentConfiguration>
+  idle?: PromiseWithResolvers<void>
   next?: DraftRequest
   retired: boolean
 }
@@ -28,6 +29,7 @@ export function useAgentConfiguration(target: () => { workspaceId?: string; sess
   const error = ref<string | null>(null)
   const requestedModel = ref<string>()
   let requestId = 0
+  let contextGeneration = 0
   let refreshingRequest: number | null = null
   let probe: ConfigurationProbe | undefined
   let confirmedTarget: { provider: string; workspaceId?: string } | undefined
@@ -50,6 +52,8 @@ export function useAgentConfiguration(target: () => { workspaceId?: string; sess
     current.next?.resolve()
     current.next = undefined
     if (probe === current) probe = undefined
+    // Discovery can follow a replacement immediately. Release still waits for the RPC.
+    current.idle?.resolve()
     // HTTP requests can arrive out of order. Release only after this probe's
     // submitted request settles; skip releasing when the machine is already
     // unreachable since the daemon bounds probe cleanup on its own.
@@ -149,7 +153,11 @@ export function useAgentConfiguration(target: () => { workspaceId?: string; sess
       request.resolve()
       if (refreshingRequest === request.id) refreshingRequest = null
       if (request.id === requestId) { loading.value = false; requestedModel.value = undefined }
-      if (!current.retired) void readDraft(current)
+      if (!current.retired && current.next) void readDraft(current)
+      else {
+        current.idle?.resolve()
+        current.idle = undefined
+      }
     }
   }
 
@@ -241,23 +249,24 @@ export function useAgentConfiguration(target: () => { workspaceId?: string; sess
   }
   /** Completion discovery shares this composer's existing draft provider session. */
   async function discover(): Promise<void> {
-    // A user can pick a new model while the preview is being confirmed.
-    // Wait for that queued edit too, or discovery would replay the old draft.
-    const current = probe
-    while (current?.pending) {
-      await current.pending.catch(() => {})
-      if (current.retired) {
-        if (error.value) throw new Error(error.value)
-        return
-      }
+    const generation = contextGeneration
+    // A queued edit can reuse the probe or replace it during silent revalidation.
+    while (probe?.pending) {
+      await (probe.idle ??= Promise.withResolvers<void>()).promise
+      if (generation !== contextGeneration) return
+      if (error.value) throw new Error(error.value)
     }
     await configure(undefined, true)
-    if (error.value) throw new Error(error.value)
+    if (generation === contextGeneration && error.value) throw new Error(error.value)
   }
-  function invalidate(): void {
+  function leaveContext(): void {
+    ++contextGeneration
     ++requestId
     refreshingRequest = null
     retire()
+  }
+  function invalidate(): void {
+    leaveContext()
     discovered.value = null
     confirmedTarget = undefined
     error.value = null
@@ -280,7 +289,7 @@ export function useAgentConfiguration(target: () => { workspaceId?: string; sess
   watch(() => agents.sessionDefaults, (current, previous) => {
     if (!target().sessionId && current && current !== previous) invalidate()
   })
-  onScopeDispose(() => { ++requestId; retire() })
+  onScopeDispose(leaveContext)
 
   const modelValue = computed(() => requestedModel.value ?? configuration.value?.models?.currentValue)
   const modelName = computed(() => configuration.value?.models?.options.find(option => option.id === modelValue.value)?.name ?? modelValue.value ?? selection.value?.model)
