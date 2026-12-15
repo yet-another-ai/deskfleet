@@ -964,7 +964,8 @@ test("Auto never upgrades to PyroWave from a LAN probe or low-bandwidth signal",
   await session.ready
   expect(f.central.offerPeer).toHaveBeenCalledWith("peer", "offer-1", { codec: "av1", audio: false })
   expect(f.central.createPeer).toHaveBeenCalledTimes(1)
-  f.emit({ type: "peerEvent", peerId: "peer", event: { kind: "error", error: "PyroWave LAN bandwidth fell below threshold", reason: "lowBandwidth" } })
+  const event = { kind: "error", error: "PyroWave LAN bandwidth fell below threshold", reason: "lowBandwidth" } as const
+  f.emit({ type: "peerEvent", peerId: "peer", event })
   await vi.waitFor(() => expect(f.central.closePeer).toHaveBeenCalledWith("peer"))
   const state = () => f.child.send.mock.calls.flatMap(([cmd]) => cmd.type === "ui" ? [cmd.state] : []).at(-1)
   expect(state()).toMatchObject({ status: "error", codecPreference: "auto", codec: "av1" })
