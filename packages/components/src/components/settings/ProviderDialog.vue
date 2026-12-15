@@ -54,8 +54,6 @@ const saving = ref(false)
 const error = ref<string | null>(null)
 const testing = ref(false)
 const setupBusy = ref(false)
-/** A running install or login owns the window so its terminal can use the full height. */
-const setupExpanded = ref(false)
 const resolvedBinaryPath = ref<string>()
 const formDisabled = computed(() => saving.value || setupBusy.value || props.disabled)
 const setupProvider = computed((): AgentProviderInput | null => {
@@ -196,9 +194,7 @@ onBeforeUnmount(() => { finished = true })
 <template>
   <UiDialog
     ref="dialog"
-    class="flex w-[min(72rem,calc(100vw-2rem))] flex-col"
-    :class="setupExpanded ? 'h-[min(48rem,calc(100dvh-2rem))] overflow-hidden!' : 'h-[min(44rem,calc(100dvh-2rem))]'"
-    :data-provider-expanded="setupExpanded ? 'true' : undefined"
+    class="flex h-[min(44rem,calc(100dvh-2rem))] w-[min(72rem,calc(100vw-2rem))] flex-col"
     described
     :prevent-close="saving || setupBusy"
     @close="closed"
@@ -229,8 +225,8 @@ onBeforeUnmount(() => { finished = true })
       </div>
     </div>
 
-    <form v-else class="flex flex-1 flex-col gap-5" :class="setupExpanded && 'min-h-0'" @submit.prevent="submit">
-      <div v-if="!setupExpanded" class="flex flex-col gap-1.5 text-sm">
+    <form v-else class="flex flex-1 flex-col gap-5" @submit.prevent="submit">
+      <div class="flex flex-col gap-1.5 text-sm">
         <label for="provider-name">{{ t("providers.name") }}</label>
         <div class="flex items-stretch gap-2">
           <ProviderIconPicker v-model="icon" :template="template" :disabled="formDisabled" />
@@ -238,7 +234,7 @@ onBeforeUnmount(() => { finished = true })
         </div>
       </div>
 
-      <div v-if="template === 'codebuddy' && !setupExpanded" class="flex flex-col gap-2">
+      <div v-if="template === 'codebuddy'" class="flex flex-col gap-2">
         <div class="flex items-start justify-between gap-4 text-sm">
           <div class="flex flex-col gap-1">
             <label id="provider-codebuddy-china-label" for="provider-codebuddy-china">{{ t("providers.codebuddyChina") }}</label>
@@ -250,12 +246,12 @@ onBeforeUnmount(() => { finished = true })
       </div>
 
       <ProviderSetup
-        :provider="setupProvider" :machine-name="machineName" :disabled="saving || testing || disabled" :fill="setupExpanded"
+        :provider="setupProvider" :machine-name="machineName" :disabled="saving || testing || disabled"
         :probe="probe" :install="install" :login="login"
-        @active="setupExpanded = $event" @busy="setupBusy = $event" @resolved="resolvedBinaryPath = $event" @binary-path="binaryPath = $event" @edit-path="editPath"
+        @busy="setupBusy = $event" @resolved="resolvedBinaryPath = $event" @binary-path="binaryPath = $event" @edit-path="editPath"
       />
 
-      <CollapsibleRoot v-if="!setupExpanded" v-model:open="advanced" :unmount-on-hide="false" class="text-sm" data-provider-advanced>
+      <CollapsibleRoot v-model:open="advanced" :unmount-on-hide="false" class="text-sm" data-provider-advanced>
         <CollapsibleTrigger class="flex w-fit cursor-pointer items-center gap-1.5 rounded-md outline-offset-2 text-[13px] text-ui-text-muted ui-motion hover:text-ui-text">
           <ChevronRight :size="14" :stroke-width="1.75" class="ui-motion" :class="advanced && 'rotate-90'" aria-hidden="true" />
           {{ t("providers.advanced") }}
@@ -292,26 +288,24 @@ onBeforeUnmount(() => { finished = true })
       </CollapsibleRoot>
 
       <p v-if="error" role="alert" class="m-0 text-sm text-ui-danger">{{ error }}</p>
-      <template v-if="!setupExpanded">
-        <p v-if="testing" role="status" class="ui-notice m-0 border-ui-border text-ui-text-muted" data-provider-test-result>
-          <LoaderCircle :size="15" :stroke-width="2" class="shrink-0 animate-spin" aria-hidden="true" />{{ t("providers.testing") }}
-        </p>
-        <p v-else-if="testResult?.ok" role="status" class="ui-notice m-0 border-ui-success/30 bg-ui-success/8" data-provider-test-result>
-          <CircleCheck :size="15" :stroke-width="2" class="shrink-0 text-ui-success" aria-hidden="true" />{{ t("providers.testSucceeded", { agent: testResult.agentName }) }}
-        </p>
-        <div v-else-if="testResult" role="alert" class="flex flex-col gap-2 rounded-xl border border-ui-danger/30 bg-ui-danger/8 px-3 py-2 text-[13px]" data-provider-test-result>
-          <div class="flex min-h-6 items-center gap-2">
-            <CircleX :size="15" :stroke-width="2" class="shrink-0 text-ui-danger" aria-hidden="true" />
-            <span class="min-w-0 flex-1 break-words" data-provider-test-summary>{{ t("providers.testFailed", { error: testSummary }) }}</span>
-            <UiButton variant="ghost" size="sm" v-if="testHasDetails" type="button" class="shrink-0 cursor-pointer hover:bg-ui-hover" :aria-expanded="testDetails" data-provider-test-details-toggle @click="testDetails = !testDetails">{{ t(testDetails ? "providers.hideDetails" : "providers.showDetails") }}</UiButton>
-          </div>
-          <UiScrollArea v-if="testDetails" orientation="both" fade-size="sm" class="max-h-48 rounded-lg bg-ui-canvas/60">
-            <pre class="m-0 p-2.5 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words text-ui-text-muted select-text" data-provider-test-details>{{ testResult.error.trim() }}</pre>
-          </UiScrollArea>
+      <p v-if="testing" role="status" class="ui-notice m-0 border-ui-border text-ui-text-muted" data-provider-test-result>
+        <LoaderCircle :size="15" :stroke-width="2" class="shrink-0 animate-spin" aria-hidden="true" />{{ t("providers.testing") }}
+      </p>
+      <p v-else-if="testResult?.ok" role="status" class="ui-notice m-0 border-ui-success/30 bg-ui-success/8" data-provider-test-result>
+        <CircleCheck :size="15" :stroke-width="2" class="shrink-0 text-ui-success" aria-hidden="true" />{{ t("providers.testSucceeded", { agent: testResult.agentName }) }}
+      </p>
+      <div v-else-if="testResult" role="alert" class="flex flex-col gap-2 rounded-xl border border-ui-danger/30 bg-ui-danger/8 px-3 py-2 text-[13px]" data-provider-test-result>
+        <div class="flex min-h-6 items-center gap-2">
+          <CircleX :size="15" :stroke-width="2" class="shrink-0 text-ui-danger" aria-hidden="true" />
+          <span class="min-w-0 flex-1 break-words" data-provider-test-summary>{{ t("providers.testFailed", { error: testSummary }) }}</span>
+          <UiButton variant="ghost" size="sm" v-if="testHasDetails" type="button" class="shrink-0 cursor-pointer hover:bg-ui-hover" :aria-expanded="testDetails" data-provider-test-details-toggle @click="testDetails = !testDetails">{{ t(testDetails ? "providers.hideDetails" : "providers.showDetails") }}</UiButton>
         </div>
-      </template>
+        <UiScrollArea v-if="testDetails" orientation="both" fade-size="sm" class="max-h-48 rounded-lg bg-ui-canvas/60">
+          <pre class="m-0 p-2.5 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words text-ui-text-muted select-text" data-provider-test-details>{{ testResult.error.trim() }}</pre>
+        </UiScrollArea>
+      </div>
 
-      <div v-if="!setupExpanded" class="mt-auto flex shrink-0 flex-wrap justify-end gap-2">
+      <div class="mt-auto flex shrink-0 flex-wrap justify-end gap-2">
         <UiButton type="button" class="mr-auto" :title="t('providers.testDescription')" :disabled="testing || formDisabled" data-provider-test @click="runTest">{{ testing ? t("providers.testing") : t("providers.test") }}</UiButton>
         <UiButton type="button" :disabled="saving || setupBusy" @click="cancel">{{ t("catalog.cancel") }}</UiButton>
         <UiButton variant="primary" type="submit" :loading="saving" :disabled="formDisabled">{{ saving ? t("catalog.saving") : t(initial ? "catalog.save" : "providers.add") }}</UiButton>

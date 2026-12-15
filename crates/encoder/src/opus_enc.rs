@@ -44,6 +44,7 @@ pub struct OpusEncoder {
     frame_duration_ns: u64,
     buffer: Vec<f32>,
     output_buf: Vec<u8>,
+    bitrate_bps: u32,
 }
 
 impl OpusEncoder {
@@ -92,7 +93,30 @@ impl OpusEncoder {
             buffer: Vec::new(),
             // Max Opus packet size is ~4000 bytes; 8000 is generous.
             output_buf: vec![0u8; 8000],
+            bitrate_bps: config.bitrate_bps,
         })
+    }
+
+    /// Retarget the live encoder without discarding a partial PCM frame or
+    /// changing its channel layout and timestamp cadence.
+    pub fn set_bitrate(&mut self, bitrate_bps: u32) -> Result<(), EncoderError> {
+        if bitrate_bps == 0 {
+            return Err(EncoderError::InvalidConfig(
+                "Opus bitrate must be positive".into(),
+            ));
+        }
+        let bitrate = i32::try_from(bitrate_bps)
+            .map_err(|_| EncoderError::InvalidConfig("Opus bitrate too large".into()))?;
+        if bitrate_bps == self.bitrate_bps {
+            return Ok(());
+        }
+        self.encoder
+            .set_bitrate(opus::Bitrate::Bits(bitrate))
+            .map_err(|error| {
+                EncoderError::Platform(format!("failed to set Opus bitrate: {error}"))
+            })?;
+        self.bitrate_bps = bitrate_bps;
+        Ok(())
     }
 
     /// Feed interleaved float32 PCM samples and get back encoded Opus packets.

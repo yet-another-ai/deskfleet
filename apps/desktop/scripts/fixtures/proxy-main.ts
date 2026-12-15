@@ -7,7 +7,7 @@ import { join } from "node:path"
 import type { Duplex } from "node:stream"
 import { app, session } from "electron"
 import { HttpCentralClient, type SavedAccount } from "@deskfleet/client/http-central"
-import { desktopCentralTransport } from "../../src/main/central-transport.ts"
+import { desktopCentralTransport } from "../../src/main/core/central-transport.ts"
 
 process.on("message", () => app.quit())
 process.on("disconnect", () => app.quit())

@@ -5,8 +5,8 @@ import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { promisify } from "node:util"
 import { installSmokeMachine } from "./smoke-machine-client.ts"
-import { attachMainRenderer } from "../../src/main/ipc.ts"
-import { installRendererPermissions, registerRendererScheme, resolveRendererResourcePath } from "../../src/main/renderer-protocol.ts"
+import { attachMainRenderer } from "../../src/main/core/ipc.ts"
+import { configureRendererPermissions, registerRendererScheme, resolveRendererResourcePath } from "../../src/main/core/renderer-protocol.ts"
 import { BUNDLED_RENDERER_URL, RENDERER_SCHEME } from "../../src/shared/renderer-security.ts"
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
 
@@ -467,7 +467,7 @@ void app.whenReady().then(async () => {
   const argument = process.argv.find(value => value.startsWith("--agent-smoke-context="))
   if (!argument) throw new Error("Missing Agent smoke context")
   const context = JSON.parse(argument.slice("--agent-smoke-context=".length)) as AgentSmokeContext
-  installRendererPermissions()
+  configureRendererPermissions()
   protocol.handle(RENDERER_SCHEME, async request => {
     if (request.method !== "GET") return new Response(null, { status: 405 })
     const path = resolveRendererResourcePath(request.url, context.rendererDirectory)

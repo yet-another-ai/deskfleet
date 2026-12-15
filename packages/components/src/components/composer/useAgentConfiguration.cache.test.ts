@@ -242,6 +242,72 @@ test("command discovery during a preview waits for the user's queued model witho
   expect(api.mock.calls[4]![0].composer).toBeUndefined()
 })
 
+test.each(["refresh", "edit"])("discovery follows a model edit that supersedes a silent refresh (%s finishes first)", async first => {
+  const clock = vi.spyOn(Date, "now").mockReturnValue(0)
+  const refresh = Promise.withResolvers<AgentConfiguration>()
+  const edit = Promise.withResolvers<AgentConfiguration>()
+  const commands = [{ name: "review", description: "Review" }]
+  const skills = [{ id: "lint", name: "Lint", description: "Lint", invocation: "$lint" }]
+  const api = vi.mocked(agents.agentConfiguration)
+    .mockResolvedValueOnce(snapshot())
+    .mockReturnValueOnce(refresh.promise)
+    .mockReturnValueOnce(edit.promise)
+    .mockResolvedValueOnce({ ...snapshot("beta"), commands, skills })
+  const { menu } = picker()
+  menu.toggle(); await flushPromises()
+  clock.mockReturnValue(configurationLifetimeMs)
+  menu.toggle(); menu.toggle()
+  const discovery = menu.discover()
+  const changing = menu.changeModel("beta")
+  const editProbe = api.mock.calls[2]![0].probeId
+  expect(editProbe).not.toBe(api.mock.calls[1]![0].probeId)
+  if (first === "refresh") refresh.resolve(snapshot())
+  await flushPromises()
+  expect(api).toHaveBeenCalledTimes(3)
+  edit.resolve(snapshot("beta"))
+  await changing
+  await flushPromises()
+  expect(api).toHaveBeenCalledTimes(4)
+  expect(api.mock.calls[3]![0]).toMatchObject({ probeId: editProbe, model: "beta", composer: true })
+  await discovery
+  if (first === "edit") {
+    expect(agents.releaseAgentConfiguration).not.toHaveBeenCalled()
+    refresh.resolve(snapshot())
+  }
+  await flushPromises()
+  expect(menu.configuration.value).toMatchObject({ commands, skills, models: { currentValue: "beta" } })
+  expect(agents.releaseAgentConfiguration).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ probeId: api.mock.calls[1]![0].probeId }))
+})
+
+test("completion discovery propagates a failed edit without requesting commands for the previous model", async () => {
+  const pending = Promise.withResolvers<AgentConfiguration>()
+  const api = vi.mocked(agents.agentConfiguration).mockResolvedValueOnce(snapshot()).mockReturnValueOnce(pending.promise)
+  const { menu } = picker()
+  menu.toggle(); await flushPromises()
+  const change = menu.changeModel("beta")
+  const discovery = menu.discover()
+  pending.reject(new Error("Beta unavailable"))
+  await expect(discovery).rejects.toThrow("Beta unavailable")
+  await change
+  expect(api).toHaveBeenCalledTimes(2)
+  expect(menu.modelValue.value).toBe("alpha")
+})
+
+test.each(["workspace", "dispose"])("waiting discovery stops when its draft context changes (%s)", async reason => {
+  const pending = Promise.withResolvers<AgentConfiguration>()
+  const api = vi.mocked(agents.agentConfiguration).mockReturnValueOnce(pending.promise).mockResolvedValue(snapshot())
+  const { menu, target, scope } = picker()
+  menu.toggle()
+  const discovery = menu.discover()
+  if (reason === "workspace") target.workspaceId = "22"
+  else scope.stop()
+  await flushPromises()
+  pending.resolve(snapshot())
+  await discovery
+  expect(api.mock.calls.some(([params]) => params.composer)).toBe(false)
+  expect(api).toHaveBeenCalledTimes(reason === "workspace" ? 2 : 1)
+})
+
 test("a matrix miss restores locally confirmed choices into a fresh probe", async () => {
   const { menu } = picker()
   menu.toggle(); await flushPromises()

@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { CalendarClock, LoaderCircle, MessagesSquare, Search } from "@lucide/vue"
-import { useFocus } from "@vueuse/core"
+import { CalendarClock, Copy, LoaderCircle, MessagesSquare, Search } from "@lucide/vue"
+import { createReusableTemplate, useFocus } from "@vueuse/core"
 import { computed, useId, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { useRoute, useRouter } from "vue-router"
@@ -8,14 +8,19 @@ import type { SearchResult } from "@deskfleet/client/search"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
 import { useSearch, type SearchKind } from "../../composables/useSearch.ts"
 import { useSidebarPanel } from "../../composables/useSidebarPanel.ts"
+import { useFleetStore } from "../../stores/fleet.ts"
 import SearchHighlight from "../search/SearchHighlight.vue"
 import UiButton from "../common/UiButton.vue"
+import UiContextMenu from "../common/UiContextMenu.vue"
+import { copyClipboardText, UiMenuItem } from "../common/ui-menu.ts"
 import UiScrollArea from "../common/UiScrollArea.vue"
+import SessionContextMenu from "../session/SessionContextMenu.vue"
 
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const account = useAccountSession()
+const fleet = useFleetStore()
 const sidebarPanel = useSidebarPanel()
 const inputId = useId()
 const input = useTemplateRef<HTMLInputElement>("input")
@@ -49,6 +54,19 @@ function open(result: SearchResult): void {
   if (account) account.openMachineRoute(result.machineId, destination)
   else void router.push(destination)
 }
+
+function sessionMeta(result: SearchResult) {
+  const sameMachine = !account || account.machineId.value === result.machineId
+  const found = sameMachine ? fleet.findSession(result.resourceId) : undefined
+  const online = found?.machine.online ?? account?.machines.value.find(m => m.id === result.machineId)?.online ?? false
+  return {
+    context: found?.session.context,
+    archiveState: found?.session.archiveState,
+    disabled: !online || !found,
+  }
+}
+
+const [DefineResultButton, ReuseResultButton] = createReusableTemplate<{ result: SearchResult }>()
 </script>
 
 <template>
@@ -98,27 +116,48 @@ function open(result: SearchResult): void {
         <p class="m-0 leading-relaxed">{{ t("search.emptyHint") }}</p>
       </div>
 
+      <DefineResultButton v-slot="{ result }">
+        <button
+          type="button"
+          data-sidebar-search-result
+          class="ui-nav-item h-auto min-h-10 w-full flex-col items-start gap-0.5 px-2.5 py-2 text-left"
+          :class="isActiveResult(result) && 'ui-nav-active'"
+          :aria-current="isActiveResult(result) ? 'page' : undefined"
+          @click="open(result)"
+        >
+          <span class="flex w-full min-w-0 items-center gap-1.5">
+            <component :is="result.kind === 'chat' ? MessagesSquare : CalendarClock" :size="14" :stroke-width="1.75" class="shrink-0 opacity-75" aria-hidden="true" />
+            <span class="min-w-0 flex-1 truncate text-[13px] font-medium"><SearchHighlight :text="result.title || t('search.untitled')" :query="query" /></span>
+          </span>
+          <span v-if="result.snippet" class="line-clamp-2 w-full break-words pl-5 text-xs leading-4 text-ui-text-muted">
+            <SearchHighlight :text="result.snippet" :query="query" />
+          </span>
+          <span class="w-full truncate pl-5 text-[11px] text-ui-text-faint">
+            {{ result.machineName }}<template v-if="result.workspaceName"> · {{ result.workspaceName }}</template>
+          </span>
+        </button>
+      </DefineResultButton>
+
       <ul v-if="results.length" class="m-0 flex list-none flex-col gap-1 p-0">
         <li v-for="result in results" :key="`${result.kind}:${result.machineId}:${result.resourceId}:${result.entryId ?? ''}`">
-          <button
-            type="button"
-            data-sidebar-search-result
-            class="ui-nav-item h-auto min-h-10 w-full flex-col items-start gap-0.5 px-2.5 py-2 text-left"
-            :class="isActiveResult(result) && 'ui-nav-active'"
-            :aria-current="isActiveResult(result) ? 'page' : undefined"
-            @click="open(result)"
+          <SessionContextMenu
+            v-if="result.kind === 'chat'"
+            :machine-id="result.machineId"
+            :session-id="result.resourceId"
+            :title="result.title || t('search.untitled')"
+            :context="sessionMeta(result).context"
+            :archive-state="sessionMeta(result).archiveState"
+            :disabled="sessionMeta(result).disabled"
           >
-            <span class="flex w-full min-w-0 items-center gap-1.5">
-              <component :is="result.kind === 'chat' ? MessagesSquare : CalendarClock" :size="14" :stroke-width="1.75" class="shrink-0 opacity-75" aria-hidden="true" />
-              <span class="min-w-0 flex-1 truncate text-[13px] font-medium"><SearchHighlight :text="result.title || t('search.untitled')" :query="query" /></span>
-            </span>
-            <span v-if="result.snippet" class="line-clamp-2 w-full break-words pl-5 text-xs leading-4 text-ui-text-muted">
-              <SearchHighlight :text="result.snippet" :query="query" />
-            </span>
-            <span class="w-full truncate pl-5 text-[11px] text-ui-text-faint">
-              {{ result.machineName }}<template v-if="result.workspaceName"> · {{ result.workspaceName }}</template>
-            </span>
-          </button>
+            <ReuseResultButton :result="result" />
+          </SessionContextMenu>
+          <UiContextMenu v-else :label="result.title || t('search.untitled')" menu-class="w-44">
+            <ReuseResultButton :result="result" />
+            <template #menu>
+              <UiMenuItem :icon="CalendarClock" data-search-result-action="open" @select="open(result)">{{ t("contextMenu.open") }}</UiMenuItem>
+              <UiMenuItem :icon="Copy" data-search-result-action="copy-title" @select="copyClipboardText(result.title || t('search.untitled'))">{{ t("contextMenu.copyTitle") }}</UiMenuItem>
+            </template>
+          </UiContextMenu>
         </li>
       </ul>
 

@@ -5,12 +5,13 @@ import { pathToFileURL } from "node:url"
 import { app, BrowserWindow, nativeTheme, net, protocol } from "electron"
 import type { AppearanceSettings } from "@deskfleet/client/appearance"
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
-import { AppearanceSettingsController } from "../../src/main/appearance-settings.ts"
-import { installAppearance } from "../../src/main/appearance.ts"
-import { attachMainRenderer } from "../../src/main/ipc.ts"
-import { getMainLocale } from "../../src/main/i18n.ts"
-import { installRendererPermissions, registerRendererScheme, resolveRendererResourcePath } from "../../src/main/renderer-protocol.ts"
-import { followSystemTheme, windowChromeOptions } from "../../src/main/window-chrome.ts"
+import { createContainer, provide, start } from "injeca"
+import { provideAppearance } from "../../src/main/core/appearance.ts"
+import { attachMainRenderer, getWindowIpc } from "../../src/main/core/ipc.ts"
+import { getMainLocale } from "../../src/main/core/i18n.ts"
+import { windowIpcCoreKey } from "../../src/main/core/keys.ts"
+import { configureRendererPermissions, registerRendererScheme, resolveRendererResourcePath } from "../../src/main/core/renderer-protocol.ts"
+import { followSystemTheme, windowChromeOptions } from "../../src/main/core/window-chrome.ts"
 import { installOfflineSmokeStubs } from "./smoke-stubs.ts"
 import { BUNDLED_RENDERER_URL, RENDERER_SCHEME } from "../../src/shared/renderer-security.ts"
 
@@ -226,13 +227,15 @@ void app.whenReady().then(async () => {
   const argument = process.argv.find(value => value.startsWith("--appearance-smoke-context="))
   if (!argument) throw new Error("Missing appearance smoke context")
   const context = JSON.parse(argument.slice("--appearance-smoke-context=".length)) as AppearanceSmokeContext
-  installRendererPermissions()
+  configureRendererPermissions()
   protocol.handle(RENDERER_SCHEME, request => {
     const path = resolveRendererResourcePath(request.url, context.rendererDirectory)
     return request.method === "GET" && path ? net.fetch(pathToFileURL(path).toString()) : new Response(null, { status: 400 })
   })
-  const controller = new AppearanceSettingsController(join(context.profileDirectory, "appearance.json"))
-  installAppearance(controller)
+  const container = createContainer()
+  provide(container, windowIpcCoreKey, () => getWindowIpc())
+  provideAppearance(container, context.profileDirectory)
+  await start(container)
   installOfflineSmokeStubs("/smoke/worktrees")
   if (context.phase === "restore") {
     assert.equal(nativeTheme.themeSource, "dark", "Native theme must restore before window creation")

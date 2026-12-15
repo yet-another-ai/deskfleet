@@ -330,6 +330,7 @@ export class AgentConfigurationCache {
       // A composer may already be waiting on the same session's commands.
       // Finish that read before changing the session's selected model.
       if (entry.initialComposer) await entry.initialComposer
+      if (generation !== entry.matrixGeneration || expired) return
       const alternatives = root.models?.options.filter(option => option.id !== root.models?.currentValue) ?? []
       failed = false
       for (const [index, model] of alternatives.entries()) {

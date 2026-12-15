@@ -237,7 +237,10 @@ for (const ending of ["expiry", "revocation"] as const) {
     const agent = f.open("agent"), terminal = f.open("terminal")
     await Promise.all([agent.stream.ready, terminal.stream.ready])
     await f.rpc(terminal.stream, 1, "attach", { sessionId: "shell" })
-    await until(() => f.terminalListeners.size === 1)
+    // Attaching registers a listener before replay and its acknowledgements
+    // finish. Expire the grant only once the viewer has received that replay.
+    await until(() => terminal.messages.some(value => value.event?.kind === "ready"))
+    assert.equal(f.terminalListeners.size, 1)
     if (ending === "revocation") await f.server.reconcile([])
     else {
       f.expire()

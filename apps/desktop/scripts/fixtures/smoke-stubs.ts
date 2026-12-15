@@ -1,7 +1,7 @@
 import { applyHostSettingsPatch, defaultHostSettings, type HostSettingsPatch } from "@deskfleet/protocol/host-settings"
 import { ipcMain } from "electron"
 import type { CatalogSnapshot } from "@deskfleet/client/catalog"
-import { getMainIpc, handleApi, isMainRendererSender } from "../../src/main/ipc.ts"
+import { getMainIpc, handleApi, isMainRendererSender } from "../../src/main/core/ipc.ts"
 import { settingsEvents } from "../../src/shared/ipc-events.ts"
 
 /** Install offline settings and empty terminal stubs on main IPC for UI smoke fixtures without a daemon. */

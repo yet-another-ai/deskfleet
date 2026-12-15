@@ -9,6 +9,7 @@ import { decodeTerminalBytes } from "../../services/terminal-client.ts"
 import { useTerminalsStore, type TerminalAttachment } from "../../stores/terminals.ts"
 import TerminalSurface from "./TerminalSurface.vue"
 import ErrorNotice from "../common/ErrorNotice.vue"
+import { extractTerminalBufferText } from "./terminal-buffer.ts"
 
 export type TerminalConnection = "connecting" | "replaying" | "connected" | "disconnected" | "ended" | "error"
 
@@ -16,9 +17,20 @@ const MAX_PENDING_INPUT = 4096
 const INITIAL_RETRY_MS = 1_500
 const MAX_RETRY_MS = 15_000
 
-const props = defineProps<{ terminalId: string; readOnly?: boolean; independent?: boolean }>()
+const props = defineProps<{
+  terminalId: string
+  readOnly?: boolean
+  independent?: boolean
+  /** Read the final buffer when the process exits; callers use it to quote a setup failure. */
+  captureOutput?: boolean
+}>()
 /** The surrounding tab shows the connection and the title the running program reports. */
-const emit = defineEmits<{ connection: [state: TerminalConnection, label: string]; title: [title: string] }>()
+const emit = defineEmits<{
+  connection: [state: TerminalConnection, label: string]
+  title: [title: string]
+  /** The terminal stopped and every output byte it produced is parsed into the buffer. */
+  settled: [output: string]
+}>()
 const { t } = useI18n()
 const terminals = useTerminalsStore()
 const visibility = useDocumentVisibility()
@@ -44,6 +56,24 @@ let attachment: TerminalAttachment | null = null
 let disposed = false
 let retryAttempt = 0
 let pendingInput = ""
+let settled = false
+const pendingWrites = ref(0)
+/** The channel reported the terminal's final state after sending all of its output. */
+const outputEnded = ref(false)
+
+/** Report the final buffer only after replay, exit, and every queued write have all completed. */
+function settle(): void {
+  if (!props.captureOutput || disposed || settled || !replayed.value || !outputEnded.value || pendingWrites.value > 0) return
+  settled = true
+  emit("settled", snapshot())
+}
+
+/** Read the currently parsed buffer; callers capture a failure before unmounting the surface. */
+function snapshot(): string {
+  const terminal = surface.value?.terminal
+  return terminal ? extractTerminalBufferText(terminal).text : ""
+}
+watch([replayed, outputEnded, pendingWrites], settle)
 
 watchImmediate(() => terminals.sessions.find(terminal => terminal.id === props.terminalId), summary => {
   if (!summary) return
@@ -132,6 +162,9 @@ async function connect(): Promise<void> {
   connecting.value = true
   attached.value = false
   replayed.value = false
+  settled = false
+  pendingWrites.value = 0
+  outputEnded.value = false
   failure.value = null
   failureRelayDeniedReason.value = undefined
   const known = terminals.sessions.find(terminal => terminal.id === props.terminalId)
@@ -145,18 +178,25 @@ async function connect(): Promise<void> {
       replayed.value = false
       surface.value?.reset()
     } else if (event.kind === "output") {
-      if (surface.value) surface.value.write(decodeTerminalBytes(event.data), acknowledge)
-      else acknowledge()
+      if (surface.value) {
+        pendingWrites.value++
+        surface.value.write(decodeTerminalBytes(event.data), () => { pendingWrites.value--; acknowledge(); settle() })
+      } else acknowledge()
     } else if (event.kind === "ready") {
       replayed.value = true
+      settle()
     } else if (event.kind === "exit") {
       sessionStatus.value = "exited"
       exitCode.value = event.exitCode
+      outputEnded.value = true
+      settle()
     } else if (event.kind === "hungup") {
       attached.value = false
     } else {
       attached.value = false
       failed(event.error, relayDenied(active))
+      outputEnded.value = true
+      settle()
     }
   }, { ...(props.independent ? { independent: true } : {}), ...initialSize })
   attachment = active
@@ -204,6 +244,8 @@ onBeforeUnmount(() => {
   pendingInput = ""
   attachment?.detach()
 })
+
+defineExpose({ snapshot })
 </script>
 
 <template>

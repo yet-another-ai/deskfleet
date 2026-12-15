@@ -11,6 +11,8 @@ use deskfleet_encoder::Codec;
 use tokio::sync::{broadcast, oneshot, watch};
 use tokio::task::JoinHandle;
 
+use super::budget::CaptureBudget;
+use super::keyframes::KeyframeRequests;
 use super::{CaptureSource, DesktopConfig, FIRST_FRAME_TIMEOUT, MediaError, Packet};
 use crate::rtc::{Peer, VideoCodec};
 
@@ -107,7 +109,7 @@ impl DesktopStreamPool {
         if codec == Codec::PyroWave
             && config.max_width.is_none()
             && config.max_height.is_none()
-            && config.bitrate_bps <= crate::rtc::INITIAL_BITRATE_BPS
+            && config.bitrate_bps <= crate::rtc::DEFAULT_VIDEO_CEILING_BPS
         {
             // Default PyroWave LAN streams to a high-bandwidth ceiling when
             // callers omit an explicit high bitrate.
@@ -142,7 +144,7 @@ impl DesktopStreamPool {
                 if let Some(source) = sources.get(&profile).and_then(Weak::upgrade) {
                     source
                 } else {
-                    let source = Arc::new(Source::new());
+                    let source = Arc::new(Source::new(codec));
                     sources.insert(profile.clone(), Arc::downgrade(&source));
                     source
                 }
@@ -268,7 +270,7 @@ trait Capture {
     fn poll(
         &mut self,
         keyframe: bool,
-        estimate: Option<f64>,
+        budget: Option<CaptureBudget>,
         video_paused: bool,
     ) -> Result<super::CaptureBatch, MediaError>;
     fn stop(self: Box<Self>) -> Result<(), MediaError>;
@@ -278,10 +280,10 @@ impl Capture for CaptureSource {
     fn poll(
         &mut self,
         keyframe: bool,
-        estimate: Option<f64>,
+        budget: Option<CaptureBudget>,
         video_paused: bool,
     ) -> Result<super::CaptureBatch, MediaError> {
-        CaptureSource::poll(self, keyframe, estimate, video_paused)
+        CaptureSource::poll(self, keyframe, budget, video_paused)
     }
 
     fn stop(self: Box<Self>) -> Result<(), MediaError> {
@@ -294,6 +296,7 @@ trait Viewer: Send + Sync {
     fn take_keyframe_request(&self) -> bool;
     fn target_bitrate(&self) -> Option<watch::Receiver<f64>>;
     fn video_send_congested(&self) -> bool;
+    fn audio_enabled(&self) -> bool;
     fn report_error(&self, error: &MediaError);
     async fn write(&self, packet: Packet) -> Result<(), MediaError>;
 }
@@ -309,12 +312,18 @@ impl Viewer for Peer {
     fn video_send_congested(&self) -> bool {
         self.video_send_congested()
     }
+    fn audio_enabled(&self) -> bool {
+        self.audio_enabled()
+    }
     fn report_error(&self, error: &MediaError) {
         self.report_media_error(error.to_string(), error.fallback_reason());
     }
     async fn write(&self, packet: Packet) -> Result<(), MediaError> {
         match packet {
-            Packet::Video(data, duration, timestamp_ns, _) => {
+            Packet::Video(data, duration, timestamp_ns, keyframe) => {
+                if keyframe {
+                    self.begin_video_keyframe();
+                }
                 self.write_video_at(data, duration, timestamp_ns).await
             }
             Packet::Audio(data, duration, timestamp_ns) => {
@@ -329,6 +338,7 @@ impl Viewer for Peer {
 struct Member {
     viewer: Arc<dyn Viewer>,
     bitrate: Option<watch::Receiver<f64>>,
+    audio: bool,
 }
 
 #[derive(Default)]
@@ -353,6 +363,7 @@ impl CaptureOutcome {
 }
 
 struct Source {
+    pyrowave: bool,
     members: Mutex<Members>,
     started: AtomicBool,
     stopping: AtomicBool,
@@ -365,8 +376,9 @@ struct Source {
 }
 
 impl Source {
-    fn new() -> Self {
+    fn new(codec: Codec) -> Self {
         Self {
+            pyrowave: codec == Codec::PyroWave,
             members: Mutex::new(Members::default()),
             started: AtomicBool::new(false),
             stopping: AtomicBool::new(false),
@@ -387,12 +399,13 @@ impl Source {
         let id = members.next;
         members.next += 1;
         let video = self.video_packets.subscribe();
-        let audio = audio.then(|| self.audio_packets.subscribe());
+        let audio_packets = audio.then(|| self.audio_packets.subscribe());
         members.viewers.insert(
             id,
             Member {
                 bitrate: viewer.target_bitrate(),
                 viewer,
+                audio,
             },
         );
         self.keyframe.store(true, Ordering::Relaxed);
@@ -402,7 +415,7 @@ impl Source {
                 id: Some(id),
             },
             video,
-            audio,
+            audio: audio_packets,
         })
     }
 
@@ -436,9 +449,9 @@ impl Source {
         });
     }
 
-    fn feedback(&self) -> (bool, Option<f64>, bool) {
+    fn feedback(&self) -> (bool, Option<CaptureBudget>, bool) {
         let mut keyframe = self.keyframe.swap(false, Ordering::Relaxed);
-        let mut estimate: Option<f64> = None;
+        let mut budget: Option<CaptureBudget> = None;
         let mut video_paused = true;
         let mut members = self.members.lock();
         for member in members.viewers.values_mut() {
@@ -448,12 +461,16 @@ impl Source {
             video_paused &= member.viewer.video_send_congested();
             if let Some(bitrate) = &mut member.bitrate {
                 let target = *bitrate.borrow_and_update();
-                if target.is_finite() && target > 0.0 {
-                    estimate = Some(estimate.map_or(target, |current| current.min(target)));
+                if let Some(target) = CaptureBudget::for_estimate(
+                    target,
+                    member.audio && member.viewer.audio_enabled(),
+                    self.pyrowave,
+                ) {
+                    budget = Some(budget.map_or(target, |current| current.combine(target)));
                 }
             }
         }
-        (keyframe, estimate, video_paused)
+        (keyframe, budget, video_paused)
     }
 
     fn capture(
@@ -466,12 +483,14 @@ impl Source {
         };
         let deadline = Instant::now() + FIRST_FRAME_TIMEOUT;
         let mut has_video = false;
+        let mut keyframes = KeyframeRequests::default();
         let result = (|| {
             while !self.stopping.load(Ordering::Relaxed) {
                 if !has_video && Instant::now() >= deadline {
                     return Err(self.startup_error());
                 }
                 let (keyframe, bitrate, video_paused) = self.feedback();
+                let keyframe = keyframes.poll(keyframe, video_paused, Instant::now());
                 let batch = capture.poll(keyframe, bitrate, video_paused)?;
                 self.encoder_started
                     .store(batch.encoder_started, Ordering::Relaxed);

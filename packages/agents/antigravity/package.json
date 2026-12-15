@@ -9,7 +9,6 @@
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "2.13.2",
-    "@deskfleet/agent-core": "workspace:*",
-    "@deskfleet/protocol": "workspace:*"
+    "@deskfleet/agent-core": "workspace:*"
   }
 }

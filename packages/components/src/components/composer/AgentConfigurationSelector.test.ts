@@ -998,3 +998,27 @@ test("skips releasing a draft probe after a machine-unreachable configuration fa
   await flushPromises()
   expect(agents.releaseAgentConfiguration).not.toHaveBeenCalled()
 })
+
+test("offers provider login and re-login in the configuration menu and its error state", async () => {
+  const snapshot = {
+    revision: "test-settings",
+    shellEnvironmentDefault: true,
+    templates: [],
+    providers: [{ id: "codex", template: "codex" as const, name: "Codex", env: {} }],
+  }
+  const list = vi.spyOn(platformClient.providers, "list").mockResolvedValue(snapshot)
+  const probe = vi.spyOn(platformClient.providers, "probe").mockResolvedValue({ status: "found", auth: "unauthenticated", installable: true, loginAvailable: true })
+  const view = render(); await trigger(view).trigger("click")
+  await vi.waitFor(() => expect(content(view).get("[data-agent-login]").text()).toBe("Log in"))
+  expect(list).toHaveBeenCalled()
+  view.unmount(); wrappers.splice(wrappers.indexOf(view), 1)
+
+  probe.mockResolvedValue({ status: "found", auth: "authenticated", installable: true, loginAvailable: true })
+  vi.mocked(agents.agentConfiguration).mockRejectedValueOnce(new Error("Codex is not authenticated"))
+  const errored = render("22"); await trigger(errored).trigger("click")
+  await vi.waitFor(() => expect(content(errored).get("[data-agent-login-error]").text()).toBe("Re-login"))
+  await content(errored).get("[data-agent-login-error]").trigger("click")
+  await flushPromises()
+  expect(probe).toHaveBeenCalled()
+  await vi.waitFor(() => expect(document.body.querySelector("[data-provider-login-dialog]")).not.toBeNull())
+})

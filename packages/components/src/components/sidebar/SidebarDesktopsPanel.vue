@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { LayoutGrid, LocateFixed, MonitorPlay, Plus, RefreshCw, SquareTerminal, Unplug } from "@lucide/vue"
+import { Activity, FolderSync, LayoutGrid, LocateFixed, MonitorPlay, Plus, RefreshCw, SquareTerminal, Unplug } from "@lucide/vue"
 import { computed } from "vue"
 import { useI18n } from "vue-i18n"
 import { RouterLink, useRoute, useRouter } from "vue-router"
@@ -7,6 +7,8 @@ import { useAccountSession } from "../../composables/useAccountSession.ts"
 import { machineOrderGroup, useSidebarOrder } from "../../composables/useSidebarOrder.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
 import UiButton from "../common/UiButton.vue"
+import UiContextMenu from "../common/UiContextMenu.vue"
+import { UiMenuItem } from "../common/ui-menu.ts"
 import UiScrollArea from "../common/UiScrollArea.vue"
 import MachineBatteryIndicator from "./MachineBatteryIndicator.vue"
 
@@ -41,11 +43,12 @@ function isActiveMachine(machineId: string): boolean {
     && (!account || account.machineId.value === machineId)
 }
 
-function openMachine(machine: { id: string; local: boolean; desktop: boolean }): void {
+function openMachine(machine: { id: string; local: boolean; desktop: boolean }, tab?: "desktop" | "terminal" | "files" | "system"): void {
+  const resolvedTab = tab ?? (!machine.local && machine.desktop ? "desktop" : undefined)
   const destination = {
     name: "machine-control",
     params: { machineId: machine.id },
-    ...(!machine.local && machine.desktop ? { query: { tab: "desktop" } } : {}),
+    ...(resolvedTab ? { query: { tab: resolvedTab } } : {}),
   }
   if (account) account.openMachineRoute(machine.id, destination)
   else void router.push(destination)
@@ -94,22 +97,31 @@ function openMachine(machine: { id: string; local: boolean; desktop: boolean }):
 
       <ul v-if="machines.length" class="m-0 flex list-none flex-col gap-1 p-0">
         <li v-for="machine in machines" :key="machine.id">
-          <button
-            type="button"
-            class="ui-nav-item w-full px-2.5 text-left"
-            :class="isActiveMachine(machine.id) && 'ui-nav-active'"
-            :aria-current="isActiveMachine(machine.id) ? 'page' : undefined"
-            @click="openMachine(machine)"
-          >
-            <component :is="machine.local ? SquareTerminal : MonitorPlay" :size="15" :stroke-width="1.75" class="shrink-0" aria-hidden="true" />
-            <span class="min-w-0 flex-1 truncate">{{ machine.name }}</span>
-            <LocateFixed v-if="machine.local" :size="13" :stroke-width="1.75" class="shrink-0 text-ui-text-muted" :title="t('machine.local')" aria-hidden="true" />
-            <MachineBatteryIndicator :machine-id="machine.id" :online="machine.online" />
-            <span v-if="!machine.online" class="inline-flex shrink-0 items-center text-ui-warning" :title="t('machine.offline')">
-              <Unplug :size="14" :stroke-width="1.75" aria-hidden="true" />
-              <span class="sr-only">{{ t("machine.offline") }}</span>
-            </span>
-          </button>
+          <UiContextMenu :label="machine.name" menu-class="w-48">
+            <button
+              type="button"
+              :data-desktop-machine-id="machine.id"
+              class="ui-nav-item w-full px-2.5 text-left"
+              :class="isActiveMachine(machine.id) && 'ui-nav-active'"
+              :aria-current="isActiveMachine(machine.id) ? 'page' : undefined"
+              @click="openMachine(machine)"
+            >
+              <component :is="machine.local ? SquareTerminal : MonitorPlay" :size="15" :stroke-width="1.75" class="shrink-0" aria-hidden="true" />
+              <span class="min-w-0 flex-1 truncate">{{ machine.name }}</span>
+              <LocateFixed v-if="machine.local" :size="13" :stroke-width="1.75" class="shrink-0 text-ui-text-muted" :title="t('machine.local')" aria-hidden="true" />
+              <MachineBatteryIndicator :machine-id="machine.id" :online="machine.online" />
+              <span v-if="!machine.online" class="inline-flex shrink-0 items-center text-ui-warning" :title="t('machine.offline')">
+                <Unplug :size="14" :stroke-width="1.75" aria-hidden="true" />
+                <span class="sr-only">{{ t("machine.offline") }}</span>
+              </span>
+            </button>
+            <template #menu>
+              <UiMenuItem v-if="!machine.local && machine.desktop" :icon="MonitorPlay" data-desktop-machine-action="desktop" @select="openMachine(machine, 'desktop')">{{ t("remoteControl.desktop") }}</UiMenuItem>
+              <UiMenuItem :icon="SquareTerminal" data-desktop-machine-action="terminal" @select="openMachine(machine, 'terminal')">{{ t("terminal.tabs") }}</UiMenuItem>
+              <UiMenuItem :icon="FolderSync" data-desktop-machine-action="files" @select="openMachine(machine, 'files')">{{ t("files.title") }}</UiMenuItem>
+              <UiMenuItem :icon="Activity" data-desktop-machine-action="system" @select="openMachine(machine, 'system')">{{ t("systemStatus.title") }}</UiMenuItem>
+            </template>
+          </UiContextMenu>
         </li>
       </ul>
       <p v-else class="mx-2.5 mt-2 text-xs text-ui-text-faint">{{ t("desktopOverview.empty") }}</p>

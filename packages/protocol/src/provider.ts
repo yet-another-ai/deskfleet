@@ -1,4 +1,3 @@
-import { normalizeAntigravityBinaryPath } from "./agents/antigravity.ts"
 import type { TerminalSummary } from "./terminal.ts"
 import type { ProviderMcpServerDiscovery } from "./mcp-servers.ts"
 export type { ProviderMcpServerCandidate, ProviderMcpServerDiscovery } from "./mcp-servers.ts"
@@ -124,6 +123,8 @@ export function validateProviderId(value: unknown): asserts value is string {
   if (typeof value !== "string" || !/^[A-Za-z0-9_-]{1,128}$/u.test(value)) throw new Error("Invalid provider ID")
 }
 
+const LEGACY_ANTIGRAVITY_BINARY = /(?:^|[/\\])agy_acp_server(?:\.(?:par|exe))?$/iu
+
 /** Normalize blank or retired legacy binary paths to the template default at the execution boundary. */
 export function providerSettings(value: unknown): AgentProviderSettings {
   const settings = object(value)
@@ -147,8 +148,8 @@ export function providerSettings(value: unknown): AgentProviderSettings {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/u.test(key)) throw new Error("Invalid environment variable name")
     if (typeof value !== "string" || value.includes("\0")) throw new Error("Environment variable values must be strings without null characters")
   }
-  const rawBinaryPath = settings.binaryPath?.trim() as string | undefined
-  const binaryPath = rawBinaryPath ? normalizeAntigravityBinaryPath(rawBinaryPath) : undefined
+  const rawBinaryPath = settings.binaryPath?.trim()
+  const binaryPath = rawBinaryPath && !LEGACY_ANTIGRAVITY_BINARY.test(rawBinaryPath) ? rawBinaryPath : undefined
   return {
     name: settings.name.trim(),
     ...(settings.icon !== undefined ? { icon: settings.icon } : {}),

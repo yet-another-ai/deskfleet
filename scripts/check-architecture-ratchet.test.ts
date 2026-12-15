@@ -34,12 +34,13 @@ test("freezes flat files in apps/desktop/src/main/ while allowing core, sdk, plu
   ])
   assert.deepEqual(check("apps/desktop/src/main/brand-new-feature.test.ts", `export const x = 1`), [])
   assert.deepEqual(check("apps/desktop/src/main/plugins/ports/plugin.ts", `export const x = 1`), [])
-  assert.deepEqual(check("apps/desktop/src/main/ipc.ts", `export const x = 1`), [])
+  assert.deepEqual(check("apps/desktop/src/main/core/ipc.ts", `export const x = 1`), [])
+  assert.deepEqual(check("apps/desktop/src/main/index.ts", `export const x = 1`), [])
 })
 
 test("keeps domain *-controller.ts modules free of injeca imports", () => {
-  assert.deepEqual(check("apps/desktop/src/main/local-agent-controller.ts", `import { defineKey } from "injeca"`), [
-    "apps/desktop/src/main/local-agent-controller.ts: domain controller cannot import 'injeca'; keep injeca wiring in core/ or plugins/*/plugin.ts",
+  assert.deepEqual(check("apps/desktop/src/main/core/local-agent-controller.ts", `import { defineKey } from "injeca"`), [
+    "apps/desktop/src/main/core/local-agent-controller.ts: domain controller cannot import 'injeca'; keep injeca wiring in core/ or plugins/*/plugin.ts",
   ])
   assert.deepEqual(check("packages/client/src/ports-controller.ts", `export class PortForwards {}`), [])
 })
@@ -102,6 +103,12 @@ test("freezes DeskfleetDesktopApi top-level fields, client.ts procedural wiring,
     [
       "apps/desktop/src/main/client.ts: manual closers/syncCleanups arrays are forbidden; register lifecycle teardown in injeca containers",
       "apps/desktop/src/main/client.ts: new procedural call 'installBrandNewFeature(...)' is forbidden; wire new features as injeca plugins",
+    ],
+  )
+  assert.deepEqual(
+    check("apps/desktop/src/main/core/feature.ts", `export function installFeature() {}`),
+    [
+      "apps/desktop/src/main/core/feature.ts: new procedural call 'installFeature(...)' is forbidden; wire new features as injeca plugins",
     ],
   )
 

@@ -265,7 +265,7 @@ test("live settings replace the peer after releasing input and native ownership"
   expect(connection.state.value).toBe("connecting")
   expect(connection.inputReady.value).toBe(false)
   expect(connection.stream.value).toBeNull()
-  expect(peer.input.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "releaseAll" }))
+  expect(JSON.parse(peer.input.send.mock.lastCall![0])).toMatchObject({ type: "input", event: { type: "releaseAll" } })
   await flushPromises()
   expect(api.offer).toHaveBeenCalledTimes(1)
   closed.resolve()
@@ -589,7 +589,9 @@ test("view-only sessions never create an input channel; control waits for native
   api.start.mockReturnValue(starting.promise)
   await connection.connect({ ...options, control: true })
   const peer = TestPeer.instances[1]!
-  expect(peer.createDataChannel).toHaveBeenCalledExactlyOnceWith("deskfleet-input", { ordered: true })
+  expect(peer.createDataChannel).toHaveBeenCalledWith("deskfleet-input", { ordered: true })
+  expect(peer.createDataChannel).toHaveBeenCalledWith("deskfleet-pointer", { ordered: false, maxRetransmits: 0 })
+  expect(peer.createDataChannel).toHaveBeenCalledWith("deskfleet-clipboard", { ordered: true })
   peer.changeState("connected")
   peer.input.ready()
   expect(connection.inputReady.value).toBe(false)
@@ -598,11 +600,56 @@ test("view-only sessions never create an input channel; control waits for native
   expect(api.start).toHaveBeenLastCalledWith(expect.objectContaining({ control: true }))
   expect(connection.inputReady.value).toBe(true)
   expect(connection.sendInput({ type: "key", code: "KeyA", pressed: true, repeat: false })).toBe(true)
-  expect(peer.input.send).toHaveBeenCalledWith(JSON.stringify({ type: "key", code: "KeyA", pressed: true, repeat: false }))
+  expect(peer.input.send).toHaveBeenCalledWith(JSON.stringify({ type: "input", epoch: 1, event: { type: "key", code: "KeyA", pressed: true, repeat: false } }))
   await connection.disconnect()
-  expect(peer.input.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "releaseAll" }))
+  expect(JSON.parse(peer.input.send.mock.lastCall![0])).toMatchObject({ type: "input", event: { type: "releaseAll" } })
   expect(peer.input.close).toHaveBeenCalledExactlyOnceWith()
   expect(connection.inputReady.value).toBe(false)
+})
+
+test("a host-only reconnect reset synchronously fences pending updates and fresh movement", async () => {
+  const { connection } = setup()
+  await connection.connect({ ...options, control: true })
+  const peer = TestPeer.instances[0]!
+  peer.changeState("connected")
+  peer.input.ready()
+  peer.pointer.open()
+  peer.clipboard.open()
+  await flushPromises()
+  connection.sendInput({ type: "key", code: "ControlLeft", pressed: true, repeat: false })
+  peer.pointer.bufferedAmount = peer.clipboard.bufferedAmount = 100
+  connection.sendInput({ type: "pointerMove", x: 0.1, y: 0.2 })
+  connection.sendInput({ type: "clipboard", text: "old pending copy" })
+
+  // The host recovered; the browser's own connection state never changed.
+  peer.input.onmessage?.({ data: JSON.stringify({ type: "resetInput" }) })
+  expect(JSON.parse(peer.input.send.mock.lastCall![0])).toEqual({ type: "input", epoch: 2, event: { type: "releaseAll" } })
+  peer.pointer.bufferedAmount = peer.clipboard.bufferedAmount = 0
+  peer.pointer.onbufferedamountlow?.()
+  peer.clipboard.onbufferedamountlow?.()
+  expect(peer.pointer.send).not.toHaveBeenCalled()
+  expect(peer.clipboard.send).not.toHaveBeenCalled()
+  expect(connection.sendInput({ type: "pointerMove", x: 0.8, y: 0.9 })).toBe(true)
+  expect(JSON.parse(peer.pointer.send.mock.lastCall![0])).toEqual({ type: "pointerMove", x: 0.8, y: 0.9, epoch: 2, sequence: 2 })
+  expect(connection.state.value).toBe("connected")
+  expect(connection.inputReady.value).toBe(true)
+  expect(connection.inputFailure.value).toBeNull()
+  expect(peer.close).not.toHaveBeenCalled()
+})
+
+test.each([false, true])("a host reset cannot inject input before authorized control readiness (control=%s)", async control => {
+  const { connection } = setup()
+  await connection.connect({ ...options, control, liveSettings: true })
+  const peer = TestPeer.instances[0]!
+  peer.changeState("connected")
+  peer.input.open()
+  if (!control) peer.input.ready()
+  await flushPromises()
+  peer.input.onmessage?.({ data: JSON.stringify({ type: "resetInput" }) })
+  expect(peer.input.send).not.toHaveBeenCalled()
+  expect(connection.inputReady.value).toBe(false)
+  expect(connection.failure.value).toBeNull()
+  expect(peer.close).not.toHaveBeenCalled()
 })
 
 test("a startup channel error does not mask the remote Accessibility failure", async () => {
@@ -666,7 +713,7 @@ test("a rejected input preserves media and accepts the next mouse action", async
   expect(api.close).not.toHaveBeenCalled()
   const button = { type: "pointerButton", button: 2, pressed: true, x: 0.5, y: 0.5 } as const
   expect(connection.sendInput(button)).toBe(true)
-  expect(peer.input.send).toHaveBeenLastCalledWith(JSON.stringify(button))
+  expect(JSON.parse(peer.input.send.mock.lastCall![0])).toMatchObject({ type: "input", event: button })
 
   await connection.disconnect()
   expect(connection.inputFailure.value).toBeNull()
@@ -696,7 +743,7 @@ test("encoder fallback releases control and waits for the old native peer to clo
   api.close.mockReturnValueOnce(closed.promise)
   emit({ sessionId: api.offer.mock.calls[0]![0].sessionId, kind: "error", error: "encoder reset", reason: "encoder" })
   await flushPromises()
-  expect(peer.input.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "releaseAll" }))
+  expect(JSON.parse(peer.input.send.mock.lastCall![0])).toMatchObject({ type: "input", event: { type: "releaseAll" } })
   expect(connection.inputReady.value).toBe(false)
   expect(api.offer).toHaveBeenCalledTimes(1)
   closed.resolve()

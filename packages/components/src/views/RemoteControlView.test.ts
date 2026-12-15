@@ -290,13 +290,15 @@ test.each([
     const element = video.element as HTMLVideoElement
     expect(element.srcObject).not.toBeNull()
     await video.trigger("keydown", { code: "ControlLeft" })
-    expect(peer.input.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "key", code: "ControlLeft", pressed: true, repeat: false }))
+    expect(JSON.parse(peer.input.send.mock.lastCall![0])).toEqual({
+      type: "input", epoch: 1, event: { type: "key", code: "ControlLeft", pressed: true, repeat: false },
+    })
 
     await selectPanel(wrapper, panel)
     expect(api.close).toHaveBeenCalledExactlyOnceWith(api.offer.mock.calls[0]![0].sessionId)
     expect(peer.close).toHaveBeenCalledOnce()
     expect(track.stop).toHaveBeenCalledOnce()
-    expect(peer.input.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "releaseAll" }))
+    expect(JSON.parse(peer.input.send.mock.lastCall![0])).toEqual({ type: "input", epoch: 2, event: { type: "releaseAll" } })
     expect(peer.input.close).toHaveBeenCalledOnce()
     expect(listeners.size).toBe(0)
     expect(element.srcObject).toBeNull()
