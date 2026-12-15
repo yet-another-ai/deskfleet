@@ -2073,9 +2073,12 @@ so Wayland Portal and control connections stop before discovery is removed, and
 mounts each Team registration as a child `MachineContainer` (`storageContainer`
 keeping durable SQLite catalogs and stores open across `stop()` and hot-reload
 restarts, and child `runtimeContainer` owning active services, `CentralClient`,
-ACP providers, and terminals). Desktop main runs a two-stage container hierarchy:
-`DesktopCoreContainer` starts `KeepAwake` and the hosted `LocalAgent` before
-`DesktopAccountContainer` accesses Electron `safeStorage`, ensuring a locked
+ACP providers, and terminals). Desktop main runs a two-stage container hierarchy (`apps/desktop/src/main/core/`):
+`DesktopCoreContainer` binds explicit container-owned IPC contexts, shell/appearance
+and renderer security units, `KeepAwake`, and the hosted `LocalAgent` before
+`DesktopAccountContainer` accesses Electron `safeStorage` and starts individually
+keyed account services (`CentralAccount`, channels, files, native desktop,
+notifications, exit prompt, updates, and settings), ensuring a locked
 Linux keyring cannot block the hosted daemon or hang shutdown. Plugin child
 containers enforce a two-tier privilege boundary with `injeca`'s `isolate` list:
 built-in system plugins (`builtin: true`) may consume `sdk/system` host

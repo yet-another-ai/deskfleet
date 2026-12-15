@@ -6,7 +6,7 @@ import {
 } from "@deskfleet/client/sdk/eventa"
 import { defineKey } from "injeca"
 import { defineApiEvents } from "../../shared/ipc-events.ts"
-import { handleApi, type MainIpcContext } from "../ipc.ts"
+import { handleApi, type MainIpcContext } from "../core/ipc.ts"
 
 export type PluginMainApiHandlers<T> = {
   [P in keyof T]-?: NonNullable<T[P]> extends (...args: infer A) => Promise<infer R>

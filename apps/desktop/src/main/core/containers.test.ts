@@ -1,214 +1,237 @@
-import { createContext } from "@moeru/eventa"
+import { EventEmitter } from "node:events"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import type { BrowserWindow } from "electron"
 import { createClientContainer } from "@deskfleet/client/core/container"
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
 import type { HttpCentralClient } from "@deskfleet/client/http-central"
 import { defineClientPlugin, pluginClientEventaKey } from "@deskfleet/client/sdk/index"
 import { invoke, peek } from "injeca"
-import { expect, test, vi } from "vitest"
-import type { MainIpcContext } from "../ipc.ts"
-import type { KeepAwakeController } from "../keep-awake.ts"
-import type { BackgroundLifecycle } from "../lifecycle.ts"
-import type { LocalAgentController } from "../local-agent-controller.ts"
-import type { OnboardingController } from "../onboarding-controller.ts"
-import type { UpdateController } from "../update-controller.ts"
+import { afterEach, expect, test, vi } from "vitest"
+import { createDesktopRendererClient } from "../../renderer/src/desktop-api.ts"
+import { BUNDLED_RENDERER_URL } from "../../shared/renderer-security.ts"
 import { centralApiSdkKey, defineDesktopMainPlugin, pluginMainEventaKey } from "../sdk/index.ts"
 import { httpCentralSystemKey } from "../sdk/system/index.ts"
+import { raceAbortSignal } from "./central-account.ts"
 import { createDesktopAccountContainer, createDesktopCoreContainer } from "./containers.ts"
-import { exitPromptCoreKey, keepAwakeCoreKey } from "./keys.ts"
+import { createDesktopIpc } from "./ipc.ts"
+import { exitPromptCoreKey, keepAwakeCoreKey, notificationSettingsCoreKey } from "./keys.ts"
+import type { BackgroundLifecycle } from "./lifecycle.ts"
+import type { LocalAgentRuntime } from "./local-agent-controller.ts"
 
-vi.mock("electron", () => ({ ipcMain: {} }))
+const { ipcMain } = await vi.hoisted(async () => ({ ipcMain: new (await import("node:events")).EventEmitter() }))
+vi.mock("electron", () => ({
+  app: { isPackaged: false, getVersion: () => "0.33.0", getPreferredSystemLanguages: () => ["en-US"] },
+  BrowserWindow: {}, desktopCapturer: {}, dialog: {}, ipcMain, Menu: {}, MenuItem: {},
+  nativeImage: {}, nativeTheme: { themeSource: "system" }, net: {}, Notification: { isSupported: () => false },
+  powerMonitor: {}, powerSaveBlocker: { start: () => 1, stop: () => true },
+  protocol: {}, safeStorage: {}, session: {}, shell: {}, Tray: {}, WebContentsView: {},
+}))
 
-const stubLifecycle: BackgroundLifecycle = {
-  quitting: false,
-  quit() {},
-  restart() {},
-  setInstallingUpdate() {},
+const stubLifecycle: BackgroundLifecycle = { quitting: false, quit() {}, restart() {}, setInstallingUpdate() {} }
+
+const roots: string[] = []
+afterEach(async () => {
+  ipcMain.removeAllListeners()
+  await Promise.all(roots.splice(0).map(dir => rm(dir, { recursive: true, force: true })))
+})
+
+function stubRuntime(events: string[]): LocalAgentRuntime {
+  let started = false
+  const granted = { status: "granted" as const }
+  const permissions = { screenCapturePermission: granted, accessibilityPermission: granted, fullDiskAccessPermission: granted }
+  return {
+    connect: async () => {
+      if (!started) throw Object.assign(new Error("not running"), { code: "ENOENT" })
+      return {
+        closed: false, desktopPermissions: permissions,
+        refreshPermissions: async () => permissions, requestPermission: async () => permissions,
+        shutdown: async () => { started = false }, close: () => {},
+      }
+    },
+    start: async () => { started = true; events.push("localAgent:start") },
+    waitForShutdown: async () => {},
+    close: async () => { started = false; events.push("localAgent:stop") },
+  }
 }
 
-test("starts Stage 1 local daemon before Stage 2 touches CentralAccount and tears down in reverse dependency order", async () => {
+test("starts Stage 1 local daemon before Stage 2 touches CentralAccount and tears down every real unit in reverse order", async () => {
+  const userData = await mkdtemp(join(tmpdir(), "deskfleet-containers-"))
+  roots.push(userData)
+  await writeFile(join(userData, "onboarding.json"), JSON.stringify({ flow: "machine-control", step: "complete" }))
+  await writeFile(join(userData, "keep-awake.json"), JSON.stringify({ enabled: true }))
+
   const events: string[] = []
-  const ipc = createContext() as unknown as MainIpcContext
+  const ipc = createDesktopIpc()
 
   const core = createDesktopCoreContainer({
-    lifecycle: stubLifecycle,
-    mainIpc: ipc,
-    windowIpc: ipc,
-    createKeepAwake: () => ({
-      get: () => { events.push("keepAwake:start"); return { enabled: false } },
-      close: () => { events.push("keepAwake:stop") },
-    }) as unknown as KeepAwakeController,
-    createGoogleTag: () => ({ close: () => { events.push("googleTag:stop") } }),
-    createWindowsDesktopService: () => undefined,
-    prepareAuvBinary: async () => "/tmp/auv",
-    createAuvPermissions: () => undefined,
-    createLocalAgent: () => ({
-      initialize: async () => { events.push("localAgent:initialize") },
-      startIfEnabled: async () => { events.push("localAgent:startIfEnabled") },
-      close: async () => { events.push("localAgent:stop") },
-    }) as unknown as LocalAgentController,
-    createOnboarding: () => ({
-      get: async () => ({ step: "complete", permissionSteps: [] }),
-    }) as unknown as OnboardingController,
+    lifecycle: stubLifecycle, mainIpc: ipc.mainIpc, windowIpc: ipc.windowIpc,
+    userData, platform: "darwin", auvPath: "/tmp/auv",
+    powerSaveBlocker: {
+      start: () => { events.push("keepAwake:start"); return 1 },
+      stop: () => { events.push("keepAwake:stop"); return true },
+    },
+    localAgentRuntime: stubRuntime(events),
   })
 
   await core.start()
-  expect(events).toEqual([
-    "keepAwake:start",
-    "localAgent:initialize",
-    "localAgent:startIfEnabled",
-  ])
+  expect(events).toEqual(["keepAwake:start", "localAgent:start"])
 
-  interface EchoApi {
-    echo(message: string): Promise<string>
-  }
-
+  interface EchoApi { echo(message: string): Promise<string> }
   const mainEchoPlugin = defineDesktopMainPlugin("echo-tool", container => {
     invoke(container, {
       dependsOn: { central: centralApiSdkKey, eventa: pluginMainEventaKey },
       callback({ central, eventa }, { on }) {
         expect(central).toBeDefined()
         events.push("plugin:start")
-        eventa.handleApi<EchoApi>({
-          echo: async message => `handled:${message}`,
-        })
-        on("stop", () => {
-          events.push("plugin:stop")
-        })
+        eventa.handleApi<EchoApi>({ echo: async message => `handled:${message}` })
+        on("stop", () => { events.push("plugin:stop") })
       },
     })
   })
 
   const account = createDesktopAccountContainer({
-    core,
-    openCentralAccount: async () => {
+    core, userData, platform: "darwin", plugins: [mainEchoPlugin],
+  })
+  await account.units.central.replace({
+    dependsOn: { keepAwake: keepAwakeCoreKey },
+    async build({ on }) {
       events.push("centralAccount:open")
+      on("stop", () => { events.push("centralAccount:stop") })
       return {
-        dispose: async () => { events.push("centralAccount:stop") },
+        status: async () => ({ serverUrl: "https://fleet.example", siteAdmin: false }),
+        onEvent: () => () => {},
+        dispose: async () => {},
       } as unknown as HttpCentralClient
     },
-    createNativeDesktop: () => ({ close: () => { events.push("nativeDesktop:stop") } }),
-    installLocalApplications: () => {},
-    installNetworkDiagnostics: () => {},
-    createSpeech: () => ({ close: () => { events.push("speech:stop") } }),
-    createFiles: () => ({ close: () => { events.push("files:stop") } }),
-    createLocalChannels: () => ({ close: () => { events.push("localChannels:stop") } }),
-    createMuxChannels: () => ({ close: () => { events.push("muxChannels:stop") } }),
-    createNotifications: () => ({ close: () => { events.push("notifications:stop") } }),
-    createUpdatesAndSettings: async () => ({
-      start: () => {},
-      close: () => {},
-      canInstallOnQuit: () => false,
-      installOnQuit: async () => {},
-      setDownloadPreferences: () => {},
-    }) as unknown as UpdateController,
-    plugins: [mainEchoPlugin],
   })
 
   await account.start()
 
-  // User-level main plugin is physically isolated from core private keys and system SDK keys.
-  expect(peek(account.pluginContainers[0]!, keepAwakeCoreKey).kind).toBe("missing")
-  expect(peek(account.pluginContainers[0]!, exitPromptCoreKey).kind).toBe("missing")
-  expect(peek(account.pluginContainers[0]!, httpCentralSystemKey).kind).toBe("missing")
+  const pluginContainer = account.pluginContainers[0]!
+  expect(peek(pluginContainer, keepAwakeCoreKey).kind).toBe("missing")
+  expect(peek(pluginContainer, exitPromptCoreKey).kind).toBe("missing")
+  expect(peek(pluginContainer, notificationSettingsCoreKey).kind).toBe("missing")
+  expect(peek(pluginContainer, httpCentralSystemKey).kind).toBe("missing")
   expect(account.exitPrompt()).toBeDefined()
+  expect(account.updates()).toBeDefined()
 
-  // Scoped per-container Eventa round-trip between main plugin and client plugin.
+  const mainFrame = { url: BUNDLED_RENDERER_URL }
+  const ee = new EventEmitter()
+  const sender = Object.assign(ee, { mainFrame, isDestroyed: () => false, send(ch: string, p: unknown) { ee.emit("ipc-send", ch, p) } })
+  ipc.attachMainRenderer({ webContents: sender } as unknown as BrowserWindow)
+  const renderer = createDesktopRendererClient(
+    {
+      platform: "darwin", locale: "en-US", includeCentral: true,
+      send: (ch, p) => { ipcMain.emit(ch, { sender, senderFrame: mainFrame }, p) },
+      on: (ch, fn) => { const h = (c: string, p: unknown) => { if (c === ch) fn({}, p) }; sender.on("ipc-send", h); return () => sender.off("ipc-send", h) },
+    },
+    () => {},
+  )
+  await expect(renderer.api.settings.get()).resolves.toMatchObject({ enabled: true, status: "running" })
+  await expect(renderer.api.updates!.get()).resolves.toMatchObject({ status: "disabled", currentVersion: "0.33.0" })
+
   let callEcho!: (message: string) => Promise<string>
   const clientEchoPlugin = defineClientPlugin("echo-tool", container => {
     invoke(container, {
       dependsOn: { eventa: pluginClientEventaKey },
-      callback({ eventa }) {
-        callEcho = eventa.invokes<EchoApi>(["echo"]).echo
-      },
+      callback({ eventa }) { callEcho = eventa.invokes<EchoApi>(["echo"]).echo },
     })
   })
   const clientHandle = createClientContainer({
-    api: { platform: "linux", locale: "en-US" } as unknown as DeskfleetDesktopApi,
-    eventaContext: ipc,
+    api: { platform: "darwin", locale: "en-US" } as unknown as DeskfleetDesktopApi,
+    eventaContext: renderer.mainEventaContext,
     plugins: [clientEchoPlugin],
   })
   await clientHandle.start()
   expect(await callEcho("ping")).toBe("handled:ping")
   await clientHandle.dispose()
 
+  const updatesController = account.updates()!
+  const closeUpdatesSpy = vi.spyOn(updatesController, "close")
+
   await core.stop()
+  expect(closeUpdatesSpy).not.toHaveBeenCalled()
+  await expect(renderer.api.settings.get()).rejects.toThrow("No handler registered for 'deskfleet:settings:get'")
+  await expect(renderer.api.updates!.get()).rejects.toThrow("No handler registered for 'deskfleet:updates:get'")
+  renderer.dispose()
+  ipc.dispose()
 
-  const pluginStopIdx = events.indexOf("plugin:stop")
-  const centralStopIdx = events.indexOf("centralAccount:stop")
-  const localAgentStopIdx = events.indexOf("localAgent:stop")
-  const keepAwakeStopIdx = events.indexOf("keepAwake:stop")
-
-  expect(pluginStopIdx).toBeGreaterThan(-1)
-  expect(centralStopIdx).toBeGreaterThan(pluginStopIdx)
-  expect(keepAwakeStopIdx).toBeGreaterThan(centralStopIdx)
-  expect(keepAwakeStopIdx).toBeGreaterThan(localAgentStopIdx)
+  expect(events.indexOf("plugin:stop")).toBeGreaterThan(-1)
+  expect(events.indexOf("centralAccount:stop")).toBeGreaterThan(events.indexOf("plugin:stop"))
+  expect(events.indexOf("keepAwake:stop")).toBeGreaterThan(events.indexOf("centralAccount:stop"))
+  expect(events.indexOf("keepAwake:stop")).toBeGreaterThan(events.indexOf("localAgent:stop"))
 
   await core.dispose()
 })
 
 test("stopping Stage 1 while Stage 2 waits on a locked keyring aborts Stage 2 without hanging shutdown", async () => {
+  const userData = await mkdtemp(join(tmpdir(), "deskfleet-keyring-"))
+  roots.push(userData)
+  await writeFile(join(userData, "onboarding.json"), JSON.stringify({ flow: "machine-control", step: "complete" }))
+  await writeFile(join(userData, "keep-awake.json"), JSON.stringify({ enabled: true }))
+
   const events: string[] = []
-  const ipc = createContext() as unknown as MainIpcContext
+  const ipc = createDesktopIpc()
   const lockedKeyring = Promise.withResolvers<HttpCentralClient>()
   const lateDispose = vi.fn()
 
   const core = createDesktopCoreContainer({
-    lifecycle: stubLifecycle,
-    mainIpc: ipc,
-    windowIpc: ipc,
-    createKeepAwake: () => ({
-      get: () => ({ enabled: false }),
-      close: () => { events.push("keepAwake:stop") },
-    }) as unknown as KeepAwakeController,
-    createGoogleTag: () => ({ close: () => {} }),
-    createWindowsDesktopService: () => undefined,
-    prepareAuvBinary: async () => "/tmp/auv",
-    createAuvPermissions: () => undefined,
-    createLocalAgent: () => ({
-      initialize: async () => {},
-      startIfEnabled: async () => { events.push("localAgent:started") },
-      close: async () => { events.push("localAgent:stop") },
-    }) as unknown as LocalAgentController,
-    createOnboarding: () => ({
-      get: async () => ({ step: "complete", permissionSteps: [] }),
-    }) as unknown as OnboardingController,
+    lifecycle: stubLifecycle, mainIpc: ipc.mainIpc, windowIpc: ipc.windowIpc,
+    userData, platform: "linux", auvPath: "/tmp/auv",
+    powerSaveBlocker: { start: () => 1, stop: () => { events.push("keepAwake:stop"); return true } },
+    localAgentRuntime: stubRuntime(events),
   })
 
   await core.start()
-  expect(events).toEqual(["localAgent:started"])
+  expect(events).toEqual(["localAgent:start"])
 
-  const account = createDesktopAccountContainer({
-    core,
-    openCentralAccount: () => {
+  const account = createDesktopAccountContainer({ core, userData, platform: "linux" })
+  await account.units.central.replace(async ({ on, signal }) => {
+    const client = await raceAbortSignal(() => {
       events.push("centralAccount:waiting-on-keyring")
       return lockedKeyring.promise
-    },
-    createNativeDesktop: () => ({ close: () => {} }),
-    installLocalApplications: () => {},
-    installNetworkDiagnostics: () => {},
-    createSpeech: () => ({ close: () => {} }),
-    createFiles: () => ({ close: () => {} }),
-    createLocalChannels: () => ({ close: () => {} }),
-    createMuxChannels: () => ({ close: () => {} }),
-    createNotifications: () => ({ close: () => {} }),
-    createUpdatesAndSettings: async () => ({}) as unknown as UpdateController,
+    }, signal, late => late.dispose())
+    on("stop", () => client.dispose())
+    return client
   })
 
   const accountStart = account.start().catch(error => error)
   await vi.waitFor(() => expect(events).toContain("centralAccount:waiting-on-keyring"))
 
-  // User quits while the keyring dialog is still locked/unanswered.
   await core.stop()
   expect(events).toEqual([
-    "localAgent:started",
+    "localAgent:start",
     "centralAccount:waiting-on-keyring",
     "localAgent:stop",
     "keepAwake:stop",
   ])
 
-  // If safeStorage settles after shutdown started, the late client is immediately disposed.
   lockedKeyring.resolve({ dispose: lateDispose } as unknown as HttpCentralClient)
   await accountStart
   await vi.waitFor(() => expect(lateDispose).toHaveBeenCalledOnce())
   await core.dispose()
+  ipc.dispose()
+})
+
+test("partial resolve with unit.replace builds only the requested dependency subgraph", async () => {
+  const events: string[] = []
+  const ipc = createDesktopIpc()
+  const core = createDesktopCoreContainer({
+    lifecycle: stubLifecycle, mainIpc: ipc.mainIpc, windowIpc: ipc.windowIpc,
+    userData: "/unused", platform: "linux", auvPath: "/tmp/auv",
+    powerSaveBlocker: { start: () => { events.push("keepAwake:start"); return 1 }, stop: () => true },
+    localAgentRuntime: stubRuntime(events),
+  })
+  const account = createDesktopAccountContainer({ core, userData: "/unused", platform: "linux" })
+  await account.units.central.replace(() => ({ networkConfiguration: async () => ({ stunUrls: [] }) }) as unknown as HttpCentralClient)
+
+  await account.resolve("networkDiagnostics")
+  expect(events).toEqual([])
+  expect(peek(core.container, keepAwakeCoreKey).kind).toBe("not-running")
+  expect(peek(account.container, exitPromptCoreKey).kind).toBe("not-running")
+
+  await core.dispose()
+  ipc.dispose()
 })

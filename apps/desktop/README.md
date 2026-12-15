@@ -196,7 +196,7 @@ right shows Git changes for the current Session; its visibility persists per
 device. The macOS traffic lights sit in the sidebar's toolbar row.
 The Windows and Linux controls overlay the window's top-right corner, which the
 rightmost header reserves with `.titlebar-overlay-inset`
-(`src/main/window-chrome.ts`).
+(`src/main/core/window-chrome.ts`).
 
 The tree follows the resource model: machines contain workspaces, and workspaces
 list their Sessions. Each Session exposes its associated Worktree. Each machine has
@@ -378,7 +378,7 @@ The process exits only through:
   `session-end` on Windows);
 - SIGINT or SIGTERM.
 
-`src/main/lifecycle.ts` owns this rule. To exit the process, call its `quit()`
+`src/main/core/lifecycle.ts` owns this rule. To exit the process, call its `quit()`
 rather than `app.quit()`. A second launch shows the existing window instead of
 starting another client.
 
@@ -572,7 +572,7 @@ The Web client uses the same catalogs and resolves browser language preferences.
 Settings → Appearance → Language can override the system language with a saved
 selection; Japanese is listed as **日本語**.
 
-The main process translates with `t()` from `src/main/i18n.ts`. Components use
+The main process translates with `t()` from `src/main/core/i18n.ts`. Components use
 `useI18n()` from vue-i18n, not the global `$t`, which Vapor components do not
 receive. `@intlify/unplugin-vue-i18n` selects vue-i18n's runtime-only build,
 which compiles messages without `eval` under the renderer's CSP. Tests check that

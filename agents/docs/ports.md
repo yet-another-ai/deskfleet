@@ -238,7 +238,7 @@ toggle via Electron application IPC (disabled on mobile/Web).
 - **Desktop (Electron)** keeps `webviewTag` disabled, restricts framed HTTP
   origins in CSP `frame-src` to `localhost` and `127.0.0.1` (remote `[::1]`
   targets tunnel through `127.0.0.1:<localPort>`), and denies subframe
-  permission requests via `installRendererPermissions`.
+  permission requests via `configureRendererPermissions`.
 - **Mobile (Capacitor iOS & Android)** binds local forwards through
   `crates/desktop-viewer` JNI / C-FFI (`mobile_ports`), permits loopback-only
   HTTP cleartext (`NSAllowsLocalNetworking` on iOS, loopback

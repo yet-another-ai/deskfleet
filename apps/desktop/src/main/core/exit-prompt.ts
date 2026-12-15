@@ -1,6 +1,6 @@
 import type { ApplicationExitDecision, ApplicationExitIntent, ApplicationExitPrompt } from "@deskfleet/client/application"
 import type { CentralApi } from "@deskfleet/client/central"
-import type { LocalAgentRegistrations } from "../local-agent-controller.ts"
+import type { LocalAgentRegistrations } from "./local-agent-controller.ts"
 
 export interface ExitPromptDeps {
   registrations: () => LocalAgentRegistrations | undefined
