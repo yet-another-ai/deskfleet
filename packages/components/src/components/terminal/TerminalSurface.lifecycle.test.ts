@@ -1,6 +1,7 @@
 import { mount } from "@vue/test-utils"
 import { createPinia, disposePinia, setActivePinia } from "pinia"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
+import { i18n } from "../../i18n/index.ts"
 import { APPEARANCE_STORAGE_KEY } from "../../stores/appearance.ts"
 
 // Exercise xterm's real DOM renderer and ligatures lifecycle without GPU/image support.
@@ -38,7 +39,7 @@ afterEach(() => {
 })
 
 test("unmount cancels viewport refreshes when terminal ligatures are enabled", () => {
-  const wrapper = mount(TerminalSurface, { props: { ligatures: true }, attachTo: document.body })
+  const wrapper = mount(TerminalSurface, { props: { ligatures: true }, attachTo: document.body, global: { plugins: [i18n] } })
   const terminal = wrapper.vm.terminal
   terminal.resize(100, 30)
   expect(frames.size).toBeGreaterThan(0)
@@ -56,7 +57,7 @@ test("unmount cancels viewport refreshes when terminal ligatures are enabled", (
 test("Android keyboard events and committed IME text reach interactive xterm onData", async () => {
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Android Chrome")
   vi.spyOn(KeyboardEvent.prototype, "getModifierState").mockReturnValue(false)
-  const wrapper = mount(TerminalSurface, { props: { interactive: true }, attachTo: document.body })
+  const wrapper = mount(TerminalSurface, { props: { interactive: true }, attachTo: document.body, global: { plugins: [i18n] } })
   const textarea = wrapper.vm.terminal.textarea!
   const key = (type: string, init: KeyboardEventInit) => {
     const event = new KeyboardEvent(type, { ...init, bubbles: true, cancelable: true })
