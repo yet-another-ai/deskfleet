@@ -288,15 +288,35 @@ test("Cursor launches agent acp, authenticates, and continues through session/lo
   await connection.close()
 })
 
-test("Antigravity launches agy acp without interactive authentication", { timeout: 15_000, skip: process.platform === "win32" }, async t => {
+test("Antigravity launches agy acp without interactive authentication and migrates legacy agy_acp_server paths", { timeout: 15_000, skip: process.platform === "win32" }, async t => {
   const directory = await mkdtemp(join(tmpdir(), "df-provider-antigravity-"))
   t.after(() => rm(directory, { recursive: true, force: true }))
   const binaryPath = join(directory, "agy")
   const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
   const fixture = fileURLToPath(new URL("../fixtures/acp-agent.ts", import.meta.url))
   await writeFile(binaryPath, `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture)} "$@"\n`, { mode: 0o700 })
+  const providersPath = join(directory, "agent-providers.json")
+  await writeFile(providersPath, JSON.stringify({
+    providers: [{
+      id: "legacy-antigravity",
+      template: "antigravity",
+      name: "Antigravity",
+      binaryPath: "/Users/someone/.local/share/deskfleet/providers/antigravity/agy_acp_server.par",
+      env: {},
+    }],
+  }))
   const registry = new AgentProviders(directory)
   await registry.init()
+  assert.equal(registry.get("legacy-antigravity").binaryPath, undefined)
+  assert.equal(registry.resolve("legacy-antigravity").config.binaryPath, "agy")
+  const persisted = await readFile(providersPath, "utf8")
+  assert.equal(persisted.includes("agy_acp_server"), false)
+  assert.deepEqual(JSON.parse(persisted).providers, [{
+    id: "legacy-antigravity",
+    template: "antigravity",
+    name: "Antigravity",
+    env: {},
+  }])
   const configured = await registry.create({ template: "antigravity", name: "Antigravity", binaryPath, env: { DESKFLEET_TEST_AGENT_MODE: "antigravity" } })
   const { provider, config } = registry.resolve(configured.id)
   const connection = await provider.connect(config, { onUpdate() {} })
