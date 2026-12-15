@@ -519,10 +519,15 @@ Missing built-in providers offer **Install**, using the vendor's official instal
 on supported platforms. Installed providers
 offer **Reinstall** to repeat installation for updates or repairs, regardless of
 sign-in status. **Log in** is a separate action once a CLI with interactive login
-support is found.
-Installation and login run in dedicated machine-owned terminals, with output, interactive
-input, and explicit cancellation in the dialog. Output closes after a successful
-exit once the refreshed status appears, and remains after a failure. The daemon selects the command
+support is found, and reads **Re-login** when the provider is already authenticated.
+The composer provider menu and the SuperAgent configuration dialog start the same
+login flow and hide it when the provider does not report login support.
+Installation and login run in dedicated machine-owned terminals, with captured output
+and explicit cancellation in the dialog. The terminal stays hidden while the command
+runs, can be shown for interactive prompts, and appears automatically after a
+successful exit. A failed setup shows an alert that leads with what stopped, quotes
+the provider's own error line, and keeps the exit status and remaining output under
+its details. The daemon selects the command
 and passes environment overrides directly to the process. Installation does not
 imply authentication: completion triggers a new probe, and successful installation
 fills the executable's absolute path. Custom ACP providers have discovery but no
