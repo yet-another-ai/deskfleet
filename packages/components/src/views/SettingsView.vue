@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Bell, Bot, ChevronRight, Code, FlaskConical, GitBranch, Info, Palette, Plug, ShieldCheck, SlidersHorizontal, Users } from "@lucide/vue"
+import { Bell, Bot, ChevronRight, Code, FlaskConical, GitBranch, Info, Palette, Plug, ShieldCheck, SlidersHorizontal, TextQuote, Users } from "@lucide/vue"
 import { useLocalStorage, useMediaQuery } from "@vueuse/core"
 import { computed, watch } from "vue"
 import { useI18n } from "vue-i18n"
@@ -38,6 +38,7 @@ const sections = computed<SettingsSectionItem[]>(() => {
     { to: { name: "settings-preferences" }, icon: SlidersHorizontal, label: t("settings.preferences"), group: "general", tone: "accent" },
     ...(client.platform !== "web" ? [{ to: { name: "settings-worktrees" }, icon: GitBranch, label: t("worktreeSettings.title"), group: "general", tone: "emerald" as const }] : []),
     { to: { name: "settings-appearance" }, icon: Palette, label: t("settings.appearance"), value: themeLabel, group: "general", tone: "violet" },
+    { to: { name: "settings-prompts" }, icon: TextQuote, label: t("promptSnippets.title"), group: "general", tone: "sky" },
     ...(!client.mobile || pushNotificationsEnabled.value ? [{ to: { name: "settings-notifications" }, icon: Bell, label: t("settings.notifications"), group: "general", tone: "amber" as const }] : []),
     ...(account ? [{ to: { name: "settings-github" }, icon: GithubIcon, label: t("githubSettings.title"), group: "integrations", tone: "slate" as const }] : []),
     ...(client.platform !== "web" && (client.onboarding || (client.platform === "win32" && client.windowsDesktopService))

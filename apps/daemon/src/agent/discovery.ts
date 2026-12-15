@@ -1,6 +1,7 @@
 import { homedir } from "node:os"
-import type { AgentActor } from "@deskfleet/protocol/agent"
-import { validateAgentConfigurationParams, type AgentConfiguration, type AgentConfigurationParams, type AgentQuotaItem } from "@deskfleet/protocol/agent-configuration"
+import type { SessionConfigOption } from "@agentclientprotocol/sdk/unstable"
+import type { AgentActor, AgentSessionRecord } from "@deskfleet/protocol/agent"
+import { selectAgentOption, validateAgentConfigurationParams, type AgentConfiguration, type AgentConfigurationParams, type AgentQuotaItem } from "@deskfleet/protocol/agent-configuration"
 import { validateProviderId } from "@deskfleet/protocol/provider"
 import type { DaemonCatalog } from "../machine/catalog.ts"
 import { readAgentConfiguration } from "./configuration.ts"
@@ -13,20 +14,22 @@ import { AgentUsageCache } from "./usage.ts"
 /** What a configured Agent offers before any Session uses it: configuration choices and usage quotas. */
 export class AgentDiscovery {
   readonly #catalog: DaemonCatalog
-  readonly #resolveProvider: ResolveAgentProvider
+  readonly resolveProvider: ResolveAgentProvider
   readonly #configuredProviderIds: () => string[]
   readonly #signal: AbortSignal
   readonly #probes = new AgentConfigurationProbes()
-  readonly #cache = new AgentConfigurationCache()
+  readonly #cache: AgentConfigurationCache
   readonly #usage = new AgentUsageCache()
   #started = false
   #generation = 0
+  #snapshotRequest = 0
   #unsubscribeCatalog?: () => void
   #closed = false
 
   constructor(catalog: DaemonCatalog, resolveProvider: ResolveAgentProvider, configuredProviderIds: () => string[], signal: AbortSignal) {
     this.#catalog = catalog
-    this.#resolveProvider = resolveProvider
+    this.#cache = new AgentConfigurationCache({ directory: catalog.registrationDirectory })
+    this.resolveProvider = resolveProvider
     this.#configuredProviderIds = configuredProviderIds
     this.#signal = signal
   }
@@ -52,6 +55,17 @@ export class AgentDiscovery {
   /** Stops probe processes so a provider executable can be replaced. */
   invalidateProbes(): Promise<void> { return this.#probes.invalidate() }
 
+  /** Live choices can signal a catalog change. Only a draft probe can confirm new defaults. */
+  modelObserver({ provider, workspaceId, context }: AgentSessionRecord, cwd: string, launch: ReturnType<ResolveAgentProvider>) {
+    if (context !== "directory" || (!workspaceId && cwd !== homedir())) return
+    const generation = this.#generation
+    return (options: SessionConfigOption[]) => {
+      if (this.#closed || !this.#started || generation !== this.#generation) return
+      const models = selectAgentOption(options, "model", "model")
+      if (models) this.#cache.observeModels({ provider, workspaceId }, cwd, launch, models)
+    }
+  }
+
   /** Reads, or releases, choices for a new Session in a Workspace or the home directory. */
   async configuration(params: Record<string, unknown>, actor: AgentActor): Promise<AgentConfiguration | null> {
     validateAgentConfigurationParams(params)
@@ -68,7 +82,7 @@ export class AgentDiscovery {
       if (!directory) throw new Error("Unknown local workspace")
       cwd = directory.path
     }
-    const launch = this.#resolveProvider(request.provider)
+    const launch = this.resolveProvider(request.provider)
     if (request.cache) return this.#cache.read(request, cwd, launch)
     if (request.probeId) return this.#probes.read(scope, request, cwd, launch)
     return readAgentConfiguration(request, cwd, { ...launch, signal: this.#signal })
@@ -76,7 +90,7 @@ export class AgentDiscovery {
 
   usage(params: Record<string, unknown>): Promise<AgentQuotaItem[]> {
     validateProviderId(params.provider)
-    return this.#usage.read(params.provider, this.#resolveProvider(params.provider), this.#signal)
+    return this.#usage.read(params.provider, this.resolveProvider(params.provider), this.#signal)
   }
 
   async close(): Promise<void> {
@@ -90,15 +104,17 @@ export class AgentDiscovery {
 
   #warm(): void {
     const generation = this.#generation
+    const request = ++this.#snapshotRequest
     void this.#catalog.native.snapshot().then(snapshot => {
-      if (this.#closed || generation !== this.#generation) return
+      if (this.#closed || generation !== this.#generation || request !== this.#snapshotRequest) return
       const contexts: { workspaceId?: string; cwd: string }[] = [{ cwd: homedir() }]
       for (const workspace of snapshot.workspaces) {
         const directory = workspace.worktrees.find(worktree => !worktree.sessionId)?.directories[0]
         if (directory) contexts.push({ workspaceId: workspace.id, cwd: directory.path })
       }
+      this.#cache.retainContexts(contexts)
       for (const provider of this.#configuredProviderIds()) {
-        const launch = this.#resolveProvider(provider)
+        const launch = this.resolveProvider(provider)
         for (const { workspaceId, cwd } of contexts) this.#cache.warm({ provider, workspaceId }, cwd, launch)
       }
     }).catch(error => { if (!this.#closed) console.error("Could not warm Agent configurations", error) })

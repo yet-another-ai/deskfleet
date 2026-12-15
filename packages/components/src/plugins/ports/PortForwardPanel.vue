@@ -1,15 +1,19 @@
 <script setup lang="ts">
-import { ArrowRight, Cable, Check, Code2, Copy, Database, Globe, Plus, RefreshCw, Square } from "@lucide/vue"
+import { ArrowRight, Cable, Check, Code2, Copy, Database, ExternalLink, Globe, Plus, RefreshCw, Square } from "@lucide/vue"
 import { useIntervalFn, useTimeoutFn, watchImmediate } from "@vueuse/core"
 import { computed, onScopeDispose, ref, useId } from "vue"
 import { useI18n } from "vue-i18n"
-import type { PortForward, PortForwardTarget, PortsApi } from "@deskfleet/client/ports"
+import type { PortForward, PortForwardHost, PortForwardTarget, PortsApi } from "@deskfleet/client/ports"
+import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import UiButton from "../../components/common/UiButton.vue"
+import UiContextMenu from "../../components/common/UiContextMenu.vue"
+import { UiMenuItem, UiMenuSeparator } from "../../components/common/ui-menu.ts"
 import UiDialog from "../../components/common/UiDialog.vue"
 import UiSelect from "../../components/common/UiSelect.vue"
 
 const props = defineProps<{ api: PortsApi; target: PortForwardTarget; machineName: string; online: boolean; active: boolean }>()
 const { t } = useI18n()
+const client = usePlatformClient()
 const fieldId = useId()
 const forwards = ref<PortForward[]>([])
 const loading = ref(false)
@@ -19,7 +23,7 @@ const listError = ref("")
 const actionError = ref("")
 const dialogError = ref("")
 const dialogOpen = ref(false)
-const targetHost = ref("127.0.0.1")
+const targetHost = ref<PortForwardHost>("localhost")
 const targetPort = ref("")
 const localPort = ref("")
 const copiedText = ref("")
@@ -75,7 +79,7 @@ watchImmediate(() => props.active, enabled => {
 onScopeDispose(() => { scope++; revision++ })
 
 function openDialog(): void {
-  targetHost.value = "127.0.0.1"
+  targetHost.value = "localhost"
   targetPort.value = localPort.value = dialogError.value = ""
   dialogOpen.value = true
 }
@@ -100,7 +104,7 @@ async function start(): Promise<void> {
     // Build a plain DTO: props.target may be a Vue proxy and crosses Electron IPC.
     const forward = await api.start({
       target: { teamId: props.target.teamId, machineId: props.target.machineId },
-      targetHost: targetHost.value === "::1" ? "::1" : "127.0.0.1", targetPort: remote, localPort: local,
+      targetHost: targetHost.value === "::1" || targetHost.value === "127.0.0.1" ? targetHost.value : "localhost", targetPort: remote, localPort: local,
     })
     if (currentScope !== scope) return
     forwards.value.push(forward)
@@ -135,6 +139,11 @@ async function copyAddress(forward: PortForward): Promise<void> {
   catch { if (currentScope === scope) actionError.value = t("ports.copyFailed"); return }
   if (currentScope === scope) { copiedText.value = address; resetCopiedLater() }
 }
+function openForwardInBrowser(forward: PortForward): void {
+  const url = `http://${localAddress(forward)}`
+  if (client.openExternal) void client.openExternal(url).catch(() => {})
+  else window.open(url, "_blank", "noopener,noreferrer")
+}
 </script>
 
 <template>
@@ -167,16 +176,26 @@ async function copyAddress(forward: PortForward): Promise<void> {
       <UiButton variant="primary" data-ports-add :disabled="!canAdd" @click="openDialog"><Plus :size="15" aria-hidden="true" />{{ t('ports.add') }}</UiButton>
     </div>
     <ul v-else class="m-0 grid list-none gap-3 p-0">
-      <li v-for="forward in forwards" :key="forward.id" :data-forward-id="forward.id" class="rounded-xl border border-ui-border bg-ui-surface p-4">
-        <div class="mb-4 flex items-center justify-between gap-3">
-          <span class="flex items-center gap-2 text-xs text-ui-text-muted"><span class="ui-status-dot ui-status-live text-ui-success" />{{ t('ports.active') }}<span class="rounded bg-ui-hover px-1.5 py-0.5 text-[10px] font-medium">TCP</span></span>
-          <UiButton size="sm" :loading="pending === forward.id" :disabled="!!pending" data-ports-stop @click="stop(forward)"><Square v-if="pending !== forward.id" :size="12" aria-hidden="true" />{{ t('ports.stop') }}</UiButton>
-        </div>
-        <div class="grid min-w-0 grid-cols-1 gap-3 @[520px]:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] @[520px]:gap-6">
-          <div class="min-w-0"><p class="mb-1.5 mt-0 text-xs text-ui-text-muted">{{ t('ports.localAddress') }}</p><div class="flex items-center gap-2"><code class="break-all text-sm font-medium">{{ localAddress(forward) }}</code><UiButton variant="ghost" size="icon" data-ports-copy :label="t(copiedText === localAddress(forward) ? 'ports.copied' : 'ports.copy')" @click="copyAddress(forward)"><Check v-if="copiedText === localAddress(forward)" :size="14" aria-hidden="true" /><Copy v-else :size="14" aria-hidden="true" /></UiButton></div></div>
-          <ArrowRight :size="18" class="hidden self-center text-ui-text-faint @[520px]:block" aria-hidden="true" />
-          <div class="min-w-0"><p class="mb-1.5 mt-0 text-xs text-ui-text-muted">{{ t('ports.destination') }}</p><code class="break-all text-sm">{{ remoteAddress(forward) }}</code><p class="mb-0 mt-1 truncate text-xs text-ui-text-muted">{{ machineName }}</p></div>
-        </div>
+      <li v-for="forward in forwards" :key="forward.id" :data-forward-id="forward.id">
+        <UiContextMenu :label="localAddress(forward)" menu-class="w-48">
+          <div class="rounded-xl border border-ui-border bg-ui-surface p-4">
+            <div class="mb-4 flex items-center justify-between gap-3">
+              <span class="flex items-center gap-2 text-xs text-ui-text-muted"><span class="ui-status-dot ui-status-live text-ui-success" />{{ t('ports.active') }}<span class="rounded bg-ui-hover px-1.5 py-0.5 text-[10px] font-medium">TCP</span></span>
+              <UiButton size="sm" :loading="pending === forward.id" :disabled="!!pending" data-ports-stop @click="stop(forward)"><Square v-if="pending !== forward.id" :size="12" aria-hidden="true" />{{ t('ports.stop') }}</UiButton>
+            </div>
+            <div class="grid min-w-0 grid-cols-1 gap-3 @[520px]:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] @[520px]:gap-6">
+              <div class="min-w-0"><p class="mb-1.5 mt-0 text-xs text-ui-text-muted">{{ t('ports.localAddress') }}</p><div class="flex items-center gap-2"><code class="break-all text-sm font-medium">{{ localAddress(forward) }}</code><UiButton variant="ghost" size="icon" data-ports-copy :label="t(copiedText === localAddress(forward) ? 'ports.copied' : 'ports.copy')" @click="copyAddress(forward)"><Check v-if="copiedText === localAddress(forward)" :size="14" aria-hidden="true" /><Copy v-else :size="14" aria-hidden="true" /></UiButton></div></div>
+              <ArrowRight :size="18" class="hidden self-center text-ui-text-faint @[520px]:block" aria-hidden="true" />
+              <div class="min-w-0"><p class="mb-1.5 mt-0 text-xs text-ui-text-muted">{{ t('ports.destination') }}</p><code class="break-all text-sm">{{ remoteAddress(forward) }}</code><p class="mb-0 mt-1 truncate text-xs text-ui-text-muted">{{ machineName }}</p></div>
+            </div>
+          </div>
+          <template #menu>
+            <UiMenuItem :icon="Copy" data-port-action="copy" @select="copyAddress(forward)">{{ t("ports.copy") }}</UiMenuItem>
+            <UiMenuItem :icon="ExternalLink" data-port-action="open" @select="openForwardInBrowser(forward)">{{ t("contextMenu.openInBrowser") }}</UiMenuItem>
+            <UiMenuSeparator />
+            <UiMenuItem :icon="Square" danger :disabled="!!pending" data-port-action="stop" @select="stop(forward)">{{ t("ports.stop") }}</UiMenuItem>
+          </template>
+        </UiContextMenu>
       </li>
     </ul>
     <div class="mt-5 space-y-1.5 px-1 text-xs leading-relaxed text-ui-text-muted">
@@ -189,7 +208,7 @@ async function copyAddress(forward: PortForward): Promise<void> {
         <h3 class="m-0 text-base font-semibold">{{ t('ports.add') }}</h3>
         <p class="mb-5 mt-2 text-sm leading-relaxed text-ui-text-muted">{{ t('ports.dialogDescription') }}</p>
         <div class="space-y-4">
-          <div><label :for="`${fieldId}-host`" class="mb-1.5 block text-xs font-medium">{{ t('ports.remoteHost') }}</label><UiSelect :id="`${fieldId}-host`" v-model="targetHost" name="targetHost" :disabled="!!pending" :options="[{ value: '127.0.0.1', label: '127.0.0.1' }, { value: '::1', label: '::1' }]" class="w-full" /></div>
+          <div><label :for="`${fieldId}-host`" class="mb-1.5 block text-xs font-medium">{{ t('ports.remoteHost') }}</label><UiSelect :id="`${fieldId}-host`" v-model="targetHost" name="targetHost" :disabled="!!pending" :options="[{ value: 'localhost', label: 'localhost' }, { value: '127.0.0.1', label: '127.0.0.1' }, { value: '::1', label: '::1' }]" class="w-full" /></div>
           <div><label :for="`${fieldId}-remote`" class="mb-1.5 block text-xs font-medium">{{ t('ports.remotePort') }}</label><input :id="`${fieldId}-remote`" v-model="targetPort" name="targetPort" type="number" min="1" max="65535" step="1" required :disabled="!!pending" class="ui-input w-full" placeholder="3000"></div>
           <div><label :for="`${fieldId}-local`" class="mb-1.5 block text-xs font-medium">{{ t('ports.localPort') }}</label><input :id="`${fieldId}-local`" v-model="localPort" name="localPort" type="number" min="1" max="65535" step="1" :disabled="!!pending" class="ui-input w-full" :placeholder="t('ports.automatic')" :aria-describedby="`${fieldId}-automatic`"><p :id="`${fieldId}-automatic`" class="mb-0 mt-1.5 text-xs text-ui-text-muted">{{ t('ports.automaticHint') }}</p></div>
         </div>

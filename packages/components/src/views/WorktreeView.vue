@@ -8,6 +8,7 @@ import PaneHeader from "../components/chrome/PaneHeader.vue"
 import ResourcePath from "../components/chrome/ResourcePath.vue"
 import DirectoryList from "../components/catalog/DirectoryList.vue"
 import UiScrollArea from "../components/common/UiScrollArea.vue"
+import SessionContextMenu from "../components/session/SessionContextMenu.vue"
 import { useWorktreeLabel } from "../composables/useWorktreeLabel.ts"
 import { useSessionLabel } from "../composables/useSessionLabel.ts"
 import { useFleetStore } from "../stores/fleet.ts"
@@ -46,7 +47,16 @@ const archived = computed(() => archiveState.value === "archiving" || archiveSta
         <h2 class="ui-section-title mb-2">{{ t("worktree.session") }}</h2>
         <ul class="ui-card">
           <li>
-            <RouterLink :to="{ name: 'session', params: { sessionId: location.session.id } }" class="ui-card-row ui-motion hover:bg-ui-hover">{{ sessionLabel(location.session) }}</RouterLink>
+            <SessionContextMenu
+              :machine-id="location.machine.id"
+              :session-id="location.session.id"
+              :title="location.session.title ?? ''"
+              :context="location.session.context"
+              :archive-state="location.session.archiveState"
+              :disabled="!location.machine.online"
+            >
+              <RouterLink :to="{ name: 'session', params: { sessionId: location.session.id } }" class="ui-card-row ui-motion hover:bg-ui-hover">{{ sessionLabel(location.session) }}</RouterLink>
+            </SessionContextMenu>
           </li>
         </ul>
       </section>

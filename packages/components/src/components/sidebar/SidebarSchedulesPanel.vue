@@ -1,15 +1,18 @@
 <script setup lang="ts">
 import { withCentralRequestTrigger } from "@deskfleet/client/reporting-central"
 import { schedulesClient, type ScheduledTask } from "@deskfleet/client/schedules"
-import { CalendarClock, CalendarPlus, LoaderCircle, Plus, RefreshCw } from "@lucide/vue"
-import { computed, onBeforeUnmount, reactive, ref, watch } from "vue"
+import { CalendarClock, CalendarPlus, Copy, LoaderCircle, Pause, Play, Plus, RefreshCw, Trash2 } from "@lucide/vue"
+import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { useRoute, useRouter } from "vue-router"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
 import { scheduleSyncRevision } from "../../composables/useScheduledTasks.ts"
 import { machineOrderGroup, useSidebarOrder } from "../../composables/useSidebarOrder.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
+import ConfirmDialog from "../common/ConfirmDialog.vue"
 import UiButton from "../common/UiButton.vue"
+import UiContextMenu from "../common/UiContextMenu.vue"
+import { copyClipboardText, UiMenuItem, UiMenuSeparator } from "../common/ui-menu.ts"
 import UiScrollArea from "../common/UiScrollArea.vue"
 import { describeTrigger } from "../schedules/schedule-format.ts"
 import SidebarMachineGroup, { type SidebarMachineHeaderItem } from "./SidebarMachineGroup.vue"
@@ -31,6 +34,8 @@ const sidebarOrder = useSidebarOrder()
 const states = reactive<Record<string, MachineScheduleState>>({})
 const collapsed = reactive(new Set<string>())
 const refreshing = ref(false)
+const busyTaskId = ref<string>()
+const deletingTask = shallowRef<{ machineId: string; task: ScheduledTask }>()
 const revisions = new Map<string, number>()
 let disposed = false
 
@@ -131,6 +136,32 @@ function openTask(machineId: string, scheduleId: string): void {
   else void router.push(destination)
 }
 
+async function mutateTask(machine: SidebarMachineHeaderItem, task: ScheduledTask, work: (api: ReturnType<typeof schedulesClient>) => Promise<unknown>): Promise<void> {
+  const teamId = account?.teamId.value
+  if (!account || !teamId || !machine.online || busyTaskId.value) return
+  busyTaskId.value = task.id
+  try {
+    await work(schedulesClient(withCentralRequestTrigger(account.central, "user"), teamId, machine.id))
+    scheduleSyncRevision.value++
+    await loadMachine(machine, true)
+  } catch (reason) {
+    stateOf(machine.id).error = reason instanceof Error ? reason.message : String(reason)
+  } finally {
+    if (!disposed) busyTaskId.value = undefined
+  }
+}
+
+async function confirmDeleteTask(): Promise<void> {
+  const target = deletingTask.value
+  const teamId = account?.teamId.value
+  if (!target || !account || !teamId) return
+  await schedulesClient(withCentralRequestTrigger(account.central, "user"), teamId, target.machineId).remove(target.task.id)
+  scheduleSyncRevision.value++
+  const machine = machines.value.find(item => item.id === target.machineId)
+  if (machine) await loadMachine(machine, true)
+  if (selectedScheduleId.value === target.task.id) void router.replace({ name: "schedules" })
+}
+
 watch(
   () => [account?.teamId.value ?? "", machines.value.map(m => `${m.id}:${m.online}`).join(",")] as const,
   ([teamId], previous) => {
@@ -229,6 +260,10 @@ onBeforeUnmount(() => {
               <Plus :size="14" :stroke-width="1.75" aria-hidden="true" />
             </UiButton>
           </template>
+          <template #menu>
+            <UiMenuItem :icon="CalendarPlus" :disabled="!machine.online" data-schedule-machine-action="create" @select="openTask(machine.id, 'new')">{{ t("schedules.create") }}</UiMenuItem>
+            <UiMenuItem :icon="RefreshCw" :disabled="stateOf(machine.id).loading" data-schedule-machine-action="refresh" @select="loadMachine(machine, false)">{{ t("catalog.refresh") }}</UiMenuItem>
+          </template>
 
           <li v-if="stateOf(machine.id).error" class="pl-4 pr-2.5 py-1 text-xs text-ui-danger" role="alert">
             {{ stateOf(machine.id).error }}
@@ -239,26 +274,36 @@ onBeforeUnmount(() => {
           </li>
           <template v-else-if="stateOf(machine.id).tasks.length">
             <li v-for="task in stateOf(machine.id).tasks" :key="task.id">
-              <button
-                type="button"
-                :data-schedule-id="task.id"
-                class="ui-nav-item h-auto min-h-9 w-full flex-col items-start gap-0.5 pl-4 pr-2.5 py-1.5 text-left"
-                :class="isActiveTask(machine.id, task.id) && 'ui-nav-active'"
-                :aria-current="isActiveTask(machine.id, task.id) ? 'page' : undefined"
-                @click="openTask(machine.id, task.id)"
-              >
-                <span class="flex w-full min-w-0 items-center gap-2">
-                  <span
-                    class="h-1.5 w-1.5 shrink-0 rounded-full"
-                    :class="task.enabled || task.trigger.kind === 'manual' ? 'bg-ui-success' : 'bg-ui-text-faint/50'"
-                    aria-hidden="true"
-                  />
-                  <span class="min-w-0 flex-1 truncate text-[13px]">{{ task.title }}</span>
-                </span>
-                <span class="w-full truncate pl-3.5 text-[11px] text-ui-text-faint">
-                  {{ describeTrigger(task.trigger, t, locale) }}
-                </span>
-              </button>
+              <UiContextMenu :label="task.title" menu-class="w-48" :prevent-outside-dismiss="!!deletingTask">
+                <button
+                  type="button"
+                  :data-schedule-id="task.id"
+                  class="ui-nav-item h-auto min-h-9 w-full flex-col items-start gap-0.5 pl-4 pr-2.5 py-1.5 text-left"
+                  :class="isActiveTask(machine.id, task.id) && 'ui-nav-active'"
+                  :aria-current="isActiveTask(machine.id, task.id) ? 'page' : undefined"
+                  @click="openTask(machine.id, task.id)"
+                >
+                  <span class="flex w-full min-w-0 items-center gap-2">
+                    <span
+                      class="h-1.5 w-1.5 shrink-0 rounded-full"
+                      :class="task.enabled || task.trigger.kind === 'manual' ? 'bg-ui-success' : 'bg-ui-text-faint/50'"
+                      aria-hidden="true"
+                    />
+                    <span class="min-w-0 flex-1 truncate text-[13px]">{{ task.title }}</span>
+                  </span>
+                  <span class="w-full truncate pl-3.5 text-[11px] text-ui-text-faint">
+                    {{ describeTrigger(task.trigger, t, locale) }}
+                  </span>
+                </button>
+                <template #menu>
+                  <UiMenuItem :icon="CalendarClock" data-schedule-action="open" @select="openTask(machine.id, task.id)">{{ t("contextMenu.open") }}</UiMenuItem>
+                  <UiMenuItem :icon="Play" :disabled="!machine.online || !!busyTaskId" data-schedule-action="run" @select="mutateTask(machine, task, api => api.run(task.id))">{{ t("schedules.run") }}</UiMenuItem>
+                  <UiMenuItem v-if="task.trigger.kind !== 'manual'" :icon="task.enabled ? Pause : Play" :disabled="!machine.online || !!busyTaskId" data-schedule-action="toggle-enabled" @select="mutateTask(machine, task, api => api.update(task.id, { enabled: !task.enabled }))">{{ t(task.enabled ? "schedules.pause" : "schedules.resume") }}</UiMenuItem>
+                  <UiMenuItem :icon="Copy" data-schedule-action="copy-title" @select="copyClipboardText(task.title)">{{ t("contextMenu.copyTitle") }}</UiMenuItem>
+                  <UiMenuSeparator />
+                  <UiMenuItem :icon="Trash2" danger :disabled="!machine.online || !!busyTaskId" data-schedule-action="delete" opens-dialog @select="deletingTask = { machineId: machine.id, task }">{{ t("schedules.delete") }}</UiMenuItem>
+                </template>
+              </UiContextMenu>
             </li>
           </template>
           <li v-else-if="stateOf(machine.id).loaded" class="flex items-center gap-2 pl-4 pr-2.5 py-1.5 text-xs text-ui-text-faint">
@@ -268,5 +313,14 @@ onBeforeUnmount(() => {
         </SidebarMachineGroup>
       </div>
     </UiScrollArea>
+    <ConfirmDialog
+      v-if="deletingTask"
+      :title="t('schedules.deleteTitle')"
+      :description="t('schedules.deleteHint', { name: deletingTask.task.title })"
+      :confirm-label="t('schedules.delete')"
+      tone="danger"
+      :confirm="confirmDeleteTask"
+      @close="deletingTask = undefined"
+    />
   </div>
 </template>

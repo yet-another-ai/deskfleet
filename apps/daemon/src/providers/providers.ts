@@ -87,14 +87,20 @@ export class AgentProviders {
       throw new Error("Invalid Agent provider configuration")
     }
     const ids = new Set<string>()
-    this.#providers = value.providers.map((entry: unknown) => {
+    let migrated = false
+    const providers = value.providers.map((entry: unknown) => {
       if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw new Error("Invalid Agent provider configuration")
       const { id, ...input } = entry as Record<string, unknown>
       validateProviderId(id)
       if (ids.has(id)) throw new Error("Duplicate Agent provider ID")
       ids.add(id)
-      return { id, ...providerInput(input) }
+      const rawBinaryPath = typeof input.binaryPath === "string" ? input.binaryPath.trim() || undefined : undefined
+      const normalized = providerInput(input)
+      if (rawBinaryPath && !normalized.binaryPath) migrated = true
+      return { id, ...normalized }
     })
+    if (migrated) await this.#save(providers)
+    this.#providers = providers
     this.#revision = randomUUID()
   }
 

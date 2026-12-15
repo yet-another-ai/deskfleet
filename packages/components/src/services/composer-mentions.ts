@@ -22,7 +22,8 @@ export function reconcileComposerMentions(before: string, after: string, mention
 export function composerTrigger(text: string, caret: number, mentions: readonly ComposerMention[] = []): ComposerTrigger | null {
   if (caret < 0 || caret > text.length || mentions.some(mention => caret > mention.start && caret <= mention.end)) return null
   const prefix = text.slice(0, caret)
-  const command = /^\s*\/([^\s/]*)$/u.exec(prefix)
+  // Slash shortcuts stay available mid-message so prompt snippets can expand inline.
+  const command = /(?:^|\s)\/([^\s/]*)$/u.exec(prefix)
   if (command) return { kind: "command", start: prefix.lastIndexOf("/"), end: caret + /^[^\s/]*/u.exec(text.slice(caret))![0].length, query: command[1]! }
   const match = /(?:^|\s)([@$])([^\s@$]*)$/u.exec(prefix)
   if (!match) return null

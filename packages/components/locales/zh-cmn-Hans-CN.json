@@ -1404,7 +1404,6 @@
       "loading": "正在查找补全项…",
       "empty": "没有匹配的文件或会话。",
       "noSkills": "此 Agent 没有可在此处使用的匹配技能。",
-      "noCommands": "此 Agent 没有匹配的命令。",
       "refine": "继续输入以缩小搜索范围。",
       "keyboard": "↑↓ 选择 · Enter 或 Tab 插入 · Esc 关闭",
       "remove": "移除引用 {name}",
@@ -1412,7 +1411,9 @@
       "adhdMode": {
         "enabled": "已为当前对话开启 ADHD 模式。发送 stop adhd mode 可关闭。",
         "disabled": "已关闭当前对话的 ADHD 模式。"
-      }
+      },
+      "snippet": "提示词片段",
+      "noShortcuts": "此 Agent 没有匹配的命令或提示词片段。"
     },
     "context": "会话上下文",
     "contextChoice": "会话上下文：{context}",
@@ -1698,6 +1699,9 @@
     "absoluteMouse": "绝对鼠标",
     "relativeMouse": "相对鼠标（触控板）",
     "systemKeyboard": "系统键盘",
+    "autoKeyboard": "自动弹出键盘",
+    "inputBoxPlaceholder": "输入内容将实时发送到远程桌面…",
+    "passwordInputPlaceholder": "密码输入（实时发送）…",
     "hackerKeyboard": "Hacker Keyboard",
     "dragMouse": "拖拽锁定",
     "collapseControls": "收起控制栏",
@@ -3016,6 +3020,35 @@
     "confirmAutoApproveTitle": "将新会话默认工具授权设为自动批准？",
     "confirmAutoApproveDescription": "启用后，今后在当前机器上新建的会话默认自动批准工具调用请求，无需逐项确认。已有会话不受影响，且配置失效或受限策略下会自动回退为手动确认。"
   },
+  "contextMenu": {
+    "open": "打开",
+    "openInBrowser": "在浏览器中打开",
+    "copyPath": "复制路径",
+    "copyPreviousPath": "复制原路径",
+    "copyName": "复制名称",
+    "copyBranch": "复制分支名",
+    "copyTitle": "复制标题",
+    "copyNumber": "复制 #{number}",
+    "copyDirectory": "复制工作目录",
+    "copySource": "复制源码",
+    "closeTab": "关闭",
+    "closeOtherTabs": "关闭其他标签页",
+    "closeTabsToRight": "关闭右侧标签页",
+    "splitRight": "向右分屏",
+    "splitDown": "向下分屏",
+    "clearTerminal": "清屏",
+    "closeTerminal": "关闭终端",
+    "selectItem": "选择",
+    "deselectItem": "取消选择",
+    "insertReference": "插入到输入框",
+    "refreshPreview": "刷新预览",
+    "openDisplay": "打开远程桌面",
+    "pageActions": "页面操作",
+    "tabActions": "标签页操作",
+    "terminalActions": "终端操作",
+    "focusTicket": "聚焦此事项",
+    "locateTicketMessage": "定位到相关消息"
+  },
   "exitPrompt": {
     "quitTitle": "退出 DeskFleet？",
     "quitAndUpdateTitle": "退出并更新？",
@@ -3027,5 +3060,31 @@
     "autoContinue": "下次启动时自动继续",
     "notResumable": "无法自动继续",
     "continuePrompt": "上一轮因退出 DeskFleet 而中断，请继续任务。"
+  },
+  "promptSnippets": {
+    "title": "提示词片段",
+    "description": "注册可复用的提示词，在输入框中输入斜杠命令即可插入草稿。",
+    "add": "添加提示词片段",
+    "edit": "编辑提示词片段",
+    "empty": "还没有提示词片段。",
+    "command": "命令",
+    "commandPlaceholder": "review",
+    "commandHint": "在输入框中输入 /{command} 以插入此片段。",
+    "descriptionLabel": "说明",
+    "descriptionPlaceholder": "补全列表中显示的可选备注",
+    "content": "提示词内容",
+    "contentPlaceholder": "输入要插入的提示词内容…",
+    "editNamed": "编辑 /{command}",
+    "removeNamed": "删除 /{command}",
+    "remove": "删除",
+    "removeTitle": "删除 /{command}？",
+    "removeHint": "此片段将不再出现在输入框中。现有草稿不会改变。",
+    "errors": {
+      "command": "请输入命令名称。",
+      "commandInvalid": "请使用不含空格或斜杠的单个词。",
+      "commandReserved": "此命令由 DeskFleet 保留。",
+      "commandDuplicate": "另一个提示词片段已使用此命令。",
+      "content": "请输入提示词内容。"
+    }
   }
 }

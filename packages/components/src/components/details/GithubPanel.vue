@@ -1,16 +1,19 @@
 <script setup lang="ts">
-import { CircleCheck, CircleDot, GitMerge, GitPullRequest, GitPullRequestClosed, ListPlus, RefreshCw } from "@lucide/vue"
+import { CircleCheck, CircleDot, Copy, ExternalLink, GitMerge, GitPullRequest, GitPullRequestClosed, Link2, ListPlus, RefreshCw } from "@lucide/vue"
 import { useAsyncState, useEventBus } from "@vueuse/core"
 import { computed, ref, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import type { GithubAppSettings, GithubRepositoryItem } from "@deskfleet/client/central"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
+import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { withGithubReference, writeGithubItemDrag } from "../../services/github-composer-reference.ts"
 import { githubSettingsChanged } from "../../services/github-settings-events.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
 import { useWorkspaceAgentDrafts } from "../../stores/workspace-agent-drafts.ts"
 import UiButton from "../common/UiButton.vue"
+import UiContextMenu from "../common/UiContextMenu.vue"
+import { copyClipboardText, UiMenuItem, UiMenuSeparator } from "../common/ui-menu.ts"
 import UiScrollArea from "../common/UiScrollArea.vue"
 import UiSelect from "../common/UiSelect.vue"
 import UiSwitch from "../common/UiSwitch.vue"
@@ -18,6 +21,7 @@ import UiSwitch from "../common/UiSwitch.vue"
 const props = defineProps<{ sessionId?: string; workspaceId?: string; insertDisabled?: boolean }>()
 const emit = defineEmits<{ insert: [item: GithubRepositoryItem] }>()
 const { t } = useI18n()
+const client = usePlatformClient()
 const fleet = useFleetStore()
 const agents = useAgentSessionsStore()
 const account = useAccountSession()
@@ -72,6 +76,10 @@ function insert(item: GithubRepositoryItem): void {
   else if (props.workspaceId) useWorkspaceAgentDrafts().addGithubReference(props.workspaceId, item)
   emit("insert", item)
 }
+function openItemInBrowser(item: GithubRepositoryItem): void {
+  if (client.openExternal) void client.openExternal(item.url).catch(() => {})
+  else window.open(item.url, "_blank", "noopener,noreferrer")
+}
 </script>
 
 <template>
@@ -110,12 +118,23 @@ function insert(item: GithubRepositoryItem): void {
       </div>
       <UiScrollArea v-else-if="result" :key="`${repository}:${kind}:${page}`" class="min-h-0 flex-1">
         <ul v-if="result.items.length" class="m-0 list-none p-0">
-          <li v-for="item in result.items" :key="item.url" draggable="true" class="group flex cursor-grab items-start gap-2 border-b border-ui-border px-3 py-2.5 hover:bg-ui-hover active:cursor-grabbing" @dragstart="drag($event, item)">
-            <component :is="itemIcon(item)" :class="stateColors[item.state]" :size="15" aria-hidden="true" class="mt-0.5 shrink-0" />
-            <a :href="item.url" target="_blank" rel="noopener noreferrer" draggable="false" class="min-w-0 flex-1 break-words text-[13px] leading-snug text-ui-text hover:underline">
-              {{ item.title }}<span class="mt-1 block text-xs text-ui-text-muted">#{{ item.number }} · {{ t(`githubPanel.state.${item.state}`) }}</span>
-            </a>
-            <UiButton size="icon" variant="ghost" :disabled="!canInsert" :label="t('githubPanel.insert', { number: item.number })" @click="insert(item)"><ListPlus :size="16" aria-hidden="true" /></UiButton>
+          <li v-for="item in result.items" :key="item.url" :data-github-item="item.number">
+            <UiContextMenu :label="`#${item.number} ${item.title}`" menu-class="w-48">
+              <div draggable="true" class="group flex cursor-grab items-start gap-2 border-b border-ui-border px-3 py-2.5 hover:bg-ui-hover active:cursor-grabbing" @dragstart="drag($event, item)">
+                <component :is="itemIcon(item)" :class="stateColors[item.state]" :size="15" aria-hidden="true" class="mt-0.5 shrink-0" />
+                <a :href="item.url" target="_blank" rel="noopener noreferrer" draggable="false" class="min-w-0 flex-1 break-words text-[13px] leading-snug text-ui-text hover:underline">
+                  {{ item.title }}<span class="mt-1 block text-xs text-ui-text-muted">#{{ item.number }} · {{ t(`githubPanel.state.${item.state}`) }}</span>
+                </a>
+                <UiButton size="icon" variant="ghost" :disabled="!canInsert" :label="t('githubPanel.insert', { number: item.number })" @click="insert(item)"><ListPlus :size="16" aria-hidden="true" /></UiButton>
+              </div>
+              <template #menu>
+                <UiMenuItem :icon="ListPlus" :disabled="!canInsert" data-github-action="insert" @select="insert(item)">{{ t("contextMenu.insertReference") }}</UiMenuItem>
+                <UiMenuItem :icon="ExternalLink" data-github-action="open" @select="openItemInBrowser(item)">{{ t("contextMenu.openInBrowser") }}</UiMenuItem>
+                <UiMenuSeparator />
+                <UiMenuItem :icon="Link2" data-github-action="copy-url" @select="copyClipboardText(item.url)">{{ t("agent.contextMenu.copyLink") }}</UiMenuItem>
+                <UiMenuItem :icon="Copy" data-github-action="copy-number" @select="copyClipboardText(`#${item.number}`)">{{ t("contextMenu.copyNumber", { number: item.number }) }}</UiMenuItem>
+              </template>
+            </UiContextMenu>
           </li>
         </ul>
         <p v-else role="status" class="m-3 text-sm text-ui-text-muted">{{ t(kind === "issue" ? "githubPanel.emptyIssues" : "githubPanel.emptyPullRequests") }}</p>

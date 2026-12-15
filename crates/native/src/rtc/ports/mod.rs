@@ -8,12 +8,14 @@ mod wire;
 mod tests;
 
 use std::collections::HashMap;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::io::ErrorKind;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::BytesMut;
+use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -37,6 +39,7 @@ const OUTBOUND_DATA_CAPACITY: usize = MAX_CONNECTIONS * (WINDOW_CHUNKS + 4);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const SEND_TIMEOUT: Duration = Duration::from_secs(30);
 const HAPPY_EYEBALLS_DELAY: Duration = Duration::from_millis(15);
+const EPHEMERAL_BIND_ATTEMPTS: usize = 8;
 const LOOPBACK_UNKNOWN: u8 = 0;
 const LOOPBACK_V4: u8 = 4;
 const LOOPBACK_V6: u8 = 6;
@@ -73,9 +76,107 @@ impl Deadline {
     }
 }
 
+struct LoopbackListener {
+    v4: TcpListener,
+    v6: Option<TcpListener>,
+}
+
+impl LoopbackListener {
+    async fn bind(local_port: u16) -> std::io::Result<Self> {
+        if local_port != 0 {
+            let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, local_port)).await?;
+            let v6 = match bind_ipv6_loopback(local_port) {
+                Ok(listener) => Some(listener),
+                Err(error) if error.kind() == ErrorKind::AddrInUse => return Err(error),
+                Err(error) => {
+                    tracing::debug!(
+                        %error,
+                        port = local_port,
+                        "IPv6 loopback listener unavailable; falling back to 127.0.0.1"
+                    );
+                    None
+                }
+            };
+            return Ok(Self { v4, v6 });
+        }
+
+        // Keep conflicting IPv4 listeners open during retries so the OS picks distinct ports.
+        let mut rejected = Vec::new();
+        let mut last_v4 = None;
+        for _ in 0..EPHEMERAL_BIND_ATTEMPTS {
+            let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+            let port = v4.local_addr()?.port();
+            match bind_ipv6_loopback(port) {
+                Ok(v6) => return Ok(Self { v4, v6: Some(v6) }),
+                Err(error) if error.kind() == ErrorKind::AddrInUse => {
+                    if let Some(previous) = last_v4.replace(v4) {
+                        rejected.push(previous);
+                    }
+                }
+                Err(error) => {
+                    tracing::debug!(
+                        %error,
+                        port,
+                        "IPv6 loopback listener unavailable; falling back to 127.0.0.1"
+                    );
+                    return Ok(Self { v4, v6: None });
+                }
+            }
+        }
+        let v4 = match last_v4 {
+            Some(v4) => v4,
+            None => TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?,
+        };
+        tracing::warn!(
+            port = v4.local_addr().map(|addr| addr.port()).unwrap_or(0),
+            "could not bind matching IPv6 loopback port after retries; falling back to 127.0.0.1"
+        );
+        Ok(Self { v4, v6: None })
+    }
+
+    fn local_port(&self) -> std::io::Result<u16> {
+        Ok(self.v4.local_addr()?.port())
+    }
+
+    async fn accept(&self) -> std::io::Result<TcpStream> {
+        match &self.v6 {
+            Some(v6) => tokio::select! {
+                result = self.v4.accept() => result.map(|(socket, _)| socket),
+                result = v6.accept() => result.map(|(socket, _)| socket),
+            },
+            None => self.v4.accept().await.map(|(socket, _)| socket),
+        }
+    }
+}
+
+fn bind_ipv6_loopback(port: u16) -> std::io::Result<TcpListener> {
+    let socket = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP))?;
+    socket.set_only_v6(true)?;
+    #[cfg(unix)]
+    socket.set_reuse_address(true)?;
+    socket.set_nonblocking(true)?;
+    let addr = SocketAddr::from((Ipv6Addr::LOCALHOST, port));
+    socket.bind(&addr.into())?;
+    socket.listen(128)?;
+    let std_listener: std::net::TcpListener = socket.into();
+    TcpListener::from_std(std_listener)
+}
+
+fn is_transient_accept_error(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        ErrorKind::ConnectionRefused
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::ConnectionReset
+            | ErrorKind::Interrupted
+            | ErrorKind::WouldBlock
+            | ErrorKind::TimedOut
+    )
+}
+
 enum Role {
     Initiator {
-        listener: TcpListener,
+        listener: LoopbackListener,
         target: Target,
     },
     Responder {
@@ -105,8 +206,8 @@ impl Forwarding {
 
     pub(super) async fn listen(&self, local_port: u16, host: &str, port: u16) -> Result<u16> {
         let target = Target::new(host, port)?;
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, local_port)).await?;
-        let actual_port = listener.local_addr()?.port();
+        let listener = LoopbackListener::bind(local_port).await?;
+        let actual_port = listener.local_port()?;
         self.configure(Role::Initiator { listener, target }).await?;
         Ok(actual_port)
     }
@@ -230,7 +331,7 @@ impl PendingConnection {
 }
 
 struct Bridge {
-    listener: Option<TcpListener>,
+    listener: Option<LoopbackListener>,
     target: Option<Target>,
     deadline: Deadline,
     channel: Arc<dyn DataChannel>,
@@ -326,7 +427,14 @@ impl Bridge {
                     Some(_) => {},
                 },
                 socket = accept(self.listener.as_ref()), if self.opened && self.listener.is_some() => {
-                    let socket = socket?;
+                    let socket = match socket {
+                        Ok(socket) => socket,
+                        Err(error) if is_transient_accept_error(&error) => {
+                            tracing::debug!(%error, "ignoring transient local accept error");
+                            continue;
+                        }
+                        Err(error) => return Err(error.into()),
+                    };
                     self.deadline.check()?;
                     if self.connections.len() >= MAX_CONNECTIONS { continue; }
                     if socket.set_nodelay(true).is_err() { continue; }
@@ -729,9 +837,9 @@ async fn pace_send_retry(short_spins: &mut u32) {
     }
 }
 
-async fn accept(listener: Option<&TcpListener>) -> std::io::Result<TcpStream> {
+async fn accept(listener: Option<&LoopbackListener>) -> std::io::Result<TcpStream> {
     match listener {
-        Some(listener) => listener.accept().await.map(|(socket, _)| socket),
+        Some(listener) => listener.accept().await,
         None => std::future::pending().await,
     }
 }

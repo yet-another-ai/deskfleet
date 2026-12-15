@@ -1,8 +1,8 @@
 import type { PluginDefinition } from "@deskfleet/client/core/plugin-host"
 import type { HttpCentralClient } from "@deskfleet/client/http-central"
 import { defineKey, type KeyReference } from "injeca"
-import type { MainIpcContext } from "../../ipc.ts"
-import type { BackgroundLifecycle } from "../../lifecycle.ts"
+import type { MainIpcContext } from "../../core/ipc.ts"
+import type { BackgroundLifecycle } from "../../core/lifecycle.ts"
 
 export const desktopLifecycleSystemKey = defineKey<BackgroundLifecycle>(
   "deskfleet:desktop-main:sdk:system:lifecycle",

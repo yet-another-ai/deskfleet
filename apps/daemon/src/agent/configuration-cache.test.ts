@@ -1,5 +1,8 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { mkdtemp, rm } from "node:fs/promises"
+import { join } from "node:path"
+import { tmpdir } from "node:os"
 import { setImmediate as nextTurn } from "node:timers/promises"
 import type * as acp from "@agentclientprotocol/sdk/unstable"
 import { AgentConfigurationCache } from "./configuration-cache.ts"
@@ -16,6 +19,7 @@ function deferred<T = void>() {
 
 function fakeProvider(hooks: {
   connect?(client: AgentClient): Promise<void>
+  close?(): Promise<void>
   set?(request: acp.SetSessionConfigOptionRequest, client: AgentClient): Promise<void>
   options?(options: acp.SessionConfigOption[], client: AgentClient): acp.SessionConfigOption[]
   commands?(): acp.AvailableCommand[] | undefined
@@ -64,7 +68,7 @@ function fakeProvider(hooks: {
           if (!efforts().includes(effort)) effort = "low"
           return { configOptions: options() }
         },
-        async close() { closes++; closed.resolve() },
+        async close() { closes++; closed.resolve(); await hooks.close?.() },
         async prompt() { assert.fail("Cache discovery must never prompt") },
         async steer() { assert.fail("Cache discovery must never steer") },
         async resume() { assert.fail("Cache discovery must never resume") },
@@ -78,27 +82,30 @@ function fakeProvider(hooks: {
 
 const params = { provider: "configured", workspaceId: "1", cache: true }
 
-test("warming discovers confirmed model, mode, effort and boolean transitions without mutable shared drafts", async t => {
+test("warmup visits models only and foreground reads retain confirmed dependent choices", async t => {
   const fake = fakeProvider()
   const cache = new AgentConfigurationCache()
   t.after(() => cache.close())
   cache.warm(params, "/workspace", fake)
   await fake.closed
   const root = await cache.read(params, "/workspace", fake)
-  assert.equal(root.matrix?.complete, true)
+  assert.equal(root.matrix?.complete, false)
   assert.equal(fake.configs.length, 1)
+  assert.deepEqual(fake.changes.map(change => change.configId), ["model"])
   assert.deepEqual(root.commands, [{ name: "review", description: "Review /workspace" }])
-  const changed = cachedAgentConfiguration(root.matrix!, root, { model: "second", reasoningEffort: "medium", configValues: { fast: true } })!
+  const selection = { model: "second", reasoningEffort: "medium", configValues: { fast: true } }
+  assert.equal(cachedAgentConfiguration(root.matrix!, root, selection), undefined)
+  const changed = await cache.read({ ...params, ...selection }, "/workspace", fake)
   assert.equal(changed.models?.currentValue, "second")
   assert.equal(changed.reasoningEfforts?.currentValue, "low")
   assert.deepEqual(changed.reasoningEfforts?.options.map(option => option.id), ["low"])
-  const declined = cachedAgentConfiguration(root.matrix!, changed, { mode: "auto" })!
+  const declined = await cache.read({ ...params, restore: agentConfigurationSelection(changed), mode: "auto" }, "/workspace", fake)
   assert.equal(declined.modes?.currentValue, "manual", "The cache preserves the provider's declined mode")
   const count = fake.changes.length
-  const selected = await cache.read({ ...params, restore: agentConfigurationSelection(changed), configValues: { fast: false } }, "/workspace", fake)
-  assert.equal(selected.configOptions?.find(option => option.id === "fast")?.currentValue, false)
+  const selected = await cache.read({ ...params, ...selection }, "/workspace", fake)
+  assert.equal(selected.configOptions?.find(option => option.id === "fast")?.currentValue, true)
   assert.equal(fake.changes.length, count, "Cached choices do not call the provider")
-  assert.equal(fake.configs.length, 1)
+  assert.equal(fake.configs.length, 3)
   root.matrix!.configurations.length = 0
   assert.ok((await cache.read(params, "/workspace", fake)).matrix!.configurations.length > 1, "Callers cannot mutate the stored matrix")
   assert.equal((await cache.read(params, "/workspace", fake)).models?.currentValue, "first", "Another caller starts with provider defaults")
@@ -115,10 +122,9 @@ test("model-only reads share default discovery without waiting for composer comm
   assert.equal(first.models?.currentValue, "first")
   assert.equal(second.matrix, undefined)
   assert.equal(fake.configs.length, 1)
-  assert.equal(fake.changes.length, 0)
-  // The unadvanced notification timeout is still pending in the full warmup.
-  t.mock.timers.tick(1_000)
+  // No clock advancement: even warming can discover the other model without commands.
   await fake.closed
+  assert.equal(fake.changes.length, 1)
   const full = await cache.read(params, "/workspace", fake)
   assert.ok(full.matrix!.configurations.length > 1)
   assert.equal((await cache.read(compact, "/workspace", fake)).matrix, undefined)
@@ -184,6 +190,9 @@ test("bounded matrices fall back to independent foreground probes and retain con
   assert.equal(fake.configs.length, 2)
   assert.equal(fake.closes, 2)
   assert.equal(changed.matrix!.configurations.length, 2)
+  const again = await cache.read({ ...params, restore: agentConfigurationSelection(root), model: "second", reasoningEffort: "medium" }, "/workspace", fake)
+  assert.equal(again.reasoningEfforts?.currentValue, "medium")
+  assert.equal(fake.configs.length, 2, "A full graph still remembers confirmed foreground results")
 })
 
 test("a restore that the provider declines never creates a transition for the requested source", async t => {
@@ -273,13 +282,42 @@ test("a newly observed dynamic catalog is not labeled a fully explored matrix", 
   assert.equal(returning.models?.currentValue, "first", "Switching back to this Agent uses its latest confirmed default")
 })
 
+test("an empty warmup waiting for commands cannot mark a replacement catalog complete", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const exploring = deferred(), finish = deferred()
+  const fake = fakeProvider({
+    commands: () => undefined,
+    options: (options, client) => client === fake.clients[0] ? [] : options,
+    async set() { exploring.resolve(); await finish.promise },
+  })
+  const cache = new AgentConfigurationCache()
+  t.after(async () => { finish.resolve(); await cache.close() })
+  const composer = cache.read({ ...params, composer: true }, "/workspace", fake)
+  const empty = await cache.read({ ...params, includeMatrix: false }, "/workspace", fake)
+  assert.equal(empty.models, null)
+
+  // A private probe supplies new defaults while the first session still owes its commands.
+  const replacement = await cache.read({ ...params, model: "first" }, "/workspace", fake)
+  assert.equal(replacement.models?.options.length, 2)
+  assert.equal(replacement.matrix?.complete, false)
+  await fake.clients[0]!.onUpdate({ sessionId: "probe", update: { sessionUpdate: "available_commands_update", availableCommands: [] } })
+  await composer
+  await exploring.promise
+  const current = await cache.read(params, "/workspace", fake)
+  assert.equal(current.matrix?.complete, false, "The new catalog is still exploring its second model")
+})
+
 test("fresh defaults discard old edges and an older warm traversal cannot restore its catalog", async t => {
   const restoring = deferred(), finishRestore = deferred()
   let advertise = false
   const fake = fakeProvider({
     commands: () => advertise ? [] : undefined,
-    options: (options, client) => fake.clients.indexOf(client) === 0 ? options
-      : [...options, { id: "new-option", name: "New option", type: "boolean", currentValue: false }],
+    options: (options, client) => {
+      const model = options[0]!
+      if (model.type === "select") model.options = ["first", "second", "third"].map(value => ({ name: value, value }))
+      return fake.clients.indexOf(client) === 0 ? options
+        : [...options, { id: "new-option", name: "New option", type: "boolean", currentValue: false }]
+    },
     async set(_request, client) {
       if (fake.clients.indexOf(client) === 0 && fake.changes.length === 2) {
         restoring.resolve()
@@ -362,6 +400,21 @@ test("invalidation cancels pending work and prevents stale results replacing ref
   assert.equal(agentConfigurationIdentity(refreshed), agentConfigurationIdentity(refreshed.matrix!.configurations[0]!))
 })
 
+test("a settings change cancels a reload waiting for the previous process to close", async t => {
+  const finish = deferred()
+  const fake = fakeProvider({ close: () => finish.promise })
+  const cache = new AgentConfigurationCache()
+  t.after(async () => { finish.resolve(); await cache.close() })
+  const compact = { ...params, includeMatrix: false }
+  await cache.read(compact, "/workspace", fake)
+  const reloading = assert.rejects(cache.read({ ...compact, refresh: true }, "/workspace", fake), /provider settings changed/)
+  await fake.closed
+  const invalidated = cache.invalidate()
+  finish.resolve()
+  await Promise.all([reloading, invalidated])
+  assert.equal(fake.configs.length, 1, "The old launch settings must never be used again")
+})
+
 test("the warm budget closes stalled discovery and shutdown cancels outstanding initialization", async t => {
   const started = deferred()
   const fake = fakeProvider({ async set(_request, client) {
@@ -425,4 +478,150 @@ test("a reader can time out waiting for shared startup without cancelling warm d
   const found = await cache.read(params, "/workspace", fake)
   assert.equal(found.models?.currentValue, "first")
   assert.equal(fake.configs.length, 1, "Other readers reuse the shared startup after the first request expires")
+})
+
+test("a draft preview exposes the model list even if a remembered choice needs a private probe", async t => {
+  const fake = fakeProvider({ commands: () => undefined })
+  const cache = new AgentConfigurationCache()
+  t.after(() => cache.close())
+  const request = { ...params, includeMatrix: false, model: "second", reasoningEffort: "medium" }
+  const preview = await cache.read({ ...request, preview: true }, "/workspace", fake)
+  assert.equal(preview.selectionPending, true)
+  assert.equal(preview.matrix, undefined)
+  assert.deepEqual(preview.models?.options.map(option => option.id), ["first", "second"])
+  assert.equal(fake.configs.length, 1)
+  assert.equal(fake.changes.length, 0)
+  const confirmed = await cache.read(request, "/workspace", fake)
+  assert.equal(confirmed.reasoningEfforts?.currentValue, "medium")
+  assert.equal(confirmed.selectionPending, undefined)
+  const again = await cache.read({ ...request, preview: true }, "/workspace", fake)
+  assert.deepEqual(again, confirmed)
+  assert.equal(fake.configs.length, 2)
+})
+
+test("an advertised model declined by the provider never becomes a confirmed choice", async t => {
+  const fake = fakeProvider({ options: options => options.map(option =>
+    option.id === "model" && option.type === "select" ? { ...option, currentValue: "first" } : option) })
+  const cache = new AgentConfigurationCache()
+  t.after(() => cache.close())
+  cache.warm(params, "/workspace", fake)
+  await fake.closed
+  const request = { ...params, includeMatrix: false, model: "second" }
+  await assert.rejects(cache.read(request, "/workspace", fake), /Unsupported agent model: second/)
+  const preview = await cache.read({ ...request, preview: true }, "/workspace", fake)
+  assert.equal(preview.selectionPending, true)
+  assert.equal(preview.models?.currentValue, "first")
+})
+
+test("a restart serves saved models while a fresh probe is blocked and drops removed options on completion", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "df-draft-catalog-"))
+  const first = new AgentConfigurationCache({ directory })
+  const second = new AgentConfigurationCache({ directory })
+  const started = deferred(), finish = deferred()
+  const fake = fakeProvider({
+    async connect() {
+      if (fake.configs.length === 2) { started.resolve(); await finish.promise }
+    },
+    options(options) {
+      const model = options[0]!
+      if (fake.configs.length >= 2 && model.type === "select") {
+        model.options = ["first", "replacement"].map(value => ({ value, name: value }))
+      }
+      return options
+    },
+  })
+  t.after(async () => {
+    finish.resolve()
+    await second.close()
+    await rm(directory, { recursive: true, force: true })
+  })
+  first.warm(params, "/workspace", fake)
+  await fake.closed
+  await nextTurn()
+  await first.close()
+  second.warm(params, "/workspace", fake)
+  await started.promise
+  const compact = { ...params, includeMatrix: false }
+  const saved = await second.read({ ...compact, model: "second", preview: true }, "/workspace", fake)
+  assert.equal(saved.selectionPending, true)
+  assert.equal(saved.stale, true)
+  assert.equal(saved.models?.currentValue, "second")
+  assert.deepEqual(saved.reasoningEfforts?.options.map(choice => choice.id), ["low", "medium"])
+  assert.equal(saved.commands, undefined)
+  assert.equal(fake.configs.length, 2, "A stale read cannot create another session")
+  let validated = false
+  const validating = second.read(compact, "/workspace", fake).then(result => { validated = true; return result })
+  await nextTurn()
+  assert.equal(validated, false, "A permission or defaults check cannot use disk-only options")
+  finish.resolve()
+  const fresh = await validating
+  assert.deepEqual(fresh.models?.options.map(choice => choice.id), ["first", "replacement"])
+  const removed = await second.read({ ...compact, model: "second", preview: true }, "/workspace", fake)
+  assert.equal(removed.selectionPending, true)
+  await assert.rejects(second.read({ ...compact, model: "second" }, "/workspace", fake), /Unsupported agent model/)
+  await second.invalidate()
+  const reloaded = await second.read({ ...compact, model: "replacement", preview: true }, "/workspace", fake)
+  assert.equal(reloaded.selectionPending, true, "Invalidation discards the durable catalog too")
+})
+
+test("six-hour renewal keeps stale data through failure, backs off and stops when a Workspace moves", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const cache = new AgentConfigurationCache()
+  t.after(() => cache.close())
+  let attempts = 0
+  const fake = fakeProvider({
+    async connect() {
+      attempts++
+      if (attempts === 2 || attempts === 3) throw new Error("CLI offline")
+    },
+    options(options) {
+      const model = options[0]!
+      if (attempts > 3 && model.type === "select") model.options = [{ value: "first", name: "Only" }]
+      return options
+    },
+  })
+  cache.warm(params, "/workspace", fake)
+  await fake.closed
+  await nextTurn()
+  const sixHours = 6 * 60 * 60_000
+  t.mock.timers.tick(sixHours - 1)
+  await nextTurn()
+  assert.equal(attempts, 1)
+  t.mock.timers.tick(1)
+  await nextTurn()
+  assert.equal(attempts, 2)
+  const stale = await cache.read({ ...params, includeMatrix: false, preview: true }, "/workspace", fake)
+  assert.equal(stale.models?.options.length, 2)
+  assert.equal(stale.stale, true)
+  t.mock.timers.tick(30_000)
+  await nextTurn()
+  assert.equal(attempts, 3)
+  t.mock.timers.tick(59_999)
+  await nextTurn()
+  assert.equal(attempts, 3)
+  t.mock.timers.tick(1)
+  await nextTurn()
+  assert.equal(attempts, 4)
+  assert.equal((await cache.read(params, "/workspace", fake)).models?.options.length, 1)
+  cache.retainContexts([{ workspaceId: params.workspaceId, cwd: "/new" }])
+  t.mock.timers.tick(sixHours)
+  await nextTurn()
+  assert.equal(attempts, 4)
+})
+
+test("a changed live catalog arriving during warmup schedules a single recheck without taking its choices", async t => {
+  const started = deferred(), finish = deferred()
+  const fake = fakeProvider({ async set() { started.resolve(); await finish.promise } })
+  const cache = new AgentConfigurationCache()
+  t.after(() => cache.close())
+  cache.warm(params, "/workspace", fake)
+  await started.promise
+  const signal = { id: "model", currentValue: "session-only", options: [{ id: "session-only", name: "Session" }] }
+  for (let i = 0; i < 4; i++) cache.observeModels(params, "/workspace", fake, signal)
+  finish.resolve()
+  await nextTurn()
+  cache.observeModels(params, "/workspace", fake, signal)
+  await nextTurn()
+  assert.equal(fake.configs.length, 2)
+  assert.equal((await cache.read(params, "/workspace", fake)).models?.currentValue, "first")
 })

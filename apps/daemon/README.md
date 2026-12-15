@@ -380,17 +380,16 @@ The ACP server does not advertise interactive authenticate methods.
 An explicit external executable uses its own credential configuration.
 `packages/dsh-runtime` owns DeskFleet Desktop's bundled runtime and smoke checks.
 
-Antigravity uses native ACP: the daemon runs
-`` `<binary> acp --process-per-session` `` with `agy` as the default executable.
-The `--process-per-session` flag enables HTTP MCP servers in `agy acp`.
-Settings installs the CLI through Google's official
-installer and runs `agy acp --login` for interactive sign-in. For standalone CLI
-use without Settings, run `agy` or `agy acp --login` on the same machine first.
-Its default profile configuration is at `~/.gemini/antigravity-cli/settings.json`,
-with `GEMINI_HOME` selecting the profile root. Discovery leaves authentication
-unknown. **Test Connection** opens a session with existing credentials. See
+Antigravity uses native ACP: the daemon runs `` `<binary> acp` `` with `agy` as
+the default executable. Settings installs the CLI through the official installer
+and runs `agy acp --login` for interactive sign-in. For standalone CLI use, run
+`agy login` on the same machine first. Discovery runs `agy login --status`,
+usage reads run `agy usage --json`, and **Test Connection** opens a session with
+existing credentials. The default profile configuration file is
+`~/.gemini/antigravity-cli/settings.json`, and `GEMINI_HOME` overrides the
+profile root. See
 [provider configuration](../../agents/docs/agent-sessions.md#provider-configuration)
-for installation locations and supported platforms.
+for installation paths, credential details, and supported platforms.
 
 `--cwd` sets an unmanaged ACP session's working directory and defaults to the
 current directory. This one-shot development helper does not create a team

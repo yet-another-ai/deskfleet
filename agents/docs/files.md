@@ -446,7 +446,7 @@ snapshot policy is introduced.
   binds the wire protocol to authorized peer access.
 - `packages/client/src/files-rpc.ts` and `files-signaling.ts` own common remote
   requests and peer lifetime; `file-transfers.ts` owns queue behavior.
-- `apps/desktop/src/main/files.ts`, `files-controller.ts`, and `files-grants.ts` own
+- `apps/desktop/src/main/core/files.ts`, `files-controller.ts`, and `files-grants.ts` own
   the Electron host, window/account lifetime, and local capability checks, while
   `packages/client/src/browser-files.ts` owns browser directory handles and OPFS.
 - Shared files components and Agent Markdown/resource components live under

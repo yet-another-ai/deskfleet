@@ -378,9 +378,6 @@ importers:
       '@deskfleet/agent-core':
         specifier: workspace:*
         version: link:../core
-      '@deskfleet/protocol':
-        specifier: workspace:*
-        version: link:../../protocol
 
   packages/agents/claude-code:
     dependencies:

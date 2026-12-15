@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { agentConfiguration, type AgentConfigurationMatrix } from "./agent-configuration.ts"
+import { agentConfiguration, validateAgentConfigurationParams, type AgentConfigurationMatrix } from "./agent-configuration.ts"
 import { cachedAgentConfiguration } from "./agent-configuration-matrix.ts"
 
 const configuration = (model: string, effort: string, fast: boolean) => agentConfiguration([
@@ -8,6 +8,15 @@ const configuration = (model: string, effort: string, fast: boolean) => agentCon
   { id: "effort", category: "thought_level", name: "Reasoning", type: "select", currentValue: effort, options: ["low", "high"].map(value => ({ value, name: value })) },
   { id: "fast", name: "Fast", type: "boolean", currentValue: fast },
 ])
+
+test("only compact cache reads can request unconfirmed model previews", () => {
+  const params = { provider: "codex", cache: true, includeMatrix: false, preview: true, model: "second" }
+  assert.doesNotThrow(() => validateAgentConfigurationParams(params))
+  for (const change of [
+    { cache: false }, { includeMatrix: undefined }, { includeMatrix: true }, { preview: "true" },
+    { restore: {} }, { composer: true }, { refresh: true }, { release: true },
+  ]) assert.throws(() => validateAgentConfigurationParams({ ...params, ...change }), /Invalid Agent configuration preview/)
+})
 
 test("matrix lookup follows confirmed dependent defaults and boolean choices in setter order", () => {
   const matrix: AgentConfigurationMatrix = {

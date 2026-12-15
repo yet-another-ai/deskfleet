@@ -84,7 +84,7 @@ vi.mock("electron", () => ({
   screen: screenMock,
 }))
 
-import { resetDesktopIpc } from "../ipc.ts"
+import { resetDesktopIpc } from "./ipc.ts"
 import { createTransferMiniController, clampTransferMiniPosition, TRANSFER_MINI_COLLAPSED_HEIGHT, TRANSFER_MINI_EXPANDED_HEIGHT } from "./transfer-mini-window.ts"
 
 let stateDir = ""

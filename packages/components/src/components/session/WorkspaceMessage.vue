@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, provide, reactive, watch } from "vue"
+import { computed, onMounted, provide, reactive, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import type { FileTarget } from "@deskfleet/client/files"
 import { agentResourceContextKey } from "../../services/agent-resources.ts"
@@ -12,6 +12,7 @@ import AgentContent from "./AgentContent.vue"
 import WorkspaceMessageAttachment from "./WorkspaceMessageAttachment.vue"
 import AgentMessageActions from "./AgentMessageActions.vue"
 import AgentUserMessage from "./AgentUserMessage.vue"
+import { registerMessageCopyText } from "./SessionPaneContextMenu.vue"
 
 const props = defineProps<{ message: SuperMessage; assistantName?: string; accentTickets?: readonly SuperTicket[]; resourceTarget?: FileTarget; readAttachment?: (id: string, index: number) => Promise<SuperAttachmentPreview>; animateSend: boolean; touch: boolean; canFork: boolean; forkDisabled: boolean; canLocatePrevious?: boolean }>()
 const emit = defineEmits<{ quote: []; fork: []; avatarDblclick: []; locatePrevious: [] }>()
@@ -64,6 +65,10 @@ const singleAccentSlot = computed(() => {
   const slot = attributedTickets.value[0]!.accentSlot
   return isValidAccentSlot(slot) ? slot : undefined
 })
+const assistantRoot = useTemplateRef<HTMLElement>("assistantRoot")
+onMounted(() => {
+  registerMessageCopyText(assistantRoot.value, () => messageText.value)
+})
 </script>
 
 <template>
@@ -79,7 +84,7 @@ const singleAccentSlot = computed(() => {
     </template>
     <template #after><slot /></template>
   </AgentUserMessage>
-  <div v-else class="group flex min-w-0 flex-col items-start gap-3">
+  <div v-else ref="assistantRoot" class="group flex min-w-0 flex-col items-start gap-3">
     <div class="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ui-text-muted">
       <span class="inline-flex items-center gap-1">
         <span

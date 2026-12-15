@@ -523,8 +523,9 @@ impl Peer {
         self.ports.enable(expires_at_ms).await
     }
 
-    /// Listen on IPv4 loopback and create the forwarding channel before making
-    /// an offer. Zero selects an available local port. Targets are loopback only.
+    /// Listen on loopback (127.0.0.1 and ::1 when IPv6 is available) and create
+    /// the forwarding channel before making an offer. Zero selects an available
+    /// local port. Targets are loopback only.
     pub async fn listen_port_forward(
         &self,
         local_port: u16,

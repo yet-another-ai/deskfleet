@@ -364,6 +364,18 @@ pub(crate) async fn run_peer(
                                             let _ = proxy.send_event(WindowEvent::RemoteClipboard(text));
                                         }
                                     }
+                                    Reply::TextInputFocus {
+                                        focused,
+                                        secure,
+                                        activated,
+                                    } => {
+                                        #[cfg(any(target_os = "android", target_os = "ios"))]
+                                        if control {
+                                            protocol::emit(json!({"type":"textInputFocus", "focused":focused, "secure":secure, "activated":activated}))?;
+                                        }
+                                        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                                        let _ = (focused, secure, activated);
+                                    }
                                 }
                             },
                             Some(PeerEvent::Error { message, .. }) => return Err(message.into()),

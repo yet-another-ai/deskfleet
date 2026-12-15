@@ -39,3 +39,4 @@ export type DesktopInputReply =
   | { type: "configured"; requestId: number; control: boolean; audio: boolean }
   | { type: "configurationError"; requestId: number; control: boolean; audio: boolean; error: string; reason?: DesktopErrorReason }
   | { type: "clipboard"; text: string }
+  | { type: "textInputFocus"; focused: boolean; secure?: boolean; activated?: boolean }

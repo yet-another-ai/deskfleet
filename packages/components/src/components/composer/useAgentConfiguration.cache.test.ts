@@ -3,7 +3,7 @@ import { createPinia, disposePinia, setActivePinia } from "pinia"
 import { effectScope, reactive, watch, type EffectScope } from "vue"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import type { AgentConfiguration, AgentConfigurationMatrix, AgentConfigurationSnapshot } from "@deskfleet/client/agent-configuration"
-import { useAgentConfigurationCacheStore } from "../../stores/agent-configuration-cache.ts"
+import { configurationLifetimeMs, useAgentConfigurationCacheStore } from "../../stores/agent-configuration-cache.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
 import { useProvidersStore } from "../../stores/providers.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
@@ -94,6 +94,220 @@ test("confirmed matrix choices update consecutive draft controls without RPC or 
   stop()
 })
 
+test("compact replies serve only confirmed choices for their target and expire without polling", async () => {
+  const now = Date.now()
+  vi.spyOn(Date, "now").mockReturnValue(now)
+  const api = vi.mocked(agents.agentConfiguration).mockResolvedValue(snapshot())
+  const first = picker()
+  first.menu.toggle(); await flushPromises()
+  first.scope.stop()
+  const cache = useAgentConfigurationCacheStore()
+  const target = { provider: "codex", workspaceId: "11" }
+  expect(cache.read(target, undefined, {})).toMatchObject(snapshot())
+  expect(cache.read(target, undefined, { ...agents.draftConfiguration, configValues: { fast: true } })).toBeUndefined()
+  expect(cache.read({ ...target, workspaceId: "22" }, undefined, {})).toBeUndefined()
+  const second = picker()
+  second.menu.toggle()
+  expect(second.menu.configuration.value).toMatchObject(snapshot())
+  expect(api).toHaveBeenCalledTimes(1)
+  second.menu.toggle()
+  vi.mocked(Date.now).mockReturnValue(now + configurationLifetimeMs)
+  expect(cache.read(target, undefined, {})).toBeUndefined()
+  const refreshed = snapshot()
+  refreshed.models!.options.push({ id: "new", name: "New" })
+  api.mockResolvedValueOnce(refreshed)
+  second.menu.toggle()
+  expect(second.menu.loading.value).toBe(false)
+  expect(second.menu.configuration.value?.models?.options).toHaveLength(2)
+  second.menu.toggle(); second.menu.toggle()
+  expect(api).toHaveBeenCalledTimes(2)
+  await flushPromises()
+  expect(second.menu.configuration.value?.models?.options).toHaveLength(3)
+  expect(cache.read(target, undefined, {})).toBeUndefined()
+})
+
+test("stale draft revalidation cannot undo an edit or silently replace a removed model", async () => {
+  const now = Date.now()
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now)
+  const api = vi.mocked(agents.agentConfiguration).mockResolvedValue(snapshot())
+  const { menu } = picker()
+  menu.toggle(); await flushPromises()
+  const stale = Promise.withResolvers<AgentConfiguration>()
+  api.mockReturnValueOnce(stale.promise).mockResolvedValueOnce(snapshot("beta"))
+  clock.mockReturnValue(now + configurationLifetimeMs)
+  menu.toggle(); menu.toggle()
+  await menu.changeModel("beta")
+  expect(menu.modelValue.value).toBe("beta")
+  stale.resolve({ ...snapshot(), selectionPending: true }); await flushPromises()
+  expect(agents.draftConfiguration.model).toBe("beta")
+  expect(api).toHaveBeenCalledTimes(3)
+  clock.mockReturnValue(now + 2 * configurationLifetimeMs)
+  const removed = snapshot()
+  removed.models!.options.pop()
+  api.mockResolvedValueOnce({ ...removed, selectionPending: true })
+  menu.toggle(); menu.toggle(); await flushPromises()
+  expect(api.mock.calls.at(-1)![0]).toMatchObject({ model: "beta", preview: true })
+  expect(api).toHaveBeenCalledTimes(4)
+  expect(menu.error.value).toContain("beta")
+  expect(agents.draftConfiguration.model).toBe("beta")
+  expect(menu.modelValue.value).toBe("beta")
+  expect(menu.configuration.value?.models?.options).toEqual(removed.models!.options)
+  expect(menu.configuration.value?.reasoningEfforts).toBeNull()
+  await menu.changeModel("alpha")
+  expect(api.mock.calls.at(-1)![0].restore).toBeUndefined()
+  expect(menu.error.value).toBeNull()
+  expect(menu.modelValue.value).toBe("alpha")
+})
+
+test("an obsolete preview cannot start a follow-up or populate another Workspace", async () => {
+  agents.draftConfiguration = { provider: "codex", model: "beta" }
+  const old = Promise.withResolvers<AgentConfiguration>()
+  const api = vi.mocked(agents.agentConfiguration).mockReturnValueOnce(old.promise).mockResolvedValue(snapshot("beta"))
+  const { menu, target } = picker()
+  menu.toggle()
+  target.workspaceId = "22"
+  await flushPromises()
+  old.resolve({ ...snapshot(), selectionPending: true }); await flushPromises()
+  expect(api).toHaveBeenCalledTimes(2)
+  expect(menu.modelValue.value).toBe("beta")
+  expect(menu.loading.value).toBe(false)
+})
+
+test.each([undefined, "beta"])("disk models can be browsed without accepting old defaults or rejecting a new model (%s)", async model => {
+  agents.draftConfiguration = { provider: "codex", model }
+  const old = snapshot("alpha", "high", "plan", true)
+  old.models!.options.pop()
+  const confirmed = Promise.withResolvers<AgentConfiguration>()
+  const api = vi.mocked(agents.agentConfiguration)
+    .mockResolvedValueOnce({ ...old, selectionPending: true, stale: true })
+    .mockReturnValueOnce(confirmed.promise)
+  const { menu } = picker()
+  menu.toggle(); await flushPromises()
+  expect(api.mock.calls[0]![0].preview).toBe(true)
+  expect(api.mock.calls[1]![0].preview).toBeUndefined()
+  expect(menu.requestedModel.value).toBe(model ?? "alpha")
+  expect(menu.configuration.value?.models?.options).toEqual(old.models!.options)
+  expect(menu.configuration.value?.modes).toBeNull()
+  expect(menu.loading.value).toBe(true)
+  expect(menu.error.value).toBeNull()
+  expect(agents.draftConfiguration).toEqual({ provider: "codex", model })
+  expect(useAgentConfigurationCacheStore().read({ provider: "codex", workspaceId: "11" }, undefined, {})).toBeUndefined()
+  confirmed.resolve(snapshot("beta")); await flushPromises()
+  expect(agents.draftConfiguration).toMatchObject({ model: "beta", mode: "default", configValues: { fast: false } })
+  expect(menu.loading.value).toBe(false)
+})
+
+test("a stale preview rejected by the live provider refreshes available models once without replacing the saved choice", async () => {
+  agents.draftConfiguration = { provider: "codex", model: "beta" }
+  const latest = snapshot()
+  latest.models!.options.pop()
+  const api = vi.mocked(agents.agentConfiguration)
+    .mockResolvedValueOnce({ ...snapshot("beta"), selectionPending: true, stale: true })
+    .mockRejectedValueOnce(new Error("Beta is no longer offered"))
+    .mockResolvedValueOnce({ ...latest, selectionPending: true })
+    .mockResolvedValueOnce(latest)
+  const { menu } = picker()
+  menu.toggle(); await flushPromises()
+  expect(api.mock.calls.map(([params]) => params.preview)).toEqual([true, undefined, true])
+  expect(menu.error.value).toBe("Beta is no longer offered")
+  expect(agents.draftConfiguration.model).toBe("beta")
+  expect(menu.configuration.value?.models?.options).toEqual(latest.models!.options)
+  await menu.changeModel("alpha")
+  expect(api.mock.calls.at(-1)![0].restore).toBeUndefined()
+  expect(agents.draftConfiguration.model).toBe("alpha")
+})
+
+test("command discovery during a preview waits for the user's queued model without making future edits wait for commands", async () => {
+  agents.draftConfiguration = { provider: "codex", model: "beta" }
+  const old = Promise.withResolvers<AgentConfiguration>()
+  const edit = Promise.withResolvers<AgentConfiguration>()
+  const api = vi.mocked(agents.agentConfiguration)
+    .mockResolvedValueOnce({ ...snapshot(), selectionPending: true })
+    .mockReturnValueOnce(old.promise)
+    .mockReturnValueOnce(edit.promise)
+    .mockResolvedValueOnce({ ...snapshot(), commands: [], skills: [] })
+    .mockResolvedValueOnce(snapshot("beta"))
+  const { menu } = picker()
+  menu.toggle(); await flushPromises()
+  const discovery = menu.discover()
+  const change = menu.changeModel("alpha")
+  old.resolve(snapshot("beta")); await flushPromises()
+  expect(api).toHaveBeenCalledTimes(3)
+  expect(api.mock.calls[2]![0].restore).toBeUndefined()
+  expect(api.mock.calls[2]![0].preview).toBeUndefined()
+  edit.resolve(snapshot())
+  await Promise.all([discovery, change])
+  expect(api.mock.calls[3]![0]).toMatchObject({ model: "alpha", includeMatrix: false, composer: true })
+  await menu.changeModel("beta")
+  expect(api.mock.calls[4]![0].composer).toBeUndefined()
+})
+
+test.each(["refresh", "edit"])("discovery follows a model edit that supersedes a silent refresh (%s finishes first)", async first => {
+  const clock = vi.spyOn(Date, "now").mockReturnValue(0)
+  const refresh = Promise.withResolvers<AgentConfiguration>()
+  const edit = Promise.withResolvers<AgentConfiguration>()
+  const commands = [{ name: "review", description: "Review" }]
+  const skills = [{ id: "lint", name: "Lint", description: "Lint", invocation: "$lint" }]
+  const api = vi.mocked(agents.agentConfiguration)
+    .mockResolvedValueOnce(snapshot())
+    .mockReturnValueOnce(refresh.promise)
+    .mockReturnValueOnce(edit.promise)
+    .mockResolvedValueOnce({ ...snapshot("beta"), commands, skills })
+  const { menu } = picker()
+  menu.toggle(); await flushPromises()
+  clock.mockReturnValue(configurationLifetimeMs)
+  menu.toggle(); menu.toggle()
+  const discovery = menu.discover()
+  const changing = menu.changeModel("beta")
+  const editProbe = api.mock.calls[2]![0].probeId
+  expect(editProbe).not.toBe(api.mock.calls[1]![0].probeId)
+  if (first === "refresh") refresh.resolve(snapshot())
+  await flushPromises()
+  expect(api).toHaveBeenCalledTimes(3)
+  edit.resolve(snapshot("beta"))
+  await changing
+  await flushPromises()
+  expect(api).toHaveBeenCalledTimes(4)
+  expect(api.mock.calls[3]![0]).toMatchObject({ probeId: editProbe, model: "beta", composer: true })
+  await discovery
+  if (first === "edit") {
+    expect(agents.releaseAgentConfiguration).not.toHaveBeenCalled()
+    refresh.resolve(snapshot())
+  }
+  await flushPromises()
+  expect(menu.configuration.value).toMatchObject({ commands, skills, models: { currentValue: "beta" } })
+  expect(agents.releaseAgentConfiguration).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ probeId: api.mock.calls[1]![0].probeId }))
+})
+
+test("completion discovery propagates a failed edit without requesting commands for the previous model", async () => {
+  const pending = Promise.withResolvers<AgentConfiguration>()
+  const api = vi.mocked(agents.agentConfiguration).mockResolvedValueOnce(snapshot()).mockReturnValueOnce(pending.promise)
+  const { menu } = picker()
+  menu.toggle(); await flushPromises()
+  const change = menu.changeModel("beta")
+  const discovery = menu.discover()
+  pending.reject(new Error("Beta unavailable"))
+  await expect(discovery).rejects.toThrow("Beta unavailable")
+  await change
+  expect(api).toHaveBeenCalledTimes(2)
+  expect(menu.modelValue.value).toBe("alpha")
+})
+
+test.each(["workspace", "dispose"])("waiting discovery stops when its draft context changes (%s)", async reason => {
+  const pending = Promise.withResolvers<AgentConfiguration>()
+  const api = vi.mocked(agents.agentConfiguration).mockReturnValueOnce(pending.promise).mockResolvedValue(snapshot())
+  const { menu, target, scope } = picker()
+  menu.toggle()
+  const discovery = menu.discover()
+  if (reason === "workspace") target.workspaceId = "22"
+  else scope.stop()
+  await flushPromises()
+  pending.resolve(snapshot())
+  await discovery
+  expect(api.mock.calls.some(([params]) => params.composer)).toBe(false)
+  expect(api).toHaveBeenCalledTimes(reason === "workspace" ? 2 : 1)
+})
+
 test("a matrix miss restores locally confirmed choices into a fresh probe", async () => {
   const { menu } = picker()
   menu.toggle(); await flushPromises()
@@ -104,7 +318,7 @@ test("a matrix miss restores locally confirmed choices into a fresh probe", asyn
   const changing = menu.changeMode("plan")
   expect(menu.loading.value).toBe(true)
   expect(agents.agentConfiguration).toHaveBeenLastCalledWith(expect.objectContaining({
-    provider: "codex", workspaceId: "11", mode: "plan", cache: true,
+    provider: "codex", workspaceId: "11", mode: "plan", cache: true, includeMatrix: false,
     restore: { model: "beta", reasoningEffort: "medium", mode: "default", configValues: { fast: false, specialist: "general" } },
   }))
   expect(vi.mocked(agents.agentConfiguration).mock.calls.at(-1)![0].probeId).not.toBe(previousProbe)
@@ -157,7 +371,7 @@ test("moving a Workspace's primary directory invalidates its matrix even with th
   expect(agents.agentConfiguration).toHaveBeenCalledTimes(1)
   workspaceDirectory("/after"); await flushPromises()
   expect(agents.agentConfiguration).toHaveBeenCalledTimes(2)
-  expect(vi.mocked(agents.agentConfiguration).mock.calls.at(-1)![0]).toMatchObject({ workspaceId: "11", cache: true })
+  expect(vi.mocked(agents.agentConfiguration).mock.calls.at(-1)![0]).toMatchObject({ workspaceId: "11", cache: true, includeMatrix: false })
   await menu.changeModel("beta")
   expect(agents.agentConfiguration).toHaveBeenCalledTimes(2)
   workspaceDirectory("/before"); await flushPromises()
@@ -198,7 +412,7 @@ test("reloading bypasses a warm matrix and requests current defaults", async () 
   await menu.changeModel("beta")
   await menu.reload()
   expect(agents.agentConfiguration).toHaveBeenCalledTimes(2)
-  expect(agents.agentConfiguration).toHaveBeenLastCalledWith({ provider: "codex", workspaceId: "11", probeId: expect.any(String), cache: true, refresh: true })
+  expect(agents.agentConfiguration).toHaveBeenLastCalledWith({ provider: "codex", workspaceId: "11", probeId: expect.any(String), cache: true, includeMatrix: false, refresh: true })
   expect(menu.modelValue.value).toBe("alpha")
 })
 
@@ -208,7 +422,7 @@ test("composer discovery requires command metadata and live Sessions still confi
   await menu.changeModel("beta")
   await menu.discover()
   expect(agents.agentConfiguration).toHaveBeenCalledTimes(2)
-  expect(agents.agentConfiguration).toHaveBeenLastCalledWith(expect.objectContaining({ composer: true, model: "beta", cache: true }))
+  expect(agents.agentConfiguration).toHaveBeenLastCalledWith(expect.objectContaining({ composer: true, model: "beta", cache: true, includeMatrix: false }))
   vi.spyOn(agents, "sessionConfiguration").mockResolvedValue(configuration())
   vi.spyOn(agents, "configureSession").mockResolvedValue(snapshot("beta"))
   target.sessionId = "30"; await flushPromises()

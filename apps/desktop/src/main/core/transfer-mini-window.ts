@@ -4,8 +4,8 @@ import { dirname, join } from "node:path"
 import type { FileConflict, FileTransfer } from "@deskfleet/client/files"
 import { isTransferMiniRendererUrl, resolveRendererEntrypoint, resolveTransferMiniUrl } from "../../shared/renderer-security.ts"
 import { transferMiniChangedEvent, transferMiniEvents } from "../../shared/ipc-events.ts"
-import { attachTransferMiniRenderer, getTransferMiniIpc, handleApi, senderOf, targetWebContents } from "../ipc.ts"
-import { secureWebPreferences } from "../windows.ts"
+import { attachTransferMiniRenderer, getTransferMiniIpc, handleApi, senderOf, targetWebContents } from "./ipc.ts"
+import { secureWebPreferences } from "./windows.ts"
 
 export const TRANSFER_MINI_WIDTH = 360
 export const TRANSFER_MINI_EXPANDED_HEIGHT = 272

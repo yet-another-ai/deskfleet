@@ -1,4 +1,4 @@
-import { mount } from "@vue/test-utils"
+import { config, mount } from "@vue/test-utils"
 import { resolveTerminalTheme } from "@deskfleet/client/terminal-theme"
 import { createPinia, disposePinia, setActivePinia } from "pinia"
 import { defineComponent, nextTick, ref } from "vue"
@@ -7,13 +7,15 @@ import { i18n } from "../../i18n/index.ts"
 import { APPEARANCE_STORAGE_KEY, useAppearanceStore } from "../../stores/appearance.ts"
 
 let pinia: ReturnType<typeof createPinia>
+const savedPlugins = [...config.global.plugins]
 beforeEach(() => {
   localStorage.removeItem(APPEARANCE_STORAGE_KEY)
   pinia = createPinia()
   setActivePinia(pinia)
+  config.global.plugins = [i18n]
   webglFactory = () => new FakeWebglAddon()
 })
-afterEach(() => { disposePinia(pinia); localStorage.removeItem(APPEARANCE_STORAGE_KEY) })
+afterEach(() => { config.global.plugins = [...savedPlugins]; disposePinia(pinia); localStorage.removeItem(APPEARANCE_STORAGE_KEY) })
 
 const terminals: FakeTerminal[] = []
 const fits: { fit: ReturnType<typeof vi.fn> }[] = []
@@ -502,7 +504,6 @@ test("opens the plain-text selection overlay on touch long-press, cancels on dra
     const wrapper = mount(TerminalSurface, {
       props: { tools: true, interactive: true },
       global: {
-        plugins: [i18n],
         stubs: { TerminalToolbar: defineComponent({
           props: { textSelectOpen: Boolean },
           emits: ["toggleTextSelect"],
@@ -565,7 +566,6 @@ test("skips refocusing the terminal when closing the selection overlay on coarse
       attachTo: document.body,
       props: { tools: true, writable: true, interactive: false },
       global: {
-        plugins: [i18n],
         stubs: { TerminalToolbar: defineComponent({
           props: { textSelectOpen: Boolean, writable: Boolean, interactive: Boolean },
           emits: ["toggleTextSelect"],

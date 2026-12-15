@@ -2,6 +2,7 @@ package io.github.yet_another_ai.deskfleet.nativedesktop
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
@@ -48,6 +49,7 @@ class DeskFleetBridge : Plugin() {
 
     override fun load() {
         super.load()
+        appContext = context.applicationContext
         liveBridges.add(this)
         Handler(Looper.getMainLooper()).post {
             relayAuthCallback(activity?.intent)
@@ -264,22 +266,30 @@ class DeskFleetBridge : Plugin() {
     fun portsCall(call: PluginCall) {
         val request = call.getString("request")?.takeIf { it.isNotEmpty() }
             ?: return call.reject("Missing port forwarding request")
+        val parsed = runCatching { JSONObject(request) }.getOrNull()
+        val op = parsed?.optString("op")
+        val peerId = parsed?.optString("peerId")?.takeIf { it.isNotEmpty() }
         portsExecutor.execute {
             runCatching {
-                runCatching { JSONObject(request) }.getOrNull()?.let { obj ->
-                    val peerId = obj.optString("peerId").takeIf { it.isNotEmpty() } ?: return@let
-                    when (obj.optString("op")) {
-                        "create" -> ownedPortPeers.add(peerId)
-                        "close" -> ownedPortPeers.remove(peerId)
-                    }
-                }
                 synchronized(portsLock) {
                     if (!portsInitialized) {
                         nativePortsInit(PortsEventRelay)
                         portsInitialized = true
                     }
                 }
-                nativePortsCall(request)
+                val response = nativePortsCall(request)
+                if (op == "create" && peerId != null) {
+                    if (PortForwardingService.tracker.recordCreate(request, response)) {
+                        ownedPortPeers.add(peerId)
+                        PortForwardingService.sync(context)
+                    }
+                } else if (op == "close" && peerId != null) {
+                    ownedPortPeers.remove(peerId)
+                    if (PortForwardingService.tracker.recordClose(request)) {
+                        PortForwardingService.sync(context)
+                    }
+                }
+                response
             }.fold(
                 { response -> call.resolve(JSObject().put("response", response)) },
                 { call.reject(it.message ?: "Failed to invoke port forwarding") },
@@ -306,6 +316,9 @@ class DeskFleetBridge : Plugin() {
     fun openExternal(call: PluginCall) {
         val url = externalWebUrl(call.getString("url")) ?: return call.reject("Invalid external URL")
         val currentActivity = activity ?: return call.reject("Activity unavailable")
+        if (PortForwardingService.tracker.recordOpenedExternalUrl(url)) {
+            PortForwardingService.sync(context)
+        }
         runCatching {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
                 putExtras(Bundle().apply { putBinder("android.support.customtabs.extra.SESSION", null) })
@@ -466,10 +479,15 @@ class DeskFleetBridge : Plugin() {
                     runCatching { nativePortsCloseAll() }
                 }
             }
+            PortForwardingService.tracker.clear()
+            PortForwardingService.sync(context)
             OutlineAudioCaptureService.stop(context)
         } else {
             for (peerId in ownedPortPeers) {
                 runCatching { nativePortsCall(JSONObject().put("op", "close").put("peerId", peerId).toString()) }
+            }
+            if (PortForwardingService.tracker.removePeers(ownedPortPeers)) {
+                PortForwardingService.sync(context)
             }
         }
         portsExecutor.shutdown()
@@ -479,6 +497,13 @@ class DeskFleetBridge : Plugin() {
     private object PortsEventRelay {
         @Suppress("unused")
         fun onPortsEvent(payload: String) {
+            if (PortForwardingService.tracker.recordEvent(payload)) {
+                val peerId = runCatching { JSONObject(payload).optString("peerId") }.getOrNull()
+                if (!peerId.isNullOrEmpty()) {
+                    for (b in liveBridges) b.ownedPortPeers.remove(peerId)
+                }
+                appContext?.let { PortForwardingService.sync(it) }
+            }
             for (b in liveBridges) b.onPortsEvent(payload)
         }
     }
@@ -496,6 +521,7 @@ class DeskFleetBridge : Plugin() {
         private const val EXTRA_AUTH_RELAYED = "ai.yetanother.deskfleet.extra.AUTH_RELAYED"
         private val liveBridges = CopyOnWriteArraySet<DeskFleetBridge>()
         private val portsLock = Any()
+        @Volatile private var appContext: Context? = null
         @Volatile private var portsInitialized = false
         @Volatile private var activeViewerId: UUID? = null
 

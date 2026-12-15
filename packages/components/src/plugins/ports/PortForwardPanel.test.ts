@@ -56,11 +56,12 @@ test("starts a forwarding with a cloneable DTO and displays the actual assigned 
   await view.get("[data-ports-form]").trigger("submit")
   await flushPromises()
   const request = vi.mocked(api.start).mock.calls[0]![0]
-  expect(structuredClone(request)).toEqual({ target, targetHost: "127.0.0.1", targetPort: 3000, localPort: 0 })
+  expect(structuredClone(request)).toEqual({ target, targetHost: "localhost", targetPort: 3000, localPort: 0 })
   expect(view.get('[data-forward-id="new"]').text()).toContain("127.0.0.1:54000")
+  expect(view.get('[data-forward-id="new"]').text()).toContain("localhost:3000")
 })
 
-test("supports IPv6 loopback destinations and a chosen local port", async () => {
+test("supports explicit IPv4 and IPv6 loopback destinations and a chosen local port", async () => {
   const { view, api } = await setup()
   await add(view, "5432", "15432")
   await selectOption(view, '[data-control-name="targetHost"]', "::1")
@@ -68,6 +69,12 @@ test("supports IPv6 loopback destinations and a chosen local port", async () => 
   await flushPromises()
   expect(api.start).toHaveBeenCalledExactlyOnceWith({ target, targetHost: "::1", targetPort: 5432, localPort: 15432 })
   expect(view.get('[data-forward-id="new"]').text()).toContain("[::1]:5432")
+
+  await add(view, "8080", "18080")
+  await selectOption(view, '[data-control-name="targetHost"]', "127.0.0.1")
+  await view.get("[data-ports-form]").trigger("submit")
+  await flushPromises()
+  expect(api.start).toHaveBeenLastCalledWith({ target, targetHost: "127.0.0.1", targetPort: 8080, localPort: 18080 })
 })
 
 test.each([["0", ""], ["65536", ""], ["3000.5", ""], ["3000", "0"], ["3000", "65536"]])("rejects invalid target/local ports %s/%s", async (remote, local) => {

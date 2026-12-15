@@ -8,7 +8,7 @@ expose neither this tab nor a local forwarding API.
 
 ```text
 Local browser / WebView / debugger / other TCP client
-  -> 127.0.0.1:<local port>
+  -> 127.0.0.1:<local port> or [::1]:<local port> (localhost:<local port>)
   -> Local WebRTC peer (Desktop main or Capacitor native bridge)
   -> WebRTC DataChannel -> target daemon
   -> 127.0.0.1:<target port> or [::1]:<target port>
@@ -71,10 +71,11 @@ failure is retried on the next snapshot.
 ## Remote control UI
 
 The tab is available on remote Machines and can be opened directly with
-`?tab=ports`. Add forwarding chooses an IPv4 or IPv6 loopback destination, a
-remote TCP port, and an optional local port. Leaving the local port blank asks
-the OS to select an available port. The active list shows the actual local
-address, supports copying it, and stops individual forwards.
+`?tab=ports`. Add forwarding chooses a loopback destination (`localhost` by
+default, or explicit `127.0.0.1` / `::1`), a remote TCP port, and an optional
+local port. Leaving the local port blank asks the OS to select an available
+port. The active list shows the actual local address, supports copying it, and
+stops individual forwards.
 
 The renderer filters the host-wide list by both Team and Machine. It refreshes
 while the tab is active and when returning to it; navigating away does not stop
@@ -112,7 +113,9 @@ invoke(pluginContainer, {
 to try `[::1]` and then `127.0.0.1` without DNS resolution). `targetPort` is
 1–65535. `localPort` defaults to zero, asking the OS
 to choose an available port; an explicit port must be available. Local listeners
-always bind `127.0.0.1`. On Electron Desktop, `apps/desktop/src/main/plugins/ports`
+bind `127.0.0.1` and `[::1]` (`IPV6_V6ONLY`) on the same port when IPv6 loopback
+is available, falling back to `127.0.0.1` only when the host has no IPv6
+loopback. On Electron Desktop, `apps/desktop/src/main/plugins/ports`
 serves `deskfleet:plugin:ports:{start,list,stop}` over a `per-container` Eventa
 channel inside `DesktopAccountContainer` and `portsEventaClientPlugin` provides
 `portsApiKey` in the renderer `ClientContainer`; on Capacitor iOS and Android,
@@ -235,12 +238,14 @@ toggle via Electron application IPC (disabled on mobile/Web).
 - **Desktop (Electron)** keeps `webviewTag` disabled, restricts framed HTTP
   origins in CSP `frame-src` to `localhost` and `127.0.0.1` (remote `[::1]`
   targets tunnel through `127.0.0.1:<localPort>`), and denies subframe
-  permission requests via `installRendererPermissions`.
+  permission requests via `configureRendererPermissions`.
 - **Mobile (Capacitor iOS & Android)** binds local forwards through
   `crates/desktop-viewer` JNI / C-FFI (`mobile_ports`), permits loopback-only
   HTTP cleartext (`NSAllowsLocalNetworking` on iOS, loopback
   `network_security_config.xml` and compatibility mixed-content mode on
-  Android), and allows external browser handoff.
+  Android), allows external browser handoff, and on Android runs a `dataSync`
+  foreground service (`PortForwardingService`) while forwards are active with
+  notification quick-open links to the forwarded loopback URLs.
 
 Open targets persist per WindowManager scope (`deskfleet.window-layout-v4:<scope>`
 and `deskfleet.mobile-web-previews:<sessionId>` or

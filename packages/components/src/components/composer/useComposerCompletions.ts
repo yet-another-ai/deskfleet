@@ -6,15 +6,18 @@ import type { AgentConfiguration } from "@deskfleet/client/agent-configuration"
 import { composerTrigger, reconcileComposerMentions, validComposerMentions, type ComposerMention } from "../../services/composer-mentions.ts"
 import type { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
 import type { SessionTarget } from "../../stores/fleet.ts"
+import { usePromptSnippetsStore } from "../../stores/prompt-snippets.ts"
 import { useProvidersStore } from "../../stores/providers.ts"
 import type { WorkspaceCommandMenu } from "../../composables/useWorkspaceCommands.ts"
 
 export interface ComposerCandidate {
   key: string
-  kind: "file" | "session" | "skill" | "command"
+  kind: "file" | "session" | "skill" | "command" | "snippet"
   name: string
   description: string
   token: string
+  /** Text inserted in place of the trigger range (prompt snippets expand in full). */
+  insert?: string
   reference?: ComposerMention["reference"]
   builtIn?: boolean
 }
@@ -33,6 +36,7 @@ export function useComposerCompletions(options: {
   const { agents } = options
   const { t } = useI18n()
   const providers = agents && useProvidersStore()
+  const promptSnippets = usePromptSnippetsStore()
   const focused = ref(false)
   const composing = ref(false)
   const caret = ref(0)
@@ -53,11 +57,14 @@ export function useComposerCompletions(options: {
     const provider = target?.session ? agents.sessions[target.session.id]?.provider : providers.selectedId
     return `${target?.machine.id}:${target?.workspace?.id}:${target?.session?.id}:${provider}:${providers.revision}`
   })
+  const snippetMatches = (command: string, description: string, query: string) => command.toLocaleLowerCase().includes(query) || description.toLocaleLowerCase().includes(query)
   const detected = computed(() => {
     if (!focused.value || composing.value || options.disabled()) return null
     const current = composerTrigger(options.draft.value, caret.value, options.mentions.value)
     const workspace = options.workspace?.()
     if (workspace && current && current.kind !== "command" && (!workspace.supportsMentions || current.kind === "reference" && !workspace.referenceScope)) return null
+    // A slash that is not a leading command only matters when it can expand a registered snippet.
+    if (current?.kind === "command" && options.draft.value.slice(0, current.start).trim() && !promptSnippets.snippets.some(snippet => snippetMatches(snippet.command, snippet.description, current.query.toLocaleLowerCase()))) return null
     return current
   })
   const triggerKey = computed(() => detected.value ? `${targetKey.value}:${JSON.stringify(detected.value)}` : "")
@@ -68,13 +75,20 @@ export function useComposerCompletions(options: {
     if (current.kind === "reference") return references.value
     const configuration = options.configuration.value
     const query = current.query.toLocaleLowerCase()
-    const offerAdhd = !options.draft.value.slice(0, current.start).trim() && adhdSkillName.includes(query)
+    const atStart = !options.draft.value.slice(0, current.start).trim()
+    const offerAdhd = atStart && adhdSkillName.includes(query)
     const token = (current.kind === "command" ? "/" : "$") + adhdSkillName
     const builtIn: ComposerCandidate[] = offerAdhd ? [{ key: "deskfleet:i-have-adhd", kind: current.kind, name: token, token, builtIn: true, description: t("composer.completions.adhdSkill") }] : []
     const matches = (name: string) => name.toLowerCase().includes(query) && !(offerAdhd && name.toLowerCase() === adhdSkillName)
-    if (current.kind === "command") return [...builtIn, ...(configuration?.commands ?? []).filter(command => matches(command.name)).map(command => ({
-      key: `command:${command.name}`, kind: "command" as const, name: `/${command.name}`, description: [command.description, command.inputHint].filter(Boolean).join(" · "), token: `/${command.name}`,
-    }))]
+    if (current.kind === "command") {
+      const snippets: ComposerCandidate[] = promptSnippets.snippets.filter(snippet => snippetMatches(snippet.command, snippet.description, query)).map(snippet => ({
+        key: `snippet:${snippet.id}`, kind: "snippet", name: `/${snippet.command}`, token: `/${snippet.command}`,
+        description: snippet.description || snippet.content.replace(/\s+/gu, " ").trim(), insert: snippet.content,
+      }))
+      return [...builtIn, ...(atStart ? (configuration?.commands ?? []).filter(command => matches(command.name)).map(command => ({
+        key: `command:${command.name}`, kind: "command" as const, name: `/${command.name}`, description: [command.description, command.inputHint].filter(Boolean).join(" · "), token: `/${command.name}`,
+      })) : []), ...snippets]
+    }
     return [...builtIn, ...(configuration?.skills ?? []).filter(skill => matches(skill.name)
       && (!skill.invocation.startsWith("/") || !options.draft.value.slice(0, current.start).trim())).map(skill => ({
       key: `skill:${skill.id}`, kind: "skill" as const, name: `$${skill.name}`, description: skill.description, token: `$${skill.name}`,
@@ -110,6 +124,8 @@ export function useComposerCompletions(options: {
     const current = trigger.value
     if (!current) { loading.value = false; discoveryKey = ""; discovery = undefined; return }
     if (current.kind === "reference") { discoveryKey = ""; discovery = undefined; loading.value = true; void search(request); return }
+    // Inline slash triggers only expand local prompt snippets; provider commands remain leading-only.
+    if (current.kind === "command" && options.draft.value.slice(0, current.start).trim()) { loading.value = false; discoveryKey = ""; discovery = undefined; return }
     if (candidates.value.some(candidate => candidate.builtIn) && ["adhd", adhdSkillName].includes(current.query.toLowerCase())) {
       loading.value = false
       return
@@ -149,7 +165,7 @@ export function useComposerCompletions(options: {
     const current = trigger.value
     if (!current || !candidate) return
     const before = options.draft.value
-    const inserted = `${candidate.token} `
+    const inserted = candidate.insert ?? `${candidate.token} `
     const after = before.slice(0, current.start) + inserted + before.slice(current.end)
     const retained = reconcileComposerMentions(before, after, options.mentions.value)
     if (candidate.reference) retained.push({ id: crypto.randomUUID(), start: current.start, end: current.start + candidate.token.length, token: candidate.token, reference: candidate.reference })
@@ -178,7 +194,8 @@ export function useComposerCompletions(options: {
       if (candidates.value.length) selected.value = (selected.value + (event.key === "ArrowDown" ? 1 : -1) + candidates.value.length) % candidates.value.length
       return true
     }
-    if (event.key === "Enter" && !event.shiftKey && loading.value && !candidates.value[selected.value]?.builtIn) { event.preventDefault(); return true }
+    const local = candidates.value[selected.value]?.builtIn || candidates.value[selected.value]?.kind === "snippet"
+    if (event.key === "Enter" && !event.shiftKey && loading.value && !local) { event.preventDefault(); return true }
     if ((event.key === "Enter" && !event.shiftKey || event.key === "Tab") && candidates.value.length) { event.preventDefault(); void accept(); return true }
     return false
   }

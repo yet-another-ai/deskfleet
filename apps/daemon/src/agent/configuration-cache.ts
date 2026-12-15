@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto"
+import { AgentConfigurationCatalogStore } from "./configuration-catalog-store.ts"
 import { AgentConfigurationProbes } from "./configuration-probes.ts"
 import { agentConfigurationIdentity, cachedAgentConfiguration } from "@deskfleet/protocol/agent-configuration-matrix"
 import {
   agentConfigurationSelection, normalizeAgentConfigurationSelection,
-  type AgentConfiguration, type AgentConfigurationMatrix, type AgentConfigurationParams,
+  type AgentConfigOption, type AgentConfiguration, type AgentConfigurationMatrix, type AgentConfigurationParams,
   type AgentConfigurationSelection, type AgentConfigurationSnapshot,
 } from "@deskfleet/protocol/agent-configuration"
 import type { AgentConfig, AgentProvider } from "../acp/connection.ts"
@@ -12,7 +13,17 @@ interface Launch { provider: AgentProvider; config: AgentConfig }
 interface Target { provider: string; workspaceId?: string }
 interface ReadRequest { signal: AbortSignal; probes: Set<string> }
 interface Entry {
+  key: string
   params: Target
+  loading?: Promise<void>
+  /** Display-only fallback. Never participates in configuration or permission validation. */
+  stale?: AgentConfigurationMatrix
+  timer?: ReturnType<typeof setTimeout>
+  failures: number
+  lastHint?: string
+  pendingHint?: string
+  /** Exact foreground selections remain reusable even after the graph reaches its limit. */
+  recent: Map<string, AgentConfigurationSnapshot>
   cwd: string
   launch: Launch
   controller: AbortController
@@ -36,23 +47,19 @@ function selectionSteps(selection: AgentConfigurationSelection, configuration: A
   ]
 }
 
-function choices(configuration: AgentConfigurationSnapshot): AgentConfigurationSelection[] {
-  const primary = new Set([configuration.models?.id, configuration.reasoningEfforts?.id, configuration.modes?.id])
-  return [
-    ...(["model", "reasoningEffort", "mode"] as const).flatMap((key, index) => {
-      const option = [configuration.models, configuration.reasoningEfforts, configuration.modes][index]
-      return option?.options.filter(choice => choice.id !== option.currentValue).map(choice => ({ [key]: choice.id })) ?? []
-    }),
-    ...(configuration.configOptions ?? []).filter(option => !primary.has(option.id)).flatMap(option => {
-      const values = option.type === "boolean" ? [!option.currentValue]
-        : option.options.flatMap(row => "group" in row ? row.options : [row]).map(choice => choice.value)
-      return values.filter(value => value !== option.currentValue).map(value => ({ configValues: { [option.id]: value } }))
-    }),
-  ]
+function requestKey(params: AgentConfigurationParams): string {
+  // Extra options are applied in insertion order and may depend on one another.
+  const key = ({ model, reasoningEffort, mode, configValues }: AgentConfigurationSelection) =>
+    [model, reasoningEffort, mode, Object.entries(configValues ?? {})]
+  return JSON.stringify([key(params.restore ?? {}), key(params)])
 }
+
+const REFRESH_MS = 6 * 60 * 60_000
+const RETRY_MS = 30_000
 
 /** Registration-owned immutable catalogs; background ACP sessions never become user draft sessions. */
 export class AgentConfigurationCache {
+  readonly #store?: AgentConfigurationCatalogStore
   readonly #probes = new AgentConfigurationProbes()
   readonly #scope = randomUUID()
   readonly #entries = new Map<string, Entry>()
@@ -66,7 +73,8 @@ export class AgentConfigurationCache {
   #active = 0
   #closed = false
 
-  constructor(options: { maxStates?: number; maxTransitions?: number; timeoutMs?: number; requestTimeoutMs?: number; concurrency?: number } = {}) {
+  constructor(options: { directory?: string; maxStates?: number; maxTransitions?: number; timeoutMs?: number; requestTimeoutMs?: number; concurrency?: number } = {}) {
+    if (options.directory) this.#store = new AgentConfigurationCatalogStore(options.directory)
     this.#maxStates = options.maxStates ?? 256
     this.#maxTransitions = options.maxTransitions ?? 4_096
     this.#timeoutMs = options.timeoutMs ?? 120_000
@@ -75,7 +83,7 @@ export class AgentConfigurationCache {
   }
 
   #key(params: Target, cwd: string, launch: Launch): string {
-    return JSON.stringify([params.provider, params.workspaceId, cwd, launch.config.name, launch.config.binaryPath, launch.config.commandDirectory,
+    return JSON.stringify([params.provider, params.workspaceId, cwd, launch.provider.id, launch.config.name, launch.config.binaryPath, launch.config.commandDirectory,
       Object.entries(launch.config.env ?? {}).sort(([left], [right]) => left.localeCompare(right))])
   }
 
@@ -87,14 +95,28 @@ export class AgentConfigurationCache {
       if (entry) void this.#cancel(entry).catch(() => {})
       const probeId = randomUUID()
       entry = {
+        key, failures: 0, recent: new Map(),
         params: { provider: params.provider, ...(params.workspaceId ? { workspaceId: params.workspaceId } : {}) }, cwd,
         launch: { provider: launch.provider, config: { ...launch.config, authentication: "existing" } },
         controller: new AbortController(), matrix: { configurations: [], transitions: [], complete: false }, matrixGeneration: 0,
         identities: new Map(), probeId, probes: new Set([probeId]), queued: false, exploring: false, explored: false,
       }
       this.#entries.set(key, entry)
+      if (this.#store) entry.loading = this.#hydrate(entry)
     }
     return entry
+  }
+
+  async #hydrate(entry: Entry): Promise<void> {
+    const matrix = await this.#store!.read(entry.key)
+    const provider = matrix?.configurations[0]?.provider
+    if (entry.controller.signal.aborted || !matrix || provider?.id !== entry.params.provider || provider.name !== entry.launch.config.name) return
+    entry.stale = matrix
+  }
+
+  #save(entry: Entry): void {
+    if (!this.#store || entry.controller.signal.aborted || !entry.matrix.configurations.length) return
+    this.#track(this.#store.save(entry.key, entry.matrix))
   }
 
   #check(entry: Entry): void {
@@ -141,22 +163,32 @@ export class AgentConfigurationCache {
     else entry.matrix.complete = false
   }
 
-  #observeDefault(entry: Entry, configuration: AgentConfigurationSnapshot, generation: number, warm: boolean): number | undefined {
+  #discardTransitions(entry: Entry): void {
+    entry.matrixGeneration++
+    entry.matrix = { configurations: [], transitions: [], complete: false }
+    entry.identities.clear()
+    entry.recent.clear()
+    entry.initial = undefined
+    entry.initialComposer = undefined
+    entry.explored = false
+  }
+
+  #observeDefault(entry: Entry, configuration: AgentConfigurationSnapshot, generation: number): number | undefined {
     this.#check(entry)
     if (generation !== entry.matrixGeneration) return undefined
     const previous = entry.matrix.configurations[0]
     if (previous && agentConfigurationIdentity(previous) !== agentConfigurationIdentity(configuration)) {
       // A fresh ACP session has supplied new defaults, not another selection of
       // the old catalog. Old edges and in-flight traversal belong to that catalog.
-      entry.matrixGeneration++
-      entry.matrix = { configurations: [], transitions: [], complete: false }
-      entry.identities.clear()
+      this.#discardTransitions(entry)
       entry.initial = Promise.resolve(structuredClone(configuration))
       entry.initialComposer = entry.initial
-      entry.explored = false
     }
     this.#remember(entry, configuration)
-    if (warm) this.#queueWarm(entry)
+    if (generation !== entry.matrixGeneration) {
+      this.#save(entry)
+      this.#queueWarm(entry)
+    }
     return entry.matrixGeneration
   }
 
@@ -170,30 +202,82 @@ export class AgentConfigurationCache {
     return this.#probes.read(this.#scope, { ...entry.params, probeId, ...selection, ...(composer ? { composer: true } : {}) }, entry.cwd, launch)
   }
 
-  #initialize(entry: Entry, composer = true): Promise<AgentConfigurationSnapshot> {
+  #initialize(entry: Entry, composer: boolean): Promise<AgentConfigurationSnapshot> {
     if (!entry.initial) {
+      const generation = entry.matrixGeneration
       entry.initial = this.#readProbe(entry, entry.probeId).then(configuration => {
+        this.#check(entry)
+        if (generation !== entry.matrixGeneration) return configuration
+        entry.stale = undefined
         this.#remember(entry, configuration)
+        this.#save(entry)
         return configuration
       }).catch(async error => {
         await this.#probes.release(this.#scope, entry.probeId).catch(() => {})
-        entry.initial = undefined
+        if (generation === entry.matrixGeneration) entry.initial = undefined
         throw error
       })
     }
     if (!composer) return entry.initial
-    // The model picker can use session/new immediately. Composer consumers
-    // share the same probe while waiting for its optional command notification.
+    // Only command consumers wait for a command notification. A concurrent
+    // model picker can read the initial catalog as soon as session/new returns.
     return entry.initialComposer ??= entry.initial.then(async configuration => {
       if (configuration.commands !== undefined || configuration.skills !== undefined) return configuration
       const generation = entry.matrixGeneration
       const enriched = await this.#readProbe(entry, entry.probeId, {}, true)
-      this.#observeDefault(entry, enriched, generation, false)
+      this.#observeDefault(entry, enriched, generation)
       return enriched
     }).catch(error => {
       entry.initialComposer = undefined
       throw error
     })
+  }
+
+  /** A live Session may tell us a catalog changed, but never supplies another draft's defaults. */
+  observeModels(params: Target, cwd: string, launch: Launch, models: AgentConfigOption): void {
+    const entry = this.#entries.get(this.#key(params, cwd, launch))
+    if (!entry || entry.launch.provider !== launch.provider || entry.queued) return
+    const hint = JSON.stringify(models.options)
+    if (entry.exploring) { entry.pendingHint = hint; return }
+    this.#considerHint(entry, hint)
+  }
+
+  #considerHint(entry: Entry, hint: string): void {
+    const current = entry.matrix.configurations[0]
+    if (!current || entry.controller.signal.aborted) return
+    // A particular Session may consistently advertise different choices.
+    // Probe once per distinct signal, even on repeated config_option_update.
+    if (hint !== entry.lastHint && hint !== JSON.stringify(current.models?.options ?? [])) this.#refresh(entry)
+    entry.lastHint = hint
+  }
+
+  retainContexts(contexts: { workspaceId?: string; cwd: string }[]): void {
+    const directories = new Map(contexts.map(context => [context.workspaceId, context.cwd]))
+    for (const [key, entry] of this.#entries) {
+      if (directories.get(entry.params.workspaceId) === entry.cwd) continue
+      this.#entries.delete(key)
+      this.#track(this.#cancel(entry).catch(() => {}))
+    }
+  }
+
+  #refresh(entry: Entry): void {
+    clearTimeout(entry.timer)
+    if (entry.matrix.configurations.length) entry.stale = entry.matrix
+    // Even identical defaults can conceal changed per-model capabilities.
+    this.#discardTransitions(entry)
+    this.#queueWarm(entry)
+  }
+
+  #schedule(entry: Entry, failed: boolean): void {
+    if (this.#closed || entry.controller.signal.aborted) return
+    clearTimeout(entry.timer)
+    entry.failures = failed ? entry.failures + 1 : 0
+    const delay = failed ? Math.min(RETRY_MS * 2 ** (entry.failures - 1), 30 * 60_000) : REFRESH_MS
+    entry.timer = setTimeout(() => {
+      entry.lastHint = undefined
+      this.#refresh(entry)
+    }, delay)
+    entry.timer.unref()
   }
 
   warm(params: Target, cwd: string, launch: Launch): void {
@@ -218,6 +302,10 @@ export class AgentConfigurationCache {
       this.#track(this.#explore(entry).catch(() => {}).finally(() => {
         entry.exploring = false
         this.#active--
+        if (entry.pendingHint) {
+          this.#considerHint(entry, entry.pendingHint)
+          entry.pendingHint = undefined
+        }
         this.#queueWarm(entry)
         this.#drain()
       }))
@@ -232,54 +320,45 @@ export class AgentConfigurationCache {
       void this.#probes.release(this.#scope, entry.probeId).catch(() => {})
     }, this.#timeoutMs)
     timer.unref()
-    let complete = true
-    let attempts = 0
+    let failed = true
     try {
-      // Catalog notifications may repeat while a CLI is absent or signed out.
-      // Retry those failures only for an explicit read/refresh or a new revision.
       entry.explored = true
-      await this.#initialize(entry)
-      if (generation !== entry.matrixGeneration) return
-      // Each new state is appended. Breadth-first traversal visits default model
-      // alternatives first without assuming other controls are independent.
-      outer: for (let from = 0; from < entry.matrix.configurations.length; from++) {
-        const source = entry.matrix.configurations[from]!
-        for (const selection of choices(source)) {
-          this.#check(entry)
-          if (generation !== entry.matrixGeneration) return
-          if (expired || attempts >= this.#maxTransitions || entry.matrix.configurations.length >= this.#maxStates) {
-            complete = false
-            break outer
-          }
-          if (cachedAgentConfiguration(entry.matrix, source, selection)) continue
-          attempts++
-          try {
-            const restored = await this.#readProbe(entry, entry.probeId, agentConfigurationSelection(source))
-            if (generation !== entry.matrixGeneration) return
-            if (expired) { complete = false; break outer }
-            // A provider may decline a restore or change its catalog. Such a
-            // result is not evidence for an edge from the original state.
-            if (agentConfigurationIdentity(restored) !== agentConfigurationIdentity(source)) {
-              complete = false
-              continue
-            }
-            const changed = await this.#readProbe(entry, entry.probeId, selection)
-            if (generation !== entry.matrixGeneration) return
-            if (expired) { complete = false; break outer }
-            this.#transition(entry, source, selection, changed)
-          } catch {
-            this.#check(entry)
-            if (generation !== entry.matrixGeneration) return
-            complete = false
-            if (expired) break outer
-          }
-        }
-      }
+      if (entry.loading) await entry.loading
       this.#check(entry)
-      if (generation === entry.matrixGeneration) entry.matrix.complete = complete && !expired
+      const root = await this.#initialize(entry, false)
+      if (generation !== entry.matrixGeneration) return
+      // A composer may already be waiting on the same session's commands.
+      // Finish that read before changing the session's selected model.
+      if (entry.initialComposer) await entry.initialComposer
+      if (generation !== entry.matrixGeneration || expired) return
+      const alternatives = root.models?.options.filter(option => option.id !== root.models?.currentValue) ?? []
+      failed = false
+      for (const [index, model] of alternatives.entries()) {
+        this.#check(entry)
+        if (generation !== entry.matrixGeneration || expired) return
+        if (index >= this.#maxTransitions || entry.matrix.configurations.length >= this.#maxStates) break
+        // All warm transitions start at the provider default. Moving directly
+        // from A to B can carry over A's mode, effort or provider-specific flags.
+        const restored = await this.#readProbe(entry, entry.probeId, agentConfigurationSelection(root))
+        if (generation !== entry.matrixGeneration || expired) return
+        if (agentConfigurationIdentity(restored) !== agentConfigurationIdentity(root)) { failed = true; break }
+        const selection = { model: model.id }
+        const changed = await this.#readProbe(entry, entry.probeId, selection)
+        if (generation !== entry.matrixGeneration || expired) return
+        if (changed.models?.currentValue !== model.id) { failed = true; continue }
+        this.#transition(entry, root, selection, changed)
+      }
+      // A model catalog doesn't imply that every possible effort/mode path is known.
+      entry.matrix.complete = !root.configOptions?.length
+    } catch {
+      failed = true
     } finally {
       clearTimeout(timer)
       await this.#probes.release(this.#scope, entry.probeId).catch(() => {})
+      if (generation === entry.matrixGeneration) {
+        this.#save(entry)
+        this.#schedule(entry, failed || expired)
+      }
     }
   }
 
@@ -301,26 +380,36 @@ export class AgentConfigurationCache {
   }
 
   async #read(params: AgentConfigurationParams, cwd: string, launch: Launch, request: ReadRequest): Promise<AgentConfiguration> {
-    if (params.refresh) {
-      const key = this.#key(params, cwd, launch)
-      const old = this.#entries.get(key)
-      if (old) { this.#entries.delete(key); await this.#cancel(old) }
-    }
-    request.signal.throwIfAborted()
+    const key = this.#key(params, cwd, launch)
+    const old = params.refresh && this.#entries.get(key)
+    if (old) this.#entries.delete(key)
+    // Register the replacement before waiting for cleanup so an intervening
+    // settings change or directory move cancels this read as well.
     const entry = this.#entry(params, cwd, launch)
-    const initialized = entry.matrix.configurations.length > 0
-    const includeMatrix = params.includeMatrix !== false
-    if (includeMatrix) this.#queueWarm(entry)
-    await this.#initialize(entry, includeMatrix || params.composer === true)
+    if (old) await this.#cancel(old)
+    if (entry.loading) await entry.loading
     request.signal.throwIfAborted()
     this.#check(entry)
-    if (includeMatrix && !initialized && !entry.exploring) {
-      entry.explored = false
-      this.#queueWarm(entry)
+    const initialized = entry.matrix.configurations.length > 0
+    const includeMatrix = params.includeMatrix !== false
+    if (includeMatrix || entry.stale || params.refresh) this.#queueWarm(entry)
+    if (params.preview && entry.stale) {
+      const preview = cachedAgentConfiguration(entry.stale, undefined, params) ?? entry.stale.configurations[0]!
+      return { ...this.#result(entry, preview, false), selectionPending: true, stale: true }
+    }
+    if (!initialized || params.refresh) {
+      await this.#initialize(entry, params.composer === true)
+      request.signal.throwIfAborted()
+      this.#check(entry)
+      if (includeMatrix && !entry.exploring) {
+        entry.explored = false
+        this.#queueWarm(entry)
+      }
     }
     const source = cachedAgentConfiguration(entry.matrix, undefined, params.restore ?? {})
-    const cached = source && cachedAgentConfiguration(entry.matrix, source, params)
+    const cached = (source && cachedAgentConfiguration(entry.matrix, source, params)) ?? entry.recent.get(requestKey(params))
     if (cached && (!params.composer || cached.commands !== undefined || cached.skills !== undefined || !initialized)) return this.#result(entry, cached, includeMatrix)
+    if (params.preview) return { ...this.#result(entry, entry.matrix.configurations[0]!, false), selectionPending: true }
     // Discovery of an uncached transition has its own process, so a foreground
     // click never queues behind background traversal of other configurations.
     const probeId = randomUUID()
@@ -341,12 +430,13 @@ export class AgentConfigurationCache {
       let generation: number | undefined = entry.matrixGeneration
       let current = await this.#readProbe(entry, probeId, {}, params.composer === true, privateLaunch)
       request.signal.throwIfAborted()
-      generation = this.#observeDefault(entry, current, generation, includeMatrix)
+      generation = this.#observeDefault(entry, current, generation)
       for (const selection of [params.restore ?? {}, params]) {
         for (const step of selectionSteps(selection, current)) {
           request.signal.throwIfAborted()
           const next = await this.#readProbe(entry, probeId, step, false, privateLaunch)
           request.signal.throwIfAborted()
+          if (step.model !== undefined && next.models?.currentValue !== step.model) throw new Error(`Unsupported agent model: ${step.model}`)
           if (generation === entry.matrixGeneration) this.#transition(entry, current, step, next)
           current = next
         }
@@ -354,7 +444,13 @@ export class AgentConfigurationCache {
       this.#check(entry)
       // Keep this private selection, but do not pair an older process's catalog
       // with a matrix replaced by another reader while discovery was pending.
-      return generation === entry.matrixGeneration ? this.#result(entry, current, includeMatrix) : structuredClone(current)
+      if (generation !== entry.matrixGeneration) return structuredClone(current)
+      if (entry.matrix.configurations.length >= this.#maxStates || entry.matrix.transitions.length >= this.#maxTransitions) {
+        if (entry.recent.size >= 32) entry.recent.delete(entry.recent.keys().next().value!)
+        entry.recent.set(requestKey(params), structuredClone(current))
+      }
+      this.#save(entry)
+      return this.#result(entry, current, includeMatrix)
     } finally {
       await this.#probes.release(this.#scope, probeId).catch(() => {})
       entry.probes.delete(probeId)
@@ -363,23 +459,25 @@ export class AgentConfigurationCache {
   }
 
   async #cancel(entry: Entry): Promise<void> {
+    clearTimeout(entry.timer)
     entry.controller.abort(new Error("Agent configuration cache was invalidated"))
     await Promise.all([...entry.probes].map(probeId => this.#probes.release(this.#scope, probeId)))
   }
 
   async invalidate(): Promise<void> {
-    for (const entry of this.#entries.values()) entry.controller.abort(new Error("Agent provider settings changed"))
+    for (const entry of this.#entries.values()) { clearTimeout(entry.timer); entry.controller.abort(new Error("Agent provider settings changed")) }
     this.#entries.clear()
     this.#queue.length = 0
-    await this.#probes.invalidate()
+    await Promise.all([this.#probes.invalidate(), this.#store?.clear()])
   }
 
   async close(): Promise<void> {
     this.#closed = true
-    for (const entry of this.#entries.values()) entry.controller.abort(new Error("Agent configuration cache is stopping"))
+    for (const entry of this.#entries.values()) { clearTimeout(entry.timer); entry.controller.abort(new Error("Agent configuration cache is stopping")) }
     this.#entries.clear()
     this.#queue.length = 0
     await this.#probes.close()
     await Promise.allSettled(this.#tasks)
+    await this.#store?.close()
   }
 }

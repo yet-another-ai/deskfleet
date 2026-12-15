@@ -8,11 +8,23 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use deskfleet_input::InputSession;
-pub use deskfleet_input::{InputError, InputEvent};
+pub use deskfleet_input::{InputError, InputEvent, TextInputFocus};
+use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
 
 type Result<T> = std::result::Result<T, InputError>;
 type Command = (InputEvent, oneshot::Sender<Result<()>>);
+
+const REFRESH_INTERVAL: Duration = Duration::from_millis(100);
+
+type RefreshOutput = (Option<String>, Option<TextInputFocus>);
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+enum HostInputReply {
+    Clipboard { text: String },
+    TextInputFocus(TextInputFocus),
+}
 
 #[cfg(test)]
 pub(crate) static INPUT_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -88,27 +100,12 @@ impl<B: deskfleet_input::Backend> Session<B> {
         }
     }
 
-    fn refresh(&mut self) -> Result<Option<String>> {
+    fn refresh(&mut self) -> Result<RefreshOutput> {
         match self {
-            Self::Local(session) => {
-                session.refresh_desktop()?;
-                match session.poll_clipboard() {
-                    Ok(clipboard) => Ok(clipboard),
-                    Err(error) => {
-                        tracing::debug!(%error, "desktop clipboard poll failed");
-                        Ok(None)
-                    }
-                }
-            }
+            Self::Local(session) => refresh_input_session(session, true),
             #[cfg(target_os = "linux")]
-            Self::Android(session) => {
-                session.refresh_desktop()?;
-                session.poll_clipboard()
-            }
-            Self::Bridge(session) => {
-                session.refresh_desktop()?;
-                session.poll_clipboard()
-            }
+            Self::Android(session) => refresh_input_session(session, false),
+            Self::Bridge(session) => refresh_input_session(session, false),
             #[cfg(windows)]
             Self::Service { client, .. } => client.refresh_input().map_err(service_error),
         }
@@ -124,6 +121,22 @@ impl<B: deskfleet_input::Backend> Session<B> {
             Self::Service { client, .. } => client.stop().map_err(service_error),
         }
     }
+}
+
+fn refresh_input_session<B: deskfleet_input::Backend>(
+    session: &mut InputSession<B>,
+    ignore_clipboard_error: bool,
+) -> Result<RefreshOutput> {
+    session.refresh_desktop()?;
+    let clipboard = match session.poll_clipboard() {
+        Ok(clipboard) => clipboard,
+        Err(error) if ignore_clipboard_error => {
+            tracing::debug!(%error, "desktop clipboard poll failed");
+            None
+        }
+        Err(error) => return Err(error),
+    };
+    Ok((clipboard, session.poll_text_input_focus()))
 }
 
 #[cfg(windows)]
@@ -220,34 +233,55 @@ impl InputWorker {
                     return session.release_all();
                 }
                 let mut refresh_failed = false;
+                let mut next_refresh = tokio::time::Instant::now() + REFRESH_INTERVAL;
+                let mut emit_refresh = |session: &mut Session<B>| -> tokio::time::Instant {
+                    match session.refresh() {
+                        Ok((clipboard, text_input_focus)) => {
+                            refresh_failed = false;
+                            if let Some(peer) = peer.as_ref() {
+                                if let Some(text) = clipboard
+                                    && let Ok(payload) =
+                                        serde_json::to_string(&HostInputReply::Clipboard { text })
+                                {
+                                    let _ = runtime
+                                        .block_on(peer.send_text("deskfleet-input", &payload));
+                                }
+                                if let Some(focus) = text_input_focus
+                                    && let Ok(payload) = serde_json::to_string(
+                                        &HostInputReply::TextInputFocus(focus),
+                                    )
+                                {
+                                    tracing::debug!(
+                                        focused = focus.focused,
+                                        secure = focus.secure,
+                                        activated = focus.activated,
+                                        "emitting remote textInputFocus"
+                                    );
+                                    let _ = runtime
+                                        .block_on(peer.send_text("deskfleet-input", &payload));
+                                }
+                            }
+                        }
+                        Err(error) if !refresh_failed => {
+                            tracing::warn!(%error, "desktop input refresh failed");
+                            refresh_failed = true;
+                        }
+                        Err(_) => {}
+                    }
+                    tokio::time::Instant::now() + REFRESH_INTERVAL
+                };
                 loop {
                     if stop.load(Ordering::Acquire) {
                         break;
                     }
                     let command = runtime.block_on(async {
-                        tokio::time::timeout(Duration::from_millis(100), receiver.recv()).await
+                        tokio::time::timeout_at(next_refresh, receiver.recv()).await
                     });
                     let (event, reply) = match command {
                         Ok(Some(command)) => command,
                         Ok(None) => break,
                         Err(_) => {
-                            match session.refresh() {
-                                Ok(clipboard) => {
-                                    refresh_failed = false;
-                                    if let (Some(peer), Some(text)) = (peer.as_ref(), clipboard)
-                                        && let Ok(payload) =
-                                            serde_json::to_string(&InputEvent::Clipboard { text })
-                                    {
-                                        let _ = runtime
-                                            .block_on(peer.send_text("deskfleet-input", &payload));
-                                    }
-                                }
-                                Err(error) if !refresh_failed => {
-                                    tracing::warn!(%error, "desktop input refresh failed");
-                                    refresh_failed = true;
-                                }
-                                Err(_) => {}
-                            }
+                            next_refresh = emit_refresh(&mut session);
                             continue;
                         }
                     };
@@ -258,6 +292,9 @@ impl InputWorker {
                     // Report that event's failure without retiring the desktop's
                     // input worker; the next supported event can still succeed.
                     let _ = reply.send(session.handle(event));
+                    if tokio::time::Instant::now() >= next_refresh {
+                        next_refresh = emit_refresh(&mut session);
+                    }
                 }
                 session.release_all()
             })
