@@ -14,7 +14,7 @@ use rtc::statistics::StatsSelector;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, watch};
 use webrtc::data_channel::{DataChannel, DataChannelEvent, RTCDataChannelState};
-use webrtc::peer_connection::PeerConnection;
+use webrtc::peer_connection::{PeerConnection, transport::IceTransport};
 
 use super::congestion::{PYROWAVE_DOWNGRADE_BANDWIDTH_BPS, PYROWAVE_MIN_BANDWIDTH_BPS};
 use super::{LanPathStatus, PeerError, Result};
@@ -112,7 +112,13 @@ pub fn is_intranet_pair(local: IpAddr, remote: IpAddr) -> bool {
 /// Inspect the ICE transport carrying the bandwidth probe. Candidates accepted
 /// through SDP can be absent from the stats report, and nominated pair stats
 /// can outlive a route change. Read endpoints from the selected transport pair.
-pub(super) async fn path_status(pc: &dyn PeerConnection) -> LanPathStatus {
+async fn selected_path(
+    pc: &dyn PeerConnection,
+) -> Option<(
+    Arc<dyn IceTransport>,
+    rtc::peer_connection::transport::RTCIceCandidatePair,
+    Option<Duration>,
+)> {
     let transport = if let Some(sctp) = pc.sctp().await {
         sctp.transport()
     } else if let Some(receiver) = pc.get_receivers().await.first()
@@ -124,12 +130,10 @@ pub(super) async fn path_status(pc: &dyn PeerConnection) -> LanPathStatus {
     {
         transport
     } else {
-        return LanPathStatus::default();
+        return None;
     };
     let ice = transport.ice_transport();
-    let Ok(Some(pair)) = ice.get_selected_candidate_pair().await else {
-        return LanPathStatus::default();
-    };
+    let pair = ice.get_selected_candidate_pair().await.ok()??;
     let local = pair.local();
     let remote = pair.remote();
     let report = pc.get_stats(Instant::now(), StatsSelector::None).await;
@@ -144,6 +148,21 @@ pub(super) async fn path_status(pc: &dyn PeerConnection) -> LanPathStatus {
                 && stats.current_round_trip_time > 0.0)
                 .then_some(stats.current_round_trip_time)
         });
+    let rtt = rtt_secs.and_then(|s| Duration::try_from_secs_f64(s).ok());
+    Some((ice, pair, rtt))
+}
+
+pub(super) async fn round_trip_time(pc: &dyn PeerConnection) -> Option<Duration> {
+    selected_path(pc).await?.2
+}
+
+pub(super) async fn path_status(pc: &dyn PeerConnection) -> LanPathStatus {
+    let Some((ice, pair, rtt)) = selected_path(pc).await else {
+        return LanPathStatus::default();
+    };
+    let local = pair.local();
+    let remote = pair.remote();
+    let rtt_secs = rtt.map(|duration| duration.as_secs_f64());
     // A connectivity check can beat trickle signaling. ICE can then keep
     // using the peer-reflexive pair after the corresponding host is signaled.
     let remote_host = match remote.typ {

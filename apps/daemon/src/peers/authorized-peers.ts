@@ -472,7 +472,11 @@ export class AuthorizedPeers {
         if (this.#peers.get(id) !== owned) return
         if (!event) break
         this.#live(id)
-        await owned.input?.receive(event)
+        // Clipboard and motion must keep arriving while ordered paste waits for its clipboard barrier.
+        void owned.input?.receive(event).catch(error => {
+          this.#signal(id, { kind: "error", error: String(error) })
+          void this.close(id).catch(() => {})
+        })
         owned.mux?.receive(event)
         if (event.kind === "data" && event.data) {
           if (owned.agent && event.label === AGENT_CHANNEL) owned.agent.receive(event.data, event.isString === true)

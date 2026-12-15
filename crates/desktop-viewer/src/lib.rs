@@ -80,6 +80,7 @@ mod physical_input;
 mod protocol;
 mod pyrowave_decoder;
 mod queue;
+mod receive_health;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod renderer;
 #[cfg(any(

@@ -7,7 +7,8 @@ import {
   type IceCandidateQueue,
   type PeerDisconnectGuard,
 } from "@deskfleet/client/peer-lifecycle"
-import { DESKTOP_INPUT_CHANNEL, type DesktopInputMessage, type DesktopSettingsMessage } from "@deskfleet/client/desktop-input"
+import { DESKTOP_CLIPBOARD_CHANNEL, DESKTOP_POINTER_CHANNEL, DESKTOP_INPUT_CHANNEL, type DesktopInputMessage, type DesktopSettingsMessage } from "@deskfleet/client/desktop-input"
+import { DesktopInputSender } from "@deskfleet/client/desktop-input-transport"
 import {
   createDesktopLiveSettings,
   type DesktopLiveSettingsMachine,
@@ -79,8 +80,11 @@ interface Session {
   options: DesktopConnectOptions
   replaced: boolean
   input: RTCDataChannel | null
+  inputSender: DesktopInputSender | null
+  inputUpdates: RTCDataChannel[]
   inputReady: boolean
   startupInputReady: boolean
+  resetInputPending: boolean
   inputFailure: DesktopFailure | null
   liveSettings: DesktopLiveSettingsMachine
   configurationTimeout: ReturnType<typeof setTimeout> | null
@@ -147,13 +151,22 @@ export function useDesktopConnection(api: DesktopMediaApi) {
       const mayControl = session.inputReady || session.liveSettings.pending?.control
         || (session.startRequested && !session.startSettled && session.start.control)
       if (mayControl && session.input.readyState === "open") {
-        try { session.input.send(JSON.stringify({ type: "releaseAll" })) } catch { /* Peer closure also releases held input. */ }
+        try { session.inputSender?.send({ type: "releaseAll" }) } catch { /* Peer closure also releases held input. */ }
       }
       session.input.onmessage = null
       session.input.onopen = null
       session.input.onclose = null
       session.input.onerror = null
       session.input.close()
+    }
+    session.inputSender?.clear()
+    for (const channel of session.inputUpdates) {
+      channel.onmessage = null
+      channel.onopen = null
+      channel.onclose = null
+      channel.onerror = null
+      channel.onbufferedamountlow = null
+      channel.close()
     }
     session.unsubscribe()
     session.peer.onicecandidate = null
@@ -248,7 +261,16 @@ export function useDesktopConnection(api: DesktopMediaApi) {
     session.inputReady = control && !!session.options.control
     inputReady.value = session.inputReady
     sessionSettingsFailure.value = reason
+    flushInputReset(session)
     sendSettings(session, settled.next)
+  }
+
+  function flushInputReset(session: Session): void {
+    if (current !== session || !session.resetInputPending || !session.options.control
+      || !session.inputReady || session.input?.readyState !== "open") return
+    try {
+      if (session.inputSender?.send({ type: "releaseAll" })) session.resetInputPending = false
+    } catch (error) { operationFailed(session, error) }
   }
 
   function sendSettings(session: Session, next: DesktopLiveSettingsRequest | null): void {
@@ -312,6 +334,7 @@ export function useDesktopConnection(api: DesktopMediaApi) {
       }
       state.value = "connected"
       inputReady.value = session.inputReady
+      flushInputReset(session)
       sendSettings(session, session.liveSettings.markStarted({
         audio: session.start.audio ?? session.options.audioAvailable ?? session.options.audio,
         control: !!session.start.control,
@@ -360,7 +383,7 @@ export function useDesktopConnection(api: DesktopMediaApi) {
           ...(options.maxHeight === undefined ? {} : { maxHeight: options.maxHeight }),
         },
         options, replaced: false,
-        input: null, inputReady: false, startupInputReady: false, inputFailure: null,
+        input: null, inputSender: null, inputUpdates: [], inputReady: false, startupInputReady: false, resetInputPending: false, inputFailure: null,
         liveSettings: createDesktopLiveSettings(
           { audio: options.audio, control: !!options.control },
           () => session !== null && current === session && !!session.options.liveSettings && session.input?.readyState === "open",
@@ -374,18 +397,44 @@ export function useDesktopConnection(api: DesktopMediaApi) {
       if (options.control || options.liveSettings) {
         const channel = peer.createDataChannel(DESKTOP_INPUT_CHANNEL, { ordered: true })
         active.input = channel
-        channel.onmessage = event => {
+        const pointer = peer.createDataChannel(DESKTOP_POINTER_CHANNEL, { ordered: false, maxRetransmits: 0 })
+        const clipboard = peer.createDataChannel(DESKTOP_CLIPBOARD_CHANNEL, { ordered: true })
+        active.inputUpdates = [pointer, clipboard]
+        active.inputSender = new DesktopInputSender(new Map([
+          [DESKTOP_INPUT_CHANNEL, channel], [DESKTOP_POINTER_CHANNEL, pointer], [DESKTOP_CLIPBOARD_CHANNEL, clipboard],
+        ]))
+        for (const [label, update] of [[DESKTOP_POINTER_CHANNEL, pointer], [DESKTOP_CLIPBOARD_CHANNEL, clipboard]] as const) {
+          update.bufferedAmountLowThreshold = 0
+          const flush = () => {
+            if (current !== active) return
+            try { active.inputSender?.flush(label) } catch (error) { operationFailed(active, error) }
+          }
+          update.onopen = flush
+          update.onbufferedamountlow = flush
+          update.onclose = () => inputChannelFailed(active, "Desktop input channel closed.")
+          update.onerror = () => inputChannelFailed(active, "Desktop input channel failed.")
+        }
+        const receiveReply = (event: MessageEvent, clipboardReply: boolean) => {
           if (current !== active) return
           try {
             const reply: unknown = JSON.parse(String(event.data))
             if (typeof reply !== "object" || reply === null) throw new Error("Invalid desktop input response")
             const message = reply as { type?: unknown; error?: unknown; requestId?: unknown; control?: unknown; audio?: unknown }
+            if ((message.type === "clipboard") !== clipboardReply) throw new Error("Desktop response is on the wrong channel")
             if (message.type === "ready") {
               active.startupInputReady = true
               if (!active.options.control || active.liveSettings.pending) return
               active.inputReady = true
               inputReady.value = state.value === "connected"
               if (inputReady.value) clearTimeout(active.timeout)
+              flushInputReset(active)
+            } else if (message.type === "resetInput") {
+              if (active.options.control && (active.inputReady || active.startupInputReady)) {
+                // Ready can precede the acknowledgement that permits input.
+                // Keep the reset through settings failures until an authorized retry.
+                active.resetInputPending = true
+                flushInputReset(active)
+              }
             } else if (message.type === "configured" || message.type === "configurationError") {
               if (typeof message.requestId !== "number" || message.requestId !== active.liveSettings.pending?.requestId) return
               if (typeof message.control !== "boolean" || typeof message.audio !== "boolean") throw new Error("Invalid desktop configuration response")
@@ -402,6 +451,7 @@ export function useDesktopConnection(api: DesktopMediaApi) {
                 inputReady.value = active.inputReady
                 if (!active.inputReady) remoteTextInputFocus.value = null
                 sessionSettingsFailure.value = null
+                flushInputReset(active)
                 sendSettings(active, settled.next)
               }
             } else if (message.type === "clipboard" && typeof (message as { text?: unknown }).text === "string") {
@@ -427,6 +477,9 @@ export function useDesktopConnection(api: DesktopMediaApi) {
             }
           } catch (error) { operationFailed(active, error) }
         }
+        channel.onmessage = event => receiveReply(event, false)
+        clipboard.onmessage = event => receiveReply(event, true)
+        pointer.onmessage = () => operationFailed(active, new Error("Unexpected desktop pointer response"))
         channel.onopen = () => sendSettings(active, active.liveSettings.flush())
         channel.onclose = () => inputChannelFailed(active, "Desktop input channel closed.")
         channel.onerror = () => inputChannelFailed(active, "Desktop input channel failed.")
@@ -517,6 +570,7 @@ export function useDesktopConnection(api: DesktopMediaApi) {
           if (!options.control) {
             sendInput({ type: "releaseAll" })
             session.inputReady = false
+            session.resetInputPending = false
             inputReady.value = false
           }
           sendSettings(session, session.liveSettings.update({ audio: options.audio, control: !!options.control }))
@@ -603,12 +657,10 @@ export function useDesktopConnection(api: DesktopMediaApi) {
     const session = current
     if (!session?.input || !session.inputReady || session.input.readyState !== "open") return false
     try {
-      // A saturated reliable channel must close rather than strand a key-up behind unbounded moves.
-      if (session.input.bufferedAmount > 64 * 1024) throw new Error("Desktop input could not keep up. Reconnect to continue.")
-      session.input.send(JSON.stringify(message))
-      return true
+      return session.inputSender?.send(message) ?? false
     } catch (error) {
-      operationFailed(session, error)
+      if (error instanceof RangeError) inputFailure.value = { kind: "operation", detail: error.message }
+      else operationFailed(session, error)
       return false
     }
   }

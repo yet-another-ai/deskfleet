@@ -7,14 +7,21 @@
 
 use std::time::Instant;
 
+use super::{
+    pacing::PacingHandle,
+    recovery::{self, Recovery},
+};
 use rtc::interceptor::{BandwidthEstimator, EstimatorStats, Gcc, PacketReport};
 use tokio::sync::watch;
 
-/// Floor applied to encoder targets (bits/sec). Matches GCC's default floor.
-pub const MIN_BITRATE_BPS: u32 = 100_000;
+/// Video payload floor after audio and transport costs.
+pub const MIN_BITRATE_BPS: u32 = 32_000;
 
 /// Starting encoder target before TWCC feedback arrives (bits/sec).
-pub const INITIAL_BITRATE_BPS: u32 = 8_000_000;
+pub const INITIAL_BITRATE_BPS: u32 = 1_500_000;
+
+/// Standard video ceiling, independent of the initial transport estimate.
+pub const DEFAULT_VIDEO_CEILING_BPS: u32 = 8_000_000;
 
 /// Historical high-bandwidth LAN floor retained for probe helpers (200 Mbps).
 pub const PYROWAVE_MIN_BANDWIDTH_BPS: u32 = 200_000_000;
@@ -38,33 +45,61 @@ const PYROWAVE_GCC_CEILING_BPS: f64 = 500_000_000.0;
 const MIN_CHANGE_RATIO: f64 = 0.10;
 
 /// Minimum absolute change, in addition to the relative threshold.
-const MIN_CHANGE_BPS: u32 = 50_000;
+const MIN_CHANGE_BPS: u32 = 5_000;
 
 /// Delegates to `inner` and publishes its target after every update.
-pub(super) struct ReportingEstimator<E: BandwidthEstimator> {
-    inner: E,
+pub(super) struct ReportingEstimator {
+    inner: Gcc,
+    recovery: Option<Recovery>,
+    pacing: Option<PacingHandle>,
     target: watch::Sender<f64>,
 }
 
-impl<E: BandwidthEstimator> ReportingEstimator<E> {
-    pub(super) fn new(inner: E) -> (Self, watch::Receiver<f64>) {
+impl ReportingEstimator {
+    fn new(inner: Gcc, recovery: Option<Recovery>) -> (Self, watch::Receiver<f64>) {
         let (target, target_rx) = watch::channel(inner.target_bitrate());
-        (Self { inner, target }, target_rx)
+        (
+            Self {
+                inner,
+                target,
+                recovery,
+                pacing: None,
+            },
+            target_rx,
+        )
+    }
+
+    pub(super) fn with_pacing(mut self, handle: PacingHandle) -> Self {
+        self.pacing = Some(handle);
+        self
     }
 
     fn publish(&self) {
-        self.target.send_replace(self.inner.target_bitrate());
+        let next = self.target_bitrate();
+        self.target.send_if_modified(|current| {
+            let changed = *current != next;
+            *current = next;
+            changed
+        });
     }
 }
 
-impl<E: BandwidthEstimator> BandwidthEstimator for ReportingEstimator<E> {
+impl BandwidthEstimator for ReportingEstimator {
     fn on_reports(&mut self, now: Instant, reports: &[PacketReport]) {
         self.inner.on_reports(now, reports);
+        if let Some(policy) = &mut self.recovery
+            && let Some(rtt) = policy.observe(now, reports, self.inner.target_bitrate())
+            && let Some(pacing) = &self.pacing
+        {
+            pacing.set_feedback_rtt(rtt);
+        }
         self.publish();
     }
 
     fn target_bitrate(&self) -> f64 {
-        self.inner.target_bitrate()
+        self.recovery
+            .as_ref()
+            .map_or_else(|| self.inner.target_bitrate(), Recovery::target)
     }
 
     fn handle_timeout(&mut self, now: Instant) {
@@ -81,28 +116,34 @@ impl<E: BandwidthEstimator> BandwidthEstimator for ReportingEstimator<E> {
     }
 }
 
-/// Start GCC at the desktop budget (8 Mb/s) for standard codecs, or at the
+/// Start GCC at the desktop budget (1.5 Mb/s) for standard codecs, or at the
 /// high-bandwidth LAN budget (200 Mb/s, up to 500 Mb/s) for PyroWave.
 pub(super) fn reporting_gcc_for(
     codec: Option<super::VideoCodec>,
-) -> (ReportingEstimator<Gcc>, watch::Receiver<f64>) {
+) -> (ReportingEstimator, watch::Receiver<f64>) {
     if codec == Some(super::VideoCodec::PyroWave) {
-        ReportingEstimator::new(Gcc::new(
-            f64::from(PYROWAVE_INITIAL_BITRATE_BPS),
-            PYROWAVE_GCC_FLOOR_BPS,
-            PYROWAVE_GCC_CEILING_BPS,
-        ))
+        ReportingEstimator::new(
+            Gcc::new(
+                f64::from(PYROWAVE_INITIAL_BITRATE_BPS),
+                PYROWAVE_GCC_FLOOR_BPS,
+                PYROWAVE_GCC_CEILING_BPS,
+            ),
+            None,
+        )
     } else {
-        ReportingEstimator::new(Gcc::new(
-            f64::from(INITIAL_BITRATE_BPS),
-            f64::from(MIN_BITRATE_BPS),
-            100_000_000.0,
-        ))
+        ReportingEstimator::new(
+            Gcc::new(
+                f64::from(INITIAL_BITRATE_BPS),
+                recovery::FLOOR,
+                recovery::CEILING,
+            ),
+            Some(Recovery::new(f64::from(INITIAL_BITRATE_BPS))),
+        )
     }
 }
 
 #[cfg(test)]
-pub(super) fn reporting_gcc() -> (ReportingEstimator<Gcc>, watch::Receiver<f64>) {
+pub(super) fn reporting_gcc() -> (ReportingEstimator, watch::Receiver<f64>) {
     reporting_gcc_for(None)
 }
 
@@ -215,7 +256,7 @@ mod tests {
     fn clamps_estimate_to_ceiling_and_floor() {
         let mut controller = BitrateController::new(8_000_000);
         assert_eq!(controller.encoder_open_bitrate_bps(), INITIAL_BITRATE_BPS);
-        assert_eq!(controller.observe_estimate(20_000_000.0), None);
+        assert_eq!(controller.observe_estimate(20_000_000.0), Some(8_000_000));
         assert_eq!(controller.applied_bps(), 8_000_000);
         assert_eq!(controller.observe_estimate(1_000.0), Some(MIN_BITRATE_BPS));
     }
@@ -233,7 +274,7 @@ mod tests {
         let mut controller = BitrateController::new(150_000);
         assert_eq!(controller.encoder_open_bitrate_bps(), 150_000);
         assert_eq!(controller.floor_bps, MIN_BITRATE_BPS.min(150_000));
-        assert_eq!(controller.observe_estimate(80_000.0), Some(MIN_BITRATE_BPS));
+        assert_eq!(controller.observe_estimate(80_000.0), Some(80_000));
         assert_eq!(controller.observe_estimate(400_000.0), Some(150_000));
     }
 
@@ -255,7 +296,7 @@ mod tests {
             *receiver.borrow(),
             f64::from(controller.encoder_open_bitrate_bps())
         );
-        assert_eq!(controller.observe_estimate(7_900_000.0), None);
+        assert_eq!(controller.observe_estimate(1_490_000.0), None);
         assert_eq!(controller.observe_estimate(7_000_000.0), Some(7_000_000));
     }
 

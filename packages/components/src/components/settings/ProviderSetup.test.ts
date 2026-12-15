@@ -1,5 +1,6 @@
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils"
 import { createPinia } from "pinia"
+import { defineComponent, h, reactive, type Component } from "vue"
 import { afterEach, expect, test, vi } from "vitest"
 import type { AgentProviderInput, ProviderProbeResult } from "@deskfleet/protocol/provider"
 import type { TerminalSummary } from "@deskfleet/protocol/terminal"
@@ -13,14 +14,19 @@ const found: ProviderProbeResult = { status: "found", binaryPath: "/home/user/.l
 const terminal: TerminalSummary = { id: "setup-1", title: "Codex setup", cwd: "/home/user", cols: 80, rows: 24, status: "running" }
 let wrapper: VueWrapper | undefined
 
-function render(probe = vi.fn<(provider: AgentProviderInput) => Promise<ProviderProbeResult>>().mockResolvedValue(missing), input = provider) {
+function render(
+  probe = vi.fn<(provider: AgentProviderInput) => Promise<ProviderProbeResult>>().mockResolvedValue(missing),
+  input = provider,
+  stubs: Record<string, Component | boolean> = { LiveTerminal: true },
+  autoLogin = false,
+) {
   const pinia = createPinia()
   const terminals = useTerminalsStore(pinia)
   const install = vi.fn().mockResolvedValue(terminal)
   const login = vi.fn().mockResolvedValue(terminal)
   wrapper = mount(ProviderSetup, {
-    props: { provider: input, machineName: "build-machine", probe, install, login },
-    global: { plugins: [pinia, i18n], stubs: { LiveTerminal: true } },
+    props: { provider: input, machineName: "build-machine", probe, install, login, ...(autoLogin ? { autoLogin: true } : {}) },
+    global: { plugins: [pinia, i18n], stubs },
   })
   return { view: wrapper, probe, install, login, terminals }
 }
@@ -72,6 +78,7 @@ test("installs and reinstalls in separate terminals, refreshing the installed pa
   expect(install).toHaveBeenCalledExactlyOnceWith(input)
   expect(login).not.toHaveBeenCalled()
   expect(view.find("[data-provider-terminal]").exists()).toBe(true)
+  expect((view.get("[data-provider-terminal]").element as HTMLElement).style.display).toBe("none")
   // The running operation's Stop is the only action until it finishes.
   expect(view.find("[data-provider-probe]").exists()).toBe(false)
   expect(view.find("[data-provider-install]").exists()).toBe(false)
@@ -83,7 +90,7 @@ test("installs and reinstalls in separate terminals, refreshing the installed pa
   expect(view.emitted("resolved")?.at(-1)).toEqual([found.binaryPath])
   expect(view.emitted("busy")?.at(-1)).toEqual([false])
   expect(view.get("[data-provider-status]").text()).toContain("Not signed in")
-  expect(view.find("[data-provider-terminal]").exists()).toBe(false)
+  expect((view.get("[data-provider-terminal]").element as HTMLElement).style.display).not.toBe("none")
   expect(view.get("[data-provider-install]").text()).toBe("Reinstall")
 
   await view.get("[data-provider-install]").trigger("click")
@@ -91,6 +98,7 @@ test("installs and reinstalls in separate terminals, refreshing the installed pa
   expect(install).toHaveBeenCalledTimes(2)
   expect(install).toHaveBeenLastCalledWith(input)
   expect(view.find("[data-provider-terminal]").exists()).toBe(true)
+  expect((view.get("[data-provider-terminal]").element as HTMLElement).style.display).toBe("none")
   expect(view.find("[data-provider-install]").exists()).toBe(false)
   expect(view.find("[data-provider-login]").exists()).toBe(false)
   terminals.sessions.push({ ...reinstallTerminal, status: "exited", exitCode: 0 })
@@ -101,7 +109,7 @@ test("installs and reinstalls in separate terminals, refreshing the installed pa
   expect(view.emitted("resolved")?.at(-1)).toEqual([updated.binaryPath])
   expect(view.get("[data-provider-status]").text()).toBe("Readycodex-cli 2.0")
   expect(view.get("[data-provider-install]").text()).toBe("Reinstall")
-  expect(view.find("[data-provider-terminal]").exists()).toBe(false)
+  expect((view.get("[data-provider-terminal]").element as HTMLElement).style.display).not.toBe("none")
   expect(view.emitted("busy")?.at(-1)).toEqual([false])
 })
 
@@ -124,6 +132,32 @@ test("login runs independently and refreshes auth without assuming a successful 
   expect(view.get("[data-provider-install]").text()).toBe("Reinstall")
 })
 
+test("labels the login action as re-login when the provider is already authenticated", async () => {
+  const probe = vi.fn<(provider: AgentProviderInput) => Promise<ProviderProbeResult>>().mockResolvedValue({ ...found, auth: "authenticated" })
+  const { view } = render(probe)
+  await flushPromises()
+  expect(view.get("[data-provider-login]").text()).toBe("Re-login")
+})
+
+test("starts login automatically when requested by a login dialog", async () => {
+  const probe = vi.fn<(provider: AgentProviderInput) => Promise<ProviderProbeResult>>().mockResolvedValue(found)
+  const { view, login } = render(probe, provider, { LiveTerminal: true }, true)
+  await flushPromises()
+  expect(login).toHaveBeenCalledExactlyOnceWith({ ...provider, binaryPath: found.binaryPath })
+  expect(view.find("[data-provider-stop]").exists()).toBe(true)
+})
+
+test("detaches reactive provider props before setup RPC calls", async () => {
+  const probe = vi.fn<(provider: AgentProviderInput) => Promise<ProviderProbeResult>>().mockResolvedValue(found)
+  const input = reactive<AgentProviderInput>({ template: "codex", name: "Codex", env: { PROFILE: "work" } })
+  const { view, login } = render(probe, input)
+  await flushPromises()
+  expect(() => structuredClone(probe.mock.calls[0]![0])).not.toThrow()
+  await view.get("[data-provider-login]").trigger("click")
+  await flushPromises()
+  expect(() => structuredClone(login.mock.calls[0]![0])).not.toThrow()
+})
+
 test.each([...([
   ["en-US", "Enter /login to sign in, then /quit to return."],
   ["zh-cmn-Hans-CN", "输入 /login 登录，完成后输入 /quit 返回。"],
@@ -144,25 +178,71 @@ test.each([...([
   await view.get("[data-provider-login]").trigger("click")
   await flushPromises()
   expect(view.get("[data-provider-login-hint]").text()).toBe(hint)
-  expect(view.emitted("active")?.at(-1)).toEqual([true])
   terminals.sessions.push({ ...terminal, status: "exited", exitCode: 0 })
   await flushPromises()
   expect(view.find("[data-provider-login-hint]").exists()).toBe(false)
-  expect(view.emitted("active")?.at(-1)).toEqual([false])
 })
 
-test("a failed installer retains its output and reports its exit without adopting a path", async () => {
+test("shows and hides the running setup output on demand", async () => {
+  const probe = vi.fn<(provider: AgentProviderInput) => Promise<ProviderProbeResult>>().mockResolvedValue(found)
+  const { view, terminals } = render(probe)
+  await flushPromises()
+  await view.get("[data-provider-login]").trigger("click")
+  await flushPromises()
+  const output = () => view.get("[data-provider-terminal]").element as HTMLElement
+  expect(output().style.display).toBe("none")
+  expect(view.get("[data-provider-output-toggle]").text()).toBe("Show output")
+  await view.get("[data-provider-output-toggle]").trigger("click")
+  expect(output().style.display).not.toBe("none")
+  expect(view.get("[data-provider-output-toggle]").text()).toBe("Hide output")
+  await view.get("[data-provider-output-toggle]").trigger("click")
+  expect(output().style.display).toBe("none")
+  expect(view.get("[data-provider-output-toggle]").text()).toBe("Show output")
+  terminals.sessions.push({ ...terminal, status: "exited", exitCode: 0 })
+  await flushPromises()
+  expect(output().style.display).not.toBe("none")
+})
+
+test("a failed installer removes the setup terminal and reports a friendly failure without adopting a path", async () => {
   const { view, probe, terminals } = render()
   await flushPromises()
   await view.get("[data-provider-install]").trigger("click")
   await flushPromises()
   terminals.sessions.push({ ...terminal, status: "exited", exitCode: 7 })
   await flushPromises()
-  expect(view.get('[role="alert"]').text()).toContain("status 7")
-  expect(view.find("[data-provider-terminal]").exists()).toBe(true)
+  expect(view.get("[data-provider-setup-error]").text()).toContain("Installation didn't complete")
+  expect(view.get("[data-provider-error-output]").text()).toContain("Exit code: 7")
+  expect(view.find("[data-provider-operation]").exists()).toBe(false)
   expect(view.emitted("binaryPath")).toBeUndefined()
   expect(probe).toHaveBeenCalledOnce()
   expect(view.emitted("busy")?.at(-1)).toEqual([false])
+})
+
+test("a failed sign-in quotes the provider error once and removes the terminal when it exits", async () => {
+  const output = "Opening browser for Google sign-in…\nError: invalid_grant: Token has been expired or revoked."
+  const LiveTerminalStub = defineComponent({
+    setup(_props, { expose }) {
+      expose({ snapshot: () => output })
+      return () => h("div")
+    },
+  })
+  const probe = vi.fn<(provider: AgentProviderInput) => Promise<ProviderProbeResult>>().mockResolvedValue(found)
+  const { view, terminals } = render(probe, provider, { LiveTerminal: LiveTerminalStub })
+  await flushPromises()
+  await view.get("[data-provider-login]").trigger("click")
+  await flushPromises()
+  terminals.sessions.push({ ...terminal, status: "exited", exitCode: 1 })
+  await flushPromises()
+  const alert = view.get("[data-provider-setup-error]").text()
+  expect(alert).toContain("Sign-in didn't complete")
+  expect(alert).toContain("Error: invalid_grant: Token has been expired or revoked.")
+  expect(alert).toContain("Setup details")
+  expect(alert).toContain("Exit code: 1")
+  expect(view.get("[data-provider-error-detail]").text()).toBe("Error: invalid_grant: Token has been expired or revoked.")
+  expect(view.get("[data-provider-error-output] pre").text()).toBe("Opening browser for Google sign-in…")
+  expect(view.get("[data-provider-error-output]").text()).not.toContain("Error: invalid_grant")
+  expect(view.find("[data-provider-operation]").exists()).toBe(false)
+  expect(view.find("[data-provider-terminal]").exists()).toBe(false)
 })
 
 test("Stop explicitly hangs up the setup terminal and allows the form to continue", async () => {

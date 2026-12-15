@@ -72,12 +72,12 @@ impl Client {
     pub(crate) fn poll(
         &mut self,
         keyframe: bool,
-        target_bitrate_bps: Option<u32>,
+        budget: Option<crate::media::budget::CaptureBudget>,
         video_paused: bool,
     ) -> Result<CaptureBatch, MediaError> {
         match self.call(Request::Poll {
             keyframe,
-            target_bitrate_bps,
+            budget,
             video_paused,
         })? {
             Reply::Batch {

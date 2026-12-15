@@ -35,7 +35,7 @@ fn hevc_reassembles_aggregation_fragmentation_reordering_and_loss() {
         .unwrap();
     let now = Instant::now();
     assert!(a.poll(now).is_none());
-    assert!(a.poll(now + Duration::from_millis(11)).is_none());
+    assert!(a.poll(now + Duration::from_millis(151)).is_none());
     assert!(a.take_request());
     a.push(&packet(4, 270, true, &[2, 1, 5])).unwrap();
     assert!(a.poll(Instant::now()).is_none());
@@ -106,7 +106,7 @@ fn av1_continuations_preserve_adjacent_obus_and_discard_partial_pictures() {
     assert!(assembler.poll(now).is_none());
     assert_eq!(
         assembler
-            .poll(now + Duration::from_millis(11))
+            .poll(now + Duration::from_millis(151))
             .unwrap()
             .bytes,
         [0x0a, 1, 0xbb, 0x32, 1, 8]

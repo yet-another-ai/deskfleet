@@ -5,7 +5,7 @@ import { defineComponent, onMounted } from "vue"
 import { expect, test, vi } from "vitest"
 import type { TerminalSummary } from "@deskfleet/protocol/terminal"
 import { i18n } from "../../i18n/index.ts"
-import { TerminalClient, type TerminalListener } from "../../services/terminal-client.ts"
+import { TerminalClient, encodeTerminalBytes, type TerminalListener } from "../../services/terminal-client.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
 import { useFleetStore } from "../../stores/fleet.ts"
 import { useTerminalsStore } from "../../stores/terminals.ts"
@@ -13,7 +13,7 @@ import { deferred } from "../../test/desktop-media.ts"
 import LiveTerminal from "./LiveTerminal.vue"
 import TerminalShellWindow from "./TerminalShellWindow.vue"
 
-function setup(readOnly = false, independent = false) {
+function setup(readOnly = false, independent = false, captureOutput = false) {
   const pinia = createPinia()
   setActivePinia(pinia)
   const terminals = useTerminalsStore()
@@ -37,18 +37,22 @@ function setup(readOnly = false, independent = false) {
   const write = vi.fn<(data: Uint8Array, consumed: () => void) => void>()
   const reset = vi.fn()
   const focus = vi.fn()
+  const terminal = {
+    options: {},
+    buffer: { active: { length: 1, viewportY: 0, baseY: 0, getLine: () => ({ isWrapped: false, length: 19, translateToString: () => "Error: invalid_grant" }) } },
+  }
   const surface = defineComponent({
     name: "TerminalSurface",
     props: ["interactive", "writable"],
     emits: ["ready", "input", "resize", "title"],
     setup(_props, { emit, expose }) {
-      expose({ write, reset, focus, title: (value: string) => emit("title", value) })
+      expose({ write, reset, focus, terminal, title: (value: string) => emit("title", value) })
       onMounted(() => emit("ready", { cols: 100, rows: 30 }))
     },
     template: '<div data-surface :data-interactive="interactive" :data-writable="writable" />',
   })
   const wrapper = mount(LiveTerminal, {
-    props: { terminalId: "terminal-1", readOnly, independent },
+    props: { terminalId: "terminal-1", readOnly, independent, captureOutput },
     global: { plugins: [pinia, i18n], stubs: { TerminalSurface: surface } },
   })
   const resolve = (status: TerminalSummary["status"] = "running", kind?: "acp") =>
@@ -104,6 +108,25 @@ test("attaches with initial dimensions, keeps writable true across replay, and a
   fixture.wrapper.unmount()
   expect(fixture.detach).toHaveBeenCalledOnce()
   expect(fixture.terminals.hangup).not.toHaveBeenCalled()
+})
+
+test("reports captured output only after replay, exit, and parsed writes when asked", async () => {
+  const fixture = setup(false, false, true)
+  await flushPromises()
+  fixture.resolve()
+  await flushPromises()
+  const acknowledge = vi.fn()
+  fixture.emit({ kind: "output", sessionId: "terminal-1", data: encodeTerminalBytes(new TextEncoder().encode("Error: invalid_grant")), offset: 19 }, acknowledge)
+  fixture.emit({ kind: "ready", sessionId: "terminal-1" }, () => {})
+  fixture.emit({ kind: "exit", sessionId: "terminal-1", exitCode: 1 }, () => {})
+  // The final buffer is not authoritative until xterm parses the queued output.
+  expect(fixture.wrapper.emitted("settled")).toBeUndefined()
+  fixture.write.mock.calls[0]![1]()
+  await flushPromises()
+  expect(acknowledge).toHaveBeenCalledOnce()
+  expect(fixture.wrapper.emitted("settled")).toEqual([["Error: invalid_grant"]])
+  expect(fixture.wrapper.vm.snapshot()).toBe("Error: invalid_grant")
+  fixture.wrapper.unmount()
 })
 
 test("buffers input typed during replay and syncs dimensions changed while connecting", async () => {

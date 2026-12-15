@@ -11,6 +11,9 @@ use deskfleet_encoder::{Codec, EncoderError};
 
 pub(crate) mod pipeline;
 use pipeline::{CaptureBatch, CapturePipeline};
+pub(crate) mod budget;
+use budget::CaptureBudget;
+mod keyframes;
 mod shared;
 pub use shared::{DesktopStream, DesktopStreamPool};
 
@@ -76,6 +79,10 @@ pub async fn audio_supported() -> bool {
     if matches!(crate::screen_bridge::supported().await, Ok(Some(_))) {
         return false;
     }
+    platform_audio_supported().await
+}
+
+async fn platform_audio_supported() -> bool {
     #[cfg(target_os = "linux")]
     {
         tokio::task::spawn_blocking(deskfleet_capture::linux_audio_supported)
@@ -305,24 +312,27 @@ impl CaptureSource {
     fn poll(
         &mut self,
         keyframe: bool,
-        estimate_bps: Option<f64>,
+        budget: Option<CaptureBudget>,
         video_paused: bool,
     ) -> Result<CaptureBatch, MediaError> {
         match self {
             Self::Local(pipeline) => {
-                if let Some(estimate) = estimate_bps {
-                    pipeline.apply_bandwidth_estimate(estimate)?;
+                if let Some(budget) = budget {
+                    pipeline.apply_budget(budget)?;
                 }
                 pipeline.poll(keyframe, video_paused)
             }
             #[cfg(target_os = "linux")]
+            // Upstream scrcpy exposes bitrate only at server launch. Preserve
+            // its configured fixed rate; it has no live retarget command here.
             Self::Android(client) => client.poll(keyframe, video_paused),
-            Self::Bridge(client) => client.poll(keyframe, estimate_bps, video_paused),
+            Self::Bridge(client) => client.poll(
+                keyframe,
+                budget.map(|budget| f64::from(budget.video_bps)),
+                video_paused,
+            ),
             #[cfg(windows)]
-            Self::Service(client) => {
-                let target = estimate_bps.map(|estimate| estimate as u32);
-                client.poll(keyframe, target, video_paused)
-            }
+            Self::Service(client) => client.poll(keyframe, budget, video_paused),
         }
     }
 

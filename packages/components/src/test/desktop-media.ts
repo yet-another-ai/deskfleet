@@ -12,6 +12,8 @@ export const browserCodecs: RTCRtpCodec[] = [
 export class TestInputChannel {
   readyState: RTCDataChannelState = "connecting"
   bufferedAmount = 0
+  bufferedAmountLowThreshold = 0
+  onbufferedamountlow: (() => void) | null = null
   onmessage: ((event: { data: string }) => void) | null = null
   onopen: (() => void) | null = null
   onclose: (() => void) | null = null
@@ -45,7 +47,9 @@ export class TestPeer {
   ontrack: ((event: { track: MediaStreamTrack }) => void) | null = null
   codecPreferences = vi.fn()
   input = new TestInputChannel()
-  createDataChannel = vi.fn(() => this.input)
+  pointer = new TestInputChannel()
+  clipboard = new TestInputChannel()
+  createDataChannel = vi.fn((label: string) => label === "deskfleet-pointer" ? this.pointer : label === "deskfleet-clipboard" ? this.clipboard : this.input)
   addTransceiver = vi.fn((_kind: string, _init: RTCRtpTransceiverInit) => ({ setCodecPreferences: this.codecPreferences }))
   createOffer = vi.fn(async (): Promise<RTCSessionDescriptionInit> => ({ type: "offer", sdp: "browser-offer" }))
   setLocalDescription = vi.fn(async (_description: RTCSessionDescriptionInit) => {})

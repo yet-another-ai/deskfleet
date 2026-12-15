@@ -8,6 +8,8 @@ use tokio::time::{sleep, timeout};
 
 use super::*;
 
+mod matrix;
+
 const INPUT: &str = "deskfleet-input";
 
 fn trickle_only(sdp: &str) -> String {
