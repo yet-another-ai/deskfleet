@@ -1359,7 +1359,8 @@ server itself still advertises no interactive authenticate methods. Explicit
 external executables keep their own launch and credential setup.
 The Antigravity template launches Google's Antigravity CLI (`agy acp`) and uses
 its cached local credentials. Settings installs the CLI through Google's official
-installer and runs `agy acp --login` for terminal sign-in.
+installer and runs `agy acp --login` for terminal sign-in. Discovery reads
+credential status with `agy login --status`, and quota reads run `agy usage --json`.
 The shared
 `AgentProvider` interface accepts a user-facing name, an optional binary path,
 and environment overrides. Provider-specific code selects the process; the

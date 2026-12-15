@@ -419,22 +419,48 @@ test("Pi rejects an unrelated executable with a bare version", async () => {
   assert.equal(value.loginAvailable, false)
 })
 
-test("Antigravity discovers official CLI locations, migrates legacy server paths, and validates bare versions with help output", async () => {
-  for (const [platform, env, binary, shell, legacyPath] of [
-    ["linux", { PATH: "" }, "/home/someone/.local/bin/agy", "/bin/bash", "/home/someone/.local/share/deskfleet/providers/antigravity/agy_acp_server.par"],
-    ["darwin", { PATH: "" }, "/home/someone/.local/bin/agy", "/bin/bash", "/Users/someone/.local/share/deskfleet/providers/antigravity/agy_acp_server.par"],
-    ["win32", { PATH: "C:\\tools", LOCALAPPDATA: "C:\\Local" }, "C:\\Local\\agy\\bin\\agy.exe", "C:\\tools\\pwsh.exe", "C:\\Local\\deskfleet\\providers\\antigravity\\agy_acp_server.exe"],
+test("Antigravity discovers official CLI locations, checks auth status, and validates bare versions with help output", async () => {
+  for (const [platform, env, binary, shell] of [
+    ["linux", { PATH: "" }, "/home/someone/.local/bin/agy", "/bin/bash"],
+    ["darwin", { PATH: "" }, "/home/someone/.local/bin/agy", "/bin/bash"],
+    ["win32", { PATH: "C:\\tools", LOCALAPPDATA: "C:\\Local" }, "C:\\Local\\agy\\bin\\agy.exe", "C:\\tools\\pwsh.exe"],
   ] as const) {
     const f = fixture({ platform, env, files: [binary, shell], answer: async (_command, args) =>
-      args[0] === "--version" ? result("1.5.3") : result("Usage of agy:\n  acp  Start the Agent Client Protocol (ACP) stdio server") })
-    assert.deepEqual(await f.setup.probe(input("antigravity", { binaryPath: legacyPath })), {
-      status: "found", binaryPath: binary, version: "1.5.3", auth: "unknown", installable: true, loginAvailable: true,
+      args[0] === "--version" ? result("1.5.31")
+        : args[0] === "--help" ? result("Usage of agy:\n  acp  Start the Agent Client Protocol (ACP) stdio server")
+          : result("Signed in as private@example.test (Google OAuth).") })
+    const probed = await f.setup.probe(input("antigravity"))
+    assert.deepEqual(probed, {
+      status: "found", binaryPath: binary, version: "1.5.31", auth: "authenticated", installable: true, loginAvailable: true,
     })
-    assert.deepEqual(f.calls.map(call => call.args), [["--version"], ["--help"]])
-    await f.setup.install(input("antigravity", { binaryPath: legacyPath }))
+    assert.ok(!JSON.stringify(probed).includes("private@example.test"))
+    assert.deepEqual(f.calls.map(call => call.args), [["--version"], ["--help"], ["login", "--status"]])
+    await f.setup.install(input("antigravity"))
     assert.equal(f.runs[0]!.command, shell)
     assert.match(f.runs[0]!.args!.at(-1)!, /https:\/\/antigravity\.google\/cli\/install\.(?:sh|ps1)/u)
     assert.equal(f.runs.length, 1)
+  }
+})
+
+test("Antigravity maps agy login --status failures to unauthenticated or unknown", async () => {
+  for (const [response, expected] of [
+    [result("Not signed in.", 1), "unauthenticated"],
+    [result("Error: unexpected flag", 2), "unknown"],
+    [new Error("spawn failed"), "unknown"],
+  ] as const) {
+    const f = fixture({
+      files: ["/tools/agy"],
+      answer: async (_command, args) => {
+        if (args[0] === "--version") return result("1.5.31")
+        if (args[0] === "--help") return result("Usage of agy:")
+        if (response instanceof Error) throw response
+        return response
+      },
+    })
+    const probed = await f.setup.probe(input("antigravity"))
+    assert.equal(probed.status, "found")
+    assert.equal(probed.auth, expected)
+    assert.deepEqual(f.calls.map(call => call.args), [["--version"], ["--help"], ["login", "--status"]])
   }
 })
 

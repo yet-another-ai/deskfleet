@@ -477,24 +477,24 @@ credential setup and have no built-in login action; clear the path to use the bu
 Bundled version detection allows 30 seconds for cold startup. Timeouts and
 launch failures surface as detection errors rather than missing installations.
 
-The Antigravity template runs Google's native
-[Antigravity CLI ACP server](https://antigravity.google/docs/cli/acp/) with
-`` `<binary> acp --process-per-session` `` and `agy` as the default executable.
-The `--process-per-session` flag enables HTTP MCP servers in `agy acp`.
-Settings installs the
-CLI from Google's official installer (`https://antigravity.google/cli/install.sh`
+The Antigravity template runs the native
+[Antigravity CLI ACP server](https://antigravity.google/docs/cli/acp/) as
+`` `<binary> acp` ``, with `agy` as the default executable. Settings installs
+the CLI from the official installer (`https://antigravity.google/cli/install.sh`
 on macOS and Linux, or `https://antigravity.google/cli/install.ps1` on Windows).
-Discovery checks `PATH`, `~/.local/bin` on macOS and Linux, and
-`%LOCALAPPDATA%\agy\bin` on Windows.
-The CLI has no noninteractive credential-status command, so discovery leaves
-authentication unknown. Its **Log in** action runs `agy acp --login` in a setup
-terminal for interactive Google sign-in.
-The CLI uses the profile under `GEMINI_HOME`, with configuration at
-`~/.gemini/antigravity-cli/settings.json` by default. **Test Connection** uses
-existing credentials and reports authentication required when absent.
-Antigravity CLI 1.5.15 and later keep `session/prompt` open natively while
-non-daemon background tasks and subagents run. Earlier CLI versions can complete
-a turn before those background tasks finish.
+Discovery searches `PATH`, `~/.local/bin` on macOS and Linux, and
+`%LOCALAPPDATA%\agy\bin` on Windows. Discovery runs `agy login --status` to read
+the sign-in state without starting a login flow. It reports `authenticated` on
+exit code `0`, `unauthenticated` on exit code `1`, and `unknown` on unexpected
+errors. The **Log in** action runs `agy acp --login` in a setup terminal for
+interactive Google sign-in. Usage reads run `agy usage --json`. `GEMINI_HOME`
+sets the profile root for `agy acp` through `--gemini-dir`, and
+`~/.gemini/antigravity-cli/settings.json` is the default configuration file.
+`agy login --status` and `agy usage --json` read OAuth credentials from the OS
+keyring and do not accept `--gemini-dir`. **Test Connection** uses existing
+credentials and reports that authentication is required when credentials are
+missing. `agy acp` keeps `session/prompt` open while non-daemon background tasks
+and subagents run.
 
 The ACP template
 runs an ACP-compatible executable directly over stdio, with `acp-agent` as its
