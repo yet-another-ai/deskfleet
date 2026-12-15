@@ -8,8 +8,6 @@ import { observePeerGrant, type PeerConnectionTelemetry } from "./peer-telemetry
 
 export interface AttemptCodecPolicy {
   codecPreference: CodecPreference
-  autoPyroWave: boolean
-  pyrowaveCooldownUntil?: number
 }
 
 /** One peer lifetime; the outer session owns the window and ordered replacement. */
@@ -220,7 +218,7 @@ export function openNativeDesktopAttempt(
           else transportFailed(error)
           break
         }
-        case "stats": case "clipboard": case "textInputFocus": case "codecUpgrade": case "codecDowngrade": break
+        case "stats": case "clipboard": case "textInputFocus": break
       }
     } catch (error) { fail(error) }
   }
@@ -278,17 +276,13 @@ export function openNativeDesktopAttempt(
       availableCodecs,
       secureAttention: machine.capabilities?.platform === "win32" && capabilities.secureAttention === true,
     })
-    const mutualPyroWave = availableCodecs.includes("pyrowave") && !excluded.has("pyrowave")
     if (policy.codecPreference !== "auto") {
       if (!availableCodecs.includes(policy.codecPreference)) throw new Error("The selected video codec is unavailable for this display. Choose Auto or another codec.")
       selectedCodec = policy.codecPreference
-    } else if (policy.autoPyroWave && mutualPyroWave) {
-      selectedCodec = "pyrowave"
     } else {
       selectedCodec = (["av1", "h265", "h264"] as const).find(codec => !excluded.has(codec) && availableCodecs.includes(codec))
     }
     if (!selectedCodec || !display) throw new Error("No common native desktop video codec is available")
-    const pyrowaveEligible = policy.codecPreference === "auto" && selectedCodec !== "pyrowave" && mutualPyroWave
     update({ codec: selectedCodec })
     if (closed) return
     const creating = central.createPeer(request.target.teamId, machine.id, "desktop")
@@ -303,8 +297,6 @@ export function openNativeDesktopAttempt(
       type: "start", title: machine.name, codec: selectedCodec, control: request.control, relayOnly: false,
       audio: audioAvailable, audioMuted: request.audioMuted,
       width: display.width, height: display.height,
-      ...(policy.codecPreference !== "auto" ? { forceCodec: true } : {}),
-      ...(pyrowaveEligible ? { pyrowaveProbeDelayMs: Math.max(0, (policy.pyrowaveCooldownUntil ?? 0) - Date.now()) } : {}),
       iceServers: grant.iceServers.map(server => ({
         urls: typeof server.urls === "string" ? [server.urls] : server.urls,
         ...(server.username ? { username: server.username } : {}),

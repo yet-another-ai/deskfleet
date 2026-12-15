@@ -174,13 +174,8 @@ impl DesktopStreamPool {
         let (shutdown, shutdown_rx) = watch::channel(());
         let (ready, started) = oneshot::channel();
         let source = Arc::clone(&membership.source);
-        let auto_pyrowave = codec == Codec::PyroWave && !config.force_codec;
         let delivery = tokio::spawn(async move {
-            let mut media = tokio::select! {
-                biased;
-                result = deliver(&source, &viewer, video, audio, shutdown_rx, ready) => result,
-                Some(error) = sustained_low_bandwidth(&source, viewer.as_ref()), if auto_pyrowave => Err(error),
-            };
+            let mut media = deliver(&source, &viewer, video, audio, shutdown_rx, ready).await;
             let last = membership.detach();
             let completion = if last {
                 source.finished().await.map(Some)
@@ -586,36 +581,6 @@ impl Drop for Membership {
     fn drop(&mut self) {
         self.remove();
     }
-}
-
-// Congestion belongs to a single RTC peer. Its codec choice must not stop
-// other viewers sharing the same capture and encoder.
-async fn sustained_low_bandwidth(source: &Source, viewer: &dyn Viewer) -> Option<MediaError> {
-    let mut bitrate = viewer.target_bitrate()?;
-    source
-        .video_ready
-        .subscribe()
-        .wait_for(|ready| *ready)
-        .await
-        .ok()?;
-    let threshold = crate::rtc::pyrowave_downgrade_bandwidth_bps() as f64;
-    let below = |bps: &f64| bps.is_finite() && *bps > 0.0 && *bps < threshold;
-    loop {
-        bitrate.wait_for(below).await.ok()?;
-        match tokio::time::timeout(Duration::from_secs(3), bitrate.wait_for(|bps| !below(bps)))
-            .await
-        {
-            Ok(Ok(_)) => {}
-            Ok(Err(_)) => return None,
-            Err(_) => break,
-        }
-    }
-    tracing::info!(
-        estimate_mbps = *bitrate.borrow() / 1e6,
-        threshold_mbps = threshold / 1e6,
-        "PyroWave send-side bandwidth stayed below the automatic downgrade threshold"
-    );
-    Some(MediaError::LowBandwidth)
 }
 
 async fn deliver(

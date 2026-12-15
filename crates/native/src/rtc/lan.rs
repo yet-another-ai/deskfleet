@@ -1,8 +1,8 @@
 //! Direct-intranet (LAN) path verification and bounded active bandwidth probe.
 //!
-//! Automatic selection enables PyroWave when both endpoints are on an unmetered,
-//! direct `host` ↔ `host` intranet link with low RTT and verified high
-//! throughput (>= 200 Mbps by default).
+//! These helpers classify unmetered, direct `host` ↔ `host` intranet links with
+//! low RTT and measured throughput. Codec selection no longer consumes them;
+//! callers use them for diagnostics and tests.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, OnceLock, Weak};
@@ -35,7 +35,7 @@ const PROBE_SEND_WINDOW: Duration = Duration::from_millis(300);
 /// Overall deadline for a viewer-initiated probe exchange.
 const PROBE_TOTAL_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Minimum measured LAN bandwidth (bits/sec) required to upgrade to PyroWave.
+/// Historical high-bandwidth LAN floor (bits/sec) used by probe helpers and tests.
 #[must_use]
 pub fn pyrowave_min_bandwidth_bps() -> u64 {
     std::env::var("DESKFLEET_PYROWAVE_MIN_BANDWIDTH_BPS")
@@ -45,8 +45,7 @@ pub fn pyrowave_min_bandwidth_bps() -> u64 {
         .unwrap_or(u64::from(PYROWAVE_MIN_BANDWIDTH_BPS))
 }
 
-/// Sustained bandwidth below this threshold (bits/sec) downgrades PyroWave back
-/// to a standard inter-frame codec.
+/// Historical congestion floor (bits/sec) used by probe helpers and tests.
 #[must_use]
 pub fn pyrowave_downgrade_bandwidth_bps() -> u64 {
     std::env::var("DESKFLEET_PYROWAVE_DOWNGRADE_BANDWIDTH_BPS")

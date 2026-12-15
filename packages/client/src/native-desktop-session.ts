@@ -29,7 +29,7 @@ export interface ViewerUiState {
 }
 
 export type ViewerCommand =
-  | { type: "start"; title: string; codec: VideoCodec; width: number; height: number; iceServers: { urls: string[]; username?: string; credential?: string }[]; relayOnly: boolean; control: boolean; audio: boolean; audioMuted: boolean; pyrowaveProbeDelayMs?: number; forceCodec?: true }
+  | { type: "start"; title: string; codec: VideoCodec; width: number; height: number; iceServers: { urls: string[]; username?: string; credential?: string }[]; relayOnly: boolean; control: boolean; audio: boolean; audioMuted: boolean }
   | { type: "answer"; sdp: string }
   | { type: "candidate"; candidate: IceCandidate }
   | { type: "ui"; state: ViewerUiState }
@@ -53,8 +53,6 @@ export type ViewerEvent =
   | { type: "inputError"; error: string }
   | { type: "clipboard"; text: string }
   | { type: "textInputFocus"; focused: boolean; secure?: boolean; activated?: boolean }
-  | { type: "codecUpgrade"; codec: "pyrowave"; bandwidthBps: number }
-  | { type: "codecDowngrade"; reason: string }
   | { type: "error"; error: string; reason?: "decoder" | DesktopErrorReason }
   | { type: "stats"; decodedFrames: number; submittedFrames: number; droppedFrames: number; width: number; height: number }
 
@@ -77,10 +75,7 @@ export function openNativeDesktopSession(
   let transitions = Promise.resolve()
   let closing: Promise<void> | undefined
   let stopWaiter: { resolve(): void; reject(error: Error): void } | undefined
-  const PYROWAVE_COOLDOWN_MS = 30_000
   const excluded = new Set<VideoCodec>()
-  let autoPyroWave = false
-  let pyrowaveCooldownUntil = 0
   let selectionError: string | undefined
   let controlError: string | undefined
   let options = { ...request, audioMuted: false }
@@ -183,40 +178,21 @@ export function openNativeDesktopSession(
           if (version !== generation || closed) return
           if (state.codecPreference !== "auto") {
             transition(false, error)
-          } else if (error.codec === "pyrowave" && error.reason === "lowBandwidth") {
-            downgradePyroWave()
           } else if (error.codec && ["encoder", "decoder"].includes(error.reason ?? "")) {
-            if (error.codec === "pyrowave") {
-              autoPyroWave = false
-              pyrowaveCooldownUntil = Date.now() + PYROWAVE_COOLDOWN_MS
-            }
             excluded.add(error.codec)
             transition(true)
           } else transition(false, error)
         },
-        {
-          codecPreference: state.codecPreference, autoPyroWave,
-          pyrowaveCooldownUntil,
-        })
+        { codecPreference: state.codecPreference })
       current = attempt
       void attempt.ready.then(() => {
         if (version === generation && !closed) resolveReady()
       }).catch(() => {})
     }).catch(error => { if (!closed && version === generation) report(error instanceof Error ? error : new Error(String(error))) })
   }
-  function downgradePyroWave(): void {
-    autoPyroWave = false
-    pyrowaveCooldownUntil = Date.now() + PYROWAVE_COOLDOWN_MS
-    transition(true)
-  }
   function reconnect(): void {
     excluded.clear()
-    autoPyroWave = false
-    pyrowaveCooldownUntil = 0
     transition(true)
-  }
-  function autoCodecActive(): boolean {
-    return state.codecPreference === "auto" && !!state.codec && state.status !== "disconnected" && state.status !== "error"
   }
   function receive(event: ViewerEvent): void {
     if (closed) return
@@ -270,16 +246,6 @@ export function openNativeDesktopSession(
           break
         case "reconnect": reconnect(); break
         case "disconnect": transition(false); break
-        case "codecUpgrade":
-          if (autoCodecActive() && event.codec === "pyrowave" && !autoPyroWave
-            && state.availableCodecs.includes("pyrowave") && !excluded.has("pyrowave") && Date.now() >= pyrowaveCooldownUntil) {
-            autoPyroWave = true
-            transition(true)
-          }
-          break
-        case "codecDowngrade":
-          if (autoCodecActive() && autoPyroWave) downgradePyroWave()
-          break
         case "error":
           if (!viewerCodecs) fatal(new Error(event.error))
           else current?.receive(event)
