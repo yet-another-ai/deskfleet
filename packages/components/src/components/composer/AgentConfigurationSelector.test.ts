@@ -982,7 +982,7 @@ test("offers provider login and re-login in the configuration menu and its error
 
   probe.mockResolvedValue({ status: "found", auth: "authenticated", installable: true, loginAvailable: true })
   vi.mocked(agents.agentConfiguration).mockRejectedValueOnce(new Error("Codex is not authenticated"))
-  const errored = render(); await trigger(errored).trigger("click")
+  const errored = render("22"); await trigger(errored).trigger("click")
   await vi.waitFor(() => expect(content(errored).get("[data-agent-login-error]").text()).toBe("Re-login"))
   await content(errored).get("[data-agent-login-error]").trigger("click")
   await flushPromises()
