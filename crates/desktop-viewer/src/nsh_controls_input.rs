@@ -188,13 +188,21 @@ fn keyboard(state: &ToolbarState, p: Palette) -> impl IntoElement + use<> {
     let disabled = !state.controls_enabled();
     let mut keys = section(label(locale, "keyboard"), p);
     if state.mobile {
-        keys = keys.child(toggle_row(
-            label(locale, "systemKeyboard"),
-            state.keyboard_open,
-            disabled,
-            |_| ToolbarAction::ToggleKeyboard,
-            p,
-        ));
+        keys = keys
+            .child(toggle_row(
+                label(locale, "systemKeyboard"),
+                state.keyboard_open,
+                disabled,
+                |_| ToolbarAction::ToggleKeyboard,
+                p,
+            ))
+            .child(toggle_row(
+                label(locale, "autoKeyboard"),
+                state.auto_keyboard,
+                false,
+                ToolbarAction::SetAutoKeyboard,
+                p,
+            ));
     }
     keys = keys.child(toggle_row(
         label(locale, "hackerKeyboard"),

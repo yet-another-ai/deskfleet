@@ -30,6 +30,8 @@ internal class RemoteDesktopControls(
         private set
     var clipboardSharing = true
         private set
+    var autoKeyboard = true
+        private set
     var dragging = false
         private set
     /** Local presentation zoom; it does not need input control. */
@@ -39,6 +41,9 @@ internal class RemoteDesktopControls(
     private var fullscreen = true
     private var hackerOpen = false
     private var imeVisible = false
+    private var inputSecure = false
+    private var composingText = ""
+    private var textFocus = defaultTextFocus()
     private var destroyed = false
     private var nativeHandle = 0L
     private var ui = JSONObject().put("status", "connecting").put("title", "")
@@ -62,15 +67,23 @@ internal class RemoteDesktopControls(
         surface.requestFocus()
         keyboard.preIme = { event -> handleHardwareKey(event, beforeIme = true) }
         keyboard.onInput = ::publish
+        keyboard.onComposingTextChanged = { text ->
+            if (composingText != text) {
+                composingText = text
+                publish()
+            }
+        }
         root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> publish() }
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
             val visible = insets.isVisible(WindowInsetsCompat.Type.ime())
-            if (imeVisible && !visible && keyboard.hasFocus()) surface.requestFocus()
+            val hiddenByUser = imeVisible && !visible && keyboard.hasFocus()
+            if (hiddenByUser) surface.requestFocus()
             imeVisible = visible
             safe = RectF(bars.left / density, bars.top / density, bars.right / density, maxOf(bars.bottom, ime.bottom) / density)
-            publish()
+            if (hiddenByUser) dispatchAction(JSONObject().put("type", "keyboardHidden").toString())
+            else publish()
             insets
         }
     }
@@ -84,6 +97,21 @@ internal class RemoteDesktopControls(
         if (input.pasteCode == "MetaLeft") input.pasteShift = false
         dispatchAction(JSONObject().put("type", "sessionChanged").put("value", JSONObject()
             .put("wasEnabled", wasEnabled).put("displayChanged", oldDisplay != ui.optInt("displayId", -1))).toString())
+    }
+
+    fun applyRemoteTextInputFocus(payload: String) {
+        if (destroyed) return
+        val obj = runCatching { JSONObject(payload) }.getOrNull() ?: return
+        if (obj.optString("type") != "textInputFocus") return
+        val focused = obj.opt("focused") as? Boolean ?: return
+        val secure = obj.opt("secure") as? Boolean ?: false
+        val activated = obj.opt("activated") as? Boolean ?: false
+        val cfg = context.resources.configuration
+        val hardwareKeyboard = cfg.keyboard != Configuration.KEYBOARD_NOKEYS &&
+            cfg.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
+        dispatchAction(JSONObject().put("type", "remoteTextInputFocus").put("value", JSONObject()
+            .put("focused", focused).put("secure", secure).put("activated", activated)
+            .put("hardwareKeyboard", hardwareKeyboard)).toString())
     }
 
     /** Called by Rust on its engine thread, with all Android work queued on the UI thread. */
@@ -133,6 +161,12 @@ internal class RemoteDesktopControls(
                 setFullscreen(fullscreen)
             }
             "keyboard" -> setKeyboardOpen(effect.getBoolean("value"))
+            "keyboardSecure" -> {
+                inputSecure = effect.getBoolean("value")
+                keyboard.secure = inputSecure
+            }
+            "textFocus" -> textFocus = effect.getJSONObject("value")
+            "autoKeyboard" -> autoKeyboard = effect.getBoolean("value")
             "pasteShift" -> input.pasteShift = effect.getBoolean("value")
             "reverseScroll" -> reverseScroll = effect.getBoolean("value")
             "clipboardSharing" -> clipboardSharing = effect.getBoolean("value")
@@ -161,7 +195,11 @@ internal class RemoteDesktopControls(
     }
 
     fun closeKeyboard(): Boolean {
-        if (keyboard.hasFocus()) { hideKeyboard(); return true }
+        if (keyboard.hasFocus()) {
+            dispatchAction(JSONObject().put("type", "keyboardHidden").toString())
+            hideKeyboard()
+            return true
+        }
         if (hackerOpen) { hackerOpen = false; input.clearModifiers(); publish(); return true }
         return DeskFleetBridge.nativeDismissPanel(nativeHandle)
     }
@@ -235,7 +273,9 @@ internal class RemoteDesktopControls(
             .put("fullscreen", fullscreen)
             .put("dark", context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES)
             .put("pinchZoom", pinchZoom).put("relativeMouse", relative)
-            .put("keyboardOpen", imeVisible).put("hackerOpen", hackerOpen)
+            .put("keyboardOpen", imeVisible).put("autoKeyboard", autoKeyboard)
+            .put("inputSecure", inputSecure).put("composingText", composingText)
+            .put("textFocus", textFocus).put("hackerOpen", hackerOpen)
             .put("pasteShift", input.pasteShift).put("dragging", dragging)
             .put("modifiers", JSONArray(modifiers))
             .put("viewport", JSONArray(listOf(root.width / density, root.height / density)))
@@ -244,5 +284,11 @@ internal class RemoteDesktopControls(
 
     private fun publish() {
         if (!destroyed && nativeHandle != 0L) DeskFleetBridge.nativeUpdateControls(nativeHandle, snapshot().toString())
+    }
+
+    companion object {
+        private fun defaultTextFocus(): JSONObject = JSONObject()
+            .put("remoteFocused", false).put("secure", false)
+            .put("autoOpened", false).put("dismissed", false)
     }
 }

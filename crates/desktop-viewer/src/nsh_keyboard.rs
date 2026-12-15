@@ -3,6 +3,7 @@
 #[cfg(any(test, not(target_os = "android")))]
 use deskfleet_input::InputEvent;
 use nsh_base::button;
+use nsh_core::EllipsizeMode;
 use nsh_core::prelude::*;
 
 use crate::nsh_controls::{ToolbarAction, ToolbarState, emit};
@@ -156,6 +157,69 @@ pub(crate) fn panel(state: &ToolbarState, p: Palette) -> impl IntoElement + use<
             ))
         })
         .child(keys)
+}
+
+pub(crate) const INPUT_BAR_HEIGHT: f32 = 48.;
+
+/// Live IME input strip rendered above the soft keyboard on mobile NSH hosts.
+pub(crate) fn input_bar(state: &ToolbarState, p: Palette) -> impl IntoElement + use<> {
+    let locale = state.ui.locale.as_deref();
+    let has_text = !state.composing_text.is_empty();
+    let display = if has_text {
+        if state.input_secure {
+            "•".repeat(state.composing_text.chars().count())
+        } else {
+            state.composing_text.clone()
+        }
+    } else if state.input_secure {
+        label(locale, "passwordInputPlaceholder")
+    } else {
+        label(locale, "inputBoxPlaceholder")
+    };
+    let mut row = view()
+        .absolute()
+        .left(px(state.input_bar_position.0))
+        .top(px(state.input_bar_position.1))
+        .w(px(state.input_bar_width))
+        .h(px(INPUT_BAR_HEIGHT))
+        .flex_row()
+        .items_center()
+        .gap(px(8.))
+        .pl(px(12.))
+        .pr(px(4.))
+        .rounded(px(12.))
+        .border_1()
+        .border_color(rgb(p.border))
+        .bg(rgb(p.surface))
+        .shadow_lg();
+    if state.input_secure {
+        row = row.child(icon("lock", p.muted, 14.));
+    }
+    row.child(
+        text(display)
+            .flex_1()
+            .min_w(px(0.))
+            .number_of_lines(1u32)
+            .text_overflow(if has_text {
+                EllipsizeMode::Head
+            } else {
+                EllipsizeMode::Tail
+            })
+            .text_size(px(14.))
+            .text_color(rgb(if has_text { p.text } else { p.muted })),
+    )
+    .child(
+        button()
+            .w(px(40.))
+            .h(px(40.))
+            .items_center()
+            .justify_center()
+            .rounded(px(8.))
+            .hover(move |s| s.bg(rgb(p.hover)))
+            .accessibility_label(label(locale, "hideKeyboard"))
+            .on_press(|| emit(ToolbarAction::ToggleKeyboard))
+            .child(icon("close", p.muted, 16.)),
+    )
 }
 
 /// One shortcut chord: earlier codes are held while the last is pressed.

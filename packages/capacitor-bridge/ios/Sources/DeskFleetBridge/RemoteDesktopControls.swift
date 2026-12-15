@@ -68,7 +68,16 @@ final class RemoteDesktopControls: UIView, UIGestureRecognizerDelegate {
 
     func update(state: RemoteDesktopControlState) {
         snapshot = state.snapshot
-        setNeedsLayout()
+        pushSnapshot()
+    }
+
+    private func pushSnapshot() {
+        guard let handle, !snapshot.isEmpty, bounds.width > 0, bounds.height > 0 else { return }
+        snapshot["dark"] = traitCollection.userInterfaceStyle == .dark
+        snapshot["viewport"] = [bounds.width, bounds.height]
+        guard let data = try? JSONSerialization.data(withJSONObject: snapshot),
+              let json = String(data: data, encoding: .utf8) else { return }
+        json.withCString { updateControls(handle, $0) }
     }
 
     func effects(for action: [String: Any], state: RemoteDesktopControlState) -> [[String: Any]] {
@@ -90,12 +99,7 @@ final class RemoteDesktopControls: UIView, UIGestureRecognizerDelegate {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        guard let handle, !snapshot.isEmpty, bounds.width > 0, bounds.height > 0 else { return }
-        snapshot["dark"] = traitCollection.userInterfaceStyle == .dark
-        snapshot["viewport"] = [bounds.width, bounds.height]
-        guard let data = try? JSONSerialization.data(withJSONObject: snapshot),
-              let json = String(data: data, encoding: .utf8) else { return }
-        json.withCString { updateControls(handle, $0) }
+        pushSnapshot()
     }
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {

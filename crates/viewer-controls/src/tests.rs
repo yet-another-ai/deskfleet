@@ -165,6 +165,14 @@ fn queued_actions_use_the_current_capabilities_and_local_zoom_still_works_view_o
         ])
     );
     assert_eq!(
+        effects(&state, ToolbarAction::SetAutoKeyboard(false)),
+        json!([{"type":"autoKeyboard","value":false}])
+    );
+    assert_eq!(
+        effects(&window(false), ToolbarAction::SetAutoKeyboard(false)),
+        json!([])
+    );
+    assert_eq!(
         effects(&state, ToolbarAction::SetControl(true))[1],
         json!({"type":"emit","value":{"type":"setControl","control":true}})
     );
@@ -179,4 +187,98 @@ fn nshm_registers_the_viewer_module() {
             .any(|module| module.name == "ViewerControls")
     );
     assert!(ViewerControls::effects("{}".into(), "{}".into()).is_err());
+}
+
+#[test]
+fn remote_text_input_focus_auto_opens_respects_dismissal_and_auto_closes() {
+    let mut state = window(true);
+    let focus =
+        |focused, secure, activated, hardware_keyboard| ToolbarAction::RemoteTextInputFocus {
+            focused,
+            secure,
+            activated,
+            hardware_keyboard,
+        };
+
+    // Opens on remote focus with secure flag and marks autoOpened.
+    assert_eq!(
+        effects(&state, focus(true, false, false, false)),
+        json!([
+            {"type":"textFocus","value":{"remoteFocused":true,"secure":false,"autoOpened":true,"dismissed":false}},
+            {"type":"keyboardSecure","value":false},
+            {"type":"keyboard","value":true}
+        ])
+    );
+
+    // Updating to a password field updates keyboardSecure without re-opening.
+    state["keyboardOpen"] = json!(true);
+    state["textFocus"] =
+        json!({"remoteFocused":true,"secure":false,"autoOpened":true,"dismissed":false});
+    assert_eq!(
+        effects(&state, focus(true, true, false, false)),
+        json!([
+            {"type":"textFocus","value":{"remoteFocused":true,"secure":true,"autoOpened":true,"dismissed":false}},
+            {"type":"keyboardSecure","value":true}
+        ])
+    );
+
+    // Remote blur auto-closes an auto-opened keyboard and clears secure state.
+    state["textFocus"] =
+        json!({"remoteFocused":true,"secure":true,"autoOpened":true,"dismissed":false});
+    assert_eq!(
+        effects(&state, focus(false, false, false, false)),
+        json!([
+            {"type":"textFocus","value":{"remoteFocused":false,"secure":false,"autoOpened":false,"dismissed":false}},
+            {"type":"keyboardSecure","value":false},
+            {"type":"keyboard","value":false}
+        ])
+    );
+
+    // Manual hide sets dismissed=true and prevents passive re-opening, while an explicit click (activated=true) re-opens.
+    assert_eq!(
+        effects(&state, ToolbarAction::KeyboardHidden),
+        json!([
+            {"type":"textFocus","value":{"remoteFocused":true,"secure":true,"autoOpened":false,"dismissed":true}}
+        ])
+    );
+    state["keyboardOpen"] = json!(false);
+    state["textFocus"] =
+        json!({"remoteFocused":true,"secure":true,"autoOpened":false,"dismissed":true});
+    assert_eq!(effects(&state, focus(true, true, false, false)), json!([]));
+    assert_eq!(
+        effects(&state, focus(true, true, true, false)),
+        json!([
+            {"type":"textFocus","value":{"remoteFocused":true,"secure":true,"autoOpened":true,"dismissed":false}},
+            {"type":"keyboardSecure","value":true},
+            {"type":"keyboard","value":true}
+        ])
+    );
+
+    // Hardware keyboard or autoKeyboard=false skips auto-opening.
+    let mut disabled = window(true);
+    disabled["autoKeyboard"] = json!(false);
+    assert_eq!(
+        effects(&disabled, focus(true, false, false, false)),
+        json!([
+            {"type":"textFocus","value":{"remoteFocused":true,"secure":false,"autoOpened":false,"dismissed":false}}
+        ])
+    );
+    assert_eq!(
+        effects(&window(true), focus(true, false, false, true)),
+        json!([
+            {"type":"textFocus","value":{"remoteFocused":true,"secure":false,"autoOpened":false,"dismissed":false}}
+        ])
+    );
+
+    // Manually opened keyboard does not auto-close on remote blur.
+    let mut manual = window(true);
+    manual["keyboardOpen"] = json!(true);
+    manual["textFocus"] =
+        json!({"remoteFocused":true,"secure":false,"autoOpened":false,"dismissed":false});
+    assert_eq!(
+        effects(&manual, focus(false, false, false, false)),
+        json!([
+            {"type":"textFocus","value":{"remoteFocused":false,"secure":false,"autoOpened":false,"dismissed":false}}
+        ])
+    );
 }

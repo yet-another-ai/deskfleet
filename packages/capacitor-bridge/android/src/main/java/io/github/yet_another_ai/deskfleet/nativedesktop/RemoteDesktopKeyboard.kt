@@ -14,8 +14,15 @@ import android.view.inputmethod.InputMethodManager
 internal class RemoteDesktopKeyboard(context: Context, private val input: RemoteDesktopInput) : View(context) {
     private var clearComposition: () -> Unit = {}
     var onInput: () -> Unit = {}
+    var onComposingTextChanged: (String) -> Unit = {}
     var preIme: (KeyEvent) -> Boolean = { false }
     private var composing: () -> Boolean = { false }
+    var secure: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (hasFocus()) context.getSystemService(InputMethodManager::class.java)?.restartInput(this)
+        }
 
     init {
         isFocusable = true
@@ -26,38 +33,90 @@ internal class RemoteDesktopKeyboard(context: Context, private val input: Remote
     override fun onCheckIsTextEditor() = true
 
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
-        outAttrs.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        outAttrs.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
+            if (secure) InputType.TYPE_TEXT_VARIATION_PASSWORD else 0
         outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN or
             EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or EditorInfo.IME_ACTION_NONE
         outAttrs.initialSelStart = 0
         outAttrs.initialSelEnd = 0
         return object : BaseInputConnection(this, true) {
             private val buffer = SpannableStringBuilder()
+            private val committedPreview = StringBuilder()
+
+            private fun publishPreview() {
+                onComposingTextChanged(committedPreview.toString() + buffer.toString())
+            }
+
+            private fun appendPreview(committed: String) {
+                val sanitized = committed.replace("\r", "")
+                val lastNewline = sanitized.lastIndexOf('\n')
+                if (lastNewline >= 0) {
+                    committedPreview.clear()
+                    committedPreview.append(sanitized.substring(lastNewline + 1))
+                } else {
+                    committedPreview.append(sanitized)
+                }
+                if (committedPreview.length > MAX_PREVIEW_CHARS) {
+                    committedPreview.delete(0, committedPreview.length - MAX_PREVIEW_CHARS)
+                }
+            }
+
             init {
-                clearComposition = { buffer.clear(); removeComposingSpans(buffer) }
+                clearComposition = {
+                    buffer.clear()
+                    committedPreview.clear()
+                    removeComposingSpans(buffer)
+                    onComposingTextChanged("")
+                }
                 composing = { getComposingSpanStart(buffer) >= 0 }
             }
             override fun getEditable() = buffer
 
+            override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                val handled = super.setComposingText(text, newCursorPosition)
+                publishPreview()
+                return handled
+            }
+
             override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
-                text?.toString()?.let(input::text)
+                val value = text?.toString()
+                if (!value.isNullOrEmpty()) {
+                    appendPreview(value)
+                    input.text(value)
+                }
                 buffer.clear()
                 removeComposingSpans(buffer)
+                publishPreview()
                 onInput()
                 return true
             }
 
             override fun finishComposingText(): Boolean {
-                if (buffer.isNotEmpty()) input.text(buffer.toString())
+                if (buffer.isNotEmpty()) {
+                    val value = buffer.toString()
+                    appendPreview(value)
+                    input.text(value)
+                }
                 buffer.clear()
                 removeComposingSpans(buffer)
+                publishPreview()
                 onInput()
                 return true
             }
 
             override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
-                if (buffer.isNotEmpty()) return super.deleteSurroundingText(beforeLength, afterLength)
-                repeat(beforeLength.coerceIn(0, 128)) { input.stroke("Backspace") }
+                if (buffer.isNotEmpty()) {
+                    val handled = super.deleteSurroundingText(beforeLength, afterLength)
+                    publishPreview()
+                    return handled
+                }
+                val count = beforeLength.coerceIn(0, 128)
+                repeat(count) { input.stroke("Backspace") }
+                if (count > 0 && committedPreview.isNotEmpty()) {
+                    val drop = count.coerceAtMost(committedPreview.length)
+                    committedPreview.delete(committedPreview.length - drop, committedPreview.length)
+                    publishPreview()
+                }
                 repeat(afterLength.coerceIn(0, 128)) { input.stroke("Delete") }
                 onInput()
                 return true
@@ -71,12 +130,23 @@ internal class RemoteDesktopKeyboard(context: Context, private val input: Remote
             override fun sendKeyEvent(event: KeyEvent): Boolean {
                 val code = fallbackCode(event.keyCode)
                 if (code == null || event.action !in KEY_ACTIONS) return super.sendKeyEvent(event)
+                if (event.action == KeyEvent.ACTION_DOWN) {
+                    if (code == "Enter" || code == "NumpadEnter") {
+                        committedPreview.clear()
+                        publishPreview()
+                    } else if (code == "Backspace" && committedPreview.isNotEmpty()) {
+                        committedPreview.deleteCharAt(committedPreview.length - 1)
+                        publishPreview()
+                    }
+                }
                 input.key(code, event.action == KeyEvent.ACTION_DOWN, event.repeatCount > 0)
                 onInput()
                 return true
             }
 
             override fun performEditorAction(actionCode: Int): Boolean {
+                committedPreview.clear()
+                publishPreview()
                 input.stroke("Enter")
                 onInput()
                 return true
@@ -85,6 +155,8 @@ internal class RemoteDesktopKeyboard(context: Context, private val input: Remote
             override fun closeConnection() {
                 // Closing or hiding an IME cancels an uncommitted composition.
                 buffer.clear()
+                committedPreview.clear()
+                onComposingTextChanged("")
                 super.closeConnection()
             }
         }
@@ -113,6 +185,7 @@ internal class RemoteDesktopKeyboard(context: Context, private val input: Remote
     }
 
     companion object {
+        private const val MAX_PREVIEW_CHARS = 200
         private val KEY_ACTIONS = setOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)
 
         // Virtual devices and some IMEs have no evdev scan position.

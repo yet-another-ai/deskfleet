@@ -35,6 +35,11 @@ internal func deskfleetIosStringFree(_ ptr: UnsafeMutablePointer<CChar>?)
 private let viewerEventCallback: @convention(c) (UnsafePointer<CChar>?) -> Void = { payloadPtr in
     guard let payloadPtr else { return }
     let payload = String(cString: payloadPtr)
+    if payload.contains("\"type\":\"textInputFocus\"") {
+        DispatchQueue.main.async {
+            DeskFleetBridge.activeController?.applyRemoteTextInputFocus(payload)
+        }
+    }
     DeskFleetBridge.activePlugin?.notifyListeners("viewerEvent", data: ["payload": payload])
 }
 

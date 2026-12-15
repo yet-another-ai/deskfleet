@@ -19,8 +19,22 @@ impl InputAvailability {
     }
 }
 
+/// Tracked remote text-input focus state for mobile auto-keyboard policy.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TextFocusState {
+    pub remote_focused: bool,
+    pub secure: bool,
+    pub auto_opened: bool,
+    pub dismissed: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
 /// Only window state that can change the interpretation of a user action.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ControlState {
     pub ui: InputAvailability,
@@ -30,8 +44,29 @@ pub struct ControlState {
     pub dragging: bool,
     pub hacker_open: bool,
     pub keyboard_open: bool,
+    #[serde(default = "default_true")]
+    pub auto_keyboard: bool,
+    pub text_focus: TextFocusState,
     pub modifiers: [bool; 4],
     pub fullscreen: bool,
+}
+
+impl Default for ControlState {
+    fn default() -> Self {
+        Self {
+            ui: InputAvailability::default(),
+            mobile: false,
+            paused: false,
+            relative_mouse: false,
+            dragging: false,
+            hacker_open: false,
+            keyboard_open: false,
+            auto_keyboard: true,
+            text_focus: TextFocusState::default(),
+            modifiers: [false; 4],
+            fullscreen: false,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -64,6 +99,9 @@ pub enum Effect {
     Chord(Vec<String>),
     Fullscreen(bool),
     Keyboard(bool),
+    KeyboardSecure(bool),
+    TextFocus(TextFocusState),
+    AutoKeyboard(bool),
     PasteShift(bool),
     ReverseScroll(bool),
     ClipboardSharing(bool),
@@ -91,6 +129,12 @@ impl ControlState {
                 let mut effects = Vec::new();
                 if (*was_enabled && !enabled) || *display_changed {
                     effects.extend([E::Release(false), E::Keyboard(false), E::HackerOpen(false)]);
+                    if self.text_focus != TextFocusState::default() {
+                        effects.extend([
+                            E::TextFocus(TextFocusState::default()),
+                            E::KeyboardSecure(false),
+                        ]);
+                    }
                 }
                 if self.paused && !available {
                     effects.push(E::Paused(false));
@@ -126,8 +170,50 @@ impl ControlState {
                 effects
             }
             Action::ToggleKeyboard if self.mobile && enabled => {
-                vec![E::Release(true), E::Keyboard(!self.keyboard_open)]
+                let opening = !self.keyboard_open;
+                let next = TextFocusState {
+                    dismissed: if opening {
+                        false
+                    } else {
+                        self.text_focus.remote_focused
+                    },
+                    auto_opened: false,
+                    ..self.text_focus
+                };
+                let mut effects = vec![E::Release(true)];
+                if next != self.text_focus {
+                    effects.push(E::TextFocus(next));
+                }
+                if opening && next.remote_focused && next.secure {
+                    effects.push(E::KeyboardSecure(true));
+                }
+                effects.push(E::Keyboard(opening));
+                effects
             }
+            Action::KeyboardHidden if self.mobile => {
+                let next = TextFocusState {
+                    dismissed: self.text_focus.remote_focused,
+                    auto_opened: false,
+                    ..self.text_focus
+                };
+                if next != self.text_focus {
+                    vec![E::TextFocus(next)]
+                } else {
+                    vec![]
+                }
+            }
+            Action::RemoteTextInputFocus {
+                focused,
+                secure,
+                activated,
+                hardware_keyboard,
+            } if self.mobile => self.text_input_focus_effects(
+                enabled,
+                *focused,
+                *secure,
+                *activated,
+                *hardware_keyboard,
+            ),
             Action::ToggleHackerKeyboard if enabled => {
                 vec![E::Release(false), E::HackerOpen(!self.hacker_open)]
             }
@@ -168,6 +254,7 @@ impl ControlState {
             Action::SyncClipboard if enabled => vec![E::SyncClipboard],
             Action::ToggleFullscreen => vec![E::Fullscreen(!self.fullscreen)],
             Action::SetReverseScroll(on) if enabled => vec![E::ReverseScroll(*on)],
+            Action::SetAutoKeyboard(on) if self.mobile => vec![E::AutoKeyboard(*on)],
             Action::SetPasteShift(on) if self.mobile && enabled => vec![E::PasteShift(*on)],
             Action::SetClipboardSharing(on) => vec![E::ClipboardSharing(*on)],
             Action::SetPinchZoom(on) if self.mobile => {
@@ -212,5 +299,62 @@ impl ControlState {
             Action::Close => vec![E::Close],
             _ => vec![],
         }
+    }
+
+    fn text_input_focus_effects(
+        &self,
+        enabled: bool,
+        focused: bool,
+        secure: bool,
+        activated: bool,
+        hardware_keyboard: bool,
+    ) -> Vec<Effect> {
+        use Effect as E;
+        let next_secure = focused && secure;
+        let was_secure = self.text_focus.secure;
+        let mut effects = Vec::new();
+        if !enabled {
+            let next = TextFocusState {
+                remote_focused: focused,
+                secure: next_secure,
+                auto_opened: false,
+                dismissed: false,
+            };
+            if next != self.text_focus {
+                effects.push(E::TextFocus(next));
+            }
+            return effects;
+        }
+        if !focused {
+            let next = TextFocusState::default();
+            if next != self.text_focus {
+                effects.push(E::TextFocus(next));
+            }
+            if was_secure {
+                effects.push(E::KeyboardSecure(false));
+            }
+            if self.text_focus.auto_opened && self.keyboard_open {
+                effects.push(E::Keyboard(false));
+            }
+            return effects;
+        }
+        let dismissed = self.text_focus.remote_focused && !activated && self.text_focus.dismissed;
+        let auto_open =
+            !dismissed && self.auto_keyboard && !hardware_keyboard && !self.keyboard_open;
+        let next = TextFocusState {
+            remote_focused: true,
+            secure: next_secure,
+            auto_opened: auto_open || self.text_focus.auto_opened,
+            dismissed,
+        };
+        if next != self.text_focus {
+            effects.push(E::TextFocus(next));
+        }
+        if auto_open {
+            effects.extend([E::KeyboardSecure(next_secure), E::Keyboard(true)]);
+        } else if self.keyboard_open && was_secure != next_secure {
+            effects.push(E::KeyboardSecure(next_secure));
+        }
+        effects
     }
 }
