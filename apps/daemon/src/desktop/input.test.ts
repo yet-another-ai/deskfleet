@@ -406,6 +406,22 @@ test("disconnect cancels a waiting paste and discards updates buffered for later
   assert.deepEqual(f.input.map(text => JSON.parse(text).type), ["releaseAll", "releaseAll"])
 })
 
+test("a settings acknowledgement does not repeat the pending reconnect reset", async () => {
+  const f = fixture()
+  await f.channel.started(true)
+  await f.channel.receive({ kind: "stateChanged", state: "disconnected" })
+  await f.channel.receive({ kind: "stateChanged", state: "connected" })
+  await f.channel.receive({ kind: "dataChannelOpen", label: DESKTOP_INPUT_CHANNEL })
+  await f.configure(1, true, true)
+  assert.deepEqual(f.output.map(text => JSON.parse(text).type), ["ready", "resetInput", "configured"])
+  await f.configure(2, false, false)
+  await f.configure(3, false, true)
+  assert.deepEqual(f.output.slice(3).map(text => JSON.parse(text).type), ["configured", "configured", "resetInput"])
+  await f.data('{"type":"releaseAll"}')
+  await copy(f.channel, 1, 1, "fresh")
+  assert.equal(JSON.parse(f.input.at(-1)!).text, "fresh")
+})
+
 test("reenabling control acknowledges the setting before requesting a new input epoch", async () => {
   const f = fixture()
   await f.channel.started(true)
@@ -453,4 +469,41 @@ test("a reconnect before channel open requests the pending reset after ready", a
   await f.data('{"type":"releaseAll"}')
   await copy(f.channel, 1, 1, "fresh")
   assert.equal(JSON.parse(f.input.at(-1)!).text, "fresh")
+})
+
+test("a quick reconnect cannot apply a clipboard while the disconnect release is queued", async () => {
+  const f = fixture()
+  await f.channel.started(true)
+  await f.channel.receive({ kind: "dataChannelOpen", label: DESKTOP_INPUT_CHANNEL })
+  const injecting = gate(), finish = gate()
+  f.peer.sendDesktopInput = async text => {
+    f.input.push(text)
+    if (JSON.parse(text).type === "key") {
+      injecting.open()
+      await finish.wait
+    }
+  }
+  const action = f.data('{"type":"key","code":"KeyA","pressed":true}')
+  await injecting.wait
+  const disconnect = f.channel.receive({ kind: "stateChanged", state: "disconnected" })
+  const reconnect = f.channel.receive({ kind: "stateChanged", state: "connected" })
+  const stale = copy(f.channel, 1, 1, "stale")
+  finish.open()
+  await Promise.all([action, disconnect, reconnect, stale])
+  assert.deepEqual(f.input.map(text => JSON.parse(text).type), ["key", "releaseAll"])
+  assert.deepEqual(f.output.map(text => JSON.parse(text).type), ["ready", "resetInput"])
+  await f.data('{"type":"releaseAll"}')
+  await copy(f.channel, 2, 2, "fresh")
+  assert.equal(JSON.parse(f.input.at(-1)!).text, "fresh")
+})
+
+test("a second disconnect supersedes a queued reconnect without sending a stale reset", async () => {
+  const f = fixture()
+  await f.channel.started(true)
+  await f.channel.receive({ kind: "dataChannelOpen", label: DESKTOP_INPUT_CHANNEL })
+  const transitions = (["disconnected", "connected", "disconnected", "connected"] as const)
+    .map(state => f.channel.receive({ kind: "stateChanged", state }))
+  await Promise.all(transitions)
+  assert.deepEqual(f.output.map(text => JSON.parse(text).type), ["ready", "resetInput"])
+  assert.deepEqual(f.input.map(text => JSON.parse(text).type), ["releaseAll", "releaseAll"])
 })

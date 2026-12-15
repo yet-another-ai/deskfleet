@@ -34,7 +34,10 @@ export class DesktopInputChannel {
   #clipboardSeen = 0
   #clipboardApplied = 0
   #updateFloor = 0
-  #disconnected = false
+  // A reconnect admits ordered actions behind the release. Independent
+  // updates stay blocked until the release actually finishes.
+  #outage: { reconnected: boolean } | undefined
+  #resetRequested = false
   #clipboardChanged = new Set<() => void>()
 
   constructor(peer: DesktopPeer, authorizeStream: () => void, authorizeControl: () => void) {
@@ -64,7 +67,7 @@ export class DesktopInputChannel {
   receive(event: PeerEvent): Promise<void> {
     if (this.#closed) return Promise.resolve()
     if (event.kind === "stateChanged" && event.state === "disconnected" && this.#enabled) {
-      this.#disconnected = true
+      this.#outage = { reconnected: false }
       this.#cancelUpdates()
       return this.#enqueue(async () => {
         // Earlier actions may have finished while this release was queued.
@@ -72,9 +75,14 @@ export class DesktopInputChannel {
         if (this.#enabled) await this.#peer.sendDesktopInput(JSON.stringify({ type: "releaseAll" }))
       })
     }
-    if (event.kind === "stateChanged" && event.state === "connected" && this.#disconnected) {
-      this.#disconnected = false
-      return this.#enqueue(() => this.#requestReset())
+    if (event.kind === "stateChanged" && event.state === "connected" && this.#outage && !this.#outage.reconnected) {
+      const outage = this.#outage
+      outage.reconnected = true
+      return this.#enqueue(async () => {
+        if (this.#outage !== outage) return
+        this.#outage = undefined
+        await this.#requestReset()
+      })
     }
     if (![DESKTOP_INPUT_CHANNEL, DESKTOP_POINTER_CHANNEL, DESKTOP_CLIPBOARD_CHANNEL].includes(event.label ?? "")) return Promise.resolve()
     if (event.kind === "dataChannelOpen" && event.label === DESKTOP_INPUT_CHANNEL) {
@@ -115,7 +123,7 @@ export class DesktopInputChannel {
         || !counter(message.epoch) || message.epoch > this.#epoch + MAX_PENDING_ACTIONS
         || !counter(message.sequence) || !position(message)
         || Object.keys(message).some(key => !["type", "epoch", "sequence", "x", "y"].includes(key))) throw new Error("Invalid desktop pointer message")
-      if (this.#disconnected || message.epoch < this.#updateFloor || message.epoch < this.#epoch || message.sequence <= this.#motionSequence) return
+      if (this.#outage || message.epoch < this.#updateFloor || message.epoch < this.#epoch || message.sequence <= this.#motionSequence) return
       this.#motionSequence = message.sequence
       this.#motion = message as { epoch: number; sequence: number; x: number; y: number }
       if (this.#motionScheduled) return
@@ -131,7 +139,7 @@ export class DesktopInputChannel {
         || typeof message.text !== "string"
         || Object.keys(message).some(key => !["type", "epoch", "sequence", "text"].includes(key))) throw new Error("Invalid desktop clipboard message")
       this.#clipboardSeen = message.sequence
-      if (this.#disconnected || message.epoch < this.#updateFloor) return
+      if (this.#outage || message.epoch < this.#updateFloor) return
       const update = { sequence: message.sequence, text: message.text }
       if (message.epoch > this.#epoch) {
         this.#futureClipboards.set(message.epoch, update)
@@ -147,7 +155,7 @@ export class DesktopInputChannel {
     if (message.pointer !== undefined && (input.type !== "wheel" || !position(message.pointer))) throw new Error("Invalid desktop pointer barrier")
     if (message.clipboard !== undefined && (!counter(message.clipboard) || input.type !== "key" || input.code !== "KeyV" || input.pressed !== true)) throw new Error("Invalid desktop clipboard barrier")
     // Reconnection may already have been reported by the time ordered work runs.
-    const disconnected = this.#disconnected
+    const disconnected = this.#outage?.reconnected === false
     await this.#enqueue(async () => {
       const next = this.#nextEpoch(message.epoch)
       if (disconnected) {
@@ -156,8 +164,10 @@ export class DesktopInputChannel {
         return
       }
       if (this.#motion && this.#motion.epoch < next) this.#motion = null
-      if (input.type === "releaseAll") this.#discardUpdatesBefore(next)
-      else if (this.#epoch < this.#updateFloor) {
+      if (input.type === "releaseAll") {
+        this.#resetRequested = false
+        this.#discardUpdatesBefore(next)
+      } else if (this.#epoch < this.#updateFloor) {
         // Only an ordered release can reopen the update channels. A delayed
         // key may still be on its way when the host asks for a reset.
         this.#discardUpdatesBefore(next + 1)
@@ -217,12 +227,13 @@ export class DesktopInputChannel {
 
   async #flushMotion(): Promise<void> {
     const motion = this.#motion
-    if (!motion || motion.epoch !== this.#epoch || motion.epoch < this.#updateFloor || this.#disconnected || !this.#enabled || this.#closed) return
+    if (!motion || motion.epoch !== this.#epoch || motion.epoch < this.#updateFloor || this.#outage || !this.#enabled || this.#closed) return
     this.#motion = null
     await this.#inject({ type: "pointerMove", x: motion.x, y: motion.y })
   }
 
   #cancelUpdates(): void {
+    this.#resetRequested = false
     this.#motion = null
     this.#futureClipboards.clear()
     this.#discardUpdatesBefore(this.#epoch + 1)
@@ -239,9 +250,11 @@ export class DesktopInputChannel {
   async #requestReset(): Promise<void> {
     // Only the sender can advance the wire epoch. Ask it for an ordered
     // release even when the viewer never observed the host's disconnect.
-    if (!this.#enabled || !this.#open || this.#closed || this.#disconnected || this.#epoch >= this.#updateFloor) return
+    if (!this.#enabled || !this.#open || this.#closed || this.#outage) return
+    if (this.#resetRequested || this.#epoch >= this.#updateFloor) return
     this.#authorizeStream()
     this.#authorizeControl()
+    this.#resetRequested = true
     await this.#peer.sendText(DESKTOP_INPUT_CHANNEL, JSON.stringify({ type: "resetInput" }))
   }
 
@@ -249,7 +262,7 @@ export class DesktopInputChannel {
     if (this.#writingClipboard) return
     this.#writingClipboard = true
     try {
-      while (this.#enabled && !this.#closed && !this.#disconnected) {
+      while (this.#enabled && !this.#closed && !this.#outage) {
         const update = this.#pendingClipboard
         if (!update) return
         this.#pendingClipboard = undefined
@@ -293,6 +306,11 @@ export class DesktopInputChannel {
       if (!this.#started) throw new Error("Desktop stream has not started")
       if (typeof audio !== "boolean" || typeof control !== "boolean") throw new Error("Invalid desktop configuration")
       if (control) this.#authorizeControl()
+      else {
+        // The viewer drops deferred resets when the user turns control off,
+        // even if a native settings operation subsequently fails.
+        this.#resetRequested = false
+      }
       await this.#peer.setDesktopAudio(audio)
       this.#audio = audio
       this.#authorizeStream()

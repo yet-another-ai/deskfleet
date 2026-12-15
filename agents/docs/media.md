@@ -1413,8 +1413,11 @@ that needs another slot without consuming an input epoch.
 Release clears the sender's paste reference and fences earlier movement and
 clipboard epochs on the host. A disconnect also cancels waiting pastes and
 discards buffered updates. On reconnect or re-enabling control the host may
-request an ordered release with `resetInput`. This lets the viewer advance
-the epoch even if only the host observed the disconnect.
+request an ordered release with `resetInput`. A quick reconnect keeps
+movement and clipboard updates blocked until the host has released held
+input. The browser defers a reset received during startup settings changes
+until the host confirms control. This lets the viewer advance the epoch
+even if only the host observed the disconnect.
 The native floating toolbar's explicit clipboard action works independently of
 automatic sharing while input is enabled. Target clipboard integration uses Win32
 `CF_UNICODETEXT` on the bound input desktop (including across the Windows

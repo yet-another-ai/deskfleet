@@ -24,6 +24,113 @@ function configurations(peer: TestPeer): { type: "configure"; requestId: number;
   return peer.input.send.mock.calls.map(([message]) => JSON.parse(message)).filter(message => message.type === "configure")
 }
 
+function releases(peer: TestPeer): unknown[] {
+  return peer.input.send.mock.calls.map(([message]) => JSON.parse(message))
+    .filter(message => message.type === "input" && message.event.type === "releaseAll")
+}
+
+test("ready and reconnect reset during pending settings release once after control acknowledgement", async () => {
+  const { connection } = setup()
+  await connection.connect({ ...options, control: false })
+  const peer = TestPeer.instances[0]!
+  peer.changeState("connected")
+  peer.input.open()
+  peer.pointer.open()
+  await flushPromises()
+  await connection.reconfigure(options)
+  peer.input.ready()
+  peer.input.onmessage?.({ data: JSON.stringify({ type: "resetInput" }) })
+  peer.input.onmessage?.({ data: JSON.stringify({ type: "resetInput" }) })
+  expect(connection.inputReady.value).toBe(false)
+  expect(releases(peer)).toEqual([])
+
+  peer.input.configured(1, true)
+  expect(releases(peer)).toEqual([{ type: "input", epoch: 1, event: { type: "releaseAll" } }])
+  expect(connection.sendInput({ type: "pointerMove", x: 0.8, y: 0.9 })).toBe(true)
+  expect(JSON.parse(peer.pointer.send.mock.lastCall![0])).toMatchObject({ type: "pointerMove", epoch: 1 })
+  peer.input.ready()
+  peer.input.configured(1, true)
+  expect(releases(peer)).toHaveLength(1)
+  expect(connection.failure.value).toBeNull()
+})
+
+test("a rejected settings update that retains control still completes the deferred reset", async () => {
+  const { connection } = setup()
+  await connection.connect(options)
+  const peer = TestPeer.instances[0]!
+  peer.changeState("connected")
+  peer.input.open()
+  await flushPromises()
+  await connection.reconfigure({ ...options, audio: false })
+  peer.input.ready()
+  peer.input.onmessage?.({ data: JSON.stringify({ type: "resetInput" }) })
+  expect(releases(peer)).toEqual([])
+  peer.input.configurationError(1, true, "Audio update failed")
+  expect(releases(peer)).toHaveLength(1)
+  expect(connection.inputReady.value).toBe(true)
+  expect(connection.settingsFailure.value?.detail).toBe("Audio update failed")
+  expect(peer.close).not.toHaveBeenCalled()
+})
+
+test.each(["rejection", "timeout"] as const)("an unconfirmed control %s retains the reset until an authorized retry without another reset reply", async outcome => {
+  vi.useFakeTimers()
+  const { connection } = setup()
+  await connection.connect({ ...options, control: false })
+  const peer = TestPeer.instances[0]!
+  peer.changeState("connected")
+  peer.input.open()
+  await flushPromises()
+  await connection.reconfigure(options)
+  peer.input.ready()
+  peer.input.onmessage?.({ data: JSON.stringify({ type: "resetInput" }) })
+  if (outcome === "rejection") peer.input.configurationError(1, false, "Control is occupied")
+  else await vi.advanceTimersByTimeAsync(10_000)
+  expect(releases(peer)).toEqual([])
+  expect(connection.inputReady.value).toBe(false)
+  await connection.reconfigure(options)
+  peer.input.configured(2, true)
+  expect(releases(peer)).toEqual([{ type: "input", epoch: 1, event: { type: "releaseAll" } }])
+  expect(connection.inputReady.value).toBe(true)
+  expect(peer.close).not.toHaveBeenCalled()
+})
+
+test("explicitly disabling control discards a deferred reset and never injects it while disabled", async () => {
+  const { connection } = setup()
+  const disabled = { ...options, control: false }
+  await connection.connect(disabled)
+  const peer = TestPeer.instances[0]!
+  peer.changeState("connected")
+  peer.input.open()
+  await flushPromises()
+  await connection.reconfigure(options)
+  peer.input.ready()
+  peer.input.onmessage?.({ data: JSON.stringify({ type: "resetInput" }) })
+  await connection.reconfigure(disabled)
+  peer.input.configured(1, true)
+  peer.input.configured(2, false)
+  peer.input.onmessage?.({ data: JSON.stringify({ type: "resetInput" }) })
+  expect(releases(peer)).toEqual([])
+  expect(connection.inputReady.value).toBe(false)
+  await connection.reconfigure(options)
+  peer.input.configured(3, true)
+  expect(releases(peer)).toEqual([])
+})
+
+test("a reset before ready is not retained through a later settings acknowledgement", async () => {
+  const { connection } = setup()
+  await connection.connect({ ...options, control: false })
+  const peer = TestPeer.instances[0]!
+  peer.changeState("connected")
+  peer.input.open()
+  await flushPromises()
+  await connection.reconfigure(options)
+  peer.input.onmessage?.({ data: JSON.stringify({ type: "resetInput" }) })
+  peer.input.ready()
+  peer.input.configured(1, true)
+  expect(releases(peer)).toEqual([])
+  expect(connection.inputReady.value).toBe(true)
+})
+
 test("live audio and control toggles retain the peer, stream, codec, and capture", async () => {
   const { connection, api } = setup()
   await connection.connect(options)

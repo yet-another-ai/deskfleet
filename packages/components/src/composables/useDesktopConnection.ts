@@ -84,6 +84,7 @@ interface Session {
   inputUpdates: RTCDataChannel[]
   inputReady: boolean
   startupInputReady: boolean
+  resetInputPending: boolean
   inputFailure: DesktopFailure | null
   liveSettings: DesktopLiveSettingsMachine
   configurationTimeout: ReturnType<typeof setTimeout> | null
@@ -260,7 +261,16 @@ export function useDesktopConnection(api: DesktopMediaApi) {
     session.inputReady = control && !!session.options.control
     inputReady.value = session.inputReady
     sessionSettingsFailure.value = reason
+    flushInputReset(session)
     sendSettings(session, settled.next)
+  }
+
+  function flushInputReset(session: Session): void {
+    if (current !== session || !session.resetInputPending || !session.options.control
+      || !session.inputReady || session.input?.readyState !== "open") return
+    try {
+      if (session.inputSender?.send({ type: "releaseAll" })) session.resetInputPending = false
+    } catch (error) { operationFailed(session, error) }
   }
 
   function sendSettings(session: Session, next: DesktopLiveSettingsRequest | null): void {
@@ -324,6 +334,7 @@ export function useDesktopConnection(api: DesktopMediaApi) {
       }
       state.value = "connected"
       inputReady.value = session.inputReady
+      flushInputReset(session)
       sendSettings(session, session.liveSettings.markStarted({
         audio: session.start.audio ?? session.options.audioAvailable ?? session.options.audio,
         control: !!session.start.control,
@@ -372,7 +383,7 @@ export function useDesktopConnection(api: DesktopMediaApi) {
           ...(options.maxHeight === undefined ? {} : { maxHeight: options.maxHeight }),
         },
         options, replaced: false,
-        input: null, inputSender: null, inputUpdates: [], inputReady: false, startupInputReady: false, inputFailure: null,
+        input: null, inputSender: null, inputUpdates: [], inputReady: false, startupInputReady: false, resetInputPending: false, inputFailure: null,
         liveSettings: createDesktopLiveSettings(
           { audio: options.audio, control: !!options.control },
           () => session !== null && current === session && !!session.options.liveSettings && session.input?.readyState === "open",
@@ -416,9 +427,13 @@ export function useDesktopConnection(api: DesktopMediaApi) {
               active.inputReady = true
               inputReady.value = state.value === "connected"
               if (inputReady.value) clearTimeout(active.timeout)
+              flushInputReset(active)
             } else if (message.type === "resetInput") {
-              if (active.options.control && active.inputReady && channel.readyState === "open") {
-                active.inputSender?.send({ type: "releaseAll" })
+              if (active.options.control && (active.inputReady || active.startupInputReady)) {
+                // Ready can precede the acknowledgement that permits input.
+                // Keep the reset through settings failures until an authorized retry.
+                active.resetInputPending = true
+                flushInputReset(active)
               }
             } else if (message.type === "configured" || message.type === "configurationError") {
               if (typeof message.requestId !== "number" || message.requestId !== active.liveSettings.pending?.requestId) return
@@ -436,6 +451,7 @@ export function useDesktopConnection(api: DesktopMediaApi) {
                 inputReady.value = active.inputReady
                 if (!active.inputReady) remoteTextInputFocus.value = null
                 sessionSettingsFailure.value = null
+                flushInputReset(active)
                 sendSettings(active, settled.next)
               }
             } else if (message.type === "clipboard" && typeof (message as { text?: unknown }).text === "string") {
@@ -554,6 +570,7 @@ export function useDesktopConnection(api: DesktopMediaApi) {
           if (!options.control) {
             sendInput({ type: "releaseAll" })
             session.inputReady = false
+            session.resetInputPending = false
             inputReady.value = false
           }
           sendSettings(session, session.liveSettings.update({ audio: options.audio, control: !!options.control }))
