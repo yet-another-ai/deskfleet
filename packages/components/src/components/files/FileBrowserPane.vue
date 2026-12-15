@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import UiButton from "../common/UiButton.vue"
+import UiContextMenu from "../common/UiContextMenu.vue"
+import { copyClipboardText, UiMenuItem, UiMenuSeparator } from "../common/ui-menu.ts"
 import UiScrollArea from "../common/UiScrollArea.vue"
 import ErrorNotice from "../common/ErrorNotice.vue"
 import UiCheckbox from "../common/UiCheckbox.vue"
-import { ArrowUp, File, Folder, FolderOpen, Home, RefreshCw } from "@lucide/vue"
+import { ArrowUp, CheckSquare, Copy, File, Folder, FolderOpen, Home, RefreshCw, Square } from "@lucide/vue"
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import type { FileEntry, FileListing, FileLocation, FilesApi, FileTarget } from "@deskfleet/client/files"
@@ -91,12 +93,24 @@ onBeforeUnmount(() => { disposed = true; ++generation })
         <UiButton v-else type="button" @click="navigate(requestedPath)">{{ t('folderPicker.retry') }}</UiButton>
       </ErrorNotice>
       <ul v-else-if="entries.length" class="m-0 list-none p-0">
-        <li v-for="entry in entries" :key="entry.path" :data-drop-directory="entry.kind === 'directory' ? entry.path : undefined" :data-dropping-into="activeDropDirectory === entry.path ? '' : undefined" class="flex min-w-0 items-center gap-2 px-3 py-2 text-[13px] ui-motion" :class="activeDropDirectory === entry.path ? 'bg-ui-accent/15 text-ui-accent ring-1 ring-inset ring-ui-accent' : selected.has(entry.path) ? 'ui-nav-active' : 'hover:bg-ui-hover'">
-          <UiCheckbox v-if="selectable !== false" :model-value="selected.has(entry.path)" :aria-label="t('files.select', { name: entry.name })" @update:model-value="select(entry)" />
-          <button type="button" class="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left" :aria-label="entry.kind === 'directory' ? t('folderPicker.openFolder', { name: entry.name }) : t('files.select', { name: entry.name })" :disabled="selectable === false && entry.kind === 'file'" @click="entry.kind === 'directory' ? navigate(entry.path) : select(entry)">
-            <component :is="entry.kind === 'directory' ? Folder : File" :size="15" class="shrink-0 [.ui-nav-active_&]:text-current" :class="activeDropDirectory === entry.path ? 'text-ui-accent' : 'text-ui-text-muted'" aria-hidden="true" /><span class="truncate" :title="entry.name">{{ entry.name }}</span>
-          </button>
-          <span v-if="entry.kind === 'file'" class="shrink-0 text-[11px] tabular-nums text-ui-text-muted [.ui-nav-active_&]:text-current">{{ fileSize(entry.size) }}</span>
+        <li v-for="entry in entries" :key="entry.path" :data-drop-directory="entry.kind === 'directory' ? entry.path : undefined" :data-dropping-into="activeDropDirectory === entry.path ? '' : undefined" :data-file-entry="entry.path">
+          <UiContextMenu :label="entry.name" menu-class="w-48">
+            <div class="flex min-w-0 items-center gap-2 px-3 py-2 text-[13px] ui-motion" :class="activeDropDirectory === entry.path ? 'bg-ui-accent/15 text-ui-accent ring-1 ring-inset ring-ui-accent' : selected.has(entry.path) ? 'ui-nav-active' : 'hover:bg-ui-hover'">
+              <UiCheckbox v-if="selectable !== false" :model-value="selected.has(entry.path)" :aria-label="t('files.select', { name: entry.name })" @update:model-value="select(entry)" />
+              <button type="button" class="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left" :aria-label="entry.kind === 'directory' ? t('folderPicker.openFolder', { name: entry.name }) : t('files.select', { name: entry.name })" :disabled="selectable === false && entry.kind === 'file'" @click="entry.kind === 'directory' ? navigate(entry.path) : select(entry)">
+                <component :is="entry.kind === 'directory' ? Folder : File" :size="15" class="shrink-0 [.ui-nav-active_&]:text-current" :class="activeDropDirectory === entry.path ? 'text-ui-accent' : 'text-ui-text-muted'" aria-hidden="true" /><span class="truncate" :title="entry.name">{{ entry.name }}</span>
+              </button>
+              <span v-if="entry.kind === 'file'" class="shrink-0 text-[11px] tabular-nums text-ui-text-muted [.ui-nav-active_&]:text-current">{{ fileSize(entry.size) }}</span>
+            </div>
+            <template #menu>
+              <UiMenuItem v-if="entry.kind === 'directory'" :icon="FolderOpen" data-file-action="open" @select="navigate(entry.path)">{{ t("contextMenu.open") }}</UiMenuItem>
+              <UiMenuItem v-if="selectable !== false" :icon="selected.has(entry.path) ? Square : CheckSquare" data-file-action="toggle-select" @select="select(entry)">{{ t(selected.has(entry.path) ? "contextMenu.deselectItem" : "contextMenu.selectItem") }}</UiMenuItem>
+              <UiMenuItem :icon="Copy" data-file-action="copy-path" @select="copyClipboardText(entry.path)">{{ t("contextMenu.copyPath") }}</UiMenuItem>
+              <UiMenuItem :icon="Copy" data-file-action="copy-name" @select="copyClipboardText(entry.name)">{{ t("contextMenu.copyName") }}</UiMenuItem>
+              <UiMenuSeparator />
+              <UiMenuItem :icon="RefreshCw" :disabled="loading" data-file-action="refresh" @select="navigate(requestedPath)">{{ t("files.refresh") }}</UiMenuItem>
+            </template>
+          </UiContextMenu>
         </li>
       </ul>
       <p v-else class="m-0 p-3 text-sm text-ui-text-muted">{{ t('files.empty') }}</p>

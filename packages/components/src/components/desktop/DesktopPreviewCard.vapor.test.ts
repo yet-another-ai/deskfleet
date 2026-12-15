@@ -31,7 +31,8 @@ export function useAppearanceStore() { return { isDark: false } }
 export function useI18n() { return { locale, t: key => locale.value + ":" + key } }
 const Icon = () => h("svg")
 export { Icon as ArrowUpRight, Icon as LoaderCircle, Icon as MonitorPlay, Icon as Play, Icon as RefreshCw }
-export default { setup(_, { attrs, slots }) { return () => h("button", attrs, slots.default?.()) } }`
+export const UiMenuItem = { setup(_, { attrs, slots }) { return () => h("button", attrs, slots.default?.()) } }
+export default { setup(_, { attrs, slots }) { return () => h("div", attrs, slots.default?.()) } }`
   const result = await build({
     stdin: {
       contents: `import { createApp, h, nextTick, vaporInteropPlugin } from "vue"
@@ -62,7 +63,7 @@ export function mount(host) {
     globalName: "desktopPreviewFixture",
     define: { "process.env.NODE_ENV": '"production"', __VUE_OPTIONS_API__: "true", __VUE_PROD_DEVTOOLS__: "false", __VUE_PROD_HYDRATION_MISMATCH_DETAILS__: "false" },
     plugins: [{ name: "desktop-preview-vapor", setup(plugin) {
-      plugin.onResolve({ filter: /^(preview-test-mocks|@lucide\/vue|vue-i18n)$|\/(useDesktopConnection|appearance)\.ts$|\/(UiButton|ErrorNotice)\.vue$/ }, () => ({ path: "preview-test-mocks", namespace: "preview-test-mocks" }))
+      plugin.onResolve({ filter: /^(preview-test-mocks|@lucide\/vue|vue-i18n)$|\/(useDesktopConnection|appearance|ui-menu)\.ts$|\/(UiButton|ErrorNotice|UiContextMenu)\.vue$/ }, () => ({ path: "preview-test-mocks", namespace: "preview-test-mocks" }))
       plugin.onLoad({ filter: /.*/, namespace: "preview-test-mocks" }, () => ({ contents: mocks, loader: "js", resolveDir: import.meta.dirname }))
       plugin.onLoad({ filter: /\.vue$/ }, async ({ path }) => {
         const { descriptor } = parse(await readFile(path, "utf8"), { filename: path })

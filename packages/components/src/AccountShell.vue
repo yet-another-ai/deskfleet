@@ -15,6 +15,7 @@ import AddMachineDialog from "./components/account/AddMachineDialog.vue"
 import BrowserNotificationOnboarding from "./components/account/BrowserNotificationOnboarding.vue"
 import MachineOnboarding from "./components/account/MachineOnboarding.vue"
 import WelcomePage from "./components/account/WelcomePage.vue"
+import AppContextMenu from "./components/common/AppContextMenu.vue"
 import BrandLogo from "./components/common/BrandLogo.vue"
 import TeamAccessDialog from "./components/account/TeamAccessDialog.vue"
 import TeamOnboarding from "./components/account/TeamOnboarding.vue"
@@ -208,7 +209,8 @@ if (props.host.onboarding) void loadOnboarding()
 </script>
 
 <template>
-  <div class="flex h-full flex-col overflow-clip bg-ui-canvas text-ui-text">
+  <AppContextMenu>
+    <div class="flex h-full flex-col overflow-clip bg-ui-canvas text-ui-text">
     <div v-if="site?.announcement" class="shrink-0 border-b border-ui-border bg-ui-surface">
       <UiScrollArea class="max-h-32" fade-size="sm">
         <p role="status" class="m-0 whitespace-pre-wrap break-words px-5 py-2 text-sm">{{ site.announcement }}</p>
@@ -256,12 +258,13 @@ if (props.host.onboarding) void loadOnboarding()
     </div>
     <TeamAccessDialog v-if="dialog === 'create-team' || dialog === 'join-team'" :mode="dialog === 'create-team' ? 'create' : 'join'" @close="dialog = undefined" />
     <AddMachineDialog v-if="dialog === 'add-machine' && team" @close="dialog = undefined" />
-    <ExitRunningSessionsDialog
-      v-if="exitPrompt && host.application?.exit"
-      :prompt="exitPrompt"
-      :confirm="autoContinue => host.application!.exit!.respond({ confirmed: true, autoContinue })"
-      :cancel="() => { exitPrompt = null; return host.application!.exit!.respond({ confirmed: false }) }"
-      @open-session="openTargetSession"
-    />
-  </div>
+      <ExitRunningSessionsDialog
+        v-if="exitPrompt && host.application?.exit"
+        :prompt="exitPrompt"
+        :confirm="autoContinue => host.application!.exit!.respond({ confirmed: true, autoContinue })"
+        :cancel="() => { exitPrompt = null; return host.application!.exit!.respond({ confirmed: false }) }"
+        @open-session="openTargetSession"
+      />
+    </div>
+  </AppContextMenu>
 </template>

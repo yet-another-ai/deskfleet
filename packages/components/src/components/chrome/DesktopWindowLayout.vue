@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import "dockview-vue/dist/styles/dockview.css"
-import { Plus } from "@lucide/vue"
+import { Columns2, Plus, Rows2, X } from "@lucide/vue"
 import { StorageSerializers, useLocalStorage, type RemovableRef } from "@vueuse/core"
 import { computed, effectScope, nextTick, onScopeDispose, shallowRef, useSlots, watch } from "vue"
 import { useI18n } from "vue-i18n"
@@ -17,8 +17,9 @@ import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
 import ErrorNotice from "../common/ErrorNotice.vue"
 import UiButton from "../common/UiButton.vue"
+import UiContextMenu from "../common/UiContextMenu.vue"
 import UiDropdownMenu from "../common/UiDropdownMenu.vue"
-import { UiMenuItem } from "../common/ui-menu.ts"
+import { UiMenuItem, UiMenuSeparator } from "../common/ui-menu.ts"
 import DockviewPanelHost from "./DockviewPanelHost.vue"
 import {
   activatePanelById,
@@ -141,6 +142,11 @@ function saveLayout(): void {
   if (store) store.value = current.toJSON()
 }
 
+function isPanelClosable(panelId: string): boolean {
+  const item = windowMap.value.get(panelId)
+  return item ? (item.kind ?? "permanent") !== "permanent" : true
+}
+
 function tabPresentation(params: IDockviewPanelHeaderProps) {
   const overflow = params.tabLocation === "headerOverflow"
   const item = windowMap.value.get(params.api.id)
@@ -149,9 +155,53 @@ function tabPresentation(params: IDockviewPanelHeaderProps) {
     title,
     tooltip: item?.tooltip ?? title,
     icon: item?.icon,
-    closable: item ? (item.kind ?? "permanent") !== "permanent" : true,
+    closable: isPanelClosable(params.api.id),
     overflow,
   }
+}
+
+function tabContextState(params: IDockviewPanelHeaderProps) {
+  const panels = params.api.group.panels
+  const index = panels.findIndex(panel => panel.id === params.api.id)
+  const closable = isPanelClosable(params.api.id)
+  const hasOtherClosable = panels.some(panel => panel.id !== params.api.id && isPanelClosable(panel.id))
+  const hasRightClosable = index >= 0 && panels.slice(index + 1).some(panel => isPanelClosable(panel.id))
+  const canSplit = panels.length > 1
+  return { closable, hasOtherClosable, hasRightClosable, canSplit }
+}
+
+function closePanelById(panelId: string): void {
+  const item = windowMap.value.get(panelId)
+  const kind = item?.kind ?? "permanent"
+  if (kind === "permanent") return
+
+  if (item && kind === "companion") {
+    queueMicrotask(() => {
+      const current = api.value
+      if (!current) return
+      runSync(() => setCompanionVisible(current, props.windows, item, false))
+      refreshOpenCompanions()
+      saveLayout()
+    })
+    return
+  }
+
+  queueMicrotask(() => emit("close", panelId))
+}
+
+function closeTabs(params: IDockviewPanelHeaderProps, mode: "others" | "right"): void {
+  const panels = params.api.group.panels
+  const index = panels.findIndex(panel => panel.id === params.api.id)
+  const slice = mode === "right" ? (index >= 0 ? panels.slice(index + 1) : []) : panels.filter(panel => panel.id !== params.api.id)
+  for (const panel of slice) if (isPanelClosable(panel.id)) closePanelById(panel.id)
+}
+
+function splitTab(params: IDockviewPanelHeaderProps, position: "right" | "bottom"): void {
+  if (params.api.group.panels.length <= 1) return
+  params.api.moveTo({ group: params.api.group, position })
+  params.api.setActive()
+  updateTitlebarGroups()
+  saveLayout()
 }
 
 function applyLayout(current: DockviewApi): void {
@@ -252,23 +302,7 @@ function onReady(event: DockviewReadyEvent): void {
 }
 
 function closeTab(params: IDockviewPanelHeaderProps): void {
-  const panelId = params.api.id
-  const item = windowMap.value.get(panelId)
-  const kind = item?.kind ?? "permanent"
-  if (kind === "permanent") return
-
-  if (item && kind === "companion") {
-    queueMicrotask(() => {
-      const current = api.value
-      if (!current) return
-      runSync(() => setCompanionVisible(current, props.windows, item, false))
-      refreshOpenCompanions()
-      saveLayout()
-    })
-    return
-  }
-
-  queueMicrotask(() => emit("close", panelId))
+  closePanelById(params.api.id)
 }
 
 function openCompanion(item: WindowItem, requestedGroup?: DockviewGroupPanel): boolean {
@@ -392,7 +426,29 @@ defineExpose({ focus, openTerminalBelow })
         </DockviewPanelHost>
       </template>
       <template #defaultTab="params">
+        <UiContextMenu
+          v-if="!tabPresentation(params).overflow"
+          :label="tabPresentation(params).title || t('contextMenu.tabActions')"
+          trigger-class="flex h-full items-center"
+          menu-class="w-48"
+        >
+          <WindowTab
+            :tab-id="params.api.id"
+            v-bind="tabPresentation(params)"
+            :close-label="t('toolbar.closeWindow', { title: params.api.title })"
+            @close="closeTab(params)"
+          />
+          <template #menu>
+            <UiMenuItem :icon="Columns2" :disabled="!tabContextState(params).canSplit" data-tab-action="split-right" @select="splitTab(params, 'right')">{{ t("contextMenu.splitRight") }}</UiMenuItem>
+            <UiMenuItem :icon="Rows2" :disabled="!tabContextState(params).canSplit" data-tab-action="split-down" @select="splitTab(params, 'bottom')">{{ t("contextMenu.splitDown") }}</UiMenuItem>
+            <UiMenuSeparator />
+            <UiMenuItem :icon="X" :disabled="!tabContextState(params).closable" data-tab-action="close" @select="closeTab(params)">{{ t("contextMenu.closeTab") }}</UiMenuItem>
+            <UiMenuItem inset :disabled="!tabContextState(params).hasOtherClosable" data-tab-action="close-others" @select="closeTabs(params, 'others')">{{ t("contextMenu.closeOtherTabs") }}</UiMenuItem>
+            <UiMenuItem inset :disabled="!tabContextState(params).hasRightClosable" data-tab-action="close-right" @select="closeTabs(params, 'right')">{{ t("contextMenu.closeTabsToRight") }}</UiMenuItem>
+          </template>
+        </UiContextMenu>
         <WindowTab
+          v-else
           :tab-id="params.api.id"
           v-bind="tabPresentation(params)"
           :close-label="t('toolbar.closeWindow', { title: params.api.title })"
