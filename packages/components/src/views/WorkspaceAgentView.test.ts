@@ -12,6 +12,7 @@ import { createMemoryHistory, createRouter } from "vue-router"
 import type { SuperMessage, SuperSnapshot, SuperTicket } from "@deskfleet/protocol/super-agent"
 import { i18n } from "../i18n/index.ts"
 import { useProvidersStore } from "../stores/providers.ts"
+import { configurationLifetimeMs } from "../stores/agent-configuration-cache.ts"
 import { catalogFixture, sessionId, workspaceId } from "../test/catalog.ts"
 import { agentElicitation, agentPermission, agentPlanApproval } from "../test/agent.ts"
 import { useFleetStore } from "../stores/fleet.ts"
@@ -1323,6 +1324,21 @@ test.each(["A", null])("the project menu preloads and shares one executor read a
   expect(request).toHaveBeenCalledTimes(2)
   expect(body.find('[data-project-model-choice="first"]').exists()).toBe(false)
   expect(body.find('[data-project-model-choice="second"]').exists()).toBe(true)
+})
+test("reopening the project menu after expiry reads the current executor models", async () => {
+  await setup(room({ workerProviders: [{ id: "codex", name: "Codex" }], workerSelection: {} }))
+  const now = Date.now()
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now)
+  const api = vi.spyOn(useAgentSessionsStore(pinia), "agentConfiguration").mockResolvedValue({
+    provider: { id: "codex", name: "Codex" }, modes: null, models: null, reasoningEfforts: null,
+  })
+  const trigger = wrapper.get("[data-project-model-trigger]")
+  await trigger.trigger("click"); await flushPromises()
+  await trigger.trigger("click"); await flushPromises()
+  expect(api).toHaveBeenCalledTimes(1)
+  clock.mockReturnValue(now + configurationLifetimeMs)
+  await trigger.trigger("click"); await flushPromises()
+  expect(api).toHaveBeenCalledTimes(2)
 })
 test("a late response cannot replace the newly selected executor, and its failed read can be retried", async () => {
   const codex = { id: "codex", name: "Codex" }, other = { id: "other", name: "Other" }

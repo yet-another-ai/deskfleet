@@ -186,6 +186,11 @@ export const router = createRouter({
           component: () => import("../components/settings/AppearanceSettings.vue"),
         },
         {
+          path: "prompts",
+          name: "settings-prompts",
+          component: () => import("../components/settings/PromptSnippetsSettings.vue"),
+        },
+        {
           path: "notifications",
           name: "settings-notifications",
           component: () => import("../components/settings/NotificationsSettings.vue"),

@@ -3,7 +3,7 @@ import { ArrowRight, Cable, Check, Code2, Copy, Database, ExternalLink, Globe, P
 import { useIntervalFn, useTimeoutFn, watchImmediate } from "@vueuse/core"
 import { computed, onScopeDispose, ref, useId } from "vue"
 import { useI18n } from "vue-i18n"
-import type { PortForward, PortForwardTarget, PortsApi } from "@deskfleet/client/ports"
+import type { PortForward, PortForwardHost, PortForwardTarget, PortsApi } from "@deskfleet/client/ports"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import UiButton from "../../components/common/UiButton.vue"
 import UiContextMenu from "../../components/common/UiContextMenu.vue"
@@ -23,7 +23,7 @@ const listError = ref("")
 const actionError = ref("")
 const dialogError = ref("")
 const dialogOpen = ref(false)
-const targetHost = ref("127.0.0.1")
+const targetHost = ref<PortForwardHost>("localhost")
 const targetPort = ref("")
 const localPort = ref("")
 const copiedText = ref("")
@@ -79,7 +79,7 @@ watchImmediate(() => props.active, enabled => {
 onScopeDispose(() => { scope++; revision++ })
 
 function openDialog(): void {
-  targetHost.value = "127.0.0.1"
+  targetHost.value = "localhost"
   targetPort.value = localPort.value = dialogError.value = ""
   dialogOpen.value = true
 }
@@ -104,7 +104,7 @@ async function start(): Promise<void> {
     // Build a plain DTO: props.target may be a Vue proxy and crosses Electron IPC.
     const forward = await api.start({
       target: { teamId: props.target.teamId, machineId: props.target.machineId },
-      targetHost: targetHost.value === "::1" ? "::1" : "127.0.0.1", targetPort: remote, localPort: local,
+      targetHost: targetHost.value === "::1" || targetHost.value === "127.0.0.1" ? targetHost.value : "localhost", targetPort: remote, localPort: local,
     })
     if (currentScope !== scope) return
     forwards.value.push(forward)
@@ -208,7 +208,7 @@ function openForwardInBrowser(forward: PortForward): void {
         <h3 class="m-0 text-base font-semibold">{{ t('ports.add') }}</h3>
         <p class="mb-5 mt-2 text-sm leading-relaxed text-ui-text-muted">{{ t('ports.dialogDescription') }}</p>
         <div class="space-y-4">
-          <div><label :for="`${fieldId}-host`" class="mb-1.5 block text-xs font-medium">{{ t('ports.remoteHost') }}</label><UiSelect :id="`${fieldId}-host`" v-model="targetHost" name="targetHost" :disabled="!!pending" :options="[{ value: '127.0.0.1', label: '127.0.0.1' }, { value: '::1', label: '::1' }]" class="w-full" /></div>
+          <div><label :for="`${fieldId}-host`" class="mb-1.5 block text-xs font-medium">{{ t('ports.remoteHost') }}</label><UiSelect :id="`${fieldId}-host`" v-model="targetHost" name="targetHost" :disabled="!!pending" :options="[{ value: 'localhost', label: 'localhost' }, { value: '127.0.0.1', label: '127.0.0.1' }, { value: '::1', label: '::1' }]" class="w-full" /></div>
           <div><label :for="`${fieldId}-remote`" class="mb-1.5 block text-xs font-medium">{{ t('ports.remotePort') }}</label><input :id="`${fieldId}-remote`" v-model="targetPort" name="targetPort" type="number" min="1" max="65535" step="1" required :disabled="!!pending" class="ui-input w-full" placeholder="3000"></div>
           <div><label :for="`${fieldId}-local`" class="mb-1.5 block text-xs font-medium">{{ t('ports.localPort') }}</label><input :id="`${fieldId}-local`" v-model="localPort" name="localPort" type="number" min="1" max="65535" step="1" :disabled="!!pending" class="ui-input w-full" :placeholder="t('ports.automatic')" :aria-describedby="`${fieldId}-automatic`"><p :id="`${fieldId}-automatic`" class="mb-0 mt-1.5 text-xs text-ui-text-muted">{{ t('ports.automaticHint') }}</p></div>
         </div>

@@ -79,7 +79,7 @@ export function useAgentSessionConfiguration({ providers, sessions, call, mutati
     }
     return JSON.stringify([
       params.provider, params.workspaceId ?? null, Boolean(params.composer),
-      Boolean(params.cache), params.includeMatrix !== false,
+      Boolean(params.cache), params.includeMatrix !== false, Boolean(params.preview),
       selectionKey(params), selectionKey(params.restore),
     ])
   }

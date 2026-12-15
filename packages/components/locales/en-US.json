@@ -1404,7 +1404,6 @@
       "loading": "Finding suggestions…",
       "empty": "No matching files or sessions.",
       "noSkills": "No matching skills available here from this agent.",
-      "noCommands": "No matching commands from this agent.",
       "refine": "Type more to narrow the results.",
       "keyboard": "↑↓ to choose · Enter or Tab to insert · Esc to dismiss",
       "remove": "Remove reference {name}",
@@ -1412,7 +1411,9 @@
       "adhdMode": {
         "enabled": "ADHD mode is on for this conversation. Send “stop adhd mode” to turn it off.",
         "disabled": "ADHD mode is off for this conversation."
-      }
+      },
+      "snippet": "Prompt snippets",
+      "noShortcuts": "No matching commands or prompt snippets."
     },
     "context": "Session context",
     "contextChoice": "Session context: {context}",
@@ -3045,5 +3046,31 @@
     "autoContinue": "Auto-continue on next launch",
     "notResumable": "Cannot auto-continue",
     "continuePrompt": "The previous turn was interrupted because DeskFleet exited. Please continue."
+  },
+  "promptSnippets": {
+    "title": "Prompt snippets",
+    "description": "Register reusable prompt text, then type its slash command in the composer to insert it in the draft.",
+    "add": "Add prompt snippet",
+    "edit": "Edit prompt snippet",
+    "empty": "No prompt snippets yet.",
+    "command": "Command",
+    "commandPlaceholder": "review",
+    "commandHint": "Type /{command} in the composer to insert this snippet.",
+    "descriptionLabel": "Description",
+    "descriptionPlaceholder": "Optional note shown in the completion list",
+    "content": "Prompt text",
+    "contentPlaceholder": "Write the prompt text to insert…",
+    "editNamed": "Edit /{command}",
+    "removeNamed": "Remove /{command}",
+    "remove": "Remove",
+    "removeTitle": "Remove /{command}?",
+    "removeHint": "The snippet will no longer appear in the composer. Existing drafts are unchanged.",
+    "errors": {
+      "command": "Enter a command name.",
+      "commandInvalid": "Use one word without spaces or slashes.",
+      "commandReserved": "This command is reserved by DeskFleet.",
+      "commandDuplicate": "Another prompt snippet already uses this command.",
+      "content": "Enter the prompt text."
+    }
   }
 }

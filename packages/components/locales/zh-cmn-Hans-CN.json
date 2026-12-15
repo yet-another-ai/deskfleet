@@ -1404,7 +1404,6 @@
       "loading": "正在查找补全项…",
       "empty": "没有匹配的文件或会话。",
       "noSkills": "此 Agent 没有可在此处使用的匹配技能。",
-      "noCommands": "此 Agent 没有匹配的命令。",
       "refine": "继续输入以缩小搜索范围。",
       "keyboard": "↑↓ 选择 · Enter 或 Tab 插入 · Esc 关闭",
       "remove": "移除引用 {name}",
@@ -1412,7 +1411,9 @@
       "adhdMode": {
         "enabled": "已为当前对话开启 ADHD 模式。发送 stop adhd mode 可关闭。",
         "disabled": "已关闭当前对话的 ADHD 模式。"
-      }
+      },
+      "snippet": "提示词片段",
+      "noShortcuts": "此 Agent 没有匹配的命令或提示词片段。"
     },
     "context": "会话上下文",
     "contextChoice": "会话上下文：{context}",
@@ -3045,5 +3046,31 @@
     "autoContinue": "下次启动时自动继续",
     "notResumable": "无法自动继续",
     "continuePrompt": "上一轮因退出 DeskFleet 而中断，请继续任务。"
+  },
+  "promptSnippets": {
+    "title": "提示词片段",
+    "description": "注册可复用的提示词，在输入框中输入斜杠命令即可插入草稿。",
+    "add": "添加提示词片段",
+    "edit": "编辑提示词片段",
+    "empty": "还没有提示词片段。",
+    "command": "命令",
+    "commandPlaceholder": "review",
+    "commandHint": "在输入框中输入 /{command} 以插入此片段。",
+    "descriptionLabel": "说明",
+    "descriptionPlaceholder": "补全列表中显示的可选备注",
+    "content": "提示词内容",
+    "contentPlaceholder": "输入要插入的提示词内容…",
+    "editNamed": "编辑 /{command}",
+    "removeNamed": "删除 /{command}",
+    "remove": "删除",
+    "removeTitle": "删除 /{command}？",
+    "removeHint": "此片段将不再出现在输入框中。现有草稿不会改变。",
+    "errors": {
+      "command": "请输入命令名称。",
+      "commandInvalid": "请使用不含空格或斜杠的单个词。",
+      "commandReserved": "此命令由 DeskFleet 保留。",
+      "commandDuplicate": "另一个提示词片段已使用此命令。",
+      "content": "请输入提示词内容。"
+    }
   }
 }
