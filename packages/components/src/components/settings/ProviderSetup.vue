@@ -90,16 +90,22 @@ let disposed = false
 let resumeProbe = false
 const { start: scheduleProbe, stop: cancelProbe } = useTimeoutFn(() => { void probe() }, 300, { immediate: false })
 
+/** Detach reactive proxies before provider input crosses an IPC boundary. */
+function providerInput(provider: AgentProviderInput): AgentProviderInput {
+  return { ...provider, env: { ...provider.env } }
+}
+
 watchImmediate(busy, value => emit("busy", value), { flush: "sync" })
 
 async function probe(installed = false): Promise<void> {
   cancelProbe()
-  const provider = props.provider
+  const current = props.provider
   // A disabled or missing provider never starts the request, so a debounced call must not leave the spinner up.
-  if (!provider || props.disabled || disposed) {
+  if (!current || props.disabled || disposed) {
     probing.value = false
     return
   }
+  const provider = providerInput(current)
   const request = ++revision
   probing.value = true
   result.value = null
@@ -161,7 +167,8 @@ watchImmediate(() => [props.provider?.template, props.provider?.binaryPath, JSON
 async function start(kind: "install" | "login"): Promise<void> {
   if (actionsDisabled.value || !props.provider || !(kind === "install" ? canInstall.value : canLogin.value)) return
   autoLoginPending.value = false
-  const provider = { ...props.provider, binaryPath: kind === "login" ? result.value!.binaryPath : props.provider.binaryPath }
+  const current = providerInput(props.provider)
+  const provider = { ...current, binaryPath: kind === "login" ? result.value!.binaryPath : current.binaryPath }
   starting.value = true
   error.value = null
   terminalFailure.value = null

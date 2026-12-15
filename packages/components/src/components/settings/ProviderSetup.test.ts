@@ -1,6 +1,6 @@
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils"
 import { createPinia } from "pinia"
-import { defineComponent, h, type Component } from "vue"
+import { defineComponent, h, reactive, type Component } from "vue"
 import { afterEach, expect, test, vi } from "vitest"
 import type { AgentProviderInput, ProviderProbeResult } from "@deskfleet/protocol/provider"
 import type { TerminalSummary } from "@deskfleet/protocol/terminal"
@@ -145,6 +145,17 @@ test("starts login automatically when requested by a login dialog", async () => 
   await flushPromises()
   expect(login).toHaveBeenCalledExactlyOnceWith({ ...provider, binaryPath: found.binaryPath })
   expect(view.find("[data-provider-stop]").exists()).toBe(true)
+})
+
+test("detaches reactive provider props before setup RPC calls", async () => {
+  const probe = vi.fn<(provider: AgentProviderInput) => Promise<ProviderProbeResult>>().mockResolvedValue(found)
+  const input = reactive<AgentProviderInput>({ template: "codex", name: "Codex", env: { PROFILE: "work" } })
+  const { view, login } = render(probe, input)
+  await flushPromises()
+  expect(() => structuredClone(probe.mock.calls[0]![0])).not.toThrow()
+  await view.get("[data-provider-login]").trigger("click")
+  await flushPromises()
+  expect(() => structuredClone(login.mock.calls[0]![0])).not.toThrow()
 })
 
 test.each([...([

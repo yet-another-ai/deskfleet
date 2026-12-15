@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Cloud, Cpu, LoaderCircle, LogIn, Zap } from "@lucide/vue"
-import { computed, ref, useId, watch } from "vue"
+import { computed, ref, shallowRef, useId, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import type { CentralApi, Machine } from "@deskfleet/client/central"
 import { withCentralRequestTrigger } from "@deskfleet/client/reporting-central"
@@ -39,7 +39,7 @@ const machineLoadError = ref<unknown>()
 const saving = ref(false)
 const saved = ref(false)
 const saveError = ref<unknown>()
-const loginTarget = ref<AgentProviderInput | null>(null)
+const loginTarget = shallowRef<AgentProviderInput | null>(null)
 const loginBusy = ref(false)
 const loginError = ref<unknown>()
 

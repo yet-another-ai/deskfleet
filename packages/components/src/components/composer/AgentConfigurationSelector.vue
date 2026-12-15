@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ChevronDown, LoaderCircle, LogIn } from "@lucide/vue"
-import { computed, nextTick, ref, useTemplateRef, watch } from "vue"
+import { computed, nextTick, ref, shallowRef, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import type { SessionConfigOption } from "@agentclientprotocol/sdk/unstable"
 import type { AgentChoice, AgentConfiguration } from "@deskfleet/client/agent-configuration"
@@ -57,7 +57,7 @@ watch(configuration, value => emit("configuration", value), { immediate: true })
 defineExpose({ discover })
 const root = useTemplateRef<InstanceType<typeof UiDropdownMenu>>("root")
 const machineClient = useMachineClient()
-const loginProvider = ref<AgentProviderInput | null>(null)
+const loginProvider = shallowRef<AgentProviderInput | null>(null)
 const loginBusy = ref(false)
 const loginError = ref<string | null>(null)
 const canLoginProvider = computed(() => !!selectedProvider.value && selectedProvider.value.template !== "acp")
