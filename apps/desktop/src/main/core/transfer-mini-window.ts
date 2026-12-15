@@ -4,7 +4,7 @@ import { dirname, join } from "node:path"
 import type { FileConflict, FileTransfer } from "@deskfleet/client/files"
 import { isTransferMiniRendererUrl, resolveRendererEntrypoint, resolveTransferMiniUrl } from "../../shared/renderer-security.ts"
 import { transferMiniChangedEvent, transferMiniEvents } from "../../shared/ipc-events.ts"
-import { attachTransferMiniRenderer, getTransferMiniIpc, handleApi, senderOf, targetWebContents } from "./ipc.ts"
+import { attachTransferMiniRenderer, getTransferMiniIpc, handleApi, senderOf, targetWebContents, type MainIpcContext } from "./ipc.ts"
 import { secureWebPreferences } from "./windows.ts"
 
 export const TRANSFER_MINI_WIDTH = 360
@@ -113,9 +113,14 @@ function initialBounds(host: WebContents): Rectangle {
  */
 export function createTransferMiniController(options: {
   queueFor(host: WebContents): TransferMiniQueue
+  /** Injected from the host's scoped DesktopIpc; defaults to the shared adapter for isolated tests. */
+  transferMiniIpc?: () => MainIpcContext
+  attachTransferMiniRenderer?: (window: BrowserWindow) => void
 }): TransferMiniController {
   const byHost = new Map<WebContents, MiniEntry>()
   const byMini = new Map<WebContents, MiniEntry>()
+  const getIpc = options.transferMiniIpc ?? getTransferMiniIpc
+  const attachRenderer = options.attachTransferMiniRenderer ?? attachTransferMiniRenderer
 
   const entryForSender = (): MiniEntry => {
     const entry = byMini.get(senderOf())
@@ -124,20 +129,24 @@ export function createTransferMiniController(options: {
   }
   const queueForEntry = (entry: MiniEntry): TransferMiniQueue => options.queueFor(entry.host)
 
-  const disposeIpc = handleApi(getTransferMiniIpc(), transferMiniEvents, {
-    transfers: () => queueForEntry(entryForSender()).transfers(),
-    cancel: id => queueForEntry(entryForSender()).cancel(validIdentifier(id)),
-    retry: (id, conflict) => queueForEntry(entryForSender()).retry(validIdentifier(id), validConflict(conflict)),
-    setCollapsed: (collapsed) => {
-      if (typeof collapsed !== "boolean") throw new Error("Invalid collapse state")
-      setCollapsed(entryForSender(), collapsed)
-    },
-    close: () => {
-      const entry = entryForSender()
-      // Let the invoke response settle before the sender document is destroyed.
-      setImmediate(() => { if (!entry.window.isDestroyed()) entry.window.close() })
-    },
-  })
+  let disposeIpc: (() => void) | undefined
+  function ensureIpc(): void {
+    if (disposeIpc) return
+    disposeIpc = handleApi(getIpc(), transferMiniEvents, {
+      transfers: () => queueForEntry(entryForSender()).transfers(),
+      cancel: id => queueForEntry(entryForSender()).cancel(validIdentifier(id)),
+      retry: (id, conflict) => queueForEntry(entryForSender()).retry(validIdentifier(id), validConflict(conflict)),
+      setCollapsed: (collapsed) => {
+        if (typeof collapsed !== "boolean") throw new Error("Invalid collapse state")
+        setCollapsed(entryForSender(), collapsed)
+      },
+      close: () => {
+        const entry = entryForSender()
+        // Let the invoke response settle before the sender document is destroyed.
+        setImmediate(() => { if (!entry.window.isDestroyed()) entry.window.close() })
+      },
+    })
+  }
 
   function scheduleSave(entry: MiniEntry): void {
     if (entry.saveTimer) clearTimeout(entry.saveTimer)
@@ -180,6 +189,7 @@ export function createTransferMiniController(options: {
       existing.window.focus()
       return
     }
+    ensureIpc()
     const bounds = initialBounds(host)
     const window = new BrowserWindow({
       ...bounds,
@@ -200,7 +210,7 @@ export function createTransferMiniController(options: {
     const entry: MiniEntry = { window, contents, host, collapsed: false, expanded: bounds }
     byHost.set(host, entry)
     byMini.set(contents, entry)
-    attachTransferMiniRenderer(window)
+    attachRenderer(window)
     contents.setWindowOpenHandler(() => ({ action: "deny" }))
     contents.on("will-navigate", (event, target) => {
       if (!isTransferMiniRendererUrl(target)) event.preventDefault()
@@ -230,7 +240,7 @@ export function createTransferMiniController(options: {
   function publish(host: WebContents, transfers: FileTransfer[]): void {
     const entry = byHost.get(host)
     if (!entry || entry.window.isDestroyed()) return
-    void getTransferMiniIpc().emit(transferMiniChangedEvent, transfers, targetWebContents(entry.contents))
+    void getIpc().emit(transferMiniChangedEvent, transfers, targetWebContents(entry.contents))
   }
 
   function closeForHost(host: WebContents): void {
@@ -252,7 +262,8 @@ export function createTransferMiniController(options: {
       }
       byHost.clear()
       byMini.clear()
-      disposeIpc()
+      disposeIpc?.()
+      disposeIpc = undefined
     },
   }
 }

@@ -2,7 +2,7 @@ import { desktopAccountOwner, desktopCoreOwner, requirePluginOwner } from "@desk
 import { mountPlugin, startPluginContainers, type PluginBoundary, type PluginDefinition } from "@deskfleet/client/core/plugin-host"
 import { TaskNotificationMonitor } from "@deskfleet/client/task-notification-monitor"
 import type { UpdateState } from "@deskfleet/client/updates"
-import { app, powerSaveBlocker, type PowerSaveBlocker } from "electron"
+import { app, powerSaveBlocker, type BrowserWindow, type PowerSaveBlocker } from "electron"
 import {
   createContainer, createNoopLogger, dispose, peek, provide, resolve, start, stop,
   type KeyReference, type Logger, type ProvidedKey,
@@ -24,11 +24,12 @@ import { createExitPrompt } from "./exit-prompt.ts"
 import { provideFiles } from "./files.ts"
 import { provideGoogleTag } from "./google-tag.ts"
 import { t } from "./i18n.ts"
-import type { MainIpcContext } from "./ipc.ts"
+import { attachTransferMiniRenderer, getTransferMiniIpc, type MainIpcContext } from "./ipc.ts"
 import { KeepAwakeController } from "./keep-awake.ts"
 import {
   auvBinaryCoreKey, auvPermissionsCoreKey, DESKTOP_MAIN_CORE_PRIVATE_KEYS, exitPromptCoreKey,
-  keepAwakeCoreKey, localAgentCoreKey, mainIpcCoreKey, notificationSettingsCoreKey, updatesCoreKey, windowIpcCoreKey,
+  attachTransferMiniRendererCoreKey, keepAwakeCoreKey, localAgentCoreKey, mainIpcCoreKey, notificationSettingsCoreKey,
+  transferMiniIpcCoreKey, updatesCoreKey, windowIpcCoreKey,
 } from "./keys.ts"
 import type { BackgroundLifecycle } from "./lifecycle.ts"
 import { LocalAgentController, type LocalAgentRuntime } from "./local-agent-controller.ts"
@@ -61,6 +62,8 @@ export interface DesktopCoreContainerOptions {
   readonly lifecycle: BackgroundLifecycle
   readonly mainIpc: MainIpcContext
   readonly windowIpc: MainIpcContext
+  readonly transferMiniIpc?: () => MainIpcContext
+  readonly attachTransferMiniRenderer?: (window: BrowserWindow) => void
   readonly userData: string
   readonly daemonDirectory?: string
   readonly workspaceDirectory?: string
@@ -84,6 +87,8 @@ export function createDesktopCoreContainer(options: DesktopCoreContainerOptions)
 
   const mainIpc = provide(container, mainIpcCoreKey, () => options.mainIpc)
   const windowIpc = provide(container, windowIpcCoreKey, () => options.windowIpc)
+  provide(container, transferMiniIpcCoreKey, () => options.transferMiniIpc ?? (() => getTransferMiniIpc()))
+  provide(container, attachTransferMiniRendererCoreKey, () => options.attachTransferMiniRenderer ?? attachTransferMiniRenderer)
   const lifecycle = provide(container, desktopLifecycleSystemKey, () => options.lifecycle)
   provide(container, mainIpcSystemKey, { dependsOn: { ipc: mainIpcCoreKey }, build: ({ dependsOn }) => dependsOn.ipc })
   provide(container, windowIpcSystemKey, { dependsOn: { ipc: windowIpcCoreKey }, build: ({ dependsOn }) => dependsOn.ipc })

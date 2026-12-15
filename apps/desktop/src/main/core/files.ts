@@ -9,7 +9,7 @@ import { WindowFiles } from "./files-controller.ts"
 import { isLocalFileTarget } from "./files-local.ts"
 import { createNativeFileEndpoint } from "./files-peer.ts"
 import { DocumentScope, handleApi, handleStreamInvoke, senderOf, targetWebContents } from "./ipc.ts"
-import { mainIpcCoreKey } from "./keys.ts"
+import { attachTransferMiniRendererCoreKey, mainIpcCoreKey, transferMiniIpcCoreKey } from "./keys.ts"
 import { createTransferMiniController, type TransferMiniController } from "./transfer-mini-window.ts"
 
 function object(value: unknown): Record<string, unknown> {
@@ -58,8 +58,8 @@ export const localDraftAttachmentDirectory = localSessionDirectory
 /** Main owns queues; each renderer document receives its own revocable authority. */
 export function provideFiles(container: Container) {
   return provide(container, "deskfleet:desktop-main:core:files", {
-    dependsOn: { central: centralApiSdkKey, ctx: mainIpcCoreKey },
-    build({ dependsOn: { central, ctx }, on, effect }) {
+    dependsOn: { central: centralApiSdkKey, ctx: mainIpcCoreKey, transferMiniIpc: transferMiniIpcCoreKey, attachTransferMiniRenderer: attachTransferMiniRendererCoreKey },
+    build({ dependsOn: { central, ctx, transferMiniIpc, attachTransferMiniRenderer }, on, effect }) {
       let mini: TransferMiniController | undefined
       const scope = new DocumentScope<{ manager: WindowFiles; uploads: Set<AbortController> }>({
         create: contents => {
@@ -110,6 +110,8 @@ export function provideFiles(container: Container) {
           if (!owner) throw new Error("File transfers are unavailable")
           return owner.manager
         },
+        transferMiniIpc,
+        attachTransferMiniRenderer,
       })
       const mgr = () => scope.ensure(senderOf()).manager
       effect(() => central.onEvent(event => { if (event.type === "accountChanged") scope.retireAll() }))

@@ -85,6 +85,8 @@ export function startDesktopHost(): void {
       lifecycle,
       mainIpc: ipc.mainIpc,
       windowIpc: ipc.windowIpc,
+      transferMiniIpc: () => ipc.transferMiniIpc,
+      attachTransferMiniRenderer: window => ipc.attachTransferMiniRenderer(window),
       userData,
       daemonDirectory,
       workspaceDirectory,

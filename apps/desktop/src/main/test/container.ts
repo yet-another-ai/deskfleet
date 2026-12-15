@@ -1,8 +1,8 @@
 import { createContext } from "@moeru/eventa"
 import { createContainer, createNoopLogger, provide, resolve, start, stop, type Container, type ProvidedKey } from "injeca"
 import { onTestFinished } from "vitest"
-import type { MainIpcContext } from "../core/ipc.ts"
-import { mainIpcCoreKey, windowIpcCoreKey } from "../core/keys.ts"
+import { attachTransferMiniRenderer, getTransferMiniIpc, type MainIpcContext } from "../core/ipc.ts"
+import { attachTransferMiniRendererCoreKey, mainIpcCoreKey, transferMiniIpcCoreKey, windowIpcCoreKey } from "../core/keys.ts"
 
 export function createTestMainContainer(options: {
   ctx?: MainIpcContext
@@ -12,6 +12,8 @@ export function createTestMainContainer(options: {
   const container: Container = createContainer({ logger: createNoopLogger() })
   provide(container, mainIpcCoreKey, () => ctx)
   provide(container, windowIpcCoreKey, () => ctx)
+  provide(container, transferMiniIpcCoreKey, () => () => getTransferMiniIpc())
+  provide(container, attachTransferMiniRendererCoreKey, () => attachTransferMiniRenderer)
   for (const [key, value] of options.provide ?? []) provide(container, key, () => value)
   const close = () => stop(container)
   onTestFinished(close)
