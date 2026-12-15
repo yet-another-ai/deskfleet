@@ -1,7 +1,9 @@
 import type { DesktopErrorReason } from "./desktop-media.ts"
 
-/** Desktop input travels over the desktop peer's reliable, ordered DataChannel. */
+/** Keys/buttons/settings use ordered delivery; movement and clipboard have separate lanes. */
 export const DESKTOP_INPUT_CHANNEL = "deskfleet-input"
+export const DESKTOP_POINTER_CHANNEL = "deskfleet-pointer"
+export const DESKTOP_CLIPBOARD_CHANNEL = "deskfleet-clipboard"
 
 /** Maximum UTF-8 byte length for synchronized plain-text clipboard payloads. */
 export const MAX_DESKTOP_CLIPBOARD_BYTES = 32 * 1024

@@ -202,7 +202,7 @@ impl InputWorker {
         Self::start_with_peer(display_id, None).await
     }
 
-    /// Initialize input and emit remote clipboard updates over `"deskfleet-input"`.
+    /// Initialize input and emit remote clipboard updates over `"deskfleet-clipboard"`.
     pub async fn start_with_peer(
         display_id: u32,
         peer: Option<Arc<crate::rtc::Peer>>,
@@ -244,7 +244,7 @@ impl InputWorker {
                                         serde_json::to_string(&HostInputReply::Clipboard { text })
                                 {
                                     let _ = runtime
-                                        .block_on(peer.send_text("deskfleet-input", &payload));
+                                        .block_on(peer.send_text("deskfleet-clipboard", &payload));
                                 }
                                 if let Some(focus) = text_input_focus
                                     && let Ok(payload) = serde_json::to_string(

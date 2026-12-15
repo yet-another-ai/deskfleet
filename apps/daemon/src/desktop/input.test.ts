@@ -17,7 +17,16 @@ function fixture() {
     authorize()
     if (!controlAllowed) throw new Error("control denied")
   })
-  const data = (text: string, isString = true) => channel.receive({ kind: "data", label: DESKTOP_INPUT_CHANNEL, data: Buffer.from(text), isString })
+  let epoch = 0, clipboardSequence = 0
+  const data = (text: string, isString = true) => {
+    let label = DESKTOP_INPUT_CHANNEL
+    try {
+      const event = JSON.parse(text) as { type?: string }
+      if (event.type === "clipboard") { label = "deskfleet-clipboard"; text = JSON.stringify({ ...event, epoch, sequence: ++clipboardSequence }) }
+      else if (event.type && event.type !== "configure") text = JSON.stringify({ type: "input", epoch: ++epoch, event })
+    } catch { /* Keep malformed payloads for the validation tests. */ }
+    return channel.receive({ kind: "data", label, data: Buffer.from(text), isString })
+  }
   const configure = (requestId: number, audio: boolean, control: boolean) => data(JSON.stringify({ type: "configure", requestId, audio, control }))
   return { channel, peer, input, output, settings, data, configure, revoke() { allowed = false }, denyControl() { controlAllowed = false } }
 }
@@ -190,4 +199,105 @@ test("reportError delivers classified terminal errors only while the input chann
   f.channel.close()
   assert.equal(await f.channel.reportError("after close"), false)
   assert.equal(f.output.length, 1)
+})
+
+const receive = (channel: DesktopInputChannel, label: string, message: unknown) => channel.receive({ kind: "data", label, isString: true, data: Buffer.from(JSON.stringify(message)) })
+
+test("disposable motion is newest-only and cannot overtake or rewind reliable click/release barriers", async () => {
+  const f = fixture()
+  await f.channel.started(true)
+  const move = (epoch: number, sequence: number, x: number) => receive(f.channel, "deskfleet-pointer", { type: "pointerMove", epoch, sequence, x, y: 0.5 })
+  await move(1, 2, 0.8)
+  await move(1, 1, 0.2)
+  assert.deepEqual(f.input, [])
+  await receive(f.channel, DESKTOP_INPUT_CHANNEL, { type: "input", epoch: 1, event: { type: "pointerButton", button: 0, pressed: true, x: 0.4, y: 0.5 } })
+  assert.deepEqual(f.input.map(text => JSON.parse(text).type), ["pointerButton", "pointerMove"])
+  assert.equal(JSON.parse(f.input[1]!).x, 0.8)
+  await receive(f.channel, DESKTOP_INPUT_CHANNEL, { type: "input", epoch: 2, event: { type: "releaseAll" } })
+  await move(1, 3, 0.1)
+  assert.equal(f.input.length, 3)
+})
+
+test("movement and clipboard are independently authorized and reject wrong-channel actions and epoch jumps", async () => {
+  const f = fixture()
+  await f.channel.started(true)
+  await assert.rejects(receive(f.channel, "deskfleet-pointer", { type: "key", epoch: 0, sequence: 1, x: 0, y: 0 }), /Invalid desktop pointer/)
+  await assert.rejects(receive(f.channel, "deskfleet-pointer", { type: "pointerMove", epoch: 10_000, sequence: 1, x: 0, y: 0 }), /Invalid desktop pointer/)
+  await assert.rejects(receive(f.channel, DESKTOP_INPUT_CHANNEL, { type: "input", epoch: 2, event: { type: "releaseAll" } }), /epoch/)
+  f.denyControl()
+  await assert.rejects(receive(f.channel, "deskfleet-pointer", { type: "pointerMove", epoch: 0, sequence: 2, x: 0, y: 0 }), /control denied/)
+  await assert.rejects(receive(f.channel, "deskfleet-clipboard", { type: "clipboard", epoch: 0, sequence: 1, text: "secret" }), /control denied/)
+  assert.deepEqual(f.input, [])
+})
+
+test("a paste barrier accepts its independent clipboard while preserving ordered keys and releases", async () => {
+  const f = fixture()
+  await f.channel.started(true)
+  const key = (code: string, pressed: boolean) => ({ type: "key", code, pressed, repeat: false })
+  const paste = receive(f.channel, DESKTOP_INPUT_CHANNEL, { type: "input", epoch: 1, event: key("KeyV", true), clipboard: 1 })
+  const release = receive(f.channel, DESKTOP_INPUT_CHANNEL, { type: "input", epoch: 2, event: { type: "releaseAll" } })
+  await Promise.resolve()
+  assert.deepEqual(f.input, [])
+  await receive(f.channel, "deskfleet-clipboard", { type: "clipboard", epoch: 0, sequence: 1, text: "latest" })
+  await Promise.all([paste, release])
+  assert.deepEqual(f.input.map(text => JSON.parse(text).type), ["clipboard", "key", "releaseAll"])
+})
+
+test("closing a pending paste discards queued keys and revocation prevents a deferred motion injection", async () => {
+  const f = fixture()
+  await f.channel.started(true)
+  const paste = receive(f.channel, DESKTOP_INPUT_CHANNEL, { type: "input", epoch: 1, event: { type: "key", code: "KeyV", pressed: true }, clipboard: 1 })
+  await Promise.resolve()
+  f.channel.close()
+  await paste
+  assert.deepEqual(f.input, [])
+  const g = fixture()
+  await g.channel.started(true)
+  const pending = receive(g.channel, "deskfleet-pointer", { type: "pointerMove", epoch: 0, sequence: 1, x: 0.5, y: 0.5 })
+  g.revoke()
+  await assert.rejects(pending, /revoked/)
+  assert.deepEqual(g.input, [])
+})
+
+test("a missing clipboard times out the paste without injecting KeyV or stranding the following release", async context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] })
+  const f = fixture()
+  await f.channel.started(true)
+  const paste = receive(f.channel, DESKTOP_INPUT_CHANNEL, { type: "input", epoch: 1, event: { type: "key", code: "KeyV", pressed: true }, clipboard: 1 })
+  const release = receive(f.channel, DESKTOP_INPUT_CHANNEL, { type: "input", epoch: 2, event: { type: "releaseAll" } })
+  await Promise.resolve()
+  context.mock.timers.tick(3_000)
+  await Promise.all([paste, release])
+  assert.deepEqual(f.input, ['{"type":"releaseAll"}'])
+  assert.match(f.output[0]!, /did not arrive before paste/)
+})
+
+test("host movement backlog retains only the latest while native input is busy", async () => {
+  const f = fixture()
+  await f.channel.started(true)
+  let finish!: () => void
+  const gate = new Promise<void>(resolve => { finish = resolve })
+  f.peer.sendDesktopInput = async text => {
+    if (JSON.parse(text).type === "key") await gate
+    f.input.push(text)
+  }
+  const key = receive(f.channel, DESKTOP_INPUT_CHANNEL, { type: "input", epoch: 1, event: { type: "key", code: "KeyA", pressed: true } })
+  await Promise.resolve()
+  const motion = Array.from({ length: 10_000 }, (_, n) => receive(f.channel, "deskfleet-pointer", { type: "pointerMove", epoch: 1, sequence: n + 1, x: n / 10_000, y: 0.5 }))
+  finish()
+  await Promise.all([key, ...motion])
+  assert.deepEqual(f.input.map(text => JSON.parse(text).type), ["key", "pointerMove"])
+  assert.equal(JSON.parse(f.input[1]!).x, 0.9999)
+})
+
+test("release rejects delayed old clipboard and a superseded paste never injects KeyV", async () => {
+  const f = fixture()
+  await f.channel.started(true)
+  await receive(f.channel, DESKTOP_INPUT_CHANNEL, { type: "input", epoch: 1, event: { type: "releaseAll" } })
+  await receive(f.channel, "deskfleet-clipboard", { type: "clipboard", epoch: 0, sequence: 1, text: "stale" })
+  assert.deepEqual(f.input, ['{"type":"releaseAll"}'])
+  await receive(f.channel, "deskfleet-clipboard", { type: "clipboard", epoch: 1, sequence: 2, text: "newer" })
+  await receive(f.channel, DESKTOP_INPUT_CHANNEL, { type: "input", epoch: 2, event: { type: "key", code: "KeyV", pressed: true }, clipboard: 1 })
+  assert.deepEqual(f.input.map(text => JSON.parse(text).type), ["releaseAll", "clipboard"])
+  assert.match(f.output.at(-1)!, /did not arrive before paste/)
 })

@@ -10,6 +10,7 @@ mod congestion;
 mod events;
 mod feedback;
 mod h265_payloader;
+mod input_channels;
 mod lan;
 mod lan_nic;
 pub mod mobile_ports;

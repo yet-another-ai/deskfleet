@@ -101,7 +101,7 @@ pub(crate) async fn run_peer(
         let result: Result<(), Error> = async {
             // Negotiate input once so the settings checkbox can enable it without
             // interrupting the video. Authorization still gates every input event.
-            peer.create_data_channel("deskfleet-input".into()).await?;
+            peer.create_desktop_input_channels().await?;
             // Pre-negotiate the reserved LAN bandwidth probe channel only when
             // PyroWave auto-upgrade or active PyroWave health checks apply.
             let monitor_lan = !force_codec
@@ -162,6 +162,9 @@ pub(crate) async fn run_peer(
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 codec: codec.into(),
             });
+            let mut input_wire = crate::input_wire::Sender::default();
+            let mut input_flush = tokio::time::interval(std::time::Duration::from_millis(16));
+            input_flush.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut input_open = false;
             let mut input_ready = false;
             let mut input_paused = false;
@@ -192,7 +195,7 @@ pub(crate) async fn run_peer(
                                     input.clear()?;
                                     // Always release before changing authorization on the ordered channel.
                                     if input_open {
-                                        crate::input_wire::send(&peer, &InputEvent::ReleaseAll).await?;
+                                        input_wire.send(&peer, &InputEvent::ReleaseAll).await?;
                                     }
                                     control = false;
                                 }
@@ -209,12 +212,12 @@ pub(crate) async fn run_peer(
                             },
                             Some(Command::Clipboard { text }) => {
                                 if control && input_open && input_ready && !input_paused && !text.is_empty() && text.len() <= deskfleet_input::MAX_CLIPBOARD_BYTES {
-                                    crate::input_wire::send(&peer, &InputEvent::Clipboard { text }).await?;
+                                    input_wire.send(&peer, &InputEvent::Clipboard { text }).await?;
                                 }
                             },
                             Some(Command::Input { event }) => {
                                 if control && input_open && input_ready && (!input_paused || matches!(event, InputEvent::ReleaseAll)) {
-                                    crate::input_wire::send(&peer, &event).await?;
+                                    input_wire.send(&peer, &event).await?;
                                 }
                             },
                             Some(Command::Text { text, paste_code, paste_shift }) => {
@@ -223,7 +226,7 @@ pub(crate) async fn run_peer(
                                 {
                                     input.clear()?;
                                     for event in events {
-                                        if !crate::input_wire::send(&peer, &event).await? {
+                                        if !input_wire.send(&peer, &event).await? {
                                             // Never paste stale remote clipboard contents after rejection.
                                             break;
                                         }
@@ -233,16 +236,19 @@ pub(crate) async fn run_peer(
                             Some(Command::PauseInput { paused }) => {
                                 input.clear()?;
                                 if control && input_open && input_ready {
-                                    crate::input_wire::send(&peer, &InputEvent::ReleaseAll).await?;
+                                    input_wire.send(&peer, &InputEvent::ReleaseAll).await?;
                                 }
                                 input_paused = paused;
                             },
                             Some(Command::Start { .. }) => return Err("viewer already started".into()),
                         },
+                        _ = input_flush.tick(), if input_wire.pending() => {
+                            input_wire.flush(&peer).await?;
+                        },
                         event = input.recv() => {
                             if let Some(event) = event? {
                                 if control && input_open && input_ready && (!input_paused || matches!(event, InputEvent::ReleaseAll)) {
-                                    crate::input_wire::send(&peer, &event).await?;
+                                    input_wire.send(&peer, &event).await?;
                                 }
                             } else { break; }
                         },
@@ -277,7 +283,7 @@ pub(crate) async fn run_peer(
                                     peer.send_text("deskfleet-input", &message).await?;
                                 }
                             },
-                            Some(PeerEvent::DataChannelClosed { label }) if label == "deskfleet-input" => {
+                            Some(PeerEvent::DataChannelClosed { label }) if matches!(label.as_str(), "deskfleet-input" | "deskfleet-pointer" | "deskfleet-clipboard") => {
                                 input_open = false;
                                 input_ready = false;
                                 if control {
@@ -286,9 +292,13 @@ pub(crate) async fn run_peer(
                                 deferred_configuration = None;
                                 configuration.fail(false, audio_enabled, "Desktop input channel closed")?;
                             },
-                            Some(PeerEvent::Data { label, data, is_string }) if input_open && label == "deskfleet-input" => {
+                            Some(PeerEvent::Data { label, data, is_string }) if input_open && (label == "deskfleet-input" || label == "deskfleet-clipboard") => {
                                 use crate::input_reply::Reply;
-                                match crate::input_reply::parse(&data, is_string)? {
+                                let reply = crate::input_reply::parse(&data, is_string)?;
+                                if (label == "deskfleet-clipboard") != matches!(reply, Reply::Clipboard { .. }) {
+                                    return Err("desktop reply is on the wrong channel".into());
+                                }
+                                match reply {
                                     Reply::Ready => {
                                         input_ready = true;
                                         protocol::emit(json!({"type":"inputReady"}))?;
@@ -371,7 +381,7 @@ pub(crate) async fn run_peer(
             #[cfg(any(target_os = "android", target_os = "ios"))]
             let _ = proxy.send_event(WindowEvent::InputEnabled(false));
             if input_open {
-                let _ = crate::input_wire::send(&peer, &InputEvent::ReleaseAll).await;
+                let _ = input_wire.send(&peer, &InputEvent::ReleaseAll).await;
             }
             decode_stop.send_replace(true);
             if let Some(monitor) = lan_monitor {

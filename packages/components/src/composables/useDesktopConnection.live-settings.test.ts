@@ -40,7 +40,7 @@ test("live audio and control toggles retain the peer, stream, codec, and capture
   expect(connection.stream.value).toBe(stream)
   expect(connection.inputReady.value).toBe(false)
   expect(connection.sendInput({ type: "key", code: "KeyA", pressed: true, repeat: false })).toBe(false)
-  expect(peer.input.send).toHaveBeenCalledWith(JSON.stringify({ type: "releaseAll" }))
+  expect(peer.input.send).toHaveBeenCalledWith(JSON.stringify({ type: "input", epoch: 1, event: { type: "releaseAll" } }))
   expect(configurations(peer)).toEqual([{ type: "configure", requestId: 1, audio: false, control: false }])
   peer.input.configured(1, false)
 
