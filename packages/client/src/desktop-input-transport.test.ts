@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import test from "node:test"
+import { test } from "vitest"
 import { DesktopInputEncoder, DesktopInputSender } from "./desktop-input-transport.ts"
 import { DESKTOP_CLIPBOARD_CHANNEL, DESKTOP_INPUT_CHANNEL, DESKTOP_POINTER_CHANNEL } from "./desktop-input.ts"
 
