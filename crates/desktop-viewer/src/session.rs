@@ -227,7 +227,9 @@ pub(crate) async fn run_peer(
                                     input.clear()?;
                                     for event in events {
                                         if !input_wire.send(&peer, &event).await? {
-                                            // Never paste stale remote clipboard contents after rejection.
+                                            // A rejected KeyV may follow synthetic modifier presses.
+                                            // Release those without replaying the rejected paste.
+                                            input_wire.send(&peer, &InputEvent::ReleaseAll).await?;
                                             break;
                                         }
                                     }
@@ -308,6 +310,12 @@ pub(crate) async fn run_peer(
                                     Reply::Error { error, reason } => {
                                         failure_reason = reason;
                                         return Err(error.into());
+                                    }
+                                    Reply::ResetInput => {
+                                        if control && input_ready {
+                                            input.clear()?;
+                                            input_wire.send(&peer, &InputEvent::ReleaseAll).await?;
+                                        }
                                     }
                                     Reply::InputError { error } => {
                                         protocol::emit(json!({"type":"inputError", "error":error}))?;

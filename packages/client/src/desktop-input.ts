@@ -35,6 +35,7 @@ export interface DesktopSettingsMessage {
 
 export type DesktopInputReply =
   | { type: "ready" }
+  | { type: "resetInput" }
   | { type: "error"; error: string; reason?: DesktopErrorReason }
   /** One input was rejected; media and subsequent input remain available. */
   | { type: "inputError"; error: string }

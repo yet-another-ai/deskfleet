@@ -6,6 +6,8 @@ export const DESKTOP_INPUT_CHANNEL = "deskfleet-input"
 /** Host-side leak-prevention backstop while a failed desktop peer drains its terminal error to the viewer. */
 export const DESKTOP_ERROR_DRAIN_TIMEOUT_MS = 5_000
 type DesktopPeer = Pick<NativePeer, "sendText" | "sendDesktopInput" | "setDesktopControl" | "setDesktopAudio">
+const MAX_PENDING_ACTIONS = 256
+type ClipboardUpdate = { sequence: number; text: string }
 
 /** Input belongs to a streaming peer and its selected display, never to signaling. */
 export class DesktopInputChannel {
@@ -24,11 +26,15 @@ export class DesktopInputChannel {
   #motionScheduled = false
   #ordered = Promise.resolve()
   #queued = 0
-  #clipboardQueue = Promise.resolve()
-  #clipboardQueued = 0
+  // A copy made after an action may arrive before that action. Keep at most
+  // one value per epoch, bounded by the same lookahead as reliable input.
+  #futureClipboards = new Map<number, ClipboardUpdate>()
+  #pendingClipboard: ClipboardUpdate | undefined
+  #writingClipboard = false
   #clipboardSeen = 0
   #clipboardApplied = 0
-  #clipboardFloor = 0
+  #updateFloor = 0
+  #disconnected = false
   #clipboardChanged = new Set<() => void>()
 
   constructor(peer: DesktopPeer, authorizeStream: () => void, authorizeControl: () => void) {
@@ -57,8 +63,17 @@ export class DesktopInputChannel {
   receive(event: PeerEvent): Promise<void> {
     if (this.#closed) return Promise.resolve()
     if (event.kind === "stateChanged" && event.state === "disconnected" && this.#enabled) {
-      this.#motion = null
-      return this.#enqueue(() => this.#peer.sendDesktopInput(JSON.stringify({ type: "releaseAll" })))
+      this.#disconnected = true
+      this.#cancelUpdates()
+      return this.#enqueue(async () => {
+        // Earlier actions may have finished while this release was queued.
+        this.#cancelUpdates()
+        if (this.#enabled) await this.#peer.sendDesktopInput(JSON.stringify({ type: "releaseAll" }))
+      })
+    }
+    if (event.kind === "stateChanged" && event.state === "connected" && this.#disconnected) {
+      this.#disconnected = false
+      return this.#enqueue(() => this.#requestReset())
     }
     if (![DESKTOP_INPUT_CHANNEL, DESKTOP_POINTER_CHANNEL, DESKTOP_CLIPBOARD_CHANNEL].includes(event.label ?? "")) return Promise.resolve()
     if (event.kind === "dataChannelOpen" && event.label === DESKTOP_INPUT_CHANNEL) {
@@ -88,7 +103,7 @@ export class DesktopInputChannel {
     if (!this.#enabled && this.#draining) {
       // Advance the reliable fence even for input drained after disabling control.
       if (event.label === DESKTOP_INPUT_CHANNEL && message.type === "input") {
-        return this.#enqueue(async () => { this.#advance(message.epoch); this.#motion = null })
+        return this.#enqueue(async () => { this.#epoch = this.#nextEpoch(message.epoch); this.#motion = null })
       }
       return
     }
@@ -96,10 +111,10 @@ export class DesktopInputChannel {
     if (!this.#enabled) throw new Error("Desktop control is not enabled")
     if (event.label === DESKTOP_POINTER_CHANNEL) {
       if (event.data.length > 4096 || message.type !== "pointerMove"
-        || !counter(message.epoch) || message.epoch > this.#epoch + 256
+        || !counter(message.epoch) || message.epoch > this.#epoch + MAX_PENDING_ACTIONS
         || !counter(message.sequence) || !position(message)
         || Object.keys(message).some(key => !["type", "epoch", "sequence", "x", "y"].includes(key))) throw new Error("Invalid desktop pointer message")
-      if (message.epoch < this.#epoch || message.sequence <= this.#motionSequence) return
+      if (this.#disconnected || message.epoch < this.#updateFloor || message.epoch < this.#epoch || message.sequence <= this.#motionSequence) return
       this.#motionSequence = message.sequence
       this.#motion = message as { epoch: number; sequence: number; x: number; y: number }
       if (this.#motionScheduled) return
@@ -111,30 +126,18 @@ export class DesktopInputChannel {
     }
     if (event.label === DESKTOP_CLIPBOARD_CHANNEL) {
       if (message.type !== "clipboard" || !counter(message.sequence) || message.sequence <= this.#clipboardSeen
-        || !counter(message.epoch) || message.epoch > this.#epoch + 256
-        || message.sequence > this.#clipboardSeen + 1024 || typeof message.text !== "string"
+        || !counter(message.epoch) || message.epoch > this.#epoch + MAX_PENDING_ACTIONS
+        || typeof message.text !== "string"
         || Object.keys(message).some(key => !["type", "epoch", "sequence", "text"].includes(key))) throw new Error("Invalid desktop clipboard message")
-      if (this.#clipboardQueued >= 2) throw new Error("Desktop clipboard queue is full")
       this.#clipboardSeen = message.sequence
-      const sequence = message.sequence
-      const epoch = message.epoch
-      this.#clipboardQueued++
-      const result = this.#clipboardQueue.then(async () => {
-        if (this.#closed || !this.#enabled || epoch < this.#clipboardFloor) return
-        try {
-          await this.#inject({ type: "clipboard", text: message.text })
-          this.#clipboardApplied = sequence
-          for (const changed of this.#clipboardChanged) changed()
-        } catch (error) {
-          this.#authorizeStream()
-          this.#authorizeControl()
-          if (!this.#closed) await this.#peer.sendText(DESKTOP_INPUT_CHANNEL, JSON.stringify({
-            type: "inputError", error: error instanceof Error ? error.message : String(error),
-          }))
-        }
-      })
-      this.#clipboardQueue = result.catch(() => {}).finally(() => { this.#clipboardQueued-- })
-      return result
+      if (this.#disconnected || message.epoch < this.#updateFloor) return
+      const update = { sequence: message.sequence, text: message.text }
+      if (message.epoch > this.#epoch) {
+        this.#futureClipboards.set(message.epoch, update)
+        return
+      }
+      this.#pendingClipboard = update
+      return this.#flushClipboard()
     }
     if (message.type !== "input" || !message.event || typeof message.event !== "object" || Array.isArray(message.event)
       || Object.keys(message).some(key => !["type", "epoch", "event", "pointer", "clipboard"].includes(key))) throw new Error("Invalid desktop input envelope")
@@ -142,12 +145,12 @@ export class DesktopInputChannel {
     if (input.type === "pointerMove" || input.type === "clipboard" || input.type === "configure") throw new Error("Input is on the wrong desktop channel")
     if (message.pointer !== undefined && (input.type !== "wheel" || !position(message.pointer))) throw new Error("Invalid desktop pointer barrier")
     if (message.clipboard !== undefined && (!counter(message.clipboard) || input.type !== "key" || input.code !== "KeyV" || input.pressed !== true)) throw new Error("Invalid desktop clipboard barrier")
-    return this.#enqueue(async () => {
-      this.#advance(message.epoch)
-      if (this.#motion && this.#motion.epoch < this.#epoch) this.#motion = null
-      if (input.type === "releaseAll") this.#clipboardFloor = this.#epoch
-      if (!this.#enabled && this.#draining) return
+    await this.#enqueue(async () => {
+      const next = this.#nextEpoch(message.epoch)
+      if (this.#motion && this.#motion.epoch < next) this.#motion = null
+      if (input.type === "releaseAll") this.#discardUpdatesBefore(next)
       try {
+        if (!this.#enabled && this.#draining) return
         if (event.data!.length > 4096) throw new Error("Invalid desktop input message")
         if (message.clipboard !== undefined) await this.#waitClipboard(message.clipboard as number)
         if (message.pointer) await this.#inject({ type: "pointerMove", x: (message.pointer as { x: number }).x, y: (message.pointer as { y: number }).y })
@@ -156,24 +159,35 @@ export class DesktopInputChannel {
         if (message.clipboard !== undefined && this.#clipboardApplied !== message.clipboard) throw new Error("Desktop clipboard changed before paste")
         await this.#inject(input)
       } catch (error) {
+        if (message.clipboard !== undefined && this.#epoch < this.#updateFloor) return
         // Authorization failures still escape and close the peer.
         this.#authorizeStream()
         this.#authorizeControl()
         if (!this.#closed) await this.#peer.sendText(DESKTOP_INPUT_CHANNEL, JSON.stringify({
           type: "inputError", error: error instanceof Error ? error.message : String(error),
         }))
+      } finally {
+        // A paste owns the current clipboard through completion of KeyV.
+        this.#epoch = next
+        const update = this.#futureClipboards.get(next)
+        if (update && (!this.#pendingClipboard || update.sequence > this.#pendingClipboard.sequence)) {
+          this.#pendingClipboard = update
+        }
+        this.#futureClipboards.delete(next)
       }
       await this.#flushMotion()
     })
+    // Outside #ordered so a slow OS clipboard never blocks ordinary actions.
+    await this.#flushClipboard()
   }
 
-  #advance(epoch: unknown): void {
+  #nextEpoch(epoch: unknown): number {
     if (!counter(epoch) || epoch !== this.#epoch + 1) throw new Error("Invalid desktop input epoch")
-    this.#epoch = epoch
+    return epoch
   }
 
   #enqueue(operation: () => Promise<void>): Promise<void> {
-    if (this.#queued >= 256) return Promise.reject(new Error("Desktop input queue is full"))
+    if (this.#queued >= MAX_PENDING_ACTIONS) return Promise.reject(new Error("Desktop input queue is full"))
     this.#queued++
     const result = this.#ordered.then(async () => { if (!this.#closed) await operation() })
     this.#ordered = result.catch(() => {}).finally(() => { this.#queued-- })
@@ -189,17 +203,67 @@ export class DesktopInputChannel {
 
   async #flushMotion(): Promise<void> {
     const motion = this.#motion
-    if (!motion || motion.epoch !== this.#epoch || !this.#enabled || this.#closed) return
+    if (!motion || motion.epoch !== this.#epoch || motion.epoch < this.#updateFloor || this.#disconnected || !this.#enabled || this.#closed) return
     this.#motion = null
     await this.#inject({ type: "pointerMove", x: motion.x, y: motion.y })
   }
 
+  #cancelUpdates(): void {
+    this.#motion = null
+    this.#futureClipboards.clear()
+    this.#discardUpdatesBefore(this.#epoch + 1)
+  }
+
+  #discardUpdatesBefore(epoch: number): void {
+    this.#updateFloor = Math.max(this.#updateFloor, epoch)
+    if (this.#motion && this.#motion.epoch < this.#updateFloor) this.#motion = null
+    this.#pendingClipboard = undefined
+    this.#clipboardApplied = 0
+    for (const changed of this.#clipboardChanged) changed()
+  }
+
+  async #requestReset(): Promise<void> {
+    // Only the sender can advance the wire epoch. Ask it for an ordered
+    // release even when the viewer never observed the host's disconnect.
+    if (!this.#enabled || !this.#open || this.#closed || this.#disconnected || this.#epoch >= this.#updateFloor) return
+    this.#authorizeStream()
+    this.#authorizeControl()
+    await this.#peer.sendText(DESKTOP_INPUT_CHANNEL, JSON.stringify({ type: "resetInput" }))
+  }
+
+  async #flushClipboard(): Promise<void> {
+    if (this.#writingClipboard) return
+    this.#writingClipboard = true
+    try {
+      while (this.#enabled && !this.#closed && !this.#disconnected) {
+        const update = this.#pendingClipboard
+        if (!update) return
+        this.#pendingClipboard = undefined
+        const floor = this.#updateFloor
+        try {
+          await this.#inject({ type: "clipboard", text: update.text })
+          if (floor !== this.#updateFloor || this.#closed || !this.#enabled) continue
+          this.#clipboardApplied = update.sequence
+          for (const changed of this.#clipboardChanged) changed()
+        } catch (error) {
+          this.#authorizeStream()
+          this.#authorizeControl()
+          if (!this.#closed) await this.#peer.sendText(DESKTOP_INPUT_CHANNEL, JSON.stringify({
+            type: "inputError", error: error instanceof Error ? error.message : String(error),
+          }))
+        }
+      }
+    } finally {
+      this.#writingClipboard = false
+    }
+  }
+
   async #waitClipboard(sequence: number): Promise<void> {
-    if (sequence > this.#clipboardSeen + 1024) throw new Error("Invalid desktop clipboard barrier")
+    if (sequence === 0 || this.#epoch < this.#updateFloor) throw new Error("Invalid desktop clipboard barrier")
     if (this.#clipboardApplied < sequence) {
       await new Promise<void>(resolve => {
         const done = () => { clearTimeout(timer); this.#clipboardChanged.delete(changed); resolve() }
-        const changed = () => { if (this.#closed || this.#clipboardApplied >= sequence) done() }
+        const changed = () => { if (this.#closed || this.#epoch < this.#updateFloor || this.#clipboardApplied >= sequence) done() }
         const timer = setTimeout(done, 3_000)
         this.#clipboardChanged.add(changed)
       })
@@ -221,7 +285,11 @@ export class DesktopInputChannel {
       if (control) this.#authorizeControl()
       if (control !== this.#enabled) {
         // Native disabling removes the worker even if joining its cleanup fails.
-        if (!control) { this.#enabled = false; this.#draining = true; this.#motion = null; this.#clipboardFloor = this.#epoch + 1 }
+        if (!control) {
+          this.#enabled = false
+          this.#draining = true
+          this.#cancelUpdates()
+        }
         await this.#peer.setDesktopControl(control)
         this.#enabled = control
         this.#draining = !control
@@ -237,6 +305,7 @@ export class DesktopInputChannel {
     if (!this.#closed) await this.#peer.sendText(DESKTOP_INPUT_CHANNEL, JSON.stringify({
       type: "configured", requestId, control: this.#enabled, audio: this.#audio,
     }))
+    if (control) await this.#requestReset()
   }
 
   /** Deliver a terminal desktop error on the ordered input channel before peer teardown. */
@@ -255,8 +324,7 @@ export class DesktopInputChannel {
 
   close(): void {
     this.#closed = true
-    this.#motion = null
-    for (const changed of this.#clipboardChanged) changed()
+    this.#cancelUpdates()
   }
 }
 

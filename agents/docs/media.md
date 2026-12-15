@@ -1051,9 +1051,10 @@ adjacent pointer moves or clipboard updates, preserving key/button/wheel orderin
 discards pending input and the overflowing action, then queues `ReleaseAll`
 without closing the video. Focus-loss release also clears pending presses.
 Reliable actions already being sent precede the reset; fresh actions follow it.
-The transport keeps only the latest unsent pointer position and clipboard update.
-Release clears both pending updates, and receiver epochs reject delayed movement
-and clipboard from before the release. Actual transport send failures still close the peer.
+The transport keeps the latest unsent pointer position and coalesces clipboard
+updates until a paste references them. Release discards unreferenced updates
+while preserving transfers needed by earlier pastes. Actual transport send
+failures still close the peer.
 
 The receive task and blocking decode worker run independently of the window.
 `deskfleet-gstreamer-media::RtpVideoDecoder` loads GStreamer on demand and feeds full
@@ -1358,8 +1359,8 @@ remote control state.
 The viewer uses three DataChannels: reliable, ordered `deskfleet-input` for
 buttons, keys, wheel, release and settings; unordered `deskfleet-pointer` with no
 retransmission for pointer movement; and reliable, ordered `deskfleet-clipboard`
-for clipboard transfers. A sender retains only the newest unsent movement or
-clipboard update, sending it when that channel's buffer is empty. Reliable input
+for clipboard transfers. A sender sends pending movement and clipboard updates
+when the corresponding channel's buffer is empty. Reliable input
 has a 64 KiB buffered-send budget and fails the peer on overflow. Movement cannot
 fill this queue or queue ahead of clipboard transfer. The channels still share
 the SCTP association and available network bandwidth; separate queues do not
@@ -1370,9 +1371,13 @@ a monotonically increasing sequence; the host retains at most one future positio
 rejects old epochs or reordered movement, and applies it only after its matching
 reliable action. Buttons carry their target position, and wheel actions snapshot
 the latest pointer position, so dropped movement cannot retarget those actions.
-The host bounds its ordered work queue to 256 entries and its clipboard queue to
-two entries. Native viewers flush pending updates on a persistent 16 ms interval;
-browser viewers use channel-open and buffered-amount notifications.
+The host bounds its ordered work queue to 256 entries. Clipboard writes run
+one at a time. While a write is in progress the host keeps the newest eligible
+update and at most one update per future epoch within the same 256-action limit.
+A future update becomes eligible only after its preceding action finishes,
+so another copy cannot replace text during an earlier paste. Native viewers
+flush pending updates on a persistent 16 ms interval. Browser viewers use
+channel-open and buffered-amount notifications.
 
 `pointerMove` and `pointerButton` use normalized display coordinates
 in [0, 1]; the viewer removes the video's letterboxing before mapping pointer
@@ -1400,9 +1405,16 @@ baseline once. Hardware and toolbar paste keys reference their clipboard
 sequence. Ordinary actions continue independently of clipboard transfer; only
 the paste shortcut waits, for up to three seconds, before its following ordered
 key releases proceed. Missing or superseded clipboard updates reject that paste
-instead of injecting KeyV against stale text. Release clears pending transfers
-and their paste references; clipboard epochs reject late transfers from before
-the release or control disable.
+instead of injecting KeyV against stale text. Each viewer retains up to 16
+distinct unsent clipboard updates referenced by accepted pastes in order,
+plus the newest unreferenced update. At capacity the viewer rejects a paste
+that needs another slot without consuming an input epoch.
+
+Release clears the sender's paste reference and fences earlier movement and
+clipboard epochs on the host. A disconnect also cancels waiting pastes and
+discards buffered updates. On reconnect or re-enabling control the host may
+request an ordered release with `resetInput`. This lets the viewer advance
+the epoch even if only the host observed the disconnect.
 The native floating toolbar's explicit clipboard action works independently of
 automatic sharing while input is enabled. Target clipboard integration uses Win32
 `CF_UNICODETEXT` on the bound input desktop (including across the Windows

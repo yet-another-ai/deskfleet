@@ -8,6 +8,7 @@ use crate::Error;
 #[serde(tag = "type", rename_all = "camelCase")]
 pub(crate) enum Reply {
     Ready,
+    ResetInput,
     Error {
         error: String,
         #[serde(default)]
@@ -51,6 +52,16 @@ pub(crate) fn parse(data: &[u8], is_string: bool) -> Result<Reply, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepts_ordered_input_reset_requests_and_rejects_binary_resets() {
+        assert!(matches!(
+            parse(br#"{"type":"resetInput"}"#, true).unwrap(),
+            Reply::ResetInput
+        ));
+        assert!(parse(br#"{"type":"resetInput"}"#, false).is_err());
+        assert!(parse(br#"{"type":"reset_input"}"#, true).is_err());
+    }
 
     #[test]
     fn accepts_only_ready_and_preserves_remote_errors() {

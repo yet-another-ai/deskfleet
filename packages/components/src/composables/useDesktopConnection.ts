@@ -416,6 +416,10 @@ export function useDesktopConnection(api: DesktopMediaApi) {
               active.inputReady = true
               inputReady.value = state.value === "connected"
               if (inputReady.value) clearTimeout(active.timeout)
+            } else if (message.type === "resetInput") {
+              if (active.options.control && active.inputReady && channel.readyState === "open") {
+                active.inputSender?.send({ type: "releaseAll" })
+              }
             } else if (message.type === "configured" || message.type === "configurationError") {
               if (typeof message.requestId !== "number" || message.requestId !== active.liveSettings.pending?.requestId) return
               if (typeof message.control !== "boolean" || typeof message.audio !== "boolean") throw new Error("Invalid desktop configuration response")

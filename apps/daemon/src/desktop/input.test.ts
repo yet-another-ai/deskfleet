@@ -301,3 +301,120 @@ test("release rejects delayed old clipboard and a superseded paste never injects
   assert.deepEqual(f.input.map(text => JSON.parse(text).type), ["releaseAll", "clipboard"])
   assert.match(f.output.at(-1)!, /did not arrive before paste/)
 })
+
+const copy = (channel: DesktopInputChannel, epoch: number, sequence: number, text: string) =>
+  receive(channel, "deskfleet-clipboard", { type: "clipboard", epoch, sequence, text })
+const pasteAt = (channel: DesktopInputChannel, epoch: number, clipboard: number) =>
+  receive(channel, DESKTOP_INPUT_CHANNEL, { type: "input", epoch, clipboard, event: { type: "key", code: "KeyV", pressed: true } })
+
+function gate() {
+  let open!: () => void
+  const wait = new Promise<void>(resolve => { open = resolve })
+  return { wait, open }
+}
+
+test("a slow clipboard write coalesces a burst without blocking keys or closing the peer", async () => {
+  const f = fixture()
+  await f.channel.started(true)
+  const writing = gate(), finish = gate()
+  f.peer.sendDesktopInput = async text => {
+    f.input.push(text)
+    if (JSON.parse(text).text === "first") {
+      writing.open()
+      await finish.wait
+    }
+  }
+  const first = copy(f.channel, 0, 1, "first")
+  await writing.wait
+  const burst = Array.from({ length: 100 }, (_, i) => copy(f.channel, 0, i + 2, String(i)))
+  const drained = Promise.all([first, ...burst])
+  await f.data('{"type":"key","code":"KeyA","pressed":true}')
+  assert.equal(JSON.parse(f.input[1]!).code, "KeyA")
+  finish.open()
+  await drained
+  assert.deepEqual(f.input.map(text => JSON.parse(text).text), ["first", undefined, "99"])
+  assert.deepEqual(f.output, [])
+})
+
+test("a newer clipboard arriving before its preceding paste cannot overtake that paste", async () => {
+  const f = fixture()
+  await f.channel.started(true)
+  await copy(f.channel, 0, 1, "one")
+  await copy(f.channel, 1, 2, "two")
+  await copy(f.channel, 2, 3, "three")
+  await copy(f.channel, 2, 4, "last")
+  assert.equal(f.input.length, 1)
+  await pasteAt(f.channel, 1, 1)
+  await pasteAt(f.channel, 2, 2)
+  assert.deepEqual(f.input.map(text => JSON.parse(text).text ?? JSON.parse(text).code), ["one", "KeyV", "two", "KeyV", "last"])
+  assert.deepEqual(f.output, [])
+})
+
+test("clipboard updates cannot slip between selecting a paste and finishing native key injection", async () => {
+  const f = fixture()
+  await f.channel.started(true)
+  const writing = gate(), finish = gate()
+  f.peer.sendDesktopInput = async text => {
+    if (JSON.parse(text).code === "KeyV") {
+      writing.open()
+      await finish.wait
+    }
+    f.input.push(text)
+  }
+  const paste = pasteAt(f.channel, 1, 1)
+  await copy(f.channel, 0, 1, "pasted")
+  await writing.wait
+  await copy(f.channel, 1, 2, "after")
+  finish.open()
+  await paste
+  assert.deepEqual(f.input.map(text => JSON.parse(text).text ?? JSON.parse(text).code), ["pasted", "KeyV", "after"])
+})
+
+test("disconnect fences same-epoch motion and clipboard while preserving the next reliable epoch", async () => {
+  const f = fixture()
+  await f.channel.started(true)
+  await f.channel.receive({ kind: "dataChannelOpen", label: DESKTOP_INPUT_CHANNEL })
+  const move = (epoch: number, sequence: number) =>
+    receive(f.channel, "deskfleet-pointer", { type: "pointerMove", epoch, sequence, x: 0.2, y: 0.5 })
+  await f.data('{"type":"key","code":"KeyA","pressed":true}')
+  await f.channel.receive({ kind: "stateChanged", state: "disconnected" })
+  await f.channel.receive({ kind: "stateChanged", state: "connected" })
+  await move(1, 1)
+  await copy(f.channel, 1, 1, "old")
+  assert.deepEqual(f.input.map(text => JSON.parse(text).type), ["key", "releaseAll"])
+  assert.equal(JSON.parse(f.output.at(-1)!).type, "resetInput")
+  await f.data('{"type":"releaseAll"}')
+  await move(2, 2)
+  await copy(f.channel, 2, 2, "new")
+  assert.deepEqual(f.input.map(text => JSON.parse(text).type), ["key", "releaseAll", "releaseAll", "pointerMove", "clipboard"])
+})
+
+test("disconnect cancels a waiting paste and discards updates buffered for later actions", async context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] })
+  const f = fixture()
+  await f.channel.started(true)
+  await f.channel.receive({ kind: "dataChannelOpen", label: DESKTOP_INPUT_CHANNEL })
+  await copy(f.channel, 2, 2, "discarded")
+  await receive(f.channel, "deskfleet-pointer", { type: "pointerMove", epoch: 2, sequence: 1, x: 0.1, y: 0.5 })
+  const paste = pasteAt(f.channel, 1, 1)
+  await Promise.resolve()
+  await f.channel.receive({ kind: "stateChanged", state: "disconnected" })
+  await paste
+  await f.channel.receive({ kind: "stateChanged", state: "connected" })
+  await receive(f.channel, DESKTOP_INPUT_CHANNEL, { type: "input", epoch: 2, event: { type: "releaseAll" } })
+  assert.deepEqual(f.output.map(text => JSON.parse(text).type), ["ready", "resetInput"])
+  assert.deepEqual(f.input.map(text => JSON.parse(text).type), ["releaseAll", "releaseAll"])
+})
+
+test("reenabling control acknowledges the setting before requesting a new input epoch", async () => {
+  const f = fixture()
+  await f.channel.started(true)
+  await f.channel.receive({ kind: "dataChannelOpen", label: DESKTOP_INPUT_CHANNEL })
+  await f.configure(1, false, false)
+  await f.configure(2, false, true)
+  assert.deepEqual(f.output.map(text => JSON.parse(text).type), ["ready", "configured", "configured", "resetInput"])
+  await copy(f.channel, 0, 1, "stale")
+  await f.data('{"type":"releaseAll"}')
+  await copy(f.channel, 1, 2, "fresh")
+  assert.deepEqual(f.input.map(text => JSON.parse(text)), [{ type: "releaseAll" }, { type: "clipboard", text: "fresh" }])
+})
