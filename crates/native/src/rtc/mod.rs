@@ -17,14 +17,16 @@ mod pacing;
 mod ports;
 mod pyrowave_payloader;
 mod receive;
+mod recovery;
+mod repair;
 mod runtime;
 mod sample_track;
 mod types;
 
 pub use congestion::{
-    BitrateController, INITIAL_BITRATE_BPS, MIN_BITRATE_BPS, PYROWAVE_DEFAULT_CEILING_BPS,
-    PYROWAVE_DOWNGRADE_BANDWIDTH_BPS, PYROWAVE_INITIAL_BITRATE_BPS, PYROWAVE_MIN_BANDWIDTH_BPS,
-    bitrate_ceiling,
+    BitrateController, DEFAULT_VIDEO_CEILING_BPS, INITIAL_BITRATE_BPS, MIN_BITRATE_BPS,
+    PYROWAVE_DEFAULT_CEILING_BPS, PYROWAVE_DOWNGRADE_BANDWIDTH_BPS, PYROWAVE_INITIAL_BITRATE_BPS,
+    PYROWAVE_MIN_BANDWIDTH_BPS, bitrate_ceiling,
 };
 pub use lan::{
     BW_PROBE_CHANNEL, LanProbeOutcome, is_intranet_ip, pyrowave_downgrade_bandwidth_bps,
@@ -158,18 +160,18 @@ impl Peer {
         // control installed at the same slot).
         let (registry, target_bitrate, pacing) = if sending_video {
             let (estimator, target_rx) = congestion::reporting_gcc_for(config.video);
-            let registry = configure_congestion_control(
-                Registry::new(),
-                estimator,
-                CongestionFeedback::Twcc,
-                &mut media,
-            )?;
             let initial_bps = if config.video == Some(VideoCodec::PyroWave) {
                 f64::from(PYROWAVE_INITIAL_BITRATE_BPS)
             } else {
                 f64::from(INITIAL_BITRATE_BPS)
             };
             let (pacer, handle) = pacing::DesktopPacer::new(initial_bps);
+            let registry = configure_congestion_control(
+                Registry::new(),
+                estimator.with_pacing(handle.clone()),
+                CongestionFeedback::Twcc,
+                &mut media,
+            )?;
             (
                 registry.with(Slot::Pacer, pacer),
                 Some(target_rx),
@@ -180,6 +182,17 @@ impl Peer {
         };
         let interceptors = register_default_interceptors(registry, &mut media)?
             .with(Slot::from(14_000), feedback::KeyframeFeedback::default());
+        let interceptors = if receiving_video && config.video != Some(VideoCodec::PyroWave) {
+            interceptors.with(
+                Slot::NackGenerator,
+                rtc::interceptor::NackGeneratorBuilder::new()
+                    .with_interval(Duration::from_millis(15))
+                    .with_max_nacks_per_packet(1)
+                    .build(),
+            )
+        } else {
+            interceptors
+        };
         let rtc_config = RTCConfigurationBuilder::default()
             .with_ice_servers(
                 config
@@ -359,6 +372,16 @@ impl Peer {
         self.audio.is_some()
     }
 
+    /// Whether this peer currently sends audio on its negotiated track.
+    pub fn audio_enabled(&self) -> bool {
+        self.has_audio() && self.audio_enabled.load(Ordering::Relaxed)
+    }
+
+    /// The selected ICE pair's measured RTT, without LAN classification or probing.
+    pub async fn round_trip_time(&self) -> Option<Duration> {
+        lan::round_trip_time(self.pc.as_ref()).await
+    }
+
     /// Keep the negotiated track while switching this viewer's audio delivery.
     /// Shared capture and the other viewers' audio are unaffected.
     pub fn set_audio_enabled(&self, enabled: bool) -> Result<()> {
@@ -379,6 +402,13 @@ impl Peer {
     /// DataChannel events away from the daemon's event consumer.
     pub fn take_keyframe_request(&self) -> bool {
         self.keyframe_requested.swap(false, Ordering::Relaxed)
+    }
+
+    #[cfg(any(feature = "host", test))]
+    pub(crate) fn begin_video_keyframe(&self) {
+        if let Some(handle) = &self.pacing {
+            handle.begin_keyframe();
+        }
     }
 
     #[cfg(any(feature = "host", test))]
