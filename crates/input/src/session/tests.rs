@@ -15,6 +15,8 @@ struct Fake {
     clipboard: Rc<RefCell<Option<String>>>,
     clipboard_unsupported: Rc<Cell<bool>>,
     clipboard_busy: Rc<Cell<bool>>,
+    text_input_focus: Rc<Cell<Option<TextInputFocus>>>,
+    pointer_in_focused: Rc<Cell<Option<bool>>>,
 }
 
 impl Backend for Fake {
@@ -69,6 +71,12 @@ impl Backend for Fake {
     }
     fn poll_clipboard(&mut self) -> Result<Option<String>> {
         Ok(self.clipboard.borrow().clone())
+    }
+    fn poll_text_input_focus(&mut self) -> Option<TextInputFocus> {
+        self.text_input_focus.get()
+    }
+    fn pointer_in_focused_text_input(&mut self) -> Option<bool> {
+        self.pointer_in_focused.get()
     }
 }
 
@@ -614,4 +622,82 @@ fn clipboard_deduplicates_echoes_and_ignores_unsupported_backends_without_releas
             "clipboard retry after contention",
         ]
     );
+}
+
+#[test]
+fn text_input_focus_emits_only_transitions_and_resets_on_desktop_switch() {
+    let fake = Fake::default();
+    let mut controller = Controller::new(fake.clone());
+
+    // Initial unfocused state establishes baseline without emitting.
+    fake.text_input_focus.set(Some(TextInputFocus::default()));
+    assert_eq!(controller.poll_text_input_focus(), None);
+
+    // Focusing an input emits once and suppresses repeated identical polls.
+    let plain = TextInputFocus {
+        focused: true,
+        secure: false,
+        activated: false,
+    };
+    fake.text_input_focus.set(Some(plain));
+    assert_eq!(controller.poll_text_input_focus(), Some(plain));
+    assert_eq!(controller.poll_text_input_focus(), None);
+
+    // Clicking inside an already-focused text input re-emits with `activated: true`,
+    // whereas clicking outside its bounds stays silent.
+    let click = |controller: &mut Controller<Fake>, x: f64, y: f64| {
+        for pressed in [true, false] {
+            controller
+                .handle(InputEvent::PointerButton {
+                    button: 0,
+                    pressed,
+                    x,
+                    y,
+                })
+                .unwrap();
+        }
+    };
+    fake.pointer_in_focused.set(Some(false));
+    click(&mut controller, 0.1, 0.1);
+    assert_eq!(controller.poll_text_input_focus(), None);
+
+    fake.pointer_in_focused.set(Some(true));
+    click(&mut controller, 0.5, 0.5);
+    assert_eq!(
+        controller.poll_text_input_focus(),
+        Some(TextInputFocus {
+            focused: true,
+            secure: false,
+            activated: true,
+        })
+    );
+    assert_eq!(controller.poll_text_input_focus(), None);
+
+    // Switching to a password field emits the updated secure flag.
+    let secure = TextInputFocus {
+        focused: true,
+        secure: true,
+        activated: false,
+    };
+    fake.text_input_focus.set(Some(secure));
+    assert_eq!(controller.poll_text_input_focus(), Some(secure));
+
+    // Transiently unavailable polls do not clear the tracked focus state.
+    fake.text_input_focus.set(None);
+    assert_eq!(controller.poll_text_input_focus(), None);
+    fake.text_input_focus.set(Some(secure));
+    assert_eq!(controller.poll_text_input_focus(), None);
+
+    // Desktop switch resets baseline so an already-focused field on the new desktop re-emits.
+    fake.desktop_changed.set(true);
+    controller.refresh_desktop().unwrap();
+    assert_eq!(controller.poll_text_input_focus(), Some(secure));
+
+    // Blurring emits once.
+    fake.text_input_focus.set(Some(TextInputFocus::default()));
+    assert_eq!(
+        controller.poll_text_input_focus(),
+        Some(TextInputFocus::default())
+    );
+    assert_eq!(controller.poll_text_input_focus(), None);
 }

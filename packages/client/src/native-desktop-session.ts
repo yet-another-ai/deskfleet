@@ -52,6 +52,7 @@ export type ViewerEvent =
   | { type: "configured"; control: boolean; audio: boolean; error?: string }
   | { type: "inputError"; error: string }
   | { type: "clipboard"; text: string }
+  | { type: "textInputFocus"; focused: boolean; secure?: boolean; activated?: boolean }
   | { type: "codecUpgrade"; codec: "pyrowave"; bandwidthBps: number }
   | { type: "codecDowngrade"; reason: string }
   | { type: "error"; error: string; reason?: "decoder" | DesktopErrorReason }

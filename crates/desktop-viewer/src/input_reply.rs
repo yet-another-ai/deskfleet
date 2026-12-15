@@ -32,6 +32,13 @@ pub(crate) enum Reply {
     Clipboard {
         text: String,
     },
+    TextInputFocus {
+        focused: bool,
+        #[serde(default)]
+        secure: bool,
+        #[serde(default)]
+        activated: bool,
+    },
 }
 
 pub(crate) fn parse(data: &[u8], is_string: bool) -> Result<Reply, Error> {
@@ -68,6 +75,28 @@ mod tests {
         assert!(matches!(rejected, Reply::InputError { error } if error == "unsupported input"));
         let clip = parse(br#"{"type":"clipboard","text":"copied"}"#, true).unwrap();
         assert!(matches!(clip, Reply::Clipboard { text } if text == "copied"));
+        let focus = parse(
+            br#"{"type":"textInputFocus","focused":true,"secure":true,"activated":true}"#,
+            true,
+        )
+        .unwrap();
+        assert!(matches!(
+            focus,
+            Reply::TextInputFocus {
+                focused: true,
+                secure: true,
+                activated: true,
+            }
+        ));
+        let blur = parse(br#"{"type":"textInputFocus","focused":false}"#, true).unwrap();
+        assert!(matches!(
+            blur,
+            Reply::TextInputFocus {
+                focused: false,
+                secure: false,
+                activated: false,
+            }
+        ));
         let configured = parse(
             br#"{"type":"configured","requestId":1,"control":true,"audio":false}"#,
             true,

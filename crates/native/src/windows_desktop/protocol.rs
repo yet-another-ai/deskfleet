@@ -120,6 +120,8 @@ pub(super) enum Reply {
     Ready {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         clipboard: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text_input_focus: Option<deskfleet_input::TextInputFocus>,
     },
     Displays {
         displays: Vec<DisplayInfo>,

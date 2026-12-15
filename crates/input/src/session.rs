@@ -1,4 +1,4 @@
-use crate::{Backend, InputError, InputEvent, Result};
+use crate::{Backend, InputError, InputEvent, Result, TextInputFocus};
 
 pub(super) struct Controller<B: Backend> {
     backend: B,
@@ -6,6 +6,8 @@ pub(super) struct Controller<B: Backend> {
     buttons: Vec<u8>,
     desktop_reset_pending: bool,
     last_clipboard: Option<String>,
+    last_text_input_focus: Option<TextInputFocus>,
+    primary_click_pending: bool,
 }
 
 impl<B: Backend> Controller<B> {
@@ -16,6 +18,8 @@ impl<B: Backend> Controller<B> {
             buttons: Vec::new(),
             desktop_reset_pending: false,
             last_clipboard: None,
+            last_text_input_focus: None,
+            primary_click_pending: false,
         }
     }
 
@@ -35,6 +39,8 @@ impl<B: Backend> Controller<B> {
     fn prepare_desktop(&mut self) -> Result<()> {
         if self.backend.prepare()? {
             self.last_clipboard = None;
+            self.last_text_input_focus = None;
+            self.primary_click_pending = false;
             self.desktop_reset_pending = true;
         }
         Ok(())
@@ -63,6 +69,35 @@ impl<B: Backend> Controller<B> {
         Ok(Some(text))
     }
 
+    pub(super) fn poll_text_input_focus(&mut self) -> Option<TextInputFocus> {
+        let clicked = std::mem::take(&mut self.primary_click_pending);
+        let focus = self.backend.poll_text_input_focus()?;
+        let state = TextInputFocus {
+            focused: focus.focused,
+            secure: focus.secure,
+            activated: false,
+        };
+        let pointer_activated =
+            state.focused && clicked && self.backend.pointer_in_focused_text_input() != Some(false);
+        match self.last_text_input_focus {
+            None if !state.focused => {
+                self.last_text_input_focus = Some(state);
+                None
+            }
+            Some(previous) if previous == state => pointer_activated.then_some(TextInputFocus {
+                activated: true,
+                ..state
+            }),
+            _ => {
+                self.last_text_input_focus = Some(state);
+                Some(TextInputFocus {
+                    activated: pointer_activated,
+                    ..state
+                })
+            }
+        }
+    }
+
     fn apply(&mut self, event: InputEvent) -> Result<()> {
         match event {
             InputEvent::PointerMove { x, y } => self.backend.move_pointer(x, y),
@@ -83,6 +118,9 @@ impl<B: Backend> Controller<B> {
                     self.buttons.push(button);
                 } else {
                     self.buttons.retain(|value| *value != button);
+                    if button == 0 {
+                        self.primary_click_pending = true;
+                    }
                 }
                 Ok(())
             }
