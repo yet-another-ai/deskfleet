@@ -54,7 +54,7 @@ pub enum MediaError {
 }
 
 impl MediaError {
-    /// Encoder failures skip a codec. A low-bandwidth downgrade can retry PyroWave.
+    /// Encoder failures skip a codec. Low-bandwidth remains classified for callers.
     pub(crate) fn fallback_reason(&self) -> Option<&'static str> {
         match self {
             Self::VideoEncoder(_) | Self::EncoderStall | Self::Service { encoder: true, .. } => {
@@ -201,7 +201,7 @@ pub async fn request_screen_capture_access() -> Result<Option<bool>, MediaError>
 #[cfg_attr(any(windows, test), derive(serde::Serialize, serde::Deserialize))]
 pub struct DesktopConfig {
     pub display_id: u32,
-    /// Per-viewer policy. The capture worker and shared encoder always adapt bitrate.
+    /// Retained for pinned manual codec selections; ignored by capture sharing.
     #[cfg_attr(any(windows, test), serde(skip))]
     pub force_codec: bool,
     pub fps: f64,

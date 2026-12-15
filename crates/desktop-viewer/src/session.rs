@@ -110,8 +110,6 @@ pub(crate) async fn run_peer(
             height,
             #[cfg(target_os = "ios")]
             clipboard,
-            force_codec,
-            pyrowave_probe_delay_ms,
         } = start
         else {
             return Err("expected viewer start command".into());
@@ -133,13 +131,6 @@ pub(crate) async fn run_peer(
             // Negotiate input once so the settings checkbox can enable it without
             // interrupting the video. Authorization still gates every input event.
             peer.create_data_channel("deskfleet-input".into()).await?;
-            // Pre-negotiate the reserved LAN bandwidth probe channel only when
-            // PyroWave auto-upgrade or active PyroWave health checks apply.
-            let monitor_lan = !force_codec
-                && (pyrowave_probe_delay_ms.is_some() || codec == VideoCodec::PyroWave);
-            if monitor_lan {
-                peer.create_lan_probe_channel().await?;
-            }
             let offer = peer.create_offer().await?;
             protocol::emit(json!({"type":"offer", "sdp":offer}))?;
             let receiver = peer.take_video_receiver()?;
@@ -156,8 +147,7 @@ pub(crate) async fn run_peer(
                     }
                 }))
             } else { None };
-            let (video_ready_tx, video_ready_rx) = watch::channel(false);
-            let (connected_tx, connected_rx) = watch::channel(false);
+            let (video_ready_tx, _video_ready_rx) = watch::channel(false);
             let decode = tokio::spawn(async move {
                 let result = receive(
                     receiver,
@@ -174,18 +164,6 @@ pub(crate) async fn run_peer(
                 }
                 result
             });
-            let lan_monitor = if monitor_lan {
-                Some(tokio::spawn(crate::pyrowave_lan::monitor(
-                    Arc::clone(&peer),
-                    codec,
-                    pyrowave_probe_delay_ms.unwrap_or_default(),
-                    connected_rx,
-                    video_ready_rx,
-                    decode_stop.subscribe(),
-                )))
-            } else {
-                None
-            };
             let _ = proxy.send_event(WindowEvent::Start {
                 title,
                 control,
@@ -286,14 +264,12 @@ pub(crate) async fn run_peer(
                             }
                             Some(PeerEvent::StateChanged(PeerState::Connected)) if !connected => {
                                 connected = true;
-                                connected_tx.send_replace(true);
                                 protocol::emit(json!({"type":"connected"}))?;
                                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                                 let _ = proxy.send_event(WindowEvent::Connected(true));
                             }
                             Some(PeerEvent::StateChanged(PeerState::Disconnected)) => {
                                 connected = false;
-                                connected_tx.send_replace(false);
                                 protocol::emit(json!({"type":"disconnected"}))?;
                                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                                 let _ = proxy.send_event(WindowEvent::Connected(false));
@@ -404,10 +380,6 @@ pub(crate) async fn run_peer(
                 let _ = crate::input_wire::send(&peer, &InputEvent::ReleaseAll).await;
             }
             decode_stop.send_replace(true);
-            if let Some(monitor) = lan_monitor {
-                monitor.abort();
-                let _ = monitor.await;
-            }
             let closed = peer.close().await;
             let decoded = decode.await;
             if let Some(playback) = playback { playback.await?; }

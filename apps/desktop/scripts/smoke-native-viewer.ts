@@ -116,7 +116,6 @@ try {
             for (const candidate of remoteCandidates.splice(0)) sendRemote(candidate)
             break
           case "error": throw new Error(event.error ?? "Native viewer failed")
-          case "codecDowngrade": throw new Error(`Native viewer requested a codec downgrade (${event.reason})`)
           case "closed": throw new Error("Native viewer closed before receiving frames")
           case "stats":
             if (!answerApplied || !inputReady || !connected || typeof event.decodedFrames !== "number" || event.decodedFrames < 3

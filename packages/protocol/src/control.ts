@@ -50,7 +50,7 @@ export interface DesktopStart {
   sessionId: string
   displayId: number
   control?: boolean
-  /** Keep the negotiated codec when automatic network policy would replace it. */
+  /** Pin the selected codec for this peer (used by manual codec preferences). */
   forceCodec?: boolean
   /** Initial delivery on the negotiated audio track, applied before capture starts. */
   audio?: boolean
@@ -62,7 +62,7 @@ export interface DesktopStart {
   maxHeight?: number
 }
 
-/** Native viewers can retry PyroWave after a low-bandwidth downgrade. */
+/** Classified desktop peer failures that callers may surface or handle. */
 export type DesktopErrorReason = "encoder" | "lowBandwidth" | "accessibility"
 
 const ACCESSIBILITY_PERMISSION_FAILURE = "desktop control needs Accessibility permission on the remote Mac"

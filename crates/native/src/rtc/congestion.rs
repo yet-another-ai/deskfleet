@@ -16,20 +16,19 @@ pub const MIN_BITRATE_BPS: u32 = 100_000;
 /// Starting encoder target before TWCC feedback arrives (bits/sec).
 pub const INITIAL_BITRATE_BPS: u32 = 8_000_000;
 
-/// Minimum measured LAN bandwidth required to enable PyroWave (200 Mbps).
+/// Historical high-bandwidth LAN floor retained for probe helpers (200 Mbps).
 pub const PYROWAVE_MIN_BANDWIDTH_BPS: u32 = 200_000_000;
 
-/// Sustained bandwidth below this threshold downgrades PyroWave back to a
-/// standard inter-frame codec (120 Mbps, providing hysteresis against flapping).
+/// Historical congestion floor retained for probe helpers (120 Mbps).
 pub const PYROWAVE_DOWNGRADE_BANDWIDTH_BPS: u32 = 120_000_000;
 
-/// Starting target bitrate for PyroWave on verified high-bandwidth LANs (200 Mbps).
+/// Starting target bitrate for PyroWave sessions (200 Mbps).
 pub const PYROWAVE_INITIAL_BITRATE_BPS: u32 = 200_000_000;
 
 /// Default adaptive bitrate ceiling for PyroWave streams (250 Mbps).
 pub const PYROWAVE_DEFAULT_CEILING_BPS: u32 = 250_000_000;
 
-/// GCC floor for PyroWave sessions before downgrade triggers (50 Mbps).
+/// GCC floor for PyroWave sessions (50 Mbps).
 const PYROWAVE_GCC_FLOOR_BPS: f64 = 50_000_000.0;
 
 /// GCC ceiling for PyroWave on gigabit / multi-gigabit LANs (500 Mbps).

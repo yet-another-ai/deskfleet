@@ -883,7 +883,7 @@ test("an incompatible display keeps the current stream and settings error surviv
   expect(f.failed).not.toHaveBeenCalled()
 })
 
-test("forcing PyroWave negotiates it directly, keeps it on reconnect and Auto restores probing", async () => {
+test("forcing PyroWave negotiates it directly, keeps it on reconnect and Auto stays on standard codecs", async () => {
   const f = fixture({ viewerCodecs: ["av1", "h265", "pyrowave"] })
   f.central.rpc.mockResolvedValue({ displays: [{ id: 7, width: 1920, height: 1080, codecs: ["h264", "h265", "pyrowave"] }], audio: false })
   f.open()
@@ -897,28 +897,28 @@ test("forcing PyroWave negotiates it directly, keeps it on reconnect and Auto re
 
   f.receive({ type: "selectCodec", codec: "pyrowave" })
   await connect(f, 2)
-  expect(starts().at(-1)).toMatchObject({ codec: "pyrowave", forceCodec: true })
-  expect(starts().at(-1)?.pyrowaveProbeDelayMs).toBeUndefined()
+  expect(starts().at(-1)).toMatchObject({ codec: "pyrowave" })
+  expect(starts().at(-1)).not.toHaveProperty("forceCodec")
   expect(f.central.offerPeer).toHaveBeenLastCalledWith("peer-2", "offer-2", { codec: "pyrowave", audio: false })
   expect(f.central.startPeer).toHaveBeenLastCalledWith("peer-2", { displayId: 7, control: true, forceCodec: true })
-  f.receive({ type: "codecDowngrade", reason: "not_lan" })
   f.receive({ type: "selectCodec", codec: "pyrowave" })
   expect(state()).toMatchObject({ status: "connected", codec: "pyrowave", codecPreference: "pyrowave" })
   expect(starts()).toHaveLength(2)
   f.receive({ type: "reconnect" })
   await connect(f, 3)
-  expect(starts().at(-1)).toMatchObject({ codec: "pyrowave", forceCodec: true })
+  expect(starts().at(-1)).toMatchObject({ codec: "pyrowave" })
+  expect(starts().at(-1)).not.toHaveProperty("forceCodec")
 
   f.receive({ type: "selectCodec", codec: "auto" })
   await connect(f, 4)
-  expect(starts().at(-1)).toMatchObject({ codec: "h265", pyrowaveProbeDelayMs: 0 })
-  expect(starts().at(-1)?.forceCodec).toBeUndefined()
+  expect(starts().at(-1)).toMatchObject({ codec: "h265" })
+  expect(starts().at(-1)).not.toHaveProperty("forceCodec")
   expect(f.central.startPeer).toHaveBeenLastCalledWith("peer-4", { displayId: 7, control: true })
   expect(state()).toMatchObject({ status: "connected", codec: "h265", codecPreference: "auto" })
   expect(f.spawn).toHaveBeenCalledOnce()
 })
 
-test("a pinned standard codec skips upgrades, keeps an incompatible display switch in place and surfaces codec failures", async () => {
+test("a pinned standard codec keeps an incompatible display switch in place and surfaces codec failures", async () => {
   const f = fixture({ viewerCodecs: ["h264", "av1", "pyrowave"] })
   f.central.rpc.mockResolvedValue({ displays: [
     { id: 7, width: 1920, height: 1080, codecs: ["h264", "av1", "pyrowave"] },
@@ -929,9 +929,8 @@ test("a pinned standard codec skips upgrades, keeps an incompatible display swit
   f.receive({ type: "selectCodec", codec: "h264" })
   await connect(f, 2)
   const start = f.child.send.mock.calls.flatMap(([cmd]) => cmd.type === "start" ? [cmd] : []).at(-1)
-  expect(start).toMatchObject({ codec: "h264", forceCodec: true })
-  expect(start?.pyrowaveProbeDelayMs).toBeUndefined()
-  f.receive({ type: "codecUpgrade", codec: "pyrowave", bandwidthBps: 300_000_000 })
+  expect(start).toMatchObject({ codec: "h264" })
+  expect(start).not.toHaveProperty("forceCodec")
   f.receive({ type: "selectDisplay", displayId: 8 })
   const state = () => f.child.send.mock.calls.flatMap(([cmd]) => cmd.type === "ui" ? [cmd.state] : []).at(-1)
   expect(state()).toMatchObject({ status: "connected", codecPreference: "h264", displayId: 7, settingsError: expect.stringContaining("selected video codec") })
@@ -944,8 +943,7 @@ test("a pinned standard codec skips upgrades, keeps an incompatible display swit
   expect(state()).toMatchObject({ status: "connected", codecPreference: "auto", codec: "av1" })
 })
 
-test.each(["viewer", "viewerError", "senderEvent", "startRpc"] as const)("native viewer rearms the probe after a congestion downgrade from %s", async source => {
-  vi.useFakeTimers()
+test("Auto never upgrades to PyroWave from a LAN probe or low-bandwidth signal", async () => {
   const f = fixture({ viewerCodecs: ["av1", "h264", "pyrowave"] })
   f.central.rpc.mockResolvedValue({
     displays: [{ id: 7, width: 1920, height: 1080, codecs: ["h264", "av1", "pyrowave"] }],
@@ -955,51 +953,22 @@ test.each(["viewer", "viewerError", "senderEvent", "startRpc"] as const)("native
   await vi.waitFor(() => expect(f.child.send).toHaveBeenCalledWith(expect.objectContaining({
     type: "start",
     codec: "av1",
-    pyrowaveProbeDelayMs: 0,
   })))
+  const start = f.child.send.mock.calls
+    .map(([cmd]) => cmd)
+    .find((cmd): cmd is Extract<ViewerCommand, { type: "start" }> => cmd.type === "start")
+  expect(start).toMatchObject({ type: "start", codec: "av1" })
+  expect(start).not.toHaveProperty("pyrowaveProbeDelayMs")
   f.receive({ type: "offer", sdp: "offer-1" })
   f.receive({ type: "connected" })
   await session.ready
   expect(f.central.offerPeer).toHaveBeenCalledWith("peer", "offer-1", { codec: "av1", audio: false })
-
-  // High-bandwidth direct LAN confirmed -> upgrade to PyroWave.
-  f.receive({ type: "codecUpgrade", codec: "pyrowave", bandwidthBps: 450_000_000 })
-  await vi.waitFor(() => expect(f.child.send).toHaveBeenCalledWith(expect.objectContaining({
-    type: "start",
-    codec: "pyrowave",
-  })))
-  const startCommands = () => f.child.send.mock.calls
-    .map(([cmd]) => cmd)
-    .filter((cmd): cmd is Extract<ViewerCommand, { type: "start" }> => cmd.type === "start")
-  expect(startCommands().at(-1)?.pyrowaveProbeDelayMs).toBeUndefined()
-  const congestion = { error: "PyroWave LAN bandwidth fell below threshold", reason: "lowBandwidth" as const }
-  if (source === "startRpc") {
-    f.central.startPeer.mockRejectedValueOnce(Object.assign(new Error(congestion.error), { reason: congestion.reason }))
-  }
-  f.receive({ type: "offer", sdp: "offer-2" })
-  f.receive({ type: "connected" })
-  await vi.waitFor(() => expect(f.central.offerPeer).toHaveBeenCalledWith("peer-2", "offer-2", { codec: "pyrowave", audio: false }))
-  await vi.waitFor(() => expect(f.central.startPeer).toHaveBeenCalledWith("peer-2", expect.anything()))
-
-  // Congestion / path leaves LAN -> downgrade back to AV1 with cooldown.
-  if (source === "viewer") f.receive({ type: "codecDowngrade", reason: "low_bandwidth" })
-  if (source === "viewerError") f.receive({ type: "error", ...congestion })
-  if (source === "senderEvent") f.emit({ type: "peerEvent", peerId: "peer-2", event: { kind: "error", ...congestion } })
-  await vi.waitFor(() => expect(startCommands().length).toBe(3))
-  expect(startCommands().at(-1)).toMatchObject({ type: "start", codec: "av1" })
-  const probeDelay = startCommands().at(-1)?.pyrowaveProbeDelayMs
-  expect(probeDelay).toBeGreaterThan(0)
-  expect(probeDelay).toBeLessThanOrEqual(30_000)
-  f.receive({ type: "offer", sdp: "offer-3" })
-  f.receive({ type: "connected" })
-  await vi.waitFor(() => expect(f.central.startPeer).toHaveBeenCalledWith("peer-3", expect.anything()))
-  f.receive({ type: "codecUpgrade", codec: "pyrowave", bandwidthBps: 500_000_000 })
-  expect(f.central.createPeer).toHaveBeenCalledTimes(3)
-  await vi.advanceTimersByTimeAsync(30_000)
-  f.receive({ type: "codecUpgrade", codec: "pyrowave", bandwidthBps: 500_000_000 })
-  await vi.waitFor(() => expect(startCommands()).toHaveLength(4))
-  expect(startCommands().at(-1)?.codec).toBe("pyrowave")
-  expect(f.failed).not.toHaveBeenCalled()
+  expect(f.central.createPeer).toHaveBeenCalledTimes(1)
+  f.emit({ type: "peerEvent", peerId: "peer", event: { kind: "error", error: "PyroWave LAN bandwidth fell below threshold", reason: "lowBandwidth" } })
+  await vi.waitFor(() => expect(f.central.closePeer).toHaveBeenCalledWith("peer"))
+  const state = () => f.child.send.mock.calls.flatMap(([cmd]) => cmd.type === "ui" ? [cmd.state] : []).at(-1)
+  expect(state()).toMatchObject({ status: "error", codecPreference: "auto", codec: "av1" })
+  expect(f.central.createPeer).toHaveBeenCalledTimes(1)
 })
 
 test("native desktop startup overlaps discovery RPCs and prioritizes host candidates concurrently", async () => {

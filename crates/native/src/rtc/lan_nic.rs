@@ -1,12 +1,12 @@
-//! Physical network interface verification for the high-bandwidth LAN gate.
+//! Physical network interface verification for high-bandwidth LAN checks.
 //!
 //! Overlay VPNs and virtual L2/L3 mesh networks (ZeroTier, Tailscale, WireGuard,
 //! OpenVPN, EasyTier, Hamachi, Clash/Mihomo TUN, etc.) frequently assign private
 //! RFC 1918 / ULA IP addresses and can have low RTT to nearby peers. Inspecting
 //! the local OS network interface bound to the active ICE `local_address`
-//! restricts automatic PyroWave selection to physical Ethernet / Wi-Fi NICs
-//! (or loopback for local tests), and rejects software/virtual/tunnel adapters
-//! and sub-200 Mbps physical links on both endpoints independently.
+//! distinguishes physical Ethernet / Wi-Fi NICs (or loopback for local tests)
+//! from software/virtual/tunnel adapters and sub-200 Mbps physical links.
+//! Codec selection no longer consumes these checks.
 
 use std::net::IpAddr;
 

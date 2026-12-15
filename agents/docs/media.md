@@ -62,29 +62,12 @@ CPU conversion for that encoder.
 ScreenCaptureKit supplies full-range BT.709 NV12 on macOS. The Metal encoder
 reads that IOSurface directly as 4:2:0. The RTP header identifies the chroma
 format and dimensions of each frame, including after a capture format change.
-In **Auto** mode, PyroWave is eligible when the session is running on an
-unmetered, direct `host` ↔ `host` intranet path (private
-RFC 1918, ULA, same-`/64` IPv6 LAN, link-local, or loopback addresses with
-RTT ≤ 10 ms; excluding public WAN IPs, CGNAT `100.64.0.0/10`, and relays), both
-endpoints independently verify that their local ICE address belongs to a real
-physical Ethernet/Wi-Fi NIC (or loopback) rather than an overlay VPN or virtual
-TUN/TAP/ZeroTier/Tailscale/WireGuard adapter and has link speed ≥ 200 Mbps when
-reported, and a short native LAN bandwidth probe over the reserved
-`deskfleet-bw-probe` DataChannel confirms at least 200 Mbps (configurable via
-`DESKFLEET_PYROWAVE_MIN_BANDWIDTH_BPS`). Auto starts on the best
-standard codec (AV1 → HEVC → H.264). After the first decoded frame, the viewer
-checks the ICE transport's selected candidate pair. An incoming connectivity
-check may discover the remote endpoint before its host candidate arrives
-through signaling. In that case, both must identify the same IP address, port,
-protocol, component and TCP type before the endpoint qualifies. The viewer
-retries the path check briefly while ICE settles. An eligible path triggers one
-bandwidth probe before the viewer requests an upgrade. If the active path
-leaves the LAN, becomes metered, or experiences sustained congestion below 120 Mbps
-(`DESKFLEET_PYROWAVE_DOWNGRADE_BANDWIDTH_BPS`), DeskFleet automatically
-downgrades to the standard codec. After a 30-second cooldown, the replacement
-peer can check eligibility again. Both sender- and viewer-detected congestion
-use this cooldown. An encoder failure excludes that codec until reconnect.
-Browser viewers and preview thumbnails never select PyroWave.
+**Auto** mode starts on the best standard codec (AV1 → HEVC → H.264) and never
+selects or upgrades to PyroWave. Choose PyroWave manually from the Config codec
+menu when both endpoints advertise it. An encoder failure excludes that codec
+until reconnect. Browser viewers and preview thumbnails never select PyroWave.
+Native peers still expose the reserved `deskfleet-bw-probe` DataChannel and LAN
+path helpers for diagnostics and tests; they are not used to change codecs.
 H.264/H.265 input is Annex B; AV1 is an OBU stream; PyroWave carries its own
 intra-only packetized wavelet blocks inside a 6-byte self-describing RTP header.
 The viewer groups these packets by RTP timestamp and restores sequence order
@@ -207,12 +190,12 @@ hardware paths keep their GPU surfaces and do not require GStreamer.
 
 Changing the negotiated codec requires a new peer. In Auto, if the video encoder fails
 while starting, while waiting for its first packet, or mid-session, the viewer
-closes that peer and negotiates the next common codec. The sender reports
-`reason: "encoder"` for a failed encoder. Sustained low bandwidth on a PyroWave
-stream produces `reason: "lowBandwidth"`, allowing the viewer to return to a
-standard codec and probe again after the cooldown. Permission, missing
-display, ICE, and other transport failures stop without another codec.
-Older callers omit `reason`; those failures are not retried.
+closes that peer and negotiates the next common standard codec. The sender reports
+`reason: "encoder"` for a failed encoder. A pinned manual codec, including
+PyroWave, surfaces the failure in the window instead of negotiating another
+codec. Permission, missing display, ICE, and other transport failures stop
+without another codec. Older callers omit `reason`; those failures are not
+retried.
 
 The shared source has an overall 30-second deadline for its first nonempty
 video packet after capture opens, including waiting for a captured frame and
@@ -868,11 +851,11 @@ full screen; everything else lives in the dropdowns, and at most one is open:
 - **Config** offers display and video codec selection, remote-control
   permission, full screen, reconnect and disconnect. Every new window starts
   in **Auto**. The menu also offers the codecs that the display can encode and
-  the viewer can decode. Picking one renegotiates the stream in the same
-  window and retains that choice across reconnects. A manual PyroWave
-  selection skips automatic LAN probing and bandwidth-based codec downgrades.
-  If the codec fails, the window shows the error and lets the user select
-  another codec or return to Auto.
+  the viewer can decode, including PyroWave when both endpoints support it.
+  Picking one renegotiates the stream in the same window and retains that
+  choice across reconnects. Auto never switches to PyroWave; only an explicit
+  menu selection does. If the codec fails, the window shows the error and lets
+  the user select another codec or return to Auto.
 - **Monitor** owns stream health. Its trigger shows a quality dot and frame rate;
   the panel shows received bitrate with a 30-second history, frame rate, packet
   loss, jitter, resolution, codec, lost packets, skipped frames, and keyframe

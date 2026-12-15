@@ -515,29 +515,13 @@ async fn cancelling_startup_releases_capture_without_waiting_for_a_frame() {
 }
 
 #[tokio::test]
-async fn only_the_auto_viewer_downgrades_under_congestion_on_a_shared_pyrowave_source() {
+async fn pyrowave_viewers_keep_streaming_under_low_estimated_bitrate() {
     let pool = DesktopStreamPool::default();
     let capture = CaptureState::new();
     let viewer = TestViewer::new();
-    let forced_viewer = TestViewer::new();
     let threshold = crate::rtc::pyrowave_downgrade_bandwidth_bps() as f64;
-    // Attach the fixed-codec viewer first to exercise capture sharing across policies.
-    forced_viewer.bitrate.send_replace(threshold / 2.0);
-    let forced = pool
-        .start_with(
-            forced_viewer.clone(),
-            DesktopConfig {
-                force_codec: true,
-                ..config()
-            },
-            Codec::PyroWave,
-            false,
-            Arc::clone(&capture).open(),
-        )
-        .await
-        .unwrap();
-    viewer.bitrate.send_replace(threshold * 2.0);
-    let mut stream = pool
+    viewer.bitrate.send_replace(threshold / 2.0);
+    let stream = pool
         .start_with(
             viewer.clone(),
             config(),
@@ -547,27 +531,12 @@ async fn only_the_auto_viewer_downgrades_under_congestion_on_a_shared_pyrowave_s
         )
         .await
         .unwrap();
-    viewer.bitrate.send_replace(threshold / 2.0);
-    let delivery = stream.delivery.take().unwrap();
-    let outcome = tokio::time::timeout(Duration::from_secs(10), delivery)
-        .await
-        .expect("sustained low bitrate should end the PyroWave stream")
-        .unwrap();
-    assert_eq!(
-        outcome.media.unwrap_err().fallback_reason(),
-        Some("lowBandwidth")
-    );
-    assert!(outcome.cleanup.is_ok());
-    {
-        let errors = viewer.errors.lock();
-        assert_eq!(errors.len(), 1);
-        assert_eq!(errors[0].1, Some("lowBandwidth"));
-    }
-    capture.commands.lock().push_back(Ok(vec![video(7, true)]));
-    until(|| forced_viewer.values().contains(&7)).await;
+    capture.commands.lock().push_back(Ok(vec![video(3, true)]));
+    until(|| viewer.values().contains(&3)).await;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert!(viewer.errors.lock().is_empty());
     assert_eq!(capture.opened.load(Ordering::Relaxed), 1);
-    assert!(forced_viewer.errors.lock().is_empty());
-    forced.stop().await.unwrap();
+    stream.stop().await.unwrap();
 }
 
 #[tokio::test]

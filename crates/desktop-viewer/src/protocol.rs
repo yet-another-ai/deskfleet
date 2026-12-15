@@ -20,18 +20,12 @@ pub(crate) enum Command {
         #[serde(default, rename = "audioMuted")]
         audio_muted: bool,
         codec: Codec,
-        #[serde(default, rename = "forceCodec")]
-        force_codec: bool,
         width: u32,
         height: u32,
         /// Bound to this exact in-process Start when the mobile bridge submits it.
         #[cfg(target_os = "ios")]
         #[serde(skip)]
         clipboard: Option<crate::ios_clipboard_delivery::Receiver>,
-        /// Present when both endpoints support PyroWave. Wait out any remaining
-        /// downgrade cooldown before probing on this peer.
-        #[serde(rename = "pyrowaveProbeDelayMs")]
-        pyrowave_probe_delay_ms: Option<u32>,
     },
     Answer {
         sdp: String,
