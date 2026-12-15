@@ -126,6 +126,11 @@ impl RtpVideoDecoder {
         }
     }
 
+    pub(crate) fn set_reorder_window(&self, window: Duration) -> Result<(), Error> {
+        self.0.borrow_mut().assembler.set_reorder_window(window);
+        Ok(())
+    }
+
     pub fn take_keyframe_request(&self) -> bool {
         let mut decoder = self.0.borrow_mut();
         let requested = std::mem::take(&mut decoder.request);

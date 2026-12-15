@@ -7,12 +7,14 @@ use rtc::rtp::packetizer::Depacketizer;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-const REORDER: Duration = Duration::from_millis(10);
+const REORDER: Duration = Duration::from_millis(150);
 const KEYFRAME_RETRY: Duration = Duration::from_secs(1);
-const MAX_PACKETS: usize = 64;
+const MAX_PACKETS: usize = 2048;
+const MAX_REORDER_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PICTURE: usize = 8 * 1024 * 1024;
 
 struct Packet {
+    received: Instant,
     timestamp: u32,
     marker: bool,
     payload: Vec<u8>,
@@ -30,6 +32,8 @@ pub(crate) struct Assembler {
     next: Option<u16>,
     packets: HashMap<u16, Packet>,
     gap: Option<Instant>,
+    reorder: Duration,
+    queued_bytes: usize,
     timestamp: Option<u32>,
     bytes: Vec<u8>,
     fragment: bool,
@@ -61,6 +65,8 @@ impl Assembler {
             next: None,
             packets: HashMap::new(),
             gap: None,
+            reorder: REORDER,
+            queued_bytes: 0,
             timestamp: None,
             bytes: Vec::new(),
             fragment: false,
@@ -77,6 +83,12 @@ impl Assembler {
             av1_middle: Vec::new(),
             av1_fragment_bytes: 0,
         }
+    }
+
+    /// Budget for network reordering and a retransmission round trip. Complete
+    /// pictures still decode immediately; only a missing packet waits.
+    pub fn set_reorder_window(&mut self, window: Duration) {
+        self.reorder = window.clamp(Duration::from_millis(20), Duration::from_millis(500));
     }
 
     /// A full reorder window backpressures the producer until poll declares loss.
@@ -124,9 +136,14 @@ impl Assembler {
         if payload.len() > 65535 {
             return Err("oversized RTP payload");
         }
+        if self.queued_bytes.saturating_add(payload.len()) > MAX_REORDER_BYTES {
+            return Ok(false);
+        }
+        self.queued_bytes += payload.len();
         self.packets.insert(
             seq,
             Packet {
+                received: Instant::now(),
                 timestamp: u32::from_be_bytes(data[4..8].try_into().expect("fixed slice")),
                 marker: data[1] & 128 != 0,
                 payload: payload.to_vec(),
@@ -168,8 +185,18 @@ impl Assembler {
                     self.gap = None;
                     return None;
                 }
-                let since = *self.gap.get_or_insert(now);
-                if now.duration_since(since) < REORDER && self.packets.len() < MAX_PACKETS {
+                // Several holes in a burst overlap. Start each deadline at
+                // the first queued evidence of that hole, even when polling
+                // only reached it after waiting for an earlier sequence.
+                let since = *self.gap.get_or_insert_with(|| {
+                    self.packets
+                        .values()
+                        .map(|packet| packet.received)
+                        .min()
+                        .unwrap_or(now)
+                        .min(now)
+                });
+                if now.duration_since(since) < self.reorder && self.packets.len() < MAX_PACKETS {
                     return None;
                 }
                 let nearest = *self
@@ -181,6 +208,7 @@ impl Assembler {
                 self.gap = None;
                 continue;
             };
+            self.queued_bytes -= packet.payload.len();
             self.next = Some(next.wrapping_add(1));
             self.gap = None;
             if self
@@ -472,6 +500,74 @@ mod tests {
         assert_eq!(unit.bytes, [0, 0, 0, 1, 1, 2, 3]);
         assert_eq!(unit.timestamp, 90);
         assert!(!a.take_request());
+    }
+
+    #[test]
+    fn wan_retransmission_repairs_the_picture_without_a_keyframe_request() {
+        let mut a = primed();
+        a.set_reorder_window(Duration::from_millis(260));
+        let now = Instant::now();
+        a.push(&packet(0, 90, true, &[28, 0x41, 3])).unwrap();
+        assert!(a.poll(now).is_none());
+        // A packet recovered after one 120 ms round trip is still useful.
+        assert!(a.poll(now + Duration::from_millis(140)).is_none());
+        assert!(!a.take_request());
+        a.push(&packet(65535, 90, false, &[28, 0x81, 2])).unwrap();
+        assert_eq!(
+            a.poll(now + Duration::from_millis(140)).unwrap().bytes,
+            [0, 0, 0, 1, 1, 2, 3]
+        );
+        assert!(!a.take_request());
+    }
+
+    #[test]
+    fn default_window_keeps_large_pictures_pending_beyond_the_old_packet_limit() {
+        let mut a = primed();
+        let now = Instant::now();
+        for seq in 0..130 {
+            a.push(&packet(seq, 90, seq == 129, &[0x41, 3])).unwrap();
+        }
+        assert!(a.poll(now).is_none());
+        assert!(a.poll(now + Duration::from_millis(100)).is_none());
+        assert!(!a.take_request());
+        a.push(&packet(65535, 90, false, &[0x41, 2])).unwrap();
+        assert!(a.poll(now + Duration::from_millis(100)).is_some());
+        assert_eq!(a.queued_bytes, 0);
+    }
+
+    #[test]
+    fn concurrent_holes_share_their_wait_instead_of_stalling_each_sequence() {
+        let mut a = primed();
+        for seq in (0..40).step_by(2) {
+            a.push(&packet(seq, 90, true, &[0x41, 3])).unwrap();
+        }
+        a.push(&packet(40, 180, true, &[0x65, 4])).unwrap();
+        let start = Instant::now();
+        assert!(a.poll(start).is_none());
+        assert_eq!(a.poll(start + REORDER).unwrap().timestamp, 180);
+        assert!(!a.take_request());
+    }
+
+    #[test]
+    fn recovery_wait_and_memory_stay_bounded() {
+        let mut a = primed();
+        a.set_reorder_window(Duration::from_secs(60));
+        let now = Instant::now();
+        a.push(&packet(0, 90, true, &[0x41, 3])).unwrap();
+        assert!(a.poll(now).is_none());
+        assert!(a.poll(now + Duration::from_millis(499)).is_none());
+        assert!(!a.take_request());
+        assert!(a.poll(now + Duration::from_millis(500)).is_none());
+        assert!(a.take_request());
+
+        let mut a = primed();
+        let payload = vec![1; 65_535];
+        let mut accepted = 0;
+        while a.push(&packet(accepted, 90, false, &payload)).unwrap() {
+            accepted += 1;
+        }
+        assert!(usize::from(accepted) < MAX_PACKETS);
+        assert!(a.queued_bytes <= MAX_REORDER_BYTES);
     }
     #[test]
     fn loss_waits_for_idr_with_cached_parameter_sets() {

@@ -1,50 +1,19 @@
 //! Control/signaling and transport never wait for the window's presentation queue.
 
-use std::sync::Arc;
-#[cfg(any(
-    target_os = "linux",
-    target_os = "windows",
-    target_os = "macos",
-    target_os = "android",
-    target_os = "ios"
-))]
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-#[cfg(any(
-    target_os = "linux",
-    target_os = "windows",
-    target_os = "macos",
-    target_os = "android",
-    target_os = "ios"
-))]
-use std::time::{Duration, Instant};
-
 use deskfleet_input::InputEvent;
-use deskfleet_native::rtc::{Peer, PeerConfig, PeerEvent, PeerState, VideoCodec, VideoReceiver};
+use deskfleet_native::rtc::{Peer, PeerConfig, PeerEvent, PeerState, VideoCodec};
 use serde_json::json;
+use std::sync::Arc;
 use tokio::sync::{mpsc, watch};
 
 use crate::frame::FrameStore;
 use crate::input_queue;
 use crate::protocol::{self, Candidate, Command};
-#[cfg(any(
-    target_os = "linux",
-    target_os = "windows",
-    target_os = "macos",
-    target_os = "android",
-    target_os = "ios"
-))]
-use crate::stream_stats::{self, DecodeTotals, Meter};
-use crate::{Error, Frame, WindowEvent, WindowNotifier};
+use crate::{Error, WindowEvent, WindowNotifier};
 
-#[cfg(any(
-    target_os = "linux",
-    target_os = "windows",
-    target_os = "macos",
-    target_os = "android",
-    target_os = "ios"
-))]
-#[path = "decode_input.rs"]
-mod decode_input;
+#[path = "session_receive.rs"]
+mod receiver;
+use receiver::receive;
 
 pub(crate) type Frames = Arc<FrameStore>;
 
@@ -158,15 +127,16 @@ pub(crate) async fn run_peer(
             } else { None };
             let (video_ready_tx, video_ready_rx) = watch::channel(false);
             let (connected_tx, connected_rx) = watch::channel(false);
+            let receive_peer = Arc::clone(&peer);
             let decode = tokio::spawn(async move {
                 let result = receive(
                     receiver,
+                    receive_peer,
                     frames,
                     decode_proxy.clone(),
                     &mut decode_shutdown,
                     video_ready_tx,
-                    width,
-                    height,
+                    (width, height),
                 )
                 .await;
                 if let Err(error) = &result {
@@ -435,290 +405,6 @@ pub(crate) async fn run_peer(
     }
 }
 
-#[cfg(any(
-    target_os = "linux",
-    target_os = "windows",
-    target_os = "macos",
-    target_os = "android",
-    target_os = "ios"
-))]
-enum ActiveDecoder {
-    PyroWave(crate::pyrowave_decoder::PyroWaveRtpDecoder),
-    #[cfg(target_os = "linux")]
-    Platform(deskfleet_gstreamer_media::RtpVideoDecoder),
-    #[cfg(target_os = "windows")]
-    Platform(crate::windows_decoder::RtpVideoDecoder),
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    Platform(crate::macos_decoder::RtpVideoDecoder),
-    #[cfg(target_os = "android")]
-    Platform(crate::android_decoder::RtpVideoDecoder),
-}
-
-#[cfg(any(
-    target_os = "linux",
-    target_os = "windows",
-    target_os = "macos",
-    target_os = "android",
-    target_os = "ios"
-))]
-impl ActiveDecoder {
-    fn open(
-        payload_type: u8,
-        codec: VideoCodec,
-        width: u32,
-        height: u32,
-        frames: &Frames,
-    ) -> Result<Self, Error> {
-        if codec == VideoCodec::PyroWave {
-            return Ok(Self::PyroWave(
-                crate::pyrowave_decoder::PyroWaveRtpDecoder::new(payload_type, Arc::clone(frames))?,
-            ));
-        }
-        #[cfg(not(any(target_os = "windows", target_os = "android")))]
-        let _ = (width, height);
-        #[cfg(target_os = "linux")]
-        return Ok(Self::Platform(
-            deskfleet_gstreamer_media::RtpVideoDecoder::with_codec(
-                payload_type,
-                linux_codec(codec),
-            )?,
-        ));
-        #[cfg(target_os = "windows")]
-        return Ok(Self::Platform(
-            crate::windows_decoder::RtpVideoDecoder::with_codec(
-                payload_type,
-                codec,
-                width,
-                height,
-            )?,
-        ));
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
-        return Ok(Self::Platform(
-            crate::macos_decoder::RtpVideoDecoder::with_codec(payload_type, codec)?,
-        ));
-        #[cfg(target_os = "android")]
-        return Ok(Self::Platform(
-            crate::android_decoder::RtpVideoDecoder::with_codec(
-                payload_type,
-                codec,
-                width,
-                height,
-            )?,
-        ));
-    }
-
-    fn try_push(&mut self, packet: &[u8]) -> Result<bool, Error> {
-        match self {
-            Self::PyroWave(decoder) => decoder.try_push(packet),
-            Self::Platform(decoder) => Ok(decoder.try_push(packet)?),
-        }
-    }
-
-    fn next_frame(&mut self, timeout: Duration) -> Result<Option<Frame>, Error> {
-        match self {
-            Self::PyroWave(decoder) => decoder.next_frame(timeout),
-            Self::Platform(decoder) => {
-                #[cfg(target_os = "linux")]
-                {
-                    Ok(decoder.next_frame(timeout)?.map(|frame| Frame {
-                        width: frame.width,
-                        height: frame.height,
-                        pixels: crate::FramePixels::Rgba(frame.pixels),
-                        ready_at: Instant::now(),
-                    }))
-                }
-                #[cfg(not(target_os = "linux"))]
-                {
-                    decoder.next_frame(timeout)
-                }
-            }
-        }
-    }
-
-    fn take_keyframe_request(&mut self) -> bool {
-        match self {
-            Self::PyroWave(decoder) => decoder.take_keyframe_request(),
-            Self::Platform(decoder) => decoder.take_keyframe_request(),
-        }
-    }
-
-    fn stop(&mut self) -> Result<(), Error> {
-        match self {
-            Self::PyroWave(decoder) => decoder.stop(),
-            Self::Platform(decoder) => Ok(decoder.stop()?),
-        }
-    }
-}
-
-#[cfg(any(
-    target_os = "linux",
-    target_os = "windows",
-    target_os = "macos",
-    target_os = "android",
-    target_os = "ios"
-))]
-async fn receive(
-    mut receiver: VideoReceiver,
-    frames: Frames,
-    proxy: WindowNotifier,
-    shutdown: &mut watch::Receiver<bool>,
-    video_ready: watch::Sender<bool>,
-    width: u32,
-    height: u32,
-) -> Result<(), Error> {
-    let codec = receiver.codec();
-    let (mut packets, incoming) = decode_input::channel(codec);
-    let keyframe = Arc::new(AtomicBool::new(false));
-    let request = Arc::clone(&keyframe);
-    let stopped = Arc::new(AtomicBool::new(false));
-    let stop = Arc::clone(&stopped);
-    // Decoded count and packed `width << 32 | height` for the Monitor panel.
-    let decoded = Arc::new(AtomicU64::new(0));
-    let decoded_size = Arc::new(AtomicU64::new(0));
-    let (decoded_count, decoded_extent) = (Arc::clone(&decoded), Arc::clone(&decoded_size));
-    let decoded_frames = Arc::clone(&frames);
-    let mut worker = tokio::task::spawn_blocking(move || -> Result<(), Error> {
-        let Ok(first_batch) = incoming.recv_blocking() else {
-            return Ok(());
-        };
-        let mut decoder = ActiveDecoder::open(
-            first_batch.first.payload_type,
-            codec,
-            width,
-            height,
-            &decoded_frames,
-        )?;
-        let mut pending = first_batch.into_packets().peekable();
-        let mut announced = false;
-        while !stop.load(Ordering::Acquire) {
-            if pending.peek().is_none() {
-                match incoming.try_recv() {
-                    Ok(batch) => pending = batch.into_packets().peekable(),
-                    Err(async_channel::TryRecvError::Closed) => break,
-                    Err(async_channel::TryRecvError::Empty) => {}
-                }
-            }
-            let mut backpressured = false;
-            if let Some(packet) = pending.peek() {
-                if decoder.try_push(&packet.data)? {
-                    pending.next();
-                } else {
-                    backpressured = true;
-                }
-            }
-            // Only block waiting for decoded output when no input is immediately pending.
-            let timeout = if backpressured || (pending.peek().is_none() && incoming.is_empty()) {
-                Duration::from_millis(2)
-            } else {
-                Duration::ZERO
-            };
-            if let Some(frame) = decoder.next_frame(timeout)? {
-                if !announced {
-                    video_ready.send_replace(true);
-                    protocol::emit(json!({"type":"videoReady"}))?;
-                    announced = true;
-                }
-                tracing::debug!(
-                    width = frame.width,
-                    height = frame.height,
-                    "viewer frame decoded"
-                );
-                decoded_count.fetch_add(1, Ordering::Relaxed);
-                decoded_extent.store(
-                    (u64::from(frame.width) << 32) | u64::from(frame.height),
-                    Ordering::Relaxed,
-                );
-                let notify = {
-                    let mut queue = decoded_frames.lock();
-                    let was_empty = queue.is_empty();
-                    queue.push(frame);
-                    was_empty
-                };
-                if notify && proxy.send_event(WindowEvent::FrameReady).is_err() {
-                    break;
-                }
-            }
-            if decoder.take_keyframe_request() {
-                request.store(true, Ordering::Release);
-            }
-        }
-        decoder.stop()?;
-        Ok(())
-    });
-    let mut keyframe_poll = tokio::time::interval(Duration::from_millis(50));
-    let mut stats_tick = tokio::time::interval(Duration::from_secs(1));
-    stats_tick.tick().await;
-    let mut meter = Meter::new(Instant::now());
-    let mut keyframe_requests = 0;
-    // The frame queue outlives each peer; skipped frames are per peer.
-    let skipped_base = frames.lock().dropped;
-    stream_stats::publish(Default::default());
-    let mut completed = None;
-    let result: Result<(), Error> = async {
-        loop {
-            tokio::select! {
-                _ = shutdown.changed() => break,
-                result = &mut worker => { completed = Some(result); break; },
-                packet = receiver.next_packet() => match packet? {
-                    Some(packet) => {
-                        meter.packet(packet.data.len(), packet.sequence_number, packet.timestamp, packet.received_at);
-                        tokio::select! {
-                            _ = shutdown.changed() => break,
-                            sent = packets.send(packet) => if sent.is_err() { break; },
-                        }
-                    }
-                    None => break,
-                },
-                _ = keyframe_poll.tick() => {
-                    if packets.flush_expired(Instant::now()).is_err() { break; }
-                    if keyframe.swap(false, Ordering::AcqRel) {
-                        keyframe_requests += 1;
-                        receiver.request_keyframe().await?;
-                    }
-                },
-                _ = stats_tick.tick() => {
-                    let size = decoded_size.load(Ordering::Relaxed);
-                    let totals = DecodeTotals {
-                        decoded: decoded.load(Ordering::Relaxed),
-                        size: ((size >> 32) as u32, size as u32),
-                        skipped: frames.lock().dropped.saturating_sub(skipped_base),
-                        keyframe_requests,
-                    };
-                    stream_stats::publish(meter.sample(Instant::now(), totals));
-                },
-            }
-        }
-        Ok(())
-    }.await;
-    stream_stats::publish(Default::default());
-    stopped.store(true, Ordering::Release);
-    drop(packets);
-    match completed {
-        Some(result) => result??,
-        None => worker.await??,
-    }
-    result
-}
-
-#[cfg(not(any(
-    target_os = "linux",
-    target_os = "windows",
-    target_os = "macos",
-    target_os = "android",
-    target_os = "ios"
-)))]
-async fn receive(
-    _receiver: VideoReceiver,
-    _frames: Frames,
-    _proxy: WindowNotifier,
-    _shutdown: &mut watch::Receiver<bool>,
-    _video_ready: watch::Sender<bool>,
-    _width: u32,
-    _height: u32,
-) -> Result<(), Error> {
-    Err("native desktop decoding is supported on Linux, Windows, macOS, Android, and iOS".into())
-}
-
 pub(crate) fn supported_codecs() -> Result<Vec<VideoCodec>, Error> {
     #[cfg(target_os = "windows")]
     let mut codecs = crate::windows_decoder::supported_codecs()?;
@@ -751,14 +437,4 @@ pub(crate) fn supported_codecs() -> Result<Vec<VideoCodec>, Error> {
         codecs.push(VideoCodec::PyroWave);
     }
     Ok(codecs)
-}
-
-#[cfg(target_os = "linux")]
-fn linux_codec(codec: VideoCodec) -> deskfleet_gstreamer_media::Codec {
-    match codec {
-        VideoCodec::H264 => deskfleet_gstreamer_media::Codec::H264,
-        VideoCodec::H265 => deskfleet_gstreamer_media::Codec::H265,
-        VideoCodec::Av1 => deskfleet_gstreamer_media::Codec::Av1,
-        VideoCodec::PyroWave => unreachable!("PyroWave uses its own GPU decoder"),
-    }
 }

@@ -153,6 +153,39 @@ fn runtime_packet_loss_requests_a_keyframe_and_recovers_at_the_next_idr() {
 }
 
 #[test]
+#[ignore = "requires GStreamer RTP, libav H.264, and video conversion plugins"]
+fn runtime_updated_recovery_window_accepts_a_wan_delayed_packet() {
+    let decoder = RtpVideoDecoder::with_factory(96, "avdec_h264").unwrap();
+    let mut sequence = 100;
+    for packet in red_frame_packets(3000, &mut sequence) {
+        assert!(decoder.try_push(&packet).unwrap());
+    }
+    assert_red(&decoder.next_frame(Duration::from_secs(2)).unwrap().unwrap());
+    decoder.take_keyframe_request();
+
+    decoder
+        .set_reorder_window(Duration::from_millis(260))
+        .unwrap();
+    let packets = red_frame_packets(6000, &mut sequence);
+    assert!(packets.len() > 2);
+    for (index, packet) in packets.iter().enumerate() {
+        if index != 1 {
+            assert!(decoder.try_push(packet).unwrap());
+        }
+    }
+    assert!(
+        decoder
+            .next_frame(Duration::from_millis(140))
+            .unwrap()
+            .is_none()
+    );
+    assert!(!decoder.take_keyframe_request());
+    assert!(decoder.try_push(&packets[1]).unwrap());
+    assert_red(&decoder.next_frame(Duration::from_secs(2)).unwrap().unwrap());
+    assert!(!decoder.take_keyframe_request());
+}
+
+#[test]
 #[ignore = "requires GStreamer H.264/HEVC RTP depayloaders"]
 fn runtime_depay_recovery_keeps_parameter_sets_with_the_keyframe() {
     for (codec, bytes, parser, parameters) in [
@@ -182,6 +215,7 @@ fn runtime_depay_recovery_keeps_parameter_sets_with_the_keyframe() {
         let input = pipeline.child(c"input").unwrap();
         let probe = KeyframeProbe::new(&input).unwrap();
         let decoder = RtpVideoDecoder {
+            jitter: pipeline.child(c"jitter").unwrap(),
             pipeline,
             input,
             probe,
