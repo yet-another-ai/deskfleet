@@ -27,6 +27,7 @@ pub(super) struct Recovery {
     last_report: Option<Instant>,
     hold: u8,
     delayed_windows: u8,
+    reorder_hold: u8,
 }
 
 impl Recovery {
@@ -38,6 +39,7 @@ impl Recovery {
             target,
             hold: 0,
             delayed_windows: 0,
+            reorder_hold: 0,
         }
     }
 
@@ -62,6 +64,7 @@ impl Recovery {
             self.batch = Window::default();
             self.baseline = None;
             self.delayed_windows = 0;
+            self.reorder_hold = 0;
             self.target = self.target.min(f64::from(super::INITIAL_BITRATE_BPS));
         }
         let batch = &mut self.batch;
@@ -133,18 +136,26 @@ impl Recovery {
         // TWCC reports gaps before late arrivals can fill them. A little
         // independent jitter can look like loss in almost every window. Seek
         // corroborating delay or GCC pressure before repeated large cuts.
-        let reordering = batch.reordered >= 2 && queue < Duration::from_millis(25);
-        let confirmed_loss =
-            !reordering && loss >= 0.08 && (gcc < previous || queue > Duration::from_millis(25));
-        let pressure = queue > Duration::from_millis(45)
-            || (batch.lost >= 3 && (loss >= 0.15 || confirmed_loss));
+        self.reorder_hold = if batch.reordered >= 2 {
+            3
+        } else {
+            self.reorder_hold.saturating_sub(1)
+        };
+        let reordering = self.reorder_hold > 0 && queue < Duration::from_millis(30);
+        let confirmed_loss = if reordering {
+            loss >= 0.20
+        } else {
+            loss >= 0.15 || (loss >= 0.08 && (gcc < previous || queue > Duration::from_millis(25)))
+        };
+        let pressure = queue > Duration::from_millis(45) || (batch.lost >= 3 && confirmed_loss);
         // Count UDP/IP and SRTP overhead toward utilization. Otherwise the
         // small payload left after reserving audio can never probe off the floor.
         let utilized = delivered + batch.received as f64 * 40.0 * 8.0 / elapsed.as_secs_f64();
         let busy = batch.received >= 5 && utilized >= previous * 0.55;
-        let healthy = queue < Duration::from_millis(25)
-            && (loss < 0.035 || batch.lost <= 1 || (loss < 0.12 && (gcc > previous || reordering)))
-            && age < STALE;
+        let healthy = age < STALE
+            && ((reordering && loss < 0.18)
+                || (queue < Duration::from_millis(25)
+                    && (loss < 0.035 || batch.lost <= 1 || (loss < 0.12 && gcc > previous))));
         let next = if pressure {
             self.hold = 2;
             // A bandwidth cliff can be much larger than one GCC step. Use
@@ -154,7 +165,9 @@ impl Recovery {
                 .min(previous * scale)
                 .max(previous * 0.35)
         } else if healthy && busy && self.hold == 0 {
-            let growth = if loss >= 0.035 {
+            let growth = if reordering {
+                1.25
+            } else if loss >= 0.035 {
                 1.10
             } else if age <= Duration::from_millis(15) {
                 2.0
