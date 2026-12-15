@@ -24,6 +24,7 @@ pub(super) struct PlatformInput {
     pressed_buttons: [Option<u8>; 5],
     desktop_generation: u64,
     clipboard: super::windows_clipboard::WindowsClipboard,
+    focus: super::windows_focus::WindowsFocusMonitor,
 }
 
 impl PlatformInput {
@@ -39,6 +40,7 @@ impl PlatformInput {
             pressed_buttons: [None; 5],
             desktop_generation,
             clipboard: super::windows_clipboard::WindowsClipboard::new(),
+            focus: super::windows_focus::WindowsFocusMonitor::new(),
         })
     }
 
@@ -62,6 +64,14 @@ impl PlatformInput {
 
     pub(super) fn poll_clipboard(&mut self) -> Result<Option<String>> {
         self.clipboard.poll_text()
+    }
+
+    pub(super) fn poll_text_input_focus(&mut self) -> Option<crate::TextInputFocus> {
+        self.focus.poll()
+    }
+
+    pub(super) fn pointer_in_focused_text_input(&self) -> Option<bool> {
+        self.focus.contains_cursor()
     }
 
     pub(super) fn move_pointer(&mut self, x: f64, y: f64) -> Result<()> {

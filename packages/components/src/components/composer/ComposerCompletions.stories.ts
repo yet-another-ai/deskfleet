@@ -60,6 +60,24 @@ const sampleCommandCandidates: ComposerCandidate[] = [
   },
 ]
 
+const sampleShortcutCandidates: ComposerCandidate[] = [
+  {
+    key: "command:review",
+    kind: "command",
+    name: "/review",
+    description: "Review pending git changes for bugs and style issues",
+    token: "/review",
+  },
+  {
+    key: "snippet:release",
+    kind: "snippet",
+    name: "/release",
+    description: "Draft release notes from the merged changes",
+    token: "/release",
+    insert: "Draft release notes from the merged changes.",
+  },
+]
+
 const meta = {
   title: "Interactive & Collapsible/Pickers & Menus/ComposerCompletions",
   component: ComposerCompletions,
@@ -104,4 +122,13 @@ export const SlashCommands: Story = {
     kind: "command",
     selected: 0,
   },
+}
+
+export const CommandsAndPromptSnippets: Story = {
+  args: {
+    candidates: sampleShortcutCandidates,
+    kind: "command",
+    selected: 1,
+  },
+  globals: { backgrounds: { grid: false } },
 }

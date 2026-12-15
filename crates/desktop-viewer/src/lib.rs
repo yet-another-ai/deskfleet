@@ -87,6 +87,7 @@ mod protocol;
 mod pyrowave_decoder;
 mod pyrowave_lan;
 mod queue;
+mod receive_health;
 #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
 mod renderer;
 #[cfg(any(

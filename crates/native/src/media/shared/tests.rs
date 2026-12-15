@@ -17,7 +17,7 @@ struct CaptureState {
     panic_stop: AtomicBool,
     automatic_keyframes: AtomicBool,
     commands: Mutex<VecDeque<Result<Vec<Packet>, MediaError>>>,
-    feedback: Mutex<Vec<(bool, Option<f64>, bool)>>,
+    feedback: Mutex<Vec<(bool, Option<CaptureBudget>, bool)>>,
 }
 
 impl CaptureState {
@@ -48,14 +48,14 @@ impl Capture for TestCapture {
     fn poll(
         &mut self,
         keyframe: bool,
-        estimate: Option<f64>,
+        budget: Option<CaptureBudget>,
         video_paused: bool,
     ) -> Result<super::super::CaptureBatch, MediaError> {
         std::thread::sleep(Duration::from_millis(2));
         self.0
             .feedback
             .lock()
-            .push((keyframe, estimate, video_paused));
+            .push((keyframe, budget, video_paused));
         let packets = self.0.commands.lock().pop_front().unwrap_or_else(|| {
             Ok(
                 if keyframe && !video_paused && self.0.automatic_keyframes.load(Ordering::Relaxed) {
@@ -96,6 +96,7 @@ struct TestViewer {
     errors: Mutex<Vec<(String, Option<&'static str>)>>,
     keyframe: AtomicBool,
     congested: AtomicBool,
+    audio_enabled: AtomicBool,
     bitrate: watch::Sender<f64>,
     blocked: watch::Sender<bool>,
     audio_blocked: watch::Sender<bool>,
@@ -110,6 +111,7 @@ impl TestViewer {
             errors: Mutex::new(Vec::new()),
             keyframe: AtomicBool::new(false),
             congested: AtomicBool::new(false),
+            audio_enabled: AtomicBool::new(true),
             bitrate: watch::channel(300_000.0).0,
             blocked: watch::channel(false).0,
             audio_blocked: watch::channel(false).0,
@@ -160,6 +162,9 @@ impl Viewer for TestViewer {
     }
     fn video_send_congested(&self) -> bool {
         self.congested.load(Ordering::Relaxed)
+    }
+    fn audio_enabled(&self) -> bool {
+        self.audio_enabled.load(Ordering::Relaxed)
     }
     fn report_error(&self, error: &MediaError) {
         self.errors
@@ -572,7 +577,7 @@ async fn only_the_auto_viewer_downgrades_under_congestion_on_a_shared_pyrowave_s
 
 #[tokio::test]
 async fn feedback_consumes_all_requests_and_removes_departed_viewers_estimates() {
-    let source = Arc::new(Source::new());
+    let source = Arc::new(Source::new(Codec::H264));
     let first = TestViewer::new();
     let second = TestViewer::new();
     first.bitrate.send_replace(900_000.0);
@@ -581,15 +586,77 @@ async fn feedback_consumes_all_requests_and_removes_departed_viewers_estimates()
     let b = source.attach(second.clone(), false).unwrap();
     first.keyframe.store(true, Ordering::Relaxed);
     second.keyframe.store(true, Ordering::Relaxed);
-    assert_eq!(source.feedback(), (true, Some(200_000.0), false));
-    assert_eq!(source.feedback(), (false, Some(200_000.0), false));
+    let slow = Some(CaptureBudget {
+        video_bps: 176_000,
+        audio_bps: None,
+    });
+    let fast = Some(CaptureBudget {
+        video_bps: 806_000,
+        audio_bps: None,
+    });
+    assert_eq!(source.feedback(), (true, slow, false));
+    assert_eq!(source.feedback(), (false, slow, false));
     second.bitrate.send_replace(f64::NAN);
-    assert_eq!(source.feedback(), (false, Some(900_000.0), false));
+    assert_eq!(source.feedback(), (false, fast, false));
     second.bitrate.send_replace(100_000.0);
     assert!(!b.membership.detach());
-    assert_eq!(source.feedback(), (false, Some(900_000.0), false));
+    assert_eq!(source.feedback(), (false, fast, false));
     assert!(a.membership.detach());
     assert!(source.attach(first, false).is_none());
+}
+
+#[tokio::test]
+async fn shared_budget_tracks_audio_toggles_and_only_receiving_peers_limit_opus() {
+    let source = Arc::new(Source::new(Codec::H264));
+    let fast = TestViewer::new();
+    let slow = TestViewer::new();
+    fast.bitrate.send_replace(900_000.0);
+    slow.bitrate.send_replace(200_000.0);
+    slow.audio_enabled.store(false, Ordering::Relaxed);
+    let a = source.attach(fast.clone(), true).unwrap();
+    let b = source.attach(slow.clone(), true).unwrap();
+    assert_eq!(
+        source.feedback().1,
+        Some(CaptureBudget {
+            video_bps: 176_000,
+            audio_bps: Some(78_200)
+        })
+    );
+
+    slow.audio_enabled.store(true, Ordering::Relaxed);
+    assert_eq!(
+        source.feedback().1,
+        Some(CaptureBudget {
+            video_bps: 136_000,
+            audio_bps: Some(16_000)
+        })
+    );
+    fast.audio_enabled.store(false, Ordering::Relaxed);
+    slow.audio_enabled.store(false, Ordering::Relaxed);
+    assert_eq!(
+        source.feedback().1,
+        Some(CaptureBudget {
+            video_bps: 176_000,
+            audio_bps: None
+        })
+    );
+    assert!(!b.membership.detach());
+    assert_eq!(
+        source.feedback().1,
+        Some(CaptureBudget {
+            video_bps: 806_000,
+            audio_bps: None
+        })
+    );
+    fast.audio_enabled.store(true, Ordering::Relaxed);
+    assert_eq!(
+        source.feedback().1,
+        Some(CaptureBudget {
+            video_bps: 703_800,
+            audio_bps: Some(78_200)
+        })
+    );
+    assert!(a.membership.detach());
 }
 
 #[tokio::test]
@@ -623,17 +690,21 @@ async fn capture_pauses_only_when_every_active_viewer_is_congested() {
     capture.feedback.lock().clear();
     second.keyframe.store(true, Ordering::Relaxed);
     until(|| {
-        capture
+        !second.keyframe.load(Ordering::Relaxed)
+            && capture.feedback.lock().iter().any(|(_, _, paused)| *paused)
+    })
+    .await;
+    assert!(
+        !capture
             .feedback
             .lock()
             .iter()
-            .any(|(keyframe, _, paused)| *keyframe && *paused)
-    })
-    .await;
+            .any(|(keyframe, _, _)| *keyframe)
+    );
     assert_eq!(second.values().len(), frames);
 
     second.congested.store(false, Ordering::Relaxed);
-    second.keyframe.store(true, Ordering::Relaxed);
+    // The single request consumed during backpressure must still be served.
     until(|| second.values().len() > frames).await;
     // Removing the only uncongested viewer pauses the remaining source.
     b.stop().await.unwrap();

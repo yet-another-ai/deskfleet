@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Clipboard, Copy, Eraser, Search, SquareCode, TextSelect } from "@lucide/vue"
 import { FitAddon } from "@xterm/addon-fit"
 import { ImageAddon } from "@xterm/addon-image"
 import { LigaturesAddon } from "@xterm/addon-ligatures"
@@ -7,10 +8,14 @@ import { Terminal } from "@xterm/xterm"
 import "@xterm/xterm/css/xterm.css"
 import { useMediaQuery, useResizeObserver, useTimeoutFn } from "@vueuse/core"
 import { storeToRefs } from "pinia"
-import { computed, onBeforeUnmount, onMounted, onUnmounted, ref, useTemplateRef, watch } from "vue"
+import { computed, onBeforeUnmount, onMounted, onUnmounted, ref, shallowRef, useTemplateRef, watch } from "vue"
+import { useI18n } from "vue-i18n"
 import { DEFAULT_TERMINAL_FONT } from "@deskfleet/client/appearance"
 import type { TerminalColors } from "@deskfleet/client/terminal-theme"
+import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { useAppearanceStore } from "../../stores/appearance.ts"
+import UiContextMenu from "../common/UiContextMenu.vue"
+import { copyClipboardText, UiMenuItem, UiMenuSeparator } from "../common/ui-menu.ts"
 import { terminalKey, terminalShortcut, unreliableKeyCode } from "./terminal-keys.ts"
 import TerminalTextOverlay from "./TerminalTextOverlay.vue"
 import TerminalToolbar from "./TerminalToolbar.vue"
@@ -49,9 +54,37 @@ const emit = defineEmits<{
   title: [title: string]
 }>()
 
+const { t } = useI18n()
+const client = usePlatformClient()
 const container = useTemplateRef<HTMLDivElement>("container")
 const toolbar = useTemplateRef<InstanceType<typeof TerminalToolbar>>("toolbar")
 const { terminalFont, terminalLigatures, terminalTheme } = storeToRefs(useAppearanceStore())
+const contextState = shallowRef<{ hasSelection: boolean; point: { x: number; y: number } }>({ hasSelection: false, point: { x: 0, y: 0 } })
+const canInspect = computed(() => Boolean(client.application?.devtools?.inspect))
+let skipTerminalRefocus = false
+
+function prepareTerminalMenu(event: Event): void {
+  const point = event instanceof MouseEvent ? { x: event.clientX, y: event.clientY } : { x: 0, y: 0 }
+  contextState.value = { hasSelection: terminal.hasSelection(), point }
+  skipTerminalRefocus = false
+}
+
+async function pasteToTerminal(): Promise<void> {
+  if (!canWrite.value) return
+  if (client.application?.edit) {
+    terminal.focus()
+    await client.application.edit("paste").catch(() => {})
+    return
+  }
+  const text = await navigator.clipboard?.readText().catch(() => "")
+  if (text) terminal.paste(text)
+}
+
+function onTerminalMenuCloseAutoFocus(event: Event): void {
+  event.preventDefault()
+  if (skipTerminalRefocus) { skipTerminalRefocus = false; return }
+  if (canWrite.value && !coarsePointer.value) focus()
+}
 
 const fontFamily = computed(() => props.fontFamily === undefined ? terminalFont.value : props.fontFamily.trim() || DEFAULT_TERMINAL_FONT)
 const ligatures = computed(() => props.ligatures ?? terminalLigatures.value)
@@ -348,23 +381,44 @@ defineExpose({
 <template>
   <div data-terminal-surface class="relative isolate flex h-full min-h-0 w-full flex-col overflow-clip" :style="{ backgroundColor: theme.background, color: theme.foreground }">
     <!-- FitAddon measures this inner host; keep the padding on its wrapper. -->
-    <div
-      class="relative min-h-0 flex-1 overflow-clip p-3"
-      @pointerdown="onSurfacePointerDown"
-      @pointermove="onSurfacePointerMove"
-      @pointerup="onSurfacePointerUp"
-      @pointercancel="cancelTouchGesture"
-      @click="onSurfaceClick"
+    <UiContextMenu
+      :label="t('contextMenu.terminalActions')"
+      menu-class="w-48"
+      trigger-class="relative flex min-h-0 flex-1 flex-col"
+      :touch-long-press="false"
+      :before-open="prepareTerminalMenu"
+      :close-auto-focus="onTerminalMenuCloseAutoFocus"
     >
-      <div ref="container" data-terminal-container class="h-full min-h-0 w-full" />
-      <TerminalTextOverlay
-        v-if="tools && textSelectOpen"
-        :terminal="terminal"
-        :font-family="fontFamily"
-        :theme="theme"
-        @close="closeTextSelect"
-      />
-    </div>
+      <div
+        class="relative min-h-0 flex-1 overflow-clip p-3"
+        @pointerdown="onSurfacePointerDown"
+        @pointermove="onSurfacePointerMove"
+        @pointerup="onSurfacePointerUp"
+        @pointercancel="cancelTouchGesture"
+        @click="onSurfaceClick"
+      >
+        <div ref="container" data-terminal-container class="h-full min-h-0 w-full" />
+        <TerminalTextOverlay
+          v-if="tools && textSelectOpen"
+          :terminal="terminal"
+          :font-family="fontFamily"
+          :theme="theme"
+          @close="closeTextSelect"
+        />
+      </div>
+      <template #menu>
+        <UiMenuItem :icon="Copy" :disabled="!contextState.hasSelection" data-terminal-action="copy" @select="copyClipboardText(terminal.getSelection())">{{ t("agent.contextMenu.copy") }}</UiMenuItem>
+        <UiMenuItem v-if="canWrite" :icon="Clipboard" data-terminal-action="paste" @select="pasteToTerminal">{{ t("agent.contextMenu.paste") }}</UiMenuItem>
+        <UiMenuItem :icon="TextSelect" data-terminal-action="select-all" @select="terminal.selectAll()">{{ t("agent.contextMenu.selectAll") }}</UiMenuItem>
+        <UiMenuSeparator />
+        <UiMenuItem v-if="tools" :icon="Search" data-terminal-action="search" @select="() => { skipTerminalRefocus = true; void toolbar?.openSearch() }">{{ t("terminal.searchLabel") }}</UiMenuItem>
+        <UiMenuItem :icon="Eraser" data-terminal-action="clear" @select="terminal.clear()">{{ t("contextMenu.clearTerminal") }}</UiMenuItem>
+        <template v-if="canInspect">
+          <UiMenuSeparator />
+          <UiMenuItem :icon="SquareCode" data-terminal-action="inspect" @select="() => { skipTerminalRefocus = true; void client.application?.devtools?.inspect?.(contextState.point).catch(() => {}) }">{{ t("agent.contextMenu.inspect") }}</UiMenuItem>
+        </template>
+      </template>
+    </UiContextMenu>
     <TerminalToolbar
       v-if="tools"
       ref="toolbar"

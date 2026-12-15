@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { MessageSquarePlus, Pipette } from "@lucide/vue"
+import { AppWindow, Copy, Download, ExternalLink, Eye, FileCode, FolderOpen, LocateFixed, Maximize2, MessageSquarePlus, PanelRight, Pipette, SquareCode } from "@lucide/vue"
 import { onKeyStroke, useResizeObserver, watchImmediate } from "@vueuse/core"
 import { getActivePinia } from "pinia"
 import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, provide, ref, shallowRef, useTemplateRef, watch } from "vue"
@@ -11,7 +11,7 @@ import { useDocumentScrollSync } from "../../composables/useDocumentScrollSync.t
 import { useOptionalMachineClient, usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { useUiShell } from "../../core/container.ts"
 import { router } from "../../router/index.ts"
-import { agentResourceContextKey, isFileResource, type AgentResourceContext } from "../../services/agent-resources.ts"
+import { agentResourceContextKey, isFileResource, revealResourceLabel, type AgentResourceContext } from "../../services/agent-resources.ts"
 import { markdownBlockRanges } from "../../services/markdown-blocks.ts"
 import {
   conversationEntryIdKey,
@@ -39,6 +39,8 @@ import {
 import { useFleetStore } from "../../stores/fleet.ts"
 import { useLayoutStore } from "../../stores/layout.ts"
 import { broadcastPreviewLocate, broadcastPreviewTab, focusPreview, locatePreviewInMainView, usePreviewActions } from "../../stores/previews.ts"
+import UiContextMenu from "../common/UiContextMenu.vue"
+import { copyClipboardText, UiMenuItem, UiMenuSeparator } from "../common/ui-menu.ts"
 import CodeSourcePreview from "./CodeSourcePreview.vue"
 import ColorPickerLoupe from "./ColorPickerLoupe.vue"
 import CsvPreview from "./CsvPreview.vue"
@@ -211,6 +213,15 @@ const canOpenResource = computed(() => Boolean(isLocalFile.value && filesApi.val
 const canRevealResource = computed(() => Boolean(isLocalFile.value && filesApi.value?.revealResource))
 const canShowInNewWindow = computed(() => Boolean(ready.value && (format.value?.mediaKind || (kind.value && !request.value))))
 const canDownload = computed(() => Boolean(url.value || activeBytes.value))
+const canInspect = computed(() => Boolean(client.application?.devtools?.inspect))
+const revealLabel = computed(() => revealResourceLabel(client.platform, t))
+const previewContext = shallowRef<{ selectedText: string; point: { x: number; y: number } }>({ selectedText: "", point: { x: 0, y: 0 } })
+
+function preparePreviewMenu(event: Event): void {
+  const selectedText = window.getSelection()?.toString() ?? ""
+  const point = event instanceof MouseEvent ? { x: event.clientX, y: event.clientY } : { x: 0, y: 0 }
+  previewContext.value = { selectedText, point }
+}
 const title = computed(() => props.title || resolvedName.value || previewDefaultTitle(kind.value, t, uiShell))
 const filename = computed(() =>
   resolvedName.value
@@ -476,66 +487,102 @@ onBeforeUnmount(() => {
       @show-in-new-window="showInNewWindow"
       @locate-message="locateOriginal"
     />
-    <div v-if="ready" class="relative flex min-h-0 flex-1 flex-col">
-      <p v-if="actionError" role="alert" class="m-0 shrink-0 px-3 py-2 text-sm text-ui-danger">{{ actionError }}</p>
-      <div class="flex min-h-0 flex-1" :class="[isSplit ? 'flex-row' : 'flex-col', isSplit && mode === 'inline' && 'max-h-[60vh]']">
-        <template v-if="isSplit">
-          <CodeSourcePreview
-            ref="sourcePane"
-            class="min-w-0 flex-1"
-            :content="sourceText ?? ''"
-            :filename="filename"
-            :requested-lines="requestedLines"
-            :comment-target="sourceCommentTarget"
-            :comment-ranges="blockCommentRanges"
-            :block-ranges="sourceBlockRanges"
-          />
-          <div class="w-px shrink-0 bg-ui-border" role="separator" aria-orientation="vertical" data-preview-split />
-          <MarkdownPreview
-            ref="markdownPane"
-            data-markdown-preview
-            class="min-w-0 flex-1"
-            :text="sourceText ?? ''"
-            :api="filesApi"
-            :base-path="basePath"
-            :comment-target="markdownCommentTarget"
-            @scroll="onPaneScroll"
-            @ranges="blockCommentRanges = $event"
-            @ready="restorePinnedLine"
-          />
-        </template>
-        <template v-else>
-          <CodeSourcePreview v-if="activeView === 'source' && sourceText !== undefined" :content="sourceText" :filename="filename" :requested-lines="requestedLines" :compact="compact" :comment-target="activeCommentTarget" :comment-ranges="blockCommentRanges" :block-ranges="sourceBlockRanges" />
-          <iframe v-else-if="activeView === 'html' && sourceText !== undefined" data-html-preview src="./html-preview.html" sandbox="allow-scripts allow-forms" :title="title" class="w-full bg-white" :class="compact ? 'h-[60vh] rounded border border-ui-border' : 'min-h-0 flex-1 border-0'" @load="sendHtmlPreview" />
-          <MarkdownPreview v-else-if="activeView === 'markdown' && sourceText !== undefined" data-markdown-preview :text="sourceText" :api="filesApi" :base-path="basePath" :compact="compact" :comment-target="markdownCommentTarget" @scroll="onPaneScroll" />
-          <component
-            :is="activePluginContribution.viewer"
-            v-else-if="activePluginContribution && (activePluginContribution.format.payload === 'text' ? sourceText !== undefined : activePluginContribution.format.payload === 'binary' ? Boolean(activeBytes) : Boolean(url))"
-            :mode="mode"
-            :title="title"
-            :text="sourceText"
-            :content="url"
-            :data="activeBytes"
-            :mime-type="resolvedMime"
-            :filename="filename"
-            :loading="loading"
-            :comment-target="activeCommentTarget"
-            :comment-mode="commentMode"
-          />
-          <ImagePreview v-else-if="activeView === 'image' && url" :src="url" :alt="alt || title" :mode="mode" :svg-source="format?.id === 'svg' ? sourceText : undefined" :comment-target="activeCommentTarget" :comment-mode="commentMode" @focus="showFocused" />
-          <ModelPreview v-else-if="activeView === 'model' && (url || activeBytes)" :src="url ?? ''" :data="activeBytes" :mime-type="resolvedMime" :filename="filename" :mode="mode" />
-          <OfficePreview v-else-if="isOfficeView(activeView) && (url || activeBytes)" :kind="activeView" :src="url ?? ''" :data="activeBytes" :mode="mode" />
-          <CsvPreview v-else-if="activeView === 'csv' && (url || activeBytes)" :src="url ?? ''" :data="activeBytes" :mode="mode" :title="title" :local-actions="canOpenResource || canRevealResource" />
-          <div v-else-if="(activeView === 'audio' || activeView === 'video') && url" data-preview-canvas class="relative flex flex-1 items-center justify-center overflow-hidden p-4" :class="[mode === 'inline' && activeView === 'audio' ? 'min-h-20' : 'min-h-44', activeView === 'video' && pickingVideoColor && 'cursor-crosshair select-none']">
-            <div data-preview-stage class="flex h-full w-full items-center justify-center">
-              <audio v-if="activeView === 'audio'" :src="url" controls preload="metadata" class="w-full max-w-md" />
-              <video v-else ref="video" :src="url" controls preload="metadata" playsinline class="max-h-full max-w-full rounded object-contain" :class="[mode === 'inline' && 'max-h-96', pickingVideoColor && 'pointer-events-none']" />
+    <UiContextMenu
+      v-if="ready"
+      :label="title"
+      menu-class="w-52"
+      trigger-class="relative flex min-h-0 flex-1 flex-col"
+      :touch-long-press="false"
+      :before-open="preparePreviewMenu"
+    >
+      <div class="relative flex min-h-0 flex-1 flex-col">
+        <p v-if="actionError" role="alert" class="m-0 shrink-0 px-3 py-2 text-sm text-ui-danger">{{ actionError }}</p>
+        <div class="flex min-h-0 flex-1" :class="[isSplit ? 'flex-row' : 'flex-col', isSplit && mode === 'inline' && 'max-h-[60vh]']">
+          <template v-if="isSplit">
+            <CodeSourcePreview
+              ref="sourcePane"
+              class="min-w-0 flex-1"
+              :content="sourceText ?? ''"
+              :filename="filename"
+              :requested-lines="requestedLines"
+              :comment-target="sourceCommentTarget"
+              :comment-ranges="blockCommentRanges"
+              :block-ranges="sourceBlockRanges"
+            />
+            <div class="w-px shrink-0 bg-ui-border" role="separator" aria-orientation="vertical" data-preview-split />
+            <MarkdownPreview
+              ref="markdownPane"
+              data-markdown-preview
+              class="min-w-0 flex-1"
+              :text="sourceText ?? ''"
+              :api="filesApi"
+              :base-path="basePath"
+              :comment-target="markdownCommentTarget"
+              @scroll="onPaneScroll"
+              @ranges="blockCommentRanges = $event"
+              @ready="restorePinnedLine"
+            />
+          </template>
+          <template v-else>
+            <CodeSourcePreview v-if="activeView === 'source' && sourceText !== undefined" :content="sourceText" :filename="filename" :requested-lines="requestedLines" :compact="compact" :comment-target="activeCommentTarget" :comment-ranges="blockCommentRanges" :block-ranges="sourceBlockRanges" />
+            <iframe v-else-if="activeView === 'html' && sourceText !== undefined" data-html-preview src="./html-preview.html" sandbox="allow-scripts allow-forms" :title="title" class="w-full bg-white" :class="compact ? 'h-[60vh] rounded border border-ui-border' : 'min-h-0 flex-1 border-0'" @load="sendHtmlPreview" />
+            <MarkdownPreview v-else-if="activeView === 'markdown' && sourceText !== undefined" data-markdown-preview :text="sourceText" :api="filesApi" :base-path="basePath" :compact="compact" :comment-target="markdownCommentTarget" @scroll="onPaneScroll" />
+            <component
+              :is="activePluginContribution.viewer"
+              v-else-if="activePluginContribution && (activePluginContribution.format.payload === 'text' ? sourceText !== undefined : activePluginContribution.format.payload === 'binary' ? Boolean(activeBytes) : Boolean(url))"
+              :mode="mode"
+              :title="title"
+              :text="sourceText"
+              :content="url"
+              :data="activeBytes"
+              :mime-type="resolvedMime"
+              :filename="filename"
+              :loading="loading"
+              :comment-target="activeCommentTarget"
+              :comment-mode="commentMode"
+            />
+            <ImagePreview v-else-if="activeView === 'image' && url" :src="url" :alt="alt || title" :mode="mode" :svg-source="format?.id === 'svg' ? sourceText : undefined" :comment-target="activeCommentTarget" :comment-mode="commentMode" @focus="showFocused" />
+            <ModelPreview v-else-if="activeView === 'model' && (url || activeBytes)" :src="url ?? ''" :data="activeBytes" :mime-type="resolvedMime" :filename="filename" :mode="mode" />
+            <OfficePreview v-else-if="isOfficeView(activeView) && (url || activeBytes)" :kind="activeView" :src="url ?? ''" :data="activeBytes" :mode="mode" />
+            <CsvPreview v-else-if="activeView === 'csv' && (url || activeBytes)" :src="url ?? ''" :data="activeBytes" :mode="mode" :title="title" :local-actions="canOpenResource || canRevealResource" />
+            <div v-else-if="(activeView === 'audio' || activeView === 'video') && url" data-preview-canvas class="relative flex flex-1 items-center justify-center overflow-hidden p-4" :class="[mode === 'inline' && activeView === 'audio' ? 'min-h-20' : 'min-h-44', activeView === 'video' && pickingVideoColor && 'cursor-crosshair select-none']">
+              <div data-preview-stage class="flex h-full w-full items-center justify-center">
+                <audio v-if="activeView === 'audio'" :src="url" controls preload="metadata" class="w-full max-w-md" />
+                <video v-else ref="video" :src="url" controls preload="metadata" playsinline class="max-h-full max-w-full rounded object-contain" :class="[mode === 'inline' && 'max-h-96', pickingVideoColor && 'pointer-events-none']" />
+              </div>
+              <ColorPickerLoupe v-if="activeView === 'video'" v-model:open="pickingVideoColor" :media="video" />
             </div>
-            <ColorPickerLoupe v-if="activeView === 'video'" v-model:open="pickingVideoColor" :media="video" />
-          </div>
-        </template>
+          </template>
+        </div>
       </div>
-    </div>
+      <template #menu>
+        <UiMenuItem v-if="previewContext.selectedText" :icon="Copy" data-preview-menu-action="copy-selection" @select="copyClipboardText(previewContext.selectedText)">{{ t("agent.contextMenu.copy") }}</UiMenuItem>
+        <UiMenuItem v-if="sourceText !== undefined" :icon="Copy" data-preview-menu-action="copy-source" @select="copyClipboardText(sourceText)">{{ t("contextMenu.copySource") }}</UiMenuItem>
+        <template v-if="availableViews.length > 1">
+          <UiMenuSeparator v-if="previewContext.selectedText || sourceText !== undefined" />
+          <UiMenuItem
+            v-for="view in availableViews"
+            :key="view"
+            :icon="view === 'source' ? FileCode : Eye"
+            :disabled="!isSplit && activeView === view"
+            :data-preview-menu-action="`view-${view}`"
+            @select="selectView(view)"
+          >{{ t(view === "source" ? "files.viewSource" : "files.preview") }}</UiMenuItem>
+        </template>
+        <UiMenuSeparator v-if="previewContext.selectedText || sourceText !== undefined || availableViews.length > 1" />
+        <UiMenuItem v-if="mode === 'inline'" :icon="Maximize2" data-preview-menu-action="focus" @select="showFocused">{{ t("mermaid.focus") }}</UiMenuItem>
+        <UiMenuItem v-if="mode !== 'inline' && mode !== 'dialog'" :icon="LocateFixed" data-preview-menu-action="locate" @select="locateOriginal">{{ t("mermaid.locateMessage") }}</UiMenuItem>
+        <UiMenuItem v-if="mode !== 'tab' && mode !== 'dialog'" :icon="PanelRight" data-preview-menu-action="right-tab" @select="showInRightTab">{{ rightTabLabel }}</UiMenuItem>
+        <UiMenuItem v-if="canShowInNewWindow && mode !== 'window' && mode !== 'dialog'" :icon="AppWindow" data-preview-menu-action="new-window" @select="showInNewWindow">{{ t("mermaid.showInNewWindow") }}</UiMenuItem>
+        <UiMenuItem v-if="canRevealResource && mode !== 'dialog'" :icon="FolderOpen" data-preview-menu-action="reveal" @select="runResourceAction('revealResource')">{{ revealLabel }}</UiMenuItem>
+        <UiMenuItem v-if="canOpenResource && mode !== 'dialog'" :icon="ExternalLink" data-preview-menu-action="open" @select="runResourceAction('openResource')">{{ t("files.openResource") }}</UiMenuItem>
+        <UiMenuItem v-if="!canOpenResource && !canRevealResource && canDownload && mode !== 'dialog'" :icon="Download" data-preview-menu-action="download" @select="download">{{ t("files.downloadResource") }}</UiMenuItem>
+        <template v-if="canInspect">
+          <UiMenuSeparator />
+          <UiMenuItem :icon="SquareCode" data-preview-menu-action="inspect" @select="client.application?.devtools?.inspect?.(previewContext.point).catch(() => {})">{{ t("agent.contextMenu.inspect") }}</UiMenuItem>
+        </template>
+      </template>
+    </UiContextMenu>
     <div v-else class="flex items-center gap-2 p-3 text-sm text-ui-text-muted">
       <button v-if="loadError" type="button" class="ui-button" :title="`${loadError} — ${t('files.retry')}`" @click="loadResource">{{ alt || title || loadError }}</button>
       <span v-else>{{ t("files.loadingResource") }}</span>

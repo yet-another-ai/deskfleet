@@ -5,7 +5,7 @@ import { useI18n } from "vue-i18n"
 import { useRouter } from "vue-router"
 import type { SuperModelSelection, SuperSettings, SuperSnapshot } from "@deskfleet/protocol/super-agent"
 import type { AgentChoice, AgentConfiguration } from "@deskfleet/client/agent-configuration"
-import { useAgentConfigurationCacheStore } from "../../stores/agent-configuration-cache.ts"
+import { configurationLifetimeMs, useAgentConfigurationCacheStore } from "../../stores/agent-configuration-cache.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
 import { useProvidersStore } from "../../stores/providers.ts"
 import { resolveSuperAgentUsageTargets } from "../../services/super-agent-usage.ts"
@@ -86,7 +86,7 @@ function reloadTable() {
 }
 const catalogProvider = computed(() => props.snapshot.workerSelection && executor.value?.id)
 const directory = computed(() => sharedCatalogs.workspaceDirectory(workspace.value))
-const reads = new Map<string, Promise<AgentConfiguration>>()
+const reads = new Map<string, { request: Promise<AgentConfiguration>; expiresAt: number }>()
 watch([workspace, catalogProvider, directory, () => providers.revision], ([id, provider, path, revision], [oldId, oldProvider, oldPath, oldRevision]) => {
   if (id === oldId && provider === oldProvider && (oldPath === undefined || path === oldPath)
     && (oldRevision === undefined || revision === oldRevision)) return
@@ -104,11 +104,13 @@ function catalog(model?: string) {
   const key = JSON.stringify([model, mode, effort])
   const cached = sharedCatalogs.read(target, undefined, choices)
   if (cached) return Promise.resolve(cached)
+  const now = Date.now()
+  for (const [id, entry] of reads) if (entry.expiresAt <= now) reads.delete(id)
   const existing = reads.get(key)
-  if (existing) return existing
+  if (existing) return existing.request
   const request = agents.agentConfiguration({ ...target, ...choices, cache: true, includeMatrix: false })
-  reads.set(key, request)
-  void request.catch(() => { if (reads.get(key) === request) reads.delete(key) })
+  reads.set(key, { request, expiresAt: now + configurationLifetimeMs })
+  void request.catch(() => { if (reads.get(key)?.request === request) reads.delete(key) })
   return request
 }
 watch([() => open.value || tableRole.value === "executor", catalogProvider, () => props.snapshot.workerSelection?.model, () => props.snapshot.workerSelection?.mode, catalogEffort, epoch], async ([isOpen, provider, model], _, onCleanup) => {

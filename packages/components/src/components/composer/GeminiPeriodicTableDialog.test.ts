@@ -89,7 +89,7 @@ test("opens the periodic table, previews model descriptions on hover, and select
   await view.get("[data-gemini-periodic-table-trigger]").trigger("click")
   await flushPromises()
 
-  expect(api).toHaveBeenCalledExactlyOnceWith({ probeId: expect.any(String), provider: "agy", workspaceId: "11", cache: true })
+  expect(api).toHaveBeenCalledExactlyOnceWith({ probeId: expect.any(String), provider: "agy", workspaceId: "11", cache: true, includeMatrix: false, preview: true })
   const dialog = body().get("[data-gemini-periodic-table-dialog]")
   expect(dialog.text()).toContain("Gemini 4")
   expect(dialog.findAll("[data-periodic-element]").map(el => el.attributes("data-periodic-element"))).toEqual(["H", "C", "Ne", "Ar"])

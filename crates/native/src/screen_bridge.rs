@@ -16,7 +16,10 @@ use deskfleet_input::{Backend, InputError};
 use serde::Deserialize;
 
 use crate::desktop_access::DesktopAccess;
-use crate::media::{DesktopConfig, MediaError, Packet, pipeline::CaptureBatch};
+use crate::media::{
+    DesktopConfig, MediaError, Packet, budget::CaptureBudget, pipeline::CaptureBatch,
+};
+use crate::rtc::BitrateController;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -359,8 +362,7 @@ pub(crate) struct ScreenBridgeCapture {
     frame_duration: Duration,
     resume_keyframe: bool,
     has_video: bool,
-    bitrate_ceiling: u32,
-    last_bitrate_sent: u32,
+    bitrate: BitrateController,
     last_bitrate_at: Instant,
 }
 
@@ -404,13 +406,17 @@ impl ScreenBridgeCapture {
         let fps = config.fps;
         let max_w = config.max_width.unwrap_or(0);
         let max_h = config.max_height.unwrap_or(0);
+        let bitrate = BitrateController::with_initial(
+            config.bitrate_ceiling(),
+            CaptureBudget::initial(false, codec == Codec::PyroWave).video_bps,
+        );
         if config.display_id == 0 {
             writeln!(
                 stream,
                 "VIDEO {} {} {} {} {}",
                 codec.as_str(),
                 fps.round() as u32,
-                config.bitrate_bps,
+                bitrate.encoder_open_bitrate_bps(),
                 max_w,
                 max_h,
             )
@@ -420,7 +426,7 @@ impl ScreenBridgeCapture {
                 "VIDEO {} {} {} {} {} {}",
                 codec.as_str(),
                 fps.round() as u32,
-                config.bitrate_bps,
+                bitrate.encoder_open_bitrate_bps(),
                 max_w,
                 max_h,
                 config.display_id,
@@ -445,8 +451,7 @@ impl ScreenBridgeCapture {
             frame_duration: Duration::from_secs_f64(1.0 / fps),
             resume_keyframe: true,
             has_video: false,
-            bitrate_ceiling: config.bitrate_ceiling(),
-            last_bitrate_sent: config.bitrate_bps,
+            bitrate,
             last_bitrate_at: Instant::now(),
         })
     }
@@ -463,16 +468,16 @@ impl ScreenBridgeCapture {
         if let Some(estimate) = estimate_bps
             && self.last_bitrate_at.elapsed() >= BITRATE_UPDATE_INTERVAL
         {
-            let floor = 150_000u32.min(self.bitrate_ceiling);
-            let target = (estimate.round() as u32).clamp(floor, self.bitrate_ceiling);
-            if target.abs_diff(self.last_bitrate_sent) >= (self.last_bitrate_sent / 10).max(50_000)
-            {
+            // Commit the controller only after the command succeeds, allowing
+            // a failed write to retry without consuming the target change.
+            let mut next = self.bitrate.clone();
+            if let Some(target) = next.observe_estimate(estimate) {
                 let mut cmd = [0u8; 5];
                 cmd[0] = CMD_BITRATE;
                 cmd[1..5].copy_from_slice(&target.to_be_bytes());
                 match self.stream.write_all(&cmd) {
                     Ok(()) => {
-                        self.last_bitrate_sent = target;
+                        self.bitrate = next;
                         self.last_bitrate_at = Instant::now();
                     }
                     Err(error) => {
@@ -782,7 +787,13 @@ mod tests {
             s.write_all(b"OK\n").unwrap();
             line.clear();
             reader.read_line(&mut line).unwrap();
-            assert_eq!(line.trim(), "VIDEO h265 60 4000000 0 0");
+            assert_eq!(
+                line.trim(),
+                format!(
+                    "VIDEO h265 60 {} 0 0",
+                    CaptureBudget::initial(false, false).video_bps
+                )
+            );
             s.write_all(b"OK h265 1179 2556\n").unwrap();
 
             // Keepalive + delta frame (skipped until first keyframe), then a keyframe.

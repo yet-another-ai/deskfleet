@@ -16,8 +16,8 @@ pub(crate) fn mobile_commit_events(text: String, code: PasteCode, shift: bool) -
     paste_events(text, code, shift).unwrap_or_else(|| vec![InputEvent::ReleaseAll])
 }
 
-/// Keep the text and its paste chord together on the ordered channel. In
-/// particular, a sticky Hacker Keyboard modifier must not modify the paste.
+/// The paste chord waits for its clipboard sequence across the two channels.
+/// A sticky Hacker Keyboard modifier must not modify the paste.
 pub(crate) fn paste_events(text: String, code: PasteCode, shift: bool) -> Option<Vec<InputEvent>> {
     let text = crate::clipboard::sanitize(&text)?;
     let code = match code {

@@ -295,7 +295,8 @@ test("Antigravity launches agy acp without interactive authentication and migrat
   const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`
   const fixture = fileURLToPath(new URL("../fixtures/acp-agent.ts", import.meta.url))
   await writeFile(binaryPath, `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture)} "$@"\n`, { mode: 0o700 })
-  await writeFile(join(directory, "agent-providers.json"), JSON.stringify({
+  const providersPath = join(directory, "agent-providers.json")
+  await writeFile(providersPath, JSON.stringify({
     providers: [{
       id: "legacy-antigravity",
       template: "antigravity",
@@ -308,11 +309,19 @@ test("Antigravity launches agy acp without interactive authentication and migrat
   await registry.init()
   assert.equal(registry.get("legacy-antigravity").binaryPath, undefined)
   assert.equal(registry.resolve("legacy-antigravity").config.binaryPath, "agy")
+  const persisted = await readFile(providersPath, "utf8")
+  assert.equal(persisted.includes("agy_acp_server"), false)
+  assert.deepEqual(JSON.parse(persisted).providers, [{
+    id: "legacy-antigravity",
+    template: "antigravity",
+    name: "Antigravity",
+    env: {},
+  }])
   const configured = await registry.create({ template: "antigravity", name: "Antigravity", binaryPath, env: { DESKFLEET_TEST_AGENT_MODE: "antigravity" } })
   const { provider, config } = registry.resolve(configured.id)
   const connection = await provider.connect(config, { onUpdate() {} })
   t.after(() => connection.close())
-  assert.deepEqual((connection.initialization._meta?.launch as { args?: string[] }).args, ["acp", "--process-per-session"])
+  assert.deepEqual((connection.initialization._meta?.launch as { args?: string[] }).args, ["acp"])
   const sessionId = (await connection.newSession({ cwd: directory, mcpServers: [] })).sessionId
   assert.match(sessionId, /^fixture-session-/u)
   assert.deepEqual(await connection.prompt({ sessionId, prompt: [{ type: "text", text: "go" }] }), { stopReason: "end_turn" })
@@ -322,7 +331,7 @@ test("Antigravity launches agy acp without interactive authentication and migrat
   t.after(() => scopedConnection.close())
   assert.deepEqual(
     (scopedConnection.initialization._meta?.launch as { args?: string[] }).args,
-    ["acp", "--process-per-session", "--gemini-dir", customGeminiHome],
+    ["acp", "--gemini-dir", customGeminiHome],
   )
   await scopedConnection.close()
   await assert.rejects(registry.test({ template: "antigravity", name: "Antigravity", binaryPath, env: { DESKFLEET_TEST_AGENT_MODE: "antigravity-signed-out" } }), /Use the Log in button before testing the connection/u)

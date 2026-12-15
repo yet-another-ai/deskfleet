@@ -3,13 +3,14 @@ import { agentConfigurationSelection, type AgentConfiguration } from "@deskfleet
 import { isMachineUnreachableError } from "@deskfleet/client/request-diagnostics"
 import { useAgentSessionsStore, type AgentSelection } from "../../stores/agent-sessions.ts"
 import { useProvidersStore } from "../../stores/providers.ts"
-import { useAgentConfigurationCacheStore } from "../../stores/agent-configuration-cache.ts"
+import { hasAgentSelection, useAgentConfigurationCacheStore } from "../../stores/agent-configuration-cache.ts"
 
 type Choices = Omit<AgentSelection, "provider">
-interface DraftRequest { id: number; choices: Choices; restore?: Choices; refresh?: boolean; resolve(): void }
+interface DraftRequest { id: number; choices: Choices; restore?: Choices; refresh: boolean; composer: boolean; preview: boolean; resolve(): void }
 interface ConfigurationProbe {
-  params: { provider: string; workspaceId?: string; probeId: string; composer?: boolean }
+  params: { provider: string; workspaceId?: string; probeId: string }
   pending?: Promise<AgentConfiguration>
+  idle?: PromiseWithResolvers<void>
   next?: DraftRequest
   retired: boolean
 }
@@ -28,9 +29,11 @@ export function useAgentConfiguration(target: () => { workspaceId?: string; sess
   const error = ref<string | null>(null)
   const requestedModel = ref<string>()
   let requestId = 0
+  let contextGeneration = 0
   let refreshingRequest: number | null = null
   let probe: ConfigurationProbe | undefined
   let confirmedTarget: { provider: string; workspaceId?: string } | undefined
+  let confirmedUntil = 0
 
   function hasPopulatedControls(value: AgentConfiguration | null): boolean {
     return Boolean(
@@ -49,6 +52,8 @@ export function useAgentConfiguration(target: () => { workspaceId?: string; sess
     current.next?.resolve()
     current.next = undefined
     if (probe === current) probe = undefined
+    // Discovery can follow a replacement immediately. Release still waits for the RPC.
+    current.idle?.resolve()
     // HTTP requests can arrive out of order. Release only after this probe's
     // submitted request settles; skip releasing when the machine is already
     // unreachable since the daemon bounds probe cleanup on its own.
@@ -64,6 +69,7 @@ export function useAgentConfiguration(target: () => { workspaceId?: string; sess
   function confirm(result: AgentConfiguration, params: Pick<ConfigurationProbe["params"], "provider" | "workspaceId">): void {
     discovered.value = result
     confirmedTarget = { provider: params.provider, workspaceId: params.workspaceId }
+    confirmedUntil = cache.expiresAt(params)
     draftConfiguration.value = {
       provider: result.provider.id,
       ...agentConfigurationSelection(result),
@@ -78,14 +84,57 @@ export function useAgentConfiguration(target: () => { workspaceId?: string; sess
     if (current.pending || current.retired || !current.next) return
     const request = takeNext(current)!
     const epoch = cache.epoch(current.params)
-    try {
-      current.pending = agents.agentConfiguration({ ...request.choices, ...current.params, cache: true,
-        ...(request.refresh && { refresh: true }), ...(request.restore && { restore: request.restore }) })
-      const result = await current.pending
+    const model = request.choices.model
+    function active(): boolean {
       const latest = target()
-      if (request.id === requestId && !current.retired && !latest.sessionId && cache.current(current.params, epoch)
-        && latest.providerId === current.params.provider && latest.workspaceId === current.params.workspaceId) {
-        cache.remember(current.params, result, epoch)
+      return request.id === requestId && !current.retired && !latest.sessionId && cache.current(current.params, epoch)
+        && latest.providerId === current.params.provider && latest.workspaceId === current.params.workspaceId
+    }
+    function missingModel(result: AgentConfiguration): boolean {
+      return model !== undefined && result.models?.currentValue !== model && !result.models?.options.some(choice => choice.id === model)
+    }
+    function showModels(result: AgentConfiguration): void {
+      // A preview cannot seed a later edit, especially if a previously confirmed
+      // model disappeared. Keep the preference until the user picks a replacement.
+      confirmedTarget = undefined
+      discovered.value = {
+        provider: result.provider, models: result.models && { ...result.models, currentValue: model ?? result.models.currentValue },
+        reasoningEfforts: null, modes: null, selectionPending: true,
+        configOptions: result.configOptions?.filter(option => option.id === result.models?.id),
+      }
+    }
+    async function read(): Promise<AgentConfiguration> {
+      const params = { ...request.choices, ...current.params, cache: true, includeMatrix: false,
+        ...(request.composer && { composer: true }), ...(request.refresh && { refresh: true }), ...(request.restore && { restore: request.restore }) }
+      const result = await agents.agentConfiguration(request.preview ? { ...params, preview: true } : params)
+      if (!request.preview || !result.selectionPending || !active()) return result
+      // A stale snapshot may predate the user's chosen model. Always check it
+      // against live discovery before treating that preference as unavailable.
+      if (!result.stale && missingModel(result)) return result
+      if (!confirmedTarget) {
+        requestedModel.value = model ?? result.models?.currentValue
+        showModels(result)
+      }
+      try { return await agents.agentConfiguration(params) }
+      catch (cause) {
+        // The live provider may have removed the saved choice. Read its replacement
+        // catalog once, without accepting a new default or hiding the rejection.
+        if (result.stale && active() && hasAgentSelection(request.choices) && !isMachineUnreachableError(cause)) {
+          const latest = await agents.agentConfiguration({ ...params, preview: true }).catch(() => undefined)
+          if (latest && !latest.stale && active()) showModels(latest)
+        }
+        throw cause
+      }
+    }
+    try {
+      current.pending = read()
+      const result = await current.pending
+      if (active()) {
+        if (missingModel(result)) {
+          if (request.preview) showModels(result)
+          throw new Error(`Unsupported agent model: ${model}`)
+        }
+        cache.remember(current.params, result, epoch, !request.restore && !hasAgentSelection(request.choices))
         confirm(result, current.params)
       }
     } catch (cause) {
@@ -102,8 +151,13 @@ export function useAgentConfiguration(target: () => { workspaceId?: string; sess
     } finally {
       current.pending = undefined
       request.resolve()
+      if (refreshingRequest === request.id) refreshingRequest = null
       if (request.id === requestId) { loading.value = false; requestedModel.value = undefined }
-      if (!current.retired) void readDraft(current)
+      if (!current.retired && current.next) void readDraft(current)
+      else {
+        current.idle?.resolve()
+        current.idle = undefined
+      }
     }
   }
 
@@ -111,8 +165,10 @@ export function useAgentConfiguration(target: () => { workspaceId?: string; sess
     const currentRequest = ++requestId
     const { workspaceId, sessionId, providerId } = target()
     if (!sessionId && !providerId) return
+    // An explicit edit need not queue behind revalidation of the previous choice.
+    if (!sessionId && refreshingRequest !== null) retire()
     error.value = null
-    if (!sessionId && !refresh) {
+    if (!sessionId && !refresh && !silent) {
       const confirmed = confirmedTarget && confirmedTarget.provider === providerId && confirmedTarget.workspaceId === workspaceId ? discovered.value ?? undefined : undefined
       const result = cache.read({ provider: providerId!, workspaceId }, confirmed, choices ?? selection.value ?? {}, composer)
       if (result) {
@@ -125,27 +181,25 @@ export function useAgentConfiguration(target: () => { workspaceId?: string; sess
         return
       }
     }
-    if (!silent) {
-      refreshingRequest = null
-      loading.value = true
-    }
+    refreshingRequest = silent ? currentRequest : null
+    if (!silent) loading.value = true
     const changingModel = choices?.model !== undefined && choices.reasoningEffort === undefined && choices.mode === undefined
     requestedModel.value = !sessionId && changingModel && configuration.value?.models?.options.some(option => option.id === choices.model) ? choices.model : undefined
     if (!sessionId) {
       const current = probe ?? newProbe()
-      if (composer) current.params.composer = true
       current.next?.resolve()
       const confirmed = discovered.value
       // A daemon may have expired this probe. Restore only this target's
       // confirmed choices before an explicit edit; reload still reads defaults.
-      const restore = choices && Object.values(choices).some(value => value !== undefined) && confirmed && confirmed.provider.id === providerId
+      const restore = choices && hasAgentSelection(choices) && confirmed && confirmed.provider.id === providerId
         && confirmedTarget?.provider === providerId && confirmedTarget.workspaceId === workspaceId ? agentConfigurationSelection(confirmed) : undefined
+      const requested = { ...(choices ?? selection.value) }
+      const preview = !choices && !composer && !refresh
       return new Promise(resolve => {
-        current.next = { id: currentRequest, choices: { ...(choices ?? selection.value) }, restore, refresh, resolve }
+        current.next = { id: currentRequest, choices: requested, restore, refresh, composer, preview, resolve }
         void readDraft(current)
       })
     }
-    if (silent) refreshingRequest = currentRequest
     try {
       if (choices) await agents.configureSession(sessionId, choices)
       else if (composer) await agents.sessionConfiguration(sessionId, true)
@@ -160,7 +214,7 @@ export function useAgentConfiguration(target: () => { workspaceId?: string; sess
 
   function ensureLoaded(allowSilent = false): void {
     const { sessionId } = target()
-    if (loading.value || (allowSilent && refreshingRequest !== null)) return
+    if (loading.value || refreshingRequest !== null) return
     if (sessionId) {
       const sessionError = agents.sessions[sessionId]?.error
       const silent = allowSilent && !sessionError && hasPopulatedControls(configuration.value)
@@ -168,6 +222,7 @@ export function useAgentConfiguration(target: () => { workspaceId?: string; sess
       return
     }
     if (!configuration.value) void configure()
+    else if (!error.value && confirmedUntil <= Date.now()) void configure(undefined, false, false, true)
   }
   function toggle(): void {
     expanded.value = !expanded.value
@@ -194,14 +249,24 @@ export function useAgentConfiguration(target: () => { workspaceId?: string; sess
   }
   /** Completion discovery shares this composer's existing draft provider session. */
   async function discover(): Promise<void> {
-    if (probe?.pending) await probe.pending.catch(() => {})
+    const generation = contextGeneration
+    // A queued edit can reuse the probe or replace it during silent revalidation.
+    while (probe?.pending) {
+      await (probe.idle ??= Promise.withResolvers<void>()).promise
+      if (generation !== contextGeneration) return
+      if (error.value) throw new Error(error.value)
+    }
     await configure(undefined, true)
-    if (error.value) throw new Error(error.value)
+    if (generation === contextGeneration && error.value) throw new Error(error.value)
   }
-  function invalidate(): void {
+  function leaveContext(): void {
+    ++contextGeneration
     ++requestId
     refreshingRequest = null
     retire()
+  }
+  function invalidate(): void {
+    leaveContext()
     discovered.value = null
     confirmedTarget = undefined
     error.value = null
@@ -224,7 +289,7 @@ export function useAgentConfiguration(target: () => { workspaceId?: string; sess
   watch(() => agents.sessionDefaults, (current, previous) => {
     if (!target().sessionId && current && current !== previous) invalidate()
   })
-  onScopeDispose(() => { ++requestId; retire() })
+  onScopeDispose(leaveContext)
 
   const modelValue = computed(() => requestedModel.value ?? configuration.value?.models?.currentValue)
   const modelName = computed(() => configuration.value?.models?.options.find(option => option.id === modelValue.value)?.name ?? modelValue.value ?? selection.value?.model)

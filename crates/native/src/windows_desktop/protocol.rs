@@ -8,7 +8,7 @@ use deskfleet_encoder::Codec;
 use deskfleet_input::InputEvent;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::media::{DesktopConfig, Packet};
+use crate::media::{DesktopConfig, Packet, budget::CaptureBudget};
 
 const MAX_MESSAGE: usize = 256 * 1024;
 const MAX_PACKET: usize = 32 * 1024 * 1024;
@@ -31,9 +31,10 @@ pub(super) enum Request {
     },
     Poll {
         keyframe: bool,
-        /// Congestion-control target in bits/sec for live encoder retargeting.
+        /// Payload targets after the shared worker reserves transport overhead
+        /// and divides the peer estimate between video and enabled audio.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        target_bitrate_bps: Option<u32>,
+        budget: Option<CaptureBudget>,
         /// Stop submitting raw video while the transport is behind.
         video_paused: bool,
     },
@@ -120,6 +121,8 @@ pub(super) enum Reply {
     Ready {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         clipboard: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text_input_focus: Option<deskfleet_input::TextInputFocus>,
     },
     Displays {
         displays: Vec<DisplayInfo>,
@@ -384,6 +387,36 @@ mod tests {
                 .kind(),
             io::ErrorKind::UnexpectedEof
         );
+    }
+
+    #[test]
+    fn capture_poll_carries_allocated_audio_and_video_targets_to_the_helper() {
+        for audio_bps in [None, Some(16_000), Some(128_000)] {
+            let budget = CaptureBudget {
+                video_bps: 46_000,
+                audio_bps,
+            };
+            let mut wire = Vec::new();
+            write_json(
+                &mut wire,
+                &Request::Poll {
+                    keyframe: true,
+                    budget: Some(budget),
+                    video_paused: true,
+                },
+            )
+            .unwrap();
+            let Request::Poll {
+                budget: actual,
+                keyframe,
+                video_paused,
+            } = read_json::<Request>(&mut Cursor::new(wire)).unwrap()
+            else {
+                panic!("expected capture poll");
+            };
+            assert_eq!(actual, Some(budget));
+            assert!(keyframe && video_paused);
+        }
     }
 
     #[test]

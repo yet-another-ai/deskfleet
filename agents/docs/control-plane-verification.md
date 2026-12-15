@@ -634,7 +634,7 @@ disconnect notice, and a resume past the idle deadline reports the link down
 before replacing the socket.
 The tests also resume during CSRF acquisition and HTTP library preparation, checking
 admission at the host fetch rather than only before asynchronous preparation.
-`apps/desktop/src/main/central-account.test.ts` checks the main-process resume
+`apps/desktop/src/main/core/central-account.test.ts` checks the main-process resume
 and focus hooks and their cleanup.
 
 The model intentionally covers one Team/Machine. Implementation tests cover

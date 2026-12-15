@@ -1404,7 +1404,6 @@
       "loading": "Finding suggestions…",
       "empty": "No matching files or sessions.",
       "noSkills": "No matching skills available here from this agent.",
-      "noCommands": "No matching commands from this agent.",
       "refine": "Type more to narrow the results.",
       "keyboard": "↑↓ to choose · Enter or Tab to insert · Esc to dismiss",
       "remove": "Remove reference {name}",
@@ -1412,7 +1411,9 @@
       "adhdMode": {
         "enabled": "ADHD mode is on for this conversation. Send “stop adhd mode” to turn it off.",
         "disabled": "ADHD mode is off for this conversation."
-      }
+      },
+      "snippet": "Prompt snippets",
+      "noShortcuts": "No matching commands or prompt snippets."
     },
     "context": "Session context",
     "contextChoice": "Session context: {context}",
@@ -1698,6 +1699,9 @@
     "absoluteMouse": "Absolute mouse",
     "relativeMouse": "Relative mouse (trackpad)",
     "systemKeyboard": "System keyboard",
+    "autoKeyboard": "Auto-open keyboard",
+    "inputBoxPlaceholder": "Type to send to remote desktop…",
+    "passwordInputPlaceholder": "Password input (sent immediately)…",
     "hackerKeyboard": "Hacker Keyboard",
     "dragMouse": "Drag lock",
     "collapseControls": "Collapse controls",
@@ -2260,6 +2264,7 @@
       "install": "Install",
       "reinstall": "Reinstall",
       "login": "Log in",
+      "relogin": "Re-login",
       "refresh": "Check again",
       "setPath": "Set path",
       "starting": "Starting…",
@@ -2268,9 +2273,16 @@
       "interactiveLoginHint": "Enter /login to sign in, then /quit to return.",
       "codebuddyLoginHint": "Follow CodeBuddy's startup prompts or enter /login to sign in, then /exit to return.",
       "output": "Setup output",
+      "showOutput": "Show output",
+      "hideOutput": "Hide output",
       "installNotFound": "The installer finished, but the executable wasn't found. Check the output or set its path under Advanced.",
       "interrupted": "Setup was interrupted.",
-      "failed": "Setup exited with status {code}.",
+      "loginFailedTitle": "Sign-in didn't complete",
+      "loginFailedDescription": "The provider stopped before sign-in finished. Try again; if it keeps failing, check the details below.",
+      "installFailedTitle": "Installation didn't complete",
+      "installFailedDescription": "The installer stopped before it finished. Try again; if it keeps failing, check the details below.",
+      "details": "Setup details",
+      "exitCode": "Exit code: {code}",
       "unknownExit": "unknown",
       "stop": "Stop"
     }
@@ -3005,6 +3017,35 @@
     "confirmAutoApproveTitle": "Enable automatic tool approval by default for new sessions?",
     "confirmAutoApproveDescription": "Newly created sessions on this machine will automatically approve tool permission requests by default. Existing sessions will not change, and stale configurations or restricted policies will fall back to manual confirmation."
   },
+  "contextMenu": {
+    "open": "Open",
+    "openInBrowser": "Open in browser",
+    "copyPath": "Copy path",
+    "copyPreviousPath": "Copy previous path",
+    "copyName": "Copy name",
+    "copyBranch": "Copy branch name",
+    "copyTitle": "Copy title",
+    "copyNumber": "Copy #{number}",
+    "copyDirectory": "Copy working directory",
+    "copySource": "Copy source",
+    "closeTab": "Close",
+    "closeOtherTabs": "Close other tabs",
+    "closeTabsToRight": "Close tabs to the right",
+    "splitRight": "Split right",
+    "splitDown": "Split down",
+    "clearTerminal": "Clear terminal",
+    "closeTerminal": "Close terminal",
+    "selectItem": "Select",
+    "deselectItem": "Deselect",
+    "insertReference": "Insert into composer",
+    "refreshPreview": "Refresh preview",
+    "openDisplay": "Open display",
+    "pageActions": "Page actions",
+    "tabActions": "Tab actions",
+    "terminalActions": "Terminal actions",
+    "focusTicket": "Focus ticket",
+    "locateTicketMessage": "Locate related message"
+  },
   "exitPrompt": {
     "quitTitle": "Quit DeskFleet?",
     "quitAndUpdateTitle": "Quit and update?",
@@ -3016,5 +3057,31 @@
     "autoContinue": "Auto-continue on next launch",
     "notResumable": "Cannot auto-continue",
     "continuePrompt": "The previous turn was interrupted because DeskFleet exited. Please continue."
+  },
+  "promptSnippets": {
+    "title": "Prompt snippets",
+    "description": "Register reusable prompt text, then type its slash command in the composer to insert it in the draft.",
+    "add": "Add prompt snippet",
+    "edit": "Edit prompt snippet",
+    "empty": "No prompt snippets yet.",
+    "command": "Command",
+    "commandPlaceholder": "review",
+    "commandHint": "Type /{command} in the composer to insert this snippet.",
+    "descriptionLabel": "Description",
+    "descriptionPlaceholder": "Optional note shown in the completion list",
+    "content": "Prompt text",
+    "contentPlaceholder": "Write the prompt text to insert…",
+    "editNamed": "Edit /{command}",
+    "removeNamed": "Remove /{command}",
+    "remove": "Remove",
+    "removeTitle": "Remove /{command}?",
+    "removeHint": "The snippet will no longer appear in the composer. Existing drafts are unchanged.",
+    "errors": {
+      "command": "Enter a command name.",
+      "commandInvalid": "Use one word without spaces or slashes.",
+      "commandReserved": "This command is reserved by DeskFleet.",
+      "commandDuplicate": "Another prompt snippet already uses this command.",
+      "content": "Enter the prompt text."
+    }
   }
 }

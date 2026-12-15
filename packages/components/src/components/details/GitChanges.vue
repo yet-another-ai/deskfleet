@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ChevronRight, ListTree, LoaderCircle, RefreshCw } from "@lucide/vue"
+import { ChevronRight, Copy, ListTree, LoaderCircle, RefreshCw } from "@lucide/vue"
 import { computed, reactive, ref, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import type { GitChangeKind, GitChangesMode, GitFileChange } from "@deskfleet/protocol/git"
@@ -7,6 +7,8 @@ import { pendingCommentLocate } from "../../composables/useInlineComments.ts"
 import { useSessionGit } from "../../composables/useSessionGit.ts"
 import { gitDiffCardKey } from "./git-diff-card.ts"
 import UiButton from "../common/UiButton.vue"
+import UiContextMenu from "../common/UiContextMenu.vue"
+import { copyClipboardText, UiMenuItem } from "../common/ui-menu.ts"
 import UiScrollArea from "../common/UiScrollArea.vue"
 import GitChangeFile from "./GitChangeFile.vue"
 import GitCheckout from "./GitCheckout.vue"
@@ -129,20 +131,24 @@ watch([pendingCommentLocate, repositories], ([req, repos]) => {
               <h4 class="m-0 mb-1 flex items-center justify-between text-xs font-medium text-ui-text-muted"><span>{{ t(`panel.changeKind.${group.kind}`) }}</span><span>{{ group.changes.length }}</span></h4>
               <ul>
                 <li v-for="row in treeRows(repository.id, group.kind)" :key="`${row.type}:${row.path}`">
-                  <button
-                    v-if="row.type === 'directory'"
-                    type="button"
-                    class="flex min-h-7 w-full cursor-pointer items-center gap-1 rounded-md py-0.5 pr-1.5 text-left text-[13px] text-ui-text-muted ui-motion hover:bg-ui-hover"
-                    :style="{ paddingLeft: `${6 + row.depth * 12}px` }"
-                    :aria-expanded="!row.collapsed"
-                    :aria-label="t(row.collapsed ? 'panel.expandDirectory' : 'panel.collapseDirectory', { path: row.path })"
-                    :data-git-directory="row.path"
-                    :title="row.path"
-                    @click="toggleDirectory(directoryKey(repository.id, group.kind, row.path))"
-                  >
-                    <ChevronRight :size="14" :stroke-width="1.75" class="shrink-0 ui-motion" :class="!row.collapsed && 'rotate-90'" aria-hidden="true" />
-                    <span class="truncate">{{ row.name }}</span>
-                  </button>
+                  <UiContextMenu v-if="row.type === 'directory'" :label="row.path" menu-class="w-44">
+                    <button
+                      type="button"
+                      class="flex min-h-7 w-full cursor-pointer items-center gap-1 rounded-md py-0.5 pr-1.5 text-left text-[13px] text-ui-text-muted ui-motion hover:bg-ui-hover"
+                      :style="{ paddingLeft: `${6 + row.depth * 12}px` }"
+                      :aria-expanded="!row.collapsed"
+                      :aria-label="t(row.collapsed ? 'panel.expandDirectory' : 'panel.collapseDirectory', { path: row.path })"
+                      :data-git-directory="row.path"
+                      :title="row.path"
+                      @click="toggleDirectory(directoryKey(repository.id, group.kind, row.path))"
+                    >
+                      <ChevronRight :size="14" :stroke-width="1.75" class="shrink-0 ui-motion" :class="!row.collapsed && 'rotate-90'" aria-hidden="true" />
+                      <span class="truncate">{{ row.name }}</span>
+                    </button>
+                    <template #menu>
+                      <UiMenuItem :icon="Copy" data-git-directory-action="copy-path" @select="copyClipboardText(row.path)">{{ t("contextMenu.copyPath") }}</UiMenuItem>
+                    </template>
+                  </UiContextMenu>
                   <GitChangeFile
                     v-else-if="row.change"
                     :change="row.change"

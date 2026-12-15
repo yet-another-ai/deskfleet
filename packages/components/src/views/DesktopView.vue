@@ -45,6 +45,7 @@ const audio = ref(true)
 const control = ref(true)
 const reverseScroll = ref(false)
 const clipboard = ref(true)
+const autoKeyboard = ref(true)
 const controlPaused = ref(false)
 const video = shallowRef<HTMLVideoElement | null>(null)
 const pointerMode = ref<DesktopPointerMode>("absolute")
@@ -341,7 +342,7 @@ const errorDescription = computed(() => {
         <UiButton v-if="stream && control && state === 'connected'" type="button" class="py-1" :disabled="!connection.inputReady.value" :aria-pressed="!controlPaused" @click="toggleControl">
           {{ controlPaused ? t("desktop.resumeControl") : t("desktop.pauseControl") }}
         </UiButton>
-        <DesktopMobileControls v-if="stream && touchControls" v-model="pointerMode" :enabled="inputEnabled" :stage="stage" :platform="fleet.localDesktopTarget.platform ?? ''" :send="connection.sendInput" />
+        <DesktopMobileControls v-if="stream && touchControls" v-model="pointerMode" :enabled="inputEnabled" :stage="stage" :platform="fleet.localDesktopTarget.platform ?? ''" :send="connection.sendInput" :text-input-focus="connection.remoteTextInputFocus.value" :auto-keyboard="autoKeyboard" />
         <UiButton v-if="stream && control && state === 'connected' && secureAttentionAvailable" type="button" class="py-1" data-desktop-secure-attention :disabled="!inputEnabled" @click="sendSecureAttention">
           {{ t("desktop.sendSecureAttention") }}
         </UiButton>
@@ -376,6 +377,10 @@ const errorDescription = computed(() => {
           <label v-if="!useNativeViewer" class="flex items-center gap-2 text-[13px]">
             <UiCheckbox v-model="clipboard" data-desktop-clipboard />
             {{ t("desktop.clipboard") }}
+          </label>
+          <label v-if="!useNativeViewer && touchControls" class="flex items-center gap-2 text-[13px]">
+            <UiCheckbox v-model="autoKeyboard" data-desktop-auto-keyboard />
+            {{ t("desktop.autoKeyboard") }}
           </label>
         </PopoverContent>
         </PopoverPortal>

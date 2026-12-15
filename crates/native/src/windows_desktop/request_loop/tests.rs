@@ -69,8 +69,14 @@ fn unsupported_input_reports_an_error_and_accepts_the_next_event_on_the_same_pip
                 Request::Stop => {}
                 _ => panic!("unexpected request"),
             }
-            protocol::write_json(pipe, &Reply::Ready { clipboard: None })
-                .map_err(Failure::Transport)
+            protocol::write_json(
+                pipe,
+                &Reply::Ready {
+                    clipboard: None,
+                    text_input_focus: None,
+                },
+            )
+            .map_err(Failure::Transport)
         },
     )
     .unwrap();
@@ -83,7 +89,10 @@ fn unsupported_input_reports_an_error_and_accepts_the_next_event_on_the_same_pip
     for _ in 0..2 {
         assert!(matches!(
             protocol::read_json::<Reply>(&mut replies).unwrap(),
-            Reply::Ready { clipboard: None }
+            Reply::Ready {
+                clipboard: None,
+                text_input_focus: None,
+            }
         ));
     }
     assert_eq!(replies.position() as usize, replies.get_ref().len());
@@ -94,7 +103,7 @@ fn capture_failure_still_ends_the_helper_before_queued_requests() {
     let mut pipe = MemoryPipe::new(&[
         Request::Poll {
             keyframe: false,
-            target_bitrate_bps: None,
+            budget: None,
             video_paused: false,
         },
         Request::Stop,

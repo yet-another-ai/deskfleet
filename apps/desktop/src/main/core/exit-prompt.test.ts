@@ -1,7 +1,7 @@
 import { expect, test, vi } from "vitest"
 import type { ApplicationExitPrompt } from "@deskfleet/client/application"
 import type { HostedRunningSession } from "@deskfleet/daemon"
-import { UpdateController, type UpdateDriver } from "../update-controller.ts"
+import { UpdateController, type UpdateDriver } from "./update-controller.ts"
 import { createExitPrompt } from "./exit-prompt.ts"
 
 const session = (overrides: Partial<HostedRunningSession> = {}): HostedRunningSession => ({

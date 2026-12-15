@@ -8,6 +8,7 @@ use crate::Error;
 #[serde(tag = "type", rename_all = "camelCase")]
 pub(crate) enum Reply {
     Ready,
+    ResetInput,
     Error {
         error: String,
         #[serde(default)]
@@ -32,6 +33,13 @@ pub(crate) enum Reply {
     Clipboard {
         text: String,
     },
+    TextInputFocus {
+        focused: bool,
+        #[serde(default)]
+        secure: bool,
+        #[serde(default)]
+        activated: bool,
+    },
 }
 
 pub(crate) fn parse(data: &[u8], is_string: bool) -> Result<Reply, Error> {
@@ -44,6 +52,16 @@ pub(crate) fn parse(data: &[u8], is_string: bool) -> Result<Reply, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepts_ordered_input_reset_requests_and_rejects_binary_resets() {
+        assert!(matches!(
+            parse(br#"{"type":"resetInput"}"#, true).unwrap(),
+            Reply::ResetInput
+        ));
+        assert!(parse(br#"{"type":"resetInput"}"#, false).is_err());
+        assert!(parse(br#"{"type":"reset_input"}"#, true).is_err());
+    }
 
     #[test]
     fn accepts_only_ready_and_preserves_remote_errors() {
@@ -68,6 +86,28 @@ mod tests {
         assert!(matches!(rejected, Reply::InputError { error } if error == "unsupported input"));
         let clip = parse(br#"{"type":"clipboard","text":"copied"}"#, true).unwrap();
         assert!(matches!(clip, Reply::Clipboard { text } if text == "copied"));
+        let focus = parse(
+            br#"{"type":"textInputFocus","focused":true,"secure":true,"activated":true}"#,
+            true,
+        )
+        .unwrap();
+        assert!(matches!(
+            focus,
+            Reply::TextInputFocus {
+                focused: true,
+                secure: true,
+                activated: true,
+            }
+        ));
+        let blur = parse(br#"{"type":"textInputFocus","focused":false}"#, true).unwrap();
+        assert!(matches!(
+            blur,
+            Reply::TextInputFocus {
+                focused: false,
+                secure: false,
+                activated: false,
+            }
+        ));
         let configured = parse(
             br#"{"type":"configured","requestId":1,"control":true,"audio":false}"#,
             true,

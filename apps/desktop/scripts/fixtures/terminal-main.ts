@@ -2,7 +2,7 @@ import { app, BrowserWindow, ipcMain, protocol, session } from "electron"
 import { readFile } from "node:fs/promises"
 import { join } from "node:path"
 import { installSmokeMachine } from "./smoke-machine-client.ts"
-import { attachMainRenderer } from "../../src/main/ipc.ts"
+import { attachMainRenderer } from "../../src/main/core/ipc.ts"
 import { isMainRendererUrl, RENDERER_SCHEME, BUNDLED_RENDERER_URL } from "../../src/shared/renderer-security.ts"
 
 protocol.registerSchemesAsPrivileged([

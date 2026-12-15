@@ -146,3 +146,37 @@ pub(super) async fn send_text(channels: &Channels, label: &str, text: &str) -> R
     let channel = find(channels, label, text.len()).await?;
     channel.try_send_text(text).await.map_err(send_error)
 }
+
+/// The caller owns one replaceable pending value instead of adding a send FIFO.
+pub(super) async fn send_text_when_idle(
+    channels: &Channels,
+    label: &str,
+    text: &str,
+) -> Result<bool> {
+    let channel = match find(channels, label, text.len()).await {
+        Ok(channel) => channel,
+        Err(PeerError::DataChannelNotOpen(_)) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if channel.outstanding_bytes().await? != 0 {
+        return Ok(false);
+    }
+    match channel.try_send_text(text).await {
+        Ok(()) => Ok(true),
+        Err(webrtc::error::Error::ErrSendBufferFull) => Ok(false),
+        Err(error) => Err(send_error(error)),
+    }
+}
+
+pub(super) async fn send_input_text(channels: &Channels, text: &str) -> Result<()> {
+    let channel = find(channels, "deskfleet-input", text.len()).await?;
+    if channel
+        .outstanding_bytes()
+        .await?
+        .saturating_add(text.len())
+        > 64 * 1024
+    {
+        return Err(PeerError::Backpressure);
+    }
+    channel.try_send_text(text).await.map_err(send_error)
+}

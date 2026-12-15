@@ -16,97 +16,15 @@ const FORBIDDEN_INJECA_EXPORTS = new Set(["injeca", "getContainer", "resetContai
  * Place new main-process runtime modules under `apps/desktop/src/main/{core,sdk,plugins}/`.
  */
 export const ALLOWED_DESKTOP_MAIN_FLAT_FILES = new Set([
-  "apps/desktop/src/main/appearance-settings.ts",
-  "apps/desktop/src/main/appearance.ts",
-  "apps/desktop/src/main/appimage-restart.ts",
-  "apps/desktop/src/main/appimage-updater.ts",
-  "apps/desktop/src/main/application-display.ts",
-  "apps/desktop/src/main/application.ts",
-  "apps/desktop/src/main/applications-controller.ts",
-  "apps/desktop/src/main/applications.ts",
-  "apps/desktop/src/main/auv-permissions-controller.ts",
-  "apps/desktop/src/main/auv.ts",
-  "apps/desktop/src/main/backend.ts",
-  "apps/desktop/src/main/central-account.ts",
-  "apps/desktop/src/main/central-transport.ts",
   "apps/desktop/src/main/client.ts",
-  "apps/desktop/src/main/daemon-client.ts",
-  "apps/desktop/src/main/daemon-directory.ts",
-  "apps/desktop/src/main/electron-update-driver.ts",
-  "apps/desktop/src/main/error-reporting-context.ts",
-  "apps/desktop/src/main/external-links.ts",
-  "apps/desktop/src/main/files-controller.ts",
-  "apps/desktop/src/main/files-grants.ts",
-  "apps/desktop/src/main/files-local.ts",
-  "apps/desktop/src/main/files-peer.ts",
-  "apps/desktop/src/main/files.ts",
-  "apps/desktop/src/main/google-tag-host.ts",
-  "apps/desktop/src/main/google-tag.ts",
-  "apps/desktop/src/main/i18n.ts",
   "apps/desktop/src/main/index.ts",
-  "apps/desktop/src/main/ipc.ts",
-  "apps/desktop/src/main/keep-awake.ts",
-  "apps/desktop/src/main/launch-at-startup.ts",
-  "apps/desktop/src/main/lifecycle.ts",
-  "apps/desktop/src/main/linux-keyring-settings.ts",
-  "apps/desktop/src/main/linux-launch-at-startup.ts",
-  "apps/desktop/src/main/local-agent-controller.ts",
-  "apps/desktop/src/main/local-agent-runtime.ts",
-  "apps/desktop/src/main/local-channels-controller.ts",
-  "apps/desktop/src/main/local-channels.ts",
-  "apps/desktop/src/main/local-enrollment.ts",
-  "apps/desktop/src/main/message-channels.ts",
-  "apps/desktop/src/main/mux-channels-controller.ts",
-  "apps/desktop/src/main/mux-channels.ts",
-  "apps/desktop/src/main/mux-peer.ts",
-  "apps/desktop/src/main/native-desktop-process.ts",
-  "apps/desktop/src/main/native-desktop-session.ts",
-  "apps/desktop/src/main/native-desktop.ts",
-  "apps/desktop/src/main/network-diagnostics.ts",
-  "apps/desktop/src/main/notification-settings.ts",
-  "apps/desktop/src/main/notifications.ts",
-  "apps/desktop/src/main/onboarding-controller.ts",
-  "apps/desktop/src/main/onboarding.ts",
-  "apps/desktop/src/main/paths.ts",
-  "apps/desktop/src/main/renderer-protocol.ts",
-  "apps/desktop/src/main/settings.ts",
-  "apps/desktop/src/main/speech.ts",
-  "apps/desktop/src/main/tray.ts",
-  "apps/desktop/src/main/update-controller.ts",
-  "apps/desktop/src/main/update-error.ts",
-  "apps/desktop/src/main/update-settings.ts",
-  "apps/desktop/src/main/updates.ts",
-  "apps/desktop/src/main/window-chrome.ts",
-  "apps/desktop/src/main/windows-desktop-service-controller.ts",
-  "apps/desktop/src/main/windows-desktop-service.ts",
-  "apps/desktop/src/main/windows.ts",
 ])
 
 /**
- * Shrink-only allowlist of legacy procedural `install*` calls in `apps/desktop/src/main/client.ts`.
- * Migrate features into `apps/desktop/src/main/plugins/*` instead of adding new `install*` wiring.
+ * Shrink-only allowlist of legacy procedural `install*` wiring in `apps/desktop/src/main/`.
+ * All Desktop Main runtime features wire through `injeca` `provide*`/`invoke*` units or plugins; keep this baseline at zero.
  */
-export const ALLOWED_DESKTOP_CLIENT_INSTALL_CALLS = new Set([
-  "installAppearance",
-  "installApplication",
-  "installCentralAccount",
-  "installDesktopProtocol",
-  "installFiles",
-  "installGoogleTag",
-  "installLocalApplications",
-  "installLocalChannels",
-  "installMuxChannels",
-  "installNativeDesktop",
-  "installNetworkDiagnostics",
-  "installOnboarding",
-  "installRendererDownloadGuard",
-  "installRendererPermissions",
-  "installRendererProtocol",
-  "installSettings",
-  "installSpeech",
-  "installUpdates",
-  "installWindowsDesktopService",
-])
+export const ALLOWED_DESKTOP_CLIENT_INSTALL_CALLS = new Set<string>([])
 
 /**
  * Shrink-only baseline for `openMachine()` in `apps/daemon/src/machine/runtime.ts`.
@@ -162,37 +80,16 @@ export const ALLOWED_DESKTOP_API_FIELDS = new Set([
 
 /**
  * Shrink-only allowlist of shipped source files allowed to call `getMainIpc()` or `getWindowIpc()`.
- * Plugins must consume `pluginMainEventaKey` instead of touching global IPC singletons.
+ * Core units receive container-owned `MainIpcContext` instances and plugins consume `pluginMainEventaKey`.
  */
-export const ALLOWED_DIRECT_IPC_CALLERS = new Set([
-  "apps/desktop/src/main/appearance.ts",
-  "apps/desktop/src/main/application.ts",
-  "apps/desktop/src/main/applications.ts",
-  "apps/desktop/src/main/central-account.ts",
-  "apps/desktop/src/main/client.ts",
-  "apps/desktop/src/main/files.ts",
-  "apps/desktop/src/main/google-tag.ts",
-  "apps/desktop/src/main/ipc.ts",
-  "apps/desktop/src/main/local-channels.ts",
-  "apps/desktop/src/main/message-channels.ts",
-  "apps/desktop/src/main/mux-channels.ts",
-  "apps/desktop/src/main/native-desktop.ts",
-  "apps/desktop/src/main/network-diagnostics.ts",
-  "apps/desktop/src/main/onboarding.ts",
-  "apps/desktop/src/main/settings.ts",
-  "apps/desktop/src/main/speech.ts",
-  "apps/desktop/src/main/updates.ts",
-  "apps/desktop/src/main/windows-desktop-service.ts",
-  "apps/desktop/src/main/windows.ts",
-])
+export const ALLOWED_DIRECT_IPC_CALLERS = new Set<string>([])
 
 /**
  * Shrink-only allowlist of shipped source files allowed to attach `app.on|once("will-quit")`.
- * Lifecycle teardown belongs to `injeca` container `on("stop")` / `effect` hooks.
+ * Only the Electron host shutdown barrier owns `will-quit`; service teardown belongs to `injeca` `on("stop")` / `effect`.
  */
 export const ALLOWED_WILL_QUIT_CALLERS = new Set([
-  "apps/desktop/src/main/central-account.ts",
-  "apps/desktop/src/main/client.ts",
+  "apps/desktop/src/main/core/desktop-host.ts",
 ])
 
 /**
@@ -292,7 +189,7 @@ function checkInjecaGlobalBan(file: SourceFile, specifiers: readonly string[], e
   }
 }
 
-function checkDesktopClientWiring(file: SourceFile, errors: string[]): void {
+function checkDesktopMainWiring(file: SourceFile, errors: string[]): void {
   if (/\b(?:closers|syncCleanups)\b/u.test(file.content)) {
     errors.push(`${file.path}: manual closers/syncCleanups arrays are forbidden; register lifecycle teardown in injeca containers`)
   }
@@ -436,8 +333,8 @@ export function checkArchitectureRatchet(files: readonly SourceFile[]): string[]
     }
 
     // 7. Specific legacy wiring ratchets.
-    if (file.path === "apps/desktop/src/main/client.ts") {
-      checkDesktopClientWiring(file, errors)
+    if (file.path.startsWith("apps/desktop/src/main/") && !file.path.endsWith("-controller.ts")) {
+      checkDesktopMainWiring(file, errors)
     } else if (file.path === "apps/daemon/src/machine/runtime.ts") {
       checkDaemonOpenMachine(file, errors)
     } else if (file.path === "packages/client/src/desktop-api.ts") {

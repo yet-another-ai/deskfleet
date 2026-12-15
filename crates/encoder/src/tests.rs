@@ -255,3 +255,52 @@ fn opus_rejects_unsupported_audio_configuration() {
         );
     }
 }
+
+#[test]
+fn opus_retargets_live_without_losing_partial_audio_or_decode_continuity() {
+    let mut encoder = OpusEncoder::new(&OpusEncoderConfig::default()).unwrap();
+    let mut decoder = opus::Decoder::new(48_000, opus::Channels::Stereo).unwrap();
+    let mut noise = 7_u32;
+    let samples: Vec<f32> = (0..1920)
+        .map(|_| {
+            noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (noise as f32 / u32::MAX as f32 - 0.5) * 0.2
+        })
+        .collect();
+    // A partial PCM frame survives a bitrate change.
+    assert!(encoder.encode(&samples[..960]).unwrap().is_empty());
+    encoder.set_bitrate(24_000).unwrap();
+    let partial = encoder.encode(&samples[960..]).unwrap();
+    assert_eq!(partial.len(), 1);
+    let mut pcm = [0.0; 1920];
+    assert_eq!(
+        decoder
+            .decode_float(&partial[0].data, &mut pcm, false)
+            .unwrap(),
+        960
+    );
+    let mut sizes = Vec::new();
+    for bitrate in [128_000, 24_000, 128_000] {
+        encoder.set_bitrate(bitrate).unwrap();
+        let mut bytes = 0;
+        for frame in 0..75 {
+            let packets = encoder.encode(&samples).unwrap();
+            assert_eq!(packets.len(), 1);
+            let packet = &packets[0];
+            assert_eq!(packet.duration_ns, 20_000_000);
+            assert_eq!(
+                decoder.decode_float(&packet.data, &mut pcm, false).unwrap(),
+                960
+            );
+            if frame >= 25 {
+                bytes += packet.data.len();
+            }
+        }
+        sizes.push(bytes);
+    }
+    assert!(sizes[0] > sizes[1] * 2, "{sizes:?}");
+    assert!(sizes[2] > sizes[1] * 2, "{sizes:?}");
+    assert!(encoder.set_bitrate(0).is_err());
+    assert!(encoder.set_bitrate(u32::MAX).is_err());
+    assert_eq!(encoder.encode(&samples).unwrap().len(), 1);
+}

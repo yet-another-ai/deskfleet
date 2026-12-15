@@ -6,11 +6,11 @@ import { sendDesktopText } from "./mobile-keyboard.ts"
 
 const cleanups: (() => void)[] = []
 afterEach(() => cleanups.splice(0).forEach(cleanup => cleanup()))
-function fixture() {
+function fixture(extraProps: Record<string, unknown> = {}) {
   const stage = document.createElement("div")
   document.body.append(stage)
   const send = vi.fn(() => true)
-  const wrapper = mount(DesktopMobileControls, { props: { modelValue: "absolute", enabled: true, stage, platform: "darwin", send }, global: { plugins: [i18n] }, attachTo: stage })
+  const wrapper = mount(DesktopMobileControls, { props: { modelValue: "absolute", enabled: true, stage, platform: "darwin", send, ...extraProps }, global: { plugins: [i18n] }, attachTo: stage })
   cleanups.push(() => { wrapper.unmount(); stage.remove() })
   const editor = () => stage.querySelector("textarea")!
   return { stage, wrapper, send, editor }
@@ -75,4 +75,59 @@ test("terminal text uses Ctrl+Shift+V and releases both modifiers", () => {
     [{ type: "key", code: "ShiftLeft", pressed: false, repeat: false }],
     [{ type: "key", code: "ControlLeft", pressed: false, repeat: false }],
   ])
+})
+
+test("auto-opens floating input bar on remote focus, marks password fields, and auto-closes on blur", async () => {
+  const f = fixture()
+  expect(f.stage.querySelector("[data-desktop-input-bar]")).toBeNull()
+
+  await f.wrapper.setProps({ textInputFocus: { id: 1, focused: true, secure: true } })
+  expect(f.stage.querySelector("[data-desktop-input-bar]")).not.toBeNull()
+  expect(f.stage.querySelector("[data-desktop-input-secure]")).not.toBeNull()
+  expect(document.activeElement).toBe(f.editor())
+
+  await f.wrapper.setProps({ textInputFocus: { id: 2, focused: false, secure: false } })
+  expect(f.stage.querySelector("[data-desktop-input-bar]")).toBeNull()
+  expect(document.activeElement).not.toBe(f.editor())
+})
+
+test("dismissing the input bar sticks for passive polls, but re-clicking the focused input or re-focusing re-opens it", async () => {
+  const f = fixture()
+  await f.wrapper.setProps({ textInputFocus: { id: 1, focused: true, secure: false } })
+  expect(f.stage.querySelector("[data-desktop-input-bar]")).not.toBeNull()
+
+  f.stage.querySelector<HTMLButtonElement>("[data-desktop-input-close]")!.click()
+  await f.wrapper.vm.$nextTick()
+  expect(f.stage.querySelector("[data-desktop-input-bar]")).toBeNull()
+
+  await f.wrapper.setProps({ textInputFocus: { id: 2, focused: true, secure: false } })
+  expect(f.stage.querySelector("[data-desktop-input-bar]")).toBeNull()
+
+  await f.wrapper.setProps({ textInputFocus: { id: 3, focused: true, secure: false, activated: true } })
+  expect(f.stage.querySelector("[data-desktop-input-bar]")).not.toBeNull()
+
+  f.stage.querySelector<HTMLButtonElement>("[data-desktop-input-close]")!.click()
+  await f.wrapper.vm.$nextTick()
+  expect(f.stage.querySelector("[data-desktop-input-bar]")).toBeNull()
+
+  await f.wrapper.setProps({ textInputFocus: { id: 4, focused: false, secure: false } })
+  await f.wrapper.setProps({ textInputFocus: { id: 5, focused: true, secure: false } })
+  expect(f.stage.querySelector("[data-desktop-input-bar]")).not.toBeNull()
+})
+
+test("skips auto-open when autoKeyboard is disabled or hardware keyboard input was detected", async () => {
+  const disabled = fixture({ autoKeyboard: false })
+  await disabled.wrapper.setProps({ textInputFocus: { id: 1, focused: true, secure: false } })
+  expect(disabled.stage.querySelector("[data-desktop-input-bar]")).toBeNull()
+
+  const hardware = fixture()
+  hardware.stage.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyA", key: "a", bubbles: true }))
+  await hardware.wrapper.setProps({ textInputFocus: { id: 1, focused: true, secure: false } })
+  expect(hardware.stage.querySelector("[data-desktop-input-bar]")).toBeNull()
+
+  // Manual toggle still works and is not auto-closed when remote focus blurs.
+  await hardware.wrapper.get("[data-desktop-system-keyboard]").trigger("click")
+  expect(hardware.stage.querySelector("[data-desktop-input-bar]")).not.toBeNull()
+  await hardware.wrapper.setProps({ textInputFocus: { id: 2, focused: false, secure: false } })
+  expect(hardware.stage.querySelector("[data-desktop-input-bar]")).not.toBeNull()
 })

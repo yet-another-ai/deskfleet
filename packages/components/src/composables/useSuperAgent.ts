@@ -17,6 +17,29 @@ import {
 
 export { superAgentSessionKey }
 
+export async function mutateSuperAgentSession(
+  account: NonNullable<ReturnType<typeof useAccountSession>>,
+  runtimes: ReturnType<typeof useMachineRuntimes>,
+  teamId: string,
+  session: SuperAgentSession,
+  action: "archive" | "restore" | "delete",
+): Promise<void> {
+  if (session.engine === "byoa") {
+    const state = session.machineId && runtimes?.opened.get(session.machineId)?.state
+    const machine = account.machines.value.find(item => item.id === session.machineId)
+    if (!state || !machine?.online || machine.teamId !== teamId) throw new Error("Machine unavailable")
+    const agents = useAgentSessionsStore(state)
+    if (action === "archive") await agents.archive(session.sessionId)
+    else if (action === "restore") await agents.restore(session.sessionId)
+    else await agents.remove(session.sessionId)
+    return
+  }
+  const user = withCentralRequestTrigger(account.central, "user")
+  if (action === "archive") await user.archiveSuperAgentSession(teamId, session.sessionId)
+  else if (action === "restore") await user.restoreSuperAgentSession(teamId, session.sessionId)
+  else await user.deleteSuperAgentSession(teamId, session.sessionId)
+}
+
 export function useSuperAgent(requestedSession: () => string | null | undefined) {
   const account = useAccountSession()
   const runtimes = useMachineRuntimes()
@@ -250,22 +273,9 @@ export function useSuperAgent(requestedSession: () => string | null | undefined)
 
   async function changeSession(session: SuperAgentSession, action: "archive" | "restore" | "delete"): Promise<void> {
     const teamId = account?.teamId.value
-    if (!teamId || !user) return
+    if (!teamId || !account) return
     const revision = scopeRevision
-    if (session.engine === "byoa") {
-      // The selected conversation pane has mounted its store inside the owning Machine runtime.
-      const state = session.machineId && runtimes?.opened.get(session.machineId)?.state
-      const machine = account.machines.value.find(item => item.id === session.machineId)
-      if (!state || !machine?.online || machine.teamId !== teamId) throw new Error("Machine unavailable")
-      const agents = useAgentSessionsStore(state)
-      if (action === "archive") await agents.archive(session.sessionId)
-      else if (action === "restore") await agents.restore(session.sessionId)
-      else await agents.remove(session.sessionId)
-    } else {
-      if (action === "archive") await user.archiveSuperAgentSession(teamId, session.sessionId)
-      else if (action === "restore") await user.restoreSuperAgentSession(teamId, session.sessionId)
-      else await user.deleteSuperAgentSession(teamId, session.sessionId)
-    }
+    await mutateSuperAgentSession(account, runtimes, teamId, session, action)
     if (revision !== scopeRevision) return
     if (action !== "delete") {
       upsertSession({ ...session, archived: action === "archive" })

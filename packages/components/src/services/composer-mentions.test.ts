@@ -4,11 +4,12 @@ import { commandDraft, composerTrigger, reconcileComposerMentions, validComposer
 const mention: ComposerMention = { id: "one", start: 5, end: 15, token: "@README.md", reference: { kind: "file", originId: "machine", workspaceId: "1", directoryIndex: 0, sourceDirectory: "/repo", relativePath: "README.md" } }
 const original = "Read @README.md now"
 
-test("completion triggers follow the cursor and leave ordinary symbols and noninitial slash text alone", () => {
+test("completion triggers follow the cursor and keep inline slash shortcuts available for prompt snippets", () => {
   expect(composerTrigger("Read @readme later", 9)).toEqual({ kind: "reference", start: 5, end: 12, query: "rea" })
   expect(composerTrigger("$review", 7)?.kind).toBe("skill")
   expect(composerTrigger("  /comp", 7)?.kind).toBe("command")
-  for (const value of ["email@example.com", "cost$20", "read /path", "https://example.com"]) expect(composerTrigger(value, value.length)).toBeNull()
+  expect(composerTrigger("read /path", 10)).toEqual({ kind: "command", start: 5, end: 10, query: "path" })
+  for (const value of ["email@example.com", "cost$20", "https://example.com"]) expect(composerTrigger(value, value.length)).toBeNull()
   expect(composerTrigger(original, 10, [mention])).toBeNull()
 })
 

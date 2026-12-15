@@ -698,7 +698,7 @@ onBeforeUnmount(() => {
           <UiMenuItem v-if="location" :icon="HardDrive" :disabled="!fileTarget || !filesApi" data-attach-machine @select="filePickerOpen = true">{{ t("composer.chooseMachineFiles") }}</UiMenuItem>
         </UiDropdownMenu>
         <slot name="toolbar" />
-        <AgentConfigurationSelector v-if="location && !workspaceAgent" ref="configurationSelector" :workspace-id="location.workspace?.id" :session-id="location.session?.id" :disabled="disabled || submitting || activeTurn" @loading="configurationLoading = $event" @configuration="configuration = $event" />
+        <AgentConfigurationSelector v-if="location && !workspaceAgent" ref="configurationSelector" :workspace-id="location.workspace?.id" :session-id="location.session?.id" :machine-name="location.machine.name" :disabled="disabled || submitting || activeTurn" @loading="configurationLoading = $event" @configuration="configuration = $event" />
         <button
           v-if="location && !workspaceAgent"
           type="button"

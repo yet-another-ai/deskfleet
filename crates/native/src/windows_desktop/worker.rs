@@ -94,18 +94,21 @@ fn execute(request: Request, activity: &mut Activity, pipe: &mut Pipe) -> Result
             activity.require_idle()?;
             *activity =
                 Activity::Capture(Box::new(CapturePipeline::new(config, codec.into(), audio)?));
-            Reply::Ready { clipboard: None }
+            Reply::Ready {
+                clipboard: None,
+                text_input_focus: None,
+            }
         }
         Request::Poll {
             keyframe,
-            target_bitrate_bps,
+            budget,
             video_paused,
         } => {
             let Activity::Capture(capture) = activity else {
                 return Err(MediaError::InvalidConfig("desktop capture has not started").into());
             };
-            if let Some(target) = target_bitrate_bps {
-                capture.apply_bandwidth_estimate(f64::from(target))?;
+            if let Some(budget) = budget {
+                capture.apply_budget(budget)?;
             }
             let batch = capture.poll(keyframe, video_paused)?;
             pipe.check_session().map_err(Failure::Transport)?;
@@ -115,14 +118,20 @@ fn execute(request: Request, activity: &mut Activity, pipe: &mut Pipe) -> Result
         Request::InputStart { display_id } => {
             activity.require_idle()?;
             *activity = Activity::Input(InputSession::new(display_id).map_err(input_error)?);
-            Reply::Ready { clipboard: None }
+            Reply::Ready {
+                clipboard: None,
+                text_input_focus: None,
+            }
         }
         Request::Input { event } => {
             let Activity::Input(input) = activity else {
                 return Err(MediaError::InvalidConfig("desktop input has not started").into());
             };
             input.handle(event).map_err(input_error)?;
-            Reply::Ready { clipboard: None }
+            Reply::Ready {
+                clipboard: None,
+                text_input_focus: None,
+            }
         }
         Request::RefreshInput => {
             let Activity::Input(input) = activity else {
@@ -130,11 +139,18 @@ fn execute(request: Request, activity: &mut Activity, pipe: &mut Pipe) -> Result
             };
             input.refresh_desktop().map_err(input_error)?;
             let clipboard = input.poll_clipboard().unwrap_or(None);
-            Reply::Ready { clipboard }
+            let text_input_focus = input.poll_text_input_focus();
+            Reply::Ready {
+                clipboard,
+                text_input_focus,
+            }
         }
         Request::Stop => {
             activity.stop()?;
-            Reply::Ready { clipboard: None }
+            Reply::Ready {
+                clipboard: None,
+                text_input_focus: None,
+            }
         }
     };
     protocol::write_json(pipe, &reply).map_err(Failure::Transport)

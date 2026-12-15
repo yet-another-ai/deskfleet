@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import UiButton from "../common/UiButton.vue"
+import UiContextMenu from "../common/UiContextMenu.vue"
+import { copyClipboardText, UiMenuItem, UiMenuSeparator } from "../common/ui-menu.ts"
 import UiTabTitle from "../common/UiTabTitle.vue"
 import ErrorNotice from "../common/ErrorNotice.vue"
-import { Bot, Circle, CircleAlert, CircleStop, LoaderCircle, Plus, SquareTerminal, Unplug, X } from "@lucide/vue"
+import { Bot, Circle, CircleAlert, CircleStop, Copy, LoaderCircle, Plus, RefreshCw, SquareTerminal, Unplug, X } from "@lucide/vue"
 import { TabsContent, TabsList, TabsRoot, TabsTrigger } from "reka-ui"
 import { onMounted, ref, shallowRef, useTemplateRef, watch, type Component } from "vue"
 import { useI18n } from "vue-i18n"
@@ -73,6 +75,15 @@ async function hangup(id: string): Promise<void> {
   finally { closing.value.delete(id) }
 }
 
+function hasOtherClosableTabs(id: string): boolean {
+  return !props.readOnly && props.terminals.some(terminal => terminal.id !== id && terminal.kind !== "acp" && !closing.value.has(terminal.id))
+}
+
+async function hangupOthers(id: string): Promise<void> {
+  const targets = props.terminals.filter(terminal => terminal.id !== id && terminal.kind !== "acp").map(terminal => terminal.id)
+  for (const targetId of targets) await hangup(targetId)
+}
+
 // Typing `exit` ends the shell; close its tab instead of leaving an exited one behind.
 watch(() => props.terminals, (next, previous) => {
   if (props.readOnly) return
@@ -105,47 +116,61 @@ onMounted(() => {
     <div class="flex h-8 min-w-0 shrink-0 items-center border-b border-ui-border">
       <div class="ui-scroll-mask flex h-full min-w-0 flex-1" :style="tabsFadeStyle">
         <TabsList ref="tabsList" :aria-label="t('terminal.tabs')" class="flex h-full min-w-0 flex-1 overflow-x-auto scrollbar-none" loop>
-        <div
+        <UiContextMenu
           v-for="(terminal, index) in terminals"
           :key="terminal.id"
-          role="presentation"
-          class="ui-tab-size group flex h-full shrink-0 items-center border-r border-ui-border ui-motion"
-          :class="activeId === terminal.id ? 'ui-nav-active' : 'text-ui-text-muted hover:bg-ui-hover hover:text-ui-text'"
+          :label="tabName(terminal.id, index)"
+          trigger-class="flex h-full shrink-0"
+          menu-class="w-48"
         >
-          <button
-            v-if="activeId === terminal.id"
-            type="button"
-            class="ml-2 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded ui-motion"
-            :class="broken() ? 'cursor-pointer hover:bg-current/15' : 'cursor-default'"
-            :title="broken() ? `${connection.label} · ${t('terminal.reconnect')}` : connection.label"
-            :aria-label="broken() ? `${connection.label} · ${t('terminal.reconnect')}` : connection.label"
-            role="status"
-            :data-connection="connection.state"
-            @click="reconnect"
-          ><component :is="icons[connection.state].icon" :size="connection.state === 'connected' ? 8 : 13" :stroke-width="2" :class="icons[connection.state].class" aria-hidden="true" /></button>
-          <TabsTrigger
-            :value="terminal.id"
-            :data-terminal-id="terminal.id"
-            :title="`${tabName(terminal.id, index)} — ${terminal.cwd}`"
-            class="inline-flex h-full min-w-0 cursor-pointer items-center gap-1.5 pr-1 text-[13px]"
-            :class="activeId === terminal.id ? 'pl-1.5' : 'pl-3'"
-            @keydown.delete.prevent="hangup(terminal.id)"
+          <div
+            role="presentation"
+            class="ui-tab-size group flex h-full shrink-0 items-center border-r border-ui-border ui-motion"
+            :class="activeId === terminal.id ? 'ui-nav-active' : 'text-ui-text-muted hover:bg-ui-hover hover:text-ui-text'"
           >
-            <component :is="terminal.kind === 'acp' ? Bot : SquareTerminal" :size="13" class="shrink-0" aria-hidden="true" />
-            <UiTabTitle>{{ tabName(terminal.id, index) }}</UiTabTitle>
-            <span v-if="terminal.kind === 'acp'" class="shrink-0 text-[10px] text-current op-75">{{ t('terminal.readOnly') }}</span>
-          </TabsTrigger>
-          <button
-            v-if="terminal.kind !== 'acp'"
-            type="button"
-            :aria-label="t('terminal.hangupTab', { name: tabName(terminal.id, index) })"
-            :title="t('terminal.hangupHint')"
-            :disabled="readOnly || closing.has(terminal.id)"
-            class="pointer-events-none mr-1 inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-current opacity-0 ui-motion enabled:hover:bg-current/15 enabled:active:scale-90 group-hover:pointer-events-auto group-hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 disabled:op-40"
-            :class="activeId === terminal.id && 'pointer-events-auto opacity-100'"
-            @click="hangup(terminal.id)"
-          ><X :size="13" aria-hidden="true" /></button>
-        </div>
+            <button
+              v-if="activeId === terminal.id"
+              type="button"
+              class="ml-2 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded ui-motion"
+              :class="broken() ? 'cursor-pointer hover:bg-current/15' : 'cursor-default'"
+              :title="broken() ? `${connection.label} · ${t('terminal.reconnect')}` : connection.label"
+              :aria-label="broken() ? `${connection.label} · ${t('terminal.reconnect')}` : connection.label"
+              role="status"
+              :data-connection="connection.state"
+              @click="reconnect"
+            ><component :is="icons[connection.state].icon" :size="connection.state === 'connected' ? 8 : 13" :stroke-width="2" :class="icons[connection.state].class" aria-hidden="true" /></button>
+            <TabsTrigger
+              :value="terminal.id"
+              :data-terminal-id="terminal.id"
+              :title="`${tabName(terminal.id, index)} — ${terminal.cwd}`"
+              class="inline-flex h-full min-w-0 cursor-pointer items-center gap-1.5 pr-1 text-[13px]"
+              :class="activeId === terminal.id ? 'pl-1.5' : 'pl-3'"
+              @keydown.delete.prevent="hangup(terminal.id)"
+            >
+              <component :is="terminal.kind === 'acp' ? Bot : SquareTerminal" :size="13" class="shrink-0" aria-hidden="true" />
+              <UiTabTitle>{{ tabName(terminal.id, index) }}</UiTabTitle>
+              <span v-if="terminal.kind === 'acp'" class="shrink-0 text-[10px] text-current op-75">{{ t('terminal.readOnly') }}</span>
+            </TabsTrigger>
+            <button
+              v-if="terminal.kind !== 'acp'"
+              type="button"
+              :aria-label="t('terminal.hangupTab', { name: tabName(terminal.id, index) })"
+              :title="t('terminal.hangupHint')"
+              :disabled="readOnly || closing.has(terminal.id)"
+              class="pointer-events-none mr-1 inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-current opacity-0 ui-motion enabled:hover:bg-current/15 enabled:active:scale-90 group-hover:pointer-events-auto group-hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 disabled:op-40"
+              :class="activeId === terminal.id && 'pointer-events-auto opacity-100'"
+              @click="hangup(terminal.id)"
+            ><X :size="13" aria-hidden="true" /></button>
+          </div>
+          <template #menu>
+            <UiMenuItem :icon="Plus" :disabled="readOnly || creating" data-terminal-tab-action="new" @select="create()">{{ t("terminal.newTab") }}</UiMenuItem>
+            <UiMenuItem v-if="activeId === terminal.id && broken()" :icon="RefreshCw" data-terminal-tab-action="reconnect" @select="reconnect">{{ t("terminal.reconnect") }}</UiMenuItem>
+            <UiMenuItem v-if="terminal.cwd" :icon="Copy" data-terminal-tab-action="copy-cwd" @select="copyClipboardText(terminal.cwd)">{{ t("contextMenu.copyDirectory") }}</UiMenuItem>
+            <UiMenuSeparator />
+            <UiMenuItem :icon="X" :disabled="readOnly || terminal.kind === 'acp' || closing.has(terminal.id)" data-terminal-tab-action="close" @select="hangup(terminal.id)">{{ t("contextMenu.closeTab") }}</UiMenuItem>
+            <UiMenuItem inset :disabled="!hasOtherClosableTabs(terminal.id)" data-terminal-tab-action="close-others" @select="hangupOthers(terminal.id)">{{ t("contextMenu.closeOtherTabs") }}</UiMenuItem>
+          </template>
+        </UiContextMenu>
         </TabsList>
       </div>
       <button

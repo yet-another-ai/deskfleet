@@ -220,7 +220,7 @@ export function openNativeDesktopAttempt(
           else transportFailed(error)
           break
         }
-        case "stats": case "clipboard": case "codecUpgrade": case "codecDowngrade": break
+        case "stats": case "clipboard": case "textInputFocus": case "codecUpgrade": case "codecDowngrade": break
       }
     } catch (error) { fail(error) }
   }

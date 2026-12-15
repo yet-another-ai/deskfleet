@@ -97,7 +97,7 @@ test("opens a compact configuration menu and dynamically populates checked subme
   expect(api).not.toHaveBeenCalled()
   expect(content(view).find('[role="menu"]').exists()).toBe(false)
   await trigger(view).trigger("keydown", { key: "ArrowDown" }); await flushPromises()
-  expect(api).toHaveBeenCalledExactlyOnceWith({ probeId: expect.any(String), provider: "codex", workspaceId: "11", cache: true })
+  expect(api).toHaveBeenCalledExactlyOnceWith({ probeId: expect.any(String), provider: "codex", workspaceId: "11", cache: true, includeMatrix: false, preview: true })
   expect(content(view).findAll("[data-agent-control]")).toHaveLength(4)
   expect(row(view, "agent").text()).toBe("AgentCodex")
   expect(document.activeElement).toBe(row(view, "agent").element)
@@ -171,7 +171,7 @@ test("controlled draft configuration discovers and edits form-local choices with
   })
   wrappers.push(view)
   await trigger(view).trigger("click"); await flushPromises()
-  expect(api).toHaveBeenCalledExactlyOnceWith({ probeId: expect.any(String), provider: "codex", workspaceId: "11", model: "orbit", reasoningEffort: "high", mode: "plan", cache: true })
+  expect(api).toHaveBeenCalledExactlyOnceWith({ probeId: expect.any(String), provider: "codex", workspaceId: "11", model: "orbit", reasoningEffort: "high", mode: "plan", cache: true, includeMatrix: false, preview: true })
   expect(agents.draftConfiguration).toEqual(defaults)
   api.mockResolvedValueOnce(nativeConfiguration("auto", "orbit", "high"))
   await choose(view, "mode", "auto")
@@ -179,6 +179,31 @@ test("controlled draft configuration discovers and edits form-local choices with
   expect(trigger(view).text()).toBe("Orbit High")
   expect(agents.draftConfiguration).toEqual(defaults)
   expect(window.localStorage.getItem(storageKey)).toBe(persisted)
+})
+
+test("displays a model preview before a persisted choice is confirmed, without applying provider defaults", async () => {
+  const saved = { provider: "codex", model: "orbit", reasoningEffort: "high" }
+  agents.draftConfiguration = { ...saved }
+  const confirmed = deferredConfiguration()
+  const api = vi.mocked(agents.agentConfiguration)
+    .mockResolvedValueOnce({ ...configuration(), selectionPending: true })
+    .mockReturnValueOnce(confirmed.promise)
+  const view = render()
+  await trigger(view).trigger("click"); await flushPromises()
+  const params = { provider: "codex", workspaceId: "11", model: "orbit", reasoningEffort: "high", cache: true, includeMatrix: false, probeId: expect.any(String) }
+  expect(api.mock.calls.map(([request]) => request)).toEqual([{ ...params, preview: true }, params])
+  expect(api.mock.calls[0]![0].probeId).toBe(api.mock.calls[1]![0].probeId)
+  expect(agents.draftConfiguration).toEqual(saved)
+  expect(row(view, "model").attributes("data-value")).toBe("orbit")
+  expect(row(view, "model").attributes("data-disabled")).toBeUndefined()
+  expect(row(view, "reasoning").attributes("data-disabled")).toBeDefined()
+  expect(view.emitted("loading")?.at(-1)).toEqual([true])
+  await row(view, "model").trigger("click")
+  expect(options(view).map(option => option.text())).toEqual(["Sequoia", "Orbit"])
+  confirmed.resolve(configuration("orbit", "high")); await flushPromises()
+  expect(row(view, "reasoning").attributes("data-disabled")).toBeUndefined()
+  expect(view.emitted("loading")?.at(-1)).toEqual([false])
+  expect(agents.draftConfiguration).toEqual(saved)
 })
 
 test("enables reasoning when the selected model advertises effort levels", async () => {
@@ -255,7 +280,9 @@ test("draft model changes accept native dependent choices, while mode changes pr
   expect(trigger(view).text()).toBe("Orbit High")
   view.unmount(); wrappers.splice(wrappers.indexOf(view), 1)
   const restored = render(); await trigger(restored).trigger("click"); await flushPromises()
-  expect(api).toHaveBeenLastCalledWith(expect.objectContaining({ probeId: expect.any(String), provider: "codex", workspaceId: "11", model: "orbit", reasoningEffort: "high", mode: "plan" }))
+  expect(api).toHaveBeenCalledTimes(4)
+  expect(trigger(restored).text()).toBe("Orbit High")
+  expect(row(restored, "mode").attributes("data-value")).toBe("plan")
 })
 
 test("reload recovers rejected draft choices using the agent's current defaults", async () => {
@@ -341,14 +368,16 @@ test("keyboard navigation, Escape and outside clicks preserve the draft and sele
   expect(agents.agentConfiguration).toHaveBeenCalledTimes(1)
 })
 
-test("remounting uses saved draft choices while requesting fresh options", async () => {
+test("remounting with matching saved draft choices reuses fresh compact options", async () => {
   const api = vi.mocked(agents.agentConfiguration).mockResolvedValue(configuration("orbit", "high"))
   const first = render(); await trigger(first).trigger("click"); await flushPromises()
   first.unmount(); wrappers.splice(wrappers.indexOf(first), 1)
   const second = render()
   expect(trigger(second).text()).toBe("orbit High")
   await trigger(second).trigger("click"); await flushPromises()
-  expect(api).toHaveBeenLastCalledWith(expect.objectContaining({ probeId: expect.any(String), provider: "codex", model: "orbit", reasoningEffort: "high", workspaceId: "11" }))
+  expect(api).toHaveBeenCalledTimes(1)
+  expect(trigger(second).text()).toBe("Orbit High")
+  expect(content(second).find("[data-agent-configuration-loading]").exists()).toBe(false)
 })
 
 test("reloads after discovery errors and disables controls the agent does not support", async () => {
@@ -544,7 +573,11 @@ test("reuses a draft probe for confirmed choices and gives each mounted picker i
   api.mockResolvedValueOnce(configuration("orbit", "high"))
   await choose(first, "reasoning", "high")
   expect(api.mock.calls.slice(0, 3).map(([params]) => params.probeId)).toEqual([probeId, probeId, probeId])
+  await trigger(first).trigger("click"); await flushPromises()
   const second = render(); await trigger(second).trigger("click"); await flushPromises()
+  expect(api).toHaveBeenCalledTimes(3)
+  await choose(second, "model", "sequoia")
+  expect(api).toHaveBeenCalledTimes(4)
   expect(api.mock.calls.at(-1)![0].probeId).not.toBe(probeId)
 })
 
@@ -668,7 +701,7 @@ test("reload discovers defaults with a new probe and no rejected choices", async
   const view = render(); await trigger(view).trigger("click"); await flushPromises()
   const first = api.mock.calls[0]![0].probeId
   await content(view).findAll("button").find(button => button.text() === "Reload from agent")!.trigger("click"); await flushPromises()
-  expect(api.mock.calls.at(-1)![0]).toEqual({ provider: "codex", workspaceId: "11", probeId: expect.any(String), cache: true, refresh: true })
+  expect(api.mock.calls.at(-1)![0]).toEqual({ provider: "codex", workspaceId: "11", probeId: expect.any(String), cache: true, includeMatrix: false, refresh: true })
   expect(api.mock.calls.at(-1)![0].probeId).not.toBe(first)
 })
 
@@ -767,10 +800,10 @@ test("explicit draft edits carry confirmed restoration choices separately from t
   const probeId = api.mock.calls[0]![0].probeId
   api.mockResolvedValueOnce(nativeConfiguration("acceptEdits", "sequoia", "medium"))
   await choose(view, "model", "sequoia")
-  expect(api).toHaveBeenLastCalledWith({ provider: "codex", workspaceId: "11", probeId, model: "sequoia", cache: true, restore: { model: "orbit", reasoningEffort: "high", mode: "auto" } })
+  expect(api).toHaveBeenLastCalledWith({ provider: "codex", workspaceId: "11", probeId, model: "sequoia", cache: true, includeMatrix: false, restore: { model: "orbit", reasoningEffort: "high", mode: "auto" } })
   api.mockResolvedValueOnce(nativeConfiguration("acceptEdits", "sequoia", "high"))
   await choose(view, "reasoning", "high")
-  expect(api).toHaveBeenLastCalledWith({ provider: "codex", workspaceId: "11", probeId, reasoningEffort: "high", cache: true, restore: { model: "sequoia", reasoningEffort: "medium", mode: "acceptEdits" } })
+  expect(api).toHaveBeenLastCalledWith({ provider: "codex", workspaceId: "11", probeId, reasoningEffort: "high", cache: true, includeMatrix: false, restore: { model: "sequoia", reasoningEffort: "medium", mode: "acceptEdits" } })
   await view.setProps({ workspaceId: "22" }); await flushPromises()
   expect(api.mock.calls.at(-1)![0].restore).toBeUndefined()
   expect(api.mock.calls.at(-1)![0].probeId).not.toBe(probeId)
@@ -783,7 +816,7 @@ test("reload after a rejected edit omits the previous confirmed restoration choi
   await choose(view, "mode", "plan")
   expect(api.mock.calls.at(-1)![0].restore).toEqual({ model: "orbit", reasoningEffort: "high", mode: "auto" })
   await content(view).findAll("button").find(button => button.text() === "Reload from agent")!.trigger("click"); await flushPromises()
-  expect(api.mock.calls.at(-1)![0]).toEqual({ provider: "codex", workspaceId: "11", probeId: expect.any(String), cache: true, refresh: true })
+  expect(api.mock.calls.at(-1)![0]).toEqual({ provider: "codex", workspaceId: "11", probeId: expect.any(String), cache: true, includeMatrix: false, refresh: true })
 })
 
 test("places initial loading status at the top of the bottom-anchored menu", async () => {
@@ -964,4 +997,28 @@ test("skips releasing a draft probe after a machine-unreachable configuration fa
   second.reject(gatewayTimeout())
   await flushPromises()
   expect(agents.releaseAgentConfiguration).not.toHaveBeenCalled()
+})
+
+test("offers provider login and re-login in the configuration menu and its error state", async () => {
+  const snapshot = {
+    revision: "test-settings",
+    shellEnvironmentDefault: true,
+    templates: [],
+    providers: [{ id: "codex", template: "codex" as const, name: "Codex", env: {} }],
+  }
+  const list = vi.spyOn(platformClient.providers, "list").mockResolvedValue(snapshot)
+  const probe = vi.spyOn(platformClient.providers, "probe").mockResolvedValue({ status: "found", auth: "unauthenticated", installable: true, loginAvailable: true })
+  const view = render(); await trigger(view).trigger("click")
+  await vi.waitFor(() => expect(content(view).get("[data-agent-login]").text()).toBe("Log in"))
+  expect(list).toHaveBeenCalled()
+  view.unmount(); wrappers.splice(wrappers.indexOf(view), 1)
+
+  probe.mockResolvedValue({ status: "found", auth: "authenticated", installable: true, loginAvailable: true })
+  vi.mocked(agents.agentConfiguration).mockRejectedValueOnce(new Error("Codex is not authenticated"))
+  const errored = render("22"); await trigger(errored).trigger("click")
+  await vi.waitFor(() => expect(content(errored).get("[data-agent-login-error]").text()).toBe("Re-login"))
+  await content(errored).get("[data-agent-login-error]").trigger("click")
+  await flushPromises()
+  expect(probe).toHaveBeenCalled()
+  await vi.waitFor(() => expect(document.body.querySelector("[data-provider-login-dialog]")).not.toBeNull())
 })

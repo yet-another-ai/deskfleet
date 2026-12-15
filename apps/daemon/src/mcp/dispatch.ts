@@ -175,6 +175,7 @@ export async function queryMcpProviderConfiguration(agents: MachineOperations["a
     ...(workspaceId !== undefined ? { workspaceId } : {}),
     ...configuration,
     cache: true,
+    includeMatrix: false,
   }, actor) as AgentConfiguration | null
   return formatMcpProviderConfiguration(result)
 }

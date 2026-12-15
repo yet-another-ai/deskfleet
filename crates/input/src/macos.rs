@@ -48,6 +48,7 @@ pub(super) struct PlatformInput {
     scroll_remainder: [f64; 2],
     clicks: [Option<Click>; 5],
     clipboard: crate::macos_clipboard::MacOsClipboard,
+    focus: crate::macos_focus::MacOsFocusMonitor,
     user_activity: UserActivity,
 }
 
@@ -135,6 +136,7 @@ impl PlatformInput {
             scroll_remainder: [0.0; 2],
             clicks: [None; 5],
             clipboard: crate::macos_clipboard::MacOsClipboard::new(),
+            focus: crate::macos_focus::MacOsFocusMonitor::new(),
             user_activity,
         })
     }
@@ -145,6 +147,14 @@ impl PlatformInput {
 
     pub(super) fn poll_clipboard(&mut self) -> Result<Option<String>> {
         self.clipboard.poll_text()
+    }
+
+    pub(super) fn poll_text_input_focus(&mut self) -> Option<crate::TextInputFocus> {
+        self.focus.poll()
+    }
+
+    pub(super) fn pointer_in_focused_text_input(&self) -> Option<bool> {
+        self.focus.contains_point(self.position)
     }
 
     pub(super) fn move_pointer(&mut self, x: f64, y: f64) -> Result<()> {

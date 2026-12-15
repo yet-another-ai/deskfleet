@@ -231,7 +231,6 @@ export interface AgentProviderPlugin<Id extends string = string> {
   readonly bundledAdapter?: BundledAdapterSpec
   /** When true, omitting `binaryPath` keeps `config.binaryPath` undefined so the bundled runtime is used. */
   readonly usesBundledDefaultBinary?: boolean
-  normalizeBinaryPath?(rawBinaryPath: string): string | undefined
   resolveEnvironment?(input: { binaryPath?: string; env: Record<string, string> }, directory?: string, platform?: NodeJS.Platform): Record<string, string>
   parseComposerSkill?: AgentComposerSkillParser
   readonly setup?: ProviderSetupSpec

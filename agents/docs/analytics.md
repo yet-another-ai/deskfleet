@@ -20,7 +20,7 @@ Protocol. The daemon does not send product events.
 Web and website Google Tag commands use the SDK's `Arguments` queue contract.
 Arrays are reserved for data-layer method calls and do not dispatch gtag commands.
 Electron relays cloneable commands through its main-frame preload bridge to
-`apps/desktop/src/main/google-tag-host.ts`. That host loads a local, fixed HTTPS
+`apps/desktop/src/main/core/google-tag-host.ts`. That host loads a local, fixed HTTPS
 document in an isolated, hidden `WebContentsView`: GA4 rejects the main renderer's
 `deskfleet-app:` protocol even when `page_location` is normalized to HTTPS.
 The main application keeps its existing origin and storage. It still owns the

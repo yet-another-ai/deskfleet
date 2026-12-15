@@ -56,17 +56,23 @@ test("runJsonLineExchange drives a stdio JSON-line exchange, terminates lingerin
   )
 })
 
-test("parseAntigravityUsage clamps remaining fractions and surfaces command errors", () => {
+test("parseAntigravityUsage clamps remaining fractions, skips unmetered buckets/groups, and surfaces command errors", () => {
   const stdout = JSON.stringify({
     status: "SUCCESS",
     command: {
+      name: "usage",
       data: {
         groups: [
+          {
+            name: "Informational Plan",
+            description: "Shared pool without metered buckets",
+          },
           {
             name: "Gemini Models",
             buckets: [
               { id: "gemini-weekly", name: "Weekly Limit Remaining", remaining_fraction: 0.316, reset_time: "2026-11-14T05:07:24Z" },
               { id: "gemini-5h", name: "Five Hour Limit Remaining", remaining_fraction: 1.2 },
+              { id: "gemini-missing", name: "Quota Info Unavailable" },
             ],
           },
           {

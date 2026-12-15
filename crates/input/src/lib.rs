@@ -7,6 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 
+mod focus;
+pub use focus::TextInputFocus;
+
 #[macro_use]
 mod physical_keys;
 pub use physical_keys::NativeKeyCode;
@@ -18,6 +21,8 @@ mod hid_keys;
 mod macos;
 #[cfg(target_os = "macos")]
 mod macos_clipboard;
+#[cfg(target_os = "macos")]
+mod macos_focus;
 #[cfg(any(target_os = "macos", test))]
 mod macos_keys;
 #[cfg(target_os = "macos")]
@@ -26,6 +31,8 @@ use macos::PlatformInput;
 mod windows;
 #[cfg(target_os = "windows")]
 mod windows_clipboard;
+#[cfg(target_os = "windows")]
+mod windows_focus;
 #[cfg(any(target_os = "windows", test))]
 mod windows_keys;
 #[cfg(target_os = "windows")]
@@ -221,6 +228,15 @@ pub trait Backend {
     fn poll_clipboard(&mut self) -> Result<Option<String>> {
         Ok(None)
     }
+    /// Poll the remote desktop's current text-input focus state.
+    fn poll_text_input_focus(&mut self) -> Option<TextInputFocus> {
+        None
+    }
+    /// Whether the pointer currently lies inside the focused text input's bounds,
+    /// or `None` when the backend cannot determine element geometry.
+    fn pointer_in_focused_text_input(&mut self) -> Option<bool> {
+        None
+    }
     /// # Errors
     /// Returns unsupported or OS injection errors.
     fn secure_attention(&mut self) -> Result<()> {
@@ -265,6 +281,14 @@ impl Backend for OsBackend {
     ))]
     fn poll_clipboard(&mut self) -> Result<Option<String>> {
         self.0.poll_clipboard()
+    }
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    fn poll_text_input_focus(&mut self) -> Option<TextInputFocus> {
+        self.0.poll_text_input_focus()
+    }
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    fn pointer_in_focused_text_input(&mut self) -> Option<bool> {
+        self.0.pointer_in_focused_text_input()
     }
     #[cfg(target_os = "windows")]
     fn secure_attention(&mut self) -> Result<()> {
@@ -355,6 +379,11 @@ impl<B: Backend> InputSession<B> {
     /// Returns clipboard access errors.
     pub fn poll_clipboard(&mut self) -> Result<Option<String>> {
         self.controller.poll_clipboard()
+    }
+
+    /// Poll the remote desktop for text-input focus state transitions.
+    pub fn poll_text_input_focus(&mut self) -> Option<TextInputFocus> {
+        self.controller.poll_text_input_focus()
     }
 
     /// Release this session's held keys and buttons. Safe to call repeatedly.

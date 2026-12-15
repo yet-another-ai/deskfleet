@@ -30,6 +30,13 @@ async function mountDesktop(machineId = "local-daemon", openSettings?: (section:
 function button(wrapper: VueWrapper, label: string) {
   return wrapper.findAll("button").find((entry) => entry.text() === label)!
 }
+function expectInputChannels(peer: TestPeer) {
+  expect(peer.createDataChannel.mock.calls).toEqual([
+    ["deskfleet-input", { ordered: true }],
+    ["deskfleet-pointer", { ordered: false, maxRetransmits: 0 }],
+    ["deskfleet-clipboard", { ordered: true }],
+  ])
+}
 /** reka-ui 2.12 loads PopoverContent through defineAsyncComponent — flush before querying it. */
 async function openStreamSettings(wrapper: VueWrapper): Promise<void> {
   await wrapper.get('[aria-label="Stream settings"]').trigger("click")
@@ -93,7 +100,7 @@ test("opening an overview preview connects the selected display with audio and c
   await mountDesktop("local-daemon", undefined, { initialDisplayId: 2, autoConnect: true })
   const peer = TestPeer.instances[0]!
   expect(peer).toBeDefined()
-  expect(peer.createDataChannel).toHaveBeenCalledOnce()
+  expectInputChannels(peer)
   expect(mock.api.offer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ audio: true }))
   peer.changeState("connected")
   await flushPromises()
@@ -364,7 +371,7 @@ test("control switches on the existing peer, releasing held keys and waiting for
   await wrapper.get("video").trigger("keydown", { code: "ControlLeft" })
   await wrapper.get("[data-desktop-control]").trigger("click")
   await flushPromises()
-  expect(peer.input.send).toHaveBeenCalledWith(JSON.stringify({ type: "releaseAll" }))
+  expect(peer.input.send).toHaveBeenCalledWith(JSON.stringify({ type: "input", epoch: 2, event: { type: "releaseAll" } }))
   const disabled = JSON.parse(peer.input.send.mock.calls.at(-1)![0])
   expect(disabled).toMatchObject({ type: "configure", control: false })
   expect(wrapper.get("video").attributes("tabindex")).toBe("-1")
@@ -767,7 +774,7 @@ test("an Accessibility failure explains the host fix and offers view-only fallba
   await button(wrapper, "Connect without control").trigger("click")
   await flushPromises()
   expect(mock.api.offer).toHaveBeenCalledTimes(2)
-  expect(TestPeer.instances[1]!.createDataChannel).toHaveBeenCalledOnce()
+  expectInputChannels(TestPeer.instances[1]!)
   TestPeer.instances[1]!.changeState("connected")
   await flushPromises()
   expect(mock.api.start).toHaveBeenLastCalledWith(expect.not.objectContaining({ control: true }))
@@ -883,7 +890,7 @@ test("control is enabled by default and can pause with held keys released while 
   expect(video.attributes("tabindex")).toBe("0")
   await video.trigger("keydown", { code: "ControlLeft" })
   await button(wrapper, "Pause control").trigger("click")
-  expect(peer.input.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "releaseAll" }))
+  expect(peer.input.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "input", epoch: 2, event: { type: "releaseAll" } }))
   expect(video.attributes("tabindex")).toBe("-1")
   expect(peer.close).not.toHaveBeenCalled()
   await button(wrapper, "Resume control").trigger("click")
@@ -911,7 +918,7 @@ test("Windows secure attention uses the authorized input channel only when contr
   await flushPromises()
   expect(secureAttention.attributes("disabled")).toBeUndefined()
   await secureAttention.trigger("click")
-  expect(peer.input.send).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ type: "secureAttention" }))
+  expect(peer.input.send).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ type: "input", epoch: 1, event: { type: "secureAttention" } }))
   expect(document.activeElement).toBe(wrapper.get("video").element)
   await button(wrapper, "Pause control").trigger("click")
   expect(secureAttention.attributes("disabled")).toBeDefined()
@@ -920,7 +927,8 @@ test("Windows secure attention uses the authorized input channel only when contr
   await button(wrapper, "Resume control").trigger("click")
   await secureAttention.trigger("click")
   expect(peer.input.send.mock.calls.map(([message]) => JSON.parse(message))).toEqual([
-    { type: "secureAttention" }, { type: "secureAttention" },
+    { type: "input", epoch: 1, event: { type: "secureAttention" } },
+    { type: "input", epoch: 2, event: { type: "secureAttention" } },
   ])
   peer.input.onmessage?.({ data: JSON.stringify({ type: "error", error: "Windows software Secure Attention Sequence policy must allow services." }) })
   await flushPromises()
@@ -940,7 +948,7 @@ test("a Windows view-only connection never exposes secure attention", async () =
   peer.changeState("connected")
   await flushPromises()
   expect(wrapper.find("[data-desktop-secure-attention]").exists()).toBe(false)
-  expect(peer.createDataChannel).toHaveBeenCalledOnce()
+  expectInputChannels(peer)
 })
 
 test.each(["linux", "darwin", undefined])("secure attention is unavailable for target platform %s", async platform => {
@@ -989,7 +997,7 @@ test("reverse mouse scrolling flips wheel deltas without reconnecting", async ()
   }
 
   wheel(12, -24)
-  expect(JSON.parse(peer.input.send.mock.calls.at(-1)![0])).toEqual({ type: "wheel", deltaX: 12, deltaY: -24 })
+  expect(JSON.parse(peer.input.send.mock.calls.at(-1)![0])).toEqual({ type: "input", epoch: 1, event: { type: "wheel", deltaX: 12, deltaY: -24 }, pointer: { x: 0.5, y: 0.5 } })
 
   await openStreamSettings(wrapper)
   const checkbox = wrapper.get("[data-desktop-reverse-scroll]")
@@ -999,7 +1007,7 @@ test("reverse mouse scrolling flips wheel deltas without reconnecting", async ()
   expect(TestPeer.instances).toHaveLength(1)
 
   wheel(12, -24)
-  expect(JSON.parse(peer.input.send.mock.calls.at(-1)![0])).toEqual({ type: "wheel", deltaX: -12, deltaY: 24 })
+  expect(JSON.parse(peer.input.send.mock.calls.at(-1)![0])).toEqual({ type: "input", epoch: 2, event: { type: "wheel", deltaX: -12, deltaY: 24 }, pointer: { x: 0.5, y: 0.5 } })
 })
 
 test("clipboard sharing syncs in both directions when control is active and can be toggled in stream settings", async () => {
@@ -1012,14 +1020,17 @@ test("clipboard sharing syncs in both directions when control is active and can 
   const { wrapper, peer } = await connectDesktop()
   peer.input.ready()
   await flushPromises()
-  expect(peer.input.send).not.toHaveBeenCalledWith(JSON.stringify({ type: "clipboard", text: "initial baseline" }))
+  expect(peer.clipboard.send).not.toHaveBeenCalled()
 
   readText.mockResolvedValue("from browser")
   window.dispatchEvent(new Event("focus"))
   await flushPromises()
-  expect(peer.input.send).toHaveBeenCalledWith(JSON.stringify({ type: "clipboard", text: "from browser" }))
+  expect(peer.clipboard.send).not.toHaveBeenCalled()
+  peer.clipboard.open()
+  expect(peer.clipboard.send).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ type: "clipboard", text: "from browser", epoch: 0, sequence: 1 }))
+  expect(peer.input.send).not.toHaveBeenCalled()
 
-  peer.input.onmessage?.({ data: JSON.stringify({ type: "clipboard", text: "from remote host" }) })
+  peer.clipboard.onmessage?.({ data: JSON.stringify({ type: "clipboard", text: "from remote host" }) })
   await flushPromises()
   expect(writeText).toHaveBeenCalledExactlyOnceWith("from remote host")
 
@@ -1029,7 +1040,49 @@ test("clipboard sharing syncs in both directions when control is active and can 
   await checkbox.trigger("click")
   expect(checkbox.attributes("aria-checked")).toBe("false")
 
-  peer.input.onmessage?.({ data: JSON.stringify({ type: "clipboard", text: "blocked while unchecked" }) })
+  peer.clipboard.onmessage?.({ data: JSON.stringify({ type: "clipboard", text: "blocked while unchecked" }) })
   await flushPromises()
   expect(writeText).toHaveBeenCalledTimes(1)
+})
+
+test("remote textInputFocus auto-opens the mobile input bar and can be toggled in stream settings", async () => {
+  const originalMatchMedia = window.matchMedia
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    value: vi.fn((query: string) => ({
+      matches: query === "(any-pointer: coarse)",
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })),
+  })
+  try {
+    const { wrapper, peer } = await connectDesktop()
+    peer.input.ready()
+    await flushPromises()
+
+    peer.input.onmessage?.({ data: JSON.stringify({ type: "textInputFocus", focused: true, secure: false }) })
+    await flushPromises()
+    expect(wrapper.find("[data-desktop-input-bar]").exists()).toBe(true)
+
+    peer.input.onmessage?.({ data: JSON.stringify({ type: "textInputFocus", focused: false, secure: false }) })
+    await flushPromises()
+    expect(wrapper.find("[data-desktop-input-bar]").exists()).toBe(false)
+
+    await openStreamSettings(wrapper)
+    const checkbox = wrapper.get("[data-desktop-auto-keyboard]")
+    expect(checkbox.attributes("aria-checked")).toBe("true")
+    await checkbox.trigger("click")
+    expect(checkbox.attributes("aria-checked")).toBe("false")
+
+    peer.input.onmessage?.({ data: JSON.stringify({ type: "textInputFocus", focused: true, secure: false }) })
+    await flushPromises()
+    expect(wrapper.find("[data-desktop-input-bar]").exists()).toBe(false)
+  } finally {
+    Object.defineProperty(window, "matchMedia", { configurable: true, value: originalMatchMedia })
+  }
 })

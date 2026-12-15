@@ -1,8 +1,8 @@
 import { ipcMain } from "electron"
 import { hostname } from "node:os"
 import type { MachineFixtureEvent } from "../../../daemon/src/fixtures/machine-caller.ts"
-import { DaemonClient } from "../../src/main/daemon-client.ts"
-import { DocumentScope, isMainRendererSender } from "../../src/main/ipc.ts"
+import { DaemonClient } from "../../src/main/core/daemon-client.ts"
+import { DocumentScope, isMainRendererSender } from "../../src/main/core/ipc.ts"
 
 type Response = { event: MachineFixtureEvent } | { id: number; result?: unknown; error?: string }
 interface Connection {
