@@ -14,6 +14,8 @@ const props = defineProps<{
   provider: AgentProviderInput | null
   machineName: string
   disabled?: boolean
+  /** Start sign-in as soon as discovery finds a login-capable executable. */
+  autoLogin?: boolean
   probe(provider: AgentProviderInput): Promise<ProviderProbeResult>
   install(provider: AgentProviderInput): Promise<TerminalSummary>
   login(provider: AgentProviderInput): Promise<TerminalSummary>
@@ -39,6 +41,7 @@ const operation = ref<{ kind: "install" | "login"; terminal: TerminalSummary; co
 const terminalView = useTemplateRef<InstanceType<typeof LiveTerminal>>("terminalView")
 /** The terminal stays mounted while setup runs so its output can be captured, but only appears after success. */
 const terminalVisible = ref(false)
+const autoLoginPending = ref(Boolean(props.autoLogin))
 const busy = computed(() => starting.value || finishing.value || stopping.value || !!(operation.value && !operation.value.completed))
 const running = computed(() => starting.value || !!(operation.value && !operation.value.completed))
 const terminal = computed(() => {
@@ -157,6 +160,7 @@ watchImmediate(() => [props.provider?.template, props.provider?.binaryPath, JSON
 
 async function start(kind: "install" | "login"): Promise<void> {
   if (actionsDisabled.value || !props.provider || !(kind === "install" ? canInstall.value : canLogin.value)) return
+  autoLoginPending.value = false
   const provider = { ...props.provider, binaryPath: kind === "login" ? result.value!.binaryPath : props.provider.binaryPath }
   starting.value = true
   error.value = null
@@ -208,6 +212,12 @@ function capture(output: string): void {
   if (!disposed && terminalFailure.value) operation.value = null
 }
 
+watch([result, probing], () => {
+  if (!autoLoginPending.value || probing.value || !result.value) return
+  autoLoginPending.value = false
+  if (canLogin.value && !actionsDisabled.value) void start("login")
+})
+
 async function stop(): Promise<void> {
   const active = operation.value
   if (!active || active.completed || stopping.value) return
@@ -251,7 +261,7 @@ onBeforeUnmount(() => { disposed = true; revision++; cancelProbe() })
         <UiButton variant="ghost" size="icon" :label="t('providers.setup.refresh')" :disabled="actionsDisabled || !provider" data-provider-probe @click="probe()"><RotateCw :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
         <UiButton variant="ghost" size="sm" v-if="canSetPath" type="button" class="cursor-pointer hover:bg-ui-hover" :disabled="busy || disabled" data-provider-set-path @click="emit('editPath')">{{ t("providers.setup.setPath") }}</UiButton>
         <UiButton v-if="canInstall" type="button" :variant="result?.status === 'found' ? 'ghost' : 'default'" :size="result?.status === 'found' ? 'sm' : 'default'" :disabled="actionsDisabled" data-provider-install @click="start('install')">{{ t(result?.status === "found" ? "providers.setup.reinstall" : "providers.setup.install") }}</UiButton>
-        <UiButton v-if="canLogin" :variant="result?.auth === 'authenticated' ? 'ghost' : 'default'" :size="result?.auth === 'authenticated' ? 'sm' : 'default'" :disabled="actionsDisabled" data-provider-login @click="start('login')">{{ t("providers.setup.login") }}</UiButton>
+        <UiButton v-if="canLogin" :variant="result?.auth === 'authenticated' ? 'ghost' : 'default'" :size="result?.auth === 'authenticated' ? 'sm' : 'default'" :disabled="actionsDisabled" data-provider-login @click="start('login')">{{ t(result?.auth === "authenticated" ? "providers.setup.relogin" : "providers.setup.login") }}</UiButton>
       </div>
     </div>
     <div v-if="setupFailure" role="alert" class="border-t border-ui-border bg-ui-danger/5 px-3.5 py-2.5" data-provider-setup-error>

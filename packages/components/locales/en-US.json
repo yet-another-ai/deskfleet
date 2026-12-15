@@ -2260,6 +2260,7 @@
       "install": "Install",
       "reinstall": "Reinstall",
       "login": "Log in",
+      "relogin": "Re-login",
       "refresh": "Check again",
       "setPath": "Set path",
       "starting": "Starting…",

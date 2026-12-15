@@ -1,15 +1,17 @@
 <script setup lang="ts">
-import { Cloud, Cpu, LoaderCircle, Zap } from "@lucide/vue"
+import { Cloud, Cpu, LoaderCircle, LogIn, Zap } from "@lucide/vue"
 import { computed, ref, useId, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import type { CentralApi, Machine } from "@deskfleet/client/central"
 import { withCentralRequestTrigger } from "@deskfleet/client/reporting-central"
 import type { SuperAgentConfig, SuperAgentMode } from "@deskfleet/client/super-agent"
+import type { AgentProviderInput } from "@deskfleet/protocol/provider"
 import ErrorNotice from "../common/ErrorNotice.vue"
 import UiButton from "../common/UiButton.vue"
 import UiField from "../common/UiField.vue"
 import UiSelect from "../common/UiSelect.vue"
 import UiSwitch from "../common/UiSwitch.vue"
+import ProviderLoginDialog from "../settings/ProviderLoginDialog.vue"
 
 interface ProviderOption { id: string; name: string }
 
@@ -37,6 +39,9 @@ const machineLoadError = ref<unknown>()
 const saving = ref(false)
 const saved = ref(false)
 const saveError = ref<unknown>()
+const loginTarget = ref<AgentProviderInput | null>(null)
+const loginBusy = ref(false)
+const loginError = ref<unknown>()
 
 let discoveryRevision = 0
 
@@ -127,6 +132,36 @@ const changed = computed(() => {
     || !!current.yolo !== yolo.value
 })
 const valid = computed(() => mode.value === "hosted" || (!!machineId.value && !!providerId.value))
+const selectedMachineName = computed(() => props.machines.find(machine => machine.id === machineId.value)?.name ?? machineId.value)
+
+async function openLogin(): Promise<void> {
+  if (!machineId.value || !providerId.value || loginBusy.value) return
+  loginBusy.value = true
+  loginError.value = undefined
+  try {
+    const snapshot = await props.api.rpc(props.teamId, machineId.value, "providerList", {})
+    const provider = snapshot.providers.find(item => item.id === providerId.value)
+    if (!provider) throw new Error(t("providers.unavailable"))
+    const { id: _providerId, ...input } = provider
+    loginTarget.value = input
+  } catch (error) {
+    loginError.value = error
+  } finally {
+    loginBusy.value = false
+  }
+}
+function closeLogin(): void {
+  loginTarget.value = null
+}
+function probeProvider(provider: AgentProviderInput) {
+  return props.api.rpc(props.teamId, machineId.value, "providerProbe", { provider })
+}
+function installProvider(provider: AgentProviderInput) {
+  return props.api.rpc(props.teamId, machineId.value, "providerInstall", { provider })
+}
+function loginProvider(provider: AgentProviderInput) {
+  return props.api.rpc(props.teamId, machineId.value, "providerLogin", { provider })
+}
 
 async function submit(): Promise<void> {
   if (readonly.value || saving.value || !valid.value || !changed.value) return
@@ -229,6 +264,10 @@ async function submit(): Promise<void> {
             :portal-to="portalTo"
           />
           <p v-else-if="!loadingMachine" class="m-0 text-xs text-ui-text-muted">{{ t("superAgent.noProviders") }}</p>
+          <UiButton v-if="providerId" type="button" variant="ghost" size="sm" class="w-fit" :disabled="readonly || saving || loadingMachine || loginBusy" data-super-agent-provider-login @click="openLogin">
+            <LogIn :size="14" :stroke-width="1.75" aria-hidden="true" />{{ t("providers.setup.login") }}
+          </UiButton>
+          <ErrorNotice v-if="loginError" :error="loginError" />
         </div>
 
         <UiField
@@ -272,4 +311,13 @@ async function submit(): Promise<void> {
       </UiButton>
     </div>
   </form>
+  <ProviderLoginDialog
+    v-if="loginTarget"
+    :provider="loginTarget"
+    :machine-name="selectedMachineName"
+    :probe="probeProvider"
+    :install="installProvider"
+    :login="loginProvider"
+    @close="closeLogin"
+  />
 </template>

@@ -2258,6 +2258,7 @@
       "install": "インストール",
       "reinstall": "再インストール",
       "login": "ログイン",
+      "relogin": "再ログイン",
       "refresh": "再確認",
       "setPath": "パスを設定",
       "starting": "起動中…",

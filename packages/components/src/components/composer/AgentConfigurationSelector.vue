@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { ChevronDown, LoaderCircle } from "@lucide/vue"
+import { ChevronDown, LoaderCircle, LogIn } from "@lucide/vue"
 import { computed, nextTick, ref, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import type { SessionConfigOption } from "@agentclientprotocol/sdk/unstable"
 import type { AgentChoice, AgentConfiguration } from "@deskfleet/client/agent-configuration"
+import type { AgentProviderInput } from "@deskfleet/protocol/provider"
 import { supportsProviderUsage } from "@deskfleet/client/providers"
 import { useAgentConfiguration } from "./useAgentConfiguration.ts"
 import AgentProviderUsageMenu from "./AgentProviderUsageMenu.vue"
@@ -12,11 +13,13 @@ import ProviderIcon from "../common/ProviderIcon.vue"
 import ConfirmDialog from "../common/ConfirmDialog.vue"
 import UiDropdownMenu from "../common/UiDropdownMenu.vue"
 import { UiMenuCheckboxItem, UiMenuItem, UiMenuLabel, UiMenuRadioGroup, UiMenuRadioItem, UiMenuSeparator, UiMenuSub } from "../common/ui-menu.ts"
+import ProviderLoginDialog from "../settings/ProviderLoginDialog.vue"
 import { findGemini4ElementById } from "../../services/gemini-periodic-table.ts"
+import { useMachineClient } from "../../composables/usePlatformClient.ts"
 import { useProvidersStore } from "../../stores/providers.ts"
 import { useAgentSessionsStore, type AgentSelection } from "../../stores/agent-sessions.ts"
 
-const props = defineProps<{ workspaceId?: string; sessionId?: string; providerId?: string; selection?: AgentSelection; disabled?: boolean }>()
+const props = defineProps<{ workspaceId?: string; sessionId?: string; providerId?: string; selection?: AgentSelection; machineName?: string; disabled?: boolean }>()
 const emit = defineEmits<{ loading: [value: boolean]; configuration: [value: AgentConfiguration | null]; "update:providerId": [value: string]; "update:selection": [value: AgentSelection] }>()
 const { t, te } = useI18n()
 const providers = useProvidersStore()
@@ -53,6 +56,33 @@ watch(loading, value => emit("loading", value), { immediate: true })
 watch(configuration, value => emit("configuration", value), { immediate: true })
 defineExpose({ discover })
 const root = useTemplateRef<InstanceType<typeof UiDropdownMenu>>("root")
+const machineClient = useMachineClient()
+const loginProvider = ref<AgentProviderInput | null>(null)
+const loginBusy = ref(false)
+const loginError = ref<string | null>(null)
+const canLoginProvider = computed(() => !!selectedProvider.value && selectedProvider.value.template !== "acp")
+async function openLogin(): Promise<void> {
+  const id = providerId.value
+  if (!id || loginBusy.value) return
+  loginBusy.value = true
+  loginError.value = null
+  try {
+    const snapshot = await machineClient.providers.list()
+    const provider = snapshot.providers.find(item => item.id === id)
+    if (!provider) throw new Error(t("providers.unavailable"))
+    const { id: _providerId, ...input } = provider
+    loginProvider.value = input
+    setOpen(false)
+  } catch (reason) {
+    loginError.value = reason instanceof Error ? reason.message : String(reason)
+  } finally {
+    loginBusy.value = false
+  }
+}
+function closeLogin(): void {
+  loginProvider.value = null
+  void reload()
+}
 type Control = "agent" | "model" | "reasoning" | "mode"
 interface ConfigurationControl { id: Control; label: string; value?: string; name?: string; options: AgentChoice[]; disabled: boolean }
 const active = ref<string | null>(null)
@@ -209,10 +239,16 @@ function toggleSubmenu(key: string, value: boolean): void { active.value = value
         <UiMenuSeparator />
         <AgentProviderUsageMenu :provider-id="providerId!" :open="active === 'usage'" :prefetch="expanded" @update:open="toggleSubmenu('usage', $event)" />
       </template>
+      <template v-if="canLoginProvider && !error">
+        <UiMenuSeparator />
+        <UiMenuItem :icon="LogIn" prevent-close :disabled="loginBusy" data-agent-login @select="openLogin">{{ t("providers.setup.login") }}</UiMenuItem>
+      </template>
       <div v-if="error" class="-mx-1 mt-1 border-t border-ui-border px-1 pt-2 text-xs">
         <p role="alert" class="m-0 break-words px-2.5 text-ui-danger">{{ error }}</p>
         <UiMenuItem class="mt-2" prevent-close @select="reload">{{ t('composer.reloadConfiguration') }}</UiMenuItem>
+        <UiMenuItem v-if="canLoginProvider" :icon="LogIn" class="mt-2" prevent-close :disabled="loginBusy" data-agent-login-error @select="openLogin">{{ t("providers.setup.login") }}</UiMenuItem>
       </div>
+      <p v-if="loginError" role="alert" class="mx-1 mt-1 border-t border-ui-border px-2.5 pt-2 text-xs break-words text-ui-danger">{{ loginError }}</p>
     </UiDropdownMenu>
     <button
       v-if="isAntigravity"
@@ -264,6 +300,15 @@ function toggleSubmenu(key: string, value: boolean): void { active.value = value
       tone="primary"
       :confirm="confirmSwitch"
       @close="pendingProvider = undefined"
+    />
+    <ProviderLoginDialog
+      v-if="loginProvider"
+      :provider="loginProvider"
+      :machine-name="machineName ?? ''"
+      :probe="machineClient.providers.probe"
+      :install="machineClient.providers.install"
+      :login="machineClient.providers.login"
+      @close="closeLogin"
     />
   </div>
 </template>

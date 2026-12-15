@@ -18,13 +18,14 @@ function render(
   probe = vi.fn<(provider: AgentProviderInput) => Promise<ProviderProbeResult>>().mockResolvedValue(missing),
   input = provider,
   stubs: Record<string, Component | boolean> = { LiveTerminal: true },
+  autoLogin = false,
 ) {
   const pinia = createPinia()
   const terminals = useTerminalsStore(pinia)
   const install = vi.fn().mockResolvedValue(terminal)
   const login = vi.fn().mockResolvedValue(terminal)
   wrapper = mount(ProviderSetup, {
-    props: { provider: input, machineName: "build-machine", probe, install, login },
+    props: { provider: input, machineName: "build-machine", probe, install, login, ...(autoLogin ? { autoLogin: true } : {}) },
     global: { plugins: [pinia, i18n], stubs },
   })
   return { view: wrapper, probe, install, login, terminals }
@@ -129,6 +130,21 @@ test("login runs independently and refreshes auth without assuming a successful 
   // An unknown status is not reported as signed in or signed out.
   expect(view.get("[data-provider-status]").text()).toBe("Installedcodex-cli 1.0")
   expect(view.get("[data-provider-install]").text()).toBe("Reinstall")
+})
+
+test("labels the login action as re-login when the provider is already authenticated", async () => {
+  const probe = vi.fn<(provider: AgentProviderInput) => Promise<ProviderProbeResult>>().mockResolvedValue({ ...found, auth: "authenticated" })
+  const { view } = render(probe)
+  await flushPromises()
+  expect(view.get("[data-provider-login]").text()).toBe("Re-login")
+})
+
+test("starts login automatically when requested by a login dialog", async () => {
+  const probe = vi.fn<(provider: AgentProviderInput) => Promise<ProviderProbeResult>>().mockResolvedValue(found)
+  const { view, login } = render(probe, provider, { LiveTerminal: true }, true)
+  await flushPromises()
+  expect(login).toHaveBeenCalledExactlyOnceWith({ ...provider, binaryPath: found.binaryPath })
+  expect(view.find("[data-provider-stop]").exists()).toBe(true)
 })
 
 test.each([...([

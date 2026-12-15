@@ -177,7 +177,7 @@ async function submit(): Promise<void> {
       <input v-model="title" name="schedule-title" class="block w-full border-b border-ui-border bg-transparent pb-3 text-base font-semibold outline-none" :aria-label="t('schedules.name')" :placeholder="t('schedules.nameHint')" maxlength="200" required :disabled="blocked || !!pendingConnectTask" />
       <textarea v-model="prompt" name="schedule-prompt" class="mt-3 block min-h-30 w-full resize-y bg-transparent text-sm leading-6 outline-none" :aria-label="t('schedules.prompt')" :placeholder="t('schedules.promptHint')" required :disabled="blocked || !!pendingConnectTask" />
       <div class="flex min-h-11 items-center pb-2">
-        <AgentConfigurationSelector v-if="destination !== 'existing'" v-model:provider-id="providerId" v-model:selection="selection" :workspace-id="workspaceId || undefined" :disabled="blocked || !!pendingConnectTask" @loading="configurationLoading = $event" />
+        <AgentConfigurationSelector v-if="destination !== 'existing'" v-model:provider-id="providerId" v-model:selection="selection" :workspace-id="workspaceId || undefined" :machine-name="fleet.machines[0]?.name ?? ''" :disabled="blocked || !!pendingConnectTask" @loading="configurationLoading = $event" />
         <span v-else class="text-[13px] text-ui-text-muted">{{ sessionProvider ?? t('schedules.existingConfiguration') }}</span>
       </div>
     </div>
