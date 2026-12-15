@@ -57,6 +57,7 @@ export class DesktopInputChannel {
     if (this.#enabled && this.#open && !this.#closed) {
       this.#authorizeControl()
       await this.#peer.sendText(DESKTOP_INPUT_CHANNEL, JSON.stringify({ type: "ready" }))
+      await this.#requestReset()
     }
   }
 
@@ -145,10 +146,23 @@ export class DesktopInputChannel {
     if (input.type === "pointerMove" || input.type === "clipboard" || input.type === "configure") throw new Error("Input is on the wrong desktop channel")
     if (message.pointer !== undefined && (input.type !== "wheel" || !position(message.pointer))) throw new Error("Invalid desktop pointer barrier")
     if (message.clipboard !== undefined && (!counter(message.clipboard) || input.type !== "key" || input.code !== "KeyV" || input.pressed !== true)) throw new Error("Invalid desktop clipboard barrier")
+    // Reconnection may already have been reported by the time ordered work runs.
+    const disconnected = this.#disconnected
     await this.#enqueue(async () => {
       const next = this.#nextEpoch(message.epoch)
+      if (disconnected) {
+        this.#epoch = next
+        this.#cancelUpdates()
+        return
+      }
       if (this.#motion && this.#motion.epoch < next) this.#motion = null
       if (input.type === "releaseAll") this.#discardUpdatesBefore(next)
+      else if (this.#epoch < this.#updateFloor) {
+        // Only an ordered release can reopen the update channels. A delayed
+        // key may still be on its way when the host asks for a reset.
+        this.#discardUpdatesBefore(next + 1)
+        this.#futureClipboards.delete(next)
+      }
       try {
         if (!this.#enabled && this.#draining) return
         if (event.data!.length > 4096) throw new Error("Invalid desktop input message")
