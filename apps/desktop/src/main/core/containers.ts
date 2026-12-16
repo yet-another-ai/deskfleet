@@ -24,12 +24,12 @@ import { createExitPrompt } from "./exit-prompt.ts"
 import { provideFiles } from "./files.ts"
 import { provideGoogleTag } from "./google-tag.ts"
 import { t } from "./i18n.ts"
-import { attachTransferMiniRenderer, getTransferMiniIpc, type MainIpcContext } from "./ipc.ts"
+import { attachRemoteControlMiniRenderer, attachTransferMiniRenderer, getRemoteControlMiniIpc, getTransferMiniIpc, type MainIpcContext } from "./ipc.ts"
 import { KeepAwakeController } from "./keep-awake.ts"
 import {
   auvBinaryCoreKey, auvPermissionsCoreKey, DESKTOP_MAIN_CORE_PRIVATE_KEYS, exitPromptCoreKey,
-  attachTransferMiniRendererCoreKey, keepAwakeCoreKey, localAgentCoreKey, mainIpcCoreKey, notificationSettingsCoreKey,
-  privacyScreenCoreKey, transferMiniIpcCoreKey, updatesCoreKey, windowIpcCoreKey,
+  attachRemoteControlMiniRendererCoreKey, attachTransferMiniRendererCoreKey, keepAwakeCoreKey, localAgentCoreKey,
+  mainIpcCoreKey, notificationSettingsCoreKey, privacyScreenCoreKey, remoteControlMiniIpcCoreKey, transferMiniIpcCoreKey, updatesCoreKey, windowIpcCoreKey,
 } from "./keys.ts"
 import type { BackgroundLifecycle } from "./lifecycle.ts"
 import { LocalAgentController, type LocalAgentRuntime } from "./local-agent-controller.ts"
@@ -42,6 +42,7 @@ import { NotificationSettingsController } from "./notification-settings.ts"
 import { DesktopNotifications } from "./notifications.ts"
 import { createElectronPrivacyScreenHost, PrivacyScreenController, type PrivacyScreenHost } from "./privacy-screen.ts"
 import { provideOnboarding } from "./onboarding.ts"
+import { provideRemoteControl } from "./remote-control.ts"
 import { provideRendererSecurity } from "./renderer-protocol.ts"
 import { provideSettings, publishLocalAgentState } from "./settings.ts"
 import { provideSpeech } from "./speech.ts"
@@ -65,6 +66,8 @@ export interface DesktopCoreContainerOptions {
   readonly windowIpc: MainIpcContext
   readonly transferMiniIpc?: () => MainIpcContext
   readonly attachTransferMiniRenderer?: (window: BrowserWindow) => void
+  readonly remoteControlMiniIpc?: () => MainIpcContext
+  readonly attachRemoteControlMiniRenderer?: (window: BrowserWindow) => void
   readonly userData: string
   readonly daemonDirectory?: string
   readonly workspaceDirectory?: string
@@ -91,6 +94,8 @@ export function createDesktopCoreContainer(options: DesktopCoreContainerOptions)
   const windowIpc = provide(container, windowIpcCoreKey, () => options.windowIpc)
   provide(container, transferMiniIpcCoreKey, () => options.transferMiniIpc ?? (() => getTransferMiniIpc()))
   provide(container, attachTransferMiniRendererCoreKey, () => options.attachTransferMiniRenderer ?? attachTransferMiniRenderer)
+  provide(container, remoteControlMiniIpcCoreKey, () => options.remoteControlMiniIpc ?? (() => getRemoteControlMiniIpc()))
+  provide(container, attachRemoteControlMiniRendererCoreKey, () => options.attachRemoteControlMiniRenderer ?? attachRemoteControlMiniRenderer)
   const lifecycle = provide(container, desktopLifecycleSystemKey, () => options.lifecycle)
   provide(container, mainIpcSystemKey, { dependsOn: { ipc: mainIpcCoreKey }, build: ({ dependsOn }) => dependsOn.ipc })
   provide(container, windowIpcSystemKey, { dependsOn: { ipc: windowIpcCoreKey }, build: ({ dependsOn }) => dependsOn.ipc })
@@ -221,6 +226,7 @@ export function createDesktopAccountContainer(options: DesktopAccountContainerOp
   const networkDiagnostics = provideNetworkDiagnostics(container)
   const speech = provideSpeech(container)
   const files = provideFiles(container)
+  const remoteControl = provideRemoteControl(container)
   const localChannels = provideLocalChannels(container)
   const muxChannels = provideMuxChannels(container)
 
@@ -257,7 +263,7 @@ export function createDesktopAccountContainer(options: DesktopAccountContainerOp
 
   const units = {
     central: centralAccount.central, centralApi: centralAccount.api,
-    nativeDesktop, applications, networkDiagnostics, speech, files, localChannels, muxChannels,
+    nativeDesktop, applications, networkDiagnostics, speech, files, remoteControl, localChannels, muxChannels,
     notificationSettings, notifications, exitPrompt,
     updates: updates.updates, updatesIpc: updates.ipc,
     hostSettings: settings.hostSettings, linuxKeyring: settings.linuxKeyring, settings: settings.ipc,

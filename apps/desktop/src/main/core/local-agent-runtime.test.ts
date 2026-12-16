@@ -1,5 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest"
-import type { DaemonEvent } from "@deskfleet/protocol/control"
+import type { ActiveDesktopController, DaemonEvent } from "@deskfleet/protocol/control"
 import type { DesktopPermissionsState } from "@deskfleet/client/local-agent"
 import { createLocalAgentRuntime } from "./local-agent-runtime.ts"
 import { desktopCentralTransport } from "./central-transport.ts"
@@ -59,7 +59,7 @@ test("tracks active desktop viewers from the handshake and daemon events and cle
   }
   mocks.connect.mockImplementation(async onEvent => { event = onEvent; return client })
   const viewers = vi.fn()
-  const connection = await createLocalAgentRuntime({ directory: "/daemon", start: vi.fn() }).connect(vi.fn(), vi.fn(), viewers)
+  const connection = await createLocalAgentRuntime({ directory: "/daemon", start: vi.fn() }).connect(vi.fn(), vi.fn(), vi.fn(), viewers)
   expect(connection.activeDesktopViewers).toBe(1)
   event({ kind: "desktopViewersChanged", active: 2 })
   expect(connection.activeDesktopViewers).toBe(2)
@@ -151,4 +151,24 @@ test("hello carries the daemon-selected X11 backend before any permission event"
   const runtime = createLocalAgentRuntime({ directory: "/daemon" })
   const connection = await runtime.connect(vi.fn(), vi.fn())
   expect(connection.desktopPermissions.linuxDesktopBackend).toBe("x11")
+})
+
+test("desktop controllers start from hello and follow daemon change events", async () => {
+  const initial: ActiveDesktopController[] = [{ peerId: "peer-1", teamId: "team", userId: "u1", deviceId: "d1", expiresAt: "2026-12-17T00:00:00.000Z" }]
+  const next: ActiveDesktopController[] = [{ ...initial[0]!, peerId: "peer-2", userId: "u2" }]
+  let event!: (event: DaemonEvent) => void
+  const client = {
+    closed: false,
+    info: { name: "machine", desktop: true, fullDiskAccessPermission: { status: "not-required" }, screenCapturePermission: { status: "not-required" }, accessibilityPermission: { status: "not-required" }, desktopControllers: initial },
+    call: vi.fn(),
+    close: vi.fn(),
+  }
+  mocks.connect.mockImplementation(async onEvent => { event = onEvent; return client })
+  const changed = vi.fn()
+  const runtime = createLocalAgentRuntime({ directory: "/daemon" })
+  const connection = await runtime.connect(vi.fn(), vi.fn(), changed)
+  expect(connection.desktopControllers).toEqual(initial)
+  event({ kind: "desktopControllersChanged", controllers: next })
+  expect(changed).toHaveBeenCalledExactlyOnceWith(next)
+  expect(connection.desktopControllers).toEqual(next)
 })

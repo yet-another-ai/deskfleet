@@ -1586,7 +1586,14 @@
     "filesUnavailable": "File transfer is unavailable for this machine.",
     "moduleLoadFailed": "Could not load this view. Check your connection or reload the page.",
     "retryModuleLoad": "Try again",
-    "reloadPage": "Reload page"
+    "reloadPage": "Reload page",
+    "mini": {
+      "label": "Remote control indicator",
+      "title": "Remote control active",
+      "controlling": "Controlling this computer",
+      "unknown": "Someone",
+      "unavailable": "Remote control status is unavailable"
+    }
   },
   "ports": {
     "title": "Port forwarding",

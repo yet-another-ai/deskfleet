@@ -45,7 +45,7 @@ function stubRuntime(events: string[]): LocalAgentRuntime {
     connect: async () => {
       if (!started) throw Object.assign(new Error("not running"), { code: "ENOENT" })
       return {
-        closed: false, desktopPermissions: permissions,
+        closed: false, desktopPermissions: permissions, desktopControllers: [],
         refreshPermissions: async () => permissions, requestPermission: async () => permissions,
         shutdown: async () => { started = false }, close: () => {},
       }

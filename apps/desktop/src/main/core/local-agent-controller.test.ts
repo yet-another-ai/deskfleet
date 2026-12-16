@@ -4,6 +4,7 @@ import { join } from "node:path"
 import { afterEach, expect, test, vi } from "vitest"
 import { LocalAgentController, type LocalAgentConnection, type LocalAgentRuntime } from "./local-agent-controller.ts"
 import type { DesktopPermission, DesktopPermissionsState } from "@deskfleet/client/local-agent"
+import type { ActiveDesktopController } from "@deskfleet/protocol/control"
 
 const directories: string[] = []
 afterEach(async () => { await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true }))) })
@@ -18,21 +19,25 @@ async function fixture(running = false) {
   let permissionsChanged: ((permissions: DesktopPermissionsState) => void) | undefined
   let desktopViewersChanged: ((active: number) => void) | undefined
   const viewers = vi.fn()
+  let controllers: ActiveDesktopController[] = []
+  let controllersChanged: ((controllers: ActiveDesktopController[]) => void) | undefined
   const shutdown = vi.fn(async () => {
     running = false
     current!.close()
   })
   const runtime: LocalAgentRuntime = {
-    connect: vi.fn(async (onDisconnect, onPermissionsChanged, onDesktopViewersChanged) => {
+    connect: vi.fn(async (onDisconnect, onPermissionsChanged, onDesktopControllersChanged, onDesktopViewersChanged) => {
       if (!running) throw Object.assign(new Error("Not running"), { code: "ENOENT" })
       disconnect = onDisconnect
       permissionsChanged = onPermissionsChanged
+      controllersChanged = onDesktopControllersChanged
       desktopViewersChanged = onDesktopViewersChanged
       let closed = false
       current = {
         get closed() { return closed },
         activeDesktopViewers: 0,
         get desktopPermissions() { return permissions },
+        get desktopControllers() { return controllers },
         refreshPermissions: vi.fn(async () => permissions),
         requestPermission: vi.fn(async () => permissions),
         shutdown,
@@ -53,6 +58,7 @@ async function fixture(running = false) {
     fullDiskAccessChanged: (next: DesktopPermission) => { permissions = { ...permissions, fullDiskAccessPermission: next }; permissionsChanged?.(permissions) },
     permissionChanged: (next: DesktopPermission) => { permissions = { ...permissions, screenCapturePermission: next }; permissionsChanged?.(permissions) },
     accessibilityChanged: (next: DesktopPermission) => { permissions = { ...permissions, accessibilityPermission: next }; permissionsChanged?.(permissions) },
+    controllersChanged: (next: ActiveDesktopController[]) => { controllers = next; controllersChanged?.(next) },
   }
 }
 
@@ -259,4 +265,21 @@ test("permission events from an old connection cannot replace the restarted daem
   await f.controller.setEnabled(true)
   oldPermissionEvent({ fullDiskAccessPermission: { status: "granted" }, screenCapturePermission: { status: "granted" }, accessibilityPermission: { status: "granted" } })
   expect(f.controller.state).toMatchObject({ status: "running", fullDiskAccessPermission: { status: "denied" }, screenCapturePermission: { status: "denied" }, accessibilityPermission: { status: "error", error: "Accessibility request failed" } })
+})
+
+test("desktop controller changes reach subscribers and clear when the daemon disconnects", async () => {
+  const f = await fixture()
+  const changes: ActiveDesktopController[][] = []
+  const unsubscribe = f.controller.onDesktopControllersChanged(controllers => { changes.push(controllers) })
+  await f.controller.initialize()
+  const active = [{ peerId: "peer-1", teamId: "team", userId: "u1", deviceId: "d1", expiresAt: "2026-12-17T00:00:00.000Z" }]
+  f.controllersChanged(active)
+  expect(f.controller.desktopControllers).toEqual(active)
+  expect(changes).toEqual([active])
+  f.disconnect()
+  expect(f.controller.desktopControllers).toEqual([])
+  expect(changes.at(-1)).toEqual([])
+  unsubscribe()
+  f.controllersChanged(active)
+  expect(changes).toHaveLength(2)
 })

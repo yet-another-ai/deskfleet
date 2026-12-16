@@ -1,12 +1,16 @@
 import { expect, test } from "vitest"
 import {
+  BUNDLED_REMOTE_CONTROL_MINI_URL,
   BUNDLED_RENDERER_URL,
   BUNDLED_TRANSFER_MINI_URL,
+  DEVELOPMENT_REMOTE_CONTROL_MINI_URL,
   DEVELOPMENT_RENDERER_URL,
   DEVELOPMENT_TRANSFER_MINI_URL,
   isMainRendererUrl,
+  isRemoteControlMiniRendererUrl,
   isTransferMiniRendererUrl,
   resolveRendererEntrypoint,
+  resolveRemoteControlMiniUrl,
   resolveTransferMiniUrl,
 } from "./renderer-security.ts"
 
@@ -43,4 +47,13 @@ test("the transfer mini document is a separate, narrowly identified renderer", (
 test("the transfer mini URL stays on the renderer entrypoint origin", () => {
   expect(resolveTransferMiniUrl({ url: BUNDLED_RENDERER_URL, mode: "bundle" })).toBe(BUNDLED_TRANSFER_MINI_URL)
   expect(resolveTransferMiniUrl({ url: DEVELOPMENT_RENDERER_URL, mode: "development" })).toBe(DEVELOPMENT_TRANSFER_MINI_URL)
+})
+
+test("the remote-control indicator has its own renderer document identity", () => {
+  expect(isRemoteControlMiniRendererUrl(BUNDLED_REMOTE_CONTROL_MINI_URL)).toBe(true)
+  expect(isRemoteControlMiniRendererUrl(DEVELOPMENT_REMOTE_CONTROL_MINI_URL)).toBe(true)
+  expect(isRemoteControlMiniRendererUrl(BUNDLED_RENDERER_URL)).toBe(false)
+  expect(isMainRendererUrl(BUNDLED_REMOTE_CONTROL_MINI_URL)).toBe(false)
+  expect(resolveRemoteControlMiniUrl(resolveRendererEntrypoint(false, DEVELOPMENT_RENDERER_URL))).toBe(DEVELOPMENT_REMOTE_CONTROL_MINI_URL)
+  expect(resolveRemoteControlMiniUrl(resolveRendererEntrypoint(true, undefined))).toBe(BUNDLED_REMOTE_CONTROL_MINI_URL)
 })

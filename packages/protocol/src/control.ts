@@ -139,16 +139,28 @@ export interface DesktopPermissionsState {
 export const DESKTOP_PERMISSION_KINDS = ["fullDiskAccess", "screenCapture", "accessibility"] as const
 export type DesktopPermissionKind = typeof DESKTOP_PERMISSION_KINDS[number]
 
+/** One incoming remote-control session currently driving this machine. */
+export interface ActiveDesktopController {
+  peerId: string
+  teamId: string
+  userId: string
+  deviceId: string
+  expiresAt: string
+}
+
 export interface LocalDaemonInfo extends DesktopPermissionsState {
   name: string
   desktop: boolean
   /** Non-preview remote desktop viewers currently streaming from this host. */
   activeDesktopViewers: number
+  /** Controllers already active when the control connection authenticated. */
+  desktopControllers?: ActiveDesktopController[]
 }
 
 export type DaemonEvent =
   | { kind: "desktopPermissionsChanged"; permissions: DesktopPermissionsState }
   | { kind: "desktopViewersChanged"; active: number }
+  | { kind: "desktopControllersChanged"; controllers: ActiveDesktopController[] }
   | { kind: "localChannelMessage"; peerId: string; sequence: number; data: string; isString: boolean }
   | { kind: "localChannelClosed"; peerId: string; error?: string }
 

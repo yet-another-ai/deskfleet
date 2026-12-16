@@ -5,6 +5,7 @@ import { DaemonClient } from "@deskfleet/daemon/control-client"
 import { daemonDiscoveryPath } from "@deskfleet/daemon/control-discovery"
 import type { LocalAgentRegistrations, LocalAgentRuntime } from "./local-agent-controller.ts"
 import type { DesktopPermissionsState } from "@deskfleet/client/local-agent"
+import type { ActiveDesktopController } from "@deskfleet/protocol/control"
 import { desktopCentralTransport } from "./central-transport.ts"
 
 export interface HostedDaemon {
@@ -36,25 +37,35 @@ export function createLocalAgentRuntime(options: LocalAgentRuntimeOptions): Loca
   let hosted: HostedDaemon | undefined
   return {
     get registrations() { return hosted?.registrations },
-    async connect(onDisconnect, onPermissionsChanged, onDesktopViewersChanged = () => {}) {
+    async connect(onDisconnect, onPermissionsChanged, onDesktopControllersChanged = () => {}, onDesktopViewersChanged = () => {}) {
       let permissions: DesktopPermissionsState | undefined
       let permissionsRevision = 0
+      let controllers: ActiveDesktopController[] = []
+      let controllerEvent = false
       let activeDesktopViewers = 0
       let receivedDesktopViewersEvent = false
       const client = await DaemonClient.connect(event => {
-        if (event.kind === "desktopPermissionsChanged") {
-          permissions = event.permissions
-          permissionsRevision += 1
-          onPermissionsChanged(permissions)
-        } else if (event.kind === "desktopViewersChanged") {
+        if (event.kind === "desktopControllersChanged") {
+          controllers = event.controllers
+          controllerEvent = true
+          onDesktopControllersChanged(controllers)
+          return
+        }
+        if (event.kind === "desktopViewersChanged") {
           receivedDesktopViewersEvent = true
           activeDesktopViewers = event.active
           onDesktopViewersChanged(activeDesktopViewers)
+          return
         }
+        if (event.kind !== "desktopPermissionsChanged") return
+        permissions = event.permissions
+        permissionsRevision += 1
+        onPermissionsChanged(permissions)
       }, error => {
         onDesktopViewersChanged(0)
         onDisconnect(error)
       }, options.directory)
+      if (!controllerEvent) controllers = client.info?.desktopControllers ?? []
       if (!receivedDesktopViewersEvent) activeDesktopViewers = client.info!.activeDesktopViewers ?? 0
       return {
         get closed() { return client.closed },
@@ -68,6 +79,7 @@ export function createLocalAgentRuntime(options: LocalAgentRuntimeOptions): Loca
             accessibilityPermission: client.info!.accessibilityPermission,
           }
         },
+        get desktopControllers() { return controllers },
         refreshPermissions: async () => {
           const revision = permissionsRevision
           const result = await client.call("permissionsRefresh", {})

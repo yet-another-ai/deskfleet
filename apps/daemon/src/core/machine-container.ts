@@ -3,7 +3,7 @@ import { dirname, join } from "node:path"
 import type { CentralTransport } from "@deskfleet/client/central-transport"
 import { registrationOwner } from "@deskfleet/client/core/owner"
 import { probeMcpHttpProtocol } from "@deskfleet/mcp/client"
-import type { DesktopCapabilities } from "@deskfleet/protocol/control"
+import type { ActiveDesktopController, DesktopCapabilities } from "@deskfleet/protocol/control"
 import { inferDefaultDeliveryPolicy } from "@deskfleet/protocol/super-agent-follow-up"
 import { createContainer, createNoopLogger, defineKey, dispose, invoke, peek, provide, start, stop, type Container, type Logger, type ProvidedKey } from "injeca"
 import type { AgentProvider } from "../acp/connection.ts"
@@ -50,6 +50,7 @@ export interface MachineOptions {
   peerUpdates?: (current: ProviderUpdates) => Iterable<ProviderUpdates>
   centralTransport?: CentralTransport
   parentContainer?: Container
+  onDesktopControllersChanged?: (controllers: ActiveDesktopController[]) => void
   logger?: Logger
   /** Called when a registration's active preview-free desktop viewer count changes. */
   desktopViewersChanged?: () => void
@@ -406,7 +407,10 @@ export function createMachineContainer(
       const value = remember(centralKey.key, new CentralClient(
         dependsOn.dir, dependsOn.operations, options.peers, undefined, dependsOn.remoteMcp,
         options.centralTransport, dependsOn.frontDesk.handle.bind(dependsOn.frontDesk), dependsOn.frontDesk.subscribeFeedback.bind(dependsOn.frontDesk),
-        () => options.desktopViewersChanged?.(),
+        {
+          onDesktopControllersChanged: options.onDesktopControllersChanged,
+          onDesktopViewersChanged: () => options.desktopViewersChanged?.(),
+        },
       ))
       dependsOn.centralFinalizer.attach(value)
       on("stop", registerStop(value, () => value.stop()))

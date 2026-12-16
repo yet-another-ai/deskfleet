@@ -20,6 +20,8 @@ export const mainIpcCoreKey = defineKey<MainIpcContext>("deskfleet:desktop-main:
 export const windowIpcCoreKey = defineKey<MainIpcContext>("deskfleet:desktop-main:core:window-ipc", { exclusive: true })
 export const transferMiniIpcCoreKey = defineKey<() => MainIpcContext>("deskfleet:desktop-main:core:transfer-mini-ipc", { exclusive: true })
 export const attachTransferMiniRendererCoreKey = defineKey<(window: BrowserWindow) => void>("deskfleet:desktop-main:core:attach-transfer-mini-renderer", { exclusive: true })
+export const remoteControlMiniIpcCoreKey = defineKey<() => MainIpcContext>("deskfleet:desktop-main:core:remote-control-mini-ipc", { exclusive: true })
+export const attachRemoteControlMiniRendererCoreKey = defineKey<(window: BrowserWindow) => void>("deskfleet:desktop-main:core:attach-remote-control-mini-renderer", { exclusive: true })
 export const keepAwakeCoreKey = defineKey<KeepAwakeController>("deskfleet:desktop-main:core:keep-awake", { exclusive: true })
 export const privacyScreenCoreKey = defineKey<PrivacyScreenController>("deskfleet:desktop-main:core:privacy-screen", { exclusive: true })
 export const windowsDesktopServiceCoreKey = defineKey<WindowsDesktopServiceController | undefined>("deskfleet:desktop-main:core:windows-desktop-service", { exclusive: true })
@@ -36,6 +38,8 @@ export const DESKTOP_MAIN_CORE_PRIVATE_KEYS: readonly KeyReference[] = [
   windowIpcCoreKey,
   transferMiniIpcCoreKey,
   attachTransferMiniRendererCoreKey,
+  remoteControlMiniIpcCoreKey,
+  attachRemoteControlMiniRendererCoreKey,
   keepAwakeCoreKey,
   privacyScreenCoreKey,
   windowsDesktopServiceCoreKey,
