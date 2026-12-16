@@ -1,4 +1,5 @@
 import { computed, onScopeDispose, ref, shallowRef } from "vue"
+import { DesktopInputUnavailableError, offerDesktopInput, selectDesktopInput, type DesktopInputProtocol } from "@deskfleet/protocol/desktop-input"
 import type { RelayDeniedReason } from "@deskfleet/client/relay"
 import {
   PEER_SETUP_TIMEOUT_MS,
@@ -80,6 +81,7 @@ interface Session {
   options: DesktopConnectOptions
   replaced: boolean
   input: RTCDataChannel | null
+  inputUnavailable?: string
   inputSender: DesktopInputSender | null
   inputUpdates: RTCDataChannel[]
   inputReady: boolean
@@ -395,32 +397,18 @@ export function useDesktopConnection(api: DesktopMediaApi) {
       stream.value = session.stream
       const active = session
       if (options.control || options.liveSettings) {
-        const channel = peer.createDataChannel(DESKTOP_INPUT_CHANNEL, { ordered: true })
-        active.input = channel
-        const pointer = peer.createDataChannel(DESKTOP_POINTER_CHANNEL, { ordered: false, maxRetransmits: 0 })
-        const clipboard = peer.createDataChannel(DESKTOP_CLIPBOARD_CHANNEL, { ordered: true })
-        active.inputUpdates = [pointer, clipboard]
-        active.inputSender = new DesktopInputSender(new Map([
-          [DESKTOP_INPUT_CHANNEL, channel], [DESKTOP_POINTER_CHANNEL, pointer], [DESKTOP_CLIPBOARD_CHANNEL, clipboard],
-        ]))
-        for (const [label, update] of [[DESKTOP_POINTER_CHANNEL, pointer], [DESKTOP_CLIPBOARD_CHANNEL, clipboard]] as const) {
-          update.bufferedAmountLowThreshold = 0
-          const flush = () => {
-            if (current !== active) return
-            try { active.inputSender?.flush(label) } catch (error) { operationFailed(active, error) }
-          }
-          update.onopen = flush
-          update.onbufferedamountlow = flush
-          update.onclose = () => inputChannelFailed(active, "Desktop input channel closed.")
-          update.onerror = () => inputChannelFailed(active, "Desktop input channel failed.")
-        }
+        // Negotiate SCTP now. Older hosts use just this one channel for all input.
+        active.input = peer.createDataChannel(DESKTOP_INPUT_CHANNEL, { ordered: true })
+      }
+      function attachInput(channel: RTCDataChannel, protocol: DesktopInputProtocol | "none"): void {
         const receiveReply = (event: MessageEvent, clipboardReply: boolean) => {
           if (current !== active) return
           try {
             const reply: unknown = JSON.parse(String(event.data))
             if (typeof reply !== "object" || reply === null) throw new Error("Invalid desktop input response")
             const message = reply as { type?: unknown; error?: unknown; requestId?: unknown; control?: unknown; audio?: unknown }
-            if ((message.type === "clipboard") !== clipboardReply) throw new Error("Desktop response is on the wrong channel")
+            const needsClipboardChannel = message.type === "clipboard" && protocol !== "json-single"
+            if (needsClipboardChannel !== clipboardReply) throw new Error("Desktop response is on the wrong channel")
             if (message.type === "ready") {
               active.startupInputReady = true
               if (!active.options.control || active.liveSettings.pending) return
@@ -478,11 +466,31 @@ export function useDesktopConnection(api: DesktopMediaApi) {
           } catch (error) { operationFailed(active, error) }
         }
         channel.onmessage = event => receiveReply(event, false)
-        clipboard.onmessage = event => receiveReply(event, true)
-        pointer.onmessage = () => operationFailed(active, new Error("Unexpected desktop pointer response"))
         channel.onopen = () => sendSettings(active, active.liveSettings.flush())
         channel.onclose = () => inputChannelFailed(active, "Desktop input channel closed.")
         channel.onerror = () => inputChannelFailed(active, "Desktop input channel failed.")
+        if (protocol === "none") return
+        const channels = new Map<string, RTCDataChannel>([[DESKTOP_INPUT_CHANNEL, channel]])
+        if (protocol !== "json-single") {
+          const pointer = peer.createDataChannel(DESKTOP_POINTER_CHANNEL, { ordered: false, maxRetransmits: 0 })
+          const clipboard = peer.createDataChannel(DESKTOP_CLIPBOARD_CHANNEL, { ordered: true })
+          active.inputUpdates = [pointer, clipboard]
+          clipboard.onmessage = event => receiveReply(event, true)
+          pointer.onmessage = () => operationFailed(active, new Error("Unexpected desktop pointer response"))
+          for (const [label, update] of [[DESKTOP_POINTER_CHANNEL, pointer], [DESKTOP_CLIPBOARD_CHANNEL, clipboard]] as const) {
+            channels.set(label, update)
+            update.bufferedAmountLowThreshold = 0
+            const flush = () => {
+              if (current !== active) return
+              try { active.inputSender?.flush(label) } catch (error) { operationFailed(active, error) }
+            }
+            update.onopen = flush
+            update.onbufferedamountlow = flush
+            update.onclose = () => inputChannelFailed(active, "Desktop input channel closed.")
+            update.onerror = () => inputChannelFailed(active, "Desktop input channel failed.")
+          }
+        }
+        active.inputSender = new DesktopInputSender(channels, protocol)
       }
       active.unsubscribe = api.onEvent((event) => {
         if (event.sessionId !== active.id || current !== active) return
@@ -530,13 +538,24 @@ export function useDesktopConnection(api: DesktopMediaApi) {
       if (current !== active) return
       await peer.setLocalDescription(offer)
       if (current !== active) return
-      const answer = await api.offer({ sessionId: id, sdp: offer.sdp!, codec: selected, audio: negotiateAudio })
+      const sdp = active.input ? offerDesktopInput(offer.sdp!) : offer.sdp!
+      const answer = await api.offer({ sessionId: id, sdp, codec: selected, audio: negotiateAudio })
       // An offer or capture start may finish after the user has already left.
       if (current !== active) {
         await closePeer(id)
         return
       }
       active.localCandidates.start()
+      if (active.input) {
+        const protocol = await selectDesktopInput(answer.sdp, () => api.daemonVersion())
+          .catch((error: unknown) => {
+            if (!(error instanceof DesktopInputUnavailableError) || active.options.control) throw error
+            active.inputUnavailable = error.message
+            return "none" as const
+          })
+        if (current !== active) return
+        attachInput(active.input, protocol)
+      }
       await peer.setRemoteDescription({ type: "answer", sdp: answer.sdp })
       if (current !== active) return
       active.remoteReady = true
@@ -562,6 +581,10 @@ export function useDesktopConnection(api: DesktopMediaApi) {
       }
       selectionFailure.value = null
       if (options.liveSettings && requestedOptions?.liveSettings && sameTransportOptions(requestedOptions, options)) {
+        if (options.control && current?.inputUnavailable) {
+          sessionSettingsFailure.value = { kind: "operation", detail: current.inputUnavailable }
+          return
+        }
         requestedOptions = { ...options, codecs: [...options.codecs] }
         sessionSettingsFailure.value = null
         const session = current

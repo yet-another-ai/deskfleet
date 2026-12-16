@@ -29,9 +29,11 @@ function fixture({ autoAnswerApplied = true, autoInputReady = true, autoVideoRea
   const central = {
     onEvent: vi.fn((listener: typeof emit) => { listeners.add(listener); return () => { listeners.delete(listener); unsubscribe() } }),
     machines: vi.fn(async () => [{ id: "machine", name: "Workstation", capabilities: { platform: "linux" } }]),
-    rpc: vi.fn(async () => ({ displays: [{ id: 7, width: 1920, height: 1080, codecs: ["h264", "h265", "av1"] }, { id: 8, width: 2560, height: 1440, codecs: ["h264", "h265", "av1"] }], audio: true })),
+    rpc: vi.fn(async (_teamId: string, _machineId: string, method: string) => method === "systemStatus"
+      ? { daemonVersion: "0.34.0" }
+      : { displays: [{ id: 7, width: 1920, height: 1080, codecs: ["h264", "h265", "av1"] }, { id: 8, width: 2560, height: 1440, codecs: ["h264", "h265", "av1"] }], audio: true }),
     createPeer: vi.fn(async () => ({ peerId: ++grants === 1 ? "peer" : `peer-${grants}`, authorization: { expiresAt: new Date(Date.now() + grantLifetimeMs).toISOString() }, iceServers: [{ urls: "turn:example.test", username: "user", credential: "secret" }] })),
-    offerPeer: vi.fn(async () => ({ sdp: "answer" })),
+    offerPeer: vi.fn(async () => ({ sdp: "v=0\r\na=deskfleet-input:json-split\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n" })),
     candidatePeer: vi.fn<CentralApi["candidatePeer"]>(async () => {}), startPeer: vi.fn(async () => {}), closePeer: vi.fn(async () => {}),
   }
   const child = { send: vi.fn((command: ViewerCommand) => {
@@ -77,7 +79,8 @@ test("native signaling buffers early ICE and starts H264 capture only after answ
   expect(f.central.offerPeer).toHaveBeenCalledWith("peer", "offer", { codec: "h264", audio: true })
   answer.resolve({ sdp: "answer" })
   await session.ready
-  expect(f.child.send.mock.calls.filter(([command]) => ["answer", "candidate"].includes(command.type))).toEqual([[{ type: "answer", sdp: "answer" }], [{ type: "candidate", candidate: remote }]])
+  expect(f.central.rpc).toHaveBeenCalledWith("team", "machine", "systemStatus", {})
+  expect(f.child.send.mock.calls.filter(([command]) => ["answer", "candidate"].includes(command.type))).toEqual([[{ type: "answer", sdp: "answer", inputProtocol: "json-split" }], [{ type: "candidate", candidate: remote }]])
   expect(f.central.candidatePeer).toHaveBeenCalledWith("peer", local)
   expect(f.central.startPeer).toHaveBeenCalledWith("peer", { displayId: 7, control: true, audio: true })
   f.receive({ type: "connected" })
@@ -89,6 +92,38 @@ test("native signaling buffers early ICE and starts H264 capture only after answ
   expect(f.unsubscribe).toHaveBeenCalledTimes(2)
   expect(f.ended).toHaveBeenCalledOnce()
   expect(f.failed).not.toHaveBeenCalled()
+})
+
+test("native signaling advertises supported input protocols and forwards the answer without a status probe", async () => {
+  const f = fixture()
+  const application = "m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n"
+  const answer = "v=0\r\na=deskfleet-input:protobuf-v1\r\n" + application
+  f.central.offerPeer.mockResolvedValueOnce({ sdp: answer })
+  const session = f.open()
+  await vi.waitFor(() => expect(f.child.send).toHaveBeenCalledWith(expect.objectContaining({ type: "start" })))
+  f.receive({ type: "offer", sdp: "v=0\r\n" + application })
+  f.receive({ type: "connected" })
+  await session.ready
+  expect(f.central.offerPeer).toHaveBeenCalledWith("peer", "v=0\r\na=deskfleet-input:protobuf-v1 json-split json-single\r\n" + application, expect.anything())
+  expect(f.central.rpc).not.toHaveBeenCalledWith("team", "machine", "systemStatus", {})
+  expect(f.child.send).toHaveBeenCalledWith({ type: "answer", sdp: answer, inputProtocol: "protobuf-v1" })
+})
+
+test("native view-only with no compatible input protocol keeps audio and rejects a later control request", async () => {
+  const f = fixture({ control: false, autoInputReady: false })
+  const sdp = "v=0\r\na=deskfleet-input:none\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n"
+  f.central.offerPeer.mockResolvedValueOnce({ sdp })
+  const session = f.open()
+  await connect(f)
+  await session.ready
+  expect(f.child.send).toHaveBeenCalledWith({ type: "answer", sdp, inputProtocol: "none" })
+  f.receive({ type: "setControl", control: true })
+  expect(f.child.send.mock.lastCall![0]).toMatchObject({
+    type: "ui", state: { status: "connected", control: false, settingsError: expect.stringContaining("Update the remote machine") },
+  })
+  expect(f.child.send).not.toHaveBeenCalledWith(expect.objectContaining({ type: "configure" }))
+  f.receive({ type: "setAudioMuted", muted: true })
+  expect(f.child.send).toHaveBeenCalledWith({ type: "configure", audio: false, control: false })
 })
 
 test("shutdown during grant creation closes the window and releases the late grant", async () => {
@@ -219,7 +254,7 @@ test("revocation during negotiation fences a late answer and cannot start captur
   answer.resolve({ sdp: "late answer" })
   await expect(session.ready).rejects.toThrow("Access revoked")
   await session.close()
-  expect(f.child.send).not.toHaveBeenCalledWith({ type: "answer", sdp: "late answer" })
+  expect(f.child.send).not.toHaveBeenCalledWith(expect.objectContaining({ type: "answer" }))
   expect(f.central.startPeer).not.toHaveBeenCalled()
   expect(f.central.closePeer).toHaveBeenCalledOnce()
   expect(f.child.close).toHaveBeenCalledOnce()
@@ -242,7 +277,7 @@ test("capture waits for the viewer to apply the answer; opening waits for input 
   await vi.waitFor(() => expect(f.spawn).toHaveBeenCalled())
   f.receive({ type: "offer", sdp: "offer" })
   f.receive({ type: "connected" })
-  await vi.waitFor(() => expect(f.child.send).toHaveBeenCalledWith({ type: "answer", sdp: "answer" }))
+  await vi.waitFor(() => expect(f.child.send).toHaveBeenCalledWith(expect.objectContaining({ type: "answer", inputProtocol: "json-split" })))
   expect(f.central.startPeer).not.toHaveBeenCalled()
   f.receive({ type: "answerApplied" })
   await vi.waitFor(() => expect(f.central.startPeer).toHaveBeenCalledOnce())
@@ -475,7 +510,7 @@ test.each(["failed", "closed"] as const)("reports remote WebRTC state %s before 
   const session = f.open()
   await vi.waitFor(() => expect(f.child.send).toHaveBeenCalledWith(expect.objectContaining({ type: "start" })))
   f.receive({ type: "offer", sdp: "offer" })
-  await vi.waitFor(() => expect(f.child.send).toHaveBeenCalledWith({ type: "answer", sdp: "answer" }))
+  await vi.waitFor(() => expect(f.child.send).toHaveBeenCalledWith(expect.objectContaining({ type: "answer", inputProtocol: "json-split" })))
   const event = { kind: "stateChanged", state } as const
   f.emit({ type: "peerEvent", peerId: "peer", event })
   await expect(session.ready).rejects.toThrow(`WebRTC connection ${state} before desktop capture was requested`)

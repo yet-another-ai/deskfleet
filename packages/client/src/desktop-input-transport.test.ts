@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "vitest"
+import { decodeDesktopInput } from "@deskfleet/protocol/desktop-input"
 import { DesktopInputEncoder, DesktopInputSender } from "./desktop-input-transport.ts"
 import { DESKTOP_CLIPBOARD_CHANNEL, DESKTOP_INPUT_CHANNEL, DESKTOP_POINTER_CHANNEL } from "./desktop-input.ts"
 
@@ -78,8 +79,17 @@ test("release discards pending updates and a fresh paste does not wait for disca
 test("rejecting escaped clipboard text does not consume a reliable input epoch", () => {
   const encoder = new DesktopInputEncoder()
   assert.throws(() => encoder.encode({ type: "clipboard", text: "\u0001".repeat(32_768) }), /size limit/)
-  const packet = JSON.parse(encoder.encode({ type: "releaseAll" }).text)
+  const packet = JSON.parse(String(encoder.encode({ type: "releaseAll" }).data))
   assert.equal(packet.epoch, 1)
+})
+
+test("binary clipboard accepts 32 KiB of escaped text and rejects larger UTF-8 before allocating a sequence", () => {
+  const encoder = new DesktopInputEncoder()
+  assert.throws(() => encoder.encode({ type: "clipboard", text: "€".repeat(11_000) }, "protobuf-v1"), /size limit/)
+  const text = "\u0001".repeat(32_768)
+  const { data } = encoder.encode({ type: "clipboard", text }, "protobuf-v1")
+  assert(data instanceof Uint8Array)
+  assert.deepEqual(decodeDesktopInput(data), { type: "clipboard", epoch: 0, sequence: 1, text })
 })
 
 test("reliable input fails closed before exceeding its buffered byte budget", () => {
@@ -87,6 +97,29 @@ test("reliable input fails closed before exceeding its buffered byte budget", ()
   input.bufferedAmount = 65_535
   assert.throws(() => sender.send({ type: "releaseAll" }), /could not keep up/)
   assert.deepEqual(input.sent, [])
+})
+
+test("protobuf preserves a queued paste reference and charges the encoded byte length", () => {
+  function lane() {
+    return { readyState: "open" as const, bufferedAmount: 0, sent: [] as Uint8Array[],
+      send(data: string | Uint8Array) { assert(data instanceof Uint8Array); this.sent.push(data) } }
+  }
+  const input = lane(), clipboard = lane()
+  const sender = new DesktopInputSender(new Map([[DESKTOP_INPUT_CHANNEL, input], [DESKTOP_CLIPBOARD_CHANNEL, clipboard]]), "protobuf-v1")
+  clipboard.bufferedAmount = 1
+  sender.send({ type: "clipboard", text: "paste" })
+  sender.send({ type: "key", code: "ControlLeft", pressed: true, repeat: false })
+  sender.send({ type: "key", code: "KeyV", pressed: true, repeat: false })
+  sender.send({ type: "clipboard", text: "latest" })
+  clipboard.bufferedAmount = 0
+  sender.flush(DESKTOP_CLIPBOARD_CHANNEL)
+  assert.equal(decodeDesktopInput(input.sent[1]!).clipboard, 1)
+  assert.deepEqual(clipboard.sent.map(data => decodeDesktopInput(data).text), ["paste", "latest"])
+  sender.send({ type: "releaseAll" })
+  input.bufferedAmount = 65_536 - input.sent.at(-1)!.byteLength
+  assert(sender.send({ type: "releaseAll" }))
+  input.bufferedAmount++
+  assert.throws(() => sender.send({ type: "releaseAll" }), /could not keep up/)
 })
 
 test("backpressured pastes pin their clipboard values across later copies and release", () => {

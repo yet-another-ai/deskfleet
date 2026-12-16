@@ -1362,7 +1362,39 @@ reports an error without closing the video connection. Native settings requests
 are serialized on the same channel, and input stays gated by the acknowledged
 remote control state.
 
-The viewer uses three DataChannels: reliable, ordered `deskfleet-input` for
+#### Desktop input compatibility
+
+Viewer and daemon agree on one input profile per desktop peer. The viewer
+adds a session-level `a=deskfleet-input:protobuf-v1 json-split json-single`
+attribute to the SDP offer. The daemon answers with the preferred mutual
+profile. An explicit `none` permits viewing and audio settings but blocks
+control, including later attempts to enable it. A profile grants no permissions.
+The daemon still checks the stream and control grants before injection.
+
+| Profile | Viewer events | Host clipboard | Focus and reset notifications |
+| --- | --- | --- | --- |
+| `protobuf-v1` | Binary Protobuf on three channels | `deskfleet-clipboard` | Enabled |
+| `json-split` (0.34) | JSON with epochs on three channels | `deskfleet-clipboard` | Enabled |
+| `json-single` (0.33) | Bare JSON on ordered `deskfleet-input` | `deskfleet-input` | Suppressed |
+
+Settings and host replies are JSON in every profile. Both released daemons
+return the same `ready` message and omit the SDP attribute. Only in that case
+does a viewer consult the selected machine's `systemStatus.daemonVersion`.
+Unknown versions cannot enable control. A missing offer attribute identifies
+a pre-negotiation viewer. The daemon waits for a split channel or the first
+input event to pin reply routing. Until then it defers clipboard and focus
+polling. A pre-enable release from an authorized old viewer advances the
+ordered fence without injecting anything. A reconnect keeps the selection.
+Never replay an action to discover support or change profiles after errors.
+
+Keep both JSON profiles until explicit removal in a designated release.
+The schema lives in [input.proto](../../proto/deskfleet/desktop/v1/input.proto).
+Run `mise run protocol:input:generate` after schema changes and
+`mise run check:desktop-input` in a full checkout. New channels, sequencing
+rules or required event variants need mutual support before use, even when
+Buf accepts the field changes.
+
+Both split profiles use reliable, ordered `deskfleet-input` for
 buttons, keys, wheel, release and settings; unordered `deskfleet-pointer` with no
 retransmission for pointer movement; and reliable, ordered `deskfleet-clipboard`
 for clipboard transfers. A sender sends pending movement and clipboard updates
@@ -1400,7 +1432,7 @@ the Windows helper continues serving subsequent input requests. Invalid channel
 framing, expired or revoked grants, and WebRTC transport failures still close the peer.
 `clipboard` carries plain-text UTF-8 payloads
 from 1 through 32,768 bytes (`MAX_CLIPBOARD_BYTES`) in both directions on
-`deskfleet-clipboard` while control is active, deduplicating echoes so remote writes
+the profile's clipboard channel while control is active, deduplicating echoes so remote writes
 do not loop back. Both the embedded browser viewer and the native GPUI desktop
 window expose a **Clipboard sharing** setting (enabled by default) and sync on
 window focus and paste gestures. Android and iOS viewers expose the same setting

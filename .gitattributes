@@ -1,5 +1,8 @@
 # Keep generated protocol bindings identical across platform checkouts.
 /packages/protocol/src/generated/central-control.ts text eol=lf
+# protoc-gen-es terminates each generated module with a blank line.
+/packages/protocol/src/generated/deskfleet/**/*_pb.ts text eol=lf whitespace=-blank-at-eof
+/crates/desktop-viewer/src/generated/*.rs text eol=lf
 
 # Keep pnpm patch files identical across Windows and Unix checkouts.
 /patches/*.patch text eol=lf

@@ -371,6 +371,8 @@ test("system status reads the selected remote machine without opening a peer", a
   const status = { sampledAt: 1_793_000_000_000, cpuUsagePercent: 37.5, daemonVersion: "2.3.4" }
   f.rpc.mockResolvedValue(status)
   expect(await f.remote.api.system!.status()).toEqual(status)
+  expect(await f.remote.api.desktop.daemonVersion!()).toBe(status.daemonVersion)
+  expect(f.central.rpc).toHaveBeenCalledTimes(2)
   expect(f.central.rpc).toHaveBeenCalledWith("team2", "central7", "systemStatus", {})
   expect(f.central.createPeer).not.toHaveBeenCalled()
   f.rpc.mockRejectedValueOnce(new Error("Machine is offline"))

@@ -6,6 +6,7 @@ import { join } from "node:path"
 import { createPeer, openInMemoryCatalog, type NativePeer, type PeerEvent } from "@deskfleet/native"
 import { startDaemon } from "../daemon.ts"
 import { PeerSessions } from "./peer-sessions.ts"
+import { acceptDesktopInput, answerDesktopInput, offerDesktopInput, selectDesktopInput } from "@deskfleet/protocol/desktop-input"
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -150,12 +151,31 @@ test("peer ownership rejects duplicate IDs and closes peers created during shutd
   await sessions.closeAll()
 })
 
+test("the native WebRTC stack accepts session-level input negotiation without capture", async () => {
+  const viewer = await createPeer({})
+  const host = await createPeer({})
+  try {
+    await viewer.createDataChannel("deskfleet-input")
+    const offer = offerDesktopInput(await viewer.createOffer())
+    const selected = acceptDesktopInput(offer)
+    assert.equal(selected, "protobuf-v1")
+    const answer = answerDesktopInput(await host.answerOffer(offer), selected)
+    assert.equal(await selectDesktopInput(answer, async () => assert.fail("unexpected fallback")), selected)
+    await viewer.acceptAnswer(answer)
+  } finally {
+    await Promise.all([viewer.close(), host.close()])
+  }
+})
+
 test("desktop settings reject invalid input without initializing capture", async () => {
   const peer = await createPeer({ video: "h264" })
   try {
     await assert.rejects(peer.startDesktop({ displayId: 0, fps: 0 }), /fps/)
     await assert.rejects(peer.startDesktop({ displayId: 0, bitrateBps: 0 }), /bitrate/)
     await assert.rejects(peer.sendDesktopInput('{"type":"releaseAll"}'), /control is not enabled/)
+    const escaped = (length: number) => JSON.stringify({ type: "clipboard", text: "\u0001".repeat(length) })
+    await assert.rejects(peer.sendDesktopInput(escaped(32 * 1024)), /control is not enabled/)
+    await assert.rejects(peer.sendDesktopInput(escaped(32 * 1024 + 1)), /too large/)
   } finally {
     await peer.close()
   }

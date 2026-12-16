@@ -1162,6 +1162,7 @@ export function createStorybookDesktopApi(): DeskfleetDesktopApi {
     },
     desktop: {
       target: async () => ({ id: "machine-1", name: "MacBook Pro (Studio)", online: true, desktop: true }),
+      daemonVersion: async () => "0.34.0",
       capabilities: async () => ({
         displays: [
           { id: 1, width: 1728, height: 1117, refreshRateHz: 120, codecs: ["h264", "av1"] },

@@ -92,6 +92,24 @@ run = ["mise run backend:smoke", "mise run backend:smoke-clients"]
 description = "Regenerate shared TypeScript control contracts from Rust"
 run = "cargo run -p deskfleet-protocol --example export_types --locked"
 
+[tasks."protocol:input:generate"]
+description = "Regenerate desktop input bindings from the shared Protobuf schema"
+run = [
+    "node -e \"require('node:fs').mkdirSync('target', { recursive: true })\"",
+    "pnpm exec buf build --as-file-descriptor-set -o target/desktop-input.binpb",
+    "pnpm exec buf generate",
+    "cargo run --locked -p deskfleet-protocol --example export_input",
+]
+
+[tasks."check:desktop-input"]
+description = "Check desktop input schemas and replay released viewers and daemons"
+run = [
+    "pnpm exec buf lint",
+    "mise run protocol:input:generate",
+    "node --test packages/protocol/src/desktop-input.test.ts",
+    "node scripts/check-desktop-input-compatibility.ts",
+]
+
 [tasks."db:migrate"]
 description = "Run catalog migrations (up by default; accepts status/down arguments)"
 env.DATABASE_URL = "{{ env.DATABASE_URL | default(value='sqlite://deskfleet.db?mode=rwc') }}"

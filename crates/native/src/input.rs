@@ -8,7 +8,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use deskfleet_input::InputSession;
-pub use deskfleet_input::{InputError, InputEvent, TextInputFocus};
+pub use deskfleet_input::{InputError, InputEvent, MAX_CLIPBOARD_BYTES, TextInputFocus};
 use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
 
@@ -202,7 +202,7 @@ impl InputWorker {
         Self::start_with_peer(display_id, None).await
     }
 
-    /// Initialize input and emit remote clipboard updates over `"deskfleet-clipboard"`.
+    /// Initialize input and route host replies according to this peer's input profile.
     pub async fn start_with_peer(
         display_id: u32,
         peer: Option<Arc<crate::rtc::Peer>>,
@@ -235,18 +235,30 @@ impl InputWorker {
                 let mut refresh_failed = false;
                 let mut next_refresh = tokio::time::Instant::now() + REFRESH_INTERVAL;
                 let mut emit_refresh = |session: &mut Session<B>| -> tokio::time::Instant {
+                    // A legacy viewer has no reply route until its first event
+                    // or split channel. No input has been injected yet. Wait to
+                    // sample the clipboard so a later remote copy wins.
+                    let split = peer.as_ref().and_then(|peer| peer.split_input_channels());
+                    if peer.is_some() && split.is_none() {
+                        return tokio::time::Instant::now() + REFRESH_INTERVAL;
+                    }
                     match session.refresh() {
                         Ok((clipboard, text_input_focus)) => {
                             refresh_failed = false;
-                            if let Some(peer) = peer.as_ref() {
+                            if let (Some(peer), Some(split)) = (peer.as_ref(), split) {
                                 if let Some(text) = clipboard
                                     && let Ok(payload) =
                                         serde_json::to_string(&HostInputReply::Clipboard { text })
                                 {
-                                    let _ = runtime
-                                        .block_on(peer.send_text("deskfleet-clipboard", &payload));
+                                    let label = if split {
+                                        "deskfleet-clipboard"
+                                    } else {
+                                        "deskfleet-input"
+                                    };
+                                    let _ = runtime.block_on(peer.send_text(label, &payload));
                                 }
-                                if let Some(focus) = text_input_focus
+                                if split
+                                    && let Some(focus) = text_input_focus
                                     && let Ok(payload) = serde_json::to_string(
                                         &HostInputReply::TextInputFocus(focus),
                                     )

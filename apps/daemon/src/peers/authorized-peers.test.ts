@@ -12,6 +12,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { encodeFileFrame, FileFrameDecoder } from "@deskfleet/protocol/files-wire"
 import { desktopErrorReason, encoderFailure, type ActiveDesktopController } from "@deskfleet/protocol/control"
+import { encodeDesktopInput, offerDesktopInput, selectDesktopInput } from "@deskfleet/protocol/desktop-input"
 
 const sdp = "v=0\r\na=fingerprint:sha-256 AA:BB:CC\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=mid:0\r\na=ice-ufrag:test\r\n"
 const identity = { originId: "origin", machineId: "1" }
@@ -52,6 +53,7 @@ function fixture(closeGate?: Promise<void>, closeError?: Error, desktopErrorDrai
     stopDesktop: async () => { stopDesktopCalls++ },
     enablePortForwarding: async (expiresAt: number) => { negotiation.push("ports"); forwardingDeadlines.push(expiresAt) },
     sendDesktopInput: async (text: string) => { input.push(text) },
+    selectDesktopInputChannels: () => {},
     setDesktopAudio: async () => {},
     setDesktopControl: async () => {},
     sendText: async (_label: string, text: string) => { sent.push(text) },
@@ -86,6 +88,43 @@ function fixture(closeGate?: Promise<void>, closeError?: Error, desktopErrorDrai
   }
   return { peers, native, calls, sent, packets, rpc, push, input, starts, signals, negotiation, forwardingDeadlines, controllers, gitListeners, closeStarted, closeCalls: () => closeCalls, stopDesktopCalls: () => stopDesktopCalls, advance: (ms: number) => { now += ms }, expired: () => { now += 86_400_001 }, closed: () => closed }
 }
+
+test("the desktop answer pins binary input and rejects attempts to switch encoding mid-session", async context => {
+  const f = fixture(); context.after(() => f.peers.closeAll())
+  const authorization: PeerAuthorization = { ...grant(), purpose: "desktop", actions: ["desktop:stream", "desktop:control"] }
+  const answer = await f.peers.offer({ peerId: "peer", sdp: offerDesktopInput(sdp), authorization, iceServers: [] })
+  assert.equal(await selectDesktopInput(answer.sdp, async () => assert.fail("unexpected version lookup")), "protobuf-v1")
+  await f.peers.start("peer", { displayId: 1, control: true })
+  const event = { type: "key", code: "KeyA", pressed: true, repeat: false } as const
+  f.push({ kind: "dataChannelOpen", label: "deskfleet-input" })
+  f.push({ kind: "data", label: "deskfleet-input", isString: false,
+    data: Buffer.from(encodeDesktopInput({ type: "input", epoch: 1, event })) })
+  for (let tries = 0; tries < 100 && !f.input.length; tries++) await delay(1)
+  assert.deepEqual(f.input.map(text => JSON.parse(text)), [event])
+  f.push({ kind: "data", label: "deskfleet-input", isString: true, data: Buffer.from(JSON.stringify(event)) })
+  await f.closeStarted
+  assert.match(JSON.stringify(f.signals), /Expected binary desktop input/)
+  assert.equal(f.input.length, 1)
+})
+
+test("disjoint profiles allow video but never start a native control worker", async context => {
+  const f = fixture(); context.after(() => f.peers.closeAll())
+  const authorization: PeerAuthorization = { ...grant(), purpose: "desktop", actions: ["desktop:stream", "desktop:control"] }
+  const offer = offerDesktopInput(sdp).replace("protobuf-v1 json-split json-single", "future")
+  const negotiating = f.peers.offer({ peerId: "peer", sdp: offer, authorization, iceServers: [] })
+  await assert.rejects(f.peers.start("peer", { displayId: 1, control: true }), /negotiation is not complete/)
+  const answer = await negotiating
+  assert.match(answer.sdp, /a=deskfleet-input:none/)
+  await assert.rejects(f.peers.start("peer", { displayId: 1, control: true }), /No compatible/)
+  assert.equal(f.starts.length, 0)
+  await f.peers.start("peer", { displayId: 1, control: false })
+  f.native.setDesktopControl = async () => assert.fail("unexpected native control")
+  f.push({ kind: "data", label: "deskfleet-input", isString: true,
+    data: Buffer.from(JSON.stringify({ type: "configure", requestId: 1, audio: false, control: true })) })
+  for (let tries = 0; tries < 100 && !f.sent.length; tries++) await delay(1)
+  assert.match(f.sent[0]!, /No compatible/)
+  assert.equal(f.closed(), false)
+})
 
 test("unclaimed local peers are capped and a closed claim retains replay protection", async context => {
   const f = fixture(); context.after(() => f.peers.closeAll())

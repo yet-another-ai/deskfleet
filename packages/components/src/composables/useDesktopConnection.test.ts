@@ -3,6 +3,7 @@ import { effectScope } from "vue"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { HttpError } from "@deskfleet/client/http-central"
 import { DESKTOP_START_TIMEOUT_MS } from "@deskfleet/client/desktop-media"
+import { encodeDesktopInput } from "@deskfleet/protocol/desktop-input"
 import {
   ICE_CANDIDATE_UPLOAD_CONCURRENCY,
   PEER_DISCONNECT_GRACE_MS,
@@ -12,8 +13,9 @@ import { browserCodecs, deferred, mockDesktopApi, stubWebRtc, TestPeer } from ".
 import { browserCodecPreferences, commonDesktopCodecs, commonPreviewCodecs, useDesktopConnection } from "./useDesktopConnection.ts"
 
 const scopes: ReturnType<typeof effectScope>[] = []
-function setup() {
+function setup(daemonVersion?: () => Promise<string>) {
   const mock = mockDesktopApi()
+  if (daemonVersion) Object.assign(mock.api, { daemonVersion })
   const scope = effectScope()
   scopes.push(scope)
   const connection = scope.run(() => useDesktopConnection(mock.api))!
@@ -577,6 +579,106 @@ test("late input readiness cannot cancel the desktop disconnect grace", async ()
   await vi.advanceTimersByTimeAsync(PEER_DISCONNECT_GRACE_MS)
   expect(connection.failure.value).toEqual({ kind: "connection", detail: "Desktop connection lost" })
   expect(peer.close).toHaveBeenCalled()
+})
+
+test("a 0.33 host gets bare events and replies with clipboard text on the one reliable channel", async () => {
+  const daemonVersion = vi.fn(async () => "0.33.0")
+  const { connection } = setup(daemonVersion)
+  await connection.connect(options)
+  expect(daemonVersion).not.toHaveBeenCalled()
+  await connection.disconnect()
+  await connection.connect({ ...options, control: true })
+  const peer = TestPeer.instances[1]!
+  expect(daemonVersion).toHaveBeenCalledOnce()
+  expect(peer.createDataChannel).toHaveBeenCalledExactlyOnceWith("deskfleet-input", { ordered: true })
+  peer.changeState("connected")
+  peer.input.ready()
+  await flushPromises()
+  const events = [{ type: "pointerMove", x: 0.25, y: 0.75 }, { type: "clipboard", text: "你好" }, { type: "releaseAll" }] as const
+  for (const event of events) expect(connection.sendInput(event)).toBe(true)
+  expect(peer.input.send.mock.calls.map(([raw]) => JSON.parse(raw))).toEqual(events)
+  peer.input.onmessage?.({ data: JSON.stringify({ type: "clipboard", text: "remote" }) })
+  expect(connection.remoteClipboard.value?.text).toBe("remote")
+})
+
+test("a declared protobuf peer uses binary input on three channels and JSON for settings and replies", async () => {
+  const daemonVersion = vi.fn(async () => "0.33.0")
+  const { connection, api } = setup(daemonVersion)
+  const application = "m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n"
+  vi.stubGlobal("RTCPeerConnection", class extends TestPeer {
+    constructor() { super(); this.createOffer.mockResolvedValue({ type: "offer", sdp: "v=0\r\n" + application }) }
+  })
+  api.offer.mockResolvedValue({ sdp: "v=0\r\na=deskfleet-input:protobuf-v1\r\n" + application })
+  const live = { ...options, control: false, liveSettings: true }
+  await connection.connect(live)
+  expect(api.offer.mock.calls[0]![0].sdp).toBe("v=0\r\na=deskfleet-input:protobuf-v1 json-split json-single\r\n" + application)
+  expect(daemonVersion).not.toHaveBeenCalled()
+  const peer = TestPeer.instances[0]!
+  peer.changeState("connected")
+  peer.input.open()
+  peer.pointer.open()
+  peer.clipboard.open()
+  await flushPromises()
+  await connection.reconfigure({ ...live, control: true })
+  expect(JSON.parse(peer.input.send.mock.lastCall![0])).toEqual({ type: "configure", requestId: 1, control: true, audio: false })
+  peer.input.configured(1, true)
+  const move = { type: "pointerMove", x: 0.25, y: 0.75 } as const
+  const copy = { type: "clipboard", text: "你好" } as const
+  const key = { type: "key", code: "KeyA", pressed: true, repeat: false } as const
+  for (const event of [move, copy, key]) expect(connection.sendInput(event)).toBe(true)
+  expect(peer.pointer.send).toHaveBeenCalledWith(encodeDesktopInput({ ...move, epoch: 0, sequence: 1 }))
+  expect(peer.clipboard.send).toHaveBeenCalledWith(encodeDesktopInput({ ...copy, epoch: 0, sequence: 1 }))
+  expect(peer.input.send).toHaveBeenCalledWith(encodeDesktopInput({ type: "input", epoch: 1, event: key }))
+  const reply = { data: JSON.stringify({ type: "clipboard", text: "remote" }) }
+  peer.clipboard.onmessage?.(reply)
+  expect(connection.remoteClipboard.value?.text).toBe("remote")
+  peer.input.onmessage?.(reply)
+  expect(connection.failure.value?.detail).toContain("wrong channel")
+})
+
+test("no shared protocol preserves viewing and blocks control before sending any input", async () => {
+  const { connection, api } = setup()
+  api.offer.mockResolvedValue({ sdp: "v=0\r\na=deskfleet-input:none\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n" })
+  const live = { ...options, liveSettings: true, audioAvailable: true }
+  await connection.connect(live)
+  const peer = TestPeer.instances[0]!
+  peer.changeState("connected")
+  peer.input.open()
+  await flushPromises()
+  await connection.reconfigure({ ...live, control: true })
+  expect(connection.settingsFailure.value?.detail).toContain("Update the remote machine")
+  expect(connection.state.value).toBe("connected")
+  expect(peer.input.send).not.toHaveBeenCalled()
+  await connection.reconfigure({ ...live, audio: true })
+  expect(JSON.parse(peer.input.send.mock.lastCall![0])).toMatchObject({ type: "configure", control: false, audio: true })
+  await connection.disconnect()
+  await connection.connect({ ...live, control: true })
+  expect(connection.failure.value?.detail).toContain("Update the remote machine")
+  expect(api.start).toHaveBeenCalledOnce()
+})
+
+test("a denied legacy version lookup fails without guessing a wire format", async () => {
+  const { connection, api } = setup(async () => { throw new Error("Permission denied") })
+  await connection.connect({ ...options, liveSettings: true })
+  expect(connection.failure.value?.detail).toBe("Permission denied")
+  expect(TestPeer.instances[0]!.setRemoteDescription).not.toHaveBeenCalled()
+  expect(api.close).toHaveBeenCalledOnce()
+})
+
+test("a late legacy version cannot attach channels or apply an answer after disconnect", async () => {
+  const version = deferred<string>()
+  const daemonVersion = vi.fn(() => version.promise)
+  const { connection } = setup(daemonVersion)
+  const pending = connection.connect({ ...options, control: true })
+  await flushPromises()
+  expect(daemonVersion).toHaveBeenCalledOnce()
+  await connection.disconnect()
+  version.resolve("0.34.0")
+  await pending
+  const peer = TestPeer.instances[0]!
+  expect(peer.createDataChannel).toHaveBeenCalledOnce()
+  expect(peer.setRemoteDescription).not.toHaveBeenCalled()
+  expect(connection.state.value).toBe("idle")
 })
 
 test("view-only sessions never create an input channel; control waits for native readiness", async () => {

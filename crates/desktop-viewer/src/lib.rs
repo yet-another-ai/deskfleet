@@ -38,6 +38,7 @@ mod gpui_input;
 mod host;
 #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos", test))]
 mod input;
+mod input_channel;
 mod input_configuration;
 mod input_queue;
 mod input_reply;

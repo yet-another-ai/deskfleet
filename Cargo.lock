@@ -3202,6 +3202,7 @@ dependencies = [
  "opus",
  "parking_lot 0.13.0",
  "pollster 1.0.3",
+ "prost",
  "pyrowave",
  "raw-window-handle",
  "rtc",
@@ -3372,6 +3373,7 @@ name = "deskfleet-protocol"
 version = "0.34.0"
 dependencies = [
  "deskfleet-model",
+ "prost-build",
  "serde",
  "serde_json",
  "ts-rs",

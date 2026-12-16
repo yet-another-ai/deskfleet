@@ -397,13 +397,29 @@ impl NativePeer {
         self.peer.set_audio_enabled(enabled).map_err(native_error)
     }
 
+    /// Pin desktop reply routing after the daemon identifies the input profile.
+    #[napi]
+    pub fn select_desktop_input_channels(&self, split: bool) {
+        self.peer.select_desktop_input_channels(split);
+    }
+
     /// Apply a desktop DataChannel message after the daemon checks its control grant.
     #[napi]
     pub async fn send_desktop_input(&self, message: String) -> Result<()> {
-        if message.len() > 65_536 {
+        // The daemon bounds the original DataChannel frame at 64 KiB. A
+        // decoded Protobuf clipboard can expand to six bytes per escaped byte
+        // in this private JSON bridge. Keep the larger bound clipboard-only.
+        const MAX_BRIDGE_BYTES: usize = 6 * deskfleet_native::input::MAX_CLIPBOARD_BYTES + 64;
+        if message.len() > MAX_BRIDGE_BYTES {
             return Err(native_error("desktop input message is too large"));
         }
         let event = serde_json::from_str(&message).map_err(native_error)?;
+        if message.len() > rtc::MAX_DATA_MESSAGE_SIZE
+            && !matches!(&event, deskfleet_native::input::InputEvent::Clipboard { text }
+                if text.len() <= deskfleet_native::input::MAX_CLIPBOARD_BYTES)
+        {
+            return Err(native_error("desktop input message is too large"));
+        }
         let input = self.input.lock().await;
         input
             .as_ref()

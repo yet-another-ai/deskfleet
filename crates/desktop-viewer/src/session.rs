@@ -140,11 +140,9 @@ pub(crate) async fn run_peer(
                 #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
                 codec: codec.into(),
             });
-            let mut input_wire = crate::input_wire::Sender::default();
+            let mut input_channel = crate::input_channel::InputChannel::default();
             let mut input_flush = tokio::time::interval(std::time::Duration::from_millis(16));
             input_flush.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            let mut input_open = false;
-            let mut input_ready = false;
             let mut input_paused = false;
             let mut audio_enabled = audio && !audio_muted;
             #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
@@ -152,17 +150,18 @@ pub(crate) async fn run_peer(
             input.clear()?;
             let mut configuration = crate::input_configuration::Configuration::default();
             let mut deferred_configuration = None;
-            let mut answered = false;
             let mut connected = false;
             let loop_result: Result<(), Error> = async {
                 loop {
                     tokio::select! {
                         _ = shutdown.changed() => { exit = Some(PeerExit::Close); break; },
                         command = commands.recv() => match command {
-                            Some(Command::Answer { sdp }) => {
-                                if answered { return Err("viewer already applied an answer".into()); }
-                                peer.accept_answer(sdp).await?;
-                                answered = true;
+                            Some(Command::Answer { sdp, input_protocol }) => {
+                                input_channel.answer(input_protocol, peer.accept_answer(sdp)).await?;
+                                if input_channel.view_only() {
+                                    control = false;
+                                    input.clear()?;
+                                }
                                 protocol::emit(json!({"type":"answerApplied"}))?;
                             },
                             Some(Command::Candidate { candidate }) => peer.add_ice_candidate(candidate.into()).await?,
@@ -171,35 +170,36 @@ pub(crate) async fn run_peer(
                             Some(Command::Configure { control: enabled, audio: next_audio }) => {
                                 if enabled != control {
                                     input.clear()?;
-                                    // Always release before changing authorization on the ordered channel.
-                                    if input_open {
+                                    // Release before disabling. A viewer enabling control for
+                                    // the first time cannot send any event before authorization.
+                                    if let Some(input_wire) = input_channel.ready_sender(control) {
                                         input_wire.send(&peer, &InputEvent::ReleaseAll).await?;
                                     }
                                     control = false;
                                 }
-                                let message = configuration.request(enabled, audio && next_audio)?;
-                                if input_open {
-                                    peer.send_text("deskfleet-input", &message).await?;
-                                } else {
-                                    deferred_configuration = Some(message);
-                                }
+                                deferred_configuration = Some((enabled, configuration.request(enabled, audio && next_audio)?));
                             },
                             Some(Command::Ui { state }) => {
                                 mute.store(state.audio_muted, std::sync::atomic::Ordering::Relaxed);
                                 crate::session_manager::ui(&proxy, state);
                             },
                             Some(Command::Clipboard { text }) => {
-                                if control && input_open && input_ready && !input_paused && !text.is_empty() && text.len() <= deskfleet_input::MAX_CLIPBOARD_BYTES {
+                                if !input_paused && !text.is_empty() && text.len() <= deskfleet_input::MAX_CLIPBOARD_BYTES
+                                    && let Some(input_wire) = input_channel.ready_sender(control)
+                                {
                                     input_wire.send(&peer, &InputEvent::Clipboard { text }).await?;
                                 }
                             },
                             Some(Command::Input { event }) => {
-                                if control && input_open && input_ready && (!input_paused || matches!(event, InputEvent::ReleaseAll)) {
+                                if (!input_paused || matches!(event, InputEvent::ReleaseAll))
+                                    && let Some(input_wire) = input_channel.ready_sender(control)
+                                {
                                     input_wire.send(&peer, &event).await?;
                                 }
                             },
                             Some(Command::Text { text, paste_code, paste_shift }) => {
-                                if control && input_open && input_ready && !input_paused
+                                if !input_paused
+                                    && let Some(input_wire) = input_channel.ready_sender(control)
                                     && let Some(events) = crate::input_text::paste_events(text, paste_code, paste_shift)
                                 {
                                     input.clear()?;
@@ -215,19 +215,23 @@ pub(crate) async fn run_peer(
                             },
                             Some(Command::PauseInput { paused }) => {
                                 input.clear()?;
-                                if control && input_open && input_ready {
+                                if let Some(input_wire) = input_channel.ready_sender(control) {
                                     input_wire.send(&peer, &InputEvent::ReleaseAll).await?;
                                 }
                                 input_paused = paused;
                             },
                             Some(Command::Start { .. }) => return Err("viewer already started".into()),
                         },
-                        _ = input_flush.tick(), if input_wire.pending() => {
-                            input_wire.flush(&peer).await?;
+                        _ = input_flush.tick(), if input_channel.pending_sender().is_some() => {
+                            if let Some(input_wire) = input_channel.pending_sender() {
+                                input_wire.flush(&peer).await?;
+                            }
                         },
                         event = input.recv() => {
                             if let Some(event) = event? {
-                                if control && input_open && input_ready && (!input_paused || matches!(event, InputEvent::ReleaseAll)) {
+                                if (!input_paused || matches!(event, InputEvent::ReleaseAll))
+                                    && let Some(input_wire) = input_channel.ready_sender(control)
+                                {
                                     input_wire.send(&peer, &event).await?;
                                 }
                             } else { break; }
@@ -256,29 +260,22 @@ pub(crate) async fn run_peer(
                                 return Err("native WebRTC connection ended".into());
                             }
                             Some(PeerEvent::DataChannelOpen { label }) if label == "deskfleet-input" => {
-                                input_open = true;
-                                if let Some(message) = deferred_configuration.take() {
-                                    peer.send_text("deskfleet-input", &message).await?;
-                                }
+                                input_channel.opened();
                             },
-                            Some(PeerEvent::DataChannelClosed { label }) if matches!(label.as_str(), "deskfleet-input" | "deskfleet-pointer" | "deskfleet-clipboard") => {
-                                input_open = false;
-                                input_ready = false;
+                            Some(PeerEvent::DataChannelClosed { label }) if input_channel.closed(&label) => {
                                 if control {
                                     return Err("desktop input channel closed".into());
                                 }
                                 deferred_configuration = None;
                                 configuration.fail(false, audio_enabled, "Desktop input channel closed")?;
                             },
-                            Some(PeerEvent::Data { label, data, is_string }) if input_open && (label == "deskfleet-input" || label == "deskfleet-clipboard") => {
+                            Some(PeerEvent::Data { label, data, is_string }) if input_channel.accepts_reply(&label) => {
                                 use crate::input_reply::Reply;
-                                let reply = crate::input_reply::parse(&data, is_string)?;
-                                if (label == "deskfleet-clipboard") != matches!(reply, Reply::Clipboard { .. }) {
-                                    return Err("desktop reply is on the wrong channel".into());
-                                }
+                                let reply = input_channel.reply(&label, &data, is_string)?;
                                 match reply {
+                                    Reply::Ready if input_channel.view_only() => {}
                                     Reply::Ready => {
-                                        input_ready = true;
+                                        input_channel.mark_ready();
                                         protocol::emit(json!({"type":"inputReady"}))?;
                                         #[cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))]
                                         let _ = proxy.send_event(WindowEvent::InputReady);
@@ -288,7 +285,7 @@ pub(crate) async fn run_peer(
                                         return Err(error.into());
                                     }
                                     Reply::ResetInput => {
-                                        if control && input_ready {
+                                        if let Some(input_wire) = input_channel.ready_sender(control) {
                                             input.clear()?;
                                             input_wire.send(&peer, &InputEvent::ReleaseAll).await?;
                                         }
@@ -303,7 +300,7 @@ pub(crate) async fn run_peer(
                                             }
                                             control = enabled;
                                             audio_enabled = next_audio;
-                                            input_ready = true;
+                                            input_channel.mark_ready();
                                         }
                                     }
                                     Reply::ConfigurationError { request_id, control: enabled, audio: next_audio, error } => {
@@ -313,7 +310,7 @@ pub(crate) async fn run_peer(
                                             }
                                             control = enabled;
                                             audio_enabled = next_audio;
-                                            input_ready = true;
+                                            input_channel.mark_ready();
                                         }
                                     }
                                     Reply::Clipboard { text } => {
@@ -347,9 +344,16 @@ pub(crate) async fn run_peer(
                             _ => {},
                         },
                     }
+                    if input_channel.is_open() && let Some((enabled, message)) = deferred_configuration.take() {
+                        if enabled && input_channel.view_only() {
+                            configuration.fail(false, audio_enabled, "Desktop input is unavailable")?;
+                        } else {
+                            peer.send_text("deskfleet-input", &message).await?;
+                        }
+                    }
                     #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
                     {
-                        let enabled = control && input_open && input_ready && !input_paused;
+                        let enabled = input_channel.ready_sender(control).is_some() && !input_paused;
                         if enabled != rendered_input_enabled {
                             let _ = proxy.send_event(WindowEvent::InputEnabled(enabled));
                             rendered_input_enabled = enabled;
@@ -364,7 +368,7 @@ pub(crate) async fn run_peer(
             }
             #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
             let _ = proxy.send_event(WindowEvent::InputEnabled(false));
-            if input_open {
+            if let Some(input_wire) = input_channel.ready_sender(control) {
                 let _ = input_wire.send(&peer, &InputEvent::ReleaseAll).await;
             }
             decode_stop.send_replace(true);

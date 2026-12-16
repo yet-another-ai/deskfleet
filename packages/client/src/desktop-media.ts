@@ -45,6 +45,8 @@ export interface DesktopMediaApi {
   connectionFailureReason?(sessionId: string): RelayDeniedReason | null | undefined
   target(options?: { background?: boolean }): Promise<LocalDesktopTarget>
   capabilities(): Promise<DesktopCapabilities>
+  /** Used only when a desktop input answer does not declare a protocol. */
+  daemonVersion(): Promise<string>
   offer(options: DesktopOffer): Promise<{ sdp: string }>
   candidate(sessionId: string, candidate: IceCandidate): Promise<void>
   start(options: DesktopStart): Promise<void>

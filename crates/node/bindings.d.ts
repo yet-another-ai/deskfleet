@@ -76,6 +76,8 @@ export declare class NativePeer {
   setDesktopControl(enabled: boolean): Promise<void>
   /** Toggle this peer's negotiated audio without changing shared capture. */
   setDesktopAudio(enabled: boolean): void
+  /** Pin desktop reply routing after the daemon identifies the input profile. */
+  selectDesktopInputChannels(split: boolean): void
   /** Apply a desktop DataChannel message after the daemon checks its control grant. */
   sendDesktopInput(message: string): Promise<void>
   stopDesktop(): Promise<void>

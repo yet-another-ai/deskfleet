@@ -90,8 +90,7 @@ permissions:
   contents: read
 
 jobs:
-  # Checks that need no Rust compilation. They fail fast on formatting,
-  # dependency, script, and Web type errors before the platform tests start.
+  # Fast checks and isolated protocol probes run before the platform tests.
   preflight:
     name: Preflight
     runs-on: ubuntu-26.04
@@ -99,6 +98,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          # Replay the pinned JSON releases and check the PR base schema.
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Set up build environment
@@ -110,6 +111,25 @@ jobs:
 
       - name: Run preflight checks
         run: mise run ci:preflight
+
+      - name: Verify desktop input compatibility
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          mise run check:desktop-input
+          git diff --exit-code -- packages/protocol/src/generated crates/desktop-viewer/src/generated
+          test -z "$(git ls-files --others --exclude-standard -- packages/protocol/src/generated crates/desktop-viewer/src/generated)"
+          # Also protect released fields across multiple changes on main. The
+          # first Protobuf release has no earlier schema to compare against.
+          release=$(git describe --tags --match 'v[0-9]*' --abbrev=0 HEAD || true)
+          for ref in "$BASE_SHA" "$release"; do
+            if [[ -z "$ref" || "$ref" =~ ^0+$ ]]; then continue; fi
+            git rev-parse --verify "$ref^{commit}" >/dev/null
+            if git cat-file -e "$ref:buf.yaml" 2>/dev/null; then
+              git archive --format=zip --output=target/input-base.zip "$ref" buf.yaml proto
+              mise exec -- pnpm exec buf breaking --against target/input-base.zip
+            fi
+          done
 
       - &failed-job
         if: failure()

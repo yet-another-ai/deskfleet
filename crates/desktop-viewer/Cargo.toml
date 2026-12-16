@@ -25,6 +25,7 @@ wgpu = { workspace = true, features = ["wgsl", "gles"] }
 bytes.workspace = true
 opus.workspace = true
 parking_lot.workspace = true
+prost = "0.14.6"
 rtc.workspace = true
 serde.workspace = true
 serde_json.workspace = true

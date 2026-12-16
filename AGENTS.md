@@ -58,7 +58,9 @@ product website and user manual.
   global IPC/quit hooks.
 - `PROTOCOL_VERSION` remains `1` until maintainers explicitly declare the first
   protocol freeze. Evolve provisional contracts in place. Do not add version-bump
-  tasks or compatibility layers for earlier provisional shapes.
+  tasks or compatibility layers for earlier provisional shapes. Desktop input
+  has an explicit exception. Retain both released JSON profiles and their
+  cross-version checks until a maintainer explicitly schedules their removal.
 
 ## Development workflow
 

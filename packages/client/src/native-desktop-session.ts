@@ -1,3 +1,4 @@
+import type { DesktopInputProtocol } from "@deskfleet/protocol/desktop-input"
 import type { CentralApi } from "./central.ts"
 import type { DesktopErrorReason, IceCandidate, VideoCodec } from "./desktop-media.ts"
 import type { DesktopInputMessage } from "./desktop-input.ts"
@@ -30,7 +31,7 @@ export interface ViewerUiState {
 
 export type ViewerCommand =
   | { type: "start"; title: string; codec: VideoCodec; width: number; height: number; iceServers: { urls: string[]; username?: string; credential?: string }[]; relayOnly: boolean; control: boolean; audio: boolean; audioMuted: boolean }
-  | { type: "answer"; sdp: string }
+  | { type: "answer"; sdp: string; inputProtocol?: DesktopInputProtocol | "none" }
   | { type: "candidate"; candidate: IceCandidate }
   | { type: "ui"; state: ViewerUiState }
   | { type: "configure"; control: boolean; audio: boolean }
@@ -240,6 +241,10 @@ export function openNativeDesktopSession(
           break
         case "setControl":
           if (event.control === options.control) break
+          if (event.control && current?.inputUnavailable) {
+            update({ settingsError: current.inputUnavailable })
+            break
+          }
           options = { ...options, control: event.control }
           update({ control: event.control, inputReady: false, settingsError: undefined })
           current?.setControl(event.control)

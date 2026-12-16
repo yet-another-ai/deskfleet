@@ -1,0 +1,11 @@
+[
+  {"packet":{"type":"input","epoch":1,"event":{"type":"key","code":"KeyA","pressed":true,"repeat":false}},"bytes":[8,1,106,8,10,4,75,101,121,65,16,1]},
+  {"packet":{"type":"pointerMove","x":0.25,"y":0.75,"sequence":1,"epoch":1},"bytes":[8,1,16,1,82,18,9,0,0,0,0,0,0,208,63,17,0,0,0,0,0,0,232,63]},
+  {"packet":{"type":"input","epoch":2,"event":{"type":"wheel","deltaX":-1,"deltaY":3},"pointer":{"x":0.25,"y":0.75}},"bytes":[8,2,26,18,9,0,0,0,0,0,0,208,63,17,0,0,0,0,0,0,232,63,98,18,9,0,0,0,0,0,0,240,191,17,0,0,0,0,0,0,8,64]},
+  {"packet":{"type":"input","epoch":3,"event":{"type":"pointerButton","button":0,"pressed":true,"x":0.5,"y":0.75}},"bytes":[8,3,90,22,16,1,26,18,9,0,0,0,0,0,0,224,63,17,0,0,0,0,0,0,232,63]},
+  {"packet":{"type":"clipboard","epoch":3,"sequence":1,"text":"hello 世界"},"bytes":[8,3,16,1,114,12,104,101,108,108,111,32,228,184,150,231,149,140]},
+  {"packet":{"type":"input","epoch":4,"event":{"type":"key","code":"ControlLeft","pressed":true,"repeat":false}},"bytes":[8,4,106,15,10,11,67,111,110,116,114,111,108,76,101,102,116,16,1]},
+  {"packet":{"type":"input","epoch":5,"event":{"type":"key","code":"KeyV","pressed":true,"repeat":false},"clipboard":1},"bytes":[8,5,32,1,106,8,10,4,75,101,121,86,16,1]},
+  {"packet":{"type":"input","epoch":6,"event":{"type":"secureAttention"}},"bytes":[8,6,122,0]},
+  {"packet":{"type":"input","epoch":7,"event":{"type":"releaseAll"}},"bytes":[8,7,130,1,0]}
+]
