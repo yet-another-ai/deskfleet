@@ -2,6 +2,7 @@ import { join } from "node:path"
 import { hostname } from "node:os"
 import type { RunningAgentSession } from "../agent/sessions.ts"
 import type { CentralClient } from "../central/client.ts"
+import type { ActiveDesktopController } from "@deskfleet/protocol/control"
 import { centralUrl, type CentralStatus, type EnrollmentTarget, type HostCentralStatus, type MachineEnrollment, type PreparedEnrollment } from "@deskfleet/protocol/central"
 import { loadMachineRegistrations, newMachineDirectory, registrationKey, saveMachineRegistrations, type MachineRegistration } from "./directory.ts"
 import { createMachineContainer, type MachineContainer, type MachineOptions } from "../core/machine-container.ts"
@@ -28,13 +29,29 @@ export class MachineRuntime {
   #changes: Promise<unknown> = Promise.resolve()
   #stopping: Promise<void> | undefined
   #closing: Promise<void> | undefined
+  readonly #controllerListeners = new Set<() => void>()
 
   constructor(directory: string, options: MachineOptions) {
     this.#directory = directory
     this.#options = {
       ...options,
       peerUpdates: current => this.#all().map(machine => machine.providerUpdates).filter(updates => updates !== current),
+      onDesktopControllersChanged: () => {
+        for (const listener of this.#controllerListeners) {
+          try { listener() }
+          catch (error) { console.error("Desktop controller change listener failed", error) }
+        }
+      },
     }
+  }
+
+  activeDesktopControllers(): ActiveDesktopController[] {
+    return this.#all().flatMap(machine => machine.central.activeDesktopControllers())
+  }
+
+  onDesktopControllersChanged(listener: () => void): () => void {
+    this.#controllerListeners.add(listener)
+    return () => { this.#controllerListeners.delete(listener) }
   }
 
   async #open(directory: string, options: MachineOptions & { serverUrl?: string; teamId?: string }): Promise<Machine> {

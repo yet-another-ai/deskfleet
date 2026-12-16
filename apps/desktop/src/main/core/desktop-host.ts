@@ -87,6 +87,8 @@ export function startDesktopHost(): void {
       windowIpc: ipc.windowIpc,
       transferMiniIpc: () => ipc.transferMiniIpc,
       attachTransferMiniRenderer: window => ipc.attachTransferMiniRenderer(window),
+      remoteControlMiniIpc: () => ipc.remoteControlMiniIpc,
+      attachRemoteControlMiniRenderer: window => ipc.attachRemoteControlMiniRenderer(window),
       userData,
       daemonDirectory,
       workspaceDirectory,

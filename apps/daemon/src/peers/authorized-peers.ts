@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util"
 import { AgentChannel, type AgentChannelSessions } from "../agent/channel.ts"
 import { AGENT_CHANNEL, type AgentActor, type AgentMethod } from "@deskfleet/protocol/agent"
 import type { ControlPeers } from "../control/server.ts"
-import { desktopErrorEvent, desktopStartupCleanupFailure, desktopStartupFailure, type DesktopStart, type IceCandidate } from "@deskfleet/protocol/control"
+import { desktopErrorEvent, desktopStartupCleanupFailure, desktopStartupFailure, type ActiveDesktopController, type DesktopStart, type IceCandidate } from "@deskfleet/protocol/control"
 import type { LocalPeerGrant, MachineCredentials, PeerAuthorization, PeerOffer, PeerSignal } from "@deskfleet/protocol/central"
 import { TerminalChannel } from "../terminals/channel.ts"
 import { TERMINAL_CHANNEL } from "@deskfleet/protocol/terminal"
@@ -105,10 +105,12 @@ export class AuthorizedPeers {
   readonly #signal: (peerId: string, event: PeerSignal) => void
   readonly #now: () => number
   readonly #desktopErrorDrainMs: number
+  readonly #onDesktopControllersChanged?: (controllers: ActiveDesktopController[]) => void
   readonly #peers = new Map<string, AuthorizedPeer>()
   readonly #closing = new Map<string, Promise<void>>()
   readonly #used = new Map<string, number>()
   readonly #initiators = new Map<string, (grant?: PeerAuthorization) => Promise<void>>()
+  #desktopControllers: ActiveDesktopController[] = []
   #credentials: MachineCredentials | undefined
   #desktopStreams: RegistrationDesktopStreams | undefined
   #identity: { originId: string; machineId: string }
@@ -121,6 +123,7 @@ export class AuthorizedPeers {
     signal: (peerId: string, event: PeerSignal) => void; now?: () => number
     desktopErrorDrainMs?: number
     authorizeMcpPorts?: () => Promise<void>
+    onDesktopControllersChanged?: (controllers: ActiveDesktopController[]) => void
   }) {
     this.#native = options.peers; this.#agents = options.agents; this.#terminals = options.terminals
     this.#superAgent = options.superAgent
@@ -138,6 +141,29 @@ export class AuthorizedPeers {
     }
     this.#now = options.now ?? Date.now
     this.#desktopErrorDrainMs = options.desktopErrorDrainMs ?? DESKTOP_ERROR_DRAIN_TIMEOUT_MS
+    this.#onDesktopControllersChanged = options.onDesktopControllersChanged
+  }
+
+  /** Controllers whose desktop stream has started with input forwarding enabled. */
+  activeDesktopControllers(): ActiveDesktopController[] {
+    return this.#desktopControllers.map(controller => ({ ...controller }))
+  }
+
+  #syncDesktopControllers(): void {
+    const next = [...this.#peers.values()]
+      .filter(peer => peer.authorization.purpose === "desktop" && peer.desktopStart === "started"
+        && peer.input?.controlling && !peer.local)
+      .map(peer => ({
+        peerId: peer.authorization.peerId,
+        teamId: peer.authorization.teamId,
+        userId: peer.authorization.actor.userId,
+        deviceId: peer.authorization.actor.deviceId,
+        expiresAt: peer.authorization.expiresAt,
+      }))
+    if (isDeepStrictEqual(next, this.#desktopControllers)) return
+    this.#desktopControllers = next
+    try { this.#onDesktopControllersChanged?.(this.activeDesktopControllers()) }
+    catch (error) { console.error("Desktop controller change listener failed", error) }
   }
 
   bind(credentials: MachineCredentials): void {
@@ -250,7 +276,8 @@ export class AuthorizedPeers {
       })
       if (purpose === "desktop") owned.input = new DesktopInputChannel(peer,
         () => { this.#live(params.peerId, "desktop:stream") },
-        () => { this.#live(params.peerId, "desktop:control") })
+        () => { this.#live(params.peerId, "desktop:control") },
+        () => { if (this.#peers.get(params.peerId) === owned) this.#syncDesktopControllers() })
       if (purpose === "ports") {
         this.#live(params.peerId, "ports:forward")
         if (owned.authorization.actor.sourceMachine) await this.#checkPortConsent(params.peerId, owned)
@@ -444,6 +471,7 @@ export class AuthorizedPeers {
       await owned.input!.started(options.control === true, options.audio ?? (owned.audioOffered === true))
       this.#live(id, "desktop:stream")
       owned.desktopStart = "started"
+      this.#syncDesktopControllers()
     } catch (error) {
       const startupError = desktopStartupFailure(error, native.takeMediaFailure?.())
       try { await this.close(id) }
@@ -527,6 +555,7 @@ export class AuthorizedPeers {
     const peer = this.#peers.get(id)
     if (!peer) return
     this.#peers.delete(id)
+    this.#syncDesktopControllers()
     clearTimeout(peer.timer)
     clearTimeout(peer.terminalErrorTimer)
     clearTimeout(peer.portConsentTimer)

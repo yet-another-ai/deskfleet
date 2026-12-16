@@ -1508,7 +1508,14 @@ dedicated input thread; napi only forwards bounded messages asynchronously.
 Loading the addon and viewing a desktop do not initialize input. One controller
 per daemon process is allowed; additional peers may continue viewing.
 
-The daemon starts input for the capture's selected display and sends `ready` only
+While input forwarding is enabled, the local daemon reports the active
+controller's peer, Team, user, device, and grant-expiry identifiers over its
+authenticated local control socket. The Electron host opens a small frameless,
+always-on-top, non-focusable BrowserWindow that shows the controller's
+Team-member name (resolved by the signed-in account with a generic fallback) and
+closes it when control is disabled or the peer ends. The indicator has its own
+sandboxed preload and never exposes input or account authority. The daemon starts
+input for the capture's selected display and sends `ready` only
 after startup and DataChannel opening. If capture or input enablement fails, start
 waits for peer cleanup before reporting the failure. Cleanup diagnostics preserve
 the original encoder failure classification so codec fallback remains available.
