@@ -9,6 +9,7 @@ const CANDIDATE_CAPACITY: usize = 2;
 pub(crate) struct FrameQueue<T> {
     frames: VecDeque<T>,
     pub(crate) received: u64,
+    pub(crate) coalesced: u64,
     pub(crate) dropped: u64,
     pub(crate) max_candidates: usize,
 }
@@ -18,6 +19,7 @@ impl<T> Default for FrameQueue<T> {
         Self {
             frames: VecDeque::with_capacity(CANDIDATE_CAPACITY),
             received: 0,
+            coalesced: 0,
             dropped: 0,
             max_candidates: 0,
         }

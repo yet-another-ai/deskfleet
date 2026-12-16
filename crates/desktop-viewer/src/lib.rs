@@ -11,6 +11,15 @@ mod android_window;
 mod audio;
 #[cfg(any(target_os = "macos", target_os = "ios", test))]
 mod av1_config;
+#[cfg(any(
+    target_os = "windows",
+    target_os = "macos",
+    target_os = "android",
+    target_os = "ios",
+    target_env = "ohos",
+    test
+))]
+mod av1_obu;
 mod clipboard;
 #[cfg(target_os = "android")]
 mod clipboard_android;

@@ -6,6 +6,7 @@ use std::time::Instant;
 use parking_lot::{Mutex, MutexGuard};
 
 use crate::queue::FrameQueue;
+use crate::stream_stats::Submissions;
 
 pub(crate) enum FramePixels {
     Rgba(Vec<u8>),
@@ -68,11 +69,16 @@ impl GpuTarget {
 pub(crate) struct FrameStore {
     queue: Mutex<FrameQueue<Frame>>,
     target: Mutex<Option<Arc<GpuTarget>>>,
+    pub(crate) submissions: Mutex<Submissions>,
 }
 
 impl FrameStore {
     pub(crate) fn lock(&self) -> MutexGuard<'_, FrameQueue<Frame>> {
         self.queue.lock()
+    }
+
+    pub(crate) fn submitted(&self, ready_at: Instant) {
+        self.submissions.lock().record(ready_at, Instant::now());
     }
 
     pub(crate) fn set_gpu_target(&self, target: Option<GpuTarget>) {

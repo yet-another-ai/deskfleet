@@ -36,7 +36,7 @@ pub(crate) struct Video {
     // PyroWave can synchronize its renderer from this time onward.
     // Other codecs and stopped streams leave this unset.
     gpu_sync_after: Option<Instant>,
-    pending: bool,
+    pending_ready_at: Option<Instant>,
     gpu_submitted: u64,
     submitted: u64,
     ready_age_ms: f64,
@@ -52,7 +52,7 @@ impl Video {
             gpu: None,
             image_device: None,
             gpu_sync_after: None,
-            pending: false,
+            pending_ready_at: None,
             gpu_submitted: 0,
             submitted: 0,
             ready_age_ms: 0.,
@@ -89,9 +89,9 @@ impl Video {
             && !self.gpu.as_ref().is_some_and(|gpu| gpu.matches(device))
         {
             self.image_device = None;
-            self.pending = false;
+            self.pending_ready_at = None;
         }
-        if self.pending {
+        if self.pending_ready_at.is_some() {
             return Ok(());
         }
         let frame = self.frames.lock().pop();
@@ -120,7 +120,6 @@ impl Video {
                 Some(pixels)
             }
         };
-        self.ready_age_ms = frame.ready_at.elapsed().as_secs_f64() * 1000.;
         self.dimensions = dimensions;
         let previous = self.image.take();
         if let Some(pixels) = pixels {
@@ -135,7 +134,7 @@ impl Video {
         if let Some(previous) = previous {
             window.on_next_frame(move |window, cx| cx.drop_image(previous, Some(window)));
         }
-        self.pending = true;
+        self.pending_ready_at = Some(frame.ready_at);
         Ok(())
     }
 
@@ -149,25 +148,27 @@ impl Video {
             window
                 .paint_image(bounds, video, Corners::default(), image.clone(), 0, false)
                 .map_err(|error| error.to_string())?;
-            if self.pending {
-                self.submitted += 1;
-                self.pending = false;
-            }
+            self.record_submission(false);
         }
         if self.image_device.is_some()
             && let Some(gpu) = &mut self.gpu
         {
             match gpu.paint(video, window) {
-                Ok(true) if self.pending => {
-                    self.submitted += 1;
-                    self.gpu_submitted += 1;
-                    self.pending = false;
-                }
-                Ok(_) => {}
+                Ok(true) => self.record_submission(true),
+                Ok(false) => {}
                 Err(error) => self.fallback(window, error),
             }
         }
         self.stats()
+    }
+
+    fn record_submission(&mut self, gpu: bool) {
+        if let Some(ready_at) = self.pending_ready_at.take() {
+            self.frames.submitted(ready_at);
+            self.ready_age_ms = ready_at.elapsed().as_secs_f64() * 1000.;
+            self.submitted += 1;
+            self.gpu_submitted += u64::from(gpu);
+        }
     }
 
     fn fallback(&mut self, window: &mut Window, error: Error) {
@@ -183,7 +184,7 @@ impl Video {
         self.frames.set_gpu_target(None);
         // A pending packed image can still be painted while the GPU recovers.
         if self.image_device.take().is_some() {
-            self.pending = false;
+            self.pending_ready_at = None;
         }
         self.gpu.take()
     }
@@ -203,7 +204,8 @@ impl Video {
         }
         let frames = self.frames.lock();
         protocol::emit(json!({
-            "type": "stats", "decodedFrames": frames.received,
+            "type": "stats", "decodedFrames": frames.received + frames.coalesced,
+            "coalescedFrames": frames.coalesced,
             "submittedFrames": self.submitted, "gpuSubmittedFrames": self.gpu_submitted, "droppedFrames": frames.dropped,
             "width": self.dimensions.0, "height": self.dimensions.1,
             "maxCandidates": frames.max_candidates, "readyToSubmitMs": self.ready_age_ms,
@@ -224,10 +226,11 @@ impl Video {
         self.dimensions = (0, 0);
         self.gpu_sync_after = None;
         self.image_device = None;
-        self.pending = false;
+        self.pending_ready_at = None;
         self.submitted = 0;
         self.gpu_submitted = 0;
         self.ready_age_ms = 0.;
+        self.last_stats = Instant::now();
     }
 }
 
@@ -258,16 +261,35 @@ mod tests {
         let now = Instant::now();
         assert!(!video.gpu_sync_due(now));
         video.gpu_sync_after = Some(now);
-        video.pending = true;
+        video.pending_ready_at = Some(now);
         assert!(video.gpu_sync_due(now));
         let _ = video.retry_gpu_after_failure(now);
         let retry = now + GPU_RETRY_DELAY;
-        assert!(video.pending);
+        assert_eq!(video.pending_ready_at, Some(now));
         assert!(!video.gpu_sync_due(retry - Duration::from_millis(1)));
         assert!(video.gpu_sync_due(retry));
         let _ = video.retry_gpu_after_failure(retry);
         assert!(!video.gpu_sync_due(retry));
         assert!(video.gpu_sync_due(retry + GPU_RETRY_DELAY));
+    }
+
+    #[test]
+    fn repainting_the_same_image_does_not_inflate_submission_rate() {
+        let mut video = Video::new(Frames::default());
+        let now = Instant::now();
+        video.frames.submissions.lock().begin_peer(now);
+        video.pending_ready_at = Some(now);
+        video.record_submission(false);
+        video.record_submission(false);
+        video.pending_ready_at = Some(Instant::now());
+        video.record_submission(true);
+        video.record_submission(true);
+        assert_eq!(video.submitted, 2);
+        assert_eq!(video.gpu_submitted, 1);
+        assert_eq!(
+            video.frames.submissions.lock().sample(Instant::now()).count,
+            2
+        );
     }
 
     #[test]

@@ -42,42 +42,13 @@ impl Bits<'_> {
 
 /// Parse the sequence OBU rather than trusting remote display dimensions or
 /// synthesizing an av1C record that disagrees with the compressed stream.
-pub(crate) fn sequence(bytes: &[u8]) -> Result<Option<Config>, Error> {
-    let mut offset = 0;
-    while offset < bytes.len() {
-        let start = offset;
-        let header = bytes[offset];
-        offset += 1;
-        if header & 0x81 != 0 || header & 2 == 0 {
-            return Err("invalid sized AV1 OBU".into());
+pub(crate) fn sequence(mut bytes: &[u8]) -> Result<Option<Config>, Error> {
+    while !bytes.is_empty() {
+        let start = bytes;
+        let (kind, payload) = crate::av1_obu::next(&mut bytes)?;
+        if kind == 1 {
+            return parse(payload, &start[..start.len() - bytes.len()]).map(Some);
         }
-        if header & 4 != 0 {
-            offset += 1;
-        }
-        let mut length = 0usize;
-        let mut complete = false;
-        for shift in (0..56).step_by(7) {
-            let byte = *bytes.get(offset).ok_or("truncated AV1 OBU size")?;
-            offset += 1;
-            length |= usize::from(byte & 127)
-                .checked_shl(shift)
-                .ok_or("AV1 OBU size overflow")?;
-            if byte & 128 == 0 {
-                complete = true;
-                break;
-            }
-        }
-        if !complete {
-            return Err("invalid AV1 OBU size".into());
-        }
-        let end = offset
-            .checked_add(length)
-            .filter(|end| *end <= bytes.len())
-            .ok_or("truncated AV1 OBU")?;
-        if (header >> 3) & 15 == 1 {
-            return parse(&bytes[offset..end], &bytes[start..end]).map(Some);
-        }
-        offset = end;
     }
     Ok(None)
 }
