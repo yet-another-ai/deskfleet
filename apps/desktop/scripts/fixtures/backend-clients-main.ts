@@ -9,12 +9,13 @@ import { provideLocalChannels } from "../../src/main/core/local-channels.ts"
 import { provideMuxChannels } from "../../src/main/core/mux-channels.ts"
 import { nativeMuxPeer } from "../../src/main/core/mux-peer.ts"
 import { attachMainRenderer, getMainIpc } from "../../src/main/core/ipc.ts"
-import { keepAwakeCoreKey, localAgentCoreKey, mainIpcCoreKey, notificationSettingsCoreKey } from "../../src/main/core/keys.ts"
+import { keepAwakeCoreKey, localAgentCoreKey, mainIpcCoreKey, notificationSettingsCoreKey, privacyScreenCoreKey } from "../../src/main/core/keys.ts"
 import { provideSettings, publishLocalAgentState } from "../../src/main/core/settings.ts"
 import { LocalAgentController } from "../../src/main/core/local-agent-controller.ts"
 import { OnboardingController } from "../../src/main/core/onboarding-controller.ts"
 import { provideOnboarding } from "../../src/main/core/onboarding.ts"
 import { KeepAwakeController } from "../../src/main/core/keep-awake.ts"
+import { PrivacyScreenController } from "../../src/main/core/privacy-screen.ts"
 import { NotificationSettingsController } from "../../src/main/core/notification-settings.ts"
 import { createLocalAgentRuntime } from "../../src/main/core/local-agent-runtime.ts"
 import { configureRendererPermissions, registerRendererScheme, resolveRendererResourcePath } from "../../src/main/core/renderer-protocol.ts"
@@ -390,6 +391,7 @@ void app.whenReady().then(async () => {
     provide(container, mainIpcCoreKey, () => mainIpc)
     provide(container, localAgentCoreKey, () => agent)
     provide(container, keepAwakeCoreKey, () => awake)
+    provide(container, privacyScreenCoreKey, () => new PrivacyScreenController(join(app.getPath("userData"), "privacy-screen.json")))
     provide(container, notificationSettingsCoreKey, () => new NotificationSettingsController(join(app.getPath("userData"), "notifications.json")))
     provideSettings(container, { daemonDirectory: context.daemonDirectory })
     provideCentralAccount(container, { openAuthorization: async url => {

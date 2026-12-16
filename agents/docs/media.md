@@ -836,6 +836,22 @@ including server-provided STUN/TURN configuration. The daemon checks the
 to authorized Team members currently carry both actions; a stream-only grant
 cannot inject input.
 
+## Host privacy screen
+
+The desktop client can cover its local displays while a non-preview remote
+desktop viewer is connected. The cover windows are excluded from capture so
+the remote viewer still receives the desktop: Windows applies Chromium's
+`SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` through
+`setContentProtection`, while macOS capture filters out on-screen
+`SCWindow`s titled `DeskFleet Privacy Screen` when building the
+`SCContentFilter`. The daemon counts only started desktop peers whose start
+options omit `preview`, so thumbnail previews never activate the cover. The
+count is delivered with the local control handshake and through
+`desktopViewersChanged` events; closing a peer, stopping capture on a terminal
+stream error, or revoking it decrements the count. See the
+[desktop privacy screen guide](../../apps/desktop/README.md#privacy-screen) for
+the preference and window behavior.
+
 ## Native desktop window
 
 The Linux, Windows, and macOS Electron clients and native Android/iOS clients

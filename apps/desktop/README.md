@@ -435,6 +435,29 @@ inhibitor policies. Keep Awake does not unlock a locked session or override
 manual locking, explicit sleep, or security policies that independently lock the
 session.
 
+## Privacy screen
+
+**Settings → Preferences → Privacy screen** covers every local display with a
+static privacy cover while a non-preview remote desktop viewer is connected to
+the daemon hosted or reused by this desktop client. It is disabled by default.
+The preference is saved in `privacy-screen.json` under Electron's `userData`
+directory and restored on startup.
+
+The main process learns the active non-preview viewer count from the local
+daemon connection. Background desktop previews use explicit `preview` streams
+and do not activate the cover. When the last full viewer disconnects, the
+preference is disabled, or the app quits, all cover windows close without
+changing the saved preference.
+
+Cover windows span each display at the screen-saver level, do not take input
+focus, and pass pointer events through so injected remote input still reaches
+the desktop underneath. On Windows the cover uses `WDA_EXCLUDEFROMCAPTURE`;
+macOS ScreenCaptureKit ignores `NSWindowSharingNone`, so the macOS capture
+backend excludes windows titled `DeskFleet Privacy Screen`. Remote viewers
+therefore keep seeing the desktop while people near the host see only the
+cover. Adding or moving a display updates the cover windows while a session is
+active.
+
 ## Worktree root directory
 
 **Settings → Preferences → Worktree root directory** chooses where this computer

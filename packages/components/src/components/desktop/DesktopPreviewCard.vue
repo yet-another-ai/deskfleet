@@ -32,7 +32,7 @@ const status = computed(() => {
 
 function connect(): void {
   if (!props.active || !codecs.value.length) return
-  void connection.connect({ displayId: props.display.id, codecs: codecs.value, audio: false, control: false, fps: 1, bitrateBps: 150_000, maxWidth: 320, maxHeight: 180 })
+  void connection.connect({ displayId: props.display.id, codecs: codecs.value, audio: false, control: false, fps: 1, bitrateBps: 150_000, maxWidth: 320, maxHeight: 180, preview: true })
 }
 
 async function open(): Promise<void> {

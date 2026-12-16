@@ -381,6 +381,7 @@ export function useDesktopConnection(api: DesktopMediaApi) {
           ...(options.bitrateBps === undefined ? {} : { bitrateBps: options.bitrateBps }),
           ...(options.maxWidth === undefined ? {} : { maxWidth: options.maxWidth }),
           ...(options.maxHeight === undefined ? {} : { maxHeight: options.maxHeight }),
+          ...(options.preview ? { preview: true } : {}),
         },
         options, replaced: false,
         input: null, inputSender: null, inputUpdates: [], inputReady: false, startupInputReady: false, resetInputPending: false, inputFailure: null,

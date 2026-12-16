@@ -36,17 +36,29 @@ export function createLocalAgentRuntime(options: LocalAgentRuntimeOptions): Loca
   let hosted: HostedDaemon | undefined
   return {
     get registrations() { return hosted?.registrations },
-    async connect(onDisconnect, onPermissionsChanged) {
+    async connect(onDisconnect, onPermissionsChanged, onDesktopViewersChanged = () => {}) {
       let permissions: DesktopPermissionsState | undefined
       let permissionsRevision = 0
+      let activeDesktopViewers = 0
+      let receivedDesktopViewersEvent = false
       const client = await DaemonClient.connect(event => {
-        if (event.kind !== "desktopPermissionsChanged") return
-        permissions = event.permissions
-        permissionsRevision += 1
-        onPermissionsChanged(permissions)
-      }, onDisconnect, options.directory)
+        if (event.kind === "desktopPermissionsChanged") {
+          permissions = event.permissions
+          permissionsRevision += 1
+          onPermissionsChanged(permissions)
+        } else if (event.kind === "desktopViewersChanged") {
+          receivedDesktopViewersEvent = true
+          activeDesktopViewers = event.active
+          onDesktopViewersChanged(activeDesktopViewers)
+        }
+      }, error => {
+        onDesktopViewersChanged(0)
+        onDisconnect(error)
+      }, options.directory)
+      if (!receivedDesktopViewersEvent) activeDesktopViewers = client.info!.activeDesktopViewers ?? 0
       return {
         get closed() { return client.closed },
+        get activeDesktopViewers() { return activeDesktopViewers },
         // Events can arrive alongside hello, before connect() resolves.
         get desktopPermissions() {
           return permissions ?? {
@@ -69,7 +81,11 @@ export function createLocalAgentRuntime(options: LocalAgentRuntimeOptions): Loca
           return permissions!
         },
         shutdown: async () => { await client.call("shutdown", {}) },
-        close: () => client.close(),
+        close: () => {
+          activeDesktopViewers = 0
+          onDesktopViewersChanged(0)
+          client.close()
+        },
       }
     },
     async start() {

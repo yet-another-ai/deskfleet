@@ -276,6 +276,8 @@ pub struct Start {
     max_height: Option<u32>,
     #[serde(default)]
     control: bool,
+    #[serde(default)]
+    preview: bool,
 }
 pub async fn start(
     req: HttpRequest,
@@ -297,7 +299,7 @@ pub async fn start(
     {
         return Err(ApiError::forbidden());
     }
-    Ok(web::Json(s.hub.request(&registration_id,"peer.start",json!({"peerId":p.as_str(),"displayId":b.display_id,"audio":b.audio,"fps":b.fps,"bitrateBps":b.bitrate_bps,"forceCodec":b.force_codec,"maxWidth":b.max_width,"maxHeight":b.max_height,"control":b.control}),None).await?))
+    Ok(web::Json(s.hub.request(&registration_id,"peer.start",json!({"peerId":p.as_str(),"displayId":b.display_id,"audio":b.audio,"fps":b.fps,"bitrateBps":b.bitrate_bps,"forceCodec":b.force_codec,"maxWidth":b.max_width,"maxHeight":b.max_height,"control":b.control,"preview":b.preview}),None).await?))
 }
 pub async fn close(
     req: HttpRequest,
@@ -607,13 +609,16 @@ pub(crate) mod tests {
     fn desktop_preview_accepts_video_bounds_without_enabling_control() {
         let preview: Start = serde_json::from_value(json!({
             "displayId": 1, "fps": 1, "bitrateBps": 150_000,
-            "maxWidth": 320, "maxHeight": 180,
+            "maxWidth": 320, "maxHeight": 180, "preview": true,
         }))
         .unwrap();
         assert_eq!(preview.max_width, Some(320));
         assert_eq!(preview.max_height, Some(180));
         assert_eq!(preview.fps, Some(1));
         assert!(!preview.control);
+        assert!(preview.preview);
+        let background: Start = serde_json::from_value(json!({"displayId": 1})).unwrap();
+        assert!(!background.preview);
     }
     pub(crate) fn sdp() -> String {
         format!(

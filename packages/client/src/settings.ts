@@ -7,7 +7,7 @@ import type {
   HostShellOption,
 } from "@deskfleet/protocol/host-settings"
 import type { BrowserNotificationPermission } from "./browser-notifications.ts"
-import type { LocalAgentSettingsApi } from "./local-agent.ts"
+import type { LocalAgentSettingsApi, PrivacyScreenState } from "./local-agent.ts"
 import type { RemoteAgentSettings } from "@deskfleet/protocol/remote-agent-settings"
 import type { WorktreePreferences } from "@deskfleet/protocol/worktree-preferences"
 
@@ -18,6 +18,7 @@ export type {
   HostSettingsPatch,
   HostSettingsSnapshot,
   HostShellOption,
+  PrivacyScreenState,
   RemoteAgentSettings,
   WorktreePreferences,
 }
@@ -81,6 +82,8 @@ export interface SettingsApi extends LocalAgentSettingsApi {
   setLaunchAtStartup(enabled: boolean): Promise<LaunchAtStartupState>
   getKeepAwake(): Promise<KeepAwakeState>
   setKeepAwake(enabled: boolean): Promise<KeepAwakeState>
+  getPrivacyScreen?(): Promise<PrivacyScreenState>
+  setPrivacyScreen?(enabled: boolean): Promise<PrivacyScreenState>
   getLinuxKeyring?(): Promise<LinuxKeyringState>
   setLinuxKeyring?(useSystemKeyring: boolean): Promise<LinuxKeyringState>
   getAutoDownloadUpdates(): Promise<AutoDownloadUpdatesState>

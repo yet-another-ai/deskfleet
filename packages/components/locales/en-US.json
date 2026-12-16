@@ -1232,6 +1232,8 @@
     "launchAtStartupUnavailable": "Available in the installed app on Linux, macOS, and Windows.",
     "keepAwake": "Keep Awake",
     "keepAwakeDescription": "Keep this computer and its display awake while DeskFleet is running, including in the tray.",
+    "privacyScreen": "Privacy screen",
+    "privacyScreenDescription": "Cover this computer's display while someone is connected to its remote desktop, hiding its contents from people nearby.",
     "linuxKeyring": "Use system keyring",
     "linuxKeyringDescription": "Store the desktop account token in the Linux system keyring. Turn off to avoid keyring unlock prompts during remote updates or restarts; you may need to sign in again after restarting.",
     "linuxKeyringRestartRequired": "Restart DeskFleet to apply",
@@ -2981,6 +2983,10 @@
     "connectErrorTitle": "Could not connect preview",
     "retry": "Retry",
     "unavailable": "Web preview is unavailable on this platform."
+  },
+  "privacyScreen": {
+    "coveredTitle": "Remote desktop in progress",
+    "coveredDescription": "This screen is hidden to protect your privacy. It will return when the session ends."
   },
   "startup": {
     "keychainUnavailable": "The login keychain is unavailable. Unlock it and try again.",

@@ -21,12 +21,12 @@ export function installOfflineSmokeStubs(defaultRoot: string, catalog?: CatalogS
   })
   handleApi(getMainIpc(), {
     get: settingsEvents.get, getLaunchAtStartup: settingsEvents.getLaunchAtStartup,
-    getKeepAwake: settingsEvents.getKeepAwake, getAutoDownloadUpdates: settingsEvents.getAutoDownloadUpdates,
+    getKeepAwake: settingsEvents.getKeepAwake, getPrivacyScreen: settingsEvents.getPrivacyScreen, getAutoDownloadUpdates: settingsEvents.getAutoDownloadUpdates,
     getHostSettings: settingsEvents.getHostSettings, patchHostSettings: settingsEvents.patchHostSettings,
     chooseHostSettingDirectory: settingsEvents.chooseHostSettingDirectory,
   }, {
     get: () => ({ enabled: false, status: "stopped" }),
-    getLaunchAtStartup: () => ({ available: false, enabled: false }), getKeepAwake: () => ({ enabled: false }),
+    getLaunchAtStartup: () => ({ available: false, enabled: false }), getKeepAwake: () => ({ enabled: false }), getPrivacyScreen: () => ({ enabled: false }),
     getAutoDownloadUpdates: () => ({ enabled: true, pauseOnMetered: true, installSource: "desktop_installer" }),
     getHostSettings: () => snapshot(),
     patchHostSettings: (patch: HostSettingsPatch) => { values = applyHostSettingsPatch(values, patch); return snapshot() },

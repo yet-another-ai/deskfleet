@@ -29,7 +29,7 @@ import { KeepAwakeController } from "./keep-awake.ts"
 import {
   auvBinaryCoreKey, auvPermissionsCoreKey, DESKTOP_MAIN_CORE_PRIVATE_KEYS, exitPromptCoreKey,
   attachTransferMiniRendererCoreKey, keepAwakeCoreKey, localAgentCoreKey, mainIpcCoreKey, notificationSettingsCoreKey,
-  transferMiniIpcCoreKey, updatesCoreKey, windowIpcCoreKey,
+  privacyScreenCoreKey, transferMiniIpcCoreKey, updatesCoreKey, windowIpcCoreKey,
 } from "./keys.ts"
 import type { BackgroundLifecycle } from "./lifecycle.ts"
 import { LocalAgentController, type LocalAgentRuntime } from "./local-agent-controller.ts"
@@ -40,6 +40,7 @@ import { provideNativeDesktop } from "./native-desktop.ts"
 import { provideNetworkDiagnostics } from "./network-diagnostics.ts"
 import { NotificationSettingsController } from "./notification-settings.ts"
 import { DesktopNotifications } from "./notifications.ts"
+import { createElectronPrivacyScreenHost, PrivacyScreenController, type PrivacyScreenHost } from "./privacy-screen.ts"
 import { provideOnboarding } from "./onboarding.ts"
 import { provideRendererSecurity } from "./renderer-protocol.ts"
 import { provideSettings, publishLocalAgentState } from "./settings.ts"
@@ -72,6 +73,7 @@ export interface DesktopCoreContainerOptions {
   readonly onAppearanceReady?: () => void
   readonly configureRendererSecurity?: boolean
   readonly powerSaveBlocker?: Pick<PowerSaveBlocker, "start" | "stop">
+  readonly privacyScreenHost?: PrivacyScreenHost
   readonly auvPath?: string | Promise<string>
   readonly localAgentRuntime?: LocalAgentRuntime
   readonly plugins?: readonly PluginDefinition[]
@@ -113,6 +115,16 @@ export function createDesktopCoreContainer(options: DesktopCoreContainerOptions)
     return ctrl
   })
 
+  const privacyScreen = provide(container, privacyScreenCoreKey, ({ on }) => {
+    const ctrl = new PrivacyScreenController(
+      join(options.userData, "privacy-screen.json"),
+      options.privacyScreenHost ?? createElectronPrivacyScreenHost(platform),
+    )
+    on("start", () => { try { ctrl.get() } catch (error) { console.error(error) } })
+    on("stop", () => ctrl.close())
+    return ctrl
+  })
+
   const googleTag = provideGoogleTag(container)
   const windowsDesktopService = provideWindowsDesktopService(container, platform)
   const auvBinary = provide(container, auvBinaryCoreKey, () => options.auvPath !== undefined
@@ -127,12 +139,13 @@ export function createDesktopCoreContainer(options: DesktopCoreContainerOptions)
     },
   })
   const localAgent = provide(container, localAgentCoreKey, {
-    dependsOn: { keepAwake: keepAwakeCoreKey, mainIpc: mainIpcCoreKey, auvBinary: auvBinaryCoreKey },
+    dependsOn: { keepAwake: keepAwakeCoreKey, mainIpc: mainIpcCoreKey, auvBinary: auvBinaryCoreKey, privacyScreen: privacyScreenCoreKey },
     build({ dependsOn, on }) {
       const ctrl = new LocalAgentController(
         join(options.userData, "settings.json"),
         options.localAgentRuntime ?? createLocalAgentRuntime({ directory: daemonDirectory, workspaceDirectory, auvPath: dependsOn.auvBinary }),
         state => publishLocalAgentState(state, dependsOn.mainIpc),
+        active => dependsOn.privacyScreen.setRemoteDesktopActive(active > 0),
       )
       on("stop", () => ctrl.close())
       return ctrl
@@ -143,7 +156,7 @@ export function createDesktopCoreContainer(options: DesktopCoreContainerOptions)
   const units = {
     mainIpc, windowIpc, lifecycle, application,
     appearanceController: appearance.controller, appearance: appearance.ipc,
-    keepAwake, googleTag,
+    keepAwake, privacyScreen, googleTag,
     windowsDesktopServiceController: windowsDesktopService.controller, windowsDesktopService: windowsDesktopService.ipc,
     auvBinary, auvPermissions, localAgent,
     onboardingController: onboarding.controller, onboarding: onboarding.ipc,

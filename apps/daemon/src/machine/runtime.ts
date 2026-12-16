@@ -26,6 +26,8 @@ export class MachineRuntime {
   #initial: { directory: string; machine: Machine } | undefined
   #identityToken: string | undefined
   #changes: Promise<unknown> = Promise.resolve()
+  readonly #desktopViewerListeners = new Set<(active: number) => void>()
+  #lastDesktopViewers = 0
   #stopping: Promise<void> | undefined
   #closing: Promise<void> | undefined
 
@@ -34,6 +36,28 @@ export class MachineRuntime {
     this.#options = {
       ...options,
       peerUpdates: current => this.#all().map(machine => machine.providerUpdates).filter(updates => updates !== current),
+      desktopViewersChanged: () => this.#notifyDesktopViewers(),
+    }
+  }
+
+  activeDesktopViewers(): number {
+    let active = 0
+    for (const machine of this.#all()) active += machine.activeDesktopViewers()
+    return active
+  }
+
+  onDesktopViewersChanged(listener: (active: number) => void): () => void {
+    this.#desktopViewerListeners.add(listener)
+    return () => { this.#desktopViewerListeners.delete(listener) }
+  }
+
+  #notifyDesktopViewers(): void {
+    const active = this.activeDesktopViewers()
+    if (active === this.#lastDesktopViewers) return
+    this.#lastDesktopViewers = active
+    for (const listener of [...this.#desktopViewerListeners]) {
+      try { listener(active) }
+      catch (error) { console.error("Desktop viewer listener failed", error) }
     }
   }
 

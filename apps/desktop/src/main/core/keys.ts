@@ -6,6 +6,7 @@ import type { MainIpcContext } from "./ipc.ts"
 import type { KeepAwakeController } from "./keep-awake.ts"
 import type { LocalAgentController } from "./local-agent-controller.ts"
 import type { NotificationSettingsController } from "./notification-settings.ts"
+import type { PrivacyScreenController } from "./privacy-screen.ts"
 import type { UpdateController } from "./update-controller.ts"
 import type { UpdateSettingsController } from "./update-settings.ts"
 import type { WindowsDesktopServiceController } from "./windows-desktop-service-controller.ts"
@@ -20,6 +21,7 @@ export const windowIpcCoreKey = defineKey<MainIpcContext>("deskfleet:desktop-mai
 export const transferMiniIpcCoreKey = defineKey<() => MainIpcContext>("deskfleet:desktop-main:core:transfer-mini-ipc", { exclusive: true })
 export const attachTransferMiniRendererCoreKey = defineKey<(window: BrowserWindow) => void>("deskfleet:desktop-main:core:attach-transfer-mini-renderer", { exclusive: true })
 export const keepAwakeCoreKey = defineKey<KeepAwakeController>("deskfleet:desktop-main:core:keep-awake", { exclusive: true })
+export const privacyScreenCoreKey = defineKey<PrivacyScreenController>("deskfleet:desktop-main:core:privacy-screen", { exclusive: true })
 export const windowsDesktopServiceCoreKey = defineKey<WindowsDesktopServiceController | undefined>("deskfleet:desktop-main:core:windows-desktop-service", { exclusive: true })
 export const auvBinaryCoreKey = defineKey<string>("deskfleet:desktop-main:core:auv-binary", { exclusive: true })
 export const auvPermissionsCoreKey = defineKey<AuvPermissionsController | undefined>("deskfleet:desktop-main:core:auv-permissions", { exclusive: true })
@@ -35,6 +37,7 @@ export const DESKTOP_MAIN_CORE_PRIVATE_KEYS: readonly KeyReference[] = [
   transferMiniIpcCoreKey,
   attachTransferMiniRendererCoreKey,
   keepAwakeCoreKey,
+  privacyScreenCoreKey,
   windowsDesktopServiceCoreKey,
   auvBinaryCoreKey,
   auvPermissionsCoreKey,

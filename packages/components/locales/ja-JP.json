@@ -1232,6 +1232,8 @@
     "launchAtStartupUnavailable": "Linux、macOS、Windows にインストールしたアプリで利用できます。",
     "keepAwake": "スリープを防止",
     "keepAwakeDescription": "DeskFleet の実行中は、トレイに格納されている間も、このコンピューターとディスプレイのスリープを防ぎます。",
+    "privacyScreen": "プライバシースクリーン",
+    "privacyScreenDescription": "誰かがこのコンピューターのリモートデスクトップに接続している間、周囲の人に画面を見られないよう表示を隠します。",
     "linuxKeyring": "システムキーリングを使用",
     "linuxKeyringDescription": "デスクトップのアカウントトークンを Linux のシステムキーリングに保存します。オフにするとリモート更新や再起動時のキーリング解除プロンプトを避けられます（再起動後に再サインインが必要になる場合があります）。",
     "linuxKeyringRestartRequired": "適用するには DeskFleet を再起動してください",
@@ -2956,6 +2958,10 @@
     "connectErrorTitle": "プレビューに接続できませんでした",
     "retry": "再試行",
     "unavailable": "このプラットフォームでは Web プレビューを利用できません。"
+  },
+  "privacyScreen": {
+    "coveredTitle": "リモートデスクトップ接続中",
+    "coveredDescription": "プライバシーを保護するため画面を隠しています。セッションが終了すると元に戻ります。"
   },
   "startup": {
     "keychainUnavailable": "ログインキーチェーンにアクセスできません。ロックを解除して再試行してください。",

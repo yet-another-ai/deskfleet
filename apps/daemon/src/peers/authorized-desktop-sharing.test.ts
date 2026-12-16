@@ -12,7 +12,7 @@ const identity = { originId: "origin", machineId: "1" }
 const sdp = "v=0\r\na=fingerprint:sha-256 AA:BB:CC\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:0\r\na=ice-ufrag:test\r\n"
 const preview = { displayId: 7, fps: 1, bitrateBps: 150_000, maxWidth: 320, maxHeight: 180 }
 
-function fixture() {
+function fixture(onDesktopViewersChanged?: (active: number) => void) {
   let now = epoch
   const calls = new Map<string, { config: DesktopConfig; pool: DesktopStreamPool | null | undefined }>()
   const closed = new Set<string>()
@@ -31,6 +31,7 @@ function fixture() {
       },
       close: async id => { closed.add(id); finish.get(id)?.() },
     },
+    ...(onDesktopViewersChanged ? { onDesktopViewersChanged } : {}),
   })
   peers.bind(credentials)
   const offer = async (id: string, scope = credentials, expiresAt = epoch + 86_400_000, actions = ["desktop:stream"]): Promise<PeerAuthorization> => {
@@ -98,6 +99,30 @@ for (const field of ["serverId", "teamId", "machineId"] as const) {
     assert.equal(f.calls.get("reconnected")!.pool, f.calls.get("new")!.pool)
   })
 }
+
+test("active desktop viewers exclude preview thumbnails and clear when peers close", async context => {
+  const counts: number[] = []
+  const f = fixture(active => counts.push(active))
+  context.after(() => f.peers.closeAll())
+  await f.offer("viewer")
+  await f.offer("thumb")
+  await f.offer("second")
+  await f.peers.start("thumb", { ...preview, preview: true })
+  assert.equal(f.peers.activeDesktopViewers, 0)
+  assert.deepEqual(counts, [])
+  await f.peers.start("viewer", { displayId: 1, fps: 30 })
+  assert.equal(f.peers.activeDesktopViewers, 1)
+  await f.peers.start("second", { displayId: 1, fps: 30 })
+  assert.equal(f.peers.activeDesktopViewers, 2)
+  assert.deepEqual(counts, [1, 2])
+  await f.peers.close("viewer")
+  assert.equal(f.peers.activeDesktopViewers, 1)
+  await f.peers.close("thumb")
+  assert.equal(f.peers.activeDesktopViewers, 1)
+  await f.peers.close("second")
+  assert.equal(f.peers.activeDesktopViewers, 0)
+  assert.deepEqual(counts, [1, 2, 1, 0])
+})
 
 test("separate registration owners cannot share pools through client start options", async context => {
   const first = fixture(), second = fixture()

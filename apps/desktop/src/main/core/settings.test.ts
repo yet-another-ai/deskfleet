@@ -21,7 +21,7 @@ vi.mock("./launch-at-startup.ts", () => ({ getLaunchAtStartup: vi.fn(), setLaunc
 import { createTestMainContainer } from "../test/container.ts"
 import { getLaunchAtStartup, setLaunchAtStartup } from "./launch-at-startup.ts"
 import { attachMainRenderer, getMainIpc, resetDesktopIpc } from "./ipc.ts"
-import { keepAwakeCoreKey, localAgentCoreKey, notificationSettingsCoreKey, updatesCoreKey } from "./keys.ts"
+import { keepAwakeCoreKey, localAgentCoreKey, notificationSettingsCoreKey, privacyScreenCoreKey, updatesCoreKey } from "./keys.ts"
 import { provideSettings, publishLocalAgentState } from "./settings.ts"
 
 const closers: Array<() => Promise<void> | void> = []
@@ -39,7 +39,7 @@ afterEach(async () => {
 })
 
 async function setup(mocks: {
-  controller?: unknown; keepAwake?: unknown; notifications?: unknown
+  controller?: unknown; keepAwake?: unknown; privacyScreen?: unknown; notifications?: unknown
   hostSettings?: unknown; updates?: unknown; linuxKeyring?: unknown
 } = {}) {
   const { container, stop, resolve } = createTestMainContainer({
@@ -47,6 +47,7 @@ async function setup(mocks: {
     provide: [
       [localAgentCoreKey, mocks.controller ?? empty],
       [keepAwakeCoreKey, mocks.keepAwake ?? empty],
+      [privacyScreenCoreKey, mocks.privacyScreen ?? empty],
       [notificationSettingsCoreKey, mocks.notifications ?? empty],
       ...(mocks.updates ? [[updatesCoreKey, { controller: empty, settings: mocks.updates }] as const] : []),
     ],
@@ -192,6 +193,20 @@ test("local Agent, startup, and Keep Awake settings validate writes and broadcas
   await expect(api.setKeepAwake(false)).rejects.toThrow("Could not save Keep Awake")
   keepAwake.get.mockImplementationOnce(() => { throw new Error("Invalid Keep Awake settings") })
   await expect(api.getKeepAwake()).rejects.toThrow("Invalid Keep Awake settings")
+})
+
+test("privacy screen settings validate booleans and report persistence failures", async () => {
+  const privacyScreen = {
+    get: vi.fn(() => ({ enabled: false })),
+    setEnabled: vi.fn((enabled: boolean) => ({ enabled })),
+  }
+  const { api } = await setup({ privacyScreen })
+  await expect(api.getPrivacyScreen!()).resolves.toEqual({ enabled: false })
+  await expect(api.setPrivacyScreen!("true" as never)).rejects.toThrow("Privacy screen setting must be a boolean")
+  expect(privacyScreen.setEnabled).not.toHaveBeenCalled()
+  await expect(api.setPrivacyScreen!(true)).resolves.toEqual({ enabled: true })
+  privacyScreen.setEnabled.mockImplementationOnce(() => { throw new Error("Could not save privacy screen") })
+  await expect(api.setPrivacyScreen!(false)).rejects.toThrow("Could not save privacy screen")
 })
 
 test("automatic update and Linux keyring settings validate writes, report failures, and handle unavailability", async () => {

@@ -933,6 +933,7 @@ export function createStorybookDesktopApi(): DeskfleetDesktopApi {
   const subscribe = () => () => {}
   const profiles = structuredClone(storybookProviderProfiles)
   let keepAwake = false
+  let privacyScreen = false
   let autoDownloadUpdates = true
   let pauseUpdatesOnMetered = true
   let installUpdatesOnQuit = true
@@ -1015,6 +1016,8 @@ export function createStorybookDesktopApi(): DeskfleetDesktopApi {
       setLaunchAtStartup: async (enabled) => ({ available: true, enabled: (launchAtStartup = enabled) }),
       getKeepAwake: async () => ({ enabled: keepAwake }),
       setKeepAwake: async (enabled) => ({ enabled: (keepAwake = enabled) }),
+      getPrivacyScreen: async () => ({ enabled: privacyScreen }),
+      setPrivacyScreen: async (enabled) => ({ enabled: (privacyScreen = enabled) }),
       getAutoDownloadUpdates: async () => ({ enabled: autoDownloadUpdates, pauseOnMetered: pauseUpdatesOnMetered, installOnQuit: installUpdatesOnQuit, installSource: "desktop_installer" }),
       setAutoDownloadUpdates: async (enabled) => ({ enabled: (autoDownloadUpdates = enabled), pauseOnMetered: pauseUpdatesOnMetered, installOnQuit: installUpdatesOnQuit, installSource: "desktop_installer" }),
       setPauseUpdatesOnMetered: async (enabled) => ({ enabled: autoDownloadUpdates, pauseOnMetered: (pauseUpdatesOnMetered = enabled), installOnQuit: installUpdatesOnQuit, installSource: "desktop_installer" }),

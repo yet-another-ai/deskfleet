@@ -13,6 +13,8 @@ export interface LocalAgentRegistrations {
 
 export interface LocalAgentConnection {
   readonly closed: boolean
+  /** Non-preview remote desktop viewers currently streaming from this host. */
+  readonly activeDesktopViewers?: number
   readonly desktopPermissions: DesktopPermissionsState
   refreshPermissions(): Promise<DesktopPermissionsState>
   requestPermission(permission: DesktopPermissionKind): Promise<DesktopPermissionsState>
@@ -22,7 +24,11 @@ export interface LocalAgentConnection {
 
 export interface LocalAgentRuntime {
   readonly registrations?: LocalAgentRegistrations
-  connect(onDisconnect: (error: Error) => void, onPermissionsChanged: (permissions: DesktopPermissionsState) => void): Promise<LocalAgentConnection>
+  connect(
+    onDisconnect: (error: Error) => void,
+    onPermissionsChanged: (permissions: DesktopPermissionsState) => void,
+    onDesktopViewersChanged?: (active: number) => void,
+  ): Promise<LocalAgentConnection>
   /** Starts the daemon in this process; it is ready to accept connections once this resolves. */
   start(): Promise<void>
   waitForShutdown(): Promise<void>
@@ -42,14 +48,21 @@ export class LocalAgentController {
   readonly #path: string
   readonly #runtime: LocalAgentRuntime
   readonly #emit: (state: LocalAgentState) => void
+  readonly #onDesktopViewersChanged: (active: number) => void
   #state: LocalAgentState = { enabled: true, status: "stopped" }
   #connection: LocalAgentConnection | undefined
   #operation: Promise<LocalAgentState> | undefined
 
-  constructor(path: string, runtime: LocalAgentRuntime, emit: (state: LocalAgentState) => void = () => {}) {
+  constructor(
+    path: string,
+    runtime: LocalAgentRuntime,
+    emit: (state: LocalAgentState) => void = () => {},
+    onDesktopViewersChanged: (active: number) => void = () => {},
+  ) {
     this.#path = path
     this.#runtime = runtime
     this.#emit = emit
+    this.#onDesktopViewersChanged = onDesktopViewersChanged
   }
 
   get state(): LocalAgentState { return { ...this.#state } }
@@ -133,6 +146,7 @@ export class LocalAgentController {
   detach(): void {
     const connection = this.#connection
     this.#connection = undefined
+    if (connection) this.#onDesktopViewersChanged(0)
     connection?.close()
   }
 
@@ -148,6 +162,7 @@ export class LocalAgentController {
   }
 
   #failed(error: unknown): void {
+    this.#onDesktopViewersChanged(0)
     this.#update({ status: "error", error: error instanceof Error ? error.message : String(error), ...clearedPermissions })
   }
 
@@ -159,11 +174,15 @@ export class LocalAgentController {
         if (!connection) return
         if (this.#connection !== connection) return
         this.#connection = undefined
+        this.#onDesktopViewersChanged(0)
         if (this.#state.status !== "stopping") this.#failed(error)
       }, permissions => {
         if (!connection || this.#connection !== connection || this.#state.status !== "running") return
         this.#update(permissions)
+      }, active => {
+        if (connection && this.#connection === connection) this.#onDesktopViewersChanged(active)
       })
+      if (connection) this.#onDesktopViewersChanged(connection.activeDesktopViewers ?? 0)
       return connection
     } catch (error) {
       if (unavailable(error)) return undefined
@@ -190,6 +209,7 @@ export class LocalAgentController {
       await this.#runtime.waitForShutdown()
       this.detach()
     }
+    this.#onDesktopViewersChanged(0)
     this.#update({ status: "stopped", ...clearedPermissions })
   }
 }
