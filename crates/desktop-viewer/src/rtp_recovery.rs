@@ -39,7 +39,6 @@ impl Assembler {
         }
         // The preceding marker and an uninterrupted run through this marker
         // prove both boundaries, including on multi-slice and reordered IDRs.
-        let end = self.picture_end(start)?;
         let first = &self.packets[&start].payload;
         // Avoid copying delta pictures while a remote repair is in flight.
         match self.codec {
@@ -51,15 +50,8 @@ impl Assembler {
             VideoCodec::Av1 if first[0] & 8 == 0 => return None,
             _ => {}
         }
-        // Use the real depacketizers with isolated parameter and fragment
-        // state. A failed probe must leave the pending repair intact.
-        let mut picture = Self::for_codec(self.payload_type, self.codec);
-        for offset in 0..=end.wrapping_sub(start) {
-            picture
-                .append(&self.packets[&start.wrapping_add(offset)].payload)
-                .ok()?;
-        }
-        if picture.fragment || !picture.idr || picture.bytes.len() > super::MAX_PICTURE {
+        let picture = self.buffered_picture(start)?;
+        if !picture.idr {
             return None;
         }
         let independent = match self.codec {
@@ -74,15 +66,22 @@ impl Assembler {
         independent.then_some(start)
     }
 
-    fn picture_end(&self, mut seq: u16) -> Option<u16> {
+    /// Probe with isolated parameter and fragment state. A marker on an
+    /// orphaned FU tail must neither trigger restart nor suppress good output.
+    fn buffered_picture(&self, mut seq: u16) -> Option<Self> {
         let timestamp = self.packets.get(&seq)?.timestamp;
+        let mut picture = Self::for_codec(self.payload_type, self.codec);
         loop {
             let packet = self.packets.get(&seq)?;
             if packet.timestamp != timestamp {
                 return None;
             }
+            picture.append(&packet.payload).ok()?;
+            if picture.bytes.len() > super::MAX_PICTURE {
+                return None;
+            }
             if packet.marker {
-                return Some(seq);
+                return (!picture.fragment && !picture.bytes.is_empty()).then_some(picture);
             }
             seq = seq.wrapping_add(1);
         }
@@ -99,7 +98,7 @@ impl OutputDemand {
             && assembler.timestamp.is_none()
             && assembler
                 .next
-                .and_then(|seq| assembler.picture_end(seq))
+                .and_then(|seq| assembler.buffered_picture(seq))
                 .is_some()
         {
             self.skipped += 1;

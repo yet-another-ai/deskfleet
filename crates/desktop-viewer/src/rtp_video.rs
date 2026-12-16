@@ -551,6 +551,21 @@ mod tests {
     }
 
     #[test]
+    fn an_orphaned_fragment_cannot_suppress_the_last_good_output() {
+        let mut a = primed();
+        let mut demand = OutputDemand {
+            pending: true,
+            skipped: 0,
+        };
+        a.push(&packet(65535, 90, true, &[0x41, 1])).unwrap();
+        a.push(&packet(0, 180, true, &[28, 0x41, 3])).unwrap();
+        assert_eq!(a.poll(Instant::now()).unwrap().timestamp, 90);
+        assert!(!demand.skip_readback(&a));
+        assert!(a.poll(Instant::now()).is_none());
+        assert!(a.take_request());
+    }
+
+    #[test]
     fn ambiguous_refresh_preserves_the_repair_and_parameter_cache() {
         let mut a = primed();
         let now = Instant::now();
