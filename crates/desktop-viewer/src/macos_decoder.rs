@@ -27,7 +27,8 @@ use objc2_video_toolbox::{
     kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder,
 };
 
-use crate::{Error, Frame, rtp_video::Assembler};
+use crate::rtp_video::{Assembler, OutputDemand};
+use crate::{Error, Frame};
 use deskfleet_native::rtc::VideoCodec;
 
 #[path = "macos_decoder/buffers.rs"]
@@ -68,7 +69,7 @@ type Output = Mutex<Option<Decoded>>;
 
 struct Decoded {
     status: i32,
-    frame: Result<Option<Frame>, Error>,
+    image: Result<Option<CFRetained<CVImageBuffer>>, Error>,
 }
 
 struct Session {
@@ -107,12 +108,16 @@ impl RtpVideoDecoder {
             .map_err(Into::into)
     }
 
-    pub fn next_frame(&self, timeout: Duration) -> Result<Option<Frame>, Error> {
+    pub fn next_frame(
+        &self,
+        timeout: Duration,
+        demand: &mut OutputDemand,
+    ) -> Result<Option<Frame>, Error> {
         let deadline = Instant::now() + timeout;
         loop {
             let mut decoder = self.0.borrow_mut();
             if let Some(unit) = decoder.assembler.poll(Instant::now())
-                && let Some(frame) = decoder.decode(&unit.bytes, unit.timestamp)?
+                && let Some(frame) = decoder.decode(&unit.bytes, unit.timestamp, demand)?
             {
                 return Ok(Some(frame));
             }
@@ -144,7 +149,12 @@ impl RtpVideoDecoder {
 }
 
 impl Decoder {
-    fn decode(&mut self, bytes: &[u8], timestamp: u32) -> Result<Option<Frame>, Error> {
+    fn decode(
+        &mut self,
+        bytes: &[u8],
+        timestamp: u32,
+        demand: &mut OutputDemand,
+    ) -> Result<Option<Frame>, Error> {
         let picture = self.parameters.picture(bytes)?;
         if picture.changed {
             // SPS/PPS changes are applied at an IDR. The old session cannot
@@ -194,7 +204,12 @@ impl Decoder {
                     return Ok(None);
                 }
                 buffers::check(result.status, "VideoToolbox output")?;
-                result.frame?
+                match result.image? {
+                    Some(image) if !demand.skip_readback(&self.assembler) => {
+                        Some(buffers::rgba(&image)?)
+                    }
+                    _ => None,
+                }
             }
             None if flags.contains(VTDecodeInfoFlags::FrameDropped) => None,
             None => return Err("VideoToolbox returned without synchronous output".into()),
@@ -313,14 +328,14 @@ unsafe extern "C-unwind" fn output_callback(
 ) {
     // SAFETY: The session owns the boxed Output until invalidation completes.
     let output = unsafe { &*output.cast::<Output>() };
-    let frame = if status != 0 || flags.contains(VTDecodeInfoFlags::FrameDropped) {
+    let image = if status != 0 || flags.contains(VTDecodeInfoFlags::FrameDropped) {
         Ok(None)
-    } else if image.is_null() {
-        Err("VideoToolbox returned no decoded image".into())
+    } else if let Some(image) = NonNull::new(image) {
+        // SAFETY: VideoToolbox lends a live pixel buffer for this callback.
+        // Retain it until the synchronous caller decides whether to read it.
+        Ok(Some(unsafe { CFRetained::retain(image) }))
     } else {
-        // SAFETY: The configured BGRA output is a pixel buffer and remains valid
-        // during this callback. Readback copies all data before returning.
-        buffers::rgba(unsafe { &*image }).map(Some)
+        Err("VideoToolbox returned no decoded image".into())
     };
-    *output.lock() = Some(Decoded { status, frame });
+    *output.lock() = Some(Decoded { status, image });
 }

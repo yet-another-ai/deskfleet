@@ -1,4 +1,4 @@
-//! Bounded H.264, HEVC and AV1 RTP assembly for Windows/macOS decoders.
+//! Bounded H.264, HEVC and AV1 RTP assembly for native platform decoders.
 
 use bytes::Bytes;
 use deskfleet_native::rtc::VideoCodec;
@@ -6,6 +6,17 @@ use rtc::rtp::codec::av1::Av1Depacketizer;
 use rtc::rtp::packetizer::Depacketizer;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
+
+#[path = "rtp_recovery.rs"]
+mod recovery;
+
+/// Snapshot of presentation demand for one decoder poll. Coalescing happens
+/// after decoding references, before copying output into a packed frame.
+#[derive(Default)]
+pub(crate) struct OutputDemand {
+    pub(crate) pending: bool,
+    pub(crate) skipped: u64,
+}
 
 const REORDER: Duration = Duration::from_millis(150);
 const KEYFRAME_RETRY: Duration = Duration::from_secs(1);
@@ -32,6 +43,7 @@ pub(crate) struct Assembler {
     next: Option<u16>,
     packets: HashMap<u16, Packet>,
     gap: Option<Instant>,
+    restart: Option<u16>,
     reorder: Duration,
     queued_bytes: usize,
     timestamp: Option<u32>,
@@ -65,6 +77,7 @@ impl Assembler {
             next: None,
             packets: HashMap::new(),
             gap: None,
+            restart: None,
             reorder: REORDER,
             queued_bytes: 0,
             timestamp: None,
@@ -149,6 +162,9 @@ impl Assembler {
                 payload: payload.to_vec(),
             },
         );
+        if seq != next {
+            self.consider_refresh(seq);
+        }
         Ok(true)
     }
 
@@ -185,6 +201,21 @@ impl Assembler {
                     self.gap = None;
                     return None;
                 }
+                if let Some(start) = self.restart.take() {
+                    // Keep the verified refresh and any pictures following it.
+                    // A late repair for the skipped prefix is now a duplicate.
+                    self.packets.retain(|seq, packet| {
+                        let keep = seq.wrapping_sub(next) >= start.wrapping_sub(next);
+                        if !keep {
+                            self.queued_bytes -= packet.payload.len();
+                        }
+                        keep
+                    });
+                    self.lost();
+                    self.next = Some(start);
+                    self.gap = None;
+                    continue;
+                }
                 // Several holes in a burst overlap. Start each deadline at
                 // the first queued evidence of that hole, even when polling
                 // only reached it after waiting for an earlier sequence.
@@ -209,6 +240,9 @@ impl Assembler {
                 continue;
             };
             self.queued_bytes -= packet.payload.len();
+            if self.restart == Some(next) {
+                self.restart = None;
+            }
             self.next = Some(next.wrapping_add(1));
             self.gap = None;
             if self
@@ -490,6 +524,63 @@ mod tests {
         assembler.take_request();
         assembler
     }
+    #[test]
+    fn a_complete_refresh_overtakes_an_older_hole_and_late_repairs() {
+        let mut a = primed();
+        let now = Instant::now();
+        // The last packet of the damaged picture establishes the next
+        // boundary across sequence wrap. The IDR itself arrives out of order.
+        let parameters = [24, 0, 2, 0x67, 4, 0, 2, 0x68, 5];
+        for (seq, ts, marker, bytes) in [
+            (0, 90, true, &[0x41, 1][..]),
+            (1, 180, false, &parameters),
+            (3, 180, true, &[28, 0x45, 7]),
+            (4, 270, true, &[0x41, 8]),
+        ] {
+            a.push(&packet(seq, ts, marker, bytes)).unwrap();
+            assert!(a.poll(now).is_none());
+        }
+        a.push(&packet(2, 180, false, &[28, 0x85, 6])).unwrap();
+        let unit = a.poll(now).expect("complete IDR should end the wait");
+        assert_eq!(unit.timestamp, 180);
+        assert!(unit.bytes.ends_with(&[0, 0, 0, 1, 5, 6, 7]));
+        a.push(&packet(65535, 90, false, &[0x41, 0])).unwrap();
+        assert_eq!(a.poll(now).unwrap().timestamp, 270);
+        assert_eq!(a.queued_bytes, 0);
+        assert!(!a.take_request());
+    }
+
+    #[test]
+    fn an_orphaned_fragment_cannot_suppress_the_last_good_output() {
+        let mut a = primed();
+        let mut demand = OutputDemand {
+            pending: true,
+            skipped: 0,
+        };
+        a.push(&packet(65535, 90, true, &[0x41, 1])).unwrap();
+        a.push(&packet(0, 180, true, &[28, 0x41, 3])).unwrap();
+        assert_eq!(a.poll(Instant::now()).unwrap().timestamp, 90);
+        assert!(!demand.skip_readback(&a));
+        assert!(a.poll(Instant::now()).is_none());
+        assert!(a.take_request());
+    }
+
+    #[test]
+    fn ambiguous_refresh_preserves_the_repair_and_parameter_cache() {
+        let mut a = primed();
+        let now = Instant::now();
+        // Orphaned tail, IDR without a known start, then an inter picture.
+        a.push(&packet(0, 90, true, &[0x65, 1])).unwrap();
+        a.push(&packet(1, 180, false, &[0x67, 5])).unwrap();
+        a.push(&packet(2, 180, true, &[28, 0x45, 6])).unwrap();
+        a.push(&packet(3, 270, true, &[0x41, 7])).unwrap();
+        assert!(a.poll(now).is_none());
+        assert_eq!(a.sps, [0, 0, 0, 1, 0x67, 1]);
+        assert!(!a.take_request());
+        a.push(&packet(65535, 45, true, &[0x41, 2])).unwrap();
+        assert_eq!(a.poll(now).unwrap().timestamp, 45);
+    }
+
     #[test]
     fn reorder_fragment_and_wrap_sequence() {
         let mut a = primed();

@@ -207,6 +207,10 @@ impl AndroidViewer {
                 tracing::info!(%title, control, "Android viewer started");
                 self.control = false;
                 self.touch = TouchInput::default();
+                self.submitted = 0;
+                self.gpu_submitted = 0;
+                self.last_ready_age_ms = 0.;
+                self.last_stats = Instant::now();
                 self.set_zoom(Zoom::default());
             }
             RenderCommand::Window(WindowEvent::InputEnabled(enabled)) => {
@@ -348,27 +352,36 @@ impl AndroidViewer {
             return Ok(());
         };
         let frame = self.frames.lock().pop();
-        if let Some(frame) = frame
+        let prepared = if let Some(frame) = frame
             && renderer.prepare(&frame)?
         {
-            self.last_ready_age_ms = frame.ready_at.elapsed().as_secs_f64() * 1000.;
-            self.submitted += 1;
-            self.gpu_submitted +=
-                u64::from(matches!(frame.pixels, crate::FramePixels::Wgpu { .. }));
-        }
+            Some((
+                frame.ready_at,
+                matches!(frame.pixels, crate::FramePixels::Wgpu { .. }),
+            ))
+        } else {
+            None
+        };
         if renderer.video_size != self.zoom_video {
             self.zoom_video = renderer.video_size;
             self.zoom = Zoom::default();
             zoom::publish(1.);
         }
         renderer.draw(output, &self.zoom)?;
+        if let Some((ready_at, gpu)) = prepared {
+            self.frames.submitted(ready_at);
+            self.last_ready_age_ms = ready_at.elapsed().as_secs_f64() * 1000.;
+            self.submitted += 1;
+            self.gpu_submitted += u64::from(gpu);
+        }
         self.redraw = false;
         if self.last_stats.elapsed() >= Duration::from_secs(1) {
             let frames = self.frames.lock();
             let (width, height) = renderer.video_size;
             protocol::emit(json!({
                 "type":"stats",
-                "decodedFrames":frames.received,
+                "decodedFrames":frames.received + frames.coalesced,
+                "coalescedFrames":frames.coalesced,
                 "submittedFrames":self.submitted,
                 "gpuSubmittedFrames":self.gpu_submitted,
                 "droppedFrames":frames.dropped,

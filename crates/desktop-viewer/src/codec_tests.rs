@@ -1,4 +1,6 @@
+use crate::queue::FrameQueue;
 use crate::rtp_video::Assembler;
+use crate::rtp_video::OutputDemand;
 use bytes::Bytes;
 use deskfleet_native::rtc::VideoCodec;
 use rtc::rtp::{codec::av1::Av1Payloader, packetizer::Payloader};
@@ -11,6 +13,89 @@ fn packet(sequence: u16, timestamp: u32, marker: bool, payload: &[u8]) -> Vec<u8
     data.extend(1_u32.to_be_bytes());
     data.extend(payload);
     data
+}
+
+#[test]
+fn a_repaired_chain_follows_refresh_demand_and_keeps_its_idle_tail() {
+    let mut a = Assembler::new(96);
+    let mut queue = FrameQueue::default();
+    let mut demand = OutputDemand::default();
+    let now = Instant::now();
+    let idr = [24, 0, 2, 0x67, 1, 0, 2, 0x68, 2, 0, 2, 0x65, 3];
+    a.push(&packet(0, 0, true, &idr)).unwrap();
+    assert_eq!(a.poll(now).unwrap().timestamp, 0);
+
+    // Six 60 Hz pictures accumulate behind sequence 1. The repair reaches
+    // the decoder after 95 ms, before the adaptive deadline.
+    for seq in 2..=6 {
+        a.push(&packet(seq, u32::from(seq) * 1500, true, &[0x41, 1]))
+            .unwrap();
+        assert!(a.poll(now).is_none());
+    }
+    a.push(&packet(1, 1500, true, &[0x41, 1])).unwrap();
+    let repaired = now + Duration::from_millis(95);
+    for i in 1..=6 {
+        let unit = a.poll(repaired).unwrap();
+        assert_eq!(unit.timestamp, i * 1500);
+        if i == 4 {
+            assert_eq!(queue.pop(), Some(1500));
+        }
+        demand.pending = !queue.is_empty();
+        if !demand.skip_readback(&a) {
+            queue.push(unit.timestamp);
+        }
+    }
+    assert_eq!(demand.skipped, 3);
+    assert_eq!(queue.dropped, 0);
+    assert_eq!(queue.pop(), Some(6000));
+    assert_eq!(queue.pop(), Some(9000));
+    assert!(queue.is_empty());
+    assert!(!a.take_request());
+}
+
+#[test]
+fn hevc_refresh_waits_for_the_boundary_and_all_parameter_sets() {
+    let mut a = Assembler::for_codec(96, VideoCodec::H265);
+    let now = Instant::now();
+    let parameters = [96, 1, 0, 3, 64, 1, 10, 0, 3, 66, 1, 11, 0, 3, 68, 1, 12];
+    a.push(&packet(0, 0, false, &parameters)).unwrap();
+    assert!(a.poll(now).is_none());
+    a.push(&packet(3, 180, false, &parameters)).unwrap();
+    a.push(&packet(4, 180, true, &[38, 1, 13])).unwrap();
+    assert!(a.poll(now).is_none());
+    // Even though the complete IRAP arrived first, its start was ambiguous
+    // until the preceding picture's marker arrived.
+    a.push(&packet(2, 90, true, &[2, 1, 4])).unwrap();
+    assert_eq!(a.poll(now).unwrap().timestamp, 180);
+    assert!(!a.take_request());
+}
+
+#[test]
+fn av1_restart_requires_a_shown_key_frame_beyond_the_n_bit() {
+    let fixture = include_bytes!("../../native/examples/fixtures/red-64x64.av1");
+    for key in [false, true] {
+        let mut picture = fixture.to_vec();
+        if !key {
+            let offset = picture
+                .windows(3)
+                .position(|v| v == [0x32, 0x19, 0x10])
+                .unwrap();
+            picture[offset + 2] |= 0x20; // Change frame_type to INTER_FRAME.
+        }
+        let parts = Av1Payloader::default()
+            .payload(8, &Bytes::from(picture))
+            .unwrap();
+        let mut a = Assembler::for_codec(96, VideoCodec::Av1);
+        let now = Instant::now();
+        a.push(&packet(0, 0, false, &[0x10, 0x30, 1])).unwrap();
+        a.push(&packet(2, 90, true, &[0x10, 0x30, 2])).unwrap();
+        assert!(a.poll(now).is_none());
+        for (i, payload) in parts.iter().enumerate() {
+            a.push(&packet(i as u16 + 3, 180, i + 1 == parts.len(), payload))
+                .unwrap();
+        }
+        assert_eq!(a.poll(now).map(|u| u.timestamp), key.then_some(180));
+    }
 }
 
 #[test]

@@ -9,7 +9,7 @@ use ndk::media::media_codec::{
     MediaFormat,
 };
 
-use crate::rtp_video::{AccessUnit, Assembler};
+use crate::rtp_video::{AccessUnit, Assembler, OutputDemand};
 use crate::{Error, Frame};
 
 const COLOR_FORMAT_YUV420_PLANAR: i32 = 19;
@@ -95,10 +95,14 @@ impl RtpVideoDecoder {
         inner.assembler.push(packet).map_err(Into::into)
     }
 
-    pub(crate) fn next_frame(&self, timeout: Duration) -> Result<Option<Frame>, Error> {
+    pub(crate) fn next_frame(
+        &self,
+        timeout: Duration,
+        demand: &mut OutputDemand,
+    ) -> Result<Option<Frame>, Error> {
         let deadline = Instant::now() + timeout;
         loop {
-            if let Some(frame) = self.0.borrow_mut().poll()? {
+            if let Some(frame) = self.0.borrow_mut().poll(demand)? {
                 return Ok(Some(frame));
             }
             if Instant::now() >= deadline {
@@ -168,8 +172,8 @@ impl OutputLayout {
 }
 
 impl Decoder {
-    fn poll(&mut self) -> Result<Option<Frame>, Error> {
-        if let Some(frame) = self.drain_output()? {
+    fn poll(&mut self, demand: &mut OutputDemand) -> Result<Option<Frame>, Error> {
+        if let Some(frame) = self.drain_output(demand)? {
             return Ok(Some(frame));
         }
         if self.pending.is_none() {
@@ -198,10 +202,10 @@ impl Decoder {
                 self.ticks = ticks;
             }
         }
-        self.drain_output()
+        self.drain_output(demand)
     }
 
-    fn drain_output(&mut self) -> Result<Option<Frame>, Error> {
+    fn drain_output(&mut self, demand: &mut OutputDemand) -> Result<Option<Frame>, Error> {
         for _ in 0..4 {
             match self.codec.dequeue_output_buffer(Duration::ZERO)? {
                 DequeuedOutputBufferInfoResult::TryAgainLater => return Ok(None),
@@ -215,18 +219,20 @@ impl Decoder {
                 }
                 DequeuedOutputBufferInfoResult::Buffer(output) => {
                     let info = *output.info();
-                    let offset = usize::try_from(info.offset().max(0))?;
-                    let size = usize::try_from(info.size().max(0))?;
-                    let slice = output
-                        .buffer()
-                        .get(offset..offset.saturating_add(size))
-                        .ok_or("MediaCodec output buffer slice out of bounds")?;
-                    let frame = (size > 0)
-                        .then(|| decode_yuv_to_rgba(slice, self.format))
-                        .transpose()?;
+                    let frame = (info.size() > 0 && !demand.skip_readback(&self.assembler))
+                        .then(|| {
+                            let offset = usize::try_from(info.offset().max(0))?;
+                            let size = usize::try_from(info.size())?;
+                            let slice = output
+                                .buffer()
+                                .get(offset..offset.saturating_add(size))
+                                .ok_or("MediaCodec output buffer slice out of bounds")?;
+                            decode_yuv_to_rgba(slice, self.format)
+                        })
+                        .transpose();
                     self.codec.release_output_buffer(output, false)?;
-                    if frame.is_some() {
-                        return Ok(frame);
+                    if let Some(frame) = frame? {
+                        return Ok(Some(frame));
                     }
                 }
             }

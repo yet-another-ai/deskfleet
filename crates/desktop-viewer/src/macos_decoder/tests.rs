@@ -58,7 +58,7 @@ fn callback_bad_data_requests_an_idr_instead_of_a_fatal_error() {
         decoder
             .0
             .borrow_mut()
-            .decode(&[0, 0, 1, 0x41, 1], 0)
+            .decode(&[0, 0, 1, 0x41, 1], 0, &mut OutputDemand::default())
             .unwrap()
             .is_none()
     );
@@ -98,6 +98,7 @@ fn assert_red(frame: &Frame, size: (u32, u32)) {
 #[ignore = "requires a working VideoToolbox H.264 decoder (or explicit software diagnostic)"]
 fn runtime_delivers_one_idle_idr_without_eos() {
     let decoder = RtpVideoDecoder::new(96).unwrap();
+    let mut demand = OutputDemand::default();
     push_picture(
         &decoder,
         include_bytes!("../../../native/examples/fixtures/red-64x64.h264"),
@@ -105,11 +106,16 @@ fn runtime_delivers_one_idle_idr_without_eos() {
         0,
     );
     let frame = decoder
-        .next_frame(Duration::from_secs(2))
+        .next_frame(Duration::from_secs(2), &mut demand)
         .unwrap()
         .expect("idle IDR");
     assert_red(&frame, (64, 64));
-    assert!(decoder.next_frame(Duration::ZERO).unwrap().is_none());
+    assert!(
+        decoder
+            .next_frame(Duration::ZERO, &mut demand)
+            .unwrap()
+            .is_none()
+    );
     decoder.stop().unwrap();
 }
 
@@ -117,6 +123,7 @@ fn runtime_delivers_one_idle_idr_without_eos() {
 #[ignore = "requires VideoToolbox H.264 encoding and decoding; synthetic pixels, no capture permission"]
 fn runtime_delivers_idle_final_p_and_recreates_session_for_resize() {
     let decoder = RtpVideoDecoder::new(96).unwrap();
+    let mut demand = OutputDemand::default();
     let mut sequence = 65530;
     for (size, timestamp) in [((64, 64), u32::MAX - 1500), ((128, 64), 4500)] {
         let pictures = encoder::pictures(size.0, size.1);
@@ -147,11 +154,16 @@ fn runtime_delivers_idle_final_p_and_recreates_session_for_resize() {
                 timestamp.wrapping_add(index as u32 * 3000),
             );
             let frame = decoder
-                .next_frame(Duration::from_secs(2))
+                .next_frame(Duration::from_secs(2), &mut demand)
                 .unwrap()
                 .expect("each idle picture must arrive before a subsequent picture or EOS");
             assert_red(&frame, size);
-            assert!(decoder.next_frame(Duration::ZERO).unwrap().is_none());
+            assert!(
+                decoder
+                    .next_frame(Duration::ZERO, &mut demand)
+                    .unwrap()
+                    .is_none()
+            );
         }
     }
     decoder.stop().unwrap();
@@ -416,7 +428,7 @@ fn runtime_decodes_hevc_and_av1_without_following_picture() {
         let frame = decoder
             .0
             .borrow_mut()
-            .decode(bytes, 0)
+            .decode(bytes, 0, &mut OutputDemand::default())
             .unwrap()
             .expect("idle keyframe");
         assert_eq!((frame.width, frame.height), (64, 64));

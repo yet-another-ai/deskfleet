@@ -101,7 +101,14 @@ impl ActiveDecoder {
         }
     }
 
-    fn next_frame(&mut self, timeout: Duration) -> Result<Option<Frame>, Error> {
+    fn next_frame(
+        &mut self,
+        timeout: Duration,
+        frames: &Frames,
+        decoded: &AtomicU64,
+    ) -> Result<Option<Frame>, Error> {
+        #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+        let _ = (frames, decoded);
         match self {
             Self::PyroWave(decoder) => decoder.next_frame(timeout),
             Self::Platform(decoder) => {
@@ -116,7 +123,16 @@ impl ActiveDecoder {
                 }
                 #[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
                 {
-                    decoder.next_frame(timeout)
+                    let mut demand = crate::rtp_video::OutputDemand {
+                        pending: !frames.lock().is_empty(),
+                        skipped: 0,
+                    };
+                    let frame = decoder.next_frame(timeout, &mut demand)?;
+                    if demand.skipped > 0 {
+                        frames.lock().coalesced += demand.skipped;
+                        decoded.fetch_add(demand.skipped, Ordering::Relaxed);
+                    }
+                    Ok(frame)
                 }
             }
         }
@@ -175,6 +191,15 @@ pub(super) async fn receive(
     let decoded = Arc::new(AtomicU64::new(0));
     let decoded_size = Arc::new(AtomicU64::new(0));
     let (decoded_count, decoded_extent) = (Arc::clone(&decoded), Arc::clone(&decoded_size));
+    // The window survives peer changes. Reset the counters before the first
+    // decoded frame can reach it.
+    let started = Instant::now();
+    frames.submissions.lock().begin_peer(started);
+    let (skipped_base, coalesced_base) = {
+        let queue = frames.lock();
+        (queue.dropped, queue.coalesced)
+    };
+    let mut meter = Meter::new(started);
     let decoded_frames = Arc::clone(&frames);
     let mut worker = tokio::task::spawn_blocking(move || -> Result<(), Error> {
         let Ok(first_batch) = incoming.recv_blocking() else {
@@ -217,7 +242,7 @@ pub(super) async fn receive(
             } else {
                 Duration::ZERO
             };
-            if let Some(frame) = decoder.next_frame(timeout)? {
+            if let Some(frame) = decoder.next_frame(timeout, &decoded_frames, &decoded_count)? {
                 if !announced {
                     video_ready.send_replace(true);
                     protocol::emit(json!({"type":"videoReady"}))?;
@@ -256,15 +281,12 @@ pub(super) async fn receive(
     let mut keyframe_poll = tokio::time::interval(Duration::from_millis(20));
     let mut stats_tick = tokio::time::interval(Duration::from_secs(1));
     stats_tick.tick().await;
-    let mut meter = Meter::new(Instant::now());
     let mut keyframe_requests = 0;
     let mut timing = Timing::default();
     let mut recovery = Recovery::default();
     let mut health = Health::default();
     let mut keyframe_recoveries = 0_u64;
     let mut recovery_total_ms = 0_u64;
-    // The frame queue outlives each peer; skipped frames are per peer.
-    let skipped_base = frames.lock().dropped;
     stream_stats::publish(Default::default());
     let mut completed = None;
     let result: Result<(), Error> = async {
@@ -307,13 +329,19 @@ pub(super) async fn receive(
                 },
                 _ = stats_tick.tick() => {
                     let size = decoded_size.load(Ordering::Relaxed);
+                    let now = Instant::now();
+                    let submissions = frames.submissions.lock().sample(now);
+                    let (evictions, coalesced) = {
+                        let queue = frames.lock();
+                        (queue.dropped.saturating_sub(skipped_base), queue.coalesced.saturating_sub(coalesced_base))
+                    };
                     let totals = DecodeTotals {
                         decoded: decoded.load(Ordering::Relaxed),
+                        submissions,
                         size: ((size >> 32) as u32, size as u32),
-                        skipped: frames.lock().dropped.saturating_sub(skipped_base),
+                        skipped: evictions + coalesced,
                         keyframe_requests,
                     };
-                    let now = Instant::now();
                     let stats = meter.sample(now, totals);
                     let rtt = tokio::time::timeout(Duration::from_millis(50), peer.round_trip_time()).await.ok().flatten();
                     timing.update(rtt, stats.jitter_ms);
@@ -325,7 +353,12 @@ pub(super) async fn receive(
                         rtt_ms = rtt.map(|value| value.as_millis() as u64),
                         jitter_ms = stats.jitter_ms,
                         reorder_ms = timing.window.as_millis() as u64,
-                        bitrate_bps = stats.bitrate_bps, fps = stats.fps,
+                        bitrate_bps = stats.bitrate_bps,
+                        decoded_fps = stats.decoded_fps, submitted_fps = stats.fps,
+                        queue_evictions = evictions, coalesced_frames = coalesced,
+                        skipped_frames = stats.skipped_frames,
+                        max_submit_gap_ms = submissions.max_gap.as_secs_f64() * 1000.,
+                        last_submit_age_ms = submissions.age.map(|age| age.as_millis() as u64),
                         packet_loss = stats.packet_loss,
                         keyframe_requests, keyframe_recoveries, recovery_total_ms,
                         freezes = health.freezes, recoveries = health.recoveries,

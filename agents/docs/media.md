@@ -886,8 +886,12 @@ full screen; everything else lives in the dropdowns, and at most one is open:
 - **Monitor** owns stream health. Its trigger shows a quality dot and frame rate;
   the panel shows received bitrate with a 30-second history, frame rate, packet
   loss, jitter, resolution, codec, lost packets, skipped frames, and keyframe
-  requests. The receive loop measures these from RTP packets and decoder totals
-  once per second. Quality is *Poor* at ≥5% loss or ≥60 ms jitter, *Fair* at
+  requests. Frame rate counts new images submitted by the viewer each second,
+  excluding redraws. Skipped frames include both coalesced decoder output and
+  evicted candidates for the current peer. The debug sample separates these
+  counts and reports decoded and submitted FPS, the longest completed submission
+  interval in the sample, and time since the last submission. A long interval
+  can also mean the source was idle. Quality is *Poor* at ≥5% loss or ≥60 ms jitter, *Fair* at
   ≥1% or ≥25 ms, and *Good* otherwise. Live statistics and zoom re-render only
   the values that show them, so an open display menu survives each sample.
 
@@ -1076,8 +1080,18 @@ sender before depacketization. Native standard-codec viewers use the ICE
 round trip plus four times measured jitter and 20 ms, clamped to 20–500 ms.
 The wait grows immediately and falls by at most 10 ms per second. Each hole
 is timed from its earliest queued evidence, so a burst of independent losses
-does not accumulate a separate full wait per gap. Complete pictures can drain
-immediately. The viewer gives the initial keyframe at least 700 ms from the
+does not accumulate a separate full wait per gap.
+
+On Windows, Apple platforms, Android and HarmonyOS, an independent picture
+can end that wait early. The RTP assembler requires a preceding marker with a
+different timestamp, contiguous packets through the new marker and successful
+depacketization in isolation. H.264 IDRs and HEVC IRAPs must include their own
+parameter sets. AV1 requires a sequence header and a shown key frame in a
+complete frame OBU. Ambiguous starts, missing fragments and dependent pictures
+retain the repair window. On a verified restart, only packets before that
+boundary are retired. Linux desktop uses GStreamer's jitter buffer instead.
+
+The viewer gives the initial keyframe at least 700 ms from the
 first packet. It suppresses requests superseded by decoding progress and
 backs off repeated PLIs from a minimum 250 ms to at most two seconds.
 Media Foundation output is polled while idle, without EOS flushing or a PTS
@@ -1128,6 +1142,14 @@ An empty queue leaves the existing image on screen; startup never waits to fill
 the queue. There is no PTS playback scheduler, predictive vsync timer, or
 three-frame prefill.
 
+After a repair, the same native assembler can release several dependent
+pictures between refreshes. The platform decoders still decode each reference.
+When a candidate is waiting for the renderer and another contiguous picture is
+already buffered through its marker, they can omit the intermediate pixel copy
+and conversion. An empty queue or a missing successor keeps the output,
+including the last picture before an idle period. This follows renderer
+consumption without sleeping in the receive path or delaying fresh arrivals.
+
 The NSH/GPUI viewer selects at most one candidate for a GPUI render, and requests
 another frame while candidates remain. GPUI schedules video and control
 updates. Its `presentationMode` is `gpui`. `submittedFrames` counts frames
@@ -1145,7 +1167,8 @@ runs a main-run-loop `CADisplayLink` with a 60–120 Hz `CAFrameRateRange` while
 a visible foreground session is connecting, starting, or connected, pausing it
 when idle or backgrounded and invalidating it when closed.
 
-Status distinguishes decoded, submitted, and candidate-drop counts.
+Status includes coalesced outputs in `decodedFrames`, reports them separately
+as `coalescedFrames`, and counts only queue evictions in `droppedFrames`.
 The ready-to-submit measurement starts after decoding and excludes transport,
 decoder delay, and scanout. These measurements do not establish end-to-end
 latency by themselves.

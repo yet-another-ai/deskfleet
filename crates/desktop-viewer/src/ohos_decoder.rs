@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use deskfleet_native::rtc::VideoCodec;
 use parking_lot::Mutex;
 
-use crate::rtp_video::{AccessUnit, Assembler};
+use crate::rtp_video::{AccessUnit, Assembler, OutputDemand};
 use crate::{Error, Frame};
 
 const AV_ERR_OK: i32 = 0;
@@ -418,10 +418,14 @@ impl RtpVideoDecoder {
         inner.assembler.push(packet).map_err(Into::into)
     }
 
-    pub(crate) fn next_frame(&self, timeout: Duration) -> Result<Option<Frame>, Error> {
+    pub(crate) fn next_frame(
+        &self,
+        timeout: Duration,
+        demand: &mut OutputDemand,
+    ) -> Result<Option<Frame>, Error> {
         let deadline = Instant::now() + timeout;
         loop {
-            if let Some(frame) = self.0.borrow_mut().poll()? {
+            if let Some(frame) = self.0.borrow_mut().poll(demand)? {
                 return Ok(Some(frame));
             }
             if Instant::now() >= deadline {
@@ -460,12 +464,12 @@ impl RtpVideoDecoder {
 }
 
 impl Decoder {
-    fn poll(&mut self) -> Result<Option<Frame>, Error> {
+    fn poll(&mut self, demand: &mut OutputDemand) -> Result<Option<Frame>, Error> {
         // SAFETY: `self.state` is alive for the lifetime of `self`.
         if let Some(code) = unsafe { (*self.state).lock().error } {
             return Err(format!("OHOS VideoDecoder reported error ({code})").into());
         }
-        if let Some(frame) = self.drain_output()? {
+        if let Some(frame) = self.drain_output(demand)? {
             return Ok(Some(frame));
         }
         if self.pending.is_none() {
@@ -515,10 +519,10 @@ impl Decoder {
                 self.ticks = ticks;
             }
         }
-        self.drain_output()
+        self.drain_output(demand)
     }
 
-    fn drain_output(&mut self) -> Result<Option<Frame>, Error> {
+    fn drain_output(&mut self, demand: &mut OutputDemand) -> Result<Option<Frame>, Error> {
         for _ in 0..4 {
             // SAFETY: `self.state` is alive for the lifetime of `self`.
             let item = unsafe {
@@ -541,12 +545,14 @@ impl Decoder {
                 let offset = usize::try_from(attr.offset.max(0)).unwrap_or(0);
                 let size = usize::try_from(attr.size.max(0)).unwrap_or(0);
                 let total = usize::try_from(cap.max(0)).unwrap_or(0);
-                if offset.saturating_add(size) <= total {
+                if offset.saturating_add(size) > total {
+                    Err("OHOS VideoDecoder output buffer slice out of bounds".into())
+                } else if demand.skip_readback(&self.assembler) {
+                    Ok(None)
+                } else {
                     // SAFETY: `addr` points to `total` readable bytes before `FreeOutputBuffer`.
                     let bytes = unsafe { std::slice::from_raw_parts(addr, total) };
                     decode_buffer_to_rgba(&bytes[offset..offset + size], layout).map(Some)
-                } else {
-                    Err("OHOS VideoDecoder output buffer slice out of bounds".into())
                 }
             } else {
                 Ok(None)

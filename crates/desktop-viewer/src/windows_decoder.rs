@@ -21,7 +21,7 @@ use windows::core::{GUID, Interface};
 
 use crate::{
     Error, Frame,
-    rtp_video::{AccessUnit, Assembler},
+    rtp_video::{AccessUnit, Assembler, OutputDemand},
 };
 
 // wmcodecdsp.h: the system decoder supports synchronous ProcessInput/Output,
@@ -206,10 +206,14 @@ impl RtpVideoDecoder {
         inner.assembler.push(packet).map_err(Into::into)
     }
 
-    pub fn next_frame(&self, timeout: Duration) -> Result<Option<Frame>, Error> {
+    pub fn next_frame(
+        &self,
+        timeout: Duration,
+        demand: &mut OutputDemand,
+    ) -> Result<Option<Frame>, Error> {
         let deadline = Instant::now() + timeout;
         loop {
-            if let Some(frame) = self.0.borrow_mut().poll()? {
+            if let Some(frame) = self.0.borrow_mut().poll(demand)? {
                 return Ok(Some(frame));
             }
             if Instant::now() >= deadline {
@@ -266,10 +270,10 @@ impl Decoder {
         Err("Media Foundation offers no NV12 output".into())
     }
 
-    fn poll(&mut self) -> Result<Option<Frame>, Error> {
+    fn poll(&mut self, demand: &mut OutputDemand) -> Result<Option<Frame>, Error> {
         // Drain before submitting compressed input; ProcessInput may report
         // NOTACCEPTING, in which case the exact same complete AU is retained.
-        if let Some(frame) = self.output()? {
+        if let Some(frame) = self.output(demand)? {
             return Ok(Some(frame));
         }
         if self.pending.is_none() {
@@ -312,10 +316,10 @@ impl Decoder {
                 Err(error) => return Err(error.into()),
             }
         }
-        self.output()
+        self.output(demand)
     }
 
-    fn output(&mut self) -> Result<Option<Frame>, Error> {
+    fn output(&mut self, demand: &mut OutputDemand) -> Result<Option<Frame>, Error> {
         for _ in 0..4 {
             // SAFETY: The decoder owns stream zero and reports its allocation contract.
             let info = unsafe { self.transform.GetOutputStreamInfo(0)? };
@@ -361,6 +365,9 @@ impl Decoder {
                 Ok(()) => {}
             }
             let sample = sample.ok_or("decoder returned no sample")?;
+            if demand.skip_readback(&self.assembler) {
+                return Ok(None);
+            }
             // SAFETY: The sample retains its output buffer through CPU readback.
             let buffer = unsafe { sample.GetBufferByIndex(0)? };
             if self.hardware && buffer.cast::<IMFDXGIBuffer>().is_err() {
@@ -467,7 +474,7 @@ mod tests {
                 timestamp: 0,
             });
             let frame = decoder
-                .next_frame(Duration::from_secs(3))
+                .next_frame(Duration::from_secs(3), &mut OutputDemand::default())
                 .unwrap()
                 .unwrap_or_else(|| panic!("{codec:?} idle keyframe"));
             assert_eq!((frame.width, frame.height), (64, 64));
@@ -489,7 +496,7 @@ mod tests {
             timestamp: u32::MAX - 3000,
         });
         let frame = decoder
-            .next_frame(Duration::from_secs(2))
+            .next_frame(Duration::from_secs(2), &mut OutputDemand::default())
             .unwrap()
             .expect("idle IDR must decode without another picture or EOS");
         assert_eq!((frame.width, frame.height), (64, 64));
@@ -500,7 +507,12 @@ mod tests {
             );
             assert_eq!(pixel[3], 255);
         }
-        assert!(decoder.next_frame(Duration::ZERO).unwrap().is_none());
+        assert!(
+            decoder
+                .next_frame(Duration::ZERO, &mut OutputDemand::default())
+                .unwrap()
+                .is_none()
+        );
         decoder.stop().unwrap();
     }
 
