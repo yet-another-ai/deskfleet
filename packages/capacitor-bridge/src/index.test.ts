@@ -92,7 +92,7 @@ test("createCapacitorNativeDesktopApi completes signaling handshake with the Cap
   const central = {
     onEvent: vi.fn(() => () => {}),
     machines: vi.fn(async () => [{ id: "machine", name: "Workstation" }]),
-    rpc: vi.fn(async () => ({
+    rpc: vi.fn(async (_teamId: string, _machineId: string, method: string) => method === "systemStatus" ? { daemonVersion: "0.33.0" } : ({
       displays: [{ id: 1, width: 1920, height: 1080, codecs: ["h264"] }],
       audio: false,
     })),
@@ -123,6 +123,7 @@ test("createCapacitorNativeDesktopApi completes signaling handshake with the Cap
     control: true,
   })
   expect(sent.filter(item => item.type !== "ui").map(item => item.type)).toEqual(["start", "answer"])
+  expect(sent).toContainEqual({ type: "answer", sdp: "v=0-answer", inputProtocol: "json-single" })
 })
 
 test("createCapacitorNetworkDiagnosticsApi selects the first compatible STUN server and forwards to the plugin", async () => {

@@ -6,6 +6,18 @@ use std::io::{self, Write};
 use deskfleet_native::rtc::{IceCandidate, IceServer, VideoCodec};
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum InputProtocol {
+    #[serde(rename = "none")]
+    ViewOnly,
+    JsonSingle,
+    // Controllers predating negotiation always used the split JSON channels.
+    #[default]
+    JsonSplit,
+    ProtobufV1,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub(crate) enum Command {
@@ -30,6 +42,8 @@ pub(crate) enum Command {
     },
     Answer {
         sdp: String,
+        #[serde(default, rename = "inputProtocol")]
+        input_protocol: InputProtocol,
     },
     Candidate {
         candidate: Candidate,

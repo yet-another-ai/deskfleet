@@ -26,6 +26,7 @@ function machineAdapter(): NonNullable<DesktopIpcBridge["localMachine"]> {
     desktop: {
       ...signaling,
       target: () => call("target"), capabilities: () => call("capabilities"),
+      daemonVersion: async () => "0.34.0",
       offer: request => call("offer", request), start: request => call("start", request),
     },
     agent: {

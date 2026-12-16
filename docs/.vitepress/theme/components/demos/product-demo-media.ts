@@ -11,6 +11,7 @@ const listeners = new Set<(event: DesktopEvent) => void>()
 
 /** A recorded product screen supplies media to the real DesktopView over local WebRTC. */
 export const desktopPreview: DesktopMediaApi = {
+  daemonVersion: async () => "0.34.0",
   target: async () => ({ id: "demo-machine", name: "Studio Mac", online: true, desktop: true }),
   capabilities: async () => ({
     displays: [{ id: 1, width: 1280, height: 800, refreshRateHz: 30, codecs: ["h264", "av1"] }],

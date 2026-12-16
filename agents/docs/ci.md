@@ -41,11 +41,16 @@ DEB/RPM validation also runs after packaging builds in `ci.yml`.
   `main`, `Prune caches` removes retired and superseded entries as
   described under [Toolchains and caches](#toolchains-and-caches).
 - `.github/workflows/test.yml` runs a staged test pipeline. `Preflight` runs
-  the checks that need no Rust compilation on Linux with `mise run ci:preflight`:
+  fast Linux checks with `mise run ci:preflight` including
   rustfmt, cargo-shear, script tests, the Rust skills harness check, the pnpm
   patch/Renovate contract check, the workspace package boundary check, the
   `injeca` architecture ratchet (`check:architecture-ratchet`), the Quint
-  simulator (`spec:test`), and the Web and website type checks. Platform
+  simulator (`spec:test`), and the Web and website type checks.
+  It also runs `mise run check:desktop-input` in a full checkout. This builds
+  the Protobuf generator and a small isolated Rust probe, compares the generated
+  bindings and shared byte fixtures, and replays pinned 0.33 and 0.34 release
+  sources against the current viewer and daemon. Buf checks the schema against
+  the base commit and latest release containing a schema. Platform
   tests and backend integration jobs wait for it (`needs: preflight`), providing
   fast-fail feedback before running on expensive runners. `Static checks` runs
   beside them with `mise run ci:check:static`: Clippy, the type checks that need

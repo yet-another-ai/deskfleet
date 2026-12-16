@@ -91,6 +91,7 @@ export function mockDesktopApi() {
       ],
       audio: true,
     })),
+    daemonVersion: vi.fn<DesktopMediaApi["daemonVersion"]>(async () => "0.34.0"),
     offer: vi.fn<DesktopMediaApi["offer"]>(async () => ({ sdp: "native-answer" })),
     candidate: vi.fn<DesktopMediaApi["candidate"]>(async () => {}),
     start: vi.fn<DesktopMediaApi["start"]>(async () => {}),

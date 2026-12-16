@@ -1,3 +1,4 @@
+import { DesktopInputUnavailableError, offerDesktopInput, selectDesktopInput } from "@deskfleet/protocol/desktop-input"
 import type { CentralApi } from "./central.ts"
 import { createDesktopLiveSettings, type DesktopLiveSettings } from "./desktop-live-settings.ts"
 import { DESKTOP_START_TIMEOUT_MS, type DesktopCapabilities, type IceCandidate, type VideoCodec } from "./desktop-media.ts"
@@ -20,13 +21,23 @@ export function openNativeDesktopAttempt(
   update: (state: Partial<ViewerUiState>) => void,
   failed: (error: Error & { codec?: VideoCodec; reason?: string }) => void,
   policy: AttemptCodecPolicy,
-): { ready: Promise<void>; receive(event: ViewerEvent): void; setControl(control: boolean): void; setAudio(audio: boolean): void; canSelectDisplay(displayId: number, preference: CodecPreference): boolean; cancel(): void; release(): Promise<void> } {
+): {
+  ready: Promise<void>
+  readonly inputUnavailable: string | undefined
+  receive(event: ViewerEvent): void
+  setControl(control: boolean): void
+  setAudio(audio: boolean): void
+  canSelectDisplay(displayId: number, preference: CodecPreference): boolean
+  cancel(): void
+  release(): Promise<void>
+} {
   let peerId: string | undefined
   let telemetry: PeerConnectionTelemetry | undefined
   let closed = false, offered = false, connected = false, answered = false, answerApplied = false, starting = false, started = false
   let remoteDisconnected = false
   let grantClosing: Promise<void> | undefined
   let inputReady = false
+  let inputUnavailable: string | undefined
   let startupInputReady = !request.control
   let displays: DesktopCapabilities["displays"] = []
   let audioAvailable = false
@@ -176,10 +187,20 @@ export function openNativeDesktopAttempt(
     if (offered) throw new Error("Native desktop sent a second offer")
     offered = true
     if (!selectedCodec) throw new Error("Native desktop offered before codec selection")
-    const answer = await central.offerPeer(peerId!, sdp, { codec: selectedCodec, audio: audioAvailable })
+    const answer = await central.offerPeer(peerId!, offerDesktopInput(sdp), { codec: selectedCodec, audio: audioAvailable })
+    if (closed) return
+    const inputProtocol = await selectDesktopInput(answer.sdp, async () => {
+      const status = await central.rpc(request.target.teamId, request.target.machineId, "systemStatus", {})
+      return status.daemonVersion
+    }).catch((error: unknown) => {
+      if (!(error instanceof DesktopInputUnavailableError) || settings.desired.control) throw error
+      inputUnavailable = error.message
+      startupInputReady = true
+      return "none" as const
+    })
     if (closed) return
     answered = true
-    viewer.send({ type: "answer", sdp: answer.sdp })
+    viewer.send({ type: "answer", sdp: answer.sdp, inputProtocol })
     localCandidates.start()
     for (const candidate of remoteCandidates.splice(0)) viewer.send({ type: "candidate", candidate })
     await startCapture()
@@ -305,5 +326,5 @@ export function openNativeDesktopAttempt(
     })
   }
   void negotiate().catch(fail)
-  return { ready, receive, setControl, setAudio, canSelectDisplay, cancel, release }
+  return { ready, get inputUnavailable() { return inputUnavailable }, receive, setControl, setAudio, canSelectDisplay, cancel, release }
 }

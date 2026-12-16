@@ -215,6 +215,7 @@ export function remoteMachineClient(host: HostApi, central: CentralApi, machine:
         }
       },
       capabilities: () => rpc("capabilities", {}),
+      daemonVersion: async () => (await rpc("systemStatus", {})).daemonVersion,
       start: ({ sessionId, ...options }: DesktopStart) => {
         const peer = peers.get(sessionId)
         if (!peer) return Promise.reject(new Error("Peer authorization is missing"))

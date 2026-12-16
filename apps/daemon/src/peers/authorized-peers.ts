@@ -9,6 +9,7 @@ import type { LocalPeerGrant, MachineCredentials, PeerAuthorization, PeerOffer, 
 import { TerminalChannel } from "../terminals/channel.ts"
 import { TERMINAL_CHANNEL } from "@deskfleet/protocol/terminal"
 import { DESKTOP_ERROR_DRAIN_TIMEOUT_MS, DesktopInputChannel } from "../desktop/input.ts"
+import { acceptDesktopInput, answerDesktopInput } from "@deskfleet/protocol/desktop-input"
 import type { TerminalSessions } from "../terminals/terminals.ts"
 import { FilesChannel, fileAction } from "../files/channel.ts"
 import { FILES_CHANNEL } from "@deskfleet/protocol/files"
@@ -218,6 +219,7 @@ export class AuthorizedPeers {
     if (params.peerId !== params.authorization.peerId || !params.peerId) throw new Error("Peer ID does not match its authorization")
     if (!/^a=fingerprint:sha-256 [\dA-Fa-f:]+\r?$/mu.test(params.sdp)) throw new Error("An authenticated DTLS SHA-256 fingerprint is required")
     const purpose = params.authorization.purpose
+    const inputProtocol = purpose === "desktop" ? acceptDesktopInput(params.sdp) : undefined
     const release = this.#reserve(params.peerId, params.authorization.expiresAt)
     let native: Promise<NativePeer>
     try {
@@ -277,7 +279,8 @@ export class AuthorizedPeers {
       if (purpose === "desktop") owned.input = new DesktopInputChannel(peer,
         () => { this.#live(params.peerId, "desktop:stream") },
         () => { this.#live(params.peerId, "desktop:control") },
-        () => { if (this.#peers.get(params.peerId) === owned) this.#syncDesktopControllers() })
+        () => { if (this.#peers.get(params.peerId) === owned) this.#syncDesktopControllers() },
+        inputProtocol)
       if (purpose === "ports") {
         this.#live(params.peerId, "ports:forward")
         if (owned.authorization.actor.sourceMachine) await this.#checkPortConsent(params.peerId, owned)
@@ -289,7 +292,7 @@ export class AuthorizedPeers {
       this.#live(params.peerId)
       owned.localSdp = answer
       void this.#events(params.peerId, owned, peer)
-      return { sdp: answer }
+      return { sdp: inputProtocol ? answerDesktopInput(answer, inputProtocol) : answer }
     } catch (error) { await this.close(params.peerId); throw error }
   }
 
@@ -455,6 +458,8 @@ export class AuthorizedPeers {
     const owned = this.#live(id, "desktop:stream")
     if (owned.authorization.purpose !== "desktop" || !owned.native) throw new Error("A desktop peer is required")
     if (options.control) this.#live(id, "desktop:control")
+    if (!owned.input) throw new Error("Desktop input negotiation is not complete")
+    if (options.control) owned.input.assertControlSupported()
     if (owned.desktopStart) throw new Error(`Desktop stream is already ${owned.desktopStart}`)
     owned.desktopStart = "starting"
     const native = await owned.native
@@ -468,7 +473,7 @@ export class AuthorizedPeers {
       if (audio !== undefined) native.setDesktopAudio(audio)
       await native.startDesktop(capture, streams.pool ??= createDesktopStreamPool())
       this.#live(id, "desktop:stream")
-      await owned.input!.started(options.control === true, options.audio ?? (owned.audioOffered === true))
+      await owned.input.started(options.control === true, options.audio ?? (owned.audioOffered === true))
       this.#live(id, "desktop:stream")
       owned.desktopStart = "started"
       this.#syncDesktopControllers()

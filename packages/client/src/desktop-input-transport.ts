@@ -1,12 +1,23 @@
+import { encodeDesktopInput, type DesktopInputPacket, type DesktopInputProtocol } from "@deskfleet/protocol/desktop-input"
 import {
-  DESKTOP_CLIPBOARD_CHANNEL, DESKTOP_INPUT_CHANNEL, DESKTOP_POINTER_CHANNEL,
+  DESKTOP_CLIPBOARD_CHANNEL, DESKTOP_INPUT_CHANNEL, DESKTOP_POINTER_CHANNEL, MAX_DESKTOP_CLIPBOARD_BYTES,
   type DesktopInputMessage,
 } from "./desktop-input.ts"
 
 type Position = { x: number; y: number }
-type Channel = Pick<RTCDataChannel, "readyState" | "bufferedAmount"> & { send(text: string): void }
-type PendingClipboard = { sequence: number; text: string; pinned: boolean }
+type Payload = string | Uint8Array
+type Channel = Pick<RTCDataChannel, "readyState" | "bufferedAmount"> & { send(data: Payload): void }
+type PendingClipboard = { sequence: number; data: Payload; pinned: boolean }
+type EncodedInput = { label: string; data: Payload; byteLength: number; clipboardSequence?: number }
 const MAX_PINNED_CLIPBOARDS = 16
+const MAX_BUFFERED_BYTES = 64 * 1024
+const utf8 = new TextEncoder()
+
+function checkedPayload(label: string, data: Payload): EncodedInput {
+  const byteLength = typeof data === "string" ? utf8.encode(data).byteLength : data.byteLength
+  if (byteLength > MAX_BUFFERED_BYTES) throw new RangeError("Desktop input message exceeds the data channel size limit")
+  return { label, data, byteLength }
+}
 
 /** Per-peer counters fence disposable movement across reliable input barriers. */
 export class DesktopInputEncoder {
@@ -23,9 +34,13 @@ export class DesktopInputEncoder {
       ? this.#pasteClipboard : undefined
   }
 
-  encode(event: DesktopInputMessage): { label: string; text: string; clipboardSequence?: number } {
+  encode(event: DesktopInputMessage, protocol: DesktopInputProtocol = "json-split"): EncodedInput {
+    if (event.type === "clipboard" && (!event.text || utf8.encode(event.text).length > MAX_DESKTOP_CLIPBOARD_BYTES)) {
+      throw new RangeError("Desktop clipboard text is empty or exceeds the size limit")
+    }
+    if (protocol === "json-single") return checkedPayload(DESKTOP_INPUT_CHANNEL, JSON.stringify(event))
     let label: string = DESKTOP_INPUT_CHANNEL
-    let packet: unknown
+    let packet: DesktopInputPacket
     if (event.type === "pointerMove") {
       this.#position = { x: event.x, y: event.y }
       label = DESKTOP_POINTER_CHANNEL
@@ -41,26 +56,31 @@ export class DesktopInputEncoder {
         ...(clipboard === undefined ? {} : { clipboard }),
       }
     }
-    const text = JSON.stringify(packet)
-    if (new TextEncoder().encode(text).byteLength > 65_536) throw new RangeError("Desktop input message exceeds the data channel size limit")
-    if (label === DESKTOP_CLIPBOARD_CHANNEL) this.#pasteClipboard = ++this.#clipboard
-    else if (label === DESKTOP_INPUT_CHANNEL) {
+    const encoded = checkedPayload(label, protocol === "protobuf-v1" ? encodeDesktopInput(packet) : JSON.stringify(packet))
+    if (label === DESKTOP_CLIPBOARD_CHANNEL) {
+      this.#pasteClipboard = ++this.#clipboard
+      encoded.clipboardSequence = this.#clipboard
+    } else if (label === DESKTOP_INPUT_CHANNEL) {
       this.#epoch++
       if (event.type === "releaseAll") { this.#position = undefined; this.#keys.clear(); this.#pasteClipboard = 0 }
       else if (event.type === "pointerButton") this.#position = { x: event.x, y: event.y }
       else if (event.type === "key") { if (event.pressed) this.#keys.add(event.code); else this.#keys.delete(event.code) }
     }
-    return { label, text, ...(label === DESKTOP_CLIPBOARD_CHANNEL ? { clipboardSequence: this.#clipboard } : {}) }
+    return encoded
   }
 }
 
 /** Paste references pin a bounded clipboard FIFO; movement and unreferenced copies stay latest-only. */
 export class DesktopInputSender {
   #encoder = new DesktopInputEncoder()
-  #motion: string | undefined
+  #motion: Payload | undefined
   #clipboard: PendingClipboard[] = []
   #channels: ReadonlyMap<string, Channel>
-  constructor(channels: ReadonlyMap<string, Channel>) { this.#channels = channels }
+  readonly #protocol: DesktopInputProtocol
+  constructor(channels: ReadonlyMap<string, Channel>, protocol: DesktopInputProtocol = "json-split") {
+    this.#channels = channels
+    this.#protocol = protocol
+  }
 
   send(event: DesktopInputMessage): boolean {
     const reference = this.#encoder.pasteReference(event)
@@ -69,23 +89,23 @@ export class DesktopInputSender {
       // Reject only this paste before the encoder consumes its reliable epoch.
       throw new RangeError("Too many pending clipboard pastes. Wait for the clipboard transfer and try again.")
     }
-    const { label, text, clipboardSequence } = this.#encoder.encode(event)
+    const { label, data, byteLength, clipboardSequence } = this.#encoder.encode(event, this.#protocol)
     const channel = this.#channels.get(label)
     if (!channel) return false
     if (label === DESKTOP_POINTER_CHANNEL) {
-      this.#motion = text
+      this.#motion = data
       this.flush(label)
       return true
     }
     if (label === DESKTOP_CLIPBOARD_CHANNEL) {
       this.#clipboard = this.#clipboard.filter(update => update.pinned)
-      this.#clipboard.push({ sequence: clipboardSequence!, text, pinned: false })
+      this.#clipboard.push({ sequence: clipboardSequence!, data, pinned: false })
       this.flush(label)
       return true
     }
     if (channel.readyState !== "open") return false
-    if (channel.bufferedAmount + new TextEncoder().encode(text).byteLength > 64 * 1024) throw new Error("Desktop input could not keep up. Reconnect to continue.")
-    channel.send(text)
+    if (channel.bufferedAmount + byteLength > MAX_BUFFERED_BYTES) throw new Error("Desktop input could not keep up. Reconnect to continue.")
+    channel.send(data)
     if (referencedClipboard) referencedClipboard.pinned = true
     this.#motion = undefined
     if (event.type === "releaseAll") this.#clipboard = this.#clipboard.filter(update => update.pinned)
@@ -102,7 +122,7 @@ export class DesktopInputSender {
       }
     } else if (label === DESKTOP_CLIPBOARD_CHANNEL) {
       while (this.#clipboard.length && channel.bufferedAmount === 0) {
-        channel.send(this.#clipboard[0]!.text)
+        channel.send(this.#clipboard[0]!.data)
         this.#clipboard.shift()
       }
     }

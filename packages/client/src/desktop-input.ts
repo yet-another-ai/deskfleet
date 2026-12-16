@@ -8,22 +8,7 @@ export const DESKTOP_CLIPBOARD_CHANNEL = "deskfleet-clipboard"
 /** Maximum UTF-8 byte length for synchronized plain-text clipboard payloads. */
 export const MAX_DESKTOP_CLIPBOARD_BYTES = 32 * 1024
 
-/** Browser button numbering: primary, auxiliary, secondary, back, forward. */
-export type DesktopPointerButton = 0 | 1 | 2 | 3 | 4
-
-/** Coordinates are relative to the captured display, normalized to [0, 1]. */
-export type DesktopInputMessage =
-  | { type: "pointerMove"; x: number; y: number }
-  | { type: "pointerButton"; button: DesktopPointerButton; pressed: boolean; x: number; y: number }
-  /** Scroll deltas use CSS pixels; positive values scroll right/down. */
-  | { type: "wheel"; deltaX: number; deltaY: number }
-  /** Physical KeyboardEvent.code, interpreted using the target machine's layout. */
-  | { type: "key"; code: string; pressed: boolean; repeat: boolean }
-  /** Windows secure attention sequence, handled by the authorized desktop service. */
-  | { type: "secureAttention" }
-  /** Bidirectional plain-text clipboard synchronization while control is enabled. */
-  | { type: "clipboard"; text: string }
-  | { type: "releaseAll" }
+export type { DesktopInputMessage, DesktopPointerButton } from "@deskfleet/protocol/desktop-input"
 
 /** Live settings share the ordered channel so disabling control follows held-key releases. */
 export interface DesktopSettingsMessage {

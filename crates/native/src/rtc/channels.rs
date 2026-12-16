@@ -147,13 +147,35 @@ pub(super) async fn send_text(channels: &Channels, label: &str, text: &str) -> R
     channel.try_send_text(text).await.map_err(send_error)
 }
 
+pub(super) enum InputPayload<'a> {
+    Text(&'a str),
+    Binary(Bytes),
+}
+
+impl InputPayload<'_> {
+    fn len(&self) -> usize {
+        match self {
+            Self::Text(text) => text.len(),
+            Self::Binary(data) => data.len(),
+        }
+    }
+
+    async fn try_send(self, channel: &dyn DataChannel) -> Result<()> {
+        match self {
+            Self::Text(text) => channel.try_send_text(text).await,
+            Self::Binary(data) => channel.try_send(BytesMut::from(data)).await,
+        }
+        .map_err(send_error)
+    }
+}
+
 /// The caller owns one replaceable pending value instead of adding a send FIFO.
-pub(super) async fn send_text_when_idle(
+pub(super) async fn send_when_idle(
     channels: &Channels,
     label: &str,
-    text: &str,
+    message: InputPayload<'_>,
 ) -> Result<bool> {
-    let channel = match find(channels, label, text.len()).await {
+    let channel = match find(channels, label, message.len()).await {
         Ok(channel) => channel,
         Err(PeerError::DataChannelNotOpen(_)) => return Ok(false),
         Err(error) => return Err(error),
@@ -161,22 +183,27 @@ pub(super) async fn send_text_when_idle(
     if channel.outstanding_bytes().await? != 0 {
         return Ok(false);
     }
-    match channel.try_send_text(text).await {
+    match message.try_send(channel.as_ref()).await {
         Ok(()) => Ok(true),
-        Err(webrtc::error::Error::ErrSendBufferFull) => Ok(false),
-        Err(error) => Err(send_error(error)),
+        Err(PeerError::Backpressure) => Ok(false),
+        Err(error) => Err(error),
     }
 }
 
-pub(super) async fn send_input_text(channels: &Channels, text: &str) -> Result<()> {
-    let channel = find(channels, "deskfleet-input", text.len()).await?;
+pub(super) async fn send_input(channels: &Channels, message: InputPayload<'_>) -> Result<()> {
+    let channel = find(
+        channels,
+        super::input_channels::DESKTOP_INPUT_CHANNEL,
+        message.len(),
+    )
+    .await?;
     if channel
         .outstanding_bytes()
         .await?
-        .saturating_add(text.len())
+        .saturating_add(message.len())
         > 64 * 1024
     {
         return Err(PeerError::Backpressure);
     }
-    channel.try_send_text(text).await.map_err(send_error)
+    message.try_send(channel.as_ref()).await
 }

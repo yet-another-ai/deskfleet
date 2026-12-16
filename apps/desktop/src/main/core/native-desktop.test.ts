@@ -27,7 +27,7 @@ async function fixture() {
     machines: vi.fn(async () => [{ id: "machine", name: "Workstation" }]),
     rpc: vi.fn(async () => ({ displays: [{ id: 7, width: 1920, height: 1080, codecs: ["h264"] }] })),
     createPeer: vi.fn(async () => ({ peerId: "peer", authorization: { expiresAt: new Date(Date.now() + 60_000).toISOString() }, iceServers: [] })),
-    offerPeer: vi.fn(async () => ({ sdp: "answer" })),
+    offerPeer: vi.fn(async () => ({ sdp: "v=0\r\na=deskfleet-input:protobuf-v1\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n" })),
     candidatePeer: vi.fn(async () => {}), startPeer: vi.fn(async () => {}), closePeer: vi.fn(async () => {}),
   }
   const viewer = { send: vi.fn(), close: vi.fn(async () => {}) }

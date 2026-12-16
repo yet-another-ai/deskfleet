@@ -1,11 +1,12 @@
 import type { NativePeer, PeerEvent } from "@deskfleet/native"
 import { DESKTOP_CLIPBOARD_CHANNEL, DESKTOP_POINTER_CHANNEL } from "@deskfleet/client/desktop-input"
 import { desktopErrorReason } from "@deskfleet/protocol/control"
+import { decodeDesktopInput, DesktopInputUnavailableError, type DesktopInputProtocol } from "@deskfleet/protocol/desktop-input"
 
 export const DESKTOP_INPUT_CHANNEL = "deskfleet-input"
 /** Host-side leak-prevention backstop while a failed desktop peer drains its terminal error to the viewer. */
 export const DESKTOP_ERROR_DRAIN_TIMEOUT_MS = 5_000
-type DesktopPeer = Pick<NativePeer, "sendText" | "sendDesktopInput" | "setDesktopControl" | "setDesktopAudio">
+type DesktopPeer = Pick<NativePeer, "sendText" | "sendDesktopInput" | "setDesktopControl" | "setDesktopAudio" | "selectDesktopInputChannels">
 const MAX_PENDING_ACTIONS = 256
 type ClipboardUpdate = { sequence: number; text: string }
 
@@ -40,12 +41,28 @@ export class DesktopInputChannel {
   #resetRequested = false
   #clipboardChanged = new Set<() => void>()
   #onControlChanged: () => void
+  #protocol: DesktopInputProtocol | "none" | undefined
 
-  constructor(peer: DesktopPeer, authorizeStream: () => void, authorizeControl: () => void, onControlChanged: () => void = () => {}) {
+  constructor(peer: DesktopPeer, authorizeStream: () => void, authorizeControl: () => void,
+    onControlChanged: () => void = () => {}, protocol?: DesktopInputProtocol | "none") {
     this.#peer = peer
     this.#authorizeStream = authorizeStream
     this.#authorizeControl = authorizeControl
     this.#onControlChanged = onControlChanged
+    this.#protocol = protocol
+    if (protocol && protocol !== "none") peer.selectDesktopInputChannels(protocol !== "json-single")
+  }
+
+  assertControlSupported(): void {
+    if (this.#protocol === "none") throw new DesktopInputUnavailableError()
+  }
+
+  // Pre-negotiation viewers share the same ready/configure handshake. A split
+  // channel or the first validated message shape identifies their JSON dialect.
+  #identifyLegacy(profile: "json-single" | "json-split"): void {
+    if (this.#protocol) return
+    this.#protocol = profile
+    this.#peer.selectDesktopInputChannels(profile === "json-split")
   }
 
   /** Whether this desktop session is actively forwarding keyboard and pointer input. */
@@ -55,6 +72,7 @@ export class DesktopInputChannel {
 
   async started(control: boolean, audio = false): Promise<void> {
     if (this.#closed) throw new Error("Desktop input channel is closed")
+    if (control) this.assertControlSupported()
     this.#authorizeStream()
     if (control) this.#authorizeControl()
     const wasControlling = this.controlling
@@ -99,6 +117,10 @@ export class DesktopInputChannel {
       })
     }
     if (![DESKTOP_INPUT_CHANNEL, DESKTOP_POINTER_CHANNEL, DESKTOP_CLIPBOARD_CHANNEL].includes(event.label ?? "")) return Promise.resolve()
+    if (event.kind === "dataChannelOpen" && event.label !== DESKTOP_INPUT_CHANNEL) {
+      this.#identifyLegacy("json-split")
+      return this.#requestReset()
+    }
     if (event.kind === "dataChannelOpen" && event.label === DESKTOP_INPUT_CHANNEL) {
       this.#open = true
       return this.#ready()
@@ -108,30 +130,60 @@ export class DesktopInputChannel {
   }
 
   async #receiveData(event: PeerEvent): Promise<void> {
-    if (!event.isString || !event.data || event.data.length > 65_536) throw new Error("Invalid desktop input message")
+    if (!event.data || event.data.length > 65_536) throw new Error("Invalid desktop input message")
     let message: Record<string, unknown>
-    try {
-      const parsed: unknown = JSON.parse(event.data.toString("utf8"))
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid desktop input message")
-      message = parsed as Record<string, unknown>
-    } catch (error) {
-      if (event.data.length > 4096) throw new Error("Invalid desktop input message")
-      throw error
+    if (!event.isString) {
+      if (event.isString !== false || this.#protocol !== "protobuf-v1") throw new Error("Invalid desktop input encoding")
+      message = decodeDesktopInput(event.data)
+    } else {
+      message = parseInput(event.data)
     }
     if (event.label === DESKTOP_INPUT_CHANNEL && message.type === "configure") {
       if (event.data.length > 4096) throw new Error("Invalid desktop input message")
       return this.#enqueue(() => this.#configure(message))
     }
     this.#authorizeStream()
-    if (!this.#enabled && this.#draining) {
-      // Advance the reliable fence even for input drained after disabling control.
-      if (event.label === DESKTOP_INPUT_CHANNEL && message.type === "input") {
-        return this.#enqueue(async () => { this.#epoch = this.#nextEpoch(message.epoch); this.#motion = null })
+    this.assertControlSupported()
+    if (event.isString && this.#protocol === "protobuf-v1") throw new Error("Expected binary desktop input")
+    if (event.label !== DESKTOP_INPUT_CHANNEL || message.type === "input") this.#identifyLegacy("json-split")
+    else if (singleEvents.has(message.type)) this.#identifyLegacy("json-single")
+    // Both released native viewers send a release immediately before their
+    // first configure(control=true). No worker exists yet. Consume only the
+    // ordered fence, without granting control or forwarding an OS event.
+    if (this.#started && !this.#enabled && !this.#draining && event.label === DESKTOP_INPUT_CHANNEL
+      && event.isString && event.data.length <= 4096) {
+      this.#authorizeControl()
+      if (this.#protocol === "json-single" && message.type === "releaseAll") return
+      if (this.#protocol === "json-split" && message.type === "input"
+        && (message.event as { type?: unknown } | undefined)?.type === "releaseAll") {
+        return this.#enqueue(async () => { this.#epoch = this.#nextEpoch(message.epoch) })
       }
-      return
     }
-    this.#authorizeControl()
-    if (!this.#enabled) throw new Error("Desktop control is not enabled")
+    if (this.#protocol === "json-single") {
+      if (event.label !== DESKTOP_INPUT_CHANNEL || !singleEvents.has(message.type)) throw new Error("Invalid single-channel desktop input")
+      if (!this.#enabled && this.#draining) return
+      this.#authorizeControl()
+      if (!this.#enabled) throw new Error("Desktop control is not enabled")
+      const disconnected = this.#outage?.reconnected === false
+      return this.#enqueue(async () => {
+        if (disconnected || !this.#enabled) return
+        try {
+          if (message.type !== "clipboard" && event.data!.length > 4096) throw new Error("Invalid desktop input message")
+          await this.#inject(message)
+        } catch (error) {
+          await this.#inputError(error)
+        }
+      })
+    }
+    // Discard updates while disabled. Ordered events still need to advance the
+    // same epoch fence below, even if a configure call is already in flight.
+    const draining = !this.#enabled && this.#draining
+    if (draining) {
+      if (event.label !== DESKTOP_INPUT_CHANNEL) return
+    } else {
+      this.#authorizeControl()
+      if (!this.#enabled) throw new Error("Desktop control is not enabled")
+    }
     if (event.label === DESKTOP_POINTER_CHANNEL) {
       if (event.data.length > 4096 || message.type !== "pointerMove"
         || !counter(message.epoch) || message.epoch > this.#epoch + MAX_PENDING_ACTIONS
@@ -181,14 +233,19 @@ export class DesktopInputChannel {
       if (input.type === "releaseAll") {
         this.#resetRequested = false
         this.#discardUpdatesBefore(next)
-      } else if (this.#epoch < this.#updateFloor) {
+      } else if (draining || this.#draining || this.#epoch < this.#updateFloor) {
         // Only an ordered release can reopen the update channels. A delayed
         // key may still be on its way when the host asks for a reset.
         this.#discardUpdatesBefore(next + 1)
         this.#futureClipboards.delete(next)
       }
       try {
-        if (!this.#enabled && this.#draining) return
+        if (draining || !this.#enabled) {
+          // Re-enable may have completed ahead of this drained action. Its
+          // acknowledgement could not yet see the new update fence.
+          await this.#requestReset()
+          return
+        }
         if (event.data!.length > 4096) throw new Error("Invalid desktop input message")
         if (message.clipboard !== undefined) await this.#waitClipboard(message.clipboard as number)
         if (message.pointer) await this.#inject({ type: "pointerMove", x: (message.pointer as { x: number }).x, y: (message.pointer as { y: number }).y })
@@ -198,12 +255,7 @@ export class DesktopInputChannel {
         await this.#inject(input)
       } catch (error) {
         if (message.clipboard !== undefined && this.#epoch < this.#updateFloor) return
-        // Authorization failures still escape and close the peer.
-        this.#authorizeStream()
-        this.#authorizeControl()
-        if (!this.#closed) await this.#peer.sendText(DESKTOP_INPUT_CHANNEL, JSON.stringify({
-          type: "inputError", error: error instanceof Error ? error.message : String(error),
-        }))
+        await this.#inputError(error)
       } finally {
         // A paste owns the current clipboard through completion of KeyV.
         this.#epoch = next
@@ -217,6 +269,15 @@ export class DesktopInputChannel {
     })
     // Outside #ordered so a slow OS clipboard never blocks ordinary actions.
     await this.#flushClipboard()
+  }
+
+  async #inputError(error: unknown): Promise<void> {
+    // Authorization failures still escape and close the peer.
+    this.#authorizeStream()
+    this.#authorizeControl()
+    if (!this.#closed) await this.#peer.sendText(DESKTOP_INPUT_CHANNEL, JSON.stringify({
+      type: "inputError", error: error instanceof Error ? error.message : String(error),
+    }))
   }
 
   #nextEpoch(epoch: unknown): number {
@@ -262,6 +323,7 @@ export class DesktopInputChannel {
   }
 
   async #requestReset(): Promise<void> {
+    if (this.#protocol !== "protobuf-v1" && this.#protocol !== "json-split") return
     // Only the sender can advance the wire epoch. Ask it for an ordered
     // release even when the viewer never observed the host's disconnect.
     if (!this.#enabled || !this.#open || this.#closed || this.#outage) return
@@ -287,11 +349,7 @@ export class DesktopInputChannel {
           this.#clipboardApplied = update.sequence
           for (const changed of this.#clipboardChanged) changed()
         } catch (error) {
-          this.#authorizeStream()
-          this.#authorizeControl()
-          if (!this.#closed) await this.#peer.sendText(DESKTOP_INPUT_CHANNEL, JSON.stringify({
-            type: "inputError", error: error instanceof Error ? error.message : String(error),
-          }))
+          await this.#inputError(error)
         }
       }
     } finally {
@@ -319,7 +377,7 @@ export class DesktopInputChannel {
       this.#authorizeStream()
       if (!this.#started) throw new Error("Desktop stream has not started")
       if (typeof audio !== "boolean" || typeof control !== "boolean") throw new Error("Invalid desktop configuration")
-      if (control) this.#authorizeControl()
+      if (control) { this.assertControlSupported(); this.#authorizeControl() }
       else {
         // The viewer drops deferred resets when the user turns control off,
         // even if a native settings operation subsequently fails.
@@ -376,6 +434,19 @@ export class DesktopInputChannel {
     this.#closed = true
     this.#onControlChanged()
     this.#cancelUpdates()
+  }
+}
+
+const singleEvents = new Set<unknown>(["key", "pointerButton", "pointerMove", "wheel", "secureAttention", "clipboard", "releaseAll"])
+
+function parseInput(data: Buffer): Record<string, unknown> {
+  try {
+    const parsed: unknown = JSON.parse(data.toString("utf8"))
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid desktop input message")
+    return parsed as Record<string, unknown>
+  } catch (error) {
+    if (data.length > 4096) throw new Error("Invalid desktop input message")
+    throw error
   }
 }
 

@@ -111,6 +111,7 @@ const api: DeskfleetDesktopApi = {
   desktop: {
     target: async () => ({ id: "local-daemon", name: "localhost", online: false, desktop: false }),
     capabilities: async () => ({ displays: [], audio: false }),
+    daemonVersion: async () => { throw new Error("Daemon unavailable") },
     offer: async () => { throw new Error("Daemon unavailable") },
     candidate: async () => {},
     start: async () => {},

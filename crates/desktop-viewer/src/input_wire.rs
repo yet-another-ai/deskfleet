@@ -2,36 +2,62 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::future::Future;
-use std::sync::Arc;
 
+use bytes::Bytes;
 use deskfleet_input::InputEvent;
-use deskfleet_native::rtc::{MAX_DATA_MESSAGE_SIZE, Peer};
+use deskfleet_native::rtc::Peer;
 use serde_json::json;
 
+use crate::protocol::InputProtocol;
 use crate::{Error, protocol};
+
+mod encoding;
+#[path = "generated/deskfleet.desktop.v1.rs"]
+mod proto;
 
 const MAX_PINNED_CLIPBOARDS: usize = 16;
 
 struct PendingClipboard {
     sequence: u64,
-    message: Arc<str>,
+    message: Bytes,
     pinned: bool,
 }
 
 #[derive(Default)]
 pub(crate) struct Sender {
+    protocol: InputProtocol,
     epoch: u64,
     motion: u64,
     clipboard: u64,
     paste_clipboard: u64,
     position: Option<(f64, f64)>,
     keys: HashSet<String>,
-    pending_motion: Option<String>,
+    pending_motion: Option<Bytes>,
     pending_clipboards: VecDeque<PendingClipboard>,
 }
 
 impl Sender {
-    fn encode(&mut self, event: &InputEvent) -> Result<String, Error> {
+    pub(crate) fn new(protocol: InputProtocol) -> Self {
+        Self {
+            protocol,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn protocol(&self) -> InputProtocol {
+        self.protocol
+    }
+
+    fn encode(&mut self, event: &InputEvent) -> Result<Bytes, Error> {
+        if let InputEvent::Clipboard { text } = event
+            && (text.is_empty() || text.len() > deskfleet_input::MAX_CLIPBOARD_BYTES)
+        {
+            return Err("desktop clipboard text is empty or exceeds the byte limit".into());
+        }
+        if self.protocol == InputProtocol::JsonSingle {
+            // A single ordered stream needs neither motion fences nor paste barriers.
+            return encoding::single(event);
+        }
         let paste = matches!(event, InputEvent::Key { code, pressed: true, .. } if code == "KeyV")
             && self.paste_clipboard > 0
             && ["ControlLeft", "ControlRight", "MetaLeft", "MetaRight"]
@@ -60,37 +86,35 @@ impl Sender {
                 "too many pending desktop clipboard pastes; try again after they finish".into(),
             );
         }
-        let packet = match event {
-            InputEvent::PointerMove { x, y } => {
-                self.position = Some((*x, *y));
-                self.motion += 1;
-                json!({"type":"pointerMove", "x":x, "y":y, "epoch":self.epoch, "sequence":self.motion})
-            }
-            InputEvent::Clipboard { text } => {
-                json!({"type":"clipboard", "text":text, "epoch":self.epoch, "sequence":self.clipboard + 1})
-            }
-            _ => {
-                let mut packet = json!({"type":"input", "epoch":self.epoch + 1, "event":event});
-                if matches!(event, InputEvent::Wheel { .. })
-                    && let Some((x, y)) = self.position
-                {
-                    packet["pointer"] = json!({"x":x,"y":y});
-                }
-                if paste {
-                    packet["clipboard"] = json!(self.paste_clipboard);
-                }
-                packet
-            }
+        let (epoch, sequence) = match event {
+            InputEvent::PointerMove { .. } => (self.epoch, Some(self.motion + 1)),
+            InputEvent::Clipboard { .. } => (self.epoch, Some(self.clipboard + 1)),
+            _ => (self.epoch + 1, None),
         };
-        let message = serde_json::to_string(&packet)?;
-        if message.len() > MAX_DATA_MESSAGE_SIZE {
-            return Err("desktop input message exceeds the data channel size limit".into());
-        }
+        let packet = encoding::Packet {
+            epoch,
+            sequence,
+            pointer: if matches!(event, InputEvent::Wheel { .. }) {
+                self.position
+            } else {
+                None
+            },
+            clipboard: paste.then_some(self.paste_clipboard),
+            event,
+        };
+        let message = if self.protocol == InputProtocol::ProtobufV1 {
+            packet.protobuf()?
+        } else {
+            packet.json()?
+        };
         if let Some(index) = pin {
             self.pending_clipboards[index].pinned = true;
         }
         match event {
-            InputEvent::PointerMove { .. } => {}
+            InputEvent::PointerMove { x, y } => {
+                self.position = Some((*x, *y));
+                self.motion += 1;
+            }
             InputEvent::Clipboard { .. } => {
                 self.clipboard += 1;
                 self.paste_clipboard = self.clipboard;
@@ -104,12 +128,12 @@ impl Sender {
                 }
                 self.pending_clipboards.push_back(PendingClipboard {
                     sequence: self.clipboard,
-                    message: Arc::from(message.as_str()),
+                    message: message.clone(),
                     pinned: false,
                 });
             }
             _ => {
-                self.epoch += 1;
+                self.epoch = epoch;
                 self.pending_motion = None;
                 match event {
                     InputEvent::ReleaseAll => {
@@ -142,10 +166,21 @@ impl Sender {
                 return Ok(false);
             }
         };
+        if self.protocol == InputProtocol::JsonSingle {
+            peer.send_text("deskfleet-input", std::str::from_utf8(&message)?)
+                .await?;
+            return Ok(true);
+        }
         match event {
             InputEvent::PointerMove { .. } => self.pending_motion = Some(message),
             InputEvent::Clipboard { .. } => {}
-            _ => peer.send_desktop_action(&message).await?,
+            _ if self.protocol == InputProtocol::ProtobufV1 => {
+                peer.send_desktop_action_data(message).await?
+            }
+            _ => {
+                peer.send_desktop_action(std::str::from_utf8(&message)?)
+                    .await?
+            }
         }
         self.flush(peer).await?;
         Ok(true)
@@ -156,30 +191,43 @@ impl Sender {
     }
 
     pub(crate) async fn flush(&mut self, peer: &Peer) -> Result<(), Error> {
+        let protocol = self.protocol;
         if let Some(message) = &self.pending_motion
-            && peer.send_desktop_update(false, message).await?
+            && send_update(peer, protocol, false, message.clone()).await?
         {
             self.pending_motion = None;
         }
-        self.flush_clipboards(|message| async move {
-            Ok(peer.send_desktop_update(true, &message).await?)
-        })
-        .await
+        self.flush_clipboards(|message| send_update(peer, protocol, true, message))
+            .await
     }
 
     async fn flush_clipboards<F, SendResult>(&mut self, mut send: F) -> Result<(), Error>
     where
-        F: FnMut(Arc<str>) -> SendResult + Send,
+        F: FnMut(Bytes) -> SendResult + Send,
         SendResult: Future<Output = Result<bool, Error>> + Send,
     {
         while let Some(pending) = self.pending_clipboards.front() {
-            if !send(Arc::clone(&pending.message)).await? {
+            if !send(pending.message.clone()).await? {
                 break;
             }
             self.pending_clipboards.pop_front();
         }
         Ok(())
     }
+}
+
+async fn send_update(
+    peer: &Peer,
+    protocol: InputProtocol,
+    clipboard: bool,
+    message: Bytes,
+) -> Result<bool, Error> {
+    Ok(if protocol == InputProtocol::ProtobufV1 {
+        peer.send_desktop_update_data(clipboard, message).await?
+    } else {
+        peer.send_desktop_update(clipboard, std::str::from_utf8(&message)?)
+            .await?
+    })
 }
 
 #[cfg(test)]
@@ -201,8 +249,42 @@ mod tests {
             .unwrap();
     }
 
-    fn packet(message: &str) -> serde_json::Value {
-        serde_json::from_str(message).unwrap()
+    fn packet(message: &[u8]) -> serde_json::Value {
+        serde_json::from_slice(message).unwrap()
+    }
+
+    #[test]
+    fn negotiated_senders_match_the_shared_desktop_input_fixtures() {
+        #[derive(serde::Deserialize)]
+        struct Fixture {
+            packet: serde_json::Value,
+            bytes: Vec<u8>,
+        }
+        let fixtures: Vec<Fixture> =
+            serde_json::from_str(include_str!("../../../proto/fixtures/desktop-input.json"))
+                .unwrap();
+        let mut binary = Sender::new(InputProtocol::ProtobufV1);
+        let mut legacy = Sender::new(InputProtocol::JsonSingle);
+        for Fixture { mut packet, bytes } in fixtures {
+            // The fixture holds a full split packet. Recompute its fences, position
+            // and paste dependency from the input stream, never from the fixture.
+            let event = if packet["type"] == "input" {
+                packet["event"].take()
+            } else {
+                let update = packet.as_object_mut().unwrap();
+                update.remove("epoch");
+                update.remove("sequence");
+                packet
+            };
+            let event: InputEvent = serde_json::from_value(event).unwrap();
+            assert_eq!(binary.encode(&event).unwrap().as_ref(), bytes, "{event:?}");
+            let bare = legacy.encode(&event).unwrap();
+            assert_eq!(serde_json::from_slice::<InputEvent>(&bare).unwrap(), event);
+        }
+        assert!(!legacy.pending());
+        assert_eq!(legacy.epoch, 0);
+        assert_eq!(binary.pending_clipboards.len(), 1);
+        assert!(binary.pending_clipboards[0].pinned);
     }
 
     fn pending(sender: &Sender) -> Vec<(u64, String, bool)> {
@@ -229,7 +311,7 @@ mod tests {
             .encode(&InputEvent::PointerMove { x: 0.2, y: 0.3 })
             .unwrap();
         sender.pending_motion = Some("stale".into());
-        let wheel: serde_json::Value = serde_json::from_str(
+        let wheel: serde_json::Value = serde_json::from_slice(
             &sender
                 .encode(&InputEvent::Wheel {
                     delta_x: 0.,
@@ -242,7 +324,7 @@ mod tests {
         assert_eq!(wheel["pointer"], json!({"x":0.2,"y":0.3}));
         assert!(sender.pending_motion.is_none());
         sender.encode(&InputEvent::ReleaseAll).unwrap();
-        let motion: serde_json::Value = serde_json::from_str(
+        let motion: serde_json::Value = serde_json::from_slice(
             &sender
                 .encode(&InputEvent::PointerMove { x: 0.8, y: 0.9 })
                 .unwrap(),
@@ -266,11 +348,11 @@ mod tests {
             repeat: false,
         };
         let typing: serde_json::Value =
-            serde_json::from_str(&sender.encode(&key("KeyV")).unwrap()).unwrap();
+            serde_json::from_slice(&sender.encode(&key("KeyV")).unwrap()).unwrap();
         assert!(typing.get("clipboard").is_none());
         sender.encode(&key("MetaLeft")).unwrap();
         let paste: serde_json::Value =
-            serde_json::from_str(&sender.encode(&key("KeyV")).unwrap()).unwrap();
+            serde_json::from_slice(&sender.encode(&key("KeyV")).unwrap()).unwrap();
         assert_eq!(paste["clipboard"], 1);
         clipboard(&mut sender, "discard");
         sender.encode(&InputEvent::ReleaseAll).unwrap();
@@ -278,7 +360,7 @@ mod tests {
         assert_eq!(pending(&sender), [(1, "hello".into(), true)]);
         sender.encode(&key("MetaLeft")).unwrap();
         let paste: serde_json::Value =
-            serde_json::from_str(&sender.encode(&key("KeyV")).unwrap()).unwrap();
+            serde_json::from_slice(&sender.encode(&key("KeyV")).unwrap()).unwrap();
         assert!(paste.get("clipboard").is_none());
     }
 
@@ -386,7 +468,10 @@ mod tests {
         assert_eq!(sender.epoch, before);
         assert!(!sender.keys.contains("KeyV"));
         assert_eq!(sender.paste_clipboard, 17);
-        assert_eq!(sender.pending_motion.as_deref(), Some("latest position"));
+        assert_eq!(
+            sender.pending_motion.as_deref(),
+            Some(&b"latest position"[..])
+        );
         assert!(!sender.pending_clipboards.back().unwrap().pinned);
 
         let mut accepted = false;
@@ -463,6 +548,27 @@ mod tests {
     }
 
     #[test]
+    fn protobuf_clipboard_uses_the_raw_utf8_limit_and_does_not_consume_a_rejected_sequence() {
+        use prost::Message;
+
+        let mut sender = Sender::new(InputProtocol::ProtobufV1);
+        let text = "a".repeat(deskfleet_input::MAX_CLIPBOARD_BYTES + 1);
+        assert!(sender.encode(&InputEvent::Clipboard { text }).is_err());
+        assert!(!sender.pending());
+        let event = InputEvent::Clipboard {
+            text: "\n".repeat(deskfleet_input::MAX_CLIPBOARD_BYTES),
+        };
+        let packet = proto::Input::decode(sender.encode(&event).unwrap()).unwrap();
+        assert_eq!(packet.sequence, Some(1));
+        assert_eq!(packet.epoch, 0);
+        assert!(
+            Sender::new(InputProtocol::JsonSingle)
+                .encode(&event)
+                .is_err()
+        );
+    }
+
+    #[test]
     fn escaped_clipboard_rejection_does_not_reject_the_following_right_click() {
         for text in ["\n".repeat(32_768), "\u{1}".repeat(12_000)] {
             assert!(text.len() <= deskfleet_input::MAX_CLIPBOARD_BYTES);
@@ -478,7 +584,7 @@ mod tests {
                 y: 0.5,
             };
             let message = Sender::default().encode(&click).unwrap();
-            let packet: serde_json::Value = serde_json::from_str(&message).unwrap();
+            let packet: serde_json::Value = serde_json::from_slice(&message).unwrap();
             assert_eq!(
                 serde_json::from_value::<InputEvent>(packet["event"].clone()).unwrap(),
                 click

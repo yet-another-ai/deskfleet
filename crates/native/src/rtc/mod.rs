@@ -95,6 +95,8 @@ pub struct Peer {
     pacing: Option<pacing::PacingHandle>,
     #[cfg(feature = "host")]
     media_failure: StdMutex<Option<(String, Option<String>)>>,
+    #[cfg(feature = "host")]
+    split_input_channels: std::sync::OnceLock<bool>,
     closing: AtomicBool,
     closed: watch::Sender<bool>,
     close_lock: Mutex<()>,
@@ -281,6 +283,8 @@ impl Peer {
             pacing,
             #[cfg(feature = "host")]
             media_failure: StdMutex::new(None),
+            #[cfg(feature = "host")]
+            split_input_channels: std::sync::OnceLock::new(),
             closing: AtomicBool::new(false),
             closed,
             close_lock: Mutex::new(()),
@@ -451,6 +455,17 @@ impl Peer {
         let sdp = offer.sdp.clone();
         self.pc.set_local_description(offer).await?;
         Ok(sdp)
+    }
+
+    /// Pin reply routing for the lifetime of this peer, including control toggles.
+    #[cfg(feature = "host")]
+    pub fn select_desktop_input_channels(&self, split: bool) {
+        let _ = self.split_input_channels.set(split);
+    }
+
+    #[cfg(feature = "host")]
+    pub(crate) fn split_input_channels(&self) -> Option<bool> {
+        self.split_input_channels.get().copied()
     }
 
     /// Accept a remote offer and produce an answer. Add remote ICE candidates

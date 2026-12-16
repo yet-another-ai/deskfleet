@@ -1,0 +1,48 @@
+syntax = "proto3";
+
+package deskfleet.desktop.v1;
+
+// One binary DataChannel message per viewer event. Channel and epoch semantics
+// belong to the negotiated profile. Settings and host replies stay JSON.
+message Input {
+  uint64 epoch = 1;
+  // Only disposable motion and clipboard updates carry sequence numbers.
+  optional uint64 sequence = 2;
+  // A wheel action may need a position and KeyV may depend on a pending copy.
+  Position pointer = 3;
+  optional uint64 clipboard = 4;
+
+  oneof event {
+    Position pointer_move = 10;
+    Button pointer_button = 11;
+    Wheel wheel = 12;
+    Key key = 13;
+    string clipboard_text = 14;
+    Empty secure_attention = 15;
+    Empty release_all = 16;
+  }
+}
+
+message Position {
+  double x = 1;
+  double y = 2;
+}
+
+message Button {
+  uint32 button = 1;
+  bool pressed = 2;
+  Position position = 3;
+}
+
+message Wheel {
+  double delta_x = 1;
+  double delta_y = 2;
+}
+
+message Key {
+  string code = 1;
+  bool pressed = 2;
+  bool repeat = 3;
+}
+
+message Empty {}

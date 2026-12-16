@@ -1,14 +1,16 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { DesktopInputChannel, DESKTOP_INPUT_CHANNEL } from "./input.ts"
+import { encodeDesktopInput, type DesktopInputProtocol } from "@deskfleet/protocol/desktop-input"
 
-function fixture() {
+function fixture(protocol: DesktopInputProtocol | "auto" = "json-split") {
   const input: string[] = [], output: string[] = []
   const settings: { audio?: boolean; control?: boolean }[] = []
   let allowed = true, controlAllowed = true
   const peer = {
     sendText: async (label, text) => { assert.equal(label, DESKTOP_INPUT_CHANNEL); output.push(text) },
     sendDesktopInput: async text => { input.push(text) },
+    selectDesktopInputChannels: (_split: boolean) => {},
     setDesktopAudio: async (audio: boolean) => { settings.push({ audio }) },
     setDesktopControl: async (control: boolean) => { settings.push({ control }) },
   } satisfies ConstructorParameters<typeof DesktopInputChannel>[0]
@@ -16,7 +18,7 @@ function fixture() {
   const channel = new DesktopInputChannel(peer, authorize, () => {
     authorize()
     if (!controlAllowed) throw new Error("control denied")
-  })
+  }, undefined, protocol === "auto" ? undefined : protocol)
   let epoch = 0, clipboardSequence = 0
   const data = (text: string, isString = true) => {
     let label = DESKTOP_INPUT_CHANNEL
@@ -63,6 +65,77 @@ test("view-only, revoked, malformed and closed channels cannot inject input", as
   f.channel.close()
   await f.data('{}')
   assert.deepEqual(f.input, [])
+})
+
+for (const split of [false, true]) {
+  test(`released ${split ? "split" : "single"} JSON viewers release before first enabling control`, async () => {
+    const f = fixture("auto")
+    const modes: boolean[] = []
+    f.peer.selectDesktopInputChannels = (value: boolean) => { modes.push(value) }
+    const packet = (epoch: number, event: object) => receive(f.channel, DESKTOP_INPUT_CHANNEL,
+      split ? { type: "input", epoch, event } : event)
+    await f.channel.receive({ kind: "dataChannelOpen", label: DESKTOP_INPUT_CHANNEL })
+    await f.channel.started(false)
+    await packet(1, { type: "releaseAll" })
+    const key = { type: "key", code: "KeyA", pressed: true }
+    await assert.rejects(packet(2, key), /not enabled/)
+    assert.deepEqual(f.input, [])
+    await f.configure(1, false, true)
+    await packet(2, key)
+    assert.deepEqual(f.input.map(text => JSON.parse(text)), [key])
+    assert.deepEqual(modes, [split])
+    f.denyControl()
+    await assert.rejects(packet(3, key), /control denied/)
+  })
+}
+
+test("binary actions keep the negotiated lane, epoch and permission checks", async () => {
+  const f = fixture("protobuf-v1")
+  const move = encodeDesktopInput({ type: "pointerMove", epoch: 0, sequence: 1, x: 0.25, y: 0.75 })
+  const packet = (label: string, data: Uint8Array) => f.channel.receive({ kind: "data", label, data: Buffer.from(data), isString: false })
+  await f.channel.started(true)
+  await assert.rejects(packet(DESKTOP_INPUT_CHANNEL, move), /envelope/)
+  await assert.rejects(packet(DESKTOP_INPUT_CHANNEL, encodeDesktopInput({
+    type: "input", epoch: 2, event: { type: "releaseAll" },
+  })), /epoch/)
+  await packet("deskfleet-pointer", move)
+  f.denyControl()
+  await assert.rejects(packet("deskfleet-pointer", move), /control denied/)
+  assert.equal(f.input.length, 1)
+})
+
+for (const protocol of ["protobuf-v1", "json-split"] as const) {
+  test(`${protocol} keeps late updates fenced across a key release drained while control is off`, async () => {
+    const f = fixture(protocol)
+    const packet = (label: string, message: Parameters<typeof encodeDesktopInput>[0]) => protocol === "json-split"
+      ? receive(f.channel, label, message)
+      : f.channel.receive({ kind: "data", label, isString: false, data: Buffer.from(encodeDesktopInput(message)) })
+    await f.channel.started(true)
+    await f.channel.receive({ kind: "dataChannelOpen", label: DESKTOP_INPUT_CHANNEL })
+    await f.configure(1, false, false)
+    await packet(DESKTOP_INPUT_CHANNEL, { type: "input", epoch: 1, event: { type: "key", code: "KeyA", pressed: false, repeat: false } })
+    await f.configure(2, false, true)
+    assert.equal(JSON.parse(f.output.at(-1)!).type, "resetInput")
+    await packet("deskfleet-pointer", { type: "pointerMove", epoch: 1, sequence: 1, x: 0.3, y: 0.6 })
+    await packet("deskfleet-clipboard", { type: "clipboard", epoch: 1, sequence: 1, text: "stale" })
+    assert.deepEqual(f.input, [])
+    await packet(DESKTOP_INPUT_CHANNEL, { type: "input", epoch: 2, event: { type: "releaseAll" } })
+    await packet("deskfleet-clipboard", { type: "clipboard", epoch: 2, sequence: 2, text: "fresh" })
+    assert.deepEqual(f.input.map(text => JSON.parse(text)), [{ type: "releaseAll" }, { type: "clipboard", text: "fresh" }])
+  })
+}
+
+test("a drained key queued behind re-enable still requests the next release", async () => {
+  const f = fixture()
+  await f.channel.started(true)
+  await f.channel.receive({ kind: "dataChannelOpen", label: DESKTOP_INPUT_CHANNEL })
+  await f.configure(1, false, false)
+  await f.data('{"type":"releaseAll"}')
+  const enabling = f.configure(2, false, true)
+  const lateKey = f.data('{"type":"key","code":"KeyA","pressed":false}')
+  await Promise.all([enabling, lateKey])
+  assert.deepEqual(f.input, [])
+  assert.deepEqual(f.output.map(message => JSON.parse(message).type), ["ready", "configured", "configured", "resetInput"])
 })
 
 test("live configuration disables and reenables control on the same channel", async () => {
