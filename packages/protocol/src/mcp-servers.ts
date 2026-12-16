@@ -1,5 +1,6 @@
 export type McpHttpProtocol = "auto" | "streamable-http" | "sse"
 export type McpDetectedHttpProtocol = "streamable-http" | "sse"
+export type McpServerConnectionStatus = "connected" | "disconnected"
 
 export interface McpServerSettings { name: string; enabled: boolean }
 export type McpServerInput = McpServerSettings & (
@@ -16,12 +17,23 @@ export type McpServerConfig = McpServerSettings & { id: string; builtIn?: boolea
     detectedProtocol?: McpDetectedHttpProtocol
   }
 )
+export interface McpServerTool {
+  name: string
+  title?: string
+  description?: string
+}
+export interface McpServerStatus {
+  status: McpServerConnectionStatus
+  tools: McpServerTool[]
+  error?: string
+}
 export interface McpServerSnapshot { revision: string; servers: McpServerConfig[] }
 export interface McpServerMethods {
   mcpServerList: { params: Record<string, never>; result: McpServerSnapshot }
   mcpServerCreate: { params: { server: McpServerInput }; result: McpServerConfig }
   mcpServerUpdate: { params: { serverId: string; changes: McpServerInput }; result: McpServerConfig }
   mcpServerRemove: { params: { serverId: string }; result: null }
+  mcpServerStatus: { params: { serverId: string }; result: McpServerStatus }
 }
 
 export interface ProviderMcpServerCandidate {

@@ -308,7 +308,13 @@ produces an explicit startup error rather than disappearing silently.
 Additional server launch settings and secrets stay in the owning machine's
 private configuration, outside synchronized catalogs and conversation history.
 These settings are machine management operations for authenticated Team members;
-the built-in Agent tools cannot edit MCP server credentials.
+the built-in Agent tools cannot edit MCP server credentials. Each server row shows
+its live connection status and advertised tools. A status check opens a fresh
+connection with the saved machine settings, follows tool-list pagination, and
+closes it afterward; disabled servers report disconnected without launching.
+Failures report disconnected with the connection message, and settings changes
+during a check invalidate its stale result. Only tool names, titles, and
+descriptions return to the settings client.
 
 ### Importing an Agent's MCP configuration
 

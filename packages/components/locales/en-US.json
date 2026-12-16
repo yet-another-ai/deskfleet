@@ -840,6 +840,13 @@
     "title": "MCP Servers",
     "machines": "MCP server machines",
     "servers": "Servers",
+    "status": {
+      "loading": "Checking…",
+      "connected": "Connected",
+      "disconnected": "Disconnected"
+    },
+    "availableTools": "Available tools",
+    "noTools": "No tools reported.",
     "empty": "Add an MCP server to make its tools available to your agents.",
     "add": "Add MCP server",
     "edit": "Edit MCP server",

@@ -5,7 +5,13 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 
 const server = new Server({ name: "remote-fixture", version: "1" }, { capabilities: { tools: {} } })
 server.setRequestHandler(ListToolsRequestSchema, async request => ({
-  tools: [{ name: request.params?.cursor ? "second" : "record", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } }],
+  tools: [{
+    name: request.params?.cursor ? "second" : "record",
+    title: request.params?.cursor ? "Second tool" : "Record",
+    description: request.params?.cursor ? "Second fixture tool" : "Fixture tool",
+    inputSchema: { type: "object" },
+    annotations: { readOnlyHint: true },
+  }],
   ...request.params?.cursor ? {} : { nextCursor: "page-2" },
 }))
 server.setRequestHandler(CallToolRequestSchema, async request => {

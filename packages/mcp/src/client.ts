@@ -18,6 +18,7 @@ export type McpConnection =
   | { transport: "stdio"; command: string; args: string[]; env: Record<string, string>; cwd: string }
   | McpHttpConnection
 export type McpInvocation = { kind: "list"; cursor?: string } | { kind: "call"; name: string; arguments: Record<string, unknown> }
+export interface McpToolInfo { name: string; title?: string; description?: string }
 
 type AnyTransport = StdioClientTransport | StreamableHTTPClientTransport | SSEClientTransport
 
@@ -137,6 +138,30 @@ export async function probeMcpHttpProtocol(
   return connected.protocol
 }
 
+async function openClient(
+  connection: McpConnection,
+  signal: AbortSignal,
+  timeout: number,
+  onDetectedProtocol?: (protocol: McpDetectedHttpProtocol) => void | Promise<void>,
+): Promise<{ client: Client; transport: AnyTransport }> {
+  if (connection.transport === "stdio") {
+    const client = new Client({ name: "deskfleet-remote", version: "0.34.0" })
+    const transport = new StdioClientTransport({ ...connection, stderr: "ignore" })
+    try {
+      await client.connect(transport, { signal, timeout })
+    } catch (error) {
+      await closeClient(client, transport).catch(() => {})
+      throw error
+    }
+    return { client, transport }
+  }
+  const connected = await connectHttp(connection, signal, timeout)
+  if ((connection.protocol ?? "auto") === "auto" && connected.protocol !== connection.detectedProtocol) {
+    void Promise.resolve(onDetectedProtocol?.(connected.protocol)).catch(() => {})
+  }
+  return { client: connected.client, transport: connected.transport }
+}
+
 /** A fresh connection belongs to one request and never inherits the invoking Agent's credentials. */
 export async function invokeMcp(
   connection: McpConnection,
@@ -148,25 +173,7 @@ export async function invokeMcp(
   await authorize()
   signal.throwIfAborted()
   const options = { signal, timeout: 45_000 }
-  let client: Client
-  let transport: AnyTransport
-  if (connection.transport === "stdio") {
-    client = new Client({ name: "deskfleet-remote", version: "0.34.0" })
-    transport = new StdioClientTransport({ ...connection, stderr: "ignore" })
-    try {
-      await client.connect(transport, options)
-    } catch (error) {
-      await closeClient(client, transport).catch(() => {})
-      throw error
-    }
-  } else {
-    const connected = await connectHttp(connection, signal, options.timeout)
-    client = connected.client
-    transport = connected.transport
-    if ((connection.protocol ?? "auto") === "auto" && connected.protocol !== connection.detectedProtocol) {
-      void Promise.resolve(onDetectedProtocol?.(connected.protocol)).catch(() => {})
-    }
-  }
+  const { client, transport } = await openClient(connection, signal, options.timeout, onDetectedProtocol)
   try {
     // Settings can change while an MCP server is starting or authenticating.
     await authorize()
@@ -174,6 +181,44 @@ export async function invokeMcp(
     return request.kind === "list"
       ? await client.listTools(request.cursor === undefined ? {} : { cursor: request.cursor }, options)
       : await client.callTool({ name: request.name, arguments: request.arguments }, undefined, options)
+  } finally {
+    await closeClient(client, transport)
+  }
+}
+
+/** Read every advertised tool on one bounded, freshly authorized connection. */
+export async function listMcpTools(
+  connection: McpConnection,
+  signal: AbortSignal,
+  authorize: () => Promise<void>,
+  onDetectedProtocol?: (protocol: McpDetectedHttpProtocol) => void | Promise<void>,
+): Promise<McpToolInfo[]> {
+  await authorize()
+  signal.throwIfAborted()
+  const options = { signal, timeout: 45_000 }
+  const { client, transport } = await openClient(connection, signal, options.timeout, onDetectedProtocol)
+  try {
+    await authorize()
+    signal.throwIfAborted()
+    const tools: McpToolInfo[] = []
+    const seenCursors = new Set<string>()
+    let cursor: string | undefined
+    for (let page = 0; page < 100; page++) {
+      const listed = await client.listTools(cursor === undefined ? {} : { cursor }, options)
+      for (const tool of listed.tools) {
+        if (!tool || typeof tool.name !== "string") continue
+        tools.push({
+          name: tool.name,
+          ...(typeof tool.title === "string" ? { title: tool.title } : {}),
+          ...(typeof tool.description === "string" ? { description: tool.description } : {}),
+        })
+      }
+      const next = typeof listed.nextCursor === "string" && listed.nextCursor ? listed.nextCursor : undefined
+      if (!next || seenCursors.has(next)) break
+      seenCursors.add(next)
+      cursor = next
+    }
+    return tools
   } finally {
     await closeClient(client, transport)
   }

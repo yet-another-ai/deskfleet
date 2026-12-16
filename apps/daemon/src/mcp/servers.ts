@@ -4,6 +4,7 @@ import { join } from "node:path"
 import type { McpServer } from "@agentclientprotocol/sdk/unstable"
 import { adapterProcess, AUV_MCP_ARGUMENT } from "../acp/adapter-host.ts"
 import { detectedHttpProtocol, mcpServerInput, validateMcpServerId } from "./server-input.ts"
+import type { McpConnection } from "@deskfleet/mcp/client"
 import type { McpDetectedHttpProtocol, McpServerConfig, McpServerInput, McpServerSnapshot } from "@deskfleet/protocol/mcp-servers"
 
 const BUILTIN_AUV_ID = "builtin-auv"
@@ -120,6 +121,20 @@ export class McpServers {
 
   snapshot(): McpServerSnapshot { return { revision: this.#revision, servers: structuredClone(this.#servers) } }
 
+  #stdioProcess(server: Extract<McpServerConfig, { transport: "stdio" }>): { command: string; args: string[]; env: { name: string; value: string }[] } {
+    if (server.builtIn && this.#auvPath) {
+      const launch = adapterProcess(AUV_MCP_ARGUMENT)
+      const env = Object.entries({ ...launch.env, DESKFLEET_AUV_PATH: this.#auvPath })
+        .flatMap(([name, value]) => value === undefined ? [] : [{ name, value }])
+      return { command: launch.command, args: [...launch.args ?? []], env }
+    }
+    return {
+      command: server.command,
+      args: [...server.args],
+      env: Object.entries(server.env).map(([name, value]) => ({ name, value })),
+    }
+  }
+
   resolve(): McpServer[] {
     return this.#servers.filter(server => server.enabled).map(server => {
       if (server.transport !== "stdio") {
@@ -130,14 +145,29 @@ export class McpServers {
           headers: Object.entries(server.headers).map(([name, value]) => ({ name, value })),
         }
       }
-      if (server.builtIn && this.#auvPath) {
-        const launch = adapterProcess(AUV_MCP_ARGUMENT)
-        const env = Object.entries({ ...launch.env, DESKFLEET_AUV_PATH: this.#auvPath })
-          .flatMap(([name, value]) => value === undefined ? [] : [{ name, value }])
-        return { name: server.name, command: launch.command, args: [...launch.args ?? []], env }
-      }
-      return { name: server.name, command: server.command, args: [...server.args], env: Object.entries(server.env).map(([name, value]) => ({ name, value })) }
+      return { name: server.name, ...this.#stdioProcess(server) }
     })
+  }
+
+  /** Build a live client connection for settings checks without exposing stored credentials to clients. */
+  connection(config: McpServerConfig, cwd: string): McpConnection {
+    if (config.transport === "http") {
+      return {
+        transport: "http",
+        url: config.url,
+        headers: { ...config.headers },
+        ...(config.protocol ? { protocol: config.protocol } : {}),
+        ...(config.detectedProtocol ? { detectedProtocol: config.detectedProtocol } : {}),
+      }
+    }
+    const { command, args, env } = this.#stdioProcess(config)
+    return {
+      transport: "stdio",
+      command,
+      args,
+      env: Object.fromEntries(env.map(({ name, value }) => [name, value])),
+      cwd,
+    }
   }
 
   async resolveAsync(signal?: AbortSignal): Promise<McpServer[]> {

@@ -8,7 +8,7 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js"
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js"
-import { invokeMcp, probeMcpHttpProtocol, type McpDetectedHttpProtocol } from "./client.ts"
+import { invokeMcp, listMcpTools, probeMcpHttpProtocol, type McpDetectedHttpProtocol } from "./client.ts"
 
 async function startNetworkFixture(t: TestContext, kind: "http" | "sse", options: { rejectPostStatus?: number } = {}) {
   const transports = new Map<string, SSEServerTransport | StreamableHTTPServerTransport>()
@@ -98,6 +98,17 @@ for (const kind of ["http", "sse"] as const) test(`remote ${kind} uses saved hea
   assert.equal(checks, 4, "consent is checked both before and after each connection initializes")
   assert.ok(f.credentials.length >= 6)
   assert.ok(f.credentials.every(header => header === "Bearer saved-secret"))
+})
+
+test("listing all tools follows pagination and returns only tool metadata", async t => {
+  const f = await startNetworkFixture(t, "http")
+  const tools = await listMcpTools(
+    { transport: "http", protocol: "streamable-http", url: f.url, headers: { Authorization: "Bearer saved-secret" } },
+    AbortSignal.timeout(5_000),
+    async () => {},
+  )
+  assert.deepEqual(tools, [{ name: "echo" }])
+  assert.ok(f.deletedSessions.length >= 1, "listed tools close their temporary Streamable HTTP session")
 })
 
 test("auto HTTP mode probes Streamable HTTP and terminates its temporary session", async t => {

@@ -840,6 +840,13 @@
     "machines": "MCP サーバーのマシン",
     "title": "MCP サーバー",
     "servers": "サーバー",
+    "status": {
+      "loading": "確認中…",
+      "connected": "接続済み",
+      "disconnected": "未接続"
+    },
+    "availableTools": "利用可能なツール",
+    "noTools": "ツールは報告されていません。",
     "empty": "MCP サーバーを追加すると、エージェントがそのツールを利用できるようになります。",
     "add": "MCP サーバーを追加",
     "edit": "MCP サーバーを編集",
