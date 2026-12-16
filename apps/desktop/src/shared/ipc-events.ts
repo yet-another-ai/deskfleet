@@ -15,6 +15,7 @@ import type { LocalChannelEvent, LocalChannelOpen } from "@deskfleet/client/loca
 import type { NativeDesktopRequest } from "@deskfleet/client/native-desktop"
 import type { NetworkDiagnosticsApi } from "@deskfleet/client/network-diagnostics"
 import type { OnboardingApi } from "@deskfleet/client/onboarding"
+import type { RemoteControlMiniApi, RemoteControlMiniState } from "@deskfleet/client/remote-control"
 import type { SettingsApi } from "@deskfleet/client/settings"
 import type { SpeechApi, SpeechEvent } from "@deskfleet/client/speech"
 import type { UpdateApi, UpdateState } from "@deskfleet/client/updates"
@@ -22,8 +23,9 @@ import type { WindowsDesktopServiceApi, WindowsDesktopServiceState } from "@desk
 
 export {
   MAIN_IPC_CHANNEL, MAIN_IPC_ERROR_CHANNEL, WINDOW_IPC_CHANNEL, WINDOW_IPC_ERROR_CHANNEL,
+  REMOTE_CONTROL_MINI_IPC_CHANNEL, REMOTE_CONTROL_MINI_IPC_ERROR_CHANNEL,
   TRANSFER_MINI_IPC_CHANNEL, TRANSFER_MINI_IPC_ERROR_CHANNEL,
-  type DesktopIpcBridge, type TransferMiniIpcBridge,
+  type DesktopIpcBridge, type RemoteControlMiniIpcBridge, type TransferMiniIpcBridge,
 } from "./renderer-security.ts"
 
 export type MethodEvents<T, K extends keyof T> = {
@@ -109,6 +111,11 @@ export const transferMiniEvents = defineApiEvents<TransferMiniApi, ["transfers",
   ["transfers", "cancel", "retry", "setCollapsed", "close"],
 )
 export const transferMiniChangedEvent = defineEventa<FileTransfer[]>("deskfleet:transfer-mini:changed")
+
+export const remoteControlMiniEvents = defineApiEvents<RemoteControlMiniApi, ["state"]>(
+  "deskfleet:remote-control-mini", ["state"],
+)
+export const remoteControlMiniChangedEvent = defineEventa<RemoteControlMiniState>("deskfleet:remote-control-mini:changed")
 
 export const localChannelEvents = createChannelEvents("deskfleet:local-channel")
 export const muxChannelEvents = createChannelEvents("deskfleet:mux-channel")

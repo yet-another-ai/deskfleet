@@ -9,7 +9,7 @@ import { join } from "node:path"
 import type { NativePeer, PeerConfig } from "@deskfleet/native"
 import { desktopCapabilities, supportsDesktop } from "../desktop/capabilities.ts"
 import { daemonDiscoveryPath, readDaemonDiscovery } from "./discovery.ts"
-import { MAX_CONTROL_MESSAGE_BYTES, desktopErrorReason, type ControlMessage, type ControlRequest, type DaemonDiscovery, type DesktopCapabilities } from "@deskfleet/protocol/control"
+import { MAX_CONTROL_MESSAGE_BYTES, desktopErrorReason, type ActiveDesktopController, type ControlMessage, type ControlRequest, type DaemonDiscovery, type DesktopCapabilities } from "@deskfleet/protocol/control"
 import { parseControlRequest, readControlEnvelope } from "./request.ts"
 import { endControlSocket } from "./socket.ts"
 import { LocalChannelWriter } from "./local-channel-writer.ts"
@@ -114,6 +114,10 @@ class ControlConnection {
     }
   }
 
+  notifyDesktopControllers(controllers: ActiveDesktopController[]): void {
+    if (this.#authenticated) this.#send({ event: { kind: "desktopControllersChanged", controllers } })
+  }
+
   async #handle(request: ControlRequest): Promise<unknown> {
     if (request.method === "hello") {
       const received = Buffer.from(request.params.token)
@@ -124,6 +128,7 @@ class ControlConnection {
         name: hostname(),
         desktop: await supportsDesktop(),
         ...await this.#permissions.readState(),
+        desktopControllers: this.#machine.activeDesktopControllers(),
       }
     }
     if (this.#closing) throw new Error("Local daemon connection is closed")
@@ -219,6 +224,10 @@ export async function startControlServer(peers: ControlPeers, directory: string,
   const discovery: DaemonDiscovery = { endpoint, token: randomBytes(32).toString("hex") }
   const connections = new Set<ControlConnection>()
   const running = new Set<Promise<void>>()
+  const unsubscribeControllers = machine.onDesktopControllersChanged(() => {
+    const controllers = machine.activeDesktopControllers()
+    for (const connection of connections) connection.notifyDesktopControllers(controllers)
+  })
   let stopping: Promise<void> | undefined
   let ready!: () => void
   let failed!: (error: unknown) => void
@@ -253,6 +262,7 @@ export async function startControlServer(peers: ControlPeers, directory: string,
     finally {
       try { await machine.close() }
       finally {
+        unsubscribeControllers()
         if (server.listening) await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
         // Discovery remains owned until all daemon resources have finished closing.
         if (published) {

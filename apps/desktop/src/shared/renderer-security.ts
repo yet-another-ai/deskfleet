@@ -7,6 +7,8 @@ export const DEVELOPMENT_RENDERER_URL = "http://127.0.0.1:5173/"
 export const BUNDLED_RENDERER_URL = `${RENDERER_SCHEME}://${RENDERER_HOST}/index.html`
 export const DEVELOPMENT_TRANSFER_MINI_URL = "http://127.0.0.1:5173/transfer-mini.html"
 export const BUNDLED_TRANSFER_MINI_URL = `${RENDERER_SCHEME}://${RENDERER_HOST}/transfer-mini.html`
+export const DEVELOPMENT_REMOTE_CONTROL_MINI_URL = "http://127.0.0.1:5173/remote-control-mini.html"
+export const BUNDLED_REMOTE_CONTROL_MINI_URL = `${RENDERER_SCHEME}://${RENDERER_HOST}/remote-control-mini.html`
 
 export const MAIN_IPC_CHANNEL = "deskfleet:eventa:main"
 export const MAIN_IPC_ERROR_CHANNEL = "deskfleet:eventa:main:error"
@@ -14,6 +16,8 @@ export const WINDOW_IPC_CHANNEL = "deskfleet:eventa:window"
 export const WINDOW_IPC_ERROR_CHANNEL = "deskfleet:eventa:window:error"
 export const TRANSFER_MINI_IPC_CHANNEL = "deskfleet:eventa:transfer-mini"
 export const TRANSFER_MINI_IPC_ERROR_CHANNEL = "deskfleet:eventa:transfer-mini:error"
+export const REMOTE_CONTROL_MINI_IPC_CHANNEL = "deskfleet:eventa:remote-control-mini"
+export const REMOTE_CONTROL_MINI_IPC_ERROR_CHANNEL = "deskfleet:eventa:remote-control-mini:error"
 
 /** The only surface exposed over Electron's contextBridge; Eventa runs in renderer and main. */
 export interface DesktopIpcBridge {
@@ -29,6 +33,14 @@ export interface DesktopIpcBridge {
 
 /** Narrow bridge for the separate transfer mini window; it exposes no filesystem or account authority. */
 export interface TransferMiniIpcBridge {
+  readonly platform: "darwin" | "linux" | "win32"
+  readonly locale: AppLocale
+  send(channel: string, payload: unknown): void
+  on(channel: string, listener: (event: unknown, payload: unknown) => void): () => void
+}
+
+/** Narrow bridge for the remote-control indicator; it exposes no filesystem, account, or input authority. */
+export interface RemoteControlMiniIpcBridge {
   readonly platform: "darwin" | "linux" | "win32"
   readonly locale: AppLocale
   send(channel: string, payload: unknown): void
@@ -86,4 +98,14 @@ export function isTransferMiniRendererUrl(url: string): boolean {
 /** Resolves the transfer mini document from the same bundled or loopback renderer entrypoint. */
 export function resolveTransferMiniUrl(entry: RendererEntrypoint): string {
   return new URL("transfer-mini.html", entry.url).toString()
+}
+
+/** Whether a document URL is the dedicated remote-control indicator renderer. */
+export function isRemoteControlMiniRendererUrl(url: string): boolean {
+  return isRendererDocumentUrl(url, BUNDLED_REMOTE_CONTROL_MINI_URL, DEVELOPMENT_REMOTE_CONTROL_MINI_URL)
+}
+
+/** Resolves the indicator document from the same bundled or loopback renderer entrypoint. */
+export function resolveRemoteControlMiniUrl(entry: RendererEntrypoint): string {
+  return new URL("remote-control-mini.html", entry.url).toString()
 }

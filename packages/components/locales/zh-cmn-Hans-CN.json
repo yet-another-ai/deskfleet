@@ -1584,7 +1584,14 @@
     "filesUnavailable": "此机器暂不可使用文件传输。",
     "moduleLoadFailed": "无法加载此视图，请检查网络连接或重新加载页面。",
     "retryModuleLoad": "重试",
-    "reloadPage": "重新加载页面"
+    "reloadPage": "重新加载页面",
+    "mini": {
+      "label": "远程控制指示器",
+      "title": "远程控制中",
+      "controlling": "正在控制这台电脑",
+      "unknown": "有人",
+      "unavailable": "暂时无法获取远程控制状态"
+    }
   },
   "ports": {
     "title": "端口映射",

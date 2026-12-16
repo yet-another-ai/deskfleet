@@ -1584,7 +1584,14 @@
     "filesUnavailable": "このマシンではファイル転送を利用できません。",
     "moduleLoadFailed": "このビューを読み込めませんでした。接続を確認するか、ページを再読み込みしてください。",
     "retryModuleLoad": "再試行",
-    "reloadPage": "ページを再読み込み"
+    "reloadPage": "ページを再読み込み",
+    "mini": {
+      "label": "リモート操作インジケーター",
+      "title": "リモート操作中",
+      "controlling": "このコンピューターを操作しています",
+      "unknown": "誰か",
+      "unavailable": "リモート操作の状態を取得できません"
+    }
   },
   "ports": {
     "title": "ポート転送",

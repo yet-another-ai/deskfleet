@@ -14,7 +14,7 @@ import { AuthorizedPeers, type LocalPeerSink } from "../peers/authorized-peers.t
 import { centralUrl, type CentralStatus, type LocalPeerGrant, type MachineCredentials, type MachineEnrollment, type PeerOffer, type ServerMessage } from "@deskfleet/protocol/central"
 import { CentralSync } from "./sync.ts"
 import type { ControlPeers } from "../control/server.ts"
-import { desktopErrorReason, type IceCandidate } from "@deskfleet/protocol/control"
+import { desktopErrorReason, type ActiveDesktopController, type IceCandidate } from "@deskfleet/protocol/control"
 import { validateRelayedDesktopStart } from "../control/request.ts"
 import type { MachineOperations } from "../machine/operations.ts"
 
@@ -75,7 +75,7 @@ export class CentralClient {
   readonly #remoteMcp?: RemoteMcp
   readonly #transport?: CentralTransport
 
-  constructor(directory: string, operations: MachineOperations, peers: ControlPeers, shutdownTimeoutMs = 5_000, remoteMcp?: RemoteMcp, centralTransport?: CentralTransport, superAgent?: SuperHandler, superAgentFeedback?: SuperFeedbackSubscribeHandler) {
+  constructor(directory: string, operations: MachineOperations, peers: ControlPeers, shutdownTimeoutMs = 5_000, remoteMcp?: RemoteMcp, centralTransport?: CentralTransport, superAgent?: SuperHandler, superAgentFeedback?: SuperFeedbackSubscribeHandler, lifecycle?: { onDesktopControllersChanged?: (controllers: ActiveDesktopController[]) => void }) {
     this.#remoteMcp = remoteMcp
     this.#transport = centralTransport
     this.#shutdownTimeoutMs = shutdownTimeoutMs
@@ -86,6 +86,7 @@ export class CentralClient {
       identity: operations.agents.journal.identity,
       authorizeMcpPorts: remoteMcp && (() => remoteMcp.authorizePortForwarding()),
       signal: (peerId, event) => this.#send({ type: "peerEvent", peerId, event }),
+      onDesktopControllersChanged: lifecycle?.onDesktopControllersChanged,
     })
     this.#sync = new CentralSync(operations.agents, operations.catalog, operations.providers, (path, body) => this.#http(path, body), undefined, operations.schedules, operations.providerUpdates, !!superAgent)
     this.#unsubscribeTerminals = operations.terminals.onChange(() => this.#sync.changed())
@@ -100,6 +101,10 @@ export class CentralClient {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
     }
+  }
+
+  activeDesktopControllers(): ActiveDesktopController[] {
+    return this.#peers.activeDesktopControllers()
   }
 
   status(): CentralStatus {

@@ -46,6 +46,7 @@ export default defineConfig(({ command }) => {
         input: {
           main: resolve(import.meta.dirname, "src/renderer/index.html"),
           transferMini: resolve(import.meta.dirname, "src/renderer/transfer-mini.html"),
+          remoteControlMini: resolve(import.meta.dirname, "src/renderer/remote-control-mini.html"),
         },
         output: { codeSplitting: clientCodeSplitting, strictExecutionOrder: true },
       },
