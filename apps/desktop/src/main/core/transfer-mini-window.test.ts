@@ -175,6 +175,8 @@ test("the real mini window mirrors the host queue and forwards actions", async (
   const window = FakeWindow.instances[0]!
   await new Promise(resolve => setImmediate(resolve))
   expect(window.options.frame).toBe(false)
+  expect(window.options.transparent).toBe(true)
+  expect(window.options.backgroundColor).toBe("#00000000")
   expect(window.options.alwaysOnTop).toBe(true)
   expect(window.options.width).toBe(360)
   expect(window.show).toBeDefined()

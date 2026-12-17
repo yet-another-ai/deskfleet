@@ -1,4 +1,4 @@
-import { app, BrowserWindow, nativeTheme, screen, type Rectangle, type WebContents } from "electron"
+import { app, BrowserWindow, screen, type Rectangle, type WebContents } from "electron"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import type { FileConflict, FileTransfer } from "@deskfleet/client/files"
@@ -203,7 +203,8 @@ export function createTransferMiniController(options: {
       skipTaskbar: true,
       alwaysOnTop: true,
       hasShadow: true,
-      backgroundColor: nativeTheme.shouldUseDarkColors ? "#17191f" : "#fbfbfd",
+      transparent: true,
+      backgroundColor: "#00000000",
       webPreferences: secureWebPreferences(join(import.meta.dirname, "../preload-mini/index.cjs")),
     })
     const contents = window.webContents

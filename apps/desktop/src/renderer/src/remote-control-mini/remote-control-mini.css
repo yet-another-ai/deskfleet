@@ -16,7 +16,7 @@ body,
 
 body {
   overflow: hidden;
-  background: var(--ui-color-canvas);
+  background: transparent;
   color: var(--ui-color-text);
   font-family: var(--ui-font-interface);
   font-size: 14px;
