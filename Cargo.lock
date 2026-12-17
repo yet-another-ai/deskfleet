@@ -3318,6 +3318,7 @@ dependencies = [
  "gix-discover",
  "gix-path",
  "gix-worktree",
+ "goog_cc",
  "nix 0.32.0",
  "parking_lot 0.13.0",
  "portable-pty",
@@ -4910,6 +4911,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2c4ee00b289aba7a9e5306d57c2d05499b2e5dc427f84ac708bd2c090212cf3e"
 dependencies = [
  "gl_generator",
+]
+
+[[package]]
+name = "goog_cc"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "28400404562baaf6e5a31428d0a29842d7247ca873eb0748ceef6fddfb9637d2"
+dependencies = [
+ "tracing",
 ]
 
 [[package]]

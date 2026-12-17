@@ -657,22 +657,52 @@ mutual support.
 
 ### Congestion-driven bitrate
 
-Sending desktop peers install GCC/TWCC and a desktop pacer before the default
-NACK/report/TWCC-receiver interceptors. Standard codecs start at 1.5 Mb/s.
-The pacer caps initial video at 550 kb/s for up to 400 ms or until feedback
-changes the target. It then follows 1.15 times the transport target with a
-4,800-byte burst limit. PyroWave retains its verified LAN budget and 2.5 times
-pacing multiplier.
+Each desktop video sender runs one [Rust port of GoogCC](https://docs.rs/goog_cc/0.1.4/goog_cc/)
+in packet-feedback mode. Its delay, throughput, loss and probe estimators own
+the transport target. The capture worker subscribes to that target and the
+pacer consumes the controller's separate pacing rate and probe requests.
+Receive-only and DataChannel-only peers do not start a controller. The Rust
+port owns a non-Send estimator, so the transport hands off ordered batches
+through a bounded channel to a dedicated thread. A full channel skips the
+measurement batch so ICE, input and RTP keep flowing. Closing that peer drops
+the only producer and ends its worker. On Windows the worker requests a 1 ms
+timer period from the first media batch until it exits. A coarse timer tick
+can otherwise exceed the 10 ms lateness limit between probe bursts.
 
-`ReportingEstimator` publishes the same transport target to the pacer and the
-capture worker. During startup, TWCC packet spacing can identify a bottleneck
-before a full window arrives. Every 400 ms the standard-codec controller
-compares acknowledged bytes, missing packets, arrival order, feedback age
-and the GCC estimate. It cuts the target when a queue builds. After a hold
-period it probes with real media when the stream is busy and the queue has
-drained. An idle screen generates no padding. Feedback age includes the
-receiver reporting timer. Its excess over the observed minimum estimates
-queueing delay. ICE pair RTT is measured separately.
+The pacer releases RTP before TWCC numbering. The transport then records the
+final RTP size and actual departure time. Feedback uses the receiver's own
+unwrapped clock for interarrival deltas. The local feedback round trip also
+informs NACK deadlines. A later report releases earlier bytes in flight.
+Send history retains two seconds of timestamps across 16-bit sequence wraps.
+Receiver timing associates each feedback range with a send cycle, including
+missing statuses. Ambiguous untimed reports cannot mark a reused number lost.
+A gap between feedback datagrams provides no evidence of forward loss.
+Same-SSRC repairs count against send budgets. A duplicate may be rejected
+before TWCC sees it, so only an acknowledged repair supplies a second delivery
+observation.
+
+Standard codecs start at 550 kb/s with a 100 kb/s to 100 Mb/s transport range
+and 1.1 times pacing. Using the same start rate for capture and GoogCC leaves
+room for the first probe on narrow links. PyroWave starts at 200 Mb/s with a 50–500 Mb/s range
+and 2.5 times pacing. The pacer charges actual sends to a time-based budget
+with a 40 ms burst window capped at 63,000 bytes. It carries up to 500 ms of
+debt. The queue admission rules below handle backpressure. Congestion-window
+pushback is disabled because the port's periodic update substitutes the
+window size for actual outstanding data and can cut the target while idle.
+
+GoogCC requests one initial probe at three times the starting rate and can
+request further clusters after feedback. This avoids consecutive startup
+bursts that block subsequent frames while their pacing debt drains. A sender
+using less than its transport allocation can qualify for application-limited
+region (ALR) probing at two-second intervals and three times the estimate.
+The controller decides whether the network state permits probing. Pending
+requests retain the five newest clusters in order. Each cluster starts its
+own burst schedule on its first departure. The pacer requires enough media
+in one sample for a cluster. For clusters up to 20
+packets the codec can produce up to 16 extra fragments and the pacer can add
+RFC 8285 extension padding to real RTP packets. Larger clusters require
+original media bytes. No synthetic media or independent padding stream runs
+while the screen is idle.
 
 Each standard-codec subscriber reserves 10% plus 4 kb/s for transport and
 control. Active audio also reserves 24 kb/s for packet overhead and 16–128 kb/s
@@ -721,7 +751,7 @@ RTCP bypasses pacing, and TWCC/send history still record actual release times.
 Capture timestamp gaps are preserved in RTP across skipped raw frames.
 Sends taking at least 150 ms emit a debug diagnostic with media kind, encoded
 byte count and elapsed send time. Structured debug logs record transport
-targets, delivery rate, queue delay, original and retransmitted bytes, rejected
+targets, feedback RTT, loss, queue delay, original and retransmitted bytes, rejected
 repairs and receiver timing. Viewer progress events distinguish freezes with
 incoming video from a silent desktop and record recovery duration. These
 diagnostics exclude screen contents, input payloads and clipboard text.

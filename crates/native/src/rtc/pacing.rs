@@ -1,29 +1,29 @@
-//! Packet pacing with backpressure at complete media-sample boundaries.
-//!
-//! The upstream pacer accepts packets immediately and drops new packets when
-//! its FIFO fills. Waiting for the final packet's release instead keeps each
-//! track to one in-flight sample, including IDRs larger than that FIFO.
+//! Google-style pacing with complete-sample backpressure. The next sample
+//! waits for the last fragment's release, so an IDR can never overflow a
+//! fixed-size packet FIFO. Only original video participates in probes.
 
+mod probe;
+
+use super::googcc::PacingControl;
+use super::sample_track::pad_probe;
+use goog_cc::transport::{PacedPacketInfo, ProbeClusterConfig};
 use parking_lot::Mutex;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rtc::interceptor::{
-    Attribute, Interceptor, PacerBuilder, PacerInterceptor, Packet, StreamInfo, TaggedPacket,
-};
+use rtc::interceptor::{Attribute, Interceptor, Packet, StreamInfo, TaggedPacket};
+use rtc::rtp::header::{EXTENSION_PROFILE_ONE_BYTE, EXTENSION_PROFILE_TWO_BYTE, Header};
 use rtc::sansio::Protocol;
 use rtc::shared::marshal::MarshalSize;
 use tokio::sync::oneshot;
 use webrtc::error::Error;
 
-/// A frame is encoded at the estimated average rate; pacing needs room for
-/// keyframes, RTP overhead and the encoder's delayed reaction to feedback.
-const PACING_FACTOR: f64 = 1.15;
-const LAN_PACING_FACTOR: f64 = 2.5;
-// Limit the first part of an IDR until feedback has had time to arrive.
-const STARTUP_PACING_BPS: f64 = 550_000.0;
-const STARTUP: Duration = Duration::from_millis(400);
+// WebRTC's PacerConfig default window and PacingController limits. The
+// goog_cc crate uses a one-second denominator to express its rate.
+const BURST_WINDOW: Duration = Duration::from_millis(40);
+const MAX_BURST_BYTES: f64 = 63_000.0;
+const MAX_DEBT: Duration = Duration::from_millis(500);
 #[cfg(any(feature = "host", test))]
 const MAX_PENDING_TIME: Duration = Duration::from_millis(150);
 
@@ -37,8 +37,8 @@ struct State {
     pending_bytes: usize,
     oldest: Option<Instant>,
     pacing_bps: f64,
+    probe_bytes: Option<usize>,
     keyframe: Option<Instant>,
-    feedback_rtt: Option<Duration>,
 }
 
 /// Shared only by one peer's media tracks and capture worker.
@@ -46,13 +46,13 @@ struct State {
 pub(super) struct PacingHandle(Arc<Mutex<State>>);
 
 impl PacingHandle {
+    pub(super) fn probe_bytes(&self) -> Option<usize> {
+        self.0.lock().probe_bytes
+    }
+
     #[cfg(any(feature = "host", test))]
     pub(super) fn begin_keyframe(&self) {
         self.0.lock().keyframe = Some(Instant::now());
-    }
-
-    pub(super) fn set_feedback_rtt(&self, rtt: Duration) {
-        self.0.lock().feedback_rtt = Some(rtt);
     }
 
     /// Register before writing the sample's packets. The sample track holds its
@@ -81,64 +81,196 @@ impl PacingHandle {
     }
 }
 
-/// Owns the upstream token bucket; no codec parsing or RTP reordering is added.
-/// Install at `Slot::Pacer`, before TWCC numbering and send-history recording.
+struct QueuedPacket {
+    message: TaggedPacket,
+    bytes: usize,
+}
+
+#[derive(Clone, Copy)]
+struct LocalStream {
+    audio: bool,
+    twcc: Option<u8>,
+}
+
+// rtc-rtp chooses a profile from the extension length alone. TWCC is two
+// bytes long even when its negotiated ID requires RFC 8285 two-byte headers.
+// Reserve its slot before padding. The downstream TWCC writer still owns
+// sequencing and will replace the slot at release, including on NACKs.
+fn reserve_wide_twcc(header: &mut Header, id: u8) -> Result<(), Error> {
+    if !header.extension || header.extension_profile == EXTENSION_PROFILE_ONE_BYTE {
+        header.extension = true;
+        header.extension_profile = EXTENSION_PROFILE_TWO_BYTE;
+        // Each existing element (e.g. MID) now uses one more header octet.
+        header.extensions_padding = header
+            .extensions_padding
+            .saturating_sub(header.extensions.len());
+    }
+    if header.extension_profile == EXTENSION_PROFILE_TWO_BYTE {
+        header.set_extension(id, bytes::Bytes::from_static(&[0, 0]))?;
+    }
+    Ok(())
+}
+
+/// Charge sends against the current pacing rate. A burst can exceed its
+/// allowance by one packet. The next burst waits for the whole debt to drain.
+struct MediaDebt {
+    at: Option<Instant>,
+    bytes: f64,
+    bps: f64,
+}
+
+impl MediaDebt {
+    fn burst_bytes(&self) -> f64 {
+        (self.bps * BURST_WINDOW.as_secs_f64() / 8.0).min(MAX_BURST_BYTES)
+    }
+
+    fn duration(&self, bytes: f64) -> Duration {
+        Duration::from_secs_f64(bytes * 8.0 / self.bps)
+    }
+
+    fn advance(&mut self, now: Instant) {
+        let at = self.at.get_or_insert(now);
+        if now > *at {
+            self.bytes = (self.bytes - (now - *at).as_secs_f64() * self.bps / 8.0).max(0.0);
+            *at = now;
+        }
+    }
+
+    fn charge(&mut self, bytes: usize) {
+        self.bytes += bytes as f64;
+        self.limit_debt();
+    }
+
+    fn set_rate(&mut self, now: Instant, rate: f64) {
+        // Elapsed time belongs to the old rate.
+        self.advance(now);
+        self.bps = rate;
+        self.limit_debt();
+    }
+
+    fn limit_debt(&mut self) {
+        self.bytes = self.bytes.min(self.bps * MAX_DEBT.as_secs_f64() / 8.0);
+    }
+
+    fn next(&self) -> Instant {
+        let at = self.at.expect("video enqueue initializes pacing time");
+        if self.bytes < self.burst_bytes() {
+            at
+        } else {
+            at + self.duration(self.bytes)
+        }
+    }
+}
+
+/// Install at Slot::Pacer, before TWCC numbering and send-history recording.
 pub(super) struct DesktopPacer {
-    inner: PacerInterceptor,
     handle: PacingHandle,
-    queued: VecDeque<(usize, Instant)>,
-    audio_ssrcs: HashSet<u32>,
+    controller: Option<PacingControl>,
+    debt: MediaDebt,
+    prober: probe::Prober,
+    writing_sample: bool,
+    queued: VecDeque<QueuedPacket>,
+    released: VecDeque<(QueuedPacket, Instant, PacedPacketInfo)>,
+    incoming: VecDeque<TaggedPacket>,
+    streams: HashMap<u32, LocalStream>,
     bypass: VecDeque<TaggedPacket>,
     repairs: super::repair::Repairs,
-    factor: f64,
-    startup: Option<(Instant, f64)>,
-    first_video: bool,
+    feedback_rtt: Option<Duration>,
 }
 
 impl DesktopPacer {
     pub(super) fn new(initial_bps: f64) -> (Self, PacingHandle) {
-        let lan_codec = initial_bps == f64::from(super::PYROWAVE_INITIAL_BITRATE_BPS);
-        let factor = if lan_codec {
-            LAN_PACING_FACTOR
-        } else {
-            PACING_FACTOR
-        };
-        let pacing_bps = (initial_bps * factor).max(1.0);
-        let mut builder = PacerBuilder::new().with_target_bitrate(pacing_bps);
-        if !lan_codec {
-            // Do not bank 100 ms of the previous estimate across idle periods.
-            builder = builder.with_burst_bits(4.0 * 1200.0 * 8.0);
-        }
+        let pacing_bps = initial_bps.max(1.0);
         let handle = PacingHandle(Arc::new(Mutex::new(State {
             receipts: HashMap::new(),
             pending_bytes: 0,
             oldest: None,
             pacing_bps,
+            probe_bytes: None,
             keyframe: None,
-            feedback_rtt: None,
         })));
         (
             Self {
-                inner: builder
-                    // Complete-sample backpressure bounds original media. A
-                    // fixed RTP count can truncate a single high-detail IDR.
-                    .with_queue_limit(usize::MAX)
-                    .build(),
                 handle: handle.clone(),
+                controller: None,
+                debt: MediaDebt {
+                    at: None,
+                    bytes: 0.0,
+                    bps: pacing_bps,
+                },
+                prober: Default::default(),
+                writing_sample: false,
                 queued: VecDeque::new(),
-                audio_ssrcs: HashSet::new(),
+                released: VecDeque::new(),
+                incoming: VecDeque::new(),
+                streams: HashMap::new(),
                 bypass: VecDeque::new(),
                 repairs: Default::default(),
-                factor,
-                startup: None,
-                first_video: !lan_codec,
+                feedback_rtt: None,
             },
             handle,
         )
     }
+
+    pub(super) fn with_controller(mut self, controller: PacingControl) -> Self {
+        self.controller = Some(controller);
+        self.refresh(Instant::now());
+        self
+    }
+
+    fn refresh(&mut self, now: Instant) {
+        let previous = self.prober.requested_bytes();
+        if let Some(controller) = &self.controller {
+            let (rate, probes, rtt) = controller.take_pacing();
+            self.feedback_rtt = rtt;
+            if rate != self.debt.bps {
+                self.debt.set_rate(now, rate);
+                self.handle.0.lock().pacing_bps = rate;
+            }
+            self.request_probes(now, probes);
+        }
+        self.prober.expire(now);
+        if previous != self.prober.requested_bytes() {
+            self.handle.0.lock().probe_bytes = self.prober.requested_bytes();
+        }
+    }
+
+    fn request_probes(&mut self, now: Instant, probes: Vec<ProbeClusterConfig>) {
+        // Only video leaves via the probe queue. Audio alone can start the
+        // controller but cannot supply feedback for a video probe.
+        if !probes.is_empty() && self.streams.values().any(|s| !s.audio && s.twcc.is_some()) {
+            self.prober.request(now, probes);
+        }
+    }
+
+    fn release(&mut self, now: Instant, info: PacedPacketInfo, pad: bool) -> usize {
+        let mut packet = self.queued.pop_front().expect("packet ready to release");
+        let bytes = if pad && let Packet::Rtp(rtp) = &mut packet.message.message.packet {
+            pad_probe(rtp)
+        } else {
+            packet.bytes
+        };
+        self.debt.charge(bytes);
+        self.released.push_back((packet, now, info));
+        bytes
+    }
+
+    fn media_due(&self) -> Instant {
+        let due = self.debt.next();
+        // Let an in-progress sample supply the remaining probe fragments.
+        // A short sample still goes out normally as soon as its last packet
+        // arrives. Bound the wait if a write is interrupted mid-sample.
+        if self.writing_sample
+            && self.prober.requested_bytes().is_some()
+            && let Some(first) = self.queued.front()
+        {
+            return due.max(first.message.now + probe::MAX_DELAY);
+        }
+        due
+    }
 }
 
-fn is_audio_stream(info: &StreamInfo) -> bool {
+pub(super) fn is_audio_stream(info: &StreamInfo) -> bool {
     info.mime_type
         .split('/')
         .next()
@@ -153,6 +285,7 @@ impl Drop for DesktopPacer {
         state.receipts.clear();
         state.pending_bytes = 0;
         state.oldest = None;
+        state.probe_bytes = None;
     }
 }
 
@@ -164,90 +297,98 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for DesktopPacer {
     type Time = Instant;
 
     fn handle_read(&mut self, message: TaggedPacket) -> Result<(), Error> {
-        let target = match message.message.get(&Attribute::TargetBitrateChanged {
-            bits_per_second: 0.0,
-        }) {
-            Some(Attribute::TargetBitrateChanged { bits_per_second }) => Some(*bits_per_second),
-            _ => None,
-        };
-        // Settle elapsed time at the old rate before applying the new estimate.
-        self.inner.pacer_mut().refill(message.now);
-        self.inner.handle_read(message)?;
-        if let Some(target) = target {
-            self.startup = None;
-            self.first_video = false;
-            let rate = (target * self.factor).max(1.0);
-            self.inner.pacer_mut().set_target_bitrate(rate);
-            self.handle.0.lock().pacing_bps = rate;
-        }
+        // The transport target in TargetBitrateChanged is not the pacing rate.
+        self.refresh(message.now);
+        self.incoming.push_back(message);
         Ok(())
     }
 
     fn poll_read(&mut self) -> Option<TaggedPacket> {
-        self.inner.poll_read()
+        self.incoming.pop_front()
     }
 
-    fn handle_write(&mut self, message: TaggedPacket) -> Result<(), Error> {
-        if let Packet::Rtp(packet) = &message.message.packet {
-            if self.audio_ssrcs.contains(&packet.header.ssrc) {
-                // Opus packets are small and low-rate; do not head-of-line block
-                // audio behind large video keyframes or count it as video backlog.
+    fn handle_write(&mut self, mut message: TaggedPacket) -> Result<(), Error> {
+        let retransmission = message.message.has(&Attribute::Retransmission);
+        let Packet::Rtp(packet) = &mut message.message.packet else {
+            self.bypass.push_back(message);
+            return Ok(());
+        };
+        if let Some(stream) = self.streams.get(&packet.header.ssrc) {
+            if let Some(id) = stream.twcc.filter(|&id| id > 14) {
+                reserve_wide_twcc(&mut packet.header, id)?;
+            }
+            // Do not head-of-line block Opus behind a video keyframe.
+            if stream.audio {
                 self.bypass.push_back(message);
                 return Ok(());
             }
-            let bytes = packet.marshal_size();
-            let mut state = self.handle.0.lock();
-            if std::mem::take(&mut self.first_video) && state.pacing_bps > STARTUP_PACING_BPS {
-                self.startup = Some((message.now + STARTUP, state.pacing_bps));
-                state.pacing_bps = STARTUP_PACING_BPS;
-                self.inner
-                    .pacer_mut()
-                    .set_target_bitrate(STARTUP_PACING_BPS);
-            }
-            if message.message.has(&Attribute::Retransmission) {
-                // A missing IDR fragment must not wait for the rest of the
-                // IDR. Borrow up to one packet from future pacing credit and
-                // charge it immediately, in addition to the retry budget.
-                let bucket = self.inner.pacer_mut();
-                bucket.refill(message.now);
-                let bits = bytes as f64 * 8.0;
-                let debt = (bits - bucket.budget_bits()).max(0.0);
-                if debt <= 1500.0 * 8.0
-                    && self.repairs.admit(
-                        packet.header.sequence_number,
-                        message.now,
-                        bytes,
-                        Duration::from_secs_f64(debt / state.pacing_bps),
-                        state.feedback_rtt,
-                        state.keyframe,
-                    )
-                {
-                    bucket.consume(bits);
-                    self.bypass.push_back(message);
-                }
-                return Ok(());
-            }
-            self.queued.push_back((bytes, message.now));
-            state.pending_bytes += bytes;
-            state.oldest = self.queued.front().map(|(_, at)| *at);
         }
-        self.inner.handle_write(message)
+        let bytes = packet.marshal_size();
+        if self.queued.is_empty() {
+            self.refresh(message.now);
+            // An empty queue repays debt but never banks unused bandwidth.
+            self.debt.advance(message.now);
+        }
+        if retransmission {
+            // A missing fragment may overtake its IDR by borrowing at most
+            // one MTU past the burst allowance, subject to the repair budget.
+            self.debt.advance(message.now);
+            let extra = (self.debt.bytes + bytes as f64 - self.debt.burst_bytes()).max(0.0);
+            let keyframe = self.handle.0.lock().keyframe;
+            if extra <= 1500.0
+                && self.repairs.admit(
+                    packet.header.sequence_number,
+                    message.now,
+                    bytes,
+                    self.debt.duration(extra),
+                    self.feedback_rtt,
+                    keyframe,
+                )
+            {
+                self.debt.charge(bytes);
+                self.bypass.push_back(message);
+            }
+            return Ok(());
+        }
+
+        let mut state = self.handle.0.lock();
+        state.pending_bytes += bytes;
+        state.oldest.get_or_insert(message.now);
+        self.writing_sample = state
+            .receipts
+            .get(&packet.header.ssrc)
+            .is_some_and(|receipt| receipt.sequence != packet.header.sequence_number);
+        self.queued.push_back(QueuedPacket { message, bytes });
+        Ok(())
     }
 
     fn poll_write(&mut self) -> Option<TaggedPacket> {
         if let Some(message) = self.bypass.pop_front() {
             return Some(message);
         }
-        let message = self.inner.poll_write()?;
+
+        let (QueuedPacket { mut message, bytes }, now, info) = self.released.pop_front()?;
+        // Send history and TWCC must see the actual timeout, not the virtual
+        // pacing deadline or the time this fragment entered the FIFO.
+        message.now = now;
         if let Packet::Rtp(packet) = &message.message.packet {
-            let (bytes, _) = self.queued.pop_front().expect("released packet was queued");
+            if info.probe_cluster_id != PacedPacketInfo::NOT_APROBE
+                && let Some(controller) = &self.controller
+            {
+                controller.probe_sent(now, packet.header.ssrc, packet.header.sequence_number, info);
+            }
             let mut state = self.handle.0.lock();
             state.pending_bytes -= bytes;
-            state.oldest = self.queued.front().map(|(_, at)| *at);
+            state.oldest = self
+                .released
+                .front()
+                .map(|(p, _, _)| p)
+                .or_else(|| self.queued.front())
+                .map(|p| p.message.now);
             self.repairs
-                .released(packet.header.sequence_number, message.now, bytes);
+                .released(packet.header.sequence_number, now, bytes);
             self.repairs
-                .report(message.now, state.pending_bytes, state.pacing_bps);
+                .report(now, state.pending_bytes, state.pacing_bps);
             if state
                 .receipts
                 .get(&packet.header.ssrc)
@@ -261,289 +402,72 @@ impl Protocol<TaggedPacket, TaggedPacket, ()> for DesktopPacer {
     }
 
     fn handle_timeout(&mut self, now: Instant) -> Result<(), Error> {
-        if let Some((end, rate)) = self.startup
-            && now >= end
-        {
-            self.inner.pacer_mut().refill(now);
-            self.inner.pacer_mut().set_target_bitrate(rate);
-            self.handle.0.lock().pacing_bps = rate;
-            self.startup = None;
+        self.refresh(now);
+        if let Some(mut burst) = self.prober.next_burst(&self.queued) {
+            if now >= burst.due {
+                self.debt.advance(now);
+                for _ in 0..burst.count {
+                    burst.info.probe_cluster_bytes_sent +=
+                        self.release(now, burst.info, burst.pad) as i64;
+                }
+                self.prober.sent(now, burst);
+                self.handle.0.lock().probe_bytes = self.prober.requested_bytes();
+            }
+            return Ok(());
         }
-        self.inner.handle_timeout(now)
+
+        // Like PacingController, process missed deadlines using their planned
+        // times. Charging a whole burst at the late wake-up instead would
+        // lose rate on every coarse timer tick. Bound catch-up after a stall.
+        while !self.queued.is_empty() {
+            let due = self.media_due();
+            if due > now {
+                break;
+            }
+            self.debt.advance(now - (now - due).min(BURST_WINDOW));
+            self.release(now, PacedPacketInfo::default(), false);
+        }
+        Ok(())
     }
 
     fn poll_timeout(&mut self) -> Option<Instant> {
-        let next = self.inner.poll_timeout();
-        match self.startup {
-            Some((end, _)) => Some(next.map_or(end, |tick| tick.min(end))),
-            None => next,
-        }
+        self.queued.front()?;
+        Some(
+            self.prober
+                .next_burst(&self.queued)
+                .map_or_else(|| self.media_due(), |burst| burst.due),
+        )
     }
 }
 
 impl Interceptor for DesktopPacer {
     fn bind_local_stream(&mut self, info: &StreamInfo) {
-        if is_audio_stream(info) {
-            self.audio_ssrcs.insert(info.ssrc);
-            if let Some(rtx) = info.ssrc_rtx {
-                self.audio_ssrcs.insert(rtx);
-            }
+        let stream = LocalStream {
+            audio: is_audio_stream(info),
+            twcc: info
+                .rtp_header_extensions
+                .iter()
+                .find(|ext| ext.uri == rtc::sdp::extmap::TRANSPORT_CC_URI)
+                .map(|ext| ext.id as u8),
+        };
+        self.streams.insert(info.ssrc, stream);
+        if let Some(rtx) = info.ssrc_rtx {
+            self.streams.insert(rtx, stream);
         }
-        self.inner.bind_local_stream(info);
     }
     fn unbind_local_stream(&mut self, info: &StreamInfo) {
-        self.audio_ssrcs.remove(&info.ssrc);
+        self.streams.remove(&info.ssrc);
         if let Some(rtx) = info.ssrc_rtx {
-            self.audio_ssrcs.remove(&rtx);
+            self.streams.remove(&rtx);
         }
-        self.inner.unbind_local_stream(info);
+        if !is_audio_stream(info) {
+            self.prober = Default::default();
+            self.handle.0.lock().probe_bytes = None;
+        }
     }
-    fn bind_remote_stream(&mut self, info: &StreamInfo) {
-        self.inner.bind_remote_stream(info);
-    }
-    fn unbind_remote_stream(&mut self, info: &StreamInfo) {
-        self.inner.unbind_remote_stream(info);
-    }
+    fn bind_remote_stream(&mut self, _info: &StreamInfo) {}
+    fn unbind_remote_stream(&mut self, _info: &StreamInfo) {}
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use rtc::interceptor::AttributedPacket;
-    use rtc::rtp::{header::Header, packet::Packet as RtpPacket};
-    use rtc::shared::TransportContext;
-
-    fn packet(now: Instant, sequence: u16) -> TaggedPacket {
-        TaggedPacket {
-            now,
-            transport: TransportContext::default(),
-            message: AttributedPacket::new(Packet::Rtp(RtpPacket {
-                header: Header {
-                    version: 2,
-                    ssrc: 1,
-                    sequence_number: sequence,
-                    ..Default::default()
-                },
-                payload: vec![0; 1188].into(),
-            })),
-        }
-    }
-
-    #[test]
-    fn receipt_waits_for_final_packet_departure_and_preserves_release_time() {
-        let now = Instant::now();
-        let (mut pacer, handle) = DesktopPacer::new(100_000.0);
-        let mut receipt = handle.prepare_sample(1, 9);
-        for sequence in 0..10 {
-            pacer.handle_write(packet(now, sequence)).unwrap();
-        }
-        assert!(handle.is_congested());
-        pacer.handle_timeout(now).unwrap();
-        assert!(pacer.poll_write().is_some());
-        assert!(pacer.poll_write().is_none());
-        assert!(matches!(
-            receipt.try_recv(),
-            Err(oneshot::error::TryRecvError::Empty)
-        ));
-        let mut departed = 1;
-        while let Some(deadline) = pacer.poll_timeout() {
-            pacer
-                .handle_timeout(deadline + Duration::from_nanos(1))
-                .unwrap();
-            while let Some(message) = pacer.poll_write() {
-                assert!(message.now >= deadline);
-                departed += 1;
-            }
-        }
-        assert_eq!(departed, 10);
-        assert_eq!(receipt.try_recv(), Ok(()));
-        assert!(!handle.is_congested());
-    }
-
-    #[test]
-    fn first_video_burst_is_bounded_even_when_the_path_has_no_feedback() {
-        let now = Instant::now();
-        let (mut pacer, handle) = DesktopPacer::new(1_500_000.0);
-        let normal = handle.0.lock().pacing_bps;
-        for seq in 0..80 {
-            pacer.handle_write(packet(now, seq)).unwrap();
-        }
-        assert_eq!(handle.0.lock().pacing_bps, STARTUP_PACING_BPS);
-        pacer.handle_timeout(now).unwrap();
-        assert!(std::iter::from_fn(|| pacer.poll_write()).count() <= 4);
-        pacer.handle_timeout(now + STARTUP).unwrap();
-        assert_eq!(handle.0.lock().pacing_bps, normal);
-    }
-
-    #[test]
-    fn large_idr_is_not_truncated_at_the_upstream_packet_limit() {
-        let now = Instant::now();
-        let (mut pacer, handle) = DesktopPacer::new(8_000_000.0);
-        let mut receipt = handle.prepare_sample(1, 4_199);
-        for sequence in 0..4_200 {
-            pacer.handle_write(packet(now, sequence)).unwrap();
-        }
-        let mut departed = 0;
-        while let Some(deadline) = pacer.poll_timeout() {
-            pacer
-                .handle_timeout(deadline + Duration::from_nanos(1))
-                .unwrap();
-            while pacer.poll_write().is_some() {
-                departed += 1;
-            }
-        }
-        assert_eq!(departed, 4_200);
-        assert_eq!(receipt.try_recv(), Ok(()));
-        assert_eq!(pacer.inner.dropped(), 0);
-    }
-
-    #[test]
-    fn feedback_applies_headroom_and_rtcp_bypasses_media_backlog() {
-        let now = Instant::now();
-        let (mut pacer, _) = DesktopPacer::new(8_000_000.0);
-        assert_eq!(pacer.inner.pacer().target_bitrate(), 9_200_000.0);
-        let feedback = || TaggedPacket {
-            now,
-            transport: TransportContext::default(),
-            message: AttributedPacket::new(Packet::Rtcp(vec![])).with(
-                Attribute::TargetBitrateChanged {
-                    bits_per_second: 1_000_000.0,
-                },
-            ),
-        };
-        pacer.handle_read(feedback()).unwrap();
-        assert_eq!(pacer.inner.pacer().target_bitrate(), 1_150_000.0);
-        pacer.handle_write(packet(now, 1)).unwrap();
-        pacer.handle_write(feedback()).unwrap();
-        assert!(matches!(
-            pacer.poll_write().unwrap().message.packet,
-            Packet::Rtcp(_)
-        ));
-    }
-
-    #[test]
-    fn a_missing_fragment_can_overtake_its_own_idr_but_still_consumes_credit() {
-        let start = Instant::now();
-        let (mut pacer, handle) = DesktopPacer::new(500_000.0);
-        for sequence in 0..100 {
-            pacer.handle_write(packet(start, sequence)).unwrap();
-        }
-        pacer.handle_timeout(start).unwrap();
-        while pacer.poll_write().is_some() {}
-        assert!(handle.is_congested());
-        let now = start + Duration::from_millis(80);
-        pacer.inner.pacer_mut().refill(now);
-        let before = pacer.inner.pacer().budget_bits();
-        let mut retry = packet(now, 1);
-        retry.message.add(Attribute::Retransmission);
-        pacer.handle_write(retry).unwrap();
-        assert!(
-            pacer
-                .poll_write()
-                .unwrap()
-                .message
-                .has(&Attribute::Retransmission)
-        );
-        assert_eq!(pacer.inner.pacer().budget_bits(), before - 1200.0 * 8.0);
-        assert!(handle.is_congested());
-    }
-
-    #[test]
-    fn nack_retries_cannot_build_another_backlog_behind_an_idr() {
-        let now = Instant::now();
-        let (mut pacer, handle) = DesktopPacer::new(100_000.0);
-        for sequence in 0..10 {
-            pacer.handle_write(packet(now, sequence)).unwrap();
-        }
-        assert!(handle.is_congested());
-        let before = handle.0.lock().pending_bytes;
-        for sequence in 0..100 {
-            let mut retry = packet(now, sequence);
-            retry.message.add(Attribute::Retransmission);
-            pacer.handle_write(retry).unwrap();
-        }
-        assert_eq!(handle.0.lock().pending_bytes, before);
-        assert_eq!(pacer.queued.len(), 10);
-    }
-
-    #[test]
-    fn driver_teardown_cancels_receipts_even_while_the_peer_retains_its_handle() {
-        let now = Instant::now();
-        let (mut pacer, handle) = DesktopPacer::new(100_000.0);
-        let mut receipt = handle.prepare_sample(1, 1);
-        pacer.handle_write(packet(now, 1)).unwrap();
-        drop(pacer);
-        assert_eq!(
-            receipt.try_recv(),
-            Err(oneshot::error::TryRecvError::Closed)
-        );
-        assert!(!handle.is_congested());
-    }
-
-    #[test]
-    fn retransmission_cannot_complete_a_new_sample_receipt() {
-        let now = Instant::now();
-        let (mut pacer, handle) = DesktopPacer::new(8_000_000.0);
-        pacer.handle_write(packet(now, 1)).unwrap();
-        pacer.handle_timeout(now).unwrap();
-        assert!(pacer.poll_write().is_some());
-        let mut receipt = handle.prepare_sample(1, 1);
-        let mut retry = packet(now, 1);
-        retry.message.add(Attribute::Retransmission);
-        pacer.handle_write(retry).unwrap();
-        pacer.handle_timeout(now).unwrap();
-        assert!(pacer.poll_write().is_some());
-        assert!(matches!(
-            receipt.try_recv(),
-            Err(oneshot::error::TryRecvError::Empty)
-        ));
-        pacer.handle_write(packet(now, 1)).unwrap();
-        pacer.handle_timeout(now).unwrap();
-        assert!(pacer.poll_write().is_some());
-        assert_eq!(receipt.try_recv(), Ok(()));
-    }
-
-    #[test]
-    fn audio_rtp_bypasses_congested_video_pacing_queue_and_backlog_accounting() {
-        let now = Instant::now();
-        let (mut pacer, handle) = DesktopPacer::new(100_000.0);
-        let audio_info = StreamInfo {
-            ssrc: 42,
-            mime_type: "audio/opus".to_owned(),
-            ..Default::default()
-        };
-        pacer.bind_local_stream(&audio_info);
-        for sequence in 0..10 {
-            pacer.handle_write(packet(now, sequence)).unwrap();
-        }
-        assert!(handle.is_congested());
-        let pending_before = handle.0.lock().pending_bytes;
-        let audio = TaggedPacket {
-            now,
-            transport: TransportContext::default(),
-            message: AttributedPacket::new(Packet::Rtp(RtpPacket {
-                header: Header {
-                    version: 2,
-                    ssrc: 42,
-                    sequence_number: 7,
-                    ..Default::default()
-                },
-                payload: vec![1; 120].into(),
-            })),
-        };
-        pacer.handle_write(audio).unwrap();
-        assert_eq!(handle.0.lock().pending_bytes, pending_before);
-        let released = pacer
-            .poll_write()
-            .expect("audio RTP must release immediately ahead of video");
-        assert!(matches!(
-            released.message.packet,
-            Packet::Rtp(rtp) if rtp.header.ssrc == 42 && rtp.header.sequence_number == 7
-        ));
-        assert_eq!(handle.0.lock().pending_bytes, pending_before);
-        assert_eq!(pacer.queued.len(), 10);
-
-        pacer.unbind_local_stream(&audio_info);
-        assert!(!pacer.audio_ssrcs.contains(&42));
-    }
-}
+mod tests;

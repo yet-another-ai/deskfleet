@@ -9,6 +9,7 @@ mod codecs;
 mod congestion;
 mod events;
 mod feedback;
+mod googcc;
 mod h265_payloader;
 mod input_channels;
 mod lan;
@@ -18,7 +19,6 @@ mod pacing;
 mod ports;
 mod pyrowave_payloader;
 mod receive;
-mod recovery;
 mod repair;
 mod runtime;
 mod sample_track;
@@ -58,9 +58,9 @@ pub use types::{
 };
 use webrtc::media_stream::track_local::{TrackLocal, TrackLocalEvent};
 use webrtc::peer_connection::{
-    CongestionFeedback, PeerConnection, PeerConnectionBuilder, RTCConfigurationBuilder,
-    RTCIceCandidateInit, RTCIceServer, RTCIceTransportPolicy, RTCSessionDescription, Registry,
-    SettingEngineBuilder, configure_congestion_control, register_default_interceptors,
+    PeerConnection, PeerConnectionBuilder, RTCConfigurationBuilder, RTCIceCandidateInit,
+    RTCIceServer, RTCIceTransportPolicy, RTCSessionDescription, Registry, SettingEngineBuilder,
+    configure_twcc_sender_only, register_default_interceptors,
 };
 
 const EVENT_CAPACITY: usize = 4_096;
@@ -156,30 +156,15 @@ impl Peer {
         udp_addrs: Vec<&'static str>,
     ) -> Result<Self> {
         let sending_video = config.video.is_some() && !receiving_video;
-        // Send-side GCC + TWCC + pacer only when this peer emits video. The
-        // estimator is boxed into the interceptor chain; ReportingEstimator
-        // publishes targets for the capture worker. Defaults still supply NACK,
-        // RTCP reports, and a TWCC receiver (replacing the one congestion
-        // control installed at the same slot).
+        // The transport adapter runs after the pacer and the TWCC sequence
+        // writer, so its send times and packet sizes include the final extension.
         let (registry, target_bitrate, pacing) = if sending_video {
-            let (estimator, target_rx) = congestion::reporting_gcc_for(config.video);
-            let initial_bps = if config.video == Some(VideoCodec::PyroWave) {
-                f64::from(PYROWAVE_INITIAL_BITRATE_BPS)
-            } else {
-                f64::from(INITIAL_BITRATE_BPS)
-            };
-            let (pacer, handle) = pacing::DesktopPacer::new(initial_bps);
-            let registry = configure_congestion_control(
-                Registry::new(),
-                estimator.with_pacing(handle.clone()),
-                CongestionFeedback::Twcc,
-                &mut media,
-            )?;
-            (
-                registry.with(Slot::Pacer, pacer),
-                Some(target_rx),
-                Some(handle),
-            )
+            let (transport, controller, target_rx) = googcc::start(config.video)?;
+            let (pacer, handle) = pacing::DesktopPacer::new(*target_rx.borrow());
+            let registry = configure_twcc_sender_only(Registry::new(), &mut media)?
+                .with(Slot::CongestionControl, transport)
+                .with(Slot::Pacer, pacer.with_controller(controller));
+            (registry, Some(target_rx), Some(handle))
         } else {
             (Registry::new(), None, None)
         };
@@ -622,7 +607,7 @@ impl Peer {
     }
 
     /// Preserve capture-time gaps when raw frames are skipped under send pressure.
-    #[cfg(feature = "host")]
+    #[cfg(any(feature = "host", test))]
     pub(crate) async fn write_video_at(
         &self,
         data: Bytes,
