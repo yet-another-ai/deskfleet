@@ -665,14 +665,17 @@ Receive-only and DataChannel-only peers do not start a controller. The Rust
 port owns a non-Send estimator, so the transport hands off ordered batches
 through a bounded channel to a dedicated thread. A full channel skips the
 measurement batch so ICE, input and RTP keep flowing. Closing that peer drops
-the only producer and ends its worker.
+the only producer and ends its worker. On Windows the worker requests a 1 ms
+timer period from the first media batch until it exits. A coarse timer tick
+can otherwise exceed the 10 ms lateness limit between probe bursts.
 
 The pacer releases RTP before TWCC numbering. The transport then records the
 final RTP size and actual departure time. Feedback uses the receiver's own
 unwrapped clock for interarrival deltas. The local feedback round trip also
 informs NACK deadlines. A later report releases earlier bytes in flight.
-Send history keeps up to two seconds of timestamps within one 16-bit sequence
-cycle to handle delayed reports and corrected missing statuses.
+Send history retains two seconds of timestamps across 16-bit sequence wraps.
+Receiver timing associates each feedback range with a send cycle, including
+missing statuses. Ambiguous untimed reports cannot mark a reused number lost.
 A gap between feedback datagrams provides no evidence of forward loss.
 Same-SSRC repairs count against send budgets. A duplicate may be rejected
 before TWCC sees it, so only an acknowledged repair supplies a second delivery
@@ -692,8 +695,10 @@ request further clusters after feedback. This avoids consecutive startup
 bursts that block subsequent frames while their pacing debt drains. A sender
 using less than its transport allocation can qualify for application-limited
 region (ALR) probing at two-second intervals and three times the estimate.
-The controller decides whether the network state permits probing. The pacer
-requires enough media in one sample for a cluster. For clusters up to 20
+The controller decides whether the network state permits probing. Pending
+requests retain the five newest clusters in order. Each cluster starts its
+own burst schedule on its first departure. The pacer requires enough media
+in one sample for a cluster. For clusters up to 20
 packets the codec can produce up to 16 extra fragments and the pacer can add
 RFC 8285 extension padding to real RTP packets. Larger clusters require
 original media bytes. No synthetic media or independent padding stream runs

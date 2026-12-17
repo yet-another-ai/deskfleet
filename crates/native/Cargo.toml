@@ -80,6 +80,7 @@ nix = { workspace = true, features = ["net"] }
 deskfleet-windows-desktop = { workspace = true, optional = true }
 windows = { workspace = true, features = [
     "Win32_Foundation",
+    "Win32_Media",
     "Win32_System_Com",
     "Win32_System_Shutdown",
     "Win32_NetworkManagement_IpHelper",

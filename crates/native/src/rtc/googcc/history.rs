@@ -1,7 +1,7 @@
 //! Correlate feedback by transport sequence. A newer RTCP datagram can
 //! overtake an older one, so only TWCC's explicitly missing packets are loss.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use goog_cc::transport::{PacketResult, SentPacket, TransportPacketsFeedback};
@@ -37,10 +37,25 @@ struct Tracked {
     reported_missing: bool,
 }
 
+struct ClockAnchor {
+    observed: Timestamp,
+    arrival: Timestamp,
+    ambiguous: bool,
+}
+
+impl ClockAnchor {
+    fn offset(&self) -> i64 {
+        self.observed.us() - self.arrival.us()
+    }
+}
+
 pub(super) struct History {
     epoch: Instant,
     clock: ReceiverClock,
     latest: Option<i64>,
+    // Preserve send-time boundaries even once the packets in a burst are ACKed.
+    departures: VecDeque<(Timestamp, i64)>,
+    anchor: Option<ClockAnchor>,
     sent: BTreeMap<i64, Tracked>,
     sent_bytes: i64,
     accounted_bytes: i64,
@@ -53,6 +68,8 @@ impl History {
             epoch,
             clock: ReceiverClock::default(),
             latest: None,
+            departures: VecDeque::new(),
+            anchor: None,
             sent: BTreeMap::new(),
             sent_bytes: 0,
             accounted_bytes: 0,
@@ -69,9 +86,6 @@ impl History {
             last + i64::from(packet.seq.wrapping_sub(last as u16))
         });
         self.latest = Some(id);
-        if let Some(stale) = self.sent.remove(&(id - SEQUENCE_SPACE)) {
-            self.accounted_bytes = self.accounted_bytes.max(stale.cumulative_bytes);
-        }
         self.sent_bytes += packet.bytes as i64;
         let sent = SentPacket {
             send_time: self.timestamp(packet.now),
@@ -82,6 +96,13 @@ impl History {
             data_in_flight: DataSize::from_bytes(self.sent_bytes - self.accounted_bytes),
             ..Default::default()
         };
+        if self
+            .departures
+            .back()
+            .is_none_or(|&(at, _)| at < sent.send_time)
+        {
+            self.departures.push_back((sent.send_time, id));
+        }
         self.sent.insert(
             id,
             Tracked {
@@ -104,6 +125,68 @@ impl History {
         }
         self.pending_loss
             .retain(|p| p.sent_packet.send_time.us() >= cutoff);
+        while self
+            .departures
+            .front()
+            .is_some_and(|&(at, _)| at.us() < cutoff)
+        {
+            self.departures.pop_front();
+        }
+        if self.departures.is_empty() {
+            self.anchor = None;
+        }
+    }
+
+    // A TWCC report is a contiguous sequence range. Resolve its cycle once
+    // so a missing status and the timed packet after it stay together even
+    // if only the first part of that range has been sent again.
+    fn report_base(&mut self, now: Timestamp, feedback: &[Acknowledgement]) -> Option<i64> {
+        let latest = self.latest?;
+        let &(_, oldest) = self.departures.front()?;
+        let first = feedback.first()?.sequence_number;
+        let last = feedback.last()?.sequence_number;
+        let end = latest - i64::from((latest as u16).wrapping_sub(last));
+        let mut base = end - i64::from(last.wrapping_sub(first));
+        let overlaps = end - SEQUENCE_SPACE >= oldest;
+        let timed = feedback
+            .iter()
+            .rev()
+            .find_map(|ack| ack.arrival.map(|arrival| (ack.sequence_number, arrival)));
+        let Some((seq, arrival)) = timed else {
+            return (!overlaps).then_some(base);
+        };
+        // The receiver saw this packet before we saw its report. The
+        // smallest recent difference bounds its local arrival time
+        // without requiring synchronized clocks or a fixed RTCP delay.
+        let current = ClockAnchor {
+            observed: now,
+            arrival: self.clock.unwrap(arrival),
+            ambiguous: overlaps && self.anchor.is_none(),
+        };
+        let Some(previous) = &self.anchor else {
+            self.anchor = Some(current);
+            return (!overlaps).then_some(base);
+        };
+        if previous.ambiguous && current.arrival <= previous.arrival && overlaps {
+            return None;
+        }
+        let sent_by = current.arrival.us() + previous.offset();
+        // Age the estimate on the receiver clock. A delayed report can
+        // arrive much later locally while describing the same burst.
+        if current.offset() <= previous.offset()
+            || (current.arrival - previous.arrival).us() >= HORIZON.as_micros() as i64
+        {
+            self.anchor = Some(current);
+        }
+        let index = self
+            .departures
+            .partition_point(|&(at, _)| at.us() <= sent_by);
+        if let Some(&(_, after)) = self.departures.get(index) {
+            while base + i64::from(seq.wrapping_sub(first)) >= after {
+                base -= SEQUENCE_SPACE;
+            }
+        }
+        Some(base)
     }
 
     pub(super) fn feedback(
@@ -111,12 +194,13 @@ impl History {
         now: Instant,
         feedback: Vec<Acknowledgement>,
     ) -> Option<(TransportPacketsFeedback, Duration)> {
-        let latest = self.latest?;
         let feedback_time = self.timestamp(now);
+        let first = feedback.first()?.sequence_number;
+        let base = self.report_base(feedback_time, &feedback)?;
         let mut rtt = None;
         let mut packets = std::mem::take(&mut self.pending_loss);
         for ack in feedback {
-            let id = latest - i64::from((latest as u16).wrapping_sub(ack.sequence_number));
+            let id = base + i64::from(ack.sequence_number.wrapping_sub(first));
             let Some(tracked) = self.sent.get_mut(&id) else {
                 continue;
             };
@@ -192,6 +276,76 @@ mod tests {
 
     fn ack(seq: u16, micros: u64) -> Acknowledgement {
         Acknowledgement::received(seq, Some(Duration::from_micros(micros)), Ecn::NotEct)
+    }
+
+    #[test]
+    fn delayed_loss_and_correction_stay_in_the_previous_cycle() {
+        let start = Instant::now();
+        let mut history = History::new(start);
+        for seq in 0..=2 {
+            history.send(packet(start, seq));
+        }
+        history
+            .feedback(start + Duration::from_millis(70), vec![ack(2, 50_000)])
+            .unwrap();
+        let next = start + Duration::from_millis(1300);
+        history.send(packet(next, u16::MAX));
+        history.send(packet(next, 0));
+        history.send(packet(next, 1));
+        let now = next + Duration::from_millis(90);
+        history.expire(now);
+        // This report even advances the receiver clock after the gap.
+        let (old, rtt) = history
+            .feedback(now, vec![Acknowledgement::lost(0), ack(1, 60_000)])
+            .unwrap();
+        assert_eq!(rtt, now - start);
+        assert_eq!(old.packet_feedbacks.len(), 2);
+        assert_eq!(old.packet_feedbacks[0].sent_packet.sequence_number, 0);
+        assert!(!old.packet_feedbacks[0].is_received());
+        assert_eq!(old.packet_feedbacks[1].sent_packet.sequence_number, 1);
+        assert_eq!(old.data_in_flight.bytes(), 3 * 1200);
+        assert!(history.feedback(now, vec![ack(1, 60_000)]).is_none());
+
+        let (current, rtt) = history
+            .feedback(now, vec![ack(0, 1_340_000), ack(1, 1_341_000)])
+            .unwrap();
+        assert_eq!(rtt, now - next);
+        assert_eq!(current.packet_feedbacks.len(), 2);
+        assert_eq!(
+            current.packet_feedbacks[0].sent_packet.sequence_number,
+            65536
+        );
+        assert_eq!(current.data_in_flight.bytes(), 0);
+        let (late, _) = history.feedback(now, vec![ack(0, 45_000)]).unwrap();
+        assert_eq!(late.packet_feedbacks[0].sent_packet.sequence_number, 0);
+        assert_eq!(late.data_in_flight.bytes(), 0);
+    }
+
+    #[test]
+    fn an_ambiguous_report_cannot_release_or_mark_newer_packets_lost() {
+        let start = Instant::now();
+        let mut history = History::new(start);
+        history.send(packet(start, 1));
+        let next = start + Duration::from_millis(1300);
+        history.send(packet(next, 0));
+        history.send(packet(next, 1));
+        assert!(
+            history
+                .feedback(next, vec![Acknowledgement::lost(1)])
+                .is_none()
+        );
+        assert!(history.feedback(next, vec![ack(1, 40_000)]).is_none());
+        assert!(history.feedback(next, vec![ack(1, 40_000)]).is_none());
+        assert_eq!(history.accounted_bytes, 0);
+        assert!(history.pending_loss.is_empty());
+        let (report, _) = history
+            .feedback(next + Duration::from_millis(90), vec![ack(1, 1_340_000)])
+            .unwrap();
+        assert_eq!(report.packet_feedbacks.len(), 1);
+        assert_eq!(
+            report.packet_feedbacks[0].sent_packet.sequence_number,
+            65537
+        );
     }
 
     #[test]

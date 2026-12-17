@@ -1,13 +1,13 @@
 //! Media-only counterpart of WebRTC's BitrateProber. The packetizer owns RTP
 //! sequence numbers, so a probe can only use real packets already in the FIFO.
 
+use super::super::googcc::MAX_PENDING_PROBES;
 use super::super::sample_track::{MAX_PADDED_PACKETS, RTP_MTU};
 use super::QueuedPacket;
 use goog_cc::transport::{PacedPacketInfo, ProbeClusterConfig};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-const MAX_PENDING: usize = 5;
 const REQUEST_LIFETIME: Duration = Duration::from_secs(5);
 pub(super) const MAX_DELAY: Duration = Duration::from_millis(10);
 
@@ -18,6 +18,7 @@ struct Cluster {
     padded_packets: Option<usize>,
     sent_bursts: i64,
     start: Option<Instant>,
+    next: Instant,
 }
 
 impl Cluster {
@@ -44,6 +45,7 @@ impl Cluster {
             padded_packets: (packets <= MAX_PADDED_PACKETS).then_some(packets),
             sent_bursts: 0,
             start: None,
+            next: now,
         }
     }
 
@@ -92,13 +94,12 @@ pub(super) struct Burst {
 #[derive(Default)]
 pub(super) struct Prober {
     clusters: VecDeque<Cluster>,
-    next: Option<Instant>,
 }
 
 impl Prober {
     pub(super) fn request(&mut self, now: Instant, configs: Vec<ProbeClusterConfig>) {
         for config in configs {
-            if self.clusters.len() == MAX_PENDING {
+            if self.clusters.len() == MAX_PENDING_PROBES {
                 self.clusters.pop_front();
             }
             self.clusters.push_back(Cluster::new(now, config));
@@ -107,13 +108,11 @@ impl Prober {
 
     pub(super) fn expire(&mut self, now: Instant) {
         while let Some(cluster) = self.clusters.front() {
-            let late =
-                cluster.start.is_some() && self.next.is_some_and(|due| now > due + MAX_DELAY);
+            let late = cluster.start.is_some() && now > cluster.next + MAX_DELAY;
             if !late && now <= cluster.requested + REQUEST_LIFETIME {
                 break;
             }
             self.clusters.pop_front();
-            self.next = None;
         }
     }
 
@@ -124,10 +123,7 @@ impl Prober {
     pub(super) fn next_burst(&self, packets: &VecDeque<QueuedPacket>) -> Option<Burst> {
         let cluster = self.clusters.front()?;
         Some(Burst {
-            due: self
-                .next
-                .unwrap_or(cluster.requested)
-                .max(packets.front()?.message.now),
+            due: cluster.next.max(packets.front()?.message.now),
             count: cluster.burst_packets(packets)?,
             pad: cluster.padded_packets.is_some(),
             info: cluster.info,
@@ -145,14 +141,12 @@ impl Prober {
         cluster.sent_bursts += 1;
         cluster.info = burst.info;
         let total = cluster.info.probe_cluster_bytes_sent;
-        let elapsed =
-            Duration::from_secs_f64(total as f64 * 8.0 / cluster.info.send_bitrate.bps_float());
-        self.next = Some(start + elapsed);
         if cluster.complete(cluster.sent_bursts, total) {
             self.clusters.pop_front();
-            if self.clusters.is_empty() {
-                self.next = None;
-            }
+        } else {
+            let elapsed =
+                Duration::from_secs_f64(total as f64 * 8.0 / cluster.info.send_bitrate.bps_float());
+            cluster.next = start + elapsed;
         }
     }
 }

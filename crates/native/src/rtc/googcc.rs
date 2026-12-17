@@ -27,6 +27,8 @@ use transport::Transport;
 
 type ProbeKey = (Instant, u32, u16);
 
+pub(super) const MAX_PENDING_PROBES: usize = 5;
+
 #[derive(Default)]
 struct Output {
     pacing_bps: f64,
@@ -40,6 +42,21 @@ struct Output {
 pub(super) struct PacingControl(Arc<Mutex<Output>>);
 
 impl PacingControl {
+    fn publish_pacing(&self, update: NetworkControlUpdate) {
+        if update.pacer_config.is_none() && update.probe_cluster_configs.is_empty() {
+            return;
+        }
+        let mut out = self.0.lock();
+        if let Some(pacer) = update.pacer_config {
+            out.pacing_bps = pacer.data_rate().bps_float();
+        }
+        // Several controller updates can precede one pacer refresh. Keep
+        // probe requests in order, with the same eviction policy as Prober.
+        out.probes.extend(update.probe_cluster_configs);
+        let excess = out.probes.len().saturating_sub(MAX_PENDING_PROBES);
+        out.probes.drain(..excess);
+    }
+
     pub(super) fn take_pacing(&self) -> (f64, Vec<ProbeClusterConfig>, Option<Duration>) {
         let mut out = self.0.lock();
         (
@@ -72,6 +89,31 @@ struct Batch {
 
 fn interval() -> Duration {
     Duration::from_millis(GoogCcNetworkController::get_process_interval().ms() as u64)
+}
+
+// The first 1.65 Mb/s cluster spaces 1200-byte packets about 5.8 ms
+// apart. A 15.6 ms timer tick can exceed the 10 ms probe lateness limit
+// before enough packets leave to measure the link.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn request_pacing_timer() -> Option<impl Drop> {
+    use windows::Win32::Media::{TIMERR_NOERROR, timeBeginPeriod, timeEndPeriod};
+
+    struct TimerPeriod;
+    impl Drop for TimerPeriod {
+        fn drop(&mut self) {
+            // SAFETY: each guard pairs one successful request with the same period.
+            unsafe { timeEndPeriod(1) };
+        }
+    }
+
+    // SAFETY: the API takes a period in milliseconds and no pointers.
+    if unsafe { timeBeginPeriod(1) } == TIMERR_NOERROR {
+        Some(TimerPeriod)
+    } else {
+        tracing::warn!("Windows declined the 1 ms desktop pacing timer");
+        None
+    }
 }
 
 pub(super) fn start(
@@ -142,6 +184,8 @@ fn run(
     let at_time = config.constraints.at_time;
     let mut batches = batches.into_iter().peekable();
     let Some(first) = batches.peek() else { return };
+    #[cfg(windows)]
+    let _timer = request_pacing_timer();
     let epoch = first.sent.first().map_or(first.now, |packet| packet.now);
     let mut cc = GoogCcNetworkController::new(
         config,
@@ -167,15 +211,7 @@ fn run(
                 changed
             });
         }
-        if update.pacer_config.is_some() || !update.probe_cluster_configs.is_empty() {
-            let mut out = controller.0.lock();
-            if let Some(pacer) = update.pacer_config {
-                out.pacing_bps = pacer.data_rate().bps_float();
-            }
-            if !update.probe_cluster_configs.is_empty() {
-                out.probes = update.probe_cluster_configs;
-            }
-        }
+        controller.publish_pacing(update);
     };
     publish(cc.on_process_interval(ProcessInterval {
         at_time,
@@ -202,5 +238,44 @@ fn run(
                 pacer_queue: None,
             }));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pacing_refresh_drains_pending_probes_once_in_request_order() {
+        let control = PacingControl(Default::default());
+        let publish = |ids: &[i32]| {
+            control.publish_pacing(NetworkControlUpdate {
+                probe_cluster_configs: ids
+                    .iter()
+                    .map(|&id| ProbeClusterConfig {
+                        id,
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            });
+        };
+        let take = || {
+            control
+                .take_pacing()
+                .1
+                .into_iter()
+                .map(|probe| probe.id)
+                .collect::<Vec<_>>()
+        };
+
+        publish(&[1]);
+        publish(&[2, 3]);
+        assert_eq!(take(), [1, 2, 3]);
+        assert!(take().is_empty());
+
+        publish(&[4, 5, 6]);
+        publish(&[7, 8, 9]);
+        assert_eq!(take(), [5, 6, 7, 8, 9]);
     }
 }

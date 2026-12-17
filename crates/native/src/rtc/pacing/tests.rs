@@ -238,6 +238,49 @@ fn probe_uses_real_fragments_and_reports_the_cumulative_bytes_at_each_departure(
 }
 
 #[test]
+fn completed_probe_does_not_delay_the_next_cluster() {
+    let now = Instant::now();
+    let (mut pacer, _) = DesktopPacer::new(1_500_000.0);
+    let second = ProbeClusterConfig {
+        id: 18,
+        ..cluster()
+    };
+    pacer.prober.request(now, vec![cluster(), second]);
+    for seq in 0..20 {
+        pacer.handle_write(packet(now, seq)).unwrap();
+    }
+    for burst in 0..5 {
+        pacer
+            .handle_timeout(now + Duration::from_millis(2 * burst))
+            .unwrap();
+    }
+    let completed = now + Duration::from_millis(8);
+    assert!(pacer.poll_timeout().unwrap() <= completed);
+    pacer.handle_timeout(completed).unwrap();
+    assert_eq!(pacer.released.back().unwrap().2.probe_cluster_id, 18);
+}
+
+#[test]
+fn evicted_probe_does_not_delay_its_replacement() {
+    let now = Instant::now();
+    let (mut pacer, _) = DesktopPacer::new(1_500_000.0);
+    pacer.prober.request(now, vec![cluster()]);
+    for seq in 0..12 {
+        pacer.handle_write(packet(now, seq)).unwrap();
+    }
+    pacer.handle_timeout(now).unwrap();
+    let replacement = now + Duration::from_millis(1);
+    assert!(pacer.poll_timeout().unwrap() > replacement);
+    let configs = (18..=22)
+        .map(|id| ProbeClusterConfig { id, ..cluster() })
+        .collect();
+    pacer.prober.request(replacement, configs);
+    assert_eq!(pacer.poll_timeout(), Some(replacement));
+    pacer.handle_timeout(replacement).unwrap();
+    assert_eq!(pacer.released.back().unwrap().2.probe_cluster_id, 18);
+}
+
+#[test]
 fn large_clusters_only_use_original_media_bytes() {
     let now = Instant::now();
     let (mut pacer, handle) = DesktopPacer::new(8_000_000.0);
