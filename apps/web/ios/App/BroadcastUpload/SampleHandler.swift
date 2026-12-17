@@ -2,6 +2,7 @@ import Accelerate
 import CoreAudioTypes
 import CoreMedia
 import Foundation
+#if os(iOS)
 import ReplayKit
 
 final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable {
@@ -87,9 +88,10 @@ final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable {
         heartbeatTimer?.cancel()
     }
 }
+#endif
 
 /// Accelerate/vDSP 4096-point Blackman FFT quantizing [left(224), right(224)] dB bins in [-80, -10] dB.
-private final class OutlineAudioSpectrumAnalyzer {
+final class OutlineAudioSpectrumAnalyzer {
     private static let fftSize = 4096
     private static let log2Fft: vDSP_Length = 12
     private static let ringMask = fftSize - 1
@@ -123,18 +125,13 @@ private final class OutlineAudioSpectrumAnalyzer {
         guard totalFrames > 0 else { return false }
         if asbd.mSampleRate > 0 { sampleRate = Int(asbd.mSampleRate.rounded()) }
 
-        let listBytes = MemoryLayout<AudioBufferList>.size + MemoryLayout<AudioBuffer>.stride * 2
-        let rawList = UnsafeMutableRawPointer.allocate(byteCount: listBytes, alignment: MemoryLayout<AudioBufferList>.alignment)
-        defer { rawList.deallocate() }
-        let listPtr = rawList.assumingMemoryBound(to: AudioBufferList.self)
-        var blockBuffer: CMBlockBuffer?
-        guard CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
-            sampleBuffer, bufferListSizeNeededOut: nil, bufferListOut: listPtr, bufferListSize: listBytes,
-            blockBufferAllocator: nil, blockBufferMemoryAllocator: nil,
-            flags: kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment, blockBufferOut: &blockBuffer
-        ) == noErr else { return false }
+        // Core Media owns the list and its backing block for the entire read.
+        return (try? sampleBuffer.withAudioBufferList(flags: .audioBufferListAssure16ByteAlignment) { buffers, _ in
+            appendPCM(buffers, format: asbd, frameCount: totalFrames)
+        }) ?? false
+    }
 
-        let buffers = UnsafeMutableAudioBufferListPointer(listPtr)
+    func appendPCM(_ buffers: UnsafeMutableAudioBufferListPointer, format asbd: AudioStreamBasicDescription, frameCount totalFrames: Int) -> Bool {
         guard let firstData = buffers.first?.mData else { return false }
         let isFloat = (asbd.mFormatFlags & kAudioFormatFlagIsFloat) != 0
         let isBig = (asbd.mFormatFlags & kAudioFormatFlagIsBigEndian) != 0
