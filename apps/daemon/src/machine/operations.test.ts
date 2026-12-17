@@ -34,6 +34,26 @@ test("system status includes the running daemon's package version", async () => 
   assert.equal(result.daemonVersion, manifest.version)
 })
 
+test("MCP server status requires a verified user and validates the server ID", async () => {
+  const inspected: string[] = []
+  const operations = new MachineOperations({
+    agents: {}, catalog: {}, terminals: {}, providers: {}, setup: {},
+    mcpServers: {},
+    mcpStatus: { inspect: async (serverId: string) => {
+      inspected.push(serverId)
+      return { status: "connected", tools: [{ name: "read_file" }] }
+    } },
+    capabilities: async () => ({ displays: [], audio: false }),
+  } as unknown as ConstructorParameters<typeof MachineOperations>[0])
+  await assert.rejects(operations.handle("mcpServerStatus", { serverId: "tools-1" }, undefined), /verified user and login/)
+  await assert.rejects(operations.handle("mcpServerStatus", { serverId: "../tools" }, actor), /Invalid MCP server ID/)
+  assert.deepEqual(inspected, [])
+  assert.deepEqual(await operations.handle("mcpServerStatus", { serverId: "tools-1" }, actor), {
+    status: "connected", tools: [{ name: "read_file" }],
+  })
+  assert.deepEqual(inspected, ["tools-1"])
+})
+
 test("system status requires the server-verified user and login before sampling", async () => {
   let reads = 0
   const operations = fixture(async () => { reads++; return status })

@@ -361,6 +361,7 @@ pub const MANAGEMENT_METHODS: &[&str] = &[
     "mcpServerCreate",
     "mcpServerUpdate",
     "mcpServerRemove",
+    "mcpServerStatus",
 ];
 
 /// Bindings consumed by the browser and daemon. JSON resource payloads

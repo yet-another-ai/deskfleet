@@ -17,6 +17,7 @@ import { AGENT_PROVIDER_TEMPLATES, type AgentProviderTemplateId } from "@deskfle
 import type { ProviderUpdates } from "../providers/updates.ts"
 import type { ScheduledTasks } from "../schedules/scheduled-tasks.ts"
 import type { McpServers } from "../mcp/servers.ts"
+import type { McpServerStatusSource } from "../mcp/status.ts"
 import { mcpServerInput, validateMcpServerId } from "../mcp/server-input.ts"
 import type { SystemStatus } from "@deskfleet/protocol/system"
 
@@ -36,6 +37,7 @@ export class MachineOperations {
   readonly providerUpdates?: Pick<ProviderUpdates, "snapshot" | "upgrade" | "onChanged">
   readonly schedules?: ScheduledTasks
   readonly mcpServers?: McpServers
+  readonly mcpStatus?: McpServerStatusSource
   readonly #capabilities: () => Promise<DesktopCapabilities>
   readonly #systemStatus: () => Promise<SystemStatus>
   #workspaceMutations: Promise<unknown> = Promise.resolve()
@@ -46,6 +48,7 @@ export class MachineOperations {
     providerUpdates?: Pick<ProviderUpdates, "snapshot" | "upgrade" | "onChanged">
     schedules?: ScheduledTasks
     mcpServers?: McpServers
+    mcpStatus?: McpServerStatusSource
     systemStatus?: () => Promise<SystemStatus>
   }) {
     this.agents = options.agents; this.catalog = options.catalog; this.terminals = options.terminals
@@ -53,6 +56,7 @@ export class MachineOperations {
     this.providerUpdates = options.providerUpdates
     this.schedules = options.schedules
     this.mcpServers = options.mcpServers
+    this.mcpStatus = options.mcpStatus
     this.#systemStatus = options.systemStatus ?? readSystemStatus
   }
 
@@ -81,13 +85,17 @@ export class MachineOperations {
       if (!AGENT_PROVIDER_TEMPLATES.some(item => item.id === template)) throw new Error("Unknown Agent provider template")
       return this.providerUpdates.upgrade(template as AgentProviderTemplateId)
     }
-    if (["mcpServerList", "mcpServerCreate", "mcpServerUpdate", "mcpServerRemove"].includes(method)) {
+    if (["mcpServerList", "mcpServerCreate", "mcpServerUpdate", "mcpServerRemove", "mcpServerStatus"].includes(method)) {
       if (!this.mcpServers) throw new Error("MCP server settings are unavailable")
       if (!params || typeof params !== "object" || Array.isArray(params)) throw new Error("Expected MCP server parameters")
       const input = params as Record<string, unknown>
       if (method === "mcpServerList") return this.mcpServers.snapshot()
       if (method === "mcpServerCreate") return this.mcpServers.create(mcpServerInput(input.server))
       validateMcpServerId(input.serverId)
+      if (method === "mcpServerStatus") {
+        if (!this.mcpStatus) throw new Error("MCP server status is unavailable")
+        return this.mcpStatus.inspect(input.serverId)
+      }
       if (method === "mcpServerUpdate") return this.mcpServers.update(input.serverId, mcpServerInput(input.changes, true))
       await this.mcpServers.remove(input.serverId)
       return null

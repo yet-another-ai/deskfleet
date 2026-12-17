@@ -222,20 +222,7 @@ export class RemoteMcp {
         const config = servers?.snapshot().servers.find(server => server.id === parsed.serverId && server.enabled)
         if (!config || !servers) throw new Error("Enabled MCP server was not found")
         const revision = servers.snapshot().revision
-        let connection: McpConnection
-        if (config.transport === "http") {
-          connection = {
-            transport: "http",
-            url: config.url,
-            headers: { ...config.headers },
-            ...(config.protocol ? { protocol: config.protocol } : {}),
-            ...(config.detectedProtocol ? { detectedProtocol: config.detectedProtocol } : {}),
-          }
-        } else {
-          const resolved = servers.resolve().find(server => server.name === config.name)!
-          if ("type" in resolved) throw new Error("Unsupported remote MCP transport")
-          connection = { transport: "stdio", command: resolved.command, args: resolved.args, env: Object.fromEntries(resolved.env.map(({ name, value }) => [name, value])), cwd: this.#directory }
-        }
+        const connection: McpConnection = servers.connection(config, this.#directory)
         const httpTarget = config.transport === "http" ? { url: config.url, headers: { ...config.headers } } : undefined
         return this.#invoke(
           connection,

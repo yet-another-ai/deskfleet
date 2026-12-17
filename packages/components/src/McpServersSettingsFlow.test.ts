@@ -68,6 +68,12 @@ function fixture() {
       servers.set(machineId, values.filter(value => value.id !== params.serverId))
       return null
     }
+    if (method === "mcpServerStatus") {
+      const current = values.find(value => value.id === params.serverId && value.enabled)
+      return current
+        ? { status: "connected", tools: [{ name: `tool-${machineId}` }] }
+        : { status: "disconnected", tools: [] }
+    }
     if (method === "terminalList") return []
     throw new Error(`Unexpected RPC: ${machineId} ${method}`)
   })

@@ -13,7 +13,7 @@ A command can return before its effect is visible. The state that decides the ne
 
 ## Command vocabulary
 
-The eleven shared TypeScript RPC interfaces declare 122 methods directly. The table lists each declaration once, including interfaces inherited by Control. In the Agent and Super Agent rows, append the listed operation to the prefix. Other dispatch surfaces include [central HTTP routes](server-http-commands.md), WebSocket messages, native commands, OS callbacks and timers. The linked owner chapters identify these separately.
+The eleven shared TypeScript RPC interfaces declare 123 methods directly. The table lists each declaration once, including interfaces inherited by Control. In the Agent and Super Agent rows, append the listed operation to the prefix. Other dispatch surfaces include [central HTTP routes](server-http-commands.md), WebSocket messages, native commands, OS callbacks and timers. The linked owner chapters identify these separately.
 
 | Contract | Operations |
 | --- | --- |
@@ -27,7 +27,7 @@ The eleven shared TypeScript RPC interfaces declare 122 methods directly. The ta
 | [Provider](../../packages/protocol/src/provider.ts), on a registration | providerList, providerCreate, providerUpdate, providerRemove, providerTest, providerProbe, providerDiscoverWorkspaces, providerDiscoverMcpServers, providerInstall, providerLogin |
 | [Files](../../packages/protocol/src/files.ts) | list, stat, resolve, openRead, read, closeRead, begin, mkdir, write, finish, commit, abort |
 | [Terminals](../../packages/protocol/src/terminal.ts) | attach, detach, input, resize. Output acknowledgement is a separate cumulative-offset frame. |
-| [Schedules](../../packages/protocol/src/schedule.ts) and [MCP server settings](../../packages/protocol/src/mcp-servers.ts) | scheduleList, scheduleCreate, scheduleUpdate, scheduleDelete, scheduleRun, mcpServerList, mcpServerCreate, mcpServerUpdate, mcpServerRemove |
+| [Schedules](../../packages/protocol/src/schedule.ts) and [MCP server settings](../../packages/protocol/src/mcp-servers.ts) | scheduleList, scheduleCreate, scheduleUpdate, scheduleDelete, scheduleRun, mcpServerList, mcpServerCreate, mcpServerUpdate, mcpServerRemove, mcpServerStatus |
 | [Central WebSocket](../../crates/protocol/src/control.rs) | Authenticate, Ready, Request, Response, PeerEvent, PeerRevoked, ReconcilePeers, CatalogChanged, MachinesChanged, Presence, Ping, Pong |
 | [Remote MCP](../../crates/protocol/src/control/remote_mcp.rs) | teamObjective, sessionAsk, sessionReply, sessionWaits, sessionResult, machines, machine, providerConfiguration, sessions, session, history, sessionCreate, sessionSend, workspaceCreate, mcpServers, mcpTools, mcpCall, filesRead, filesWrite |
 | [Native viewer](../../crates/desktop-viewer/src/protocol.rs) | Start, Answer, Candidate, Stop, SetControl, Ui, Clipboard, Input, Text, PauseInput, Close |

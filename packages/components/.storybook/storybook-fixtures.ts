@@ -877,6 +877,12 @@ export function createStorybookCentral(): CentralApi & SiteAdministrationApi {
         return created as T
       }
       if (method === "mcpServerRemove") return null as T
+      if (method === "mcpServerStatus") {
+        const serverId = (params as { serverId: string }).serverId
+        const server = mcpServers.find(value => value.id === serverId)
+        if (!server?.enabled) return { status: "disconnected", tools: [] } as T
+        return { status: "connected", tools: [{ name: "read_file", description: "Read a file" }, { name: "search", description: "Search files" }] } as T
+      }
       if (method === "scheduleList") return structuredClone(schedules) as T
       if (method === "scheduleCreate") {
         const input = (params as { schedule: ScheduleInput }).schedule

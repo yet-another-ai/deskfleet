@@ -1,6 +1,6 @@
 import { client as platformClient } from "@deskfleet/client/platform"
 import type { CentralApi } from "@deskfleet/client/central"
-import type { McpServerConfig, McpServerInput } from "@deskfleet/client/mcp-servers"
+import type { McpServerConfig, McpServerInput, McpServerStatus } from "@deskfleet/client/mcp-servers"
 import { flushPromises, mount } from "@vue/test-utils"
 import { createPinia, disposePinia, setActivePinia } from "pinia"
 import { afterEach, expect, test, vi } from "vitest"
@@ -21,10 +21,19 @@ afterEach(() => {
 const server: McpServerConfig = { id: "server-1", name: "Repository tools", enabled: true, transport: "stdio", command: "C:\\tools\\mcp.exe", args: ["--root", "C:\\code"], env: { ACCESS_TOKEN: "test-token" } }
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 
-async function setup(initial: McpServerConfig[] = []) {
+async function setup(initial: McpServerConfig[] = [], inspectStatus?: (serverId: string) => Promise<McpServerStatus>) {
   platformClient.target = { id: "machine-1", local: false }
   const fake = fakeCentral({ machines: [machineFixture("machine-1", "team-1", "Build machine")] })
   let servers = clone(initial)
+  const inspect = vi.fn(async (serverId: string): Promise<McpServerStatus> => {
+    if (inspectStatus) return inspectStatus(serverId)
+    const current = servers.find(value => value.id === serverId)
+    if (!current || !current.enabled) return { status: "disconnected", tools: [] }
+    return { status: "connected", tools: [
+      { name: "read_file", description: "Read a repository file" },
+      { name: "search" },
+    ] }
+  })
   const rpc = vi.fn(async (_teamId: string, _machineId: string, method: string, params: unknown): Promise<unknown> => {
     if (method === "mcpServerList") return { revision: "1", servers: clone(servers) }
     if (method === "mcpServerCreate") {
@@ -48,6 +57,7 @@ async function setup(initial: McpServerConfig[] = []) {
       servers = servers.filter(value => value.id !== (params as { serverId: string }).serverId)
       return null
     }
+    if (method === "mcpServerStatus") return inspect((params as { serverId: string }).serverId)
     throw new Error(`Unexpected method ${method}`)
   })
   fake.central.rpc = rpc as CentralApi["rpc"]
@@ -60,7 +70,7 @@ async function setup(initial: McpServerConfig[] = []) {
   const wrapper = mount(McpServersSettings, { attachTo: document.body, global: { stubs: { teleport: { inheritAttrs: false, template: "<slot />" } }, plugins: [pinia, i18n], provide: { [accountSessionKey as symbol]: account } } })
   cleanup.push(() => { wrapper.unmount(); disposePinia(pinia); account.dispose() })
   await flushPromises()
-  return { wrapper, rpc, account }
+  return { wrapper, rpc, account, inspect }
 }
 
 test("settings lists only user-configured servers", async () => {
@@ -74,6 +84,68 @@ test("settings lists only user-configured servers", async () => {
   await wrapper.get('[name="mcp-name"]').setValue("Deskfleet")
   await wrapper.get('[name="mcp-command"]').setValue("C:\\tools\\other.exe")
   expect(wrapper.get("[data-mcp-save]").attributes("disabled")).toBeDefined()
+})
+
+test("shows connection status and available tools without checking disabled servers", async () => {
+  const disabled: McpServerConfig = { ...server, id: "server-2", name: "Disabled tools", enabled: false }
+  const broken: McpServerConfig = { ...server, id: "server-3", name: "Broken tools" }
+  const { wrapper, rpc, inspect } = await setup([server, disabled, broken], async serverId => {
+    if (serverId === "server-3") return { status: "disconnected", tools: [], error: "Connection refused" }
+    return { status: "connected", tools: [{ name: "read_file", title: "Read file", description: "Read a repository file" }, { name: "search" }] }
+  })
+  const connected = wrapper.get('[data-mcp-server="server-1"]')
+  expect(connected.get('[data-mcp-status]').attributes("data-mcp-status")).toBe("connected")
+  expect(connected.get('[data-mcp-status]').text()).toContain("Connected")
+  expect(connected.text()).toContain("Available tools (2)")
+  expect(connected.get('[data-mcp-tool="read_file"]').text()).toContain("Read file")
+  expect(connected.get('[data-mcp-tool="read_file"]').text()).toContain("Read a repository file")
+  expect(connected.get('[data-mcp-tool="search"]').text()).toContain("search")
+  expect(rpc).toHaveBeenCalledWith("team-1", "machine-1", "mcpServerStatus", { serverId: "server-1" })
+
+  const disabledCard = wrapper.get('[data-mcp-server="server-2"]')
+  expect(disabledCard.get('[data-mcp-status]').attributes("data-mcp-status")).toBe("disconnected")
+  expect(disabledCard.get('[data-mcp-status]').text()).toContain("Disconnected")
+  expect(disabledCard.find("[data-mcp-tool]").exists()).toBe(false)
+  expect(inspect).not.toHaveBeenCalledWith("server-2")
+
+  const brokenCard = wrapper.get('[data-mcp-server="server-3"]')
+  expect(brokenCard.get('[data-mcp-status]').attributes("data-mcp-status")).toBe("disconnected")
+  expect(brokenCard.text()).toContain("Disconnected")
+  expect(brokenCard.text()).toContain("Connection refused")
+  expect(brokenCard.find("[data-mcp-tool]").exists()).toBe(false)
+})
+
+test("rechecks a server's connection status when it is enabled or edited", async () => {
+  const { wrapper, rpc, inspect } = await setup([{ ...server, enabled: false }])
+  const card = () => wrapper.get('[data-mcp-server="server-1"]')
+  expect(card().get('[data-mcp-status]').attributes("data-mcp-status")).toBe("disconnected")
+  expect(inspect).not.toHaveBeenCalled()
+  await card().get("[data-mcp-toggle]").trigger("click")
+  await flushPromises()
+  expect(rpc).toHaveBeenCalledWith("team-1", "machine-1", "mcpServerUpdate", { serverId: "server-1", changes: expect.objectContaining({ enabled: true }) })
+  expect(inspect).toHaveBeenCalledWith("server-1")
+  expect(card().get('[data-mcp-status]').attributes("data-mcp-status")).toBe("connected")
+  expect(card().find('[data-mcp-tool="search"]').exists()).toBe(true)
+  await card().get("[data-mcp-edit]").trigger("click")
+  await wrapper.get('[name="mcp-name"]').setValue("Renamed tools")
+  await wrapper.get("[role=dialog] form").trigger("submit")
+  await flushPromises()
+  expect(inspect).toHaveBeenCalledTimes(2)
+  expect(card().text()).toContain("Renamed tools")
+  expect(card().get('[data-mcp-status]').attributes("data-mcp-status")).toBe("connected")
+})
+
+test("ignores a late status response after the server was disabled", async () => {
+  let finish!: (status: McpServerStatus) => void
+  const { wrapper } = await setup([server], () => new Promise<McpServerStatus>(resolve => { finish = resolve }))
+  expect(wrapper.get('[data-mcp-server="server-1"] [data-mcp-status]').attributes("data-mcp-status")).toBe("loading")
+  await wrapper.get('[data-mcp-server="server-1"] [data-mcp-toggle]').trigger("click")
+  await flushPromises()
+  finish({ status: "connected", tools: [{ name: "stale-tool" }] })
+  await flushPromises()
+  const card = wrapper.get('[data-mcp-server="server-1"]')
+  expect(card.get('[data-mcp-status]').attributes("data-mcp-status")).toBe("disconnected")
+  expect(card.find('[data-mcp-tool="stale-tool"]').exists()).toBe(false)
 })
 
 test("creates a stdio server with ordered arguments, empty arguments, and exact environment values", async () => {

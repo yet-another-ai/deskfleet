@@ -20,6 +20,7 @@ import { dispatchMcp } from "../mcp/dispatch.ts"
 import { RemoteMcp } from "../mcp/remote.ts"
 import { SessionResultDelivery } from "../mcp/results.ts"
 import { McpServers } from "../mcp/servers.ts"
+import { McpServerInspector } from "../mcp/status.ts"
 import { AgentProviders } from "../providers/providers.ts"
 import { ProviderSetup } from "../providers/setup.ts"
 import { ProviderUpdates } from "../providers/updates.ts"
@@ -333,8 +334,17 @@ export function createMachineContainer(
     },
   })
 
+  const mcpStatus = provide(runtimeContainer, "machine:mcp-status", {
+    dependsOn: { dir, mcpServers },
+    build({ dependsOn, on }) {
+      const value = remember("machine:mcp-status", new McpServerInspector(dependsOn.mcpServers, dependsOn.dir))
+      on("stop", () => value.close())
+      return value
+    },
+  })
+
   const operations = provide(runtimeContainer, operationsKey, {
-    dependsOn: { agents, catalog, providers, terminals, setup, providerUpdates, schedules, mcpServers },
+    dependsOn: { agents, catalog, providers, terminals, setup, providerUpdates, schedules, mcpServers, mcpStatus },
     build: ({ dependsOn }) => remember(operationsKey.key, new MachineOperations({ ...dependsOn, capabilities: options.capabilities })),
   })
 
@@ -489,7 +499,7 @@ export function createMachineContainer(
     directory,
     storageContainer,
     runtimeContainer,
-    units: { terminals, setup, coordinator, quotas, mcp, agents, schedules, providerUpdates, operations, remoteMcp, followUp, frontDesk, central, resultsDelivery, cleanup },
+    units: { terminals, setup, coordinator, quotas, mcp, mcpStatus, agents, schedules, providerUpdates, operations, remoteMcp, followUp, frontDesk, central, resultsDelivery, cleanup },
     get catalog() { return read(storageContainer, catalog) },
     get providers() { return read(storageContainer, providers) },
     get mcpServers() { return read(storageContainer, mcpServers) },
