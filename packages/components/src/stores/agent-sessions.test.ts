@@ -18,6 +18,7 @@ vi.mock("../services/analytics.ts", () => { const trackEvent = vi.fn(); return {
 const mock = vi.hoisted(() => ({ call: vi.fn(), connect: vi.fn(async () => {}), close: vi.fn(), notification: (_value: { method: string; params: unknown }) => {}, request: (_value: { id: string; method: string; params: unknown }): Promise<unknown> => Promise.resolve(), state: (_state: string, _error?: string, _reason?: RelayDeniedReason) => {} }))
 vi.mock("../services/agent-client.ts", () => ({ AgentClient: class {
   get historyRestore() { return accelerated }
+  get historyRanges() { return accelerated }
   constructor(_api: unknown, state: typeof mock.state, notification: typeof mock.notification, request: typeof mock.request) { mock.state = state; mock.notification = notification; mock.request = request }
   connect = mock.connect; call = mock.call; close = mock.close
 } }))
@@ -1923,7 +1924,7 @@ test.each([true, false])("only a verified disk prefix skips history and memory r
   expect(reads).toEqual([verified ? "1" : "0"])
 })
 
-test("publishes the latest turns before two outstanding history ranges and merges live commits once", async () => {
+test("opens the latest turns only, then pages two bounded ranges on demand while live commits continue", async () => {
   accelerated = true
   const snapshot = agentSnapshot()
   snapshot.session.lastEventSeq = "2020"
@@ -1944,22 +1945,265 @@ test("publishes the latest turns before two outstanding history ranges and merge
     return history.slice(offset, offset + (offset === 0 ? 600 : params.limit))
   })
   const store = useAgentSessionsStore()
-  const opening = store.open("30")
+  await store.open("30")
+  expect(reads).toEqual(["2010"])
+  expect(store.views["30"]).toMatchObject({ hasEarlier: true, historyAfter: "2010", historySeq: "2020", loading: false, syncing: false, events: history.slice(2010) })
+  const paging = store.pageHistory("30", "earlier")
   await flushPromises()
   expect(reads).toEqual(["2010", "0", "1000"])
-  expect(store.views["30"]).toMatchObject({ historySeq: "0", snapshotSeq: "2020", loading: false, syncing: false, events: history.slice(2010) })
   const permission = agentEvent(2021, "permission", agentPermission())
   receive(permission)
   second.resolve()
   await flushPromises()
   expect(store.views["30"]!.snapshot?.permissions).toHaveLength(1)
   expect(store.views["30"]!.events.at(-1)).toEqual(permission)
-  expect(store.views["30"]!.historySeq).toBe("0")
+  expect(store.views["30"]!.historySeq).toBe("2021")
   first.resolve()
-  await opening
+  expect(await paging).toBe(true)
   expect(reads).toEqual(["2010", "0", "1000", "2000", "600"])
   expect(store.views["30"]!.events.map(e => e.seq)).toEqual([...history, permission].map(e => e.seq))
   expect(store.views["30"]!.historySeq).toBe("2021")
+  expect(store.views["30"]!.hasEarlier).toBe(false)
+})
+
+function pagedSession(turns = 48) {
+  const snapshot = agentSnapshot()
+  const events: AgentEvent[] = []
+  for (let n = 0; n < turns; n++) {
+    const turnId = String(n + 100)
+    const input = agentInput({ id: String(n), acceptedSeq: String(events.length + 1), state: "delivered", turnId })
+    const turn = { id: turnId, sessionId: "30", initialInputId: input.id, dispatchCommandId: "50", startedAt: "now", endedAt: "now", state: "completed" as const, runGeneration: 1 }
+    snapshot.inputs.push(input)
+    snapshot.turns.push(turn)
+    events.push(agentEvent(events.length + 1, "input", input), agentEvent(events.length + 2, "turn", turn))
+  }
+  snapshot.session.lastEventSeq = String(events.length)
+  const reads: string[] = []
+  const load = vi.fn(async (afterSeq: string, limit: number) => {
+    reads.push(afterSeq)
+    return events.slice(Number(afterSeq), Number(afterSeq) + limit)
+  })
+  const verify = vi.fn(async (_params: unknown) => true)
+  mock.call.mockImplementation(async (method, params) => {
+    if (method === "_deskfleet/session/subscribe") {
+      const fresh = structuredClone(snapshot)
+      fresh.session.id = params.sessionId
+      return params.sessionId === "30" ? fresh : { ...agentSnapshot(), session: { ...fresh.session, lastEventSeq: "0" } }
+    }
+    if (method === "_deskfleet/session/verify-history") return verify(params)
+    if (method === "_deskfleet/session/history") return load(params.afterSeq, params.limit)
+    return {}
+  })
+  return { reads, events, load, verify, snapshot }
+}
+
+test.each([true, false])("pages whole turns in either direction and repairs only live gaps (history restore %s)", async capable => {
+  accelerated = capable
+  const { events, reads } = pagedSession()
+  const store = useAgentSessionsStore()
+  await store.open("30")
+  const current = store.views["30"]!
+  expect(reads).toEqual(["90"])
+  expect(current.events.map(event => event.seq)).toEqual(["91", "92", "93", "94", "95", "96"])
+  for (let n = 0; n < 4; n++) expect(await store.pageHistory("30", "earlier")).toBe(true)
+  expect(current.events).toHaveLength(48)
+  expect(current.events[0]!.seq).toBe("43")
+  expect(current.hasLater).toBe(true)
+  const detached = current.events
+  const permission = agentEvent(98, "permission", agentPermission())
+  events.push(textChunk(97, "missed"), permission)
+  receive(permission)
+  await flushPromises()
+  expect(reads.at(-1)).toBe("96")
+  expect(current).toMatchObject({ historySeq: "98", snapshotSeq: "98", hasLater: true })
+  expect(current.snapshot?.permissions).toHaveLength(1)
+  expect(store.liveEvents("30").at(-1)).toEqual(permission)
+  expect(current.events).toBe(detached)
+  expect(await store.pageHistory("30", "later")).toBe(true)
+  expect(current.hasLater).toBe(false)
+  expect(current.events.at(-1)).toEqual(permission)
+  expect(await store.pageHistory("30", { seq: "5" })).toBe(true)
+  expect(current.events.map(event => event.seq)).toEqual(["3", "4", "5", "6", "7", "8"])
+  expect(await store.pageHistory("30", "latest")).toBe(true)
+  expect(current.events.at(-1)).toEqual(permission)
+})
+
+test("a backlog receipt inside the previous answer is never a restore or search boundary", async () => {
+  accelerated = true
+  const { snapshot, reads } = pagedSession(12)
+  for (const index of [6, 9]) {
+    snapshot.turns[index - 1]!.endedAt = "2026-12-01T00:00:02.000Z"
+    snapshot.inputs[index]!.createdAt = "2026-12-01T00:00:01.000Z"
+    snapshot.turns[index]!.startedAt = "2026-12-01T00:00:03.000Z"
+  }
+  const store = useAgentSessionsStore()
+  await store.open("30")
+  // Turn ten was queued mid-way through turn nine.
+  expect(reads).toEqual(["16"])
+  const batches: string[] = []
+  await store.scanHistory("30", events => { batches.push(events[0]!.seq); return true })
+  // Turn seven was queued mid-way through turn six.
+  expect(batches).toEqual(["1", "15"])
+})
+
+test("paging cannot skip a turn larger than the byte budget in either direction, even in a short Session", async () => {
+  accelerated = true
+  const { events } = pagedSession(8)
+  events[8] = textChunk(9, "x".repeat(4 * 1024 * 1024))
+  const store = useAgentSessionsStore()
+  await store.open("30")
+  const current = store.views["30"]!
+  const visible = () => current.events.map(event => event.seq)
+  expect(visible()).toEqual(["11", "12", "13", "14", "15", "16"])
+  await store.pageHistory("30", "earlier")
+  expect(visible()).toEqual(["9", "10"])
+  await store.pageHistory("30", "earlier")
+  expect(visible()).toEqual(events.slice(0, 8).map(event => event.seq))
+  await store.pageHistory("30", "later")
+  expect(visible()).toEqual(["9", "10"])
+  await store.pageHistory("30", "later")
+  expect(visible()).toEqual(["11", "12", "13", "14", "15", "16"])
+  expect(current.hasLater).toBe(false)
+  await store.pageHistory("30", { seq: "9" })
+  expect(visible()).toEqual(["9", "10"])
+  await store.pageHistory("30", { seq: "8" })
+  expect(visible()).toEqual(["7", "8"])
+  store.setHistoryAnchor("30", "7")
+  await store.pageHistory("30", "later")
+  expect(visible()).toEqual(["7", "8", "9", "10"])
+})
+
+test("scans complete chunks without moving the reader, cancels promptly and restores a detached page after printing", async () => {
+  accelerated = true
+  const { events, reads } = pagedSession()
+  const store = useAgentSessionsStore()
+  await store.open("30")
+  await store.pageHistory("30", { seq: "15" })
+  const current = store.views["30"]!
+  const previous = current.events
+  const scan: AgentEvent[] = []
+  await store.scanHistory("30", page => { scan.push(...page); return false })
+  expect(scan).toEqual(events.slice(0, 12))
+  expect(reads).toEqual(["90", "12", "0"])
+  expect(current.events).toBe(previous)
+  expect(await store.pageHistory("30", "all")).toBe(true)
+  expect(current.events).toEqual(events)
+  receive(agentEvent(97, "permission", agentPermission()))
+  expect(current.events).toEqual(events)
+  store.finishPrint("30")
+  expect(current.events).toBe(previous)
+  expect(current.hasLater).toBe(true)
+  expect(current.historySeq).toBe("97")
+})
+
+test("Session previews follow the current response while the reader is detached", async () => {
+  accelerated = true
+  vi.useFakeTimers()
+  pagedSession()
+  const store = useAgentSessionsStore()
+  await store.open("30")
+  await store.pageHistory("30", { seq: "3" })
+  receive(agentEvent(97, "acp", {
+    sessionId: "provider-session", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Latest response" } },
+  }))
+  await vi.advanceTimersByTimeAsync(33)
+  expect(store.views["30"]!.hasLater).toBe(true)
+  expect(await store.readPreview("30")).toMatchObject({ assistantReply: "Latest response" })
+})
+
+test("late subscribe and page completions cannot replace a new visit or start a second restore", async () => {
+  accelerated = true
+  const { events, reads, load, snapshot } = pagedSession()
+  const delayed = deferred<AgentEvent[]>()
+  load.mockReturnValueOnce(delayed.promise)
+  const store = useAgentSessionsStore()
+  const first = store.open("30")
+  await flushPromises()
+  expect(load).toHaveBeenCalledOnce()
+  const oldReply = deferred<ReturnType<typeof agentSnapshot>>()
+  const currentReply = deferred<ReturnType<typeof agentSnapshot>>()
+  store.releaseHistory("30")
+  mock.call.mockReturnValueOnce(oldReply.promise)
+  const second = store.open("30")
+  await flushPromises()
+  store.releaseHistory("30")
+  mock.call.mockReturnValueOnce(currentReply.promise)
+  const third = store.open("30")
+  await flushPromises()
+  delayed.resolve(events.slice(90))
+  const old = agentSnapshot()
+  old.session.title = "Previous visit"
+  oldReply.resolve(old)
+  await Promise.all([first, second])
+  expect(store.views["30"]!.snapshot).toBeNull()
+  expect(store.views["30"]!.events).toEqual([])
+  const permission = agentEvent(97, "permission", agentPermission())
+  receive(permission)
+  await flushPromises()
+  expect(load).toHaveBeenCalledOnce()
+  currentReply.resolve(snapshot)
+  await third
+  expect(reads).toEqual(["90"])
+  expect(store.views["30"]).toMatchObject({ historySeq: "97", snapshotSeq: "97", error: null })
+  expect(store.views["30"]!.events.at(-1)).toEqual(permission)
+})
+
+test("a failed page retains the old reader, and release ignores a late retry", async () => {
+  accelerated = true
+  const { events, load } = pagedSession()
+  const store = useAgentSessionsStore()
+  await store.open("30")
+  const current = store.views["30"]!
+  const previous = current.events
+  load.mockRejectedValueOnce(new Error("Page unavailable"))
+  expect(await store.pageHistory("30", "earlier")).toBe(false)
+  expect(current).toMatchObject({ pageError: "Page unavailable", error: null, historySeq: "96" })
+  expect(current.events).toBe(previous)
+  const pending = deferred<AgentEvent[]>()
+  load.mockReturnValueOnce(pending.promise)
+  const retry = store.pageHistory("30", "earlier")
+  await flushPromises()
+  store.releaseHistory("30")
+  pending.resolve(events.slice(78, 90))
+  expect(await retry).toBe(false)
+  expect(current.events).toBe(previous)
+  expect(current.paging).toBe(false)
+})
+
+test("a verified cached segment skips its range, and rejected cached pages fall back to the daemon", async () => {
+  accelerated = true
+  const { snapshot, events, reads, verify } = pagedSession()
+  const { store } = cachedStore({
+    read: async () => ({ snapshot, events: events.slice(90) }),
+    readPage: async (_, after, through) => events.slice(Number(after), Number(through)),
+  })
+  await store.open("30")
+  expect(reads).toEqual([])
+  expect(verify).toHaveBeenCalledWith(expect.objectContaining({ afterSeq: "90", throughSeq: "96" }))
+  expect(await store.pageHistory("30", "earlier")).toBe(true)
+  expect(reads).toEqual([])
+  verify.mockResolvedValueOnce(false)
+  expect(await store.pageHistory("30", "earlier")).toBe(true)
+  expect(reads).toEqual(["66"])
+})
+
+test("releases old inactive journals without losing drafts, live decisions or starting hidden backfills", async () => {
+  accelerated = true
+  const { reads } = pagedSession()
+  const store = useAgentSessionsStore()
+  await store.open("30")
+  store.drafts["30"] = "unsent"
+  receive(agentEvent(97, "permission", agentPermission()))
+  for (const id of ["31", "32", "33"]) await store.open(id)
+  expect(store.views["30"]!.events).toEqual([])
+  expect(store.views["30"]!.snapshot?.permissions).toHaveLength(1)
+  expect(store.drafts["30"]).toBe("unsent")
+  receive(agentEvent(98, "permission", agentPermission({ state: "cancelled" })))
+  expect(store.views["30"]!.snapshot?.permissions).toHaveLength(0)
+  expect(store.views["30"]!.events).toEqual([])
+  expect(reads).toEqual(["90"])
+  await store.open("30")
+  expect(reads).toEqual(["90", "90"])
 })
 
 test("a live event arriving while the subscribe reply decodes cannot start a second restore", async () => {

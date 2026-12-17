@@ -39,17 +39,21 @@ export function useTranscriptLocate(entries: Readonly<Ref<TranscriptEntry[]>>, s
       content = target.content.startsWith("blob:") && target.itemId ? target.itemId : target.content
     }
     if (!id && !content) return
-    for (const row of entries.value) {
-      if (row.kind === "input") {
-        if (id === row.id || (!id && content && row.input.content.some(block => matchesBlock(block, content, false)))) {
-          return { rowId: row.id, entryId: row.id }
-        }
-      } else {
-        for (const step of row.steps) {
-          const entryId = locateStep(step, id, content)
-          if (entryId) return { rowId: row.id, entryId }
-        }
+    return findTranscriptTarget(entries.value, id, content)
+  })
+}
+
+export function findTranscriptTarget(entries: TranscriptEntry[], id?: string, content?: string) {
+  for (const row of entries) {
+    if (row.kind === "input") {
+      if (id === row.id || (!id && content && row.input.content.some(block => matchesBlock(block, content, false)))) {
+        return { rowId: row.id, entryId: row.id }
+      }
+    } else {
+      for (const step of row.steps) {
+        const entryId = locateStep(step, id, content)
+        if (entryId) return { rowId: row.id, entryId }
       }
     }
-  })
+  }
 }

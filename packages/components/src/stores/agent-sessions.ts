@@ -1,6 +1,8 @@
 import { useConversationCache } from "../services/conversation-cache.ts"
 import { AgentHistoryStream } from "../services/agent-history-stream.ts"
-import { recentHistoryStart, restoreHistory } from "./agent-history.ts"
+import { recentHistoryStart, restoreHistory, type HistoryRange } from "./agent-history.ts"
+import { useAgentHistoryWindow } from "./agent-history-window.ts"
+import { inactiveSnapshot, useHistoryRetention } from "./agent-history-retention.ts"
 import { useAgentLiveState } from "../composables/useAgentLiveState.ts"
 import type { AgentLiveUpdate } from "@deskfleet/protocol/agent-live"
 import { snapshotIsWorking, type SessionActivity } from "../services/agent-conversation.ts"
@@ -12,7 +14,7 @@ import { useWorkspaceAgentMode } from "../services/workspace-agent-navigation.ts
 import { cloneFnJSON, useTimeoutFn } from "@vueuse/core"
 import { defineStore } from "pinia"
 import { markRaw, onScopeDispose, ref, toRaw, watch } from "vue"
-import { AGENT_HISTORY_MAX_EVENTS } from "@deskfleet/protocol/agent"
+import { AGENT_HISTORY_MAX_EVENTS, compactConversationSnapshot } from "@deskfleet/protocol/agent"
 import type { AgentElicitation, AgentEvent, AgentInput, AgentMethod, AgentMethods, AgentPreview, AgentSessionContext, AgentSessionRecord, AgentSnapshot } from "@deskfleet/protocol/agent"
 import type { ElicitationDraft } from "../services/agent-elicitation.ts"
 import type { ComposerAttachment } from "../services/composer-attachments.ts"
@@ -35,6 +37,11 @@ import { useAgentUsageCache } from "./agent-sessions-usage.ts"
 
 export type { AgentSelection, AgentSessionView, PendingAgentOperation, SubmittedAgentDraft } from "./agent-sessions-shared.ts"
 
+function viewerSnapshot(snapshot: AgentSnapshot): AgentSnapshot {
+  return snapshot.compact || (snapshot.turns.length <= 8 && BigInt(snapshot.session.lastEventSeq) <= AGENT_HISTORY_MAX_EVENTS)
+    ? snapshot : compactConversationSnapshot(snapshot)
+}
+
 /** Shared projections outlive the visible route; the daemon owns execution and history. */
 export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   const platformClient = useMachineClient()
@@ -47,7 +54,11 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   function persistConversations(): void {
     for (const id of cacheDirty) {
       const current = views.value[id]
-      if (current?.snapshot && !retainedDisplays.has(id) && current.historySeq === current.snapshotSeq) {
+      if (current?.snapshot && !cold.has(id) && !retainedDisplays.has(id) && current.historySeq === current.snapshotSeq) {
+        if (current.hasLater || current.printing) {
+          void cache?.write(id, { snapshot: current.snapshot, events: historyJournal.ordered(id) })
+          continue
+        }
         // Display history is already ordered. Resolve through the journal so
         // previews are excluded, including previews promoted at the same seq.
         const committed = journal(id)
@@ -77,12 +88,14 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   const relayDeniedReason = ref<RelayDeniedReason>()
   const sessionPresence = ref<Record<string, string[]>>({})
   const retainedDisplays = new Set<string>()
+  const cold = new Set<string>()
+  const anchors = new Map<string, string>()
   // Central history and in-flight reads can arrive after a successful deletion.
   const deletedSessions = new Set<string>()
   // Create and fork can return before either Central inventory has seen the ID.
   const awaitingReplication = new Set<string>()
   const loads = new Map<string, Promise<void>>()
-  const subscribing = new Set<string>()
+  const subscribing = new WeakSet<AgentSessionView>()
   const reads = new Map<string, Promise<void>>()
   const previewCache = new Map<string, { seq: string; preview: SessionMessagePreview }>()
   const previewLoads = new Map<string, Promise<SessionMessagePreview | null>>()
@@ -114,18 +127,30 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   const {
     updateSession, effectiveArchiveState, applyArchiveState, reconcileArchiveStates, fetchAuthoritativeArchiveStates, forgetArchiveOverride,
   } = useAgentSessionArchive({ api, sessions, activity, views, deletedSessions, isDisposed })
-  const {
-    journal, journalTail, advance, remember, flushDisplay, clearPreviews, eventReceived, previewReceived, discardPendingDisplay, forgetJournal,
-  } = useAgentSessionJournal({
+  const historyJournal = useAgentSessionJournal({
+    cold, anchors,
     views, sessions, optimisticInputs, deletedSessions, retainedDisplays, view, updateSession, commandReceived, configurationEventReceived,
     snapshotAdvanced(id, snapshot) {
       scheduleCacheWrite(id)
       resolvePermissions()
       resolveElicitations(snapshot)
+      // A background stream can grow after leaving the route. Finish folding
+      // this batch before reclaiming any of the journal maps it still uses.
+      if (inactive(id)) queueMicrotask(enforceBudget)
     },
     // A reply can still be decompressing when the first live event arrives.
     // The awaiting open owns gap repair until its snapshot becomes authoritative.
-    readHistory: id => subscribing.has(id) ? Promise.resolve() : readHistory(id), isDisposed,
+    readHistory: id => subscribing.has(view(id)) || inactive(id) ? Promise.resolve() : readHistory(id), isDisposed,
+  })
+  const { journal, journalTail, advance, remember, flushDisplay, clearPreviews, eventReceived, previewReceived, discardPendingDisplay, forgetJournal } = historyJournal
+  const { retain, activate, forget, enforceBudget, inactive } = useHistoryRetention({
+    views, cold, journal: historyJournal,
+    evicted(id) {
+      cacheDirty.delete(id)
+      retainedDisplays.delete(id)
+      reads.delete(id)
+      loads.delete(id)
+    },
   })
   const { gitBranches, prepareGit, gitStatus, gitDiff, watchGit, gitChanged, clearGitSubscriptions } = useAgentSessionGit({
     call,
@@ -190,13 +215,14 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     const current = view(snapshot.session.id)
     if (sequenceCompare(snapshot.session.lastEventSeq, current.snapshotSeq) < 0) return
     if (snapshot.inputs.length) delete optimisticInputs.value[snapshot.session.id]
-    current.snapshot = snapshot
+    current.snapshot = viewerSnapshot(snapshot)
     current.snapshotSeq = snapshot.session.lastEventSeq
     const lastMessageAt = snapshotLastMessageAt(snapshot)
     const session = lastMessageAt && lastMessageAt !== snapshot.session.lastMessageAt
       ? { ...snapshot.session, lastMessageAt } : snapshot.session
     if (sequenceCompare(snapshot.session.lastEventSeq, sessions.value[snapshot.session.id]?.lastEventSeq ?? "0") >= 0) updateSession(session)
     advance(snapshot.session.id)
+    if (cold.has(snapshot.session.id)) current.snapshot = inactiveSnapshot(snapshot)
   }
 
   const client = new AgentClient(api, (next, detail, relayReason) => {
@@ -368,43 +394,50 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     if (summary && (!live || sequenceCompare(summary.seq, live.session.lastEventSeq) > 0)) return summary.working
     return snapshotIsWorking(live)
   }
+  function historyRange(id: string, valid: () => boolean): HistoryRange {
+    const generation = connectionGeneration
+    const active = () => !disposed && valid() && generation === connectionGeneration
+    return {
+      id, committed: journal(id), staged: new Map(), active, ranges: client.historyRanges,
+      page: (params, background) => {
+        const direct = () => active() ? call("_deskfleet/session/history", client.historyRestore ? params
+          : { sessionId: params.sessionId, afterSeq: params.afterSeq, limit: params.limit })
+          : Promise.reject(new Error("Agent connection closed"))
+        return background && client.historyRestore ? historyStream.page(params, direct) : direct()
+      },
+      verify: params => client.call<boolean>("_deskfleet/session/verify-history", params),
+    }
+  }
+  const { pageHistory, finishPrint, cancelPages, scanHistory, setHistoryAnchor } = useAgentHistoryWindow({
+    views, journal: historyJournal, cache, anchors, range: historyRange,
+  })
   function readHistory(id: string, cached?: readonly AgentEvent[]): Promise<void> {
     const existing = reads.get(id)
     if (existing) return existing
     const current = view(id)
-    // Keep pages out of the reactive transcript until the read catches up.
-    const staged = new Map<string, AgentEvent>()
-    const generation = connectionGeneration
-    const active = () => !disposed && views.value[id] === current && generation === connectionGeneration
+    const read = historyRange(id, () => views.value[id] === current)
+    const { staged, active } = read
     const ordered = () => [...staged.values()].sort((a, b) => sequenceCompare(a.seq, b.seq))
+    const start = current.historySeq === "0" && current.snapshot ? recentHistoryStart(current.snapshot) : current.historySeq
     const reading = (async () => {
-      if (client.historyRestore && current.snapshot && current.snapshot.session.lastEventSeq === current.snapshotSeq) {
+      if (current.snapshot && current.snapshot.session.lastEventSeq === current.snapshotSeq && (client.historyRestore || start !== current.historySeq)) {
         await restoreHistory({
-          id, snapshot: current.snapshot, after: current.historySeq, cached,
-          committed: journal(id), staged, active,
+          ...read, snapshot: current.snapshot, after: start, cached: client.historyRestore ? cached : undefined,
           target: () => sequenceCompare(current.snapshotSeq, journalTail(id)) >= 0 ? current.snapshotSeq : journalTail(id),
-          page: (params, background) => {
-            const direct = () => active() ? client.call<AgentEvent[]>("_deskfleet/session/history", params)
-              : Promise.reject(new Error("Agent connection closed"))
-            return background ? historyStream.page(params, direct) : direct()
-          },
-          verify: params => client.call<boolean>("_deskfleet/session/verify-history", params),
-          publishTail: events => {
-            remember(events, { id, complete: true })
-            current.loading = false
-            // The live snapshot and its recent turns are authoritative. Read receipts
-            // and disk persistence still require the full contiguous journal.
-            if (sequenceCompare(current.snapshotSeq, journalTail(id)) >= 0
-              && !Object.values(operations.value).some(op => op.sessionId === id)) current.syncing = false
-          },
         })
         if (!active()) throw new Error("Agent connection closed")
+        if (sequenceCompare(start, current.historySeq) > 0) {
+          // Only a fully covered, authoritative tail can establish a new floor.
+          current.historyAfter = start
+          current.historySeq = start
+          current.hasEarlier = true
+        }
       } else {
         let afterSeq = current.historySeq
         let stagedTail = afterSeq
         for (;;) {
           const page = await call("_deskfleet/session/history", { sessionId: id, afterSeq, limit: AGENT_HISTORY_MAX_EVENTS })
-          if (disposed || views.value[id] !== current) return
+          if (!active()) return
           for (const event of page) staged.set(event.seq, event)
           const last = page.at(-1)?.seq ?? afterSeq
           if (sequenceCompare(last, stagedTail) > 0) stagedTail = last
@@ -420,19 +453,21 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
       current.relayDeniedReason = undefined
     })().catch(reason => {
       if (!disposed && views.value[id] === current) {
-        remember(ordered(), { id, complete: false })
+        if (start === current.historySeq) remember(ordered(), { id, complete: false })
         current.error = messageOf(reason)
         current.relayDeniedReason = reason instanceof RelayConnectionError ? reason.relayDeniedReason : undefined
       }
       throw reason
-    }).finally(() => { reads.delete(id) })
+    }).finally(() => { if (reads.get(id) === reading) reads.delete(id) })
     reads.set(id, reading)
     return reading
   }
   async function readPreview(id: string): Promise<SessionMessagePreview | null> {
     if (deletedSessions.has(id)) return null
     const loaded = views.value[id]
-    if (loaded?.snapshot && (loaded.events.length > 0 || loaded.snapshot.inputs.length === 0)) return extractSessionPreview(loaded.snapshot, loaded.events)
+    if (!cold.has(id) && loaded?.snapshot && (loaded.events.length > 0 || loaded.snapshot.inputs.length === 0)) {
+      return extractSessionPreview(loaded.snapshot, liveEvents(id))
+    }
     const seq = sessions.value[id]?.lastEventSeq
     const cached = previewCache.get(id)
     if (cached && (!seq || cached.seq === seq)) return cached.preview
@@ -452,7 +487,11 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   }
   function open(id: string, showLoading = true): Promise<void> {
     if (deletedSessions.has(id)) return Promise.resolve()
-    if (showLoading) activeSessionId = id
+    if (showLoading) {
+      if (activeSessionId && activeSessionId !== id) releaseHistory(activeSessionId)
+      activeSessionId = id
+    }
+    activate(id)
     const existing = loads.get(id)
     if (existing) return existing
     const current = view(id)
@@ -470,7 +509,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
       diskEvents = value.events
       if (current.snapshot && !current.loading) return
       cachedShown = true
-      current.snapshot ??= value.snapshot
+      current.snapshot ??= viewerSnapshot(value.snapshot)
       current.events = value.events.map(event => markRaw(event))
       retainedDisplays.add(id)
       current.loading = false
@@ -494,15 +533,17 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
         after = next
       }
       if (!canPreview() || cachedShown || !current.loading || events.length === 0) return
-      current.snapshot ??= snapshot
+      current.snapshot ??= viewerSnapshot(snapshot)
       current.events = events
       retainedDisplays.add(id)
       current.loading = false
     })().catch(() => {}) : undefined
     const loading = (async () => {
       const generation = connectionGeneration
-      subscribing.add(id)
-      const snapshot = await call("_deskfleet/session/subscribe", { sessionId: id }).finally(() => subscribing.delete(id))
+      // A previous visit may finish decoding after this view reopens. Its
+      // completion can only clear its own gap-repair guard.
+      subscribing.add(current)
+      const snapshot = await call("_deskfleet/session/subscribe", { sessionId: id }).finally(() => subscribing.delete(current))
       if (disposed || views.value[id] !== current) return
       if (generation !== connectionGeneration) throw new Error("Agent connection closed")
       snapshotReceived(snapshot)
@@ -517,9 +558,27 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
       await retained
       current.error = messageOf(reason)
       current.relayDeniedReason = reason instanceof RelayConnectionError ? reason.relayDeniedReason : undefined
-    }).finally(() => { restored = true; current.loading = false; current.syncing = false; loads.delete(id) })
+    }).finally(() => {
+      restored = true
+      current.loading = false
+      current.syncing = false
+      if (loads.get(id) === loading) loads.delete(id)
+    })
     loads.set(id, loading)
     return loading
+  }
+  function releaseHistory(id: string): void {
+    if (activeSessionId === id) activeSessionId = undefined
+    cancelPages(id)
+    retain(id, loads.has(id) || reads.has(id))
+  }
+  function liveEvents(id: string): AgentEvent[] {
+    const current = views.value[id]
+    if (!current) return []
+    if (!current.hasLater && !current.printing) return current.events
+    // A detached reader keeps its event array while live metadata follows the
+    // new tail. Track the reactive watermark for usage and pending-input views.
+    return current.historySeq === "0" ? [] : historyJournal.ordered(id)
   }
   async function attend(sessionId: string): Promise<boolean> {
     if (state.value !== "connected") return false
@@ -742,6 +801,10 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     forgetSession(sessionId)
   }
   function forgetSession(sessionId: string): void {
+    cancelPages(sessionId)
+    forget(sessionId)
+    reads.delete(sessionId)
+    loads.delete(sessionId)
     awaitingReplication.delete(sessionId)
     cacheDirty.delete(sessionId)
     void cache?.remove(sessionId)
@@ -760,5 +823,5 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   const resolveComposerReferences = (sessionId: string, references: ComposerReference[]) => call("_deskfleet/composer/resolve", { sessionId, references })
   const closeTransport = () => { flushDisplay(false); clearPreviews(); historyStream.close(); client.close() }
   onScopeDispose(() => { cacheTimer.stop(); persistConversations(); disposed = true; discardPendingDisplay(); clearGitSubscriptions(); closeTransport() })
-  return { notices: live.notices, authStatuses: live.authStatuses, dismissNotice: live.dismiss, sessions, views, isWorking, applyArchiveState, reconcileArchiveStates, reconcileSessionList, drafts, draftAttachments, draftMentions, draftErrors, preparingDrafts, optimisticInputs, elicitationDrafts, clearWorkerRequest, draftConfiguration, draftYolo, sessionDefaults, sessionDefaultsLoaded, loadSessionDefaults, saveSessionDefaults, coordinatorOptions, markDraftOverride, resetDraftOverrides, configurations, agentConfiguration, releaseAgentConfiguration, agentUsage, cachedAgentUsage, sessionConfiguration, configureSession, switchAgent, state, error, relayDeniedReason, operations, sessionPresence, refresh, open, readPreview, attend, leave, markRead, markUnread, checkOperation, create, fork, submit, steer, withdraw, retry, cancel, respond, respondToElicitation, stop, rename, setYolo, archive, restore, remove, composerReferences, resolveComposerReferences, gitBranches, prepareGit, gitStatus, gitDiff, watchGit, closeTransport }
+  return { notices: live.notices, authStatuses: live.authStatuses, dismissNotice: live.dismiss, sessions, views, isWorking, applyArchiveState, reconcileArchiveStates, reconcileSessionList, drafts, draftAttachments, draftMentions, draftErrors, preparingDrafts, optimisticInputs, elicitationDrafts, clearWorkerRequest, draftConfiguration, draftYolo, sessionDefaults, sessionDefaultsLoaded, loadSessionDefaults, saveSessionDefaults, coordinatorOptions, markDraftOverride, resetDraftOverrides, configurations, agentConfiguration, releaseAgentConfiguration, agentUsage, cachedAgentUsage, sessionConfiguration, configureSession, switchAgent, state, error, relayDeniedReason, operations, sessionPresence, refresh, open, releaseHistory, pageHistory, finishPrint, scanHistory, setHistoryAnchor, liveEvents, readPreview, attend, leave, markRead, markUnread, checkOperation, create, fork, submit, steer, withdraw, retry, cancel, respond, respondToElicitation, stop, rename, setYolo, archive, restore, remove, composerReferences, resolveComposerReferences, gitBranches, prepareGit, gitStatus, gitDiff, watchGit, closeTransport }
 })

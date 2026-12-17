@@ -1,19 +1,17 @@
 <script setup lang="ts">
 import { LoaderCircle } from "@lucide/vue"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
-import { computed, inject, onBeforeUnmount, provide, ref, useTemplateRef, watch } from "vue"
+import { computed, inject, onBeforeUnmount, provide, ref, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import type { AgentEvent, AgentInput, AgentSnapshot } from "@deskfleet/protocol/agent"
 import type { AgentLiveNotice } from "@deskfleet/protocol/agent-live"
 import { groupTranscript, liveTurnStates, type ConversationEntry, type ConversationTurn, type TranscriptEntry } from "../../services/agent-conversation.ts"
 import { useConversationProjection } from "../../composables/useConversationProjection.ts"
-import { useConversationViewport } from "../../composables/useConversationViewport.ts"
+import { printingConversationKey, useConversationViewport } from "../../composables/useConversationViewport.ts"
 import { useTranscriptLocate } from "../../composables/useTranscriptLocate.ts"
 import { sessionSearchKey } from "../../composables/useSessionSearch.ts"
 import { conversationReadingKey, createConversationReading } from "../../stores/conversation-reading.ts"
 import ConversationRowContent from "./ConversationRowContent.vue"
-import AgentResponse from "./AgentResponse.vue"
-import AgentUserMessage from "./AgentUserMessage.vue"
 import AgentLiveNotices from "./AgentLiveNotices.vue"
 import type { FileTarget } from "@deskfleet/client/files"
 import { agentResourceContextKey } from "../../services/agent-resources.ts"
@@ -86,35 +84,27 @@ const located = useTranscriptLocate(displayedTranscript, sessionId, () => props.
 const sessionSearch = inject(sessionSearchKey, undefined)
 const activeSearchMatch = computed(() => sessionSearch?.activeMatch.value)
 if (sessionSearch) onBeforeUnmount(sessionSearch.registerTranscript(displayedTranscript))
-const { observe, printing } = useConversationViewport(() => activeSearchMatch.value?.entryId ?? props.locateEntry)
 const reading = inject(conversationReadingKey, undefined)
 const fallbackReading = ref(createConversationReading())
 watch(sessionId, () => { fallbackReading.value = createConversationReading() })
 const readingState = computed(() => reading?.() ?? fallbackReading.value)
 provide(conversationReadingKey, () => readingState.value)
-// Short histories paint on the first frame. A long history opens without parsing distant rows.
-const eager = computed(() => displayedTranscript.value.length < 20)
-const canObserve = typeof IntersectionObserver !== "undefined"
-const items = useTemplateRef<HTMLLIElement[]>("items")
-defineExpose({ items })
+const { visible, height, measure, focus, printing, revealIndex } = useConversationViewport(
+  displayedTranscript, readingState, entryKey, () => activeSearchMatch.value?.rowId ?? located.value?.rowId,
+)
+provide(printingConversationKey, printing)
+defineExpose({ revealIndex })
 </script>
 
 <template>
   <div class="flex flex-col gap-4">
   <slot name="live" />
   <AgentLiveNotices :notices="notices ?? []" @dismiss="emit('dismissNotice', $event)" />
-  <ol :key="sessionId" class="flex flex-col gap-6 text-[15px] leading-[1.65]" :aria-label="t('agent.conversation')">
-    <li v-for="entry in displayedTranscript" :key="entryKey(entry)" ref="items" class="scroll-mt-6"
-      :class="{ 'ui-conversation-input': entry.kind === 'input' }"
-      :data-conversation-row="entry.id"
-      :data-conversation-entry="entry.kind === 'input' ? entry.id : undefined">
-      <ConversationRowContent :observe="canObserve ? observe : undefined" :eager="eager" :heights="readingState.rowHeights" :row-id="entryKey(entry)" :estimate="entry.kind === 'input' ? 80 : 384"
-        :pinned="printing || entry === displayedTranscript.at(-1) || (entry.kind === 'response' && entry.live) || located?.rowId === entry.id || activeSearchMatch?.rowId === entry.id">
-        <AgentUserMessage v-if="entry.kind === 'input'" :input="entry.input" :entry-id="entry.id" :disclosure-id="entryKey(entry)" :animate-send="entry.id === lastInputId" :unattributed-label="unattributedUserLabel" />
-        <AgentResponse v-else :response="entry" :disabled="disabled" :can-fork="canFork && entry === displayedTranscript.at(-1)" :fork-disabled="forkDisabled" :locate-entry="activeSearchMatch?.rowId === entry.id ? activeSearchMatch.entryId : (located?.rowId === entry.id ? located.entryId : undefined)" @fork="emit('fork')" />
-      </ConversationRowContent>
-    </li>
-    <li v-if="startupStatus" key="agent-startup-status" data-agent-startup-status class="scroll-mt-6">
+  <ol ref="transcript" :key="sessionId" :style="{ paddingTop: height }" class="relative flex flex-col gap-6 text-[15px] leading-[1.65]" :aria-label="t('agent.conversation')">
+    <ConversationRowContent :rows="visible" :entry-key="entryKey" :measure="measure" :count="displayedTranscript.length"
+      :last-input-id="lastInputId" :unattributed-user-label="unattributedUserLabel" :disabled="disabled" :can-fork="canFork"
+      :fork-disabled="forkDisabled" :locate="activeSearchMatch ?? located" @fork="emit('fork')" @focus-row="focus = $event" />
+    <li v-if="startupStatus" data-agent-startup-status class="scroll-mt-6">
       <div class="flex items-center gap-2 text-ui-text-muted" role="status">
         <LoaderCircle :size="16" :stroke-width="2" class="shrink-0 animate-spin" aria-hidden="true" />
         <span class="ui-shimmer-text">{{ startupStatus }}</span>

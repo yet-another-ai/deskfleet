@@ -1,0 +1,119 @@
+import { flushPromises, mount } from "@vue/test-utils"
+import { defineComponent, h, inject, nextTick, reactive, ref, shallowRef } from "vue"
+import { afterEach, expect, test, vi } from "vitest"
+import type { AgentSessionView } from "../stores/agent-sessions-shared.ts"
+import { agentEvent, agentInput, agentSnapshot } from "../test/agent.ts"
+import { deferred } from "../test/desktop-media.ts"
+import { useConversationHistory, type ConversationHistory } from "./useConversationHistory.ts"
+import { printingConversationKey } from "./useConversationViewport.ts"
+
+async function setup() {
+  const snapshot = agentSnapshot()
+  const view = reactive<AgentSessionView>({
+    snapshot, historySeq: "40", snapshotSeq: "40", events: [agentEvent(40, "input", agentInput())],
+    loading: false, error: null, hasEarlier: true,
+  })
+  const page = vi.fn<ConversationHistory["store"]["pageHistory"]>().mockResolvedValue(true)
+  const finish = vi.fn<ConversationHistory["store"]["finishPrint"]>(() => { view.printing = false })
+  const source = shallowRef<ConversationHistory | undefined>({ view, store: {
+    pageHistory: page, finishPrint: finish, scanHistory: vi.fn(), setHistoryAnchor: vi.fn(),
+  } })
+  const follow = ref(true)
+  const scroller = ref<HTMLElement>()
+  let history!: ReturnType<typeof useConversationHistory>
+  const Transcript = defineComponent({
+    setup() {
+      const preparing = inject(printingConversationKey)!
+      return () => h("span", preparing.value ? "complete" : "window")
+    },
+  })
+  const wrapper = mount(defineComponent({
+    setup() {
+      history = useConversationHistory(() => source.value, scroller, follow)
+      return () => h("div", { ref: scroller }, [h(Transcript)])
+    },
+  }), { attachTo: document.body })
+  await nextTick()
+  const print = vi.fn(() => wrapper.text())
+  vi.stubGlobal("print", print)
+  return { view, source, wrapper, history, follow, page, finish, print, root: scroller.value! }
+}
+
+function shortcut() {
+  const event = new KeyboardEvent("keydown", { key: "p", ctrlKey: true, cancelable: true })
+  window.dispatchEvent(event)
+  return event.defaultPrevented
+}
+
+afterEach(() => { vi.unstubAllGlobals() })
+
+test("Ctrl+P waits for the entire transcript to render, prints once and releases the temporary reader", async () => {
+  const { wrapper, view, page, finish, print } = await setup()
+  try {
+    const ready = deferred<void>()
+    page.mockImplementation(async () => {
+      await ready.promise
+      view.printing = true
+      return true
+    })
+    expect(shortcut()).toBe(true)
+    shortcut()
+    expect(page).toHaveBeenCalledExactlyOnceWith("30", "all")
+    expect(print).not.toHaveBeenCalled()
+    ready.resolve()
+    await flushPromises()
+    expect(print).toHaveReturnedWith("complete")
+    expect(finish).toHaveBeenCalledExactlyOnceWith("30")
+    expect(wrapper.text()).toBe("window")
+    view.hasEarlier = false
+    expect(shortcut()).toBe(false)
+  } finally { wrapper.unmount() }
+})
+
+test("retrying a failed print prepares the pages again and actually opens the dialog", async () => {
+  const { wrapper, view, history, page, print } = await setup()
+  try {
+    page.mockImplementationOnce(async () => { view.pageError = "temporarily unavailable"; return false })
+      .mockImplementationOnce(async () => { view.pageError = undefined; view.printing = true; return true })
+    shortcut()
+    await flushPromises()
+    expect(print).not.toHaveBeenCalled()
+    await history.retry()
+    expect(page).toHaveBeenNthCalledWith(2, "30", "all")
+    expect(print).toHaveReturnedWith("complete")
+  } finally { wrapper.unmount() }
+})
+
+test("leaving during print preparation cancels the old request without printing the next Session", async () => {
+  const { wrapper, source, page, finish, print } = await setup()
+  try {
+    const ready = deferred<boolean>()
+    page.mockReturnValueOnce(ready.promise)
+    shortcut()
+    source.value = undefined
+    await nextTick()
+    ready.resolve(true)
+    await flushPromises()
+    expect(finish).toHaveBeenCalledExactlyOnceWith("30")
+    expect(print).not.toHaveBeenCalled()
+  } finally { wrapper.unmount() }
+})
+
+test("a failed edge read pauses automatic paging until retry, then permits moving back toward live events", async () => {
+  const { wrapper, view, history, follow, root, page } = await setup()
+  try {
+    Object.defineProperties(root, { clientHeight: { value: 600 }, scrollHeight: { value: 4000 } })
+    page.mockImplementationOnce(async () => { view.pageError = "offline"; return false })
+      .mockImplementationOnce(async () => { view.pageError = undefined; view.hasLater = true; return true })
+    history.edge("earlier")
+    await flushPromises()
+    expect(follow.value).toBe(false)
+    history.edge("earlier")
+    expect(page).toHaveBeenCalledExactlyOnceWith("30", "earlier")
+    await history.retry()
+    expect(page).toHaveBeenNthCalledWith(2, "30", "earlier")
+    root.scrollTop = 3300
+    history.edge("later")
+    expect(page).toHaveBeenNthCalledWith(3, "30", "later")
+  } finally { wrapper.unmount() }
+})

@@ -28,6 +28,7 @@ const PREVIEW_ITEMS: OutlineItem[] = [
 </script>
 
 <script setup lang="ts">
+import { useVirtualizer } from "@tanstack/vue-virtual"
 import SpringSurface from "../common/SpringSurface.ts"
 import { vSpringEnter } from "../../directives/spring.ts"
 import { useEventListener, useMediaQuery, useRafFn, watchImmediate } from "@vueuse/core"
@@ -46,6 +47,7 @@ const EDGE_SPEED_PX_S = 480
 
 const props = withDefaults(defineProps<{
   /** Preview overrides; omitted values use the saved appearance. */
+  paged?: boolean
   preview?: boolean
   rgb?: boolean
   maxWidth?: number
@@ -118,11 +120,42 @@ const items = computed<OutlineItem[]>(previous => {
       if (reply) result.at(-1)!.reply = reply
     }
   }
+  if (props.paged && props.snapshot) {
+    const resident = new Map(result.map(item => [item.id, item]))
+    const outline: OutlineItem[] = []
+    for (const input of props.snapshot.inputs) {
+      const id = `input-${input.id}`
+      const item = resident.get(id)
+      if (item || input.state === "delivered") outline.push(item ?? { id, label: plainText(input.content) })
+    }
+    return outline
+  }
   return previous?.length === result.length && result.every((item, index) => {
     const before = previous[index]!
     return before.id === item.id && before.label === item.label && before.reply === item.reply
   }) ? previous : result
 })
+
+const ticks = useVirtualizer<HTMLElement, HTMLLIElement>(computed(() => ({
+  enabled: items.value.length > 100,
+  count: items.value.length,
+  estimateSize: () => 8,
+  getScrollElement: () => list.value,
+  overscan: 8,
+})))
+const visibleTicks = computed(() => {
+  const all = items.value
+  const range = ticks.value.getVirtualItems()
+  if (!range.length) return all.slice(0, 100).map((item, index) => ({ item, index }))
+  return range.flatMap(({ index }) => all[index] ? [{ item: all[index]!, index }] : [])
+})
+function tickSpacing(index: number) {
+  if (items.value.length <= 100) return
+  // Spacer margins belong to the contents. Padding the scrollport would
+  // increase its minimum height and defeat flex shrink on long outlines.
+  if (index === visibleTicks.value[0]?.index) return { marginTop: index * 8 + "px" }
+  if (index === visibleTicks.value.at(-1)?.index) return { marginBottom: (items.value.length - index - 1) * 8 + "px" }
+}
 
 const currentActive = computed(() => props.active || (!hasConversation.value ? selectedPreview.value : undefined))
 const pointedId = computed(() => scrub.value?.item.id ?? hovered.value)
@@ -241,6 +274,10 @@ const { fadeStyle } = useScrollFade(list, { size: "sm" })
 watch(currentActive, id => {
   if (scrub.value) return
   const index = items.value.findIndex(item => item.id === id)
+  if (index >= 0 && items.value.length > 100) {
+    ticks.value.scrollToIndex(index, { align: "auto" })
+    return
+  }
   const row = rows.value?.[index]
   const scroller = list.value
   if (!row || !scroller) return
@@ -262,6 +299,7 @@ watch(currentActive, id => {
       <div class="ui-scroll-mask flex min-h-0 flex-col" :style="fadeStyle">
         <ol
           ref="list"
+          :class="items.length > 100 && 'max-h-[calc(100dvh-2rem)]'"
           class="pointer-events-auto relative min-h-0 touch-none select-none overflow-x-hidden overflow-y-auto scrollbar-none [contain:style] [&_*]:touch-none"
           @pointerdown="onPointerDown"
           @pointermove="onPointerMove"
@@ -270,7 +308,7 @@ watch(currentActive, id => {
           @lostpointercapture="stopScrub"
           @contextmenu="touchPress && $event.preventDefault()"
         >
-        <li v-for="(item, index) in items" :key="item.id" ref="rows">
+        <li v-for="{ item, index } in visibleTicks" :key="item.id" ref="rows" :style="tickSpacing(index)">
           <TooltipRoot>
             <TooltipTrigger
               type="button"

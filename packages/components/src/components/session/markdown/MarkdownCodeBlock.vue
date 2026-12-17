@@ -5,6 +5,8 @@ import type { ThemedToken } from "shiki/core"
 import { computed, onBeforeUnmount, shallowRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { useUiShell } from "../../../core/container.ts"
+import { textPageSize, useConversationText } from "../../../composables/useConversationText.ts"
+import AgentTextWindow from "../AgentTextWindow.vue"
 import { canHighlight, codeLanguageName, highlighter } from "../../../services/code-highlight.ts"
 import { resolveMarkdownCodePreview } from "../../../services/preview.ts"
 import UiScrollArea from "../../common/UiScrollArea.vue"
@@ -39,6 +41,8 @@ const rawInfo = computed(() => {
 const language = computed(() => rawInfo.value.toLowerCase())
 const rawCode = computed(() => String(props.node.code ?? ""))
 const code = computed(() => rawCode.value.replace(/\n$/u, ""))
+const { conversation } = useConversationText()
+const large = computed(() => conversation && code.value.length > textPageSize)
 const matchedPreview = computed(() => resolveMarkdownCodePreview(language.value, uiShell))
 /** A fence whose info string is a Markdown filename is a generated document. */
 const documentName = computed(() => /\.(?:md|markdown)$/iu.test(rawInfo.value) ? rawInfo.value : undefined)
@@ -70,7 +74,8 @@ function appendStableTokens(tokens: ThemedToken[]): void {
 }
 
 function syncTokens(nextCode: string, lang: string): void {
-  if (!canHighlight(lang)) {
+  if (large.value || !canHighlight(lang)) {
+    tokenizer?.clear()
     tokenizer = null
     tokenizedCode = ""
     currentLang = lang
@@ -151,7 +156,8 @@ onBeforeUnmount(() => {
       </button>
     </div>
     <UiScrollArea orientation="both" fade-size="sm">
-      <pre class="!overflow-visible"><code v-if="hasHighlightedTokens"><span class="shiki-stream-stable"><MarkdownCodeTokens
+      <AgentTextWindow v-if="large" format="code" :section="`code-${indexKey}`" :text="code" class="!overflow-visible print:whitespace-pre-wrap print:break-all" />
+      <pre v-else class="!overflow-visible"><code v-if="hasHighlightedTokens"><span class="shiki-stream-stable"><MarkdownCodeTokens
         v-for="(chunk, index) in stableChunks"
         :key="index"
         :tokens="chunk"

@@ -1,5 +1,7 @@
 import { flushPromises, mount } from "@vue/test-utils"
+import { ref } from "vue"
 import { expect, test } from "vitest"
+import { printingConversationKey } from "../../../composables/useConversationViewport.ts"
 import { i18n } from "../../../i18n/index.ts"
 import MarkdownCodeBlock from "./MarkdownCodeBlock.vue"
 import MarkdownCodeTokens from "./MarkdownCodeTokens.vue"
@@ -25,6 +27,22 @@ test("streamed code retains completed chunks and updates the highlighted tail an
   } finally {
     view.unmount()
   }
+})
+
+test("an oversized fence skips tokenization, copies the exact source and can reveal its last line", async () => {
+  const code = "const value = 1;\n".repeat(2300) + "// end"
+  const view = mount(MarkdownCodeBlock, {
+    props: { node: { language: "typescript", code } },
+    global: { plugins: [i18n], provide: { [printingConversationKey as symbol]: ref(false) } },
+  })
+  try {
+    await flushPromises()
+    expect(view.findComponent(MarkdownCodeTokens).exists()).toBe(false)
+    expect(view.get("pre code").text()).not.toContain("// end")
+    expect(view.get("[data-code-copy]").attributes("data-code-copy")).toBe(code)
+    await view.get("button[aria-controls]").trigger("click")
+    expect(view.get("pre code").element.textContent).toBe(code)
+  } finally { view.unmount() }
 })
 
 test("replaces chunks when code is rewritten, cleared, or its language changes", async () => {

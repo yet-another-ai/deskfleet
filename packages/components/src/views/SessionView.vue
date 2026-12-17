@@ -122,7 +122,8 @@ function dismissFirstTaskHandoff(): void {
 }
 const projection = useConversationProjection(() => view.value?.events ?? [], snapshot)
 const selectUsage = createAgentUsageSelector()
-const usage = computed(() => selectUsage(view.value?.events ?? []))
+const liveEvents = computed(() => props.sessionId && view.value?.hasLater ? agents.liveEvents(props.sessionId) : view.value?.events ?? [])
+const usage = computed(() => selectUsage(liveEvents.value))
 const run = computed(() => snapshot.value?.runs.at(-1))
 const activeTurn = computed(() => snapshot.value?.turns.find(turn => liveTurnStates.includes(turn.state)))
 const archiveState = computed(() => snapshot.value?.session.archiveState ?? location.value?.session?.archiveState)
@@ -137,7 +138,7 @@ const canResume = computed(() => !snapshot.value?.session.providerSessionId || !
 const canSteer = computed(() => !!snapshot.value?.session.capabilities?.steering && activeTurn.value?.state === "running")
 const runActive = computed(() => !!run.value && ["starting", "running"].includes(run.value.state))
 const canStop = computed(() => active.value && (runActive.value || snapshot.value?.session.lifecycle === "provisioning"))
-const promotedInputIds = computed(() => promotedPendingInputs(snapshot.value, view.value?.events).map(input => input.id))
+const promotedInputIds = computed(() => promotedPendingInputs(snapshot.value, liveEvents.value).map(input => input.id))
 const forkWorkspaceId = computed(() => snapshot.value?.session.workspaceId ?? location.value?.workspace?.id)
 const canFork = computed(() => active.value && snapshot.value?.session.lifecycle === "ready" && !!snapshot.value.session.capabilities?.fork && !activeTurn.value
   && !snapshot.value.permissions.some(permission => permission.state === "pending")
@@ -182,7 +183,8 @@ const confirmingAction = ref<"stop" | "archive" | "restore" | null>(null)
 const actionError = shallowRef<unknown>(null)
 const draftError = computed(() => actionError.value ?? openWithMenu.value?.launchError ?? (props.sessionId ? agents.draftErrors[props.sessionId] : undefined))
 const draftErrorMessage = computed(() => draftError.value instanceof Error ? draftError.value.message : draftError.value ? String(draftError.value) : undefined)
-const scrollRevision = computed(() => [view.value?.events.length, view.value?.syncing])
+const history = computed(() => view.value ? { view: view.value, store: agents } : undefined)
+const scrollRevision = computed(() => [view.value?.events[0]?.seq, view.value?.events.length, view.value?.syncing])
 const faces = useSessionFaces(() => props.sessionId)
 const composerDisabled = computed(() => props.sessionId
   ? !connected.value || !!view.value?.syncing || !!view.value?.error || snapshot.value?.session.lifecycle !== "ready" || unresolvedSubmission.value || (run.value?.state !== "running" && !canResume.value)
@@ -192,7 +194,7 @@ const paneMotion = computed(() => {
   if (!current || (compact.value && props.sessionId)) return undefined
   return hasPendingSentMessageOrigin() ? { key: current.key, motion: "none" as const } : current
 })
-watchImmediate(() => props.sessionId, id => {
+watchImmediate(() => props.sessionId, (id, _, onCleanup) => {
   busy.value = false
   forkOpen.value = false
   expectedForkTurn.value = undefined
@@ -201,6 +203,7 @@ watchImmediate(() => props.sessionId, id => {
   actionError.value = null
   if (id) {
     baseRevisions.value = undefined
+    onCleanup(() => agents.releaseHistory(id))
     void agents.open(id)
   }
 })
@@ -398,6 +401,7 @@ function restoreSessionMenuFocus(event: Event): void { event.preventDefault(); s
     :loading="!!sessionId && view?.loading"
     :ready="!sessionId || !!snapshot"
     :revision="scrollRevision"
+    :history="history"
     :show-composer="!sessionId || !!location"
     :composer-active="active"
   >
@@ -407,7 +411,7 @@ function restoreSessionMenuFocus(event: Event): void { event.preventDefault(); s
         <ErrorNotice v-if="draftError && !location" :error="draftError" />
         <p v-if="view?.loading" class="m-auto flex items-center gap-2 text-sm text-ui-text-muted" role="status"><LoaderCircle :size="16" :stroke-width="2" class="animate-spin" aria-hidden="true" />{{ t('agent.loading') }}</p>
         <template v-else-if="snapshot">
-          <AgentConversation :events="view!.events" :snapshot="snapshot" :projection="projection" :optimistic-input="agents.optimisticInputs[sessionId]" :resource-target="resourceTarget" :notices="agents.notices[sessionId]" :disabled="!active || !connected || busy || !!view?.syncing || !!view?.error" :can-fork="canFork" :fork-disabled="forkDisabled || !location?.machine.online || busy || !!pendingFork" :locate-entry="focusedEntry" @fork="forkOpen = true" @dismiss-notice="agents.dismissNotice(sessionId!, $event)">
+          <AgentConversation :events="view!.events" :snapshot="snapshot" :projection="projection" :optimistic-input="agents.optimisticInputs[sessionId]" :resource-target="resourceTarget" :notices="agents.notices[sessionId]" :disabled="!active || !connected || busy || !!view?.syncing || !!view?.error" :can-fork="canFork && !view?.hasLater" :fork-disabled="forkDisabled || !location?.machine.online || busy || !!pendingFork" :locate-entry="focusedEntry" @fork="forkOpen = true" @dismiss-notice="agents.dismissNotice(sessionId!, $event)">
             <template #live><AgentAuthStatus v-if="agents.authStatuses[sessionId]" :status="agents.authStatuses[sessionId]!" /></template>
           </AgentConversation>
           <p v-if="empty" class="m-auto text-sm text-ui-text-muted">{{ t('agent.empty') }}</p>
@@ -415,7 +419,7 @@ function restoreSessionMenuFocus(event: Event): void { event.preventDefault(); s
       </template>
     </template>
     <template #outline="{ activeEntry, locateEntry }">
-      <AgentOutline v-if="sessionId && snapshot" :events="view!.events" :snapshot="snapshot" :projection="projection" :active="activeEntry" class="absolute left-1 top-1/2 z-20 max-h-[calc(100%-2rem)] -translate-y-1/2" @select="locateEntry" />
+      <AgentOutline v-if="sessionId && snapshot" :paged="view?.hasEarlier || view?.hasLater" :events="view!.events" :snapshot="snapshot" :projection="projection" :active="activeEntry" class="absolute left-1 top-1/2 z-20 max-h-[calc(100%-2rem)] -translate-y-1/2" @select="locateEntry" />
     </template>
     <template #notices>
       <ErrorNotice v-if="sessionId && !view?.syncing && !view?.loading && (!connected || view?.error)" :title="t('agent.disconnected')" :description="view?.error || agents.error ? undefined : ''" :error="view?.error || agents.error" :relay-denied-reason="view?.error ? view.relayDeniedReason : agents.error ? agents.relayDeniedReason : undefined">

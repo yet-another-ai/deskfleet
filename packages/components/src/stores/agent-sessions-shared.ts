@@ -12,7 +12,15 @@ export interface AgentSessionView {
   syncing?: boolean
   error: string | null
   relayDeniedReason?: RelayDeniedReason
+  /** A gap-free durable suffix (historyAfter, historySeq]. A detached reader
+   * may be displaying older events while this suffix follows live commits. */
+  historyAfter?: string
   historySeq: string
+  hasEarlier?: boolean
+  hasLater?: boolean
+  paging?: boolean
+  printing?: boolean
+  pageError?: string
   snapshotSeq: string
 }
 

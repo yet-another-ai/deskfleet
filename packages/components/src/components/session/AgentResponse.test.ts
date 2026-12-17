@@ -233,15 +233,14 @@ test.each([true, false])("locating a thought diagram opens its response and grou
     message("progress", "assistant"), tool("other-read"), message("other-thought", "thought"),
     message("answer", "assistant"),
   ], false)
-  vi.stubGlobal("IntersectionObserver", class {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  })
+  const viewport = document.createElement("div")
+  viewport.dataset.sessionScrollViewport = ""
+  document.body.appendChild(viewport)
   const laterInputs = Array.from({ length: 24 }, (_, i) => ({
     id: `input-${i}`, kind: "input" as const, input: agentInput({ id: String(i) }),
   }))
   const view = mount(AgentConversation, {
+    attachTo: viewport,
     props: {
       sessionId: "30",
       projection: [...completed.steps.map(step => ({ ...step, turnId: "70" })), ...laterInputs],

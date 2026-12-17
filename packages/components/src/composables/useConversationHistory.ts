@@ -1,0 +1,190 @@
+import { useEventListener } from "@vueuse/core"
+import { computed, nextTick, onScopeDispose, provide, ref, shallowRef, watch, type Ref } from "vue"
+import { groupTranscript, projectConversation } from "../services/agent-conversation.ts"
+import { transcriptRowSequences, type SessionSearchHistory, type SessionSearchMatch } from "../services/session-search.ts"
+import type { useAgentSessionsStore } from "../stores/agent-sessions.ts"
+import type { AgentSessionView } from "../stores/agent-sessions-shared.ts"
+import type { ConversationReading } from "../stores/conversation-reading.ts"
+import { printingConversationKey, transcriptNavigationKey, type TranscriptNavigation } from "./useConversationViewport.ts"
+import { findTranscriptTarget } from "./useTranscriptLocate.ts"
+
+export interface ConversationHistory {
+  view: AgentSessionView
+  store: Pick<ReturnType<typeof useAgentSessionsStore>, "pageHistory" | "setHistoryAnchor" | "scanHistory" | "finishPrint">
+}
+
+type Anchor = NonNullable<ConversationReading["scroll"]>["anchor"]
+type Direction = "earlier" | "later" | "latest"
+
+/** Session-specific paging. Local transcripts (including tickets) still use
+ * the virtualizer and the same navigation API without a journal. */
+export function useConversationHistory(
+  history: () => ConversationHistory | undefined,
+  scroller: Readonly<Ref<HTMLElement | undefined>>,
+  followBottom: Ref<boolean>,
+) {
+  const navigation = shallowRef<TranscriptNavigation>()
+  provide(transcriptNavigationKey, navigation)
+  provide(printingConversationKey, computed(() => !!history()?.view.printing))
+  let generation = 0
+  const locating = ref(false)
+  let retry: (() => Promise<unknown>) | undefined
+  let printing: (() => void) | undefined
+  function reset() {
+    generation++
+    locating.value = false
+    retry = undefined
+    printing?.()
+    printing = undefined
+  }
+  watch(() => history()?.view, reset)
+  onScopeDispose(reset)
+
+  function capture(): Anchor {
+    const root = scroller.value
+    const rows = navigation.value?.rows.value
+    if (!root || !rows?.length) return
+    const top = root.getBoundingClientRect().top
+    const element = [...root.querySelectorAll<HTMLElement>("[data-conversation-row]")].find(row => row.getBoundingClientRect().bottom > top)
+    const row = element?.dataset.conversationRow
+    if (!row || !element) return
+    const index = rows.findIndex(entry => entry.id === row)
+    const input = rows.slice(0, index + 1).findLast(entry => entry.kind === "input")
+    const snapshot = history()?.view.snapshot
+    const seq = input && snapshot?.inputs.find(item => item.id === input.input.id)?.acceptedSeq
+    return { row, seq, offset: element.getBoundingClientRect().top - top }
+  }
+  function remember(anchor: Anchor) {
+    const source = history()
+    const id = source?.view.snapshot?.session.id
+    if (id) source!.store.setHistoryAnchor(id, anchor?.seq)
+  }
+
+  async function page(target: Direction | { seq: string } | "all") {
+    const source = history()
+    const id = source?.view.snapshot?.session.id
+    if (!source || !id) return false
+    const current = generation
+    const success = await source.store.pageHistory(id, target)
+    if (current !== generation || source.view !== history()?.view) return false
+    if (source.view.pageError) retry = () => page(target)
+    await nextTick()
+    return success
+  }
+
+  function edge(direction: "earlier" | "later") {
+    const view = history()?.view
+    const root = scroller.value
+    if (!view || !root || view.paging || view.loading || view.pageError || printing || locating.value) return
+    if (direction === "earlier" && view.hasEarlier && root.scrollTop < 600) {
+      followBottom.value = false
+      void page("earlier")
+    } else if (direction === "later" && view.hasLater && root.scrollHeight - root.clientHeight - root.scrollTop < 600) {
+      void page("later")
+    }
+  }
+  // A short first page can fit inside a tall screen and produce no scroll event.
+  watch([() => history()?.view.events[0]?.seq, () => history()?.view.events.at(-1)?.seq,
+    () => history()?.view.syncing, scroller, locating], () => {
+    const root = scroller.value
+    const view = history()?.view
+    if (!root?.clientHeight || root.scrollHeight > root.clientHeight + 1
+      || !view || view.syncing || view.paging || view.pageError || printing || locating.value) return
+    if (view.hasLater) void page("later")
+    else if (view.hasEarlier && followBottom.value) void page("earlier")
+  }, { flush: "post" })
+
+  function searchHistory(): SessionSearchHistory | undefined {
+    const source = history()
+    const snapshot = source?.view.snapshot
+    if (!source || !snapshot || !(source.view.hasEarlier || source.view.hasLater)) return
+    return {
+      snapshot,
+      tail: source.view.hasLater ? undefined : source.view.events,
+      scan: (visit, active) => source.store.scanHistory(snapshot.session.id, visit, active),
+    }
+  }
+  async function reveal(row: string, seq?: string) {
+    const current = ++generation
+    locating.value = true
+    try {
+      if (!navigation.value?.rows.value.some(entry => entry.id === row) && seq) {
+        if (!await page({ seq })) {
+          if (current === generation && history()?.view.pageError) retry = () => reveal(row, seq)
+          return false
+        }
+        const target = findTranscriptTarget(navigation.value?.rows.value ?? [], row)
+        row = target?.rowId ?? row
+      }
+      if (navigation.value && !await navigation.value.reveal(row)) return false
+      await nextTick()
+      return current === generation
+    } finally {
+      if (current === generation) locating.value = false
+    }
+  }
+  async function revealMatch(match: SessionSearchMatch) {
+    await reveal(match.rowId, match.seq)
+  }
+  async function locate(entryId?: string, content?: string) {
+    const local = findTranscriptTarget(navigation.value?.rows.value ?? [], entryId, content)
+    if (local) return reveal(local.rowId)
+    const source = searchHistory()
+    if (!source) return false
+    const seq = entryId?.startsWith("input-")
+      ? source.snapshot.inputs.find(input => input.id === entryId.slice(6))?.acceptedSeq
+      : entryId?.match(/^(?:message|plan|session-message|compaction)-(\d+)$/u)?.[1]
+    if (entryId && seq) return reveal(entryId, seq)
+    // Opaque tool and nested provider IDs have no sequence embedded in them.
+    const current = generation
+    let hit: { rowId: string; seq: string } | undefined
+    try {
+      await source.scan(events => {
+        const rows = groupTranscript(projectConversation(events, source.snapshot), source.snapshot)
+        const target = findTranscriptTarget(rows, entryId, content)
+        if (target && events.length) hit = { rowId: target.rowId, seq: transcriptRowSequences(rows, events).get(target.rowId)! }
+        return !hit
+      }, () => current === generation)
+    } catch {
+      return false
+    }
+    return hit && current === generation ? reveal(hit.rowId, hit.seq) : false
+  }
+  async function restore(anchor: NonNullable<Anchor>) {
+    if (!await reveal(anchor.row, anchor.seq)) {
+      if (history()?.view.pageError) retry = () => restore(anchor)
+      return
+    }
+    const root = scroller.value
+    const row = root?.querySelector<HTMLElement>(`[data-conversation-row="${CSS.escape(anchor.row)}"]`)
+    if (root && row) root.scrollTop += row.getBoundingClientRect().top - root.getBoundingClientRect().top - anchor.offset
+  }
+
+  // Native beforeprint is synchronous. Prepare remote pages before invoking
+  // the dialog for the app's keyboard shortcut, then release them on exit.
+  async function printAll() {
+    const source = history()
+    const id = source?.view.snapshot?.session.id
+    if (!source || !id || printing) return
+    const anchor = followBottom.value ? undefined : capture()
+    const finish = () => {
+      source.store.finishPrint(id)
+      if (anchor && source.view === history()?.view) void nextTick(() => restore(anchor))
+    }
+    printing = finish
+    try {
+      if (await page("all") && printing === finish) window.print()
+      else if (source.view.pageError) retry = printAll
+    } finally {
+      if (printing === finish) { printing = undefined; finish() }
+    }
+  }
+  useEventListener("keydown", event => {
+    if (event.defaultPrevented || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== "p") return
+    const view = history()?.view
+    if (!view?.snapshot || !scroller.value?.isConnected || !(view.hasEarlier || view.hasLater)) return
+    event.preventDefault()
+    void printAll()
+  })
+  return { capture, remember, restore, searchHistory, revealMatch, locate, edge, page, retry: () => retry?.() }
+}

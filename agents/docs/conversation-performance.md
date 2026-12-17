@@ -544,24 +544,20 @@ records the baseline's benchmark-only changes. The parser/component tests pass
 
 ## Recycling historical conversation rows
 
-The scroll container observes transcript rows with an 800 px vertical margin.
-With fewer than 20 rows, initial rendering proceeds immediately. Longer
-conversations wait for visibility before mounting historical content. Distant rows keep a list anchor and a
-height placeholder. Their Vue content, including Markdown tokens, highlighted
-code and diagram DOM, unmounts. Reentering the margin remounts the content from
-the existing Session projection. The reading state holds measured heights and
-disclosure settings. Live responses, the latest row, locate targets and the row
-containing keyboard focus stay mounted. Printing mounts the full transcript.
+The [Session reader](agent-sessions.md#replay-recovery-and-ui) requests history
+in both directions. TanStack Virtual measures variable-height rows against the
+existing pane viewport. Stable row IDs and end anchoring preserve a reader's
+position across prepends and trimming. Only nearby rows, the last row, focus and
+navigation targets need DOM elements. Large outlines use a separate fixed-height
+virtualizer. The reading store remembers up to 512 measured heights per Session,
+the visible row and its offset, and disclosure choices. A jump into a remote
+page first loads the corresponding turn, then waits for the virtualizer to
+settle before aligning a nested target.
 
-As estimated sizes become measured sizes, the renderer preserves the offset
-of the first visible row, including after an outline jump. For a search result
-whose midpoint is visible, it preserves that midpoint's offset, so mounting a
-neighbor keeps the result in place. At the bottom, the bottom edge takes
-precedence even while a search result remains visible. Scrolling away
-releases bottom-follow, and returning to the edge resumes it. The renderer
-still holds the Session event history and projection. One exceptionally large
-active response can dominate the heap because the unit of recycling is a
-transcript row.
+Markstream can recycle blocks inside long Markdown responses. Large tool text,
+diffs and code fences reveal text in 32 Ki UTF-16 increments, keeping complete
+copy sources. Large ordinary code fences bypass syntax highlighting. Search
+reveals full text for its active entry and printing expands resident content.
 
 The expanded benchmark visits historical responses before streaming so each
 nested disclosure can be opened on a mounted row. During streaming the harness
@@ -570,14 +566,12 @@ checks verify that a distant answer's Markdown disconnects, that returning to
 the row restores its disclosures, and that a located thought opens and aligns
 with the viewport.
 
-The row component uses a VDOM conditional slot inside the Vapor transcript.
-With the locked Vue 3.6 RC, the equivalent Vapor slot kept subscriptions to
-unmounted Markdown components and their detached DOM. In a 20-turn expanded
-heap snapshot the Vapor row retained 93,583 detached native nodes. Using VDOM
-only for the row reduced that count to 8,440. The benchmark build checks the
-compiler mode for this component.
+The VDOM row component owns the keyed loop as well as its children. A Vapor
+loop around a VDOM child can still retain detached Markdown trees in Vue 3.6 RC.
+The benchmark checks the compiler mode for this boundary. Compare DOM counters
+and heap after collection across repeated scroll cycles as well as visible rows.
 
-### Measured memory use
+### Historical measurements before windowed paging
 
 The following medians cover three rounds per scenario on Linux with an Intel
 Core i9-13900K and system Electron 45.1.0. The baseline used production sources

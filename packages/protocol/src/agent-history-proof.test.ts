@@ -25,7 +25,18 @@ test("history proofs ignore object key order and cover earlier batches and event
   assert.notEqual(await conversationDigest("7", events), digest)
 })
 
-test("only a bounded contiguous prefix starting at one is eligible for resume", async () => {
+test("range proofs cover the exact interval, even above the safe integer limit", async () => {
+  const after = 9_007_199_254_740_993n
+  const events = Array.from({ length: 201 }, (_, i) => ({ ...chunk(i, "cached"), seq: String(after + BigInt(i + 1)) }))
+  const digest = await conversationDigest("7", events, String(after))
+  assert.ok(digest)
+  assert.equal(await conversationDigest("7", events, String(after + 1n)), undefined)
+  assert.equal(await conversationDigest("7", events), undefined)
+  events[200] = { ...events[200]!, turnId: "different" }
+  assert.notEqual(await conversationDigest("7", events, String(after)), digest)
+})
+
+test("without a range cursor only a bounded contiguous prefix starting at one is eligible for resume", async () => {
   const first = chunk(1, "first")
   assert.equal(await conversationDigest("7", []), undefined)
   assert.equal(await conversationDigest("7", [first, first]), undefined)

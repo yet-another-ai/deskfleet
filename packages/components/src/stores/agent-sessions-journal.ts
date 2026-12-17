@@ -1,5 +1,8 @@
 import type { AgentCommand, AgentElicitation, AgentEvent, AgentInput, AgentPermission, AgentPreview, AgentRun, AgentSessionRecord, AgentSnapshot, AgentTurn } from "@deskfleet/protocol/agent"
 import { isSubagentNotification } from "@deskfleet/protocol/agent-session-scope"
+import { compactConversationSnapshot } from "@deskfleet/protocol/agent"
+import { inactiveSnapshot } from "./agent-history-retention.ts"
+import { beforeEvent, eventBytes, fitHistory, residentBytes, residentTurns } from "./agent-history-turns.ts"
 import { useTimeoutFn } from "@vueuse/core"
 import { markRaw, type Ref } from "vue"
 import { AgentPreviews } from "../services/agent-preview.ts"
@@ -19,6 +22,8 @@ interface AgentSessionJournalOptions {
   /** Runs after a Session's snapshot advanced through newly contiguous events. */
   snapshotAdvanced(id: string, snapshot: AgentSnapshot): void
   readHistory(id: string): Promise<void>
+  cold: ReadonlySet<string>
+  anchors: ReadonlyMap<string, string>
   isDisposed(): boolean
 }
 
@@ -30,6 +35,8 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
   const { views, sessions, optimisticInputs, deletedSessions, retainedDisplays, view, updateSession, commandReceived } = options
   const journals = new Map<string, Map<string, AgentEvent>>()
   const journalTails = new Map<string, string>()
+  const sizes = new Map<string, number>()
+  const nextTrim = new Map<string, number>()
   const previews = new AgentPreviews()
   const visiblePreviews = new Map<string, Set<string>>()
   const pendingPreviews = new Set<string>()
@@ -43,6 +50,45 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
   }
   function journalTail(id: string): string {
     return journalTails.get(id) ?? "0"
+  }
+  function ordered(id: string): AgentEvent[] {
+    return [...journal(id).values()].sort((a, b) => sequenceCompare(a.seq, b.seq))
+  }
+  function showTail(id: string): void {
+    const current = view(id)
+    const committed = ordered(id)
+    visiblePreviews.delete(id)
+    current.hasEarlier = !!current.historyAfter && current.historyAfter !== "0"
+    current.hasLater = false
+    current.events = committed.concat(takePreview(id, committed.at(-1)?.seq ?? "0"))
+  }
+  /** Older pages are immutable records, not incoming commands or live state. */
+  function replaceTail(id: string, events: AgentEvent[]): void {
+    const current = view(id)
+    current.historyAfter = events.length ? beforeEvent(events[0]!) : "0"
+    const live = journal(id)
+    for (const seq of live.keys()) if (sequenceCompare(seq, current.historySeq) <= 0) live.delete(seq)
+    for (const event of events) live.set(event.seq, markRaw(event))
+    sizes.set(id, events.reduce((size, event) => size + eventBytes(event), 0))
+    nextTrim.set(id, Math.max(residentBytes, sizes.get(id)! + 512 * 1024))
+  }
+  function trim(id: string, current: AgentSessionView, additions: AgentEvent[]): boolean {
+    const snapshot = current.snapshot
+    if (!snapshot || !additions.length || current.historySeq !== current.snapshotSeq || current.historySeq !== journalTail(id)) return false
+    const boundary = additions.some(event => event.kind === "turn" || event.kind === "input")
+    const bytes = sizes.get(id) ?? 0
+    if (bytes < (nextTrim.get(id) ?? residentBytes) && !(boundary && (snapshot.turns.length > residentTurns || bytes > residentBytes))) return false
+    const events = ordered(id)
+    const limited = fitHistory(snapshot, events, false)
+    if (limited === events) {
+      nextTrim.set(id, Math.max(residentBytes, bytes + 512 * 1024))
+      return false
+    }
+    const anchor = options.anchors.get(id)
+    if (anchor && sequenceCompare(anchor, limited[0]!.seq) < 0) current.hasLater = true
+    replaceTail(id, limited)
+    current.snapshot = compactConversationSnapshot(snapshot)
+    return true
   }
   function apply(event: AgentEvent, snapshot: AgentSnapshot): void {
     switch (event.kind) {
@@ -74,9 +120,28 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
     const changed = new Map<string, AgentEvent[]>()
     for (const event of events) {
       if (deletedSessions.has(event.sessionId)) continue
+      if (options.cold.has(event.sessionId)) {
+        const current = views.value[event.sessionId]
+        if (event.kind === "command") commandReceived(event.payload as AgentCommand)
+        options.configurationEventReceived(event)
+        if (event.kind === "input") delete optimisticInputs.value[event.sessionId]
+        if (current?.snapshot && sequenceCompare(event.seq, current.snapshotSeq) > 0) {
+          apply(event, current.snapshot)
+          current.snapshotSeq = event.seq
+          if (event.kind !== "acp") {
+            updateSession(current.snapshot.session)
+            options.snapshotAdvanced(event.sessionId, current.snapshot)
+            current.snapshot = inactiveSnapshot(current.snapshot)
+          }
+        }
+        continue
+      }
+      const floor = views.value[event.sessionId]?.historyAfter
+      if (floor && sequenceCompare(event.seq, floor) <= 0) continue
       if (journal(event.sessionId).has(event.seq)) continue
       markRaw(event)
       journal(event.sessionId).set(event.seq, event)
+      sizes.set(event.sessionId, (sizes.get(event.sessionId) ?? 0) + eventBytes(event))
       if (sequenceCompare(event.seq, journalTails.get(event.sessionId) ?? "0") > 0) journalTails.set(event.sessionId, event.seq)
       if (event.kind === "session" && sequenceCompare(event.seq, sessions.value[event.sessionId]?.lastEventSeq ?? "0") >= 0) updateSession(event.payload as AgentSessionRecord)
       if (event.kind === "input") delete optimisticInputs.value[event.sessionId]
@@ -90,20 +155,28 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
       additions.push(event)
       changed.set(event.sessionId, additions)
     }
-    // A complete authoritative read also replaces an empty or duplicate-only cached display.
-    if (history?.complete && retainedDisplays.has(history.id) && !changed.has(history.id)) changed.set(history.id, [])
+    // A complete authoritative read also replaces a preview or confirms a
+    // suffix supplied entirely by live notifications while subscribing.
+    if (history?.complete && !changed.has(history.id)) {
+      const current = views.value[history.id]
+      if (current && (retainedDisplays.has(history.id) || current.historyAfter === current.historySeq)) changed.set(history.id, [])
+    }
     for (const [id, additions] of changed) {
       if (history?.id === id && (history.complete || !retainedDisplays.has(id))) {
         retainedDisplays.delete(id)
         advance(id)
         const current = view(id)
         previews.committed(id, current.historySeq)
-        visiblePreviews.delete(id)
-        const committed = [...journal(id).values()].sort((left, right) => sequenceCompare(left.seq, right.seq))
-        current.events = committed.concat(takePreview(id, committed.at(-1)?.seq ?? "0"))
+        trim(id, current, additions)
+        if (!current.hasLater && !current.printing) showTail(id)
         continue
       }
       const current = view(id)
+      advance(id)
+      previews.committed(id, current.historySeq)
+      const trimmed = trim(id, current, additions)
+      if (current.hasLater || current.printing) continue
+      if (trimmed) { showTail(id); continue }
       // A committed preview has exactly the same draft and sequence. Promote it
       // without replacing display history, even when a commit spans many frames.
       const visible = visiblePreviews.get(id)
@@ -125,8 +198,6 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
         visiblePreviews.delete(id)
         retainedDisplays.delete(id)
       }
-      advance(id)
-      previews.committed(id, current.historySeq)
       appendPreview(id)
     }
   }
@@ -140,7 +211,7 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
     return events.map(event => markRaw(event))
   }
   function appendPreview(id: string): void {
-    if (deletedSessions.has(id)) return
+    if (deletedSessions.has(id) || views.value[id]?.hasLater || views.value[id]?.printing || options.cold.has(id)) return
     const current = view(id)
     const events = takePreview(id, current.events.at(-1)?.seq ?? "0")
     if (events.length) current.events.push(...events)
@@ -163,7 +234,7 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
     visiblePreviews.clear()
     for (const id of previews.ids()) {
       previews.delete(id)
-      if (views.value[id]) views.value[id]!.events = [...journal(id).values()].sort((left, right) => sequenceCompare(left.seq, right.seq))
+      if (views.value[id] && !views.value[id]!.hasLater && !views.value[id]!.printing) views.value[id]!.events = ordered(id)
     }
   }
   /** Queue a live event; streamed message chunks are batched, everything else flushes now. */
@@ -175,7 +246,7 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
     } else flushDisplay()
   }
   function previewReceived(preview: AgentPreview): void {
-    if (!deletedSessions.has(preview.sessionId) && previews.receive(preview)) {
+    if (!deletedSessions.has(preview.sessionId) && !options.cold.has(preview.sessionId) && previews.receive(preview)) {
       pendingPreviews.add(preview.sessionId)
       if (!displayTimer.isPending.value) displayTimer.start()
     }
@@ -189,8 +260,10 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
   function forgetJournal(sessionId: string): void {
     journals.delete(sessionId)
     journalTails.delete(sessionId)
+    sizes.delete(sessionId)
+    nextTrim.delete(sessionId)
     previews.delete(sessionId)
     visiblePreviews.delete(sessionId)
   }
-  return { journal, journalTail, advance, remember, flushDisplay, clearPreviews, eventReceived, previewReceived, discardPendingDisplay, forgetJournal }
+  return { journal, journalTail, ordered, replaceTail, showTail, sizes, advance, remember, flushDisplay, clearPreviews, eventReceived, previewReceived, discardPendingDisplay, forgetJournal }
 }

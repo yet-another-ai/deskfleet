@@ -142,6 +142,33 @@ test("snapshot compression is opt-in and preserves the subscription fence", asyn
   assert.deepEqual((await h.subscribe("plain")).result, large)
 })
 
+test("compact subscribers receive outline labels on attach and read receipts without changing other viewers", async t => {
+  const sessions = new Sessions()
+  const viewer = attach(sessions)
+  const legacy = attach(sessions)
+  t.after(() => { viewer.channel.close(); legacy.channel.close() })
+  const initialized = await viewer.initialize()
+  assert.equal(initialized.result.agentCapabilities._meta.deskfleet.historyRanges, true)
+  await legacy.initialize()
+  const full: AgentSnapshot = { ...snapshot, inputs: Array.from({ length: 7 }, (_, i) => ({
+    id: String(i + 1), sessionId: "1", submissionCommandId: String(i + 1), author: actor,
+    content: [{ type: "text", text: "🔍".repeat(150) }, { type: "image", mimeType: "image/png", data: "x".repeat(4096) }],
+    acceptedSeq: String(i + 1), state: i === 1 ? "pending" : "delivered", requestedDelivery: "backlog", createdAt: now,
+  })) }
+  sessions.handler = async () => full
+  viewer.request("compact", "_deskfleet/session/subscribe", { sessionId: "1", compact: true, responseEncoding: "gzip" })
+  const encoded = (await viewer.waitFor(message => message.id === "compact")).result
+  const compact = JSON.parse(gunzipSync(Buffer.from(encoded.data, "base64")).toString())
+  assert.equal(compact.compact, true)
+  assert.deepEqual(compact.inputs[0], { ...full.inputs[0], contentPreview: true, content: [{ type: "text", text: "🔍".repeat(120) }] })
+  assert.deepEqual(compact.inputs[1], full.inputs[1])
+  assert.deepEqual(compact.inputs.slice(-4), full.inputs.slice(-4))
+  viewer.request("read", "_deskfleet/session/read", { sessionId: "1", throughSeq: "7" })
+  assert.deepEqual((await viewer.waitFor(message => message.id === "read")).result, compact)
+  assert.deepEqual((await legacy.subscribe()).result, full)
+  assert.equal(full.inputs[0]!.content.length, 2)
+})
+
 test("history pages count UTF-8 NDJSON bytes before gzip and still advance across an indivisible event", async t => {
   const h = attach()
   t.after(() => h.channel.close())

@@ -54,21 +54,27 @@ async function connect(client: AgentClient) {
 beforeEach(() => { TestPeer.instances = []; vi.stubGlobal("RTCPeerConnection", TestPeer) })
 afterEach(() => { for (const client of clients.splice(0)) client.close(); vi.unstubAllGlobals(); vi.useRealTimers() })
 
-test.each([false, true])("subscription compression requires an advertised capability (supported %s)", async supported => {
+test.each([
+  { historyRestore: false, historyRanges: false },
+  { historyRestore: true, historyRanges: false },
+  { historyRestore: true, historyRanges: true },
+])("subscription options require the peer's advertised capabilities %o", async ({ historyRestore: supported, historyRanges }) => {
   const { client } = setup()
   const { channel } = await connect(client)
   const initialized = client.call("initialize", { protocolVersion: 1 })
   await flushPromises()
-  channel.message({ jsonrpc: "2.0", id: 1, result: supported ? { agentCapabilities: { _meta: { deskfleet: { historyRestore: true } } } } : {} })
+  channel.message({ jsonrpc: "2.0", id: 1, result: supported ? { agentCapabilities: { _meta: { deskfleet: { historyRestore: true, historyRanges } } } } : {} })
   await initialized
+  expect(client.historyRanges).toBe(historyRanges)
   const result = client.call("_deskfleet/session/subscribe", { sessionId: "30" })
   await flushPromises()
   const snapshot = { session: { id: "30", title: "会话".repeat(2000) } }
-  expect(channel.sent()[1]!.params).toEqual(supported ? { sessionId: "30", responseEncoding: "gzip" } : { sessionId: "30" })
+  expect(channel.sent()[1]!.params).toEqual({ sessionId: "30", ...supported && { responseEncoding: "gzip" }, ...historyRanges && { compact: true } })
   channel.message({ jsonrpc: "2.0", id: 2, result: supported ? { encoding: "gzip", data: gzipSync(JSON.stringify(snapshot)).toString("base64") } : snapshot })
   await expect(result).resolves.toEqual(snapshot)
   client.close()
   expect(client.historyRestore).toBe(false)
+  expect(client.historyRanges).toBe(false)
 })
 
 test("a compressed subscription decoded after disconnect cannot attach a stale snapshot", async () => {

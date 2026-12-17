@@ -25,6 +25,7 @@ setCustomComponents(CUSTOM_ID, {
 <script setup lang="ts">
 import { useUiShell } from "../../core/container.ts"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
+import { textPageSize, useConversationText } from "../../composables/useConversationText.ts"
 import { watchImmediate } from "@vueuse/core"
 import { MarkdownRender } from "markstream-vue"
 import { computed, inject, onBeforeUnmount, provide, reactive, ref, useId } from "vue"
@@ -35,6 +36,7 @@ import { conversationEntryIdKey, previewKindFromMime, previewKindFromUri, sessio
 import { usePreviewActions } from "../../stores/previews.ts"
 import { markdownHostKey, type LoadedImage } from "./markdown/context.ts"
 import AgentResourceViewer from "./AgentResourceViewer.vue"
+import AgentTextWindow from "./AgentTextWindow.vue"
 import type { FileResourceRequest, FilesApi } from "@deskfleet/client/files"
 
 const client = usePlatformClient()
@@ -43,6 +45,15 @@ const uiShell = useUiShell()
 const props = defineProps<{ text: string; final?: boolean; api?: FilesApi; basePath?: string }>()
 const parseMarkdown = createAgentMarkdownParser(useId())
 const nodes = computed(() => parseMarkdown(props.text, props.final ?? true))
+const { expanded, conversation } = useConversationText()
+// Markstream owns the measured block window. A lone text node has no block
+// boundaries to recycle, so page it only if its rendered text is unchanged.
+const plain = computed(() => {
+  if (!conversation || props.final === false || props.text.length <= textPageSize || nodes.value.length !== 1) return false
+  const node = nodes.value[0]
+  return node?.type === "paragraph" && Array.isArray(node.children) && node.children.length === 1
+    && node.children[0]?.type === "text" && node.children[0].content === props.text
+})
 const { t } = useI18n()
 const { openResourceFromAction } = usePreviewActions()
 const injectedEntryId = inject(conversationEntryIdKey, computed(() => undefined))
@@ -209,14 +220,17 @@ onBeforeUnmount(() => {
   <div>
     <div class="ui-markdown" data-reading-surface @click="click" @auxclick="$event.button === 1 && interceptLoopback($event, $event.target)">
       <!-- Chat updates already arrive incrementally; do not queue another delayed reveal. -->
+      <AgentTextWindow v-if="plain" format="plain" section="paragraph" :text="text" />
       <MarkdownRender
+        v-else
         :nodes="nodes"
         :custom-id="CUSTOM_ID"
         :final="final ?? true"
         :parse-options="agentMarkdownParseOptions"
         :smooth-streaming="false"
         :batch-rendering="false"
-        :max-live-nodes="0"
+        :max-live-nodes="conversation && !expanded && nodes.length > 128 ? 128 : 0"
+        :live-node-buffer="32"
         :typewriter="false"
         :fade="false"
       />

@@ -37,6 +37,23 @@ beforeEach(() => {
 })
 afterEach(() => { for (const scope of scopes.splice(0)) scope.stop() })
 
+test("a live completion is not read while browsing older pages or printing an entire Session", async () => {
+  const current = service.views["30"]!
+  current.hasLater = true
+  setup()
+  await flushPromises()
+  current.printing = true
+  current.hasLater = false
+  await flushPromises()
+  current.printing = false
+  current.historyAfter = "5"
+  await flushPromises()
+  expect(service.markRead).not.toHaveBeenCalled()
+  current.historyAfter = "3"
+  await flushPromises()
+  expect(service.markRead).toHaveBeenCalledExactlyOnceWith("30", "5")
+})
+
 test("acknowledges loaded completion once and observes later results while open", async () => {
   setup()
   await flushPromises()

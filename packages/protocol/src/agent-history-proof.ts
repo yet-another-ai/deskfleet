@@ -17,22 +17,25 @@ function sortedKeys(_key: string, value: unknown): unknown {
 /** Chain fixed-size batches so the daemon only needs one page in memory. */
 export async function digestHistoryPages(
   sessionId: string,
-  through: number,
+  length: number,
   read: (offset: number, count: number) => readonly AgentEvent[] | Promise<readonly AgentEvent[]>,
+  afterSeq = "0",
 ): Promise<string | undefined> {
   const subtle = globalThis.crypto?.subtle
-  if (!subtle || !Number.isSafeInteger(through) || through < 1 || through > MAX_VERIFIED_HISTORY_EVENTS) return
+  if (!subtle || !Number.isSafeInteger(length) || length < 1 || length > MAX_VERIFIED_HISTORY_EVENTS) return
+  if (!/^(?:0|[1-9][0-9]{0,18})$/u.test(afterSeq)) return
+  const after = BigInt(afterSeq)
   const utf8 = new TextEncoder()
   let remaining = maxCharacters
   let digest = "deskfleet/agent-history/v1"
-  for (let offset = 0; offset < through; offset += batchSize) {
-    const count = Math.min(batchSize, through - offset)
+  for (let offset = 0; offset < length; offset += batchSize) {
+    const count = Math.min(batchSize, length - offset)
     const page = await read(offset, count)
     if (page.length !== count) return
     const lines = [digest]
     for (let index = 0; index < count; index++) {
       const event = page[index]
-      if (!event || event.sessionId !== sessionId || event.seq !== String(offset + index + 1)) return
+      if (!event || event.sessionId !== sessionId || event.seq !== String(after + BigInt(offset + index + 1))) return
       const line = JSON.stringify(event, sortedKeys)
       remaining -= line.length
       if (remaining < 0) return
@@ -45,7 +48,7 @@ export async function digestHistoryPages(
 }
 
 /** An unreadable or unverifiable cache entry can still fall back to full history. */
-export async function conversationDigest(sessionId: string, events: readonly AgentEvent[]): Promise<string | undefined> {
-  return digestHistoryPages(sessionId, events.length, (offset, count) => events.slice(offset, offset + count))
+export async function conversationDigest(sessionId: string, events: readonly AgentEvent[], afterSeq = "0"): Promise<string | undefined> {
+  return digestHistoryPages(sessionId, events.length, (offset, count) => events.slice(offset, offset + count), afterSeq)
     .catch(() => undefined)
 }

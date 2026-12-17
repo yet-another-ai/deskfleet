@@ -1,5 +1,5 @@
 import { expect, test } from "vitest"
-import type { AgentEvent, AgentTurn } from "@deskfleet/protocol/agent"
+import { compactConversationSnapshot, type AgentEvent, type AgentTurn } from "@deskfleet/protocol/agent"
 import { agentElicitation, agentEvent, agentInput, agentPermission, agentSnapshot } from "../test/agent.ts"
 import { groupTranscript, projectConversation, sessionCanMarkUnread, sessionIsUnread, snapshotIsWorking, summarizeTools } from "./agent-conversation.ts"
 const update = (seq: number, update: Record<string, unknown>) => agentEvent(seq, "acp", { sessionId: "provider-session", update } as AgentEvent["payload"])
@@ -133,6 +133,34 @@ test("a permission attaches to its tool call or stands in for one the provider n
   expect(entries).toMatchObject([{ kind: "tool", tool: { title: "Run checks" }, permission: { id: "60", state: "resolved" } }, { kind: "tool", tool: { title: "Write file" }, permission: { id: "61", state: "pending" } }])
   expect(summarizeTools(groupTranscript(entries, snapshot).flatMap(entry => entry.kind === "response" ? entry.steps : []))).toEqual([{ kind: "execute", count: 1 }, { kind: "other", count: 1 }])
 })
+test("paged inputs restore original attachments while preserving the final steering decision", () => {
+  const submitted = agentInput({ state: "dispatching", requestedDelivery: "steer", content: [
+    { type: "text", text: "old prompt ".repeat(300) }, { type: "image", mimeType: "image/png", data: "attachment" },
+  ] })
+  const delivered = agentInput({ ...submitted, state: "delivered", turnId: "70", actualDelivery: "steer" })
+  const snapshot = agentSnapshot()
+  snapshot.inputs = [delivered, ...Array.from({ length: 4 }, (_, i) => agentInput({ id: String(i + 41), state: "delivered" }))]
+  const compact = compactConversationSnapshot(snapshot)
+  const events = [agentEvent(1, "input", submitted), agentEvent(2, "input", delivered)]
+  expect(projectConversation(events, compact)).toEqual(projectConversation(events, snapshot))
+  expect(compact.inputs[0]!.contentPreview).toBe(true)
+  expect(compact.inputs[0]!.content).toHaveLength(1)
+})
+
+test("a historical window does not append modern pending inputs or off-page questions", () => {
+  const snapshot = agentSnapshot()
+  snapshot.session.lastEventSeq = "8"
+  snapshot.inputs = [agentInput({ acceptedSeq: "8" })]
+  snapshot.permissions = [agentPermission()]
+  snapshot.elicitations = [agentElicitation({ state: "resolved" }), agentElicitation({ id: "81" })]
+  const compact = compactConversationSnapshot(snapshot)
+  const text = { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "hello" } }
+  for (const view of [snapshot, compact]) {
+    expect(projectConversation([update(1, text)], view).map(entry => entry.kind)).toEqual(["message"])
+  }
+  expect(projectConversation([update(8, text)], compact).map(entry => entry.kind)).toEqual(["message", "elicitation", "input"])
+})
+
 test("questions retain their original conversation position and use the winning snapshot decision", () => {
   const question = agentElicitation()
   const resolved = agentElicitation({ state: "resolved", response: { action: "accept", content: { target: "staging" } } })

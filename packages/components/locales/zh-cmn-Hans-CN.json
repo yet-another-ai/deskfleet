@@ -1026,6 +1026,7 @@
       "close": "关闭搜索",
       "noResults": "无匹配结果",
       "invalidRegex": "正则表达式无效",
+      "failed": "搜索失败",
       "results": "第 {index} 项，共 {count} 项",
       "manyResults": "{count}+ 项匹配"
     }
@@ -1987,6 +1988,8 @@
     "pastedText": "粘贴的文本",
     "pastedTextLines": "{n} 行",
     "expandText": "展开全部",
+    "showMoreText": "显示更多",
+    "copyFullText": "复制全文",
     "collapseText": "收起",
     "contentType": "{type} 内容",
     "tool": "工具调用",

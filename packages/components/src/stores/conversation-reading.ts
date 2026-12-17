@@ -2,9 +2,10 @@ import { defineStore } from "pinia"
 import { computed, inject, reactive, type InjectionKey } from "vue"
 
 export interface ConversationReading {
-  scroll?: { top: number; bottom: boolean }
+  scroll?: { top: number; bottom: boolean; anchor?: { row: string; seq?: string; offset: number } }
   rowHeights: Map<string, number>
   disclosures: Record<string, boolean | null>
+  textLimits?: Map<string, number>
 }
 export function createConversationReading(): ConversationReading {
   return { disclosures: {}, rowHeights: new Map() }
