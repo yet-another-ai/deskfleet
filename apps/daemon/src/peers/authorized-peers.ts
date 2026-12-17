@@ -16,11 +16,11 @@ import { FILES_CHANNEL } from "@deskfleet/protocol/files"
 import { FilesService } from "../files/service.ts"
 import { AuthorizedMux } from "./authorized-mux.ts"
 import { PeerAdmission } from "./admission.ts"
-import type { MuxPurpose } from "@deskfleet/protocol/mux"
+import { MUX_FRAME_BYTES, MUX_HEADER_BYTES, type MuxPurpose } from "@deskfleet/protocol/mux"
 
 const DAY_MS = 86_400_000
 const AGENT_READ = new Set<AgentMethod>([
-  "_deskfleet/session/list", "_deskfleet/session/subscribe", "_deskfleet/session/history", "_deskfleet/command/get",
+  "_deskfleet/session/list", "_deskfleet/session/subscribe", "_deskfleet/session/history", "_deskfleet/session/verify-history", "_deskfleet/command/get",
   "_deskfleet/session/read", "_deskfleet/session/unread",
   "_deskfleet/session/configuration", "_deskfleet/agent/configuration", "_deskfleet/agent/usage",
   "_deskfleet/session-defaults/get", "_deskfleet/session-defaults/coordinator-options",
@@ -362,7 +362,7 @@ export class AuthorizedPeers {
       channels.agent = new AgentChannel(sessions, owned.authorization.actor, bytes => {
         this.#live(id, "agent:read")
         return send(Buffer.from(bytes), false)
-      }, failure)
+      }, failure, owned.authorization.purpose === "mux" ? MUX_FRAME_BYTES - MUX_HEADER_BYTES : undefined)
     }
     if (purpose === "terminal") {
       channels.terminal = new TerminalChannel(this.#terminals, (text, lane) => {

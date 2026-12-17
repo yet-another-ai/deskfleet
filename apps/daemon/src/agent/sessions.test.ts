@@ -11,6 +11,7 @@ import { setTimeout as delay } from "node:timers/promises"
 import { test } from "node:test"
 import type * as acp from "@agentclientprotocol/sdk/unstable"
 import { createTerminal, openInMemoryCatalog } from "@deskfleet/native"
+import { conversationDigest } from "@deskfleet/protocol/agent-history-proof"
 import type { AgentClient, AgentConfig, AgentConnection, AgentProvider } from "../acp/connection.ts"
 import { TerminalSessions } from "../terminals/terminals.ts"
 import { AcpTerminals } from "../acp/terminals.ts"
@@ -214,6 +215,34 @@ test("streamed updates, receipt persistence, and history pages use session metad
   } finally { f.catalog.native.agentSnapshot = snapshot }
 })
 
+test("history verification checks the requested committed prefix in bounded reads before resuming", async t => {
+  const f = await setup(t)
+  const { journal } = f.service
+  const session = await journal.session(f.sessionId)
+  await journal.commit(session, { events: Array.from({ length: 210 }, (_, i) => journal.event(session.id, "acp", {
+    sessionId: "provider", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: String(i) } },
+  })) })
+  const prefix = await journal.history(session.id, "0", 201)
+  const digest = await conversationDigest(session.id, prefix)
+  assert.ok(digest)
+  const verify = (params: Record<string, unknown>) => f.service.handle("_deskfleet/session/verify-history", {
+    sessionId: session.id, throughSeq: "201", digest, ...params,
+  }, f.actor)
+  const read = t.mock.method(journal, "history")
+  assert.equal(await verify({}), true)
+  assert.deepEqual(read.mock.calls.map(call => call.arguments), [[session.id, "0", 200], [session.id, "200", 1]])
+  prefix[100] = { ...prefix[100]!, createdAt: "2000-01-01T00:00:00Z" }
+  assert.equal(await verify({ digest: await conversationDigest(session.id, prefix) }), false)
+  read.mock.resetCalls()
+  assert.equal(await verify({ throughSeq: "9999" }), false)
+  for (const throughSeq of ["0", "-1", "02", "1.5", "999999999999999999999"]) {
+    await assert.rejects(verify({ throughSeq }), /history cursor/i)
+  }
+  await assert.rejects(verify({ digest: "bad" }), /history digest/i)
+  await assert.rejects(verify({ sessionId: "9223372036854775807" }), /not found/i)
+  assert.equal(read.mock.callCount(), 0)
+})
+
 test("viewers can request larger history pages while the default stays at 100 events", async t => {
   const f = await setup(t)
   const session = await f.service.journal.session(f.sessionId)
@@ -228,14 +257,17 @@ test("viewers can request larger history pages while the default stays at 100 ev
     return nativeHistory(id, afterSeq, limit)
   }
   try {
-    const read = (afterSeq: string, limit?: number) => f.service.handle("_deskfleet/session/history", {
-      sessionId: session.id, afterSeq, limit,
+    const read = (afterSeq: string, limit?: number, pageBytes?: number) => f.service.handle("_deskfleet/session/history", {
+      sessionId: session.id, afterSeq, limit, pageBytes,
     }, f.actor) as Promise<AgentEvent[]>
     assert.deepEqual(await read(session.lastEventSeq), committed.slice(0, 100))
     const page = await read(session.lastEventSeq, 2000)
     assert.deepEqual(page, committed.slice(0, 1000))
     assert.deepEqual(await read(page.at(-1)!.seq, 1000), committed.slice(1000))
     assert.deepEqual(nativePageSizes, [100, 200, 200, 200, 200, 200, 200])
+    nativePageSizes.length = 0
+    await read(session.lastEventSeq, 1000, 4096)
+    assert.deepEqual(nativePageSizes, [200], "the first native batch already fills the requested wire page")
   } finally { f.catalog.native.agentHistory = nativeHistory }
 })
 

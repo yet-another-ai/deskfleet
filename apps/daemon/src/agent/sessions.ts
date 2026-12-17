@@ -18,6 +18,7 @@ import type { TerminalSessions } from "../terminals/terminals.ts"
 import { ComposerReferences } from "./composer-references.ts"
 import { SessionConversation } from "./conversation.ts"
 import { AgentDiscovery } from "./discovery.ts"
+import { verifySessionHistory } from "./history-proof.ts"
 import type { AgentMcp } from "./mcp.ts"
 import { canonicalJson, recordId, requestParams, requiredString } from "./params.ts"
 import { SessionPresence, type SessionPresenceUpdate } from "./presence.ts"
@@ -407,12 +408,14 @@ export class AgentSessions {
     if (method === "_deskfleet/composer/references" || method === "_deskfleet/composer/resolve") return this.#composer(method, params, actor)
     if (method === "_deskfleet/session/list") return this.journal.list()
     if (method === "_deskfleet/session/subscribe") return this.journal.read(recordId(params.sessionId, "Session ID"))
+    if (method === "_deskfleet/session/verify-history") return this.#track(verifySessionHistory(this.journal, params, this.#closing.signal))
     if (method === "_deskfleet/session/history") {
       const sessionId = recordId(params.sessionId, "Session ID")
       const cursor = requiredString(params.afterSeq, "history cursor")
       if (!/^[0-9]+$/u.test(cursor)) throw new Error("Invalid history cursor")
       if (params.limit !== undefined && (!Number.isSafeInteger(params.limit) || Number(params.limit) <= 0)) throw new Error("Invalid history page size")
-      return this.journal.history(sessionId, cursor, params.limit as number | undefined)
+      return this.journal.history(sessionId, cursor, params.limit as number | undefined,
+        typeof params.pageBytes === "number" ? params.pageBytes : undefined)
     }
     if (method === "_deskfleet/command/get") {
       return this.journal.command(requiredString(params.operationId, "operation ID"))

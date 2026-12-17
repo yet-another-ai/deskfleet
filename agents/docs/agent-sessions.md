@@ -1144,8 +1144,11 @@ replenish that window as it processes incoming messages.
 
 The Agent channel collects outgoing NDJSON bytes until the next event-loop turn
 and packs queued messages into frames of at most 16 KiB. A frame may contain
-several messages or a fragment of one; decoding preserves their byte order.
-The writer continues in order when capacity returns. The client starts a
+several messages or a fragment of one. Each sender on Mux reserves the
+17-byte frame header, leaving 16,367 bytes per full chunk. The writer drains
+interactive replies and live notifications ahead of waiting history pages,
+always finishing an in-progress NDJSON line before switching queues.
+The client starts a
 60-second RPC response deadline after submitting the full request to the
 channel. A late reply expires only that request. A timed-out initialization
 requires a fresh channel for the next handshake.
@@ -1162,8 +1165,9 @@ requires a fresh channel for the next handshake.
 | `_deskfleet/session/configuration` | Read the Session's confirmed configuration and advertised commands/skills |
 | `_deskfleet/session/configure` | Audit and apply model/reasoning/mode changes to a Session without changing its provider |
 | `_deskfleet/session/switch-agent` | Audit and replace a ready, idle Session's Agent, clear its provider conversation, and start the replacement; clients confirm the cache/context loss first |
-| `_deskfleet/session/subscribe` | Attach and return snapshot with `session.lastEventSeq` watermark |
-| `_deskfleet/session/history` | Page events after a sequence. Defaults to 100 events and accepts up to 1,000. An ACP channel can shorten a page to fit its message byte limit. Continue from the final sequence in the page. A viewer may request `responseEncoding: "gzip"` to receive a large compressible page as `{ encoding: "gzip", data }` with base64-encoded gzip JSON. |
+| `_deskfleet/session/subscribe` | Attach and return a snapshot with the `session.lastEventSeq` watermark. A daemon advertising `agentCapabilities._meta.deskfleet.historyRestore` also accepts `responseEncoding: "gzip"` for the snapshot. |
+| `_deskfleet/session/history` | Page events after a sequence. Defaults to 100 events and accepts up to 1,000. Continue from the final sequence, even on a short page. Optional `pageBytes` targets the UTF-8 NDJSON size before compression. The first event can exceed this target within the hard message limit. With `responseEncoding: "gzip"`, either read may return `{ encoding: "gzip", data }` with base64-encoded gzip JSON when smaller. |
+| `_deskfleet/session/verify-history` | On a capable daemon, check a digest of events 1 through `throughSeq` in the authorized Session. Requires `agent:read` and returns a boolean. |
 | `_deskfleet/session/read` | A person acknowledges shared history through an observed `throughSeq`, with an operation ID; requires `agent:read` on peers and returns the updated snapshot |
 | `_deskfleet/session/unread` | A person rewinds the shared read watermark to just before the latest completion, with an operation ID; requires `agent:read` on peers and returns the updated snapshot |
 | `_deskfleet/git/status` | Inspect the Session's captured checkouts, branch/HEAD, and staged/unstaged/untracked files |
@@ -1452,10 +1456,14 @@ entries; a single oversized conversation is skipped. Writes are batched once per
 second and exclude uncommitted streaming previews. Storage failure falls back to
 the existing memory and history paths.
 
-Disk history is a display projection, never a daemon cursor or authorization
-source. It can appear before attachment while the client reads the authoritative
-journal, and remains visible while pages arrive. State-dependent actions and
-read acknowledgements wait for synchronization. Account changes clear the
+Disk history can supply a read-only preview before or after the live snapshot
+arrives. A preview never replaces live metadata or authorizes actions. To skip
+a cached prefix, the daemon independently verifies the Session, each sequence
+and the full event contents against its journal. Both sides chain SHA-256 over
+200-event batches of JSON with sorted object keys. Verification is limited to
+100,000 events and 16 Mi UTF-16 code units. A mismatch, missing Web Crypto,
+excess size or an older daemon falls back to reading the journal. An unchanged
+in-memory cursor on a capable connection needs no empty page. Account changes clear the
 previous account's cache. Explicit deletion and refreshed catalog membership
 remove deleted histories.
 This accelerates reopening the PWA after its account and machine scope load;
@@ -1464,9 +1472,16 @@ it does not add offline sign-in or offline mutations.
 Subscribe installs an event buffer before reading the consistent snapshot. The
 response precedes buffered/live events. The client uses `session.lastEventSeq`
 as its snapshot watermark, collects earlier history in pages, and merges it with
-live events by Session and sequence within the catalog. The client publishes the
-assembled conversation in one update after filling gaps through the committed
-watermark. Pending permissions are reissued on attachment with changes during
+live events by Session and sequence within the catalog. On a cold open spanning
+more than 1,000 events, capable peers prioritize the most recent three completed
+turns and any active turn when a turn boundary is available. Once this tail and
+the live snapshot agree, interaction can resume while older history loads.
+Read receipts and cache writes still require a contiguous durable prefix.
+The client fills older ranges with up to two parallel reads per restoration,
+each targeting 512 KiB, and publishes the ordered merge when caught up.
+Remote Mux clients share a separate logical Agent stream for backfill with
+independent flow control on the same peer. Direct channels keep one stream.
+Pending permissions are reissued on attachment with changes during
 the snapshot read accounted for. User questions are restored from the same
 snapshot and event stream. Buttons depend on the current persisted request state.
 
@@ -1584,8 +1599,8 @@ continue to serve the existing idempotency contract. See the
 ### Remote history display
 
 Remote clients request retained central history while attaching to the daemon.
-The client assembles the retained event pages and can display them together with
-their snapshot before the peer connects. This display does not advance the daemon
+The client assembles recent retained event pages and can display them before
+the daemon journal arrives, retaining any live snapshot. This display does not advance the daemon
 journal cursor. Daemon history and live events replace this temporary display
 and remain authoritative, including for identical sequence numbers. Late
 retained responses cannot overwrite a received daemon snapshot or journal.

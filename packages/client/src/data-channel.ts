@@ -1,5 +1,7 @@
 /** The ordered message-channel surface shared by WebRTC and the local IPC adapter. */
 export interface DataChannel extends EventTarget {
+  /** Payload that fits in a single underlying frame, when known. */
+  readonly preferredChunkBytes?: number
   readonly readyState: RTCDataChannelState
   binaryType: BinaryType
   readonly bufferedAmount: number

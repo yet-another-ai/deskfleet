@@ -122,6 +122,72 @@ function attach(sessions = new Sessions(), identity = actor, send?: (chunk: Uint
   }
 }
 
+test("snapshot compression is opt-in and preserves the subscription fence", async t => {
+  const h = attach()
+  t.after(() => h.channel.close())
+  const initialized = await h.initialize()
+  assert.equal(initialized.result.agentCapabilities._meta.deskfleet.historyRestore, true)
+  const large = { ...snapshot, session: { ...snapshot.session, title: "conversation 🗨".repeat(1_000) }, permissions: [permission()] }
+  h.sessions.handler = async () => large
+  h.request("compressed", "_deskfleet/session/subscribe", { sessionId: "1", responseEncoding: "gzip" })
+  const update = event("1", { ...permission(), state: "resolved" })
+  h.sessions.emit(update)
+  await h.waitFor(message => message.method === "_deskfleet/session/live")
+  const [reply, liveEvent] = h.messages.slice(1)
+  assert.equal(reply!.id, "compressed")
+  assert.equal(reply!.result.encoding, "gzip")
+  assert.deepEqual(JSON.parse(gunzipSync(Buffer.from(reply!.result.data, "base64")).toString()), large)
+  assert.deepEqual(liveEvent!.params, update)
+  assert.ok(!h.messages.some(message => message.method === "session/request_permission"))
+  assert.deepEqual((await h.subscribe("plain")).result, large)
+})
+
+test("history pages count UTF-8 NDJSON bytes before gzip and still advance across an indivisible event", async t => {
+  const h = attach()
+  t.after(() => h.channel.close())
+  await h.initialize()
+  const events = ["1", "2", "3"].map(seq => ({ seq, text: "界".repeat(2_000) }))
+  h.sessions.handler = async (_method, params) => events.filter(event => event.seq > params.afterSeq)
+  const read = async (id: string, afterSeq: string, pageBytes: number) => {
+    h.request(id, "_deskfleet/session/history", { sessionId: "1", afterSeq, pageBytes, responseEncoding: "gzip" })
+    const { result } = await h.waitFor(message => message.id === id)
+    return JSON.parse(gunzipSync(Buffer.from(result.data, "base64")).toString())
+  }
+  const budget = wire({ id: "甲", result: events.slice(0, 2) }).byteLength
+  assert.deepEqual(await read("甲", "0", budget), events.slice(0, 2))
+  assert.deepEqual(await read("乙", "0", budget - 1), events.slice(0, 1))
+  assert.deepEqual(await read("丙", "1", 1), events.slice(1, 2))
+  h.request("bad", "_deskfleet/session/history", { sessionId: "1", afterSeq: "0", pageBytes: 0 })
+  assert.match((await h.waitFor(message => message.id === "bad")).error!.message, /page byte limit/)
+})
+
+test("live events and RPC replies pass queued history without interleaving an in-flight line", async t => {
+  const blocked = deferred<void>(), resume = deferred<void>()
+  let pause = false
+  const h = attach(undefined, actor, async () => {
+    if (pause) { pause = false; blocked.resolve(); await resume.promise }
+  })
+  t.after(() => { resume.resolve(); h.channel.close() })
+  await h.initialize()
+  await h.subscribe()
+  h.messages.length = 0
+  const page = [{ seq: "1", text: "🌍".repeat(10_000) }]
+  h.sessions.handler = async method => method === "_deskfleet/session/history" ? page : null
+  pause = true
+  h.request("writing", "_deskfleet/session/history", { sessionId: "1", afterSeq: "0" })
+  await blocked.promise
+  h.request("waiting", "_deskfleet/session/history", { sessionId: "2", afterSeq: "0" })
+  await nextTurn()
+  h.sessions.emit(event("2", { ...permission(), state: "resolved" }))
+  h.request("interactive", "_deskfleet/session/list")
+  await nextTurn()
+  resume.resolve()
+  await h.waitFor(message => message.id === "waiting")
+  assert.deepEqual(h.messages.map(message => message.id ?? message.method), ["writing", "_deskfleet/session/event", "interactive", "waiting"])
+  assert.deepEqual(h.messages[0]!.result, page)
+  assert.deepEqual(h.messages[3]!.result, page)
+})
+
 test("history compression is negotiated and preserves the original events", async t => {
   const sessions = new Sessions()
   const events = [{ text: "A long thought about the implementation. ".repeat(500) }]

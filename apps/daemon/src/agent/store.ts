@@ -126,7 +126,7 @@ export class AgentJournal {
   complete(command: AgentCommand, result: unknown): Promise<void> {
     return this.saveCommand({ ...command, status: "completed", result, completedAt: timestamp() })
   }
-  async history(id: string, afterSeq: string, limit = 100): Promise<AgentEvent[]> {
+  async history(id: string, afterSeq: string, limit = 100, pageBytes = AGENT_MESSAGE_BYTES): Promise<AgentEvent[]> {
     const size = Math.max(1, Math.min(limit, AGENT_HISTORY_MAX_EVENTS))
     const events: AgentEvent[] = []
     let cursor = afterSeq
@@ -139,7 +139,7 @@ export class AgentJournal {
       if (page.length < readSize || events.length === size) break
       // Stop reading more rows once there is enough history for a wire page.
       bytes += Buffer.byteLength(json)
-      if (bytes >= AGENT_MESSAGE_BYTES) break
+      if (bytes >= Math.min(pageBytes, AGENT_MESSAGE_BYTES)) break
       cursor = page.at(-1)!.seq
     }
     return events.map(compactCommandEvent)

@@ -1,3 +1,4 @@
+import { MUX_FRAME_BYTES, MUX_HEADER_BYTES } from "@deskfleet/protocol/mux"
 import { DataChannelErrorEvent, type DataChannel } from "./data-channel.ts"
 import type { MuxStream } from "./mux/connection.ts"
 
@@ -6,6 +7,7 @@ const logical = (source: Source): source is MuxStream => "onData" in source
 
 /** A logical channel preserves the existing client API and owns only its own stream. */
 export class MuxDataChannel extends EventTarget implements DataChannel {
+  readonly preferredChunkBytes = MUX_FRAME_BYTES - MUX_HEADER_BYTES
   onopen: DataChannel["onopen"] = null
   onmessage: DataChannel["onmessage"] = null
   onclose: DataChannel["onclose"] = null

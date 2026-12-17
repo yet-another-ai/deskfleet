@@ -17,6 +17,7 @@ interface PeerSession extends ChannelSession {
   sending: Promise<void>
   queuedBytes: number
   decoder: AgentMessageDecoder
+  historyRestore?: boolean
 }
 const errorOf = (value: unknown): Error => value instanceof Error ? value : new Error(String(value))
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value)
@@ -62,14 +63,18 @@ export class AgentClient {
 
   connect(): Promise<void> { return this.#transport.connect() }
 
+  get historyRestore(): boolean { return this.#transport.current?.historyRestore === true }
+
   async call<T>(method: string, params: unknown): Promise<T> {
     const connection = this.connect()
     await connection
     if (this.#transport.ready !== connection) throw new Error("Agent connection closed")
-    const compressHistory = method === "_deskfleet/session/history" && object(params) && typeof DecompressionStream !== "undefined"
+    const session = this.#transport.current!
+    const compress = (method === "_deskfleet/session/history" || method === "_deskfleet/session/subscribe" && session.historyRestore)
+      && object(params) && typeof DecompressionStream !== "undefined"
     const result = await new Promise<unknown>((resolve, reject) => {
       const id = ++this.#nextId
-      const sending = this.#send({ jsonrpc: "2.0", id, method, params: compressHistory ? { ...params, responseEncoding: "gzip" } : params })
+      const sending = this.#send({ jsonrpc: "2.0", id, method, params: compress ? { ...params, responseEncoding: "gzip" } : params })
       const pending: PendingRequest = { resolve, reject }
       this.#pending.set(id, pending)
       void sending.then(() => {
@@ -86,7 +91,12 @@ export class AgentClient {
         reject(errorOf(error))
       })
     })
-    if (compressHistory && object(result) && result.encoding === "gzip" && typeof result.data === "string") {
+    if (method === "initialize" && object(result) && object(result.agentCapabilities)) {
+      if (this.#transport.current !== session) throw new Error("Agent connection closed")
+      const meta = result.agentCapabilities._meta
+      session.historyRestore = object(meta) && object(meta.deskfleet) && meta.deskfleet.historyRestore === true
+    }
+    if (compress && object(result) && result.encoding === "gzip" && typeof result.data === "string") {
       const compressed = Uint8Array.from(atob(result.data), char => char.charCodeAt(0))
       const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream("gzip"))
       const reader = stream.getReader()
@@ -99,6 +109,8 @@ export class AgentClient {
         if (size > AGENT_MESSAGE_BYTES) { await reader.cancel(); throw new Error("Agent message exceeds the 32 MiB limit") }
         chunks.push(value)
       }
+      // Decode may outlive the channel after its JSON-RPC reply left #pending.
+      if (this.#transport.current !== session) throw new Error("Agent connection closed")
       const decoder = new TextDecoder("utf-8", { fatal: true })
       return JSON.parse(chunks.map(chunk => decoder.decode(chunk, { stream: true })).join("") + decoder.decode()) as T
     }
@@ -113,7 +125,7 @@ export class AgentClient {
     if (session.queuedBytes + bytes.length > AGENT_MESSAGE_BYTES + 1) return Promise.reject(new Error("Agent send queue is full"))
     session.queuedBytes += bytes.length
     const sending = session.sending.then(async () => {
-      const negotiated = session.peer?.sctp?.maxMessageSize
+      const negotiated = session.channel.preferredChunkBytes ?? session.peer?.sctp?.maxMessageSize
       const chunkSize = negotiated && Number.isFinite(negotiated) ? Math.min(AGENT_CHUNK_BYTES, negotiated) : AGENT_CHUNK_BYTES
       for (let offset = 0; offset < bytes.length; offset += chunkSize) {
         await this.#capacity(session)
