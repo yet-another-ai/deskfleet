@@ -73,6 +73,19 @@ export class MachineRuntime {
     return this.#all().flatMap(machine => machine.central.activeDesktopControllers())
   }
 
+  /** Emergency stop all remote desktop peers across every registration on this host. */
+  async disconnectDesktop(): Promise<number> {
+    const results = await Promise.allSettled(this.#all().map(machine => machine.central.disconnectDesktop()))
+    let disconnected = 0
+    const failures: unknown[] = []
+    for (const result of results) {
+      if (result.status === "fulfilled") disconnected += result.value
+      else failures.push(result.reason)
+    }
+    if (failures.length) console.error("Failed to close every remote desktop peer", new AggregateError(failures))
+    return disconnected
+  }
+
   onDesktopControllersChanged(listener: () => void): () => void {
     this.#controllerListeners.add(listener)
     return () => { this.#controllerListeners.delete(listener) }

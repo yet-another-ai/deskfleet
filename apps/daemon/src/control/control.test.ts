@@ -109,6 +109,7 @@ test("local control authenticates before native calls and privately publishes di
   const info = await client.call("hello", { token: discovery.token })
   assert.ok(info.name)
   assert.equal(info.activeDesktopViewers, 0)
+  assert.equal(await client.call("desktopDisconnect", {}), 0)
   assert.deepEqual(await client.call("capabilities", {}), await capabilities())
   await assert.rejects(client.call("shutdown", {}), /shutdown is unavailable/)
   await assert.rejects(startControlServer(peers, directory, capabilities), /already running/)

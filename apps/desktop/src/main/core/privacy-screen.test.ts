@@ -4,7 +4,7 @@ import { join } from "node:path"
 import type { Rectangle } from "electron"
 import { afterEach, expect, test, vi } from "vitest"
 
-vi.mock("electron", () => ({ BrowserWindow: class {}, screen: {} }))
+vi.mock("electron", () => ({ BrowserWindow: class {}, globalShortcut: {}, powerMonitor: {}, screen: {} }))
 
 import {
   PRIVACY_SCREEN_WINDOW_TITLE,
@@ -20,12 +20,14 @@ afterEach(async () => { await Promise.all(directories.splice(0).map(path => rm(p
 
 class FakeWindow implements PrivacyScreenWindow {
   bounds: Rectangle
+  page: string
   destroyed = false
   shows = 0
   readonly closed = new Set<() => void>()
 
-  constructor(display: PrivacyScreenDisplay) {
+  constructor(display: PrivacyScreenDisplay, page: string) {
     this.bounds = { x: display.x, y: display.y, width: display.width, height: display.height }
+    this.page = page
   }
 
   isDestroyed() { return this.destroyed }
@@ -47,10 +49,24 @@ function fixture() {
   const windows = new Map<number, FakeWindow>()
   const listeners = new Set<() => void>()
   const created: FakeWindow[] = []
+  const unregisterShortcut = vi.fn()
+  const unregisterLock = vi.fn()
+  let shortcutListener: (() => void) | undefined
+  let lockListener: ((locked: boolean) => void) | undefined
+  const registerEmergencyShortcut = vi.fn((listener: () => void) => {
+    shortcutListener = listener
+    return unregisterShortcut
+  })
+  const lockScreen = vi.fn(async () => {})
+  const onScreenLockChanged = vi.fn((listener: (locked: boolean) => void) => {
+    lockListener = listener
+    return unregisterLock
+  })
   const host: PrivacyScreenHost = {
+    emergencyShortcutLabel: "Ctrl+Alt+Shift+Esc",
     displays: () => displays.map(display => ({ ...display })),
-    createWindow(display) {
-      const window = new FakeWindow(display)
+    createWindow(display, page) {
+      const window = new FakeWindow(display, page)
       windows.set(display.id, window)
       created.push(window)
       return window
@@ -59,10 +75,16 @@ function fixture() {
       listeners.add(listener)
       return () => { listeners.delete(listener) }
     },
+    registerEmergencyShortcut,
+    lockScreen,
+    onScreenLockChanged,
   }
   return {
     host, created, windows,
     listeners,
+    registerEmergencyShortcut, unregisterShortcut, lockScreen, onScreenLockChanged, unregisterLock,
+    triggerShortcut: () => shortcutListener?.(),
+    setScreenLocked: (locked: boolean) => lockListener?.(locked),
     setDisplays(next: PrivacyScreenDisplay[]) { displays = next; for (const listener of listeners) listener() },
   }
 }
@@ -87,7 +109,10 @@ test("defaults off and covers every display only while enabled and a viewer is c
     { x: 1280, y: 0, width: 1920, height: 1080 },
   ])
   expect(f.created.every(window => window.shows === 1)).toBe(true)
+  expect(f.created.every(window => window.page.includes("DeskFleet is controlling this computer"))).toBe(true)
+  expect(f.created.every(window => window.page.includes("Ctrl+Alt+Shift+Esc"))).toBe(true)
   expect(JSON.parse(await readFile(f.path, "utf8"))).toEqual({ enabled: true })
+  expect(f.registerEmergencyShortcut).toHaveBeenCalledOnce()
 
   f.setDisplays([
     { id: 2, x: 0, y: 0, width: 1024, height: 768 },
@@ -101,8 +126,10 @@ test("defaults off and covers every display only while enabled and a viewer is c
   f.controller.setRemoteDesktopActive(false)
   expect([...f.windows.values()].every(window => window.destroyed)).toBe(true)
   expect(f.listeners.size).toBe(0)
+  expect(f.unregisterShortcut).toHaveBeenCalledOnce()
   expect(f.controller.get()).toEqual({ enabled: true })
   f.controller.close()
+  expect(f.unregisterLock).toHaveBeenCalledOnce()
 })
 
 test("restores the saved preference and releases overlays on close without rewriting it", async () => {
@@ -143,10 +170,58 @@ test("invalid persisted preferences are reported without covering displays", asy
   expect(f.created).toEqual([])
 })
 
-test("the cover document is local-only and uses the native exclusion title", () => {
-  const document = privacyScreenDocument()
+test("the cover document is local-only, identifies DeskFleet, and shows the emergency shortcut", () => {
+  const document = privacyScreenDocument("Ctrl+Alt+Shift+Esc")
   expect(document).toContain(`<title>${PRIVACY_SCREEN_WINDOW_TITLE}</title>`)
   expect(document).toContain("default-src 'none'")
-  expect(document).toContain("Remote desktop in progress")
+  expect(document).toContain("DeskFleet is controlling this computer")
+  expect(document).toContain("DeskFleet")
+  expect(document).toContain("Ctrl+Alt+Shift+Esc")
   expect(document).not.toContain("<script")
+})
+
+test("the local emergency shortcut stops remote control, locks the screen, and keeps the cover until complete", async () => {
+  const f = await controllerFixture()
+  let stopResolve!: () => void
+  let lockResolve!: () => void
+  const stop = vi.fn(() => new Promise<void>(resolve => { stopResolve = resolve }))
+  const lock = vi.fn(() => new Promise<void>(resolve => { lockResolve = resolve }))
+  f.controller.setRemoteDesktopStopper(stop)
+  f.lockScreen.mockImplementation(lock)
+  f.controller.setRemoteDesktopActive(true)
+  f.controller.setEnabled(true)
+  expect(f.registerEmergencyShortcut).toHaveBeenCalledOnce()
+
+  f.triggerShortcut()
+  expect(stop).toHaveBeenCalledOnce()
+  expect(lock).toHaveBeenCalledOnce()
+  expect([...f.windows.values()].every(window => !window.destroyed)).toBe(true)
+
+  stopResolve()
+  await Promise.resolve()
+  await Promise.resolve()
+  expect(f.windows.get(1)?.isDestroyed()).toBe(false)
+
+  lockResolve()
+  await vi.waitFor(() => expect([...f.windows.values()].every(window => window.destroyed)).toBe(true))
+  expect(f.unregisterShortcut).toHaveBeenCalledOnce()
+  f.triggerShortcut()
+  expect(stop).toHaveBeenCalledOnce()
+})
+
+test("OS screen lock hides covers and the shortcut until the screen unlocks", async () => {
+  const f = await controllerFixture()
+  f.controller.setRemoteDesktopActive(true)
+  f.controller.setEnabled(true)
+  expect([...f.windows.values()].filter(window => !window.destroyed)).toHaveLength(2)
+  expect(f.registerEmergencyShortcut).toHaveBeenCalledOnce()
+
+  f.setScreenLocked(true)
+  expect([...f.windows.values()].every(window => window.destroyed)).toBe(true)
+  expect(f.unregisterShortcut).toHaveBeenCalledOnce()
+
+  f.setScreenLocked(false)
+  await vi.waitFor(() => expect([...f.windows.values()].filter(window => !window.destroyed)).toHaveLength(2))
+  expect(f.registerEmergencyShortcut).toHaveBeenCalledTimes(2)
+  f.controller.close()
 })

@@ -177,6 +177,8 @@ class ControlConnection {
       case "shutdown":
         if (!this.#onShutdownRequested) throw new Error("Daemon shutdown is unavailable")
         return null
+      case "desktopDisconnect":
+        return this.#machine.disconnectDesktop()
       case "capabilities":
         return this.#capabilities()
     }

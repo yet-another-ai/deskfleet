@@ -80,6 +80,7 @@ function validateControlParams<M extends ControlMethod>(method: M, value: unknow
     case "centralStatus":
     case "capabilities":
     case "shutdown":
+    case "desktopDisconnect":
       break
     default: {
       const operation = typeof method === "string" && /^[A-Za-z][A-Za-z0-9]{0,127}$/u.test(method) ? `: ${method}` : ""

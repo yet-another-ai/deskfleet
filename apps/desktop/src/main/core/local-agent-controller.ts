@@ -21,6 +21,8 @@ export interface LocalAgentConnection {
   refreshPermissions(): Promise<DesktopPermissionsState>
   requestPermission(permission: DesktopPermissionKind): Promise<DesktopPermissionsState>
   shutdown(): Promise<void>
+  /** Emergency stop: close every remote desktop peer before locking the local screen. */
+  disconnectDesktop(): Promise<number>
   close(): void
 }
 
@@ -73,6 +75,13 @@ export class LocalAgentController {
   get state(): LocalAgentState { return { ...this.#state } }
   get registrations(): LocalAgentRegistrations | undefined { return this.#runtime.registrations }
   get desktopControllers(): ActiveDesktopController[] { return this.#desktopControllers.map(controller => ({ ...controller })) }
+
+  /** Emergency stop: close every remote desktop peer through the live local daemon connection. */
+  async disconnectDesktop(): Promise<number> {
+    const connection = this.#connection
+    if (!connection || connection.closed) return 0
+    return connection.disconnectDesktop()
+  }
 
   onDesktopControllersChanged(listener: (controllers: ActiveDesktopController[]) => void): () => void {
     this.#controllerListeners.add(listener)

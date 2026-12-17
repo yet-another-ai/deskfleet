@@ -2992,8 +2992,9 @@
     "unavailable": "当前平台不支持网页预览。"
   },
   "privacyScreen": {
-    "coveredTitle": "远程桌面连接中",
-    "coveredDescription": "屏幕已遮挡以保护隐私，连接结束后将自动恢复。"
+    "coveredTitle": "DeskFleet 正在控制此电脑",
+    "coveredDescription": "屏幕已遮挡以保护隐私，连接结束后将自动恢复。",
+    "emergencyHint": "按 {shortcut} 可停止远程控制并锁定此电脑。"
   },
   "startup": {
     "keychainUnavailable": "无法访问「登录」钥匙串，请解锁后重试。",

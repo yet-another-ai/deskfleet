@@ -25,6 +25,7 @@ async function fixture(running = false) {
     running = false
     current!.close()
   })
+  const disconnectDesktop = vi.fn(async () => 0)
   const runtime: LocalAgentRuntime = {
     connect: vi.fn(async (onDisconnect, onPermissionsChanged, onDesktopControllersChanged, onDesktopViewersChanged) => {
       if (!running) throw Object.assign(new Error("Not running"), { code: "ENOENT" })
@@ -41,6 +42,7 @@ async function fixture(running = false) {
         refreshPermissions: vi.fn(async () => permissions),
         requestPermission: vi.fn(async () => permissions),
         shutdown,
+        disconnectDesktop,
         close() { closed = true; onDisconnect(new Error("Disconnected")) },
       }
       return current
@@ -51,7 +53,7 @@ async function fixture(running = false) {
   }
   const emit = vi.fn()
   return {
-    path, runtime, emit, shutdown, viewers,
+    path, runtime, emit, shutdown, viewers, disconnectDesktop,
     controller: new LocalAgentController(path, runtime, emit, viewers),
     desktopViewerCount: (active: number) => desktopViewersChanged?.(active),
     disconnect: () => { running = false; disconnect?.(new Error("Daemon exited")) },
@@ -69,6 +71,15 @@ test("fresh settings start the local Agent by default and quitting closes the ho
   await f.controller.close()
   expect(f.runtime.close).toHaveBeenCalledOnce()
   expect(f.shutdown).not.toHaveBeenCalled()
+})
+
+test("disconnectDesktop stops remote desktop peers through the live daemon connection", async () => {
+  const f = await fixture()
+  await f.controller.initialize()
+  f.disconnectDesktop.mockResolvedValueOnce(3)
+  await expect(f.controller.disconnectDesktop()).resolves.toBe(3)
+  await f.controller.setEnabled(false)
+  await expect(f.controller.disconnectDesktop()).resolves.toBe(0)
 })
 
 test("forwards remote desktop viewer changes and clears them when the local Agent stops", async () => {

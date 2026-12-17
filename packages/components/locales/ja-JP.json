@@ -2967,8 +2967,9 @@
     "unavailable": "このプラットフォームでは Web プレビューを利用できません。"
   },
   "privacyScreen": {
-    "coveredTitle": "リモートデスクトップ接続中",
-    "coveredDescription": "プライバシーを保護するため画面を隠しています。セッションが終了すると元に戻ります。"
+    "coveredTitle": "DeskFleet がこのコンピューターを操作しています",
+    "coveredDescription": "プライバシーを保護するため画面を隠しています。セッションが終了すると元に戻ります。",
+    "emergencyHint": "{shortcut} を押すとリモート操作を停止してこのコンピューターをロックします。"
   },
   "startup": {
     "keychainUnavailable": "ログインキーチェーンにアクセスできません。ロックを解除して再試行してください。",

@@ -121,6 +121,8 @@ export class CentralClient {
 
   activeDesktopViewers(): number { return this.#peers.activeDesktopViewers }
 
+  disconnectDesktop(): Promise<number> { return this.#peers.closeDesktopPeers() }
+
   onReady(listener: () => void): () => void {
     this.#readyListeners.add(listener)
     return () => this.#readyListeners.delete(listener)

@@ -451,6 +451,15 @@ the daemon hosted or reused by this desktop client. It is disabled by default.
 The preference is saved in `privacy-screen.json` under Electron's `userData`
 directory and restored on startup.
 
+The cover identifies DeskFleet as the controller and explains that the screen is
+hidden for privacy. While the cover is visible, a local emergency shortcut
+(`⌘⌥⇧⎋` on macOS, `Ctrl+Alt+Shift+Esc` elsewhere) stops every remote desktop
+peer through the authenticated local daemon connection and locks the local OS
+session. Any follow-up use of the computer therefore requires the normal OS
+unlock. The local shortcut is registered only while the cover is visible, and
+cover windows hide while the OS is locked; unlocking lets normal privacy-screen
+behavior resume if a remote desktop session is still active.
+
 The main process learns the active non-preview viewer count from the local
 daemon connection. Background desktop previews use explicit `preview` streams
 and do not activate the cover. When the last full viewer disconnects, the
@@ -464,7 +473,9 @@ macOS ScreenCaptureKit ignores `NSWindowSharingNone`, so the macOS capture
 backend excludes windows titled `DeskFleet Privacy Screen`. Remote viewers
 therefore keep seeing the desktop while people near the host see only the
 cover. Adding or moving a display updates the cover windows while a session is
-active.
+active. Locking uses `SACLockScreenImmediate` on macOS, `LockWorkStation` on
+Windows, and `loginctl lock-session` with an `xdg-screensaver lock` fallback on
+Linux.
 
 ## Worktree root directory
 

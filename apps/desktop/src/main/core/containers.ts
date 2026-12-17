@@ -152,6 +152,7 @@ export function createDesktopCoreContainer(options: DesktopCoreContainerOptions)
         state => publishLocalAgentState(state, dependsOn.mainIpc),
         active => dependsOn.privacyScreen.setRemoteDesktopActive(active > 0),
       )
+      dependsOn.privacyScreen.setRemoteDesktopStopper(() => ctrl.disconnectDesktop())
       on("stop", () => ctrl.close())
       return ctrl
     },

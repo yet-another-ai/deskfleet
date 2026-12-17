@@ -62,6 +62,13 @@ pub struct NativeInfo {
     pub arch: String,
 }
 
+/// Lock the current interactive OS session for the privacy screen emergency action.
+#[napi]
+pub fn lock_screen() -> napi::Result<()> {
+    deskfleet_native::screen_lock::lock_screen()
+        .map_err(|error| napi::Error::from_reason(error.to_string()))
+}
+
 /// Report the loaded addon version and platform without requiring a display.
 #[napi]
 pub fn native_info() -> NativeInfo {

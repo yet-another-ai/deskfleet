@@ -178,6 +178,8 @@ export interface ControlMethods {
   localClose: { params: { peerId: string }; result: null }
   hello: { params: { token: string }; result: LocalDaemonInfo }
   shutdown: { params: Record<string, never>; result: null }
+  /** Emergency stop: close every active remote desktop peer and return the stopped count. */
+  desktopDisconnect: { params: Record<string, never>; result: number }
   capabilities: { params: Record<string, never>; result: DesktopCapabilities }
 }
 

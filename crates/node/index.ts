@@ -30,6 +30,11 @@ export function nativeInfo(): NativeInfo {
   return (bindings ??= loadBindings()).nativeInfo()
 }
 
+/** Lock the current interactive OS session for the privacy screen emergency action. */
+export function lockScreen(): void {
+  (bindings ??= loadBindings()).lockScreen()
+}
+
 export function gitInspectPolicy(path: string, gitDirOnly = false) {
   return (bindings ??= loadBindings()).gitInspectPolicy(path, gitDirOnly)
 }

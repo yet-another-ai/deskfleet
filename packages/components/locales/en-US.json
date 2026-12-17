@@ -2992,8 +2992,9 @@
     "unavailable": "Web preview is unavailable on this platform."
   },
   "privacyScreen": {
-    "coveredTitle": "Remote desktop in progress",
-    "coveredDescription": "This screen is hidden to protect your privacy. It will return when the session ends."
+    "coveredTitle": "DeskFleet is controlling this computer",
+    "coveredDescription": "This screen is hidden to protect your privacy. It will return when the session ends.",
+    "emergencyHint": "Press {shortcut} to stop remote control and lock this computer."
   },
   "startup": {
     "keychainUnavailable": "The login keychain is unavailable. Unlock it and try again.",

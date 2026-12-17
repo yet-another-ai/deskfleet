@@ -93,6 +93,7 @@ export function createLocalAgentRuntime(options: LocalAgentRuntimeOptions): Loca
           return permissions!
         },
         shutdown: async () => { await client.call("shutdown", {}) },
+        disconnectDesktop: () => client.call("desktopDisconnect", {}),
         close: () => {
           activeDesktopViewers = 0
           onDesktopViewersChanged(0)

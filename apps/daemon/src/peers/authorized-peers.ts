@@ -621,6 +621,17 @@ export class AuthorizedPeers {
     return release
   }
 
+  /** Emergency stop: close every desktop peer, including previews and pending starts. */
+  async closeDesktopPeers(): Promise<number> {
+    const ids = [...this.#peers.values()]
+      .filter(peer => peer.authorization.purpose === "desktop")
+      .map(peer => peer.authorization.peerId)
+    const results = await Promise.allSettled(ids.map(id => this.close(id)))
+    const failures = results.flatMap(result => result.status === "rejected" ? [result.reason] : [])
+    if (failures.length) throw new AggregateError(failures, "Failed to close remote desktop peers")
+    return ids.length
+  }
+
   async closeAll(): Promise<void> {
     const results = await Promise.allSettled([...new Set([...this.#peers.keys(), ...this.#closing.keys()])].map(id => this.close(id)))
     const failures = results.flatMap(result => result.status === "rejected" ? [result.reason] : [])

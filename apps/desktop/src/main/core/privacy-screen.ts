@@ -1,4 +1,5 @@
-import { BrowserWindow, screen, type Rectangle } from "electron"
+import { lockScreen as lockNativeScreen } from "@deskfleet/native"
+import { BrowserWindow, globalShortcut, powerMonitor, screen, type Rectangle } from "electron"
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { dirname } from "node:path"
 import type { PrivacyScreenState } from "@deskfleet/client/settings"
@@ -21,9 +22,17 @@ export interface PrivacyScreenWindow {
 
 /** Platform window host, injectable so controller tests do not create real windows. */
 export interface PrivacyScreenHost {
+  /** Human-readable local shortcut that stops remote control and locks this computer. */
+  readonly emergencyShortcutLabel: string
   displays(): PrivacyScreenDisplay[]
-  createWindow(display: PrivacyScreenDisplay): PrivacyScreenWindow
+  createWindow(display: PrivacyScreenDisplay, page: string): PrivacyScreenWindow
   onDisplaysChanged(listener: () => void): () => void
+  /** Register the local emergency shortcut while covers are visible; returns an unregister callback. */
+  registerEmergencyShortcut(listener: () => void): () => void
+  /** Lock the local interactive OS session. */
+  lockScreen(): Promise<void>
+  /** Observe local OS screen lock/unlock changes; returns an unsubscribe callback. */
+  onScreenLockChanged(listener: (locked: boolean) => void): () => void
 }
 
 function escapeHtml(value: string): string {
@@ -31,9 +40,10 @@ function escapeHtml(value: string): string {
 }
 
 /** Static capture-safe cover page shown on every local display during a remote desktop session. */
-export function privacyScreenDocument(): string {
+export function privacyScreenDocument(emergencyShortcut: string): string {
   const title = escapeHtml(t("privacyScreen.coveredTitle"))
   const description = escapeHtml(t("privacyScreen.coveredDescription"))
+  const emergencyHint = escapeHtml(t("privacyScreen.emergencyHint", { shortcut: emergencyShortcut }))
   return `<!doctype html>
 <html>
 <head>
@@ -43,14 +53,17 @@ export function privacyScreenDocument(): string {
 <style>
 :root { color-scheme: dark }
 html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #000 }
-body { display: grid; place-items: center; color: rgba(255, 255, 255, 0.6); font: menu; text-align: center }
-main { display: flex; flex-direction: column; align-items: center; gap: 10px; max-width: 32rem; padding: 2rem }
+body { display: grid; place-items: center; color: rgba(255, 255, 255, 0.68); font: menu; text-align: center }
+main { display: flex; flex-direction: column; align-items: center; gap: 10px; max-width: 34rem; padding: 2rem }
+.brand { display: inline-flex; align-items: center; gap: 8px; margin-bottom: 18px; font-size: 14px; font-weight: 600; letter-spacing: 0.04em; color: rgba(255, 255, 255, 0.86) }
+.brand-mark { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 7px; background: rgba(255, 255, 255, 0.14); font-size: 13px; font-weight: 700; letter-spacing: 0 }
 .lock { width: 42px; height: 42px; border: 2px solid currentColor; border-radius: 12px; opacity: 0.55 }
-h1 { margin: 0; font-size: 16px; font-weight: 500; letter-spacing: 0.01em }
+h1 { margin: 0; font-size: 16px; font-weight: 500; letter-spacing: 0.01em; color: rgba(255, 255, 255, 0.9) }
 p { margin: 0; font-size: 13px; line-height: 1.6; opacity: 0.8 }
+.hint { margin-top: 8px; padding: 6px 12px; border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 999px; font-size: 12px; color: rgba(255, 255, 255, 0.78); background: rgba(255, 255, 255, 0.04) }
 </style>
 </head>
-<body><main role="status"><div class="lock" aria-hidden="true"></div><h1>${title}</h1><p>${description}</p></main></body>
+<body><main role="status"><div class="brand"><span class="brand-mark" aria-hidden="true">D</span><span>DeskFleet</span></div><div class="lock" aria-hidden="true"></div><h1>${title}</h1><p>${description}</p><p class="hint">${emergencyHint}</p></main></body>
 </html>`
 }
 
@@ -60,9 +73,11 @@ function displayBounds(display: PrivacyScreenDisplay): Rectangle {
 
 /** Electron windows cover every display and rely on desktop capture exclusion or title filtering. */
 export function createElectronPrivacyScreenHost(platform = process.platform): PrivacyScreenHost {
+  const emergencyAccelerator = platform === "darwin" ? "Command+Alt+Shift+Escape" : "CommandOrControl+Alt+Shift+Escape"
   return {
+    emergencyShortcutLabel: platform === "darwin" ? "⌘⌥⇧⎋" : "Ctrl+Alt+Shift+Esc",
     displays: () => screen.getAllDisplays().map(display => ({ id: display.id, ...display.bounds })),
-    createWindow(display) {
+    createWindow(display, page) {
       const window = new BrowserWindow({
         ...displayBounds(display),
         title: PRIVACY_SCREEN_WINDOW_TITLE,
@@ -110,7 +125,7 @@ export function createElectronPrivacyScreenHost(platform = process.platform): Pr
         if (showRequested && ready && !window.isDestroyed()) window.showInactive()
       }
       window.once("ready-to-show", () => { ready = true; present() })
-      void window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(privacyScreenDocument())}`).then(() => {
+      void window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(page)}`).then(() => {
         if (window.isDestroyed()) return
         ready = true
         present()
@@ -138,6 +153,38 @@ export function createElectronPrivacyScreenHost(platform = process.platform): Pr
         screen.removeListener("display-metrics-changed", listener)
       }
     },
+    registerEmergencyShortcut(listener) {
+      if (typeof globalShortcut?.register !== "function") return () => {}
+      try {
+        const registered = globalShortcut.register(emergencyAccelerator, listener)
+        if (!registered) {
+          console.error(`Could not register privacy screen emergency shortcut ${emergencyAccelerator}`)
+          return () => {}
+        }
+      } catch (error) {
+        console.error("Could not register privacy screen emergency shortcut", error)
+        return () => {}
+      }
+      return () => {
+        try { globalShortcut.unregister(emergencyAccelerator) }
+        catch (error) { console.error("Could not unregister privacy screen emergency shortcut", error) }
+      }
+    },
+    async lockScreen() {
+      lockNativeScreen()
+    },
+    onScreenLockChanged(listener) {
+      if (typeof powerMonitor?.on !== "function") return () => {}
+      const locked = () => listener(true)
+      const unlocked = () => listener(false)
+      powerMonitor.on("lock-screen", locked)
+      powerMonitor.on("unlock-screen", unlocked)
+      return () => {
+        if (typeof powerMonitor.removeListener !== "function") return
+        powerMonitor.removeListener("lock-screen", locked)
+        powerMonitor.removeListener("unlock-screen", unlocked)
+      }
+    },
   }
 }
 
@@ -151,14 +198,26 @@ export class PrivacyScreenController {
   readonly #host: PrivacyScreenHost
   readonly #windows = new Map<number, PrivacyScreenWindow>()
   #unsubscribeDisplays: (() => void) | undefined
+  #unregisterShortcut: (() => void) | undefined
+  #unsubscribeLock: () => void
+  #stopRemoteControl: (() => Promise<unknown> | unknown) | undefined
   #enabled = false
   #loaded = false
   #remoteDesktopActive = false
+  #screenLocked = false
+  #emergencyRunning = false
+  #emergencyHold = false
   #closed = false
 
   constructor(path: string, host: PrivacyScreenHost = createElectronPrivacyScreenHost()) {
     this.#path = path
     this.#host = host
+    this.#unsubscribeLock = host.onScreenLockChanged(locked => { this.#handleScreenLockChanged(locked) })
+  }
+
+  /** Wired by the desktop host to stop remote desktop peers before locking the screen. */
+  setRemoteDesktopStopper(stopper: () => Promise<unknown> | unknown): void {
+    this.#stopRemoteControl = stopper
   }
 
   get(): PrivacyScreenState {
@@ -219,11 +278,45 @@ export class PrivacyScreenController {
   close(): void {
     this.#closed = true
     this.#remoteDesktopActive = false
+    this.#emergencyHold = false
+    this.#unsubscribeLock()
     this.#hide()
   }
 
   #shouldCover(): boolean {
-    return !this.#closed && this.#enabled && this.#remoteDesktopActive
+    if (this.#closed || this.#screenLocked || !this.#enabled) return false
+    return this.#remoteDesktopActive || this.#emergencyHold
+  }
+
+  #handleScreenLockChanged(locked: boolean): void {
+    if (this.#closed || this.#screenLocked === locked) return
+    this.#screenLocked = locked
+    try { this.#sync() }
+    catch (error) { console.error("Could not update privacy screen lock state", error) }
+  }
+
+  async #emergencyStop(): Promise<void> {
+    if (this.#closed || this.#emergencyRunning || !this.#shouldCover()) return
+    this.#emergencyRunning = true
+    this.#emergencyHold = true
+    this.#syncQuietly()
+    let stop: Promise<unknown> = Promise.resolve()
+    try { stop = Promise.resolve(this.#stopRemoteControl?.()) }
+    catch (error) { stop = Promise.reject(error) }
+    let lock: Promise<unknown> = Promise.resolve()
+    try { lock = Promise.resolve(this.#host.lockScreen()) }
+    catch (error) { lock = Promise.reject(error) }
+    const [stopResult, lockResult] = await Promise.allSettled([stop, lock])
+    if (stopResult.status === "rejected") {
+      console.error("Could not disconnect remote desktop during privacy screen emergency stop", stopResult.reason)
+    }
+    if (lockResult.status === "rejected") {
+      console.error("Could not lock the computer during privacy screen emergency stop", lockResult.reason)
+    }
+    this.#emergencyRunning = false
+    this.#emergencyHold = false
+    this.#remoteDesktopActive = false
+    this.#syncQuietly()
   }
 
   #sync(): void {
@@ -237,6 +330,10 @@ export class PrivacyScreenController {
         catch (error) { console.error("Could not update privacy screen displays", error) }
       })
     }
+    if (!this.#unregisterShortcut) {
+      this.#unregisterShortcut = this.#host.registerEmergencyShortcut(() => { void this.#emergencyStop() })
+    }
+    const page = privacyScreenDocument(this.#host.emergencyShortcutLabel)
     const displays = this.#host.displays()
     const current = new Set<number>()
     for (const display of displays) {
@@ -251,7 +348,7 @@ export class PrivacyScreenController {
           continue
         }
       }
-      const window = this.#host.createWindow(display)
+      const window = this.#host.createWindow(display, page)
       this.#windows.set(display.id, window)
       window.onClosed(() => {
         if (this.#windows.get(display.id) !== window) return
@@ -278,6 +375,8 @@ export class PrivacyScreenController {
   }
 
   #hide(): void {
+    this.#unregisterShortcut?.()
+    this.#unregisterShortcut = undefined
     this.#unsubscribeDisplays?.()
     this.#unsubscribeDisplays = undefined
     for (const window of this.#windows.values()) {
