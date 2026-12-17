@@ -4,6 +4,7 @@ import type { CentralApi, CentralEvent } from "@deskfleet/client/central"
 import type { HostApi } from "@deskfleet/client/desktop-api"
 import type { DesktopErrorReportingContext } from "@deskfleet/client/error-reporting-context"
 import type { FileReadResourceProgress, FilesApi } from "@deskfleet/client/files"
+import { readIncomingShareFile, type IncomingShareApi } from "@deskfleet/client/incoming-share"
 import type { GoogleTagMessage } from "@deskfleet/client/google-tag"
 import type { LocalChannelEvent, LocalChannelsApi } from "@deskfleet/client/local-channels"
 import { RelayConnectionError, type RelayDeniedReason } from "@deskfleet/client/relay"
@@ -13,7 +14,7 @@ import {
   appearanceChangedEvent, appearanceEvents, applicationDevtoolsChangedEvent, applicationEvents, applicationExitPromptChangedEvent, applicationsEvents,
   centralContextEvent, centralEvent, centralEvents,
   filesChangedEvent, filesEvents, filesReadResourceEvent,
-  filesUploadAttachmentEvent, googleTagEvents, localChannelEvents,
+  filesUploadAttachmentEvent, googleTagEvents, incomingShareEvent, incomingShareEvents, localChannelEvents,
   MAIN_IPC_CHANNEL, MAIN_IPC_ERROR_CHANNEL, muxChannelEvents, nativeDesktopEvents,
   networkDiagnosticsEvents, onboardingEvents, openNotificationSessionEvent,
   settingsChangedEvent, settingsEvents, speechEvent,
@@ -149,6 +150,14 @@ export function createDesktopRendererClient(
     uploadAttachment: (request, options) => consumeStream(mainCtx, filesUploadAttachmentEvent, request, options),
     onChanged: listener => onEvent(mainCtx, filesChangedEvent, listener),
   }
+  const incomingShareBase = invokeApi(mainCtx, incomingShareEvents)
+  const incomingShare: IncomingShareApi = {
+    takePending: async () => (await incomingShareBase.takePending()) ?? undefined,
+    readFile: (shareId, fileId) => readIncomingShareFile(shareId, fileId, (id, file, offset, length) =>
+      incomingShareBase.readFileChunk({ shareId: id, fileId: file, offset, length })),
+    discard: shareId => incomingShareBase.discard(shareId),
+    onPending: listener => onEvent(mainCtx, incomingShareEvent, () => listener()),
+  }
   const appRaw = invokeApi(mainCtx, applicationEvents)
   const { getLinuxKeyring, setLinuxKeyring, ...settingsBase } = invokeApi(mainCtx, settingsEvents)
   const settingsRaw = bridge.platform === "linux" ? { ...settingsBase, getLinuxKeyring, setLinuxKeyring } : settingsBase
@@ -165,6 +174,7 @@ export function createDesktopRendererClient(
     locale: bridge.locale,
     ...(central ? { central, onboarding: invokeApi(mainCtx, onboardingEvents) } : {}),
     onOpenNotificationSession: listener => onEvent(mainCtx, openNotificationSessionEvent, listener),
+    incomingShare,
     application: {
       restart: appRaw.restart,
       edit: appRaw.edit,

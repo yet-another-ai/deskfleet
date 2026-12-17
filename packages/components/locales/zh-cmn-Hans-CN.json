@@ -3118,5 +3118,34 @@
       "commandDuplicate": "另一个提示词片段已使用此命令。",
       "content": "请输入提示词内容。"
     }
+  },
+  "share": {
+    "title": "分享到 DeskFleet",
+    "description": "将这些文件发送到机器文件夹，或作为附件添加到会话。",
+    "files": "分享的文件",
+    "team": "团队",
+    "machine": "机器",
+    "chooseMachine": "选择机器",
+    "loadingMachines": "正在加载机器…",
+    "noMachines": "此团队没有机器。",
+    "machineOffline": "此机器离线。请选择在线机器或稍后重试。",
+    "destination": "目标位置",
+    "session": "会话",
+    "machineFolder": "机器文件夹",
+    "chooseSession": "选择会话",
+    "loadingSessions": "正在加载会话…",
+    "noSessions": "此机器没有活动会话。请改为发送到机器文件夹。",
+    "untitled": "未命名会话",
+    "message": "消息",
+    "messageHint": "随文件一起发送的可选说明。",
+    "defaultMessageOne": "分享的文件：{names}",
+    "defaultMessageMany": "分享的 {count} 个文件：{names}",
+    "destinationFolder": "目标文件夹",
+    "loadingFolder": "正在加载目标文件夹…",
+    "changeFolder": "更改",
+    "send": "发送",
+    "sent": "文件已发送到传输队列。",
+    "machineRequired": "请先选择机器。",
+    "unavailable": "此设备不支持文件分享。"
   }
 }

@@ -3,6 +3,7 @@ import { defineKey, type KeyReference } from "injeca"
 import type { AuvPermissionsController } from "./auv-permissions-controller.ts"
 import type { ExitPrompt } from "./exit-prompt.ts"
 import type { MainIpcContext } from "./ipc.ts"
+import type { IncomingShareController } from "./incoming-share.ts"
 import type { KeepAwakeController } from "./keep-awake.ts"
 import type { LocalAgentController } from "./local-agent-controller.ts"
 import type { NotificationSettingsController } from "./notification-settings.ts"
@@ -31,6 +32,7 @@ export const localAgentCoreKey = defineKey<LocalAgentController>("deskfleet:desk
 export const notificationSettingsCoreKey = defineKey<NotificationSettingsController>("deskfleet:desktop-main:core:notification-settings", { exclusive: true })
 export const exitPromptCoreKey = defineKey<ExitPrompt>("deskfleet:desktop-main:core:exit-prompt", { exclusive: true })
 export const updatesCoreKey = defineKey<DesktopUpdatesUnit>("deskfleet:desktop-main:core:updates", { exclusive: true })
+export const incomingShareCoreKey = defineKey<IncomingShareController>("deskfleet:desktop-main:core:incoming-share", { exclusive: true })
 
 /** Private main-process core keys isolated from every plugin container. */
 export const DESKTOP_MAIN_CORE_PRIVATE_KEYS: readonly KeyReference[] = [
@@ -49,4 +51,5 @@ export const DESKTOP_MAIN_CORE_PRIVATE_KEYS: readonly KeyReference[] = [
   notificationSettingsCoreKey,
   exitPromptCoreKey,
   updatesCoreKey,
+  incomingShareCoreKey,
 ]

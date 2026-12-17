@@ -69,6 +69,8 @@ mac:
       to: ../MacOS/auv
     - from: out/native/deskfleet-viewer
       to: native/deskfleet-viewer
+    - from: out/mac-share/DeskFleetShare.appex
+      to: ../PlugIns/DeskFleetShare.appex
   binaries:
     - Contents/MacOS/auv
     - Contents/Resources/native/deskfleet-viewer

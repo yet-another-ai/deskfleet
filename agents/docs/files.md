@@ -278,6 +278,37 @@ through Files and file sharing. Credentials and transfer staging remain outside
 Documents. The iOS bridge bundles a FileTimestamp privacy manifest declaring app-container
 metadata access (`C617.1`) and metadata access for user-selected folders (`3B52.1`).
 
+## System share menu
+
+The iOS/iPadOS Share Extension writes copied attachments and a manifest into the
+`DeskFleetShareInbox` App Group directory, then opens
+`ai.yetanother.deskfleet://share`. The host bridge imports the staged files into
+`Documents/Shared/<shareId>/` only when the signed-in account is ready to present
+the destination picker. The existing native local Files endpoint reads those
+documents for machine or session transfers. File reads for session attachment
+uploads cross the Capacitor bridge in bounded base64 chunks; machine-folder
+transfers stay on the native transfer queue. Discarding a share removes its
+imported directory and cache entry.
+
+The macOS Share Extension writes its manifest and copied files in the extension's
+temporary container and opens `ai.yetanother.deskfleet://share?manifest=...`.
+Electron's main process imports copies into
+`<userData>/incoming-shares/<shareId>/` and exposes only metadata and bounded
+base64 chunks to the renderer. It keeps paths and filesystem access out of the
+renderer and shows/focuses the main window when a share arrives. Closing the
+destination picker before starting a transfer discards the imported share; a
+completed machine-folder transfer discards it, while failed transfers retain the
+source for retry.
+
+The destination picker is account-scoped so it works before a machine surface is
+selected. Users choose a Team and Machine, then either a Session or a machine
+folder. Session sends upload each file to the target Session's attachment
+directory, submit a user message containing resource links (and an optional note),
+and navigate to that Session. Machine-folder sends enqueue one root file per
+shared attachment through the existing account-level transfer queue to the chosen
+destination directory. Destination state and Session messages are scoped by the
+selected Team and Machine IDs.
+
 Native reads and writes pass bounded chunks through the bridge, encoded as base64
 only at that boundary. Incoming files are staged in the application's cache and
 must finish before publication. Android copies through native streams because

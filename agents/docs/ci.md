@@ -284,6 +284,7 @@ Configure these environment variables:
 | `SENTRY_URL` | Optional self-hosted Sentry URL; defaults to `https://sentry.io/`. |
 | `IOS_APP_PROFILE_NAME` | Exact name of the existing App Store Connect provisioning profile for `ai.yetanother.deskfleet`. |
 | `IOS_BROADCAST_PROFILE_NAME` | Exact name of the existing App Store Connect provisioning profile for `ai.yetanother.deskfleet.BroadcastUpload`. |
+| `IOS_SHARE_PROFILE_NAME` | Exact name of the existing App Store Connect provisioning profile for `ai.yetanother.deskfleet.ShareExtension`. |
 | `DESKFLEET_WINDOWS_SERVICE_PUBLIC_KEYS` | Comma-separated `<keyId>:<base64 DER SPKI>` ML-DSA-65 public keys compiled into the maintenance service. Required when signing Windows desktop service updates. |
 | `WINDOWS_SERVICE_SIGNING_KEY_ID` | Optional key ID matching `WINDOWS_SERVICE_SIGNING_KEY` (defaults to `v1`). |
 
@@ -429,13 +430,13 @@ action in Settings.
 ### iOS distribution signing and TestFlight
 
 Tagged iOS releases and signed rehearsals reuse one Apple Distribution identity
-and two existing App Store Connect provisioning profiles. The main app and
-BroadcastUpload extension each have their own profile; both profiles must contain
-the certificate in `IOS_DIST_CERT_P12` and the
+and three existing App Store Connect provisioning profiles. The main app,
+BroadcastUpload extension, and ShareExtension each have their own profile; all
+profiles must contain the certificate in `IOS_DIST_CERT_P12` and the
 `group.ai.yetanother.deskfleet` entitlement. In Apple Developer's Certificates,
 Identifiers & Profiles, an Admin or Account Holder creates these profiles once,
 selecting the explicit Bundle ID and the same distribution certificate for each.
-Set the two profile names in the production variables above. No profile file
+Set the three profile names in the production variables above. No profile file
 Secrets, Development certificates, device UDIDs, or development profiles are
 needed for this release path.
 

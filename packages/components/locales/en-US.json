@@ -3118,5 +3118,34 @@
       "commandDuplicate": "Another prompt snippet already uses this command.",
       "content": "Enter the prompt text."
     }
+  },
+  "share": {
+    "title": "Share to DeskFleet",
+    "description": "Send these files to a machine folder or attach them to a session.",
+    "files": "Shared files",
+    "team": "Team",
+    "machine": "Machine",
+    "chooseMachine": "Choose a machine",
+    "loadingMachines": "Loading machines…",
+    "noMachines": "This team has no machines.",
+    "machineOffline": "This machine is offline. Choose an online machine or try again later.",
+    "destination": "Destination",
+    "session": "Session",
+    "machineFolder": "Machine folder",
+    "chooseSession": "Choose a session",
+    "loadingSessions": "Loading sessions…",
+    "noSessions": "This machine has no active sessions. Send to a machine folder instead.",
+    "untitled": "Untitled session",
+    "message": "Message",
+    "messageHint": "Optional note sent with the files.",
+    "defaultMessageOne": "Shared file: {names}",
+    "defaultMessageMany": "Shared {count} files: {names}",
+    "destinationFolder": "Destination folder",
+    "loadingFolder": "Loading destination folder…",
+    "changeFolder": "Change",
+    "send": "Send",
+    "sent": "Files sent to the transfer queue.",
+    "machineRequired": "Choose a machine first.",
+    "unavailable": "File sharing is unavailable on this device."
   }
 }

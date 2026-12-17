@@ -3,6 +3,7 @@ import type { DesktopMediaApi } from "./desktop-media.ts"
 import type { CatalogApi } from "./catalog.ts"
 import type { FilesystemApi } from "./filesystem.ts"
 import type { FilesApi } from "./files.ts"
+import type { IncomingShareApi } from "./incoming-share.ts"
 import type { AppLocale } from "./i18n.ts"
 import type { SettingsApi } from "./settings.ts"
 import type { TerminalSignalingApi } from "./terminal.ts"
@@ -53,7 +54,10 @@ export type SuperAgentApi = Omit<SuperAgentActions, "feedbackSubscribe" | "feedb
 }
 
 /** Account and device capabilities exist before the user opens a machine. */
-export type HostApi = Omit<DeskfleetDesktopApi, "catalog" | "filesystem" | "desktop" | "terminal" | "agent" | "providers" | "system">
+export type HostApi = Omit<DeskfleetDesktopApi, "catalog" | "filesystem" | "desktop" | "terminal" | "agent" | "providers" | "system"> & {
+  /** System share-menu handoff on native mobile and macOS. */
+  incomingShare?: IncomingShareApi
+}
 
 /** A machine surface binds these operations to one registration for its entire lifetime. */
 export interface DeskfleetDesktopApi {
