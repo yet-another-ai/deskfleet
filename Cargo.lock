@@ -2078,6 +2078,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "circular-buffer"
+version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "662f6b21c6e889ee4e3f449e197c40f03603472fcd40c709093d386e3dca07cf"
+
+[[package]]
 name = "clang-sys"
 version = "1.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3167,6 +3173,7 @@ dependencies = [
  "async-channel",
  "block2 0.6.2",
  "bytes",
+ "circular-buffer",
  "cpal",
  "deskfleet-gstreamer-media",
  "deskfleet-input",
@@ -3304,6 +3311,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "cc",
+ "circular-buffer",
  "deskfleet-capture",
  "deskfleet-encoder",
  "deskfleet-gstreamer-media",

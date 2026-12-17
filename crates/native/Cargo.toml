@@ -53,6 +53,7 @@ deskfleet-input = { workspace = true, optional = true }
 pyrowave.workspace = true
 async-trait.workspace = true
 bytes.workspace = true
+circular-buffer.workspace = true
 dunce = { workspace = true, optional = true }
 gix-config = { workspace = true, optional = true }
 gix-discover = { workspace = true, optional = true }

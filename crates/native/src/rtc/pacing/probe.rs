@@ -4,6 +4,7 @@
 use super::super::googcc::MAX_PENDING_PROBES;
 use super::super::sample_track::{MAX_PADDED_PACKETS, RTP_MTU};
 use super::QueuedPacket;
+use circular_buffer::FixedCircularBuffer;
 use goog_cc::transport::{PacedPacketInfo, ProbeClusterConfig};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -93,17 +94,17 @@ pub(super) struct Burst {
 
 #[derive(Default)]
 pub(super) struct Prober {
-    clusters: VecDeque<Cluster>,
+    clusters: FixedCircularBuffer<Cluster, MAX_PENDING_PROBES>,
 }
 
 impl Prober {
-    pub(super) fn request(&mut self, now: Instant, configs: Vec<ProbeClusterConfig>) {
-        for config in configs {
-            if self.clusters.len() == MAX_PENDING_PROBES {
-                self.clusters.pop_front();
-            }
-            self.clusters.push_back(Cluster::new(now, config));
-        }
+    pub(super) fn request(
+        &mut self,
+        now: Instant,
+        configs: impl IntoIterator<Item = ProbeClusterConfig>,
+    ) {
+        self.clusters
+            .extend(configs.into_iter().map(|config| Cluster::new(now, config)));
     }
 
     pub(super) fn expire(&mut self, now: Instant) {

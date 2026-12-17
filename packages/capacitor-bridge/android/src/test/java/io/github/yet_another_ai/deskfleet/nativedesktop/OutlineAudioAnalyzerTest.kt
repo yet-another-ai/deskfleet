@@ -1,5 +1,6 @@
 package io.github.yet_another_ai.deskfleet.nativedesktop
 
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -8,6 +9,37 @@ import kotlin.math.PI
 import kotlin.math.sin
 
 class OutlineAudioAnalyzerTest {
+    @Test
+    fun partialStereoWritesMatchTheLatestFullWindow() {
+        // Same vector as iOS. Stop one frame short, wrap, then overwrite a whole window.
+        val frames = OutlineAudioAnalyzer.FFT_SIZE
+        val bins = OutlineAudioAnalyzer.SPECTRUM_BINS
+        val chunks = intArrayOf(1379, 2716, 3, 1207, 4173)
+        val samples = FloatArray((frames + chunks.sum()) * 2)
+        for (i in 0 until chunks.sum()) {
+            val amplitude = if (i % 503 < 240) 0.7 else 0.2
+            val phase = 2.0 * PI * i / frames
+            samples[(frames + i) * 2] = (amplitude * sin(37 * phase)).toFloat()
+            samples[(frames + i) * 2 + 1] = (amplitude * sin(83 * phase)).toFloat()
+        }
+
+        val streaming = OutlineAudioAnalyzer()
+        val contiguous = OutlineAudioAnalyzer()
+        val actual = ByteArray(bins * 2)
+        val expected = ByteArray(bins * 2)
+        var end = frames // Leading zeros represent unwritten history.
+        for (count in chunks) {
+            streaming.pushInterleavedStereo(samples.copyOfRange(end * 2, (end + count) * 2), count)
+            end += count
+            contiguous.pushInterleavedStereo(samples.copyOfRange((end - frames) * 2, end * 2), frames)
+            assertTrue(streaming.computeSpectrum(actual))
+            assertTrue(contiguous.computeSpectrum(expected))
+            assertArrayEquals("after ${end - frames} frames", expected, actual)
+        }
+        assertEquals(37, (0 until bins).maxBy { actual[it].toInt() and 0xFF })
+        assertEquals(83, (0 until bins).maxBy { actual[bins + it].toInt() and 0xFF })
+    }
+
     @Test
     fun separatesStereoChannelsAndQuantizesDbSpectrum() {
         val sampleRate = 48_000

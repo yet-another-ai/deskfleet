@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
+use circular_buffer::FixedCircularBuffer;
 use goog_cc::{
     GoogCcConfig, GoogCcNetworkController,
     network_control::{NetworkControllerConfig, NetworkControllerInterface},
@@ -28,11 +29,12 @@ use transport::Transport;
 type ProbeKey = (Instant, u32, u16);
 
 pub(super) const MAX_PENDING_PROBES: usize = 5;
+type ProbeRequests = FixedCircularBuffer<ProbeClusterConfig, MAX_PENDING_PROBES>;
 
 #[derive(Default)]
 struct Output {
     pacing_bps: f64,
-    probes: Vec<ProbeClusterConfig>,
+    probes: ProbeRequests,
     feedback_rtt: Option<Duration>,
     // Only probe packets need metadata between the pacer and the TWCC writer.
     released: HashMap<ProbeKey, PacedPacketInfo>,
@@ -53,17 +55,14 @@ impl PacingControl {
         // Several controller updates can precede one pacer refresh. Keep
         // probe requests in order, with the same eviction policy as Prober.
         out.probes.extend(update.probe_cluster_configs);
-        let excess = out.probes.len().saturating_sub(MAX_PENDING_PROBES);
-        out.probes.drain(..excess);
     }
 
-    pub(super) fn take_pacing(&self) -> (f64, Vec<ProbeClusterConfig>, Option<Duration>) {
+    pub(super) fn take_pacing(&self) -> (f64, Option<ProbeRequests>, Option<Duration>) {
         let mut out = self.0.lock();
-        (
-            out.pacing_bps,
-            std::mem::take(&mut out.probes),
-            out.feedback_rtt,
-        )
+        // Most refreshes only read the rate and RTT. Move the inline buffer
+        // out of the lock only when a probe was actually requested.
+        let probes = (!out.probes.is_empty()).then(|| std::mem::take(&mut out.probes));
+        (out.pacing_bps, probes, out.feedback_rtt)
     }
 
     pub(super) fn probe_sent(&self, now: Instant, ssrc: u32, seq: u16, info: PacedPacketInfo) {
@@ -265,6 +264,7 @@ mod tests {
                 .take_pacing()
                 .1
                 .into_iter()
+                .flatten()
                 .map(|probe| probe.id)
                 .collect::<Vec<_>>()
         };

@@ -23,6 +23,7 @@ deskfleet-input.workspace = true
 pyrowave = { workspace = true, features = ["wgpu"] }
 wgpu = { workspace = true, features = ["wgsl", "gles"] }
 bytes.workspace = true
+circular-buffer.workspace = true
 opus.workspace = true
 parking_lot.workspace = true
 prost = "0.14.6"

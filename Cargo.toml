@@ -79,6 +79,7 @@ actix-web = { version = "4.17", default-features = false, features = ["macros"] 
 async-trait = "0.1"
 base64 = "0.23"
 bytes = "1"
+circular-buffer = { version = "2.0.1", default-features = false }
 dunce = "1.0.5"
 gix-config = { version = "0.63.0", features = ["sha256"] }
 gix-discover = { version = "0.58.0", features = ["sha256"] }

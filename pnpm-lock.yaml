@@ -629,6 +629,9 @@ importers:
       katex:
         specifier: 0.19.1
         version: 0.19.1
+      lru-cache:
+        specifier: 11.6.0
+        version: 11.6.0
       markstream-vue:
         specifier: 2.0.34
         version: 2.0.34(katex@0.19.1)(mermaid@12.4.1)(vue-i18n@11.4.27(vue@3.6.0-rc.18(@typescript/typescript6@6.0.2)))(vue@3.6.0-rc.18(@typescript/typescript6@6.0.2))

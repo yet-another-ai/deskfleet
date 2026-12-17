@@ -22,6 +22,12 @@ import { isTerminalRunStatus, RUN_STATE_RANK, type FollowUpStore } from "./follo
 import { bumpVisibleSeq, note, roomFor } from "./state.ts"
 import { computeEvidenceVersion, triageFollowUpEvent } from "./triage.ts"
 
+const MAX_INACTIVE_WINDOWS = 50
+
+export function appendInactiveWindow(previous: FollowUpInactiveWindow[] | undefined, window: FollowUpInactiveWindow): FollowUpInactiveWindow[] {
+  return [...(previous ?? []).slice(1 - MAX_INACTIVE_WINDOWS), window]
+}
+
 async function preservePrePauseDeferredRun(
   ctx: FollowUpProcessorContext,
   uid: string,

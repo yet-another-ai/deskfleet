@@ -1,4 +1,5 @@
 import type { AgentEvent, AgentInput, AgentPreview, AgentSnapshot, AgentTurn } from "@deskfleet/protocol/agent"
+import { BoundedMap } from "../bounded-map.ts"
 import type { DispatchIntent, SuperRoom, SuperUserState } from "./state.ts"
 
 export interface BoundWorkerContext {
@@ -21,13 +22,6 @@ export type PendingWorkerLiveItem =
 interface TrackedTurn {
   initialInputId?: string
   active: boolean
-  inputIds: Set<string>
-}
-
-interface TrackedInput {
-  turnId?: string
-  actualDelivery?: "turn_start" | "steer"
-  submissionCommandId?: string
 }
 
 interface PreviewSeqRange {
@@ -43,8 +37,10 @@ interface AnonActivitySegment {
 }
 
 interface SessionCorrelation {
+  lastSeq: bigint
   turns: Map<string, TrackedTurn>
-  inputs: Map<string, TrackedInput>
+  /** Only this index owns mutable bindings. Inputs may precede a turn or move after a failed dispatch. */
+  inputs: Map<string, Pick<AgentInput, "turnId" | "state">>
   pending: Map<string, PendingWorkerLiveItem[]>
   /** Coalesced contiguous uncommitted preview seq ranges so long batches never evict early chunks. */
   previewRanges: PreviewSeqRange[]
@@ -91,12 +87,13 @@ export class WorkerFeedbackAttribution {
     let entry = this.#sessions.get(sessionId)
     if (!entry) {
       entry = {
-        turns: new Map(),
-        inputs: new Map(),
-        pending: new Map(),
+        lastSeq: -1n,
+        turns: new BoundedMap(MAX_TRACKED_TURNS_PER_SESSION),
+        inputs: new BoundedMap(MAX_TRACKED_INPUTS_PER_SESSION),
+        pending: new BoundedMap(MAX_PENDING_TURNS_PER_SESSION),
         previewRanges: [],
         committedSeq: new Map(),
-        activeAnonActivity: new Map(),
+        activeAnonActivity: new BoundedMap(MAX_ANON_SEGMENTS_PER_SESSION),
       }
       this.#sessions.set(sessionId, entry)
     }
@@ -116,11 +113,6 @@ export class WorkerFeedbackAttribution {
     }
     const segmentId = `seg:${seq.toString()}`
     entry.activeAnonActivity.set(turnId, { segmentId, lastSeq: seq })
-    while (entry.activeAnonActivity.size > MAX_ANON_SEGMENTS_PER_SESSION) {
-      const oldest = entry.activeAnonActivity.keys().next().value
-      if (oldest === undefined) break
-      entry.activeAnonActivity.delete(oldest)
-    }
     return segmentId
   }
 
@@ -219,57 +211,50 @@ export class WorkerFeedbackAttribution {
   }
 
   #recordTurn(entry: SessionCorrelation, turn: AgentTurn): void {
-    const existing = entry.turns.get(turn.id)
-    const inputIds = existing?.inputIds ?? new Set<string>()
-    if (turn.initialInputId) inputIds.add(turn.initialInputId)
     entry.turns.set(turn.id, {
-      initialInputId: turn.initialInputId || existing?.initialInputId,
+      initialInputId: turn.initialInputId || entry.turns.get(turn.id)?.initialInputId,
       active: isLiveTurnState(turn.state),
-      inputIds,
     })
-    while (entry.turns.size > MAX_TRACKED_TURNS_PER_SESSION) {
-      const oldest = entry.turns.keys().next().value
-      if (oldest === undefined) break
-      entry.turns.delete(oldest)
-    }
   }
 
-  #recordInput(entry: SessionCorrelation, input: AgentInput): void {
-    entry.inputs.set(input.id, {
-      turnId: input.turnId,
-      actualDelivery: input.actualDelivery,
-      submissionCommandId: input.submissionCommandId,
-    })
-    if (input.turnId) {
-      const turn = entry.turns.get(input.turnId)
-      if (turn) turn.inputIds.add(input.id)
-      else entry.turns.set(input.turnId, { active: true, inputIds: new Set([input.id]) })
-    }
-    while (entry.inputs.size > MAX_TRACKED_INPUTS_PER_SESSION) {
-      const oldest = entry.inputs.keys().next().value
-      if (oldest === undefined) break
-      entry.inputs.delete(oldest)
-    }
+  #recordInput(entry: SessionCorrelation, { id, turnId, state }: AgentInput): void {
+    entry.inputs.set(id, { turnId, state })
   }
 
   observeEvent(event: AgentEvent): void {
+    if (event.kind === "permission" || event.kind === "elicitation") {
+      this.closeAnonActivitySegment(event.sessionId, event.turnId, BigInt(event.seq))
+      return
+    }
+    if (event.kind !== "turn" && event.kind !== "input") return
+    const entry = this.#session(event.sessionId)
+    const seq = BigInt(event.seq)
+    // AgentJournal publishes commits in session order. Replays must not
+    // reinstate an old binding, even after its key has left the FIFO.
+    if (seq <= entry.lastSeq) return
+    entry.lastSeq = seq
     if (event.kind === "turn") {
       const turn = event.payload as AgentTurn
-      this.#recordTurn(this.#session(event.sessionId), turn)
+      this.#recordTurn(entry, turn)
       if (!isLiveTurnState(turn.state)) {
-        this.closeAnonActivitySegment(event.sessionId, turn.id)
+        this.closeAnonActivitySegment(event.sessionId, turn.id, seq)
       }
-    } else if (event.kind === "input") {
-      this.#recordInput(this.#session(event.sessionId), event.payload as AgentInput)
-    } else if (event.kind === "permission" || event.kind === "elicitation") {
-      this.closeAnonActivitySegment(event.sessionId, event.turnId, BigInt(event.seq))
+    } else {
+      this.#recordInput(entry, event.payload as AgentInput)
     }
   }
 
   observeSnapshot(snapshot: AgentSnapshot): void {
     const entry = this.#session(snapshot.session.id)
-    for (const turn of snapshot.turns) this.#recordTurn(entry, turn)
-    for (const input of snapshot.inputs) this.#recordInput(entry, input)
+    // A journal read can finish after newer live events. Rebuild only the
+    // correlation indexes, preserving buffered previews and crossing receipts.
+    const seq = BigInt(snapshot.session.lastEventSeq)
+    if (seq < entry.lastSeq) return
+    entry.lastSeq = seq
+    entry.turns.clear()
+    entry.inputs.clear()
+    for (const turn of snapshot.turns.slice(-MAX_TRACKED_TURNS_PER_SESSION)) this.#recordTurn(entry, turn)
+    for (const input of snapshot.inputs.slice(-MAX_TRACKED_INPUTS_PER_SESSION)) this.#recordInput(entry, input)
   }
 
   resolve(
@@ -277,6 +262,7 @@ export class WorkerFeedbackAttribution {
     sessionId: string,
     turnId?: string,
     inputId?: string,
+    liveSeq?: bigint,
   ): AttributionResolution {
     if (!state) return { status: "unmatched" }
     const room = state.rooms.find(candidate => candidate.tickets.some(item => item.sessionId === sessionId))
@@ -306,23 +292,21 @@ export class WorkerFeedbackAttribution {
     if (turnId) {
       const byDeliveredTurn = intents.find(item => item.deliveredTurnId === turnId)
       if (byDeliveredTurn) return { status: "matched", bound: buildBound(room, ticket, byDeliveredTurn) }
-      if (knownTurn?.inputIds.size) {
-        const byTurnInput = intents.find(item => !!item.inputId && knownTurn.inputIds.has(item.inputId))
-        if (byTurnInput) return { status: "matched", bound: buildBound(room, ticket, byTurnInput) }
-      }
-      if (corr) {
-        for (const [trackedInputId, tracked] of corr.inputs) {
-          if (tracked.turnId !== turnId || !tracked.actualDelivery) continue
-          const byTracked = intents.find(item => item.inputId === trackedInputId)
-          if (byTracked) return { status: "matched", bound: buildBound(room, ticket, byTracked) }
-        }
-      }
+      const byTurnInput = intents.find(item => !!item.inputId
+        && (item.inputId === knownTurn?.initialInputId || corr?.inputs.get(item.inputId)?.turnId === turnId))
+      if (byTurnInput) return { status: "matched", bound: buildBound(room, ticket, byTurnInput) }
     }
 
     // 3. Crossing-receipt check: only buffer while an in-flight SA dispatch for this session could still own this turn.
     const awaitingReceipt = intents.some(item => item.phase === "planned" || item.phase === "working")
-    const awaitingTurnBinding = !resolvedInputId && intents.some(item =>
-      item.phase === "sent" && !!item.inputId && !item.deliveredTurnId)
+    // A preview can arrive ahead of the input index. Only new live work
+    // can still acquire a missing binding, never replayed snapshot history.
+    const awaitingTurnBinding = !resolvedInputId && intents.some(item => {
+      if (item.phase !== "sent" || !item.inputId || item.deliveredTurnId) return false
+      const input = corr?.inputs.get(item.inputId)
+      if (!input) return !corr || (liveSeq ?? 0n) > corr.lastSeq
+      return !input.turnId && (input.state === "pending" || input.state === "dispatching")
+    })
     if (knownTurn && !knownTurn.active && !awaitingReceipt) {
       return { status: "unmatched" }
     }
@@ -339,11 +323,6 @@ export class WorkerFeedbackAttribution {
     if (!list) {
       list = []
       entry.pending.set(key, list)
-      while (entry.pending.size > MAX_PENDING_TURNS_PER_SESSION) {
-        const oldest = entry.pending.keys().next().value
-        if (oldest === undefined) break
-        entry.pending.delete(oldest)
-      }
     }
     list.push(item)
     if (list.length > MAX_PENDING_ITEMS_PER_TURN) {

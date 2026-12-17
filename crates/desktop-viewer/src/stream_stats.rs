@@ -5,10 +5,10 @@
 //! process-wide watch channel is the boundary between transport and controls.
 #![cfg_attr(target_env = "ohos", allow(dead_code))]
 
-use std::collections::VecDeque;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
+use circular_buffer::FixedCircularBuffer;
 use tokio::sync::watch;
 
 /// Bitrate samples kept for the Monitor sparkline, oldest first.
@@ -139,7 +139,7 @@ pub(crate) struct Meter {
     jitter: f64,
     lost: u64,
     decoded: u64,
-    history: VecDeque<u64>,
+    history: FixedCircularBuffer<u64, HISTORY>,
 }
 
 impl Meter {
@@ -154,7 +154,7 @@ impl Meter {
             jitter: 0.,
             lost: 0,
             decoded: 0,
-            history: VecDeque::with_capacity(HISTORY),
+            history: FixedCircularBuffer::new(),
         }
     }
 
@@ -191,9 +191,6 @@ impl Meter {
         self.lost += lost;
         let bitrate = (self.bytes as f64 * 8. / elapsed) as u64;
         let frames = totals.decoded.saturating_sub(self.decoded);
-        if self.history.len() == HISTORY {
-            self.history.pop_front();
-        }
         self.history.push_back(bitrate);
         let stats = StreamStats {
             live: totals.decoded > 0,
@@ -374,8 +371,8 @@ mod tests {
             meter.packet(second as usize, second as u16, 0, start);
             stats = meter.sample(start + Duration::from_secs(second), totals(second));
         }
-        assert_eq!(stats.history.len(), HISTORY);
-        assert_eq!(stats.history.last(), Some(&((HISTORY as u64 + 5) * 8)));
+        let expected: Vec<_> = (6..=HISTORY as u64 + 5).map(|second| second * 8).collect();
+        assert_eq!(stats.history, expected);
         assert!(!StreamStats::default().live);
         assert_eq!(StreamStats::default().quality(), Quality::Waiting);
     }

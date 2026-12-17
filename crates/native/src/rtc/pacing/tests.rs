@@ -142,7 +142,7 @@ fn high_twcc_id_survives_padding_and_preserves_mid() {
     let stream = wide_twcc_stream(1, "video/H264");
     pacer.bind_local_stream(&stream);
     writer.bind_local_stream(&stream);
-    pacer.request_probes(now, vec![cluster()]);
+    pacer.request_probes(now, [cluster()]);
     for seq in 0..10 {
         let mut message = packet(now, seq);
         let Packet::Rtp(rtp) = &mut message.message.packet else {
@@ -187,7 +187,7 @@ fn audio_feedback_alone_cannot_trigger_a_video_probe() {
         mime_type: "video/H264".into(),
         ..Default::default()
     });
-    pacer.request_probes(now, vec![cluster()]);
+    pacer.request_probes(now, [cluster()]);
     assert_eq!(pacer.prober.requested_bytes(), None);
 }
 
@@ -195,7 +195,7 @@ fn audio_feedback_alone_cannot_trigger_a_video_probe() {
 fn probe_uses_real_fragments_and_reports_the_cumulative_bytes_at_each_departure() {
     let now = Instant::now();
     let (mut pacer, handle) = DesktopPacer::new(1_500_000.0);
-    pacer.prober.request(now, vec![cluster()]);
+    pacer.prober.request(now, [cluster()]);
     let mut receipt = handle.prepare_sample(1, 9);
     for seq in 0..10 {
         let mut message = packet(now, seq);
@@ -245,7 +245,7 @@ fn completed_probe_does_not_delay_the_next_cluster() {
         id: 18,
         ..cluster()
     };
-    pacer.prober.request(now, vec![cluster(), second]);
+    pacer.prober.request(now, [cluster(), second]);
     for seq in 0..20 {
         pacer.handle_write(packet(now, seq)).unwrap();
     }
@@ -264,20 +264,33 @@ fn completed_probe_does_not_delay_the_next_cluster() {
 fn evicted_probe_does_not_delay_its_replacement() {
     let now = Instant::now();
     let (mut pacer, _) = DesktopPacer::new(1_500_000.0);
-    pacer.prober.request(now, vec![cluster()]);
+    pacer.prober.request(now, [cluster()]);
     for seq in 0..12 {
         pacer.handle_write(packet(now, seq)).unwrap();
     }
     pacer.handle_timeout(now).unwrap();
     let replacement = now + Duration::from_millis(1);
     assert!(pacer.poll_timeout().unwrap() > replacement);
-    let configs = (18..=22)
-        .map(|id| ProbeClusterConfig { id, ..cluster() })
-        .collect();
+    let configs = (18..=22).map(|id| ProbeClusterConfig { id, ..cluster() });
     pacer.prober.request(replacement, configs);
     assert_eq!(pacer.poll_timeout(), Some(replacement));
     pacer.handle_timeout(replacement).unwrap();
     assert_eq!(pacer.released.back().unwrap().2.probe_cluster_id, 18);
+}
+
+#[test]
+fn resuming_after_idle_skips_expired_probes_across_the_buffer_wrap() {
+    let now = Instant::now();
+    let (mut pacer, _) = DesktopPacer::new(1_500_000.0);
+    let stale = (1..=5).map(|id| ProbeClusterConfig { id, ..cluster() });
+    pacer.prober.request(now, stale);
+    let resumed = now + Duration::from_secs(6);
+    pacer.prober.request(resumed, [cluster()]);
+    for seq in 0..10 {
+        pacer.handle_write(packet(resumed, seq)).unwrap();
+    }
+    pacer.handle_timeout(resumed).unwrap();
+    assert_eq!(pacer.released.front().unwrap().2.probe_cluster_id, 17);
 }
 
 #[test]
@@ -288,7 +301,7 @@ fn large_clusters_only_use_original_media_bytes() {
         target_data_rate: DataRate::from_bits_per_sec(24_000_000),
         ..cluster()
     };
-    pacer.prober.request(now, vec![config]);
+    pacer.prober.request(now, [config]);
     assert_eq!(pacer.prober.requested_bytes(), None);
     let mut receipt = handle.prepare_sample(1, 49);
     for seq in 0..50 {
@@ -321,7 +334,7 @@ fn large_clusters_only_use_original_media_bytes() {
 fn incomplete_samples_and_late_bursts_do_not_generate_probe_feedback() {
     let now = Instant::now();
     let (mut pacer, handle) = DesktopPacer::new(1_500_000.0);
-    pacer.prober.request(now, vec![cluster()]);
+    pacer.prober.request(now, [cluster()]);
     pacer.handle_write(packet(now, 0)).unwrap();
     pacer.handle_timeout(now).unwrap();
     assert_eq!(

@@ -271,10 +271,13 @@ depends = ["web:build"]
 run = "pnpm --filter @deskfleet/web exec cap sync ios"
 
 [tasks."ios:test"]
-description = "Sync Capacitor iOS and verify the iOS Simulator build"
+description = "Sync Capacitor iOS, test outline audio, and verify the iOS Simulator build"
 depends = ["ios:sync"]
 dir = "apps/web/ios/App"
-run = "xcodebuild -project App.xcodeproj -scheme App -destination 'generic/platform=iOS Simulator' -configuration Debug ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO build"
+run = [
+  "node ../../../../packages/capacitor-bridge/ios/Tests/run.ts --filter OutlineAudioAnalyzerTests",
+  "xcodebuild -project App.xcodeproj -scheme App -destination 'generic/platform=iOS Simulator' -configuration Debug ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO build",
+]
 
 [tasks."ios:build"]
 description = "Build and archive the release iOS application with Capacitor"

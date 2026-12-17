@@ -529,10 +529,37 @@ mod tests {
         assert!(matches!(buffer.pop(), Block::Packet(_))); // 2
         buffer.push(1, data.clone());
         assert!(matches!(buffer.pop(), Block::Missing));
-        buffer.push(40, data);
+        buffer.push(4 + WINDOW as u16, data); // Exactly one window ahead of the next packet.
         assert!(matches!(buffer.pop(), Block::Silence));
         assert!(matches!(buffer.pop(), Block::Silence));
         assert!(matches!(buffer.pop(), Block::Packet(_)));
+    }
+
+    #[test]
+    fn late_packets_cannot_overwrite_reused_slots_across_sequence_wrap() {
+        let mut buffer = JitterBuffer::default();
+        let window = WINDOW as u16;
+        let push = |buffer: &mut JitterBuffer, offset: u16| {
+            let sequence = (u16::MAX - 2).wrapping_add(offset);
+            buffer.push(sequence, Bytes::copy_from_slice(&offset.to_be_bytes()));
+        };
+        push(&mut buffer, 0);
+        for offset in (1..window).rev() {
+            push(&mut buffer, offset);
+        }
+        for _ in 0..PREFILL {
+            assert!(matches!(buffer.pop(), Block::Silence));
+        }
+        for offset in 0..2 * window {
+            let Block::Packet(data) = buffer.pop() else {
+                panic!("expected packet at offset {offset}");
+            };
+            assert_eq!(data.as_ref(), offset.to_be_bytes());
+            if offset < window {
+                push(&mut buffer, offset + window);
+                push(&mut buffer, offset); // Late duplicate maps to the same slot.
+            }
+        }
     }
 
     /// Run together with deskfleet-capture's runtime_records_stereo_tone_from_default_monitor.

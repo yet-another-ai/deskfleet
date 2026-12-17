@@ -255,8 +255,9 @@ export function observeLiveWorkerPreview(params: {
   const { preview, watchers, sessions, getState, hub, attribution = new WorkerFeedbackAttribution() } = params
   const firstTurnId = preview.events.find(event => event.turnId)?.turnId
   const firstInputId = preview.events.find(event => event.inputId)?.inputId
+  const seq = predictPreviewSeq(preview.baseSeq, preview.offset, 0)
   for (const uid of watchers) {
-    const resolved = attribution.resolve(getState(uid), preview.sessionId, firstTurnId, firstInputId)
+    const resolved = attribution.resolve(getState(uid), preview.sessionId, firstTurnId, firstInputId, seq)
     if (resolved.status === "matched") {
       applyBoundWorkerPreview({ uid, bound: resolved.bound, preview, sessions, hub, attribution })
     } else if (resolved.status === "pending") {
@@ -288,7 +289,7 @@ export function observeLiveWorkerAcpEvent(params: {
 
   const needsDurableReplay: string[] = []
   for (const uid of watchers) {
-    const resolved = attribution.resolve(getState(uid), event.sessionId, event.turnId, event.inputId)
+    const resolved = attribution.resolve(getState(uid), event.sessionId, event.turnId, event.inputId, BigInt(event.seq))
     if (resolved.status === "matched") {
       if (applyBoundWorkerAcpEvent({ uid, bound: resolved.bound, event, hub, attribution })) needsDurableReplay.push(uid)
     } else if (resolved.status === "pending") {
@@ -311,7 +312,8 @@ export function reconcilePendingWorkerFeedback(params: {
   if (!attribution.hasPending(sessionId)) return []
   const replayUsers = new Set<string>()
   attribution.drain(sessionId, item => {
-    const resolved = attribution.resolve(getState(item.uid), sessionId, item.turnId, item.inputId)
+    const seq = item.kind === "preview" ? predictPreviewSeq(item.preview.baseSeq, item.preview.offset, 0) : BigInt(item.event.seq)
+    const resolved = attribution.resolve(getState(item.uid), sessionId, item.turnId, item.inputId, seq)
     if (resolved.status !== "matched") return resolved.status
     if (item.kind === "preview") {
       applyBoundWorkerPreview({ uid: item.uid, bound: resolved.bound, preview: item.preview, sessions, hub, attribution })

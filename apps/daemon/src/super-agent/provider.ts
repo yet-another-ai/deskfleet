@@ -5,6 +5,7 @@ import { isAbsolute, join } from "node:path"
 import { dshCoordinatorProcess } from "@deskfleet/dsh-runtime"
 import type { AgentProviders } from "../providers/providers.ts"
 import { providerProcessEnv } from "../agent/usage.ts"
+import { BoundedMap } from "../bounded-map.ts"
 import { acpCoordinatorModel, acpCoordinatorOptions } from "./acp.ts"
 import { registeredCodexAuth, runCodexSuperDecisionModel } from "./codex.ts"
 import { runSuperDecisionModel, superDecisionInstructions, superDecisionSchema } from "./model.ts"
@@ -54,7 +55,7 @@ interface Transport {
 
 export function createCoordinatorRuntime(registry: AgentProviders) {
   type Entry = { expires: number; result: Promise<SuperCoordinatorOptions>; value?: SuperCoordinatorOptions }
-  const cache = new Map<string, Entry>()
+  const cache = new BoundedMap<string, Entry>(128)
   const transports = new Map<string, { expires: number; result: Promise<Transport> }>()
   const stop = new AbortController()
   const pending = new Set<Promise<SuperCoordinatorOptions>>()
@@ -68,7 +69,6 @@ export function createCoordinatorRuntime(registry: AgentProviders) {
     const previous = cache.get(key)
     if (previous && previous.expires > Date.now()) return previous
     // Model-specific probes can be requested concurrently by several clients.
-    if (cache.size >= 128) cache.delete(cache.keys().next().value!)
     const entry: Entry = { expires: Date.now() + 300_000, result: read().catch(() => unavailable) }
     cache.set(key, entry)
     pending.add(entry.result)

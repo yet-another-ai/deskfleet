@@ -14,7 +14,7 @@ import {
 } from "@deskfleet/protocol/super-agent-follow-up"
 import type { SuperWorkspaceId } from "@deskfleet/protocol/super-agent"
 import type { FollowUpProcessorContext } from "./follow-up-context.ts"
-import { settleScheduleRunsFinishedWhileDisabled } from "./follow-up-schedules.ts"
+import { appendInactiveWindow, settleScheduleRunsFinishedWhileDisabled } from "./follow-up-schedules.ts"
 import { clearSessionPendingRequests, refreshSessionPendingRequests } from "./follow-up-sessions.ts"
 import { ownedByActor } from "./target.ts"
 
@@ -128,7 +128,7 @@ export async function subscribeSchedule(ctx: FollowUpSubscriptionContext, params
         if (!wasActive) {
           if (state.pausedAt) {
             closedPausedWindow = { from: state.pausedAt, to: now, reason: "schedule_paused" }
-            state.inactiveWindows = [...(state.inactiveWindows ?? []).slice(-49), closedPausedWindow]
+            state.inactiveWindows = appendInactiveWindow(state.inactiveWindows, closedPausedWindow)
             delete state.pausedAt
           }
           state.subscribedAt = now
@@ -262,7 +262,7 @@ export async function updateSource(
           if (!wasActive) {
             if (state.pausedAt) {
               closedPausedWindow = { from: state.pausedAt, to: now, reason: "schedule_paused" }
-              state.inactiveWindows = [...(state.inactiveWindows ?? []).slice(-49), closedPausedWindow]
+              state.inactiveWindows = appendInactiveWindow(state.inactiveWindows, closedPausedWindow)
               delete state.pausedAt
             }
             state.subscribedAt = now
