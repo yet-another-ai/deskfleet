@@ -80,7 +80,7 @@ test("defaults to every display on the Session's machine with bounded, silent, r
   }
   await flushPromises()
   expect(wrapper!.text()).not.toContain("1 fps")
-  expect(remote.api.start.mock.calls.map(([options]) => options)).toEqual([1, 2].map(displayId => ({ sessionId: expect.any(String), displayId, fps: 1, bitrateBps: 150_000, maxWidth: 320, maxHeight: 180 })))
+  expect(remote.api.start.mock.calls.map(([options]) => options)).toEqual([1, 2].map(displayId => ({ sessionId: expect.any(String), displayId, fps: 1, bitrateBps: 150_000, maxWidth: 320, maxHeight: 180, preview: true })))
   await wrapper!.get('[data-preview-display="2"] button').trigger("click")
   expect(current.open).toHaveBeenCalledWith("remote", { name: "machine-control", params: { machineId: "remote" }, query: { tab: "desktop", display: "2", connect: "1" } })
 })

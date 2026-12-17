@@ -8,7 +8,7 @@ import { settingsChangedEvent, settingsEvents } from "../../shared/ipc-events.ts
 import { t } from "./i18n.ts"
 import { handleApi, senderOf, type MainIpcContext } from "./ipc.ts"
 import { HostSettingsController } from "./host-settings-controller.ts"
-import { keepAwakeCoreKey, localAgentCoreKey, mainIpcCoreKey, notificationSettingsCoreKey, updatesCoreKey } from "./keys.ts"
+import { keepAwakeCoreKey, localAgentCoreKey, mainIpcCoreKey, notificationSettingsCoreKey, privacyScreenCoreKey, updatesCoreKey } from "./keys.ts"
 import { getLaunchAtStartup, setLaunchAtStartup } from "./launch-at-startup.ts"
 import { LinuxKeyringSettingsController } from "./linux-keyring-settings.ts"
 import { validateNotificationSettings } from "./notification-settings.ts"
@@ -42,10 +42,11 @@ export function provideSettings(
       : undefined)
   const ipc = provide(container, "deskfleet:desktop-main:core:settings", {
     dependsOn: {
-      controller: localAgentCoreKey, keepAwake: keepAwakeCoreKey, notifications: notificationSettingsCoreKey,
+      controller: localAgentCoreKey, keepAwake: keepAwakeCoreKey, privacyScreen: privacyScreenCoreKey,
+      notifications: notificationSettingsCoreKey,
       hostSettings, linuxKeyring, updates: optional(updatesCoreKey), ctx: mainIpcCoreKey,
     },
-    build({ dependsOn: { controller, keepAwake, notifications, hostSettings: host, linuxKeyring: keyring, updates, ctx }, on, effect }) {
+    build({ dependsOn: { controller, keepAwake, privacyScreen, notifications, hostSettings: host, linuxKeyring: keyring, updates, ctx }, on, effect }) {
       let updateSettings = updates?.value.settings
       on("dependency-change", ({ dependsOn: next, decide }) => {
         updateSettings = next.updates?.value.settings
@@ -79,6 +80,8 @@ export function provideSettings(
         setLaunchAtStartup: v => setLaunchAtStartup(requireBool(v, "Launch at startup setting must be a boolean")),
         getKeepAwake: () => keepAwake.get(),
         setKeepAwake: v => keepAwake.setEnabled(requireBool(v, "Keep Awake setting must be a boolean")),
+        getPrivacyScreen: () => privacyScreen.get(),
+        setPrivacyScreen: v => privacyScreen.setEnabled(requireBool(v, "Privacy screen setting must be a boolean")),
         getLinuxKeyring: () => needKeyring().get(),
         setLinuxKeyring: v => needKeyring().setUseSystemKeyring(requireBool(v, "Linux keyring setting must be a boolean")),
         getAutoDownloadUpdates: () => needUpdates().get(),

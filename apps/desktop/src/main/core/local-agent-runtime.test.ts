@@ -49,6 +49,35 @@ test("connecting to an existing daemon reads permissions without starting anothe
   expect(client.call).not.toHaveBeenCalled()
 })
 
+test("tracks active desktop viewers from the handshake and daemon events and clears them on close", async () => {
+  let event!: (event: DaemonEvent) => void
+  const client = {
+    closed: false,
+    info: { name: "machine", desktop: true, activeDesktopViewers: 1, fullDiskAccessPermission: { status: "granted" }, screenCapturePermission: { status: "granted" }, accessibilityPermission: { status: "granted" } },
+    call: vi.fn(),
+    close: vi.fn(),
+  }
+  mocks.connect.mockImplementation(async onEvent => { event = onEvent; return client })
+  const viewers = vi.fn()
+  const connection = await createLocalAgentRuntime({ directory: "/daemon", start: vi.fn() }).connect(vi.fn(), vi.fn(), vi.fn(), viewers)
+  expect(connection.activeDesktopViewers).toBe(1)
+  event({ kind: "desktopViewersChanged", active: 2 })
+  expect(connection.activeDesktopViewers).toBe(2)
+  expect(viewers).toHaveBeenCalledExactlyOnceWith(2)
+  connection.close()
+  expect(connection.activeDesktopViewers).toBe(0)
+  expect(viewers).toHaveBeenLastCalledWith(0)
+  expect(client.close).toHaveBeenCalledOnce()
+})
+
+test("emergency desktop disconnect uses the authenticated daemon connection", async () => {
+  const client = { closed: false, info: { name: "machine", desktop: true, activeDesktopViewers: 0, fullDiskAccessPermission: { status: "granted" }, screenCapturePermission: { status: "granted" }, accessibilityPermission: { status: "granted" } }, call: vi.fn(async () => 2), close: vi.fn() }
+  mocks.connect.mockResolvedValue(client)
+  const connection = await createLocalAgentRuntime({ directory: "/daemon" }).connect(vi.fn(), vi.fn())
+  await expect(connection.disconnectDesktop()).resolves.toBe(2)
+  expect(client.call).toHaveBeenCalledExactlyOnceWith("desktopDisconnect", {})
+})
+
 test("permission actions use the authenticated daemon connection", async () => {
   const permissions = { fullDiskAccessPermission: { status: "granted" }, screenCapturePermission: { status: "denied" }, accessibilityPermission: { status: "granted" } }
   const client = { closed: false, info: permissions, call: vi.fn(async () => permissions), close: vi.fn() }

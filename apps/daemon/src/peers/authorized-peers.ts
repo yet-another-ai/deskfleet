@@ -57,6 +57,7 @@ interface AuthorizedPeer extends AuthorizedChannels {
   input?: DesktopInputChannel
   audioOffered?: boolean
   desktopStart?: "starting" | "started"
+  desktopViewer?: boolean
   desktopStreams?: RegistrationDesktopStreams
   drainingTerminalError?: boolean
   terminalErrorTimer?: ReturnType<typeof setTimeout>
@@ -106,6 +107,7 @@ export class AuthorizedPeers {
   readonly #signal: (peerId: string, event: PeerSignal) => void
   readonly #now: () => number
   readonly #desktopErrorDrainMs: number
+  readonly #onDesktopViewersChanged?: (active: number) => void
   readonly #onDesktopControllersChanged?: (controllers: ActiveDesktopController[]) => void
   readonly #peers = new Map<string, AuthorizedPeer>()
   readonly #closing = new Map<string, Promise<void>>()
@@ -114,6 +116,7 @@ export class AuthorizedPeers {
   #desktopControllers: ActiveDesktopController[] = []
   #credentials: MachineCredentials | undefined
   #desktopStreams: RegistrationDesktopStreams | undefined
+  #activeDesktopViewers = 0
   #identity: { originId: string; machineId: string }
 
   constructor(options: {
@@ -124,11 +127,13 @@ export class AuthorizedPeers {
     signal: (peerId: string, event: PeerSignal) => void; now?: () => number
     desktopErrorDrainMs?: number
     authorizeMcpPorts?: () => Promise<void>
+    onDesktopViewersChanged?: (active: number) => void
     onDesktopControllersChanged?: (controllers: ActiveDesktopController[]) => void
   }) {
     this.#native = options.peers; this.#agents = options.agents; this.#terminals = options.terminals
     this.#superAgent = options.superAgent
     this.#superAgentFeedback = options.superAgentFeedback
+    this.#onDesktopViewersChanged = options.onDesktopViewersChanged
     this.#admission = PeerAdmission.for(options.peers)
     this.#authorizeMcpPorts = options.authorizeMcpPorts
     this.#identity = options.identity
@@ -165,6 +170,18 @@ export class AuthorizedPeers {
     this.#desktopControllers = next
     try { this.#onDesktopControllersChanged?.(this.activeDesktopControllers()) }
     catch (error) { console.error("Desktop controller change listener failed", error) }
+  }
+
+  /** Non-preview remote desktop viewers currently streaming from this registration. */
+  get activeDesktopViewers(): number {
+    return this.#activeDesktopViewers
+  }
+
+  #markDesktopViewer(owned: AuthorizedPeer, active: boolean): void {
+    if ((owned.desktopViewer === true) === active) return
+    owned.desktopViewer = active
+    this.#activeDesktopViewers += active ? 1 : -1
+    this.#onDesktopViewersChanged?.(this.#activeDesktopViewers)
   }
 
   bind(credentials: MachineCredentials): void {
@@ -476,6 +493,7 @@ export class AuthorizedPeers {
       await owned.input.started(options.control === true, options.audio ?? (owned.audioOffered === true))
       this.#live(id, "desktop:stream")
       owned.desktopStart = "started"
+      if (options.preview !== true) this.#markDesktopViewer(owned, true)
       this.#syncDesktopControllers()
     } catch (error) {
       const startupError = desktopStartupFailure(error, native.takeMediaFailure?.())
@@ -538,6 +556,8 @@ export class AuthorizedPeers {
             await owned.input?.reportError(bounded, reported.reason)
             owned.input?.close()
             await peer.stopDesktop?.().catch(error => console.error("Desktop stop after error failed", error))
+            this.#markDesktopViewer(owned, false)
+            this.#syncDesktopControllers()
             if (this.#peers.get(id) !== owned) return
             owned.terminalErrorTimer = setTimeout(() => {
               void this.close(id).catch(error => console.error("Drained desktop peer cleanup failed", error))
@@ -560,6 +580,7 @@ export class AuthorizedPeers {
     const peer = this.#peers.get(id)
     if (!peer) return
     this.#peers.delete(id)
+    this.#markDesktopViewer(peer, false)
     this.#syncDesktopControllers()
     clearTimeout(peer.timer)
     clearTimeout(peer.terminalErrorTimer)
@@ -603,6 +624,17 @@ export class AuthorizedPeers {
     const release = this.#admission.reserve(id, expires, now)
     this.#used.set(id, expires)
     return release
+  }
+
+  /** Emergency stop: close every desktop peer, including previews and pending starts. */
+  async closeDesktopPeers(): Promise<number> {
+    const ids = [...this.#peers.values()]
+      .filter(peer => peer.authorization.purpose === "desktop")
+      .map(peer => peer.authorization.peerId)
+    const results = await Promise.allSettled(ids.map(id => this.close(id)))
+    const failures = results.flatMap(result => result.status === "rejected" ? [result.reason] : [])
+    if (failures.length) throw new AggregateError(failures, "Failed to close remote desktop peers")
+    return ids.length
   }
 
   async closeAll(): Promise<void> {

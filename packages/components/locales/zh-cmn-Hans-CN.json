@@ -1239,6 +1239,8 @@
     "launchAtStartupUnavailable": "适用于 Linux、macOS 和 Windows 上已安装的应用。",
     "keepAwake": "保持唤醒",
     "keepAwakeDescription": "DeskFleet 运行时保持本机和屏幕唤醒，关闭到托盘后仍然有效。",
+    "privacyScreen": "隐私屏",
+    "privacyScreenDescription": "当有人连接此电脑的远程桌面时遮挡本机屏幕，防止附近的人看到屏幕内容。",
     "linuxKeyring": "使用系统密钥环",
     "linuxKeyringDescription": "将桌面端账号令牌保存在 Linux 系统密钥环中。关闭可避免远程更新或重启时弹出密钥环解锁提示；重启后可能需要重新登录。",
     "linuxKeyringRestartRequired": "重启 DeskFleet 后生效",
@@ -2995,6 +2997,11 @@
     "connectErrorTitle": "无法连接预览",
     "retry": "重试",
     "unavailable": "当前平台不支持网页预览。"
+  },
+  "privacyScreen": {
+    "coveredTitle": "DeskFleet 正在控制此电脑",
+    "coveredDescription": "屏幕已遮挡以保护隐私，连接结束后将自动恢复。",
+    "emergencyHint": "按 {shortcut} 可停止远程控制并锁定此电脑。"
   },
   "startup": {
     "keychainUnavailable": "无法访问「登录」钥匙串，请解锁后重试。",

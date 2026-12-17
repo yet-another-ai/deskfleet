@@ -37,11 +37,13 @@ export function createLocalAgentRuntime(options: LocalAgentRuntimeOptions): Loca
   let hosted: HostedDaemon | undefined
   return {
     get registrations() { return hosted?.registrations },
-    async connect(onDisconnect, onPermissionsChanged, onDesktopControllersChanged = () => {}) {
+    async connect(onDisconnect, onPermissionsChanged, onDesktopControllersChanged = () => {}, onDesktopViewersChanged = () => {}) {
       let permissions: DesktopPermissionsState | undefined
       let permissionsRevision = 0
       let controllers: ActiveDesktopController[] = []
       let controllerEvent = false
+      let activeDesktopViewers = 0
+      let receivedDesktopViewersEvent = false
       const client = await DaemonClient.connect(event => {
         if (event.kind === "desktopControllersChanged") {
           controllers = event.controllers
@@ -49,14 +51,25 @@ export function createLocalAgentRuntime(options: LocalAgentRuntimeOptions): Loca
           onDesktopControllersChanged(controllers)
           return
         }
+        if (event.kind === "desktopViewersChanged") {
+          receivedDesktopViewersEvent = true
+          activeDesktopViewers = event.active
+          onDesktopViewersChanged(activeDesktopViewers)
+          return
+        }
         if (event.kind !== "desktopPermissionsChanged") return
         permissions = event.permissions
         permissionsRevision += 1
         onPermissionsChanged(permissions)
-      }, onDisconnect, options.directory)
+      }, error => {
+        onDesktopViewersChanged(0)
+        onDisconnect(error)
+      }, options.directory)
       if (!controllerEvent) controllers = client.info?.desktopControllers ?? []
+      if (!receivedDesktopViewersEvent) activeDesktopViewers = client.info!.activeDesktopViewers ?? 0
       return {
         get closed() { return client.closed },
+        get activeDesktopViewers() { return activeDesktopViewers },
         // Events can arrive alongside hello, before connect() resolves.
         get desktopPermissions() {
           return permissions ?? {
@@ -80,7 +93,12 @@ export function createLocalAgentRuntime(options: LocalAgentRuntimeOptions): Loca
           return permissions!
         },
         shutdown: async () => { await client.call("shutdown", {}) },
-        close: () => client.close(),
+        disconnectDesktop: () => client.call("desktopDisconnect", {}),
+        close: () => {
+          activeDesktopViewers = 0
+          onDesktopViewersChanged(0)
+          client.close()
+        },
       }
     },
     async start() {

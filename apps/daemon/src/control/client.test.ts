@@ -11,7 +11,7 @@ import { DaemonClient } from "./client.ts"
 import type { ControlRequest, LocalDaemonInfo } from "@deskfleet/protocol/control"
 
 const info: LocalDaemonInfo = {
-  name: "Test daemon", desktop: false,
+  name: "Test daemon", desktop: false, activeDesktopViewers: 0,
   screenCapturePermission: { status: "not-required" },
   accessibilityPermission: { status: "not-required" },
   fullDiskAccessPermission: { status: "not-required" },

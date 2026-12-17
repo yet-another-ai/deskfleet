@@ -27,6 +27,8 @@ export class MachineRuntime {
   #initial: { directory: string; machine: Machine } | undefined
   #identityToken: string | undefined
   #changes: Promise<unknown> = Promise.resolve()
+  readonly #desktopViewerListeners = new Set<(active: number) => void>()
+  #lastDesktopViewers = 0
   #stopping: Promise<void> | undefined
   #closing: Promise<void> | undefined
   readonly #controllerListeners = new Set<() => void>()
@@ -36,6 +38,7 @@ export class MachineRuntime {
     this.#options = {
       ...options,
       peerUpdates: current => this.#all().map(machine => machine.providerUpdates).filter(updates => updates !== current),
+      desktopViewersChanged: () => this.#notifyDesktopViewers(),
       onDesktopControllersChanged: () => {
         for (const listener of this.#controllerListeners) {
           try { listener() }
@@ -45,8 +48,42 @@ export class MachineRuntime {
     }
   }
 
+  activeDesktopViewers(): number {
+    let active = 0
+    for (const machine of this.#all()) active += machine.activeDesktopViewers()
+    return active
+  }
+
+  onDesktopViewersChanged(listener: (active: number) => void): () => void {
+    this.#desktopViewerListeners.add(listener)
+    return () => { this.#desktopViewerListeners.delete(listener) }
+  }
+
+  #notifyDesktopViewers(): void {
+    const active = this.activeDesktopViewers()
+    if (active === this.#lastDesktopViewers) return
+    this.#lastDesktopViewers = active
+    for (const listener of [...this.#desktopViewerListeners]) {
+      try { listener(active) }
+      catch (error) { console.error("Desktop viewer listener failed", error) }
+    }
+  }
+
   activeDesktopControllers(): ActiveDesktopController[] {
     return this.#all().flatMap(machine => machine.central.activeDesktopControllers())
+  }
+
+  /** Emergency stop all remote desktop peers across every registration on this host. */
+  async disconnectDesktop(): Promise<number> {
+    const results = await Promise.allSettled(this.#all().map(machine => machine.central.disconnectDesktop()))
+    let disconnected = 0
+    const failures: unknown[] = []
+    for (const result of results) {
+      if (result.status === "fulfilled") disconnected += result.value
+      else failures.push(result.reason)
+    }
+    if (failures.length) console.error("Failed to close every remote desktop peer", new AggregateError(failures))
+    return disconnected
   }
 
   onDesktopControllersChanged(listener: () => void): () => void {

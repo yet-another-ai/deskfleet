@@ -75,7 +75,7 @@ export class CentralClient {
   readonly #remoteMcp?: RemoteMcp
   readonly #transport?: CentralTransport
 
-  constructor(directory: string, operations: MachineOperations, peers: ControlPeers, shutdownTimeoutMs = 5_000, remoteMcp?: RemoteMcp, centralTransport?: CentralTransport, superAgent?: SuperHandler, superAgentFeedback?: SuperFeedbackSubscribeHandler, lifecycle?: { onDesktopControllersChanged?: (controllers: ActiveDesktopController[]) => void }) {
+  constructor(directory: string, operations: MachineOperations, peers: ControlPeers, shutdownTimeoutMs = 5_000, remoteMcp?: RemoteMcp, centralTransport?: CentralTransport, superAgent?: SuperHandler, superAgentFeedback?: SuperFeedbackSubscribeHandler, lifecycle?: { onDesktopControllersChanged?: (controllers: ActiveDesktopController[]) => void; onDesktopViewersChanged?: (active: number) => void }) {
     this.#remoteMcp = remoteMcp
     this.#transport = centralTransport
     this.#shutdownTimeoutMs = shutdownTimeoutMs
@@ -87,6 +87,7 @@ export class CentralClient {
       authorizeMcpPorts: remoteMcp && (() => remoteMcp.authorizePortForwarding()),
       signal: (peerId, event) => this.#send({ type: "peerEvent", peerId, event }),
       onDesktopControllersChanged: lifecycle?.onDesktopControllersChanged,
+      onDesktopViewersChanged: lifecycle?.onDesktopViewersChanged,
     })
     this.#sync = new CentralSync(operations.agents, operations.catalog, operations.providers, (path, body) => this.#http(path, body), undefined, operations.schedules, operations.providerUpdates, !!superAgent)
     this.#unsubscribeTerminals = operations.terminals.onChange(() => this.#sync.changed())
@@ -117,6 +118,10 @@ export class CentralClient {
   }
 
   desktopCapabilitiesChanged(): void { this.#sync.changed() }
+
+  activeDesktopViewers(): number { return this.#peers.activeDesktopViewers }
+
+  disconnectDesktop(): Promise<number> { return this.#peers.closeDesktopPeers() }
 
   onReady(listener: () => void): () => void {
     this.#readyListeners.add(listener)

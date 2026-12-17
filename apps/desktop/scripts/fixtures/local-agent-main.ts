@@ -10,9 +10,10 @@ import { readDaemonDiscovery } from "@deskfleet/daemon/control-discovery"
 import { installSmokeMachine } from "./smoke-machine-client.ts"
 import { createContainer, provide, start, stop } from "injeca"
 import { attachMainRenderer, getMainIpc } from "../../src/main/core/ipc.ts"
-import { keepAwakeCoreKey, localAgentCoreKey, mainIpcCoreKey, notificationSettingsCoreKey, updatesCoreKey } from "../../src/main/core/keys.ts"
+import { keepAwakeCoreKey, localAgentCoreKey, mainIpcCoreKey, notificationSettingsCoreKey, privacyScreenCoreKey, updatesCoreKey } from "../../src/main/core/keys.ts"
 import { keepRunningInBackground } from "../../src/main/core/lifecycle.ts"
 import { KeepAwakeController } from "../../src/main/core/keep-awake.ts"
+import { PrivacyScreenController } from "../../src/main/core/privacy-screen.ts"
 import { NotificationSettingsController } from "../../src/main/core/notification-settings.ts"
 import { UpdateSettingsController } from "../../src/main/core/update-settings.ts"
 import { LocalAgentController } from "../../src/main/core/local-agent-controller.ts"
@@ -371,6 +372,7 @@ void app.whenReady().then(async () => {
   provide(container, mainIpcCoreKey, () => getMainIpc())
   provide(container, localAgentCoreKey, () => controller)
   provide(container, keepAwakeCoreKey, () => keepAwake)
+  provide(container, privacyScreenCoreKey, () => new PrivacyScreenController(join(app.getPath("userData"), "privacy-screen.json")))
   provide(container, notificationSettingsCoreKey, () => new NotificationSettingsController(join(app.getPath("userData"), "notifications.json")))
   provide(container, updatesCoreKey, () => ({
     controller: {} as never,

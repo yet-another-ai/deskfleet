@@ -64,6 +64,10 @@ const DISPLAY_WAKE_POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// Assertion name reported to IOKit Power Management (`<= 128` characters).
 const DISPLAY_WAKE_ACTIVITY_NAME: &str = "DeskFleet remote desktop capture";
 
+/// Desktop privacy-screen cover windows are excluded from capture by their
+/// native title. ScreenCaptureKit ignores `NSWindowSharingNone` on modern macOS.
+const PRIVACY_SCREEN_WINDOW_TITLE: &str = "DeskFleet Privacy Screen";
+
 /// Headroom applied to `minimumFrameInterval` so the requested rate is reached.
 ///
 /// `minimumFrameInterval` is a floor on the gap between delivered frames, not a
@@ -368,7 +372,7 @@ unsafe impl Send for MacOSStream {}
 impl MacOSStream {
     #[allow(clippy::cast_possible_truncation)]
     pub fn new(display: &Display, config: &CaptureConfig) -> Result<Self, CaptureError> {
-        let sc_display = find_sc_display(display.id)?;
+        let (sc_display, excluded_windows) = find_sc_display_and_exclusions(display.id)?;
         let (audio_tx, audio_rx) = if config.capture_audio {
             let (tx, rx) = mpsc::sync_channel::<AudioFrame>(8);
             (Some(tx), Some(rx))
@@ -376,13 +380,12 @@ impl MacOSStream {
             (None, None)
         };
 
-        let empty_windows: Retained<NSArray<SCWindow>> = NSArray::new();
         // SAFETY: The display and exclusions are live retained objects.
         let filter = unsafe {
             SCContentFilter::initWithDisplay_excludingWindows(
                 SCContentFilter::alloc(),
                 &sc_display,
-                &empty_windows,
+                &excluded_windows,
             )
         };
 
@@ -633,9 +636,12 @@ impl MacOSStream {
     }
 }
 
-/// Find the `SCDisplay` matching the given display ID.
+/// Find the `SCDisplay` matching the given display ID and collect local privacy
+/// screen cover windows that must stay out of the captured desktop.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn find_sc_display(display_id: u32) -> Result<Retained<SCDisplay>, CaptureError> {
+fn find_sc_display_and_exclusions(
+    display_id: u32,
+) -> Result<(Retained<SCDisplay>, Retained<NSArray<SCWindow>>), CaptureError> {
     let (tx, rx) = mpsc::channel();
 
     let handler = RcBlock::new(
@@ -654,17 +660,34 @@ fn find_sc_display(display_id: u32) -> Result<Retained<SCDisplay>, CaptureError>
             let content = unsafe { &*content };
             // SAFETY: The content is a live ScreenCaptureKit object.
             let sc_displays: Retained<NSArray<SCDisplay>> = unsafe { content.displays() };
+            let mut found = None;
             for d in &sc_displays {
                 // SAFETY: The retained content array owns this SCDisplay.
                 let id = unsafe { d.displayID() };
                 if id == display_id {
-                    let _ = tx.send(Ok(d.retain()));
-                    return;
+                    found = Some(d.retain());
+                    break;
                 }
             }
-            let _ = tx.send(Err(CaptureError::Platform(format!(
-                "display {display_id} not found"
-            ))));
+            let Some(sc_display) = found else {
+                let _ = tx.send(Err(CaptureError::Platform(format!(
+                    "display {display_id} not found"
+                ))));
+                return;
+            };
+            // SAFETY: The content is a live ScreenCaptureKit object.
+            let sc_windows: Retained<NSArray<SCWindow>> = unsafe { content.windows() };
+            let excluded: Vec<Retained<SCWindow>> = sc_windows
+                .iter()
+                .filter(|window| {
+                    // SAFETY: The retained content array owns this SCWindow.
+                    unsafe { window.title() }
+                        .is_some_and(|title| title.to_string() == PRIVACY_SCREEN_WINDOW_TITLE)
+                })
+                .map(|window| window.retain())
+                .collect();
+            let excluded_windows = NSArray::from_retained_slice(&excluded);
+            let _ = tx.send(Ok((sc_display, excluded_windows)));
         },
     );
 

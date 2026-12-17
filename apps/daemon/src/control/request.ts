@@ -6,6 +6,7 @@ function desktopOptions(params: Record<string, unknown>): void {
   if (params.audio !== undefined && typeof params.audio !== "boolean") throw new Error("Invalid desktop audio setting")
   if (params.control !== undefined && typeof params.control !== "boolean") throw new Error("Invalid desktop control setting")
   if (params.forceCodec !== undefined && typeof params.forceCodec !== "boolean") throw new Error("Invalid force codec setting")
+  if (params.preview !== undefined && typeof params.preview !== "boolean") throw new Error("Invalid preview setting")
   if (params.fps !== undefined) uint(params.fps, "frame rate", true)
   if (params.bitrateBps !== undefined) uint(params.bitrateBps, "bitrate", true)
   if (params.maxWidth !== undefined || params.maxHeight !== undefined) {
@@ -27,7 +28,8 @@ export function validateRelayedDesktopStart(value: unknown): Omit<DesktopStart, 
     ...(params.maxWidth == null ? {} : { maxWidth: params.maxWidth }),
     ...(params.maxHeight == null ? {} : { maxHeight: params.maxHeight }),
     ...(params.audio === undefined || params.audio === null ? {} : { audio: params.audio }),
-    ...(params.control === undefined || params.control === null ? {} : { control: params.control }) }
+    ...(params.control === undefined || params.control === null ? {} : { control: params.control }),
+    ...(params.preview === undefined || params.preview === null ? {} : { preview: params.preview }) }
   desktopOptions(options)
   return options as Omit<DesktopStart, "sessionId">
 }
@@ -78,6 +80,7 @@ function validateControlParams<M extends ControlMethod>(method: M, value: unknow
     case "centralStatus":
     case "capabilities":
     case "shutdown":
+    case "desktopDisconnect":
       break
     default: {
       const operation = typeof method === "string" && /^[A-Za-z][A-Za-z0-9]{0,127}$/u.test(method) ? `: ${method}` : ""

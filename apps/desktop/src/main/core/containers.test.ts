@@ -47,7 +47,7 @@ function stubRuntime(events: string[]): LocalAgentRuntime {
       return {
         closed: false, desktopPermissions: permissions, desktopControllers: [],
         refreshPermissions: async () => permissions, requestPermission: async () => permissions,
-        shutdown: async () => { started = false }, close: () => {},
+        shutdown: async () => { started = false }, disconnectDesktop: async () => 0, close: () => {},
       }
     },
     start: async () => { started = true; events.push("localAgent:start") },

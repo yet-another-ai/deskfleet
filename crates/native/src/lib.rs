@@ -28,6 +28,7 @@ pub mod notification_permissions;
 mod permission_settings;
 #[cfg(feature = "host")]
 pub(crate) mod screen_bridge;
+pub mod screen_lock;
 #[cfg(feature = "host")]
 pub mod speech;
 #[cfg(feature = "host")]

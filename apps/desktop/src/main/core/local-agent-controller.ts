@@ -14,11 +14,15 @@ export interface LocalAgentRegistrations {
 
 export interface LocalAgentConnection {
   readonly closed: boolean
+  /** Non-preview remote desktop viewers currently streaming from this host. */
+  readonly activeDesktopViewers?: number
   readonly desktopPermissions: DesktopPermissionsState
   readonly desktopControllers: ActiveDesktopController[]
   refreshPermissions(): Promise<DesktopPermissionsState>
   requestPermission(permission: DesktopPermissionKind): Promise<DesktopPermissionsState>
   shutdown(): Promise<void>
+  /** Emergency stop: close every remote desktop peer before locking the local screen. */
+  disconnectDesktop(): Promise<number>
   close(): void
 }
 
@@ -28,6 +32,7 @@ export interface LocalAgentRuntime {
     onDisconnect: (error: Error) => void,
     onPermissionsChanged: (permissions: DesktopPermissionsState) => void,
     onDesktopControllersChanged?: (controllers: ActiveDesktopController[]) => void,
+    onDesktopViewersChanged?: (active: number) => void,
   ): Promise<LocalAgentConnection>
   /** Starts the daemon in this process; it is ready to accept connections once this resolves. */
   start(): Promise<void>
@@ -48,21 +53,35 @@ export class LocalAgentController {
   readonly #path: string
   readonly #runtime: LocalAgentRuntime
   readonly #emit: (state: LocalAgentState) => void
+  readonly #onDesktopViewersChanged: (active: number) => void
   #state: LocalAgentState = { enabled: true, status: "stopped" }
   #connection: LocalAgentConnection | undefined
   #operation: Promise<LocalAgentState> | undefined
   #desktopControllers: ActiveDesktopController[] = []
   readonly #controllerListeners = new Set<(controllers: ActiveDesktopController[]) => void>()
 
-  constructor(path: string, runtime: LocalAgentRuntime, emit: (state: LocalAgentState) => void = () => {}) {
+  constructor(
+    path: string,
+    runtime: LocalAgentRuntime,
+    emit: (state: LocalAgentState) => void = () => {},
+    onDesktopViewersChanged: (active: number) => void = () => {},
+  ) {
     this.#path = path
     this.#runtime = runtime
     this.#emit = emit
+    this.#onDesktopViewersChanged = onDesktopViewersChanged
   }
 
   get state(): LocalAgentState { return { ...this.#state } }
   get registrations(): LocalAgentRegistrations | undefined { return this.#runtime.registrations }
   get desktopControllers(): ActiveDesktopController[] { return this.#desktopControllers.map(controller => ({ ...controller })) }
+
+  /** Emergency stop: close every remote desktop peer through the live local daemon connection. */
+  async disconnectDesktop(): Promise<number> {
+    const connection = this.#connection
+    if (!connection || connection.closed) return 0
+    return connection.disconnectDesktop()
+  }
 
   onDesktopControllersChanged(listener: (controllers: ActiveDesktopController[]) => void): () => void {
     this.#controllerListeners.add(listener)
@@ -147,6 +166,7 @@ export class LocalAgentController {
   detach(): void {
     const connection = this.#connection
     this.#connection = undefined
+    if (connection) this.#onDesktopViewersChanged(0)
     connection?.close()
     this.#setDesktopControllers([])
   }
@@ -163,6 +183,7 @@ export class LocalAgentController {
   }
 
   #failed(error: unknown): void {
+    this.#onDesktopViewersChanged(0)
     this.#setDesktopControllers([])
     this.#update({ status: "error", error: error instanceof Error ? error.message : String(error), ...clearedPermissions })
   }
@@ -185,6 +206,7 @@ export class LocalAgentController {
         if (!connection) return
         if (this.#connection !== connection) return
         this.#connection = undefined
+        this.#onDesktopViewersChanged(0)
         if (this.#state.status !== "stopping") this.#failed(error)
       }, permissions => {
         if (!connection || this.#connection !== connection || this.#state.status !== "running") return
@@ -192,8 +214,11 @@ export class LocalAgentController {
       }, controllers => {
         if (!connection || this.#connection !== connection) return
         this.#setDesktopControllers(controllers)
+      }, active => {
+        if (connection && this.#connection === connection) this.#onDesktopViewersChanged(active)
       })
       this.#setDesktopControllers(connection.desktopControllers ?? [])
+      this.#onDesktopViewersChanged(connection.activeDesktopViewers ?? 0)
       return connection
     } catch (error) {
       if (unavailable(error)) return undefined
@@ -221,6 +246,7 @@ export class LocalAgentController {
       await this.#runtime.waitForShutdown()
       this.detach()
     }
+    this.#onDesktopViewersChanged(0)
     this.#update({ status: "stopped", ...clearedPermissions })
   }
 }

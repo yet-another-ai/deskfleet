@@ -6,6 +6,7 @@ import { computed, onMounted, ref } from "vue"
 import { useI18n } from "vue-i18n"
 import AutoDownloadUpdatesSettings from "./AutoDownloadUpdatesSettings.vue"
 import KeepAwakeSettings from "./KeepAwakeSettings.vue"
+import PrivacyScreenSettings from "./PrivacyScreenSettings.vue"
 import HostSettingsSection from "./HostSettingsSection.vue"
 import LaunchAtStartupSettings from "./LaunchAtStartupSettings.vue"
 import LinuxKeyringSettings from "./LinuxKeyringSettings.vue"
@@ -76,6 +77,7 @@ if (client.platform === "web" && client.updates) {
     <div class="ui-card">
       <LaunchAtStartupSettings />
       <KeepAwakeSettings />
+      <PrivacyScreenSettings />
       <AutoDownloadUpdatesSettings />
       <LinuxKeyringSettings />
       <HostSettingsSection prefix="terminal" :state="hostSettings" :show-feedback="false" />

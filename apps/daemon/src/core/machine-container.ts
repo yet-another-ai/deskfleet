@@ -53,6 +53,8 @@ export interface MachineOptions {
   parentContainer?: Container
   onDesktopControllersChanged?: (controllers: ActiveDesktopController[]) => void
   logger?: Logger
+  /** Called when a registration's active preview-free desktop viewer count changes. */
+  desktopViewersChanged?: () => void
 }
 
 // Late-bound keys referenced inside callbacks before their units are provided.
@@ -415,7 +417,10 @@ export function createMachineContainer(
       const value = remember(centralKey.key, new CentralClient(
         dependsOn.dir, dependsOn.operations, options.peers, undefined, dependsOn.remoteMcp,
         options.centralTransport, dependsOn.frontDesk.handle.bind(dependsOn.frontDesk), dependsOn.frontDesk.subscribeFeedback.bind(dependsOn.frontDesk),
-        { onDesktopControllersChanged: options.onDesktopControllersChanged },
+        {
+          onDesktopControllersChanged: options.onDesktopControllersChanged,
+          onDesktopViewersChanged: () => options.desktopViewersChanged?.(),
+        },
       ))
       dependsOn.centralFinalizer.attach(value)
       on("stop", registerStop(value, () => value.stop()))
@@ -513,6 +518,10 @@ export function createMachineContainer(
     get frontDesk() { return read(runtimeContainer, frontDesk) },
     get mcp() { return read(runtimeContainer, mcp) },
     get operations() { return read(runtimeContainer, operations) },
+    activeDesktopViewers(): number {
+      try { return read(runtimeContainer, central).activeDesktopViewers() }
+      catch { return 0 }
+    },
     async start() {
       try {
         await start(storageContainer)

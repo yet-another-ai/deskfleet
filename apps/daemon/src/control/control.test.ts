@@ -108,6 +108,8 @@ test("local control authenticates before native calls and privately publishes di
   context.after(() => client.close())
   const info = await client.call("hello", { token: discovery.token })
   assert.ok(info.name)
+  assert.equal(info.activeDesktopViewers, 0)
+  assert.equal(await client.call("desktopDisconnect", {}), 0)
   assert.deepEqual(await client.call("capabilities", {}), await capabilities())
   await assert.rejects(client.call("shutdown", {}), /shutdown is unavailable/)
   await assert.rejects(startControlServer(peers, directory, capabilities), /already running/)
@@ -202,6 +204,9 @@ test("relayed desktop starts treat JSON null as an omitted option and validate t
   // The backend forwards a client's omitted fps and bitrate as null.
   assert.deepEqual(validateRelayedDesktopStart({ peerId: "peer", displayId: 1, fps: null, bitrateBps: null }), { displayId: 1, fps: undefined, bitrateBps: undefined })
   assert.deepEqual(validateRelayedDesktopStart({ peerId: "peer", displayId: 2, fps: 30, bitrateBps: 8_000_000 }), { displayId: 2, fps: 30, bitrateBps: 8_000_000 })
+  assert.equal(validateRelayedDesktopStart({ displayId: 2, preview: true }).preview, true)
+  assert.equal(validateRelayedDesktopStart({ displayId: 2, preview: null }).preview, undefined)
+  assert.throws(() => validateRelayedDesktopStart({ displayId: 2, preview: "true" }), /preview setting/)
   assert.equal(validateRelayedDesktopStart({ displayId: 2, control: true }).control, true)
   assert.equal(validateRelayedDesktopStart({ displayId: 2, control: false }).control, false)
   assert.throws(() => validateRelayedDesktopStart({ displayId: 2, control: "true" }), /control setting/)

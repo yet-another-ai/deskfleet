@@ -17,26 +17,32 @@ async function fixture(running = false) {
   let current: LocalAgentConnection | undefined
   let permissions: DesktopPermissionsState = { fullDiskAccessPermission: { status: "requesting" }, screenCapturePermission: { status: "requesting" }, accessibilityPermission: { status: "requesting" } }
   let permissionsChanged: ((permissions: DesktopPermissionsState) => void) | undefined
+  let desktopViewersChanged: ((active: number) => void) | undefined
+  const viewers = vi.fn()
   let controllers: ActiveDesktopController[] = []
   let controllersChanged: ((controllers: ActiveDesktopController[]) => void) | undefined
   const shutdown = vi.fn(async () => {
     running = false
     current!.close()
   })
+  const disconnectDesktop = vi.fn(async () => 0)
   const runtime: LocalAgentRuntime = {
-    connect: vi.fn(async (onDisconnect, onPermissionsChanged, onDesktopControllersChanged) => {
+    connect: vi.fn(async (onDisconnect, onPermissionsChanged, onDesktopControllersChanged, onDesktopViewersChanged) => {
       if (!running) throw Object.assign(new Error("Not running"), { code: "ENOENT" })
       disconnect = onDisconnect
       permissionsChanged = onPermissionsChanged
       controllersChanged = onDesktopControllersChanged
+      desktopViewersChanged = onDesktopViewersChanged
       let closed = false
       current = {
         get closed() { return closed },
+        activeDesktopViewers: 0,
         get desktopPermissions() { return permissions },
         get desktopControllers() { return controllers },
         refreshPermissions: vi.fn(async () => permissions),
         requestPermission: vi.fn(async () => permissions),
         shutdown,
+        disconnectDesktop,
         close() { closed = true; onDisconnect(new Error("Disconnected")) },
       }
       return current
@@ -47,8 +53,9 @@ async function fixture(running = false) {
   }
   const emit = vi.fn()
   return {
-    path, runtime, emit, shutdown,
-    controller: new LocalAgentController(path, runtime, emit),
+    path, runtime, emit, shutdown, viewers, disconnectDesktop,
+    controller: new LocalAgentController(path, runtime, emit, viewers),
+    desktopViewerCount: (active: number) => desktopViewersChanged?.(active),
     disconnect: () => { running = false; disconnect?.(new Error("Daemon exited")) },
     fullDiskAccessChanged: (next: DesktopPermission) => { permissions = { ...permissions, fullDiskAccessPermission: next }; permissionsChanged?.(permissions) },
     permissionChanged: (next: DesktopPermission) => { permissions = { ...permissions, screenCapturePermission: next }; permissionsChanged?.(permissions) },
@@ -64,6 +71,27 @@ test("fresh settings start the local Agent by default and quitting closes the ho
   await f.controller.close()
   expect(f.runtime.close).toHaveBeenCalledOnce()
   expect(f.shutdown).not.toHaveBeenCalled()
+})
+
+test("disconnectDesktop stops remote desktop peers through the live daemon connection", async () => {
+  const f = await fixture()
+  await f.controller.initialize()
+  f.disconnectDesktop.mockResolvedValueOnce(3)
+  await expect(f.controller.disconnectDesktop()).resolves.toBe(3)
+  await f.controller.setEnabled(false)
+  await expect(f.controller.disconnectDesktop()).resolves.toBe(0)
+})
+
+test("forwards remote desktop viewer changes and clears them when the local Agent stops", async () => {
+  const f = await fixture()
+  await f.controller.initialize()
+  f.desktopViewerCount(1)
+  expect(f.viewers).toHaveBeenLastCalledWith(1)
+  f.desktopViewerCount(0)
+  expect(f.viewers).toHaveBeenLastCalledWith(0)
+  f.desktopViewerCount(2)
+  await f.controller.close()
+  expect(f.viewers).toHaveBeenLastCalledWith(0)
 })
 
 test("an authenticated existing daemon is reused without hosting another", async () => {

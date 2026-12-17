@@ -13,3 +13,7 @@ export interface LocalAgentSettingsApi {
   setLocalAgentEnabled(enabled: boolean): Promise<LocalAgentState>
   onChanged(listener: (state: LocalAgentState) => void): () => void
 }
+
+export interface PrivacyScreenState {
+  enabled: boolean
+}

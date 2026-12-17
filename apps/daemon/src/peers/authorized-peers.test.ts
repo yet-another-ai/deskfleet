@@ -811,6 +811,24 @@ for (const ending of ["expiry", "revoke", "reconcile", "shutdown"] as const) {
   })
 }
 
+test("emergency desktop disconnect closes viewers, previews, and controllers and clears counts", async context => {
+  const desktopGrant = (id: string, userId: string): PeerAuthorization => ({
+    ...grant(), peerId: id, purpose: "desktop", actions: ["desktop:stream", "desktop:control"],
+    actor: { kind: "user", userId, deviceId: `device-${userId}` },
+  })
+  const f = fixture(); context.after(() => f.peers.closeAll())
+  await f.peers.offer({ peerId: "peer", sdp, authorization: desktopGrant("peer", "alice"), iceServers: [] })
+  await f.peers.start("peer", { displayId: 1, control: true })
+  assert.equal(f.peers.activeDesktopViewers, 1)
+  assert.equal(f.peers.activeDesktopControllers().length, 1)
+
+  assert.equal(await f.peers.closeDesktopPeers(), 1)
+  assert.equal(f.closeCalls(), 1)
+  assert.equal(f.peers.activeDesktopViewers, 0)
+  assert.deepEqual(f.peers.activeDesktopControllers(), [])
+  assert.equal(await f.peers.closeDesktopPeers(), 0)
+})
+
 test("active desktop controllers follow input control through configure and close", async context => {
   const desktopGrant = (id: string, userId: string): PeerAuthorization => ({
     ...grant(), peerId: id, purpose: "desktop", actions: ["desktop:stream", "desktop:control"],

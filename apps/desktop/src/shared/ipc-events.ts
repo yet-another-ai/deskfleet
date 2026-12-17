@@ -83,12 +83,14 @@ export const speechEvent = defineEventa<SpeechEvent>("deskfleet:speech:event")
 export const settingsEvents = defineApiEvents<SettingsApi, [
   "get", "setLocalAgentEnabled", "getHostSettings", "patchHostSettings", "chooseHostSettingDirectory",
   "getLaunchAtStartup", "setLaunchAtStartup", "getKeepAwake", "setKeepAwake",
+  "getPrivacyScreen", "setPrivacyScreen",
   "getLinuxKeyring", "setLinuxKeyring", "getAutoDownloadUpdates", "setAutoDownloadUpdates",
   "setPauseUpdatesOnMetered", "setInstallUpdatesOnQuit",
   "getNotifications", "setNotifications", "getNotificationPermission", "requestNotificationPermission",
 ]>("deskfleet:settings", [
   "get", "setLocalAgentEnabled", "getHostSettings", "patchHostSettings", "chooseHostSettingDirectory",
   "getLaunchAtStartup", "setLaunchAtStartup", "getKeepAwake", "setKeepAwake",
+  "getPrivacyScreen", "setPrivacyScreen",
   "getLinuxKeyring", "setLinuxKeyring", "getAutoDownloadUpdates", "setAutoDownloadUpdates",
   "setPauseUpdatesOnMetered", "setInstallUpdatesOnQuit",
   "getNotifications", "setNotifications", "getNotificationPermission", "requestNotificationPermission",

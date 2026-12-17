@@ -60,6 +60,8 @@ export interface DesktopStart {
   /** Bound encoded video dimensions while preserving the display aspect ratio. */
   maxWidth?: number
   maxHeight?: number
+  /** Low-resolution background thumbnail. Previews do not trigger host privacy screens. */
+  preview?: boolean
 }
 
 /** Classified desktop peer failures that callers may surface or handle. */
@@ -149,12 +151,15 @@ export interface ActiveDesktopController {
 export interface LocalDaemonInfo extends DesktopPermissionsState {
   name: string
   desktop: boolean
+  /** Non-preview remote desktop viewers currently streaming from this host. */
+  activeDesktopViewers: number
   /** Controllers already active when the control connection authenticated. */
   desktopControllers?: ActiveDesktopController[]
 }
 
 export type DaemonEvent =
   | { kind: "desktopPermissionsChanged"; permissions: DesktopPermissionsState }
+  | { kind: "desktopViewersChanged"; active: number }
   | { kind: "desktopControllersChanged"; controllers: ActiveDesktopController[] }
   | { kind: "localChannelMessage"; peerId: string; sequence: number; data: string; isString: boolean }
   | { kind: "localChannelClosed"; peerId: string; error?: string }
@@ -173,6 +178,8 @@ export interface ControlMethods {
   localClose: { params: { peerId: string }; result: null }
   hello: { params: { token: string }; result: LocalDaemonInfo }
   shutdown: { params: Record<string, never>; result: null }
+  /** Emergency stop: close every active remote desktop peer and return the stopped count. */
+  desktopDisconnect: { params: Record<string, never>; result: number }
   capabilities: { params: Record<string, never>; result: DesktopCapabilities }
 }
 

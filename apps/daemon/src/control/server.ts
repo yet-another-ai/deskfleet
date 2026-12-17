@@ -44,6 +44,7 @@ class ControlConnection {
   readonly #localPeers = new Map<string, CentralClient>()
   readonly #localWriter: LocalChannelWriter
   readonly #unsubscribe: () => void
+  readonly #unsubscribeDesktopViewers: () => void
   #authenticated = false
   #closing: Promise<void> | undefined
 
@@ -57,6 +58,9 @@ class ControlConnection {
     this.#machine = machine
     this.#unsubscribe = permissions.onChange(permissions => {
       if (this.#authenticated) this.#send({ event: { kind: "desktopPermissionsChanged", permissions } })
+    })
+    this.#unsubscribeDesktopViewers = machine.onDesktopViewersChanged(active => {
+      if (this.#authenticated) this.#send({ event: { kind: "desktopViewersChanged", active } })
     })
     socket.on("error", () => {})
     socket.once("close", () => { void this.close().catch(error => console.error("Local channel cleanup failed", error)) })
@@ -127,6 +131,7 @@ class ControlConnection {
       return {
         name: hostname(),
         desktop: await supportsDesktop(),
+        activeDesktopViewers: this.#machine.activeDesktopViewers(),
         ...await this.#permissions.readState(),
         desktopControllers: this.#machine.activeDesktopControllers(),
       }
@@ -172,6 +177,8 @@ class ControlConnection {
       case "shutdown":
         if (!this.#onShutdownRequested) throw new Error("Daemon shutdown is unavailable")
         return null
+      case "desktopDisconnect":
+        return this.#machine.disconnectDesktop()
       case "capabilities":
         return this.#capabilities()
     }
@@ -180,6 +187,7 @@ class ControlConnection {
   close(): Promise<void> {
     this.#socket.destroy()
     this.#unsubscribe()
+    this.#unsubscribeDesktopViewers()
     this.#localWriter.close()
     this.#closing ??= Promise.allSettled([...this.#localPeers].map(([id, central]) => central.closeLocal(id, this))).then(results => {
       const errors = results.flatMap(result => result.status === "rejected" ? [result.reason] : [])

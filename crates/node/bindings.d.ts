@@ -293,6 +293,9 @@ export type NatFiltering = 'unknown' | 'endpoint-independent' | 'address-depende
 /** Report the loaded addon version and platform without requiring a display. */
 export declare function nativeInfo(): NativeInfo
 
+/** Lock the current interactive OS session for the privacy screen emergency action. */
+export declare function lockScreen(): void
+
 /** Build information for the loaded native addon. */
 export interface NativeInfo {
   version: string
