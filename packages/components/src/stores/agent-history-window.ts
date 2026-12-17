@@ -1,7 +1,7 @@
 import type { AgentEvent } from "@deskfleet/protocol/agent"
 import { markRaw, toRaw, type Ref } from "vue"
 import type { ConversationCache } from "../services/conversation-cache.ts"
-import { fetchRange, verifiedSegment, type HistoryRange } from "./agent-history.ts"
+import { fetchRange, type HistoryRange } from "./agent-history.ts"
 import { beforeEvent, fitHistory, pageTurns, turnEdges } from "./agent-history-turns.ts"
 import { messageOf, sequenceCompare, type AgentSessionView } from "./agent-sessions-shared.ts"
 import type { useAgentSessionJournal } from "./agent-sessions-journal.ts"
@@ -15,8 +15,7 @@ interface Options {
   range(id: string, active: () => boolean): HistoryRange
 }
 
-/** Reader pages do not run command side effects or move the live cursor. A
- * reader that reaches the tail rejoins the normal append-only journal. */
+/** Reader pages never populate the live journal or run command side effects. */
 export function useAgentHistoryWindow({ views, journal, cache, anchors, range }: Options) {
   const requests = new Map<string, symbol>()
   const printing = new Map<string, Pick<AgentSessionView, "events" | "hasEarlier" | "hasLater">>()
@@ -27,26 +26,30 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
       if (!read.active() && active()) throw new Error("Agent connection closed")
       return read.active()
     }
-    const local = views.value[id]
-    if (local && sequenceCompare(after, local.historyAfter ?? "0") >= 0 && sequenceCompare(through, local.historySeq) <= 0) {
-      return journal.ordered(id).filter(event => sequenceCompare(event.seq, after) > 0 && sequenceCompare(event.seq, through) <= 0)
-    }
-    if (read.ranges && cache?.readPage) {
-      const cached = await cache.readPage(id, after, through)
+    // Capture the resident suffix before an asynchronous read can race a trim.
+    // A cache hit can only supply the older part of a straddling page.
+    const floor = views.value[id]?.historyAfter ?? "0"
+    const live = sequenceCompare(through, floor) > 0
+      ? journal.ordered(id).filter(event => sequenceCompare(event.seq, after) > 0 && sequenceCompare(event.seq, through) <= 0)
+      : []
+    if (sequenceCompare(after, floor) >= 0) return live
+    const end = sequenceCompare(through, floor) > 0 ? floor : through
+    if (cache?.readPage) {
+      const cached = await cache.readPage(id, after, end)
       if (!available()) return []
-      if (cached && await verifiedSegment(read, cached, after, through).catch(() => after) === through) return cached.map(event => markRaw(event))
+      if (cached) return cached.map(event => markRaw(event)).concat(live)
     }
     if (!available()) return []
-    await fetchRange(read, after, through, true)
+    await fetchRange(read, after, end, true)
     if (!available()) return []
     const events: AgentEvent[] = []
-    for (let seq = BigInt(after) + 1n, end = BigInt(through); seq <= end; seq++) {
+    for (let seq = BigInt(after) + 1n, last = BigInt(end); seq <= last; seq++) {
       const event = read.committed.get(String(seq)) ?? read.staged.get(String(seq))
       if (!event) throw new Error("Conversation history is incomplete; reconnect to load missing events")
       events.push(markRaw(event))
     }
-    if (read.ranges) await cache?.writePage?.(id, events)
-    return events
+    await cache?.writePage?.(id, events)
+    return events.concat(live)
   }
 
   async function scanHistory(id: string, visit: (events: AgentEvent[]) => boolean, active = () => true): Promise<void> {
@@ -73,8 +76,8 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
     const current = views.value[id]
     if (!current) return
     current.printing = false
-    if (previous.hasLater) Object.assign(current, previous)
-    else journal.showTail(id)
+    Object.assign(current, previous)
+    if (!previous.hasLater) journal.showTail(id)
   }
 
   function cancelPages(id: string): void {
@@ -153,8 +156,7 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
       if (last === end && current.historySeq === current.snapshotSeq && current.historySeq === journal.journalTail(id)) {
         // Never drop commits or previews that arrived while awaiting a page.
         const newer = journal.ordered(id).filter(event => sequenceCompare(event.seq, end) > 0)
-        journal.replaceTail(id, next.concat(newer))
-        journal.showTail(id)
+        journal.showTail(id, next.concat(newer))
       } else {
         current.hasEarlier = next[0]!.seq !== "1"
         current.hasLater = true

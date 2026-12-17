@@ -122,7 +122,7 @@ function dismissFirstTaskHandoff(): void {
 }
 const projection = useConversationProjection(() => view.value?.events ?? [], snapshot)
 const selectUsage = createAgentUsageSelector()
-const liveEvents = computed(() => props.sessionId && view.value?.hasLater ? agents.liveEvents(props.sessionId) : view.value?.events ?? [])
+const liveEvents = computed(() => props.sessionId ? agents.liveEvents(props.sessionId) : [])
 const usage = computed(() => selectUsage(liveEvents.value))
 const run = computed(() => snapshot.value?.runs.at(-1))
 const activeTurn = computed(() => snapshot.value?.turns.find(turn => liveTurnStates.includes(turn.state)))

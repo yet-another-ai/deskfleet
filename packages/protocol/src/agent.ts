@@ -173,7 +173,7 @@ export interface AgentPermission {
 }
 
 export interface AgentSnapshot {
-  /** A viewer may have only a window of the journal. Complete snapshots remain the default. */
+  /** A compact subscription returns the latest run and previews of older inputs. */
   compact?: true
   session: AgentSessionRecord
   runs: AgentRun[]
@@ -278,9 +278,10 @@ export interface AgentMethods {
   "_deskfleet/session/list": { params: Record<string, never>; result: AgentSessionRecord[] }
   "_deskfleet/session/create": { params: { workspaceId?: string; operationId: string; title?: string; provider: string; context: AgentSessionContext; /** Absolute directory used as the Session's primary cwd; only with `directory` context. */ cwd?: string; baseBranch?: string; baseRevisions?: GitPreparedRevision[]; deferStartup?: boolean; yolo?: boolean; superAgent?: boolean; origin?: SessionOrigin } & AgentConfigurationSelection; result: AgentSnapshot }
   "_deskfleet/session/fork": { params: AgentMutation & { context: AgentSessionContext; title?: string }; result: AgentSnapshot }
+  /** Request compact snapshots only when the daemon advertises historyRanges. */
   "_deskfleet/session/subscribe": { params: { sessionId: string; responseEncoding?: "gzip"; compact?: boolean }; result: AgentSnapshot }
   "_deskfleet/session/history": { params: { sessionId: string; afterSeq: string; limit?: number; pageBytes?: number; responseEncoding?: "gzip" }; result: AgentEvent[] }
-  "_deskfleet/session/verify-history": { params: { sessionId: string; afterSeq?: string; throughSeq: string; digest: string }; result: boolean }
+  "_deskfleet/session/verify-history": { params: { sessionId: string; throughSeq: string; digest: string }; result: boolean }
   "_deskfleet/session/read": { params: AgentMutation & { throughSeq: string }; result: AgentSnapshot }
   "_deskfleet/session/unread": { params: AgentMutation; result: AgentSnapshot }
   "_deskfleet/git/branches": { params: { workspaceId: string }; result: GitBranchesSnapshot }

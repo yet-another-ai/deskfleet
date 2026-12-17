@@ -1,5 +1,4 @@
 import { AGENT_HISTORY_MAX_EVENTS, type AgentEvent, type AgentMethods, type AgentSnapshot } from "@deskfleet/protocol/agent"
-import { conversationDigest } from "@deskfleet/protocol/agent-history-proof"
 import { contiguousThrough, maxSequence, sequenceCompare } from "./agent-sessions-shared.ts"
 import { turnEdges } from "./agent-history-turns.ts"
 
@@ -29,28 +28,11 @@ export interface HistoryRange {
   staged: Map<string, AgentEvent>
   active(): boolean
   page(params: AgentMethods["_deskfleet/session/history"]["params"], background: boolean): Promise<AgentEvent[]>
-  verify(params: AgentMethods["_deskfleet/session/verify-history"]["params"]): Promise<boolean>
-  ranges: boolean
 }
 interface HistoryRead extends HistoryRange {
   snapshot: AgentSnapshot
   after: string
   target(): string
-  cached?: readonly AgentEvent[]
-}
-
-/** A cached segment can replace a network read only after the daemon
- * authenticates the same Session, sequence interval and event contents. */
-export async function verifiedSegment(read: HistoryRange, events: readonly AgentEvent[] | undefined, after: string, end: string): Promise<string> {
-  const throughSeq = events?.at(-1)?.seq
-  if (!events || !throughSeq || !/^\d+$/u.test(throughSeq) || (after !== "0" && !read.ranges)
-    || sequenceCompare(throughSeq, after) <= 0 || sequenceCompare(throughSeq, end) > 0) return after
-  const digest = await conversationDigest(read.id, events, after)
-  if (!digest || !read.active()) return after
-  const verified = await read.verify({ sessionId: read.id, ...(after !== "0" && { afterSeq: after }), throughSeq, digest })
-  if (verified !== true || !read.active()) return after
-  for (const event of events) read.staged.set(event.seq, event)
-  return throughSeq
 }
 
 /** A pair of workers claims disjoint sequence ranges. A short byte-limited page
@@ -91,9 +73,7 @@ export async function fetchRange(read: HistoryRange, after: string, through: str
 
 export async function restoreHistory(read: HistoryRead): Promise<void> {
   const snapshotSeq = read.snapshot.session.lastEventSeq
-  const start = read.after
-  const cached = read.cached?.filter(event => /^\d+$/u.test(event.seq) && sequenceCompare(event.seq, start) > 0)
-  let cursor = await verifiedSegment(read, cached, start, snapshotSeq).catch(() => start)
+  let cursor = read.after
   while (read.active()) {
     cursor = contiguousThrough(cursor, read.committed, read.staged)
     const target = maxSequence(snapshotSeq, read.target())!

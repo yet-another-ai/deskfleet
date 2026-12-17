@@ -18,7 +18,6 @@ vi.mock("../services/analytics.ts", () => { const trackEvent = vi.fn(); return {
 const mock = vi.hoisted(() => ({ call: vi.fn(), connect: vi.fn(async () => {}), close: vi.fn(), notification: (_value: { method: string; params: unknown }) => {}, request: (_value: { id: string; method: string; params: unknown }): Promise<unknown> => Promise.resolve(), state: (_state: string, _error?: string, _reason?: RelayDeniedReason) => {} }))
 vi.mock("../services/agent-client.ts", () => ({ AgentClient: class {
   get historyRestore() { return accelerated }
-  get historyRanges() { return accelerated }
   constructor(_api: unknown, state: typeof mock.state, notification: typeof mock.notification, request: typeof mock.request) { mock.state = state; mock.notification = notification; mock.request = request }
   connect = mock.connect; call = mock.call; close = mock.close
 } }))
@@ -1898,30 +1897,19 @@ test("a disk preview can fill the wait after subscribe without replacing live st
   expect(store.views["30"]).toMatchObject({ syncing: false, historySeq: "1", events: [live] })
 })
 
-test.each([true, false])("only a verified disk prefix skips history and memory reopens skip empty pages (verified %s)", async verified => {
+test("a disk preview cannot advance the live cursor, and a memory reopen skips empty pages", async () => {
   accelerated = true
-  const snapshot = agentSnapshot()
-  snapshot.session.lastEventSeq = "2"
-  const stale = textChunk(1, "Cached")
-  const first = verified ? stale : textChunk(1, "Authoritative")
-  const second = textChunk(2, "Tail")
-  const verify = vi.fn((_params: unknown) => verified)
-  const reads: string[] = []
-  mock.call.mockImplementation(async (method, params) => {
-    if (method === "_deskfleet/session/subscribe") return snapshot
-    if (method === "_deskfleet/session/verify-history") return verify(params)
-    if (method === "_deskfleet/session/history") {
-      reads.push(params.afterSeq)
-      return [first, second].slice(Number(params.afterSeq))
-    }
-    return {}
-  })
-  const { store } = cachedStore({ read: async () => ({ snapshot: agentSnapshot(), events: [stale] }) })
+  const { snapshot, events, reads } = pagedSession()
+  const stale = events.slice(90)
+  stale[0] = textChunk(91, "Cached")
+  const { store } = cachedStore({ read: async () => ({ snapshot, events: stale }) })
   await store.open("30")
-  expect(verify).toHaveBeenCalledWith({ sessionId: "30", throughSeq: "1", digest: expect.stringMatching(/^[a-f0-9]{64}$/u) })
-  expect(store.views["30"]).toMatchObject({ historySeq: "2", events: [first, second], error: null })
+  expect(store.views["30"]).toMatchObject({ historySeq: "96", events: events.slice(90), error: null })
   await store.open("30")
-  expect(reads).toEqual([verified ? "1" : "0"])
+  expect(reads).toEqual(["90"])
+  expect(mock.call.mock.calls.map(([method]) => method)).toEqual([
+    "initialize", "_deskfleet/session/subscribe", "_deskfleet/session/history", "_deskfleet/session/subscribe",
+  ])
 })
 
 test("opens the latest turns only, then pages two bounded ranges on demand while live commits continue", async () => {
@@ -1983,18 +1971,16 @@ function pagedSession(turns = 48) {
     reads.push(afterSeq)
     return events.slice(Number(afterSeq), Number(afterSeq) + limit)
   })
-  const verify = vi.fn(async (_params: unknown) => true)
   mock.call.mockImplementation(async (method, params) => {
     if (method === "_deskfleet/session/subscribe") {
       const fresh = structuredClone(snapshot)
       fresh.session.id = params.sessionId
       return params.sessionId === "30" ? fresh : { ...agentSnapshot(), session: { ...fresh.session, lastEventSeq: "0" } }
     }
-    if (method === "_deskfleet/session/verify-history") return verify(params)
     if (method === "_deskfleet/session/history") return load(params.afterSeq, params.limit)
     return {}
   })
-  return { reads, events, load, verify, snapshot }
+  return { reads, events, load, snapshot }
 }
 
 test.each([true, false])("pages whole turns in either direction and repairs only live gaps (history restore %s)", async capable => {
@@ -2170,21 +2156,50 @@ test("a failed page retains the old reader, and release ignores a late retry", a
   expect(current.paging).toBe(false)
 })
 
-test("a verified cached segment skips its range, and rejected cached pages fall back to the daemon", async () => {
+test("paging and search reuse cached history locally without overwriting the live tail", async () => {
   accelerated = true
-  const { snapshot, events, reads, verify } = pagedSession()
-  const { store } = cachedStore({
-    read: async () => ({ snapshot, events: events.slice(90) }),
-    readPage: async (_, after, through) => events.slice(Number(after), Number(through)),
-  })
+  const { events, reads } = pagedSession()
+  const cached = events.slice()
+  cached[94] = textChunk(95, "Stale overlapping event")
+  const readPage = vi.fn(async (_id: string, after: string, through: string): Promise<AgentEvent[] | undefined> =>
+    cached.slice(Number(after), Number(through)))
+  const { store } = cachedStore({ readPage })
   await store.open("30")
-  expect(reads).toEqual([])
-  expect(verify).toHaveBeenCalledWith(expect.objectContaining({ afterSeq: "90", throughSeq: "96" }))
+  mock.call.mockClear()
+  const scan: AgentEvent[] = []
+  await store.scanHistory("30", page => { scan.push(...page); return true })
+  expect(scan).toEqual(events)
+  expect(readPage).toHaveBeenLastCalledWith("30", "84", "90")
+  expect(await store.pageHistory("30", { seq: "81" })).toBe(true)
+  expect(store.views["30"]!.hasLater).toBe(true)
+  expect(await store.pageHistory("30", "later")).toBe(true)
+  expect(store.views["30"]!.events).toEqual(events.slice(78))
+  expect(store.liveEvents("30")).toEqual(events.slice(90))
+  expect(await store.pageHistory("30", "all")).toBe(true)
+  store.finishPrint("30")
+  expect(store.views["30"]!.events).toEqual(events.slice(78))
+  expect(mock.call).not.toHaveBeenCalled()
+  readPage.mockResolvedValueOnce(undefined)
   expect(await store.pageHistory("30", "earlier")).toBe(true)
-  expect(reads).toEqual([])
-  verify.mockResolvedValueOnce(false)
-  expect(await store.pageHistory("30", "earlier")).toBe(true)
-  expect(reads).toEqual(["66"])
+  expect(reads).toEqual(["90", "66"])
+  expect(store.views["30"]!.events).toEqual(events.slice(66))
+  expect(store.views["30"]!.historyAfter).toBe("90")
+})
+
+test("new turns trim an attached cached prefix without promoting it to live history", async () => {
+  accelerated = true
+  const { snapshot, events } = pagedSession(25)
+  const arrivals = events.splice(42)
+  snapshot.inputs.length = snapshot.turns.length = 21
+  snapshot.session.lastEventSeq = "42"
+  const { store } = cachedStore({ readPage: async (_, after, end) => events.slice(Number(after), Number(end)) })
+  await store.open("30")
+  for (let n = 0; n < 3; n++) await store.pageHistory("30", "earlier")
+  expect(store.views["30"]!.events).toEqual(events)
+  for (const event of arrivals) receive(event)
+  expect(store.views["30"]!.events).toEqual(events.slice(2).concat(arrivals))
+  expect(store.liveEvents("30")).toEqual(events.slice(36).concat(arrivals))
+  expect(store.views["30"]!.historyAfter).toBe("36")
 })
 
 test("releases old inactive journals without losing drafts, live decisions or starting hidden backfills", async () => {
@@ -2211,15 +2226,14 @@ test("a live event arriving while the subscribe reply decodes cannot start a sec
   const snapshot = agentSnapshot()
   snapshot.session.lastEventSeq = "1"
   const attached = deferred<typeof snapshot>()
-  const cached = textChunk(1, "cached")
+  const first = textChunk(1, "committed")
   const live = agentEvent(2, "permission", agentPermission())
   mock.call.mockImplementation(async method => {
     if (method === "_deskfleet/session/subscribe") return attached.promise
-    if (method === "_deskfleet/session/verify-history") return true
-    if (method === "_deskfleet/session/history") return [cached]
+    if (method === "_deskfleet/session/history") return [first]
     return {}
   })
-  const { store } = cachedStore({ read: async () => ({ snapshot: structuredClone(snapshot), events: [cached] }) })
+  const { store } = cachedStore({ read: async () => ({ snapshot: structuredClone(snapshot), events: [textChunk(1, "cached")] }) })
   const opening = store.open("30")
   await flushPromises()
   receive(live)
@@ -2227,8 +2241,8 @@ test("a live event arriving while the subscribe reply decodes cannot start a sec
   expect(mock.call.mock.calls.map(([method]) => method)).toEqual(["initialize", "_deskfleet/session/subscribe"])
   attached.resolve(snapshot)
   await opening
-  expect(mock.call.mock.calls.map(([method]) => method)).toEqual(["initialize", "_deskfleet/session/subscribe", "_deskfleet/session/verify-history"])
-  expect(store.views["30"]).toMatchObject({ historySeq: "2", snapshotSeq: "2", events: [cached, live] })
+  expect(mock.call.mock.calls.map(([method]) => method)).toEqual(["initialize", "_deskfleet/session/subscribe", "_deskfleet/session/history"])
+  expect(store.views["30"]).toMatchObject({ historySeq: "2", snapshotSeq: "2", events: [first, live] })
 })
 
 test("late cache reads cannot overwrite a live snapshot or revive a deleted conversation", async () => {

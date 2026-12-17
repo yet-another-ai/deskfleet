@@ -26,7 +26,7 @@ import { useProvidersStore } from "./providers.ts"
 import { AgentClient, type AgentConnectionState, type AgentNotification } from "../services/agent-client.ts"
 import { captureAnalyticsContext } from "../services/analytics.ts"
 import type { SessionCapacityDetails } from "../services/entitlement-events.ts"
-import { contiguousThrough, messageOf, replace, sequenceCompare, type AgentSessionView, type SubmittedAgentDraft } from "./agent-sessions-shared.ts"
+import { contiguousThrough, messageOf, readerPrefixLength, replace, sequenceCompare, type AgentSessionView, type SubmittedAgentDraft } from "./agent-sessions-shared.ts"
 import { useAgentSessionArchive } from "./agent-sessions-archive.ts"
 import { useAgentSessionConfiguration } from "./agent-sessions-configuration.ts"
 import { useAgentDraftConfiguration } from "./agent-sessions-draft-configuration.ts"
@@ -398,20 +398,19 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     const generation = connectionGeneration
     const active = () => !disposed && valid() && generation === connectionGeneration
     return {
-      id, committed: journal(id), staged: new Map(), active, ranges: client.historyRanges,
+      id, committed: journal(id), staged: new Map(), active,
       page: (params, background) => {
         const direct = () => active() ? call("_deskfleet/session/history", client.historyRestore ? params
           : { sessionId: params.sessionId, afterSeq: params.afterSeq, limit: params.limit })
           : Promise.reject(new Error("Agent connection closed"))
         return background && client.historyRestore ? historyStream.page(params, direct) : direct()
       },
-      verify: params => client.call<boolean>("_deskfleet/session/verify-history", params),
     }
   }
   const { pageHistory, finishPrint, cancelPages, scanHistory, setHistoryAnchor } = useAgentHistoryWindow({
     views, journal: historyJournal, cache, anchors, range: historyRange,
   })
-  function readHistory(id: string, cached?: readonly AgentEvent[]): Promise<void> {
+  function readHistory(id: string): Promise<void> {
     const existing = reads.get(id)
     if (existing) return existing
     const current = view(id)
@@ -422,7 +421,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     const reading = (async () => {
       if (current.snapshot && current.snapshot.session.lastEventSeq === current.snapshotSeq && (client.historyRestore || start !== current.historySeq)) {
         await restoreHistory({
-          ...read, snapshot: current.snapshot, after: start, cached: client.historyRestore ? cached : undefined,
+          ...read, snapshot: current.snapshot, after: start,
           target: () => sequenceCompare(current.snapshotSeq, journalTail(id)) >= 0 ? current.snapshotSeq : journalTail(id),
         })
         if (!active()) throw new Error("Agent connection closed")
@@ -500,13 +499,11 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     current.error = null
     current.relayDeniedReason = undefined
     let restored = false
-    let diskEvents: readonly AgentEvent[] | undefined
     let cachedShown = false
     const canPreview = () => !disposed && views.value[id] === current && !deletedSessions.has(id)
       && !restored && current.historySeq === "0" && journal(id).size === 0
     const cached = !current.snapshot ? cache?.read(id).then(value => {
       if (!value || !canPreview()) return
-      diskEvents = value.events
       if (current.snapshot && !current.loading) return
       cachedShown = true
       current.snapshot ??= viewerSnapshot(value.snapshot)
@@ -547,7 +544,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
       if (disposed || views.value[id] !== current) return
       if (generation !== connectionGeneration) throw new Error("Agent connection closed")
       snapshotReceived(snapshot)
-      await readHistory(id, diskEvents)
+      await readHistory(id)
       restored = true
       if (disposed || views.value[id] !== current) return
       current.loading = false
@@ -575,7 +572,10 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   function liveEvents(id: string): AgentEvent[] {
     const current = views.value[id]
     if (!current) return []
-    if (!current.hasLater && !current.printing) return current.events
+    if (!current.hasLater && !current.printing) {
+      const older = readerPrefixLength(current)
+      return older ? current.events.slice(older) : current.events
+    }
     // A detached reader keeps its event array while live metadata follows the
     // new tail. Track the reactive watermark for usage and pending-input views.
     return current.historySeq === "0" ? [] : historyJournal.ordered(id)

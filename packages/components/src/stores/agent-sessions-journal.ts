@@ -6,7 +6,7 @@ import { beforeEvent, eventBytes, fitHistory, residentBytes, residentTurns } fro
 import { useTimeoutFn } from "@vueuse/core"
 import { markRaw, type Ref } from "vue"
 import { AgentPreviews } from "../services/agent-preview.ts"
-import { contiguousThrough, replace, sequenceCompare, type AgentSessionView } from "./agent-sessions-shared.ts"
+import { contiguousThrough, readerPrefixLength, replace, sequenceCompare, type AgentSessionView } from "./agent-sessions-shared.ts"
 
 interface AgentSessionJournalOptions {
   views: Ref<Record<string, AgentSessionView>>
@@ -54,15 +54,19 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
   function ordered(id: string): AgentEvent[] {
     return [...journal(id).values()].sort((a, b) => sequenceCompare(a.seq, b.seq))
   }
-  function showTail(id: string): void {
-    const current = view(id)
-    const committed = ordered(id)
-    visiblePreviews.delete(id)
-    current.hasEarlier = !!current.historyAfter && current.historyAfter !== "0"
-    current.hasLater = false
-    current.events = committed.concat(takePreview(id, committed.at(-1)?.seq ?? "0"))
+  function readerTail(id: string, current: AgentSessionView): AgentEvent[] {
+    const live = ordered(id)
+    if (current.hasLater || current.printing || retainedDisplays.has(id)) return live
+    const older = readerPrefixLength(current)
+    return older ? current.events.slice(0, older).concat(live) : live
   }
-  /** Older pages are immutable records, not incoming commands or live state. */
+  function showTail(id: string, displayed = readerTail(id, view(id))): void {
+    const current = view(id)
+    visiblePreviews.delete(id)
+    current.hasEarlier = !!displayed.length && displayed[0]!.seq !== "1"
+    current.hasLater = false
+    current.events = displayed.concat(takePreview(id, displayed.at(-1)?.seq ?? "0"))
+  }
   function replaceTail(id: string, events: AgentEvent[]): void {
     const current = view(id)
     current.historyAfter = events.length ? beforeEvent(events[0]!) : "0"
@@ -72,23 +76,24 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
     sizes.set(id, events.reduce((size, event) => size + eventBytes(event), 0))
     nextTrim.set(id, Math.max(residentBytes, sizes.get(id)! + 512 * 1024))
   }
-  function trim(id: string, current: AgentSessionView, additions: AgentEvent[]): boolean {
+  function trim(id: string, current: AgentSessionView, additions: AgentEvent[]): AgentEvent[] | undefined {
     const snapshot = current.snapshot
-    if (!snapshot || !additions.length || current.historySeq !== current.snapshotSeq || current.historySeq !== journalTail(id)) return false
+    if (!snapshot || !additions.length || current.historySeq !== current.snapshotSeq || current.historySeq !== journalTail(id)) return
     const boundary = additions.some(event => event.kind === "turn" || event.kind === "input")
     const bytes = sizes.get(id) ?? 0
-    if (bytes < (nextTrim.get(id) ?? residentBytes) && !(boundary && (snapshot.turns.length > residentTurns || bytes > residentBytes))) return false
-    const events = ordered(id)
+    if (bytes < (nextTrim.get(id) ?? residentBytes) && !(boundary && (snapshot.turns.length > residentTurns || bytes > residentBytes))) return
+    const events = readerTail(id, current)
     const limited = fitHistory(snapshot, events, false)
     if (limited === events) {
       nextTrim.set(id, Math.max(residentBytes, bytes + 512 * 1024))
-      return false
+      return
     }
     const anchor = options.anchors.get(id)
     if (anchor && sequenceCompare(anchor, limited[0]!.seq) < 0) current.hasLater = true
-    replaceTail(id, limited)
+    // Trimming just the reader prefix must not promote it into the live journal.
+    if (limited.length < journal(id).size) replaceTail(id, limited)
     current.snapshot = compactConversationSnapshot(snapshot)
-    return true
+    return limited
   }
   function apply(event: AgentEvent, snapshot: AgentSnapshot): void {
     switch (event.kind) {
@@ -163,12 +168,12 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
     }
     for (const [id, additions] of changed) {
       if (history?.id === id && (history.complete || !retainedDisplays.has(id))) {
-        retainedDisplays.delete(id)
         advance(id)
         const current = view(id)
         previews.committed(id, current.historySeq)
-        trim(id, current, additions)
-        if (!current.hasLater && !current.printing) showTail(id)
+        const trimmed = trim(id, current, additions)
+        if (!current.hasLater && !current.printing) showTail(id, trimmed)
+        retainedDisplays.delete(id)
         continue
       }
       const current = view(id)
@@ -176,7 +181,7 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
       previews.committed(id, current.historySeq)
       const trimmed = trim(id, current, additions)
       if (current.hasLater || current.printing) continue
-      if (trimmed) { showTail(id); continue }
+      if (trimmed) { showTail(id, trimmed); continue }
       // A committed preview has exactly the same draft and sequence. Promote it
       // without replacing display history, even when a commit spans many frames.
       const visible = visiblePreviews.get(id)
@@ -194,7 +199,7 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
         for (const event of journal(id).values()) merged.set(event.seq, event)
         current.events = [...merged.values()].sort((a, b) => sequenceCompare(a.seq, b.seq))
       } else {
-        current.events = [...journal(id).values()].sort((left, right) => sequenceCompare(left.seq, right.seq))
+        current.events = readerTail(id, current)
         visiblePreviews.delete(id)
         retainedDisplays.delete(id)
       }
@@ -234,7 +239,7 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
     visiblePreviews.clear()
     for (const id of previews.ids()) {
       previews.delete(id)
-      if (views.value[id] && !views.value[id]!.hasLater && !views.value[id]!.printing) views.value[id]!.events = ordered(id)
+      if (views.value[id] && !views.value[id]!.hasLater && !views.value[id]!.printing) showTail(id)
     }
   }
   /** Queue a live event; streamed message chunks are batched, everything else flushes now. */
@@ -265,5 +270,5 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
     previews.delete(sessionId)
     visiblePreviews.delete(sessionId)
   }
-  return { journal, journalTail, ordered, replaceTail, showTail, sizes, advance, remember, flushDisplay, clearPreviews, eventReceived, previewReceived, discardPendingDisplay, forgetJournal }
+  return { journal, journalTail, ordered, showTail, sizes, advance, remember, flushDisplay, clearPreviews, eventReceived, previewReceived, discardPendingDisplay, forgetJournal }
 }

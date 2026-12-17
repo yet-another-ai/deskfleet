@@ -7,7 +7,7 @@ export interface ConversationCache {
   /** The last rendered tail and its snapshot can be shown before reconnecting. */
   read(id: string): Promise<CachedConversation | undefined>
   write(id: string, value: CachedConversation): Promise<void>
-  /** Historical pages are immutable. A caller must verify them before committing. */
+  /** Contiguous, immutable display history. Never replay a page into the live journal. */
   readPage?(id: string, afterSeq: string, throughSeq: string): Promise<AgentEvent[] | undefined>
   writePage?(id: string, events: readonly AgentEvent[]): Promise<void>
   remove(id: string): Promise<void>

@@ -231,11 +231,6 @@ test("history verification checks the requested committed prefix in bounded read
   const read = t.mock.method(journal, "history")
   assert.equal(await verify({}), true)
   assert.deepEqual(read.mock.calls.map(call => call.arguments), [[session.id, "0", 200], [session.id, "200", 1]])
-  read.mock.resetCalls()
-  const segment = await conversationDigest(session.id, prefix.slice(150), "150")
-  assert.equal(await verify({ afterSeq: "150", digest: segment }), true)
-  assert.deepEqual(read.mock.calls.map(call => call.arguments), [[session.id, "150", 51]])
-  assert.equal(await verify({ afterSeq: "151", digest: segment }), false)
   prefix[100] = { ...prefix[100]!, createdAt: "2000-01-01T00:00:00Z" }
   assert.equal(await verify({ digest: await conversationDigest(session.id, prefix) }), false)
   read.mock.resetCalls()
@@ -243,10 +238,6 @@ test("history verification checks the requested committed prefix in bounded read
   for (const throughSeq of ["0", "-1", "02", "1.5", "999999999999999999999"]) {
     await assert.rejects(verify({ throughSeq }), /history cursor/i)
   }
-  for (const afterSeq of ["201", "202", "00", "-1", "1.5", "999999999999999999999"]) {
-    await assert.rejects(verify({ afterSeq }), /history cursor/i)
-  }
-  await assert.rejects(verify({ afterSeq: "5", throughSeq: "100006" }), /history cursor/i)
   await assert.rejects(verify({ digest: "bad" }), /history digest/i)
   await assert.rejects(verify({ sessionId: "9223372036854775807" }), /not found/i)
   assert.equal(read.mock.callCount(), 0)

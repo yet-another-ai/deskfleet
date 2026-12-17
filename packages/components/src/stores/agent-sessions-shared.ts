@@ -24,6 +24,13 @@ export interface AgentSessionView {
   snapshotSeq: string
 }
 
+/** An attached reader can show older pages before its contiguous live suffix. */
+export function readerPrefixLength(view: AgentSessionView): number {
+  const first = view.events[0]?.seq
+  if (!first || !view.historyAfter || sequenceCompare(first, view.historyAfter) > 0) return 0
+  return Number(BigInt(view.historyAfter) + 1n - BigInt(first))
+}
+
 export interface PendingAgentOperation {
   operationId: string
   sessionId?: string

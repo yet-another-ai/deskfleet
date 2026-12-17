@@ -155,6 +155,11 @@ test("reads overlapping pages independently of the tail and never crosses a gap 
     await expect(cache.readPage!("30", "1", "5")).resolves.toBeUndefined()
     await cache.writePage!("30", events.slice(2, 5))
     await expect(cache.readPage!("30", "1", "6")).resolves.toEqual(events.slice(1, 6))
+    // A valid range key alone does not establish continuity or ownership.
+    await cache.writePage!("30", [events[0]!, events[2]!])
+    await expect(cache.readPage!("30", "0", "3")).resolves.toBeUndefined()
+    await cache.writePage!("30", [events[0]!, { ...events[1]!, sessionId: "31" }, events[2]!])
+    await expect(cache.readPage!("30", "0", "3")).resolves.toBeUndefined()
     expect((await cache.read("30"))?.events).toEqual(events.slice(6))
     await cache.remove("30")
     await expect(cache.readPage!("30", "0", "3")).resolves.toBeUndefined()
