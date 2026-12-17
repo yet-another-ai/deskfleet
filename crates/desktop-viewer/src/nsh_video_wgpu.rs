@@ -3,12 +3,19 @@
 use gpui::{Bounds, DevicePixels, Pixels, Window, size};
 use gpui_wgpu::{WgpuContext, WgpuDynamicTexture};
 
-use crate::{Error, GpuTarget, session::Frames, yuv_pipeline::YuvPipeline};
+use crate::{
+    Error, GpuTarget,
+    rotation::{VideoRotation, rotated_dimensions},
+    session::Frames,
+    yuv_pipeline::YuvPipeline,
+};
 
 pub(super) struct Renderer {
     context: WgpuContext,
     pipeline: YuvPipeline,
     image: Option<((u32, u32), WgpuDynamicTexture)>,
+    planes: Option<(wgpu::BindGroup, (u32, u32))>,
+    rotation: VideoRotation,
 }
 
 impl Renderer {
@@ -31,6 +38,8 @@ impl Renderer {
                     pipeline: YuvPipeline::new(&context.device, context.color_texture_format()),
                     context,
                     image: None,
+                    planes: None,
+                    rotation: VideoRotation::Deg0,
                 });
             }
             (Some(_), None) => {
@@ -52,29 +61,60 @@ impl Renderer {
         dimensions: (u32, u32),
         window: &mut Window,
     ) -> Result<(), Error> {
-        let (width, height) = dimensions;
+        let binding = self.pipeline.bind(&self.context.device, planes);
+        self.planes = Some((binding, dimensions));
+        self.render_planes(window)
+    }
+
+    fn render_planes(&mut self, window: &mut Window) -> Result<(), Error> {
+        let Some((binding, dimensions)) = &self.planes else {
+            return Ok(());
+        };
+        let target_dims = rotated_dimensions(*dimensions, self.rotation);
+        let (width, height) = target_dims;
         if self
             .image
             .as_ref()
-            .is_none_or(|(old, _)| *old != dimensions)
+            .is_none_or(|(old, _)| *old != target_dims)
         {
             let texture = self.context.create_dynamic_texture(size(
                 DevicePixels(width.try_into()?),
                 DevicePixels(height.try_into()?),
             ))?;
-            self.image = Some((dimensions, texture));
+            self.image = Some((target_dims, texture));
         }
         let (_, texture) = self.image.as_ref().expect("render target established");
-        let binding = self.pipeline.bind(&self.context.device, planes);
         texture.render(window, |view| {
-            self.pipeline
-                .submit(&self.context.device, &self.context.queue, view, &binding);
+            self.pipeline.submit(
+                &self.context.device,
+                &self.context.queue,
+                view,
+                binding,
+                self.rotation,
+            );
             Ok(())
         })?;
         Ok(())
     }
 
-    pub(super) fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window) -> Result<bool, Error> {
+    pub(super) fn set_rotation(
+        &mut self,
+        rotation: VideoRotation,
+        window: &mut Window,
+    ) -> Result<(), Error> {
+        if self.rotation != rotation {
+            self.rotation = rotation;
+            self.render_planes(window)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn paint(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        _rotation: VideoRotation,
+        window: &mut Window,
+    ) -> Result<bool, Error> {
         if let Some((_, texture)) = &self.image {
             texture.paint(window, bounds)?;
             return Ok(true);
@@ -84,5 +124,6 @@ impl Renderer {
 
     pub(super) fn clear(&mut self, _window: &mut Window) {
         self.image = None;
+        self.planes = None;
     }
 }

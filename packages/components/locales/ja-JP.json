@@ -1800,7 +1800,8 @@
     "keyframeRequests": "キーフレーム要求",
     "packetsLost": "損失パケット",
     "monitorHint": "直近 30 秒",
-    "hidePanel": "パネルを閉じる"
+    "hidePanel": "パネルを閉じる",
+    "rotation": "画面の回転"
   },
   "panel": {
     "chat": "チャット",

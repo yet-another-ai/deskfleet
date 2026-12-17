@@ -1,5 +1,45 @@
 use serde::{Deserialize, Serialize};
 
+/// Clockwise presentation rotation applied locally by the viewer.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub enum VideoRotation {
+    #[default]
+    #[serde(rename = "0")]
+    Deg0,
+    #[serde(rename = "90")]
+    Deg90,
+    #[serde(rename = "180")]
+    Deg180,
+    #[serde(rename = "270")]
+    Deg270,
+}
+
+impl VideoRotation {
+    pub const ALL: [Self; 4] = [Self::Deg0, Self::Deg90, Self::Deg180, Self::Deg270];
+
+    pub const fn quarter_turns(self) -> usize {
+        self as usize
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Deg0 => "0°",
+            Self::Deg90 => "90°",
+            Self::Deg180 => "180°",
+            Self::Deg270 => "270°",
+        }
+    }
+
+    pub const fn swaps_axes(self) -> bool {
+        matches!(self, Self::Deg90 | Self::Deg270)
+    }
+
+    /// Relative clockwise rotation needed to reach `self` from `previous`.
+    pub const fn relative_to(self, previous: Self) -> Self {
+        Self::ALL[(self.quarter_turns() + 4 - previous.quarter_turns()) % 4]
+    }
+}
+
 /// The codec selection requested by the user, independent of the active stream.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -67,6 +107,7 @@ pub enum Action<Key, Chord> {
     TogglePanel(Panel),
     SelectDisplay(u32),
     SelectCodec(CodecPreference),
+    SetRotation(VideoRotation),
     SetControl(bool),
     SetAudioMuted(bool),
     SetReverseScroll(bool),

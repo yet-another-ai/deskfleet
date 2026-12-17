@@ -322,6 +322,7 @@ mod tests {
                 "packetsLost",
                 "monitorHint",
                 "hidePanel",
+                "rotation",
             ] {
                 assert!(!label(Some(locale), key).is_empty());
             }

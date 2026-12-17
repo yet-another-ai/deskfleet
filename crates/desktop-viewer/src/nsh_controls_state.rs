@@ -1,6 +1,7 @@
 //! Platform-neutral state and action contract for embedded native controls.
 
 use crate::protocol::UiState;
+use crate::rotation::VideoRotation;
 use deskfleet_viewer_controls::InputAvailability;
 pub(crate) use deskfleet_viewer_controls::{Panel, ToolbarAction};
 use serde::Deserialize;
@@ -30,6 +31,7 @@ pub(crate) struct ToolbarState {
     pub(crate) clipboard_sharing: bool,
     /// Mobile hosts present a local pinch zoom when enabled.
     pub(crate) pinch_zoom: bool,
+    pub(crate) rotation: VideoRotation,
     pub(crate) fullscreen: bool,
     pub(crate) dark: bool,
     pub(crate) panel: Option<Panel>,
@@ -63,6 +65,7 @@ impl Default for ToolbarState {
             reverse_scroll: false,
             clipboard_sharing: true,
             pinch_zoom: true,
+            rotation: VideoRotation::Deg0,
             fullscreen: false,
             dark: false,
             panel: None,

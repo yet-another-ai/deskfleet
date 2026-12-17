@@ -2,13 +2,14 @@
 
 use gpui::{Bounds, DevicePixels, Pixels, Window, WindowCompositionSurface};
 
-use crate::{Error, yuv_pipeline::YuvPipeline};
+use crate::{Error, rotation::VideoRotation, yuv_pipeline::YuvPipeline};
 
 pub(super) struct Canvas {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     pipeline: YuvPipeline,
     planes: Option<wgpu::BindGroup>,
+    rotation: VideoRotation,
     dirty: bool,
 }
 
@@ -39,6 +40,7 @@ impl Canvas {
             config,
             pipeline,
             planes: None,
+            rotation: VideoRotation::Deg0,
             dirty: false,
         })
     }
@@ -60,11 +62,16 @@ impl Canvas {
         queue: &wgpu::Queue,
         portal: &WindowCompositionSurface,
         bounds: Bounds<Pixels>,
+        rotation: VideoRotation,
         window: &mut Window,
     ) -> Result<bool, Error> {
         let Some(planes) = &self.planes else {
             return Ok(false);
         };
+        if self.rotation != rotation {
+            self.rotation = rotation;
+            self.dirty = true;
+        }
         let bounds = bounds
             .scale(window.scale_factor())
             .map(|p| DevicePixels::from(p.round()));
@@ -104,7 +111,8 @@ impl Canvas {
             Current::Validation => return Err("invalid native GPU presentation surface".into()),
         };
         let target = drawable.texture.create_view(&Default::default());
-        self.pipeline.submit(device, queue, &target, planes);
+        self.pipeline
+            .submit(device, queue, &target, planes, self.rotation);
         queue.present(drawable);
         self.dirty = false;
         Ok(true)

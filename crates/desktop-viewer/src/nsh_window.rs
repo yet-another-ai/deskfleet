@@ -338,6 +338,7 @@ impl Viewer {
         }
         self.controls
             .set_reverse_scroll(self.toolbar_state.reverse_scroll);
+        self.controls.set_rotation(self.toolbar_state.rotation);
         let release = self.controls.set_enabled(enabled);
         self.send(release, window, cx);
         let pointer = window.is_window_hovered().then(|| window.mouse_position());
@@ -436,6 +437,7 @@ impl Viewer {
         video_bounds(
             Chrome::for_window(window).content_bounds(),
             self.video.borrow().dimensions,
+            self.toolbar_state.rotation,
         )
     }
 

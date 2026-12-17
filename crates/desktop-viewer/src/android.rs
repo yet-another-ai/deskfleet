@@ -26,6 +26,7 @@ use crate::protocol::{self, Command};
 #[cfg(any(target_os = "ios", target_env = "ohos"))]
 use crate::renderer::NativeWindow;
 use crate::renderer::{PhysicalSize, Renderer};
+use crate::rotation::{VideoRotation, forward_point, rotated_dimensions};
 use crate::session::{self, Frames};
 use crate::zoom::{self, Zoom};
 use crate::{Error, WindowEvent};
@@ -73,6 +74,10 @@ pub(crate) fn send_touch(kind: i32, x: f64, y: f64, dx: f64, dy: f64) {
     send_render(RenderCommand::Touch { kind, x, y, dx, dy });
 }
 
+pub(crate) fn set_rotation(rotation: VideoRotation) {
+    send_render(RenderCommand::SetRotation(rotation));
+}
+
 enum RenderCommand {
     Pointer {
         phase: crate::input::PointerPhase,
@@ -97,6 +102,7 @@ enum RenderCommand {
         dx: f64,
         dy: f64,
     },
+    SetRotation(VideoRotation),
     Stop,
 }
 
@@ -141,7 +147,8 @@ struct AndroidViewer {
     control: bool,
     touch: TouchInput,
     zoom: Zoom,
-    /// The video size the zoom applies to; a new size starts unzoomed.
+    rotation: VideoRotation,
+    /// The rotated display size the zoom applies to; a new size starts unzoomed.
     zoom_video: (u32, u32),
     redraw: bool,
     submitted: u64,
@@ -160,6 +167,7 @@ impl AndroidViewer {
             control: false,
             touch: TouchInput::default(),
             zoom: Zoom::default(),
+            rotation: VideoRotation::Deg0,
             zoom_video: (0, 0),
             redraw: true,
             submitted: 0,
@@ -207,6 +215,7 @@ impl AndroidViewer {
                 tracing::info!(%title, control, "Android viewer started");
                 self.control = false;
                 self.touch = TouchInput::default();
+                self.touch.set_rotation(self.rotation);
                 self.submitted = 0;
                 self.gpu_submitted = 0;
                 self.last_ready_age_ms = 0.;
@@ -282,6 +291,14 @@ impl AndroidViewer {
                 self.handle_touch(kind, (x, y), (dx, dy))?;
             }
             RenderCommand::Touch { .. } => {}
+            RenderCommand::SetRotation(rotation) => {
+                if self.rotation != rotation {
+                    self.rotation = rotation;
+                    self.touch.set_rotation(rotation);
+                    self.set_zoom(Zoom::default());
+                    self.redraw = true;
+                }
+            }
             RenderCommand::Stop => return Ok(true),
         }
         Ok(false)
@@ -295,9 +312,10 @@ impl AndroidViewer {
             return None;
         }
         let size = renderer.surface_size();
+        let display_size = rotated_dimensions(renderer.video_size, self.rotation);
         Some((
             (f64::from(size.width), f64::from(size.height)),
-            crate::renderer::viewport(size, renderer.video_size),
+            crate::renderer::viewport(size, display_size),
             renderer.max_viewport(),
         ))
     }
@@ -334,7 +352,11 @@ impl AndroidViewer {
         // A trackpad cursor moved past the zoomed edge pans the view after it.
         if let (8, Some((surface, fit, _))) = (kind, layout) {
             let mut zoom = self.zoom;
-            zoom.reveal(self.touch.cursor(), surface, fit);
+            zoom.reveal(
+                forward_point(self.touch.cursor(), self.rotation),
+                surface,
+                fit,
+            );
             self.set_zoom(zoom);
         }
         Ok(())
@@ -362,12 +384,13 @@ impl AndroidViewer {
         } else {
             None
         };
-        if renderer.video_size != self.zoom_video {
-            self.zoom_video = renderer.video_size;
+        let display_size = rotated_dimensions(renderer.video_size, self.rotation);
+        if display_size != self.zoom_video {
+            self.zoom_video = display_size;
             self.zoom = Zoom::default();
             zoom::publish(1.);
         }
-        renderer.draw(output, &self.zoom)?;
+        renderer.draw(output, &self.zoom, self.rotation)?;
         if let Some((ready_at, gpu)) = prepared {
             self.frames.submitted(ready_at);
             self.last_ready_age_ms = ready_at.elapsed().as_secs_f64() * 1000.;

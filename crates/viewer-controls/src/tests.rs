@@ -179,6 +179,25 @@ fn queued_actions_use_the_current_capabilities_and_local_zoom_still_works_view_o
 }
 
 #[test]
+fn rotation_works_view_only_and_resets_mobile_zoom() {
+    for mobile in [false, true] {
+        let mut state = window(mobile);
+        state["ui"]["control"] = json!(false);
+        let mut expected = vec![
+            json!({"type":"release","value":false}),
+            json!({"type":"rotation","value":"90"}),
+        ];
+        if mobile {
+            expected.push(json!({"type":"resetZoom"}));
+        }
+        assert_eq!(
+            effects(&state, ToolbarAction::SetRotation(VideoRotation::Deg90)),
+            json!(expected)
+        );
+    }
+}
+
+#[test]
 fn nshm_registers_the_viewer_module() {
     assert!(
         registry()

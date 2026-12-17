@@ -99,6 +99,7 @@ mod queue;
 mod receive_health;
 #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
 mod renderer;
+mod rotation;
 #[cfg(any(
     target_os = "windows",
     target_os = "macos",

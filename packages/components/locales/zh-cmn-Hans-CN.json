@@ -1800,7 +1800,8 @@
     "keyframeRequests": "关键帧请求",
     "packetsLost": "丢失的数据包",
     "monitorHint": "最近 30 秒",
-    "hidePanel": "关闭面板"
+    "hidePanel": "关闭面板",
+    "rotation": "画面旋转"
   },
   "panel": {
     "chat": "聊天",

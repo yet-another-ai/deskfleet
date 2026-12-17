@@ -3,14 +3,24 @@ struct VertexOutput {
     @location(0) uv: vec2f,
 }
 
-@vertex fn vertex(@builtin(vertex_index) index: u32) -> VertexOutput {
+fn rotated_vertex(index: u32, quarter_turns: u32) -> VertexOutput {
     let positions = array<vec2f, 3>(vec2f(-1., -1.), vec2f(3., -1.), vec2f(-1., 3.));
     let p = positions[index];
-    var out: VertexOutput;
-    out.position = vec4f(p, 0., 1.);
-    out.uv = vec2f((p.x + 1.) * 0.5, (1. - p.y) * 0.5);
-    return out;
+    let dx = (p.x + 1.) * 0.5;
+    let dy = (1. - p.y) * 0.5;
+    let uvs = array<vec2f, 4>(
+        vec2f(dx, dy),
+        vec2f(dy, 1. - dx),
+        vec2f(1. - dx, 1. - dy),
+        vec2f(1. - dy, dx),
+    );
+    return VertexOutput(vec4f(p, 0., 1.), uvs[quarter_turns]);
 }
+
+@vertex fn vertex(@builtin(vertex_index) index: u32) -> VertexOutput { return rotated_vertex(index, 0u); }
+@vertex fn vertex_90(@builtin(vertex_index) index: u32) -> VertexOutput { return rotated_vertex(index, 1u); }
+@vertex fn vertex_180(@builtin(vertex_index) index: u32) -> VertexOutput { return rotated_vertex(index, 2u); }
+@vertex fn vertex_270(@builtin(vertex_index) index: u32) -> VertexOutput { return rotated_vertex(index, 3u); }
 
 @group(0) @binding(0) var picture: texture_2d<f32>;
 @group(0) @binding(1) var picture_sampler: sampler;

@@ -121,7 +121,8 @@ impl NativeWindow {
     }
 }
 
-use crate::yuv_pipeline::YuvPipeline;
+use crate::rotation::{VideoRotation, rotated_dimensions};
+use crate::yuv_pipeline::{YuvPipeline, build_rotation_pipelines};
 use crate::zoom::Zoom;
 use crate::{Error, Frame, FramePixels, GpuTarget};
 
@@ -148,7 +149,8 @@ pub(crate) struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
-    pipeline: wgpu::RenderPipeline,
+    pipelines: [wgpu::RenderPipeline; 4],
+    packed_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     yuv: YuvPipeline,
     image: Option<Image>,
@@ -256,27 +258,14 @@ impl Renderer {
             label: Some("desktop pixels"),
             source: wgpu::ShaderSource::Wgsl(include_str!("video.wgsl").into()),
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("desktop video"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vertex"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fragment"),
-                compilation_options: Default::default(),
-                targets: &[Some(config.format.into())],
-            }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let (pipelines, packed_layout) = build_rotation_pipelines(
+            &device,
+            &shader,
+            "fragment",
+            config.format,
+            &[0],
+            "desktop video",
+        );
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("desktop scale"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -291,7 +280,8 @@ impl Renderer {
             device,
             queue,
             config,
-            pipeline,
+            pipelines,
+            packed_layout,
             sampler,
             yuv,
             image: None,
@@ -388,7 +378,7 @@ impl Renderer {
             let view = texture.create_view(&Default::default());
             let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("desktop image"),
-                layout: &self.pipeline.get_bind_group_layout(0),
+                layout: &self.packed_layout,
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
@@ -427,7 +417,12 @@ impl Renderer {
         f64::from(self.device.limits().max_texture_dimension_2d)
     }
 
-    pub(crate) fn draw(&self, output: wgpu::SurfaceTexture, zoom: &Zoom) -> Result<(), Error> {
+    pub(crate) fn draw(
+        &self,
+        output: wgpu::SurfaceTexture,
+        zoom: &Zoom,
+        rotation: VideoRotation,
+    ) -> Result<(), Error> {
         let view = output.texture.create_view(&Default::default());
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
@@ -449,13 +444,14 @@ impl Renderer {
             });
             if let Some(image) = &self.image {
                 let (pipeline, group) = match image {
-                    Image::Packed(_, group) => (&self.pipeline, group),
-                    Image::Yuv(group) => (self.yuv.pipeline(), group),
+                    Image::Packed(_, group) => (&self.pipelines[rotation.quarter_turns()], group),
+                    Image::Yuv(group) => (self.yuv.pipeline(rotation), group),
                 };
                 let size = self.current_size();
                 let surface = (f64::from(size.width), f64::from(size.height));
+                let display_size = rotated_dimensions(self.video_size, rotation);
                 // A zoomed rect may start off-screen; wgpu clips it to the target.
-                let (x, y, width, height) = zoom.rect(surface, viewport(size, self.video_size));
+                let (x, y, width, height) = zoom.rect(surface, viewport(size, display_size));
                 pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0., 1.);
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, group, &[]);

@@ -7,6 +7,7 @@ use tokio::sync::watch;
 use crate::mobile_layout::MobileLayout;
 use crate::nsh_controls::{ControlsBridge, Panel, ToolbarAction, ToolbarState};
 use crate::protocol::Status;
+use crate::rotation::VideoRotation;
 
 pub(crate) struct MobileOverlay {
     layout: MobileLayout,
@@ -15,6 +16,7 @@ pub(crate) struct MobileOverlay {
     select_open: bool,
     panel: Option<Panel>,
     collapsed: bool,
+    rotation: VideoRotation,
     state: watch::Sender<ToolbarState>,
 }
 
@@ -27,6 +29,7 @@ impl MobileOverlay {
         let (state, receiver) = watch::channel(input.clone());
         let mut overlay = Self {
             layout: MobileLayout::default(),
+            rotation: input.rotation,
             input,
             insets,
             select_open: false,
@@ -97,6 +100,7 @@ impl MobileOverlay {
         next.mobile = true;
         next.panel = self.panel;
         next.collapsed = self.collapsed;
+        next.rotation = self.rotation;
         self.layout.layout(&mut next, self.insets, self.select_open);
         self.state.send_if_modified(|state| {
             if *state == next {
@@ -130,6 +134,11 @@ impl MobileOverlay {
             | ToolbarAction::Reconnect
             | ToolbarAction::Disconnect => self.close_panel(),
             ToolbarAction::SelectOpen(open) => self.select_open = open,
+            ToolbarAction::SetRotation(rotation) => {
+                self.rotation = rotation;
+                #[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
+                crate::android::set_rotation(rotation);
+            }
             _ => return,
         }
         self.publish();
@@ -163,8 +172,12 @@ mod tests {
         overlay.drag(30., 12.);
         assert!(overlay.hit(50., 32., true));
         overlay.apply_action(ToolbarAction::TogglePanel(Panel::Config));
+        overlay.apply_action(ToolbarAction::SetRotation(VideoRotation::Deg90));
+        assert_eq!(overlay.state.borrow().rotation, VideoRotation::Deg90);
+        assert_eq!(overlay.state.borrow().panel, Some(Panel::Config));
         input.ui.status = Status::Disconnected;
         overlay.update(input, [0.; 4]);
+        assert_eq!(overlay.state.borrow().rotation, VideoRotation::Deg90);
         assert!(!overlay.owns_focus());
         assert!(overlay.hit(900., 600., false));
     }
