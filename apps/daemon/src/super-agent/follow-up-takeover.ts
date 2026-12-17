@@ -10,7 +10,7 @@ import {
 } from "@deskfleet/protocol/super-agent-follow-up"
 import { isAuthorizedState, type RevocationReport } from "./follow-up-auth.ts"
 import type { FollowUpProcessorContext, FollowUpServiceDeps } from "./follow-up-context.ts"
-import { settleScheduleRunsFinishedWhileDisabled } from "./follow-up-schedules.ts"
+import { appendInactiveWindow, settleScheduleRunsFinishedWhileDisabled } from "./follow-up-schedules.ts"
 import {
   clearSessionPendingRequests,
   isNewScheduleSession,
@@ -357,7 +357,7 @@ export async function setAdoptAllSchedules(
         state.takeoverAllSessionsSince = now
         if (state.takeoverStoppedAt) {
           closedTakeoverWindow = { from: state.takeoverStoppedAt, to: now, reason: "takeover_stopped" }
-          state.inactiveWindows = [...(state.inactiveWindows ?? []).slice(-49), closedTakeoverWindow]
+          state.inactiveWindows = appendInactiveWindow(state.inactiveWindows, closedTakeoverWindow)
           delete state.takeoverStoppedAt
         }
       }

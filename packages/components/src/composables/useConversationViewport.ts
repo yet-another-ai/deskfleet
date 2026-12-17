@@ -2,7 +2,7 @@ import { defaultRangeExtractor, measureElement, useVirtualizer, type Range } fro
 import { useEventListener, useResizeObserver } from "@vueuse/core"
 import { computed, inject, onScopeDispose, ref, useTemplateRef, watch, type InjectionKey, type Ref } from "vue"
 import type { TranscriptEntry } from "../services/agent-conversation.ts"
-import type { ConversationReading } from "../stores/conversation-reading.ts"
+import { rememberRowHeight, type ConversationReading } from "../stores/conversation-reading.ts"
 
 export interface TranscriptNavigation {
   rows: Readonly<Ref<TranscriptEntry[]>>
@@ -60,10 +60,7 @@ export function useConversationViewport(
       measureElement(element: HTMLLIElement, entry: ResizeObserverEntry | undefined, instance: Parameters<typeof measureElement<HTMLLIElement>>[2]) {
         const height = measureElement(element, entry, instance)
         const id = element.dataset.conversationRow
-        if (id && height) {
-          if (remembered.size >= 512 && !remembered.has(id)) remembered.delete(remembered.keys().next().value!)
-          remembered.set(id, height)
-        }
+        if (id && height) rememberRowHeight(remembered, id, height)
         return height
       },
     }

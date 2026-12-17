@@ -13,7 +13,7 @@ import {
 import type { SuperWorkspaceId } from "@deskfleet/protocol/super-agent"
 import { inspectTurnOwnership } from "./follow-up-evidence.ts"
 import type { FollowUpProcessorContext, FollowUpServiceDeps } from "./follow-up-context.ts"
-import { settleScheduleRunsFinishedWhileDisabled } from "./follow-up-schedules.ts"
+import { appendInactiveWindow, settleScheduleRunsFinishedWhileDisabled } from "./follow-up-schedules.ts"
 import { refreshSessionPendingRequests } from "./follow-up-sessions.ts"
 import type { SubscribeScheduleParams } from "./follow-up-subscriptions.ts"
 import type { ReconcileTakeoverOptions } from "./follow-up-takeover.ts"
@@ -192,7 +192,7 @@ export async function handleAuth(ctx: FollowUpAuthContext, mutation: FollowUpAut
     } else if (becameAuthorized) {
       if (state.lastRevokedAt) {
         closedRevokedWindow = { from: state.lastRevokedAt, to: now, reason: "auth_revoked" }
-        state.inactiveWindows = [...(state.inactiveWindows ?? []).slice(-49), closedRevokedWindow]
+        state.inactiveWindows = appendInactiveWindow(state.inactiveWindows, closedRevokedWindow)
         delete state.lastRevokedAt
       }
       state.firstAuthorizedAt ??= now
@@ -203,7 +203,7 @@ export async function handleAuth(ctx: FollowUpAuthContext, mutation: FollowUpAut
     } else if (becameTakeoverActive) {
       if (state.takeoverStoppedAt) {
         closedTakeoverWindow = { from: state.takeoverStoppedAt, to: now, reason: "takeover_stopped" }
-        state.inactiveWindows = [...(state.inactiveWindows ?? []).slice(-49), closedTakeoverWindow]
+        state.inactiveWindows = appendInactiveWindow(state.inactiveWindows, closedTakeoverWindow)
         delete state.takeoverStoppedAt
       }
     }
@@ -365,7 +365,7 @@ export async function advanceCursorsAndCheckOpenTodosOnReenable(
           state.scheduleVersion = inspected.version
           if (state.pausedAt) {
             closedPausedWindow = { from: state.pausedAt, to: now, reason: "schedule_paused" }
-            state.inactiveWindows = [...(state.inactiveWindows ?? []).slice(-49), closedPausedWindow]
+            state.inactiveWindows = appendInactiveWindow(state.inactiveWindows, closedPausedWindow)
             delete state.pausedAt
           }
           state.firstSubscribedAt ??= state.subscribedAt ?? now

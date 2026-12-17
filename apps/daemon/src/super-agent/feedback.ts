@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
 import type { SuperWorkspaceId } from "@deskfleet/protocol/super-agent"
+import { BoundedMap } from "../bounded-map.ts"
 import { recordRoomRecentTicketAccent } from "./accent.ts"
 import type { SuperRoom } from "./state.ts"
 import {
@@ -57,7 +58,7 @@ interface RoomFeed {
   workspaceId: SuperWorkspaceId
   cursor: number
   previewGeneration: string
-  log: BufferedPush[]
+  log: Map<number, SuperFeedbackEvent>
   liveItems: Map<string, SuperFeedbackItem>
   liveProcesses: Map<string, SuperFeedbackProcessIndex>
   subscribers: Map<string, RoomSubscriber>
@@ -104,8 +105,8 @@ export class SuperFeedbackHub {
         workspaceId,
         cursor: 0,
         previewGeneration: randomUUID(),
-        log: [],
-        liveItems: new Map(),
+        log: new BoundedMap(MAX_ROOM_EVENT_LOG),
+        liveItems: new BoundedMap(MAX_ROOM_LIVE_ITEMS),
         liveProcesses: new Map(),
         subscribers: new Map(),
         pendingDeltas: new Map(),
@@ -117,8 +118,7 @@ export class SuperFeedbackHub {
 
   #publish(feed: RoomFeed, event: SuperFeedbackEvent): number {
     const cursor = ++feed.cursor
-    feed.log.push({ cursor, event })
-    if (feed.log.length > MAX_ROOM_EVENT_LOG) feed.log.splice(0, feed.log.length - MAX_ROOM_EVENT_LOG)
+    feed.log.set(cursor, event)
     for (const subscriber of feed.subscribers.values()) {
       try {
         subscriber.push({
@@ -173,14 +173,6 @@ export class SuperFeedbackHub {
     feed.flushTimer.unref()
   }
 
-  #trimLiveItems(feed: RoomFeed): void {
-    while (feed.liveItems.size > MAX_ROOM_LIVE_ITEMS) {
-      const oldest = feed.liveItems.keys().next().value
-      if (oldest === undefined) break
-      feed.liveItems.delete(oldest)
-    }
-  }
-
   upsertItem(userId: string, workspaceId: SuperWorkspaceId, item: Omit<SuperFeedbackItem, "seq"> & { seq?: number }): SuperFeedbackItem {
     const feed = this.#room(userId, workspaceId)
     this.#flushDeltas(feed)
@@ -204,7 +196,6 @@ export class SuperFeedbackHub {
       deltaOffset: text.length,
     }
     feed.liveItems.set(next.itemId, next)
-    this.#trimLiveItems(feed)
     if (!previous) this.#metrics.publicItemsEmitted++
     this.#publish(feed, { type: "item_upsert", item: structuredClone(next) })
     return next
@@ -255,7 +246,6 @@ export class SuperFeedbackHub {
           seq: feed.cursor + 1, deltaOffset: bounded.text.length, createdAt: input.createdAt ?? now, updatedAt: now,
         }
     feed.liveItems.set(next.itemId, next)
-    this.#trimLiveItems(feed)
     if (!existing) this.#metrics.publicItemsEmitted++
     if (!effectiveDelta) return next
     this.#metrics.deltasReceived++
@@ -337,7 +327,7 @@ export class SuperFeedbackHub {
     if (!feed) return
     this.#flushDeltas(feed)
     feed.previewGeneration = randomUUID()
-    feed.log = []
+    feed.log.clear()
   }
 
   snapshot(userId: string, room: SuperRoom): SuperFeedbackSnapshot {
@@ -416,7 +406,7 @@ export class SuperFeedbackHub {
     this.#flushDeltas(feed)
     const subscriptionId = randomUUID()
     let resyncRequired = false
-    let events: BufferedPush[] = []
+    const events: BufferedPush[] = []
     if (options.previewGeneration && options.previewGeneration !== feed.previewGeneration) {
       resyncRequired = true
       this.#metrics.resyncsRequested++
@@ -425,12 +415,14 @@ export class SuperFeedbackHub {
         resyncRequired = true
         this.#metrics.resyncsRequested++
       } else if (options.afterCursor < feed.cursor) {
-        const earliest = feed.log[0]?.cursor
+        const earliest = feed.log.keys().next().value
         if (earliest === undefined || options.afterCursor + 1 < earliest) {
           resyncRequired = true
           this.#metrics.resyncsRequested++
         } else {
-          events = feed.log.filter(entry => entry.cursor > options.afterCursor!).map(entry => structuredClone(entry))
+          for (const [cursor, event] of feed.log) {
+            if (cursor > options.afterCursor) events.push({ cursor, event: structuredClone(event) })
+          }
         }
       }
     }
