@@ -1,5 +1,6 @@
 import { getHost } from "@deskfleet/client/platform"
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils"
+import { createPinia } from "pinia"
 import { afterEach, expect, test, vi } from "vitest"
 import type { CentralApi, CentralEvent } from "@deskfleet/client/central"
 import type { FilesApi, FileTarget } from "@deskfleet/client/files"
@@ -144,18 +145,8 @@ test("long history mounts nearby messages, releases their media on exit, and res
   const viewport = document.createElement("div")
   viewport.dataset.sessionScrollViewport = ""
   document.body.appendChild(viewport)
-  let intersect!: (row: Element, visible: boolean) => void
-  const disconnect = vi.fn()
-  vi.stubGlobal("IntersectionObserver", class {
-    constructor(callback: IntersectionObserverCallback, options: IntersectionObserverInit) {
-      if (options?.root === viewport) {
-        intersect = (target, isIntersecting) => callback([{ target, isIntersecting } as IntersectionObserverEntry], this as unknown as IntersectionObserver)
-      }
-    }
-    observe() {}
-    unobserve() {}
-    disconnect = disconnect
-  })
+  Object.defineProperties(viewport, { clientHeight: { value: 600 }, clientWidth: { value: 900 } })
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(220)
   try {
     const readResource = vi.fn().mockResolvedValue({ data: new Uint8Array([1]), mimeType: "image/png" })
     client.files = { readResource } as unknown as FilesApi
@@ -168,42 +159,33 @@ test("long history mounts nearby messages, releases their media on exit, and res
     ]).flat()
     wrapper = mount(AgentConversation, {
       attachTo: viewport, props: { sessionId: "30", projection, resourceTarget: { kind: "local" } },
-      global: { plugins: [i18n], stubs: { PreviewViewer: true } },
+      global: { plugins: [createPinia(), i18n], stubs: { PreviewViewer: true } },
     })
     await flushPromises()
-    const rows = wrapper.findAll("ol > li")
-    expect(rows).toHaveLength(60)
-    expect(wrapper.findAll(".ui-markdown")).toHaveLength(1)
-    expect(readResource).not.toHaveBeenCalled()
-
-    const first = rows[1]!.get("div")
-    intersect(first.element, true)
-    await flushPromises()
+    expect(wrapper.findAll("ol > li").length).toBeLessThan(15)
     expect(readResource).toHaveBeenCalledOnce()
-    expect(wrapper.findAll(".ui-markdown")).toHaveLength(2)
-    vi.spyOn(first.element, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 600, 713))
-    intersect(first.element, false)
+    viewport.scrollTop = 14_000
+    viewport.dispatchEvent(new Event("scroll"))
     await flushPromises()
+    expect(wrapper.find('[data-conversation-row="response-message-0"]').exists()).toBe(false)
     expect(revoke).toHaveBeenCalledWith("blob:chart")
-    expect(first.element.style.height).toBe("713px")
 
     await wrapper.setProps({ locateEntry: "message-0" })
     await flushPromises()
     expect(readResource).toHaveBeenCalledTimes(2)
-    expect(rows[1]!.find(".ui-markdown").exists()).toBe(true)
+    expect(wrapper.find('[data-conversation-row="response-message-0"] .ui-markdown').exists()).toBe(true)
     await wrapper.setProps({ locateEntry: undefined })
-    expect(rows[1]!.find(".ui-markdown").exists()).toBe(false)
+    expect(wrapper.find('[data-conversation-row="response-message-0"] .ui-markdown').exists()).toBe(false)
     window.dispatchEvent(new Event("beforeprint"))
     await flushPromises()
     expect(wrapper.findAll(".ui-markdown")).toHaveLength(30)
     window.dispatchEvent(new Event("afterprint"))
     await flushPromises()
-    expect(wrapper.findAll(".ui-markdown")).toHaveLength(1)
+    expect(wrapper.findAll(".ui-markdown").length).toBeLessThan(15)
   } finally {
     wrapper?.unmount()
     wrapper = undefined
     viewport.remove()
     vi.unstubAllGlobals()
   }
-  expect(disconnect).toHaveBeenCalled()
 })

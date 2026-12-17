@@ -4,7 +4,7 @@ import AgentConversation from "../../src/components/session/AgentConversation.vu
 import AgentOutline from "../../src/components/session/AgentOutline.vue"
 import { useConversationProjection } from "../../src/composables/useConversationProjection.ts"
 import { CODE_MARKER, createFixture, FINAL_MARKER, type BenchmarkOptions } from "./fixture.ts"
-import { verifyConversationScrollback } from "./scrollback.ts"
+import { transcriptRow, verifyConversationScrollback } from "./scrollback.ts"
 
 const props = defineProps<{ options: BenchmarkOptions }>()
 const fixture = createFixture(props.options)
@@ -14,6 +14,11 @@ const snapshot = ref(fixture.snapshot)
 const projection = useConversationProjection(events, snapshot)
 const scroller = useTemplateRef<HTMLDivElement>("scroller")
 const conversation = useTemplateRef<HTMLDivElement>("conversation")
+const transcript = useTemplateRef<InstanceType<typeof AgentConversation>>("transcript")
+async function revealIndex(index: number) {
+  const settled = await new Promise<boolean>(resolve => transcript.value!.revealIndex(index, resolve))
+  if (!settled) throw new Error(`Transcript scroll to row ${index} was interrupted`)
+}
 const locateEntry = ref<string>()
 // Match SessionView's post-flush event-count watcher. History mode leaves scroll fixed.
 watch(() => events.value.length, () => {
@@ -33,6 +38,7 @@ function domCounts() {
   const el = conversation.value!
   return {
     elements: el.querySelectorAll("*").length,
+    mountedRows: el.querySelectorAll("[data-conversation-row]").length,
     markdown: el.querySelectorAll(".ui-markdown").length,
     codeBlocks: el.querySelectorAll(".ui-code-block").length,
     collapsed: el.querySelectorAll('button[aria-expanded="false"]').length,
@@ -102,17 +108,18 @@ async function openDisclosures(row: HTMLElement) {
 async function run(mountedAt: number) {
   await nextTick()
   await frame()
-  const rows = [...conversation.value!.querySelectorAll<HTMLElement>(":scope > div > ol > li")]
-  if (rows.length !== 2 * (props.options.turns + 1)) throw new Error("Missing transcript row anchors")
+  const count = 2 * (props.options.turns + 1)
+  const rowAt = (index: number) => transcriptRow(conversation.value!, index)
+  if (rowAt(count - 1).getAttribute("aria-setsize") !== String(count)) throw new Error("Unexpected transcript size")
   if (conversation.value!.querySelector('[data-turn-work][aria-expanded="true"]')) throw new Error("Historical work should start collapsed")
   const mountMs = performance.now() - mountedAt
   const unfoldStarted = performance.now()
   if (props.options.expanded) {
     for (let i = 0; i < props.options.turns; i++) {
-      const row = rows[i * 2 + 1]!
-      row.scrollIntoView({ block: "start", behavior: "instant" })
+      await revealIndex(i * 2 + 1)
       await disclosureFrame()
       await disclosureFrame()
+      const row = rowAt(i * 2 + 1)
       if (!row.querySelector("[data-turn-work]")) throw new Error(`Historical turn ${i} failed to mount`)
       await openDisclosures(row)
     }
@@ -197,14 +204,14 @@ async function run(mountedAt: number) {
             if (!answer) throw new Error("Missing first historical answer")
             locateEntry.value = answer.id
             await disclosureFrame()
-            const button = rows[1]!.querySelector<HTMLButtonElement>('[data-turn-work]')
+            const button = rowAt(1).querySelector<HTMLButtonElement>('[data-turn-work]')
             if (!button) throw new Error("Historical disclosure failed to mount")
             // Measure an actual expand even in the initially expanded scenario.
             if (button.getAttribute("aria-expanded") === "true") { button.click(); await disclosureFrame() }
             const expandingAt = performance.now()
             button.click()
             await disclosureFrame()
-            const response = rows[1]!
+            const response = rowAt(1)
             const activity = response.querySelector<HTMLButtonElement>('[data-activity-trigger]')
             if (!activity) throw new Error("Historical activity group failed to mount")
             if (activity.getAttribute("aria-expanded") === "false") activity.click()
@@ -243,8 +250,7 @@ async function run(mountedAt: number) {
   // End-of-stream moves the final answer out of the completed work disclosure.
   // Inspect only that response, avoiding a history-sized layout/text scan on
   // every settling frame. Require visible prose and highlighted sentinel code.
-  const finalResponse = conversation.value!.querySelector<HTMLElement>(":scope > div > ol > li:last-child")
-  if (!finalResponse) throw new Error("Final response did not mount")
+  const finalResponse = rowAt(count - 1)
   const deadline = lastDeliveryAt + 15_000
   let settledAt = 0
   let previous = ""
@@ -282,6 +288,7 @@ async function run(mountedAt: number) {
   const thought = historicalTurn && projection.value.find(entry => entry.kind === "message" && entry.role === "thought" && entry.turnId === historicalTurn.id)
   const capture = (window as unknown as { captureConversationScrollback?: (name: string) => Promise<void> }).captureConversationScrollback
   const scrollbackValidation = await verifyConversationScrollback(scroller.value!, conversation.value!, {
+    count, revealIndex,
     locate: thought ? { rowIndex: historicalTurnIndex * 2 + 1, entryId: thought.id, select: async id => { locateEntry.value = id; await nextTick() } } : undefined,
     checkpoint: capture,
   })
@@ -306,7 +313,7 @@ defineExpose({ run })
 <template>
   <div ref="scroller" data-session-scroll-viewport class="h-screen overflow-auto">
     <div ref="conversation" class="benchmark-conversation mx-auto max-w-[960px] p-8">
-      <AgentConversation :events="events" :snapshot="snapshot" :projection="projection" :locate-entry="locateEntry" />
+      <AgentConversation ref="transcript" :events="events" :snapshot="snapshot" :projection="projection" :locate-entry="locateEntry" />
     </div>
   </div>
   <aside class="fixed top-1/5 left-2 max-h-[60vh]"><AgentOutline :events="events" :snapshot="snapshot" :projection="projection" /></aside>

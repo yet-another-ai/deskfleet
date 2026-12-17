@@ -7,6 +7,7 @@ import { useRoute } from "vue-router"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { useNativeSelectionMenu } from "../../composables/useNativeSelectionMenu.ts"
 import { useScrollFade } from "../../composables/useScrollFade.ts"
+import { useConversationHistory, type ConversationHistory } from "../../composables/useConversationHistory.ts"
 import { useSessionSearch } from "../../composables/useSessionSearch.ts"
 import { useUiShell } from "../../core/container.ts"
 import { conversationReadingKey, useConversationReadingStore } from "../../stores/conversation-reading.ts"
@@ -32,6 +33,7 @@ const props = withDefaults(defineProps<{
   loading?: boolean
   ready?: boolean
   revision?: unknown
+  history?: ConversationHistory
   showComposer?: boolean
   composerActive?: boolean
   sidebar?: boolean
@@ -67,6 +69,8 @@ const content = useTemplateRef<HTMLElement>("content")
 const overlay = useTemplateRef<HTMLElement>("overlay")
 const { height: overlayHeight } = useElementSize(overlay, { width: 0, height: 140 }, { box: "border-box" })
 const followBottom = ref(true)
+const navigation = useConversationHistory(() => props.history, scroller, followBottom)
+const awaitingHistory = computed(() => !!props.loading || !!props.history?.view.syncing)
 const activeEntry = ref<string>()
 const focusedEntry = computed(() => typeof route.query.entry === "string" && route.query.entry ? route.query.entry : undefined)
 const focusedPreview = computed(() => {
@@ -89,17 +93,21 @@ onScopeDispose(() => {
 
 function saveReading(id: string): void {
   if (scroller.value?.isConnected && !restoringScroll && !props.pauseFollow) {
-    reading.session(id).scroll = { top: scroller.value.scrollTop, bottom: followBottom.value }
+    const anchor = followBottom.value ? undefined : id === props.readingId ? navigation.capture() : reading.session(id).scroll?.anchor
+    reading.session(id).scroll = { top: scroller.value.scrollTop, bottom: followBottom.value, anchor }
+    if (id === props.readingId) navigation.remember(anchor)
   }
 }
 onBeforeUnmount(() => saveReading(props.readingId))
-const { arrivedState } = useScroll(scroller, {
+const { arrivedState, directions } = useScroll(scroller, {
   offset: { bottom: props.bottomThreshold },
   onScroll() {
     if (restoringScroll || followingSpring) return
     if (!props.pauseFollow) {
-      followBottom.value = arrivedState.bottom
+      followBottom.value = arrivedState.bottom && !props.history?.view.hasLater
       saveReading(props.readingId)
+      if (directions.top && !followBottom.value) navigation.edge("earlier")
+      if (directions.bottom) navigation.edge("later")
     }
     updateOutline()
     emit("scroll")
@@ -124,7 +132,8 @@ function followSpringToBottom(el: HTMLElement): void {
   })
 }
 
-function scrollToBottom(): void {
+async function scrollToBottom() {
+  if (props.history?.view.hasLater && !await navigation.page("latest")) return
   followBottom.value = true
   saveReading(props.readingId)
   if (scroller.value) followSpringToBottom(scroller.value)
@@ -143,10 +152,11 @@ function updateOutline(): void {
   activeEntry.value = current?.dataset.conversationEntry
 }
 
-function locateEntry(id: string): void {
+async function locateEntry(id: string) {
+  followBottom.value = false
+  await navigation.locate(id)
   const target = outlineEntries().find(item => item.dataset.conversationEntry === id)
   if (!target) return
-  followBottom.value = false
   target.scrollIntoView({ block: "start", behavior: "instant" })
   activeEntry.value = id
 }
@@ -155,6 +165,16 @@ function restoreReading() {
   if (!restoringScroll || props.loading || !scroller.value) return
   if (!focusedEntry.value && !pendingLocate.value) {
     const saved = reading.session(props.readingId).scroll
+    if (saved?.anchor && !saved.bottom) {
+      // A cached preview can paint before the journal accepts page requests.
+      if (awaitingHistory.value) return
+      const id = props.readingId
+      restoringScroll = false
+      void navigation.restore(saved.anchor).then(() => {
+        if (id === props.readingId) updateOutline()
+      })
+      return
+    }
     scroller.value.scrollTo({ top: !saved || saved.bottom ? scroller.value.scrollHeight : saved.top })
   }
   restoringScroll = false
@@ -175,24 +195,25 @@ watchImmediate(() => props.readingId, (id, previous) => {
 })
 function followLatest() {
   const el = scroller.value
-  if (!el || restoringScroll || props.loading || props.pauseFollow || !followBottom.value || pendingLocate.value) return
+  if (!el || restoringScroll || props.loading || props.history?.view.hasLater || props.pauseFollow || !followBottom.value || pendingLocate.value) return
   if (followingSpring) followSpringToBottom(el)
   else el.scrollTo({ top: el.scrollHeight })
 }
 // Realizing history rows and loading their media can resize the transcript between revisions.
 useResizeObserver(content, followLatest)
-watch([() => props.revision, () => props.loading], () => {
+watch([() => props.revision, () => props.loading, awaitingHistory], () => {
   if (restoringScroll) restoreReading()
   else followLatest()
   if (followBottom.value || !activeEntry.value) updateOutline()
 }, { flush: "post" })
-watch([focusedEntry, () => props.readingId, () => props.loading, () => props.revision], async ([entry, id, loading]) => {
+watch([focusedEntry, () => props.readingId, awaitingHistory, () => props.revision], async ([entry, id, loading]) => {
   if (!entry) { locatedEntry = undefined; return }
   const key = `${id}:${entry}`
   if (locatedEntry === key) return
   followBottom.value = false
   if (loading) return
   await nextTick()
+  await navigation.locate(entry)
   if (props.readingId !== id || focusedEntry.value !== entry) return
   const target = [...scroller.value?.querySelectorAll<HTMLElement>("[data-conversation-entry]") ?? []].find(item => item.dataset.conversationEntry === entry)
   if (!target) return
@@ -203,16 +224,20 @@ watch([focusedEntry, () => props.readingId, () => props.loading, () => props.rev
   target.scrollIntoView({ block: "center", behavior: "instant" })
   entryHighlightTimer = setTimeout(() => { delete target.dataset.conversationLocated }, 2000)
 }, { immediate: true, flush: "post" })
-watch([pendingLocate, () => props.loading, () => props.revision, focusedPreview], async ([target, loading, , preview]) => {
+watch([pendingLocate, awaitingHistory, () => props.revision, focusedPreview], async ([target, loading, , preview]) => {
   if (!target || loading || preview) return
   if (target.sessionId && target.sessionId !== props.sessionId) return
   followBottom.value = false
   await nextTick()
-  performPreviewLocateDom(target)
+  if (!performPreviewLocateDom(target)) {
+    await navigation.locate(target.entryId, target.content.startsWith("blob:") && target.itemId ? target.itemId : target.content)
+    if (pendingLocate.value === target) performPreviewLocateDom(target)
+  }
 }, { flush: "post" })
 const search = useSessionSearch({
   pane, content, scroller,
-  readingId: () => props.readingId, revision: () => props.revision, loading: () => props.loading,
+  history: navigation.searchHistory, revealMatch: navigation.revealMatch,
+  readingId: () => props.readingId, revision: () => props.revision, loading: () => awaitingHistory.value,
   disabled: () => !!focusedPreview.value, onBeforeNavigate: () => { followBottom.value = false },
   expandDisclosure: key => { reading.session(props.readingId).disclosures[key] = true },
   focusSearchInput: () => { void searchBar.value?.focusInput() },
@@ -288,11 +313,19 @@ defineExpose({
           />
         </div>
       </div>
+      <div v-if="history?.view.pageError || history?.view.paging" role="status"
+        class="absolute left-1/2 top-4 z-20 flex max-w-[85%] -translate-x-1/2 items-center gap-2 rounded-md border border-ui-border bg-ui-surface px-3 py-1.5 text-xs text-ui-text shadow-ui-popover">
+        <template v-if="history?.view.pageError">
+          {{ history.view.pageError }}
+          <button class="shrink-0 text-ui-accent" type="button" @click="navigation.retry()">{{ t("errors.retry") }}</button>
+        </template>
+        <template v-else>{{ t("agent.loading") }}</template>
+      </div>
       <ReadingSpotlight />
       <UiSearchBar
         ref="searchBar" data-session-search-bar class="absolute right-4 top-3 z-20" style="max-width: calc(100% - 2rem)"
         v-model:query="search.query.value" v-model:case-sensitive="search.caseSensitive.value" v-model:whole-word="search.wholeWord.value" v-model:regex="search.regex.value"
-        :open="search.open.value" :label="t('agent.searchLabel')" :placeholder="t('agent.searchPlaceholder')" :pending="search.pending.value"
+        :open="search.open.value" :label="t('agent.searchLabel')" :placeholder="t('agent.searchPlaceholder')" :pending="search.pending.value" :error="search.error.value"
         :match-count="search.result.value.matches.length" :active-index="search.activeIndex.value" :invalid-regex="search.result.value.invalidRegex" :capped="search.result.value.capped"
         @next="search.next()" @previous="search.previous()" @close="search.closeSearch()"
       />
@@ -304,7 +337,7 @@ defineExpose({
           </UiButton>
         </div>
       </div>
-      <div v-if="showComposer" ref="overlay" class="pointer-events-none absolute inset-x-0 bottom-0 z-10">
+      <div v-if="showComposer" ref="overlay" class="pointer-events-none absolute inset-x-0 bottom-0 z-10 print:hidden">
         <div class="pointer-events-auto relative mx-auto flex w-full max-w-3xl flex-col bg-ui-canvas">
           <div aria-hidden="true" class="pointer-events-none absolute inset-x-0 -top-6 h-6 [background:linear-gradient(to_bottom,transparent,var(--ui-color-canvas))]" />
           <div class="flex w-full shrink-0 flex-col gap-2 px-6 empty:hidden" :class="composerActive ? 'pb-2' : 'pb-5'">
@@ -323,3 +356,15 @@ defineExpose({
     </template>
   </div>
 </template>
+
+<style>
+@media print {
+  [data-session-conversation-pane] [data-ui-scroll-area],
+  [data-session-conversation-pane] .ui-scroll-mask,
+  [data-session-conversation-pane] [data-session-scroll-viewport] {
+    overflow: visible !important;
+    max-height: none !important;
+    mask-image: none !important;
+  }
+}
+</style>

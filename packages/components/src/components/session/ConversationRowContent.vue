@@ -1,46 +1,41 @@
 <script lang="ts">
-import { computed, defineComponent, onBeforeUnmount, ref, useTemplateRef, watch, type PropType } from "vue"
-import type { useConversationViewport } from "../../composables/useConversationViewport.ts"
+import { defineComponent, type PropType } from "vue"
+import type { TranscriptEntry } from "../../services/agent-conversation.ts"
+import AgentUserMessage from "./AgentUserMessage.vue"
+import AgentResponse from "./AgentResponse.vue"
 
-// Keep this slot boundary in Vue's VDOM renderer. With Vapor in Vue 3.6 RC, the
-// removed slot's subscriptions retain detached Markdown trees after recycling.
+// Keep the recycling loop in Vue's VDOM renderer. With Vue 3.6 RC the
+// equivalent Vapor loop retains subscriptions to detached Markdown trees.
 export default defineComponent({
+  components: { AgentUserMessage, AgentResponse },
   props: {
-    observe: Function as PropType<ReturnType<typeof useConversationViewport>["observe"]>,
-    heights: { type: Map as PropType<Map<string, number>>, required: true },
-    rowId: { type: String, required: true },
-    estimate: { type: Number, required: true },
-    eager: Boolean,
-    pinned: Boolean,
+    rows: { type: Array as PropType<{ entry: TranscriptEntry; index: number; top?: string }[]>, required: true },
+    entryKey: { type: Function as PropType<(entry: TranscriptEntry) => string>, required: true },
+    measure: { type: Function as PropType<(element: unknown) => void>, required: true },
+    count: { type: Number, required: true },
+    lastInputId: String,
+    unattributedUserLabel: String,
+    disabled: Boolean,
+    canFork: Boolean,
+    forkDisabled: Boolean,
+    locate: Object as PropType<{ rowId: string; entryId: string }>,
   },
-  setup(props) {
-    const row = useTemplateRef<HTMLElement>("row")
-    const nearby = ref(props.eager)
-    const focused = ref(false)
-    const rendered = computed(() => !props.observe || props.pinned || nearby.value || focused.value)
-    const height = computed(() => rendered.value ? undefined : `${props.heights.get(props.rowId) ?? props.estimate}px`)
-
-    function rememberHeight() {
-      const measured = row.value?.getBoundingClientRect().height
-      if (measured) props.heights.set(props.rowId, measured)
-    }
-    // Measure the real row before replacing its children with the spacer.
-    watch(rendered, show => { if (!show) rememberHeight() }, { flush: "pre" })
-    watch([row, () => props.observe], ([element, observe], _, onCleanup) => {
-      if (element && observe) onCleanup(observe(element, visible => { nearby.value = visible }))
-    }, { flush: "post", immediate: true })
-    onBeforeUnmount(() => { if (rendered.value) rememberHeight() })
-
-    function onFocusOut(event: FocusEvent) {
-      focused.value = event.relatedTarget instanceof Node && !!row.value?.contains(event.relatedTarget)
-    }
-    return { focused, height, rendered, onFocusOut }
-  },
+  emits: ["fork", "focusRow"],
 })
 </script>
 
 <template>
-  <div ref="row" :style="{ height }" @focusin="focused = true" @focusout="onFocusOut">
-    <slot v-if="rendered" />
-  </div>
+  <li v-for="{ entry, index, top } in rows" :key="entryKey(entry)" :ref="measure" :data-index="index"
+    class="scroll-mt-6" :style="top == null ? undefined : { position: 'absolute', top, width: '100%' }"
+    :aria-posinset="index + 1" :aria-setsize="count"
+    @focusin="$emit('focusRow', entry.id)" @focusout="$emit('focusRow', undefined)"
+    :class="{ 'ui-conversation-input': entry.kind === 'input' }"
+    :data-conversation-row="entry.id"
+    :data-conversation-entry="entry.kind === 'input' ? entry.id : undefined">
+    <div>
+      <AgentUserMessage v-if="entry.kind === 'input'" :input="entry.input" :entry-id="entry.id" :disclosure-id="entryKey(entry)" :animate-send="entry.id === lastInputId" :unattributed-label="unattributedUserLabel" />
+      <AgentResponse v-else :response="entry" :disabled="disabled" :can-fork="canFork && index === count - 1" :fork-disabled="forkDisabled"
+        :locate-entry="locate?.rowId === entry.id ? locate.entryId : undefined" @fork="$emit('fork')" />
+    </div>
+  </li>
 </template>

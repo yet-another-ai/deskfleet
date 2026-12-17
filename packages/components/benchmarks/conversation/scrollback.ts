@@ -5,6 +5,8 @@ interface LocateTarget {
 }
 
 interface ScrollbackOptions {
+  count: number
+  revealIndex(index: number): Promise<void>
   locate?: LocateTarget
   checkpoint?(name: "top" | "middle" | "bottom" | "located-thought"): Promise<void>
 }
@@ -52,8 +54,11 @@ function visibleText(target: HTMLElement, scroller: HTMLElement, label: string, 
     const clampedEnd = atEnd && bounds.bottom <= viewport.bottom + 1 && midpoint >= viewportMidpoint
     require(Math.abs(midpoint - viewportMidpoint) <= 64 || clampedStart || clampedEnd, `${label} scroll anchor moved away from the viewport center`)
   }
-  const hit = document.elementFromPoint((left + right) / 2, Math.min(bottom - 1, top + 8))
-  require(hit && target.contains(hit), `${label} has no hit-testable content at its visible position`)
+  // A thought taller than the viewport can extend behind sticky turn and
+  // activity headers. Test the center where the locate command placed it.
+  const y = alignment === "center" ? (top + bottom) / 2 : Math.min(bottom - 1, top + 8)
+  const hit = document.elementFromPoint((left + right) / 2, y)
+  require(hit && target.contains(hit), `${label} has no hit-testable content at ${y} (hit ${hit?.tagName} in row ${hit?.closest("[data-index]")?.getAttribute("data-index")})`)
   const text = target.innerText.trim()
   require(text.length > 0, `${label} has no rendered text`)
   return text.slice(0, 120)
@@ -64,11 +69,17 @@ function scrollPosition(target: HTMLElement, scroller: HTMLElement) {
   return { scrollTop: scroller.scrollTop, scrollHeight: scroller.scrollHeight, viewportTop: viewport.top, viewportBottom: viewport.bottom, targetTop: targetBounds.top, targetBottom: targetBounds.bottom }
 }
 
-function visibleNeighbors(rows: HTMLElement[], index: number, scroller: HTMLElement): number[] {
+export function transcriptRow(conversation: HTMLElement, index: number): HTMLElement {
+  const row = conversation.querySelector<HTMLElement>(`[data-conversation-row][data-index="${index}"]`)
+  require(row, `row ${index} did not mount`)
+  return row
+}
+
+function visibleNeighbors(conversation: HTMLElement, count: number, index: number, scroller: HTMLElement): number[] {
   const viewport = scroller.getBoundingClientRect()
   const visible: number[] = []
-  for (let candidate = Math.max(0, index - 1); candidate <= Math.min(rows.length - 1, index + 1); candidate++) {
-    const row = rows[candidate]!, bounds = row.getBoundingClientRect()
+  for (let candidate = Math.max(0, index - 1); candidate <= Math.min(count - 1, index + 1); candidate++) {
+    const row = transcriptRow(conversation, candidate), bounds = row.getBoundingClientRect()
     if (Math.min(bounds.bottom, viewport.bottom) - Math.max(bounds.top, viewport.top) <= 2) continue
     require(row.querySelector(".ui-markdown, [data-user-message-bubble]")?.checkVisibility({ contentVisibilityAuto: true, visibilityProperty: true }), `visible neighbor row ${candidate} is still skipped`)
     const hit = document.elementFromPoint((bounds.left + bounds.right) / 2, Math.max(bounds.top, viewport.top) + 1)
@@ -79,16 +90,17 @@ function visibleNeighbors(rows: HTMLElement[], index: number, scroller: HTMLElem
 }
 
 /** Run only after timing/DOM diagnostics; these reads deliberately exercise real layout. */
-export async function verifyConversationScrollback(scroller: HTMLElement, conversation: HTMLElement, options: ScrollbackOptions = {}) {
-  const rows = [...conversation.querySelectorAll<HTMLElement>(":scope > div > ol > li")]
-  require(rows.length >= 2, "expected an input and a completed response")
+export async function verifyConversationScrollback(scroller: HTMLElement, conversation: HTMLElement, options: ScrollbackOptions) {
+  const { count, revealIndex } = options
+  const rowAt = (index: number) => transcriptRow(conversation, index)
+  require(count >= 2, "expected an input and a completed response")
   const originalScrollTop = scroller.scrollTop
   const wasAtBottom = originalScrollTop + scroller.clientHeight >= scroller.scrollHeight - 1
   const disclosureState = (row: HTMLElement) => disclosures(row).map(({ key, open }) => ({ key, open }))
   let topMarkdown: Element | null = null
   let recycledMarkdown = false
   let topDisclosures: ReturnType<typeof disclosureState> = []
-  const latestMarkdown = rows.at(-1)!.querySelector<HTMLElement>(".ui-markdown")
+  const latestMarkdown = rowAt(count - 1).querySelector<HTMLElement>(".ui-markdown")
   require(latestMarkdown && latestMarkdown.checkVisibility({ contentVisibilityAuto: true, visibilityProperty: true }), "latest completed answer is skipped while viewing history")
   const visits: Array<{ position: string; rowIndex: number; readyMs: number; text: string; visibleRows: number[] }> = []
   let locate: { entryId: string; readyMs: number; text: string } | undefined
@@ -110,41 +122,40 @@ export async function verifyConversationScrollback(scroller: HTMLElement, conver
 
   performance.mark("conversation-scrollback-start")
   try {
-    const positions = [{ name: "top", index: 0 }, ...(rows.length > 2 ? [{ name: "middle", index: Math.floor(rows.length / 2) }] : []), { name: "bottom", index: rows.length - 1 }] as const
+    const positions = [{ name: "top", index: 0 }, ...(count > 2 ? [{ name: "middle", index: Math.floor(count / 2) }] : []), { name: "bottom", index: count - 1 }] as const
     for (const position of positions) {
-      const row = rows[position.index]!
-      const before = scrollPosition(row, scroller)
+      const before = scroller.scrollTop
       const started = performance.now()
-      row.scrollIntoView({ block: "start", behavior: "instant" })
+      const settled = revealIndex(position.index)
       const scrollTopImmediately = scroller.scrollTop
       await painted()
+      const row = rowAt(position.index)
       let text: string
       try { text = visibleText(row, scroller, position.name) }
       catch (error) { throw new Error(`${String(error)}; ${JSON.stringify({ rowIndex: position.index, before, scrollTopImmediately, afterTwoFrames: scrollPosition(row, scroller) })}`) }
       if (position.name === "top") {
-        topMarkdown = rows[1]!.querySelector(".ui-markdown")
+        topMarkdown = rowAt(1).querySelector(".ui-markdown")
         require(topMarkdown, "first answer Markdown did not mount")
-        topDisclosures = disclosureState(rows[1]!)
+        topDisclosures = disclosureState(rowAt(1))
       }
-      const visibleRows = visibleNeighbors(rows, position.index, scroller)
+      const visibleRows = visibleNeighbors(conversation, count, position.index, scroller)
       visits.push({ position: position.name, rowIndex: position.index, readyMs: performance.now() - started, text, visibleRows })
+      await settled
       await options.checkpoint?.(position.name as "top" | "middle" | "bottom")
     }
-    recycledMarkdown = topMarkdown?.isConnected === false && !rows[1]!.querySelector(".ui-markdown")
-    if (rows.length >= 42) require(recycledMarkdown, "first answer Markdown remained mounted at the bottom of a long transcript")
+    recycledMarkdown = topMarkdown?.isConnected === false && !conversation.querySelector('[data-conversation-row][data-index="1"]')
+    if (count >= 42) require(recycledMarkdown, "first answer row remained mounted at the bottom of a long transcript")
     require(latestMarkdown.isConnected, "scrolling replaced the latest completed answer")
-    rows[0]!.scrollIntoView({ block: "start", behavior: "instant" })
+    await revealIndex(0)
     await painted()
-    require(rows[1]!.querySelector(".ui-markdown"), "first answer Markdown did not remount")
-    require(JSON.stringify(disclosureState(rows[1]!)) === JSON.stringify(topDisclosures), "scrolling changed first response disclosure state")
+    require(rowAt(1).querySelector(".ui-markdown"), "first answer Markdown did not remount")
+    require(JSON.stringify(disclosureState(rowAt(1))) === JSON.stringify(topDisclosures), "scrolling changed first response disclosure state")
 
     if (options.locate) {
       const target = options.locate
-      const row = rows[target.rowIndex]
-      require(row, "locate target row is absent")
-      touchedRow = row
-      row.scrollIntoView({ block: "start", behavior: "instant" })
+      await revealIndex(target.rowIndex)
       await painted()
+      let row = rowAt(target.rowIndex)
       originalDisclosures = disclosureState(row)
       const work = row.querySelector<HTMLButtonElement>("[data-turn-work]")
       require(work, "locate target has no work disclosure")
@@ -155,18 +166,23 @@ export async function verifyConversationScrollback(scroller: HTMLElement, conver
       if (activityWasOpen) { activity.click(); await painted() }
       work.click()
       await painted()
-      rows.at(-1)!.scrollIntoView({ block: "start", behavior: "instant" })
+      await revealIndex(count - 1)
       await painted()
       const started = performance.now()
       await target.select(target.entryId)
+      // Let the virtualizer finish correcting for variable heights before a
+      // descendant takes over scrolling to center the selected thought.
+      await revealIndex(target.rowIndex)
       await painted()
+      row = rowAt(target.rowIndex)
+      touchedRow = row
       const entry = row.querySelector<HTMLElement>(`[data-conversation-entry="${CSS.escape(target.entryId)}"]`)
       require(entry, "locating a collapsed thought did not open its ancestors")
       require(row.querySelector("[data-turn-work]")?.getAttribute("aria-expanded") === "true" && row.querySelector("[data-activity-trigger]")?.getAttribute("aria-expanded") === "true", "locate left an ancestor collapsed")
       entry.scrollIntoView({ block: "center", behavior: "instant" })
       await painted()
       const text = visibleText(entry, scroller, "located thought", "center")
-      visibleNeighbors(rows, target.rowIndex, scroller)
+      visibleNeighbors(conversation, count, target.rowIndex, scroller)
       require(entry.querySelector(".ui-markdown"), "located thought Markdown is missing")
       locate = { entryId: target.entryId, readyMs: performance.now() - started, text }
       await options.checkpoint?.("located-thought")
@@ -189,6 +205,5 @@ export async function verifyConversationScrollback(scroller: HTMLElement, conver
     await painted()
     performance.mark("conversation-scrollback-ready")
   }
-  require(rows.every(row => row.isConnected), "scrolling replaced a row anchor")
   return { latestCompletedRenderable: true, recycledMarkdown, disclosureStateRestored: true, visits, locate }
 }

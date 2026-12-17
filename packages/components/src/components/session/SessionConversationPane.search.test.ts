@@ -1,12 +1,14 @@
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils"
 import { createPinia, disposePinia, setActivePinia } from "pinia"
-import { h } from "vue"
+import { h, reactive } from "vue"
 import { createMemoryHistory, createRouter } from "vue-router"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import { i18n } from "../../i18n/index.ts"
 import { SESSION_SEARCH_HIGHLIGHT_ACTIVE, SESSION_SEARCH_HIGHLIGHT_ALL } from "../../services/session-search.ts"
 import { useConversationReadingStore } from "../../stores/conversation-reading.ts"
-import { agentInput } from "../../test/agent.ts"
+import type { AgentEvent } from "@deskfleet/protocol/agent"
+import type { ConversationHistory } from "../../composables/useConversationHistory.ts"
+import { agentEvent, agentInput, agentSnapshot } from "../../test/agent.ts"
 import type { ConversationEntry } from "../../services/agent-conversation.ts"
 import AgentConversation from "./AgentConversation.vue"
 import SessionConversationPane from "./SessionConversationPane.vue"
@@ -24,12 +26,12 @@ afterEach(async () => {
   await flushPromises()
 })
 
-async function mountPane(projection: ConversationEntry[], readingId = "session-1") {
+async function mountPane(projection: ConversationEntry[], readingId = "session-1", history?: ConversationHistory) {
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: "/sessions/:sessionId", component: SessionConversationPane }] })
   await router.push(`/sessions/${readingId}`)
   wrapper = mount(SessionConversationPane, {
     attachTo: document.body,
-    props: { readingId, sessionId: readingId, ready: true },
+    props: { readingId, sessionId: readingId, ready: true, history },
     global: {
       plugins: [pinia!, router, i18n],
       stubs: {
@@ -37,13 +39,79 @@ async function mountPane(projection: ConversationEntry[], readingId = "session-1
         AgentContent: { props: ["content"], template: "<div>{{ content.map(b => b.type === 'text' ? b.text : (b.type === 'resource' && 'text' in b.resource ? b.resource.text : '')).join('\\n') }}</div>" },
       },
     },
-    slots: { default: ({ focusedEntry }: { focusedEntry?: string }) => h(AgentConversation, { sessionId: readingId, projection, locateEntry: focusedEntry }) },
+    slots: { default: ({ focusedEntry }: { focusedEntry?: string }) => h(AgentConversation, {
+      sessionId: readingId, locateEntry: focusedEntry,
+      ...(history ? { snapshot: history.view.snapshot!, events: history.view.events } : { projection }),
+    }) },
   })
   await flushPromises()
   return wrapper
 }
 
 const ctrlF = (target: EventTarget = window) => target.dispatchEvent(new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true }))
+
+test("loads the exact off-window hit, returns to the tail, then updates live matches without rescanning history", async () => {
+  vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => {})
+  const snapshot = agentSnapshot()
+  snapshot.session.lastEventSeq = "3"
+  const message = (seq: number, turnId: string, text: string) => ({
+    ...agentEvent(seq, "acp", { sessionId: "provider", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } as AgentEvent["payload"]),
+    turnId,
+  })
+  const earlier = [message(1, "a", "unrelated"), message(2, "b", "old needle")]
+  const latest = [message(3, "c", "new needle")]
+  const view = reactive({ snapshot, events: latest, loading: false, error: null, historySeq: "3", snapshotSeq: "3", hasEarlier: true, hasLater: false })
+  const scanHistory = vi.fn<ConversationHistory["store"]["scanHistory"]>(async (_, visit) => {
+    if (visit(earlier)) visit(latest)
+  })
+  const pageHistory = vi.fn<ConversationHistory["store"]["pageHistory"]>(async (_, target) => {
+    if (typeof target === "string") return false
+    view.hasEarlier = target.seq === "3"
+    view.hasLater = !view.hasEarlier
+    view.events = view.hasLater ? earlier : latest
+    return true
+  })
+  const pane = await mountPane([], "30", { view, store: { pageHistory, scanHistory, finishPrint: vi.fn(), setHistoryAnchor: vi.fn() } })
+  ctrlF(); await flushPromises()
+  const bar = pane.get("[data-session-search-bar]")
+  const input = bar.get("input")
+  await input.setValue("needle")
+  await input.trigger("keydown", { key: "Enter" }); await flushPromises()
+  expect(pageHistory).toHaveBeenCalledWith("30", { seq: "2" })
+  expect(pane.get("[data-search-located]").text()).toContain("old needle")
+  await input.trigger("keydown", { key: "Enter" }); await flushPromises()
+  expect(pageHistory).toHaveBeenLastCalledWith("30", { seq: "3" })
+  expect(pane.get("[data-search-located]").text()).toContain("new needle")
+  view.events.push(message(4, "c", " and a live needle"))
+  await vi.waitFor(() => expect(bar.get("[role=status]").text()).toBe("2 of 3"))
+  expect(scanHistory).toHaveBeenCalledTimes(1)
+})
+
+test("a cached preview waits for the authoritative suffix before restoring the reader's turn", async () => {
+  const snapshot = agentSnapshot()
+  const input = agentInput({ id: "40", state: "delivered", acceptedSeq: "2" })
+  snapshot.inputs = [input]
+  const view = reactive({
+    snapshot, events: [] as AgentEvent[], loading: false, syncing: true, error: null,
+    historySeq: "0", snapshotSeq: "40", hasEarlier: true,
+  })
+  const pageHistory = vi.fn<ConversationHistory["store"]["pageHistory"]>(async () => {
+    view.events = [agentEvent(2, "input", input)]
+    return true
+  })
+  useConversationReadingStore().session("30").scroll = {
+    bottom: false, top: 230, anchor: { row: "input-40", seq: "2", offset: -17 },
+  }
+  await mountPane([], "30", { view, store: {
+    pageHistory, finishPrint: vi.fn(), scanHistory: vi.fn(), setHistoryAnchor: vi.fn(),
+  } })
+  expect(pageHistory).not.toHaveBeenCalled()
+  view.historySeq = "40"
+  view.syncing = false
+  await flushPromises()
+  expect(pageHistory).toHaveBeenCalledExactlyOnceWith("30", { seq: "2" })
+  expect(wrapper!.get("[data-session-scroll-viewport]").element.scrollTop).toBe(17)
+})
 
 test("Ctrl+F expands collapsed thoughts, navigates matches, and manages CSS highlights", async () => {
   const highlights = new Map<string, { priority?: number; ranges: Range[] }>()

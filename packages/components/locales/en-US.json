@@ -1026,6 +1026,7 @@
       "close": "Close search",
       "noResults": "No matches",
       "invalidRegex": "Invalid regular expression",
+      "failed": "Search failed",
       "results": "{index} of {count}",
       "manyResults": "{count}+ matches"
     }
@@ -1987,6 +1988,8 @@
     "pastedText": "Pasted text",
     "pastedTextLines": "{n} line | {n} lines",
     "expandText": "Show all",
+    "showMoreText": "Show more",
+    "copyFullText": "Copy full text",
     "collapseText": "Collapse",
     "contentType": "{type} content",
     "tool": "Tool call",

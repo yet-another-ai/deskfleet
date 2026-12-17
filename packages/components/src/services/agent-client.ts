@@ -18,6 +18,7 @@ interface PeerSession extends ChannelSession {
   queuedBytes: number
   decoder: AgentMessageDecoder
   historyRestore?: boolean
+  historyRanges?: boolean
 }
 const errorOf = (value: unknown): Error => value instanceof Error ? value : new Error(String(value))
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value)
@@ -64,17 +65,19 @@ export class AgentClient {
   connect(): Promise<void> { return this.#transport.connect() }
 
   get historyRestore(): boolean { return this.#transport.current?.historyRestore === true }
+  get historyRanges(): boolean { return this.#transport.current?.historyRanges === true }
 
   async call<T>(method: string, params: unknown): Promise<T> {
     const connection = this.connect()
     await connection
     if (this.#transport.ready !== connection) throw new Error("Agent connection closed")
     const session = this.#transport.current!
+    const request = method === "_deskfleet/session/subscribe" && session.historyRanges && object(params) ? { compact: true, ...params } : params
     const compress = (method === "_deskfleet/session/history" || method === "_deskfleet/session/subscribe" && session.historyRestore)
-      && object(params) && typeof DecompressionStream !== "undefined"
+      && object(request) && typeof DecompressionStream !== "undefined"
     const result = await new Promise<unknown>((resolve, reject) => {
       const id = ++this.#nextId
-      const sending = this.#send({ jsonrpc: "2.0", id, method, params: compress ? { ...params, responseEncoding: "gzip" } : params })
+      const sending = this.#send({ jsonrpc: "2.0", id, method, params: compress ? { ...request, responseEncoding: "gzip" } : request })
       const pending: PendingRequest = { resolve, reject }
       this.#pending.set(id, pending)
       void sending.then(() => {
@@ -95,6 +98,7 @@ export class AgentClient {
       if (this.#transport.current !== session) throw new Error("Agent connection closed")
       const meta = result.agentCapabilities._meta
       session.historyRestore = object(meta) && object(meta.deskfleet) && meta.deskfleet.historyRestore === true
+      session.historyRanges = object(meta) && object(meta.deskfleet) && meta.deskfleet.historyRanges === true
     }
     if (compress && object(result) && result.encoding === "gzip" && typeof result.data === "string") {
       const compressed = Uint8Array.from(atob(result.data), char => char.charCodeAt(0))

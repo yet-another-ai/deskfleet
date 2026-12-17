@@ -9,7 +9,9 @@ import { parseReferencedSessionBlock } from "@deskfleet/protocol/session-referen
 import { isFileResource } from "../../services/agent-resources.ts"
 import { markdownPreviewKind, previewKindFromUri, type PreviewKind } from "../../services/preview.ts"
 import UiScrollArea from "../common/UiScrollArea.vue"
+import { textPageSize, textPrefix, useConversationText } from "../../composables/useConversationText.ts"
 import AgentMarkdown from "./AgentMarkdown.vue"
+import AgentTextWindow from "./AgentTextWindow.vue"
 import AgentResourceLink from "./AgentResourceLink.vue"
 import PreviewViewer from "./PreviewViewer.vue"
 import SessionRefChip from "./SessionRefChip.vue"
@@ -18,9 +20,10 @@ import SessionRefChip from "./SessionRefChip.vue"
 const props = defineProps<{ content: AgentInput["content"]; disclosureId?: string; markdown?: boolean; final?: boolean }>()
 const { t } = useI18n()
 const disclosures = useConversationDisclosures()
+const { conversation, expanded } = useConversationText()
 const localId = useId()
 const resourceKey = (index: number) => `pasted:${props.disclosureId ?? localId}:${index}`
-const isExpanded = (index: number) => !!disclosures()[resourceKey(index)]
+const isExpanded = (index: number) => expanded.value || !!disclosures()[resourceKey(index)]
 /** Inline documents are files; remote pages keep their link card. */
 const isMarkdownResource = (uri: string, mimeType?: string | null) => isFileResource(uri) && Boolean(markdownPreviewKind(uri, mimeType))
 
@@ -38,7 +41,11 @@ function resourceLabel(uri: string, text: string): string {
 }
 
 function lineCount(text: string): number {
-  return text.split(/\r\n|\r|\n/u).length
+  let lines = 1
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === "\n" || (text[i] === "\r" && text[i + 1] !== "\n")) lines++
+  }
+  return lines
 }
 
 function resourcePreviewKind(block: Extract<AgentInput["content"][number], { type: "resource_link" }>): PreviewKind | undefined {
@@ -69,6 +76,7 @@ const referencedSessions = computed(() =>
         <div v-else-if="referencedSessions[index]" data-referenced-session class="flex flex-wrap items-center">
           <SessionRefChip :target="referencedSessions[index]!.target" :fallback-title="referencedSessions[index]!.title" />
         </div>
+        <AgentTextWindow v-else-if="conversation && block.text.length > textPageSize" format="plain" :section="`text-${disclosureId}-${index}`" :text="block.text" class="whitespace-pre-wrap" data-reading-surface />
         <div v-else class="whitespace-pre-wrap" data-reading-surface>{{ block.text }}</div>
       </template>
       <PreviewViewer
@@ -110,10 +118,10 @@ const referencedSessions = computed(() =>
           </button>
           <a v-if="isGithubItemUri(block.resource.uri)" :href="block.resource.uri" target="_blank" rel="noopener noreferrer" :aria-label="block.resource.uri" :title="block.resource.uri" class="mr-1 inline-flex rounded p-1.5 text-ui-accent hover:bg-ui-hover"><ExternalLink :size="14" aria-hidden="true" /></a>
         </div>
-        <UiScrollArea v-if="isExpanded(index)" orientation="both" fade-size="sm" class="max-h-80 border-t border-ui-border bg-ui-badge/50">
-          <pre class="m-0 p-3 font-mono text-xs whitespace-pre-wrap">{{ block.resource.text }}</pre>
+        <UiScrollArea v-if="isExpanded(index)" orientation="both" fade-size="sm" class="max-h-80 print:max-h-none border-t border-ui-border bg-ui-badge/50">
+          <AgentTextWindow :section="resourceKey(index)" :text="block.resource.text" class="m-0 p-3 font-mono text-xs whitespace-pre-wrap" />
         </UiScrollArea>
-        <pre v-else class="m-0 line-clamp-3 overflow-hidden border-t border-ui-border bg-ui-badge/30 px-3 py-2 font-mono text-xs text-ui-text-muted whitespace-pre-wrap">{{ block.resource.text }}</pre>
+        <pre v-else class="m-0 line-clamp-3 overflow-hidden border-t border-ui-border bg-ui-badge/30 px-3 py-2 font-mono text-xs text-ui-text-muted whitespace-pre-wrap">{{ textPrefix(block.resource.text, 2048) }}</pre>
       </div>
       <PreviewViewer
         v-else-if="block.type === 'resource_link' && resourcePreviewKind(block)"

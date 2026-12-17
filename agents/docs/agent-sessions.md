@@ -1165,9 +1165,9 @@ requires a fresh channel for the next handshake.
 | `_deskfleet/session/configuration` | Read the Session's confirmed configuration and advertised commands/skills |
 | `_deskfleet/session/configure` | Audit and apply model/reasoning/mode changes to a Session without changing its provider |
 | `_deskfleet/session/switch-agent` | Audit and replace a ready, idle Session's Agent, clear its provider conversation, and start the replacement; clients confirm the cache/context loss first |
-| `_deskfleet/session/subscribe` | Attach and return a snapshot with the `session.lastEventSeq` watermark. A daemon advertising `agentCapabilities._meta.deskfleet.historyRestore` also accepts `responseEncoding: "gzip"` for the snapshot. |
+| `_deskfleet/session/subscribe` | Attach and return a snapshot with the `session.lastEventSeq` watermark. The `historyRestore` capability allows gzip responses. The `historyRanges` capability allows viewers to request `compact: true`. |
 | `_deskfleet/session/history` | Page events after a sequence. Defaults to 100 events and accepts up to 1,000. Continue from the final sequence, even on a short page. Optional `pageBytes` targets the UTF-8 NDJSON size before compression. The first event can exceed this target within the hard message limit. With `responseEncoding: "gzip"`, either read may return `{ encoding: "gzip", data }` with base64-encoded gzip JSON when smaller. |
-| `_deskfleet/session/verify-history` | On a capable daemon, check a digest of events 1 through `throughSeq` in the authorized Session. Requires `agent:read` and returns a boolean. |
+| `_deskfleet/session/verify-history` | Older viewers can check a prefix digest through `throughSeq` in the authorized Session. Requires `agent:read` and returns a boolean. Current viewers do not call this method. |
 | `_deskfleet/session/read` | A person acknowledges shared history through an observed `throughSeq`, with an operation ID; requires `agent:read` on peers and returns the updated snapshot |
 | `_deskfleet/session/unread` | A person rewinds the shared read watermark to just before the latest completion, with an operation ID; requires `agent:read` on peers and returns the updated snapshot |
 | `_deskfleet/git/status` | Inspect the Session's captured checkouts, branch/HEAD, and staged/unstaged/untracked files |
@@ -1450,35 +1450,54 @@ Search and preview deep links take precedence over a remembered reading position
 
 Signed-in machine runtimes also cache committed conversation snapshots and events
 in IndexedDB, including in the PWA. Keys contain server, account, Team, Machine,
-and Session identity. The browser-origin cache retains at most 30 conversations
-and 32 MiB of estimated serialized content, evicting least recently accessed
-entries; a single oversized conversation is skipped. Writes are batched once per
-second and exclude uncommitted streaming previews. Storage failure falls back to
-the existing memory and history paths.
+and Session identity. The browser-origin cache retains at most 30 conversations,
+256 records and 32 MiB of estimated serialized content. Snapshot previews and
+historical ranges have separate keys. Eviction removes least recently used
+records. The version 3 upgrade discards disposable version 2 whole-history
+previews. Preview writes are batched once per second and exclude uncommitted
+streaming events. Storage failure falls back to memory and journal reads.
 
-Disk history can supply a read-only preview before or after the live snapshot
-arrives. A preview never replaces live metadata or authorizes actions. To skip
-a cached prefix, the daemon independently verifies the Session, each sequence
-and the full event contents against its journal. Both sides chain SHA-256 over
-200-event batches of JSON with sorted object keys. Verification is limited to
-100,000 events and 16 Mi UTF-16 code units. A mismatch, missing Web Crypto,
-excess size or an older daemon falls back to reading the journal. An unchanged
-in-memory cursor on a capable connection needs no empty page. Account changes clear the
-previous account's cache. Explicit deletion and refreshed catalog membership
-remove deleted histories.
-This accelerates reopening the PWA after its account and machine scope load;
-it does not add offline sign-in or offline mutations.
+Disk history can supply a read-only preview while the viewer subscribes and
+loads the recent tail from the daemon. Only committed events from the daemon
+advance the live cursor or reconcile pending commands. On reconnect, an
+unchanged in-memory cursor on a capable connection needs no empty page.
+
+Committed history is append-only. Paging, search and print use the live
+suffix for any overlap and can read older pages directly from IndexedDB.
+The cache checks the Session ID and contiguous sequence numbers. Missing,
+unreadable or incomplete ranges fall back to the daemon. Cached pages never
+enter the live journal, even when the reader scrolls back to the latest turn.
+Account changes clear the previous account's cache. Explicit deletion and
+refreshed catalog membership remove deleted histories. The PWA still requires
+an online sign-in and connection for mutations.
 
 Subscribe installs an event buffer before reading the consistent snapshot. The
 response precedes buffered/live events. The client uses `session.lastEventSeq`
-as its snapshot watermark, collects earlier history in pages, and merges it with
-live events by Session and sequence within the catalog. On a cold open spanning
-more than 1,000 events, capable peers prioritize the most recent three completed
-turns and any active turn when a turn boundary is available. Once this tail and
-the live snapshot agree, interaction can resume while older history loads.
-Read receipts and cache writes still require a contiguous durable prefix.
-The client fills older ranges with up to two parallel reads per restoration,
-each targeting 512 KiB, and publishes the ordered merge when caught up.
+as its snapshot watermark. Above 1,000 events or eight turns, it starts with
+the last three completed turns and any active turn when a safe boundary exists.
+Older history loads on demand. Compact snapshots keep turn metadata, the latest
+run, actionable inputs and short labels for older inputs. Input events restore
+full content when a page becomes resident. Full snapshots remain the default
+for other subscribers.
+
+The live journal covers a contiguous suffix `(historyAfter, historySeq]`.
+Live events beyond that suffix trigger gap recovery. An earlier reader window
+can move independently without replaying command side effects. A read receipt
+requires the displayed live suffix to cover the completion. Paging uses groups
+of six turns, with up to two parallel reads targeting 512 KiB each. A window
+aims for 24 turns or 8 MiB of serialized events. A single turn, overlapping
+backlog turns and a reader's current anchor can exceed these soft budgets.
+Two inactive Sessions can share another 8 MiB of events. Eviction retains
+pending actions and invalidates in-flight reads. Reopening an evicted Session
+requires a new subscription.
+
+Search scans pages up to a fixed watermark and retains match locations. Selecting
+a match or outline item loads its turn before scrolling. Ctrl/Cmd+P captures
+the streaming preview when the scan starts and temporarily loads all committed
+pages through that point. If new turns move the live window during printing,
+an anchored reader can page forward from the saved position. A reader following
+the latest turn resumes at the new live tail. The browser's synchronous print
+event alone can only render pages already present.
 Remote Mux clients share a separate logical Agent stream for backfill with
 independent flow control on the same peer. Direct channels keep one stream.
 Pending permissions are reissued on attachment with changes during

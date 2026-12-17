@@ -6,7 +6,7 @@ import { useI18n } from "vue-i18n"
 
 const props = defineProps<{
   open: boolean; label: string; placeholder: string; matchCount: number; activeIndex: number
-  invalidRegex: boolean; capped?: boolean; pending?: boolean; allowEmptyNavigation?: boolean
+  invalidRegex: boolean; capped?: boolean; pending?: boolean; error?: boolean; allowEmptyNavigation?: boolean
 }>()
 const query = defineModel<string>("query", { default: "" })
 const caseSensitive = defineModel<boolean>("caseSensitive", { default: false })
@@ -20,14 +20,16 @@ const { focused } = useFocus(input, { preventScroll: true })
 
 const resultLabel = computed(() => {
   if (props.invalidRegex) return t("common.search.invalidRegex")
-  if (!query.value || props.pending) return ""
+  if (!query.value) return ""
+  if (props.pending) return t("search.loading")
+  if (props.error) return t("common.search.failed")
   if (props.matchCount === 0) return t("common.search.noResults")
   if (props.activeIndex < 0) return t("common.search.manyResults", { count: props.matchCount })
   return t("common.search.results", { index: props.activeIndex + 1, count: props.capped ? `${props.matchCount}+` : props.matchCount })
 })
 
 const navEnabled = computed(() =>
-  !!query.value && !props.invalidRegex && (props.allowEmptyNavigation || !!props.pending || props.matchCount > 0),
+  !!query.value && !props.invalidRegex && (props.allowEmptyNavigation || !!props.pending || !!props.error || props.matchCount > 0),
 )
 
 async function focusInput(): Promise<void> {
@@ -62,7 +64,7 @@ defineExpose({ focusInput })
       <button type="button" :aria-label="t('common.search.caseSensitive')" :title="t('common.search.caseSensitive')" :aria-pressed="caseSensitive" class="ui-button-ghost h-7 w-7 p-0" :class="caseSensitive && 'ui-nav-active'" @click="caseSensitive = !caseSensitive"><CaseSensitive :size="15" aria-hidden="true" /></button>
       <button type="button" :aria-label="t('common.search.wholeWord')" :title="t('common.search.wholeWord')" :aria-pressed="wholeWord" class="ui-button-ghost h-7 w-7 p-0" :class="wholeWord && 'ui-nav-active'" @click="wholeWord = !wholeWord"><WholeWord :size="15" aria-hidden="true" /></button>
       <button type="button" :aria-label="t('common.search.regex')" :title="t('common.search.regex')" :aria-pressed="regex" class="ui-button-ghost h-7 w-7 p-0" :class="regex && 'ui-nav-active'" @click="regex = !regex"><Regex :size="15" aria-hidden="true" /></button>
-      <span role="status" aria-live="polite" class="min-w-0 flex-1 px-1 text-ui-text-muted" :class="invalidRegex && 'text-ui-danger'">{{ resultLabel }}</span>
+      <span role="status" aria-live="polite" class="min-w-0 flex-1 px-1 text-ui-text-muted" :class="(invalidRegex || error) && 'text-ui-danger'">{{ resultLabel }}</span>
       <button type="button" :aria-label="t('common.search.previous')" :title="`${t('common.search.previous')} (Shift+Enter)`" :disabled="!navEnabled" class="ui-button-ghost h-7 w-7 p-0" @click="emit('previous')"><ArrowUp :size="14" aria-hidden="true" /></button>
       <button type="button" :aria-label="t('common.search.next')" :title="`${t('common.search.next')} (Enter)`" :disabled="!navEnabled" class="ui-button-ghost h-7 w-7 p-0" @click="emit('next')"><ArrowDown :size="14" aria-hidden="true" /></button>
     </div>

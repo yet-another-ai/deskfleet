@@ -117,6 +117,8 @@ export interface AgentInput {
   submissionCommandId: string
   author: AgentActor
   content: ContentBlock[]
+  /** Compact viewer snapshots keep an outline label. Input events always carry the original content. */
+  contentPreview?: true
   acceptedSeq: string
   state: "pending" | "dispatching" | "delivered" | "failed" | "withdrawn" | "uncertain"
   requestedDelivery: "backlog" | "steer"
@@ -171,12 +173,39 @@ export interface AgentPermission {
 }
 
 export interface AgentSnapshot {
+  /** A compact subscription returns the latest run and previews of older inputs. */
+  compact?: true
   session: AgentSessionRecord
   runs: AgentRun[]
   inputs: AgentInput[]
   turns: AgentTurn[]
   permissions: AgentPermission[]
   elicitations: AgentElicitation[]
+}
+
+/**
+ * Keep turn boundaries, delivery decisions and actionable inputs intact. Old
+ * attachments and long prompts are recoverable from the immutable input events.
+ * Never modify the daemon's snapshot or a committed event in place.
+ */
+export function compactConversationSnapshot(snapshot: AgentSnapshot): AgentSnapshot {
+  const latest = snapshot.inputs.findLast(input => input.state !== "withdrawn")
+  const inputs = snapshot.inputs.map((input, index): AgentInput => {
+    if (index >= snapshot.inputs.length - 4 || input === latest || input.contentPreview
+      || (input.state !== "delivered" && input.state !== "withdrawn")) return input
+    const first = input.content[0]
+    if (input.content.length === 1 && first?.type === "text" && first.text.length <= 120 && Object.keys(first).length === 2) return input
+    let label = ""
+    for (const block of input.content) {
+      if (block.type === "text") label = block.text
+      else if (block.type === "resource" && "text" in block.resource) label = block.resource.text
+      if (label) break
+    }
+    // Copy a bounded prefix by code point, without retaining a slice of the full backing string.
+    const text = Array.from(label.slice(0, 240)).slice(0, 120).join("")
+    return { ...input, contentPreview: true, content: text ? [{ type: "text", text }] : [] }
+  })
+  return { ...snapshot, compact: true, runs: snapshot.runs.slice(-1), inputs }
 }
 
 /** A shared user question whose live provider callback belongs to the daemon. */
@@ -249,7 +278,8 @@ export interface AgentMethods {
   "_deskfleet/session/list": { params: Record<string, never>; result: AgentSessionRecord[] }
   "_deskfleet/session/create": { params: { workspaceId?: string; operationId: string; title?: string; provider: string; context: AgentSessionContext; /** Absolute directory used as the Session's primary cwd; only with `directory` context. */ cwd?: string; baseBranch?: string; baseRevisions?: GitPreparedRevision[]; deferStartup?: boolean; yolo?: boolean; superAgent?: boolean; origin?: SessionOrigin } & AgentConfigurationSelection; result: AgentSnapshot }
   "_deskfleet/session/fork": { params: AgentMutation & { context: AgentSessionContext; title?: string }; result: AgentSnapshot }
-  "_deskfleet/session/subscribe": { params: { sessionId: string; responseEncoding?: "gzip" }; result: AgentSnapshot }
+  /** Request compact snapshots only when the daemon advertises historyRanges. */
+  "_deskfleet/session/subscribe": { params: { sessionId: string; responseEncoding?: "gzip"; compact?: boolean }; result: AgentSnapshot }
   "_deskfleet/session/history": { params: { sessionId: string; afterSeq: string; limit?: number; pageBytes?: number; responseEncoding?: "gzip" }; result: AgentEvent[] }
   "_deskfleet/session/verify-history": { params: { sessionId: string; throughSeq: string; digest: string }; result: boolean }
   "_deskfleet/session/read": { params: AgentMutation & { throughSeq: string }; result: AgentSnapshot }

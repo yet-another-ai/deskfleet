@@ -1,9 +1,19 @@
-import type { AgentInput } from "@deskfleet/protocol/agent"
-import { readableValue, type ConversationStep, type TranscriptEntry } from "./agent-conversation.ts"
+import type { AgentEvent, AgentInput, AgentSnapshot } from "@deskfleet/protocol/agent"
+import { groupTranscript, projectConversation, readableValue, type ConversationStep, type TranscriptEntry } from "./agent-conversation.ts"
 import { isRemoteMcpTool } from "./remote-mcp-tool.ts"
 
 export interface SessionSearchOptions { caseSensitive: boolean; wholeWord: boolean; regex: boolean }
-export interface SessionSearchMatch { index: number; rowId: string; entryId: string; occurrenceInEntry: number; disclosureKey?: string; text: string }
+export interface SessionSearchMatch {
+  index: number; rowId: string; entryId: string; occurrenceInEntry: number; disclosureKey?: string; text?: string
+  /** A durable location for a match in a page that may no longer be resident. */
+  seq?: string; ratio?: number
+}
+export interface SessionSearchHistory {
+  snapshot: AgentSnapshot
+  /** Undefined while the reader is inspecting an older history window. */
+  tail?: readonly AgentEvent[]
+  scan(visit: (events: AgentEvent[]) => boolean, active: () => boolean): Promise<void>
+}
 export interface SessionSearchResult { matches: SessionSearchMatch[]; invalidRegex: boolean; capped: boolean }
 export interface SessionSearchMarker { position: number; active: boolean; matchIndex: number }
 export type CompiledSessionSearch = { regex: RegExp; invalid: false } | { regex: null; invalid: true } | null
@@ -122,6 +132,66 @@ export function searchTranscript(
   return { matches, invalidRegex: false, capped }
 }
 
+/** A page can span several turns. A jump must fetch the turn containing the
+ * hit, even when a byte budget trims the rest of that page on the way back. */
+export function transcriptRowSequences(entries: readonly TranscriptEntry[], events: readonly AgentEvent[]): Map<string, string> {
+  const turnStarts = new Map<string, string>()
+  const inputStarts = new Map<string, string>()
+  for (const event of events) {
+    if (event.turnId && !turnStarts.has(event.turnId)) turnStarts.set(event.turnId, event.seq)
+    if (event.kind === "input") inputStarts.set((event.payload as AgentInput).id, event.seq)
+  }
+  let seq = events[0]?.seq ?? "0"
+  const rows = new Map<string, string>()
+  for (const entry of entries) {
+    const start = entry.kind === "input" ? inputStarts.get(entry.input.id) : entry.turnId && turnStarts.get(entry.turnId)
+    seq = start ?? seq
+    rows.set(entry.id, seq)
+  }
+  return rows
+}
+
+/** Keep only locators between pages. A small RegExp capture can retain the
+ * entire original message. The same routine merges a changed live tail. */
+export function appendSearchPage(
+  result: SessionSearchResult,
+  entries: readonly TranscriptEntry[],
+  events: readonly AgentEvent[],
+  page: SessionSearchResult,
+  end: number,
+): void {
+  if (!page.matches.length) return
+  const locations = transcriptRowSequences(entries, events)
+  for (const match of page.matches) {
+    if (result.matches.length >= MAX_SESSION_SEARCH_MATCHES) { result.capped = true; return }
+    const seq = locations.get(match.rowId)!
+    result.matches.push({ ...match, text: undefined, index: result.matches.length, seq, ratio: Number(seq) / end })
+  }
+  result.capped = page.capped
+}
+
+export async function searchSessionHistory(
+  history: SessionSearchHistory,
+  query: string,
+  options: SessionSearchOptions,
+  active: () => boolean,
+): Promise<SessionSearchResult> {
+  const compiled = compileSessionSearch(query, options)
+  const result: SessionSearchResult = { matches: [], invalidRegex: !!compiled?.invalid, capped: false }
+  if (!compiled || compiled.invalid) return result
+  const { snapshot } = history
+  const end = Math.max(1, Number(snapshot.session.lastEventSeq))
+  await history.scan(events => {
+    if (!active()) return false
+    if (!events.length) return true
+    const entries = groupTranscript(projectConversation(events, snapshot), snapshot)
+    const page = searchTranscript(entries, query, options, compiled)
+    appendSearchPage(result, entries, events, page, end)
+    return !result.capped
+  }, active)
+  return result
+}
+
 /** Estimates normalized vertical ruler positions (0–100) from row order and cached heights, bucketed to cap DOM nodes. */
 export function computeSessionSearchMarkers(
   entries: readonly TranscriptEntry[],
@@ -130,7 +200,7 @@ export function computeSessionSearchMarkers(
   rowHeights?: ReadonlyMap<string, number>,
   maxBuckets = SESSION_SEARCH_MARKER_BUCKETS,
 ): SessionSearchMarker[] {
-  if (!entries.length || !matches.length || maxBuckets <= 0) return []
+  if (!matches.length || maxBuckets <= 0) return []
   const rowCenters = new Map<string, number>()
   let totalHeight = 0
   for (const entry of entries) {
@@ -139,13 +209,11 @@ export function computeSessionSearchMarkers(
     rowCenters.set(entry.id, totalHeight + height / 2)
     totalHeight += height
   }
-  if (totalHeight <= 0) return []
-
   const buckets = new Map<number, SessionSearchMarker>()
   for (const match of matches) {
     const center = rowCenters.get(match.rowId)
-    if (center === undefined) continue
-    const ratio = Math.min(1, Math.max(0, center / totalHeight))
+    if (center === undefined && match.ratio === undefined) continue
+    const ratio = Math.min(1, Math.max(0, match.ratio ?? center! / totalHeight))
     const bucket = Math.min(maxBuckets - 1, Math.floor(ratio * maxBuckets))
     const active = match.index === activeIndex
     if (active || !buckets.has(bucket)) {

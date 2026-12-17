@@ -7,6 +7,7 @@ import AgentConversation from "../components/session/AgentConversation.vue"
 import SessionConversationPane from "../components/session/SessionConversationPane.vue"
 import { i18n } from "../i18n/index.ts"
 import { useAgentSessionsStore } from "../stores/agent-sessions.ts"
+import { useConversationReadingStore } from "../stores/conversation-reading.ts"
 import { agentEvent, agentInput, agentSnapshot } from "../test/agent.ts"
 import SessionView from "./SessionView.vue"
 
@@ -66,19 +67,26 @@ test.each([
   { scrollUp: 32, hitRemainsVisible: true, anchor: "the visible hit at the reader's chosen offset" },
   { scrollUp: 600, hitRemainsVisible: false, anchor: "the reader's new position after scrolling away" },
   { scrollUp: 0, hitRemainsVisible: true, returnToBottom: true, anchor: "the bottom after the reader returns to it with the search hit still visible" },
-])("remounting a tall neighbor preserves $anchor", async ({ scrollUp, hitRemainsVisible, returnToBottom }) => {
-  let deliverIntersection!: (target: Element) => void
-  vi.stubGlobal("IntersectionObserver", class {
-    constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
-      if (options?.root instanceof Element && options.root.hasAttribute("data-session-scroll-viewport")) {
-        deliverIntersection = target => callback([{ target, isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver)
-      }
+])("measuring a tall virtual neighbor preserves $anchor", async ({ scrollUp, hitRemainsVisible, returnToBottom }) => {
+  const measured = new Map<Element, (height: number) => void>()
+  vi.stubGlobal("ResizeObserver", class {
+    callback: ResizeObserverCallback
+    constructor(callback: ResizeObserverCallback) { this.callback = callback }
+    observe(row: Element) {
+      if (!row.hasAttribute("data-conversation-row")) return
+      measured.set(row, height => {
+        const size = [{ blockSize: height, inlineSize: 600 }]
+        this.callback([{ target: row, borderBoxSize: size, contentBoxSize: size,
+          devicePixelContentBoxSize: size, contentRect: new DOMRect(0, 0, 600, height) }], this)
+      })
     }
-    observe() {}
-    unobserve() {}
+    unobserve(row: Element) { measured.delete(row) }
     disconnect() {}
   })
   cleanup.push(() => vi.unstubAllGlobals())
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400)
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(600)
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(80)
 
   const projection = Array.from({ length: 24 }, (_, index) => [
     { id: `input-${index}`, kind: "input" as const, input: agentInput({ id: String(index), state: "delivered" }) },
@@ -86,6 +94,8 @@ test.each([
       content: [{ type: "text" as const, text: `Answer ${index}` }] },
   ]).flat()
   const pinia = createPinia()
+  const sizes = useConversationReadingStore(pinia).session("30").rowHeights
+  for (const row of projection) sizes.set(row.kind === "input" ? row.id : `response-${row.id}`, 80)
   cleanup.push(() => disposePinia(pinia))
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: "/sessions/30", component: SessionConversationPane }] })
   await router.push("/sessions/30")
@@ -98,45 +108,40 @@ test.each([
   await flushPromises()
 
   const viewport = wrapper.get<HTMLElement>("[data-session-scroll-viewport]").element
-  const rows = wrapper.findAll<HTMLElement>("ol > li").map(row => row.element)
-  const messageIndex = returnToBottom ? 21 : 12
-  const entryId = `message-${messageIndex}`
-  const targetIndex = 2 * messageIndex + 1
-  const targetRow = rows[targetIndex]!
-  // At the bottom, grow the neighbor below the visible hit so the two anchors diverge.
-  const neighborIndex = returnToBottom ? targetIndex + 1 : targetIndex - 1
-  const neighbor = rows[neighborIndex]!.firstElementChild!
-  const growth = () => neighbor.childElementCount ? 300 : 0
-  Object.defineProperties(viewport, {
-    clientHeight: { value: 400 },
-    scrollHeight: { get: () => rows.length * 80 + growth() },
-  })
-  vi.spyOn(viewport, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 600, 400))
-  for (const [index, row] of rows.entries()) {
-    vi.spyOn(row, "getBoundingClientRect").mockImplementation(() => {
-      const top = index * 80 + (index > neighborIndex ? growth() : 0) - viewport.scrollTop
-      return new DOMRect(0, top, 600, 80 + (index === neighborIndex ? growth() : 0))
-    })
-  }
-  vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(function (this: HTMLElement) {
-    expect(this.dataset.conversationEntry).toBe(entryId)
-    vi.spyOn(this, "getBoundingClientRect").mockImplementation(() => targetRow.getBoundingClientRect())
-    viewport.scrollTop += this.getBoundingClientRect().top + 40 - 200
-  })
-  await router.push({ path: "/sessions/30", query: { entry: entryId } })
-  await flushPromises()
-  const hit = wrapper.get<HTMLElement>("[data-conversation-located]").element
-  expect(neighbor.childElementCount).toBe(0)
-  expect(hit.getBoundingClientRect().top).toBe(160)
-  if (returnToBottom || scrollUp) {
-    viewport.scrollTop = returnToBottom ? viewport.scrollHeight - viewport.clientHeight : viewport.scrollTop - scrollUp
+  const list = wrapper.get<HTMLElement>("ol").element
+  const height = () => parseFloat(list.style.paddingTop || list.style.height)
+  Object.defineProperty(viewport, "scrollHeight", { get: height })
+  function scroll(top: number) {
+    viewport.scrollTop = top
     viewport.dispatchEvent(new Event("scroll"))
   }
-  const previousTop = viewport.scrollTop
-  deliverIntersection(neighbor)
+  vi.spyOn(viewport, "scrollTo").mockImplementation((options?: number | ScrollToOptions, y?: number) => {
+    scroll(typeof options === "number" ? y! : options?.top ?? 0)
+  })
+  const messageIndex = returnToBottom ? 22 : 12
+  const entryId = `message-${messageIndex}`
+  const targetIndex = 2 * messageIndex + 1
+  // Enlarge a row above the fold, or below the search hit at the end.
+  const neighborIndex = returnToBottom ? targetIndex + 1 : targetIndex - 3
+  const row = (index: number) => wrapper.get<HTMLElement>(`[data-conversation-row][data-index="${index}"]`).element
+  const hitTop = () => parseFloat(row(targetIndex).style.top) - viewport.scrollTop
+  vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(function (this: HTMLElement) {
+    expect(this.dataset.conversationEntry).toBe(entryId)
+    scroll(viewport.scrollTop + hitTop() + 40 - 200)
+  })
+  scroll(0)
   await flushPromises()
-  expect(neighbor.childElementCount).toBeGreaterThan(0)
+  expect(wrapper.find(`[data-index="${targetIndex}"]`).exists()).toBe(false)
+  await router.push({ path: "/sessions/30", query: { entry: entryId } })
+  await vi.waitFor(() => expect(wrapper.find("[data-conversation-located]").exists()).toBe(true))
+  expect(hitTop()).toBe(160)
+  if (returnToBottom || scrollUp) scroll(returnToBottom ? viewport.scrollHeight - viewport.clientHeight : viewport.scrollTop - scrollUp)
+  await flushPromises()
+  const previousTop = viewport.scrollTop
+  const previousHeight = height()
+  measured.get(row(neighborIndex))!(380)
+  await vi.waitFor(() => expect(height()).toBe(previousHeight + 300))
   if (returnToBottom) expect(viewport.scrollTop).toBe(viewport.scrollHeight - viewport.clientHeight)
-  else if (hitRemainsVisible) expect(hit.getBoundingClientRect().top).toBe(160 + scrollUp)
+  else if (hitRemainsVisible) expect(hitTop()).toBe(160 + scrollUp)
   else expect(viewport.scrollTop).toBe(previousTop)
 })

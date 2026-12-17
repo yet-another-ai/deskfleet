@@ -1,68 +1,132 @@
-import { useEventListener } from "@vueuse/core"
-import { nextTick, onScopeDispose, ref } from "vue"
+import { defaultRangeExtractor, measureElement, useVirtualizer, type Range } from "@tanstack/vue-virtual"
+import { useEventListener, useResizeObserver } from "@vueuse/core"
+import { computed, inject, onScopeDispose, ref, useTemplateRef, watch, type InjectionKey, type Ref } from "vue"
+import type { TranscriptEntry } from "../services/agent-conversation.ts"
+import type { ConversationReading } from "../stores/conversation-reading.ts"
 
-// The row at the top may be an empty spacer when a scrollbar drag or outline jump lands.
-function readingAnchor(list: Element, top: number) {
-  const rows = list.children
-  let low = 0
-  let high = rows.length
-  while (low < high) {
-    const mid = Math.floor((low + high) / 2)
-    if (rows[mid]!.getBoundingClientRect().bottom <= top) low = mid + 1
-    else high = mid
+export interface TranscriptNavigation {
+  rows: Readonly<Ref<TranscriptEntry[]>>
+  reveal: (id: string) => Promise<boolean>
+}
+export const transcriptNavigationKey: InjectionKey<Ref<TranscriptNavigation | undefined>> = Symbol("transcript navigation")
+export const printingConversationKey: InjectionKey<Readonly<Ref<boolean>>> = Symbol("printing conversation")
+
+/** Keep the normal document order and the pane's existing scroll element. The
+ * virtualizer owns measuring, compensating height changes and prepend anchoring. */
+export function useConversationViewport(
+  rows: Readonly<Ref<TranscriptEntry[]>>,
+  reading: Readonly<Ref<ConversationReading>>,
+  key: (entry: TranscriptEntry) => string,
+  locatedRow: () => string | undefined,
+) {
+  const list = useTemplateRef<HTMLOListElement>("transcript")
+  const viewport = computed(() => list.value?.closest<HTMLElement>("[data-session-scroll-viewport]") ?? null)
+  const preparing = inject(printingConversationKey, undefined)
+  const nativePrint = ref(false)
+  const printing = computed(() => nativePrint.value || !!preparing?.value)
+  const focus = ref<string>()
+  const margin = ref(0)
+  const navigation = inject(transcriptNavigationKey, undefined)
+  useEventListener("beforeprint", () => { nativePrint.value = true })
+  useEventListener("afterprint", () => { nativePrint.value = false })
+  function updateMargin() {
+    const root = viewport.value
+    if (!root || !list.value) return
+    margin.value = Math.round(list.value.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop)
   }
-  return rows[low]
-}
-
-function midpoint(element: Element): number {
-  const { top, height } = element.getBoundingClientRect()
-  return top + height / 2
-}
-
-function visibleSearchHit(list: Element, viewport: DOMRect, entryId: string | undefined) {
-  if (!entryId) return
-  const hit = list.querySelector(`[data-conversation-entry="${CSS.escape(entryId)}"]`)
-  if (!hit) return
-  const center = midpoint(hit)
-  if (center >= viewport.top && center <= viewport.bottom) return hit
-}
-
-/** One observer per transcript, including when rows are appended during streaming. */
-export function useConversationViewport(searchEntry: () => string | undefined) {
-  const printing = ref(false)
-  const callbacks = new Map<Element, (nearby: boolean) => void>()
-  let observer: IntersectionObserver | undefined
-  useEventListener("beforeprint", () => { printing.value = true })
-  useEventListener("afterprint", () => { printing.value = false })
-  onScopeDispose(() => observer?.disconnect())
-
-  function observe(row: HTMLElement, update: (nearby: boolean) => void) {
-    if (!observer) {
-      const root = row.closest<HTMLElement>("[data-session-scroll-viewport]")
-      observer = new IntersectionObserver(entries => {
-        const list = entries[0]?.target.closest("ol")
-        const atBottom = root && root.scrollTop + root.clientHeight >= root.scrollHeight - 1
-        const viewport = root && !atBottom ? root.getBoundingClientRect() : undefined
-        const hit = list && viewport && visibleSearchHit(list, viewport, searchEntry())
-        const anchor = hit ?? (list && viewport ? readingAnchor(list, viewport.top) : undefined)
-        // Keep a visible search result at its current offset, including any scroll by the reader.
-        const position = (element: Element) => hit ? midpoint(element) : element.getBoundingClientRect().top
-        const before = anchor && position(anchor)
-        for (const entry of entries) callbacks.get(entry.target)?.(entry.isIntersecting)
-        // Several previously unseen rows above the reader can grow together. Account for
-        // any native scroll anchoring already applied by comparing viewport coordinates.
-        if (root) void nextTick(() => {
-          if (atBottom) root.scrollTop = root.scrollHeight - root.clientHeight
-          else if (anchor?.isConnected && before !== undefined) root.scrollTop += position(anchor) - before
-        })
-      }, { root, rootMargin: "800px 0px" })
+  useResizeObserver(() => list.value?.parentElement, updateMargin)
+  watch(list, updateMargin, { flush: "post" })
+  const enabled = computed(() => !!viewport.value && !printing.value && (!!navigation || rows.value.length >= 12))
+  // A captured key array lets the library compare the old and new window even
+  // when a prepend simultaneously evicts the tail and leaves count unchanged.
+  const keys = computed<string[]>(previous => {
+    const next = rows.value.map(key)
+    return previous?.length === next.length && next.every((id, i) => previous[i] === id) ? previous : next
+  })
+  const options = computed(() => {
+    const ids = keys.value
+    const remembered = reading.value.rowHeights
+    const extra = [locatedRow(), focus.value, ids.at(-1)].flatMap(id => id ? [ids.indexOf(id)] : []).filter(i => i >= 0)
+    return {
+      enabled: enabled.value, count: ids.length, getScrollElement: () => viewport.value,
+      anchorTo: "end" as const, gap: 24, overscan: 3, scrollMargin: margin.value,
+      useAnimationFrameWithResizeObserver: true,
+      getItemKey: (i: number) => ids[i]!,
+      estimateSize: (i: number) => remembered.get(ids[i]!) ?? (rows.value[i]?.kind === "input" ? 80 : 384),
+      rangeExtractor(range: Range) {
+        const visible = defaultRangeExtractor(range)
+        return extra.length ? [...new Set([...visible, ...extra])].sort((a, b) => a - b) : visible
+      },
+      measureElement(element: HTMLLIElement, entry: ResizeObserverEntry | undefined, instance: Parameters<typeof measureElement<HTMLLIElement>>[2]) {
+        const height = measureElement(element, entry, instance)
+        const id = element.dataset.conversationRow
+        if (id && height) {
+          if (remembered.size >= 512 && !remembered.has(id)) remembered.delete(remembered.keys().next().value!)
+          remembered.set(id, height)
+        }
+        return height
+      },
     }
-    callbacks.set(row, update)
-    observer.observe(row)
-    return () => {
-      observer?.unobserve(row)
-      callbacks.delete(row)
+  })
+  const virtualizer = useVirtualizer<HTMLElement, HTMLLIElement>(options)
+  // Centering a hit after scrolling to its row looks like a backward gesture.
+  // During that gesture the default heuristic ignores late height changes.
+  // Anchor the visible hit only, letting the library own end-follow and all
+  // other scrolling as soon as the reader moves away.
+  watch(() => {
+    const id = locatedRow()
+    if (!id) return
+    const instance = virtualizer.value
+    const target = instance.getVirtualItems().find(item => item.key === id)
+    const top = instance.scrollOffset ?? 0
+    if (target && target.end > top && target.start < top + (instance.scrollRect?.height ?? 0)) return target.index
+  }, index => {
+    virtualizer.value.shouldAdjustScrollPositionOnItemSizeChange = index === undefined ? undefined : item => item.index < index
+  }, { immediate: true })
+  const virtual = computed(() => enabled.value && virtualizer.value.getVirtualItems().length > 0)
+  const height = computed(() => virtual.value ? virtualizer.value.getTotalSize() + "px" : undefined)
+  const visible = computed(() => {
+    const entries = rows.value
+    if (!entries.length || !enabled.value && (list.value || entries.length < 12 || printing.value)) {
+      return entries.map((entry, index) => ({ entry, index, top: undefined }))
+    }
+    const items = virtualizer.value.getVirtualItems()
+    if (!items.length) {
+      // Before layout (also in non-layout test renderers), avoid a full-history mount.
+      if (entries.length < 12) return entries.map((entry, index) => ({ entry, index, top: undefined }))
+      const last = entries.length - 1
+      const indices = options.value.rangeExtractor({ startIndex: last, endIndex: last, count: entries.length, overscan: 3 })
+      return indices.map(index => ({ entry: entries[index]!, index, top: undefined }))
+    }
+    return items.flatMap(item => {
+      const entry = entries[item.index]
+      return entry ? [{ entry, index: item.index, top: (item.start - margin.value) + "px" }] : []
+    })
+  })
+  // A callback ref handles mount and unmount. Vue reuses keyed elements on
+  // prepend, so refresh their indices after a window change as well.
+  function measure(element: unknown) {
+    if (enabled.value) virtualizer.value.measureElement(element instanceof HTMLLIElement ? element : null)
+  }
+  watch(keys, () => {
+    if (enabled.value) list.value?.querySelectorAll<HTMLLIElement>(":scope > li[data-index]").forEach(measure)
+  }, { flush: "post" })
+  function revealIndex(index: number, onSettled?: (reached: boolean) => void) {
+    if (index < 0 || index >= rows.value.length) return onSettled?.(false)
+    if (virtual.value) virtualizer.value.scrollToIndex(index, { align: "start", onSettled })
+    else {
+      list.value?.querySelector<HTMLElement>(`[data-index="${index}"]`)?.scrollIntoView({ block: "start", behavior: "instant" })
+      onSettled?.(true)
     }
   }
-  return { printing, observe }
+  function reveal(id: string) {
+    if (!virtual.value) return Promise.resolve(rows.value.some(entry => entry.id === id))
+    return new Promise<boolean>(resolve => revealIndex(rows.value.findIndex(entry => entry.id === id), resolve))
+  }
+  if (navigation) {
+    const handle = { rows, reveal }
+    navigation.value = handle
+    onScopeDispose(() => { if (navigation.value === handle) navigation.value = undefined })
+  }
+  return { visible, height, measure, focus, printing, revealIndex }
 }

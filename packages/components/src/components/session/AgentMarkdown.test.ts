@@ -5,6 +5,7 @@ import { computed, ref } from "vue"
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest"
 import type { FileResourceRequest, FilesApi } from "@deskfleet/client/files"
 import { i18n } from "../../i18n/index.ts"
+import { printingConversationKey } from "../../composables/useConversationViewport.ts"
 import { mermaidUiPlugin } from "../../plugins/mermaid/plugin.ts"
 import { previewUiPlugin } from "../../plugins/preview/plugin.ts"
 import { router } from "../../router/index.ts"
@@ -79,6 +80,25 @@ test("streamed content renders without waiting for viewport or idle callbacks", 
   await vi.waitFor(() => expect(view.findAll("strong")).toHaveLength(65))
   expect(view.text()).toContain("Finished answer.")
   expect(view.find("[data-markstream-viewport-pending]").exists()).toBe(false)
+})
+
+test("long responses window Markdown blocks but expose every block for printing", async () => {
+  const printing = ref(false)
+  const text = Array.from({ length: 300 }, (_, i) => `Paragraph **${i}**`).join("\n\n")
+  const view = wrapper = mount(AgentMarkdown, {
+    attachTo: document.body,
+    props: { text },
+    global: { plugins: [i18n, router], provide: { [printingConversationKey as symbol]: printing } },
+  })
+  await flushPromises()
+  expect(view.findAll("strong").length).toBeGreaterThan(0)
+  expect(view.findAll("strong").length).toBeLessThan(300)
+  printing.value = true
+  await flushPromises()
+  expect(view.findAll("strong")).toHaveLength(300)
+  printing.value = false
+  await flushPromises()
+  expect(view.findAll("strong").length).toBeLessThan(300)
 })
 
 test("mounting another message leaves completed Markdown renderers idle", async () => {

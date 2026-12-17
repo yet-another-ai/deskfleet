@@ -3,7 +3,7 @@ import { promisify } from "node:util"
 import { gzip } from "node:zlib"
 import type { AgentLiveUpdate } from "@deskfleet/protocol/agent-live"
 import {
-  AGENT_CHUNK_BYTES, AGENT_MESSAGE_BYTES,
+  AGENT_CHUNK_BYTES, AGENT_MESSAGE_BYTES, compactConversationSnapshot,
   type AgentActor, type AgentEvent, type AgentMethod, type AgentPermission, type AgentPreview, type AgentSnapshot,
 } from "@deskfleet/protocol/agent"
 import { parseSuperFeedbackUnsubscribe, type SuperFeedbackPush, type SuperFeedbackSubscribeResult } from "@deskfleet/protocol/super-agent-feedback"
@@ -40,7 +40,7 @@ export interface AgentChannelSessions {
 
 type RpcId = string | number | null
 type JsonObject = Record<string, unknown>
-interface Subscription { ready: boolean; events: { event: AgentEvent; bytes: number }[] }
+interface Subscription { ready: boolean; compact: boolean; events: { event: AgentEvent; bytes: number }[] }
 interface PermissionCall { sessionId: string; permissionId: string; resolved: boolean }
 interface GitSubscription { stop?: () => void }
 
@@ -231,7 +231,7 @@ export class AgentChannel {
         this.#queue({ jsonrpc: "2.0", id, result: {
           protocolVersion: 1,
           agentInfo: { name: "deskfleet", title: "DeskFleet", version: "0.34.1" },
-          agentCapabilities: { _meta: { deskfleet: { sessions: true, historyRestore: true, maxMessageBytes: AGENT_MESSAGE_BYTES } } },
+          agentCapabilities: { _meta: { deskfleet: { sessions: true, historyRestore: true, historyRanges: true, maxMessageBytes: AGENT_MESSAGE_BYTES } } },
           _meta: { deskfleet: { identity: this.#sessions.journal.identity } },
         } })
         for (const update of this.#sessions.presence?.() ?? []) {
@@ -291,7 +291,7 @@ export class AgentChannel {
       if (method === "_deskfleet/session/subscribe" && object(params) && typeof params.sessionId === "string") {
         const existing = this.#subscriptions.get(params.sessionId)
         if (existing && !existing.ready) throw new Error("Session subscription is already pending")
-        const subscription: Subscription = { ready: false, events: [] }
+        const subscription: Subscription = { ready: false, compact: params.compact === true, events: [] }
         this.#subscriptions.set(params.sessionId, subscription)
         subscribing = { sessionId: params.sessionId, subscription }
         // This channel can now carry a pending question to a client, which is
@@ -302,8 +302,14 @@ export class AgentChannel {
       if (pageBytes !== undefined && (typeof pageBytes !== "number" || !Number.isSafeInteger(pageBytes) || pageBytes <= 0)) {
         throw new Error("Invalid history page byte limit")
       }
-      const result = await this.#sessions.handle(method as AgentMethod, params, this.#actor)
+      let result = await this.#sessions.handle(method as AgentMethod, params, this.#actor)
       if (this.#closed) return
+      // A read receipt or a rename returns another snapshot. Keep the same
+      // representation throughout this viewer's subscription, including mutations.
+      if (object(result) && object(result.session) && typeof result.session.id === "string"
+        && this.#subscriptions.get(result.session.id)?.compact && Array.isArray(result.inputs) && Array.isArray(result.runs)) {
+        result = compactConversationSnapshot(result as unknown as AgentSnapshot)
+      }
       const compress = object(params) && params.responseEncoding === "gzip"
       if (method === "_deskfleet/session/history" && Array.isArray(result)) {
         await this.#queueHistory(id, result, compress, pageBytes)

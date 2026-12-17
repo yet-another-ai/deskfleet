@@ -2,7 +2,34 @@ import { mount } from "@vue/test-utils"
 import { createPinia } from "pinia"
 import { expect, test, vi } from "vitest"
 import { useOutlineAudioStore } from "../../stores/outline-audio.ts"
+import { agentInput, agentSnapshot } from "../../test/agent.ts"
 import AgentOutline from "./AgentOutline.vue"
+
+test("the outline can select an off-page turn without mounting the whole snapshot", async () => {
+  const snapshot = agentSnapshot()
+  snapshot.inputs = Array.from({ length: 1000 }, (_, index) => agentInput({
+    id: String(index), state: "delivered", content: [{ type: "text", text: `Prompt ${index}` }],
+  }))
+  const height = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(160)
+  const view = mount(AgentOutline, {
+    attachTo: document.body,
+    props: { paged: true, snapshot, projection: [{ id: "input-999", kind: "input", input: snapshot.inputs[999]! }] },
+    global: { plugins: [createPinia()] },
+  })
+  try {
+    await view.vm.$nextTick()
+    const list = view.get("ol")
+    Object.defineProperty(list.element, "scrollHeight", { value: 8000 })
+    list.element.scrollTop = 4000
+    await list.trigger("scroll")
+    expect(view.findAll("li").length).toBeLessThan(50)
+    await view.get('[aria-label="Prompt 500"]').trigger("click")
+    expect(view.emitted("select")).toEqual([["input-500"]])
+  } finally {
+    view.unmount()
+    height.mockRestore()
+  }
+})
 
 test("the active row scrolls to the nearest edge of the outline list", async () => {
   const view = mount(AgentOutline, { global: { plugins: [createPinia()] } })

@@ -72,7 +72,7 @@ function applyTerminalProjection(tool: ConversationTool, state: TerminalProjecti
 }
 
 /** Mutable reduction state stays private; published entries are immutable snapshots. */
-function createReduction(snapshot: AgentSnapshot) {
+function createReduction(snapshot: AgentSnapshot, historical: boolean) {
   const entries: ConversationEntry[] = []
   const indices = new Map<ConversationEntry, number>()
   const dirty = new Set<ConversationEntry>()
@@ -97,7 +97,9 @@ function createReduction(snapshot: AgentSnapshot) {
   const owners = new Map<ConversationEntry, SubagentEntry>()
   const removed = new Set<ConversationEntry>()
   // A reconnect can restore a pending question before its journal page arrives.
-  const fallback: ConversationEntry[] = snapshot.elicitations.map(elicitation => ({
+  const fallback: ConversationEntry[] = snapshot.elicitations.filter(item =>
+    !historical && (!snapshot.compact || item.state === "pending"),
+  ).map(elicitation => ({
     id: `elicitation-${elicitation.id}`, kind: "elicitation", elicitation, turnId: elicitation.turnId,
     providerSessionId: "sessionId" in elicitation.request && typeof elicitation.request.sessionId === "string" ? elicitation.request.sessionId : undefined,
   }))
@@ -145,7 +147,9 @@ function createReduction(snapshot: AgentSnapshot) {
         && ["pending", "dispatching", "delivered", "uncertain"].includes(current.state)
         && input.state === "pending"
       if (((!["delivered", "dispatching", "uncertain"].includes(current.state) || !["delivered", "dispatching"].includes(input.state)) && !promoted) || seenInputs.has(input.id)) return
-      add({ id: `input-${input.id}`, kind: "input", input: current })
+      // The snapshot decides delivery/steering; the event owns the original message body.
+      const hydrated = current.contentPreview ? { ...current, content: input.content, contentPreview: undefined } : current
+      add({ id: `input-${input.id}`, kind: "input", input: hydrated })
       seenInputs.add(input.id)
       return
     }
@@ -312,7 +316,7 @@ function createReduction(snapshot: AgentSnapshot) {
       return value
     }
     for (const entry of dirty) publishEntry(entry)
-    const fallbackList = !seenPending.size
+    const fallbackList = historical ? [] : !seenPending.size
       ? promotedPendingInputs(snapshot)
       : snapshot.inputs.filter(input => input.state === "pending" && !input.error && promotedIds.has(input.id))
     const promoted = fallbackList.filter(input => !seenInputs.has(input.id))
@@ -340,14 +344,17 @@ export function createConversationProjector() {
   return (events: readonly AgentEvent[], snapshot: AgentSnapshot): ConversationEntry[] => {
     // Snapshot records are replaced by the store. Tracking state also handles a
     // caller changing a decision in place, without traversing streamed payloads.
-    const nextDependencies: unknown[] = [snapshot.session.id,
+    // A retained server or an older peer can return a complete snapshot even
+    // when the reader has requested only an earlier page of its journal.
+    const historical = events.length > 0 && BigInt(events.at(-1)!.seq) < BigInt(snapshot.session.lastEventSeq)
+    const nextDependencies: unknown[] = [snapshot.session.id, snapshot.compact, historical,
       ...snapshot.inputs.flatMap(input => [input, input.state, input.error]),
       ...snapshot.permissions.flatMap(permission => [permission, permission.state]),
       ...snapshot.elicitations.flatMap(elicitation => [elicitation, elicitation.state]),
     ]
     if (!reduction || source !== events || events.length < count || events[count - 1] !== last
       || nextDependencies.length !== dependencies.length || nextDependencies.some((value, index) => value !== dependencies[index])) {
-      reduction = createReduction(snapshot)
+      reduction = createReduction(snapshot, historical)
       count = 0
     }
     dependencies = nextDependencies

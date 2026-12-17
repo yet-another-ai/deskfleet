@@ -1,13 +1,17 @@
 import { useDebounceFn, useEventListener } from "@vueuse/core"
-import { computed, nextTick, onBeforeUnmount, provide, ref, shallowRef, watch, type ComputedRef, type InjectionKey, type Ref } from "vue"
+import { computed, nextTick, onBeforeUnmount, provide, ref, shallowRef, toRaw, watch, type ComputedRef, type InjectionKey, type Ref } from "vue"
 import type { TranscriptEntry } from "../services/agent-conversation.ts"
 import {
   applySessionSearchHighlights,
+  appendSearchPage,
   clearSessionSearchHighlights,
   compileSessionSearch,
   computeSessionSearchMarkers,
+  searchSessionHistory,
   searchTranscript,
+  type SessionSearchHistory,
   type SessionSearchMatch,
+  type SessionSearchResult,
 } from "../services/session-search.ts"
 
 export interface SessionSearchContext {
@@ -22,32 +26,93 @@ export interface UseSessionSearchOptions {
   readingId: () => string; revision: () => unknown; loading: () => boolean | undefined; disabled: () => boolean
   onBeforeNavigate: () => void; expandDisclosure: (key: string) => void; focusSearchInput: () => void
   rowHeights?: () => ReadonlyMap<string, number>
+  history?: () => SessionSearchHistory | undefined
+  revealMatch?: (match: SessionSearchMatch) => Promise<void>
 }
 
 export function useSessionSearch(options: UseSessionSearchOptions) {
   const open = ref(false), query = ref(""), appliedQuery = ref(""), activeIndex = ref(-1)
   const caseSensitive = ref(false), wholeWord = ref(false), regex = ref(false)
   const transcriptSource = shallowRef<Readonly<Ref<TranscriptEntry[]>>>()
+  const scanned = shallowRef<SessionSearchResult>()
+  const scanning = ref(false), error = ref(false), retry = ref(0)
 
   const searchOptions = computed(() => ({ caseSensitive: caseSensitive.value, wholeWord: wholeWord.value, regex: regex.value }))
   const compiled = computed(() => (open.value ? compileSessionSearch(appliedQuery.value, searchOptions.value) : null))
-  const result = computed(() => (open.value
-    ? searchTranscript(transcriptSource.value?.value ?? [], appliedQuery.value, searchOptions.value, compiled.value)
+  const result = computed(() => (open.value && !scanning.value && !error.value
+    ? scanned.value ?? searchTranscript(transcriptSource.value?.value ?? [], appliedQuery.value, searchOptions.value, compiled.value)
     : { matches: [], invalidRegex: false, capped: false }))
   const activeMatch = computed<SessionSearchMatch | undefined>(() => {
     const list = result.value.matches
     return open.value && list.length && activeIndex.value >= 0 ? list[Math.min(activeIndex.value, list.length - 1)] : undefined
   })
   const markers = computed(() => (open.value && !options.loading() && !result.value.invalidRegex && result.value.matches.length
-    ? computeSessionSearchMarkers(transcriptSource.value?.value ?? [], result.value.matches, activeIndex.value, options.rowHeights?.())
+    ? computeSessionSearchMarkers(scanned.value ? [] : transcriptSource.value?.value ?? [], result.value.matches, activeIndex.value, options.rowHeights?.())
     : []))
-  const pending = computed(() => open.value && query.value !== appliedQuery.value)
+  const editing = computed(() => open.value && query.value !== appliedQuery.value)
+  const pending = computed(() => editing.value || scanning.value)
 
   let syncToken = 0, scrollingSync = false, scrollFrame: number | undefined
+  let lastOnReady = false
+  let scannedThrough: string | undefined
+  // While streaming, re-search only the bounded tail. Locators for evicted
+  // pages and the network scan are independent of individual token commits.
+  const updateTail = useDebounceFn(() => {
+    const previous = scanned.value
+    const tail = options.history?.()?.tail
+    const entries = transcriptSource.value?.value
+    const end = tail?.at(-1)?.seq
+    if (!previous || previous.capped || !tail || !entries || !end || end === scannedThrough) return
+    const first = BigInt(tail[0]!.seq)
+    const matches = previous.matches.filter(match => BigInt(match.seq!) < first)
+    const next = { ...previous, matches }
+    appendSearchPage(next, entries, tail, searchTranscript(entries, appliedQuery.value, searchOptions.value, compiled.value), Number(end))
+    scannedThrough = end
+    scanned.value = next
+  }, 150, { maxWait: 600 })
+  watch(() => scanned.value && options.history?.()?.tail?.at(-1)?.seq, seq => {
+    if (seq && seq !== scannedThrough) void updateTail()
+  }, { flush: "post" })
+
+  // Changes to the resident page, including a jump to a match, must not
+  // restart a network scan. Capture the snapshot only when starting a query.
+  watch(() => open.value && !!options.history?.(), paged => {
+    if (paged && !scanned.value && !scanning.value && !error.value && compiled.value) ++retry.value
+  })
+  watch([compiled, editing, () => options.loading(), retry], async ([expression, changing, loading], _, onCleanup) => {
+    ++syncToken
+    scrollingSync = false
+    updateTail.cancel()
+    scanned.value = undefined
+    scanning.value = false
+    error.value = false
+    lastOnReady = false
+    if (!expression || expression.invalid || changing || loading) return
+    const history = options.history?.()
+    if (!history) return
+    let cancelled = false
+    onCleanup(() => { cancelled = true })
+    scanning.value = true
+    scannedThrough = history.snapshot.session.lastEventSeq
+    try {
+      const source = { scan: history.scan, snapshot: toRaw(history.snapshot) }
+      const found = await searchSessionHistory(source, appliedQuery.value, searchOptions.value, () => !cancelled)
+      if (cancelled) return
+      scanned.value = found
+      activeIndex.value = !found.matches.length ? -1 : lastOnReady ? found.matches.length - 1 : 0
+    } catch {
+      if (!cancelled) error.value = true
+    } finally {
+      if (!cancelled) {
+        scanning.value = false
+        void syncHighlights(activeIndex.value >= 0)
+      }
+    }
+  }, { flush: "sync" })
 
   async function syncHighlights(shouldScroll: boolean): Promise<void> {
     const token = ++syncToken, current = compiled.value, match = activeMatch.value
-    if (!open.value || !current || current.invalid || !options.content.value) {
+    if (!open.value || scanning.value || error.value || !current || current.invalid || !options.content.value) {
       scrollingSync = false
       clearSessionSearchHighlights(options.content.value)
       return
@@ -55,6 +120,14 @@ export function useSessionSearch(options: UseSessionSearchOptions) {
     if (shouldScroll && match) {
       scrollingSync = true
       options.onBeforeNavigate()
+      if (options.revealMatch) {
+        try { await options.revealMatch(match) }
+        catch {
+          if (token === syncToken) { scrollingSync = false; error.value = true }
+          return
+        }
+        if (token !== syncToken || !open.value) return
+      }
       if (match.disclosureKey) options.expandDisclosure(match.disclosureKey)
       // Wait for :pinned/:locate-entry propagation, collapsible watchers, and DOM mount.
       await nextTick(); await nextTick(); await nextTick()
@@ -90,6 +163,8 @@ export function useSessionSearch(options: UseSessionSearchOptions) {
     commitQuery.cancel()
     const flushed = appliedQuery.value !== query.value
     if (flushed) appliedQuery.value = query.value
+    if (error.value) ++retry.value
+    if (scanning.value) { lastOnReady = delta < 0; return }
     const count = result.value.matches.length
     if (!count) { activeIndex.value = -1; void syncHighlights(false); return }
     activeIndex.value = flushed ? (delta > 0 ? 0 : count - 1) : (activeIndex.value + delta + count) % count
@@ -125,7 +200,7 @@ export function useSessionSearch(options: UseSessionSearchOptions) {
 
   useEventListener(options.scroller, "scroll", () => {
     if (!open.value || scrollingSync || !compiled.value || compiled.value.invalid || scrollFrame !== undefined) return
-    scrollFrame = requestAnimationFrame(() => { scrollFrame = undefined; void syncHighlights(false) })
+    scrollFrame = requestAnimationFrame(() => { scrollFrame = undefined; if (!scrollingSync) void syncHighlights(false) })
   }, { passive: true })
 
   useEventListener(window, "keydown", (event: KeyboardEvent) => {
@@ -151,13 +226,15 @@ export function useSessionSearch(options: UseSessionSearchOptions) {
   })
 
   onBeforeUnmount(() => {
+    ++syncToken
+    updateTail.cancel()
     commitQuery.cancel()
     if (scrollFrame !== undefined) cancelAnimationFrame(scrollFrame)
     clearSessionSearchHighlights(options.content.value)
   })
 
   return {
-    open, query, pending, caseSensitive, wholeWord, regex, activeIndex, activeMatch, result, markers,
+    open, query, pending, error, caseSensitive, wholeWord, regex, activeIndex, activeMatch, result, markers,
     openSearch, closeSearch, next: () => step(1), previous: () => step(-1),
   }
 }

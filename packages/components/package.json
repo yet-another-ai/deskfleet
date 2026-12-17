@@ -23,6 +23,7 @@
     "@shikijs/stream": "4.6.1",
     "@silurus/ooxml": "0.91.2",
     "@statsig/js-client": "3.33.9",
+    "@tanstack/vue-virtual": "3.13.60",
     "@tresjs/cientos": "^5.10.1",
     "@tresjs/core": "^5.10.1",
     "@viselect/vanilla": "3.10.1",
