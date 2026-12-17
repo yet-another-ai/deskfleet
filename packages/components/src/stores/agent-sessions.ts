@@ -1,4 +1,6 @@
 import { useConversationCache } from "../services/conversation-cache.ts"
+import { AgentHistoryStream } from "../services/agent-history-stream.ts"
+import { recentHistoryStart, restoreHistory } from "./agent-history.ts"
 import { useAgentLiveState } from "../composables/useAgentLiveState.ts"
 import type { AgentLiveUpdate } from "@deskfleet/protocol/agent-live"
 import { snapshotIsWorking, type SessionActivity } from "../services/agent-conversation.ts"
@@ -37,6 +39,7 @@ export type { AgentSelection, AgentSessionView, PendingAgentOperation, Submitted
 export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   const platformClient = useMachineClient()
   const api = platformClient.agent
+  const historyStream = new AgentHistoryStream(api)
   const cache = useConversationCache()
   const live = useAgentLiveState()
   const cacheDirty = new Set<string>()
@@ -79,6 +82,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   // Create and fork can return before either Central inventory has seen the ID.
   const awaitingReplication = new Set<string>()
   const loads = new Map<string, Promise<void>>()
+  const subscribing = new Set<string>()
   const reads = new Map<string, Promise<void>>()
   const previewCache = new Map<string, { seq: string; preview: SessionMessagePreview }>()
   const previewLoads = new Map<string, Promise<SessionMessagePreview | null>>()
@@ -119,7 +123,9 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
       resolvePermissions()
       resolveElicitations(snapshot)
     },
-    readHistory, isDisposed,
+    // A reply can still be decompressing when the first live event arrives.
+    // The awaiting open owns gap repair until its snapshot becomes authoritative.
+    readHistory: id => subscribing.has(id) ? Promise.resolve() : readHistory(id), isDisposed,
   })
   const { gitBranches, prepareGit, gitStatus, gitDiff, watchGit, gitChanged, clearGitSubscriptions } = useAgentSessionGit({
     call,
@@ -199,6 +205,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     error.value = detail ?? null
     relayDeniedReason.value = relayReason
     if (next === "error" || next === "idle") {
+      historyStream.close()
       flushDisplay(false)
       clearPreviews()
       initialized = null
@@ -361,33 +368,59 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     if (summary && (!live || sequenceCompare(summary.seq, live.session.lastEventSeq) > 0)) return summary.working
     return snapshotIsWorking(live)
   }
-  function readHistory(id: string): Promise<void> {
+  function readHistory(id: string, cached?: readonly AgentEvent[]): Promise<void> {
     const existing = reads.get(id)
     if (existing) return existing
     const current = view(id)
     // Keep pages out of the reactive transcript until the read catches up.
     const staged = new Map<string, AgentEvent>()
+    const generation = connectionGeneration
+    const active = () => !disposed && views.value[id] === current && generation === connectionGeneration
+    const ordered = () => [...staged.values()].sort((a, b) => sequenceCompare(a.seq, b.seq))
     const reading = (async () => {
-      let afterSeq = current.historySeq
-      let stagedTail = afterSeq
-      for (;;) {
-        const page = await call("_deskfleet/session/history", { sessionId: id, afterSeq, limit: AGENT_HISTORY_MAX_EVENTS })
-        if (disposed || views.value[id] !== current) return
-        for (const event of page) staged.set(event.seq, event)
-        const last = page.at(-1)?.seq ?? afterSeq
-        if (sequenceCompare(last, stagedTail) > 0) stagedTail = last
-        // Live commits can fill a gap while a history page is in flight.
-        const through = contiguousThrough(afterSeq, journal(id), staged)
-        if ([stagedTail, current.snapshotSeq, journalTail(id)].every(target => sequenceCompare(through, target) >= 0)) break
-        if (page.length === 0 || through === afterSeq) throw new Error("Conversation history is incomplete; reconnect to load missing events")
-        afterSeq = through
+      if (client.historyRestore && current.snapshot && current.snapshot.session.lastEventSeq === current.snapshotSeq) {
+        await restoreHistory({
+          id, snapshot: current.snapshot, after: current.historySeq, cached,
+          committed: journal(id), staged, active,
+          target: () => sequenceCompare(current.snapshotSeq, journalTail(id)) >= 0 ? current.snapshotSeq : journalTail(id),
+          page: (params, background) => {
+            const direct = () => active() ? client.call<AgentEvent[]>("_deskfleet/session/history", params)
+              : Promise.reject(new Error("Agent connection closed"))
+            return background ? historyStream.page(params, direct) : direct()
+          },
+          verify: params => client.call<boolean>("_deskfleet/session/verify-history", params),
+          publishTail: events => {
+            remember(events, { id, complete: true })
+            current.loading = false
+            // The live snapshot and its recent turns are authoritative. Read receipts
+            // and disk persistence still require the full contiguous journal.
+            if (sequenceCompare(current.snapshotSeq, journalTail(id)) >= 0
+              && !Object.values(operations.value).some(op => op.sessionId === id)) current.syncing = false
+          },
+        })
+        if (!active()) throw new Error("Agent connection closed")
+      } else {
+        let afterSeq = current.historySeq
+        let stagedTail = afterSeq
+        for (;;) {
+          const page = await call("_deskfleet/session/history", { sessionId: id, afterSeq, limit: AGENT_HISTORY_MAX_EVENTS })
+          if (disposed || views.value[id] !== current) return
+          for (const event of page) staged.set(event.seq, event)
+          const last = page.at(-1)?.seq ?? afterSeq
+          if (sequenceCompare(last, stagedTail) > 0) stagedTail = last
+          // Live commits can fill a gap while a history page is in flight.
+          const through = contiguousThrough(afterSeq, journal(id), staged)
+          if ([stagedTail, current.snapshotSeq, journalTail(id)].every(target => sequenceCompare(through, target) >= 0)) break
+          if (page.length === 0 || through === afterSeq) throw new Error("Conversation history is incomplete; reconnect to load missing events")
+          afterSeq = through
+        }
       }
-      remember(staged.values(), { id, complete: true })
+      remember(ordered(), { id, complete: true })
       current.error = null
       current.relayDeniedReason = undefined
     })().catch(reason => {
       if (!disposed && views.value[id] === current) {
-        remember(staged.values(), { id, complete: false })
+        remember(ordered(), { id, complete: false })
         current.error = messageOf(reason)
         current.relayDeniedReason = reason instanceof RelayConnectionError ? reason.relayDeniedReason : undefined
       }
@@ -427,12 +460,17 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     if (showLoading || !current.snapshot) current.syncing = true
     current.error = null
     current.relayDeniedReason = undefined
-    let liveSnapshot = false
+    let restored = false
+    let diskEvents: readonly AgentEvent[] | undefined
     let cachedShown = false
+    const canPreview = () => !disposed && views.value[id] === current && !deletedSessions.has(id)
+      && !restored && current.historySeq === "0" && journal(id).size === 0
     const cached = !current.snapshot ? cache?.read(id).then(value => {
-      if (!value || disposed || deletedSessions.has(id) || liveSnapshot || current.snapshot) return
+      if (!value || !canPreview()) return
+      diskEvents = value.events
+      if (current.snapshot && !current.loading) return
       cachedShown = true
-      current.snapshot = value.snapshot
+      current.snapshot ??= value.snapshot
       current.events = value.events.map(event => markRaw(event))
       retainedDisplays.add(id)
       current.loading = false
@@ -443,30 +481,33 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     const retained = !current.snapshot && history?.parallel?.() && history.available() ? (async () => {
       const snapshot = await history.snapshot(id)
       const events: AgentEvent[] = []
-      let after = "0"
-      while (!disposed && views.value[id] === current && !liveSnapshot && !cachedShown) {
+      let after = recentHistoryStart(snapshot)
+      while (canPreview() && !cachedShown && current.loading) {
         const page = await history.events(id, after, AGENT_HISTORY_MAX_EVENTS).catch(reason => {
           if (events.length === 0) throw reason
           return []
         })
-        if (disposed || views.value[id] !== current || liveSnapshot || cachedShown) return
+        if (!canPreview() || cachedShown || !current.loading) return
         for (const event of page) events.push(markRaw(event))
         const next = page.at(-1)?.seq
         if (!next || sequenceCompare(next, after) <= 0 || sequenceCompare(next, snapshot.session.lastEventSeq) >= 0) break
         after = next
       }
-      if (disposed || views.value[id] !== current || liveSnapshot || cachedShown || journal(id).size > 0) return
-      current.snapshot = snapshot
+      if (!canPreview() || cachedShown || !current.loading || events.length === 0) return
+      current.snapshot ??= snapshot
       current.events = events
       retainedDisplays.add(id)
       current.loading = false
     })().catch(() => {}) : undefined
     const loading = (async () => {
-      const snapshot = await call("_deskfleet/session/subscribe", { sessionId: id })
+      const generation = connectionGeneration
+      subscribing.add(id)
+      const snapshot = await call("_deskfleet/session/subscribe", { sessionId: id }).finally(() => subscribing.delete(id))
       if (disposed || views.value[id] !== current) return
-      liveSnapshot = true
+      if (generation !== connectionGeneration) throw new Error("Agent connection closed")
       snapshotReceived(snapshot)
-      await readHistory(id)
+      await readHistory(id, diskEvents)
+      restored = true
       if (disposed || views.value[id] !== current) return
       current.loading = false
       scheduleCacheWrite(id)
@@ -476,7 +517,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
       await retained
       current.error = messageOf(reason)
       current.relayDeniedReason = reason instanceof RelayConnectionError ? reason.relayDeniedReason : undefined
-    }).finally(() => { current.loading = false; current.syncing = false; loads.delete(id) })
+    }).finally(() => { restored = true; current.loading = false; current.syncing = false; loads.delete(id) })
     loads.set(id, loading)
     return loading
   }
@@ -717,7 +758,7 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
   }
   const composerReferences = (params: ComposerReferenceSearch) => call("_deskfleet/composer/references", params)
   const resolveComposerReferences = (sessionId: string, references: ComposerReference[]) => call("_deskfleet/composer/resolve", { sessionId, references })
-  const closeTransport = () => { flushDisplay(false); clearPreviews(); client.close() }
+  const closeTransport = () => { flushDisplay(false); clearPreviews(); historyStream.close(); client.close() }
   onScopeDispose(() => { cacheTimer.stop(); persistConversations(); disposed = true; discardPendingDisplay(); clearGitSubscriptions(); closeTransport() })
   return { notices: live.notices, authStatuses: live.authStatuses, dismissNotice: live.dismiss, sessions, views, isWorking, applyArchiveState, reconcileArchiveStates, reconcileSessionList, drafts, draftAttachments, draftMentions, draftErrors, preparingDrafts, optimisticInputs, elicitationDrafts, clearWorkerRequest, draftConfiguration, draftYolo, sessionDefaults, sessionDefaultsLoaded, loadSessionDefaults, saveSessionDefaults, coordinatorOptions, markDraftOverride, resetDraftOverrides, configurations, agentConfiguration, releaseAgentConfiguration, agentUsage, cachedAgentUsage, sessionConfiguration, configureSession, switchAgent, state, error, relayDeniedReason, operations, sessionPresence, refresh, open, readPreview, attend, leave, markRead, markUnread, checkOperation, create, fork, submit, steer, withdraw, retry, cancel, respond, respondToElicitation, stop, rename, setYolo, archive, restore, remove, composerReferences, resolveComposerReferences, gitBranches, prepareGit, gitStatus, gitDiff, watchGit, closeTransport }
 })

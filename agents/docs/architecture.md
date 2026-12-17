@@ -1577,7 +1577,10 @@ The [Mux engine](../../packages/client/src/mux/connection.ts) supplies independe
 logical streams with bounded queues, receive credits (128 KiB for Agent and
 terminal streams; 8 MiB with coalesced credit updates for `files` streams), and fair scheduling within
 each lane. Frames are at most 16 KiB, including their header. Per-stream message
-sequences preserve order across lanes. A terminal attachment retains its existing
+sequences preserve order across lanes. For [conversation recovery](agent-sessions.md#remote-history-display),
+the viewer can open a second logical Agent stream for history backfill. It shares
+the physical Agent lane, has its own credits, and never subscribes to live events.
+A terminal attachment retains its existing
 `replayEnd` acknowledgement barrier before switching from bulk replay to live
 output; ready and subsequent output use the terminal lane. Multiple embedded
 views retain separate replay and consumption state without extra physical peers.

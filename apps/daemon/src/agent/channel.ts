@@ -50,7 +50,7 @@ const METHODS = new Set<AgentMethod>([
   "_deskfleet/session-defaults/get", "_deskfleet/session-defaults/set", "_deskfleet/session-defaults/coordinator-options",
   "_deskfleet/session/configuration", "_deskfleet/session/configure", "_deskfleet/session/switch-agent",
   "_deskfleet/session/list", "_deskfleet/session/create", "_deskfleet/session/fork", "_deskfleet/session/subscribe", "_deskfleet/session/history",
-  "_deskfleet/session/read", "_deskfleet/session/unread",
+  "_deskfleet/session/verify-history", "_deskfleet/session/read", "_deskfleet/session/unread",
   "_deskfleet/input/submit", "_deskfleet/input/steer", "_deskfleet/input/withdraw", "_deskfleet/input/retry",
   "_deskfleet/turn/cancel", "_deskfleet/permission/respond", "_deskfleet/session/resume", "_deskfleet/session/stop",
   "_deskfleet/elicitation/respond",
@@ -70,12 +70,20 @@ function rpcId(value: unknown): value is RpcId {
 }
 function errorMessage(error: unknown): string { return error instanceof Error ? error.message : String(error) }
 
+async function encodeResult(json: string, size: number, compress: boolean): Promise<string> {
+  if (!compress || size < 4096) return json
+  const gzip = await gzipAsync(Buffer.from(json), { level: 4 })
+  const encoded = JSON.stringify({ encoding: "gzip", data: gzip.toString("base64") })
+  return encoded.length < size ? encoded : json
+}
+
 /** A viewer attachment. Session processes and pending approvals belong to the service. */
 export class AgentChannel {
   readonly #sessions: AgentChannelSessions
   readonly #actor: AgentActor
   readonly #send: (bytes: Uint8Array) => Promise<void>
   readonly #onFailure: (error: unknown) => void
+  readonly #chunkBytes: number
   readonly #connectionId = randomUUID()
   readonly #unsubscribe: () => void
   readonly #unsubscribePreview: (() => void) | undefined
@@ -91,6 +99,7 @@ export class AgentChannel {
   #fragmentBytes = 0
   #requestBytes = 0
   #outgoing: Uint8Array[] = []
+  #history: Uint8Array[] = []
   #queuedBytes = 0
   #writeScheduled: ReturnType<typeof setImmediate> | undefined
   #writing = false
@@ -98,11 +107,13 @@ export class AgentChannel {
   #closed = false
   #nextPermission = 0
 
-  constructor(sessions: AgentChannelSessions, actor: AgentActor, send: (bytes: Uint8Array) => Promise<void>, onFailure: (error: unknown) => void) {
+  constructor(sessions: AgentChannelSessions, actor: AgentActor, send: (bytes: Uint8Array) => Promise<void>,
+    onFailure: (error: unknown) => void, chunkBytes = AGENT_CHUNK_BYTES) {
     this.#sessions = sessions
     this.#actor = actor
     this.#send = send
     this.#onFailure = onFailure
+    this.#chunkBytes = chunkBytes
     this.#unsubscribe = sessions.onEvent(event => this.#event(event))
     this.#unsubscribePreview = sessions.onPreview?.(preview => {
       if (this.#subscriptions.get(preview.sessionId)?.ready) this.#preview(preview)
@@ -159,6 +170,7 @@ export class AgentChannel {
     this.#fragments = []
     this.#fragmentBytes = 0
     this.#outgoing = []
+    this.#history = []
     this.#queuedBytes = 0
   }
 
@@ -219,7 +231,7 @@ export class AgentChannel {
         this.#queue({ jsonrpc: "2.0", id, result: {
           protocolVersion: 1,
           agentInfo: { name: "deskfleet", title: "DeskFleet", version: "0.34.0" },
-          agentCapabilities: { _meta: { deskfleet: { sessions: true, maxMessageBytes: AGENT_MESSAGE_BYTES } } },
+          agentCapabilities: { _meta: { deskfleet: { sessions: true, historyRestore: true, maxMessageBytes: AGENT_MESSAGE_BYTES } } },
           _meta: { deskfleet: { identity: this.#sessions.journal.identity } },
         } })
         for (const update of this.#sessions.presence?.() ?? []) {
@@ -286,13 +298,26 @@ export class AgentChannel {
         // what lets the credential broker hold a prompt open.
         this.#sessions.subscribed?.(params.sessionId, this.#connectionId)
       }
+      const pageBytes = method === "_deskfleet/session/history" && object(params) ? params.pageBytes : undefined
+      if (pageBytes !== undefined && (typeof pageBytes !== "number" || !Number.isSafeInteger(pageBytes) || pageBytes <= 0)) {
+        throw new Error("Invalid history page byte limit")
+      }
       const result = await this.#sessions.handle(method as AgentMethod, params, this.#actor)
       if (this.#closed) return
+      const compress = object(params) && params.responseEncoding === "gzip"
       if (method === "_deskfleet/session/history" && Array.isArray(result)) {
-        await this.#queueHistory(id, result, object(params) && params.responseEncoding === "gzip")
+        await this.#queueHistory(id, result, compress, pageBytes)
         return
       }
-      this.#queue({ jsonrpc: "2.0", id, result })
+      if (subscribing && compress) {
+        // Keep the subscription pending while gzip runs. Events committed in
+        // that interval still have to follow their snapshot on the wire.
+        const json = JSON.stringify(result)
+        const size = Buffer.byteLength(json)
+        if (size > AGENT_MESSAGE_BYTES) throw new Error("Conversation snapshot exceeds the Agent message size limit")
+        const encoded = await encodeResult(json, size, true)
+        this.#queueBytes(Buffer.from(`{"jsonrpc":"2.0","id":${JSON.stringify(id)},"result":${encoded}}\n`))
+      } else this.#queue({ jsonrpc: "2.0", id, result })
       if (this.#closed) return
       if (subscribing) {
         const { subscription } = subscribing
@@ -453,30 +478,28 @@ export class AgentChannel {
     this.#queue({ jsonrpc: "2.0", id, error: { code, message } })
   }
 
-  async #queueHistory(id: RpcId, events: AgentEvent[], compress: boolean): Promise<void> {
+  async #queueHistory(id: RpcId, events: AgentEvent[], compress: boolean, pageBytes = AGENT_MESSAGE_BYTES + 1): Promise<void> {
     const prefix = `{"jsonrpc":"2.0","id":${JSON.stringify(id)},"result":`
     const suffix = "}\n"
-    const limit = AGENT_MESSAGE_BYTES + 1 - Buffer.byteLength(prefix) - suffix.length
+    const overhead = Buffer.byteLength(prefix) + suffix.length
+    const limit = AGENT_MESSAGE_BYTES + 1 - overhead
     const encoded: string[] = []
     let size = 2 // Array brackets
     for (const event of events) {
       const item = JSON.stringify(event)
       const nextSize = size + Buffer.byteLength(item) + (encoded.length ? 1 : 0)
+      // The soft target includes the uncompressed NDJSON envelope. A single
+      // larger event must still advance the cursor, up to the hard wire cap.
+      if (encoded.length && (nextSize > limit || nextSize + overhead > pageBytes)) break
       if (nextSize > limit) {
-        if (encoded.length) break
         throw new Error(`Conversation event ${event.seq} exceeds the Agent message size limit. Ask the machine owner to inspect the Session journal.`)
       }
       size = nextSize
       encoded.push(item)
     }
     // Continue with the last event's seq if the byte budget shortened this page.
-    let json = `[${encoded.join(",")}]`
-    if (compress && size >= 4096) {
-      const gzip = await gzipAsync(Buffer.from(json), { level: 4 })
-      const compressed = JSON.stringify({ encoding: "gzip", data: gzip.toString("base64") })
-      if (compressed.length < size) json = compressed
-    }
-    this.#queueBytes(Buffer.from(prefix + json + suffix))
+    const json = await encodeResult(`[${encoded.join(",")}]`, size, compress)
+    this.#queueBytes(Buffer.from(prefix + json + suffix), this.#history)
   }
 
   #queue(message: JsonObject): void {
@@ -484,13 +507,13 @@ export class AgentChannel {
     this.#queueBytes(Buffer.from(JSON.stringify(message) + "\n"))
   }
 
-  #queueBytes(bytes: Uint8Array): void {
+  #queueBytes(bytes: Uint8Array, queue = this.#outgoing): void {
     if (this.#closed) return
     if (bytes.byteLength > AGENT_MESSAGE_BYTES + 1 || this.#queuedBytes + bytes.byteLength > MAX_QUEUED_BYTES) {
       this.#fail(new Error("ACP viewer exceeded its output byte limit")); return
     }
     this.#queuedBytes += bytes.byteLength
-    this.#outgoing.push(bytes)
+    queue.push(bytes)
     if (!this.#writing && !this.#writeScheduled) {
       // Collect the current burst without adding a timer to interactive replies.
       this.#writeScheduled = setImmediate(() => {
@@ -503,9 +526,9 @@ export class AgentChannel {
   #chunk(): Uint8Array {
     const parts: Uint8Array[] = []
     let bytes = 0
-    while (this.#outgoing.length && bytes < AGENT_CHUNK_BYTES) {
+    while (this.#outgoing.length && bytes < this.#chunkBytes) {
       const message = this.#outgoing[0]!
-      const size = Math.min(message.byteLength, AGENT_CHUNK_BYTES - bytes)
+      const size = Math.min(message.byteLength, this.#chunkBytes - bytes)
       parts.push(message.subarray(0, size))
       bytes += size
       if (size === message.byteLength) this.#outgoing.shift()
@@ -517,7 +540,10 @@ export class AgentChannel {
   async #write(): Promise<void> {
     this.#writing = true
     try {
-      while (!this.#closed && this.#outgoing.length) {
+      while (!this.#closed && (this.#outgoing.length || this.#history.length)) {
+        // Admit one history line only when interactive output has drained.
+        // Its remaining fragments stay first, even across blocked writes.
+        if (!this.#outgoing.length) this.#outgoing.push(this.#history.shift()!)
         // Each transport waits for capacity and releases the write on close.
         const chunk = this.#chunk()
         await this.#send(chunk)

@@ -3,7 +3,7 @@ import test, { type TestContext } from "node:test"
 import { setTimeout as delay } from "node:timers/promises"
 import type { NativePeer, PeerEvent } from "@deskfleet/native"
 import { MuxConnection, type MuxStream } from "@deskfleet/client/mux/connection"
-import { MUX_LABELS, MUX_WINDOW_BYTES, type MuxLane, type MuxPurpose } from "@deskfleet/protocol/mux"
+import { MUX_FRAME_BYTES, MUX_HEADER_BYTES, MUX_LABELS, MUX_WINDOW_BYTES, type MuxLane, type MuxPurpose } from "@deskfleet/protocol/mux"
 import { AuthorizedPeers } from "./authorized-peers.ts"
 import type { AgentChannelSessions } from "../agent/channel.ts"
 import type { AgentActor } from "@deskfleet/protocol/agent"
@@ -103,6 +103,24 @@ async function fixture(t: TestContext, permissions = actions, agentResult?: unkn
     append: (text: string) => { transcript = Buffer.concat([transcript, Buffer.from(text)]); for (const listener of terminalListeners) listener("output") },
   }
 }
+
+test("read-only Agent streams can verify history and send one Mux frame per full ACP chunk", async t => {
+  const page = [{ seq: "1", text: "x".repeat(MUX_WINDOW_BYTES * 2) }]
+  const f = await fixture(t, ["agent:read"], page)
+  const { stream, messages } = f.open("agent")
+  await stream.ready
+  await f.rpc(stream, 1, "initialize", { protocolVersion: 1 })
+  await f.rpc(stream, 2, "_deskfleet/session/verify-history", { sessionId: "1", throughSeq: "1", digest: "a".repeat(64) })
+  await until(() => messages.some(message => message.id === 2))
+  assert.equal(f.calls[0]?.method, "_deskfleet/session/verify-history")
+  f.lanes.length = 0
+  await f.rpc(stream, 3, "_deskfleet/session/history", { sessionId: "1", afterSeq: "0" })
+  await until(() => messages.some(message => message.id === 3))
+  const response = messages.find(message => message.id === 3)
+  assert.deepEqual(response.result, page)
+  const bytes = Buffer.byteLength(JSON.stringify(response) + "\n")
+  assert.equal(f.lanes.filter(lane => lane === "agent").length, Math.ceil(bytes / (MUX_FRAME_BYTES - MUX_HEADER_BYTES)))
+})
 
 test("Agent replies resume after a paused Mux consumer exhausts its receive window", async t => {
   const result = "x".repeat(MUX_WINDOW_BYTES * 2)

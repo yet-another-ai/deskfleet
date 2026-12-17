@@ -17,11 +17,14 @@ import { projectConversation } from "../services/agent-conversation.ts"
 vi.mock("../services/analytics.ts", () => { const trackEvent = vi.fn(); return { trackEvent, captureAnalyticsContext: vi.fn(() => trackEvent) } })
 const mock = vi.hoisted(() => ({ call: vi.fn(), connect: vi.fn(async () => {}), close: vi.fn(), notification: (_value: { method: string; params: unknown }) => {}, request: (_value: { id: string; method: string; params: unknown }): Promise<unknown> => Promise.resolve(), state: (_state: string, _error?: string, _reason?: RelayDeniedReason) => {} }))
 vi.mock("../services/agent-client.ts", () => ({ AgentClient: class {
+  get historyRestore() { return accelerated }
   constructor(_api: unknown, state: typeof mock.state, notification: typeof mock.notification, request: typeof mock.request) { mock.state = state; mock.notification = notification; mock.request = request }
   connect = mock.connect; call = mock.call; close = mock.close
 } }))
+let accelerated = false
 let pinia: ReturnType<typeof createPinia>
 beforeEach(() => {
+  accelerated = false
   vi.mocked(trackEvent).mockClear()
   pinia = createPinia(); setActivePinia(pinia); mock.call.mockReset(); mock.close.mockClear()
   vi.spyOn(platformClient.catalog, "list").mockResolvedValue({ ...catalogFixture(), workspaces: [], sessions: [], sessionIds: [] })
@@ -1871,6 +1874,117 @@ test("disk history stays visible until the complete authoritative history replac
   await pending
   expect(store.views["30"]).toMatchObject({ syncing: false, historySeq: "2", events: [fresh, tail] })
   expect(mock.call).toHaveBeenCalledWith("_deskfleet/session/history", { sessionId: "30", afterSeq: "0", limit: 1000 })
+})
+
+test("a disk preview can fill the wait after subscribe without replacing live state or acknowledging it", async () => {
+  const disk = deferred<{ snapshot: ReturnType<typeof agentSnapshot>; events: AgentEvent[] }>()
+  const page = deferred<AgentEvent[]>()
+  const fresh = agentSnapshot()
+  fresh.session.lastEventSeq = "1"
+  fresh.session.title = "Live"
+  mock.call.mockImplementation(async method => method === "_deskfleet/session/subscribe" ? fresh
+    : method === "_deskfleet/session/history" ? page.promise : {})
+  const { store } = cachedStore({ read: () => disk.promise })
+  const opening = store.open("30")
+  await flushPromises()
+  const stale = textChunk(1, "Cached")
+  disk.resolve({ snapshot: agentSnapshot(), events: [stale] })
+  await flushPromises()
+  expect(store.views["30"]).toMatchObject({ loading: false, syncing: true, historySeq: "0", events: [stale], snapshot: fresh })
+  const live = textChunk(1, "Live")
+  page.resolve([live])
+  await opening
+  expect(store.views["30"]).toMatchObject({ syncing: false, historySeq: "1", events: [live] })
+})
+
+test.each([true, false])("only a verified disk prefix skips history and memory reopens skip empty pages (verified %s)", async verified => {
+  accelerated = true
+  const snapshot = agentSnapshot()
+  snapshot.session.lastEventSeq = "2"
+  const stale = textChunk(1, "Cached")
+  const first = verified ? stale : textChunk(1, "Authoritative")
+  const second = textChunk(2, "Tail")
+  const verify = vi.fn((_params: unknown) => verified)
+  const reads: string[] = []
+  mock.call.mockImplementation(async (method, params) => {
+    if (method === "_deskfleet/session/subscribe") return snapshot
+    if (method === "_deskfleet/session/verify-history") return verify(params)
+    if (method === "_deskfleet/session/history") {
+      reads.push(params.afterSeq)
+      return [first, second].slice(Number(params.afterSeq))
+    }
+    return {}
+  })
+  const { store } = cachedStore({ read: async () => ({ snapshot: agentSnapshot(), events: [stale] }) })
+  await store.open("30")
+  expect(verify).toHaveBeenCalledWith({ sessionId: "30", throughSeq: "1", digest: expect.stringMatching(/^[a-f0-9]{64}$/u) })
+  expect(store.views["30"]).toMatchObject({ historySeq: "2", events: [first, second], error: null })
+  await store.open("30")
+  expect(reads).toEqual([verified ? "1" : "0"])
+})
+
+test("publishes the latest turns before two outstanding history ranges and merges live commits once", async () => {
+  accelerated = true
+  const snapshot = agentSnapshot()
+  snapshot.session.lastEventSeq = "2020"
+  snapshot.inputs = [agentInput({ acceptedSeq: "2011", state: "delivered" })]
+  snapshot.turns = [{ sessionId: "30", id: "70", initialInputId: "40", dispatchCommandId: "50", startedAt: "now", runGeneration: 1, state: "running" }]
+  const history = Array.from({ length: 2020 }, (_, n) => textChunk(n + 1, String(n + 1)))
+  history[2010] = agentEvent(2011, "input", snapshot.inputs[0]!)
+  const first = deferred<void>(), second = deferred<void>()
+  const reads: string[] = []
+  mock.call.mockImplementation(async (method, params) => {
+    if (method === "_deskfleet/session/subscribe") return snapshot
+    if (method !== "_deskfleet/session/history") return {}
+    reads.push(params.afterSeq)
+    if (params.afterSeq === "0") await first.promise
+    if (params.afterSeq === "1000") await second.promise
+    const offset = Number(params.afterSeq)
+    // A shortened byte-limited page must not skip the rest of the range.
+    return history.slice(offset, offset + (offset === 0 ? 600 : params.limit))
+  })
+  const store = useAgentSessionsStore()
+  const opening = store.open("30")
+  await flushPromises()
+  expect(reads).toEqual(["2010", "0", "1000"])
+  expect(store.views["30"]).toMatchObject({ historySeq: "0", snapshotSeq: "2020", loading: false, syncing: false, events: history.slice(2010) })
+  const permission = agentEvent(2021, "permission", agentPermission())
+  receive(permission)
+  second.resolve()
+  await flushPromises()
+  expect(store.views["30"]!.snapshot?.permissions).toHaveLength(1)
+  expect(store.views["30"]!.events.at(-1)).toEqual(permission)
+  expect(store.views["30"]!.historySeq).toBe("0")
+  first.resolve()
+  await opening
+  expect(reads).toEqual(["2010", "0", "1000", "2000", "600"])
+  expect(store.views["30"]!.events.map(e => e.seq)).toEqual([...history, permission].map(e => e.seq))
+  expect(store.views["30"]!.historySeq).toBe("2021")
+})
+
+test("a live event arriving while the subscribe reply decodes cannot start a second restore", async () => {
+  accelerated = true
+  const snapshot = agentSnapshot()
+  snapshot.session.lastEventSeq = "1"
+  const attached = deferred<typeof snapshot>()
+  const cached = textChunk(1, "cached")
+  const live = agentEvent(2, "permission", agentPermission())
+  mock.call.mockImplementation(async method => {
+    if (method === "_deskfleet/session/subscribe") return attached.promise
+    if (method === "_deskfleet/session/verify-history") return true
+    if (method === "_deskfleet/session/history") return [cached]
+    return {}
+  })
+  const { store } = cachedStore({ read: async () => ({ snapshot: structuredClone(snapshot), events: [cached] }) })
+  const opening = store.open("30")
+  await flushPromises()
+  receive(live)
+  await flushPromises()
+  expect(mock.call.mock.calls.map(([method]) => method)).toEqual(["initialize", "_deskfleet/session/subscribe"])
+  attached.resolve(snapshot)
+  await opening
+  expect(mock.call.mock.calls.map(([method]) => method)).toEqual(["initialize", "_deskfleet/session/subscribe", "_deskfleet/session/verify-history"])
+  expect(store.views["30"]).toMatchObject({ historySeq: "2", snapshotSeq: "2", events: [cached, live] })
 })
 
 test("late cache reads cannot overwrite a live snapshot or revive a deleted conversation", async () => {

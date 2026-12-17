@@ -2,13 +2,18 @@ import { flushPromises } from "@vue/test-utils"
 import { gzipSync } from "node:zlib"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import type { AgentSignalingApi } from "@deskfleet/client/agent"
+import { MuxDataChannel } from "@deskfleet/client/mux-data-channel"
+import { MUX_FRAME_BYTES, MUX_HEADER_BYTES } from "@deskfleet/protocol/mux"
 import { LocalDataChannel, type LocalChannelsApi } from "@deskfleet/client/local-channels"
 import { PEER_DISCONNECT_GRACE_MS, PEER_SETUP_TIMEOUT_MS } from "@deskfleet/client/peer-lifecycle"
 import { deferred } from "../test/desktop-media.ts"
 import { createWorkspaceAgentClient } from "./workspace-agent-client.ts"
 import { AgentClient } from "./agent-client.ts"
+import { AgentHistoryStream } from "./agent-history-stream.ts"
 import { AgentMessageDecoder } from "./agent-stream.ts"
 class TestChannel extends EventTarget {
+  binaryType: BinaryType = "arraybuffer"
+  bufferedAmountLowThreshold = 0
   readyState: RTCDataChannelState = "connecting"
   bufferedAmount = 0
   onopen: (() => void) | null = null
@@ -48,6 +53,91 @@ async function connect(client: AgentClient) {
 }
 beforeEach(() => { TestPeer.instances = []; vi.stubGlobal("RTCPeerConnection", TestPeer) })
 afterEach(() => { for (const client of clients.splice(0)) client.close(); vi.unstubAllGlobals(); vi.useRealTimers() })
+
+test.each([false, true])("subscription compression requires an advertised capability (supported %s)", async supported => {
+  const { client } = setup()
+  const { channel } = await connect(client)
+  const initialized = client.call("initialize", { protocolVersion: 1 })
+  await flushPromises()
+  channel.message({ jsonrpc: "2.0", id: 1, result: supported ? { agentCapabilities: { _meta: { deskfleet: { historyRestore: true } } } } : {} })
+  await initialized
+  const result = client.call("_deskfleet/session/subscribe", { sessionId: "30" })
+  await flushPromises()
+  const snapshot = { session: { id: "30", title: "会话".repeat(2000) } }
+  expect(channel.sent()[1]!.params).toEqual(supported ? { sessionId: "30", responseEncoding: "gzip" } : { sessionId: "30" })
+  channel.message({ jsonrpc: "2.0", id: 2, result: supported ? { encoding: "gzip", data: gzipSync(JSON.stringify(snapshot)).toString("base64") } : snapshot })
+  await expect(result).resolves.toEqual(snapshot)
+  client.close()
+  expect(client.historyRestore).toBe(false)
+})
+
+test("a compressed subscription decoded after disconnect cannot attach a stale snapshot", async () => {
+  const { client } = setup()
+  const { channel } = await connect(client)
+  const initialized = client.call("initialize", { protocolVersion: 1 })
+  await flushPromises()
+  channel.message({ jsonrpc: "2.0", id: 1, result: { agentCapabilities: { _meta: { deskfleet: { historyRestore: true } } } } })
+  await initialized
+  const pending = client.call("_deskfleet/session/subscribe", { sessionId: "30" })
+  await flushPromises()
+  channel.message({ jsonrpc: "2.0", id: 2, result: { encoding: "gzip", data: gzipSync("{}").toString("base64") } })
+  await Promise.resolve()
+  client.close()
+  await expect(pending).rejects.toThrow("Agent connection closed")
+})
+
+test("concurrent backfill shares one Mux sibling and leaves interactive notifications independent", async () => {
+  const { api, client, notify } = setup()
+  const main = await connect(client)
+  const channel = new TestChannel()
+  api.connectChannel = vi.fn(() => channel)
+  api.history = { parallel: () => true, available: () => true, list: async () => [], snapshot: vi.fn(), events: vi.fn() }
+  const stream = new AgentHistoryStream(api)
+  const fallback = vi.fn(async () => [])
+  const pages = ["0", "1000"].map(afterSeq => stream.page({ sessionId: "30", afterSeq }, fallback))
+  channel.open()
+  await flushPromises()
+  channel.message({ jsonrpc: "2.0", id: 1, result: {} })
+  await flushPromises()
+  expect(api.connectChannel).toHaveBeenCalledOnce()
+  expect(channel.sent().map(request => request.method)).toEqual(["initialize", "_deskfleet/session/history", "_deskfleet/session/history"])
+  main.channel.message({ jsonrpc: "2.0", method: "_deskfleet/session/event", params: { seq: "2001" } })
+  expect(notify).toHaveBeenCalledOnce()
+  channel.message({ jsonrpc: "2.0", id: 3, result: [{ seq: "1001" }] })
+  channel.message({ jsonrpc: "2.0", id: 2, result: [{ seq: "1" }] })
+  await expect(Promise.all(pages)).resolves.toEqual([[{ seq: "1" }], [{ seq: "1001" }]])
+  expect(fallback).not.toHaveBeenCalled()
+  channel.onclose?.()
+  const replacement = new TestChannel()
+  api.connectChannel = () => replacement
+  const next = stream.page({ sessionId: "30", afterSeq: "2000" }, fallback)
+  replacement.open()
+  await flushPromises()
+  expect(replacement.sent()[0]!.method).toBe("initialize")
+  replacement.message({ jsonrpc: "2.0", id: 1, result: {} })
+  await flushPromises()
+  replacement.message({ jsonrpc: "2.0", id: 2, result: [{ seq: "2001" }] })
+  await expect(next).resolves.toEqual([{ seq: "2001" }])
+  expect(fallback).not.toHaveBeenCalled()
+  stream.close()
+  expect(replacement.close).toHaveBeenCalledOnce()
+  expect(main.channel.close).not.toHaveBeenCalled()
+})
+
+test("outgoing Agent requests reserve the Mux header without changing the NDJSON", async () => {
+  const { api, client } = setup()
+  const channel = new TestChannel()
+  channel.open()
+  api.connectChannel = () => new MuxDataChannel(() => channel)
+  const params = { text: "界".repeat(12_000) }
+  const result = client.call("example", params)
+  await flushPromises()
+  expect(channel.send.mock.calls).toHaveLength(3)
+  expect(channel.send.mock.calls[0]![0].byteLength).toBe(MUX_FRAME_BYTES - MUX_HEADER_BYTES)
+  expect(channel.sent()).toEqual([{ jsonrpc: "2.0", method: "example", id: 1, params }])
+  channel.message({ jsonrpc: "2.0", id: 1, result: null })
+  await result
+})
 
 test("requests and decodes compressed history", async () => {
   const { client } = setup(); const peer = await connect(client)
