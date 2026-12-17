@@ -64,6 +64,7 @@ tokio = { workspace = true, features = ["net", "io-util"] }
 tracing.workspace = true
 webrtc.workspace = true
 rtc.workspace = true
+goog_cc.workspace = true
 rand.workspace = true
 portable-pty = { workspace = true, optional = true }
 serde.workspace = true

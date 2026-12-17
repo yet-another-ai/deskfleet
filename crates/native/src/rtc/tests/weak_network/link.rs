@@ -36,12 +36,23 @@ pub(super) struct Totals {
     pub(super) forwarded_wire_bytes: u64,
     pub(super) queue_drops: u64,
     pub(super) random_drops: u64,
+    pub(super) delayed_feedback: u64,
     /// Repeated (SSRC, timestamp, sequence) on encrypted RTP, including retries
     /// that are themselves dropped. This transport retransmits original RTP.
     pub(super) retransmitted_rtp_wire_bytes: u64,
 }
 
 pub(super) type Log = Arc<Mutex<Totals>>;
+
+#[derive(Clone, Copy, serde::Serialize)]
+pub(super) enum FeedbackDelay {
+    None,
+    /// Delay one report in 17 by 75 ms. This phase reproduced repeated cuts
+    /// when an isolated late report closed the old 400 ms control window.
+    Periodic,
+    /// Add 75 ms to every feedback report after the first four seconds.
+    Step,
+}
 
 fn random(seed: &mut u64) -> u64 {
     *seed ^= *seed << 13;
@@ -57,6 +68,7 @@ pub(super) async fn pipe(
     shape: Shape,
     mut seed: u64,
     log: Log,
+    feedback_delay: FeedbackDelay,
 ) {
     assert_ne!(seed, 0);
     let mut buffer = vec![0_u8; 65_535];
@@ -65,6 +77,7 @@ pub(super) async fn pipe(
     let mut queued = BinaryHeap::<Reverse<(Instant, u64, Vec<u8>, bool)>>::new();
     let mut ordinal = 0_u64;
     let mut seen_rtp = HashSet::new();
+    let mut feedback = 0_u64;
     loop {
         let now = Instant::now();
         while queued.peek().is_some_and(|Reverse((due, ..))| *due <= now) {
@@ -110,7 +123,23 @@ pub(super) async fn pipe(
                 serialized_until = end;
                 if random_loss { continue; }
                 let jitter = if elapsed.is_some() { random(&mut seed) % (shape.jitter_ms * 2 + 1) } else { shape.jitter_ms };
-                let delay = shape.delay_ms.saturating_add(jitter).saturating_sub(shape.jitter_ms);
+                let mut delay = shape.delay_ms.saturating_add(jitter).saturating_sub(shape.jitter_ms);
+                // SRTCP leaves the RTPFB header visible. Match FMT 15 (TWCC),
+                // with or without padding, and leave input and ICE untouched.
+                if let Some(elapsed) = elapsed
+                    && size >= 4 && buffer[0] & 0xdf == 0x8f && buffer[1] == 205
+                {
+                    let delayed = match feedback_delay {
+                        FeedbackDelay::None => false,
+                        FeedbackDelay::Periodic => feedback % 17 == 12,
+                        FeedbackDelay::Step => elapsed >= Duration::from_secs(4),
+                    };
+                    feedback += 1;
+                    if delayed {
+                        delay += 75;
+                        log.lock().delayed_feedback += 1;
+                    }
+                }
                 queued.push(Reverse((end + Duration::from_millis(delay), ordinal,
                     buffer[..size].to_vec(), elapsed.is_some())));
                 ordinal += 1;

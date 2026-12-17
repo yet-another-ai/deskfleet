@@ -22,15 +22,16 @@ use rtc::shared::marshal::Unmarshal;
 use tokio::net::UdpSocket;
 use tokio::time::{Duration, timeout};
 
+#[path = "feedback.rs"]
+mod feedback;
 #[path = "link.rs"]
 mod link;
 #[path = "pointer.rs"]
 mod pointer;
-use link::{Log, Shape};
+use link::{FeedbackDelay, Log, Shape};
 use pointer::{Motion, Traffic};
 
 const SEED: u64 = 23_042_309;
-const FPS: u64 = 30;
 
 #[derive(Clone, Copy)]
 struct Profile {
@@ -137,10 +138,14 @@ struct Report {
     seed: u64,
     seconds: u64,
     link: Shape,
+    fps: u64,
+    feedback_delay: FeedbackDelay,
+    video_payload_bps_by_second: Vec<u64>,
     complete_rtp_access_units: usize,
     rtp_marker_deliveries: u64,
     first_complete_access_unit_ms: Option<u64>,
     longest_complete_access_unit_gap_ms: u64,
+    longest_complete_access_unit_gap_start_ms: u64,
     video_rtp_payload_goodput_bps: u64,
     audio_packets: u64,
     reliable_inputs_sent: usize,
@@ -157,31 +162,57 @@ struct Report {
     viewer_to_host: link::Totals,
 }
 
-fn payload_budget(estimate: f64) -> (usize, usize) {
-    // Fixed 30 fps and 20 ms audio. Synthetic payloads follow GCC with headroom
-    // for RTP/SRTP/UDP, feedback and repairs; this is not an encoder quality model.
+fn payload_rates_bps(estimate: f64) -> (f64, f64) {
+    // Synthetic payloads follow GCC with headroom for RTP/SRTP/UDP, feedback
+    // and repairs. This is not an encoder quality model.
     let estimate = estimate.clamp(100_000., 8_000_000.);
     let audio_bps = (estimate * 0.08).clamp(16_000., 64_000.);
     let video_bps = (estimate * 0.80 - audio_bps - 24_000.).max(16_000.);
-    (
-        (video_bps / 8. / FPS as f64) as usize,
-        (audio_bps / 8. / 50.) as usize,
-    )
+    (video_bps, audio_bps)
 }
 
-async fn video_source(host: Arc<Peer>, started: Instant, seconds: u64) {
+#[derive(Clone, Copy)]
+enum VideoLoad {
+    Uniform(u64),
+    StaticThenBusy,
+}
+
+impl VideoLoad {
+    fn fps(self) -> u64 {
+        match self {
+            Self::Uniform(fps) => fps,
+            Self::StaticThenBusy => 60,
+        }
+    }
+}
+
+async fn video_source(host: Arc<Peer>, started: Instant, seconds: u64, load: VideoLoad) {
     let target = host.subscribe_target_bitrate().unwrap();
-    let period = Duration::from_nanos(1_000_000_000 / FPS);
+    let fps = load.fps();
+    let mut idle = matches!(load, VideoLoad::StaticThenBusy);
+    let period = Duration::from_nanos(1_000_000_000 / fps);
     let mut tick = interval(period);
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut index = 0;
     loop {
         tick.tick().await;
-        if started.elapsed() >= Duration::from_secs(seconds) {
+        let elapsed = started.elapsed();
+        if elapsed >= Duration::from_secs(seconds) {
             return;
         }
-        let (size, _) = payload_budget(*target.borrow());
-        let refresh = index % (FPS * 2) == 0 || host.take_keyframe_request();
+        if idle && elapsed >= Duration::from_secs(10) {
+            idle = false;
+            index = 0; // Start the busy scene with an IDR.
+        }
+        let (video_bps, _) = payload_rates_bps(*target.borrow());
+        let refresh = index % (fps * 2) == 0 || host.take_keyframe_request();
+        let size = match load {
+            VideoLoad::Uniform(_) => video_bps / 8. / fps as f64,
+            VideoLoad::StaticThenBusy if idle => 200.,
+            // Charge the IDR 150 ms of the two-second GOP's budget.
+            VideoLoad::StaticThenBusy if refresh => video_bps / 8. * 0.15,
+            VideoLoad::StaticThenBusy => video_bps / 8. * 1.85 / (fps * 2 - 1) as f64,
+        } as usize;
         let mut picture = vec![0x55; size.max(6)];
         picture[..5].copy_from_slice(&[0, 0, 0, 1, if refresh { 0x65 } else { 0x41 }]);
         if refresh {
@@ -208,7 +239,8 @@ async fn audio_source(host: Arc<Peer>, started: Instant, seconds: u64) {
         if started.elapsed() >= Duration::from_secs(seconds) {
             return;
         }
-        let (_, size) = payload_budget(*target.borrow());
+        let (_, audio_bps) = payload_rates_bps(*target.borrow());
+        let size = (audio_bps / 8. / 50.) as usize;
         // Opus-sized synthetic bytes; the test reads RTP without an audio decoder.
         host.write_audio_at(
             Bytes::from(vec![0xf8; size]),
@@ -225,6 +257,21 @@ async fn run(profile: Profile) -> Report {
 }
 
 async fn run_with_traffic(profile: Profile, traffic: Traffic) -> Report {
+    run_scenario(
+        profile,
+        traffic,
+        VideoLoad::Uniform(30),
+        FeedbackDelay::None,
+    )
+    .await
+}
+
+async fn run_scenario(
+    profile: Profile,
+    traffic: Traffic,
+    load: VideoLoad,
+    feedback_delay: FeedbackDelay,
+) -> Report {
     let config = PeerConfig {
         video: Some(VideoCodec::H264),
         audio: true,
@@ -262,6 +309,7 @@ async fn run_with_traffic(profile: Profile, traffic: Traffic) -> Report {
         profile.shape,
         SEED,
         Arc::clone(&down),
+        FeedbackDelay::None,
     ));
     tasks.spawn(link::pipe(
         Arc::clone(&viewer_side),
@@ -270,6 +318,7 @@ async fn run_with_traffic(profile: Profile, traffic: Traffic) -> Report {
         profile.shape,
         SEED ^ 0x51ce9b0b,
         Arc::clone(&up),
+        feedback_delay,
     ));
     timeout(Duration::from_secs(20), async {
         tokio::join!(wait_for_input(&host), wait_for_input(&viewer));
@@ -291,7 +340,12 @@ async fn run_with_traffic(profile: Profile, traffic: Traffic) -> Report {
     let started = Instant::now();
     clock.set(started).unwrap();
     if traffic != Traffic::PointerOnly {
-        tasks.spawn(video_source(Arc::clone(&host), started, profile.seconds));
+        tasks.spawn(video_source(
+            Arc::clone(&host),
+            started,
+            profile.seconds,
+            load,
+        ));
         tasks.spawn(audio_source(Arc::clone(&host), started, profile.seconds));
     }
     let mut motion = Motion::default();
@@ -363,9 +417,9 @@ async fn run_with_traffic(profile: Profile, traffic: Traffic) -> Report {
             .filter(|ms| *ms <= profile.seconds * 1000),
     );
     timeline.push(profile.seconds * 1000);
-    let longest_gap = timeline
+    let (longest_gap, gap_start) = timeline
         .windows(2)
-        .map(|pair| pair[1] - pair[0])
+        .map(|pair| (pair[1] - pair[0], pair[0]))
         .max()
         .unwrap();
     let (mut downshift, mut upshift, mut restored) = (None, None, None);
@@ -393,22 +447,29 @@ async fn run_with_traffic(profile: Profile, traffic: Traffic) -> Report {
             })
             .map(|(second, _)| (second as u64 + 1 - restore_at) * 1000);
     }
+    measurements
+        .payload_per_second
+        .resize(profile.seconds as usize, 0);
+    let video_payload_bps_by_second: Vec<_> = measurements
+        .payload_per_second
+        .into_iter()
+        .map(|bytes| bytes * 8)
+        .collect();
     Report {
         profile: profile.name,
         seed: SEED,
         seconds: profile.seconds,
         link: profile.shape,
+        fps: load.fps(),
+        feedback_delay,
         complete_rtp_access_units: measurements.complete_ms.len(),
         rtp_marker_deliveries: measurements.markers,
         first_complete_access_unit_ms: measurements.complete_ms.first().copied(),
         longest_complete_access_unit_gap_ms: longest_gap,
-        video_rtp_payload_goodput_bps: measurements
-            .payload_per_second
-            .iter()
-            .take(profile.seconds as usize)
-            .sum::<u64>()
-            * 8
+        longest_complete_access_unit_gap_start_ms: gap_start,
+        video_rtp_payload_goodput_bps: video_payload_bps_by_second.iter().sum::<u64>()
             / profile.seconds,
+        video_payload_bps_by_second,
         audio_packets,
         reliable_inputs_sent: sent.len(),
         reliable_inputs_received: input_micros.len(),

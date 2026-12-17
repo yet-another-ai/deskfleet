@@ -1,18 +1,4 @@
-//! Send-side GCC wiring and encoder bitrate selection.
-//!
-//! `configure_congestion_control` takes the estimator by value into the interceptor
-//! chain. [`ReportingEstimator`] wraps GCC and publishes its target on a `watch`
-//! channel so the capture worker can retarget the hardware encoder. That pattern
-//! matches the upstream webrtc-rs bandwidth-estimation example.
-
-use std::time::Instant;
-
-use super::{
-    pacing::PacingHandle,
-    recovery::{self, Recovery},
-};
-use rtc::interceptor::{BandwidthEstimator, EstimatorStats, Gcc, PacketReport};
-use tokio::sync::watch;
+//! Encoder bitrate selection for the transport target published by GoogCC.
 
 /// Video payload floor after audio and transport costs.
 pub const MIN_BITRATE_BPS: u32 = 32_000;
@@ -35,117 +21,11 @@ pub const PYROWAVE_INITIAL_BITRATE_BPS: u32 = 200_000_000;
 /// Default adaptive bitrate ceiling for PyroWave streams (250 Mbps).
 pub const PYROWAVE_DEFAULT_CEILING_BPS: u32 = 250_000_000;
 
-/// GCC floor for PyroWave sessions (50 Mbps).
-const PYROWAVE_GCC_FLOOR_BPS: f64 = 50_000_000.0;
-
-/// GCC ceiling for PyroWave on gigabit / multi-gigabit LANs (500 Mbps).
-const PYROWAVE_GCC_CEILING_BPS: f64 = 500_000_000.0;
-
 /// Relative change required before calling into a live encoder again.
 const MIN_CHANGE_RATIO: f64 = 0.10;
 
 /// Minimum absolute change, in addition to the relative threshold.
 const MIN_CHANGE_BPS: u32 = 5_000;
-
-/// Delegates to `inner` and publishes its target after every update.
-pub(super) struct ReportingEstimator {
-    inner: Gcc,
-    recovery: Option<Recovery>,
-    pacing: Option<PacingHandle>,
-    target: watch::Sender<f64>,
-}
-
-impl ReportingEstimator {
-    fn new(inner: Gcc, recovery: Option<Recovery>) -> (Self, watch::Receiver<f64>) {
-        let (target, target_rx) = watch::channel(inner.target_bitrate());
-        (
-            Self {
-                inner,
-                target,
-                recovery,
-                pacing: None,
-            },
-            target_rx,
-        )
-    }
-
-    pub(super) fn with_pacing(mut self, handle: PacingHandle) -> Self {
-        self.pacing = Some(handle);
-        self
-    }
-
-    fn publish(&self) {
-        let next = self.target_bitrate();
-        self.target.send_if_modified(|current| {
-            let changed = *current != next;
-            *current = next;
-            changed
-        });
-    }
-}
-
-impl BandwidthEstimator for ReportingEstimator {
-    fn on_reports(&mut self, now: Instant, reports: &[PacketReport]) {
-        self.inner.on_reports(now, reports);
-        if let Some(policy) = &mut self.recovery
-            && let Some(rtt) = policy.observe(now, reports, self.inner.target_bitrate())
-            && let Some(pacing) = &self.pacing
-        {
-            pacing.set_feedback_rtt(rtt);
-        }
-        self.publish();
-    }
-
-    fn target_bitrate(&self) -> f64 {
-        self.recovery
-            .as_ref()
-            .map_or_else(|| self.inner.target_bitrate(), Recovery::target)
-    }
-
-    fn handle_timeout(&mut self, now: Instant) {
-        self.inner.handle_timeout(now);
-        self.publish();
-    }
-
-    fn poll_timeout(&self) -> Option<Instant> {
-        self.inner.poll_timeout()
-    }
-
-    fn stats(&self) -> EstimatorStats {
-        self.inner.stats()
-    }
-}
-
-/// Start GCC at the desktop budget (1.5 Mb/s) for standard codecs, or at the
-/// high-bandwidth LAN budget (200 Mb/s, up to 500 Mb/s) for PyroWave.
-pub(super) fn reporting_gcc_for(
-    codec: Option<super::VideoCodec>,
-) -> (ReportingEstimator, watch::Receiver<f64>) {
-    if codec == Some(super::VideoCodec::PyroWave) {
-        ReportingEstimator::new(
-            Gcc::new(
-                f64::from(PYROWAVE_INITIAL_BITRATE_BPS),
-                PYROWAVE_GCC_FLOOR_BPS,
-                PYROWAVE_GCC_CEILING_BPS,
-            ),
-            None,
-        )
-    } else {
-        ReportingEstimator::new(
-            Gcc::new(
-                f64::from(INITIAL_BITRATE_BPS),
-                recovery::FLOOR,
-                recovery::CEILING,
-            ),
-            Some(Recovery::new(f64::from(INITIAL_BITRATE_BPS))),
-        )
-    }
-}
-
-#[cfg(test)]
-pub(super) fn reporting_gcc() -> (ReportingEstimator, watch::Receiver<f64>) {
-    reporting_gcc_for(None)
-}
 
 /// Pure controller: maps a bandwidth estimate onto an encoder target ≤ ceiling.
 #[derive(Debug, Clone)]
@@ -251,6 +131,7 @@ pub fn bitrate_ceiling(bitrate_bps: u32, max_bitrate_bps: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rtc::googcc;
 
     #[test]
     fn clamps_estimate_to_ceiling_and_floor() {
@@ -290,7 +171,7 @@ mod tests {
 
     #[test]
     fn startup_estimator_matches_encoder_and_small_steps_do_not_reconfigure() {
-        let (_, receiver) = reporting_gcc();
+        let (_, _, receiver) = googcc::start(None).unwrap();
         let mut controller = BitrateController::new(8_000_000);
         assert_eq!(
             *receiver.borrow(),
