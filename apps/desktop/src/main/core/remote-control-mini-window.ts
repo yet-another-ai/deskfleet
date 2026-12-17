@@ -1,4 +1,4 @@
-import { app, BrowserWindow, nativeTheme, screen, type Rectangle, type WebContents } from "electron"
+import { app, BrowserWindow, screen, type Rectangle, type WebContents } from "electron"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import type { ActiveDesktopController } from "@deskfleet/protocol/control"
@@ -195,7 +195,8 @@ export function createRemoteControlMiniController(options: {
       // A passive status surface must never steal keyboard focus from the remote controller.
       focusable: false,
       hasShadow: true,
-      backgroundColor: nativeTheme.shouldUseDarkColors ? "#17191f" : "#fbfbfd",
+      transparent: true,
+      backgroundColor: "#00000000",
       webPreferences: secureWebPreferences(join(import.meta.dirname, "../preload-remote-control-mini/index.cjs")),
     })
     const contents = window.webContents

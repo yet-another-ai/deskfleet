@@ -175,6 +175,8 @@ test("the real indicator window shows controller identity, resizes, and closes w
   const window = FakeWindow.instances[0]!
   await vi.waitFor(() => expect(window.shownInactive).toBe(1))
   expect(window.options.frame).toBe(false)
+  expect(window.options.transparent).toBe(true)
+  expect(window.options.backgroundColor).toBe("#00000000")
   expect(window.options.alwaysOnTop).toBe(true)
   expect(window.options.focusable).toBe(false)
   expect(window.options.skipTaskbar).toBe(true)
