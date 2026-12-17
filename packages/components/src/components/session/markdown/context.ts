@@ -1,4 +1,5 @@
 import katex from "katex"
+import { LRUCache } from "lru-cache"
 import type { InjectionKey } from "vue"
 import type { FileResourceRequest } from "@deskfleet/client/files"
 import type { MediaPreviewKind } from "../../../services/preview.ts"
@@ -23,7 +24,11 @@ export interface MarkdownHostApi {
 
 export const markdownHostKey: InjectionKey<MarkdownHostApi> = Symbol("deskfleet-markdown-host")
 
-const mathCache = new Map<string, { ok: boolean; html: string }>()
+const mathCache = new LRUCache<string, { ok: boolean; html: string }>({
+  max: 2000,
+  maxSize: 4 * 1024 * 1024,
+  sizeCalculation: ({ html }, key) => (key.length + html.length) * 2,
+})
 
 export function renderCachedMath(tex: string, displayMode: boolean): { ok: boolean; html: string } {
   const key = `${displayMode ? "B" : "I"}:${tex}`
@@ -32,7 +37,6 @@ export function renderCachedMath(tex: string, displayMode: boolean): { ok: boole
   try {
     const html = katex.renderToString(tex, { displayMode, throwOnError: true, strict: "ignore", trust: false })
     const res = { ok: true, html }
-    if (mathCache.size > 2000) mathCache.clear()
     mathCache.set(key, res)
     return res
   } catch {

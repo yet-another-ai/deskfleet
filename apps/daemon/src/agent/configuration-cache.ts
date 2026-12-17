@@ -8,6 +8,7 @@ import {
   type AgentConfigurationSelection, type AgentConfigurationSnapshot,
 } from "@deskfleet/protocol/agent-configuration"
 import type { AgentConfig, AgentProvider } from "../acp/connection.ts"
+import { BoundedMap } from "../bounded-map.ts"
 
 interface Launch { provider: AgentProvider; config: AgentConfig }
 interface Target { provider: string; workspaceId?: string }
@@ -95,7 +96,7 @@ export class AgentConfigurationCache {
       if (entry) void this.#cancel(entry).catch(() => {})
       const probeId = randomUUID()
       entry = {
-        key, failures: 0, recent: new Map(),
+        key, failures: 0, recent: new BoundedMap(32),
         params: { provider: params.provider, ...(params.workspaceId ? { workspaceId: params.workspaceId } : {}) }, cwd,
         launch: { provider: launch.provider, config: { ...launch.config, authentication: "existing" } },
         controller: new AbortController(), matrix: { configurations: [], transitions: [], complete: false }, matrixGeneration: 0,
@@ -446,7 +447,6 @@ export class AgentConfigurationCache {
       // with a matrix replaced by another reader while discovery was pending.
       if (generation !== entry.matrixGeneration) return structuredClone(current)
       if (entry.matrix.configurations.length >= this.#maxStates || entry.matrix.transitions.length >= this.#maxTransitions) {
-        if (entry.recent.size >= 32) entry.recent.delete(entry.recent.keys().next().value!)
         entry.recent.set(requestKey(params), structuredClone(current))
       }
       this.#save(entry)
