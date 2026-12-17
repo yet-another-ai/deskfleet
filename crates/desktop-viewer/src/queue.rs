@@ -1,13 +1,13 @@
 //! Only decoded, uncommitted frames may be replaced. Presentation owns a frame
 //! after removing it, so a later arrival cannot replace a committed frame.
 
-use std::collections::VecDeque;
+use circular_buffer::FixedCircularBuffer;
 
 const CANDIDATE_CAPACITY: usize = 2;
 
 #[derive(Debug)]
 pub(crate) struct FrameQueue<T> {
-    frames: VecDeque<T>,
+    frames: FixedCircularBuffer<T, CANDIDATE_CAPACITY>,
     pub(crate) received: u64,
     pub(crate) coalesced: u64,
     pub(crate) dropped: u64,
@@ -17,7 +17,7 @@ pub(crate) struct FrameQueue<T> {
 impl<T> Default for FrameQueue<T> {
     fn default() -> Self {
         Self {
-            frames: VecDeque::with_capacity(CANDIDATE_CAPACITY),
+            frames: FixedCircularBuffer::new(),
             received: 0,
             coalesced: 0,
             dropped: 0,
@@ -29,11 +29,9 @@ impl<T> Default for FrameQueue<T> {
 impl<T> FrameQueue<T> {
     pub(crate) fn push(&mut self, frame: T) {
         self.received += 1;
-        if self.frames.len() == CANDIDATE_CAPACITY {
-            self.frames.pop_front();
+        if self.frames.push_back(frame).is_some() {
             self.dropped += 1;
         }
-        self.frames.push_back(frame);
         self.max_candidates = self.max_candidates.max(self.frames.len());
     }
 

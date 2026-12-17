@@ -227,7 +227,9 @@ impl DesktopPacer {
                 self.debt.set_rate(now, rate);
                 self.handle.0.lock().pacing_bps = rate;
             }
-            self.request_probes(now, probes);
+            if let Some(probes) = probes {
+                self.request_probes(now, probes);
+            }
         }
         self.prober.expire(now);
         if previous != self.prober.requested_bytes() {
@@ -235,10 +237,14 @@ impl DesktopPacer {
         }
     }
 
-    fn request_probes(&mut self, now: Instant, probes: Vec<ProbeClusterConfig>) {
+    fn request_probes(
+        &mut self,
+        now: Instant,
+        probes: impl IntoIterator<Item = ProbeClusterConfig>,
+    ) {
         // Only video leaves via the probe queue. Audio alone can start the
         // controller but cannot supply feedback for a video probe.
-        if !probes.is_empty() && self.streams.values().any(|s| !s.audio && s.twcc.is_some()) {
+        if self.streams.values().any(|s| !s.audio && s.twcc.is_some()) {
             self.prober.request(now, probes);
         }
     }
