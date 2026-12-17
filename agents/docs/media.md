@@ -1397,12 +1397,15 @@ Buf accepts the field changes.
 Both split profiles use reliable, ordered `deskfleet-input` for
 buttons, keys, wheel, release and settings; unordered `deskfleet-pointer` with no
 retransmission for pointer movement; and reliable, ordered `deskfleet-clipboard`
-for clipboard transfers. A sender sends pending movement and clipboard updates
-when the corresponding channel's buffer is empty. Reliable input
-has a 64 KiB buffered-send budget and fails the peer on overflow. Movement cannot
-fill this queue or queue ahead of clipboard transfer. The channels still share
-the SCTP association and available network bandwidth; separate queues do not
-reserve capacity for input during packet loss or clipboard fragmentation.
+for clipboard transfers. The native SCTP send counter includes unacknowledged
+data. Waiting for it to reach zero between moves can stall a drag until the
+delayed acknowledgement arrives. Native viewers therefore allow about eight
+typical positions in flight (208 bytes of Protobuf or 768 bytes of JSON), try
+at most once every 8 ms and keep only the newest unsent position. Clipboard
+updates still wait for an empty clipboard buffer. Browser viewers wait for
+the corresponding browser buffer to drain before sending either update.
+Reliable input has a separate 64 KiB buffered-send budget and fails the peer
+on overflow. The channels share the SCTP association and network bandwidth.
 
 Every reliable action advances an input epoch. Movement carries that epoch and
 a monotonically increasing sequence; the host retains at most one future position,
@@ -1686,7 +1689,19 @@ queue space. The matrix covers 12 Mb/s at 40 ms RTT and 0.1% loss, 5 and
 and 2%, and a 12→2→12 Mb/s step at 5 and 15 seconds with 80 ms and 0.5%.
 The separate step case adds independent ±10 ms packet jitter.
 
-Each JSON record measures a real loopback WebRTC connection carrying
+To measure pointer delivery at 60 Hz over a 512 kb/s link with 100 ms RTT, run
+
+```sh
+mise exec -- cargo test --locked -p deskfleet-native --lib pointer_window -- --include-ignored --nocapture --test-threads=1
+```
+
+The isolated case sends binary position samples without other application
+traffic that could trigger an early SCTP acknowledgement. The mixed case adds
+synthetic video, audio and reliable actions to JSON movement, with ±5 ms jitter
+and 1% loss. The pointer report measures the age of new samples and gaps between
+them at the host DataChannel, before OS input injection.
+
+Each mixed-load JSON record measures a real loopback WebRTC connection carrying
 synthetic video and audio plus timed reliable input. Complete access units
 count all RTP fragments after connection setup. They do not establish
 successful decoding or presentation. The input p95 ends at host message

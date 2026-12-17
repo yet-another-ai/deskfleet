@@ -24,7 +24,10 @@ use tokio::time::{Duration, timeout};
 
 #[path = "link.rs"]
 mod link;
+#[path = "pointer.rs"]
+mod pointer;
 use link::{Log, Shape};
+use pointer::{Motion, Traffic};
 
 const SEED: u64 = 23_042_309;
 const FPS: u64 = 30;
@@ -143,6 +146,8 @@ struct Report {
     reliable_inputs_sent: usize,
     reliable_inputs_received: usize,
     reliable_input_p95_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pointer: Option<pointer::Report>,
     downshift_estimate_ms: Option<u64>,
     upshift_estimate_ms: Option<u64>,
     restored_video_goodput_ms: Option<u64>,
@@ -216,6 +221,10 @@ async fn audio_source(host: Arc<Peer>, started: Instant, seconds: u64) {
 }
 
 async fn run(profile: Profile) -> Report {
+    run_with_traffic(profile, Traffic::Media).await
+}
+
+async fn run_with_traffic(profile: Profile, traffic: Traffic) -> Report {
     let config = PeerConfig {
         video: Some(VideoCodec::H264),
         audio: true,
@@ -229,7 +238,11 @@ async fn run(profile: Profile) -> Report {
     let host = Arc::new(Peer::new_loopback_for_test(config, false).await.unwrap());
     let viewer_side = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
     let host_side = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
-    viewer.create_data_channel(INPUT.into()).await.unwrap();
+    if traffic == Traffic::Media {
+        viewer.create_data_channel(INPUT.into()).await.unwrap();
+    } else {
+        viewer.create_desktop_input_channels().await.unwrap();
+    }
     let offer = viewer.create_offer().await.unwrap();
     let answer = host.answer_offer(trickle_only(&offer)).await.unwrap();
     viewer.accept_answer(trickle_only(&answer)).await.unwrap();
@@ -277,8 +290,13 @@ async fn run(profile: Profile) -> Report {
     let target = host.subscribe_target_bitrate().unwrap();
     let started = Instant::now();
     clock.set(started).unwrap();
-    tasks.spawn(video_source(Arc::clone(&host), started, profile.seconds));
-    tasks.spawn(audio_source(Arc::clone(&host), started, profile.seconds));
+    if traffic != Traffic::PointerOnly {
+        tasks.spawn(video_source(Arc::clone(&host), started, profile.seconds));
+        tasks.spawn(audio_source(Arc::clone(&host), started, profile.seconds));
+    }
+    let mut motion = Motion::default();
+    let mut pointer_tick = interval(Duration::from_nanos(1_000_000_000 / 60));
+    pointer_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut input_tick = interval(Duration::from_millis(100));
     input_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut stats_tick = interval(Duration::from_millis(250));
@@ -297,13 +315,19 @@ async fn run(profile: Profile) -> Report {
             completed = tasks.join_next(), if !tasks.is_empty() => {
                 completed.unwrap().expect("media producer or UDP proxy panicked");
             },
-            _ = input_tick.tick(), if started.elapsed() < Duration::from_secs(profile.seconds) => {
+            _ = pointer_tick.tick(), if traffic != Traffic::Media && started.elapsed().as_secs() < profile.seconds => {
+                motion.send(&viewer, started, traffic).await;
+            },
+            _ = input_tick.tick(), if traffic != Traffic::PointerOnly && started.elapsed() < Duration::from_secs(profile.seconds) => {
                 let id = sent.len();
                 sent.push(started.elapsed().as_micros() as u64);
                 viewer.send_desktop_action(&format!("{{\"type\":\"releaseAll\",\"sample\":{id}}}")).await.unwrap();
             },
             _ = stats_tick.tick() => rates.push((started.elapsed().as_millis() as u64, *target.borrow() as u64)),
             event = host.next_event() => match event.unwrap().unwrap() {
+                PeerEvent::Data { label, data, is_string } if label == "deskfleet-pointer" => {
+                    motion.receive(&data, is_string, started.elapsed());
+                },
                 PeerEvent::Data { label, data, .. } if label == INPUT => {
                     let id = serde_json::from_slice::<serde_json::Value>(&data).unwrap()["sample"].as_u64().unwrap() as usize;
                     assert_eq!(id, input_micros.len(), "reliable input lost order");
@@ -389,6 +413,7 @@ async fn run(profile: Profile) -> Report {
         reliable_inputs_sent: sent.len(),
         reliable_inputs_received: input_micros.len(),
         reliable_input_p95_ms: p95,
+        pointer: (traffic != Traffic::Media).then(|| motion.report(profile.seconds)),
         downshift_estimate_ms: downshift,
         upshift_estimate_ms: upshift,
         restored_video_goodput_ms: restored,
