@@ -678,8 +678,9 @@ Same-SSRC repairs count against send budgets. A duplicate may be rejected
 before TWCC sees it, so only an acknowledged repair supplies a second delivery
 observation.
 
-Standard codecs start at 1.5 Mb/s with a 100 kb/s to 100 Mb/s transport range
-and 1.1 times pacing. PyroWave starts at 200 Mb/s with a 50–500 Mb/s range
+Standard codecs start at 550 kb/s with a 100 kb/s to 100 Mb/s transport range
+and 1.1 times pacing. Using the same start rate for capture and GoogCC leaves
+room for the first probe on narrow links. PyroWave starts at 200 Mb/s with a 50–500 Mb/s range
 and 2.5 times pacing. The pacer charges actual sends to a time-based budget
 with a 40 ms burst window capped at 63,000 bytes. It carries up to 500 ms of
 debt. The queue admission rules below handle backpressure. Congestion-window

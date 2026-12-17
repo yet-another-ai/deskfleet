@@ -147,6 +147,12 @@ async fn pointer_window_with_mixed_traffic() {
     .await
     .unwrap();
     super::assert_delivery(&report);
+    // At 512 kb/s an oversized startup probe can leave input responsive
+    // while video stalls for over a second after the first picture.
+    assert!(
+        report.longest_complete_access_unit_gap_ms < 750,
+        "video stalled under concurrent input"
+    );
     let motion = report.pointer.unwrap();
     assert!(motion.received * 3 > motion.samples);
 }

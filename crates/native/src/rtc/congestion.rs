@@ -3,8 +3,9 @@
 /// Video payload floor after audio and transport costs.
 pub const MIN_BITRATE_BPS: u32 = 32_000;
 
-/// Starting encoder target before TWCC feedback arrives (bits/sec).
-pub const INITIAL_BITRATE_BPS: u32 = 1_500_000;
+/// Start the controller and media budget together. The first 3x probe also
+/// has to share a narrow path with audio and interactive input.
+pub const INITIAL_BITRATE_BPS: u32 = 550_000;
 
 /// Standard video ceiling, independent of the initial transport estimate.
 pub const DEFAULT_VIDEO_CEILING_BPS: u32 = 8_000_000;
@@ -177,7 +178,10 @@ mod tests {
             *receiver.borrow(),
             f64::from(controller.encoder_open_bitrate_bps())
         );
-        assert_eq!(controller.observe_estimate(1_490_000.0), None);
+        assert_eq!(
+            controller.observe_estimate(f64::from(INITIAL_BITRATE_BPS - 10_000)),
+            None
+        );
         assert_eq!(controller.observe_estimate(7_000_000.0), Some(7_000_000));
     }
 
