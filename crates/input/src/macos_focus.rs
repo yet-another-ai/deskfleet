@@ -5,15 +5,22 @@
 use std::collections::HashSet;
 use std::ffi::c_void;
 use std::ptr::{NonNull, null};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
+use dispatch2::DispatchQueue;
 use objc2::{
-    class, msg_send,
+    MainThreadMarker, class, msg_send,
     rc::{Retained, autoreleasepool},
     runtime::AnyObject,
 };
 use objc2_core_foundation::{CFBoolean, CFRetained, CFString, CFType, CGPoint, CGRect, CGSize};
 
-use crate::focus::{MacOsElementInfo, TextInputFocus, classify_macos_element};
+use crate::focus::{
+    FocusSample, MacOsElementInfo, SelfFocusDispatcher, TextInputFocus, classify_macos_element,
+};
 
 type AXUIElementRef = *const c_void;
 type AXError = i32;
@@ -34,6 +41,7 @@ unsafe extern "C" {}
 unsafe extern "C" {
     fn AXUIElementCreateSystemWide() -> AXUIElementRef;
     fn AXUIElementCreateApplication(pid: i32) -> AXUIElementRef;
+    fn AXUIElementGetPid(element: AXUIElementRef, pid: *mut i32) -> AXError;
     fn AXUIElementSetMessagingTimeout(element: AXUIElementRef, timeout_in_seconds: f32) -> AXError;
     fn AXUIElementCopyAttributeValue(
         element: AXUIElementRef,
@@ -53,10 +61,19 @@ unsafe extern "C" {
     fn AXValueGetValue(value: *const c_void, value_type: u32, value_ptr: *mut c_void) -> bool;
 }
 
+enum ExternalFocus {
+    Focused(CFRetained<CFType>),
+    Empty,
+    Unavailable,
+    SelfProcess(i32),
+}
+
 pub(super) struct MacOsFocusMonitor {
     system_wide: Option<CFRetained<CFType>>,
     nudged_pids: HashSet<i32>,
     last_focused_rect: Option<CGRect>,
+    self_probe: SelfFocusDispatcher<CGRect>,
+    self_nudged: Arc<AtomicBool>,
 }
 
 impl MacOsFocusMonitor {
@@ -67,6 +84,8 @@ impl MacOsFocusMonitor {
             system_wide,
             nudged_pids: HashSet::new(),
             last_focused_rect: None,
+            self_probe: SelfFocusDispatcher::new(),
+            self_nudged: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -84,55 +103,64 @@ impl MacOsFocusMonitor {
     }
 
     pub(super) fn poll(&mut self) -> Option<TextInputFocus> {
-        let focused = match self.copy_focused_element() {
-            Ok(Some(element)) => element,
-            Ok(None) => {
-                self.last_focused_rect = None;
-                return Some(TextInputFocus::default());
-            }
-            Err(()) => {
-                self.last_focused_rect = None;
-                return None;
-            }
-        };
-        let focused_ptr = as_ax_ptr(&focused);
-        // SAFETY: `focused_ptr` is a valid AXUIElementRef owned by `focused`.
-        unsafe {
-            let _ = AXUIElementSetMessagingTimeout(focused_ptr, MESSAGING_TIMEOUT_SECS);
+        let self_pid = current_pid();
+        let front_pid = frontmost_application_pid();
+        if let Some(self_pid) = self_pid
+            && front_pid == Some(self_pid)
+        {
+            return self.poll_self(self_pid);
         }
-        let role = copy_string_attribute(focused_ptr, "AXRole");
-        let subrole = copy_string_attribute(focused_ptr, "AXSubrole");
-        let enabled = copy_bool_attribute(focused_ptr, "AXEnabled");
-        let value_settable = is_attribute_settable(focused_ptr, "AXValue");
-        let editable = copy_bool_attribute(focused_ptr, "AXEditable");
-        let has_insertion_point = copy_attribute(focused_ptr, "AXInsertionPointLineNumber").is_ok();
-        let focus = classify_macos_element(MacOsElementInfo {
-            role: role.as_deref(),
-            subrole: subrole.as_deref(),
-            enabled,
-            value_settable,
-            editable,
-            has_insertion_point,
-        });
-        self.last_focused_rect = focus
-            .focused
-            .then(|| copy_element_rect(focused_ptr))
-            .flatten();
-        tracing::trace!(
-            ?role,
-            ?subrole,
-            ?enabled,
-            ?value_settable,
-            ?editable,
-            has_insertion_point,
-            ?focus,
-            "macOS AX focus sample"
-        );
-        Some(focus)
+
+        self.self_probe.enter_external();
+        match self.copy_focused_element_external(front_pid, self_pid) {
+            ExternalFocus::Focused(element) => {
+                let sample = sample_focused_element(&element);
+                self.last_focused_rect = sample.rect;
+                sample.focus
+            }
+            ExternalFocus::Empty => {
+                self.last_focused_rect = None;
+                Some(TextInputFocus::default())
+            }
+            ExternalFocus::Unavailable => {
+                self.last_focused_rect = None;
+                None
+            }
+            ExternalFocus::SelfProcess(pid) => self.poll_self(pid),
+        }
     }
 
-    fn copy_focused_element(&mut self) -> std::result::Result<Option<CFRetained<CFType>>, ()> {
-        let front_pid = frontmost_application_pid();
+    fn poll_self(&mut self, self_pid: i32) -> Option<TextInputFocus> {
+        // HIServices short-circuits AX calls targeting the current PID into direct
+        // in-process AppKit/Electron `NSAccessibility` callbacks. Those must run on
+        // the main thread (`CrBrowserMain`), never on the `desktop-input` worker.
+        if MainThreadMarker::new().is_some() {
+            let sample = sample_self_focus_on_main_thread(self_pid, &self.self_nudged);
+            self.last_focused_rect = sample.rect;
+            return sample.focus;
+        }
+
+        let self_nudged = Arc::clone(&self.self_nudged);
+        match self.self_probe.poll_self(
+            |job| DispatchQueue::main().exec_async(move || job()),
+            move || sample_self_focus_on_main_thread(self_pid, &self_nudged),
+        ) {
+            Some(sample) => {
+                self.last_focused_rect = sample.rect;
+                sample.focus
+            }
+            None => {
+                self.last_focused_rect = None;
+                None
+            }
+        }
+    }
+
+    fn copy_focused_element_external(
+        &mut self,
+        front_pid: Option<i32>,
+        self_pid: Option<i32>,
+    ) -> ExternalFocus {
         let app_element = front_pid.and_then(|pid| {
             // SAFETY: `AXUIElementCreateApplication` returns a +1 retained CF object (or null).
             unsafe { wrap_ax_element(AXUIElementCreateApplication(pid)) }
@@ -155,13 +183,25 @@ impl MacOsFocusMonitor {
         }
 
         let result = self.query_focused_element(app_element.as_ref());
+        // Guard against a window-switch race where DeskFleet became frontmost between
+        // `frontmost_application_pid()` and the system-wide AX query.
+        if let Ok(Some(element)) = &result
+            && let Some(self_pid) = self_pid
+            && element_pid(as_ax_ptr(element)) == Some(self_pid)
+        {
+            return ExternalFocus::SelfProcess(self_pid);
+        }
         if needs_nudge
             && !nudged_manual
             && let Ok(focused) = &result
         {
             self.maybe_nudge_enhanced_ui(front_pid, app_element.as_ref(), focused.as_ref());
         }
-        result
+        match result {
+            Ok(Some(element)) => ExternalFocus::Focused(element),
+            Ok(None) => ExternalFocus::Empty,
+            Err(()) => ExternalFocus::Unavailable,
+        }
     }
 
     fn query_focused_element(
@@ -209,6 +249,125 @@ impl MacOsFocusMonitor {
         }
         self.nudged_pids.insert(pid);
     }
+}
+
+fn sample_self_focus_on_main_thread(
+    self_pid: i32,
+    self_nudged: &AtomicBool,
+) -> FocusSample<CGRect> {
+    autoreleasepool(|_| {
+        // Query `AXUIElementCreateApplication(self_pid)` directly on the main thread
+        // rather than `AXUIElementCreateSystemWide()` so HIServices uses in-process
+        // AppKit dispatch instead of a Mach IPC round-trip back to this same thread.
+        // SAFETY: `AXUIElementCreateApplication` returns a +1 retained CF object (or null).
+        let Some(app_element) =
+            (unsafe { wrap_ax_element(AXUIElementCreateApplication(self_pid)) })
+        else {
+            return FocusSample {
+                focus: None,
+                rect: None,
+            };
+        };
+        let app_ptr = as_ax_ptr(&app_element);
+
+        let mut needs_nudge = false;
+        let mut nudged_manual = false;
+        if !self_nudged.load(Ordering::Acquire) {
+            needs_nudge = true;
+            if copy_bool_attribute(app_ptr, "AXManualAccessibility") == Some(false) {
+                set_bool_attribute(app_ptr, "AXManualAccessibility", true);
+                nudged_manual = true;
+                self_nudged.store(true, Ordering::Release);
+            }
+        }
+
+        let focused = match copy_attribute(app_ptr, "AXFocusedUIElement") {
+            Ok(element) => Some(element),
+            Err(K_AX_ERROR_NO_VALUE | K_AX_ERROR_ATTRIBUTE_UNSUPPORTED) => None,
+            Err(_) => {
+                return FocusSample {
+                    focus: None,
+                    rect: None,
+                };
+            }
+        };
+
+        if needs_nudge && !nudged_manual {
+            let hidden_tree = match &focused {
+                None => true,
+                Some(element) => matches!(
+                    copy_string_attribute(as_ax_ptr(element), "AXRole").as_deref(),
+                    Some("AXWindow")
+                ),
+            };
+            if hidden_tree && copy_bool_attribute(app_ptr, "AXEnhancedUserInterface") == Some(false)
+            {
+                set_bool_attribute(app_ptr, "AXEnhancedUserInterface", true);
+            }
+            self_nudged.store(true, Ordering::Release);
+        }
+
+        match focused {
+            Some(element) => sample_focused_element(&element),
+            None => FocusSample {
+                focus: Some(TextInputFocus::default()),
+                rect: None,
+            },
+        }
+    })
+}
+
+fn sample_focused_element(focused: &CFRetained<CFType>) -> FocusSample<CGRect> {
+    let focused_ptr = as_ax_ptr(focused);
+    // SAFETY: `focused_ptr` is a valid AXUIElementRef owned by `focused`.
+    unsafe {
+        let _ = AXUIElementSetMessagingTimeout(focused_ptr, MESSAGING_TIMEOUT_SECS);
+    }
+    let role = copy_string_attribute(focused_ptr, "AXRole");
+    let subrole = copy_string_attribute(focused_ptr, "AXSubrole");
+    let enabled = copy_bool_attribute(focused_ptr, "AXEnabled");
+    let value_settable = is_attribute_settable(focused_ptr, "AXValue");
+    let editable = copy_bool_attribute(focused_ptr, "AXEditable");
+    let has_insertion_point = copy_attribute(focused_ptr, "AXInsertionPointLineNumber").is_ok();
+    let focus = classify_macos_element(MacOsElementInfo {
+        role: role.as_deref(),
+        subrole: subrole.as_deref(),
+        enabled,
+        value_settable,
+        editable,
+        has_insertion_point,
+    });
+    let rect = focus
+        .focused
+        .then(|| copy_element_rect(focused_ptr))
+        .flatten();
+    tracing::trace!(
+        ?role,
+        ?subrole,
+        ?enabled,
+        ?value_settable,
+        ?editable,
+        has_insertion_point,
+        ?focus,
+        "macOS AX focus sample"
+    );
+    FocusSample {
+        focus: Some(focus),
+        rect,
+    }
+}
+
+fn current_pid() -> Option<i32> {
+    i32::try_from(std::process::id())
+        .ok()
+        .filter(|&pid| pid > 0)
+}
+
+fn element_pid(element: AXUIElementRef) -> Option<i32> {
+    let mut pid: i32 = 0;
+    // SAFETY: `element` is a valid AXUIElementRef and `pid` is an initialized writable i32.
+    let status = unsafe { AXUIElementGetPid(element, &mut pid) };
+    (status == K_AX_ERROR_SUCCESS && pid > 0).then_some(pid)
 }
 
 fn as_ax_ptr(element: &CFRetained<CFType>) -> AXUIElementRef {

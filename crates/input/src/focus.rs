@@ -14,6 +14,133 @@ pub struct TextInputFocus {
 }
 
 #[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FocusSample<R> {
+    pub(crate) focus: Option<TextInputFocus>,
+    pub(crate) rect: Option<R>,
+}
+
+/// Non-blocking coordinator for probing the current process's own AX tree on
+/// the main thread without stalling or deadlocking the `desktop-input` worker.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) struct SelfFocusDispatcher<R> {
+    shared: std::sync::Arc<SelfFocusShared<R>>,
+    active: bool,
+    epoch: u64,
+}
+
+#[cfg(any(target_os = "macos", test))]
+struct SelfFocusShared<R> {
+    in_flight: std::sync::atomic::AtomicBool,
+    cancelled: std::sync::atomic::AtomicBool,
+    epoch: std::sync::atomic::AtomicU64,
+    latest: std::sync::Mutex<Option<(u64, FocusSample<R>)>>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl<R> SelfFocusDispatcher<R> {
+    pub(crate) fn new() -> Self {
+        Self {
+            shared: std::sync::Arc::new(SelfFocusShared {
+                in_flight: std::sync::atomic::AtomicBool::new(false),
+                cancelled: std::sync::atomic::AtomicBool::new(false),
+                epoch: std::sync::atomic::AtomicU64::new(0),
+                latest: std::sync::Mutex::new(None),
+            }),
+            active: false,
+            epoch: 0,
+        }
+    }
+
+    pub(crate) fn enter_external(&mut self) {
+        if !self.active {
+            return;
+        }
+        self.active = false;
+        self.advance_epoch();
+    }
+
+    pub(crate) fn poll_self<D, S>(&mut self, dispatch: D, sample: S) -> Option<FocusSample<R>>
+    where
+        R: Copy + Send + 'static,
+        D: FnOnce(Box<dyn FnOnce() + Send>),
+        S: FnOnce() -> FocusSample<R> + Send + 'static,
+    {
+        use std::sync::Arc;
+        use std::sync::atomic::Ordering;
+
+        if !self.active {
+            self.active = true;
+            self.advance_epoch();
+        }
+        let request_epoch = self.epoch;
+        let cached = self
+            .shared
+            .latest
+            .lock()
+            .ok()
+            .and_then(|latest| latest.filter(|(epoch, _)| *epoch == request_epoch))
+            .map(|(_, sample)| sample);
+
+        if self
+            .shared
+            .in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            struct InFlightGuard<R>(Arc<SelfFocusShared<R>>);
+            impl<R> Drop for InFlightGuard<R> {
+                fn drop(&mut self) {
+                    self.0.in_flight.store(false, Ordering::Release);
+                }
+            }
+
+            let guard = InFlightGuard(Arc::clone(&self.shared));
+            dispatch(Box::new(move || {
+                let guard = guard;
+                let shared = &guard.0;
+                if shared.cancelled.load(Ordering::Acquire)
+                    || shared.epoch.load(Ordering::Acquire) != request_epoch
+                {
+                    return;
+                }
+                let sampled = sample();
+                if shared.cancelled.load(Ordering::Acquire)
+                    || shared.epoch.load(Ordering::Acquire) != request_epoch
+                {
+                    return;
+                }
+                if let Ok(mut latest) = shared.latest.lock() {
+                    *latest = Some((request_epoch, sampled));
+                }
+            }));
+        }
+
+        cached
+    }
+
+    fn advance_epoch(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.shared
+            .epoch
+            .store(self.epoch, std::sync::atomic::Ordering::Release);
+        if let Ok(mut latest) = self.shared.latest.lock() {
+            *latest = None;
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl<R> Drop for SelfFocusDispatcher<R> {
+    fn drop(&mut self) {
+        self.shared
+            .cancelled
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.advance_epoch();
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
 #[derive(Default)]
 pub(crate) struct MacOsElementInfo<'a> {
     pub(crate) role: Option<&'a str>,
@@ -225,5 +352,139 @@ mod tests {
             classify_windows_focus(Some("Chrome_RenderWidgetHostHWND"), 0, false),
             TextInputFocus::default()
         );
+    }
+
+    #[test]
+    fn self_focus_dispatcher_coalesces_in_flight_jobs_and_serves_cached_sample() {
+        let mut dispatcher = SelfFocusDispatcher::<(f64, f64)>::new();
+        let mut queue: Vec<Box<dyn FnOnce() + Send>> = Vec::new();
+        let focused = FocusSample {
+            focus: Some(TextInputFocus {
+                focused: true,
+                secure: false,
+                activated: false,
+            }),
+            rect: Some((10.0, 20.0)),
+        };
+        let blurred = FocusSample {
+            focus: Some(TextInputFocus::default()),
+            rect: None,
+        };
+
+        assert_eq!(
+            dispatcher.poll_self(|job| queue.push(job), move || focused),
+            None
+        );
+        assert_eq!(queue.len(), 1);
+
+        // Second poll while job 1 is still pending must not pile up main-queue work.
+        assert_eq!(
+            dispatcher.poll_self(|job| queue.push(job), move || blurred),
+            None
+        );
+        assert_eq!(queue.len(), 1);
+
+        queue.remove(0)();
+        assert_eq!(
+            dispatcher.poll_self(|job| queue.push(job), move || blurred),
+            Some(focused)
+        );
+        assert_eq!(queue.len(), 1);
+
+        queue.remove(0)();
+        assert_eq!(
+            dispatcher.poll_self(|job| queue.push(job), move || focused),
+            Some(blurred)
+        );
+    }
+
+    #[test]
+    fn self_focus_dispatcher_discards_stale_sample_after_switching_to_external_app() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let mut dispatcher = SelfFocusDispatcher::<u32>::new();
+        let mut queue: Vec<Box<dyn FnOnce() + Send>> = Vec::new();
+        let sampled = Arc::new(AtomicBool::new(false));
+        let sampled_flag = Arc::clone(&sampled);
+
+        assert_eq!(
+            dispatcher.poll_self(
+                |job| queue.push(job),
+                move || {
+                    sampled_flag.store(true, Ordering::SeqCst);
+                    FocusSample {
+                        focus: Some(TextInputFocus {
+                            focused: true,
+                            secure: false,
+                            activated: false,
+                        }),
+                        rect: Some(1),
+                    }
+                },
+            ),
+            None
+        );
+
+        dispatcher.enter_external();
+        queue.remove(0)();
+        assert!(!sampled.load(Ordering::SeqCst));
+
+        // Returning to self starts a new epoch without leaking any previous result.
+        assert_eq!(
+            dispatcher.poll_self(
+                |job| queue.push(job),
+                || FocusSample {
+                    focus: Some(TextInputFocus::default()),
+                    rect: None,
+                },
+            ),
+            None
+        );
+        assert_eq!(queue.len(), 1);
+    }
+
+    #[test]
+    fn self_focus_dispatcher_cancels_on_drop_and_recovers_if_job_dropped_unrun() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let mut dispatcher = SelfFocusDispatcher::<u32>::new();
+        let mut dropped_unrun = false;
+        assert_eq!(
+            dispatcher.poll_self(
+                |job| {
+                    drop(job);
+                    dropped_unrun = true;
+                },
+                || FocusSample {
+                    focus: Some(TextInputFocus::default()),
+                    rect: None,
+                },
+            ),
+            None
+        );
+        assert!(dropped_unrun);
+
+        let ran_after_drop = Arc::new(AtomicBool::new(false));
+        let ran_flag = Arc::clone(&ran_after_drop);
+        let mut queued = None;
+        assert_eq!(
+            dispatcher.poll_self(
+                |job| queued = Some(job),
+                move || {
+                    ran_flag.store(true, Ordering::SeqCst);
+                    FocusSample {
+                        focus: Some(TextInputFocus::default()),
+                        rect: None,
+                    }
+                },
+            ),
+            None
+        );
+        let job = queued.expect("unrun job released in_flight guard");
+        drop(dispatcher);
+        job();
+        assert!(!ran_after_drop.load(Ordering::SeqCst));
     }
 }
