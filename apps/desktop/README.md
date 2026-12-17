@@ -453,7 +453,7 @@ directory and restored on startup.
 
 The cover identifies DeskFleet as the controller and explains that the screen is
 hidden for privacy. While the cover is visible, a local emergency shortcut
-(`⌘⌥⇧⎋` on macOS, `Ctrl+Alt+Shift+Esc` elsewhere) stops every remote desktop
+(`⌘⌥⇧Esc` on macOS, `Ctrl+Alt+Shift+Esc` elsewhere) stops every remote desktop
 peer through the authenticated local daemon connection and locks the local OS
 session. Any follow-up use of the computer therefore requires the normal OS
 unlock. The local shortcut is registered only while the cover is visible, and

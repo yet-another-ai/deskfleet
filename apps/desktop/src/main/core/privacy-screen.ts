@@ -75,7 +75,7 @@ function displayBounds(display: PrivacyScreenDisplay): Rectangle {
 export function createElectronPrivacyScreenHost(platform = process.platform): PrivacyScreenHost {
   const emergencyAccelerator = platform === "darwin" ? "Command+Alt+Shift+Escape" : "CommandOrControl+Alt+Shift+Escape"
   return {
-    emergencyShortcutLabel: platform === "darwin" ? "⌘⌥⇧⎋" : "Ctrl+Alt+Shift+Esc",
+    emergencyShortcutLabel: platform === "darwin" ? "⌘⌥⇧Esc" : "Ctrl+Alt+Shift+Esc",
     displays: () => screen.getAllDisplays().map(display => ({ id: display.id, ...display.bounds })),
     createWindow(display, page) {
       const window = new BrowserWindow({

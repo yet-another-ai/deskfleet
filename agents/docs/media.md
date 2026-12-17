@@ -840,7 +840,7 @@ cannot inject input.
 
 The desktop client can cover its local displays while a non-preview remote
 desktop viewer is connected. The cover identifies DeskFleet and offers a local
-emergency shortcut (`⌘⌥⇧⎋` on macOS, `Ctrl+Alt+Shift+Esc` elsewhere). Pressing
+emergency shortcut (`⌘⌥⇧Esc` on macOS, `Ctrl+Alt+Shift+Esc` elsewhere). Pressing
 it calls the local daemon's `desktopDisconnect` control method to close every
 remote desktop peer, then locks the local OS session through the native
 `lockScreen` binding (`SACLockScreenImmediate` on macOS, `LockWorkStation` on
