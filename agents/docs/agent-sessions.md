@@ -1492,9 +1492,12 @@ pending actions and invalidates in-flight reads. Reopening an evicted Session
 requires a new subscription.
 
 Search scans pages up to a fixed watermark and retains match locations. Selecting
-a match or outline item loads its turn before scrolling. Ctrl/Cmd+P loads all
-pages temporarily and restores the reader window after printing. The browser's
-synchronous print event alone can only render pages already present.
+a match or outline item loads its turn before scrolling. Ctrl/Cmd+P captures
+the streaming preview when the scan starts and temporarily loads all committed
+pages through that point. If new turns move the live window during printing,
+an anchored reader can page forward from the saved position. A reader following
+the latest turn resumes at the new live tail. The browser's synchronous print
+event alone can only render pages already present.
 Remote Mux clients share a separate logical Agent stream for backfill with
 independent flow control on the same peer. Direct channels keep one stream.
 Pending permissions are reissued on attachment with changes during

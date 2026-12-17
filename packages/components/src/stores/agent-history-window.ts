@@ -18,7 +18,7 @@ interface Options {
 /** Reader pages never populate the live journal or run command side effects. */
 export function useAgentHistoryWindow({ views, journal, cache, anchors, range }: Options) {
   const requests = new Map<string, symbol>()
-  const printing = new Map<string, Pick<AgentSessionView, "events" | "hasEarlier" | "hasLater">>()
+  const printing = new Map<string, Pick<AgentSessionView, "events" | "hasEarlier" | "hasLater" | "historyAfter">>()
 
   async function segment(id: string, after: string, through: string, active: () => boolean): Promise<AgentEvent[]> {
     const read = range(id, active)
@@ -76,8 +76,18 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
     const current = views.value[id]
     if (!current) return
     current.printing = false
-    Object.assign(current, previous)
-    if (!previous.hasLater) journal.showTail(id)
+    // A trim can detach the reader while the print dialog is open. Keep
+    // that anchor pageable, or follow the new live window without a gap.
+    if (previous.hasLater || current.hasLater) {
+      current.events = previous.events
+      current.hasEarlier = previous.hasEarlier
+      current.hasLater = true
+    } else if (current.historyAfter !== previous.historyAfter) {
+      journal.showTail(id, journal.ordered(id))
+    } else {
+      current.events = previous.events
+      journal.showTail(id)
+    }
   }
 
   function cancelPages(id: string): void {
@@ -107,14 +117,22 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
         return true
       }
       if (target === "all") {
+        // Freeze the preview at the scan watermark. It may commit while
+        // historical pages load, and must appear exactly once in print.
+        const preview = journal.previewAfter(id, end)
         const all: AgentEvent[] = []
         await scanHistory(id, events => {
           for (const event of events) all.push(event)
           return true
         }, active)
         if (!active()) return false
-        printing.set(id, { events: current.events, hasEarlier: current.hasEarlier, hasLater: current.hasLater })
+        const { events, historyAfter, hasEarlier, hasLater } = current
+        printing.set(id, {
+          events: hasLater ? events : toRaw(events).filter(event => sequenceCompare(event.seq, current.historySeq) <= 0),
+          historyAfter, hasEarlier, hasLater,
+        })
         current.printing = true
+        for (const event of preview) all.push(event)
         current.events = all
         current.hasEarlier = false
         current.hasLater = false
@@ -153,7 +171,8 @@ export function useAgentHistoryWindow({ views, journal, cache, anchors, range }:
       }
       const last = next.at(-1)?.seq
       if (!last) return false
-      if (last === end && current.historySeq === current.snapshotSeq && current.historySeq === journal.journalTail(id)) {
+      if (last === end && sequenceCompare(current.historyAfter ?? "0", end) <= 0
+        && current.historySeq === current.snapshotSeq && current.historySeq === journal.journalTail(id)) {
         // Never drop commits or previews that arrived while awaiting a page.
         const newer = journal.ordered(id).filter(event => sequenceCompare(event.seq, end) > 0)
         journal.showTail(id, next.concat(newer))

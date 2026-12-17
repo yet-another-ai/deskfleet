@@ -2082,6 +2082,77 @@ test("scans complete chunks without moving the reader, cancels promptly and rest
   expect(current.historySeq).toBe("97")
 })
 
+function sessionWithLiveTrim() {
+  const { snapshot, events, load } = pagedSession(73)
+  snapshot.inputs.length = snapshot.turns.length = 48
+  snapshot.session.lastEventSeq = "96"
+  // Twenty-five new turns evict even the first turn received after opening.
+  const advance = () => { for (const event of events.slice(96)) receive(event) }
+  return { events, load, advance }
+}
+
+test.each([false, true])("printing across a live trim keeps a contiguous reader (anchored %s)", async anchored => {
+  accelerated = true
+  const { events, advance } = sessionWithLiveTrim()
+  const store = useAgentSessionsStore()
+  await store.open("30")
+  await store.pageHistory("30", "earlier")
+  const current = store.views["30"]!
+  expect(current.events).toEqual(events.slice(78, 96))
+  if (anchored) store.setHistoryAnchor("30", "81")
+  expect(await store.pageHistory("30", "all")).toBe(true)
+  advance()
+  expect(current.historyAfter).toBe("98")
+  store.finishPrint("30")
+  expect(current.hasLater).toBe(anchored)
+  expect(current.events).toEqual(anchored ? events.slice(78, 96) : events.slice(98))
+  if (anchored) {
+    expect(await store.pageHistory("30", "later")).toBe(true)
+    expect(current.events).toEqual(events.slice(78, 108))
+  }
+})
+
+test("a page overtaken by a live trim can still load the missing turns", async () => {
+  accelerated = true
+  const { events, load, advance } = sessionWithLiveTrim()
+  const store = useAgentSessionsStore()
+  await store.open("30")
+  const delayed = deferred<AgentEvent[]>()
+  load.mockReturnValueOnce(delayed.promise)
+  const paging = store.pageHistory("30", "earlier")
+  await flushPromises()
+  advance()
+  delayed.resolve(events.slice(78, 90))
+  expect(await paging).toBe(true)
+  const current = store.views["30"]!
+  expect(current.hasLater).toBe(true)
+  expect(current.events).toEqual(events.slice(78, 96))
+  expect(await store.pageHistory("30", "later")).toBe(true)
+  expect(current.events).toEqual(events.slice(78, 108))
+})
+
+test("print includes the streaming text once even if it commits during the scan", async () => {
+  accelerated = true
+  vi.useFakeTimers()
+  const { events } = pagedSession()
+  const store = useAgentSessionsStore()
+  await store.open("30")
+  receivePreview(preview("stream", "96", 0, ["in progress"]))
+  await vi.advanceTimersByTimeAsync(33)
+  const current = store.views["30"]!
+  const chunk = textChunk(97, "in progress")
+  expect(current.events.at(-1)).toEqual(chunk)
+  expect(current.historySeq).toBe("96")
+  const printing = store.pageHistory("30", "all")
+  receive(chunk)
+  const permission = agentEvent(98, "permission", agentPermission())
+  receive(permission)
+  expect(await printing).toBe(true)
+  expect(current.events).toEqual([...events, chunk])
+  store.finishPrint("30")
+  expect(current.events).toEqual([...events.slice(90), chunk, permission])
+})
+
 test("Session previews follow the current response while the reader is detached", async () => {
   accelerated = true
   vi.useFakeTimers()

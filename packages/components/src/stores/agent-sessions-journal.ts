@@ -206,14 +206,17 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
       appendPreview(id)
     }
   }
+  function previewAfter(id: string, after: string): AgentEvent[] {
+    return previews.after(id, after).map(event => markRaw(event))
+  }
   function takePreview(id: string, after: string): AgentEvent[] {
-    const events = previews.after(id, after)
+    const events = previewAfter(id, after)
     if (events.length) {
       let visible = visiblePreviews.get(id)
       if (!visible) { visible = new Set(); visiblePreviews.set(id, visible) }
       for (const event of events) visible.add(event.seq)
     }
-    return events.map(event => markRaw(event))
+    return events
   }
   function appendPreview(id: string): void {
     if (deletedSessions.has(id) || views.value[id]?.hasLater || views.value[id]?.printing || options.cold.has(id)) return
@@ -270,5 +273,5 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
     previews.delete(sessionId)
     visiblePreviews.delete(sessionId)
   }
-  return { journal, journalTail, ordered, showTail, sizes, advance, remember, flushDisplay, clearPreviews, eventReceived, previewReceived, discardPendingDisplay, forgetJournal }
+  return { journal, journalTail, ordered, showTail, previewAfter, sizes, advance, remember, flushDisplay, clearPreviews, eventReceived, previewReceived, discardPendingDisplay, forgetJournal }
 }
