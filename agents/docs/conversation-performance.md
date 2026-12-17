@@ -556,8 +556,11 @@ settle before aligning a nested target.
 
 Markstream can recycle blocks inside long Markdown responses. Large tool text,
 diffs and code fences reveal text in 32 Ki UTF-16 increments, keeping complete
-copy sources. Large ordinary code fences bypass syntax highlighting. Search
-reveals full text for its active entry and printing expands resident content.
+copy sources. Large ordinary code fences start with a plain-text preview.
+**Show more** highlights the revealed prefix with Shiki for supported languages.
+**Collapse** releases those tokens and returns to the plain first page.
+Search reveals full text for its active entry and printing expands resident
+content. These automatic expansions never send additional code to Shiki.
 
 The expanded benchmark visits historical responses before streaming so each
 nested disclosure can be opened on a mounted row. During streaming the harness

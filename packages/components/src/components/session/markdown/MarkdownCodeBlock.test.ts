@@ -1,8 +1,12 @@
 import { flushPromises, mount } from "@vue/test-utils"
-import { ref } from "vue"
+import { computed, reactive, ref } from "vue"
 import { expect, test } from "vitest"
+import { textPageSize } from "../../../composables/useConversationText.ts"
 import { printingConversationKey } from "../../../composables/useConversationViewport.ts"
+import { sessionSearchKey } from "../../../composables/useSessionSearch.ts"
 import { i18n } from "../../../i18n/index.ts"
+import { conversationEntryIdKey } from "../../../services/preview.ts"
+import { conversationReadingKey, createConversationReading } from "../../../stores/conversation-reading.ts"
 import MarkdownCodeBlock from "./MarkdownCodeBlock.vue"
 import MarkdownCodeTokens from "./MarkdownCodeTokens.vue"
 
@@ -29,19 +33,62 @@ test("streamed code retains completed chunks and updates the highlighted tail an
   }
 })
 
-test("an oversized fence skips tokenization, copies the exact source and can reveal its last line", async () => {
-  const code = "const value = 1;\n".repeat(2300) + "// end"
-  const view = mount(MarkdownCodeBlock, {
+test("Show more restores highlighting only for revealed code and Collapse returns to a plain first page", async () => {
+  const line = "// " + "x".repeat(1020) + "\n"
+  let code = "const start = 1;\n" + line.repeat(66) + "const end = 2;"
+  const reading = reactive(createConversationReading())
+  const printing = ref(false)
+  const activeMatch = ref<{ entryId: string }>()
+  const render = () => mount(MarkdownCodeBlock, {
     props: { node: { language: "typescript", code } },
-    global: { plugins: [i18n], provide: { [printingConversationKey as symbol]: ref(false) } },
+    global: { plugins: [i18n], provide: {
+      [printingConversationKey as symbol]: printing,
+      [sessionSearchKey as symbol]: { activeMatch },
+      [conversationEntryIdKey as symbol]: computed(() => "answer"),
+      [conversationReadingKey as symbol]: () => reading,
+    } },
   })
+  let view = render()
+  const expectPage = (pages: number) => {
+    const block = view.get("pre code").element.cloneNode(true) as Element
+    for (const br of block.querySelectorAll("br")) br.replaceWith("\n")
+    expect(block.textContent).toBe(code.slice(0, pages * textPageSize))
+    expect(view.get("[data-code-copy]").attributes("data-code-copy")).toBe(code)
+    expect(view.find("pre code .shiki-stream-stable span").exists()).toBe(pages > 1)
+    if (pages === 1) expect(view.findComponent(MarkdownCodeTokens).exists()).toBe(false)
+  }
+  const toggle = async () => {
+    await view.get("button[aria-controls]").trigger("click")
+    await flushPromises()
+  }
   try {
     await flushPromises()
-    expect(view.findComponent(MarkdownCodeTokens).exists()).toBe(false)
-    expect(view.get("pre code").text()).not.toContain("// end")
-    expect(view.get("[data-code-copy]").attributes("data-code-copy")).toBe(code)
-    await view.get("button[aria-controls]").trigger("click")
+    expectPage(1)
+    await toggle()
+    expectPage(2)
+    view.unmount()
+    view = render()
+    await flushPromises()
+    expectPage(2)
+    code += "\n// streamed tail"
+    await view.setProps({ node: { language: "typescript", code } })
+    await flushPromises()
+    expectPage(2)
+    activeMatch.value = { entryId: "answer" }
+    await flushPromises()
     expect(view.get("pre code").element.textContent).toBe(code)
+    expect(view.findComponent(MarkdownCodeTokens).exists()).toBe(false)
+    activeMatch.value = undefined
+    await flushPromises()
+    expectPage(2)
+    await toggle()
+    expectPage(3)
+    await toggle()
+    expectPage(1)
+    printing.value = true
+    await flushPromises()
+    expect(view.get("pre code").element.textContent).toBe(code)
+    expect(view.findComponent(MarkdownCodeTokens).exists()).toBe(false)
   } finally { view.unmount() }
 })
 
