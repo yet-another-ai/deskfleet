@@ -42,7 +42,8 @@ impl Peer {
         Ok(())
     }
 
-    /// Return false while the previous position/update is in flight. The viewer retains only its latest replacement.
+    /// Return false when the pointer window is full or a clipboard value is
+    /// still outstanding. The viewer coalesces replacements before retrying.
     pub async fn send_desktop_update(&self, clipboard: bool, text: &str) -> Result<bool> {
         self.send_update(clipboard, InputPayload::Text(text)).await
     }
@@ -54,16 +55,7 @@ impl Peer {
 
     async fn send_update(&self, clipboard: bool, message: InputPayload<'_>) -> Result<bool> {
         self.ensure_open()?;
-        channels::send_when_idle(
-            &self.channels,
-            if clipboard {
-                DESKTOP_CLIPBOARD_CHANNEL
-            } else {
-                DESKTOP_POINTER_CHANNEL
-            },
-            message,
-        )
-        .await
+        channels::send_update(&self.channels, clipboard, message).await
     }
 
     /// Fail closed when reliable input exceeds its small budget, releasing held input on teardown.

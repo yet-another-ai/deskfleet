@@ -2,6 +2,7 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::future::Future;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use deskfleet_input::InputEvent;
@@ -16,6 +17,8 @@ mod encoding;
 mod proto;
 
 const MAX_PINNED_CLIPBOARDS: usize = 16;
+// Keep high-polling mice from filling the SCTP window in one event burst.
+const MOTION_INTERVAL: Duration = Duration::from_millis(8);
 
 struct PendingClipboard {
     sequence: u64,
@@ -33,6 +36,7 @@ pub(crate) struct Sender {
     position: Option<(f64, f64)>,
     keys: HashSet<String>,
     pending_motion: Option<Bytes>,
+    next_motion: Option<Instant>,
     pending_clipboards: VecDeque<PendingClipboard>,
 }
 
@@ -114,6 +118,7 @@ impl Sender {
             InputEvent::PointerMove { x, y } => {
                 self.position = Some((*x, *y));
                 self.motion += 1;
+                self.pending_motion = Some(message.clone());
             }
             InputEvent::Clipboard { .. } => {
                 self.clipboard += 1;
@@ -172,8 +177,7 @@ impl Sender {
             return Ok(true);
         }
         match event {
-            InputEvent::PointerMove { .. } => self.pending_motion = Some(message),
-            InputEvent::Clipboard { .. } => {}
+            InputEvent::PointerMove { .. } | InputEvent::Clipboard { .. } => {}
             _ if self.protocol == InputProtocol::ProtobufV1 => {
                 peer.send_desktop_action_data(message).await?
             }
@@ -190,10 +194,21 @@ impl Sender {
         self.pending_motion.is_some() || !self.pending_clipboards.is_empty()
     }
 
+    fn due_motion(&mut self, now: Instant) -> Option<Bytes> {
+        let message = self.pending_motion.as_ref()?;
+        if self.next_motion.is_some_and(|next| now < next) {
+            return None;
+        }
+        // A blocked send retains only the latest position for an input event
+        // or the periodic flush to retry, even after the mouse stops moving.
+        self.next_motion = Some(now + MOTION_INTERVAL);
+        Some(message.clone())
+    }
+
     pub(crate) async fn flush(&mut self, peer: &Peer) -> Result<(), Error> {
         let protocol = self.protocol;
-        if let Some(message) = &self.pending_motion
-            && send_update(peer, protocol, false, message.clone()).await?
+        if let Some(message) = self.due_motion(Instant::now())
+            && send_update(peer, protocol, false, message).await?
         {
             self.pending_motion = None;
         }
@@ -305,12 +320,38 @@ mod tests {
     }
 
     #[test]
+    fn movement_replaces_a_blocked_sample_and_never_crosses_a_key_boundary() {
+        let start = Instant::now();
+        for protocol in [InputProtocol::JsonSplit, InputProtocol::ProtobufV1] {
+            let mut sender = Sender::new(protocol);
+            let first = sender
+                .encode(&InputEvent::PointerMove { x: 0.3, y: 0.1 })
+                .unwrap();
+            assert_eq!(sender.due_motion(start), Some(first));
+            sender
+                .encode(&InputEvent::PointerMove { x: 0.4, y: 0.1 })
+                .unwrap();
+            let tail = sender
+                .encode(&InputEvent::PointerMove { x: 0., y: 0. })
+                .unwrap();
+            assert!(
+                sender
+                    .due_motion(start + Duration::from_millis(1))
+                    .is_none()
+            );
+            assert_eq!(sender.due_motion(start + MOTION_INTERVAL), Some(tail));
+            sender.encode(&key("ShiftLeft", true)).unwrap();
+            assert!(sender.due_motion(start + MOTION_INTERVAL * 2).is_none());
+            assert!(!sender.pending());
+        }
+    }
+
+    #[test]
     fn reliable_actions_fence_motion_and_keep_wheel_position_after_a_dropped_move() {
         let mut sender = Sender::default();
         sender
             .encode(&InputEvent::PointerMove { x: 0.2, y: 0.3 })
             .unwrap();
-        sender.pending_motion = Some("stale".into());
         let wheel: serde_json::Value = serde_json::from_slice(
             &sender
                 .encode(&InputEvent::Wheel {

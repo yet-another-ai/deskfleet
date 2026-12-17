@@ -6,6 +6,9 @@ use tokio::sync::{Mutex, Semaphore, broadcast};
 use tokio::task::JoinHandle;
 use webrtc::data_channel::{DataChannel, DataChannelEvent, RTCDataChannelState};
 
+use super::input_channels::{
+    DESKTOP_CLIPBOARD_CHANNEL, DESKTOP_INPUT_CHANNEL, DESKTOP_POINTER_CHANNEL,
+};
 use super::{PeerError, PeerEvent, Result};
 
 pub const MAX_DATA_MESSAGE_SIZE: usize = 65_536;
@@ -169,18 +172,40 @@ impl InputPayload<'_> {
     }
 }
 
+fn update_fits(clipboard: bool, outstanding: usize, message: &InputPayload<'_>) -> bool {
+    if outstanding == 0 {
+        return true;
+    }
+    if clipboard {
+        return false;
+    }
+    // Outstanding bytes include unacknowledged SCTP DATA. Waiting for zero
+    // serializes movement behind a delayed SACK. Budget about eight typical
+    // positions without changing the window when the encoded coordinates shrink.
+    let budget = match message {
+        InputPayload::Binary(_) => 8 * 26,
+        InputPayload::Text(_) => 8 * 96,
+    };
+    outstanding.saturating_add(message.len()) <= budget
+}
+
 /// The caller owns one replaceable pending value instead of adding a send FIFO.
-pub(super) async fn send_when_idle(
+pub(super) async fn send_update(
     channels: &Channels,
-    label: &str,
+    clipboard: bool,
     message: InputPayload<'_>,
 ) -> Result<bool> {
+    let label = if clipboard {
+        DESKTOP_CLIPBOARD_CHANNEL
+    } else {
+        DESKTOP_POINTER_CHANNEL
+    };
     let channel = match find(channels, label, message.len()).await {
         Ok(channel) => channel,
         Err(PeerError::DataChannelNotOpen(_)) => return Ok(false),
         Err(error) => return Err(error),
     };
-    if channel.outstanding_bytes().await? != 0 {
+    if !update_fits(clipboard, channel.outstanding_bytes().await?, &message) {
         return Ok(false);
     }
     match message.try_send(channel.as_ref()).await {
@@ -191,12 +216,7 @@ pub(super) async fn send_when_idle(
 }
 
 pub(super) async fn send_input(channels: &Channels, message: InputPayload<'_>) -> Result<()> {
-    let channel = find(
-        channels,
-        super::input_channels::DESKTOP_INPUT_CHANNEL,
-        message.len(),
-    )
-    .await?;
+    let channel = find(channels, DESKTOP_INPUT_CHANNEL, message.len()).await?;
     if channel
         .outstanding_bytes()
         .await?
@@ -206,4 +226,23 @@ pub(super) async fn send_input(channels: &Channels, message: InputPayload<'_>) -
         return Err(PeerError::Backpressure);
     }
     message.try_send(channel.as_ref()).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pointer_windows_account_for_variable_lengths_without_pipelining_clipboards() {
+        let binary = InputPayload::Binary(Bytes::from_static(&[0; 24]));
+        assert!(update_fits(false, 184, &binary));
+        assert!(!update_fits(false, 185, &binary));
+        let json = InputPayload::Text(&"x".repeat(101));
+        assert!(update_fits(false, 667, &json));
+        assert!(!update_fits(false, 668, &json));
+        for message in [binary, json] {
+            assert!(update_fits(true, 0, &message));
+            assert!(!update_fits(true, 1, &message));
+        }
+    }
 }
