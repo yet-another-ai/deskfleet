@@ -278,6 +278,43 @@ through Files and file sharing. Credentials and transfer staging remain outside
 Documents. The iOS bridge bundles a FileTimestamp privacy manifest declaring app-container
 metadata access (`C617.1`) and metadata access for user-selected folders (`3B52.1`).
 
+## System share menu
+
+The iOS/iPadOS Share Extension writes copied attachments and a manifest into the
+`DeskFleetShareInbox` App Group directory, then opens
+`ai.yetanother.deskfleet://share`. The host bridge imports the staged files into
+`Documents/Shared/<shareId>/` only when the signed-in account is ready to present
+the destination picker. The existing native local Files endpoint reads those
+documents for machine or session transfers. File reads for session attachment
+uploads cross the Capacitor bridge in bounded base64 chunks; machine-folder
+transfers stay on the native transfer queue. Discarding a share removes its
+imported directory and cache entry.
+
+The macOS Share Extension writes its manifest and copied files in the extension's
+temporary container and opens `ai.yetanother.deskfleet://share?manifest=...`.
+Electron's main process imports copies into
+`<userData>/incoming-shares/<shareId>/` and exposes only metadata and bounded
+base64 chunks to the renderer. It keeps paths and filesystem access out of the
+renderer and shows/focuses the main window when a share arrives. Closing the
+destination picker before starting a transfer discards the imported share; a
+completed machine-folder transfer discards it, while failed transfers retain the
+source for retry.
+
+The share picker is account-scoped so it works before a machine surface is
+selected. It splits into two features: **Send to machine** and **Attach to
+session**. Send to machine lets the user change Team and choose a machine, then
+sends one root file per shared attachment through the existing account-level
+transfer queue to that machine's default sharing folder. The progress view reuses
+the shared transfer row component from the File transfer queue; on desktop the
+dialog can close while transfers continue in the background, and the staged share
+is discarded after they complete (failed or cancelled transfers keep their source
+for retry). Attach to session shows the Team's active Sessions in a searchable,
+expandable machine tree like the sidebar; sending uploads each file to the target
+Session's attachment directory, submits a user message containing resource links
+(and an optional note), navigates to that Session, and hands off staged-share
+cleanup. Destination state and Session messages are scoped by the selected Team
+and Machine IDs.
+
 Native reads and writes pass bounded chunks through the bridge, encoded as base64
 only at that boundary. Incoming files are staged in the application's cache and
 must finish before publication. Android copies through native streams because
