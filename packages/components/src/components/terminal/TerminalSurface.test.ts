@@ -527,12 +527,18 @@ test("opens the plain-text selection overlay on touch long-press, cancels on dra
     expect(wrapper.find("[data-terminal-text-overlay]").exists()).toBe(false)
     host.dispatchEvent(new PointerEvent("pointerup", { pointerType: "touch", pointerId: 2 }))
 
-    // Stationary touch long-press opens the overlay and suppresses terminal refocus while open.
+    // Stationary touch long-press enters text selection mode, waits for the entry touch
+    // to release before accepting native selection, and suppresses terminal refocus while open.
     host.dispatchEvent(new PointerEvent("pointerdown", { pointerType: "touch", pointerId: 3, clientX: 20, clientY: 20 }))
     vi.advanceTimersByTime(450)
     await nextTick()
     expect(wrapper.find("[data-terminal-text-overlay]").exists()).toBe(true)
+    expect(wrapper.get("[data-terminal-overlay-text]").classes()).toContain("select-none")
     expect(wrapper.get("[data-terminal-overlay-text]").text()).toBe("terminal line")
+
+    host.dispatchEvent(new PointerEvent("pointerup", { pointerType: "touch", pointerId: 3 }))
+    await nextTick()
+    expect(wrapper.get("[data-terminal-overlay-text]").classes()).toContain("select-text")
 
     terminal.focus.mockClear()
     wrapper.vm.focus()
