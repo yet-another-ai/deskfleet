@@ -117,6 +117,8 @@ to that Session.
 
 On iOS, the audio-reactive outline uses the `BroadcastUpload` ReplayKit extension (`$(DESKFLEET_IOS_APP_ID).BroadcastUpload`). Both `App` and `BroadcastUpload` use the `group.$(DESKFLEET_IOS_APP_ID)` App Group entitlement. Before you sign for a physical iOS device in Xcode, enable this App Group on both bundle identifiers. If the App Group is missing, the app reports the audio-reactive outline as unsupported.
 
+The macOS desktop package embeds a sandboxed Finder Share Extension (`DeskFleetShare.appex`) under `Contents/PlugIns`. `pnpm --filter @deskfleet/desktop run package` compiles it with the local Swift toolchain; signed releases sign the extension with the app's Developer ID identity before sealing the Electron bundle. The extension writes a manifest in its temporary container and opens `ai.yetanother.deskfleet://share?manifest=...` in DeskFleet, where the main process imports copies under its `incoming-shares` data directory for the destination picker.
+
 ### Mobile push notifications
 
 The native apps use `@capacitor/push-notifications` with APNs on iOS and FCM on
