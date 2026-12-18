@@ -16,6 +16,7 @@ import { DaemonClient } from "./daemon-client.ts"
 import { enrollLocalMachine } from "./local-enrollment.ts"
 import { backendUrl } from "./backend.ts"
 import { desktopErrorReportingContext } from "./error-reporting-context.ts"
+import { receiveIncomingShareUrl } from "./incoming-share.ts"
 import { desktopCentralTransport } from "./central-transport.ts"
 import { handleApi } from "./ipc.ts"
 import { keepAwakeCoreKey, mainIpcCoreKey } from "./keys.ts"
@@ -94,6 +95,7 @@ export function registerDesktopProtocol(): void {
   app.on("open-url", (event, url) => {
     event.preventDefault()
     receiveAuthCallback(url)
+    receiveIncomingShareUrl(url)
   })
   if (!app.isPackaged) return
   try { app.setAsDefaultProtocolClient(DESKTOP_SCHEME) }

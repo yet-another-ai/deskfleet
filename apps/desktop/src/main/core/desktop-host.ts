@@ -7,6 +7,8 @@ import { prepareAuv } from "./auv.ts"
 import { registerDesktopProtocol } from "./central-account.ts"
 import { createDesktopAccountContainer, createDesktopCoreContainer } from "./containers.ts"
 import { desktopDaemonDirectory, desktopWorkspaceDirectory } from "./daemon-directory.ts"
+import { setIncomingShareManifestHandler } from "./incoming-share.ts"
+import { incomingShareEvent } from "../../shared/ipc-events.ts"
 import type { ExitPrompt } from "./exit-prompt.ts"
 import { t } from "./i18n.ts"
 import { createDesktopIpc } from "./ipc.ts"
@@ -156,12 +158,28 @@ export function startDesktopHost(): void {
       linuxKeyring: { path: linuxKeyringPath, appliedUseSystemKeyring, overriddenExternally },
       exitPrompt: { showWindow: () => windows.showMainWindow() },
       onNotificationSession: event => void windows.openNotificationSession(event),
+      onIncomingShare: () => {
+        if (initialized) {
+          void windows.showMainWindow().then(() => ipc.mainIpc.emit(incomingShareEvent, null))
+            .catch(error => console.error("Could not show incoming share", error))
+        } else {
+          show("")
+        }
+      },
       onUpdateState: state => setTrayUpdateVersion(state.status === "downloaded" && state.installOnQuit && state.version ? state.version : null),
     })
 
     await account.start()
     updates = account.updates()
     exitPrompt = account.exitPrompt()
+    const incomingShare = account.incomingShare()
+    let importingShare: Promise<void> = Promise.resolve()
+    setIncomingShareManifestHandler(manifestPath => {
+      importingShare = importingShare
+        .then(() => incomingShare?.importManifest(manifestPath))
+        .catch(error => console.error("Could not import shared files", error))
+    })
+    app.once("will-quit", () => setIncomingShareManifestHandler(undefined))
     if (lifecycle.quitting) return
     initialized = true
     updates?.start()
