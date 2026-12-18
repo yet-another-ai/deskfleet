@@ -765,18 +765,28 @@ pub extern "system" fn Java_io_github_yet_1another_1ai_deskfleet_nativedesktop_D
     unowned_env
         .with_env(|env| -> Result<(), jni::errors::Error> {
             let vm = env.get_java_vm()?;
+            let callback_class = env.get_object_class(&callback)?;
+            env.get_method_id(
+                &callback_class,
+                jni_str!("onPortsEvent"),
+                jni_sig!("(Ljava/lang/String;)V"),
+            )?;
             let callback_ref = env.new_global_ref(callback)?;
             mobile_ports::set_event_emitter(Some(Arc::new(move |payload: String| {
-                let _ = vm.attach_current_thread(|env| -> Result<(), jni::errors::Error> {
-                    let jstr = JString::from_str(env, &payload)?;
-                    env.call_method(
-                        &callback_ref,
-                        jni_str!("onPortsEvent"),
-                        jni_sig!("(Ljava/lang/String;)V"),
-                        &[JValue::Object(jstr.as_ref())],
-                    )?;
-                    Ok(())
-                });
+                if let Err(error) =
+                    vm.attach_current_thread(|env| -> Result<(), jni::errors::Error> {
+                        let jstr = JString::from_str(env, &payload)?;
+                        env.call_method(
+                            &callback_ref,
+                            jni_str!("onPortsEvent"),
+                            jni_sig!("(Ljava/lang/String;)V"),
+                            &[JValue::Object(jstr.as_ref())],
+                        )?;
+                        Ok(())
+                    })
+                {
+                    tracing::error!(%error, "Android port forwarding callback failed");
+                }
             })));
             Ok(())
         })
