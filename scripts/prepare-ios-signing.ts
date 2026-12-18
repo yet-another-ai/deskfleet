@@ -9,6 +9,7 @@ const appGroup = "group.ai.yetanother.deskfleet"
 const targets = [
   { bundleId: "ai.yetanother.deskfleet", variable: "IOS_APP_PROFILE_NAME", output: "DESKFLEET_IOS_APP_PROFILE_UUID" },
   { bundleId: "ai.yetanother.deskfleet.BroadcastUpload", variable: "IOS_BROADCAST_PROFILE_NAME", output: "DESKFLEET_IOS_BROADCAST_PROFILE_UUID" },
+  { bundleId: "ai.yetanother.deskfleet.ShareExtension", variable: "IOS_SHARE_PROFILE_NAME", output: "DESKFLEET_IOS_SHARE_PROFILE_UUID" },
 ] as const
 
 export interface ProfileResource {
@@ -110,7 +111,7 @@ export async function prepareSigning(env: NodeJS.ProcessEnv = process.env): Prom
       return { profile, path }
     })
     const certificate = profiles[0]!.profile.certificateSHA1
-    if (profiles.some(({ profile }) => profile.certificateSHA1 !== certificate)) throw new Error("App and BroadcastUpload profiles must use the same Distribution certificate")
+    if (profiles.some(({ profile }) => profile.certificateSHA1 !== certificate)) throw new Error("App, BroadcastUpload, and ShareExtension profiles must use the same Distribution certificate")
     const destination = join(homedir(), "Library/Developer/Xcode/UserData/Provisioning Profiles")
     mkdirSync(destination, { recursive: true })
     for (const { profile, path } of profiles) {
