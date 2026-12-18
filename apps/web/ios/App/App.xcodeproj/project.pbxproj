@@ -332,9 +332,9 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
-				DESKFLEET_IOS_APP_ID = ai.yetanother.deskfleet;
+				DESKFLEET_IOS_APP_ID = ai.yetanother.deskfleet.debug;
 				DESKFLEET_OUTLINE_AUDIO_GROUP = "group.$(DESKFLEET_IOS_APP_ID)";
-				DESKFLEET_IOS_DISPLAY_NAME = DeskFleet;
+				DESKFLEET_IOS_DISPLAY_NAME = "DeskFleet ⚙";
 				CLANG_ANALYZER_NONNULL = YES;
 				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
 				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
@@ -445,7 +445,7 @@
 		504EC3171FED79650016851F /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIconDebug;
 				CODE_SIGN_ENTITLEMENTS = App/App.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
