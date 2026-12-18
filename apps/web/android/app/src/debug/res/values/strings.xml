@@ -1,0 +1,6 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">DeskFleet ⚙</string>
+    <string name="title_activity_main">DeskFleet ⚙</string>
+    <string name="package_name">ai.yetanother.deskfleet.debug</string>
+</resources>
