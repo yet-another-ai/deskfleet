@@ -36,6 +36,7 @@ test("only profile preparation receives API credentials in the iOS build", () =>
   const preparation = step(ios, "Download and validate iOS distribution profiles")
   assert.match(preparation, /IOS_APP_PROFILE_NAME: \$\{\{ vars\.IOS_APP_PROFILE_NAME \}\}/)
   assert.match(preparation, /IOS_BROADCAST_PROFILE_NAME: \$\{\{ vars\.IOS_BROADCAST_PROFILE_NAME \}\}/)
+  assert.match(preparation, /IOS_SHARE_PROFILE_NAME: \$\{\{ vars\.IOS_SHARE_PROFILE_NAME \}\}/)
   assert.match(preparation, /APPLE_API_KEY_PATH:/)
   assert.match(preparation, /scripts\/prepare-ios-signing\.ts/)
   assert.doesNotMatch(step(ios, "Build production iOS Web assets and signed IPA"), /APPLE_API_/)
@@ -92,6 +93,7 @@ if [ "$1" = import ]; then exit 23; fi
     APPLE_API_ISSUER: "fixture-issuer",
     DESKFLEET_IOS_APP_PROFILE_UUID: "",
     DESKFLEET_IOS_BROADCAST_PROFILE_UUID: "",
+    DESKFLEET_IOS_SHARE_PROFILE_UUID: "",
   }
   const ios = job(workflow("build"), "ios")
   const imported = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", script(step(ios, "Prepare iOS release signing credentials"))], { env, encoding: "utf8" })

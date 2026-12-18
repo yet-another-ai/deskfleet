@@ -15,6 +15,7 @@ interface IosSigning {
   identity: string
   appProfile: string
   broadcastProfile: string
+  shareProfile: string
 }
 
 export function iosRelease(version: string, env: NodeJS.ProcessEnv): IosRelease {
@@ -52,6 +53,7 @@ function signingConfiguration(env: NodeJS.ProcessEnv): IosSigning {
     identity: required("DESKFLEET_IOS_SIGNING_IDENTITY"),
     appProfile: required("DESKFLEET_IOS_APP_PROFILE_UUID"),
     broadcastProfile: required("DESKFLEET_IOS_BROADCAST_PROFILE_UUID"),
+    shareProfile: required("DESKFLEET_IOS_SHARE_PROFILE_UUID"),
   }
 }
 
@@ -69,6 +71,7 @@ function exportOptions(signing: IosSigning): string {
   <dict>
     <key>ai.yetanother.deskfleet</key><string>${xml(signing.appProfile)}</string>
     <key>ai.yetanother.deskfleet.BroadcastUpload</key><string>${xml(signing.broadcastProfile)}</string>
+    <key>ai.yetanother.deskfleet.ShareExtension</key><string>${xml(signing.shareProfile)}</string>
   </dict>
   <key>manageAppVersionAndBuildNumber</key><false/>
   <key>uploadSymbols</key><true/>
@@ -128,6 +131,7 @@ export async function packageIosRelease(
           `DESKFLEET_IOS_SIGNING_IDENTITY=${signing.identity}`,
           `DESKFLEET_IOS_APP_PROFILE_UUID=${signing.appProfile}`,
           `DESKFLEET_IOS_BROADCAST_PROFILE_UUID=${signing.broadcastProfile}`,
+          `DESKFLEET_IOS_SHARE_PROFILE_UUID=${signing.shareProfile}`,
         ]
       : ["CODE_SIGNING_ALLOWED=NO"]),
     "archive",

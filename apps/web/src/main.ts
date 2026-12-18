@@ -4,6 +4,7 @@ import { Keyboard, KeyboardStyle } from "@capacitor/keyboard"
 import {
   DeskFleetBridge,
   createCapacitorFilesApi,
+  createCapacitorIncomingShareApi,
   createCapacitorNativeDesktopApi,
   createCapacitorNetworkDiagnosticsApi,
   createCapacitorOutlineAudioApi,
@@ -22,6 +23,7 @@ import { createClientContainer } from "@deskfleet/client/core/container"
 import { configureClient } from "@deskfleet/client/platform"
 import { createStaticPortsClientPlugin } from "@deskfleet/client/plugins/index"
 import type { PluginDefinition } from "@deskfleet/client/sdk/index"
+import { isIncomingShareUrl } from "@deskfleet/client/incoming-share"
 import { sessionWindowHash } from "@deskfleet/client/session-window"
 import { useFeatureGate } from "@deskfleet/components/services/analytics.ts"
 import { captureCentralRequestError, initializeErrorReporting } from "@deskfleet/components/services/error-reporting.ts"
@@ -66,6 +68,11 @@ if (Capacitor.getPlatform() === "ios") {
     document.documentElement.style.setProperty("-webkit-text-size-adjust", `${percent}%`)
   }
   adapter.outlineAudio = createCapacitorOutlineAudioApi()
+  const incomingShare = createCapacitorIncomingShareApi(DeskFleetBridge)
+  adapter.incomingShare = incomingShare
+  void CapApp.addListener("appUrlOpen", ({ url }) => {
+    if (isIncomingShareUrl(url)) incomingShare.notifyPending()
+  })
 }
 const clientPlugins: PluginDefinition[] = []
 if (Capacitor.isNativePlatform() && adapter.central) {
