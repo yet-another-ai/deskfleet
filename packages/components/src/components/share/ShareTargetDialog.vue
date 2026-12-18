@@ -3,20 +3,28 @@ import { DialogTitle } from "reka-ui"
 import { computed, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import type { Machine } from "@deskfleet/client/central"
-import type { FileTarget, FileTransfer } from "@deskfleet/client/files"
+import type { FileConflict, FileTarget, FileTransfer } from "@deskfleet/client/files"
 import type { IncomingShare } from "@deskfleet/client/incoming-share"
-import { Folder, HardDrive, MessageSquare } from "@lucide/vue"
+import { ArrowLeft, Check, ChevronRight, FileText, Files, HardDrive, MessageSquare, Monitor, Unplug } from "@lucide/vue"
+import ErrorNotice from "../common/ErrorNotice.vue"
 import UiButton from "../common/UiButton.vue"
 import UiDialog from "../common/UiDialog.vue"
+import UiDropdownMenu from "../common/UiDropdownMenu.vue"
 import UiField from "../common/UiField.vue"
 import UiScrollArea from "../common/UiScrollArea.vue"
 import UiSelect from "../common/UiSelect.vue"
-import ErrorNotice from "../common/ErrorNotice.vue"
-import FolderPickerDialog from "../common/FolderPickerDialog.vue"
+import { UiMenuLabel, UiMenuRadioGroup, UiMenuRadioItem } from "../common/ui-menu.ts"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { fileSize } from "../../services/file-format.ts"
+import { aggregateFileTransferPercent, TERMINAL_FILE_TRANSFER_STATES } from "../../services/file-transfer.ts"
+import { trackIncomingShareTransfers } from "../../services/incoming-share-transfers.ts"
 import { setPendingSessionShare } from "../../services/pending-session-share.ts"
+import type { ShareSessionGroup } from "../../services/share-targets.ts"
+import ShareSendingProgress from "./ShareSendingProgress.vue"
+import ShareSessionPicker from "./ShareSessionPicker.vue"
+
+type Screen = "landing" | "machine" | "session" | "sending"
 
 const props = defineProps<{ share: IncomingShare }>()
 const emit = defineEmits<{ close: [] }>()
@@ -26,13 +34,13 @@ const account = useAccountSession()!
 const client = usePlatformClient()
 const filesApi = client.files!
 
+const screen = ref<Screen>("landing")
 const teamId = ref(account.teamId.value ?? account.teams.value[0]?.id ?? "")
 const machines = ref<Machine[]>([])
 const machinesLoading = ref(false)
 const machineError = shallowRef<unknown>()
 const machineId = ref("")
-const mode = ref<"session" | "machine">("session")
-const sessions = ref<{ id: string; title: string }[]>([])
+const sessionGroups = ref<ShareSessionGroup[]>([])
 const sessionsLoading = ref(false)
 const sessionError = shallowRef<unknown>()
 const sessionId = ref("")
@@ -40,155 +48,216 @@ const message = ref("")
 const destinationPath = ref("")
 const pathLoading = ref(false)
 const pathError = shallowRef<unknown>()
-const pickerOpen = ref(false)
+const filesExpanded = ref(false)
+const mobileFilesOpen = ref(false)
 const pending = ref(false)
+const transferBusy = ref(false)
 const error = shallowRef<unknown>()
-const phase = ref<"choose" | "transferring" | "done">("choose")
 const transfers = ref<FileTransfer[]>([])
 const jobIds = ref<string[]>([])
+const machineNameForTransfer = ref("")
 let unsubscribeTransfers: (() => void) | undefined
 let disposed = false
 let handedOff = false
 let discarded = false
 let discardStarted = false
+let handoffStarted = false
+let sessionsLoadedTeam: string | undefined
+let sessionLoadTeam: string | undefined
+let sessionLoadRevision = 0
 
-const teamOptions = computed(() => account.teams.value.map(team => ({ value: team.id, label: team.name })))
+const teamCount = computed(() => account.teams.value.length)
 const machineOptions = computed(() => machines.value.map(machine => ({
   value: machine.id,
   label: `${machine.name}${machine.online ? "" : ` · ${t("machine.offline")}`}`,
 })))
 const machine = computed(() => machines.value.find(item => item.id === machineId.value))
 const target = computed<FileTarget | undefined>(() => machine.value ? { kind: "machine", machineId: machine.value.id, teamId: machine.value.teamId } : undefined)
-const sessionOptions = computed(() => sessions.value.map(session => ({ value: session.id, label: session.title })))
+const selectedSession = computed(() => {
+  for (const group of sessionGroups.value) {
+    const session = group.sessions.find(item => item.id === sessionId.value)
+    if (session) return { ...session, machineId: group.machineId, machineName: group.machineName, online: group.online }
+  }
+  return undefined
+})
 const defaultMessage = computed(() => {
   const names = props.share.files.map(file => file.name)
   const joined = names.length > 3 ? `${names.slice(0, 3).join(", ")} +${names.length - 3}` : names.join(", ")
   return t(names.length === 1 ? "share.defaultMessageOne" : "share.defaultMessageMany", { names: joined, count: names.length })
 })
-const canSend = computed(() => {
-  if (pending.value || !machine.value || !machine.value.online) return false
-  if (mode.value === "session") return !!sessionId.value && !sessionsLoading.value && !sessionError.value
-  return !!destinationPath.value && !pathLoading.value && !pathError.value
+const totalSize = computed(() => props.share.files.reduce((sum, file) => sum + file.size, 0))
+const filePreview = computed(() => {
+  const names = props.share.files.map(file => file.name)
+  return names.length > 2 ? `${names.slice(0, 2).join(", ")} +${names.length - 2}` : names.join(", ")
 })
+const fileCountLabel = computed(() => t(props.share.files.length === 1 ? "share.fileCountOne" : "share.fileCountMany", { count: props.share.files.length }))
+const hasMoreFiles = computed(() => props.share.files.length > 2)
+const displayedFiles = computed(() => filesExpanded.value || mobileFilesOpen.value ? props.share.files : props.share.files.slice(0, 2))
 const activeTransfers = computed(() => {
   const ids = new Set(jobIds.value)
   return transfers.value.filter(task => ids.has(task.id))
 })
-const allCompleted = computed(() => jobIds.value.length === props.share.files.length && allTerminal.value && activeTransfers.value.length > 0
+const allTerminal = computed(() => jobIds.value.length === props.share.files.length
+  && activeTransfers.value.length === jobIds.value.length
+  && activeTransfers.value.every(task => TERMINAL_FILE_TRANSFER_STATES.has(task.state)))
+const allCompleted = computed(() => allTerminal.value
+  && activeTransfers.value.length > 0
   && activeTransfers.value.every(task => task.state === "completed"))
-const allTerminal = computed(() => activeTransfers.value.length > 0
-  && activeTransfers.value.every(task => !["queued", "preparing", "transferring"].includes(task.state)))
-const transferActive = computed(() => phase.value === "transferring" && !allTerminal.value)
-const transferProgress = (task: FileTransfer) => task.totalBytes ? Math.min(100, Math.floor(task.transferredBytes / task.totalBytes * 100)) : task.state === "completed" ? 100 : 0
+const transferActive = computed(() => screen.value === "sending" && !allTerminal.value)
+const aggregateProgress = computed(() => aggregateFileTransferPercent(activeTransfers.value))
+const canSendMachine = computed(() => !pending.value && !!machine.value?.online && !!destinationPath.value && !pathLoading.value && !pathError.value)
+const canSendSession = computed(() => !pending.value && !!selectedSession.value?.online && !sessionsLoading.value && !sessionError.value && !!sessionId.value)
+const canSend = computed(() => screen.value === "machine" ? canSendMachine.value : screen.value === "session" ? canSendSession.value : false)
+const heading = computed(() => {
+  if (screen.value === "machine") return t("share.sendToMachine")
+  if (screen.value === "session") return t("share.attachToSession")
+  if (screen.value === "sending") return t("share.sendingTo", { machine: machineNameForTransfer.value || machine.value?.name || "" })
+  return t("share.title")
+})
+const canGoBack = computed(() => (screen.value === "machine" || screen.value === "session") && !pending.value)
+const preventClose = computed(() => pending.value || (client.mobile === true && transferActive.value))
+const closable = computed(() => !pending.value && !(client.mobile === true && transferActive.value))
 
 watch(teamId, async (current) => {
   machineId.value = ""
   machines.value = []
   machineError.value = undefined
+  sessionId.value = ""
+  sessionGroups.value = []
+  sessionError.value = undefined
+  sessionsLoadedTeam = undefined
+  sessionLoadTeam = undefined
+  destinationPath.value = ""
+  pathError.value = undefined
   if (!current) return
   machinesLoading.value = true
   try {
     const list = await account.central.machines(current)
-    if (disposed) return
+    if (disposed || teamId.value !== current) return
     machines.value = list
     const preferred = current === account.teamId.value ? account.machineId.value : undefined
     machineId.value = list.find(item => item.id === preferred)?.id ?? list.find(item => item.online)?.id ?? list[0]?.id ?? ""
   } catch (reason) {
-    if (!disposed) machineError.value = reason
+    if (!disposed && teamId.value === current) machineError.value = reason
   } finally {
-    if (!disposed) machinesLoading.value = false
+    if (!disposed && teamId.value === current) machinesLoading.value = false
   }
+  if (!disposed && current === teamId.value && screen.value === "session") void loadSessionGroups()
 }, { immediate: true })
 
 watch(machineId, () => {
-  sessionId.value = ""
-  sessions.value = []
-  sessionError.value = undefined
   destinationPath.value = ""
   pathError.value = undefined
-  if (!machine.value) return
-  if (mode.value === "session") void loadSessions()
-  else void loadDefaultPath()
+  if (screen.value === "machine" && machine.value) void loadDefaultPath()
 })
 
-watch(mode, (next) => {
-  if (!machine.value) return
-  if (next === "session" && !sessions.value.length && !sessionsLoading.value) void loadSessions()
-  if (next === "machine" && !destinationPath.value && !pathLoading.value) void loadDefaultPath()
+watch(screen, (next) => {
+  error.value = undefined
+  if (next === "machine" && machine.value && !destinationPath.value && !pathLoading.value) void loadDefaultPath()
+  if (next === "session") void loadSessionGroups()
 })
-
-async function loadSessions(): Promise<void> {
-  const current = machine.value
-  if (!current) return
-  sessionsLoading.value = true
-  sessionError.value = undefined
-  try {
-    const list = await account.central.sessions(current.teamId, current.id)
-    if (disposed) return
-    sessions.value = list
-      .filter(item => item.session.archiveState !== "archived" && item.session.archiveState !== "archiving"
-        && item.session.lifecycle !== "deleting" && item.session.lifecycle !== "provision_failed")
-      .sort((left, right) => (right.session.updatedAt ?? "").localeCompare(left.session.updatedAt ?? ""))
-      .map(item => ({ id: item.session.id, title: item.session.title || t("share.untitled") }))
-  } catch (reason) {
-    if (!disposed) sessionError.value = reason
-  } finally {
-    if (!disposed) sessionsLoading.value = false
-  }
-}
 
 async function loadDefaultPath(): Promise<void> {
   const currentTarget = target.value
+  const currentMachineId = machineId.value
   if (!currentTarget) return
   pathLoading.value = true
   pathError.value = undefined
   try {
-    const listing = await filesApi.list(currentTarget)
-    if (disposed) return
+    const listing = await filesApi.list({ ...currentTarget })
+    if (disposed || machineId.value !== currentMachineId) return
     destinationPath.value = listing.path
   } catch (reason) {
-    if (!disposed) pathError.value = reason
+    if (!disposed && machineId.value === currentMachineId) pathError.value = reason
   } finally {
-    if (!disposed) pathLoading.value = false
+    if (!disposed && machineId.value === currentMachineId) pathLoading.value = false
   }
 }
 
-function browseDirectories(path?: string) {
-  const current = machine.value
-  if (!current) return Promise.reject(new Error(t("share.machineRequired")))
-  return account.central.rpc(current.teamId, current.id, "directoryList", path === undefined ? {} : { path })
-}
-
-function onPathSelected(path: string): void {
-  destinationPath.value = path
-  pickerOpen.value = false
+async function loadSessionGroups(): Promise<void> {
+  const currentTeam = teamId.value
+  if (!currentTeam) return
+  if (sessionsLoadedTeam === currentTeam && !sessionError.value) return
+  if (sessionsLoading.value && sessionLoadTeam === currentTeam) return
+  const revision = ++sessionLoadRevision
+  sessionLoadTeam = currentTeam
+  sessionsLoading.value = true
+  sessionError.value = undefined
+  const failures: unknown[] = []
+  try {
+    const list = machines.value.length ? machines.value : await account.central.machines(currentTeam)
+    if (disposed || teamId.value !== currentTeam || revision !== sessionLoadRevision) return
+    const online = list.filter(item => item.online)
+    const groups = await Promise.all(list.map(async (item): Promise<ShareSessionGroup> => {
+      if (!item.online) return { machineId: item.id, machineName: item.name, online: false, sessions: [] }
+      try {
+        const result = await account.central.sessions(currentTeam, item.id)
+        return {
+          machineId: item.id,
+          machineName: item.name,
+          online: true,
+          sessions: result
+            .filter(entry => entry.session.archiveState !== "archived" && entry.session.archiveState !== "archiving"
+              && entry.session.lifecycle !== "deleting" && entry.session.lifecycle !== "provision_failed")
+            .sort((left, right) => (right.session.updatedAt ?? "").localeCompare(left.session.updatedAt ?? ""))
+            .map(entry => ({ id: entry.session.id, title: entry.session.title || t("share.untitled"), updatedAt: entry.session.updatedAt })),
+        }
+      } catch (reason) {
+        failures.push(reason)
+        return { machineId: item.id, machineName: item.name, online: true, sessions: [] }
+      }
+    }))
+    if (disposed || teamId.value !== currentTeam || revision !== sessionLoadRevision) return
+    sessionGroups.value = groups
+    if (online.length > 0 && failures.length === online.length) sessionError.value = failures[0]
+    else sessionsLoadedTeam = currentTeam
+  } catch (reason) {
+    if (!disposed && teamId.value === currentTeam && revision === sessionLoadRevision) sessionError.value = reason
+  } finally {
+    if (revision === sessionLoadRevision) {
+      if (!disposed) sessionsLoading.value = false
+      sessionLoadTeam = undefined
+    }
+  }
 }
 
 function applyTransfers(next: FileTransfer[]): void {
   transfers.value = next
-  if (phase.value !== "transferring") return
+  if (screen.value !== "sending") return
   if (allCompleted.value) void finishMachineSend()
 }
 
 async function discardShare(): Promise<void> {
   if (discarded || discardStarted) return
-  discarded = true
   discardStarted = true
   await client.incomingShare?.discard(props.share.id).catch(() => {})
+  discarded = true
 }
 
 async function finishMachineSend(): Promise<void> {
-  if (phase.value === "done") return
-  phase.value = "done"
+  if (discarded) return
   await discardShare()
+}
+
+function handoffMachineTransfers(): void {
+  if (handoffStarted || discarded || discardStarted || screen.value !== "sending" || allCompleted.value || allTerminal.value
+    || jobIds.value.length !== props.share.files.length) return
+  handoffStarted = true
+  trackIncomingShareTransfers({
+    filesApi,
+    shareId: props.share.id,
+    jobIds: [...jobIds.value],
+    discard: async id => { await client.incomingShare?.discard(id) },
+  })
 }
 
 async function sendMachine(): Promise<void> {
   const currentTarget = target.value
-  if (!currentTarget || !canSend.value) return
+  if (!currentTarget || !canSendMachine.value) return
   pending.value = true
   error.value = undefined
-  phase.value = "transferring"
+  machineNameForTransfer.value = machine.value?.name ?? ""
+  screen.value = "sending"
   unsubscribeTransfers?.()
   unsubscribeTransfers = filesApi.onChanged(applyTransfers)
   try {
@@ -209,28 +278,39 @@ async function sendMachine(): Promise<void> {
   }
 }
 
-async function retryTransfer(task: FileTransfer, conflict: "rename" | "skip" | "replace"): Promise<void> {
-  try { await filesApi.retry(task.id, conflict) } catch (reason) { error.value = reason }
+async function cancelTransfer(task: FileTransfer): Promise<void> {
+  if (transferBusy.value) return
+  transferBusy.value = true
+  error.value = undefined
+  try { await filesApi.cancel(task.id) } catch (reason) { if (!disposed) error.value = reason }
+  finally { if (!disposed) transferBusy.value = false }
+}
+
+async function retryTransfer(task: FileTransfer, conflict?: FileConflict): Promise<void> {
+  if (transferBusy.value) return
+  transferBusy.value = true
+  error.value = undefined
+  try { await filesApi.retry(task.id, conflict) } catch (reason) { if (!disposed) error.value = reason }
+  finally { if (!disposed) transferBusy.value = false }
 }
 
 async function sendSession(): Promise<void> {
-  if (!canSend.value || !sessionId.value || !machine.value) return
+  const selected = selectedSession.value
+  if (!selected || !canSendSession.value) return
   pending.value = true
   error.value = undefined
   try {
-    const currentMachine = machine.value
-    const session = sessionId.value
     if (account.teamId.value !== teamId.value) await account.selectTeam(teamId.value)
     setPendingSessionShare({
       shareId: props.share.id,
-      teamId: currentMachine.teamId,
-      machineId: currentMachine.id,
-      sessionId: session,
+      teamId: teamId.value,
+      machineId: selected.machineId,
+      sessionId: selected.id,
       files: props.share.files,
       message: message.value.trim() || defaultMessage.value,
     })
     handedOff = true
-    account.openSession(currentMachine.id, session)
+    account.openSession(selected.machineId, selected.id)
     dialog.value?.close()
   } catch (reason) {
     if (!disposed) error.value = reason
@@ -240,117 +320,235 @@ async function sendSession(): Promise<void> {
 }
 
 function send(): void {
-  if (pending.value || !canSend.value) return
-  if (mode.value === "session") void sendSession()
-  else void sendMachine()
+  if (screen.value === "machine") void sendMachine()
+  else if (screen.value === "session") void sendSession()
+}
+
+function goScreen(next: "machine" | "session"): void {
+  if (pending.value) return
+  error.value = undefined
+  filesExpanded.value = false
+  mobileFilesOpen.value = false
+  screen.value = next
+}
+
+function goBack(): void {
+  if (!canGoBack.value) return
+  error.value = undefined
+  screen.value = "landing"
 }
 
 function close(): void {
+  if (preventClose.value) return
   dialog.value?.close()
 }
 
 function closed(): void {
   unsubscribeTransfers?.()
-  if (!handedOff && phase.value === "choose") void discardShare()
+  if (screen.value === "sending") handoffMachineTransfers()
+  else if (!handedOff) void discardShare()
   if (!disposed) emit("close")
 }
 
 onBeforeUnmount(() => {
+  handoffMachineTransfers()
   disposed = true
   unsubscribeTransfers?.()
 })
 </script>
 
 <template>
-  <UiDialog ref="dialog" class="w-[34rem]" :prevent-close="pending || transferActive" @close="closed">
-    <DialogTitle class="ui-dialog-title">{{ t("share.title") }}</DialogTitle>
-    <p class="m-0 mt-1 text-[13px] text-ui-text-muted">{{ t("share.description") }}</p>
+  <UiDialog ref="dialog" class="w-[34rem] max-w-[calc(100vw-2rem)]" :prevent-close="preventClose" @close="closed">
+    <header class="flex min-h-8 items-center gap-2">
+      <button
+        v-if="screen === 'machine' || screen === 'session'"
+        type="button"
+        class="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-ui-border text-ui-text ui-motion hover:bg-ui-hover disabled:cursor-default disabled:op-40 sm:h-8 sm:w-8 sm:border-0"
+        :aria-label="t('share.back')"
+        :title="t('share.back')"
+        :disabled="pending"
+        data-share-back
+        @click="goBack"
+      >
+        <ArrowLeft :size="16" :stroke-width="1.75" aria-hidden="true" />
+      </button>
+      <DialogTitle class="ui-dialog-title min-w-0 flex-1 truncate" :class="screen === 'landing' ? '' : 'text-center sm:text-left'">{{ heading }}</DialogTitle>
+      <template v-if="screen === 'machine' || screen === 'session'">
+        <button
+          v-if="hasMoreFiles"
+          type="button"
+          class="hidden shrink-0 cursor-pointer text-xs font-medium text-ui-accent hover:underline sm:inline"
+          data-share-view-all
+          @click="filesExpanded = !filesExpanded"
+        >{{ filesExpanded ? t("share.showLess") : t("share.viewAll") }}</button>
+        <button
+          type="button"
+          class="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-ui-border text-ui-text ui-motion hover:bg-ui-hover sm:hidden"
+          :aria-label="t('share.files')"
+          :title="t('share.files')"
+          :aria-expanded="mobileFilesOpen"
+          data-share-files-toggle
+          @click="mobileFilesOpen = !mobileFilesOpen"
+        >
+          <Files :size="17" :stroke-width="1.75" aria-hidden="true" />
+        </button>
+      </template>
+    </header>
 
-    <div v-if="phase === 'choose'" class="mt-5 flex flex-col gap-4">
+    <div v-if="screen === 'landing'" class="mt-4 flex flex-col gap-4">
+      <p class="m-0 text-[13px] text-ui-text-muted">{{ t("share.description") }}</p>
+      <div class="flex min-w-0 items-center gap-3 rounded-xl border border-ui-border bg-ui-canvas px-3 py-2.5">
+        <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-ui-accent/10 text-ui-accent">
+          <Files :size="18" :stroke-width="1.75" aria-hidden="true" />
+        </span>
+        <span class="flex min-w-0 flex-1 flex-col">
+          <span class="truncate text-sm font-medium">{{ fileCountLabel }}</span>
+          <span class="truncate text-xs text-ui-text-muted" :title="filePreview">{{ filePreview }} · {{ fileSize(totalSize) }}</span>
+        </span>
+      </div>
+      <div class="grid gap-2.5">
+        <button type="button" class="ui-option-card" data-share-feature="machine" @click="goScreen('machine')">
+          <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-ui-accent/10 text-ui-accent">
+            <HardDrive :size="18" :stroke-width="1.75" aria-hidden="true" />
+          </span>
+          <span class="flex min-w-0 flex-1 flex-col text-left">
+            <span class="text-sm font-medium">{{ t("share.sendToMachine") }}</span>
+            <span class="mt-0.5 text-xs leading-relaxed text-ui-text-muted">{{ t("share.sendToMachineDescription") }}</span>
+          </span>
+          <ChevronRight :size="16" :stroke-width="1.75" class="shrink-0 text-ui-text-faint" aria-hidden="true" />
+        </button>
+        <button type="button" class="ui-option-card" data-share-feature="session" @click="goScreen('session')">
+          <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-ui-accent/10 text-ui-accent">
+            <MessageSquare :size="18" :stroke-width="1.75" aria-hidden="true" />
+          </span>
+          <span class="flex min-w-0 flex-1 flex-col text-left">
+            <span class="text-sm font-medium">{{ t("share.attachToSession") }}</span>
+            <span class="mt-0.5 text-xs leading-relaxed text-ui-text-muted">{{ t("share.attachToSessionDescription") }}</span>
+          </span>
+          <ChevronRight :size="16" :stroke-width="1.75" class="shrink-0 text-ui-text-faint" aria-hidden="true" />
+        </button>
+      </div>
+      <div class="ui-dialog-actions">
+        <UiButton type="button" @click="close">{{ t("catalog.cancel") }}</UiButton>
+      </div>
+    </div>
+
+    <div v-else-if="screen === 'machine' || screen === 'session'" class="mt-4 flex flex-col gap-4">
       <section :aria-label="t('share.files')">
-        <UiScrollArea fade-size="sm" class="max-h-32 rounded-xl border border-ui-border bg-ui-canvas">
-          <ul class="m-0 list-none divide-y divide-ui-border p-0">
-            <li v-for="file in share.files" :key="file.id" class="flex items-center gap-2 px-3 py-2 text-sm">
-              <Folder :size="15" class="shrink-0 text-ui-text-muted" aria-hidden="true" />
-              <span class="min-w-0 flex-1 truncate" :title="file.name">{{ file.name }}</span>
-              <span class="shrink-0 text-xs tabular-nums text-ui-text-muted">{{ fileSize(file.size) }}</span>
+        <div :class="mobileFilesOpen ? 'block' : 'hidden sm:block'">
+          <UiScrollArea fade-size="sm" :class="filesExpanded || mobileFilesOpen ? 'max-h-44' : 'max-h-28'" class="rounded-xl border border-ui-border bg-ui-canvas">
+            <ul class="m-0 list-none divide-y divide-ui-border p-0">
+              <li v-for="file in displayedFiles" :key="file.id" class="flex items-center gap-2 px-3 py-2 text-sm">
+                <FileText :size="15" :stroke-width="1.75" class="shrink-0 text-ui-text-muted" aria-hidden="true" />
+                <span class="min-w-0 flex-1 truncate" :title="file.name">{{ file.name }}</span>
+                <span class="shrink-0 text-xs tabular-nums text-ui-text-muted">{{ fileSize(file.size) }}</span>
+              </li>
+              <li v-if="hasMoreFiles && !filesExpanded && !mobileFilesOpen" class="px-3 py-1.5 text-xs text-ui-text-faint">
+                {{ t("share.moreFiles", { count: share.files.length - displayedFiles.length }) }}
+              </li>
+            </ul>
+          </UiScrollArea>
+        </div>
+      </section>
+
+      <template v-if="screen === 'machine'">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-sm font-medium">{{ t("share.machine") }}</span>
+          <UiDropdownMenu
+            :label="t('share.changeTeam')"
+            :disabled="teamCount <= 1 || pending"
+            side="bottom"
+            align="end"
+            menu-class="min-w-48"
+            trigger-class="cursor-pointer rounded-md bg-transparent px-1 py-0.5 text-xs font-medium text-ui-accent outline-none ui-motion hover:underline focus-visible:outline-2 focus-visible:outline-ui-accent disabled:cursor-default disabled:op-50 disabled:no-underline"
+          >
+            <template #trigger><span>{{ t("share.changeTeam") }}</span></template>
+            <UiMenuLabel>{{ t("share.team") }}</UiMenuLabel>
+            <UiMenuRadioGroup :model-value="teamId">
+              <UiMenuRadioItem v-for="team in account.teams.value" :key="team.id" :value="team.id" :data-share-team-id="team.id" @select="teamId = team.id">{{ team.name }}</UiMenuRadioItem>
+            </UiMenuRadioGroup>
+          </UiDropdownMenu>
+        </div>
+
+        <div class="hidden sm:block">
+          <UiSelect v-model="machineId" :aria-label="t('share.machine')" :options="machineOptions" :disabled="machinesLoading || pending || !machineOptions.length" :placeholder="t('share.chooseMachine')" />
+        </div>
+        <UiScrollArea v-if="machines.length" fade-size="sm" class="max-h-60 rounded-xl border border-ui-border bg-ui-canvas sm:hidden">
+          <ul class="m-0 list-none p-0">
+            <li v-for="item in machines" :key="item.id">
+              <button
+                type="button"
+                class="flex w-full cursor-pointer items-center gap-2 px-3 py-2.5 text-left text-sm ui-motion hover:bg-ui-hover disabled:cursor-default disabled:op-50"
+                :class="item.id === machineId && 'bg-ui-accent/10 text-ui-accent hover:bg-ui-accent/12'"
+                :aria-pressed="item.id === machineId"
+                :disabled="pending"
+                :data-share-machine-id="item.id"
+                @click="machineId = item.id"
+              >
+                <Monitor :size="15" :stroke-width="1.75" class="shrink-0 opacity-75" aria-hidden="true" />
+                <span class="min-w-0 flex-1 truncate">{{ item.name }}</span>
+                <Unplug v-if="!item.online" :size="14" :stroke-width="1.75" class="shrink-0 text-ui-warning" :aria-label="t('machine.offline')" />
+                <Check v-if="item.id === machineId" :size="15" :stroke-width="2" class="shrink-0" aria-hidden="true" />
+              </button>
             </li>
           </ul>
         </UiScrollArea>
-      </section>
 
-      <div class="grid gap-3 sm:grid-cols-2">
-        <label class="flex min-w-0 flex-col gap-1.5 text-sm">
-          <span>{{ t("share.team") }}</span>
-          <UiSelect v-model="teamId" :options="teamOptions" :disabled="teamOptions.length <= 1 || pending" />
-        </label>
-        <label class="flex min-w-0 flex-col gap-1.5 text-sm">
-          <span>{{ t("share.machine") }}</span>
-          <UiSelect v-model="machineId" :options="machineOptions" :disabled="machinesLoading || pending || !machineOptions.length" :placeholder="t('share.chooseMachine')" />
-        </label>
-      </div>
-      <ErrorNotice v-if="machineError" :error="machineError" />
-      <p v-if="machinesLoading" role="status" class="m-0 text-[13px] text-ui-text-muted">{{ t("share.loadingMachines") }}</p>
-      <p v-else-if="!machineOptions.length" class="m-0 text-[13px] text-ui-text-muted">{{ t("share.noMachines") }}</p>
-      <p v-else-if="machine && !machine.online" class="m-0 rounded-xl border border-ui-warning/30 bg-ui-warning/8 px-3 py-2 text-[13px] text-ui-warning">{{ t("share.machineOffline") }}</p>
+        <ErrorNotice v-if="machineError" :error="machineError" />
+        <p v-if="machinesLoading" role="status" class="m-0 text-[13px] text-ui-text-muted">{{ t("share.loadingMachines") }}</p>
+        <p v-else-if="!machineOptions.length" class="m-0 text-[13px] text-ui-text-muted">{{ t("share.noMachines") }}</p>
+        <p v-else-if="machine && !machine.online" class="m-0 rounded-xl border border-ui-warning/30 bg-ui-warning/8 px-3 py-2 text-[13px] text-ui-warning">{{ t("share.machineOffline") }}</p>
 
-      <div class="flex gap-2" role="tablist" :aria-label="t('share.destination')">
-        <UiButton type="button" :variant="mode === 'session' ? 'primary' : 'default'" :disabled="pending" data-share-mode="session" role="tab" :aria-selected="mode === 'session'" @click="mode = 'session'"><MessageSquare :size="15" aria-hidden="true" />{{ t("share.session") }}</UiButton>
-        <UiButton type="button" :variant="mode === 'machine' ? 'primary' : 'default'" :disabled="pending" data-share-mode="machine" role="tab" :aria-selected="mode === 'machine'" @click="mode = 'machine'"><HardDrive :size="15" aria-hidden="true" />{{ t("share.machineFolder") }}</UiButton>
-      </div>
-
-      <div v-if="mode === 'session'" class="flex flex-col gap-3">
-        <label class="flex min-w-0 flex-col gap-1.5 text-sm">
-          <span>{{ t("share.session") }}</span>
-          <UiSelect v-model="sessionId" :options="sessionOptions" searchable :disabled="!machine || machinesLoading || sessionsLoading || pending || !sessionOptions.length" :placeholder="t('share.chooseSession')" />
-        </label>
-        <p v-if="sessionsLoading" role="status" class="m-0 text-[13px] text-ui-text-muted">{{ t("share.loadingSessions") }}</p>
-        <p v-else-if="machine && !sessionsLoading && !sessionError && !sessionOptions.length" class="m-0 text-[13px] text-ui-text-muted">{{ t("share.noSessions") }}</p>
-        <ErrorNotice v-if="sessionError" :error="sessionError" />
-        <UiField v-model="message" :label="t('share.message')" :hint="t('share.messageHint')" :placeholder="defaultMessage" :disabled="pending" maxlength="4000" />
-      </div>
-
-      <div v-else class="flex flex-col gap-2">
-        <span class="text-sm">{{ t("share.destinationFolder") }}</span>
-        <div class="flex min-w-0 items-center gap-2">
-          <code class="min-w-0 flex-1 truncate rounded-lg border border-ui-border bg-ui-canvas px-3 py-2 text-xs" :title="destinationPath" data-share-path>{{ pathLoading ? t("share.loadingFolder") : destinationPath }}</code>
-          <UiButton type="button" :disabled="!machine || machine.online === false || pathLoading || pending" data-share-change-folder @click="pickerOpen = true">{{ t("share.changeFolder") }}</UiButton>
+        <div class="flex flex-col gap-1.5">
+          <p class="m-0 text-[13px] text-ui-text-muted">{{ t("share.defaultFolderHint") }}</p>
+          <p v-if="pathLoading" role="status" class="m-0 text-xs text-ui-text-faint">{{ t("share.loadingFolder") }}</p>
+          <code v-else-if="destinationPath" class="block truncate rounded-lg border border-ui-border bg-ui-canvas px-2.5 py-1.5 text-xs text-ui-text-muted" :title="destinationPath" data-share-path>{{ destinationPath }}</code>
+          <ErrorNotice v-if="pathError" :error="pathError" />
         </div>
-        <ErrorNotice v-if="pathError" :error="pathError" />
-      </div>
+      </template>
+
+      <template v-else>
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-sm font-medium">{{ t("share.sessions") }}</span>
+          <UiDropdownMenu
+            :label="t('share.changeTeam')"
+            :disabled="teamCount <= 1 || pending"
+            side="bottom"
+            align="end"
+            menu-class="min-w-48"
+            trigger-class="cursor-pointer rounded-md bg-transparent px-1 py-0.5 text-xs font-medium text-ui-accent outline-none ui-motion hover:underline focus-visible:outline-2 focus-visible:outline-ui-accent disabled:cursor-default disabled:op-50 disabled:no-underline"
+          >
+            <template #trigger><span>{{ t("share.changeTeam") }}</span></template>
+            <UiMenuLabel>{{ t("share.team") }}</UiMenuLabel>
+            <UiMenuRadioGroup :model-value="teamId">
+              <UiMenuRadioItem v-for="team in account.teams.value" :key="team.id" :value="team.id" :data-share-team-id="team.id" @select="teamId = team.id">{{ team.name }}</UiMenuRadioItem>
+            </UiMenuRadioGroup>
+          </UiDropdownMenu>
+        </div>
+        <ShareSessionPicker v-model="sessionId" :groups="sessionGroups" :loading="sessionsLoading" :error="sessionError" :disabled="pending" @retry="loadSessionGroups" />
+        <UiField v-model="message" :label="t('share.message')" :placeholder="t('share.messagePlaceholder')" :hint="t('share.messageHint')" :disabled="pending" maxlength="4000" />
+      </template>
 
       <ErrorNotice v-if="error" :error="error" />
-      <div class="ui-dialog-actions">
+      <div class="ui-dialog-actions hidden sm:flex">
         <UiButton type="button" :disabled="pending" @click="close">{{ t("catalog.cancel") }}</UiButton>
         <UiButton variant="primary" type="button" :loading="pending" :disabled="!canSend" data-share-send @click="send">{{ t("share.send") }}</UiButton>
       </div>
+      <UiButton variant="primary" type="button" class="min-h-10 w-full sm:hidden" :loading="pending" :disabled="!canSend" data-share-send-mobile @click="send">{{ t("share.sendCount", { count: share.files.length }) }}</UiButton>
     </div>
 
-    <div v-else class="mt-5 flex flex-col gap-4">
-      <UiScrollArea fade-size="sm" class="max-h-56 rounded-xl border border-ui-border bg-ui-canvas">
-        <ul class="m-0 list-none divide-y divide-ui-border p-0" :aria-label="t('files.queue')">
-          <li v-for="task in activeTransfers" :key="task.id" class="flex flex-col gap-1 px-3 py-2 text-sm">
-            <div class="flex min-w-0 items-center gap-2">
-              <span class="min-w-0 flex-1 truncate">{{ task.name }}</span>
-              <span class="shrink-0 text-xs tabular-nums" :class="task.state === 'failed' && 'text-ui-danger'">
-                {{ task.state === "transferring" ? `${transferProgress(task)}%` : t(`files.state.${task.state}`) }}
-              </span>
-            </div>
-            <p v-if="task.error" class="m-0 break-words text-xs text-ui-danger" role="alert">{{ task.error }}</p>
-            <div v-if="task.state === 'conflict'" class="flex flex-wrap gap-2 pt-1">
-              <UiButton type="button" size="sm" @click="retryTransfer(task, 'rename')">{{ t("files.keepBoth") }}</UiButton>
-              <UiButton type="button" size="sm" @click="retryTransfer(task, 'skip')">{{ t("files.skip") }}</UiButton>
-              <UiButton type="button" size="sm" variant="danger" @click="retryTransfer(task, 'replace')">{{ t("files.replace") }}</UiButton>
-            </div>
-          </li>
-        </ul>
-      </UiScrollArea>
-      <p v-if="phase === 'done'" role="status" class="m-0 text-sm text-ui-text-muted">{{ t("share.sent") }}</p>
-      <ErrorNotice v-if="error" :error="error" />
-      <div class="ui-dialog-actions">
-        <UiButton variant="primary" type="button" :disabled="transferActive" @click="close">{{ t("account.done") }}</UiButton>
-      </div>
-    </div>
+    <ShareSendingProgress
+      v-else
+      :transfers="activeTransfers"
+      :all-completed="allCompleted"
+      :transfer-active="transferActive"
+      :progress="aggregateProgress"
+      :error="error"
+      :busy="pending || transferBusy"
+      :closable="closable"
+      @cancel="cancelTransfer"
+      @retry="retryTransfer"
+      @close="close"
+    />
   </UiDialog>
-  <FolderPickerDialog v-if="pickerOpen && machine" :browse="browseDirectories" :initial-path="destinationPath || undefined" :machine-name="machine.name" @select="onPathSelected" @cancel="pickerOpen = false" />
 </template>

@@ -300,14 +300,20 @@ destination picker before starting a transfer discards the imported share; a
 completed machine-folder transfer discards it, while failed transfers retain the
 source for retry.
 
-The destination picker is account-scoped so it works before a machine surface is
-selected. Users choose a Team and Machine, then either a Session or a machine
-folder. Session sends upload each file to the target Session's attachment
-directory, submit a user message containing resource links (and an optional note),
-and navigate to that Session. Machine-folder sends enqueue one root file per
-shared attachment through the existing account-level transfer queue to the chosen
-destination directory. Destination state and Session messages are scoped by the
-selected Team and Machine IDs.
+The share picker is account-scoped so it works before a machine surface is
+selected. It splits into two features: **Send to machine** and **Attach to
+session**. Send to machine lets the user change Team and choose a machine, then
+sends one root file per shared attachment through the existing account-level
+transfer queue to that machine's default sharing folder. The progress view reuses
+the shared transfer row component from the File transfer queue; on desktop the
+dialog can close while transfers continue in the background, and the staged share
+is discarded after they complete (failed or cancelled transfers keep their source
+for retry). Attach to session shows the Team's active Sessions in a searchable,
+expandable machine tree like the sidebar; sending uploads each file to the target
+Session's attachment directory, submits a user message containing resource links
+(and an optional note), navigates to that Session, and hands off staged-share
+cleanup. Destination state and Session messages are scoped by the selected Team
+and Machine IDs.
 
 Native reads and writes pass bounded chunks through the bridge, encoded as base64
 only at that boundary. Incoming files are staged in the application's cache and
