@@ -1,11 +1,11 @@
 use super::credentials::{credential_mutation, revoke};
 use super::lock_authentication_generation;
 use crate::entities::{
-    cp_account_deletion_requests as requests, cp_github_app_authorizations as github_app,
-    cp_github_identities as github, cp_google_identities as google,
-    cp_identity_challenges as challenges, cp_invites as invites, cp_login_codes as codes,
-    cp_machine_registrations as registrations, cp_members as members, cp_passkeys as passkeys,
-    cp_site_admins as admins, cp_site_audit as audit, cp_users as users,
+    cp_account_deletion_requests as requests, cp_cloud_sync as cloud_sync,
+    cp_github_app_authorizations as github_app, cp_github_identities as github,
+    cp_google_identities as google, cp_identity_challenges as challenges, cp_invites as invites,
+    cp_login_codes as codes, cp_machine_registrations as registrations, cp_members as members,
+    cp_passkeys as passkeys, cp_site_admins as admins, cp_site_audit as audit, cp_users as users,
 };
 use crate::{ControlStore, Error, Result, now_ms, resource_id, timestamp};
 use deskfleet_protocol::control::PeerAuthorization;
@@ -337,6 +337,10 @@ impl ControlStore {
             .await?;
         github_app::Entity::delete_many()
             .filter(github_app::Column::UserId.eq(&target))
+            .exec(&tx)
+            .await?;
+        cloud_sync::Entity::delete_many()
+            .filter(cloud_sync::Column::UserId.eq(&target))
             .exec(&tx)
             .await?;
         admins::Entity::delete_many()

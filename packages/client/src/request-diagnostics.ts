@@ -31,7 +31,7 @@ export interface SerializedCentralRequestError {
 
 // Only route templates leave the transport; unmatched paths carry no segments.
 const routes = [
-  "/api/me", "/api/me/telemetry-consent", "/api/site", "/api/network-configuration", "/api/teams", "/api/invites/accept",
+  "/api/me", "/api/me/telemetry-consent", "/api/me/prompt-snippets", "/api/site", "/api/network-configuration", "/api/teams", "/api/invites/accept",
   "/api/push/subscription", "/api/integrations/github", "/api/integrations/github/pull-request",
   "/api/integrations/github/repository-items", "/api/integrations/github/authorization/start",
   "/api/auth/config", "/api/auth/start", "/api/auth/exchange", "/api/auth/login", "/api/auth/logout", "/api/auth/register",

@@ -14,6 +14,7 @@ mod hub;
 mod maintenance;
 mod network_configuration;
 mod peers;
+mod prompt_snippets;
 pub mod push;
 mod remote_mcp;
 pub mod request_id;
@@ -140,6 +141,7 @@ pub fn configure(config: &mut ServiceConfig) {
             .configure(billing::configure)
             .configure(cloud_agent::configure)
             .configure(github_app::configure)
+            .configure(prompt_snippets::configure)
             .configure(push::configure)
             .route("/site", web::get().to(site::public_settings))
             .route(

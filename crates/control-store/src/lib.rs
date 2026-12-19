@@ -3,6 +3,7 @@ mod ai_usage;
 pub mod billing;
 mod cloud_agent_requests;
 mod cloud_sessions;
+mod cloud_sync;
 mod cloudflare_turn;
 pub(crate) mod entities;
 mod github_app;
@@ -31,6 +32,7 @@ mod turn_usage;
 
 pub use cloud_agent_requests::CloudPrewarm;
 pub use cloud_sessions::{CloudMeterCursor, CloudSessionGuard, CloudSessionSummary};
+pub use cloud_sync::CloudSyncRecord;
 pub use cloudflare_turn::{
     CloudflareTurnConfig, CloudflareTurnDailyUsage, CloudflareTurnUsageQuery,
 };

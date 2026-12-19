@@ -3081,6 +3081,12 @@
       "commandReserved": "このコマンドは DeskFleet が予約しています。",
       "commandDuplicate": "別のプロンプトスニペットが同じコマンドを使用しています。",
       "content": "プロンプト本文を入力してください。"
+    },
+    "sync": {
+      "syncing": "DeskFleet アカウントと同期しています…",
+      "synced": "DeskFleet アカウントと同期済みです。",
+      "error": "DeskFleet アカウントと同期できませんでした。変更はこのデバイスに保存されています。",
+      "retry": "再試行"
     }
   },
   "exitPrompt": {
