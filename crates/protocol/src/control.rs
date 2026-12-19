@@ -308,6 +308,13 @@ pub enum ControlMessage {
         machine_id: String,
         online: bool,
     },
+    GithubPullRequestChanged {
+        owner: String,
+        repo: String,
+        #[serde(rename = "headOwner")]
+        head_owner: String,
+        branch: String,
+    },
     Ping,
     Pong,
 }

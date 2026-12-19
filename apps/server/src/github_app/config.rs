@@ -6,6 +6,7 @@ pub struct GithubAppConfig {
     pub slug: String,
     pub client_id: String,
     pub client_secret: String,
+    pub webhook_secret: Option<String>,
     pub callback_url: String,
     pub token_url: String,
     pub user_url: String,
@@ -19,6 +20,7 @@ impl GithubAppConfig {
             env::var("DESKFLEET_GITHUB_APP_SLUG").ok(),
             env::var("DESKFLEET_GITHUB_APP_CLIENT_ID").ok(),
             env::var("DESKFLEET_GITHUB_APP_CLIENT_SECRET").ok(),
+            env::var("DESKFLEET_GITHUB_APP_WEBHOOK_SECRET").ok(),
         )
     }
 
@@ -27,8 +29,18 @@ impl GithubAppConfig {
         slug: Option<String>,
         client_id: Option<String>,
         client_secret: Option<String>,
+        webhook_secret: Option<String>,
     ) -> io::Result<Option<Self>> {
+        let webhook_secret = webhook_secret
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
         if slug.is_none() && client_id.is_none() && client_secret.is_none() {
+            if webhook_secret.is_some() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "GitHub App slug, client ID and client secret must all be configured",
+                ));
+            }
             return Ok(None);
         }
         let invalid = || {
@@ -52,6 +64,7 @@ impl GithubAppConfig {
             client_secret: client_secret
                 .filter(|value| !value.trim().is_empty())
                 .ok_or_else(invalid)?,
+            webhook_secret,
             callback_url: format!(
                 "{}/api/integrations/github/callback",
                 public_url.trim_end_matches('/')
@@ -74,14 +87,25 @@ mod tests {
     #[test]
     fn github_app_configuration_is_optional_and_separate() {
         assert!(
-            GithubAppConfig::from_values("https://fleet.test", None, None, None)
+            GithubAppConfig::from_values("https://fleet.test", None, None, None, None)
                 .unwrap()
                 .is_none()
         );
         assert!(
             GithubAppConfig::from_values(
                 "https://fleet.test",
+                None,
+                None,
+                None,
+                Some("whsec".into())
+            )
+            .is_err()
+        );
+        assert!(
+            GithubAppConfig::from_values(
+                "https://fleet.test",
                 Some("deskfleet".into()),
+                None,
                 None,
                 None
             )
@@ -93,7 +117,8 @@ mod tests {
                     "https://fleet.test",
                     Some(slug.into()),
                     Some("client".into()),
-                    Some("secret".into())
+                    Some("secret".into()),
+                    None
                 )
                 .is_err()
             );
@@ -103,9 +128,11 @@ mod tests {
             Some("deskfleet-app".into()),
             Some("client".into()),
             Some("secret".into()),
+            Some("whsec-123".into()),
         )
         .unwrap()
         .unwrap();
+        assert_eq!(config.webhook_secret.as_deref(), Some("whsec-123"));
         assert_eq!(
             config.callback_url,
             "https://fleet.test/api/integrations/github/callback"

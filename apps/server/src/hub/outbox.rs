@@ -280,6 +280,7 @@ fn is_hint(message: &ControlMessage) -> bool {
         ControlMessage::CatalogChanged { .. }
             | ControlMessage::MachinesChanged { .. }
             | ControlMessage::Presence { .. }
+            | ControlMessage::GithubPullRequestChanged { .. }
     )
 }
 
@@ -317,6 +318,25 @@ fn same_hint(previous: &ControlMessage, incoming: &ControlMessage) -> bool {
             ControlMessage::MachinesChanged { team_id: a },
             ControlMessage::MachinesChanged { team_id: b },
         ) => a == b,
+        (
+            ControlMessage::GithubPullRequestChanged {
+                owner: a_owner,
+                repo: a_repo,
+                head_owner: a_head,
+                branch: a_branch,
+            },
+            ControlMessage::GithubPullRequestChanged {
+                owner: b_owner,
+                repo: b_repo,
+                head_owner: b_head,
+                branch: b_branch,
+            },
+        ) => {
+            a_owner.eq_ignore_ascii_case(b_owner)
+                && a_repo.eq_ignore_ascii_case(b_repo)
+                && a_head.eq_ignore_ascii_case(b_head)
+                && a_branch == b_branch
+        }
         _ => false,
     }
 }

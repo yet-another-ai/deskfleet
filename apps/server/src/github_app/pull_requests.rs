@@ -36,7 +36,7 @@ impl Lookup {
         Ok(())
     }
 
-    fn url(&self, client: &RepositoryClient, state: &str) -> Result<url::Url> {
+    fn url(&self, client: &RepositoryClient) -> Result<url::Url> {
         let mut url = client.url(&self.owner, &self.repo, "pulls")?;
         let head = format!(
             "{}:{}",
@@ -45,10 +45,10 @@ impl Lookup {
         );
         url.query_pairs_mut()
             .append_pair("head", &head)
-            .append_pair("state", state)
+            .append_pair("state", "all")
             .append_pair("sort", "updated")
             .append_pair("direction", "desc")
-            .append_pair("per_page", "1");
+            .append_pair("per_page", "20");
         Ok(url)
     }
 }
@@ -143,20 +143,18 @@ pub(super) async fn daemon_lookup(
 async fn lookup_for_user(state: &AppState, user_id: &str, query: &Lookup) -> Result<HttpResponse> {
     query.validate()?;
     let client = RepositoryClient::for_user(state, user_id).await?;
-    let mut pull_request = None;
-    // Query open first so a reused branch's active PR wins over older PR activity,
-    // without requiring pagination through all of its historical pull requests.
-    for state in ["open", "closed"] {
-        let response = client.get(query.url(&client, state)?).await?;
-        if !response.status().is_success() {
-            return Err(classify_response_error("pull_request_lookup", &response));
-        }
-        let pulls: Vec<PullRequest> = response.json().await.map_err(|_| upstream_error())?;
-        if let Some(pull) = pulls.into_iter().next() {
-            pull_request = Some(pull.status(query)?);
-            break;
-        }
+    let response = client.get(query.url(&client)?).await?;
+    if !response.status().is_success() {
+        return Err(classify_response_error("pull_request_lookup", &response));
     }
+    let mut pulls: Vec<PullRequest> = response.json().await.map_err(|_| upstream_error())?;
+    // Prefer an open PR so a reused branch's active PR wins over closed PR activity.
+    let selected = pulls
+        .iter()
+        .position(|pull| matches!(pull.state, State::Open))
+        .or((!pulls.is_empty()).then_some(0))
+        .map(|index| pulls.swap_remove(index));
+    let pull_request = selected.map(|pull| pull.status(query)).transpose()?;
     Ok(HttpResponse::Ok()
         .insert_header(("Cache-Control", "no-store"))
         .json(json!({"pullRequest": pull_request})))

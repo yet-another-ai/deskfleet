@@ -223,3 +223,77 @@ test("applies a longer per-branch cooldown for HTTP 403 and clears it on GitHub 
   await flushPromises()
   expect(lockedCalls()).toBe(2)
 })
+
+test("disables periodic and focus polling when webhooks are configured and refreshes on push events", async () => {
+  const { store, fleet, fake, githubPullRequest } = await setup({ ...settings, webhooksConfigured: true })
+  vi.useFakeTimers()
+  fleet.catalog = {
+    ...catalogFixture(),
+    githubBranches: [
+      { sessionId: "30", repositories: [{ repository: "Acme/App", headRepository: "Ada/App", branch: "feature" }] },
+      { sessionId: "31", repositories: [{ repository: "Acme/App", headRepository: "Ada/App", branch: "other" }] },
+    ],
+  }
+  store.observe("m1", "30"); store.observe("m1", "31")
+  await flushPromises()
+  expect(githubPullRequest).toHaveBeenCalledTimes(2)
+  githubPullRequest.mockClear()
+
+  // With webhooks enabled, timers, focus switches, visibility toggles, and new rows do not re-poll cached branches.
+  await vi.advanceTimersByTimeAsync(10 * 60_000)
+  window.dispatchEvent(new Event("blur")); window.dispatchEvent(new Event("focus")); await flushPromises()
+  visible("hidden"); visible("visible"); await flushPromises()
+  expect(githubPullRequest).not.toHaveBeenCalled()
+
+  // A webhook push refreshes only the matching branch while visible.
+  githubPullRequest.mockResolvedValueOnce({ pullRequest: { ...pullRequest, state: "merged" } })
+  fake.emit({ type: "githubPullRequestChanged", owner: "acme", repo: "app", headOwner: "ada", branch: "feature" })
+  await flushPromises()
+  expect(githubPullRequest).toHaveBeenCalledExactlyOnceWith({ owner: "Acme", repo: "App", headOwner: "Ada", branch: "feature" })
+  expect(store.forSession("m1", "30")[0]?.state).toBe("merged")
+  githubPullRequest.mockClear()
+
+  // While hidden, a webhook preserves the cached icon and defers refreshing only that branch until visible again.
+  visible("hidden"); await flushPromises()
+  fake.emit({ type: "githubPullRequestChanged", owner: "acme", repo: "app", headOwner: "ada", branch: "other" })
+  await flushPromises()
+  expect(githubPullRequest).not.toHaveBeenCalled()
+  expect(store.forSession("m1", "31")[0]?.number).toBe(78)
+  githubPullRequest.mockResolvedValueOnce({ pullRequest: { ...pullRequest, number: 91, state: "draft" } })
+  visible("visible"); await flushPromises()
+  expect(githubPullRequest).toHaveBeenCalledExactlyOnceWith({ owner: "Acme", repo: "App", headOwner: "Ada", branch: "other" })
+  expect(store.forSession("m1", "31")[0]?.number).toBe(91)
+
+  // Reconnecting after an offline gap reconciles observed branches.
+  githubPullRequest.mockClear()
+  fake.emit({ type: "connection", connected: true })
+  await flushPromises()
+  expect(githubPullRequest).toHaveBeenCalledTimes(2)
+})
+
+test("preserves cached PR status across rate-limit and transient failures until 403 or deauthorization", async () => {
+  const { store, githubSettings, githubPullRequest } = await setup()
+  vi.useFakeTimers()
+  store.observe("m1", "30"); await flushPromises()
+  expect(store.forSession("m1", "30")[0]?.number).toBe(78)
+
+  const failure = (status: number) => new CentralRequestError("GitHub error", requestDiagnostics(undefined, {
+    method: "GET", path: "/api/integrations/github/pull-request", elapsedMs: 12, kind: "http", phase: "response_body", status,
+  }))
+  githubPullRequest.mockRejectedValueOnce(failure(502))
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(store.forSession("m1", "30")[0]?.number).toBe(78)
+  githubSettings.mockRejectedValueOnce(new Error("Offline"))
+  await vi.advanceTimersByTimeAsync(120_000)
+  expect(store.forSession("m1", "30")[0]?.number).toBe(78)
+
+  githubPullRequest.mockRejectedValueOnce(failure(403))
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(store.forSession("m1", "30")).toEqual([])
+  githubPullRequest.mockResolvedValueOnce({ pullRequest })
+  await vi.advanceTimersByTimeAsync(15 * 60_000)
+  expect(store.forSession("m1", "30")[0]?.number).toBe(78)
+  githubSettings.mockResolvedValueOnce({ ...settings, authorized: false, actAsYou: false })
+  await vi.advanceTimersByTimeAsync(60_000)
+  expect(store.forSession("m1", "30")).toEqual([])
+})

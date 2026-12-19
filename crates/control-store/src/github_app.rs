@@ -1,11 +1,16 @@
 //! Per-user GitHub App grants. Tokens stay in central storage, never in client settings.
 use crate::entities::{
-    cp_github_app_authorizations as grants, cp_login_sessions as sessions, cp_users as users,
+    cp_catalogs as catalogs, cp_github_app_authorizations as grants, cp_login_sessions as sessions,
+    cp_machine_registrations as registrations, cp_members as members, cp_users as users,
 };
 use crate::{ControlStore, Error, Result, now_ms};
-use sea_orm::sea_query::{Cond, Expr, Func, OnConflict};
+use sea_orm::sea_query::{
+    Alias, Cond, Expr, ExprTrait, Func, JoinType, OnConflict, Query, SelectStatement,
+    extension::postgres::PgExpr,
+};
 use sea_orm::{
-    ColumnTrait, DatabaseTransaction, EntityTrait, QueryFilter, QuerySelect, Set, TransactionTrait,
+    ColumnTrait, ConnectionTrait, DatabaseTransaction, EntityTrait, QueryFilter, QuerySelect, Set,
+    TransactionTrait,
 };
 use serde::Serialize;
 
@@ -213,5 +218,131 @@ impl ControlStore {
             return Err(Error::Invalid("GitHub App authorization is required"));
         }
         Ok(())
+    }
+
+    /// Users with an enabled App grant whose Team has a live catalog matching this branch.
+    pub async fn github_app_branch_user_ids(
+        &self,
+        client_id: &str,
+        repository: &str,
+        head_owner: &str,
+        branch: &str,
+    ) -> Result<Vec<String>> {
+        let query =
+            github_app_branch_users_query(client_id, repository, head_owner, branch, now_ms());
+        self.db
+            .query_all(&query)
+            .await?
+            .into_iter()
+            .map(|row| Ok(row.try_get::<String>("", "user_id")?))
+            .collect()
+    }
+}
+
+fn github_app_branch_users_query(
+    client_id: &str,
+    repository: &str,
+    head_owner: &str,
+    branch: &str,
+    now: i64,
+) -> SelectStatement {
+    let branches = Func::coalesce([
+        Expr::col((catalogs::Entity, catalogs::Column::Snapshot)).get_json_field("githubBranches"),
+        Expr::val("[]").cast_as(Alias::new("jsonb")),
+    ]);
+    let repositories = Func::coalesce([
+        Expr::col(Alias::new("b")).get_json_field("repositories"),
+        Expr::val("[]").cast_as(Alias::new("jsonb")),
+    ]);
+    let branch_match = Query::select()
+        .expr(Expr::val(1_i32))
+        .from_function(
+            Func::cust("jsonb_array_elements").arg(branches),
+            Alias::new("b"),
+        )
+        .from_function(
+            Func::cust("jsonb_array_elements").arg(repositories),
+            Alias::new("r"),
+        )
+        .and_where(
+            Func::lower(Expr::col(Alias::new("r")).cast_json_field("repository"))
+                .eq(repository.to_ascii_lowercase()),
+        )
+        .and_where(
+            Func::lower(Func::cust("split_part").args([
+                Expr::col(Alias::new("r")).cast_json_field("headRepository"),
+                Expr::val("/"),
+                Expr::val(1_i32),
+            ]))
+            .eq(head_owner.to_ascii_lowercase()),
+        )
+        .and_where(
+            Expr::col(Alias::new("r"))
+                .cast_json_field("branch")
+                .eq(branch),
+        )
+        .to_owned();
+    let usable_grant = Cond::any()
+        .add(Expr::col((grants::Entity, grants::Column::ExpiresAt)).is_null())
+        .add(Expr::col((grants::Entity, grants::Column::ExpiresAt)).gt(now))
+        .add(
+            Cond::all()
+                .add(Expr::col((grants::Entity, grants::Column::RefreshToken)).is_not_null())
+                .add(Expr::col((grants::Entity, grants::Column::RefreshExpiresAt)).gt(now)),
+        );
+    Query::select()
+        .distinct()
+        .column((grants::Entity, grants::Column::UserId))
+        .from(grants::Entity)
+        .join(
+            JoinType::InnerJoin,
+            members::Entity,
+            Expr::col((members::Entity, members::Column::UserId))
+                .equals((grants::Entity, grants::Column::UserId)),
+        )
+        .join(
+            JoinType::InnerJoin,
+            registrations::Entity,
+            Expr::col((registrations::Entity, registrations::Column::TeamId))
+                .equals((members::Entity, members::Column::TeamId)),
+        )
+        .join(
+            JoinType::InnerJoin,
+            catalogs::Entity,
+            Expr::col((catalogs::Entity, catalogs::Column::RegistrationId))
+                .equals((registrations::Entity, registrations::Column::Id)),
+        )
+        .and_where(Expr::col((grants::Entity, grants::Column::ClientId)).eq(client_id))
+        .and_where(Expr::col((grants::Entity, grants::Column::ActAsYou)).eq(true))
+        .cond_where(usable_grant)
+        .and_where(Expr::col((registrations::Entity, registrations::Column::Revoked)).eq(false))
+        .and_where(Expr::exists(branch_match))
+        .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sea_orm::sea_query::PostgresQueryBuilder;
+
+    #[test]
+    fn branch_users_query_matches_catalog_branches_with_typed_identifiers() {
+        let sql = github_app_branch_users_query(
+            "client",
+            "Upstream/Project",
+            "Octocat",
+            "feat/webhooks",
+            1_000,
+        )
+        .to_string(PostgresQueryBuilder);
+        assert!(str::contains(
+            &sql,
+            "\"cp_github_app_authorizations\".\"user_id\""
+        ));
+        assert!(str::contains(&sql, "jsonb_array_elements"));
+        assert!(str::contains(&sql, "split_part"));
+        assert!(str::contains(&sql, "upstream/project"));
+        assert!(str::contains(&sql, "octocat"));
+        assert!(str::contains(&sql, "feat/webhooks"));
     }
 }

@@ -227,6 +227,7 @@ separated lists are split on `,`, trimmed, and empty items dropped.
 | `DESKFLEET_GITHUB_CLIENT_ID`, `DESKFLEET_GITHUB_CLIENT_SECRET` | for GitHub login | unset | GitHub OAuth app credentials. Set both to enable GitHub login; keep the secret in the supervisor’s secret store. |
 | `DESKFLEET_GOOGLE_CLIENT_ID`, `DESKFLEET_GOOGLE_CLIENT_SECRET` | for Google login | unset | Google OAuth Web application credentials. Set both to enable Google login; keep the secret in the supervisor’s secret store. |
 | `DESKFLEET_GITHUB_APP_SLUG`, `DESKFLEET_GITHUB_APP_CLIENT_ID`, `DESKFLEET_GITHUB_APP_CLIENT_SECRET` | for GitHub settings | unset | Separate GitHub App registration for repository integration. Set all three; the client secret remains server-side. |
+| `DESKFLEET_GITHUB_APP_WEBHOOK_SECRET` | optional with GitHub App | unset | Shared secret for signed GitHub App webhooks at `<DESKFLEET_PUBLIC_URL>/api/integrations/github/webhook`. Enables push-driven PR status updates instead of periodic polling. |
 | `DESKFLEET_WEBAUTHN_RP_ID` | no | Web hostname | Stable Passkey relying-party ID. |
 | `DESKFLEET_SMTP_HOST` | outside localhost | unset | Mandatory STARTTLS mail relay. |
 | `DESKFLEET_SMTP_PORT` | no | 587 | SMTP submission port. |
@@ -312,9 +313,13 @@ authorization. This integration does not request broad OAuth scopes.
 
 Session rows show Draft, Open, Merged, or Closed beside their activity indicator.
 They match GitHub remotes and the checked-out branch, including fork branches;
-detached HEADs and branches without a matching PR have no PR indicator. Status
-refreshes while the application is visible and when it regains focus. Archived
-generated checkouts no longer provide live branch information.
+detached HEADs and branches without a matching PR have no PR indicator. When
+`DESKFLEET_GITHUB_APP_WEBHOOK_SECRET` is configured and the App delivers
+**Pull requests** webhooks to `<DESKFLEET_PUBLIC_URL>/api/integrations/github/webhook`,
+the server verifies `X-Hub-Signature-256` and notifies matching connected clients
+over WebSocket so sidebar PR indicators update without periodic polling; without a
+webhook secret, clients fall back to periodic refreshes while visible and on focus.
+Archived generated checkouts no longer provide live branch information.
 
 ### Login and mail delivery
 
