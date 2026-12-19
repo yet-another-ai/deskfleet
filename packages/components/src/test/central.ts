@@ -61,6 +61,8 @@ export function fakeCentral(options: FakeCentralOptions = {}) {
     ],
     enrollment: options.enrollment,
     superAgentConfig: { mode: "hosted", hostedConfigured: true, canConfigure: true, byoa: null } as SuperAgentConfig,
+    promptSnippets: [] as Array<{ id: string; command: string; description: string; content: string }>,
+    promptSnippetsRevision: 0,
   }
   const status = () => ({ serverUrl: "https://fleet.example", siteAdmin: state.signedIn && state.siteAdmin, user: state.signedIn ? { id: "user-1", name: "Ada", email: "ada@example.test" } : undefined })
   const teamTurnSettings = () => ({ availability: state.teamTurn.availability, urls: [...state.teamTurn.urls], secretConfigured: state.teamTurn.secret !== undefined })
@@ -101,6 +103,20 @@ export function fakeCentral(options: FakeCentralOptions = {}) {
     githubSettings: vi.fn<CentralApi["githubSettings"]>(async () => ({ configured: false, manageUrl: null, authorized: false, login: null, actAsYou: false })),
     githubPullRequest: vi.fn<CentralApi["githubPullRequest"]>(async () => ({ pullRequest: null })),
     githubRepositoryItems: vi.fn<CentralApi["githubRepositoryItems"]>(async () => ({ items: [], nextCursor: null })),
+    promptSnippets: vi.fn<CentralApi["promptSnippets"]>(async () => ({
+      snippets: state.promptSnippets.map(snippet => ({ ...snippet })),
+      revision: state.promptSnippetsRevision,
+      updatedAt: state.promptSnippetsRevision ? "2026-12-19T00:00:00.000Z" : null,
+    })),
+    updatePromptSnippets: vi.fn<CentralApi["updatePromptSnippets"]>(async snippets => {
+      state.promptSnippets = snippets.map(snippet => ({ ...snippet }))
+      state.promptSnippetsRevision += 1
+      return {
+        snippets: state.promptSnippets.map(snippet => ({ ...snippet })),
+        revision: state.promptSnippetsRevision,
+        updatedAt: "2026-12-19T00:00:00.000Z",
+      }
+    }),
     search: vi.fn<CentralApi["search"]>(async () => ({ results: [] })),
     scheduleSnapshot: vi.fn<CentralApi["scheduleSnapshot"]>(async () => ({ tasks: [], lastObservedAt: null })),
     manageGithub: vi.fn(async () => {}),

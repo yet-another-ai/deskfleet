@@ -42,6 +42,7 @@ test("route templates remove encoded identifiers and query values", () => {
 
 test.each([
   ["PUT", "/api/me/telemetry-consent?token=secret", "/api/me/telemetry-consent"],
+  ["PUT", "/api/me/prompt-snippets", "/api/me/prompt-snippets"],
   ["PUT", "/api/push/subscription", "/api/push/subscription"],
   ["DELETE", "/api/auth/sessions/private-session", "/api/auth/sessions/:sessionId"],
   ["POST", "/api/auth/sessions/renew", "/api/auth/sessions/renew"],

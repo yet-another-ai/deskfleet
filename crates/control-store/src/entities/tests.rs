@@ -65,6 +65,11 @@ async fn entity_mappings_match_migrated_schema() {
         .all(db)
         .await
         .expect("cp_cloud_agent_requests mapping");
+    cp_cloud_sync::Entity::find()
+        .limit(0)
+        .all(db)
+        .await
+        .expect("cp_cloud_sync mapping");
     cp_cloudflare_turn_collector::Entity::find()
         .limit(0)
         .all(db)

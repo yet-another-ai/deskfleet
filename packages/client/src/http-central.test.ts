@@ -950,6 +950,17 @@ test("GitHub App settings use account-owned routes and authorize through the bro
   expect(fetch.mock.calls.some(([input]) => (input as Request).url.includes("authorization/start"))).toBe(false)
 })
 
+test("reads and replaces the signed-in user's prompt snippets", async () => {
+  const snippets = [{ id: "one", command: "review", description: "Review", content: "Review the change." }]
+  const snapshot = { snippets, revision: 2, updatedAt: "2026-12-19T00:00:00.000Z" }
+  const f = setup()
+  f.responses.push(snapshot, { ...snapshot, revision: 3 })
+  expect(await f.client.promptSnippets()).toEqual(snapshot)
+  expect(await f.client.updatePromptSnippets(snippets)).toEqual({ ...snapshot, revision: 3 })
+  await expectRequest(f.fetch, 1, "https://fleet.example/api/me/prompt-snippets", { method: "GET" })
+  await expectRequest(f.fetch, 2, "https://fleet.example/api/me/prompt-snippets", { method: "PUT", body: JSON.stringify({ snippets }) })
+})
+
 test("GitHub pull-request lookup keeps fork identity and branch punctuation in query values", async () => {
   const pullRequest = { number: 78, title: "Show PR status", url: "https://github.com/upstream/deskfleet/pull/78", state: "open" }
   const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response(JSON.stringify({ pullRequest })))
