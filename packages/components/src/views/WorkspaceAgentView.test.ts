@@ -452,6 +452,11 @@ test.each([{ workspaceId: "A", ios: false }, { workspaceId: null, ios: true }])(
   await typeCommand("/review src/lib")
   await input.trigger("keydown", { key: "Enter", altKey: true })
   await flushPromises()
+  if (ios) {
+    expect(api.send).not.toHaveBeenCalled()
+    await wrapper.get(".composer-send").trigger("click")
+    await flushPromises()
+  }
   expect(api.send).toHaveBeenCalledExactlyOnceWith({ workspaceId, messageId: expect.any(String), text: "/review src/lib", command: { provider: "codex" } })
 })
 
@@ -1197,7 +1202,7 @@ test("native resume and network recovery reconcile a project without repeating a
   const { router, api, update } = await setup(initial, "team", true)
   const input = wrapper.get("textarea")
   api.send.mockRejectedValueOnce(new Error("Connection lost"))
-  await input.setValue("fix project A"); await input.trigger("keydown", { key: "Enter" }); await flushPromises()
+  await input.setValue("fix project A"); await wrapper.get(".composer-send").trigger("click"); await flushPromises()
   const id = api.send.mock.calls[0]![0].messageId
   expect(input.element.value).toBe("fix project A")
   update({ ...initial, messages: [message("from-mac", { text: "Sent from the Mac" })] })
