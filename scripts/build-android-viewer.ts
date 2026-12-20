@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process"
 import { copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, closeSync } from "node:fs"
 import { homedir } from "node:os"
-import { basename, join, resolve } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
 import { prepareAndroidNsh } from "./prepare-android-nsh.ts"
 
 export const MIN_ANDROID_API = 34
@@ -73,6 +73,10 @@ export function findNdkRoot(env: NodeJS.ProcessEnv = process.env, home: string =
   throw new Error(`Could not locate Android NDK r${MIN_NDK_MAJOR} or newer. Install NDK ${MIN_NDK_MAJOR}+ under Android SDK or set ANDROID_NDK_HOME.`)
 }
 
+function quoteBindgenArg(arg: string): string {
+  return /^[\w./:=+-]+$/u.test(arg) ? arg : `'${arg.replaceAll("'", "'\\''")}'`
+}
+
 export function buildAndroidViewerEnv(
   baseEnv: NodeJS.ProcessEnv,
   ndkRoot: string,
@@ -83,6 +87,18 @@ export function buildAndroidViewerEnv(
   const existingRustflags = baseEnv.CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS ?? baseEnv.RUSTFLAGS ?? ""
   const pageSizeFlag = `-C link-arg=-Wl,-z,max-page-size=${PAGE_SIZE_16KB}`
   const rustflags = existingRustflags ? `${existingRustflags} ${pageSizeFlag}` : pageSizeFlag
+  const sysroot = join(dirname(binDir), "sysroot")
+  const bindgenSysrootArgs = [
+    `--target=aarch64-linux-android${MIN_ANDROID_API}`,
+    quoteBindgenArg(`--sysroot=${sysroot}`),
+    "-isystem",
+    quoteBindgenArg(join(sysroot, "usr/include/aarch64-linux-android")),
+    "-isystem",
+    quoteBindgenArg(join(sysroot, "usr/include")),
+  ].join(" ")
+  const existingBindgenArgs =
+    baseEnv.BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android ?? baseEnv.BINDGEN_EXTRA_CLANG_ARGS ?? ""
+  const bindgenArgs = existingBindgenArgs ? `${bindgenSysrootArgs} ${existingBindgenArgs}` : bindgenSysrootArgs
   const exe = process.platform === "win32" ? ".exe" : ""
   return {
     ...baseEnv,
@@ -93,6 +109,7 @@ export function buildAndroidViewerEnv(
     AR_aarch64_linux_android: join(binDir, `llvm-ar${exe}`),
     CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER: clang,
     CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS: rustflags,
+    BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android: bindgenArgs,
     CMAKE_TOOLCHAIN_FILE_aarch64_linux_android: join(ndkRoot, "build/cmake/android.toolchain.cmake"),
     CMAKE_ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES: "ON",
     ANDROID_ABI: "arm64-v8a",

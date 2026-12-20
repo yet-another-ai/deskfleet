@@ -47,6 +47,9 @@ test("prepareOhosNsh stages native declarations outside build/ with lowercase in
   prepareOhosNsh(repoRoot)
   const typesDir = join(repoRoot, "packages/capacitor-bridge/ohos/src/main/cpp/types/libnsh_platform_harmonyos")
   assert.equal(existsSync(join(typesDir, "index.d.ts")), true)
+  const dts = readFileSync(join(typesDir, "index.d.ts"), "utf8")
+  assert.match(dts, /export declare function viewerControlsHit\(handle: number, x: number, y: number\): boolean/)
+  assert.doesNotMatch(dts, /viewerDragToolbar|viewerDismissPanel/)
   const pkg = JSON.parse(readFileSync(join(typesDir, "oh-package.json5"), "utf8")) as { types?: string }
   assert.equal(pkg.types, "./index.d.ts")
 })
