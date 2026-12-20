@@ -132,7 +132,7 @@ fn cli_status() -> io::Result<ServiceStatus> {
     }
     let installed_exe = executable_path()?;
     if installed_exe.try_exists()?
-        && fs::canonicalize(&bundled).ok() == fs::canonicalize(&installed_exe).ok()
+        && fs::canonicalize(&bundled)? == fs::canonicalize(&installed_exe)?
     {
         return Ok(current);
     }
@@ -194,10 +194,9 @@ pub(super) fn read_installed_record() -> io::Result<Option<InstalledRecord>> {
     }
 }
 
-pub(super) fn installed_version_floor() -> io::Result<SemVer> {
+pub(super) fn installed_version_floor(recorded: Option<&InstalledRecord>) -> io::Result<SemVer> {
     let compiled = SemVer::from_str(env!("CARGO_PKG_VERSION"))?;
-    let recorded =
-        read_installed_record()?.and_then(|record| SemVer::from_str(&record.version).ok());
+    let recorded = recorded.and_then(|record| SemVer::from_str(&record.version).ok());
     Ok(match recorded {
         Some(version) if version > compiled => version,
         _ => compiled,

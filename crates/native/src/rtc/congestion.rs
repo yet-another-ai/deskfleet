@@ -10,12 +10,6 @@ pub const INITIAL_BITRATE_BPS: u32 = 550_000;
 /// Standard video ceiling, independent of the initial transport estimate.
 pub const DEFAULT_VIDEO_CEILING_BPS: u32 = 8_000_000;
 
-/// Historical high-bandwidth LAN floor retained for probe helpers (200 Mbps).
-pub const PYROWAVE_MIN_BANDWIDTH_BPS: u32 = 200_000_000;
-
-/// Historical congestion floor retained for probe helpers (120 Mbps).
-pub const PYROWAVE_DOWNGRADE_BANDWIDTH_BPS: u32 = 120_000_000;
-
 /// Starting target bitrate for PyroWave sessions (200 Mbps).
 pub const PYROWAVE_INITIAL_BITRATE_BPS: u32 = 200_000_000;
 

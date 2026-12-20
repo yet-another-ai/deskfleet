@@ -10,7 +10,7 @@ use webrtc::peer_connection::{
     RTCPeerConnectionState,
 };
 
-use super::{IceCandidate, PeerEvent, PeerState, channels, lan, ports};
+use super::{IceCandidate, PeerEvent, PeerState, channels, ports};
 
 pub(super) struct Handler {
     pub(super) channels: channels::Channels,
@@ -21,8 +21,6 @@ pub(super) struct Handler {
     pub(super) incoming_video: Option<super::receive::IncomingTrack>,
     pub(super) incoming_audio: Option<super::receive::IncomingTrack>,
     pub(super) ports: ports::Forwarding,
-    pub(super) pc_slot: lan::PeerConnectionSlot,
-    pub(super) closed: tokio::sync::watch::Receiver<bool>,
 }
 
 #[async_trait::async_trait]
@@ -80,14 +78,6 @@ impl PeerConnectionEventHandler for Handler {
                 self.ports
                     .attach(Arc::clone(&channel), self.events.clone())
                     .await
-            }
-            Ok(label) if label == lan::BW_PROBE_CHANNEL => {
-                lan::spawn_probe_responder(
-                    Arc::clone(&channel),
-                    self.pc_slot.clone(),
-                    self.closed.clone(),
-                );
-                Ok(())
             }
             Ok(_) => {
                 channels::register(

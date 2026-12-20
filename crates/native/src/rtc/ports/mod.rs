@@ -40,6 +40,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const SEND_TIMEOUT: Duration = Duration::from_secs(30);
 const HAPPY_EYEBALLS_DELAY: Duration = Duration::from_millis(15);
 const EPHEMERAL_BIND_ATTEMPTS: usize = 8;
+const _: () = assert!(EPHEMERAL_BIND_ATTEMPTS > 0);
 const LOOPBACK_UNKNOWN: u8 = 0;
 const LOOPBACK_V4: u8 = 4;
 const LOOPBACK_V6: u8 = 6;
@@ -123,10 +124,7 @@ impl LoopbackListener {
                 }
             }
         }
-        let v4 = match last_v4 {
-            Some(v4) => v4,
-            None => TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?,
-        };
+        let v4 = last_v4.expect("EPHEMERAL_BIND_ATTEMPTS > 0");
         tracing::warn!(
             port = v4.local_addr().map(|addr| addr.port()).unwrap_or(0),
             "could not bind matching IPv6 loopback port after retries; falling back to 127.0.0.1"
@@ -436,8 +434,18 @@ impl Bridge {
                         Err(error) => return Err(error.into()),
                     };
                     self.deadline.check()?;
-                    if self.connections.len() >= MAX_CONNECTIONS { continue; }
-                    if socket.set_nodelay(true).is_err() { continue; }
+                    if self.connections.len() >= MAX_CONNECTIONS {
+                        tracing::debug!(
+                            active = self.connections.len(),
+                            limit = MAX_CONNECTIONS,
+                            "dropping forwarded connection: max connections reached"
+                        );
+                        continue;
+                    }
+                    if let Err(error) = socket.set_nodelay(true) {
+                        tracing::debug!(%error, "dropping forwarded connection: set_nodelay failed");
+                        continue;
+                    }
                     self.last_id = self.last_id.checked_add(1).ok_or_else(|| error("connection IDs exhausted"))?;
                     let id = self.last_id;
                     self.send(Frame::Open(id, self.target.ok_or_else(|| error("missing target"))?))?;
@@ -529,7 +537,12 @@ impl Bridge {
                 };
                 match socket {
                     Ok(socket) => {
-                        if socket.set_nodelay(true).is_err() {
+                        if let Err(error) = socket.set_nodelay(true) {
+                            tracing::debug!(
+                                %error,
+                                id,
+                                "resetting forwarded connection: set_nodelay failed"
+                            );
                             return self.send(Frame::Reset(id));
                         }
                         let mut connection =
@@ -786,8 +799,8 @@ async fn wait_for_data_capacity(
     deadline: Deadline,
     outgoing_ctrl: &mut mpsc::Receiver<Frame>,
 ) -> Result<()> {
-    // Match lan probe pacing: yield first so Windows' ~15.6 ms sleep quantum does
-    // not throttle every CHUNK_BYTES retry near the soft send cap.
+    // Yield first so Windows' ~15.6 ms sleep quantum does not throttle every
+    // CHUNK_BYTES retry near the soft send cap.
     let mut short_spins = 0u32;
     loop {
         deadline.check()?;

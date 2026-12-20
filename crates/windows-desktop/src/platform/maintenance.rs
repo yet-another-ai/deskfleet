@@ -259,7 +259,8 @@ fn handle_request(pipe: &mut Pipe) -> io::Result<(bool, String)> {
         }
     };
 
-    let floor = installed_version_floor()?;
+    let existing_record = read_installed_record()?;
+    let floor = installed_version_floor(existing_record.as_ref())?;
     let installed_sha256 = executable
         .try_exists()?
         .then(|| sha256_file(&executable).ok().map(|(hash, _)| hash))
@@ -278,7 +279,6 @@ fn handle_request(pipe: &mut Pipe) -> io::Result<(bool, String)> {
     };
     if !needs_replace {
         let _ = fs::remove_file(&staging);
-        let existing_record = read_installed_record().ok().flatten();
         if should_update_installed_record(
             existing_record.as_ref(),
             &candidate_version,

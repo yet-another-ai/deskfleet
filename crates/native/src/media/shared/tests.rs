@@ -202,7 +202,6 @@ fn video(value: u8, keyframe: bool) -> Packet {
 fn config() -> DesktopConfig {
     DesktopConfig {
         display_id: 1,
-        force_codec: false,
         fps: 1.0,
         bitrate_bps: 150_000,
         max_bitrate_bps: 0,
@@ -524,8 +523,7 @@ async fn pyrowave_viewers_keep_streaming_under_low_estimated_bitrate() {
     let pool = DesktopStreamPool::default();
     let capture = CaptureState::new();
     let viewer = TestViewer::new();
-    let threshold = crate::rtc::pyrowave_downgrade_bandwidth_bps() as f64;
-    viewer.bitrate.send_replace(threshold / 2.0);
+    viewer.bitrate.send_replace(60_000_000.0);
     let stream = pool
         .start_with(
             viewer.clone(),

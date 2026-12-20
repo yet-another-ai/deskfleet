@@ -33,8 +33,6 @@ pub enum MediaError {
     /// The negotiated video encoder failed. Audio encoder failures stay on [`Self::Encoder`].
     #[error(transparent)]
     VideoEncoder(EncoderError),
-    #[error("PyroWave LAN bandwidth fell below threshold")]
-    LowBandwidth,
     #[error("media worker failed: {0}")]
     Worker(#[from] tokio::task::JoinError),
     #[error("cannot open Screen Recording settings: {0}")]
@@ -57,13 +55,12 @@ pub enum MediaError {
 }
 
 impl MediaError {
-    /// Encoder failures skip a codec. Low-bandwidth remains classified for callers.
+    /// Encoder failures skip a codec.
     pub(crate) fn fallback_reason(&self) -> Option<&'static str> {
         match self {
             Self::VideoEncoder(_) | Self::EncoderStall | Self::Service { encoder: true, .. } => {
                 Some("encoder")
             }
-            Self::LowBandwidth => Some("lowBandwidth"),
             Self::Shared(error) => error.fallback_reason(),
             _ => None,
         }
@@ -76,8 +73,12 @@ pub async fn audio_supported() -> bool {
     if crate::android_scrcpy::is_configured() {
         return false;
     }
-    if matches!(crate::screen_bridge::supported().await, Ok(Some(_))) {
-        return false;
+    match crate::screen_bridge::supported().await {
+        Ok(Some(_)) => return false,
+        Ok(None) => {}
+        Err(error) => {
+            tracing::warn!(%error, "screen bridge support probe failed during audio check");
+        }
     }
     platform_audio_supported().await
 }
@@ -85,19 +86,38 @@ pub async fn audio_supported() -> bool {
 async fn platform_audio_supported() -> bool {
     #[cfg(target_os = "linux")]
     {
-        tokio::task::spawn_blocking(deskfleet_capture::linux_audio_supported)
-            .await
-            .unwrap_or(false)
+        match tokio::task::spawn_blocking(deskfleet_capture::linux_audio_supported).await {
+            Ok(supported) => supported,
+            Err(error) => {
+                tracing::warn!(%error, "Linux audio support probe task failed");
+                false
+            }
+        }
     }
     #[cfg(windows)]
     {
-        tokio::task::spawn_blocking(|| match crate::windows_desktop::Client::connect() {
-            Ok(Some(mut client)) => client.audio_supported().unwrap_or(false),
+        match tokio::task::spawn_blocking(|| match crate::windows_desktop::Client::connect() {
+            Ok(Some(mut client)) => match client.audio_supported() {
+                Ok(supported) => supported,
+                Err(error) => {
+                    tracing::warn!(%error, "Windows desktop service audio support probe failed");
+                    false
+                }
+            },
             Ok(None) => deskfleet_capture::windows_audio_supported(),
-            Err(_) => false,
+            Err(error) => {
+                tracing::warn!(%error, "Windows desktop service connect failed during audio check");
+                false
+            }
         })
         .await
-        .unwrap_or(false)
+        {
+            Ok(supported) => supported,
+            Err(error) => {
+                tracing::warn!(%error, "Windows audio support probe task failed");
+                false
+            }
+        }
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     {
@@ -208,9 +228,6 @@ pub async fn request_screen_capture_access() -> Result<Option<bool>, MediaError>
 #[cfg_attr(any(windows, test), derive(serde::Serialize, serde::Deserialize))]
 pub struct DesktopConfig {
     pub display_id: u32,
-    /// Retained for pinned manual codec selections; ignored by capture sharing.
-    #[cfg_attr(any(windows, test), serde(skip))]
-    pub force_codec: bool,
     pub fps: f64,
     /// Adaptive bitrate ceiling in bits/sec (default 8 Mbps). GCC/TWCC targets
     /// are clamped to this value before live encoder updates.
@@ -356,7 +373,6 @@ mod tests {
     fn invalid_settings_fail_before_capture() {
         let mut config = DesktopConfig {
             display_id: 0,
-            force_codec: false,
             fps: 60.0,
             bitrate_bps: 8_000_000,
             max_bitrate_bps: 0,
@@ -384,7 +400,6 @@ mod tests {
     fn preview_dimensions_fit_landscape_portrait_and_small_displays() {
         let config = DesktopConfig {
             display_id: 0,
-            force_codec: false,
             fps: 1.0,
             bitrate_bps: 150_000,
             max_bitrate_bps: 0,
@@ -408,10 +423,6 @@ mod tests {
             Some("encoder")
         );
         assert_eq!(MediaError::EncoderStall.fallback_reason(), Some("encoder"));
-        assert_eq!(
-            MediaError::Shared(Arc::new(MediaError::LowBandwidth)).fallback_reason(),
-            Some("lowBandwidth")
-        );
         assert_eq!(
             MediaError::Encoder(EncoderError::Unsupported("opus")).fallback_reason(),
             None
