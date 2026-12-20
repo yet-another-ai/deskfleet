@@ -464,7 +464,7 @@ function keydown(event: KeyboardEvent): void {
   // WebKit can deliver compositionend before the IME's confirming Enter.
   if (event.isComposing || completion.composing || (event.key === "Enter" && event.keyCode === 229)) return
   if (completion.keydown(event)) return
-  if (props.hosted && client.mobile) return
+  if (client.mobile) return
   if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); submit() }
 }
 

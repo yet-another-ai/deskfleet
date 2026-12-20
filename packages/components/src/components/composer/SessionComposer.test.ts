@@ -1,9 +1,10 @@
-import { client as platformClient } from "@deskfleet/client/platform"
+import { client as platformClient, getClient } from "@deskfleet/client/platform"
 import type { GithubRepositoryItem } from "@deskfleet/client/central"
 import { DOMWrapper, flushPromises, mount } from "@vue/test-utils"
 import { createPinia, disposePinia } from "pinia"
 import { afterEach, expect, test, vi } from "vitest"
 import { ref } from "vue"
+import { platformClientKey } from "../../composables/usePlatformClient.ts"
 import { i18n } from "../../i18n/index.ts"
 import { router } from "../../router/index.ts"
 import { buildPromptContent, previewPromptContent, sessionTitleFromDraft, type ComposerAttachment } from "../../services/composer-attachments.ts"
@@ -655,6 +656,30 @@ test("removing an uploading attachment aborts the upload and retrying a failed u
     expect(attempt).toBe(3)
     expect(wrapper.find("[data-attachment-retry]").exists()).toBe(false)
     expect(wrapper.get('[aria-label="Send"]').attributes("disabled")).toBeUndefined()
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+test("mobile session composer lets Enter insert a newline instead of submitting", async () => {
+  pinia = createPinia()
+  const wrapper = mount(SessionComposer, {
+    props: { location: yoloLocation, modelValue: "First line" },
+    global: {
+      plugins: [pinia, router, i18n],
+      provide: { [platformClientKey as symbol]: { ...getClient(), platform: "web", mobile: true } },
+      stubs: { AgentConfigurationSelector: true },
+    },
+  })
+  try {
+    await flushPromises()
+    const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })
+    wrapper.get("textarea").element.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(false)
+    expect(wrapper.emitted("submit")).toBeUndefined()
+
+    await wrapper.get("button.composer-send").trigger("click")
+    expect(wrapper.emitted("submit")).toEqual([["backlog"]])
   } finally {
     wrapper.unmount()
   }
