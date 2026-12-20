@@ -54,6 +54,10 @@ export function findOhosNdkRoot(env: NodeJS.ProcessEnv = process.env, home: stri
   )
 }
 
+function quoteBindgenArg(arg: string): string {
+  return /^[\w./:=+-]+$/u.test(arg) ? arg : `'${arg.replaceAll("'", "'\\''")}'`
+}
+
 export function buildOhosViewerEnv(
   baseEnv: NodeJS.ProcessEnv,
   ndkRoot: string,
@@ -66,6 +70,20 @@ export function buildOhosViewerEnv(
   const exe = process.platform === "win32" ? ".exe" : ""
   const targetSnake = rustTarget.replaceAll("-", "_")
   const targetUpper = targetSnake.toUpperCase()
+  const sysroot = join(ndkRoot, "sysroot")
+  const sysrootTriple = OHOS_ARCH_SPECS[rustTarget]?.sysrootTriple ?? rustTarget.replace("-unknown-", "-")
+  const bindgenSysrootArgs = [
+    `--target=${sysrootTriple}`,
+    quoteBindgenArg(`--sysroot=${sysroot}`),
+    "-D__MUSL__",
+    "-isystem",
+    quoteBindgenArg(join(sysroot, "usr/include", sysrootTriple)),
+    "-isystem",
+    quoteBindgenArg(join(sysroot, "usr/include")),
+  ].join(" ")
+  const bindgenKey = `BINDGEN_EXTRA_CLANG_ARGS_${targetSnake}`
+  const existingBindgenArgs = baseEnv[bindgenKey] ?? baseEnv.BINDGEN_EXTRA_CLANG_ARGS ?? ""
+  const bindgenArgs = existingBindgenArgs ? `${bindgenSysrootArgs} ${existingBindgenArgs}` : bindgenSysrootArgs
   // `napi-build-ohos` appends `/native/sysroot/usr/lib/<triple>` to `OHOS_NDK_HOME`.
   const ohosNdkHome = basename(ndkRoot) === "native" ? dirname(ndkRoot) : ndkRoot
   return {
@@ -75,6 +93,7 @@ export function buildOhosViewerEnv(
     [`CXX_${targetSnake}`]: clangxx,
     [`AR_${targetSnake}`]: join(binDir, `llvm-ar${exe}`),
     [`CARGO_TARGET_${targetUpper}_LINKER`]: clang,
+    [bindgenKey]: bindgenArgs,
     [`CMAKE_TOOLCHAIN_FILE_${targetSnake}`]: join(ndkRoot, "build/cmake/ohos.toolchain.cmake"),
     CMAKE_POLICY_VERSION_MINIMUM: "3.5",
     ...(release

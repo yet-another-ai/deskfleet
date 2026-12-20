@@ -80,7 +80,7 @@ pub(crate) enum Command {
 
 pub(crate) use deskfleet_viewer_controls::{CodecPreference, Status};
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Display {
     pub(crate) id: u32,
@@ -90,7 +90,7 @@ pub(crate) struct Display {
     pub(crate) height: u32,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct UiState {
     pub(crate) status: Status,

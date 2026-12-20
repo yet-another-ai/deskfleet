@@ -579,9 +579,7 @@ class DeskFleetBridge : Plugin() {
         @JvmStatic external fun nativeControlsOwnFocus(handle: Long): Boolean
         @JvmStatic external fun nativeControlEffects(state: String, action: String): String
         @JvmStatic external fun nativeMountViewer(activity: Activity, keyboard: View, overlay: NshView): SurfaceView
-        @JvmStatic external fun nativeDismissPanel(handle: Long): Boolean
-        @JvmStatic external fun nativeControlsHit(handle: Long, x: Float, y: Float, grip: Boolean): Boolean
-        @JvmStatic external fun nativeDragToolbar(handle: Long, dx: Float, dy: Float)
+        @JvmStatic external fun nativeControlsHit(handle: Long, x: Float, y: Float): Boolean
         @JvmStatic external fun nativeAttachControls(view: NshView, callback: Any, stateJson: String): Long
         @JvmStatic external fun nativeUpdateControls(handle: Long, stateJson: String)
         @JvmStatic external fun nativeDetachControls(handle: Long)

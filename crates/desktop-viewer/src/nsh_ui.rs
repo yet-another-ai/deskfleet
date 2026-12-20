@@ -1,4 +1,4 @@
-//! The native surface uses the desktop UI's translations and color tokens.
+//! Shared Lucide vector icons, surface color tokens, and locale lookup.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -6,59 +6,44 @@ use std::sync::OnceLock;
 use nsh_core::element::ImageSrc;
 use nsh_core::prelude::*;
 
-use crate::protocol::{Codec, CodecPreference, Status, UiState};
-
 #[derive(Clone, Copy)]
 pub(crate) struct Palette {
+    #[cfg_attr(
+        any(target_os = "android", target_os = "ios", target_env = "ohos"),
+        allow(dead_code)
+    )]
     pub(crate) surface: u32,
-    pub(crate) control: u32,
-    pub(crate) hover: u32,
-    pub(crate) border: u32,
-    pub(crate) text: u32,
+    #[cfg(test)]
     pub(crate) muted: u32,
-    pub(crate) faint: u32,
-    pub(crate) success: u32,
-    /// Degraded stream quality; always shown beside a text label.
-    pub(crate) warning: u32,
-    pub(crate) danger: u32,
-    pub(crate) accent: u32,
 }
 
 impl Palette {
+    #[cfg_attr(
+        any(target_os = "android", target_os = "ios", target_env = "ohos"),
+        allow(dead_code)
+    )]
     pub(crate) fn new(dark: bool) -> Self {
         // packages/components/src/theme-tokens.css owns these design tokens.
         if dark {
             Self {
                 surface: 0x1f222a,
-                control: 0x23262f,
-                hover: 0x2a2e38,
-                border: 0x2c303a,
-                text: 0xe7e9ef,
+                #[cfg(test)]
                 muted: 0xa3a9b7,
-                faint: 0x7c8393,
-                success: 0x4cc38a,
-                warning: 0xe8c547,
-                danger: 0xf47c71,
-                accent: 0x8e9bff,
             }
         } else {
             Self {
                 surface: 0xffffff,
-                control: 0xffffff,
-                hover: 0xf3f4f8,
-                border: 0xe3e6ed,
-                text: 0x1b1f2b,
+                #[cfg(test)]
                 muted: 0x596173,
-                faint: 0x838a9a,
-                success: 0x167a4a,
-                warning: 0x9a7a00,
-                danger: 0xc4372f,
-                accent: 0x4a5bd4,
             }
         }
     }
 }
 
+#[cfg_attr(
+    any(target_os = "android", target_os = "ios", target_env = "ohos"),
+    allow(dead_code)
+)]
 pub(crate) fn label(locale: Option<&str>, key: &str) -> String {
     static EN: OnceLock<HashMap<String, String>> = OnceLock::new();
     static ZH: OnceLock<HashMap<String, String>> = OnceLock::new();
@@ -85,50 +70,6 @@ pub(crate) fn label(locale: Option<&str>, key: &str) -> String {
     .get(key)
     .expect("desktop translation exists")
     .clone()
-}
-
-pub(crate) fn codec_label(codec: Option<Codec>) -> &'static str {
-    codec.map_or("", |codec| codec_choice_name(codec.into()))
-}
-
-pub(crate) fn codec_choice_name(preference: CodecPreference) -> &'static str {
-    match preference {
-        CodecPreference::Auto => "Auto",
-        CodecPreference::H264 => "H.264",
-        CodecPreference::H265 => "HEVC",
-        CodecPreference::Av1 => "AV1",
-        CodecPreference::PyroWave => "PyroWave",
-    }
-}
-
-pub(crate) fn display_label(
-    locale: Option<&str>,
-    display: &crate::protocol::Display,
-    index: usize,
-) -> String {
-    let number = display
-        .display_number
-        .map_or_else(|| (index + 1).to_string(), |number| number.to_string());
-    let mut title = label(locale, "displayName").replace("{number}", &number);
-    if let Some(name) = &display.name {
-        title.push_str(" · ");
-        title.push_str(name);
-    }
-    label(locale, "displayOption")
-        .replace("{width}", &display.width.to_string())
-        .replace("{height}", &display.height.to_string())
-        .replace("{display}", &title)
-}
-
-pub(crate) fn status(ui: &UiState) -> String {
-    let key = match ui.status {
-        Status::Connecting => "connecting",
-        Status::Starting => "starting",
-        Status::Connected => "connected",
-        Status::Disconnected => "ready",
-        Status::Error => "connectionFailed",
-    };
-    label(ui.locale.as_deref(), key).replace("{codec}", codec_label(ui.codec))
 }
 
 /// The same Lucide paths used by DesktopView.vue; see ../LICENSE-lucide.
@@ -327,31 +268,5 @@ mod tests {
                 assert!(!label(Some(locale), key).is_empty());
             }
         }
-        let ui = UiState {
-            codec: Some(Codec::H265),
-            status: Status::Connected,
-            ..UiState::default()
-        };
-        assert_eq!(status(&ui), "Connected · HEVC");
-    }
-
-    #[test]
-    fn display_labels_keep_session_handles_out_of_user_facing_numbers() {
-        let windows: crate::protocol::Display = serde_json::from_str(
-            r#"{"id":65537,"displayNumber":2,"name":"Dell U2723QE (DP-1)","width":3840,"height":2160}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            display_label(Some("en-US"), &windows, 0),
-            "Display 2 · Dell U2723QE (DP-1) · 3840 × 2160"
-        );
-        let wayland: crate::protocol::Display =
-            serde_json::from_str(r#"{"id":4,"width":1920,"height":1080}"#).unwrap();
-        assert_eq!(
-            display_label(Some("zh-cmn-Hans-CN"), &wayland, 1),
-            "显示器 2 · 1920 × 1080"
-        );
-        assert_eq!(windows.id, 65537);
-        assert_eq!(wayland.id, 4);
     }
 }

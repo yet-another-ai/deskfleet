@@ -1,4 +1,4 @@
-//! Per-surface NSH controls binding for HarmonyOS NEXT (`nsh-platform-harmonyos`).
+//! Per-surface NSH TSX controls binding for HarmonyOS NEXT (`nsh-platform-harmonyos`).
 
 #![allow(unsafe_code)]
 
@@ -10,24 +10,16 @@ use napi_derive_ohos::napi;
 use napi_ohos::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
 use napi_ohos::{Env, Error, Result, Status};
 use nsh_platform_harmonyos::NshSurface;
-use serde::Deserialize;
 
-use crate::mobile_overlay::MobileOverlay;
-use crate::nsh_controls::{ToolbarState, controls_root};
+use crate::nsh_controls::ToolbarState;
+use crate::nsh_tsx::ControlsSlot;
 
-// Registers `nsh/base` UI sets and retains `nsh-platform-harmonyos`'s N-API exports
-// inside the combined `libnsh_platform_harmonyos.so` library.
-nsh_platform_harmonyos::app!();
-
-#[derive(Deserialize)]
-struct OhosControlsState {
-    #[serde(flatten)]
-    toolbar: ToolbarState,
-    insets: [f32; 4],
-}
+// Registers `nsh/base` + `deskfleet/viewer` UI sets and retains `nsh-platform-harmonyos`'s
+// N-API exports inside the combined `libnsh_platform_harmonyos.so` library.
+nsh_platform_harmonyos::app!(sets = [crate::nsh_tsx::viewer_registry]);
 
 struct ControlsHost {
-    overlay: Arc<Mutex<MobileOverlay>>,
+    slot: Arc<ControlsSlot>,
     alive: Arc<AtomicBool>,
 }
 
@@ -38,12 +30,12 @@ fn hosts() -> &'static Mutex<HashMap<i64, ControlsHost>> {
     HOSTS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn overlay(handle: i64) -> Option<Arc<Mutex<MobileOverlay>>> {
+fn slot_for(handle: i64) -> Option<Arc<ControlsSlot>> {
     hosts()
         .lock()
         .ok()?
         .get(&handle)
-        .map(|host| Arc::clone(&host.overlay))
+        .map(|host| Arc::clone(&host.slot))
 }
 
 #[napi]
@@ -59,11 +51,12 @@ pub fn viewer_attach_controls(
         false,
     >,
 ) -> Result<i64> {
-    let input: OhosControlsState =
+    let mut initial: ToolbarState =
         serde_json::from_str(&state_json).map_err(|error| Error::from_reason(error.to_string()))?;
+    initial.mobile = true;
     let alive = Arc::new(AtomicBool::new(true));
     let callback_alive = Arc::clone(&alive);
-    let (overlay, bridge) = MobileOverlay::attach(input.toolbar, input.insets, move |action| {
+    let slot = Arc::new(ControlsSlot::new(initial, move |action| {
         if !callback_alive.load(Ordering::Acquire) {
             return;
         }
@@ -71,11 +64,11 @@ pub fn viewer_attach_controls(
             return;
         };
         let _ = on_action.call(payload, ThreadsafeFunctionCallMode::NonBlocking);
-    });
-    surface.load_root(env, controls_root(bridge))?;
+    }));
+    surface.load_source(env, slot.source(), None)?;
     let handle = NEXT_HANDLE.fetch_add(1, Ordering::Relaxed);
     if let Ok(mut hosts) = hosts().lock()
-        && let Some(previous) = hosts.insert(handle, ControlsHost { overlay, alive })
+        && let Some(previous) = hosts.insert(handle, ControlsHost { slot, alive })
     {
         previous.alive.store(false, Ordering::Release);
     }
@@ -84,13 +77,11 @@ pub fn viewer_attach_controls(
 
 #[napi]
 pub fn viewer_update_controls(handle: i64, state_json: String) -> Result<()> {
-    let input: OhosControlsState =
+    let mut next: ToolbarState =
         serde_json::from_str(&state_json).map_err(|error| Error::from_reason(error.to_string()))?;
-    if let Some(overlay) = overlay(handle) {
-        overlay
-            .lock()
-            .expect("viewer layout lock")
-            .update(input.toolbar, input.insets);
+    next.mobile = true;
+    if let Some(slot) = slot_for(handle) {
+        slot.update(next);
     }
     Ok(())
 }
@@ -105,34 +96,13 @@ pub fn viewer_detach_controls(handle: i64) {
 }
 
 #[napi]
-pub fn viewer_controls_hit(handle: i64, x: f64, y: f64, grip: bool) -> bool {
-    overlay(handle).map_or(!grip, |overlay| {
-        overlay
-            .lock()
-            .expect("viewer layout lock")
-            .hit(x as f32, y as f32, grip)
-    })
-}
-
-#[napi]
-pub fn viewer_drag_toolbar(handle: i64, dx: f64, dy: f64) {
-    if let Some(overlay) = overlay(handle) {
-        overlay
-            .lock()
-            .expect("viewer layout lock")
-            .drag(dx as f32, dy as f32);
-    }
-}
-
-#[napi]
-pub fn viewer_dismiss_panel(handle: i64) -> bool {
-    overlay(handle)
-        .is_some_and(|overlay| overlay.lock().expect("viewer layout lock").dismiss_panel())
+pub fn viewer_controls_hit(handle: i64, x: f64, y: f64) -> bool {
+    slot_for(handle).is_none_or(|slot| slot.hits(x as f32, y as f32))
 }
 
 #[napi]
 pub fn viewer_controls_own_focus(handle: i64) -> bool {
-    overlay(handle).is_none_or(|overlay| overlay.lock().expect("viewer layout lock").owns_focus())
+    slot_for(handle).is_none_or(|slot| slot.capturing())
 }
 
 #[napi]

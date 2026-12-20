@@ -52,18 +52,6 @@ pub enum CodecPreference {
     PyroWave,
 }
 
-/// The toolbar's three dropdowns. At most one is open.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum Panel {
-    /// Input: pointer mode, keyboards, shortcuts, clipboard, and zoom.
-    Control,
-    /// Session: display, control permission, and connection.
-    Config,
-    /// Stream health: bitrate, frame rate, loss, and jitter.
-    Monitor,
-}
-
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(
     tag = "type",
@@ -77,10 +65,10 @@ pub enum Action<Key, Chord> {
         was_enabled: bool,
         display_changed: bool,
     },
+    ReleaseInput,
     ToggleControl,
     ToggleMouseMode,
     ToggleDrag,
-    ToggleCollapsed,
     SyncClipboard,
     Close,
     ToggleKeyboard,
@@ -94,17 +82,13 @@ pub enum Action<Key, Chord> {
         #[serde(default)]
         hardware_keyboard: bool,
     },
-    ToggleHackerKeyboard,
     SetAutoKeyboard(bool),
     SetPasteShift(bool),
     ToggleModifier(Key),
     Key(Key),
-    KeyboardMeasured(f32, f32),
     /// One complete chord. Earlier codes are held while the last is pressed.
     Shortcut(Chord),
     ToggleFullscreen,
-    /// Opens a panel, or closes it when it is already open.
-    TogglePanel(Panel),
     SelectDisplay(u32),
     SelectCodec(CodecPreference),
     SetRotation(VideoRotation),
@@ -117,17 +101,67 @@ pub enum Action<Key, Chord> {
     SecureAttention,
     Reconnect,
     Disconnect,
-    Measured(f32, f32),
-    PanelMeasured(f32),
-    FocusHandle,
-    BlurHandle,
-    SelectOpen(bool),
+}
+
+impl<Key, Chord> Action<Key, Chord> {
+    pub fn map<K2, C2>(
+        self,
+        map_key: impl FnOnce(Key) -> K2,
+        map_chord: impl FnOnce(Chord) -> C2,
+    ) -> Action<K2, C2> {
+        match self {
+            Self::SessionChanged {
+                was_enabled,
+                display_changed,
+            } => Action::SessionChanged {
+                was_enabled,
+                display_changed,
+            },
+            Self::ReleaseInput => Action::ReleaseInput,
+            Self::ToggleControl => Action::ToggleControl,
+            Self::ToggleMouseMode => Action::ToggleMouseMode,
+            Self::ToggleDrag => Action::ToggleDrag,
+            Self::SyncClipboard => Action::SyncClipboard,
+            Self::Close => Action::Close,
+            Self::ToggleKeyboard => Action::ToggleKeyboard,
+            Self::KeyboardHidden => Action::KeyboardHidden,
+            Self::RemoteTextInputFocus {
+                focused,
+                secure,
+                activated,
+                hardware_keyboard,
+            } => Action::RemoteTextInputFocus {
+                focused,
+                secure,
+                activated,
+                hardware_keyboard,
+            },
+            Self::SetAutoKeyboard(v) => Action::SetAutoKeyboard(v),
+            Self::SetPasteShift(v) => Action::SetPasteShift(v),
+            Self::ToggleModifier(k) => Action::ToggleModifier(map_key(k)),
+            Self::Key(k) => Action::Key(map_key(k)),
+            Self::Shortcut(c) => Action::Shortcut(map_chord(c)),
+            Self::ToggleFullscreen => Action::ToggleFullscreen,
+            Self::SelectDisplay(id) => Action::SelectDisplay(id),
+            Self::SelectCodec(c) => Action::SelectCodec(c),
+            Self::SetRotation(r) => Action::SetRotation(r),
+            Self::SetControl(v) => Action::SetControl(v),
+            Self::SetAudioMuted(v) => Action::SetAudioMuted(v),
+            Self::SetReverseScroll(v) => Action::SetReverseScroll(v),
+            Self::SetClipboardSharing(v) => Action::SetClipboardSharing(v),
+            Self::SetPinchZoom(v) => Action::SetPinchZoom(v),
+            Self::ResetZoom => Action::ResetZoom,
+            Self::SecureAttention => Action::SecureAttention,
+            Self::Reconnect => Action::Reconnect,
+            Self::Disconnect => Action::Disconnect,
+        }
+    }
 }
 
 /// NSH callbacks borrow static key names from the keyboard and shortcuts.
 pub type ToolbarAction = Action<&'static str, &'static [&'static str]>;
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum Status {
     #[default]

@@ -7,8 +7,6 @@ import {
   viewerControlsHit,
   viewerControlsOwnFocus,
   viewerDetachControls,
-  viewerDismissPanel,
-  viewerDragToolbar,
   viewerSendChord,
   viewerSendCommand,
   viewerSendPointer,
@@ -99,13 +97,10 @@ export struct RemoteDesktopView {
   private dragging: boolean = false;
   private pinchZoom: boolean = true;
   private fullscreen: boolean = deviceInfo.deviceType !== '2in1';
-  private hackerOpen: boolean = false;
   private imeFocused: boolean = false;
   private imeVisible: boolean = false;
   private suppressImeChange: boolean = false;
 
-  private viewportW: number = 960;
-  private viewportH: number = 640;
   private insets: Array<number> = [0, 0, 0, 0];
 
   private heldMouseMask: number = 0;
@@ -114,8 +109,6 @@ export struct RemoteDesktopView {
   private activeTouchMoved: boolean = false;
   private activeTouchMulti: boolean = false;
   private prevPinchScale: number = 1.0;
-  private prevDragOffsetX: number = 0;
-  private prevDragOffsetY: number = 0;
 
   private readonly onAvoidAreaChange = (_opts: window.AvoidAreaOptions): void => {
     this.refreshWindowInsets();
@@ -289,7 +282,7 @@ export struct RemoteDesktopView {
   }
 
   private snapshotJson(): string {
-    return `{"ui":${this.ui.rawJson},"mobile":true,"paused":${this.paused},"reverseScroll":${this.reverseScroll},"clipboardSharing":${this.clipboardSharing},"fullscreen":${this.fullscreen},"dark":${this.ui.dark},"pinchZoom":${this.pinchZoom},"relativeMouse":${this.relativeMouse},"keyboardOpen":${this.imeVisible || this.imeFocused},"hackerOpen":${this.hackerOpen},"pasteShift":${this.input.pasteShift},"dragging":${this.dragging},"modifiers":${JSON.stringify(this.input.modifiers)},"viewport":[${this.viewportW},${this.viewportH}],"insets":${JSON.stringify(this.insets)}}`;
+    return `{"ui":${this.ui.rawJson},"mobile":true,"paused":${this.paused},"reverseScroll":${this.reverseScroll},"clipboardSharing":${this.clipboardSharing},"fullscreen":${this.fullscreen},"dark":${this.ui.dark},"pinchZoom":${this.pinchZoom},"relativeMouse":${this.relativeMouse},"keyboardOpen":${this.imeVisible || this.imeFocused},"pasteShift":${this.input.pasteShift},"dragging":${this.dragging},"modifiers":${JSON.stringify(this.input.modifiers)},"insets":${JSON.stringify(this.insets)}}`;
   }
 
   private publishControls(): void {
@@ -341,10 +334,6 @@ export struct RemoteDesktopView {
     }
     if (kind === 'resetPointer') {
       viewerSendTouch(14, 0, 0, 0, 0);
-      return;
-    }
-    if (kind === 'hackerOpen') {
-      this.hackerOpen = effect.boolValue;
       return;
     }
     if (kind === 'modifiers') {
@@ -499,13 +488,7 @@ export struct RemoteDesktopView {
       this.focusVideoSurface();
       return true;
     }
-    if (this.hackerOpen) {
-      this.hackerOpen = false;
-      this.input.clearModifiers();
-      this.publishControls();
-      return true;
-    }
-    if (this.controlsHandle !== 0 && viewerDismissPanel(this.controlsHandle)) {
+    if (this.surface.onBackPress()) {
       return true;
     }
     this.requestCloseAndFinish();
@@ -560,7 +543,7 @@ export struct RemoteDesktopView {
   }
 
   private handleMouseEvent(event: MouseEvent): void {
-    if (this.heldMouseMask === 0 && this.controlsHandle !== 0 && viewerControlsHit(this.controlsHandle, event.x, event.y, false)) {
+    if (this.heldMouseMask === 0 && this.controlsHandle !== 0 && viewerControlsHit(this.controlsHandle, event.x, event.y)) {
       return;
     }
     const pxX = this.getUIContext().vp2px(event.x);
@@ -568,8 +551,7 @@ export struct RemoteDesktopView {
     const bit = this.mouseButtonBit(event.button);
 
     if (event.action === MouseAction.Press && bit !== 0) {
-      if (this.input.enabled && !this.imeFocused && this.controlsHandle !== 0) {
-        viewerDismissPanel(this.controlsHandle);
+      if (this.input.enabled && !this.imeFocused) {
         this.focusVideoSurface();
       }
       const wasEmpty = this.heldMouseMask === 0;
@@ -588,7 +570,7 @@ export struct RemoteDesktopView {
   }
 
   private handleAxisEvent(event: AxisEvent): void {
-    if (this.controlsHandle !== 0 && viewerControlsHit(this.controlsHandle, event.x, event.y, false)) {
+    if (this.controlsHandle !== 0 && viewerControlsHit(this.controlsHandle, event.x, event.y)) {
       return;
     }
     if (!this.input.enabled) {
@@ -615,8 +597,7 @@ export struct RemoteDesktopView {
     const pxY = this.getUIContext().vp2px(t.y);
 
     if (event.type === TouchType.Down) {
-      if (this.input.enabled && !this.imeFocused && this.controlsHandle !== 0) {
-        viewerDismissPanel(this.controlsHandle);
+      if (this.input.enabled && !this.imeFocused) {
         this.focusVideoSurface();
       }
       this.activeTouchX = pxX;
@@ -729,49 +710,11 @@ export struct RemoteDesktopView {
     .width('100%')
     .height('100%')
     .backgroundColor('#050A20')
-    .onAreaChange((_oldArea: Area, newArea: Area): void => {
-      const w = Number(newArea.width);
-      const h = Number(newArea.height);
-      if (w > 0 && h > 0 && (w !== this.viewportW || h !== this.viewportH)) {
-        this.viewportW = w;
-        this.viewportH = h;
-        this.publishControls();
-      }
-    })
     .onMouse((event: MouseEvent): void => {
       this.handleMouseEvent(event);
     })
     .onAxisEvent((event: AxisEvent): void => {
       this.handleAxisEvent(event);
-    })
-    .priorityGesture(
-      PanGesture({ fingers: 1, distance: 3 })
-        .onActionStart((event: GestureEvent): void => {
-          this.prevDragOffsetX = event.offsetX;
-          this.prevDragOffsetY = event.offsetY;
-          this.releaseInput(false);
-        })
-        .onActionUpdate((event: GestureEvent): void => {
-          if (this.controlsHandle !== 0) {
-            const dx = event.offsetX - this.prevDragOffsetX;
-            const dy = event.offsetY - this.prevDragOffsetY;
-            this.prevDragOffsetX = event.offsetX;
-            this.prevDragOffsetY = event.offsetY;
-            viewerDragToolbar(this.controlsHandle, dx, dy);
-          }
-        }),
-    )
-    .onGestureJudgeBegin((gestureInfo: GestureInfo, event: BaseGestureEvent): GestureJudgeResult => {
-      if (gestureInfo.type === GestureControl.GestureType.PAN_GESTURE) {
-        if (this.controlsHandle !== 0 && event.fingerList.length > 0) {
-          const finger = event.fingerList[0];
-          if (finger && viewerControlsHit(this.controlsHandle, finger.localX, finger.localY, true)) {
-            return GestureJudgeResult.CONTINUE;
-          }
-        }
-        return GestureJudgeResult.REJECT;
-      }
-      return GestureJudgeResult.CONTINUE;
     })
   }
 }

@@ -35,22 +35,26 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 nsh-core = "=0.9.0"
 nsh-base = { version = "=0.9.0", default-features = false }
+nsh-engine = { version = "=0.9.0", default-features = false, features = ["js-core"] }
 
 [build-dependencies]
 napi-build-ohos = "1.2"
+nsh-base = { version = "=0.9.0", default-features = false }
+nsh-bundler = "=0.9.0"
+serde_json.workspace = true
 
 [target.'cfg(not(target_env = "ohos"))'.dependencies]
 cpal = "0.18.2"
 
 [target.'cfg(target_env = "ohos")'.dependencies]
-nsh-platform-harmonyos = { git = "https://github.com/huacnlee/nsh-platform-harmonyos", rev = "2794adb82bb02af5a75dcf654836d5b9dcfe9bad", default-features = false, features = ["clipboard"] }
+nsh-platform-harmonyos = { git = "https://github.com/huacnlee/nsh-platform-harmonyos", rev = "2794adb82bb02af5a75dcf654836d5b9dcfe9bad", default-features = false, features = ["js", "clipboard"] }
 napi-ohos = { version = "1.2", default-features = false, features = ["napi8", "serde-json", "tokio_rt"] }
 napi-derive-ohos = "1.2"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios", target_env = "ohos")))'.dependencies]
 gpui = { package = "gpui-fast", version = "=0.1.22", default-features = false, features = ["font-kit", "wayland", "x11"] }
 gpui_platform = { package = "gpui-fast-platform", version = "=0.1.22", default-features = false, features = ["font-kit", "wayland", "x11"] }
-nsh-platform-gpui = { version = "=0.9.0", default-features = false, features = ["svg"] }
+nsh-platform-gpui = { version = "=0.9.0", default-features = false, features = ["js", "svg"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 raw-window-handle = { version = "0.6", features = ["std"] }
 
@@ -58,7 +62,7 @@ raw-window-handle = { version = "0.6", features = ["std"] }
 pollster = "1.0"
 
 [target.'cfg(target_os = "android")'.dependencies]
-nsh_android_platform = { package = "nsh-platform-android", version = "=0.9.0", default-features = false, features = ["svg"] }
+nsh_android_platform = { package = "nsh-platform-android", version = "=0.9.0", default-features = false, features = ["js", "svg"] }
 jni = "0.22.4"
 ndk = { version = "0.9.0", features = ["media", "nativewindow", "api-level-33"] }
 
@@ -72,7 +76,7 @@ objc2-ui-kit = { version = "0.3.2", default-features = false, features = [
     "UITouch", "UICommand", "UIKey", "UIKeyConstants", "UIPress", "UIPressesEvent", "UIPasteboard", "UIApplication",
 ] }
 objc2-metal = { version = "0.3.2", default-features = false, features = ["MTLPixelFormat"] }
-nsh-platform-ios = { version = "=0.9.0", default-features = false, features = ["svg"] }
+nsh-platform-ios = { version = "=0.9.0", default-features = false, features = ["js", "svg"] }
 objc2.workspace = true
 objc2-foundation = { workspace = true, features = ["NSArray", "NSEnumerator", "NSGeometry", "NSNotification", "NSOperation", "NSSet", "NSString", "block2"] }
 

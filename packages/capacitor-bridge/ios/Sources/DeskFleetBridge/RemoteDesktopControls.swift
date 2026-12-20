@@ -2,10 +2,6 @@ import UIKit
 
 @_silgen_name("deskfleet_ios_controls_create")
 private func createControls(_ wrapper: UnsafeMutableRawPointer, _ identity: UInt64, _ callback: @convention(c) (UInt64, UnsafePointer<CChar>?) -> Void) -> UnsafeMutableRawPointer?
-@_silgen_name("deskfleet_ios_controls_hit")
-private func controlsHit(_ handle: UnsafeMutableRawPointer, _ x: Float, _ y: Float, _ grip: Bool) -> Bool
-@_silgen_name("deskfleet_ios_controls_drag")
-private func controlsDrag(_ handle: UnsafeMutableRawPointer, _ dx: Float, _ dy: Float)
 @_silgen_name("deskfleet_ios_controls_owns_focus")
 private func controlsOwnFocus(_ handle: UnsafeMutableRawPointer) -> Bool
 @_silgen_name("deskfleet_ios_controls_update")
@@ -33,8 +29,8 @@ private let controlsCallback: @convention(c) (UInt64, UnsafePointer<CChar>?) -> 
     }
 }
 
-/// Owns the shared Rust UI's UIView and the platform geometry/touch boundary.
-final class RemoteDesktopControls: UIView, UIGestureRecognizerDelegate {
+/// Hosts the shared NSH TSX control surface over the video view.
+final class RemoteDesktopControls: UIView {
     fileprivate static var instances: [UInt64: WeakControls] = [:]
     private let identity = UInt64.random(in: 1...UInt64.max)
     private var handle: UnsafeMutableRawPointer?
@@ -48,9 +44,6 @@ final class RemoteDesktopControls: UIView, UIGestureRecognizerDelegate {
         isOpaque = false
         Self.instances[identity] = WeakControls(self)
         handle = createControls(Unmanaged.passUnretained(self).toOpaque(), identity, controlsCallback)
-        let pan = UIPanGestureRecognizer(target: self, action: #selector(drag(_:)))
-        pan.delegate = self
-        addGestureRecognizer(pan)
     }
 
     @available(*, unavailable)
@@ -74,7 +67,6 @@ final class RemoteDesktopControls: UIView, UIGestureRecognizerDelegate {
     private func pushSnapshot() {
         guard let handle, !snapshot.isEmpty, bounds.width > 0, bounds.height > 0 else { return }
         snapshot["dark"] = traitCollection.userInterfaceStyle == .dark
-        snapshot["viewport"] = [bounds.width, bounds.height]
         guard let data = try? JSONSerialization.data(withJSONObject: snapshot),
               let json = String(data: data, encoding: .utf8) else { return }
         json.withCString { updateControls(handle, $0) }
@@ -97,26 +89,20 @@ final class RemoteDesktopControls: UIView, UIGestureRecognizerDelegate {
         }
     }
 
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        pushSnapshot()
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         pushSnapshot()
     }
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        guard let handle, controlsHit(handle, Float(point.x), Float(point.y), false) else { return nil }
-        return super.hitTest(point, with: event)
-    }
-
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        let point = touch.location(in: self)
-        return handle.map { controlsHit($0, Float(point.x), Float(point.y), true) } ?? false
-    }
-
-    @objc private func drag(_ pan: UIPanGestureRecognizer) {
-        guard let handle, pan.state == .began || pan.state == .changed else { return }
-        if pan.state == .began { action?(["type": "focusHandle"]) }
-        let delta = pan.translation(in: self)
-        pan.setTranslation(.zero, in: self)
-        controlsDrag(handle, Float(delta.x), Float(delta.y))
+        guard let hit = super.hitTest(point, with: event) else { return nil }
+        // `self` -> `AppView.view()` -> `RootView` are transparent hosts; hits inside
+        // NSH's mounted controls or popovers resolve strictly deeper than `RootView`.
+        return (hit === self || hit.superview === self || hit.superview?.superview === self) ? nil : hit
     }
 }

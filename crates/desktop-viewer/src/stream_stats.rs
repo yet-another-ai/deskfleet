@@ -9,6 +9,7 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use circular_buffer::FixedCircularBuffer;
+use serde::Serialize;
 use tokio::sync::watch;
 
 /// Bitrate samples kept for the Monitor sparkline, oldest first.
@@ -16,7 +17,8 @@ pub(crate) const HISTORY: usize = 30;
 /// Every negotiated video codec (H.264, HEVC, AV1) uses a 90 kHz RTP clock.
 const CLOCK_RATE: f64 = 90_000.;
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct StreamStats {
     /// At least one frame has been decoded on the current peer.
     pub(crate) live: bool,
@@ -37,7 +39,8 @@ pub(crate) struct StreamStats {
     pub(crate) history: Vec<u64>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) enum Quality {
     Waiting,
     Good,

@@ -31,9 +31,7 @@ export declare function viewerAttachControls(
 ): number
 export declare function viewerUpdateControls(handle: number, stateJson: string): void
 export declare function viewerDetachControls(handle: number): void
-export declare function viewerControlsHit(handle: number, x: number, y: number, grip: boolean): boolean
-export declare function viewerDragToolbar(handle: number, dx: number, dy: number): void
-export declare function viewerDismissPanel(handle: number): boolean
+export declare function viewerControlsHit(handle: number, x: number, y: number): boolean
 export declare function viewerControlsOwnFocus(handle: number): boolean
 export declare function viewerControlEffects(stateJson: string, actionJson: string): string
 export declare function portsInit(onEvent: (payload: string) => void): void

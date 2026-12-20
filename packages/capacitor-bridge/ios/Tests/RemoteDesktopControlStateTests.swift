@@ -10,7 +10,7 @@ final class RemoteDesktopControlStateTests: XCTestCase {
         for flag in ["control", "inputReady", "secureAttention"] {
             XCTAssertEqual(ui[flag] as? Bool, false, flag)
         }
-        for flag in ["relativeMouse", "paused", "dragging", "keyboardOpen", "hackerOpen", "pasteShift", "reverseScroll"] {
+        for flag in ["relativeMouse", "paused", "dragging", "keyboardOpen", "pasteShift", "reverseScroll"] {
             XCTAssertEqual(snapshot[flag] as? Bool, false, flag)
         }
         for flag in ["mobile", "autoKeyboard", "clipboardSharing", "fullscreen", "pinchZoom"] {
@@ -30,7 +30,6 @@ final class RemoteDesktopControlStateTests: XCTestCase {
         state.dragging = true
         state.keyboardOpen = true
         state.autoKeyboard = false
-        state.hackerOpen = true
         state.pasteShift = true
         state.reverseScroll = true
         state.clipboardSharing = false
@@ -44,7 +43,7 @@ final class RemoteDesktopControlStateTests: XCTestCase {
         XCTAssertEqual(ui["control"] as? Bool, true)
         XCTAssertEqual(ui["inputReady"] as? Bool, false)
         XCTAssertEqual(ui["displayId"] as? Int, 9)
-        for flag in ["relativeMouse", "paused", "dragging", "keyboardOpen", "hackerOpen", "pasteShift", "reverseScroll"] {
+        for flag in ["relativeMouse", "paused", "dragging", "keyboardOpen", "pasteShift", "reverseScroll"] {
             XCTAssertEqual(snapshot[flag] as? Bool, true, flag)
         }
         for flag in ["autoKeyboard", "clipboardSharing", "fullscreen", "pinchZoom"] {

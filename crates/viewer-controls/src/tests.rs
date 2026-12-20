@@ -50,7 +50,7 @@ fn pause_clears_held_input_and_resume_requires_a_ready_peer() {
             effects(&state, ToolbarAction::ToggleControl),
             json!([
                 {"type":"release","value":false}, {"type":"paused","value":true},
-                {"type":"hackerOpen","value":false}, {"type":"keyboard","value":false}
+                {"type":"keyboard","value":false}
             ])
         );
         state["paused"] = json!(true);
@@ -109,7 +109,7 @@ fn drag_lock_and_display_changes_release_before_addressing_the_next_display() {
             }
         ),
         json!([{"type":"release","value":false}, {"type":"keyboard","value":false},
-               {"type":"hackerOpen","value":false}, {"type":"resetPointer"}])
+               {"type":"resetPointer"}])
     );
 }
 

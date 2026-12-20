@@ -1,7 +1,6 @@
 import Foundation
 
-/// The current platform state shared by the reducer and the Rust control surface.
-/// Geometry, panels, and focus remain owned by the Rust overlay.
+/// The current platform state shared by the reducer and the NSH TSX control surface.
 struct RemoteDesktopControlState {
     var ui: [String: Any] = [:]
     var relativeMouse = false
@@ -15,7 +14,6 @@ struct RemoteDesktopControlState {
     var inputSecure = false
     var composingText = ""
     var textFocus = defaultTextFocus
-    var hackerOpen = false
     var pasteShift = false
     var modifiers = RemoteDesktopModifiers()
     var reverseScroll = false
@@ -30,7 +28,7 @@ struct RemoteDesktopControlState {
         return ["ui": current, "mobile": true, "relativeMouse": relativeMouse, "paused": paused,
                 "dragging": dragging, "fullscreen": fullscreen, "keyboardOpen": keyboardOpen,
                 "autoKeyboard": autoKeyboard, "inputSecure": inputSecure, "composingText": composingText,
-                "textFocus": textFocus, "hackerOpen": hackerOpen, "pasteShift": pasteShift,
+                "textFocus": textFocus, "pasteShift": pasteShift,
                 "reverseScroll": reverseScroll, "clipboardSharing": clipboardSharing,
                 "pinchZoom": pinchZoom, "modifiers": modifiers.flags]
     }

@@ -42,7 +42,6 @@ pub struct ControlState {
     pub paused: bool,
     pub relative_mouse: bool,
     pub dragging: bool,
-    pub hacker_open: bool,
     pub keyboard_open: bool,
     #[serde(default = "default_true")]
     pub auto_keyboard: bool,
@@ -59,7 +58,6 @@ impl Default for ControlState {
             paused: false,
             relative_mouse: false,
             dragging: false,
-            hacker_open: false,
             keyboard_open: false,
             auto_keyboard: true,
             text_focus: TextFocusState::default(),
@@ -93,7 +91,6 @@ pub enum Effect {
     RelativeMouse(bool),
     DragButton(bool),
     ResetPointer,
-    HackerOpen(bool),
     Modifiers([bool; 4]),
     /// A single ordered input batch, beginning with release-all.
     Chord(Vec<String>),
@@ -129,7 +126,7 @@ impl ControlState {
             } => {
                 let mut effects = Vec::new();
                 if (*was_enabled && !enabled) || *display_changed {
-                    effects.extend([E::Release(false), E::Keyboard(false), E::HackerOpen(false)]);
+                    effects.extend([E::Release(false), E::Keyboard(false)]);
                     if self.text_focus != TextFocusState::default() {
                         effects.extend([
                             E::TextFocus(TextFocusState::default()),
@@ -145,10 +142,11 @@ impl ControlState {
                 }
                 effects
             }
+            Action::ReleaseInput => vec![E::Release(false)],
             Action::ToggleControl if available => {
                 let mut effects = vec![E::Release(false), E::Paused(!self.paused)];
                 if !self.paused {
-                    effects.extend([E::HackerOpen(false), E::Keyboard(false)]);
+                    effects.push(E::Keyboard(false));
                 }
                 effects
             }
@@ -215,9 +213,6 @@ impl ControlState {
                 *activated,
                 *hardware_keyboard,
             ),
-            Action::ToggleHackerKeyboard if enabled => {
-                vec![E::Release(false), E::HackerOpen(!self.hacker_open)]
-            }
             Action::ToggleModifier(code) if enabled => {
                 let mut selected = self.modifiers;
                 if let Some(index) = MODIFIERS.iter().position(|key| *key == code.as_ref()) {
@@ -298,12 +293,8 @@ impl ControlState {
                 } else {
                     HostEvent::Disconnect
                 };
-                vec![E::Release(false), E::HackerOpen(false), E::Emit(event)]
+                vec![E::Release(false), E::Emit(event)]
             }
-            Action::TogglePanel(_) | Action::ToggleCollapsed => {
-                vec![E::Release(false), E::HackerOpen(false)]
-            }
-            Action::FocusHandle | Action::SelectOpen(true) => vec![E::Release(false)],
             Action::Close => vec![E::Close],
             _ => vec![],
         }

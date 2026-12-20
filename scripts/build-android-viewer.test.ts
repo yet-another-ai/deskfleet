@@ -105,19 +105,34 @@ test("buildAndroidViewerEnv enforces 16 KB page alignment, Android 14 API, and r
   assert.equal(releaseEnv.ANDROID_PLATFORM, "android-34")
   assert.equal(releaseEnv.ANDROID_STL, "c++_static")
   assert.match(releaseEnv.CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS ?? "", /max-page-size=16384/)
+  const expectedReleaseSysroot = join("/sdk/ndk/28.2.13676358", "sysroot")
+  assert.ok(
+    (releaseEnv.BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android ?? "").includes("--target=aarch64-linux-android34"),
+  )
+  assert.ok(
+    (releaseEnv.BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android ?? "").includes(
+      `--sysroot=${expectedReleaseSysroot}`,
+    ),
+  )
   assert.equal(releaseEnv.CARGO_PROFILE_RELEASE_DEBUG, "line-tables-only")
   assert.equal(releaseEnv.CARGO_PROFILE_RELEASE_STRIP, "none")
 
   const debugEnv = buildAndroidViewerEnv(
     { RUSTFLAGS: "-D warnings" },
-    "/sdk/ndk/28.2.13676358",
-    "/sdk/ndk/28.2.13676358/bin",
-    "/sdk/ndk/28.2.13676358/bin/aarch64-linux-android34-clang",
+    "/sdk with spaces/ndk/28.2.13676358",
+    "/sdk with spaces/ndk/28.2.13676358/bin",
+    "/sdk with spaces/ndk/28.2.13676358/bin/aarch64-linux-android34-clang",
     false,
   )
   assert.equal(
     debugEnv.CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS,
     "-D warnings -C link-arg=-Wl,-z,max-page-size=16384",
+  )
+  const expectedDebugSysroot = join("/sdk with spaces/ndk/28.2.13676358", "sysroot")
+  assert.ok(
+    (debugEnv.BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android ?? "").includes(
+      `'--sysroot=${expectedDebugSysroot}'`,
+    ),
   )
 })
 
