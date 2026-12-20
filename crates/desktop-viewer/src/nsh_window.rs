@@ -1,4 +1,4 @@
-//! GPUI hosts the remote video and a bounded, pure-Rust NSH control surface.
+//! GPUI hosts the remote video and the shared NSH TSX control surface.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -8,7 +8,7 @@ use gpui::{
     AppContext, Bounds, Context, DispatchPhase, FocusHandle, InteractiveElement, IntoElement,
     KeyDownEvent, KeyUpEvent, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement, Pixels, Point, Render, ScrollEvent, Styled, Subscription, Window, WindowBounds,
-    WindowOptions, canvas, div, point, px, size,
+    WindowOptions, canvas, div, px, size,
 };
 use serde_json::json;
 use tokio::sync::watch;
@@ -30,8 +30,6 @@ use crate::protocol::Status;
 use crate::window_branding::{self, WindowIcon};
 use crate::{Error, WindowEvent, WindowNotifier, protocol};
 
-use crate::nsh_layout::{MARGIN, clamp_toolbar, grip_bounds};
-
 pub(crate) fn run() -> Result<(), Error> {
     let icon = window_branding::icon()?;
     // FrameReady is emitted only when the two-candidate queue becomes nonempty.
@@ -43,7 +41,7 @@ pub(crate) fn run() -> Result<(), Error> {
     let shutdown = host.shutdown.clone();
     let error = Rc::new(RefCell::new(None));
     let window_error = error.clone();
-    nsh_platform_gpui::set_ui_sets(vec![nsh_base::registry()]);
+    nsh_toolbar::ensure_ui_sets();
     gpui_platform::application().run(move |cx| {
         cx.set_app_identity(window_branding::APP_ID, "DeskFleet");
         cx.on_window_closed(|cx, _| {
@@ -110,14 +108,10 @@ struct Viewer {
     controls: Input,
     clipboard: ClipboardSync,
     physical: Option<PhysicalInput>,
-    handle_focused: bool,
-    select_open: bool,
     toolbar: Toolbar,
     toolbar_state: ToolbarState,
     session_state: SessionState,
     keyboard_focus: KeyboardFocus,
-    position: Option<Point<Pixels>>,
-    drag: Option<(Point<Pixels>, Point<Pixels>)>,
     local_pointer: bool,
     video_focused: bool,
     focus: FocusHandle,
@@ -144,10 +138,19 @@ impl Viewer {
             }
         };
         let (actions_tx, actions) = async_channel::unbounded();
+        let (regions_tx, regions) = async_channel::unbounded();
         let toolbar_state = ToolbarState::default();
-        let toolbar = Toolbar::new(window, cx, toolbar_state.clone(), move |action| {
-            let _ = actions_tx.try_send(action);
-        });
+        let toolbar = Toolbar::new(
+            window,
+            cx,
+            toolbar_state.clone(),
+            move |action| {
+                let _ = actions_tx.try_send(action);
+            },
+            move |capturing| {
+                let _ = regions_tx.try_send(capturing);
+            },
+        );
         let (key_wake, keys) = async_channel::bounded(1);
         let physical = match PhysicalInput::new(window, move || {
             let _ = key_wake.try_send(());
@@ -197,6 +200,22 @@ impl Viewer {
             }
         })
         .detach();
+        cx.spawn_in(window, async move |viewer, cx| {
+            let mut was_capturing = true;
+            while let Ok(capturing) = regions.recv().await {
+                let prev = was_capturing;
+                was_capturing = capturing;
+                if viewer
+                    .update_in(cx, |viewer, window, cx| {
+                        viewer.region_changed(prev, capturing, window, cx);
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             let _ = weak.update(cx, |viewer, cx| viewer.close(true, window, cx));
@@ -206,7 +225,6 @@ impl Viewer {
             cx.observe_window_activation(window, |viewer, window, cx| {
                 if !window.is_window_active() {
                     viewer.keyboard_focus.blur();
-                    viewer.drag = None;
                     viewer.local_pointer = false;
                     viewer.release(window, cx);
                     if let Some(physical) = &viewer.physical {
@@ -218,9 +236,7 @@ impl Viewer {
                 }
             }),
             cx.observe_window_bounds(window, |viewer, window, cx| {
-                viewer.clamp_position(window);
                 viewer.toolbar_state.fullscreen = window.is_fullscreen();
-                viewer.toolbar_state.keyboard_size = (520., 400.);
                 viewer.sync_input(window, cx);
                 cx.notify();
             }),
@@ -234,14 +250,10 @@ impl Viewer {
             controls: Input::default(),
             clipboard,
             physical,
-            handle_focused: false,
-            select_open: false,
             toolbar,
             toolbar_state,
             session_state: SessionState::default(),
             keyboard_focus: KeyboardFocus::default(),
-            position: None,
-            drag: None,
             local_pointer: false,
             video_focused: true,
             focus,
@@ -249,6 +261,25 @@ impl Viewer {
             _subscriptions: subscriptions,
             _icon: icon,
         }
+    }
+
+    fn region_changed(
+        &mut self,
+        was_capturing: bool,
+        capturing: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if capturing {
+            self.video_focused = false;
+            let nsh_focus = self.toolbar.focus_handle(cx);
+            window.focus(&nsh_focus, cx);
+        } else if was_capturing && !self.local_pointer {
+            self.keyboard_focus.resume();
+            self.resume_focus(window, cx);
+        }
+        self.sync_input(window, cx);
+        cx.notify();
     }
 
     fn event(&mut self, event: WindowEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -275,9 +306,6 @@ impl Viewer {
         if let WindowEvent::Start { codec, .. } = &event {
             self.video.borrow_mut().start(*codec, window, cx);
             self.clipboard.reset_session(cx);
-        }
-        if self.toolbar_state.ui.status != Status::Connected {
-            self.toolbar_state.panel = None;
         }
         match event {
             WindowEvent::Start { title, .. } | WindowEvent::Ui(protocol::UiState { title, .. }) => {
@@ -333,7 +361,6 @@ impl Viewer {
     fn sync_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let enabled = self.toolbar_state.controls_enabled();
         if !enabled {
-            self.toolbar_state.hacker_open = false;
             self.toolbar_state.modifiers = [false; 4];
         }
         self.controls
@@ -342,11 +369,13 @@ impl Viewer {
         let release = self.controls.set_enabled(enabled);
         self.send(release, window, cx);
         let pointer = window.is_window_hovered().then(|| window.mouse_position());
+        let content = Chrome::for_window(window).content_bounds();
         let ui_allows_keyboard = self.keyboard_focus.enabled(
-            &self.toolbar_state,
+            enabled,
+            self.toolbar.capturing(),
             pointer,
-            Chrome::for_window(window).content_bounds(),
-            self.toolbar_bounds(window),
+            content,
+            |pos| self.toolbar.hits(content, pos),
         );
         if !ui_allows_keyboard {
             self.release_for_local_ui(window, cx);
@@ -418,21 +447,6 @@ impl Viewer {
         self.send(event, window, cx);
     }
 
-    fn toolbar_bounds(&self, window: &Window) -> Bounds<Pixels> {
-        let content = Chrome::for_window(window).content_bounds();
-        let origin = self.position.unwrap_or_else(|| {
-            clamp_toolbar(
-                point(
-                    content.right() - px(self.toolbar_state.toolbar_size.0 + MARGIN),
-                    content.origin.y + px(MARGIN),
-                ),
-                content,
-                self.toolbar_size(),
-            )
-        });
-        Bounds::new(origin, self.toolbar_size())
-    }
-
     fn video_bounds(&self, window: &Window) -> Bounds<Pixels> {
         video_bounds(
             Chrome::for_window(window).content_bounds(),
@@ -441,66 +455,16 @@ impl Viewer {
         )
     }
 
-    fn panel_bounds(&self, window: &Window) -> Bounds<Pixels> {
-        let content = Chrome::for_window(window).content_bounds();
-        let bar = self.toolbar_bounds(window);
-        let width = px(nsh_toolbar::PANEL_WIDTH.min((f32::from(content.size.width) - 24.).max(0.)));
-        let height = px(self.toolbar_state.panel_height);
-        let x = if bar.center().x < content.center().x {
-            bar.origin.x
-        } else {
-            bar.right() - width
-        };
-        let y = if bar.origin.y > content.center().y {
-            bar.origin.y - height - px(8.)
-        } else {
-            bar.bottom() + px(8.)
-        };
-        Bounds::new(
-            clamp_toolbar(point(x, y), content, size(width, height)),
-            size(width, height),
-        )
-    }
-
-    fn toolbar_size(&self) -> gpui::Size<Pixels> {
-        size(
-            px(self.toolbar_state.toolbar_size.0),
-            px(self.toolbar_state.toolbar_size.1),
-        )
-    }
-
-    fn clamp_position(&mut self, window: &Window) {
-        if let Some(position) = self.position {
-            self.position = Some(clamp_toolbar(
-                position,
-                Chrome::for_window(window).content_bounds(),
-                self.toolbar_size(),
-            ));
-        }
-    }
-
     fn local_ui(&self, position: Point<Pixels>, window: &Window) -> bool {
-        pointer_target(
-            &self.toolbar_state,
-            position,
-            Chrome::for_window(window).content_bounds(),
-            self.toolbar_bounds(window),
-        ) != PointerTarget::Remote
+        let content = Chrome::for_window(window).content_bounds();
+        pointer_target(self.toolbar_state.ui.status, position, content, |pos| {
+            self.toolbar.hits(content, pos)
+        }) != PointerTarget::Remote
     }
 
     fn resume_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.video_focused = true;
-        self.handle_focused = false;
         window.focus(&self.focus, cx);
-    }
-
-    fn dismiss_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.toolbar_state.panel = None;
-        self.release(window, cx);
-        self.keyboard_focus.resume();
-        self.resume_focus(window, cx);
-        self.sync_input(window, cx);
-        cx.notify();
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -522,11 +486,12 @@ impl Viewer {
             cx.stop_propagation();
             return;
         }
+        let content = Chrome::for_window(window).content_bounds();
         let target = pointer_target(
-            &self.toolbar_state,
+            self.toolbar_state.ui.status,
             event.position,
-            Chrome::for_window(window).content_bounds(),
-            self.toolbar_bounds(window),
+            content,
+            |pos| self.toolbar.hits(content, pos),
         );
         if target == PointerTarget::NativeChrome {
             // Native move/size loops can consume the matching button-up. Do
@@ -538,29 +503,11 @@ impl Viewer {
             return;
         }
         self.local_pointer = target == PointerTarget::LocalUi;
-        if self.toolbar_state.panel.is_some()
-            && !self.select_open
-            && !self.toolbar_bounds(window).contains(&event.position)
-            && !self.panel_bounds(window).contains(&event.position)
-        {
-            self.dismiss_panel(window, cx);
-            cx.stop_propagation();
-            return;
-        }
         if self.local_pointer {
             self.video_focused = false;
             self.release_for_local_ui(window, cx);
-            let toolbar = self.toolbar_bounds(window);
-            if event.button == gpui::MouseButton::Left
-                && grip_bounds(toolbar).contains(&event.position)
-            {
-                // Establish the gesture synchronously. NSH runs on another
-                // thread; waiting for its grant can lose an entire fast drag.
-                self.drag = Some((event.position, toolbar.origin));
-                self.handle_focused = true;
-                window.focus(&self.focus, cx);
-                cx.stop_propagation();
-            }
+            let nsh_focus = self.toolbar.focus_handle(cx);
+            window.focus(&nsh_focus, cx);
         } else {
             self.resume_focus(window, cx);
             self.sync_input(window, cx);
@@ -575,14 +522,7 @@ impl Viewer {
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.keyboard_focus.pointer_moved();
-        if let Some((start, origin)) = self.drag {
-            self.position = Some(clamp_toolbar(
-                origin + (event.position - start),
-                Chrome::for_window(window).content_bounds(),
-                self.toolbar_size(),
-            ));
-            cx.notify();
-        } else if !self.local_pointer {
+        if !self.local_pointer {
             if self.local_ui(event.position, window)
                 || Chrome::for_window(window)
                     .hit_test(event.position)
@@ -598,17 +538,8 @@ impl Viewer {
     }
 
     fn mouse_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((start, origin)) = self.drag {
-            self.position = Some(clamp_toolbar(
-                origin + (event.position - start),
-                Chrome::for_window(window).content_bounds(),
-                self.toolbar_size(),
-            ));
-            cx.notify();
-        }
-        if self.local_pointer || self.drag.is_some() {
+        if self.local_pointer {
             self.local_pointer = false;
-            self.drag = None;
             return;
         }
         self.keys(window, cx);
@@ -633,7 +564,6 @@ impl Viewer {
 
     fn mouse_exit(&mut self, _: &MouseExitEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.keyboard_focus.pointer_exited();
-        self.drag = None;
         self.local_pointer = false;
         self.release_for_local_ui(window, cx);
     }
@@ -663,33 +593,23 @@ impl Viewer {
 enum PointerTarget {
     /// A native title bar, resize border, or other non-client area.
     NativeChrome,
-    /// The floating toolbar, its settings panel, or another local surface.
+    /// The floating toolbar, its settings popover, or another local surface.
     LocalUi,
     /// The remote desktop video.
     Remote,
 }
 
 fn pointer_target(
-    state: &ToolbarState,
+    status: Status,
     position: Point<Pixels>,
     content: Bounds<Pixels>,
-    toolbar: Bounds<Pixels>,
+    hits_local_ui: impl FnOnce(Point<Pixels>) -> bool,
 ) -> PointerTarget {
     if !content.contains(&position) {
         // Native title bars, resize borders, and other non-client areas live
         // outside the GPUI client content. They belong to the platform.
         PointerTarget::NativeChrome
-    } else if state.panel.is_some()
-        || state.ui.status != Status::Connected
-        || toolbar.contains(&position)
-        || (state.hacker_open
-            && Bounds::new(
-                content.origin
-                    + point(px(state.keyboard_position.0), px(state.keyboard_position.1)),
-                size(px(state.keyboard_size.0), px(state.keyboard_size.1)),
-            )
-            .contains(&position))
-    {
+    } else if status != Status::Connected || hits_local_ui(position) {
         PointerTarget::LocalUi
     } else {
         PointerTarget::Remote
@@ -713,8 +633,6 @@ impl Render for Viewer {
         }
         let chrome = Chrome::for_window(window);
         let content = chrome.content_bounds();
-        let bar = self.toolbar_bounds(window);
-        let panel = self.panel_bounds(window);
         self.toolbar_state.fullscreen = window.is_fullscreen();
         self.toolbar_state.dark = self.toolbar_state.ui.theme.as_deref().map_or(
             matches!(
@@ -722,20 +640,6 @@ impl Render for Viewer {
                 gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
             ),
             |theme| theme == "dark",
-        );
-        self.toolbar_state.viewport = (content.size.width.into(), content.size.height.into());
-        self.toolbar_state.position = (
-            (bar.origin.x - content.origin.x).into(),
-            (bar.origin.y - content.origin.y).into(),
-        );
-        self.toolbar_state.panel_position = (
-            (panel.origin.x - content.origin.x).into(),
-            (panel.origin.y - content.origin.y).into(),
-        );
-        let keyboard_width = 520_f32.min((self.toolbar_state.viewport.0 - 24.).max(0.));
-        self.toolbar_state.keyboard_position = (
-            (self.toolbar_state.viewport.0 - keyboard_width) / 2.,
-            (self.toolbar_state.viewport.1 - self.toolbar_state.keyboard_size.1 - 12.).max(12.),
         );
         self.toolbar.update(self.toolbar_state.clone());
         let video = self.video.clone();
@@ -766,32 +670,8 @@ impl Render for Viewer {
                 },
             ))
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|viewer, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape"
-                    && viewer.toolbar_state.panel.is_some()
-                    && !viewer.select_open
-                {
-                    viewer.dismiss_panel(window, cx);
-                    cx.stop_propagation();
-                } else if event.keystroke.key == "escape" && viewer.toolbar_state.hacker_open {
-                    viewer.action(ToolbarAction::ToggleHackerKeyboard, window, cx);
-                    cx.stop_propagation();
-                } else if viewer.handle_focused {
-                    let step = match event.keystroke.key.as_str() {
-                        "left" => Some((-16., 0.)),
-                        "right" => Some((16., 0.)),
-                        "up" => Some((0., -16.)),
-                        "down" => Some((0., 16.)),
-                        _ => None,
-                    };
-                    if let Some((x, y)) = step {
-                        viewer.position =
-                            Some(viewer.toolbar_bounds(window).origin + point(px(x), px(y)));
-                        viewer.clamp_position(window);
-                        cx.notify();
-                        cx.stop_propagation();
-                    }
-                } else if viewer.video_focused {
+            .on_key_down(cx.listener(|viewer, _: &KeyDownEvent, _, cx| {
+                if viewer.video_focused {
                     cx.stop_propagation();
                 }
             }))
@@ -827,6 +707,7 @@ impl Render for Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::point;
 
     fn content() -> Bounds<Pixels> {
         Bounds::new(point(px(0.), px(0.)), size(px(960.), px(640.)))
@@ -836,15 +717,8 @@ mod tests {
         Bounds::new(point(px(468.), px(12.)), size(px(480.), px(42.)))
     }
 
-    fn connected() -> ToolbarState {
-        let mut state = ToolbarState::default();
-        state.ui.status = Status::Connected;
-        state
-    }
-
     #[test]
     fn native_non_client_points_are_native_chrome_after_connecting() {
-        let state = connected();
         for position in [
             point(px(480.), px(-24.)), // native title bar
             point(px(-4.), px(320.)),  // native left border
@@ -852,54 +726,46 @@ mod tests {
             point(px(480.), px(644.)), // native bottom border
         ] {
             assert_eq!(
-                pointer_target(&state, position, content(), toolbar()),
+                pointer_target(Status::Connected, position, content(), |p| toolbar()
+                    .contains(&p)),
                 PointerTarget::NativeChrome
             );
         }
     }
 
     #[test]
-    fn connected_video_is_remote_but_local_controls_are_local() {
-        let state = connected();
+    fn connected_video_is_remote_but_local_controls_and_capturing_overlays_are_local() {
         assert_eq!(
-            pointer_target(&state, point(px(480.), px(320.)), content(), toolbar()),
+            pointer_target(
+                Status::Connected,
+                point(px(480.), px(320.)),
+                content(),
+                |p| toolbar().contains(&p)
+            ),
             PointerTarget::Remote
         );
         assert_eq!(
-            pointer_target(&state, toolbar().center(), content(), toolbar()),
-            PointerTarget::LocalUi
-        );
-    }
-
-    #[test]
-    fn hacker_keyboard_is_local_while_uncovered_video_remains_remote() {
-        let mut state = connected();
-        state.hacker_open = true;
-        state.keyboard_position = (200., 300.);
-        state.keyboard_size = (520., 300.);
-        assert_eq!(
-            pointer_target(&state, point(px(400.), px(400.)), content(), toolbar()),
+            pointer_target(Status::Connected, toolbar().center(), content(), |p| {
+                toolbar().contains(&p)
+            }),
             PointerTarget::LocalUi
         );
         assert_eq!(
-            pointer_target(&state, point(px(100.), px(300.)), content(), toolbar()),
-            PointerTarget::Remote
-        );
-    }
-
-    #[test]
-    fn disconnected_or_open_panels_keep_client_pointer_local() {
-        let mut state = connected();
-        state.ui.status = Status::Disconnected;
-        assert_eq!(
-            pointer_target(&state, point(px(480.), px(320.)), content(), toolbar()),
+            pointer_target(
+                Status::Connected,
+                point(px(480.), px(320.)),
+                content(),
+                |_| true
+            ),
             PointerTarget::LocalUi
         );
-
-        let mut state = connected();
-        state.panel = Some(crate::nsh_controls::Panel::Monitor);
         assert_eq!(
-            pointer_target(&state, point(px(480.), px(320.)), content(), toolbar()),
+            pointer_target(
+                Status::Disconnected,
+                point(px(480.), px(320.)),
+                content(),
+                |_| false
+            ),
             PointerTarget::LocalUi
         );
     }

@@ -4,15 +4,15 @@ import android.app.Activity
 import android.content.res.Configuration
 import android.graphics.RectF
 import android.view.KeyEvent
-import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.InputMethodManager
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import com.longbridge.nsh.NshView
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Platform adapter for the shared Rust NSH controls; no toolbar or keyboard layout lives here. */
+/** Platform adapter for the shared NSH TSX controls; UI state and layout live in TSX. */
 internal class RemoteDesktopControls(
     private val context: Activity,
     private val send: (String) -> Unit,
@@ -39,7 +39,6 @@ internal class RemoteDesktopControls(
         private set
     private var paused = false
     private var fullscreen = true
-    private var hackerOpen = false
     private var imeVisible = false
     private var inputSecure = false
     private var composingText = ""
@@ -50,10 +49,8 @@ internal class RemoteDesktopControls(
         .put("displays", JSONArray()).put("displayId", 0).put("control", false)
         .put("inputReady", false).put("secureAttention", false)
     private var safe = RectF()
-    private var gripPreviousX = 0f
-    private var gripPreviousY = 0f
     private val keyboard = RemoteDesktopKeyboard(context, input)
-    private val overlay = NshDesktopOverlay(context, ::hitTest, ::dragToolbar)
+    private val overlay = NshView(context)
     val surface = DeskFleetBridge.nativeMountViewer(context, keyboard, overlay)
     private val root = surface.parent as View
 
@@ -143,7 +140,6 @@ internal class RemoteDesktopControls(
                 DeskFleetBridge.nativeTouch(if (dragging) 11 else 12, 0.0, 0.0, 0.0, 0.0)
             }
             "resetPointer" -> resetPointer()
-            "hackerOpen" -> hackerOpen = effect.getBoolean("value")
             "modifiers" -> {
                 val values = effect.getJSONArray("value")
                 input.setModifiers(List(values.length()) { values.getBoolean(it) })
@@ -200,15 +196,11 @@ internal class RemoteDesktopControls(
             hideKeyboard()
             return true
         }
-        if (hackerOpen) { hackerOpen = false; input.clearModifiers(); publish(); return true }
-        return DeskFleetBridge.nativeDismissPanel(nativeHandle)
+        return overlay.handleBack()
     }
 
     fun focusVideo() {
-        if (input.enabled && !keyboard.hasFocus()) {
-            DeskFleetBridge.nativeDismissPanel(nativeHandle)
-            surface.requestFocus()
-        }
+        if (input.enabled && !keyboard.hasFocus()) surface.requestFocus()
     }
 
     fun handleHardwareKey(event: KeyEvent, beforeIme: Boolean = false): Boolean {
@@ -248,23 +240,7 @@ internal class RemoteDesktopControls(
     }
 
     fun hitTest(x: Float, y: Float): Boolean =
-        DeskFleetBridge.nativeControlsHit(nativeHandle, x / density, y / density, false)
-
-    private fun dragToolbar(event: MotionEvent): Boolean {
-        val x = event.x / density
-        val y = event.y / density
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                if (!DeskFleetBridge.nativeControlsHit(nativeHandle, x, y, true)) return false
-                release()
-            }
-            MotionEvent.ACTION_MOVE ->
-                DeskFleetBridge.nativeDragToolbar(nativeHandle, x - gripPreviousX, y - gripPreviousY)
-        }
-        gripPreviousX = x
-        gripPreviousY = y
-        return true
-    }
+        DeskFleetBridge.nativeControlsHit(nativeHandle, x / density, y / density)
 
     private fun snapshot(): JSONObject {
         val modifiers = listOf("ControlLeft", "AltLeft", "ShiftLeft", "MetaLeft").map { it in input.modifiers }
@@ -275,10 +251,9 @@ internal class RemoteDesktopControls(
             .put("pinchZoom", pinchZoom).put("relativeMouse", relative)
             .put("keyboardOpen", imeVisible).put("autoKeyboard", autoKeyboard)
             .put("inputSecure", inputSecure).put("composingText", composingText)
-            .put("textFocus", textFocus).put("hackerOpen", hackerOpen)
+            .put("textFocus", textFocus)
             .put("pasteShift", input.pasteShift).put("dragging", dragging)
             .put("modifiers", JSONArray(modifiers))
-            .put("viewport", JSONArray(listOf(root.width / density, root.height / density)))
             .put("insets", JSONArray(listOf(safe.left, safe.top, safe.right, safe.bottom)))
     }
 

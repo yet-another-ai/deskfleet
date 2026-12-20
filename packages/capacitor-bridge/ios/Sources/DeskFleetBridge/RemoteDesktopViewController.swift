@@ -30,7 +30,6 @@ final class RemoteDesktopViewController: UIViewController, UIGestureRecognizerDe
     private let controls = RemoteDesktopControls()
     private let keyboard = RemoteDesktopKeyboard()
     private var modifiers = RemoteDesktopModifiers()
-    private var hackerOpen = false
     private var inputState = RemoteDesktopInputState()
     private var reverseScroll = false
     private var clipboardSharing = true
@@ -239,7 +238,7 @@ final class RemoteDesktopViewController: UIViewController, UIGestureRecognizerDe
         RemoteDesktopControlState(ui: state, relativeMouse: relative, paused: paused, dragging: dragLocked,
                                   keyboardOpen: keyboard.isFirstResponder, autoKeyboard: autoKeyboard,
                                   inputSecure: inputSecure, composingText: composingText, textFocus: textFocus,
-                                  hackerOpen: hackerOpen, pasteShift: terminalPaste, modifiers: modifiers,
+                                  pasteShift: terminalPaste, modifiers: modifiers,
                                   reverseScroll: reverseScroll, clipboardSharing: clipboardSharing,
                                   fullscreen: fullscreen, pinchZoom: pinchZoom)
     }
@@ -288,7 +287,6 @@ final class RemoteDesktopViewController: UIViewController, UIGestureRecognizerDe
                 dragLocked = effect["value"] as? Bool == true
                 sendTouch(dragLocked ? 11 : 12, 0, 0, 0, 0)
             case "resetPointer": sendTouch(14, 0, 0, 0, 0)
-            case "hackerOpen": hackerOpen = effect["value"] as? Bool == true
             case "modifiers":
                 if let flags = effect["value"] as? [Bool] { modifiers.apply(flags) }
             case "chord":

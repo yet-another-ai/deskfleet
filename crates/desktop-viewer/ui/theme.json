@@ -1,0 +1,34 @@
+{
+  "cssVars": {
+    "light": {
+      "surface": "#ffffff",
+      "control": "#ffffff",
+      "hover": "#f3f4f8",
+      "border": "#e3e6ed",
+      "foreground": "#1b1f2b",
+      "muted-foreground": "#596173",
+      "faint": "#838a9a",
+      "success": "#167a4a",
+      "warning": "#9a7a00",
+      "destructive": "#c4372f",
+      "primary": "#4a5bd4",
+      "popover": "#ffffff",
+      "popover-foreground": "#1b1f2b"
+    },
+    "dark": {
+      "surface": "#1f222a",
+      "control": "#23262f",
+      "hover": "#2a2e38",
+      "border": "#2c303a",
+      "foreground": "#e7e9ef",
+      "muted-foreground": "#a3a9b7",
+      "faint": "#7c8393",
+      "success": "#4cc38a",
+      "warning": "#e8c547",
+      "destructive": "#f47c71",
+      "primary": "#8e9bff",
+      "popover": "#1f222a",
+      "popover-foreground": "#e7e9ef"
+    }
+  }
+}

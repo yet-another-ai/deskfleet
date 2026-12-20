@@ -904,7 +904,8 @@ stream errors. Browser and PWA clients keep the embedded viewer. Team
 authorization applies to both paths.
 Electron opens `deskfleet-viewer`, a Rust executable whose thin entry
 point calls the reusable `deskfleet-desktop-viewer` library. The desktop UI uses
-a GPUI Fast window with a pure-Rust NSH floating toolbar.
+a GPUI Fast window with shared NSH floating controls authored declaratively in
+`crates/desktop-viewer/ui/*.tsx` and compiled at build time by `nsh-bundler`.
 The viewer owns its window, receive-only WebRTC peer, decoder, and GPU
 presentation. The native receive path supports AV1 Main, HEVC Main,
 H.264 constrained baseline, PyroWave, optional mouse/keyboard control, and a receive-only Opus track
@@ -968,9 +969,10 @@ handled locally before remote input; entering the controls, pausing control,
 losing window focus, or closing the
 window releases remote keys and mouse buttons. Video coordinates exclude
 letterboxing and use the window's logical coordinate space. NSH exchanges only
-control state and actions with the host: decoded frames stay in Rust and never
-cross the NSH engine as UI props or JavaScript data. This UI does not enable
-NSH's JavaScript, WebView, or built-in video runtimes.
+control state and actions with the host through the `deskfleet/viewer` native
+module (`ViewerBridge` and `ViewerIcon`): decoded frames stay in Rust and never
+cross the NSH engine as UI props or JavaScript data. The viewer enables only
+NSH's `js-core` TSX runtime, without WebView or built-in video runtimes.
 On Linux compositors requiring client-side decorations, the host provides a
 local title bar and resize borders; these regions are excluded from remote
 video input. On every platform, points outside the GPUI client content remain
@@ -1004,13 +1006,16 @@ sends one ordered chord. The optional NSH module entry exposes
 `ViewerControls.effects(stateJson, actionJson)` to NSH consumers. DeskFleet links
 the crate through Cargo in each of its existing host builds.
 
-The pure-Rust `nsh_controls` component tree and `nsh_keyboard` panel are shared by
-desktop, Android, and iOS. `nsh_toolbar` mounts them in GPUI; `nsh_android` and
-`ios_controls` mount them in NSH's native Android and UIKit backends. Each view
-owns its state subscription and action callback. Mobile hosts supply safe-area
-and keyboard-adjusted bounds, route controls locally, and retain their existing
-video surfaces and system IME editors. NSH does not own the video pipeline or
-the receiving peer. These native viewers do not enable NSH's JavaScript runtime.
+The declarative TSX control tree under `crates/desktop-viewer/ui/` is bundled at
+build time by `nsh-bundler` and shared across desktop (GPUI), Android, iOS, and
+HarmonyOS. `nsh_tsx` provides the thin `deskfleet/viewer` native UI set
+(`ViewerBridge` and `ViewerIcon`); `nsh_toolbar`, `nsh_android`, `ios_controls`,
+and `nsh_ohos` mount the bundle on each platform's NSH backend. Pure UI state and
+layout—including `<Popover>` panel anchoring and dismissal, toolbar collapse and
+dragging, Hacker Keyboard visibility, and safe-area/IME inset avoidance—live
+entirely in TSX, while hosts retain ownership of video surfaces, system IME
+editors, and `deskfleet-viewer-controls` session/input effects. NSH does not own
+the video pipeline or the receiving peer.
 
 Electron's main process owns Team authorization, capability discovery, peer
 grants, signaling, and remote capture startup. It exchanges only control,
