@@ -203,7 +203,7 @@ pub async fn machines(
     let online = s
         .hub
         .online_machines(&machines.iter().map(|m| m.id.clone()).collect::<Vec<_>>())
-        .await;
+        .await?;
     for m in &mut machines {
         m.online = online.contains(&m.id);
         crate::peers::advertise_mux(&mut m.capabilities);
@@ -230,7 +230,7 @@ pub async fn rename_machine(
         .store
         .rename_machine(&a.user.id, &registration.id, &b.name)
         .await?;
-    m.online = s.hub.online(&m.id).await;
+    m.online = s.hub.online(&m.id).await?;
     // Open clients refetch the catalog, which carries the new name.
     s.notify_team(
         &m.team_id,

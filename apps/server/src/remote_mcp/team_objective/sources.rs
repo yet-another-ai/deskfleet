@@ -35,7 +35,7 @@ async fn excerpt(
     )
     .map_err(|_| ApiError::internal())?;
     let report_id = reference.report_id.to_string();
-    let (branch, attempt) = original
+    let attempt = original
         .branches
         .iter()
         .find_map(|branch| {
@@ -43,7 +43,6 @@ async fn excerpt(
                 .attempts
                 .iter()
                 .find(|attempt| attempt.request_id == report_id)
-                .map(|attempt| (branch, attempt))
         })
         .ok_or_else(|| ApiError::bad("Select a report from this objective"))?;
     let exchange = exchanges::assignment_id(src.team_id, &actor.user_id, owner, &report_id);
@@ -53,13 +52,13 @@ async fn excerpt(
         .await?;
     if receipt.owner_key != owner
         || receipt.binding["kind"] != "assignment"
-        || receipt.binding["recipient"]["machineId"] != branch.plan.machine_id
+        || receipt.binding["recipient"]["machineId"] != attempt.session_spec.machine_id
         || attempt
             .command
             .as_ref()
             .is_none_or(|cmd| !super::bound_command(cmd, &receipt.binding))
         || receipt.retained
-        || !exchanges::available_answer(state, src.team_id, actor, &receipt).await
+        || !exchanges::available_answer(state, src.team_id, actor, &receipt).await?
     {
         return Err(ApiError::forbidden());
     }

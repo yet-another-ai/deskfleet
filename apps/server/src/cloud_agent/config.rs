@@ -34,7 +34,7 @@ async fn enrich(
     state: &AppState,
     config: TeamSuperAgentConfig,
     can_configure: bool,
-) -> ConfigResponse {
+) -> Result<ConfigResponse> {
     let byoa = match config.byoa {
         Some(SuperAgentByoaTarget {
             registration_id,
@@ -48,7 +48,7 @@ async fn enrich(
             let online = state
                 .hub
                 .online_machines(std::slice::from_ref(&registration_id))
-                .await;
+                .await?;
             Some(ByoaTargetResponse {
                 machine_id,
                 machine_name,
@@ -61,12 +61,12 @@ async fn enrich(
         }
         None => None,
     };
-    ConfigResponse {
+    Ok(ConfigResponse {
         mode: config.mode,
         hosted_configured: state.eve.is_some(),
         can_configure,
         byoa,
-    }
+    })
 }
 
 pub(super) async fn get_config(
@@ -85,7 +85,7 @@ pub(super) async fn get_config(
         Err(error) => return Err(error.into()),
     };
     let config = state.store.team_super_agent_config(&team).await?;
-    Ok(HttpResponse::Ok().json(enrich(&state, config, can_configure).await))
+    Ok(HttpResponse::Ok().json(enrich(&state, config, can_configure).await?))
 }
 
 pub(super) async fn update_config(
@@ -100,7 +100,7 @@ pub(super) async fn update_config(
         .store
         .update_team_super_agent_config(&actor.user.id, &team, &body)
         .await?;
-    Ok(HttpResponse::Ok().json(enrich(&state, config, true).await))
+    Ok(HttpResponse::Ok().json(enrich(&state, config, true).await?))
 }
 
 pub(super) async fn register_machine_session(

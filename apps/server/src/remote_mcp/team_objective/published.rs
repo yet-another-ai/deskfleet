@@ -48,10 +48,14 @@ pub(crate) async fn published_conclusions(
                     Err(StoreError::NotFound) => continue,
                     Err(error) => return Err(error.into()),
                 };
-                if receipt.owner_key != owner
-                    || !exchanges::available_answer(state, team, actor, &receipt).await
-                {
+                if receipt.owner_key != owner {
                     continue;
+                }
+                match exchanges::available_answer(state, team, actor, &receipt).await {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(error) if exchanges::is_transient_worker_error(&error) => continue,
+                    Err(error) => return Err(error),
                 }
                 evidence.push(json!({
                     "assignment": branch.plan.key, "role": branch.plan.role,

@@ -91,27 +91,39 @@ impl BillingProfile {
         self.trial_used_at.is_none() && self.subscription_id.is_none()
     }
 
-    pub fn effective_plan(&self, hosted: bool, now: i64) -> Plan {
+    pub fn effective_plan(&self, hosted: bool, now: i64) -> Result<Plan> {
         if !hosted {
-            return Plan::SelfHosted;
+            return Ok(Plan::SelfHosted);
         }
         if self.grant_expires_at.is_none_or(|end| now < end) {
             match self.grant_plan.as_deref() {
-                Some("free") => return Plan::Free,
-                Some("go") => return Plan::Go,
-                Some("pro") => return Plan::Pro,
-                Some("enterprise") => return Plan::Enterprise,
-                _ => {}
+                Some("free") => return Ok(Plan::Free),
+                Some("go") => return Ok(Plan::Go),
+                Some("pro") => return Ok(Plan::Pro),
+                Some("enterprise") => return Ok(Plan::Enterprise),
+                Some(unknown) => {
+                    return Err(sea_orm::DbErr::Type(format!(
+                        "unrecognized stored billing grant_plan '{unknown}' for team {}",
+                        self.team_id
+                    ))
+                    .into());
+                }
+                None => {}
             }
         }
         if self.paid_through.is_some_and(|end| now < end) {
-            return self
-                .plan
-                .as_deref()
-                .and_then(|value| Plan::paid(value).ok())
-                .unwrap_or(Plan::Free);
+            return match self.plan.as_deref() {
+                Some(value) => Plan::paid(value).map_err(|_| {
+                    sea_orm::DbErr::Type(format!(
+                        "unrecognized stored billing plan '{value}' for team {}",
+                        self.team_id
+                    ))
+                    .into()
+                }),
+                None => Ok(Plan::Free),
+            };
         }
-        Plan::Free
+        Ok(Plan::Free)
     }
 }
 
@@ -140,7 +152,7 @@ fn summary_value(
     now: i64,
     catalog: &[PlanLimits],
 ) -> Result<Value> {
-    let plan = p.effective_plan(hosted, now);
+    let plan = p.effective_plan(hosted, now)?;
     let limits = &catalog
         .iter()
         .find(|entry| entry.plan == plan)
@@ -185,10 +197,10 @@ pub(crate) async fn team_limits(
                 .and_where(Expr::col(profiles::Column::TeamId).eq(team)),
         )
         .await?;
-    let plan = row
-        .map(profile)
-        .transpose()?
-        .map_or(Plan::Free, |p| p.effective_plan(true, at));
+    let plan = match row.map(profile).transpose()? {
+        Some(p) => p.effective_plan(true, at)?,
+        None => Plan::Free,
+    };
     plan_limits(db, plan).await
 }
 
@@ -255,7 +267,7 @@ impl ControlStore {
 
     pub async fn team_entitlements(&self, team_id: &str) -> Result<Value> {
         let p = self.billing_profile(team_id).await?;
-        let plan = p.effective_plan(self.hosted, now_ms());
+        let plan = p.effective_plan(self.hosted, now_ms())?;
         let limits = self.plan_limits(plan).await?;
         let valid_until = matches!(plan, Plan::Go | Plan::Pro)
             .then_some(p.paid_through)
@@ -288,7 +300,7 @@ impl ControlStore {
     pub async fn relay_denied_reason(&self, team_id: &str) -> Result<Option<RelayDeniedReason>> {
         let profile = self.billing_profile(team_id).await?;
         let now = now_ms();
-        let plan = profile.effective_plan(self.hosted, now);
+        let plan = profile.effective_plan(self.hosted, now)?;
         let Some(limit) = self.plan_limits(plan).await?.turn_bytes else {
             return Ok(None);
         };
@@ -536,18 +548,49 @@ mod tests {
             grant_plan: None,
             grant_expires_at: None,
         };
-        assert_eq!(p.effective_plan(true, 99), Plan::Go);
-        assert_eq!(p.effective_plan(true, 100), Plan::Free);
+        assert_eq!(p.effective_plan(true, 99).unwrap(), Plan::Go);
+        assert_eq!(p.effective_plan(true, 100).unwrap(), Plan::Free);
         p.grant_plan = Some("enterprise".into());
-        assert_eq!(p.effective_plan(true, 100), Plan::Enterprise);
+        assert_eq!(p.effective_plan(true, 100).unwrap(), Plan::Enterprise);
         p.grant_plan = Some("pro".into());
         p.grant_expires_at = Some(99);
-        assert_eq!(p.effective_plan(true, 98), Plan::Pro);
-        assert_eq!(p.effective_plan(true, 99), Plan::Go);
-        assert_eq!(p.effective_plan(true, 100), Plan::Free);
+        assert_eq!(p.effective_plan(true, 98).unwrap(), Plan::Pro);
+        assert_eq!(p.effective_plan(true, 99).unwrap(), Plan::Go);
+        assert_eq!(p.effective_plan(true, 100).unwrap(), Plan::Free);
         p.grant_plan = Some("free".into());
         p.grant_expires_at = None;
-        assert_eq!(p.effective_plan(true, 98), Plan::Free);
-        assert_eq!(p.effective_plan(false, 100), Plan::SelfHosted);
+        assert_eq!(p.effective_plan(true, 98).unwrap(), Plan::Free);
+        assert_eq!(p.effective_plan(false, 100).unwrap(), Plan::SelfHosted);
+    }
+
+    #[test]
+    fn unrecognized_stored_plan_or_active_grant_returns_error() {
+        let mut p = BillingProfile {
+            team_id: "1".into(),
+            customer_id: None,
+            subscription_id: Some("sub".into()),
+            plan: Some("legacy_tier".into()),
+            subscription_status: Some("active".into()),
+            paid_through: Some(100),
+            trial_end: None,
+            trial_used_at: None,
+            period_anchor: 0,
+            cancel_at_period_end: false,
+            grant_plan: None,
+            grant_expires_at: None,
+        };
+        assert!(matches!(
+            p.effective_plan(true, 99),
+            Err(Error::Database(sea_orm::DbErr::Type(_)))
+        ));
+        assert_eq!(p.effective_plan(true, 100).unwrap(), Plan::Free);
+        p.plan = Some("pro".into());
+        p.grant_plan = Some("unknown_grant".into());
+        assert!(matches!(
+            p.effective_plan(true, 99),
+            Err(Error::Database(sea_orm::DbErr::Type(_)))
+        ));
+        p.grant_expires_at = Some(50);
+        assert_eq!(p.effective_plan(true, 99).unwrap(), Plan::Pro);
     }
 }

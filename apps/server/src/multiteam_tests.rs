@@ -190,8 +190,8 @@ async fn one_machine_keeps_team_history_routes_and_revocation_isolated() {
         )
         .await
         .unwrap();
-    assert!(state.hub.online(&registration_a.id).await);
-    assert!(state.hub.online(&registration_b.id).await);
+    assert!(state.hub.online(&registration_a.id).await.unwrap());
+    assert!(state.hub.online(&registration_b.id).await.unwrap());
 
     // The public Machine ID is identical; the Team in the URL selects the socket.
     for (path, registration, connection, requests) in [

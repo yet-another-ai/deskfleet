@@ -45,16 +45,19 @@ pub struct AuthConfig {
 }
 impl AuthConfig {
     pub fn development(public_url: &str) -> Self {
-        let mut origin = url::Url::parse(public_url).ok();
-        if let Some(url) = &mut origin
-            && matches!(url.host_str(), Some("127.0.0.1" | "[::1]"))
-        {
-            let _ = url.set_host(Some("localhost"));
+        let mut origin =
+            url::Url::parse(public_url).expect("development public_url must be a valid URL");
+        if matches!(origin.host_str(), Some("127.0.0.1" | "[::1]")) {
+            origin
+                .set_host(Some("localhost"))
+                .expect("loopback development URL accepts localhost host");
         }
-        let web_url = origin
-            .as_ref()
-            .map(|url| url.origin().ascii_serialization())
-            .unwrap_or_else(|| public_url.to_owned());
+        let web_url = origin.origin().ascii_serialization();
+        let rp_id = origin
+            .host_str()
+            .expect("development public_url must include a host")
+            .into();
+        let secure_cookies = origin.scheme() == "https";
         Self {
             web_url: web_url.clone(),
             allowed_origins: vec![public_url.trim_end_matches('/').into(), web_url],
@@ -62,12 +65,8 @@ impl AuthConfig {
                 "http://127.0.0.1:*/auth/callback".into(),
                 "ai.yetanother.deskfleet://auth/callback".into(),
             ],
-            rp_id: origin
-                .as_ref()
-                .and_then(|u| u.host_str())
-                .unwrap_or("localhost")
-                .into(),
-            secure_cookies: origin.is_some_and(|u| u.scheme() == "https"),
+            rp_id,
+            secure_cookies,
             trusted_proxy_ips: vec![],
             github: None,
             google: None,
