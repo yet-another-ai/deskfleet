@@ -21,11 +21,9 @@ export function createRemoteControlPersonResolver(
   central: Pick<CentralApi, "members" | "status" | "onEvent">,
 ): (controller: ActiveDesktopController) => Promise<ResolvedRemoteControlPerson | undefined> {
   const teams = new Map<string, Promise<TeamMember[]>>()
-  if (typeof central.onEvent === "function") {
-    central.onEvent(event => {
-      if (event.type === "accountChanged") teams.clear()
-    })
-  }
+  central.onEvent(event => {
+    if (event.type === "accountChanged") teams.clear()
+  })
   return async controller => {
     try {
       let members = teams.get(controller.teamId)
@@ -63,12 +61,8 @@ export function createRemoteControlMiniWindowHost(options: {
     ...(options.attachRenderer ? { attachRenderer: options.attachRenderer } : {}),
   })))(resolver)
   const publish = (controllers: ActiveDesktopController[]) => controller.update(controllers)
-  const localAgent = options.localAgent
-  if (typeof localAgent?.onDesktopControllersChanged !== "function") {
-    return { close() { controller.close() } }
-  }
-  publish(localAgent.desktopControllers ?? [])
-  const unsubscribe = localAgent.onDesktopControllersChanged(publish)
+  publish(options.localAgent.desktopControllers)
+  const unsubscribe = options.localAgent.onDesktopControllersChanged(publish)
   return {
     close() {
       unsubscribe()

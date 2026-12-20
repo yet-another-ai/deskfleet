@@ -1,19 +1,28 @@
+import { createClientContainer } from "@deskfleet/client/core/container"
 import { configureClient } from "@deskfleet/client/platform"
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
 import { createPinia, disposePinia } from "pinia"
 import { createApp, vaporInteropPlugin } from "vue"
 import { createMemoryHistory, createRouter } from "vue-router"
+import { configureDefaultUiShell, createUiShellContainer, provideUiShell } from "../../src/core/container.ts"
 import type { BenchmarkOptions } from "./fixture.ts"
 import "virtual:uno.css"
 import "../../src/styles.css"
 
 // The fixture exercises rendering only; no machine/account transport is connected.
-configureClient({ platform: "linux", locale: "en-US" } as DeskfleetDesktopApi)
-const benchmarkReady = Promise.all([import("./Harness.vue"), import("../../src/i18n/index.ts")]).then(([{ default: Harness }, { i18n }]) => {
+const benchmarkApi = { platform: "linux", locale: "en-US" } as DeskfleetDesktopApi
+const clientContainer = createClientContainer({ api: benchmarkApi, plugins: [] })
+const benchmarkReady = clientContainer.start().then(async () => {
+  configureClient(benchmarkApi, clientContainer)
+  const uiShell = createUiShellContainer({ parent: clientContainer.container })
+  await uiShell.start()
+  configureDefaultUiShell(uiShell)
+  const [{ default: Harness }, { i18n }] = await Promise.all([import("./Harness.vue"), import("../../src/i18n/index.ts")])
   const runConversationBenchmark = async (options: BenchmarkOptions, keepMounted = false) => {
     const pinia = createPinia()
     const router = createRouter({ history: createMemoryHistory(), routes: [{ path: "/", component: { render: () => null } }] })
     const app = createApp(Harness, { options })
+    provideUiShell(app, uiShell)
     app.use(vaporInteropPlugin)
     app.use(pinia)
     app.use(router)
@@ -32,6 +41,7 @@ const benchmarkReady = Promise.all([import("./Harness.vue"), import("../../src/i
     const { default: IsolatedMarkdown } = await import("./IsolatedMarkdown.vue")
     const pinia = createPinia()
     const app = createApp(IsolatedMarkdown, { options })
+    provideUiShell(app, uiShell)
     app.use(vaporInteropPlugin)
     app.use(pinia)
     app.use(i18n)

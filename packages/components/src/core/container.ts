@@ -76,7 +76,6 @@ export interface UiShellHandle {
 export const uiShellInjectionKey: InjectionKey<UiShellHandle> = Symbol("deskfleet.uiShell")
 
 let defaultUiShell: UiShellHandle | undefined
-let ownedFallbackUiShell: UiShellHandle | undefined
 const scopedUiShellStack: UiShellHandle[] = []
 
 function matchesWindowTarget(
@@ -262,10 +261,6 @@ export function provideUiShell(app: App, handle: UiShellHandle): void {
 }
 
 export function configureDefaultUiShell(handle: UiShellHandle | undefined): void {
-  if (ownedFallbackUiShell && ownedFallbackUiShell !== handle) {
-    void ownedFallbackUiShell.dispose()
-    ownedFallbackUiShell = undefined
-  }
   defaultUiShell = handle
 }
 
@@ -287,12 +282,8 @@ export function getActiveUiShell(): UiShellHandle | undefined {
 
 export function useUiShell(): UiShellHandle {
   const active = getActiveUiShell()
-  if (active) return active
-  const fallback = createUiShellContainer()
-  ownedFallbackUiShell = fallback
-  defaultUiShell = fallback
-  void fallback.start()
-  return fallback
+  if (!active) throw new Error("The DeskFleet UI shell container has not been configured")
+  return active
 }
 
 export function getActiveCommentsSdk(

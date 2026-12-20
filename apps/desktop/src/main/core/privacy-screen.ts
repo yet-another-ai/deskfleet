@@ -154,7 +154,6 @@ export function createElectronPrivacyScreenHost(platform = process.platform): Pr
       }
     },
     registerEmergencyShortcut(listener) {
-      if (typeof globalShortcut?.register !== "function") return () => {}
       try {
         const registered = globalShortcut.register(emergencyAccelerator, listener)
         if (!registered) {
@@ -174,13 +173,11 @@ export function createElectronPrivacyScreenHost(platform = process.platform): Pr
       lockNativeScreen()
     },
     onScreenLockChanged(listener) {
-      if (typeof powerMonitor?.on !== "function") return () => {}
       const locked = () => listener(true)
       const unlocked = () => listener(false)
       powerMonitor.on("lock-screen", locked)
       powerMonitor.on("unlock-screen", unlocked)
       return () => {
-        if (typeof powerMonitor.removeListener !== "function") return
         powerMonitor.removeListener("lock-screen", locked)
         powerMonitor.removeListener("unlock-screen", unlocked)
       }

@@ -11,10 +11,8 @@ export function sessionIsUnread(session: Pick<AgentSessionRecord, "lastCompleted
 
 /** A read completion can be marked unread when its sequence is positive. */
 export function sessionCanMarkUnread(session: Pick<AgentSessionRecord, "lastCompletedSeq" | "lastReadSeq"> | undefined): boolean {
-  try {
-    const completed = session?.lastCompletedSeq
-    return !!completed && BigInt(completed) > 0n && !sessionIsUnread(session)
-  } catch { return false }
+  const completed = session?.lastCompletedSeq
+  return !!completed && BigInt(completed) > 0n && !sessionIsUnread(session)
 }
 
 type Content = AgentInput["content"]

@@ -50,8 +50,7 @@ export class WindowLocalChannels {
       const [account, status] = await Promise.all([this.#central.status(), client.call("centralStatus", {})])
       this.#requireCurrent(connection)
       const local = status.registrations.find(value => value.serverUrl === account.serverUrl && value.teamId === request.teamId && value.machineId === request.machineId)
-      if (!account.user || !local?.configured || local.revoked || local.serverUrl !== account.serverUrl
-        || local.machineId !== request.machineId || local.teamId !== request.teamId) {
+      if (!account.user || !local?.configured || local.revoked) {
         throw new Error("Direct channels require this client's registered local machine")
       }
       const grant = await this.#central.createLocalPeer(request.teamId, request.machineId, request.purpose)
@@ -117,7 +116,7 @@ export class WindowLocalChannels {
   }
   #owned(id: string): Connection {
     const connection = this.#connections.get(id)
-    if (!connection?.ready || !connection.client || connection.client.closed || !this.#current(connection)) {
+    if (this.#disposed || !connection?.ready || !connection.client || connection.client.closed) {
       throw new Error("Local channel is not open in this window")
     }
     return connection

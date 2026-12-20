@@ -64,9 +64,7 @@ function markdownParser(): MarkdownParser {
  * are authoritative, so fences, setext headings, and CRLF need no heuristics.
  */
 export function markdownBlockRanges(text: string): MarkdownBlockRange[] {
-  let tokens: MarkdownToken[]
-  try { tokens = markdownParser().parse(text, {}) }
-  catch { return [] }
+  const tokens = markdownParser().parse(text, {})
   const lines = markdownSourceLines(text)
   const blocks: MarkdownBlockRange[] = []
   for (let index = 0; index < tokens.length; index++) {

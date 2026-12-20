@@ -1,8 +1,10 @@
 import { computed, createApp, ref } from "vue"
 import { intlLocale, type AppLocale } from "@deskfleet/client/i18n"
+import { getClientContainer } from "@deskfleet/client/platform"
 import { createPinia, disposePinia } from "pinia"
 import { createMemoryHistory, createRouter } from "vue-router"
 import { createI18n } from "vue-i18n"
+import { createUiShellContainer, provideUiShell } from "@deskfleet/components/core/container.ts"
 import { useAgentSessionsStore } from "@deskfleet/components/stores/agent-sessions.ts"
 import { useFleetStore, type TerminalLocation } from "@deskfleet/components/stores/fleet.ts"
 import { useLayoutStore } from "@deskfleet/components/stores/layout.ts"
@@ -29,8 +31,11 @@ export async function mountProductDemoApp(target: HTMLElement, options: ProductD
   const say = (en: string, zh: string, ja: string) => locale === "ja-JP" ? ja : locale === "zh-cmn-Hans-CN" ? zh : en
   const { default: App } = await import("@deskfleet/components/App.vue")
   const { useAppearanceStore } = await import("@deskfleet/components/stores/appearance.ts")
+  const uiShell = createUiShellContainer({ parent: getClientContainer(), mode: "main" })
+  await uiShell.start()
   const pinia = createPinia()
   const app = createApp(App)
+  provideUiShell(app, uiShell)
   // Embedded apps share the website's Vue runtime. Without a handler, development builds
   // rethrow component errors mid-render, which leaves Vue's effect stack corrupted and
   // breaks VitePress navigation. A failing demo must stay inside its own window.
@@ -317,5 +322,5 @@ export async function mountProductDemoApp(target: HTMLElement, options: ProductD
   await router.replace(options.initialRoute ?? routes[options.kind])
   await router.isReady()
   app.mount(target)
-  return () => { app.unmount(); disposePinia(pinia) }
+  return () => { app.unmount(); disposePinia(pinia); void uiShell.dispose() }
 }

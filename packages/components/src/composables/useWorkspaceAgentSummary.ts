@@ -78,12 +78,14 @@ function machineArchiveStorageKey(identity: UnreadScopeIdentity, machineId: stri
   return JSON.stringify([identity.serverUrl ?? "", identity.userId ?? "", identity.teamId ?? "", machineId])
 }
 
+const DECIMAL_SEQ = /^\d+$/u
+
 function isValidArchiveState(value: unknown): value is SuperSessionArchiveState {
   if (!value || typeof value !== "object") return false
   const record = value as Record<string, unknown>
   return (record.archiveState === "active" || record.archiveState === "archiving" || record.archiveState === "archived")
     && typeof record.lastEventSeq === "string"
-    && /^\d+$/u.test(record.lastEventSeq)
+    && DECIMAL_SEQ.test(record.lastEventSeq)
 }
 
 function readPersistedArchiveStore(): Record<string, Record<string, SuperSessionArchiveState>> {
@@ -91,9 +93,19 @@ function readPersistedArchiveStore(): Record<string, Record<string, SuperSession
     const raw = window.localStorage.getItem(ARCHIVE_STATES_STORAGE_KEY)
     if (!raw) return {}
     const parsed = JSON.parse(raw) as unknown
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? parsed as Record<string, Record<string, SuperSessionArchiveState>>
-      : {}
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {}
+    const validated: Record<string, Record<string, SuperSessionArchiveState>> = {}
+    for (const [scopeKey, machineEntries] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!machineEntries || typeof machineEntries !== "object" || Array.isArray(machineEntries)) continue
+      const sessions: Record<string, SuperSessionArchiveState> = {}
+      for (const [sessionId, state] of Object.entries(machineEntries as Record<string, unknown>)) {
+        if (isValidArchiveState(state)) {
+          sessions[sessionId] = { archiveState: state.archiveState, lastEventSeq: state.lastEventSeq }
+        }
+      }
+      if (Object.keys(sessions).length) validated[scopeKey] = sessions
+    }
+    return validated
   } catch {
     return {}
   }
@@ -114,7 +126,7 @@ function mergePersistedArchiveStates(
   const merged: Record<string, SuperSessionArchiveState> = {}
   for (const [sessionId, next] of Object.entries(incoming)) {
     const prior = previous?.[sessionId]
-    if (prior && isValidArchiveState(prior) && BigInt(prior.lastEventSeq) > BigInt(next.lastEventSeq)) {
+    if (prior && BigInt(prior.lastEventSeq) > BigInt(next.lastEventSeq)) {
       merged[sessionId] = prior
     } else {
       merged[sessionId] = { archiveState: next.archiveState, lastEventSeq: next.lastEventSeq }
@@ -132,14 +144,14 @@ function mergeDelegatedSeqs(
   a?: Readonly<Record<string, string>>,
   b?: Readonly<Record<string, string>>,
 ): Record<string, string> {
-  const merged: Record<string, string> = { ...(a ?? {}) }
+  const merged: Record<string, string> = {}
+  for (const [sessionId, seq] of Object.entries(a ?? {})) {
+    if (typeof seq === "string" && DECIMAL_SEQ.test(seq)) merged[sessionId] = seq
+  }
   for (const [sessionId, seq] of Object.entries(b ?? {})) {
+    if (typeof seq !== "string" || !DECIMAL_SEQ.test(seq)) continue
     const existing = merged[sessionId]
-    try {
-      if (!existing || BigInt(seq) > BigInt(existing)) merged[sessionId] = seq
-    } catch {
-      merged[sessionId] = seq
-    }
+    if (!existing || BigInt(seq) > BigInt(existing)) merged[sessionId] = seq
   }
   return merged
 }
@@ -245,7 +257,7 @@ export function createWorkspaceAgentSummary(options: {
           working: false,
           saActive: false,
           activeDelegatedSessionIds: [],
-          delegatedCompletedSeqs: entry.delegatedCompletedSeqs ? { ...entry.delegatedCompletedSeqs } : {},
+          delegatedCompletedSeqs: mergeDelegatedSeqs(entry.delegatedCompletedSeqs),
         }
       } catch { /* ignore malformed entry */ }
     }
@@ -256,13 +268,7 @@ export function createWorkspaceAgentSummary(options: {
     machineId: string,
     identity = currentIdentity(),
   ): Record<string, SuperSessionArchiveState> | undefined {
-    const entry = readPersistedArchiveStore()[machineArchiveStorageKey(identity, machineId)]
-    if (!entry || typeof entry !== "object") return undefined
-    const hydrated: Record<string, SuperSessionArchiveState> = {}
-    for (const [sessionId, state] of Object.entries(entry)) {
-      if (isValidArchiveState(state)) hydrated[sessionId] = { archiveState: state.archiveState, lastEventSeq: state.lastEventSeq }
-    }
-    return Object.keys(hydrated).length ? hydrated : undefined
+    return readPersistedArchiveStore()[machineArchiveStorageKey(identity, machineId)]
   }
 
   function ensureRecord(machineId: string): MachineSaSummaryRecord {
@@ -320,7 +326,7 @@ export function createWorkspaceAgentSummary(options: {
     if (summary.sessionArchiveStates !== undefined) {
       const archiveStore = readPersistedArchiveStore()
       const archiveKey = machineArchiveStorageKey(identity, machineId)
-      const merged = mergePersistedArchiveStates(summary.sessionArchiveStates, nextArchiveStates ?? archiveStore[archiveKey])
+      const merged = mergePersistedArchiveStates(summary.sessionArchiveStates, nextArchiveStates)
       if (Object.keys(merged).length) archiveStore[archiveKey] = merged
       else delete archiveStore[archiveKey]
       writePersistedArchiveStore(archiveStore)

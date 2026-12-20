@@ -112,4 +112,30 @@ describe("marketing attribution and consent storage", () => {
       "/auth/desktop?attempt=xyz&gclid=abc&utm_source=google&ga_cid=cid_99",
     )
   })
+
+  test("returns existing or generated GA client ID even when storage writes fail", () => {
+    const existingStorage = {
+      getItem: (key: string) => (key === GA_CLIENT_ID_STORAGE_KEY ? "existing-cid" : null),
+      setItem: () => { throw new Error("QuotaExceededError") },
+      removeItem: () => {},
+    }
+    expect(readOrCreateGaClientId(true, existingStorage)).toBe("existing-cid")
+
+    const emptyReadOnlyStorage = {
+      getItem: () => null,
+      setItem: () => { throw new Error("QuotaExceededError") },
+      removeItem: () => {},
+    }
+    expect(readOrCreateGaClientId(true, emptyReadOnlyStorage)).toMatch(/^[0-9a-f-]{36}$/iu)
+  })
+
+  test("ignores non-object stored attribution payloads cleanly", () => {
+    const storage = memoryStorage()
+    storage.setItem(MARKETING_ATTRIBUTION_STORAGE_KEY, "[]")
+    expect(readMarketingAttribution(true, storage)).toBeUndefined()
+    storage.setItem(MARKETING_ATTRIBUTION_STORAGE_KEY, "null")
+    expect(readMarketingAttribution(true, storage)).toBeUndefined()
+    storage.setItem(MARKETING_ATTRIBUTION_STORAGE_KEY, JSON.stringify({ gclid: 123, utmSource: "docs" }))
+    expect(readMarketingAttribution(true, storage)).toEqual({ utmSource: "docs" })
+  })
 })

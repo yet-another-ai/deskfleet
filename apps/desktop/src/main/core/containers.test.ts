@@ -23,9 +23,9 @@ import type { LocalAgentRuntime } from "./local-agent-controller.ts"
 const { ipcMain } = await vi.hoisted(async () => ({ ipcMain: new (await import("node:events")).EventEmitter() }))
 vi.mock("electron", () => ({
   app: { isPackaged: false, getVersion: () => "0.33.0", getPreferredSystemLanguages: () => ["en-US"] },
-  BrowserWindow: {}, desktopCapturer: {}, dialog: {}, ipcMain, Menu: {}, MenuItem: {},
+  BrowserWindow: {}, desktopCapturer: {}, dialog: {}, globalShortcut: { register: vi.fn(), unregister: vi.fn() }, ipcMain, Menu: {}, MenuItem: {},
   nativeImage: {}, nativeTheme: { themeSource: "system" }, net: {}, Notification: { isSupported: () => false },
-  powerMonitor: {}, powerSaveBlocker: { start: () => 1, stop: () => true },
+  powerMonitor: { on: vi.fn(), removeListener: vi.fn() }, powerSaveBlocker: { start: () => 1, stop: () => true },
   protocol: {}, safeStorage: {}, session: {}, shell: {}, Tray: {}, WebContentsView: {},
 }))
 

@@ -1,19 +1,14 @@
 import type { Container } from "injeca"
-import { createClientContainer, type ClientContainerHandle } from "./core/container.ts"
+import type { ClientContainerHandle } from "./core/container.ts"
 import type { DeskfleetDesktopApi, HostApi } from "./desktop-api.ts"
 
 let configured: HostApi | DeskfleetDesktopApi | undefined
 let configuredHandle: ClientContainerHandle | undefined
-let ownedFallbackHandle: ClientContainerHandle | undefined
 
 /** Hosts install their transport and started client container before mounting the shared application. */
 export function configureClient(api: HostApi | DeskfleetDesktopApi, containerHandle?: ClientContainerHandle): void {
-  if (ownedFallbackHandle && ownedFallbackHandle !== containerHandle) {
-    void ownedFallbackHandle.dispose()
-    ownedFallbackHandle = undefined
-  }
   configured = api
-  configuredHandle = containerHandle
+  if (containerHandle !== undefined) configuredHandle = containerHandle
 }
 
 export function getHost(): HostApi {
@@ -32,13 +27,8 @@ export function getClient(host: HostApi = getHost()): DeskfleetDesktopApi {
 }
 
 export function getClientContainerHandle(): ClientContainerHandle {
-  if (configuredHandle) return configuredHandle
-  const api = getHost()
-  const fallback = createClientContainer({ api })
-  ownedFallbackHandle = fallback
-  configuredHandle = fallback
-  void fallback.start()
-  return fallback
+  if (!configuredHandle) throw new Error("The DeskFleet client container has not been configured")
+  return configuredHandle
 }
 
 export function getClientContainer(): Container {
