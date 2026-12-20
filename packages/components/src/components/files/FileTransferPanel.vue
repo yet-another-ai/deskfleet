@@ -3,12 +3,12 @@ import UiButton from "../common/UiButton.vue"
 import UiScrollArea from "../common/UiScrollArea.vue"
 import ErrorNotice from "../common/ErrorNotice.vue"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
-import { ArrowLeft, ArrowRight, File, Folder, PictureInPicture2, RotateCcw, X } from "@lucide/vue"
+import { ArrowLeft, ArrowRight, PictureInPicture2 } from "@lucide/vue"
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from "vue"
 import { useI18n } from "vue-i18n"
 import type { FileConflict, FileEntry, FileLocation, FilesApi, FileTarget, FileTransfer } from "@deskfleet/client/files"
-import { fileSize } from "../../services/file-format.ts"
 import FileBrowserPane from "./FileBrowserPane.vue"
+import FileTransferRow from "./FileTransferRow.vue"
 
 const client = usePlatformClient()
 const props = defineProps<{ api: FilesApi; target: FileTarget; machineName: string }>()
@@ -27,7 +27,6 @@ let eventRevision = 0
 const relevant = (target: FileTarget) => target.kind === props.target.kind && (target.kind === "local" || (props.target.kind === "machine" && target.machineId === props.target.machineId && target.teamId === props.target.teamId))
 const tasks = computed(() => transfers.value.filter(task => relevant(task.source.target) || relevant(task.destination.target)))
 const activeCount = computed(() => tasks.value.filter(task => !["completed", "failed", "cancelled"].includes(task.state)).length)
-const progress = (task: FileTransfer) => task.totalBytes ? Math.min(100, Math.floor(task.transferredBytes / task.totalBytes * 100)) : task.state === "completed" ? 100 : 0
 function apply(next: FileTransfer[]): void {
   if (disposed) return
   const finished = next.some(task => task.state === "completed" && transfers.value.some(previous => previous.id === task.id && previous.state !== "completed"))
@@ -99,24 +98,9 @@ onBeforeUnmount(() => { disposed = true; unsubscribe(); unsubscribeAccount?.() }
         </div>
         <p v-if="!tasks.length" class="m-0 py-3 text-sm text-ui-text-muted">{{ t('files.noTransfers') }}</p>
         <UiScrollArea v-else fade-size="sm" class="max-h-64 border-t border-ui-border">
-          <div v-for="task in tasks" :key="task.id" class="border-b border-ui-border last:border-0" :data-transfer-id="task.id">
-            <div class="grid grid-cols-[minmax(0,1fr)_1rem_3.25rem_4.75rem_1.75rem] items-center gap-2 py-2.5 text-xs @[36rem]/files:grid-cols-[minmax(0,1fr)_1rem_minmax(7rem,0.65fr)_5.5rem_1.75rem]">
-              <div class="flex min-w-0 items-center gap-2"><component :is="task.kind === 'directory' ? Folder : File" :size="15" class="shrink-0 text-ui-text-muted" aria-hidden="true" /><span class="truncate text-[13px]" :title="task.name">{{ task.name }}</span></div>
-              <component :is="task.source.target.kind === 'local' ? ArrowRight : ArrowLeft" :size="14" class="text-ui-text-muted" :aria-label="t(task.source.target.kind === 'local' ? 'files.send' : 'files.receive')" />
-              <div v-if="task.state === 'transferring'" class="flex items-center gap-2 tabular-nums" role="progressbar" :aria-label="task.name" :aria-valuenow="progress(task)" aria-valuemin="0" aria-valuemax="100" :title="`${fileSize(task.transferredBytes)} / ${fileSize(task.totalBytes ?? 0)}`"><div class="hidden h-1 min-w-0 flex-1 overflow-hidden rounded-full bg-ui-hover @[36rem]/files:block"><div class="h-full bg-ui-accent" :style="{ width: `${progress(task)}%` }" /></div>{{ progress(task) }}%</div>
-              <span v-else class="truncate" :class="task.state === 'failed' && 'text-ui-danger'" :title="task.error">{{ t(`files.state.${task.state}`) }}</span>
-              <span class="text-right tabular-nums text-ui-text-muted">{{ task.state === 'transferring' ? `${fileSize(task.bytesPerSecond)}/s` : '' }}</span>
-              <UiButton v-if="['failed', 'cancelled'].includes(task.state)" variant="ghost" size="icon" :label="t('files.retry')" :disabled="busy" @click="retry(task)"><RotateCcw :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
-              <UiButton v-else-if="task.state !== 'completed'" variant="ghost" size="icon" :label="t('files.cancel')" :disabled="busy" @click="operation(() => api.cancel(task.id))"><X :size="16" :stroke-width="1.75" aria-hidden="true" /></UiButton>
-            </div>
-            <div v-if="task.state === 'conflict'" class="flex flex-wrap items-center gap-2 pb-3 pl-6">
-              <UiButton type="button" :disabled="busy" @click="retry(task, 'rename')">{{ t('files.keepBoth') }}</UiButton>
-              <UiButton type="button" :disabled="busy" @click="retry(task, 'skip')">{{ t('files.skip') }}</UiButton>
-              <UiButton variant="danger" type="button" :disabled="busy" @click="retry(task, 'replace')">{{ t('files.replace') }}</UiButton>
-            </div>
-            <p v-if="task.state === 'conflict' && task.error" class="mt-0 mb-2 break-words pl-6 text-xs text-ui-warning" role="alert">{{ task.error }}</p>
-            <ErrorNotice v-else-if="['failed', 'cancelled'].includes(task.state) && task.error" :error="task.error" class="mb-2" />
-          </div>
+          <ul class="m-0 list-none p-0">
+            <FileTransferRow v-for="task in tasks" :key="task.id" :task="task" :busy="busy" @cancel="task => operation(() => api.cancel(task.id))" @retry="retry" />
+          </ul>
         </UiScrollArea>
       </section>
       <ErrorNotice v-if="error" :error="error" class="mt-3 shrink-0" />
