@@ -24,7 +24,7 @@ use crate::runtime::{
 };
 use bytes::BytesMut;
 use futures::FutureExt; // For .fuse() in futures::select!
-use futures::future::{BoxFuture, OptionFuture};
+use futures::future::{BoxFuture, Either, OptionFuture};
 use futures::stream::{FuturesUnordered, StreamExt};
 use log::{debug, error, trace, warn};
 use rtc::ice::candidate::Candidate;
@@ -127,25 +127,77 @@ const TURN_TCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// server is skipped so gathering still completes and never stalls on unreachable DNS.
 const ICE_DNS_RESOLVE_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The resolution at which an already-expired deadline is worth re-handling.
+/// Backoff used only when a sub-protocol fails to advance an expired deadline after
+/// `handle_timeout` or stays continuously due for `MAX_CONSECUTIVE_IMMEDIATE_TIMEOUTS`
+/// turns without intervening I/O (upstream webrtc#862).
+const STUCK_TIMEOUT_BACKOFF: Duration = Duration::from_millis(1);
+
+/// Maximum consecutive already-expired timer turns without an intervening I/O or
+/// control event before backing off briefly in `select!`. Bounds idle CPU if a broken
+/// timeout source keeps returning a freshly expired instant (`now - ε`) every turn.
+const MAX_CONSECUTIVE_IMMEDIATE_TIMEOUTS: u32 = 8;
+
+/// How the driver arms the timer branch of `select!` for the current iteration.
 ///
-/// Network protocol timers are millisecond-grained — SCTP retransmits, ICE consent, DTLS
-/// backoff, TURN refresh. Handling an expired deadline more than once within the same
-/// millisecond therefore cannot advance any of them; it can only spin. So when a deadline is
-/// already past *and* less than this has elapsed since the last time one was handled, the loop
-/// waits out the remainder instead of looping straight back.
-///
-/// That waiting is the point. `select!` is the only place this loop reads sockets, takes driver
-/// events, or notices `Close`, and the previous code reached it only when a deadline was in the
-/// future — so a source that never advanced past `now` starved the connection *and* the
-/// shutdown meant to end it. See [webrtc#862](https://github.com/webrtc-rs/webrtc/issues/862).
-///
-/// Deliberately a time bound rather than a comparison of successive deadlines. A source stuck
-/// at one instant is only the easiest shape to spot; one returning a *different* expired
-/// instant each time — a timer advancing slower than the clock, or a deadline derived from the
-/// newest packet's arrival — spins exactly as hard while never repeating a value. Rate-limiting
-/// by elapsed time catches every shape.
-const MIN_IMMEDIATE_TIMEOUT_INTERVAL: Duration = Duration::from_millis(1);
+/// The driver never skips `select!` to loop on `handle_timeout`: even an already-due
+/// deadline yields to the reactor and enters `select!` so ready UDP/TCP sockets, DNS
+/// results, and `Close` events can never be starved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TimerWait {
+    /// Yield once so single-threaded reactors poll ready I/O (`epoll_wait(0)`), then
+    /// compete fairly with ready sockets and control events in `select!` with zero sleep.
+    YieldThenReady,
+    /// Wait up to `Duration` in `select!` (either a normal future deadline or backoff
+    /// for a stuck/spinning expired deadline).
+    Sleep(Duration),
+}
+
+/// Tracks expired-deadline progression across driver turns so healthy due deadlines
+/// fire immediately after a reactor turn without starving sockets, while a broken
+/// non-advancing timer backs off instead of spinning at 100% CPU.
+#[derive(Debug, Default)]
+struct TimeoutScheduler {
+    last_handled_at: Option<Instant>,
+    consecutive_immediate: u32,
+}
+
+impl TimeoutScheduler {
+    fn plan(&mut self, timeout: Instant, now: Instant) -> (TimerWait, u32) {
+        let delay = timeout.saturating_duration_since(now);
+        if !delay.is_zero() {
+            self.reset();
+            return (TimerWait::Sleep(delay), 0);
+        }
+
+        // A healthy sans-IO protocol advances its next deadline past the `now` just
+        // handed to `handle_timeout(now)`. Returning `timeout <= last_handled_at`
+        // without intervening I/O means a sub-protocol failed to advance a due timer.
+        let stuck = self
+            .last_handled_at
+            .is_some_and(|last_handled| timeout <= last_handled);
+        let budget_exhausted = self.consecutive_immediate >= MAX_CONSECUTIVE_IMMEDIATE_TIMEOUTS;
+        if stuck || budget_exhausted {
+            self.reset();
+            return (TimerWait::Sleep(STUCK_TIMEOUT_BACKOFF), 0);
+        }
+
+        let next_consecutive = self.consecutive_immediate + 1;
+        // Clear before `select!` so any non-timer arm (including early `continue`)
+        // leaves the scheduler reset; the timer arm commits it back on firing.
+        self.reset();
+        (TimerWait::YieldThenReady, next_consecutive)
+    }
+
+    fn on_timeout_handled(&mut self, handled_at: Instant, consecutive_immediate: u32) {
+        self.last_handled_at = Some(handled_at);
+        self.consecutive_immediate = consecutive_immediate;
+    }
+
+    fn reset(&mut self) {
+        self.last_handled_at = None;
+        self.consecutive_immediate = 0;
+    }
+}
 
 thread_local! {
     /// The connection whose driver task this thread is polling at this moment, or `0`.
@@ -827,10 +879,7 @@ where
             })
             .collect();
         let mut active_socket_count = udp_socket_list.len();
-        // When an already-expired deadline was last handled, so the loop can decline to do it
-        // again within the same millisecond. `None` once a deadline lands in the future, so a
-        // connection behaving normally never carries state from an earlier stall.
-        let mut last_immediate_timeout: Option<Instant> = None;
+        let mut timeout_scheduler = TimeoutScheduler::default();
 
         // Batch-drain: after one datagram wakes the select, non-blockingly drain a
         // bounded burst of additional ready datagrams from the same socket and feed
@@ -883,41 +932,22 @@ where
                 self.inner.data_channel_backpressure.notify_waiters();
             }
 
-            // 4.a poll next timeout
+            // 4.a poll next timeout and plan the `select!` timer arm.
+            // Never bypass `select!` on an expired deadline: yielding to the reactor first
+            // ensures single-threaded reactors poll ready UDP/TCP sockets before `select!`
+            // fairly arbitrates between ready I/O, driver events, and the due timer.
             let timeout = self.poll_timeout().await;
             // The runtime's clock, not the wall clock: this instant is what reaches
             // `core.handle_timeout(now)`, so under a `MockRuntime` it is the virtual one.
             let now = self.inner.runtime.now();
-            let delay_from_now = timeout.saturating_duration_since(now);
-
-            // 4.b handle immediate timeout
-            // Rate-limited, not unconditional. Handling an expired deadline and looping
-            // straight back is the right fast path, but it is also the only way this loop can
-            // fail to reach `select!` — where sockets, driver events and `Close` are read.
-            let delay_from_now = if delay_from_now.is_zero() {
-                let too_soon = last_immediate_timeout
-                    .map(|last| now.saturating_duration_since(last))
-                    .filter(|elapsed| *elapsed < MIN_IMMEDIATE_TIMEOUT_INTERVAL);
-
-                match too_soon {
-                    // Less than a millisecond since the last one: no protocol timer can have
-                    // become due, so wait out the remainder in `select!` rather than spin.
-                    // The timeout is handled on the next pass, with a clock that has moved.
-                    Some(elapsed) => {
-                        last_immediate_timeout = None;
-                        MIN_IMMEDIATE_TIMEOUT_INTERVAL - elapsed
-                    }
-                    // First expired deadline, or a millisecond has passed: handle it now.
-                    None => {
-                        last_immediate_timeout = Some(now);
-                        self.handle_timeout(now).await?;
-                        continue;
-                    }
+            let (timer_wait, next_consecutive_immediate) = timeout_scheduler.plan(timeout, now);
+            if matches!(timer_wait, TimerWait::YieldThenReady) {
+                self.inner.runtime.yield_now().await;
+                if self.inner.closing.load(Ordering::Acquire) {
+                    self.release_turn_allocations().await;
+                    return Ok(());
                 }
-            } else {
-                last_immediate_timeout = None;
-                delay_from_now
-            };
+            }
 
             // Wake as soon as a blocked consumer frees a slot. `Notify` stores no permit, so
             // a naive "check, then wait" drops any wake published in between and the loop
@@ -947,7 +977,10 @@ where
             };
             futures::pin_mut!(consumed);
 
-            let timer = self.inner.runtime.sleep(delay_from_now);
+            let timer = match timer_wait {
+                TimerWait::YieldThenReady => Either::Left(futures::future::ready(())),
+                TimerWait::Sleep(delay) => Either::Right(self.inner.runtime.sleep(delay)),
+            };
             futures::pin_mut!(timer);
 
             let udp_recv_future: OptionFuture<_> = if !udp_recv_futures.is_empty() {
@@ -986,7 +1019,9 @@ where
 
                 // Timer expired
                 _ = timer.fuse() => {
-                    self.handle_timeout(self.inner.runtime.now()).await?;
+                    let handled_at = self.inner.runtime.now();
+                    self.handle_timeout(handled_at).await?;
+                    timeout_scheduler.on_timeout_handled(handled_at, next_consecutive_immediate);
                 }
 
                 // Ready lookups start their STUN/TURN transactions independently.
@@ -2723,5 +2758,78 @@ mod tests {
             MAX_UNREGISTERED_PENDING_DATA_CHANNEL_EVENTS,
             pending.get(&0).map(|q| q.len()).unwrap_or(0)
         );
+    }
+
+    #[test]
+    fn timeout_scheduler_advancing_expired_deadlines_yield_without_sleep() {
+        let t0 = Instant::now();
+        let mut scheduler = TimeoutScheduler::default();
+
+        // First due deadline yields to the reactor and competes in `select!` with zero sleep.
+        let (wait, consecutive) = scheduler.plan(t0, t0);
+        assert_eq!(wait, TimerWait::YieldThenReady);
+        assert_eq!(consecutive, 1);
+        scheduler.on_timeout_handled(t0, consecutive);
+
+        // Even after a slow (> 1 ms) iteration, a newer staggered deadline (> t0, <= now)
+        // still goes through the reactor and `select!` without artificial 1 ms sleep.
+        let t1 = t0 + Duration::from_millis(5);
+        let next_staggered = t0 + Duration::from_micros(300);
+        let (wait, consecutive) = scheduler.plan(next_staggered, t1);
+        assert_eq!(wait, TimerWait::YieldThenReady);
+        assert_eq!(consecutive, 2);
+
+        // If `select!` takes an I/O or control arm instead of the timer arm, state is already
+        // reset so subsequent due deadlines start from a clean slate.
+        let t2 = t1 + Duration::from_millis(2);
+        let (wait, consecutive) = scheduler.plan(t2, t2);
+        assert_eq!(wait, TimerWait::YieldThenReady);
+        assert_eq!(consecutive, 1);
+    }
+
+    #[test]
+    fn timeout_scheduler_detects_stuck_and_drifting_expired_deadlines() {
+        let t0 = Instant::now();
+        let mut scheduler = TimeoutScheduler::default();
+
+        // Stuck source: deadline fails to advance past the `handled_at` given to `handle_timeout`.
+        let (wait, consecutive) = scheduler.plan(t0, t0);
+        assert_eq!(wait, TimerWait::YieldThenReady);
+        scheduler.on_timeout_handled(t0, consecutive);
+
+        let t1 = t0 + Duration::from_millis(4);
+        let (wait, consecutive) = scheduler.plan(t0, t1);
+        assert_eq!(wait, TimerWait::Sleep(STUCK_TIMEOUT_BACKOFF));
+        assert_eq!(consecutive, 0);
+
+        // Slowly drifting buggy source (`now - 1ns` every turn with no I/O) is bounded by
+        // `MAX_CONSECUTIVE_IMMEDIATE_TIMEOUTS` before backing off in `select!`.
+        let mut now = t1;
+        for expected in 1..=MAX_CONSECUTIVE_IMMEDIATE_TIMEOUTS {
+            now += Duration::from_micros(100);
+            let (wait, consecutive) = scheduler.plan(now - Duration::from_nanos(1), now);
+            assert_eq!(wait, TimerWait::YieldThenReady);
+            assert_eq!(consecutive, expected);
+            scheduler.on_timeout_handled(now, consecutive);
+        }
+        now += Duration::from_micros(100);
+        let (wait, consecutive) = scheduler.plan(now - Duration::from_nanos(1), now);
+        assert_eq!(wait, TimerWait::Sleep(STUCK_TIMEOUT_BACKOFF));
+        assert_eq!(consecutive, 0);
+    }
+
+    #[test]
+    fn timeout_scheduler_future_deadline_sleeps_exact_delay_and_resets() {
+        let t0 = Instant::now();
+        let mut scheduler = TimeoutScheduler::default();
+
+        let (wait, consecutive) = scheduler.plan(t0, t0);
+        assert_eq!(wait, TimerWait::YieldThenReady);
+        scheduler.on_timeout_handled(t0, consecutive);
+
+        let future_deadline = t0 + Duration::from_millis(200);
+        let (wait, consecutive) = scheduler.plan(future_deadline, t0 + Duration::from_millis(5));
+        assert_eq!(wait, TimerWait::Sleep(Duration::from_millis(195)));
+        assert_eq!(consecutive, 0);
     }
 }

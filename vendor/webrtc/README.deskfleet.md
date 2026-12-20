@@ -32,7 +32,7 @@ for video frames containing hundreds of packets. After a full batch it yields
 to socket and track consumers sharing the executor. Control events keep their
 FIFO position and the media pacer still schedules every RTP packet.
 
-DeskFleet carries four changes to the async handshake driver.
+DeskFleet carries five changes to the async handshake driver.
 
 - `add_ice_candidate` wakes the driver for UDP and mDNS candidates instead of
   waiting for the next ICE check tick.
@@ -47,6 +47,11 @@ DeskFleet carries four changes to the async handshake driver.
 - UDP receives continue on host or network unreachable errors and on oversized
   datagrams (`EMSGSIZE` on Unix, `WSAEMSGSIZE` on Windows), keeping the local
   socket available to other candidate pairs.
+- The driver never bypasses `select!` to loop on expired protocol deadlines.
+  Healthy already-due deadlines yield once to the runtime reactor so single-threaded
+  reactors poll ready UDP/TCP sockets, then compete fairly in `select!` with zero
+  artificial sleep; backoff applies only when a sub-protocol fails to advance its
+  deadline past `handle_timeout(now)` or spins consecutively without intervening I/O.
 
 Unit tests in `peer_connection/transport/turn_relayer.rs` cover IPv6 endpoints
 and failed allocations. `peer_connection/transport/tcp_transport.rs` and

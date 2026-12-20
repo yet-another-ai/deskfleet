@@ -70,6 +70,30 @@ test("combined Android library requires the clipboard owner and preserves contro
   assert.throws(() => verifyAndroidJniExports(exports.replace(`${prefix}nativeUpdate`, "missing"), [...bridge, ...clipboard]), /NativeClipboard_nativeUpdate/)
 })
 
+test("Android consumer ProGuard rules keep every JNI callback target invoked from Rust", () => {
+  const bridgeRoot = join(import.meta.dirname, "../packages/capacitor-bridge/android")
+  const rules = readFileSync(join(bridgeRoot, "consumer-rules.pro"), "utf8")
+  const bridgeSource = readFileSync(
+    join(bridgeRoot, "src/main/java/io/github/yet_another_ai/deskfleet/nativedesktop/DeskFleetBridge.kt"),
+    "utf8",
+  )
+
+  // `nativePortsInit(PortsEventRelay)` registers the nested singleton object, not `DeskFleetBridge`.
+  assert.match(bridgeSource, /nativePortsInit\(PortsEventRelay\)/)
+  assert.match(
+    rules,
+    /-keep\s+class\s+io\.github\.yet_another_ai\.deskfleet\.nativedesktop\.DeskFleetBridge\$PortsEventRelay\s*\{[^}]*public\s+void\s+onPortsEvent\(java\.lang\.String\);[^}]*\}/s,
+  )
+  assert.match(
+    rules,
+    /-keep\s+class\s+io\.github\.yet_another_ai\.deskfleet\.nativedesktop\.DeskFleetBridge\s*\{[^}]*public\s+void\s+onViewerEvent\(java\.lang\.String\);[^}]*\}/s,
+  )
+  assert.match(
+    rules,
+    /-keep\s+class\s+io\.github\.yet_another_ai\.deskfleet\.nativedesktop\.RemoteDesktopControls\s*\{[^}]*public\s+void\s+onControlsAction\(java\.lang\.String\);[^}]*\}/s,
+  )
+})
+
 test("buildAndroidViewerEnv enforces 16 KB page alignment, Android 14 API, and release debug symbols", () => {
   const releaseEnv = buildAndroidViewerEnv(
     { CARGO_PROFILE_RELEASE_DEBUG: "0", CARGO_PROFILE_RELEASE_STRIP: "symbols" },
