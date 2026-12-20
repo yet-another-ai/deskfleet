@@ -57,9 +57,17 @@ test("buildOhosViewerEnv configures OHOS toolchain paths and release symbol pres
     releaseEnv.CMAKE_TOOLCHAIN_FILE_aarch64_unknown_linux_ohos,
     join("/sdk/default/openharmony/native", "build/cmake/ohos.toolchain.cmake"),
   )
-  assert.match(
-    releaseEnv.BINDGEN_EXTRA_CLANG_ARGS_aarch64_unknown_linux_ohos ?? "",
-    /--target=aarch64-linux-ohos --sysroot=\/sdk\/default\/openharmony\/native\/sysroot -D__MUSL__/,
+  const expectedOhosSysroot = join("/sdk/default/openharmony/native", "sysroot")
+  assert.ok(
+    (releaseEnv.BINDGEN_EXTRA_CLANG_ARGS_aarch64_unknown_linux_ohos ?? "").includes("--target=aarch64-linux-ohos"),
+  )
+  assert.ok(
+    (releaseEnv.BINDGEN_EXTRA_CLANG_ARGS_aarch64_unknown_linux_ohos ?? "").includes(
+      `--sysroot=${expectedOhosSysroot}`,
+    ),
+  )
+  assert.ok(
+    (releaseEnv.BINDGEN_EXTRA_CLANG_ARGS_aarch64_unknown_linux_ohos ?? "").includes("-D__MUSL__"),
   )
   assert.equal(releaseEnv.CARGO_PROFILE_RELEASE_DEBUG, "line-tables-only")
   assert.equal(releaseEnv.CARGO_PROFILE_RELEASE_STRIP, "none")
