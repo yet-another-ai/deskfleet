@@ -11,6 +11,7 @@ import {
   type SuperFeedbackProcessBranch,
   type SuperFeedbackProcessResult,
 } from "./feedback-helpers.ts"
+import { classifyJournalReadError } from "./follow-up-evidence.ts"
 import { extractAcpChunkMeta, safeToolLabel } from "./worker-projection.ts"
 import type { SuperWorkers } from "./worker.ts"
 
@@ -109,9 +110,12 @@ async function resolveVerifiedBranches(params: {
       const snap = await workers.journal.read(sessionId)
       snapshotCache.set(sessionId, snap)
       return snap
-    } catch {
-      snapshotCache.set(sessionId, null)
-      return null
+    } catch (error) {
+      if (classifyJournalReadError(error) === "not_found") {
+        snapshotCache.set(sessionId, null)
+        return null
+      }
+      throw error
     }
   }
 
@@ -473,7 +477,7 @@ function projectSafeJournalActivities(
     }
     if (update.sessionUpdate === "agent_message_chunk") {
       const meta = extractAcpChunkMeta(update)
-      if (meta.phase === "commentary" || meta.purpose === "activity" || meta.purpose === "milestone" || meta.phase === "partial_answer" || meta.purpose === "ack") {
+      if (meta.phase === "commentary" || meta.purpose === "activity" || meta.purpose === "milestone" || meta.purpose === "ack") {
         lastNonFinalBoundary = i
       }
     }
@@ -537,7 +541,7 @@ function projectSafeJournalActivities(
 
     if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") {
       const meta = extractAcpChunkMeta(update)
-      if (meta.purpose === "final_answer" || meta.phase === "final_answer" || meta.purpose === "milestone" || meta.phase === "partial_answer" || meta.purpose === "ack") {
+      if (meta.purpose === "final_answer" || meta.phase === "final_answer" || meta.purpose === "milestone" || meta.purpose === "ack") {
         localSegmentId = undefined
         activeMessageId = undefined
         if (skipLeading) skipLeading.active = false

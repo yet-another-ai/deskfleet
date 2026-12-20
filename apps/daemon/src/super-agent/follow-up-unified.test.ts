@@ -748,7 +748,7 @@ test("Follow-up re-enable fails closed when workspace visibility lookup throws",
   }, userA) as ScheduledTask
 
   failWorkspaces = true
-  await h.setTakeover(userA, true, "inst-mac")
+  await assert.rejects(h.setTakeover(userA, true, "inst-mac"), /catalog unavailable/)
   assert.equal(h.followUpStore.getSource(userA.userId!, wsA, "schedule", sched.id), undefined,
     "Schedule must not be auto-attached when workspace visibility check fails")
 })

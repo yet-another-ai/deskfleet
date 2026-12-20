@@ -452,9 +452,6 @@ export async function routeSuperMessage(ctx: SuperRouteContext, options: SuperRo
       ...packet,
       evidence,
       validationError,
-      remainingReads: evidenceBudget.remainingItems,
-      remainingEvidenceRounds: evidenceBudget.remainingRounds,
-      remainingEvidenceItems: evidenceBudget.remainingItems,
       evidenceBudget,
     }, options.signal, ctx.attachments?.images, { selection: ctx.coordinatorSelection, onUsage: options.onUsage, onPublicMessage: emitPublic })
     options.signal?.throwIfAborted()
@@ -465,11 +462,13 @@ export async function routeSuperMessage(ctx: SuperRouteContext, options: SuperRo
       if (!Array.isArray(data.actions) || !data.actions.length) throw new Error("Expected 1–6 routing actions")
       const allEvidenceActions = data.actions.every(item => !!item && typeof item === "object" && !Array.isArray(item) && (item as JsonObject).kind === "evidence")
       if (!allEvidenceActions && data.actions.length > 6) throw new Error("Expected 1–6 routing actions")
-      if (allEvidenceActions && data.actions.length > MAX_EVIDENCE_ITEMS) {
+      if (allEvidenceActions) {
         if (evidenceBudget.exhausted) {
           throw new Error(`Evidence budget exhausted (${evidenceRounds}/${MAX_EVIDENCE_ROUNDS} rounds, ${evidence.length}/${MAX_EVIDENCE_ITEMS} items). Make a final decision now: answer directly only if verified evidence suffices without unverified assumptions; otherwise hand off to a read-only Worker (continue a single matching active readOnly ticket or create a new readOnly=true ticket) with the collected evidence and remaining leads, or clarify only if user-only information is missing.`)
         }
-        throw new Error(`Requested ${data.actions.length} evidence reads, but only ${evidenceBudget.remainingItems} ${evidenceBudget.remainingItems === 1 ? "read remains" : "reads remain"} (${evidence.length}/${MAX_EVIDENCE_ITEMS} used; 0 items were read and no quota was deducted). Reduce this request to at most ${evidenceBudget.remainingItems} ${evidenceBudget.remainingItems === 1 ? "item" : "items"} or make a final decision directly.`)
+        if (data.actions.length > evidenceBudget.remainingItems) {
+          throw new Error(`Requested ${data.actions.length} evidence reads, but only ${evidenceBudget.remainingItems} ${evidenceBudget.remainingItems === 1 ? "read remains" : "reads remain"} (${evidence.length}/${MAX_EVIDENCE_ITEMS} used; 0 items were read and no quota was deducted). Reduce this request to at most ${evidenceBudget.remainingItems} ${evidenceBudget.remainingItems === 1 ? "item" : "items"} or make a final decision directly.`)
+        }
       }
       const actions = data.actions.map(item => parseAction(item, ctx, readSessions))
       const reads = actions.filter(action => action.kind === "evidence")
@@ -487,12 +486,6 @@ export async function routeSuperMessage(ctx: SuperRouteContext, options: SuperRo
         }
       }
       if (reads.length !== actions.length) throw new Error("Read evidence separately from final actions")
-      if (evidenceBudget.exhausted) {
-        throw new Error(`Evidence budget exhausted (${evidenceRounds}/${MAX_EVIDENCE_ROUNDS} rounds, ${evidence.length}/${MAX_EVIDENCE_ITEMS} items). Make a final decision now: answer directly only if verified evidence suffices without unverified assumptions; otherwise hand off to a read-only Worker (continue a single matching active readOnly ticket or create a new readOnly=true ticket) with the collected evidence and remaining leads, or clarify only if user-only information is missing.`)
-      }
-      if (reads.length > evidenceBudget.remainingItems) {
-        throw new Error(`Requested ${reads.length} evidence reads, but only ${evidenceBudget.remainingItems} ${evidenceBudget.remainingItems === 1 ? "read remains" : "reads remain"} (${evidence.length}/${MAX_EVIDENCE_ITEMS} used; 0 items were read and no quota was deducted). Reduce this request to at most ${evidenceBudget.remainingItems} ${evidenceBudget.remainingItems === 1 ? "item" : "items"} or make a final decision directly.`)
-      }
       const batchKeys = new Set<string>()
       for (const { request } of reads) {
         const key = JSON.stringify(request)

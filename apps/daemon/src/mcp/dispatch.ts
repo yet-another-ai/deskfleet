@@ -22,7 +22,7 @@ import {
 } from "./inspection.ts"
 import { collectMachineRuntimeStatus, enrichSessionRecords, summarizeSessionSnapshot } from "./telemetry.ts"
 import {
-  beginResourceLockClaim, findResourceLockConflicts, resourceLocksSchema,
+  beginResourceLockClaim, findResourceLockConflicts, isMissingSessionError, resourceLocksSchema,
 } from "./resource-locks.ts"
 import type { ScheduledTask } from "@deskfleet/protocol/schedule"
 import type { RemoteMcpOperation, RemoteMcpRequest } from "@deskfleet/protocol/generated/central-control"
@@ -200,7 +200,6 @@ async function findBusyDirectoryConflicts(
   workspaceId: string,
   excludeSessionId?: string,
 ): Promise<string[]> {
-  if (typeof agents.journal?.list !== "function" || typeof agents.journal?.read !== "function") return []
   const sessions = await agents.journal.list()
   const candidates = sessions.filter(session =>
     session.workspaceId === workspaceId
@@ -214,10 +213,12 @@ async function findBusyDirectoryConflicts(
   for (const session of candidates) {
     try {
       const snapshot = await agents.journal.read(session.id)
-      if (snapshot && Array.isArray(snapshot.turns) && summarizeSessionSnapshot(snapshot).busy) {
+      if (summarizeSessionSnapshot(snapshot).busy) {
         conflicts.push(session.id)
       }
-    } catch { /* Ignore unreadable records while scanning for conflicts. */ }
+    } catch (error) {
+      if (!isMissingSessionError(error)) throw error
+    }
   }
   return conflicts
 }
@@ -306,21 +307,22 @@ export async function sendMcpSession(agents: MachineOperations["agents"], params
   const step = (name: string) => delegationOperationId(source, actor, requestId, name)
   const existingSubmit = await agents.journal.command?.(step("submit"))
   if (!existingSubmit) {
-    if (allowConcurrentDirectory !== true && typeof agents.journal?.read === "function") {
+    if (allowConcurrentDirectory !== true) {
+      let targetSnapshot: AgentSnapshot | undefined
       try {
-        const targetSnapshot = await agents.journal.read(sessionId)
-        const targetSession = targetSnapshot?.session
-        if (targetSession?.context === "directory" && targetSession.workspaceId && !targetSession.superAgent) {
-          const conflicts = await findBusyDirectoryConflicts(agents, targetSession.workspaceId, sessionId)
-          if (conflicts.length > 0) {
-            throw new Error(
-              `Directory Workspace ${targetSession.workspaceId} already has active directory Session(s): ${conflicts.join(", ")}. `
-              + `Use context="worktree" for isolated Git work, choose another machine, or pass allowConcurrentDirectory=true to override.`,
-            )
-          }
-        }
+        targetSnapshot = await agents.journal.read(sessionId)
       } catch (error) {
-        if (error instanceof Error && error.message.includes("already has active directory Session")) throw error
+        if (!isMissingSessionError(error)) throw error
+      }
+      const targetSession = targetSnapshot?.session
+      if (targetSession?.context === "directory" && targetSession.workspaceId && !targetSession.superAgent) {
+        const conflicts = await findBusyDirectoryConflicts(agents, targetSession.workspaceId, sessionId)
+        if (conflicts.length > 0) {
+          throw new Error(
+            `Directory Workspace ${targetSession.workspaceId} already has active directory Session(s): ${conflicts.join(", ")}. `
+            + `Use context="worktree" for isolated Git work, choose another machine, or pass allowConcurrentDirectory=true to override.`,
+          )
+        }
       }
     }
     if (resourceLocks?.length && forceResourceLock !== true) {
@@ -400,7 +402,7 @@ export async function dispatchMcp(
       const text = args.userRequest
       const matching = turn && typeof text === "string" && source.inputs.some(i =>
         (i.turnId === turn.id || i.id === turn.initialInputId) && i.author.kind === "user" && !i.author.via &&
-        i.author.userId === actor.userId && !i.content.some(b => b._meta?.["deskfleet/followUpOrigin"]) &&
+        i.author.userId === actor.userId &&
         i.content.filter(b => b.type === "text").map(b => b.text).join("\n") === text)
       if (!matching) throw new Error("The objective must quote its originating human input exactly")
       args.trustedUserRequestHash = createHash("sha256").update(text).digest("hex")

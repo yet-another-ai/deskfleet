@@ -33,7 +33,7 @@ function tableFor(agents: MachineOperations["agents"]): Map<string, SessionLockE
   return table
 }
 
-function isMissingSessionError(error: unknown): boolean {
+export function isMissingSessionError(error: unknown): boolean {
   if (!error || typeof error !== "object") return false
   const code = (error as { code?: unknown }).code
   if (code === "ENOENT") return true
@@ -48,18 +48,14 @@ export async function activeResourceLocks(agents: MachineOperations["agents"]): 
   for (const [sessionId, entry] of [...table.entries()]) {
     if (entry.committed.size > 0) {
       let busy = false
-      if (typeof agents.journal?.read === "function") {
-        try {
-          const snapshot = await agents.journal.read(sessionId)
-          if (snapshot?.session?.archiveState !== "archived" && snapshot?.session?.lifecycle !== "deleting") {
-            // Treat sessions with explicit runtime turns/inputs via summarizeSessionSnapshot;
-            // for minimal stubs without turns arrays, keep the claim until overwritten/cleared.
-            busy = Array.isArray(snapshot.turns) ? summarizeSessionSnapshot(snapshot).busy : true
-          }
-        } catch (error) {
-          // Only prune on definitive missing/deleted session errors; preserve claims across transient read failures.
-          busy = !isMissingSessionError(error)
+      try {
+        const snapshot = await agents.journal.read(sessionId)
+        if (snapshot.session.archiveState !== "archived" && snapshot.session.lifecycle !== "deleting") {
+          busy = summarizeSessionSnapshot(snapshot).busy
         }
+      } catch (error) {
+        // Only prune on definitive missing/deleted session errors; preserve claims across transient read failures.
+        busy = !isMissingSessionError(error)
       }
       if (!busy) entry.committed.clear()
     }

@@ -15,7 +15,7 @@ import {
   type SuperFeedbackProcessBranch,
 } from "./feedback-helpers.ts"
 
-export type WorkerMessagePhase = "commentary" | "partial_answer" | "final_answer"
+export type WorkerMessagePhase = "commentary" | "final_answer"
 export type WorkerMessagePurpose = "ack" | "activity" | "milestone" | "final_answer"
 
 export interface WorkerAcpChunkMeta {
@@ -70,15 +70,11 @@ export function extractAcpChunkMeta(update: unknown): WorkerAcpChunkMeta {
 
   const messageId = typeof update.messageId === "string" && update.messageId.trim()
     ? update.messageId
-    : typeof deskfleet?.messageId === "string" && deskfleet.messageId.trim()
-      ? deskfleet.messageId
-      : typeof meta?.messageId === "string" && meta.messageId.trim()
-        ? meta.messageId
-        : undefined
+    : undefined
 
-  const rawPhase = update.phase ?? deskfleet?.phase ?? codex?.phase ?? meta?.phase
+  const rawPhase = codex?.phase ?? deskfleet?.phase
   const phase: WorkerMessagePhase | undefined =
-    rawPhase === "commentary" || rawPhase === "partial_answer" || rawPhase === "final_answer"
+    rawPhase === "commentary" || rawPhase === "final_answer"
       ? rawPhase
       : undefined
 
@@ -90,9 +86,7 @@ export function extractAcpChunkMeta(update: unknown): WorkerAcpChunkMeta {
 
   const submissionId = typeof deskfleet?.submissionId === "string" && deskfleet.submissionId.trim()
     ? deskfleet.submissionId
-    : typeof deskfleet?.dedupeKey === "string" && deskfleet.dedupeKey.trim()
-      ? deskfleet.dedupeKey
-      : undefined
+    : undefined
 
   return {
     ...(messageId ? { messageId } : {}),
@@ -334,7 +328,7 @@ export function stepWorkerTurnOutput(params: {
   const trimmed = segment.text.trim()
   if (!trimmed) return { persistedItems, liveItems }
 
-  if (segment.purpose === "milestone" || segment.phase === "partial_answer") {
+  if (segment.purpose === "milestone") {
     const item = buildPublicSegmentItem({
       segment,
       status: "streaming",
@@ -439,7 +433,7 @@ function buildPublicSegmentItem(params: {
     ...(inputId ? { inputId } : {}), ...(segment.messageId ? { messageId: segment.messageId } : {}),
     createdAt: segment.createdAt, updatedAt,
   }
-  if (segment.purpose === "milestone" || segment.phase === "partial_answer") {
+  if (segment.purpose === "milestone") {
     const dedupeKey = segment.submissionId ?? `worker:${sessionId}:${turnId}:${segment.messageId ?? segment.id}`
     return {
       ...base, itemId: feedbackMilestoneId(sourceMessageId, dedupeKey), kind: "milestone", dedupeKey,
@@ -466,7 +460,7 @@ export function abortOpenTurnPublicSegments(params: {
   const aborted: SuperFeedbackItem[] = []
   for (const seg of state.segments) {
     if (seg.finalized) continue
-    if (seg.purpose !== "milestone" && seg.phase !== "partial_answer" && !(seg.purpose === "ack" && seg.published)) continue
+    if (seg.purpose !== "milestone" && !(seg.purpose === "ack" && seg.published)) continue
     const item = buildPublicSegmentItem({
       segment: seg, status: "aborted", sourceMessageId, revision, ticketId, sessionId,
       turnId: state.turnId, inputId, hasRequestAck: false, seq: seg.startSeq, updatedAt,
@@ -552,7 +546,7 @@ export function finalizeWorkerTurnOutput(params: {
     const terminalStatus = turn.state === "completed" ? "completed" : "aborted"
     for (const seg of segments) {
       if (seg.finalized) continue
-      if (seg.purpose !== "milestone" && seg.phase !== "partial_answer" && !(seg.purpose === "ack" && seg.published)) continue
+      if (seg.purpose !== "milestone" && !(seg.purpose === "ack" && seg.published)) continue
       const item = buildPublicSegmentItem({
         segment: seg,
         status: terminalStatus,
@@ -590,7 +584,7 @@ export function finalizeWorkerTurnOutput(params: {
     for (let i = segments.length - 1; i >= 0; i--) {
       const seg = segments[i]!
       const nonFinal = seg.phase === "commentary" || seg.purpose === "activity" || seg.purpose === "ack"
-        || seg.purpose === "milestone" || seg.phase === "partial_answer"
+        || seg.purpose === "milestone"
       if (nonFinal) break
       if (seg.closedByBoundary && trailing.length > 0) break
       if (seg.text.trim()) trailing.unshift(seg)
@@ -630,7 +624,7 @@ export function finalizeWorkerTurnOutput(params: {
 
   const nonFinalActivityCount = Math.max(
     state?.activityCount ?? 0,
-    (state?.seenTools.length ?? 0) + segments.filter(seg => !finalSegments.includes(seg) && seg.purpose !== "milestone" && seg.phase !== "partial_answer" && seg.purpose !== "ack").length,
+    (state?.seenTools.length ?? 0) + segments.filter(seg => !finalSegments.includes(seg) && seg.purpose !== "milestone" && seg.purpose !== "ack").length,
   )
 
   return {
@@ -667,7 +661,7 @@ export interface LivePreviewDelta {
 /**
  * Classify a live uncommitted `AgentPreview` chunk for immediate streaming
  * without mutating SQLite. Only explicit `final_answer` enters `final_preview`;
- * `commentary` enters `activity`; explicit `milestone` / `partial_answer` enters `milestone`.
+ * `commentary` enters `activity`; explicit `milestone` enters `milestone`.
  */
 export function classifyLivePreviewEvents(
   preview: AgentPreview,
@@ -703,7 +697,7 @@ function classifySingleDraft(
   const meta = extractAcpChunkMeta(update)
   const segmentKey = meta.messageId ? `msg:${meta.messageId}` : `preview:${preview.streamId}:${preview.baseSeq}`
 
-  if (meta.purpose === "milestone" || meta.phase === "partial_answer") {
+  if (meta.purpose === "milestone") {
     const dedupeKey = meta.submissionId ?? `worker:${preview.sessionId}:${event.turnId}:${meta.messageId ?? segmentKey}`
     return {
       eventIndex: idx,

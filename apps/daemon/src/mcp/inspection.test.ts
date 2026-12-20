@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
-import type { MachineOperations } from "../machine/operations.ts"
+import { makeTestOperations, makeTestSessionRecord, makeTestSnapshot } from "./test-fixtures.ts"
 import { writeRemoteAgentSettings } from "../machine/host-settings.ts"
 import { dispatchMcp } from "./dispatch.ts"
 import { RemoteMcp } from "./remote.ts"
@@ -19,9 +19,10 @@ test("remote read-only file list/read, schedules, workspace update/delete, and p
 
   const calls: unknown[] = []
   const schedules = [{ id: "sch-1", workspaceId: "10", title: "Nightly" }, { id: "sch-2", workspaceId: "20", title: "Weekly" }]
-  const operations = {
+  const superSnap = makeTestSnapshot(makeTestSessionRecord("s-super", { workspaceId: "10", superAgent: true }))
+  const operations = makeTestOperations({
     catalog: {
-      native: { snapshot: async () => ({ teamId: "team-1", machineId: "m-1", machineName: "host", workspaces: [{ id: "10" }], sessions: [] }) },
+      native: { snapshot: async () => ({ teamId: "team-1", machineId: "m-1", machineName: "host", workspaces: [{ id: "10", worktrees: [] }], sessions: [] }) },
       handle: async (request: unknown) => { calls.push(["catalog", request]); return { updated: true } },
     },
     providers: {
@@ -32,8 +33,8 @@ test("remote read-only file list/read, schedules, workspace update/delete, and p
       probe: async (config: { id: string }) => ({ status: "ready", provider: config.id }),
     },
     agents: {
-      requireActive: async () => ({ session: { id: "s-super", workspaceId: "10", superAgent: true } }),
-      journal: { list: async () => [], read: async () => ({ session: { id: "s-super", workspaceId: "10", superAgent: true } }) },
+      requireActive: async () => superSnap,
+      journal: { list: async () => [], read: async () => superSnap },
       handle: async (method: string, params: Record<string, unknown>) => {
         calls.push([method, params])
         if (method === "_deskfleet/agent/usage") return [{ label: "5h", remainingPercent: 85 }]
@@ -45,7 +46,7 @@ test("remote read-only file list/read, schedules, workspace update/delete, and p
       if (method === "scheduleList") return schedules
       return { ok: true, method, params }
     },
-  } as unknown as MachineOperations
+  })
 
   const remote = new RemoteMcp(dir, operations)
   t.after(async () => { remote.close(); await rm(dir, { recursive: true, force: true }) })

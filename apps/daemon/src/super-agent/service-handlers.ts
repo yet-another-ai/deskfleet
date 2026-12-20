@@ -325,7 +325,7 @@ async function handleLinkMessage(ctx: SuperHandlerContext, { uid, workspaceId, v
   await ctx.rt.transaction(uid, state => {
     const room = roomFor(state, workspaceId, ctx.rt.defaultExecutorProvider(uid))
     const targetMessage = room.messages.find(item => item.id === parsed.messageId)
-    if (!targetMessage || isFoldedOperationMessage(room, targetMessage)) {
+    if (!targetMessage || isFoldedOperationMessage(targetMessage)) {
       throw new Error("Unknown message in this workspace")
     }
     const currentLinks = resolveRoomMessageLinks(room)[parsed.messageId] ?? []
@@ -346,7 +346,7 @@ async function handleCreateTicket(ctx: SuperHandlerContext, { uid, workspaceId, 
   await ctx.rt.transaction(uid, state => {
     const room = roomFor(state, workspaceId, ctx.rt.defaultExecutorProvider(uid))
     const targetMessage = room.messages.find(item => item.id === parsed.messageId)
-    if (!targetMessage || isFoldedOperationMessage(room, targetMessage)) {
+    if (!targetMessage || isFoldedOperationMessage(targetMessage)) {
       throw new Error("Unknown message in this workspace")
     }
     const defaultScope = superTaskText(targetMessage).trim().slice(0, 600) || parsed.title

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
 import type { AgentSessionRecord, AgentSnapshot } from "@deskfleet/protocol/agent"
-import type { MachineOperations } from "../machine/operations.ts"
+import { makeTestOperations } from "./test-fixtures.ts"
 import { writeRemoteAgentSettings } from "../machine/host-settings.ts"
 import { RemoteMcp } from "./remote.ts"
 import { activeResourceLocks, beginResourceLockClaim } from "./resource-locks.ts"
@@ -30,10 +30,10 @@ test("resource locks prevent conflicting non-filesystem claims, surface in telem
   }
 
   let nextId = 1
-  const operations = {
-    terminals: { list: () => [] },
+  const operations = makeTestOperations({
+    terminals: [],
     providers: { metadata: () => ({ providers: [{ id: "codex", name: "Codex" }] }) },
-    catalog: { native: { snapshot: async () => ({ teamId: "team-1", machineId: "m-1", machineName: "host", workspaces: [{ id: "ws-1" }], sessions: [] }) } },
+    catalog: { native: { snapshot: async () => ({ teamId: "team-1", machineId: "m-1", machineName: "host", workspaces: [{ id: "ws-1", worktrees: [] }], sessions: [] }) } },
     agents: {
       journal: {
         list: async () => sessions,
@@ -61,7 +61,7 @@ test("resource locks prevent conflicting non-filesystem claims, surface in telem
         return { sessionId: params.sessionId }
       },
     },
-  } as unknown as MachineOperations
+  })
 
   const dir = await mkdtemp(join(tmpdir(), "df-locks-mcp-"))
   const remote = new RemoteMcp(dir, operations)
@@ -135,10 +135,10 @@ test("resource locks survive discovery polls during in-flight submission and tra
       inputs: [], permissions: [], elicitations: [], commands: [],
     } as unknown as AgentSnapshot
   }
-  const operations = {
-    terminals: { list: () => [] },
+  const operations = makeTestOperations({
+    terminals: [],
     providers: { metadata: () => ({ providers: [{ id: "codex", name: "Codex" }] }) },
-    catalog: { native: { snapshot: async () => ({ teamId: "team-1", machineId: "m-1", machineName: "host", workspaces: [{ id: "ws-1" }], sessions: [] }) } },
+    catalog: { native: { snapshot: async () => ({ teamId: "team-1", machineId: "m-1", machineName: "host", workspaces: [{ id: "ws-1", worktrees: [] }], sessions: [] }) } },
     agents: {
       journal: {
         list: async () => sessions,
@@ -168,7 +168,7 @@ test("resource locks survive discovery polls during in-flight submission and tra
         return { sessionId: params.sessionId }
       },
     },
-  } as unknown as MachineOperations
+  })
 
   const dir = await mkdtemp(join(tmpdir(), "df-locks-race-"))
   const remote = new RemoteMcp(dir, operations)

@@ -1,4 +1,3 @@
-import type { CatalogSnapshot } from "@deskfleet/native"
 import type { AgentActor, AgentSnapshot } from "@deskfleet/protocol/agent"
 import {
   inferDefaultDeliveryPolicy,
@@ -9,7 +8,7 @@ import {
   type FollowUpSourceRecord,
 } from "@deskfleet/protocol/super-agent-follow-up"
 import { isAuthorizedState, type RevocationReport } from "./follow-up-auth.ts"
-import type { FollowUpProcessorContext, FollowUpServiceDeps } from "./follow-up-context.ts"
+import type { FollowUpProcessorContext } from "./follow-up-context.ts"
 import { appendInactiveWindow, settleScheduleRunsFinishedWhileDisabled } from "./follow-up-schedules.ts"
 import {
   clearSessionPendingRequests,
@@ -81,9 +80,7 @@ async function runTakeoverReconcile(
   if (ctx.isStopped() || !ctx.isTakeoverActive(userId)) {
     return { adoptedScheduleCount, adoptedSessionCount, preservedPreferenceCount, skippedOtherOwnerCount }
   }
-  let workspaces
-  try { workspaces = await deps.workspaces(userId) }
-  catch { return { adoptedScheduleCount, adoptedSessionCount, preservedPreferenceCount, skippedOtherOwnerCount } }
+  const workspaces = await deps.workspaces(userId)
   const allowedWorkspaces = new Set(workspaces.map(ws => ws.id))
   if (options.workspaceId && !allowedWorkspaces.has(options.workspaceId)) {
     return { adoptedScheduleCount, adoptedSessionCount, preservedPreferenceCount, skippedOtherOwnerCount }
@@ -154,17 +151,11 @@ async function runTakeoverReconcile(
   //    Resolve target project BEFORE reading per-session details or command history so polling project A
   //    never scans project B's sessions or commands.
   const sessionsToCatchUp: { workspaceId: string; sessionId: string; snapshot: AgentSnapshot }[] = []
-  let sessionRecords: Awaited<ReturnType<FollowUpServiceDeps["agents"]["journal"]["list"]>> = []
-  try { sessionRecords = await deps.agents.journal.list() }
-  catch { sessionRecords = [] }
+  const sessionRecords = await deps.agents.journal.list()
 
   const visibleById = new Map(workspaces.map(ws => [ws.id, ws]))
   const hasUnassignedSession = sessionRecords.some(s => s.archiveState === "active" && s.lifecycle === "ready" && !s.workspaceId)
-  let catalog: CatalogSnapshot | undefined
-  if (hasUnassignedSession && deps.historyCatalog) {
-    try { catalog = await deps.historyCatalog() }
-    catch { catalog = undefined }
-  }
+  const catalog = hasUnassignedSession && deps.historyCatalog ? await deps.historyCatalog() : undefined
   const historyProjects = deps.superStore.get(userId)?.historyProjects
   const existingBySession = new Map<string, FollowUpSourceRecord[]>()
   for (const src of deps.followUpStore.listSources(userId)) {

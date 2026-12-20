@@ -757,7 +757,7 @@ test("A9: multi-device grants, last-grant revocation cleanup, stale reconnect fe
   await eventually(() => h.agents.journal.read(worker.id), s => s.permissions.some(p => p.state === "pending"))
   const autoInput = await h.agents.handle("_deskfleet/input/submit", {
     sessionId: worker.id, operationId: randomUUID(), delivery: "backlog",
-    content: [{ type: "text", text: "Auto follow-up queued", _meta: { "deskfleet/followUpOrigin": "sa_follow_up" } }],
+    content: [{ type: "text", text: "Auto follow-up queued" }],
   }, userA) as { inputId: string }
   await h.followUpStore.upsertAction({
     userId: userA.userId!, workspaceId: ws, sourceKind: "session", sourceId: worker.id,

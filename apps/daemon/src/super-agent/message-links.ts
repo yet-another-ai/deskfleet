@@ -7,20 +7,16 @@ import { superTaskText, type StoredSuperMessage, type SuperRoom } from "./state.
 
 /** Identify folded dispatch notice rows stored for auditing and quote IDs. */
 export function isFoldedDispatchMessage(
-  _room: Pick<SuperRoom, "tickets">,
-  message: Pick<StoredSuperMessage, "role" | "kind" | "reason" | "text" | "ticketId" | "sourceMessageId">,
-  _ticketTitles?: ReadonlyMap<string, string>,
+  message: Pick<StoredSuperMessage, "role" | "kind" | "ticketId" | "sourceMessageId">,
 ): boolean {
   return message.role === "assistant" && !!message.sourceMessageId && !!message.ticketId && message.kind === "dispatch"
 }
 
 /** Identify folded dispatch or worker delivery operation rows that do not represent conversation content. */
 export function isFoldedOperationMessage(
-  room: Pick<SuperRoom, "tickets">,
-  message: Pick<StoredSuperMessage, "role" | "kind" | "reason" | "text" | "ticketId" | "sourceMessageId">,
-  ticketTitles?: ReadonlyMap<string, string>,
+  message: Pick<StoredSuperMessage, "role" | "kind" | "ticketId" | "sourceMessageId">,
 ): boolean {
-  return message.kind === "delivery" || isFoldedDispatchMessage(room, message, ticketTitles)
+  return message.kind === "delivery" || isFoldedDispatchMessage(message)
 }
 
 /**
@@ -30,13 +26,12 @@ export function isFoldedOperationMessage(
  */
 export function resolveRoomMessageLinks(room: Pick<SuperRoom, "messages" | "tickets" | "messageLinks">): SuperMessageTicketLinks {
   const knownTicketIds = new Set(room.tickets.map(ticket => ticket.id))
-  const ticketTitles = new Map(room.tickets.map(ticket => [ticket.id, ticket.title]))
   const explicitLinks = room.messageLinks
   const hasExplicit = (id: string) => !!explicitLinks && Object.prototype.hasOwnProperty.call(explicitLinks, id)
 
   const dispatchTicketsBySource = new Map<string, string[]>()
   for (const message of room.messages) {
-    if (!isFoldedDispatchMessage(room, message, ticketTitles) || !message.sourceMessageId || !message.ticketId) continue
+    if (!isFoldedDispatchMessage(message) || !message.sourceMessageId || !message.ticketId) continue
     if (!knownTicketIds.has(message.ticketId)) continue
     let list = dispatchTicketsBySource.get(message.sourceMessageId)
     if (!list) dispatchTicketsBySource.set(message.sourceMessageId, list = [])
@@ -85,8 +80,7 @@ export function resolveRoomMessageLinks(room: Pick<SuperRoom, "messages" | "tick
 export function expandDiscussionRound(room: Pick<SuperRoom, "messages" | "tickets">, messageId: string): string[] {
   const target = room.messages.find(item => item.id === messageId)
   if (!target || target.role === "worker") return []
-  const ticketTitles = new Map(room.tickets.map(ticket => [ticket.id, ticket.title]))
-  if (isFoldedOperationMessage(room, target, ticketTitles)) return []
+  if (isFoldedOperationMessage(target)) return []
 
   if (target.role === "user") {
     if (target.state === "assigned" || target.state === "transferred") return []
@@ -94,7 +88,7 @@ export function expandDiscussionRound(room: Pick<SuperRoom, "messages" | "ticket
       .filter(item =>
         item.role === "assistant"
         && item.sourceMessageId === target.id
-        && !isFoldedOperationMessage(room, item, ticketTitles))
+        && !isFoldedOperationMessage(item))
       .map(item => item.id)
     return [target.id, ...replies]
   }
@@ -108,7 +102,7 @@ export function expandDiscussionRound(room: Pick<SuperRoom, "messages" | "ticket
         .filter(item =>
           item.role === "assistant"
           && item.sourceMessageId === parent.id
-          && !isFoldedOperationMessage(room, item, ticketTitles))
+          && !isFoldedOperationMessage(item))
         .map(item => item.id)
       return [parent.id, ...replies]
     }
@@ -124,8 +118,7 @@ export function expandDiscussionRound(room: Pick<SuperRoom, "messages" | "ticket
 export function expandEditableMessageGroup(room: Pick<SuperRoom, "messages" | "tickets">, messageId: string): string[] {
   const target = room.messages.find(item => item.id === messageId)
   if (!target) return []
-  const ticketTitles = new Map(room.tickets.map(ticket => [ticket.id, ticket.title]))
-  if (isFoldedOperationMessage(room, target, ticketTitles)) return []
+  if (isFoldedOperationMessage(target)) return []
 
   if (target.role === "worker") return [target.id]
 
@@ -134,7 +127,7 @@ export function expandEditableMessageGroup(room: Pick<SuperRoom, "messages" | "t
       .filter(item =>
         item.role === "assistant"
         && item.sourceMessageId === target.id
-        && !isFoldedOperationMessage(room, item, ticketTitles))
+        && !isFoldedOperationMessage(item))
       .map(item => item.id)
     return [target.id, ...directReplies]
   }
@@ -147,7 +140,7 @@ export function expandEditableMessageGroup(room: Pick<SuperRoom, "messages" | "t
         .filter(item =>
           item.role === "assistant"
           && item.sourceMessageId === parent.id
-          && !isFoldedOperationMessage(room, item, ticketTitles))
+          && !isFoldedOperationMessage(item))
         .map(item => item.id)
       return [parent.id, ...directReplies]
     }

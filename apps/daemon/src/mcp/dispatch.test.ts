@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
-import type { MachineOperations } from "../machine/operations.ts"
+import { makeTestOperations, makeTestSessionRecord, makeTestSnapshot } from "./test-fixtures.ts"
 import { dispatchMcp } from "./dispatch.ts"
 import { writeRemoteAgentSettings } from "../machine/host-settings.ts"
 import { RemoteMcp } from "./remote.ts"
@@ -19,16 +19,18 @@ function fixture() {
   const calls: unknown[] = []
   const tasks = [{ id: "a", workspaceId: "10" }, { id: "b", workspaceId: "20" }]
   const sessions = [
-    { id: "1", workspaceId: "10" },
-    { id: "2", workspaceId: "20" },
-    { id: "40" },
-    { id: "41" },
+    makeTestSessionRecord("1", { workspaceId: "10" }),
+    makeTestSessionRecord("2", { workspaceId: "20" }),
+    makeTestSessionRecord("40"),
+    makeTestSessionRecord("41"),
   ]
-  const operations = {
+  const snapshotFor = (id: string) => makeTestSnapshot(sessions.find(session => session.id === id)!)
+  const operations = makeTestOperations({
     agents: {
-      requireActive: async (id: string) => ({ session: sessions.find(session => session.id === id)! }),
+      requireActive: async (id: string) => snapshotFor(id),
       journal: {
-        list: async () => sessions, read: async (id: string) => ({ session: sessions.find(session => session.id === id)! }),
+        list: async () => sessions,
+        read: async (id: string) => snapshotFor(id),
         session: async (id: string) => sessions.find(session => session.id === id),
         id: async () => String(journalCommands.size + 1), event: () => ({}),
         command: async (id: string) => journalCommands.get(id), commands: async () => [...journalCommands.values()],
@@ -53,8 +55,8 @@ function fixture() {
             matrix: { configurations: [], transitions: [], complete: true },
           }
         }
-        if (method === "_deskfleet/session/create") return { session: { id: "50", workspaceId: params.workspaceId, lifecycle: "ready" } }
-        if (method === "_deskfleet/session/switch-agent") return { session: { id: params.sessionId, provider: params.provider, lifecycle: "ready" } }
+        if (method === "_deskfleet/session/create") return makeTestSnapshot(makeTestSessionRecord("50", { workspaceId: params.workspaceId as string | undefined }))
+        if (method === "_deskfleet/session/switch-agent") return makeTestSnapshot(makeTestSessionRecord(String(params.sessionId), { provider: String(params.provider) }))
         if (method === "_deskfleet/session/configure") return { provider: { id: "codex", name: "Codex" }, models: null, reasoningEfforts: null, modes: null }
         if (method === "_deskfleet/input/submit") return { operationId: params.operationId, commandId: "cmd-1", sessionId: params.sessionId, inputId: "in-1" }
         return "history"
@@ -64,7 +66,7 @@ function fixture() {
       native: {
         snapshot: async () => ({
           teamId: "1", machineId: "1", machineName: "host",
-          workspaces: [{ id: "10" }, { id: "20" }],
+          workspaces: [{ id: "10", worktrees: [] }, { id: "20", worktrees: [] }],
           sessions: [
             { id: "100", sessionId: "40", directories: [{ path: "/home/a" }] },
             { id: "101", sessionId: "41", directories: [{ path: "/home/b" }] },
@@ -81,7 +83,7 @@ function fixture() {
       if (method === "scheduleList") return tasks
       calls.push([method, ...args]); return "accepted"
     },
-  } as unknown as MachineOperations
+  })
   return { calls, operations }
 }
 
@@ -89,24 +91,28 @@ test("MCP discovery filters Workspace resources and never exposes provider launc
   const { operations } = fixture()
   assert.deepEqual(await dispatchMcp(operations, "catalogList", {}, actor, scope), {
     teamId: "1", machineId: "1", machineName: "host", sessionId: "1", workspaceId: "10",
-    workspaces: [{ id: "10" }], sessions: [],
+    workspaces: [{ id: "10", worktrees: [] }], sessions: [],
   })
-  assert.deepEqual(await dispatchMcp(operations, "_deskfleet/session/list", {}, actor, scope), [{ id: "1", workspaceId: "10" }])
+  assert.partialDeepStrictEqual(await dispatchMcp(operations, "_deskfleet/session/list", {}, actor, scope), [
+    { id: "1", workspaceId: "10", runtime: { runState: "idle", busy: false } },
+  ])
   assert.deepEqual(await dispatchMcp(operations, "scheduleList", {}, actor, scope), [{ id: "a", workspaceId: "10" }])
   assert.deepEqual(await dispatchMcp(operations, "providerList", {}, actor, scope), { providers: [{ id: "codex", name: "Codex" }] })
 })
 
 test("machine-scoped MCP sees and delegates into Workspaces while isolating other machine-scoped Sessions", async () => {
   const { operations, calls } = fixture()
-  assert.deepEqual(await dispatchMcp(operations, "catalogList", {}, actor, machineScope), {
+  assert.partialDeepStrictEqual(await dispatchMcp(operations, "catalogList", {}, actor, machineScope), {
     teamId: "1", machineId: "1", machineName: "host", sessionId: "40",
-    workspaces: [{ id: "10" }, { id: "20" }],
+    workspaces: [{ id: "10", worktrees: [] }, { id: "20", worktrees: [] }],
     sessions: [{ id: "100", sessionId: "40", directories: [{ path: "/home/a" }] }],
+    runtimeStatus: { activeSessionCount: 4, busySessionCount: 0, activeTerminalCount: 0 },
   })
-  assert.deepEqual(await dispatchMcp(operations, "_deskfleet/session/list", {}, actor, machineScope), [
-    { id: "1", workspaceId: "10" },
-    { id: "2", workspaceId: "20" },
-    { id: "40" },
+  const listed = await dispatchMcp(operations, "_deskfleet/session/list", {}, actor, machineScope) as Array<{ id: string; workspaceId?: string; runtime?: { runState: string; busy: boolean } }>
+  assert.deepEqual(listed.map(s => ({ id: s.id, ...(s.workspaceId ? { workspaceId: s.workspaceId } : {}), busy: s.runtime?.busy })), [
+    { id: "1", workspaceId: "10", busy: false },
+    { id: "2", workspaceId: "20", busy: false },
+    { id: "40", busy: false },
   ])
   for (const [method, params] of [
     ["_deskfleet/session/subscribe", { sessionId: "41" }],
@@ -294,13 +300,14 @@ test("cross-machine file tools reuse FilesService and FileTransferManager with l
 test("a Workspace-bound BYOA Super Agent Session keeps cross-Workspace MCP delegation", async () => {
   const { calls, operations } = fixture()
   const superScope = { sessionId: "90", workspaceId: "10", superAgent: true }
-  const superSession = { id: "90", workspaceId: "10", superAgent: true }
+  const superSession = makeTestSessionRecord("90", { workspaceId: "10", superAgent: true })
   const list = await operations.agents.journal.list()
-  ;(list as unknown as Record<string, unknown>[]).push(superSession)
+  list.push(superSession)
 
-  assert.deepEqual(await dispatchMcp(operations, "catalogList", {}, actor, superScope), {
+  assert.partialDeepStrictEqual(await dispatchMcp(operations, "catalogList", {}, actor, superScope), {
     teamId: "1", machineId: "1", machineName: "host", sessionId: "90", workspaceId: "10",
-    workspaces: [{ id: "10" }, { id: "20" }], sessions: [],
+    workspaces: [{ id: "10", worktrees: [] }, { id: "20", worktrees: [] }], sessions: [],
+    runtimeStatus: { activeSessionCount: 5, busySessionCount: 0, activeTerminalCount: 0 },
   })
   assert.deepEqual(
     ((await dispatchMcp(operations, "_deskfleet/session/list", {}, actor, superScope)) as { id: string }[]).map(s => s.id),
@@ -374,7 +381,7 @@ test("opt-in local cross-workspace delegation lets Workspace Sessions delegate a
   enabled = true
   assert.deepEqual(await dispatchMcp(operations, "catalogList", {}, actor, scope, undefined, allowCrossWorkspace), {
     teamId: "1", machineId: "1", machineName: "host", sessionId: "1", workspaceId: "10",
-    workspaces: [{ id: "10" }, { id: "20" }], sessions: [],
+    workspaces: [{ id: "10", worktrees: [] }, { id: "20", worktrees: [] }], sessions: [],
   })
   assert.deepEqual(
     ((await dispatchMcp(operations, "_deskfleet/session/list", {}, actor, scope, undefined, allowCrossWorkspace)) as { id: string }[]).map(s => s.id),
