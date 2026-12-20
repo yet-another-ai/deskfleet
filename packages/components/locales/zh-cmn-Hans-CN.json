@@ -3118,6 +3118,12 @@
       "commandReserved": "此命令由 DeskFleet 保留。",
       "commandDuplicate": "另一个提示词片段已使用此命令。",
       "content": "请输入提示词内容。"
+    },
+    "sync": {
+      "syncing": "正在与 DeskFleet 账户同步…",
+      "synced": "已与 DeskFleet 账户同步。",
+      "error": "无法与 DeskFleet 账户同步。更改已保存在此设备上。",
+      "retry": "重试"
     }
   }
 }

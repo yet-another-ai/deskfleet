@@ -1,19 +1,19 @@
 # Central server HTTP commands
 
-The production Actix application registers **143 method and path pairs** across **123 path patterns**. Of these, 142 are under `/api` and one is the root health check. HTTP registration includes reads and WebSocket upgrades as well as commands that change state. The handler column links to the exact registration. The [server state-machine inventory](server-state-machines.md) describes the transitions behind these endpoints.
+The production Actix application registers **145 method and path pairs** across **124 path patterns**. Of these, 144 are under `/api` and one is the root health check. HTTP registration includes reads and WebSocket upgrades as well as commands that change state. The handler column links to the exact registration. The [server state-machine inventory](server-state-machines.md) describes the transitions behind these endpoints.
 
 The executable mounts the library configuration first, followed by the optional web frontend. CORS middleware handles preflight requests independently of the route handlers. [Application assembly](../../apps/server/src/main.rs#L25)
 
 | Registration owner | Method and path pairs |
 | --- | ---: |
 | [Core API, Teams, Machines and peers](../../apps/server/src/lib.rs#L117) | 53 |
-| [Identity and account administration](../../apps/server/src/auth.rs#L59) | 47 |
+| [Identity and account administration](../../apps/server/src/auth.rs#L59) | 49 |
 | [Billing and Session admissions](../../apps/server/src/billing/handlers.rs#L7) | 19 |
 | [Hosted Super Agent](../../apps/server/src/cloud_agent/mod.rs#L31) | 15 |
 | [GitHub App integration](../../apps/server/src/github_app.rs#L21) | 7 |
 | [Push subscriptions](../../apps/server/src/push.rs#L265) | 2 |
 
-The method totals are 9 DELETE, 53 GET, 12 PATCH, 62 POST, 7 PUT. Paths below include their enclosing scopes. The six explicit static frontend pairs and the static-file service are listed separately because the executable registers them only when web assets are configured.
+The method totals are 9 DELETE, 54 GET, 12 PATCH, 62 POST, 8 PUT. Paths below include their enclosing scopes. The six explicit static frontend pairs and the static-file service are listed separately because the executable registers them only when web assets are configured.
 
 ## Core API, Teams, Machines and peers
 
@@ -128,6 +128,8 @@ The `/api` scope mounts these handlers directly. The registration order below pr
 | POST | `/api/auth/logout` | [`logout`](../../apps/server/src/auth.rs#L159) |
 | GET | `/api/me` | [`me`](../../apps/server/src/auth.rs#L160) |
 | PUT | `/api/me/telemetry-consent` | [`update_telemetry_consent`](../../apps/server/src/auth.rs#L161) |
+| GET | `/api/me/prompt-snippets` | [`read`](../../apps/server/src/prompt_snippets.rs#L84) |
+| PUT | `/api/me/prompt-snippets` | [`update`](../../apps/server/src/prompt_snippets.rs#L109) |
 
 ## Billing and Session admissions
 

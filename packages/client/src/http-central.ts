@@ -1,6 +1,6 @@
 import type { ManagementMethod, ManagementMethods } from "@deskfleet/protocol/management"
 import type { ProviderDisplaySnapshot } from "./providers.ts"
-import type { AdminPlanQuota, GithubRepositoryItemsPage, GithubRepositoryItemsQuery, PeerStartOptions } from "./central.ts"
+import type { AdminPlanQuota, GithubRepositoryItemsPage, GithubRepositoryItemsQuery, PeerStartOptions, PromptSnippet, PromptSnippetsSnapshot } from "./central.ts"
 import type { AccountState, AccountUser, AdminAccount, CreateAccountInput, GithubAppSettings, GithubPullRequest, GithubPullRequestQuery, AgentSessionSummary, CentralApi, CentralEvent, LocalPeerGrant, Machine, PeerGrant, PeerOfferOptions, PushSubscriptionInput, SiteAdministrationApi, SiteSettings, TelemetryConsentUpdate, TurnSettings, CloudflareTurnSettings, CloudflareTurnSettingsUpdate, Team, TeamMember, TeamTurnSettings, TeamTurnSettingsUpdate, TeamUsage } from "./central.ts"
 import type { CatalogSnapshot } from "./catalog.ts"
 import type { AgentEvent, AgentSnapshot } from "@deskfleet/protocol/agent"
@@ -377,6 +377,8 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
     if (query.cursor) params.set("cursor", query.cursor)
     return this.request<GithubRepositoryItemsPage>("GET", `/api/integrations/github/repository-items?${params}`)
   }
+  promptSnippets() { return this.request<PromptSnippetsSnapshot>("GET", "/api/me/prompt-snippets") }
+  updatePromptSnippets(snippets: PromptSnippet[]) { return this.request<PromptSnippetsSnapshot>("PUT", "/api/me/prompt-snippets", { snippets }) }
   billing(teamId: string) { return this.request<TeamBilling>("GET", `/api/teams/${encodeURIComponent(teamId)}/billing`) }
   async checkout(teamId: string, plan: "go" | "pro", requestId: string, interval: BillingInterval = "month") {
     const { url } = await this.request<{ url: string }>("POST", `/api/teams/${encodeURIComponent(teamId)}/billing/checkout`, { plan, requestId, interval })

@@ -4,11 +4,14 @@ import UiButton from "../common/UiButton.vue"
 import { Pencil, Plus, TextQuote, Trash2 } from "@lucide/vue"
 import { computed, ref } from "vue"
 import { useI18n } from "vue-i18n"
+import { useAccountSession } from "../../composables/useAccountSession.ts"
 import { usePromptSnippetsStore, type PromptSnippet, type PromptSnippetInput } from "../../stores/prompt-snippets.ts"
 import PromptSnippetDialog from "./PromptSnippetDialog.vue"
 
 const { t } = useI18n()
+const account = useAccountSession()
 const snippets = usePromptSnippetsStore()
+const signedIn = computed(() => !!account && !!account.account.value.user)
 const editor = ref<{ initial?: PromptSnippet }>()
 const removing = ref<PromptSnippet>()
 const ordered = computed(() => [...snippets.snippets].sort((left, right) => left.command.localeCompare(right.command)))
@@ -28,6 +31,10 @@ function remove(): void {
     <div class="min-w-0">
       <h1 class="ui-page-title">{{ t("promptSnippets.title") }}</h1>
       <p class="m-0 mt-1 max-w-2xl text-sm text-ui-text-muted">{{ t("promptSnippets.description") }}</p>
+      <p v-if="signedIn && snippets.syncState !== 'local'" role="status" aria-live="polite" class="m-0 mt-2 flex flex-wrap items-center gap-2 text-xs text-ui-text-muted" data-prompt-sync-state>
+        <span>{{ t(`promptSnippets.sync.${snippets.syncState}`) }}</span>
+        <UiButton v-if="snippets.syncState === 'error'" size="sm" @click="snippets.retrySync()">{{ t("promptSnippets.sync.retry") }}</UiButton>
+      </p>
     </div>
     <UiButton type="button" variant="primary" data-prompt-add @click="editor = {}"><Plus :size="15" aria-hidden="true" />{{ t("promptSnippets.add") }}</UiButton>
   </div>

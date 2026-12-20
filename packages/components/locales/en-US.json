@@ -3118,6 +3118,12 @@
       "commandReserved": "This command is reserved by DeskFleet.",
       "commandDuplicate": "Another prompt snippet already uses this command.",
       "content": "Enter the prompt text."
+    },
+    "sync": {
+      "syncing": "Syncing with your DeskFleet account…",
+      "synced": "Synced with your DeskFleet account.",
+      "error": "Could not sync with your DeskFleet account. Changes are saved on this device.",
+      "retry": "Retry"
     }
   }
 }
