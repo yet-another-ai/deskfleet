@@ -58,6 +58,14 @@ export function requireActiveSession(session: AgentSessionRecord): void {
   if (session.archiveState !== "active") throw new Error("Restore this Session before starting or changing its execution")
 }
 
+export class AgentSessionNotFoundError extends Error {
+  readonly code = "AGENT_SESSION_NOT_FOUND"
+  constructor(message = "Agent Session was not found") {
+    super(message)
+    this.name = "AgentSessionNotFoundError"
+  }
+}
+
 /** The journal's queue orders commits, never the lifetime of an ACP request. */
 export class AgentJournal {
   readonly live = new AgentLiveState()
@@ -77,12 +85,12 @@ export class AgentJournal {
   async list(): Promise<AgentSessionRecord[]> { return JSON.parse(await this.native.agentList()) }
   async session(id: string): Promise<AgentSessionRecord> {
     const session = JSON.parse(await this.native.agentSession(id)) as AgentSessionRecord | null
-    if (!session) throw new Error("Agent Session was not found")
+    if (!session) throw new AgentSessionNotFoundError()
     return session
   }
   async read(id: string): Promise<AgentSnapshot> {
     const snapshot = JSON.parse(await this.native.agentSnapshot(id)) as AgentSnapshot | null
-    if (!snapshot) throw new Error("Agent Session was not found")
+    if (!snapshot) throw new AgentSessionNotFoundError()
     return snapshot
   }
   async readMany(ids: string[]): Promise<AgentSnapshot[]> {

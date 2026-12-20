@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { AgentSessionNotFoundError } from "../agent/store.ts"
 import type { MachineOperations } from "../machine/operations.ts"
 import { summarizeSessionSnapshot } from "./telemetry.ts"
 
@@ -35,10 +36,10 @@ function tableFor(agents: MachineOperations["agents"]): Map<string, SessionLockE
 
 export function isMissingSessionError(error: unknown): boolean {
   if (!error || typeof error !== "object") return false
-  const code = (error as { code?: unknown }).code
-  if (code === "ENOENT") return true
+  if (error instanceof AgentSessionNotFoundError) return true
+  if ((error as { code?: unknown }).code === "AGENT_SESSION_NOT_FOUND") return true
   const message = error instanceof Error ? error.message : String(error)
-  return /\bnot found\b|\bunknown session\b|\bdeleted\b|\bdoes not exist\b/iu.test(message)
+  return /\b(?:agent\s+)?session(?:\s+\S+)?\s+(?:was\s+not\s+found|does\s+not\s+exist)\b|\bunknown\s+(?:agent\s+)?session\b/iu.test(message)
 }
 
 export async function activeResourceLocks(agents: MachineOperations["agents"]): Promise<ActiveResourceLock[]> {

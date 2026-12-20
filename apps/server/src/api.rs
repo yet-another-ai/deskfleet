@@ -230,7 +230,13 @@ pub async fn rename_machine(
         .store
         .rename_machine(&a.user.id, &registration.id, &b.name)
         .await?;
-    m.online = s.hub.online(&m.id).await?;
+    m.online = match s.hub.online(&m.id).await {
+        Ok(online) => online,
+        Err(error) => {
+            tracing::warn!(%error, registration_id = %m.id, "machine renamed but presence lookup failed");
+            false
+        }
+    };
     // Open clients refetch the catalog, which carries the new name.
     s.notify_team(
         &m.team_id,

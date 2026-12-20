@@ -6,6 +6,7 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import test, { type TestContext } from "node:test"
 import type { AgentActor } from "@deskfleet/protocol/agent"
+import { AgentSessionNotFoundError } from "../agent/store.ts"
 import { makeTestOperations, makeTestSessionRecord, makeTestSnapshot } from "./test-fixtures.ts"
 import { McpServers } from "./servers.ts"
 import { RemoteMcp } from "./remote.ts"
@@ -46,7 +47,7 @@ async function fixture(t: TestContext) {
         list: async () => sessions,
         read: async (id: string) => {
           const snap = snapshots.get(id)
-          if (!snap) throw Object.assign(new Error(`Agent Session was not found: ${id}`), { code: "ENOENT" })
+          if (!snap) throw new AgentSessionNotFoundError(`Agent Session was not found: ${id}`)
           return snap
         },
       },

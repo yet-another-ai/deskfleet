@@ -170,9 +170,15 @@ test("remoteMcpDiscover hides status when denied and exposes status when authori
 
 test("telemetry propagates non-missing journal and catalog read failures instead of fabricating empty counts", async () => {
   const { operations, sessions } = makeOperations()
-  operations.agents.journal.read = async () => { throw new Error("SQLITE_BUSY: database is locked") }
-  await assert.rejects(enrichSessionRecords(operations, [sessions[0]!]), /SQLITE_BUSY/)
-  await assert.rejects(collectMachineRuntimeStatus(operations), /SQLITE_BUSY/)
+  for (const error of [
+    new Error("SQLITE_BUSY: database is locked"),
+    new Error("linked command does not exist"),
+    new Error("SQLite table not found: agent_sessions"),
+  ]) {
+    operations.agents.journal.read = async () => { throw error }
+    await assert.rejects(enrichSessionRecords(operations, [sessions[0]!]), error)
+    await assert.rejects(collectMachineRuntimeStatus(operations), error)
+  }
 
   const { operations: ops2 } = makeOperations()
   ops2.agents.journal.list = async () => { throw new Error("journal list failed") }

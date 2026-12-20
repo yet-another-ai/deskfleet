@@ -212,16 +212,25 @@ test("concurrent directory conflict guard blocks colliding directory dispatches 
     arguments: { requestId: randomUUID(), sessionId: "s-dir-idle", prompt: "Edit files", allowConcurrentDirectory: true },
   }, actor, target)
 
-  // Non-missing journal read errors fail closed instead of bypassing conflict checks.
-  operations.agents.journal.read = async (id: string) => {
-    if (id === "s-dir-busy") throw new Error("SQLITE_BUSY: database is locked")
-    return origRead(id)
+  // Non-missing journal read errors fail closed instead of bypassing conflict checks,
+  // including storage/schema errors whose text happens to mention "not found", "deleted", or "does not exist".
+  for (const error of [
+    new Error("SQLITE_BUSY: database is locked"),
+    new Error("linked command does not exist"),
+    new Error("SQLite table not found: agent_sessions"),
+    new Error("WAL file was deleted"),
+    Object.assign(new Error("ENOENT: no such file"), { code: "ENOENT" }),
+  ]) {
+    operations.agents.journal.read = async (id: string) => {
+      if (id === "s-dir-busy") throw error
+      return origRead(id)
+    }
+    await assert.rejects(
+      remote.handle("remoteMcp", {
+        source: hosted, operation: "sessionCreate",
+        arguments: { requestId: randomUUID(), workspaceId: "ws-1", provider: "codex", context: "directory", prompt: "Should fail closed" },
+      }, actor, target),
+      error,
+    )
   }
-  await assert.rejects(
-    remote.handle("remoteMcp", {
-      source: hosted, operation: "sessionCreate",
-      arguments: { requestId: randomUUID(), workspaceId: "ws-1", provider: "codex", context: "directory", prompt: "Should fail closed" },
-    }, actor, target),
-    /SQLITE_BUSY/,
-  )
 })

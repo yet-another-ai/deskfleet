@@ -34,6 +34,7 @@ async fn enrich(
     state: &AppState,
     config: TeamSuperAgentConfig,
     can_configure: bool,
+    best_effort_presence: bool,
 ) -> Result<ConfigResponse> {
     let byoa = match config.byoa {
         Some(SuperAgentByoaTarget {
@@ -45,14 +46,26 @@ async fn enrich(
             cwd,
             yolo,
         }) => {
-            let online = state
+            let machine_online = match state
                 .hub
                 .online_machines(std::slice::from_ref(&registration_id))
-                .await?;
+                .await
+            {
+                Ok(online) => online.contains(&registration_id),
+                Err(error) if best_effort_presence => {
+                    tracing::warn!(
+                        %error,
+                        registration_id = %registration_id,
+                        "super agent config updated but presence lookup failed"
+                    );
+                    false
+                }
+                Err(error) => return Err(error),
+            };
             Some(ByoaTargetResponse {
                 machine_id,
                 machine_name,
-                machine_online: online.contains(&registration_id),
+                machine_online,
                 provider_id,
                 provider_name,
                 cwd,
@@ -85,7 +98,7 @@ pub(super) async fn get_config(
         Err(error) => return Err(error.into()),
     };
     let config = state.store.team_super_agent_config(&team).await?;
-    Ok(HttpResponse::Ok().json(enrich(&state, config, can_configure).await?))
+    Ok(HttpResponse::Ok().json(enrich(&state, config, can_configure, false).await?))
 }
 
 pub(super) async fn update_config(
@@ -100,7 +113,7 @@ pub(super) async fn update_config(
         .store
         .update_team_super_agent_config(&actor.user.id, &team, &body)
         .await?;
-    Ok(HttpResponse::Ok().json(enrich(&state, config, true).await?))
+    Ok(HttpResponse::Ok().json(enrich(&state, config, true, true).await?))
 }
 
 pub(super) async fn register_machine_session(

@@ -1,6 +1,7 @@
 import type { AgentSessionRecord, AgentSnapshot } from "@deskfleet/protocol/agent"
 import type { SystemStatus } from "@deskfleet/protocol/system"
 import type { TerminalSummary } from "@deskfleet/protocol/terminal"
+import { AgentSessionNotFoundError } from "../agent/store.ts"
 import type { MachineOperations } from "../machine/operations.ts"
 
 export function makeTestSystemStatus(overrides: Partial<SystemStatus> = {}): SystemStatus {
@@ -84,7 +85,7 @@ export function makeTestOperations(options: TestMachineOperationsOptions = {}): 
   const defaultJournal = {
     list: async () => [] as AgentSessionRecord[],
     read: async (id: string) => {
-      throw Object.assign(new Error(`Agent Session was not found: ${id}`), { code: "ENOENT" })
+      throw new AgentSessionNotFoundError(`Agent Session was not found: ${id}`)
     },
     command: async () => null,
     commands: async () => [],
