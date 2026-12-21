@@ -168,3 +168,42 @@ test("spring-tail touch keeps native scroll-snap; mid-flight drag restores snap 
     geo.restore()
   }
 })
+
+test("preventClose blocks dismissal and fitContent emits afterClose once closed", async () => {
+  wrapper.unmount()
+  const open = ref(true)
+  const preventClose = ref(true)
+  const onClose = vi.fn(() => { open.value = false })
+  const onAfterClose = vi.fn()
+  const geo = stubScrollerGeometry()
+  try {
+    wrapper = mount({
+      components: { BottomSheet },
+      setup: () => ({ open, preventClose, onClose, onAfterClose }),
+      template: `<BottomSheet :open="open" title="Share" fit-content :prevent-close="preventClose" @close="onClose" @after-close="onAfterClose" />`,
+    }, { attachTo: document.body, global: { plugins: [i18n] } })
+    await flushPromises()
+    finishFakeAnim(created.at(-1)!)
+
+    expect(panel()?.className).toContain("max-h-[88dvh]")
+    document.querySelector<HTMLElement>(".bottom-sheet-closed-slot")!.click()
+    await nextTick()
+    expect(onClose).not.toHaveBeenCalled()
+    expect(onAfterClose).not.toHaveBeenCalled()
+
+    preventClose.value = false
+    await nextTick()
+    document.querySelector<HTMLElement>(".bottom-sheet-closed-slot")!.click()
+    await flushPromises()
+    expect(onClose).toHaveBeenCalledOnce()
+
+    const liveScroller = scroller()!
+    liveScroller.scrollTop = 0
+    liveScroller.dispatchEvent(new Event("scrollend"))
+    await flushPromises()
+    expect(onAfterClose).toHaveBeenCalledOnce()
+    expect(panel()).toBeNull()
+  } finally {
+    geo.restore()
+  }
+})

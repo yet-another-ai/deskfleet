@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { createReusableTemplate, useMediaQuery } from "@vueuse/core"
 import { DialogTitle } from "reka-ui"
 import { computed, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
@@ -6,6 +7,7 @@ import type { Machine } from "@deskfleet/client/central"
 import type { FileConflict, FileTarget, FileTransfer } from "@deskfleet/client/files"
 import type { IncomingShare } from "@deskfleet/client/incoming-share"
 import { ArrowLeft, Check, ChevronRight, FileText, Files, HardDrive, MessageSquare, Monitor, Unplug } from "@lucide/vue"
+import BottomSheet from "../common/BottomSheet.vue"
 import ErrorNotice from "../common/ErrorNotice.vue"
 import UiButton from "../common/UiButton.vue"
 import UiDialog from "../common/UiDialog.vue"
@@ -35,6 +37,10 @@ const account = useAccountSession()!
 const client = usePlatformClient()
 const incomingShare = useOptionalPluginService(incomingShareApiKey)
 const filesApi = client.files!
+const compactViewport = useMediaQuery("(max-width: 639.9px)")
+const useDrawer = computed(() => client.mobile === true || compactViewport.value)
+const drawerOpen = ref(true)
+const [DefineBody, ReuseBody] = createReusableTemplate()
 
 const screen = ref<Screen>("landing")
 const teamId = ref(account.teamId.value ?? account.teams.value[0]?.id ?? "")
@@ -346,7 +352,7 @@ async function sendSession(): Promise<void> {
     })
     handedOff = true
     account.openSession(selected.machineId, selected.id)
-    dialog.value?.close()
+    dismissContainer()
   } catch (reason) {
     if (!disposed) error.value = reason
   } finally {
@@ -373,9 +379,14 @@ function goBack(): void {
   screen.value = "landing"
 }
 
+function dismissContainer(): void {
+  if (useDrawer.value) drawerOpen.value = false
+  else dialog.value?.close()
+}
+
 function close(): void {
   if (preventClose.value) return
-  dialog.value?.close()
+  dismissContainer()
 }
 
 function closed(): void {
@@ -394,44 +405,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <UiDialog ref="dialog" class="w-[34rem] max-w-[calc(100vw-2rem)]" :prevent-close="preventClose" @close="closed">
-    <header class="flex min-h-8 items-center gap-2">
-      <button
-        v-if="screen === 'machine' || screen === 'session'"
-        type="button"
-        class="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-ui-border text-ui-text ui-motion hover:bg-ui-hover disabled:cursor-default disabled:op-40 sm:h-8 sm:w-8 sm:border-0"
-        :aria-label="t('share.back')"
-        :title="t('share.back')"
-        :disabled="pending"
-        data-share-back
-        @click="goBack"
-      >
-        <ArrowLeft :size="16" :stroke-width="1.75" aria-hidden="true" />
-      </button>
-      <DialogTitle class="ui-dialog-title min-w-0 flex-1 truncate" :class="screen === 'landing' ? '' : 'text-center sm:text-left'">{{ heading }}</DialogTitle>
-      <template v-if="screen === 'machine' || screen === 'session'">
-        <button
-          v-if="hasMoreFiles"
-          type="button"
-          class="hidden shrink-0 cursor-pointer text-xs font-medium text-ui-accent hover:underline sm:inline"
-          data-share-view-all
-          @click="filesExpanded = !filesExpanded"
-        >{{ filesExpanded ? t("share.showLess") : t("share.viewAll") }}</button>
-        <button
-          type="button"
-          class="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-ui-border text-ui-text ui-motion hover:bg-ui-hover sm:hidden"
-          :aria-label="t('share.files')"
-          :title="t('share.files')"
-          :aria-expanded="mobileFilesOpen"
-          data-share-files-toggle
-          @click="mobileFilesOpen = !mobileFilesOpen"
-        >
-          <Files :size="17" :stroke-width="1.75" aria-hidden="true" />
-        </button>
-      </template>
-    </header>
-
-    <div v-if="screen === 'landing'" class="mt-4 flex flex-col gap-4">
+  <DefineBody>
+    <div v-if="screen === 'landing'" class="flex flex-col gap-4" :class="useDrawer ? '' : 'mt-4'">
       <p class="m-0 text-[13px] text-ui-text-muted">{{ t("share.description") }}</p>
       <div class="flex min-w-0 items-center gap-3 rounded-xl border border-ui-border bg-ui-canvas px-3 py-2.5">
         <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-ui-accent/10 text-ui-accent">
@@ -464,14 +439,14 @@ onBeforeUnmount(() => {
           <ChevronRight :size="16" :stroke-width="1.75" class="shrink-0 text-ui-text-faint" aria-hidden="true" />
         </button>
       </div>
-      <div class="ui-dialog-actions">
+      <div v-if="!useDrawer" class="ui-dialog-actions">
         <UiButton type="button" @click="close">{{ t("catalog.cancel") }}</UiButton>
       </div>
     </div>
 
-    <div v-else-if="screen === 'machine' || screen === 'session'" class="mt-4 flex flex-col gap-4">
+    <div v-else-if="screen === 'machine' || screen === 'session'" class="flex flex-col gap-4" :class="useDrawer ? '' : 'mt-4'">
       <section :aria-label="t('share.files')">
-        <div :class="mobileFilesOpen ? 'block' : 'hidden sm:block'">
+        <div :class="useDrawer ? (mobileFilesOpen ? 'block' : 'hidden') : 'block'">
           <UiScrollArea fade-size="sm" :class="filesExpanded || mobileFilesOpen ? 'max-h-44' : 'max-h-28'" class="rounded-xl border border-ui-border bg-ui-canvas">
             <ul class="m-0 list-none divide-y divide-ui-border p-0">
               <li v-for="file in displayedFiles" :key="file.id" class="flex items-center gap-2 px-3 py-2 text-sm">
@@ -506,15 +481,15 @@ onBeforeUnmount(() => {
       </div>
 
       <template v-if="screen === 'machine'">
-        <div class="hidden sm:block">
+        <div v-if="!useDrawer">
           <UiSelect v-model="machineId" :aria-label="t('share.machine')" :options="machineOptions" :disabled="machinesLoading || pending || !machineOptions.length" :placeholder="t('share.chooseMachine')" />
         </div>
-        <UiScrollArea v-if="machines.length" fade-size="sm" class="max-h-60 rounded-xl border border-ui-border bg-ui-canvas sm:hidden">
+        <UiScrollArea v-else-if="machines.length" fade-size="sm" class="max-h-60 rounded-xl border border-ui-border bg-ui-canvas">
           <ul class="m-0 list-none p-0">
             <li v-for="item in machines" :key="item.id">
               <button
                 type="button"
-                class="flex w-full cursor-pointer items-center gap-2 px-3 py-2.5 text-left text-sm ui-motion hover:bg-ui-hover disabled:cursor-default disabled:op-50"
+                class="flex min-h-11 w-full cursor-pointer items-center gap-2.5 px-3 py-2.5 text-left text-sm ui-motion hover:bg-ui-hover disabled:cursor-default disabled:op-50"
                 :class="item.id === machineId && 'bg-ui-accent/10 text-ui-accent hover:bg-ui-accent/12'"
                 :aria-pressed="item.id === machineId"
                 :disabled="pending"
@@ -549,11 +524,10 @@ onBeforeUnmount(() => {
       </template>
 
       <ErrorNotice v-if="error" :error="error" />
-      <div class="ui-dialog-actions hidden sm:flex">
+      <div v-if="!useDrawer" class="ui-dialog-actions">
         <UiButton type="button" :disabled="pending" @click="close">{{ t("catalog.cancel") }}</UiButton>
         <UiButton variant="primary" type="button" :loading="pending" :disabled="!canSend" data-share-send @click="send">{{ t("share.send") }}</UiButton>
       </div>
-      <UiButton variant="primary" type="button" class="min-h-10 w-full sm:hidden" :loading="pending" :disabled="!canSend" data-share-send-mobile @click="send">{{ t("share.sendCount", { count: share.files.length }) }}</UiButton>
     </div>
 
     <ShareSendingProgress
@@ -570,5 +544,89 @@ onBeforeUnmount(() => {
       @retry="retryTransfer"
       @close="close"
     />
+  </DefineBody>
+
+  <BottomSheet
+    v-if="useDrawer"
+    :open="drawerOpen"
+    :title="heading"
+    fit-content
+    :prevent-close="preventClose"
+    @close="close"
+    @after-close="closed"
+  >
+    <template v-if="screen === 'machine' || screen === 'session'" #header-leading>
+      <button
+        type="button"
+        class="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full bg-ui-hover text-ui-text ui-motion hover:bg-ui-hover disabled:cursor-default disabled:op-40"
+        :aria-label="t('share.back')"
+        :title="t('share.back')"
+        :disabled="pending"
+        data-share-back
+        @click="goBack"
+      >
+        <ArrowLeft :size="16" :stroke-width="1.75" aria-hidden="true" />
+      </button>
+    </template>
+    <template v-if="screen === 'machine' || screen === 'session'" #header-trailing>
+      <button
+        type="button"
+        class="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full bg-ui-hover text-ui-text-muted ui-motion hover:text-ui-text"
+        :class="mobileFilesOpen && 'bg-ui-accent/15 text-ui-accent'"
+        :aria-label="t('share.files')"
+        :title="t('share.files')"
+        :aria-expanded="mobileFilesOpen"
+        data-share-files-toggle
+        @click="mobileFilesOpen = !mobileFilesOpen"
+      >
+        <Files :size="17" :stroke-width="1.75" aria-hidden="true" />
+      </button>
+    </template>
+
+    <div class="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-4 pb-4" data-share-drawer-body>
+      <ReuseBody />
+    </div>
+    <div
+      v-if="screen === 'machine' || screen === 'session'"
+      class="shrink-0 border-t border-ui-border bg-ui-canvas px-4 pt-3 pb-4"
+    >
+      <UiButton
+        variant="primary"
+        type="button"
+        class="min-h-11 w-full rounded-xl"
+        :loading="pending"
+        :disabled="!canSend"
+        data-share-send-mobile
+        @click="send"
+      >
+        {{ t("share.sendCount", { count: share.files.length }) }}
+      </UiButton>
+    </div>
+  </BottomSheet>
+
+  <UiDialog v-else ref="dialog" class="w-[34rem] max-w-[calc(100vw-2rem)]" :prevent-close="preventClose" @close="closed">
+    <header class="flex min-h-8 items-center gap-2">
+      <button
+        v-if="screen === 'machine' || screen === 'session'"
+        type="button"
+        class="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-ui-text ui-motion hover:bg-ui-hover disabled:cursor-default disabled:op-40"
+        :aria-label="t('share.back')"
+        :title="t('share.back')"
+        :disabled="pending"
+        data-share-back
+        @click="goBack"
+      >
+        <ArrowLeft :size="16" :stroke-width="1.75" aria-hidden="true" />
+      </button>
+      <DialogTitle class="ui-dialog-title min-w-0 flex-1 truncate">{{ heading }}</DialogTitle>
+      <button
+        v-if="(screen === 'machine' || screen === 'session') && hasMoreFiles"
+        type="button"
+        class="shrink-0 cursor-pointer text-xs font-medium text-ui-accent hover:underline"
+        data-share-view-all
+        @click="filesExpanded = !filesExpanded"
+      >{{ filesExpanded ? t("share.showLess") : t("share.viewAll") }}</button>
+    </header>
+    <ReuseBody />
   </UiDialog>
 </template>

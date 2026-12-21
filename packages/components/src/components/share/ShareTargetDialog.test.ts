@@ -186,8 +186,10 @@ test("does not query default folder when the selected machine is offline", async
   expect(files.list).not.toHaveBeenCalled()
 })
 
-test("mobile sending exposes conflict resolution and remains closable on conflict or enqueue error", async () => {
+test("mobile renders inside a bottom sheet drawer, exposes conflict resolution, and remains closable on conflict", async () => {
   const { files, emitTransfers } = await setup({ mobile: true })
+  expect(document.querySelector(".bottom-sheet")).toBeTruthy()
+  expect(document.querySelector("[data-share-drawer-body]")).toBeTruthy()
   document.querySelector<HTMLButtonElement>('[data-share-feature="machine"]')!.click()
   await vi.waitFor(() => expect(document.querySelector("[data-share-path]")?.textContent).toBe("/home/ada"))
   document.querySelector<HTMLButtonElement>("[data-share-send-mobile]")!.click()

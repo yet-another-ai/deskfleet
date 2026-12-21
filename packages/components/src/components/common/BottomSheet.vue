@@ -2,8 +2,14 @@
 import { shallowRef, watch } from "vue"
 import BottomSheetPanel from "./BottomSheetPanel.vue"
 
-const props = defineProps<{ open: boolean; title: string; background?: "canvas" | "sidebar" }>()
-const emit = defineEmits<{ close: [] }>()
+const props = defineProps<{
+  open: boolean
+  title: string
+  background?: "canvas" | "sidebar"
+  fitContent?: boolean
+  preventClose?: boolean
+}>()
+const emit = defineEmits<{ close: []; afterClose: [] }>()
 const opener = shallowRef<HTMLElement | null>(null)
 watch(() => props.open, open => {
   if (!open) return
@@ -14,7 +20,22 @@ watch(() => props.open, open => {
 </script>
 
 <template>
-  <BottomSheetPanel :open="open" :title="title" :background="background" :opener="opener" @close="emit('close')">
+  <BottomSheetPanel
+    :open="open"
+    :title="title"
+    :background="background"
+    :fit-content="fitContent"
+    :prevent-close="preventClose"
+    :opener="opener"
+    @close="emit('close')"
+    @after-close="emit('afterClose')"
+  >
+    <template v-if="$slots['header-leading']" #header-leading>
+      <slot name="header-leading" />
+    </template>
+    <template v-if="$slots['header-trailing']" #header-trailing>
+      <slot name="header-trailing" />
+    </template>
     <slot />
   </BottomSheetPanel>
 </template>

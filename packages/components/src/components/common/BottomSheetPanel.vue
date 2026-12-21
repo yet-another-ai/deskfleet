@@ -1,19 +1,27 @@
 <script setup lang="ts">
 import { X } from "@lucide/vue"
-import { useEventListener, usePreferredReducedMotion } from "@vueuse/core"
+import { useEventListener, usePreferredReducedMotion, useResizeObserver } from "@vueuse/core"
 import { spring, waapi, type WAAPIAnimation } from "animejs"
 import { DialogClose, DialogContent, DialogPortal, DialogRoot, DialogTitle } from "reka-ui"
 import { onBeforeUnmount, ref, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 
-const props = defineProps<{ open: boolean; title: string; background?: "canvas" | "sidebar"; opener: HTMLElement | null }>()
-const emit = defineEmits<{ close: [] }>()
+const props = defineProps<{
+  open: boolean
+  title: string
+  background?: "canvas" | "sidebar"
+  fitContent?: boolean
+  preventClose?: boolean
+  opener: HTMLElement | null
+}>()
+const emit = defineEmits<{ close: []; afterClose: [] }>()
 const { t } = useI18n()
 const preferredMotion = usePreferredReducedMotion()
 const present = ref(false)
 const overlayRef = useTemplateRef<HTMLElement>("overlay")
 const scrollerRef = useTemplateRef<HTMLElement>("scroller")
 const stageRef = useTemplateRef<HTMLElement>("stage")
+const openSlotRef = useTemplateRef<HTMLElement>("openSlot")
 const openEase = spring({ duration: 500, bounce: 0.16 })
 
 const SETTLE_MS = 120
@@ -26,6 +34,7 @@ let closeTimer: ReturnType<typeof setTimeout> | undefined
 let mountedScroller: HTMLElement | null = null
 let dismissedByScroll = false
 let snapSuspended = false
+let touching = false
 let handoffTop = 0
 
 const maxScrollTop = () => scrollerRef.value ? Math.max(0, scrollerRef.value.scrollHeight - scrollerRef.value.clientHeight) : 0
@@ -68,7 +77,10 @@ function finishClosed(): void {
   dismissedByScroll = false
   if (stageRef.value) stageRef.value.style.transform = ""
   applyBackdrop(0)
-  if (!props.open && present.value) present.value = false
+  if (!props.open && present.value) {
+    present.value = false
+    emit("afterClose")
+  }
 }
 
 function readStageY(): number {
@@ -120,7 +132,7 @@ function runStageSpring(fromY: number, toY: number, onDone: () => void): void {
   backdropRaf = requestAnimationFrame(tickBackdrop)
 }
 
-function requestClose(): void { if (props.open) emit("close") }
+function requestClose(): void { if (props.open && !props.preventClose) emit("close") }
 
 function settleScroll(): void {
   clearTimeout(settleTimer)
@@ -129,6 +141,11 @@ function settleScroll(): void {
   const max = maxScrollTop()
   if (max <= 0) { if (!props.open) finishClosed(); return }
   const top = scrollerRef.value.scrollTop
+  if (props.open && props.preventClose && top < max - 2) {
+    scrollTo(scrollerRef.value, max, preferredMotion.value !== "reduce")
+    applyBackdrop(1)
+    return
+  }
   applyBackdrop(top / max)
   if (!props.open && top <= 2) finishClosed()
   else if (props.open && top <= 2 && !dismissedByScroll) { dismissedByScroll = true; emit("close") }
@@ -147,6 +164,7 @@ function handleScroll(): void {
 }
 
 function handleTouchStart(): void {
+  touching = true
   if (!openAnim || !props.open) return
   const el = scrollerRef.value
   const max = maxScrollTop()
@@ -164,6 +182,7 @@ function handleTouchStart(): void {
 }
 
 function handleTouchEnd(event?: TouchEvent): void {
+  if (!event?.touches?.length) touching = false
   if (!snapSuspended || event?.touches?.length) return
   restoreSnap()
   const el = scrollerRef.value
@@ -175,6 +194,16 @@ function handleTouchEnd(event?: TouchEvent): void {
 }
 
 useEventListener(scrollerRef, "scrollend", settleScroll, { passive: true })
+useResizeObserver(openSlotRef, () => {
+  if (!props.fitContent || !props.open || !present.value || openAnim || touching) return
+  const el = scrollerRef.value
+  if (!el) return
+  const max = maxScrollTop()
+  if (max > 0 && Math.abs(el.scrollTop - max) > 1) {
+    el.scrollTop = max
+    applyBackdrop(1)
+  }
+})
 
 function syncSheet(): void {
   if (!present.value) return
@@ -253,19 +282,20 @@ function restoreFocus(event: Event): void {
         <div
           ref="scroller"
           data-bottom-sheet-scroller
-          class="bottom-sheet-scroller pointer-events-auto absolute inset-0 snap-y snap-mandatory overflow-x-hidden overflow-y-auto overscroll-y-none scrollbar-none [-webkit-overflow-scrolling:touch]"
+          class="bottom-sheet-scroller pointer-events-auto absolute inset-0 snap-y snap-mandatory overflow-x-hidden overscroll-y-none scrollbar-none [-webkit-overflow-scrolling:touch]"
+          :class="preventClose ? 'overflow-y-hidden' : 'overflow-y-auto'"
           @scroll.passive="handleScroll"
           @touchstart.passive="handleTouchStart"
           @touchend.passive="handleTouchEnd"
           @touchcancel.passive="handleTouchEnd"
         >
           <div class="bottom-sheet-closed-slot h-dvh snap-start snap-always" @click="requestClose" />
-          <div class="bottom-sheet-open-slot mx-auto w-full max-w-3xl snap-end snap-always">
+          <div ref="openSlot" class="bottom-sheet-open-slot mx-auto w-full max-w-3xl snap-end snap-always">
             <DialogContent
               force-mount
               :aria-describedby="undefined"
-              class="bottom-sheet app-no-drag flex h-[88dvh] w-full flex-col overflow-hidden rounded-t-3xl pb-[var(--safe-area-bottom,env(safe-area-inset-bottom,0px))] shadow-ui-dialog [contain:layout_paint] [&_[data-reka-scroll-area-viewport]]:overscroll-y-auto"
-              :class="background === 'sidebar' ? 'bg-ui-sidebar' : 'bg-ui-canvas'"
+              class="bottom-sheet app-no-drag flex w-full flex-col overflow-hidden rounded-t-3xl pb-[var(--safe-area-bottom,env(safe-area-inset-bottom,0px))] shadow-ui-dialog outline-none [contain:layout_paint] [&_[data-reka-scroll-area-viewport]]:overscroll-y-auto"
+              :class="[fitContent ? 'h-auto max-h-[88dvh]' : 'h-[88dvh]', background === 'sidebar' ? 'bg-ui-sidebar' : 'bg-ui-canvas']"
               @open-auto-focus="focusPanel"
               @close-auto-focus="restoreFocus"
               @escape-key-down.prevent="requestClose"
@@ -275,13 +305,19 @@ function restoreFocus(event: Event): void {
               <div class="flex shrink-0 justify-center py-3">
                 <div class="h-1 w-10 rounded-full bg-ui-text-faint/40" aria-hidden="true" />
               </div>
-              <header class="flex shrink-0 items-center gap-3 px-4 pb-3">
+              <header class="flex shrink-0 items-center gap-2 px-4 pb-3">
+                <slot name="header-leading" />
                 <DialogTitle class="min-w-0 flex-1 truncate text-base font-medium">{{ title }}</DialogTitle>
-                <DialogClose :aria-label="t('common.close')" class="flex h-10 w-10 items-center justify-center rounded-full bg-ui-hover text-ui-text-muted">
+                <slot name="header-trailing" />
+                <DialogClose
+                  v-if="!preventClose"
+                  :aria-label="t('common.close')"
+                  class="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full bg-ui-hover text-ui-text-muted ui-motion hover:text-ui-text"
+                >
                   <X :size="18" aria-hidden="true" />
                 </DialogClose>
               </header>
-              <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
+              <div class="flex min-h-0 flex-1 flex-col overflow-hidden overscroll-contain">
                 <slot />
               </div>
             </DialogContent>
