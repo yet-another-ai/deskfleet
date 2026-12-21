@@ -1,21 +1,26 @@
 <script setup lang="ts">
+import { computed } from "vue"
+
 const props = withDefaults(defineProps<{ size?: number; strokeWidth?: number; ariaLabel?: string }>(), {
-  size: 16,
+  size: 14,
   strokeWidth: 2,
   ariaLabel: undefined,
 })
 
+// Add 2px of optical presence so the delicate crystal lines match LoaderCircle's weight.
+const visualSize = computed(() => props.size + 2)
+const visualStrokeWidth = computed(() => Math.max(props.strokeWidth, 2))
 const arms = [0, 60, 120, 180, 240, 300] as const
 </script>
 
 <template>
   <svg
-    :width="props.size"
-    :height="props.size"
+    :width="visualSize"
+    :height="visualSize"
     viewBox="0 0 24 24"
     fill="none"
     stroke="currentColor"
-    :stroke-width="props.strokeWidth"
+    :stroke-width="visualStrokeWidth"
     stroke-linecap="round"
     stroke-linejoin="round"
     class="working-snowflake shrink-0"
@@ -28,7 +33,7 @@ const arms = [0, 60, 120, 180, 240, 300] as const
       <polygon
         class="working-snowflake-core"
         points="12,8.6 14.94,10.3 14.94,13.7 12,15.4 9.06,13.7 9.06,10.3"
-        :stroke-width="Math.max(1.75, props.strokeWidth - 0.15)"
+        :stroke-width="Math.max(1.75, visualStrokeWidth - 0.15)"
       />
       <g v-for="angle in arms" :key="angle" :transform="`rotate(${angle} 12 12)`">
         <path class="working-snowflake-axis" d="M12 8.6 L12 1.4" pathLength="1" />

@@ -14,9 +14,10 @@ const meta = {
       control: "boolean",
       description: "When true, hides the logo from assistive technologies",
     },
-    christmas: {
-      control: "boolean",
-      description: "Overrides the automatic Christmas season detection",
+    theme: {
+      control: "select",
+      options: ["auto", "default", "christmas"],
+      description: "Overrides the active interface theme plugin",
     },
   },
   args: {
@@ -33,7 +34,7 @@ export const Default: Story = {}
 export const Christmas: Story = {
   args: {
     size: 64,
-    christmas: true,
+    theme: "christmas",
   },
 }
 

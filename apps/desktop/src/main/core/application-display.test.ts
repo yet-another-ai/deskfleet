@@ -1,4 +1,3 @@
-import { isChristmasSeason } from "@deskfleet/client/seasonal"
 import { readFileSync } from "node:fs"
 import { expect, test, vi } from "vitest"
 
@@ -18,6 +17,7 @@ const { menu, setApplicationMenu, setAboutPanelOptions } = vi.hoisted(() => ({
 }))
 vi.mock("electron", () => ({
   app: { setAboutPanelOptions },
+  BrowserWindow: { getAllWindows: () => [] },
   nativeImage: { createFromPath: vi.fn() },
   Menu: { getApplicationMenu: () => menu, setApplicationMenu },
   MenuItem: class { constructor(options: object) { Object.assign(this, options) } },
@@ -27,10 +27,7 @@ import { configureApplicationDisplay } from "./application-display.ts"
 test("native display overrides add Preferences and preserve the menu's existing roles and shortcuts", () => {
   const openPreferences = vi.fn()
   configureApplicationDisplay(openPreferences)
-  expect(setAboutPanelOptions).toHaveBeenCalledWith({
-    applicationName: "DeskFleet",
-    iconPath: expect.stringMatching(isChristmasSeason() ? /build[/\\]icon-christmas\.png$/u : /build[/\\]icon\.png$/u),
-  })
+  expect(setAboutPanelOptions).toHaveBeenCalledWith({ applicationName: "DeskFleet", iconPath: expect.stringMatching(/build[/\\]icon\.png$/u) })
   expect(menu.items[0]).toEqual({ label: "DeskFleet", role: "appmenu", submenu: expect.objectContaining({ items: [
     { label: "About DeskFleet", role: "about" },
     { type: "separator" },

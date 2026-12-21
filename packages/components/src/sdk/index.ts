@@ -42,6 +42,11 @@ export {
   type PreviewViewerPluginProps,
 } from "./preview.ts"
 export {
+  themeSdkKey,
+  type ThemeSdk,
+  type UiThemeContribution,
+} from "./themes.ts"
+export {
   windowsSdkKey,
   type CustomWindowContribution,
   type CustomWindowPanelProps,

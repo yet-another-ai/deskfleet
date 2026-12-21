@@ -7,6 +7,7 @@ import {
   type PluginDefinition,
 } from "@deskfleet/client/core/plugin-host"
 import { getClientContainer } from "@deskfleet/client/platform"
+import { resolveActiveThemeEntry } from "@deskfleet/client/seasonal"
 import { CLIENT_SYSTEM_SDK_KEYS } from "@deskfleet/client/sdk/system/index"
 import {
   createContainer,
@@ -31,6 +32,11 @@ import {
   type CommentOriginContribution,
   type CommentsSdk,
 } from "../sdk/comments.ts"
+import {
+  themeSdkKey,
+  type ThemeSdk,
+  type UiThemeContribution,
+} from "../sdk/themes.ts"
 import {
   systemWindowsKey,
   UI_SYSTEM_SDK_KEYS,
@@ -98,6 +104,7 @@ function createRegistryState(): UiShellRegistryState {
     activeWindowHosts: shallowRef<readonly ActiveWindowHostRecord[]>([]),
     lastWindowOpenRequest: shallowRef<DispatchedCustomWindowRequest | undefined>(),
     commentOrigins: shallowRef<readonly CommentOriginContribution[]>([]),
+    themes: shallowRef<readonly UiThemeContribution[]>([]),
   }
 }
 
@@ -227,6 +234,29 @@ export function createUiShellContainer(options: CreateUiShellOptions = {}): UiSh
     },
   })
 
+  provide(container, themeSdkKey, {
+    dependsOn: { state: uiShellStateCoreKey },
+    build({ dependsOn }): ThemeSdk {
+      return {
+        themes: dependsOn.state.themes,
+        registerTheme(contribution) {
+          assertValidPluginId(contribution.id)
+          dependsOn.state.themes.value = [
+            ...dependsOn.state.themes.value.filter(entry => entry.id !== contribution.id),
+            contribution,
+          ]
+          return () => {
+            dependsOn.state.themes.value =
+              dependsOn.state.themes.value.filter(entry => entry !== contribution)
+          }
+        },
+        resolveActive(preference, date) {
+          return resolveActiveThemeEntry(dependsOn.state.themes.value, preference, date)
+        },
+      }
+    },
+  })
+
   // Defer the builtin plugin module graph (ports UI → recoverable async → spring)
   // until `start()` so renderer test setup can import this container without
   // evaluating real Vue ahead of vapor directive mocks.
@@ -300,5 +330,13 @@ export function getActiveCommentsSdk(
 ): CommentsSdk | undefined {
   if (!shell) return undefined
   const resolved = peek(shell.container, commentsSdkKey)
+  return resolved.kind === "resolved" ? resolved.value : undefined
+}
+
+export function getActiveThemeSdk(
+  shell: UiShellHandle | undefined = getActiveUiShell(),
+): ThemeSdk | undefined {
+  if (!shell) return undefined
+  const resolved = peek(shell.container, themeSdkKey)
   return resolved.kind === "resolved" ? resolved.value : undefined
 }

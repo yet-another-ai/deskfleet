@@ -1,29 +1,36 @@
 <script setup lang="ts">
+import { resolveActiveThemeEntry } from "@deskfleet/client/seasonal"
 import { LoaderCircle } from "@lucide/vue"
 import { computed } from "vue"
-import { isChristmasSeason } from "../../services/seasonal.ts"
-import WorkingSnowflake from "./WorkingSnowflake.vue"
+import { useActiveTheme } from "../../composables/useActiveTheme.ts"
 
 const props = withDefaults(defineProps<{
   size?: number
   strokeWidth?: number
-  christmas?: boolean
+  theme?: string
   ariaLabel?: string
 }>(), {
   size: 14,
   strokeWidth: 2,
-  christmas: undefined,
+  theme: undefined,
   ariaLabel: undefined,
 })
 
-const festive = computed(() => props.christmas ?? isChristmasSeason())
+const { themes, activeTheme } = useActiveTheme()
+const resolvedTheme = computed(() =>
+  props.theme !== undefined
+    ? resolveActiveThemeEntry(themes.value, props.theme)
+    : activeTheme.value,
+)
+const customIndicator = computed(() => resolvedTheme.value?.workingIndicator)
 </script>
 
 <template>
-  <WorkingSnowflake
-    v-if="festive"
-    :size="size + 2"
-    :stroke-width="Math.max(strokeWidth, 2)"
+  <component
+    :is="customIndicator"
+    v-if="customIndicator"
+    :size="size"
+    :stroke-width="strokeWidth"
     :aria-label="ariaLabel"
   />
   <LoaderCircle

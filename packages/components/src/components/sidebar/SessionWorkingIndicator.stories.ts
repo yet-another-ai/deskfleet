@@ -21,7 +21,7 @@ export default meta
 type Story = StoryObj<typeof meta>
 
 export const Default: Story = {}
-export const Christmas: Story = { args: { christmas: true } }
+export const Christmas: Story = { args: { theme: "christmas" } }
 export const Permission: Story = { args: { state: "permission" } }
 export const Question: Story = { args: { state: "question" } }
 export const Archiving: Story = { args: { state: "archiving" } }

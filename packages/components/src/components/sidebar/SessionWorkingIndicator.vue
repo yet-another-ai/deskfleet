@@ -5,9 +5,9 @@ import { useI18n } from "vue-i18n"
 import type { SessionActivity } from "../../services/agent-conversation.ts"
 import WorkingSpinner from "../common/WorkingSpinner.vue"
 
-const props = withDefaults(defineProps<{ state?: SessionActivity | "archiving" | false; christmas?: boolean }>(), {
+const props = withDefaults(defineProps<{ state?: SessionActivity | "archiving" | false; theme?: string }>(), {
   state: "working",
-  christmas: undefined,
+  theme: undefined,
 })
 const { t } = useI18n()
 const label = computed(() => t(
@@ -32,7 +32,7 @@ const label = computed(() => t(
     <Archive v-if="state === 'archiving'" :size="14" :stroke-width="2" class="animate-pulse" aria-hidden="true" />
     <ShieldCheck v-else-if="state === 'permission'" :size="14" :stroke-width="2" class="animate-bounce" aria-hidden="true" />
     <Hand v-else-if="state === 'question'" :size="14" :stroke-width="2" class="animate-bounce" aria-hidden="true" />
-    <WorkingSpinner v-else :size="14" :stroke-width="2" :christmas="christmas" />
+    <WorkingSpinner v-else :size="14" :stroke-width="2" :theme="theme" />
     <span class="sr-only">{{ label }}</span>
   </span>
 </template>

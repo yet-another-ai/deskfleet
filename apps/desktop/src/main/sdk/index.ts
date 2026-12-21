@@ -7,6 +7,11 @@ export {
   type PluginMainApiHandlers,
   type PluginMainEventa,
 } from "./eventa.ts"
+export {
+  desktopThemeSdkKey,
+  type DesktopThemeContribution,
+  type DesktopThemeSdk,
+} from "./themes.ts"
 
 export function defineDesktopMainPlugin(
   id: string,

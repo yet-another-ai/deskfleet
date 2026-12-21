@@ -1,28 +1,76 @@
+import { isChristmasSeason } from "@deskfleet/client/seasonal"
 import { expect, test, vi } from "vitest"
 
+const { setAboutPanelOptions, setIcon } = vi.hoisted(() => ({
+  setAboutPanelOptions: vi.fn(),
+  setIcon: vi.fn(),
+}))
+
 vi.mock("electron", () => ({
-  app: {},
+  app: { setAboutPanelOptions },
+  BrowserWindow: { getAllWindows: () => [{ isDestroyed: () => false, setIcon }] },
   nativeImage: { createFromPath: vi.fn() },
 }))
 
 import {
-  runtimeMacDockIconFilename,
-  runtimeTrayIconFilename,
-  runtimeWindowIconFilename,
+  applyDesktopThemeIcons,
+  createDesktopThemeSdk,
+  onDesktopThemeChanged,
+  runtimeMacDockIconPath,
+  runtimeTrayIconPath,
+  runtimeWindowIconPath,
 } from "./seasonal-icon.ts"
 
-test("desktop runtime icon filenames switch during Christmas week", () => {
-  const christmas = new Date(2026, 11, 25, 12, 0, 0)
-  const regular = new Date(2026, 11, 27, 0, 0, 0)
+test("desktop theme SDK resolves plugin icon paths across auto, default, and explicit preferences", () => {
+  const sdk = createDesktopThemeSdk()
+  const onChange = vi.fn()
+  const unsubscribe = onDesktopThemeChanged(onChange)
+  setAboutPanelOptions.mockClear()
+  setIcon.mockClear()
 
-  expect(runtimeWindowIconFilename(christmas)).toBe("icon-christmas.png")
-  expect(runtimeWindowIconFilename(regular)).toBe("icon.png")
+  const unregister = sdk.registerTheme({
+    id: "christmas",
+    isSeasonalActive: isChristmasSeason,
+    priority: 10,
+    windowIconPath: "/icons/icon-christmas.png",
+    macDockIconPath: "/icons/icon-mac-christmas.png",
+    trayIconPath: "/icons/tray-christmas.png",
+    trayTemplateIconPath: "/icons/trayTemplate-christmas.png",
+  })
 
-  expect(runtimeMacDockIconFilename(christmas)).toBe("icon-mac-christmas.png")
-  expect(runtimeMacDockIconFilename(regular)).toBe("icon-mac.png")
+  try {
+    expect(onChange).toHaveBeenCalledTimes(1)
+    expect(setAboutPanelOptions).toHaveBeenCalled()
 
-  expect(runtimeTrayIconFilename("darwin", christmas)).toBe("trayTemplate-christmas.png")
-  expect(runtimeTrayIconFilename("darwin", regular)).toBe("trayTemplate.png")
-  expect(runtimeTrayIconFilename("win32", christmas)).toBe("tray-christmas.png")
-  expect(runtimeTrayIconFilename("linux", regular)).toBe("tray.png")
+    const christmas = new Date(2026, 11, 25, 12, 0, 0)
+    const regular = new Date(2026, 11, 27, 0, 0, 0)
+
+    expect(runtimeWindowIconPath(christmas, "auto")).toBe("/icons/icon-christmas.png")
+    expect(runtimeMacDockIconPath(christmas, "auto")).toBe("/icons/icon-mac-christmas.png")
+    expect(runtimeTrayIconPath("darwin", christmas, "auto")).toBe("/icons/trayTemplate-christmas.png")
+    expect(runtimeTrayIconPath("win32", christmas, "auto")).toBe("/icons/tray-christmas.png")
+
+    expect(runtimeWindowIconPath(regular, "auto")).toMatch(/build[/\\]icon\.png$/u)
+    expect(runtimeWindowIconPath(christmas, "default")).toMatch(/build[/\\]icon\.png$/u)
+    expect(runtimeWindowIconPath(regular, "christmas")).toBe("/icons/icon-christmas.png")
+
+    setAboutPanelOptions.mockClear()
+    applyDesktopThemeIcons("christmas", regular)
+    expect(setAboutPanelOptions).toHaveBeenLastCalledWith({
+      applicationName: "DeskFleet",
+      iconPath: "/icons/icon-christmas.png",
+    })
+
+    applyDesktopThemeIcons("auto", regular)
+    expect(setAboutPanelOptions).toHaveBeenLastCalledWith({
+      applicationName: "DeskFleet",
+      iconPath: expect.stringMatching(/build[/\\]icon\.png$/u),
+    })
+  } finally {
+    unregister()
+    unsubscribe()
+  }
+
+  expect(onChange).toHaveBeenCalledTimes(2)
+  expect(runtimeWindowIconPath(new Date(2026, 11, 25), "auto")).toMatch(/build[/\\]icon\.png$/u)
 })

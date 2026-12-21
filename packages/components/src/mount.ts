@@ -1,7 +1,7 @@
 import { createPinia, disposePinia } from "pinia"
-import { createApp, vaporInteropPlugin } from "vue"
+import { createApp, vaporInteropPlugin, watch } from "vue"
 import { getHost, getClientContainer } from "@deskfleet/client/platform"
-import { configureDefaultUiShell, createUiShellContainer, getActiveUiShell, provideUiShell } from "./core/container.ts"
+import { configureDefaultUiShell, createUiShellContainer, getActiveThemeSdk, getActiveUiShell, provideUiShell } from "./core/container.ts"
 import { i18n } from "./i18n/index.ts"
 import { useAppearanceStore } from "./stores/appearance.ts"
 import { useOutlineAudioStore } from "./stores/outline-audio.ts"
@@ -10,13 +10,13 @@ import { visualViewportSizing } from "./vue-plugins/visual-viewport.ts"
 import { installAnalytics } from "./vue-plugins/analytics.ts"
 import { installErrorReporting, installErrorReportingAccount, shutdownErrorReporting } from "./services/error-reporting.ts"
 import { previewResourceRequestFromQuery, resolvePreviewKind } from "./services/preview.ts"
-import { syncSeasonalFavicon } from "./services/seasonal-favicon.ts"
+import { syncThemeFavicon } from "./services/seasonal-favicon.ts"
 import "./styles.css"
 
 export async function mountDeskfleet(target: string | Element = "#root") {
-  syncSeasonalFavicon()
   const state = createPinia()
-  await useAppearanceStore(state).initialize()
+  const appearance = useAppearanceStore(state)
+  await appearance.initialize()
   if (window.location.hash.startsWith("#/preview")) {
     const uiShell = createUiShellContainer({ parent: getClientContainer(), mode: "preview" })
     await uiShell.start()
@@ -60,6 +60,11 @@ export async function mountDeskfleet(target: string | Element = "#root") {
   const uiShell = createUiShellContainer({ parent: getClientContainer(), mode: "main" })
   await uiShell.start()
   configureDefaultUiShell(uiShell)
+  const stopFaviconSync = watch(
+    () => getActiveThemeSdk(uiShell)?.resolveActive(appearance.settings.interfaceTheme)?.favicon,
+    favicon => syncThemeFavicon(favicon),
+    { immediate: true },
+  )
   const host = getHost()
   // Account sign-in and the local workspace are separate graphs.
   const root = host.central
@@ -74,6 +79,7 @@ export async function mountDeskfleet(target: string | Element = "#root") {
   if (vaporInteropPlugin) app.use(vaporInteropPlugin)
   app.use(state)
   app.onUnmount(() => {
+    stopFaviconSync()
     if (getActiveUiShell() === uiShell) configureDefaultUiShell(undefined)
     disposePinia(state)
     void uiShell.dispose()

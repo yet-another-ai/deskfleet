@@ -4,9 +4,9 @@ import type { AppearanceSettingsController } from "./appearance-settings.ts"
 import { createDesktopRendererClient } from "../../renderer/src/desktop-api.ts"
 import { createTestMainContainer } from "../test/container.ts"
 
-const { nativeTheme, refreshTrayMenu } = vi.hoisted(() => ({ nativeTheme: { themeSource: "system" }, refreshTrayMenu: vi.fn() }))
+const { nativeTheme, refreshTrayIcon, refreshTrayMenu } = vi.hoisted(() => ({ nativeTheme: { themeSource: "system" }, refreshTrayIcon: vi.fn(), refreshTrayMenu: vi.fn() }))
 vi.mock("electron", () => ({ ipcMain: {}, nativeTheme, app: { getPreferredSystemLanguages: () => ["en-US"] } }))
-vi.mock("./tray.ts", () => ({ refreshTrayMenu }))
+vi.mock("./tray.ts", () => ({ refreshTrayIcon, refreshTrayMenu }))
 import { provideAppearance } from "./appearance.ts"
 import { getMainLocale, setMainLocale, t } from "./i18n.ts"
 

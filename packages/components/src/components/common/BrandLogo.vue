@@ -1,25 +1,40 @@
 <script setup lang="ts">
+import { resolveActiveThemeEntry } from "@deskfleet/client/seasonal"
 import { computed } from "vue"
-import { isChristmasSeason } from "../../services/seasonal.ts"
+import { useActiveTheme } from "../../composables/useActiveTheme.ts"
 
-const props = withDefaults(defineProps<{ size?: number; decorative?: boolean; christmas?: boolean }>(), {
+const props = withDefaults(defineProps<{ size?: number; decorative?: boolean; theme?: string }>(), {
   size: 32,
   decorative: false,
-  christmas: undefined,
+  theme: undefined,
 })
 
 const defaultSource = new URL("../../assets/deskfleet.svg", import.meta.url).href
-const christmasSource = new URL("../../assets/deskfleet-christmas.svg", import.meta.url).href
-const festive = computed(() => props.christmas ?? isChristmasSeason())
-const source = computed(() => festive.value ? christmasSource : defaultSource)
+const { themes, activeTheme } = useActiveTheme()
+const resolvedTheme = computed(() =>
+  props.theme !== undefined
+    ? resolveActiveThemeEntry(themes.value, props.theme)
+    : activeTheme.value,
+)
+const logoOverride = computed(() => resolvedTheme.value?.brandLogo)
+const imageSource = computed(() => typeof logoOverride.value === "string" ? logoOverride.value : defaultSource)
+const customComponent = computed(() => typeof logoOverride.value === "string" ? undefined : logoOverride.value)
 </script>
 
 <template>
+  <component
+    :is="customComponent"
+    v-if="customComponent"
+    :size="size"
+    :decorative="decorative"
+    :data-theme-id="resolvedTheme?.id"
+  />
   <img
-    :src="source"
+    v-else
+    :src="imageSource"
     :alt="decorative ? '' : 'DeskFleet'"
     :aria-hidden="decorative || undefined"
-    :data-seasonal="festive ? 'christmas' : undefined"
+    :data-theme-id="logoOverride ? resolvedTheme?.id : undefined"
     :width="size"
     :height="size"
     class="shrink-0 object-contain"

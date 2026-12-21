@@ -4,12 +4,14 @@ export const SEASONAL_APP_ICON_PROMPT_STORAGE_KEY = "deskfleet.seasonal-app-icon
 
 <script setup lang="ts">
 import type { AppIconApi, AppIconState, AppIconVariant } from "@deskfleet/client/app-icon"
+import { INTERFACE_THEME_AUTO } from "@deskfleet/client/appearance"
+import { seasonalIconPromptToken } from "@deskfleet/client/seasonal"
 import { useEventListener, useStorage } from "@vueuse/core"
 import { DialogDescription, DialogTitle } from "reka-ui"
-import { computed, onMounted, ref, shallowRef, useTemplateRef } from "vue"
+import { computed, onMounted, ref, shallowRef, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
+import { useActiveTheme } from "../../composables/useActiveTheme.ts"
 import { appIconApiKey, useOptionalPluginService } from "../../sdk/index.ts"
-import { desiredSeasonalAppIcon, seasonalIconPromptToken } from "../../services/seasonal.ts"
 import BrandLogo from "./BrandLogo.vue"
 import ErrorNotice from "./ErrorNotice.vue"
 import UiButton from "./UiButton.vue"
@@ -25,23 +27,29 @@ const props = defineProps<{
 const { t } = useI18n()
 const injectedApi = useOptionalPluginService(appIconApiKey)
 const api = computed(() => props.api ?? injectedApi)
+const { preference, activeTheme } = useActiveTheme(props.now)
 const dismissedTokens = useStorage<string[]>(SEASONAL_APP_ICON_PROMPT_STORAGE_KEY, [], undefined, {
   writeDefaults: false,
 })
 
 const dialog = useTemplateRef<InstanceType<typeof UiDialog>>("dialog")
-const prompt = shallowRef<{ target: AppIconVariant; token: string; mayRestart: boolean } | null>(null)
+const prompt = shallowRef<{
+  target: AppIconVariant
+  themeId: string
+  token?: string
+  mayRestart: boolean
+} | null>(null)
 const pending = ref(false)
 const error = shallowRef<unknown>()
 let checking = false
 
-function rememberToken(token: string): void {
-  if (!dismissedTokens.value.includes(token)) {
+function rememberToken(token?: string): void {
+  if (token && !dismissedTokens.value.includes(token)) {
     dismissedTokens.value = [...dismissedTokens.value, token]
   }
 }
 
-async function checkPrompt(): Promise<void> {
+async function checkPrompt(manual = false): Promise<void> {
   const iconApi = api.value
   if (!iconApi || checking || prompt.value) return
   checking = true
@@ -49,14 +57,20 @@ async function checkPrompt(): Promise<void> {
     const state: AppIconState = await iconApi.get()
     if (!state.supported) return
     const currentDate = props.now ? props.now() : new Date()
-    const target = desiredSeasonalAppIcon(currentDate)
+    const target: AppIconVariant = activeTheme.value?.nativeAppIcon ?? "default"
     if (state.current === target) return
-    const token = seasonalIconPromptToken(target, currentDate)
-    if (dismissedTokens.value.includes(token)) return
+    const isAuto = preference.value === INTERFACE_THEME_AUTO
+    const token = !manual && isAuto ? seasonalIconPromptToken(target, currentDate) : undefined
+    if (token && dismissedTokens.value.includes(token)) return
     error.value = undefined
-    prompt.value = { target, token, mayRestart: Boolean(state.mayRestart) }
+    prompt.value = {
+      target,
+      themeId: activeTheme.value?.id ?? "default",
+      token,
+      mayRestart: Boolean(state.mayRestart),
+    }
   } catch {
-    // Non-critical seasonal prompt: ignore bridge errors silently.
+    // Non-critical theme icon prompt: ignore bridge errors silently.
   } finally {
     checking = false
   }
@@ -112,9 +126,13 @@ const dismissLabel = computed(() => prompt.value?.target === "christmas"
   ? t("seasonalAppIcon.christmasDismiss")
   : t("seasonalAppIcon.restoreDismiss"))
 
-onMounted(() => { void checkPrompt() })
+watch(preference, (next, prev) => {
+  if (prev !== undefined && next !== prev) void checkPrompt(next !== INTERFACE_THEME_AUTO)
+})
+
+onMounted(() => { void checkPrompt(false) })
 useEventListener(typeof document === "undefined" ? undefined : document, "visibilitychange", () => {
-  if (typeof document !== "undefined" && !document.hidden) void checkPrompt()
+  if (typeof document !== "undefined" && !document.hidden) void checkPrompt(false)
 })
 </script>
 
@@ -129,7 +147,7 @@ useEventListener(typeof document === "undefined" ? undefined : document, "visibi
     @close="onClosed"
   >
     <div class="mb-4 flex justify-center">
-      <BrandLogo :size="64" :christmas="prompt.target === 'christmas'" decorative />
+      <BrandLogo :size="64" :theme="prompt.themeId" decorative />
     </div>
     <DialogTitle class="ui-dialog-title text-center">{{ title }}</DialogTitle>
     <DialogDescription class="ui-dialog-description text-center">{{ description }}</DialogDescription>

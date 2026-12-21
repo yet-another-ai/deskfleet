@@ -1,20 +1,20 @@
 import { afterEach, expect, test } from "vitest"
-import { syncSeasonalFavicon } from "./seasonal-favicon.ts"
+import { syncThemeFavicon } from "./seasonal-favicon.ts"
 
 afterEach(() => {
   document.head.innerHTML = ""
 })
 
-test("syncSeasonalFavicon swaps the SVG favicon during Christmas and restores it afterward", () => {
+test("syncThemeFavicon swaps the SVG favicon for an active theme and restores the default", () => {
   const link = document.createElement("link")
   link.setAttribute("rel", "icon")
   link.setAttribute("type", "image/svg+xml")
   link.setAttribute("href", "/favicon.svg")
   document.head.append(link)
 
-  syncSeasonalFavicon(new Date(2026, 11, 25))
-  expect(link.getAttribute("href")).toContain("deskfleet-christmas.svg")
+  syncThemeFavicon("/deskfleet-christmas.svg")
+  expect(link.getAttribute("href")).toBe("/deskfleet-christmas.svg")
 
-  syncSeasonalFavicon(new Date(2026, 11, 27))
+  syncThemeFavicon(undefined)
   expect(link.getAttribute("href")).toBe("/favicon.svg")
 })

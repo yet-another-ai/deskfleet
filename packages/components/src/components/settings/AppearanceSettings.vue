@@ -2,7 +2,8 @@
 import { MessageSquare } from "@lucide/vue"
 import { computed, onMounted, ref, watch } from "vue"
 import { useI18n } from "vue-i18n"
-import { DEFAULT_INTERFACE_FONT, DEFAULT_TERMINAL_FONT, INTERFACE_TEXT_SCALES, type AppearanceSettings, type ReadingSpotlightStyle } from "@deskfleet/client/appearance"
+import { DEFAULT_INTERFACE_FONT, DEFAULT_TERMINAL_FONT, INTERFACE_TEXT_SCALES, INTERFACE_THEME_AUTO, INTERFACE_THEME_DEFAULT, type AppearanceSettings, type ReadingSpotlightStyle } from "@deskfleet/client/appearance"
+import { useActiveTheme } from "../../composables/useActiveTheme.ts"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { useAppearanceStore } from "../../stores/appearance.ts"
 import { useOutlineAudioStore } from "../../stores/outline-audio.ts"
@@ -19,6 +20,7 @@ import AppearanceTerminalColors from "./AppearanceTerminalColors.vue"
 const { t } = useI18n()
 const client = usePlatformClient()
 const appearance = useAppearanceStore()
+const { themes: registeredThemes } = useActiveTheme()
 const outlineAudio = useOutlineAudioStore()
 const busy = computed(() => !appearance.ready || appearance.saving)
 const outlineAudioHint = computed(() => {
@@ -32,6 +34,11 @@ const terminalFont = ref(appearance.settings.terminalFont)
 watch(() => appearance.settings.interfaceFont, value => { interfaceFont.value = value })
 watch(() => appearance.settings.terminalFont, value => { terminalFont.value = value })
 
+const interfaceThemes = computed(() => [
+  { value: INTERFACE_THEME_AUTO, label: t("appearance.interfaceThemeAuto") },
+  { value: INTERFACE_THEME_DEFAULT, label: t("appearance.interfaceThemeDefault") },
+  ...registeredThemes.value.map(theme => ({ value: theme.id, label: theme.label() })),
+])
 const languages = computed(() => [
   { value: "system", label: t("appearance.followSystem") },
   { value: "en-US", label: "English" },
@@ -68,6 +75,23 @@ onMounted(() => { void appearance.initialize() })
     </div>
 
     <AppearanceThemeColor :disabled="busy" />
+
+    <div v-if="registeredThemes.length" class="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-ui-border pt-4 sm:flex-nowrap sm:gap-6">
+      <div class="min-w-0 flex-1">
+        <span id="appearance-interface-theme-label" class="block text-sm font-medium">{{ t("appearance.interfaceTheme") }}</span>
+        <p id="appearance-interface-theme-description" class="mb-0 mt-1 text-xs leading-relaxed text-ui-text-muted">{{ t("appearance.interfaceThemeHint") }}</p>
+      </div>
+      <UiSelect
+        name="appearance-interface-theme"
+        aria-labelledby="appearance-interface-theme-label"
+        aria-describedby="appearance-interface-theme-description"
+        class="min-w-44 w-auto max-w-full shrink-0"
+        :model-value="appearance.settings.interfaceTheme"
+        :options="interfaceThemes"
+        :disabled="busy"
+        @update:model-value="appearance.set({ interfaceTheme: $event })"
+      />
+    </div>
 
     <div class="my-5 flex flex-wrap items-center justify-between gap-3 border-y border-ui-border py-4 sm:gap-6">
       <span id="appearance-language-label" class="text-sm font-medium">{{ t("appearance.language") }}</span>
