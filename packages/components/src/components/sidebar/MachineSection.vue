@@ -40,7 +40,7 @@ import UiContextMenu from "../common/UiContextMenu.vue"
 import { copyClipboardText, UiMenuItem, UiMenuSeparator } from "../common/ui-menu.ts"
 import WorkspaceCreateDialog from "../catalog/WorkspaceCreateDialog.vue"
 import WorkspaceContextMenu from "../catalog/WorkspaceContextMenu.vue"
-import { sessionIsUnread, type SessionActivity } from "../../services/agent-conversation.ts"
+import type { SessionActivity } from "../../services/agent-conversation.ts"
 import { compareSessionsByRecency } from "../../services/session-preview.ts"
 import { isPrivateAgentWorkspace, usesWorkspaceNavigation, workspaceAgentRoute, workspaceSessionRoute } from "../../services/workspace-agent-navigation.ts"
 import { computeMachineSidebarSummary, resolveSessionIndicator } from "../../services/workspace-agent-sidebar.ts"
@@ -53,7 +53,6 @@ import SidebarSessionRow from "./SidebarSessionRow.vue"
 import TreeLink from "./TreeLink.vue"
 
 type SessionIndicatorState = SessionActivity | "archiving"
-const indicatorRank: Record<SessionIndicatorState, number> = { archiving: 4, permission: 3, question: 2, working: 1 }
 const MAX_VISIBLE_SESSIONS = 10
 const DEFAULT_GROUP = "__default__"
 const ICON_BTN = "!h-6 !w-6 rounded-md text-current [&:not(:disabled,[aria-disabled=true])]:hover:bg-ui-text/8 [&:not(:disabled,[aria-disabled=true])]:hover:text-ui-text"
@@ -137,13 +136,8 @@ const repeatedNames = computed(() => {
 const sessionIndicator = (session: { id: string; archiveState?: string }): SessionIndicatorState | false =>
   resolveSessionIndicator(session, agents.isWorking)
 const filtering = computed(() => sidebarFilter.filter.value !== "all")
-const matchesFilter = (session: AgentSessionSummary) => {
-  const mode = sidebarFilter.filter.value
-  if (mode === "all") return true
-  const indicator = sessionIndicator(session)
-  return mode === "working" ? Boolean(indicator) : !indicator && sessionIsUnread(session)
-}
-const notPinned = (session: AgentSessionSummary) => !pins.isPinned(props.machine.id, session.id)
+const isPinned = (sessionId: string) => pins.isPinned(props.machine.id, sessionId)
+const notPinned = (session: AgentSessionSummary) => !isPinned(session.id)
 
 const stopSaObserver = saSummaryStore.observeMachine(
   () => props.machine.id,
@@ -168,50 +162,37 @@ watch(
 const hiddenWorkspaceIds = computed(() => new Set(
   showingHidden.value ? [] : hiddenActiveWorkspaces.value.map(workspace => workspace.id),
 ))
-const saSidebarSummary = computed(() => projectHome.value ? computeMachineSidebarSummary({
+const sidebarSummary = computed(() => computeMachineSidebarSummary({
   online: props.machine.online,
   unopened: unopened.value,
   filter: sidebarFilter.filter.value,
   hiddenWorkspaceIds: hiddenWorkspaceIds.value,
-  defaultSessions: defaultSessions.value,
+  defaultSessions: projectHome.value ? defaultSessions.value : [],
   workspaces: sidebarActiveWorkspaces.value,
   unassignedSessions: activeMachineSessions.value,
   sessionIndicator,
+  isPinned,
   saSummary: saSummaryStore.machineState(props.machine.id),
-}) : undefined)
+}))
 
 watchEffect(() => {
-  if (projectHome.value) {
-    sidebarFilter.counts.set(props.machine.id, saSidebarSummary.value!.counts)
-    return
-  }
-  let unread = 0
-  let working = 0
-  for (const session of [...activeMachineSessions.value, ...sidebarActiveWorkspaces.value.flatMap(w => w.allSessions)]) {
-    if (sessionIndicator(session)) working++
-    else if (sessionIsUnread(session)) unread++
-  }
-  sidebarFilter.counts.set(props.machine.id, { unread, working })
+  sidebarFilter.counts.set(props.machine.id, sidebarSummary.value.counts)
 })
 
 // Pinned sessions appear solely in PinnedSessions above the tree to avoid duplicate rows.
 const unpinnedMachineSessions = computed(() => activeMachineSessions.value.filter(notPinned))
 const filterWorkspaces = (items: typeof activeWorkspaces.value) => {
-  const summaryMap = projectHome.value ? saSidebarSummary.value?.workspaces : undefined
+  const summaryMap = sidebarSummary.value.workspaces
   const mapped = items.map(workspace => {
     const unpinned = workspace.allSessions.filter(notPinned)
-    const sessions = summaryMap
-      ? (summaryMap.get(workspace.id)?.matchedWorkers ?? []).filter(notPinned)
-      : unpinned.filter(matchesFilter)
+    const sessions = (summaryMap.get(workspace.id)?.matchedWorkers ?? []).filter(notPinned)
     return { ...workspace, unpinnedSessions: unpinned, sessions }
   })
   return filtering.value
-    ? mapped.filter(workspace => Boolean((summaryMap && summaryMap.get(workspace.id)?.matchedSa) || workspace.sessions.length > 0))
+    ? mapped.filter(workspace => Boolean(summaryMap.get(workspace.id)?.matchedSa || workspace.sessions.length > 0))
     : mapped
 }
-const sessions = computed(() => projectHome.value && saSidebarSummary.value
-  ? saSidebarSummary.value.unassigned.matched.filter(notPinned)
-  : unpinnedMachineSessions.value.filter(matchesFilter))
+const sessions = computed(() => sidebarSummary.value.unassigned.matched.filter(notPinned))
 const workspaces = computed(() => filterWorkspaces(visibleActiveWorkspaces.value))
 const revealedHiddenWorkspaces = computed(() => showingHidden.value ? filterWorkspaces(hiddenActiveWorkspaces.value) : [])
 const workspaceGroups = computed(() => [
@@ -219,17 +200,14 @@ const workspaceGroups = computed(() => [
   { hidden: true, items: revealedHiddenWorkspaces.value },
 ])
 const hasHiddenWorkspaces = computed(() => unopened.value ? hiddenWorkspaces.hasHidden(props.machine.id) : hiddenActiveWorkspaces.value.length > 0)
-const defaultWorkspaceSessions = computed(() => (projectHome.value && saSidebarSummary.value
-  ? saSidebarSummary.value.defaultWorkspace.matchedWorkers
-  : defaultSessions.value).filter(notPinned))
+const defaultWorkspaceSessions = computed(() => sidebarSummary.value.defaultWorkspace.matchedWorkers.filter(notPinned))
 const defaultWorkspaceVisible = computed(() => !filtering.value
-  || Boolean(saSidebarSummary.value?.defaultWorkspace.matchedSa || defaultWorkspaceSessions.value.length > 0))
+  || Boolean(sidebarSummary.value.defaultWorkspace.matchedSa || defaultWorkspaceSessions.value.length > 0))
 const showMachine = computed(() => {
   if (!filtering.value) return true
-  if (!projectHome.value) return unopened.value || sessions.value.length > 0 || workspaces.value.length > 0 || revealedHiddenWorkspaces.value.length > 0
-  const summary = saSidebarSummary.value!
+  const summary = sidebarSummary.value
   if (unopened.value) return summary.unknown || (sidebarFilter.filter.value === "unread" ? summary.counts.unread > 0 : summary.counts.working > 0)
-  return defaultWorkspaceVisible.value || sessions.value.length > 0 || workspaces.value.length > 0 || revealedHiddenWorkspaces.value.length > 0
+  return (projectHome.value && defaultWorkspaceVisible.value) || sessions.value.length > 0 || workspaces.value.length > 0 || revealedHiddenWorkspaces.value.length > 0
 })
 
 const folderKey = (key: string) => `${props.machine.id}:${key}`
@@ -243,33 +221,21 @@ function setFolderOpen(key: string, open: boolean, hidden = false): void {
 }
 const defaultWorkspaceExpanded = computed(() => isFolderOpen(DEFAULT_GROUP, defaultWorkspaceSessions.value))
 const defaultWorkspaceIndicator = computed(() => {
-  const row = saSidebarSummary.value?.defaultWorkspace
-  return row ? (defaultWorkspaceExpanded.value ? row.saWorking : row.working) : false
+  const row = sidebarSummary.value.defaultWorkspace
+  return defaultWorkspaceExpanded.value ? row.saWorking : row.working
 })
-
-/** Highest-priority working indicator across sessions, matching session-row precedence. */
-function sessionsIndicator(items: readonly { id: string; archiveState?: string }[]): SessionIndicatorState | false {
-  let best: SessionIndicatorState | false = false
-  let bestRank = 0
-  for (const session of items) {
-    const state = sessionIndicator(session)
-    if (!state) continue
-    const rank = indicatorRank[state]
-    if (rank <= bestRank) continue
-    best = state
-    bestRank = rank
-    if (rank === indicatorRank.archiving) break
-  }
-  return best
+const defaultWorkspaceUnread = computed(() => {
+  const row = sidebarSummary.value.defaultWorkspace
+  return defaultWorkspaceExpanded.value ? row.saUnread : row.unread
+})
+function workspaceIndicator(workspaceId: string, open: boolean): SessionIndicatorState | false {
+  const row = sidebarSummary.value.workspaces.get(workspaceId)
+  return row ? (open ? row.saWorking : row.working) : false
 }
-function workspaceIndicator(workspace: { id: string; sessions: readonly { id: string; archiveState?: string }[] }, open: boolean): SessionIndicatorState | false {
-  if (projectHome.value) {
-    const row = saSidebarSummary.value?.workspaces.get(workspace.id)
-    return row ? (open ? row.saWorking : row.working) : false
-  }
-  return !open && sessionsIndicator(workspace.sessions)
+function workspaceUnread(workspaceId: string, open: boolean): boolean {
+  const row = sidebarSummary.value.workspaces.get(workspaceId)
+  return row ? (open ? row.saUnread : row.unread) : false
 }
-const projectUnread = (workspaceId: string) => projectHome.value && saSidebarSummary.value?.workspaces.get(workspaceId)?.saUnread === true
 const workspaceActive = (workspaceId: string) => projectHome.value && route.name === "workspace-agent" && route.params.workspaceId === workspaceId && selectedMachine.value
 const workspaceDisplayName = (workspace: { id: string; name: string }) => repeatedNames.value.has(workspace.name) ? `${workspace.name} #${workspace.id}` : workspace.name
 
@@ -378,13 +344,9 @@ async function closeWorkspaceTerminal(terminalId: string): Promise<void> {
   try { await terminals.hangup(terminalId) }
   catch (reason) { console.warn("[deskfleet] close terminal failed:", reason) }
 }
-const machineIndicator = computed(() => {
-  if (!collapsed.value) return false
-  if (projectHome.value) return saSidebarSummary.value?.machineWorking ?? false
-  return sessionsIndicator([...unpinnedMachineSessions.value, ...sidebarActiveWorkspaces.value.flatMap(workspace => workspace.allSessions.filter(notPinned))])
-})
-const machineHeaderUnread = computed(() => Boolean(projectHome.value && collapsed.value && saSidebarSummary.value?.machineUnread))
-const machineSummaryUnknown = computed(() => Boolean(projectHome.value && saSidebarSummary.value?.unknown))
+const machineIndicator = computed(() => collapsed.value ? sidebarSummary.value.machineWorking : false)
+const machineHeaderUnread = computed(() => collapsed.value && sidebarSummary.value.machineUnread)
+const machineSummaryUnknown = computed(() => sidebarSummary.value.unknown)
 </script>
 
 <template>
@@ -515,7 +477,7 @@ const machineSummaryUnknown = computed(() => Boolean(projectHome.value && saSide
                 <MessageCircle :size="15" :stroke-width="1.75" class="shrink-0" aria-hidden="true" />
                 <span class="min-w-0 flex-1 truncate">{{ t("superAgent.defaultWorkspace") }}</span>
                 <SessionWorkingIndicator v-if="defaultWorkspaceIndicator" :state="defaultWorkspaceIndicator" />
-                <SessionUnreadIndicator v-else-if="saSidebarSummary?.defaultWorkspace.saUnread" />
+                <SessionUnreadIndicator v-else-if="defaultWorkspaceUnread" />
               </button>
               <CollapsibleTrigger v-if="defaultWorkspaceSessions.length" type="button" :aria-label="t('superAgent.toggleSessions', { name: t('superAgent.defaultWorkspace') })" :class="CHEVRON_BTN">
                 <ChevronRight :size="14" :stroke-width="1.75" class="ui-motion" :class="defaultWorkspaceExpanded && 'rotate-90'" aria-hidden="true" />
@@ -530,7 +492,7 @@ const machineSummaryUnknown = computed(() => Boolean(projectHome.value && saSide
         <div class="sidebar-sticky-fade sidebar-sticky-fade-folder" aria-hidden="true" />
         <CollapsibleContent as="ul" class="m-0 mt-1 flex list-none flex-col gap-1 p-0 empty:hidden">
           <li v-for="session in visibleOf(DEFAULT_GROUP, defaultWorkspaceSessions)" :key="session.id" class="sidebar-session-row" :data-sidebar-session="session.id" :data-sidebar-session-active="activeSessionId === session.id ? 'true' : undefined">
-            <SidebarSessionRow :machine-id="machine.id" :machine-name="machine.name" :session="session" :online="machine.online" project-worker :unread-override="saSidebarSummary?.workerUnreadById.get(session.id)" :working-override="saSidebarSummary?.workerWorkingById.get(session.id)" :to="sessionRoute(session.id, null)" />
+            <SidebarSessionRow :machine-id="machine.id" :machine-name="machine.name" :session="session" :online="machine.online" project-worker :unread-override="sidebarSummary.workerUnreadById.get(session.id)" :working-override="sidebarSummary.workerWorkingById.get(session.id)" :to="sessionRoute(session.id, null)" />
           </li>
           <li v-if="defaultWorkspaceSessions.length > MAX_VISIBLE_SESSIONS">
             <button type="button" class="ui-nav-item w-full pl-[41px] pr-2.5 text-left text-xs text-ui-text-faint hover:text-ui-text" @click="toggleGroup(DEFAULT_GROUP)">
@@ -560,7 +522,8 @@ const machineSummaryUnknown = computed(() => Boolean(projectHome.value && saSide
               >
                 <MessageCircle :size="15" :stroke-width="1.75" class="shrink-0" aria-hidden="true" />
                 <span class="min-w-0 flex-1 truncate">{{ t(projectHome ? "superAgent.machineNav.unassigned" : "sidebar.chat") }}</span>
-                <SessionWorkingIndicator v-if="!open && sessionsIndicator(sessions)" :state="sessionsIndicator(sessions)" />
+                <SessionWorkingIndicator v-if="!open && sidebarSummary.unassigned.working" :state="sidebarSummary.unassigned.working" />
+                <SessionUnreadIndicator v-else-if="!open && sidebarSummary.unassigned.unread" />
               </CollapsibleTrigger>
               <div class="flex shrink-0 items-center gap-0.5">
                 <div class="flex shrink-0 items-center gap-0.5 text-ui-text-faint ui-motion can-hover:max-w-0 can-hover:overflow-hidden can-hover:op-0 can-hover:pointer-events-none group-hover/chat:max-w-7 group-hover/chat:op-100 group-hover/chat:pointer-events-auto group-has-[:focus-visible]/chat:max-w-7 group-has-[:focus-visible]/chat:op-100 group-has-[:focus-visible]/chat:pointer-events-auto">
@@ -581,7 +544,7 @@ const machineSummaryUnknown = computed(() => Boolean(projectHome.value && saSide
         <div class="sidebar-sticky-fade sidebar-sticky-fade-folder" aria-hidden="true" />
         <CollapsibleContent as="ul" class="m-0 mt-1 flex list-none flex-col gap-1 p-0 empty:hidden">
           <SidebarReorderRow v-for="session in visibleOf('', sessions)" :key="session.id" v-slot="{ source }" as="li" :group="sessionGroup()" :id="session.id" :items="unpinnedMachineSessions" class="sidebar-session-row" :data-sidebar-session="session.id" :data-sidebar-session-active="activeSessionId === session.id ? 'true' : undefined">
-            <SidebarSessionRow :machine-id="machine.id" :machine-name="machine.name" :session="session" :online="machine.online" :drag-source="source" :unread-override="projectHome ? saSidebarSummary?.workerUnreadById.get(session.id) : undefined" :working-override="projectHome ? saSidebarSummary?.workerWorkingById.get(session.id) : undefined" :to="sessionRoute(session.id, null)" />
+            <SidebarSessionRow :machine-id="machine.id" :machine-name="machine.name" :session="session" :online="machine.online" :drag-source="source" :unread-override="sidebarSummary.workerUnreadById.get(session.id)" :working-override="sidebarSummary.workerWorkingById.get(session.id)" :to="sessionRoute(session.id, null)" />
           </SidebarReorderRow>
           <li v-if="sessions.length > MAX_VISIBLE_SESSIONS">
             <button type="button" class="ui-nav-item w-full pl-[41px] pr-2.5 text-left text-xs text-ui-text-faint hover:text-ui-text" @click="toggleGroup('')">
@@ -639,8 +602,8 @@ const machineSummaryUnknown = computed(() => Boolean(projectHome.value && saSide
                   <span class="min-w-0 flex-1 truncate">{{ workspace.name }}</span>
                   <span v-if="repeatedNames.has(workspace.name)" class="shrink-0 pr-1 text-xs text-ui-text-muted">#{{ workspace.id }}</span>
                   <span v-if="group.hidden" data-workspace-hidden-badge class="ui-badge shrink-0">{{ t("workspace.hiddenBadge") }}</span>
-                  <SessionWorkingIndicator v-if="workspaceIndicator(workspace, open)" :state="workspaceIndicator(workspace, open)" />
-                  <SessionUnreadIndicator v-else-if="projectUnread(workspace.id)" />
+                  <SessionWorkingIndicator v-if="workspaceIndicator(workspace.id, open)" :state="workspaceIndicator(workspace.id, open)" />
+                  <SessionUnreadIndicator v-else-if="workspaceUnread(workspace.id, open)" />
                 </component>
                 <div class="flex shrink-0 items-center gap-0.5">
                   <div class="flex shrink-0 items-center gap-0.5 text-ui-text-faint ui-motion can-hover:max-w-0 can-hover:overflow-hidden can-hover:op-0 can-hover:pointer-events-none group-hover/ws:max-w-20 group-hover/ws:op-100 group-hover/ws:pointer-events-auto group-has-[:focus-visible]/ws:max-w-20 group-has-[:focus-visible]/ws:op-100 group-has-[:focus-visible]/ws:pointer-events-auto">
@@ -678,7 +641,7 @@ const machineSummaryUnknown = computed(() => Boolean(projectHome.value && saSide
               </li>
             </template>
             <SidebarReorderRow v-for="session in visibleOf(workspace.id, workspace.sessions)" :key="session.id" v-slot="{ source }" as="li" :group="sessionGroup(workspace.id)" :id="session.id" :items="workspace.unpinnedSessions" class="sidebar-session-row" :data-sidebar-session="session.id" :data-sidebar-session-active="activeSessionId === session.id ? 'true' : undefined">
-              <SidebarSessionRow :machine-id="machine.id" :machine-name="machine.name" :session="session" :online="machine.online" :project-worker="projectHome" :drag-source="source" :unread-override="projectHome ? saSidebarSummary?.workerUnreadById.get(session.id) : undefined" :working-override="projectHome ? saSidebarSummary?.workerWorkingById.get(session.id) : undefined" :to="sessionRoute(session.id, workspace.id)" />
+              <SidebarSessionRow :machine-id="machine.id" :machine-name="machine.name" :session="session" :online="machine.online" :project-worker="projectHome" :drag-source="source" :unread-override="sidebarSummary.workerUnreadById.get(session.id)" :working-override="sidebarSummary.workerWorkingById.get(session.id)" :to="sessionRoute(session.id, workspace.id)" />
             </SidebarReorderRow>
             <li v-if="workspace.sessions.length > MAX_VISIBLE_SESSIONS">
               <button type="button" class="ui-nav-item w-full pl-[41px] pr-2.5 text-left text-xs text-ui-text-faint hover:text-ui-text" @click="toggleGroup(workspace.id)">
