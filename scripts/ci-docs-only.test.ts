@@ -97,6 +97,8 @@ test("packaging, Nix server, Super Agent, and mobile detectors route to their ow
     "apps/desktop/build/entitlements.mac.plist",
     "apps/desktop/build/windows-desktop-service.nsh",
     "apps/desktop/scripts/stage-native-viewer.ts",
+    "apps/desktop/scripts/stage-mac-share-extension.ts",
+    "apps/desktop/native/macos-share/ShareViewController.swift",
     "apps/desktop/scripts/stage-windows-service.ts",
     "apps/desktop/scripts/stage-auv.ts",
     "scripts/stage-native-binaries.ts",

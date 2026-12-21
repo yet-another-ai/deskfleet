@@ -24,6 +24,7 @@ import { createExitPrompt } from "./exit-prompt.ts"
 import { provideFiles } from "./files.ts"
 import { provideGoogleTag } from "./google-tag.ts"
 import { t } from "./i18n.ts"
+import { provideIncomingShare } from "./incoming-share.ts"
 import { attachRemoteControlMiniRenderer, attachTransferMiniRenderer, getRemoteControlMiniIpc, getTransferMiniIpc, type MainIpcContext } from "./ipc.ts"
 import { KeepAwakeController } from "./keep-awake.ts"
 import {
@@ -208,6 +209,7 @@ export interface DesktopAccountContainerOptions {
   readonly closeServices?: () => Promise<void>
   readonly onUpdateState?: (state: UpdateState) => void
   readonly onNotificationSession?: (target: NotificationSessionTarget) => void
+  readonly onIncomingShare?: () => void
   readonly linuxKeyring?: { path: string; appliedUseSystemKeyring: boolean; overriddenExternally: boolean }
   readonly exitPrompt?: { showWindow: () => Promise<void>; continuePrompt?: () => string }
   readonly plugins?: readonly PluginDefinition[]
@@ -227,6 +229,7 @@ export function createDesktopAccountContainer(options: DesktopAccountContainerOp
   const networkDiagnostics = provideNetworkDiagnostics(container)
   const speech = provideSpeech(container)
   const files = provideFiles(container)
+  const incomingShare = provideIncomingShare(container, { onChange: options.onIncomingShare })
   const remoteControl = provideRemoteControl(container)
   const localChannels = provideLocalChannels(container)
   const muxChannels = provideMuxChannels(container)
@@ -264,7 +267,7 @@ export function createDesktopAccountContainer(options: DesktopAccountContainerOp
 
   const units = {
     central: centralAccount.central, centralApi: centralAccount.api,
-    nativeDesktop, applications, networkDiagnostics, speech, files, remoteControl, localChannels, muxChannels,
+    nativeDesktop, applications, networkDiagnostics, speech, files, incomingShare, remoteControl, localChannels, muxChannels,
     notificationSettings, notifications, exitPrompt,
     updates: updates.updates, updatesIpc: updates.ipc,
     hostSettings: settings.hostSettings, linuxKeyring: settings.linuxKeyring, settings: settings.ipc,

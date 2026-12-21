@@ -1,5 +1,6 @@
 import { createClientContainer } from "@deskfleet/client/core/container"
 import { configureClient } from "@deskfleet/client/platform"
+import { builtinClientPlugins, createStaticIncomingShareClientPlugin } from "@deskfleet/client/plugins/index"
 import { setGoogleTagTransport } from "@deskfleet/client/google-tag"
 import { captureCentralRequestError, initializeErrorReporting } from "@deskfleet/components/services/error-reporting.ts"
 import { desktopInterfaceTextScaleHandler } from "../../shared/interface-text-scale.ts"
@@ -17,7 +18,10 @@ const api = {
 window.deskfleet = api
 setGoogleTagTransport(message => { void client.sendGoogleTag(message).catch(() => {}) })
 initializeErrorReporting("desktop", await client.errorReportingContext())
-const clientContainer = createClientContainer({ api, eventaContext: client.mainEventaContext })
+const clientPlugins = client.incomingShare
+  ? [...builtinClientPlugins, createStaticIncomingShareClientPlugin(client.incomingShare)]
+  : builtinClientPlugins
+const clientContainer = createClientContainer({ api, eventaContext: client.mainEventaContext, plugins: clientPlugins })
 await clientContainer.start()
 configureClient(api, clientContainer)
 const { mountDeskfleet } = await import("@deskfleet/components")

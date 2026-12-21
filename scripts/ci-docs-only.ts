@@ -48,6 +48,7 @@ export function isPackagingPath(path: string): boolean {
     path.startsWith("patches/") ||
     /^apps\/desktop\/electron-builder(?:\.release)?\.yml$/u.test(path) ||
     path.startsWith("apps/desktop/build/") ||
+    path.startsWith("apps/desktop/native/macos-share/") ||
     /^apps\/desktop\/scripts\/stage-/u.test(path)
 }
 

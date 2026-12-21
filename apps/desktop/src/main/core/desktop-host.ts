@@ -7,6 +7,7 @@ import { prepareAuv } from "./auv.ts"
 import { registerDesktopProtocol } from "./central-account.ts"
 import { createDesktopAccountContainer, createDesktopCoreContainer } from "./containers.ts"
 import { desktopDaemonDirectory, desktopWorkspaceDirectory } from "./daemon-directory.ts"
+import { incomingShareEvent } from "../../shared/ipc-events.ts"
 import type { ExitPrompt } from "./exit-prompt.ts"
 import { t } from "./i18n.ts"
 import { createDesktopIpc } from "./ipc.ts"
@@ -156,6 +157,11 @@ export function startDesktopHost(): void {
       linuxKeyring: { path: linuxKeyringPath, appliedUseSystemKeyring, overriddenExternally },
       exitPrompt: { showWindow: () => windows.showMainWindow() },
       onNotificationSession: event => void windows.openNotificationSession(event),
+      onIncomingShare: () => {
+        if (!initialized) return
+        void windows.showMainWindow().then(() => ipc.mainIpc.emit(incomingShareEvent, null))
+          .catch(error => console.error("Could not show incoming share", error))
+      },
       onUpdateState: state => setTrayUpdateVersion(state.status === "downloaded" && state.installOnQuit && state.version ? state.version : null),
     })
 
