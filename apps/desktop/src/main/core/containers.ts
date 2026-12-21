@@ -12,6 +12,7 @@ import { applicationExitPromptChangedEvent, type NotificationSessionTarget } fro
 import { builtinDesktopAccountPlugins, builtinDesktopCorePlugins } from "../plugins/index.ts"
 import { centralApiSdkKey } from "../sdk/account.ts"
 import { createScopedPluginMainEventa, pluginMainEventaKey } from "../sdk/eventa.ts"
+import { desktopThemeSdkKey } from "../sdk/themes.ts"
 import { DESKTOP_MAIN_SYSTEM_SDK_KEYS, desktopLifecycleSystemKey, httpCentralSystemKey, mainIpcSystemKey, windowIpcSystemKey } from "../sdk/system/index.ts"
 import { provideAppearance } from "./appearance.ts"
 import { provideApplication, type ApplicationExitHost } from "./application.ts"
@@ -44,6 +45,7 @@ import { createElectronPrivacyScreenHost, PrivacyScreenController, type PrivacyS
 import { provideOnboarding } from "./onboarding.ts"
 import { provideRemoteControl } from "./remote-control.ts"
 import { provideRendererSecurity } from "./renderer-protocol.ts"
+import { createDesktopThemeSdk } from "./seasonal-icon.ts"
 import { provideSettings, publishLocalAgentState } from "./settings.ts"
 import { provideSpeech } from "./speech.ts"
 import { provideUpdates } from "./updates.ts"
@@ -108,6 +110,8 @@ export function createDesktopCoreContainer(options: DesktopCoreContainerOptions)
       return scoped.channel
     },
   })
+
+  provide(container, desktopThemeSdkKey, () => createDesktopThemeSdk())
 
   const application = provideApplication(container, options.application)
   const appearance = provideAppearance(container, options.userData, options.onAppearanceReady)

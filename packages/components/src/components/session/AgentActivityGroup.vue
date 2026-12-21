@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import SpringCollapse from "../common/SpringCollapse.vue"
-import { ChevronRight, Layers, LoaderCircle } from "@lucide/vue"
+import WorkingSpinner from "../common/WorkingSpinner.vue"
+import { ChevronRight, Layers } from "@lucide/vue"
 import { computed } from "vue"
 import { CollapsibleRoot, CollapsibleTrigger } from "reka-ui"
 import { useI18n } from "vue-i18n"
@@ -32,7 +33,7 @@ const awaitingApproval = computed(() => tools.value.some(step => step.permission
       <CollapsibleTrigger type="button" data-activity-trigger class="-mx-2 flex min-h-8 w-[calc(100%+1rem)] cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-left ui-motion hover:bg-ui-hover hover:text-ui-text">
         <Layers :size="15" :stroke-width="1.75" class="shrink-0" aria-hidden="true" />
         <span class="min-w-0 truncate">{{ summary }}</span>
-        <LoaderCircle v-if="running" :size="14" :stroke-width="2" class="shrink-0 animate-spin" :aria-label="t('agent.toolStatus.in_progress')" />
+        <WorkingSpinner v-if="running" :size="14" :stroke-width="2" :aria-label="t('agent.toolStatus.in_progress')" />
         <span v-if="awaitingApproval" class="ui-badge shrink-0 text-ui-warning">{{ t('agent.awaitingApproval') }}</span>
         <ChevronRight :size="14" :stroke-width="2" class="shrink-0 ui-motion" :class="open && 'rotate-90'" aria-hidden="true" />
       </CollapsibleTrigger>

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import SpringCollapse from "../common/SpringCollapse.vue"
-import { ArrowRightLeft, Bot, Brain, ChevronRight, CircleX, FilePen, FileText, Globe, LoaderCircle, Repeat, Search, SquareTerminal, Trash2, Wrench } from "@lucide/vue"
+import WorkingSpinner from "../common/WorkingSpinner.vue"
+import { ArrowRightLeft, Bot, Brain, ChevronRight, CircleX, FilePen, FileText, Globe, Repeat, Search, SquareTerminal, Trash2, Wrench } from "@lucide/vue"
 import { computed, type Component } from "vue"
 import { CollapsibleRoot, CollapsibleTrigger } from "reka-ui"
 import { useI18n } from "vue-i18n"
@@ -41,7 +42,7 @@ const open = computed(() => hasDetails.value && (toggled.value ?? props.defaultO
         <span class="min-w-0 flex-1 truncate" :title="label">{{ label }}</span>
         <span v-if="permission?.state === 'pending'" class="ui-badge shrink-0 text-ui-warning">{{ t('agent.awaitingApproval') }}</span>
         <span v-else-if="decision" class="shrink-0 text-xs">{{ decision }}<template v-if="permission?.actor?.userId"> · <AgentActor :actor="permission.actor" /></template></span>
-        <LoaderCircle v-if="running" :size="14" :stroke-width="2" class="shrink-0 animate-spin" :aria-label="t(`agent.toolStatus.${tool.status}`)" />
+        <WorkingSpinner v-if="running" :size="14" :stroke-width="2" :aria-label="t(`agent.toolStatus.${tool.status}`)" />
         <span v-else-if="tool.status === 'failed'" class="inline-flex shrink-0 items-center gap-1 text-xs text-ui-danger"><CircleX :size="14" :stroke-width="2" aria-hidden="true" />{{ t('agent.toolStatus.failed') }}</span>
         <ChevronRight v-if="hasDetails" :size="14" :stroke-width="2" class="shrink-0 opacity-0 ui-motion group-hover/tool:opacity-100" :class="open && 'rotate-90 opacity-100'" aria-hidden="true" />
       </CollapsibleTrigger>

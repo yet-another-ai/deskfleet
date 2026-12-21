@@ -18,6 +18,7 @@ import MachineOnboarding from "./components/account/MachineOnboarding.vue"
 import WelcomePage from "./components/account/WelcomePage.vue"
 import AppContextMenu from "./components/common/AppContextMenu.vue"
 import BrandLogo from "./components/common/BrandLogo.vue"
+import SeasonalAppIconPrompt from "./components/common/SeasonalAppIconPrompt.vue"
 import TeamAccessDialog from "./components/account/TeamAccessDialog.vue"
 import TeamOnboarding from "./components/account/TeamOnboarding.vue"
 import ExitRunningSessionsDialog from "./components/session/ExitRunningSessionsDialog.vue"
@@ -300,6 +301,7 @@ function closeIncomingShare(): void {
         :cancel="() => { exitPrompt = null; return host.application!.exit!.respond({ confirmed: false }) }"
         @open-session="openTargetSession"
       />
+      <SeasonalAppIconPrompt />
     </div>
   </AppContextMenu>
 </template>

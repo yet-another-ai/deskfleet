@@ -2,8 +2,10 @@ package io.github.yet_another_ai.deskfleet.nativedesktop
 
 import android.Manifest
 import android.app.Activity
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.net.ConnectivityManager
@@ -78,6 +80,76 @@ class DeskFleetBridge : Plugin() {
             }
             call.resolve(response)
         }
+    }
+
+    @PluginMethod
+    fun getAppIcon(call: PluginCall) {
+        call.resolve(currentAppIconState())
+    }
+
+    @PluginMethod
+    fun setAppIcon(call: PluginCall) {
+        val icon = call.getString("icon")?.trim()
+        if (icon != "default" && icon != "christmas") {
+            call.reject("Unsupported app icon variant")
+            return
+        }
+        val pkg = context.packageName
+        val pm = context.packageManager
+        val defaultAlias = ComponentName(pkg, LAUNCHER_DEFAULT_ALIAS)
+        val christmasAlias = ComponentName(pkg, LAUNCHER_CHRISTMAS_ALIAS)
+        if (!hasLauncherAliases(pm, defaultAlias, christmasAlias)) {
+            call.resolve(JSObject().put("supported", false).put("current", "default").put("mayRestart", true))
+            return
+        }
+        runCatching {
+            val enableTarget = if (icon == "christmas") christmasAlias else defaultAlias
+            val disableOther = if (icon == "christmas") defaultAlias else christmasAlias
+            pm.setComponentEnabledSetting(
+                enableTarget,
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                PackageManager.DONT_KILL_APP,
+            )
+            pm.setComponentEnabledSetting(
+                disableOther,
+                PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                PackageManager.DONT_KILL_APP,
+            )
+        }.fold(
+            {
+                call.resolve(
+                    JSObject()
+                        .put("supported", true)
+                        .put("current", icon)
+                        .put("mayRestart", true),
+                )
+            },
+            { call.reject(it.message ?: "Failed to update app icon") },
+        )
+    }
+
+    private fun hasLauncherAliases(pm: PackageManager, defaultAlias: ComponentName, christmasAlias: ComponentName): Boolean {
+        val flags = PackageManager.MATCH_DISABLED_COMPONENTS
+        return runCatching {
+            pm.getActivityInfo(defaultAlias, flags)
+            pm.getActivityInfo(christmasAlias, flags)
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun currentAppIconState(): JSObject {
+        val pkg = context.packageName
+        val pm = context.packageManager
+        val defaultAlias = ComponentName(pkg, LAUNCHER_DEFAULT_ALIAS)
+        val christmasAlias = ComponentName(pkg, LAUNCHER_CHRISTMAS_ALIAS)
+        if (!hasLauncherAliases(pm, defaultAlias, christmasAlias)) {
+            return JSObject().put("supported", false).put("current", "default").put("mayRestart", true)
+        }
+        val christmasEnabled = pm.getComponentEnabledSetting(christmasAlias) == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+        return JSObject()
+            .put("supported", true)
+            .put("current", if (christmasEnabled) "christmas" else "default")
+            .put("mayRestart", true)
     }
 
     @PluginMethod
@@ -517,6 +589,8 @@ class DeskFleetBridge : Plugin() {
         }
 
         private const val SESSION_WINDOW_CLASS = "ai.yetanother.deskfleet.SessionWindowActivity"
+        private const val LAUNCHER_DEFAULT_ALIAS = "ai.yetanother.deskfleet.MainActivityDefault"
+        private const val LAUNCHER_CHRISTMAS_ALIAS = "ai.yetanother.deskfleet.MainActivityChristmas"
         private const val EXTRA_SESSION_ID = "ai.yetanother.deskfleet.extra.SESSION_ID"
         private const val EXTRA_TEAM_ID = "ai.yetanother.deskfleet.extra.TEAM_ID"
         private const val EXTRA_MACHINE_ID = "ai.yetanother.deskfleet.extra.MACHINE_ID"

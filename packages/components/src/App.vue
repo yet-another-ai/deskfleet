@@ -12,6 +12,7 @@ import { useI18n } from "vue-i18n"
 import { RouterView, useRoute, useRouter } from "vue-router"
 import AppContextMenu from "./components/common/AppContextMenu.vue"
 import BottomSheet from "./components/common/BottomSheet.vue"
+import SeasonalAppIconPrompt from "./components/common/SeasonalAppIconPrompt.vue"
 import AppSidebar from "./components/sidebar/AppSidebar.vue"
 import SessionWorkspaceView from "./views/SessionWorkspaceView.vue"
 import { useLayoutStore } from "./stores/layout.ts"
@@ -107,6 +108,7 @@ onBeforeUnmount(() => {
       <BottomSheet v-if="compact && !route.meta.fullWindow && !standaloneSession" :open="sidebarOpen" :title="t(workspaceMode && platformClient.remoteWorkspaceAgent ? 'superAgent.machineNav.machines' : 'catalog.workspaces')" background="sidebar" @close="layout.closeCompactPanel()">
         <AppSidebar />
       </BottomSheet>
+      <SeasonalAppIconPrompt v-if="!platformClient.central" />
     </div>
   </AppContextMenu>
 </template>

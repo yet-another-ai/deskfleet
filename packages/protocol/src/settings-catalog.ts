@@ -11,6 +11,7 @@ export type NotificationSettings = z.infer<typeof notificationSettingsSchema>
 export const appearanceSettingsSchema = z.strictObject({
   language: z.string().default("system").describe("Application language."),
   theme: z.enum(["system", "light", "dark"]).default("system").describe("Light, dark or system theme."),
+  interfaceTheme: z.string().default("auto").describe("Interface theme plugin preference."),
   themeHue: z.number().min(0).max(360).nullable().default(null).describe("Custom palette hue."),
   themeHueDynamic: z.boolean().default(false).describe("Cycle the palette hue."),
   interfaceFont: z.string().default("").describe("Interface font family."),

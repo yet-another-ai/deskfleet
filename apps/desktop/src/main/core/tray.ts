@@ -1,6 +1,6 @@
 import { Menu, nativeImage, Tray } from "electron"
 import { t } from "./i18n.ts"
-import { buildResourcePath } from "./paths.ts"
+import { runtimeTrayIconPath } from "./seasonal-icon.ts"
 
 interface TrayActions {
   show(): void
@@ -15,12 +15,15 @@ let updateVersion: string | null = null
 export function createTray(actions: TrayActions): void {
   trayActions = actions
   // The "Template" suffix lets macOS tint the image for the menu bar appearance.
-  const image = process.platform === "darwin" ? "trayTemplate.png" : "tray.png"
-  tray = new Tray(nativeImage.createFromPath(buildResourcePath(image)))
+  tray = new Tray(nativeImage.createFromPath(runtimeTrayIconPath()))
   tray.setToolTip("DeskFleet")
   refreshTrayMenu()
   // Windows tray icons open their app on click and show the menu on right-click.
   if (process.platform === "win32") tray.on("click", () => actions.show())
+}
+
+export function refreshTrayIcon(): void {
+  tray?.setImage(nativeImage.createFromPath(runtimeTrayIconPath()))
 }
 
 export function setTrayUpdateVersion(version: string | null): void {

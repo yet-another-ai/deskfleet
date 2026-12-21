@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { CircleAlert, CircleCheck, LoaderCircle, User } from "@lucide/vue"
+import { CircleAlert, CircleCheck, User } from "@lucide/vue"
 import { usePreferredReducedMotion } from "@vueuse/core"
 import { computed, onMounted, onScopeDispose, provide, useTemplateRef } from "vue"
 import { useI18n } from "vue-i18n"
@@ -10,6 +10,7 @@ import { formatMessageTime } from "../../services/agent-format.ts"
 import { consumeSentMessageTransition, type SentMessageTransition } from "../../services/message-sent-transition.ts"
 import { conversationEntryIdKey } from "../../services/preview.ts"
 import UserAvatar from "../common/UserAvatar.vue"
+import WorkingSpinner from "../common/WorkingSpinner.vue"
 import AgentActor from "./AgentActor.vue"
 import McpActorBadge from "./McpActorBadge.vue"
 import AgentContent from "./AgentContent.vue"
@@ -49,7 +50,7 @@ onScopeDispose(() => { for (const anim of animations) anim.cancel() })
         <template v-else-if="input.author.userId"><AgentActor :actor="input.author" class="font-medium text-ui-text" /><span aria-hidden="true">·</span></template>
         <template v-else-if="unattributedLabel"><span class="font-medium text-ui-text">{{ unattributedLabel }}</span><span aria-hidden="true">·</span></template>
         <span v-if="steered">{{ t('agent.steered') }}<template v-if="input.dispatcher && (input.dispatcher.userId !== input.author.userId || input.dispatcher.via !== input.author.via)"> · <AgentActor :actor="input.dispatcher" /></template></span>
-        <LoaderCircle v-if="input.state === 'dispatching'" :size="14" :stroke-width="2" class="animate-spin" aria-hidden="true" />
+        <WorkingSpinner v-if="input.state === 'dispatching'" :size="14" :stroke-width="2" />
         <CircleAlert v-else-if="input.state === 'uncertain'" :size="14" :stroke-width="2" class="text-ui-warning" aria-hidden="true" />
         <CircleCheck v-else :size="14" :stroke-width="2" class="text-ui-focus" aria-hidden="true" />
         <span v-if="state">{{ state }}</span>

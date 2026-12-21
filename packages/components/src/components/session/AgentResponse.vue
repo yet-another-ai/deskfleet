@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ChevronRight, CircleAlert, CircleX, LoaderCircle } from "@lucide/vue"
+import { ChevronRight, CircleAlert, CircleX } from "@lucide/vue"
 import { useIntervalFn, useNow, watchImmediate } from "@vueuse/core"
 import { computed, onMounted, useTemplateRef, watch } from "vue"
 import { CollapsibleContent, CollapsibleRoot, CollapsibleTrigger } from "reka-ui"
@@ -9,6 +9,7 @@ import { containsConversationEntry, groupResponseActivity, summarizeTools } from
 import { isRemoteMcpTool } from "../../services/remote-mcp-tool.ts"
 import { isSessionMcpTool } from "../../services/session-mcp-tool.ts"
 import { elapsed, formatDuration } from "../../services/agent-format.ts"
+import WorkingSpinner from "../common/WorkingSpinner.vue"
 import AgentContent from "./AgentContent.vue"
 import AgentPlan from "./AgentPlan.vue"
 import AgentToolCall from "./AgentToolCall.vue"
@@ -90,7 +91,7 @@ watchImmediate([() => props.locateEntry, steps], ([id, currentSteps]) => {
     <CollapsibleRoot v-if="(response.turn && (response.live || steps.length || duration)) || steps.length" :open="open" class="[overflow-anchor:none]" @update:open="toggled = $event">
       <template v-if="response.turn">
         <div v-if="response.live" class="flex items-center gap-2 text-ui-text-muted" role="status">
-          <LoaderCircle :size="16" :stroke-width="2" class="shrink-0 animate-spin" aria-hidden="true" />
+          <WorkingSpinner :size="16" :stroke-width="2" />
           <span class="ui-shimmer-text">{{ duration ? t('agent.workingFor', { duration }) : t('agent.working') }}</span>
         </div>
         <SessionStickyHeader v-else-if="steps.length" top="var(--session-top-pad, 0px)" height="var(--session-turn-h, 2.375rem)" class="z-15">

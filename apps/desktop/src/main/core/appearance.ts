@@ -8,11 +8,14 @@ import { AppearanceSettingsController } from "./appearance-settings.ts"
 import { setMainLocale } from "./i18n.ts"
 import { handleApi } from "./ipc.ts"
 import { windowIpcCoreKey } from "./keys.ts"
-import { refreshTrayMenu } from "./tray.ts"
+import { applyDesktopThemeIcons, onDesktopThemeChanged } from "./seasonal-icon.ts"
+import { refreshTrayIcon, refreshTrayMenu } from "./tray.ts"
 
 function applyAppearance(settings: AppearanceSettings): void {
   nativeTheme.themeSource = settings.theme
   setMainLocale(settings.language === "system" ? resolveAppLocale(app.getPreferredSystemLanguages()) : settings.language)
+  applyDesktopThemeIcons(settings.interfaceTheme)
+  refreshTrayIcon()
   refreshTrayMenu()
 }
 
@@ -28,6 +31,9 @@ export function provideAppearance(container: Container, userData: string, onRead
         applyAppearance(DEFAULT_APPEARANCE_SETTINGS)
       }
       onReady?.()
+      effect(() => onDesktopThemeChanged(() => {
+        refreshTrayIcon()
+      }))
       effect(() => handleApi(ctx, appearanceEvents, {
         get: () => ctrl.get(),
         set: value => {

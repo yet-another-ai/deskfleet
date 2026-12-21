@@ -14,6 +14,11 @@ const meta = {
       control: "boolean",
       description: "When true, hides the logo from assistive technologies",
     },
+    theme: {
+      control: "select",
+      options: ["auto", "default", "christmas"],
+      description: "Overrides the active interface theme plugin",
+    },
   },
   args: {
     size: 32,
@@ -25,6 +30,13 @@ export default meta
 type Story = StoryObj<typeof meta>
 
 export const Default: Story = {}
+
+export const Christmas: Story = {
+  args: {
+    size: 64,
+    theme: "christmas",
+  },
+}
 
 export const SizesShowcase: Story = {
   render: () => ({

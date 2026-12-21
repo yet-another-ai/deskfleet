@@ -7,7 +7,8 @@ import { resolveRendererEntrypoint } from "../../shared/renderer-security.ts"
 import { attachExternalLinks, isAuxiliaryRendererUrl, parseSessionWindowUrl } from "./external-links.ts"
 import { targetWebContents, type DesktopIpc } from "./ipc.ts"
 import type { BackgroundLifecycle } from "./lifecycle.ts"
-import { buildResourcePath } from "./paths.ts"
+import { applySeasonalDockIcon, runtimeWindowIconPath } from "./seasonal-icon.ts"
+import { refreshTrayIcon } from "./tray.ts"
 import { followSystemTheme, windowChromeOptions } from "./window-chrome.ts"
 import { getMainLocale, t } from "./i18n.ts"
 
@@ -53,7 +54,7 @@ export function createDesktopWindows(
       ...(sessionTarget
         ? { width: 1120, height: 780, minWidth: 720, minHeight: 520 }
         : { width: 960, height: 680, minWidth: 480, minHeight: 360 }),
-      ...(process.platform === "darwin" ? {} : { icon: buildResourcePath("icon.png") }),
+      ...(process.platform === "darwin" ? {} : { icon: runtimeWindowIconPath() }),
       ...windowChromeOptions(process.platform),
       webPreferences: secureWebPreferences(),
     }
@@ -110,7 +111,7 @@ export function createDesktopWindows(
       minWidth: 960,
       minHeight: 560,
       // macOS takes the icon from the application bundle.
-      ...(process.platform === "darwin" ? {} : { icon: buildResourcePath("icon.png") }),
+      ...(process.platform === "darwin" ? {} : { icon: runtimeWindowIconPath() }),
       ...windowChromeOptions(process.platform),
       webPreferences: secureWebPreferences(),
     })
@@ -162,11 +163,14 @@ export function createDesktopWindows(
   }
 
   async function showMainWindow(hash = ""): Promise<void> {
+    applySeasonalDockIcon()
+    refreshTrayIcon()
     // The Dock icon is visible only while a window is.
     await app.dock?.show()
     if (lifecycle.quitting) return
     const entrypoint = resolveRendererEntrypoint(app.isPackaged, process.env.DESKFLEET_RENDERER_URL)
     if (mainWindow && !mainWindow.isDestroyed()) {
+      if (process.platform !== "darwin") mainWindow.setIcon(runtimeWindowIconPath())
       const needsDocument = mainWindow === startupWindow || !!hash
       startupWindow = null
       if (needsDocument) void mainWindow.loadURL(`${entrypoint.url}${hash}`)

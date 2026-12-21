@@ -13,11 +13,15 @@ export function isReadingSpotlightStyle(value: unknown): value is ReadingSpotlig
 }
 
 export const DEFAULT_THEME_HUE = 272
+export const INTERFACE_THEME_AUTO = "auto"
+export const INTERFACE_THEME_DEFAULT = "default"
 export const INTERFACE_TEXT_SCALES = [85, 100, 115, 130, 150] as const
 
 export interface AppearanceSettings {
   language: "system" | AppLocale
   theme: "system" | "light" | "dark"
+  /** Active interface theme plugin override: "auto" (follow seasonal themes), "default", or a theme plugin ID. */
+  interfaceTheme: string
   /** Custom OKLCH hue in [0, 360], or null for the default DeskFleet palette. */
   themeHue: number | null
   /** Continuously cycle the theme hue across the spectrum. */
@@ -50,6 +54,7 @@ const { interfaceTextScale: _defaultInterfaceTextScale, ...parsedAppearanceDefau
 export const DEFAULT_APPEARANCE_SETTINGS: AppearanceSettings = {
   ...parsedAppearanceDefaults,
   language: parsedAppearanceDefaults.language as AppearanceSettings["language"],
+  interfaceTheme: INTERFACE_THEME_AUTO,
   terminalTheme: parsedAppearanceDefaults.terminalTheme as TerminalThemeId,
   terminalLightTheme: parsedAppearanceDefaults.terminalLightTheme as TerminalThemeId,
 }
@@ -71,10 +76,15 @@ function isThemeHue(value: unknown): value is number | null {
   return value === null || (typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 360)
 }
 
+function isInterfaceTheme(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0 && value.length <= 64
+}
+
 export function validateAppearanceSettings(value: unknown): AppearanceSettings {
   if (!value || typeof value !== "object"
     || !("language" in value) || (value.language !== "system" && !isAppLocale(value.language))
     || !("theme" in value) || (value.theme !== "system" && value.theme !== "light" && value.theme !== "dark")
+    || ("interfaceTheme" in value && !isInterfaceTheme(value.interfaceTheme))
     || ("themeHue" in value && !isThemeHue(value.themeHue))
     || ("themeHueDynamic" in value && typeof value.themeHueDynamic !== "boolean")
     || !("interfaceFont" in value) || typeof value.interfaceFont !== "string"
@@ -94,6 +104,9 @@ export function validateAppearanceSettings(value: unknown): AppearanceSettings {
   return {
     language: value.language,
     theme: value.theme,
+    interfaceTheme: "interfaceTheme" in value && isInterfaceTheme(value.interfaceTheme)
+      ? value.interfaceTheme.trim()
+      : INTERFACE_THEME_AUTO,
     themeHue: "themeHue" in value && typeof value.themeHue === "number" ? value.themeHue : null,
     themeHueDynamic: "themeHueDynamic" in value && value.themeHueDynamic === true,
     interfaceFont: value.interfaceFont,

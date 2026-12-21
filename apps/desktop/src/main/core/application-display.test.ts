@@ -17,6 +17,8 @@ const { menu, setApplicationMenu, setAboutPanelOptions } = vi.hoisted(() => ({
 }))
 vi.mock("electron", () => ({
   app: { setAboutPanelOptions },
+  BrowserWindow: { getAllWindows: () => [] },
+  nativeImage: { createFromPath: vi.fn() },
   Menu: { getApplicationMenu: () => menu, setApplicationMenu },
   MenuItem: class { constructor(options: object) { Object.assign(this, options) } },
 }))

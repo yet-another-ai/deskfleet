@@ -6,7 +6,9 @@ import { createPinia, disposePinia, setActivePinia } from "pinia"
 import { defineComponent } from "vue"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import AccountShell from "../../AccountShell.vue"
+import { createUiShellContainer, pushScopedUiShell } from "../../core/container.ts"
 import { i18n } from "../../i18n/index.ts"
+import { christmasUiPlugin } from "../../plugins/christmas/plugin.ts"
 import { router } from "../../router/index.ts"
 import { useAppearanceStore } from "../../stores/appearance.ts"
 import { fakeCentral } from "../../test/central.ts"
@@ -413,6 +415,34 @@ test("rejects invalid hex colors and preserves a failed color edit for retry", a
   await flushPromises()
   expect(wrapper.find('[role="alert"]').exists()).toBe(false)
   expect(useAppearanceStore(pinia).settings.terminalColors).toEqual({ foreground: "#aabbcc" })
+})
+
+test("selects an interface theme plugin in Appearance Settings and persists the preference", async () => {
+  const shell = createUiShellContainer({ plugins: [christmasUiPlugin] })
+  await shell.start()
+  const popShell = pushScopedUiShell(shell)
+  try {
+    const wrapper = await render()
+    const selector = '[data-control-name="appearance-interface-theme"]'
+    expect(wrapper.get(selector).text()).toContain("Auto")
+    await selectOption(wrapper, selector, "Christmas")
+    await flushPromises()
+    expect(set).toHaveBeenLastCalledWith({ ...DEFAULT_APPEARANCE_SETTINGS, interfaceTheme: "christmas" })
+    expect(useAppearanceStore(pinia).settings.interfaceTheme).toBe("christmas")
+
+    await selectOption(wrapper, selector, "Default")
+    await flushPromises()
+    expect(set).toHaveBeenLastCalledWith({ ...DEFAULT_APPEARANCE_SETTINGS, interfaceTheme: "default" })
+    expect(useAppearanceStore(pinia).settings.interfaceTheme).toBe("default")
+  } finally {
+    popShell()
+    await shell.dispose()
+  }
+})
+
+test("hides the interface theme picker when no theme plugins are registered", async () => {
+  const wrapper = await render()
+  expect(wrapper.find('[data-control-name="appearance-interface-theme"]').exists()).toBe(false)
 })
 
 test.each(["win32", "web"] as const)("appearance is available without a machine on %s", async platform => {

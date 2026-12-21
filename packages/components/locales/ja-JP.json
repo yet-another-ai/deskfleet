@@ -1070,6 +1070,11 @@
     "themeColorHue": "テーマカラーの色相",
     "themeColorRgb": "RGB",
     "resetThemeColor": "デフォルトに戻す",
+    "interfaceTheme": "インターフェーステーマ",
+    "interfaceThemeHint": "季節限定テーマを自動で適用するか、テーマプラグインを手動で選択します。",
+    "interfaceThemeAuto": "自動",
+    "interfaceThemeDefault": "デフォルト",
+    "interfaceThemeChristmas": "クリスマス",
     "followSystem": "システム設定に合わせる",
     "light": "ライト",
     "dark": "ダーク",
@@ -3108,6 +3113,17 @@
     "autoContinue": "次回起動時に自動続行",
     "notResumable": "自動続行不可",
     "continuePrompt": "前回のターンは DeskFleet の終了により中断されました。続行してください。"
+  },
+  "seasonalAppIcon": {
+    "christmasTitle": "クリスマス版アプリアイコンにしますか？",
+    "christmasDescription": "ホーム画面の DeskFleet アイコンをサンタ帽のホッキョクギツネに変更します。",
+    "christmasConfirm": "変更する",
+    "christmasDismiss": "今はしない",
+    "restoreTitle": "通常のアプリアイコンに戻しますか？",
+    "restoreDescription": "クリスマス期間が終わりました。ホーム画面の DeskFleet アイコンを通常版に戻しますか？",
+    "restoreConfirm": "元に戻す",
+    "restoreDismiss": "このままにする",
+    "androidRestartNote": "アイコンの切り替え時にホーム画面が更新されたり、DeskFleet が一時的に再起動する場合があります。"
   },
   "share": {
     "title": "DeskFleet に共有",

@@ -5,14 +5,20 @@ import { i18n } from "../src/i18n/index.ts"
 import { nativeDragPolicy } from "../src/vue-plugins/native-drag.ts"
 import { loadProviderIcons } from "../src/services/provider-icons.ts"
 import { createSeededStorybookState, createStorybookRouter } from "./storybook-fixtures.ts"
+import { configureDefaultUiShell, createUiShellContainer, provideUiShell } from "../src/core/container.ts"
+import { christmasUiPlugin } from "../src/plugins/christmas/plugin.ts"
 import "virtual:uno.css"
 import "../src/styles.css"
 
 const sharedState = createSeededStorybookState()
 const router = createStorybookRouter()
+const uiShell = createUiShellContainer({ plugins: [christmasUiPlugin] })
+void uiShell.start()
+configureDefaultUiShell(uiShell)
 void loadProviderIcons()
 
 setup((app) => {
+  provideUiShell(app, uiShell)
   app.use(nativeDragPolicy)
   app.use(vaporInteropPlugin)
   app.use(sharedState.pinia)

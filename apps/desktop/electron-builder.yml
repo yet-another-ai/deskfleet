@@ -51,6 +51,8 @@ files:
   - "!out/native/**/*"
   # Runtime window and tray images; build/ is otherwise packaging input only.
   - build/icon.png
+  - build/icon-christmas.png
+  - build/icon-mac-christmas.png
   - build/tray*.png
   - package.json
 

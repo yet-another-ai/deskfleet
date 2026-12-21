@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { LoaderCircle } from "@lucide/vue"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { computed, inject, onBeforeUnmount, provide, ref, watch } from "vue"
 import { useI18n } from "vue-i18n"
@@ -15,6 +14,7 @@ import ConversationRowContent from "./ConversationRowContent.vue"
 import AgentLiveNotices from "./AgentLiveNotices.vue"
 import type { FileTarget } from "@deskfleet/client/files"
 import { agentResourceContextKey } from "../../services/agent-resources.ts"
+import WorkingSpinner from "../common/WorkingSpinner.vue"
 
 const client = usePlatformClient()
 const props = defineProps<{
@@ -106,7 +106,7 @@ defineExpose({ revealIndex })
       :fork-disabled="forkDisabled" :locate="activeSearchMatch ?? located" @fork="emit('fork')" @focus-row="focus = $event" />
     <li v-if="startupStatus" data-agent-startup-status class="scroll-mt-6">
       <div class="flex items-center gap-2 text-ui-text-muted" role="status">
-        <LoaderCircle :size="16" :stroke-width="2" class="shrink-0 animate-spin" aria-hidden="true" />
+        <WorkingSpinner :size="16" :stroke-width="2" />
         <span class="ui-shimmer-text">{{ startupStatus }}</span>
       </div>
     </li>

@@ -1070,6 +1070,11 @@
     "themeColorHue": "Theme color hue",
     "themeColorRgb": "RGB",
     "resetThemeColor": "Reset to default",
+    "interfaceTheme": "Interface theme",
+    "interfaceThemeHint": "Automatically applies seasonal themes, or lets you pick a theme plugin manually.",
+    "interfaceThemeAuto": "Auto",
+    "interfaceThemeDefault": "Default",
+    "interfaceThemeChristmas": "Christmas",
     "followSystem": "Follow system",
     "light": "Light",
     "dark": "Dark",
@@ -3133,6 +3138,17 @@
       "error": "Could not sync with your DeskFleet account. Changes are saved on this device.",
       "retry": "Retry"
     }
+  },
+  "seasonalAppIcon": {
+    "christmasTitle": "Use the Christmas app icon?",
+    "christmasDescription": "Switch DeskFleet's home-screen icon to the festive Arctic fox for Christmas.",
+    "christmasConfirm": "Switch icon",
+    "christmasDismiss": "Not now",
+    "restoreTitle": "Switch back to the classic app icon?",
+    "restoreDescription": "Christmas has wrapped up. Would you like to restore the classic DeskFleet home-screen icon?",
+    "restoreConfirm": "Restore icon",
+    "restoreDismiss": "Keep for now",
+    "androidRestartNote": "Your launcher may briefly refresh or restart DeskFleet while updating the icon."
   },
   "share": {
     "title": "Share to DeskFleet",
