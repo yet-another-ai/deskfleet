@@ -252,14 +252,17 @@ async fn checkout_recovery_and_verified_payment_projection() {
             }
         }));
     }
-    request.request_id = uuid::Uuid::new_v4().to_string();
-    assert!(
-        service
+    // The completed session already has a Stripe subscription, but local billing
+    // is still catching up. Either entry point must report the pending payment.
+    for start in [CheckoutStart::Immediate, CheckoutStart::Trial] {
+        request.request_id = uuid::Uuid::new_v4().to_string();
+        request.start = Some(start);
+        let pending = service
             .checkout(&store, &team.id, &user.id, &request)
             .await
-            .is_err(),
-        "completed-but-unsynchronized payment cannot create a second subscription"
-    );
+            .unwrap_err();
+        assert_eq!(pending.code, "checkout_pending");
+    }
     // Model a crash before the atomic session/outbox commit. Reconciliation must
     // recover both completion and its created fact without another client call.
     store
@@ -888,6 +891,17 @@ async fn free_trial_lifecycle_usage_conversion_and_single_trial_eligibility() {
         .await
         .unwrap_err();
     assert_eq!(conflict.code, "invalid_request");
+
+    // A genuinely unavailable trial leaves the open paid checkout usable.
+    provider_state.lock().unwrap().subscription = Some(json!({"status": "canceled"}));
+    request.request_id = uuid::Uuid::new_v4().to_string();
+    let unavailable = service
+        .checkout(&store, &team.id, &user.id, &request)
+        .await
+        .unwrap_err();
+    assert_eq!(unavailable.code, "trial_unavailable");
+    assert_eq!(provider_state.lock().unwrap().expired, 0);
+    provider_state.lock().unwrap().subscription = None;
 
     let req_id = uuid::Uuid::new_v4().to_string();
     request.request_id = req_id.clone();

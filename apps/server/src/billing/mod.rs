@@ -201,10 +201,7 @@ impl BillingService {
                 .complete_checkout(store, team, lease, &profile, &attempt, &price)
                 .await;
         }
-        let trial_days = self
-            .checkout_trial_days(store, &profile, request.start)
-            .await?;
-        if let Some(mut old) = store.open_checkout(team).await? {
+        let previous = if let Some(mut old) = store.open_checkout(team).await? {
             if old.session_id.is_none() {
                 let old_price = self
                     .approved_price(&old.plan, &old.billing_interval)
@@ -216,7 +213,7 @@ impl BillingService {
                     .await?
                     .ok_or_else(ApiError::internal)?;
             }
-            let session_id = old.session_id.as_deref().ok_or_else(ApiError::internal)?;
+            let session_id = old.session_id.ok_or_else(ApiError::internal)?;
             let session = self
                 .stripe(
                     Method::GET,
@@ -225,14 +222,29 @@ impl BillingService {
                     None,
                 )
                 .await?;
-            if session["status"] == "complete" {
-                return Err(ApiError::new(
-                    StatusCode::CONFLICT,
-                    "checkout_pending",
-                    "Payment is being synchronized",
-                ));
-            }
-            if session["status"] == "open" {
+            let open = match session["status"].as_str() {
+                Some("complete") => {
+                    return Err(ApiError::new(
+                        StatusCode::CONFLICT,
+                        "checkout_pending",
+                        "Payment is being synchronized",
+                    ));
+                }
+                Some("open") => true,
+                Some("expired") => false,
+                _ => return Err(ApiError::internal()),
+            };
+            Some((old.request_id, session_id, open))
+        } else {
+            None
+        };
+        // A completed checkout takes precedence over trial eligibility, but
+        // an unavailable trial must not invalidate a still-open checkout.
+        let trial_days = self
+            .checkout_trial_days(store, &profile, request.start)
+            .await?;
+        if let Some((request_id, session_id, open)) = previous {
+            if open {
                 self.stripe(
                     Method::POST,
                     &format!("checkout/sessions/{session_id}/expire"),
@@ -240,11 +252,9 @@ impl BillingService {
                     Some(&format!("expire-{session_id}")),
                 )
                 .await?;
-            } else if session["status"] != "expired" {
-                return Err(ApiError::internal());
             }
             store
-                .update_checkout_attempt(team, lease, &old.request_id, session_id, "expired", &[])
+                .update_checkout_attempt(team, lease, &request_id, &session_id, "expired", &[])
                 .await?;
         }
         let attempt = store
