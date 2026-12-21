@@ -9,6 +9,7 @@
 **/.pnpm-store/
 **/dist/
 **/storybook-static/
+/packages/components/.storybook/generated/
 /docs/.vitepress/cache/
 /apps/desktop/out/
 /apps/desktop/release/
