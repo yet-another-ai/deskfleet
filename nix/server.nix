@@ -38,9 +38,6 @@ let
       (source + "/crates/model/src")
       (source + "/crates/protocol/src")
       (source + "/vendor/portable-pty")
-      # Path patch so Cargo can resolve the workspace `[patch.crates-io]` entry
-      # while the server image still omits desktop/media sources.
-      (source + "/vendor/gpui-fast-wgpu")
     ];
   };
 
