@@ -115,7 +115,7 @@ export async function executeGit(args: string[], options: GitExecutionOptions = 
   const preflight = await withDeadline(() => inspectGitPolicy(context[1]!, context[0] === "--git-dir"), remaining)
   const flags = ["--no-pager", "-c", `core.hooksPath=${await hooks}`, "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false", "-c", "maintenance.auto=false", "-c", "gc.auto=0"]
   // A committed attribute may select any host-configured filter. Disable every
-  // discovered driver, including process filters, rather than assuming a name.
+  // discovered driver, including repository/worktree and submodule filters.
   for (const name of preflight.disabledFilters) {
     for (const field of ["clean", "smudge", "process"]) flags.push("-c", `filter.${name}.${field}=`)
     flags.push("-c", `filter.${name}.required=false`)
