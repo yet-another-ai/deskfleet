@@ -74,6 +74,8 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
         CAPPluginMethod(name: "filesCall", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "filesChooseDirectory", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "filesClose", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "shareImport", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "shareDiscard", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setTelemetryConsent", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setTelemetryUserId", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "logTelemetryEvent", returnType: CAPPluginReturnPromise),
@@ -97,6 +99,7 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
     private lazy var impactFeedback = UIImpactFeedbackGenerator(style: .light)
     private lazy var selectionFeedback = UISelectionFeedbackGenerator()
     private let localFiles = LocalFilesBridge()
+    private let shareInbox = ShareInboxBridge()
     private let secondaryClickBridge = WebViewSecondaryClickBridge()
 
     public override func load() {
@@ -170,6 +173,9 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
         localFiles.choose(call) { [weak self] in self?.bridge?.viewController }
     }
     @objc func filesClose(_ call: CAPPluginCall) { localFiles.close(call) }
+
+    @objc func shareImport(_ call: CAPPluginCall) { shareInbox.importFiles(call) }
+    @objc func shareDiscard(_ call: CAPPluginCall) { shareInbox.discard(call) }
 
     @objc func setTelemetryConsent(_ call: CAPPluginCall) {
         let enabled = call.getBool("enabled") ?? false

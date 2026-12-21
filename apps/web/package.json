@@ -19,6 +19,7 @@
     "@capacitor/keyboard": "^9.0.0",
     "@capacitor/push-notifications": "9.0.2",
     "@capawesome/capacitor-app-update": "8.1.1",
+    "@capgo/capacitor-share-target": "9.0.0",
     "@deskfleet/capacitor-bridge": "workspace:*",
     "@yet-another-ai/cap-ohos": "https://github.com/yet-another-ai/cap-ohos/releases/download/v9.1.1-ohos.1/yet-another-ai-cap-ohos-9.1.1.tgz"
   },

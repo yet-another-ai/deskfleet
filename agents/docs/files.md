@@ -278,6 +278,32 @@ through Files and file sharing. Credentials and transfer staging remain outside
 Documents. The iOS bridge bundles a FileTimestamp privacy manifest declaring app-container
 metadata access (`C617.1`) and metadata access for user-selected folders (`3B52.1`).
 
+## System share menu
+
+The iOS/iPadOS Share Extension copies attachments into `<AppGroup>/DeskFleetShareInbox/<shareId>/`
+and appends file entries to the shared App Group `UserDefaults` payload consumed
+by `@capgo/capacitor-share-target`. `LocalFilesEndpoint` mounts that inbox
+directory directly as a read-only `/@shared` virtual root (keeping internal
+staging out of `Documents` and the iOS Files app without a second copy). When
+the host app opens or returns to the foreground, the Capacitor adapter validates
+each shared entry in place and surfaces it as `/@shared/<shareId>/<name>`. Both
+machine folder transfers and session attachment uploads stream through `FilesApi`
+in bounded chunks without buffering entire files in JS memory. Discarding a
+share removes its directory, and startup sweeps remove stale directories older
+than 24 hours.
+
+The share picker is account-scoped and wired through the `incomingShareApiKey`
+`injeca` SDK capability so it works before a machine surface is selected. It
+splits into two features: **Send to machine** and **Attach to session**. Send to
+machine lets the user change Team and choose a machine, then enqueues one root
+file per shared attachment to that machine's default folder using the shared
+`FileTransferRow` progress and conflict controls. Attach to session shows the
+Team's active Sessions in a searchable, expandable machine tree keyed by
+`(machineId, sessionId)`; sending uploads each file via streamed
+`uploadAttachment` without clearing unrelated session drafts, submits a user
+message containing resource links (and an optional note), and discards the
+staged share.
+
 Native reads and writes pass bounded chunks through the bridge, encoded as base64
 only at that boundary. Incoming files are staged in the application's cache and
 must finish before publication. Android copies through native streams because
