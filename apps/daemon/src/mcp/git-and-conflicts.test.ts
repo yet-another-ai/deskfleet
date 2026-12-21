@@ -119,6 +119,12 @@ test("local and remote Git MCP tools enforce scope, validation, and read permiss
     await dispatchMcp(operations, "_deskfleet/git/diff", { sessionId: "s-wt-1", repositoryId: "r1", path: "a.ts", kind: "branch", mode: "base" }, actor, wsScope),
     { path: "a.ts", diff: "@@ -1 +1 @@" },
   )
+  await dispatchMcp(operations, "_deskfleet/git/diff", {
+    sessionId: "s-wt-1", repositoryId: "r1", path: "a.ts", kind: "unstaged", ignoreWhitespace: true, includeContext: true,
+  }, actor, wsScope)
+  assert.deepEqual((calls.at(-1) as [string, Record<string, unknown>])[1], {
+    sessionId: "s-wt-1", repositoryId: "r1", path: "a.ts", kind: "unstaged", ignoreWhitespace: true, includeContext: true,
+  })
 
   const dir = await mkdtemp(join(tmpdir(), "df-git-mcp-"))
   const remote = new RemoteMcp(dir, operations)

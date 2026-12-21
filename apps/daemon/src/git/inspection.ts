@@ -8,6 +8,7 @@ import { GitWatch, type GitWatchHooks } from "./watch.ts"
 
 const STATUS_BYTES = 2 * 1024 * 1024
 const PATCH_BYTES = 1024 * 1024
+const CONTEXT_BYTES = 1024 * 1024
 const COUNT_BYTES = 128 * 1024
 const MAX_FILES = 10_000
 const MAX_UNTRACKED_COUNTS = 512
@@ -103,6 +104,62 @@ const lineCount = (data: Buffer) => {
   let lines = 0
   for (const byte of data) if (byte === 10) lines++
   return lines + (data.length && data.at(-1) !== 10 ? 1 : 0)
+}
+
+interface ContextText {
+  text: string
+  truncated: boolean
+}
+
+async function readWorktreeContext(root: string, path: string, limit: number): Promise<ContextText> {
+  try {
+    const content = await untrackedContent(root, path, limit)
+    return { text: content.data.toString("utf8"), truncated: content.truncated }
+  } catch {
+    // Added, deleted and concurrently removed files have an empty working-tree side.
+    return { text: "", truncated: false }
+  }
+}
+
+async function readGitContext(root: string, spec: string, limit: number): Promise<ContextText> {
+  try {
+    return await git(root, ["show", spec], limit, true)
+  } catch {
+    // The path may not exist on this side of a rename, add, or delete.
+    return { text: "", truncated: false }
+  }
+}
+
+async function readDiffContext(
+  root: string,
+  request: GitDiffRequest,
+  change: GitFileChange,
+  baseRevision?: string,
+): Promise<Pick<GitFileDiff, "oldContent" | "newContent" | "contextTruncated">> {
+  const oldPath = change.previousPath ?? change.path
+  let oldSpec: string | undefined
+  let newSpec: string | undefined
+  let newFromWorktree = false
+  if (request.kind === "staged") {
+    oldSpec = `HEAD:${oldPath}`
+    newSpec = `:${request.path}`
+  } else if (request.kind === "branch") {
+    oldSpec = `${baseRevision}:${oldPath}`
+    newFromWorktree = true
+  } else if (request.kind === "unstaged") {
+    oldSpec = `:${oldPath}`
+    newFromWorktree = true
+  } else {
+    newFromWorktree = true
+  }
+  const [oldSide, newSide] = await Promise.all([
+    oldSpec ? readGitContext(root, oldSpec, CONTEXT_BYTES) : Promise.resolve({ text: "", truncated: false }),
+    newFromWorktree
+      ? readWorktreeContext(root, request.path, CONTEXT_BYTES)
+      : newSpec ? readGitContext(root, newSpec, CONTEXT_BYTES) : Promise.resolve({ text: "", truncated: false }),
+  ])
+  if (oldSide.truncated || newSide.truncated) return { contextTruncated: true }
+  return { oldContent: oldSide.text, newContent: newSide.text }
 }
 
 async function inspect(root: string, mode: GitChangesMode = "uncommitted", baseBranch?: string): Promise<GitRepositoryStatus> {
@@ -366,12 +423,20 @@ export class GitInspection {
       change = filtered.files.find(file => file.path === request.path && file.kind === request.kind)
     }
     if (!change) throw new Error("This file change is no longer present; refresh the changes list")
-    if (request.kind === "untracked") return { ...request, ...newFilePatch(request.path, await untrackedContent(root, request.path, PATCH_BYTES)) }
+    if (request.kind === "untracked") {
+      const patch = newFilePatch(request.path, await untrackedContent(root, request.path, PATCH_BYTES))
+      const result: GitFileDiff = { ...request, ...patch }
+      if (request.includeContext && !result.binary) return { ...result, ...await readDiffContext(root, request, change) }
+      return result
+    }
     const args = ["diff", ...diffOptions, "--unified=3", "--src-prefix=a/", "--dst-prefix=b/"]
+    if (request.ignoreWhitespace) args.push("-w")
     if (baseRevision) args.push(baseRevision)
     else if (request.kind === "staged") args.push("--cached")
     args.push("--", request.path, ...(change.previousPath ? [change.previousPath] : []))
     const output = await git(root, args, PATCH_BYTES, true)
-    return { ...request, patch: output.text, binary: /^Binary files .* differ$/mu.test(output.text), truncated: output.truncated }
+    const result: GitFileDiff = { ...request, patch: output.text, binary: /^Binary files .* differ$/mu.test(output.text), truncated: output.truncated }
+    if (request.includeContext && !result.binary) return { ...result, ...await readDiffContext(root, request, change, baseRevision) }
+    return result
   }
 }

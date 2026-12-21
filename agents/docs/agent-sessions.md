@@ -1171,7 +1171,7 @@ requires a fresh channel for the next handshake.
 | `_deskfleet/session/read` | A person acknowledges shared history through an observed `throughSeq`, with an operation ID; requires `agent:read` on peers and returns the updated snapshot |
 | `_deskfleet/session/unread` | A person rewinds the shared read watermark to just before the latest completion, with an operation ID; requires `agent:read` on peers and returns the updated snapshot |
 | `_deskfleet/git/status` | Inspect the Session's captured checkouts, branch/HEAD, and staged/unstaged/untracked files |
-| `_deskfleet/git/diff` | Read one changed file's patch by Session, repository, relative path, and change kind |
+| `_deskfleet/git/diff` | Read one changed file's patch by Session, repository, relative path, and change kind; optional `ignoreWhitespace` applies `git diff -w`, and `includeContext` adds before/after text (`oldContent`/`newContent`) for hunk context expansion |
 | `_deskfleet/input/submit` | Persist prompt content (`text`, `image`, inline text `resource`, and `resource_link` blocks, with at least one non-empty text or text-resource block) with operation ID and backlog/steer intent |
 | `_deskfleet/input/steer` | Claim a candidate and steer toward the observed turn |
 | `_deskfleet/input/retry` | Make a confirmed failed input pending again |
