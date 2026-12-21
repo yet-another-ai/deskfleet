@@ -660,7 +660,10 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
             }
             UIApplication.shared.setAlternateIconName(targetName) { error in
                 DispatchQueue.main.async {
-                    if let error {
+                    // On some iOS runtimes (notably iOS 26 Simulator), LaunchServices updates
+                    // the icon before failing to present its confirmation alert (NSPOSIXErrorDomain EIO).
+                    // Treat the call as succeeded when the requested alternate icon is already active.
+                    if let error, UIApplication.shared.alternateIconName != targetName {
                         call.reject(error.localizedDescription)
                     } else {
                         call.resolve(Self.currentAppIconPayload())

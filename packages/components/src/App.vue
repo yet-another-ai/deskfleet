@@ -108,7 +108,7 @@ onBeforeUnmount(() => {
       <BottomSheet v-if="compact && !route.meta.fullWindow && !standaloneSession" :open="sidebarOpen" :title="t(workspaceMode && platformClient.remoteWorkspaceAgent ? 'superAgent.machineNav.machines' : 'catalog.workspaces')" background="sidebar" @close="layout.closeCompactPanel()">
         <AppSidebar />
       </BottomSheet>
-      <SeasonalAppIconPrompt />
+      <SeasonalAppIconPrompt v-if="!platformClient.central" />
     </div>
   </AppContextMenu>
 </template>
