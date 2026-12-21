@@ -88,9 +88,12 @@ unknown keys, filter drivers (including Git LFS), `core.fsmonitor`, and
 `core.hooksPath`. Settings already overridden for automatic commands do not
 reject the repository or prevent watching its changes. Filter overrides cover
 initialized submodules as well as the root checkout. Dynamic filter overrides use
-Git's separate environment key/value pairs, preserving names containing `=`.
-Names requiring an override must be valid UTF-8 without NUL bytes so the
-JavaScript/process boundary preserves the exact driver name; metadata-only
+a temporary config file included at command scope, preserving names containing
+`=` and empty values without requiring Git's newer environment-pair interface.
+The file remains available to all child commands and is removed when the
+operation completes or fails.
+Names requiring an override must be valid UTF-8 without NUL or newline bytes so the
+JavaScript boundary preserves the exact driver name; metadata-only
 filter sections do not need overrides. The wrapper rejects other
 known executable helpers, includes, and transport settings that could override
 its policy; automatic Git maintenance is disabled. This targeted list must be

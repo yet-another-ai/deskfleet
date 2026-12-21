@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { dirname, isAbsolute, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { gitExpandUserPath, gitInspectPolicy, type GitPolicyPreflight } from "@deskfleet/native"
+import { withGitFilterOverrides } from "./filter-overrides.ts"
 
 export interface GitExecutionOptions {
   maxBuffer?: number
@@ -113,44 +114,35 @@ export async function executeGit(args: string[], options: GitExecutionOptions = 
   if (!context || !context[1]) throw new Error("Git automation requires an explicit repository")
 
   const preflight = await withDeadline(() => inspectGitPolicy(context[1]!, context[0] === "--git-dir"), remaining)
-  const flags = ["--no-pager", "-c", `core.hooksPath=${await hooks}`, "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false", "-c", "maintenance.auto=false", "-c", "gc.auto=0"]
-  // A committed attribute may select any host-configured filter. Disable every
-  // discovered driver, including repository/worktree and submodule filters.
-  // Keep keys and values separate: filter names may contain '=' characters.
-  let configCount = 0
-  for (const name of preflight.disabledFilters) {
-    for (const field of ["clean", "smudge", "process", "required"]) {
-      env[`GIT_CONFIG_KEY_${configCount}`] = `filter.${name}.${field}`
-      env[`GIT_CONFIG_VALUE_${configCount++}`] = field === "required" ? "false" : ""
+  return withGitFilterOverrides(preflight.disabledFilters, async filterFlags => {
+    const flags = ["--no-pager", "-c", `core.hooksPath=${await hooks}`, "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false", "-c", "maintenance.auto=false", "-c", "gc.auto=0", ...filterFlags]
+
+    const command = args[2]
+    if (command === "fetch" || command === "ls-remote") {
+      const separator = args.indexOf("--", 3)
+      if (separator < 0 || !args[separator + 1]) throw new Error("Git remote must follow --")
+      const remote = args[separator + 1]!
+      // Use `git remote get-url` so host `url.*.insteadOf` rewrites are resolved before local-target inspection.
+      let url = (await run([...flags, ...context, "remote", "get-url", remote], { timeout: remaining() }, env)).stdout.trimEnd()
+      if (url.startsWith("~")) url = await withDeadline(() => gitExpandUserPath(url), remaining)
+      // Local transports execute upload-pack as this OS user. Validate that
+      // repository's metadata as well as the source repository's policy.
+      const local = url.startsWith("file:") ? fileURLToPath(url)
+        : isAbsolute(url) || !/^[a-z][a-z0-9+.-]*:|^[^/]+:/iu.test(url) ? resolve(context[0] === "-C" ? context[1] : dirname(context[1]), url)
+        : undefined
+      if (local) await withDeadline(() => inspectGitPolicy(local, true), remaining)
     }
-  }
-  env.GIT_CONFIG_COUNT = String(configCount)
 
-  const command = args[2]
-  if (command === "fetch" || command === "ls-remote") {
-    const separator = args.indexOf("--", 3)
-    if (separator < 0 || !args[separator + 1]) throw new Error("Git remote must follow --")
-    const remote = args[separator + 1]!
-    // Use `git remote get-url` so host `url.*.insteadOf` rewrites are resolved before local-target inspection.
-    let url = (await run([...flags, ...context, "remote", "get-url", remote], { timeout: remaining() }, env)).stdout.trimEnd()
-    if (url.startsWith("~")) url = await withDeadline(() => gitExpandUserPath(url), remaining)
-    // Local transports execute upload-pack as this OS user. Validate that
-    // repository's metadata as well as the source repository's policy.
-    const local = url.startsWith("file:") ? fileURLToPath(url)
-      : isAbsolute(url) || !/^[a-z][a-z0-9+.-]*:|^[^/]+:/iu.test(url) ? resolve(context[0] === "-C" ? context[1] : dirname(context[1]), url)
-      : undefined
-    if (local) await withDeadline(() => inspectGitPolicy(local, true), remaining)
-  }
-
-  const invocation = args.slice()
-  if (command === "diff") invocation.splice(3, 0, "--no-ext-diff", "--no-textconv")
-  // A per-submodule fetch setting can override submodule.recurse=false. Avoid
-  // fetching targets that have not passed the remote policy inspection above.
-  if (command === "fetch") invocation.splice(invocation.indexOf("--", 3), 0, "--no-recurse-submodules")
-  try {
-    return await run([...flags, ...invocation], { ...options, timeout: remaining() }, env)
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") Object.assign(error, { gitCommandOutput: true })
-    throw error
-  }
+    const invocation = args.slice()
+    if (command === "diff") invocation.splice(3, 0, "--no-ext-diff", "--no-textconv")
+    // A per-submodule fetch setting can override submodule.recurse=false. Avoid
+    // fetching targets that have not passed the remote policy inspection above.
+    if (command === "fetch") invocation.splice(invocation.indexOf("--", 3), 0, "--no-recurse-submodules")
+    try {
+      return await run([...flags, ...invocation], { ...options, timeout: remaining() }, env)
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") Object.assign(error, { gitCommandOutput: true })
+      throw error
+    }
+  })
 }
