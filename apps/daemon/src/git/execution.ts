@@ -112,8 +112,9 @@ export async function executeGit(args: string[], options: GitExecutionOptions = 
   hooks ??= mkdtemp(join(tmpdir(), "deskfleet-git-hooks-"))
   const context = args[0] === "-C" || args[0] === "--git-dir" ? args.slice(0, 2) : undefined
   if (!context || !context[1]) throw new Error("Git automation requires an explicit repository")
+  const repositoryPath = context[1]
 
-  const preflight = await withDeadline(() => inspectGitPolicy(context[1]!, context[0] === "--git-dir"), remaining)
+  const preflight = await withDeadline(() => inspectGitPolicy(repositoryPath, context[0] === "--git-dir"), remaining)
   return withGitFilterOverrides(preflight.disabledFilters, async filterFlags => {
     const flags = ["--no-pager", "-c", `core.hooksPath=${await hooks}`, "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false", "-c", "maintenance.auto=false", "-c", "gc.auto=0", ...filterFlags]
 
@@ -128,7 +129,7 @@ export async function executeGit(args: string[], options: GitExecutionOptions = 
       // Local transports execute upload-pack as this OS user. Validate that
       // repository's metadata as well as the source repository's policy.
       const local = url.startsWith("file:") ? fileURLToPath(url)
-        : isAbsolute(url) || !/^[a-z][a-z0-9+.-]*:|^[^/]+:/iu.test(url) ? resolve(context[0] === "-C" ? context[1] : dirname(context[1]), url)
+        : isAbsolute(url) || !/^[a-z][a-z0-9+.-]*:|^[^/]+:/iu.test(url) ? resolve(context[0] === "-C" ? repositoryPath : dirname(repositoryPath), url)
         : undefined
       if (local) await withDeadline(() => inspectGitPolicy(local, true), remaining)
     }
