@@ -80,7 +80,9 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
         CAPPluginMethod(name: "haptic", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setSelectionMenu", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "windowBootstrap", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "openSessionWindow", returnType: CAPPluginReturnPromise)
+        CAPPluginMethod(name: "openSessionWindow", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getAppIcon", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setAppIcon", returnType: CAPPluginReturnPromise)
     ]
 
     public static let openSessionActivityType = "ai.yetanother.deskfleet.open-session"
@@ -620,6 +622,51 @@ public class DeskFleetBridge: CAPPlugin, CAPBridgedPlugin, ASWebAuthenticationPr
             }
             deskfleetIosStop()
             completion?()
+        }
+    }
+
+    private static let christmasAlternateIconName = "AppIconChristmas"
+
+    private static func currentAppIconPayload() -> [String: Any] {
+        let supported = UIApplication.shared.supportsAlternateIcons
+        let current = UIApplication.shared.alternateIconName == christmasAlternateIconName ? "christmas" : "default"
+        return [
+            "supported": supported,
+            "current": current,
+            "mayRestart": false,
+        ]
+    }
+
+    @objc func getAppIcon(_ call: CAPPluginCall) {
+        DispatchQueue.main.async {
+            call.resolve(Self.currentAppIconPayload())
+        }
+    }
+
+    @objc func setAppIcon(_ call: CAPPluginCall) {
+        guard let icon = call.getString("icon"), icon == "default" || icon == "christmas" else {
+            call.reject("Unsupported app icon variant")
+            return
+        }
+        DispatchQueue.main.async {
+            guard UIApplication.shared.supportsAlternateIcons else {
+                call.resolve(Self.currentAppIconPayload())
+                return
+            }
+            let targetName: String? = icon == "christmas" ? Self.christmasAlternateIconName : nil
+            if UIApplication.shared.alternateIconName == targetName {
+                call.resolve(Self.currentAppIconPayload())
+                return
+            }
+            UIApplication.shared.setAlternateIconName(targetName) { error in
+                DispatchQueue.main.async {
+                    if let error {
+                        call.reject(error.localizedDescription)
+                    } else {
+                        call.resolve(Self.currentAppIconPayload())
+                    }
+                }
+            }
         }
     }
 }

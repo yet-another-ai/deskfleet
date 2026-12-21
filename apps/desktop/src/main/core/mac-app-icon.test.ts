@@ -11,7 +11,9 @@ import {
 
 const root = resolve(import.meta.dirname, "../../../../..")
 const artwork = resolve(root, "packages/components/src/assets/deskfleet.svg")
+const christmasArtwork = resolve(root, "packages/components/src/assets/deskfleet-christmas.svg")
 const iconMac = resolve(root, "apps/desktop/build/icon-mac.png")
+const iconMacChristmas = resolve(root, "apps/desktop/build/icon-mac-christmas.png")
 const iconFullBleed = resolve(root, "apps/desktop/build/icon.png")
 const electronBuilder = resolve(root, "apps/desktop/electron-builder.yml")
 
@@ -63,6 +65,11 @@ test("committed icon-mac.png matches the optical grid and stays distinct from th
   const regenerated = await composeMacAppIcon(artwork)
   expect(committed.equals(regenerated)).toBe(true)
   expect(await midEdgeAlpha(committed)).toEqual([0, 0, 0, 0])
+
+  const committedChristmas = readFileSync(iconMacChristmas)
+  const regeneratedChristmas = await composeMacAppIcon(christmasArtwork)
+  expect(committedChristmas.equals(regeneratedChristmas)).toBe(true)
+  expect(await midEdgeAlpha(committedChristmas)).toEqual([0, 0, 0, 0])
 
   const fullBleed = readFileSync(iconFullBleed)
   expect(await midEdgeAlpha(fullBleed)).not.toEqual([0, 0, 0, 0])

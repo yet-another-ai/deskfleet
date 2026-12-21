@@ -1,5 +1,5 @@
 import { app, Menu, MenuItem } from "electron"
-import { buildResourcePath } from "./paths.ts"
+import { applySeasonalDockIcon, runtimeWindowIconPath } from "./seasonal-icon.ts"
 
 function updateMenuLabels(menu: Menu): void {
   for (const item of menu.items) {
@@ -10,7 +10,8 @@ function updateMenuLabels(menu: Menu): void {
 
 /** Override native display labels without changing Electron's storage identity. */
 export function configureApplicationDisplay(openPreferences?: () => void): void {
-  app.setAboutPanelOptions({ applicationName: "DeskFleet", iconPath: buildResourcePath("icon.png") })
+  app.setAboutPanelOptions({ applicationName: "DeskFleet", iconPath: runtimeWindowIconPath() })
+  applySeasonalDockIcon()
   // Electron installs its default role menu before the ready event.
   const menu = Menu.getApplicationMenu()
   if (!menu) return

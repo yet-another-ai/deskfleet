@@ -8,10 +8,12 @@ import { nativeDragPolicy } from "./vue-plugins/native-drag.ts"
 import { visualViewportSizing } from "./vue-plugins/visual-viewport.ts"
 import { installAnalytics } from "./vue-plugins/analytics.ts"
 import { installErrorReporting, shutdownErrorReporting } from "./services/error-reporting.ts"
+import { syncSeasonalFavicon } from "./services/seasonal-favicon.ts"
 import AuthPage from "./components/auth/AuthPage.vue"
 import "./styles.css"
 
 export async function mountAuthentication(api: HttpCentralClient) {
+  syncSeasonalFavicon()
   const state = createPinia()
   await useAppearanceStore(state).initialize()
   const uiShell = createUiShellContainer({ mode: "auth" })

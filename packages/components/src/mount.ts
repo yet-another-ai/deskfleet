@@ -10,9 +10,11 @@ import { visualViewportSizing } from "./vue-plugins/visual-viewport.ts"
 import { installAnalytics } from "./vue-plugins/analytics.ts"
 import { installErrorReporting, installErrorReportingAccount, shutdownErrorReporting } from "./services/error-reporting.ts"
 import { previewResourceRequestFromQuery, resolvePreviewKind } from "./services/preview.ts"
+import { syncSeasonalFavicon } from "./services/seasonal-favicon.ts"
 import "./styles.css"
 
 export async function mountDeskfleet(target: string | Element = "#root") {
+  syncSeasonalFavicon()
   const state = createPinia()
   await useAppearanceStore(state).initialize()
   if (window.location.hash.startsWith("#/preview")) {

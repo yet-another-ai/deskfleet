@@ -17,6 +17,7 @@ import {
 import type { OutlineAudioApi, OutlineAudioStatus } from "@deskfleet/client/outline-audio"
 import type { SessionWindowTarget } from "@deskfleet/client/session-window"
 import { createBrowserFiles } from "@deskfleet/client/browser-files"
+import { createCapacitorAppIconApi as appIconApi, type AppIconBridgePlugin } from "./app-icon.ts"
 import { CapacitorFilesEndpoint, type FilesBridgePlugin } from "./files.ts"
 import { createCapacitorPortsApi as portsApi, type PortsBridgePlugin } from "./ports.ts"
 import {
@@ -48,7 +49,7 @@ export interface WindowBootstrapResult {
   initialSession?: SessionWindowTarget
 }
 
-export interface DeskFleetBridgeCapacitorPlugin extends SpeechBridgePlugin, FilesBridgePlugin, PortsBridgePlugin, TelemetryBridgePlugin, SelectionMenuBridgePlugin {
+export interface DeskFleetBridgeCapacitorPlugin extends SpeechBridgePlugin, FilesBridgePlugin, PortsBridgePlugin, TelemetryBridgePlugin, SelectionMenuBridgePlugin, AppIconBridgePlugin {
   authenticate(options: { url: string; callbackScheme: string }): Promise<{ url: string }>
   windowBootstrap(): Promise<WindowBootstrapResult>
   openSessionWindow(options: SessionWindowTarget): Promise<void>
@@ -101,6 +102,10 @@ export type OutlineAudioBridgePlugin = Pick<
 >
 
 export const DeskFleetBridge = registerPlugin<DeskFleetBridgeCapacitorPlugin>("DeskFleetBridge")
+
+export function createCapacitorAppIconApi(plugin: AppIconBridgePlugin = DeskFleetBridge) {
+  return appIconApi(plugin)
+}
 
 export function createCapacitorFilesApi(central: CentralApi, plugin: FilesBridgePlugin = DeskFleetBridge) {
   return createBrowserFiles(central, () => new CapacitorFilesEndpoint(plugin))

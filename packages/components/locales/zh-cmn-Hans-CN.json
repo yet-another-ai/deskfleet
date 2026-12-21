@@ -3125,5 +3125,16 @@
       "error": "无法与 DeskFleet 账户同步。更改已保存在此设备上。",
       "retry": "重试"
     }
+  },
+  "seasonalAppIcon": {
+    "christmasTitle": "换上圣诞版应用图标？",
+    "christmasDescription": "将桌面上的 DeskFleet 图标切换为戴圣诞帽的北极狐。",
+    "christmasConfirm": "立即更换",
+    "christmasDismiss": "暂不更换",
+    "restoreTitle": "换回经典应用图标？",
+    "restoreDescription": "圣诞节已结束，要将桌面上的 DeskFleet 图标恢复为经典版吗？",
+    "restoreConfirm": "恢复图标",
+    "restoreDismiss": "暂时保留",
+    "androidRestartNote": "切换图标时系统桌面可能会短暂刷新或重启 DeskFleet。"
   }
 }

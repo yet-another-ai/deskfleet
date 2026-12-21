@@ -15,6 +15,7 @@ export {
   type PluginApiMethods,
   type PluginClientEventa,
 }
+export { appIconApiKey } from "./app-icon.ts"
 export { portsApiKey } from "./ports.ts"
 export {
   pluginStorageKey,
