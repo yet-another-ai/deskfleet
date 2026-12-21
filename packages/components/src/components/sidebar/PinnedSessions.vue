@@ -5,14 +5,12 @@ import { computed, useId } from "vue"
 import { useI18n } from "vue-i18n"
 import { useRoute, useRouter } from "vue-router"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
-import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { useSessionLabel } from "../../composables/useSessionLabel.ts"
 import { useSidebarFilter } from "../../composables/useSidebarFilter.ts"
 import { pinnedSessionOrderGroup, useSidebarOrder } from "../../composables/useSidebarOrder.ts"
 import { useWorkspaceAgentSummary } from "../../composables/useWorkspaceAgentSummary.ts"
 import { sessionIsUnread } from "../../services/agent-conversation.ts"
-import { usesWorkspaceNavigation } from "../../services/workspace-agent-navigation.ts"
-import { usePinnedSessionsStore } from "../../stores/pinned-sessions.ts"
+import { usePinnedSessionsStore, type PinnedSessionItem } from "../../stores/pinned-sessions.ts"
 import SessionContextMenu from "../session/SessionContextMenu.vue"
 import SessionHoverTooltip from "./SessionHoverTooltip.vue"
 import SessionWorkingIndicator from "./SessionWorkingIndicator.vue"
@@ -25,8 +23,6 @@ const id = useId()
 const pins = usePinnedSessionsStore()
 const saSummary = useWorkspaceAgentSummary()
 const account = useAccountSession()
-const client = usePlatformClient()
-const projectHome = computed(() => usesWorkspaceNavigation(client, !!account))
 const route = useRoute()
 const router = useRouter()
 const sessionLabel = useSessionLabel()
@@ -37,22 +33,20 @@ const filteredPins = computed(() => {
   const mode = sidebarFilter.filter.value
   if (mode === "all") return visiblePins.value
   return visiblePins.value.filter(item => {
-    const busy = item.archiveState === "archiving" || Boolean(item.working)
-    return mode === "working" ? busy : !busy && sessionIsUnread(item)
+    const busy = Boolean(pinWorking(item))
+    return mode === "working" ? busy : !busy && pinUnread(item)
   })
 })
 const orderedPins = computed(() => sidebarOrder.ordered(pinnedSessionOrderGroup, filteredPins.value.map(item => ({
   ...item, id: JSON.stringify([item.machineId, item.sessionId]),
 }))))
 const pinLabel = (item: { sessionId: string; title: string }) => sessionLabel({ id: item.sessionId, title: item.title })
-function pinWorking(item: (typeof orderedPins.value)[number]) {
-  if (projectHome.value && !item.online) return false
+function pinWorking(item: PinnedSessionItem) {
+  if (!item.online) return false
   return item.archiveState === "archiving" ? "archiving" : item.working
 }
-function pinUnread(item: (typeof orderedPins.value)[number]) {
-  if (!sessionIsUnread(item)) return false
-  if (!projectHome.value) return true
-  return !saSummary.isDelegatedWorkerSuperseded(item.machineId, item.sessionId, item.lastCompletedSeq)
+function pinUnread(item: PinnedSessionItem) {
+  return sessionIsUnread(item) && !saSummary.isDelegatedWorkerSuperseded(item.machineId, item.sessionId, item.lastCompletedSeq)
 }
 
 function active(machineId: string, sessionId: string): boolean {

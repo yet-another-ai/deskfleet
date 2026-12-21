@@ -53,6 +53,8 @@ export interface MachineSaSummaryRecord {
   unopenedSessions?: UnopenedSessionSummary[]
   sessionArchiveStates?: Record<string, SuperSessionArchiveState>
   loadedAt?: number
+  /** False when only non-SA unopened session metadata has been fetched (classic mode). */
+  saLoaded?: boolean
 }
 
 export function workspaceSummaryKey(workspaceId: SuperWorkspaceId): string {
@@ -128,12 +130,14 @@ function reconcileUnopenedCentralSession(
 
 export interface WorkspaceSidebarRowSummary {
   workspaceId: SuperWorkspaceId
-  /** Working/attention indicator merged across SA and child Workers (paused when offline). */
+  /** Working/attention indicator merged across SA and unpinned child Workers (paused when offline). */
   working: SessionIndicatorState | false
   /** SA-only working/attention indicator (paused when offline). */
   saWorking: SessionIndicatorState | false
   /** True iff the SA conversation itself has unread visible content. */
   saUnread: boolean
+  /** True when either SA or an unpinned child session has unread results (for collapsed folder headers). */
+  unread: boolean
   unreadCount: number
   workingCount: number
   matchedWorkers: AgentSessionSummary[]
@@ -151,6 +155,7 @@ export interface MachineSidebarSummaryResult {
   workspaces: Map<string, WorkspaceSidebarRowSummary>
   unassigned: {
     matched: AgentSessionSummary[]
+    unread: boolean
     unreadCount: number
     workingCount: number
     working: SessionIndicatorState | false
@@ -168,6 +173,7 @@ export interface ComputeMachineSidebarSummaryInput {
   workspaces: readonly { id: string; allSessions: readonly AgentSessionSummary[] }[]
   unassignedSessions: readonly AgentSessionSummary[]
   sessionIndicator: (session: { id: string; archiveState?: string }) => SessionIndicatorState | false
+  isPinned?: (sessionId: string) => boolean
   saSummary?: MachineSaSummaryRecord
 }
 
@@ -178,10 +184,11 @@ function summarizeWorkspaceGroup(params: {
   online: boolean
   filter: SidebarSessionFilter
   sessionIndicator: (session: { id: string; archiveState?: string }) => SessionIndicatorState | false
+  isPinned?: (sessionId: string) => boolean
   workerUnreadById: Map<string, boolean>
   workerWorkingById: Map<string, SessionIndicatorState | false>
 }): WorkspaceSidebarRowSummary {
-  const { workspaceId, sessions, wsSa, online, filter, sessionIndicator, workerUnreadById, workerWorkingById } = params
+  const { workspaceId, sessions, wsSa, online, filter, sessionIndicator, isPinned, workerUnreadById, workerWorkingById } = params
   const saUnread = wsSa?.unread === true
   const saWorking: SessionIndicatorState | false = online ? (wsSa?.working || false) : false
   const delegatedSet = new Set(wsSa?.activeDelegatedSessionIds ?? [])
@@ -189,6 +196,7 @@ function summarizeWorkspaceGroup(params: {
   let childWorkingIndicator: SessionIndicatorState | false = false
   let workingWorkerCount = 0
   let unreadWorkerCount = 0
+  let hasUnpinnedUnread = false
   let hasWorkingDelegatedChild = false
   const matchedWorkers: AgentSessionSummary[] = []
 
@@ -198,13 +206,15 @@ function summarizeWorkspaceGroup(params: {
     const represented = isDelegatedWorkerResultRepresented(session, wsSa?.delegatedCompletedSeqs)
     const isUnread = !rawIndicator && sessionIsUnread(session) && !represented
     workerUnreadById.set(session.id, isUnread)
+    const pinned = isPinned?.(session.id) === true
 
     if (rawIndicator) {
       workingWorkerCount++
-      childWorkingIndicator = mergeSidebarIndicator(childWorkingIndicator, rawIndicator)
+      if (!pinned) childWorkingIndicator = mergeSidebarIndicator(childWorkingIndicator, rawIndicator)
       if (delegatedSet.has(session.id)) hasWorkingDelegatedChild = true
     } else if (isUnread) {
       unreadWorkerCount++
+      if (!pinned) hasUnpinnedUnread = true
     }
 
     if (filter === "all" || (filter === "working" ? Boolean(rawIndicator) : isUnread)) {
@@ -218,6 +228,7 @@ function summarizeWorkspaceGroup(params: {
   const workingCount = online ? workingWorkerCount + (saContributesWorking ? 1 : 0) : 0
   const unreadCount = (saUnread ? 1 : 0) + unreadWorkerCount
   const working = online ? mergeSidebarIndicator(saWorking, childWorkingIndicator) : false
+  const unread = saUnread || hasUnpinnedUnread
 
   const matchedSa = filter === "unread"
     ? saUnread
@@ -231,6 +242,7 @@ function summarizeWorkspaceGroup(params: {
     working,
     saWorking,
     saUnread,
+    unread,
     unreadCount,
     workingCount,
     matchedWorkers,
@@ -240,8 +252,8 @@ function summarizeWorkspaceGroup(params: {
 }
 
 /**
- * Unified SA-mode sidebar summary shared by project rows, default workspace,
- * unassigned sessions, collapsed machine header, and top filter counts.
+ * Unified sidebar summary shared across classic and Owner Agent modes for
+ * workspace/chat folders, default workspace, collapsed machine headers, and top filter counts.
  */
 export function computeMachineSidebarSummary(input: ComputeMachineSidebarSummaryInput): MachineSidebarSummaryResult {
   const workerUnreadById = new Map<string, boolean>()
@@ -259,11 +271,15 @@ export function computeMachineSidebarSummary(input: ComputeMachineSidebarSummary
     let totalUnread = 0
     let totalWorking = 0
     let machineWorking: SessionIndicatorState | false = false
+    let machineUnread = false
 
     for (const ws of allWsEntries) {
       delegatedByWorkspace.set(workspaceSummaryKey(ws.workspaceId), ws.delegatedCompletedSeqs)
       for (const sid of ws.activeDelegatedSessionIds) activeDelegatedAll.add(sid)
-      if (ws.unread) totalUnread++
+      if (ws.unread) {
+        totalUnread++
+        machineUnread = true
+      }
       if (input.online && ws.working) {
         machineWorking = mergeSidebarIndicator(machineWorking, ws.working)
       }
@@ -283,12 +299,14 @@ export function computeMachineSidebarSummary(input: ComputeMachineSidebarSummary
       const represented = isDelegatedWorkerResultRepresented(session, wsDelegated)
       const isUnread = !indicator && sessionIsUnread(session) && !represented
       workerUnreadById.set(session.id, isUnread)
+      const pinned = input.isPinned?.(session.id) === true
       if (indicator) {
         totalWorking++
-        machineWorking = mergeSidebarIndicator(machineWorking, indicator)
+        if (!pinned) machineWorking = mergeSidebarIndicator(machineWorking, indicator)
         if (activeDelegatedAll.has(session.id)) workingDelegatedSessions.add(session.id)
       } else if (isUnread) {
         totalUnread++
+        if (!pinned) machineUnread = true
       }
     }
 
@@ -303,12 +321,14 @@ export function computeMachineSidebarSummary(input: ComputeMachineSidebarSummary
     }
 
     const unknown = !ready
+    const defaultSaUnread = saWorkspaces[""]?.unread === true
     const emptyDefault: WorkspaceSidebarRowSummary = {
       workspaceId: null,
       working: input.online ? (saWorkspaces[""]?.working || false) : false,
       saWorking: input.online ? (saWorkspaces[""]?.working || false) : false,
-      saUnread: saWorkspaces[""]?.unread === true,
-      unreadCount: saWorkspaces[""]?.unread ? 1 : 0,
+      saUnread: defaultSaUnread,
+      unread: defaultSaUnread,
+      unreadCount: defaultSaUnread ? 1 : 0,
       workingCount: input.online && saWorkspaces[""]?.working ? 1 : 0,
       matchedWorkers: [],
       matchedSa: false,
@@ -319,10 +339,10 @@ export function computeMachineSidebarSummary(input: ComputeMachineSidebarSummary
       unknown,
       counts: { unread: totalUnread, working: input.online ? totalWorking : 0, ...(unknown ? { unknown: true } : {}) },
       machineWorking: input.online ? machineWorking : false,
-      machineUnread: totalUnread > 0,
+      machineUnread,
       defaultWorkspace: emptyDefault,
       workspaces: workspacesMap,
-      unassigned: { matched: [], unreadCount: 0, workingCount: 0, working: false },
+      unassigned: { matched: [], unread: false, unreadCount: 0, workingCount: 0, working: false },
       workerUnreadById,
       workerWorkingById,
     }
@@ -335,6 +355,7 @@ export function computeMachineSidebarSummary(input: ComputeMachineSidebarSummary
     online: input.online,
     filter: input.filter,
     sessionIndicator: input.sessionIndicator,
+    isPinned: input.isPinned,
     workerUnreadById,
     workerWorkingById,
   })
@@ -342,6 +363,7 @@ export function computeMachineSidebarSummary(input: ComputeMachineSidebarSummary
   let totalUnread = defaultWorkspace.unreadCount
   let totalWorking = defaultWorkspace.workingCount
   let machineWorking: SessionIndicatorState | false = defaultWorkspace.working
+  let machineUnread = defaultWorkspace.unread
 
   for (const workspace of input.workspaces) {
     const summary = summarizeWorkspaceGroup({
@@ -351,6 +373,7 @@ export function computeMachineSidebarSummary(input: ComputeMachineSidebarSummary
       online: input.online,
       filter: input.filter,
       sessionIndicator: input.sessionIndicator,
+      isPinned: input.isPinned,
       workerUnreadById,
       workerWorkingById,
     })
@@ -358,9 +381,11 @@ export function computeMachineSidebarSummary(input: ComputeMachineSidebarSummary
     totalUnread += summary.unreadCount
     totalWorking += summary.workingCount
     machineWorking = mergeSidebarIndicator(machineWorking, summary.working)
+    machineUnread = machineUnread || summary.unread
   }
 
   let unassignedUnread = 0
+  let unassignedHasUnpinnedUnread = false
   let unassignedWorkingCount = 0
   let unassignedWorking: SessionIndicatorState | false = false
   const matchedUnassigned: AgentSessionSummary[] = []
@@ -369,11 +394,13 @@ export function computeMachineSidebarSummary(input: ComputeMachineSidebarSummary
     workerWorkingById.set(session.id, rawIndicator)
     const isUnread = !rawIndicator && sessionIsUnread(session)
     workerUnreadById.set(session.id, isUnread)
+    const pinned = input.isPinned?.(session.id) === true
     if (rawIndicator) {
       unassignedWorkingCount++
-      unassignedWorking = mergeSidebarIndicator(unassignedWorking, rawIndicator)
+      if (!pinned) unassignedWorking = mergeSidebarIndicator(unassignedWorking, rawIndicator)
     } else if (isUnread) {
       unassignedUnread++
+      if (!pinned) unassignedHasUnpinnedUnread = true
     }
     if (input.filter === "all" || (input.filter === "working" ? Boolean(rawIndicator) : isUnread)) {
       matchedUnassigned.push(session)
@@ -382,16 +409,18 @@ export function computeMachineSidebarSummary(input: ComputeMachineSidebarSummary
   totalUnread += unassignedUnread
   totalWorking += unassignedWorkingCount
   machineWorking = mergeSidebarIndicator(machineWorking, unassignedWorking)
+  machineUnread = machineUnread || unassignedHasUnpinnedUnread
 
   return {
     unknown: false,
     counts: { unread: totalUnread, working: input.online ? totalWorking : 0 },
     machineWorking: input.online ? machineWorking : false,
-    machineUnread: totalUnread > 0,
+    machineUnread,
     defaultWorkspace,
     workspaces: workspacesMap,
     unassigned: {
       matched: matchedUnassigned,
+      unread: unassignedHasUnpinnedUnread,
       unreadCount: unassignedUnread,
       workingCount: input.online ? unassignedWorkingCount : 0,
       working: input.online ? unassignedWorking : false,
