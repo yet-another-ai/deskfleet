@@ -500,12 +500,16 @@ export class AgentSessions {
     const kind = params.kind
     if (kind !== "branch" && kind !== "staged" && kind !== "unstaged" && kind !== "untracked") throw new Error("Invalid Git diff kind")
     if (kind === "branch" && effectiveMode !== "base") throw new Error("Invalid Git diff kind")
+    if (params.ignoreWhitespace !== undefined && typeof params.ignoreWhitespace !== "boolean") throw new Error("Invalid Git whitespace flag")
+    if (params.includeContext !== undefined && typeof params.includeContext !== "boolean") throw new Error("Invalid Git context flag")
     return this.#git.diff({
       sessionId,
       repositoryId: requiredString(params.repositoryId, "repository ID"),
       path: requiredString(params.path, "file path"),
       kind,
       ...(mode ? { mode } : {}),
+      ...(params.ignoreWhitespace === true ? { ignoreWhitespace: true } : {}),
+      ...(params.includeContext === true ? { includeContext: true } : {}),
     }, directories, baseBranch)
   }
 

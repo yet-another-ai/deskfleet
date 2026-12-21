@@ -1719,10 +1719,23 @@ test("Git reads use the captured Session checkout after Workspace edits and do n
     sessionId: f.sessionId, repositoryId: repository.id, path: "README.md", kind: "branch", mode: "base",
   }, f.bob) as GitFileDiff
   assert.match(baseDiff.patch, /\+Session edit/u)
+  const contextual = await f.service.handle("_deskfleet/git/diff", {
+    sessionId: f.sessionId, repositoryId: repository.id, path: "README.md", kind: "unstaged", ignoreWhitespace: true, includeContext: true,
+  }, f.bob) as GitFileDiff
+  assert.equal(contextual.ignoreWhitespace, true)
+  assert.equal(contextual.includeContext, true)
+  assert.equal(contextual.oldContent, "fixture\n")
+  assert.equal(contextual.newContent, "Session edit\n")
   await assert.rejects(f.service.handle("_deskfleet/git/status", { sessionId: f.sessionId, mode: "invalid" }, f.actor), /Invalid Git mode/u)
   await assert.rejects(f.service.handle("_deskfleet/git/diff", {
     sessionId: f.sessionId, repositoryId: repository.id, path: "README.md", kind: "branch",
   }, f.bob), /Invalid Git diff kind/u)
+  await assert.rejects(f.service.handle("_deskfleet/git/diff", {
+    sessionId: f.sessionId, repositoryId: repository.id, path: "README.md", kind: "unstaged", ignoreWhitespace: "yes",
+  }, f.bob), /Invalid Git whitespace flag/u)
+  await assert.rejects(f.service.handle("_deskfleet/git/diff", {
+    sessionId: f.sessionId, repositoryId: repository.id, path: "README.md", kind: "unstaged", includeContext: 1,
+  }, f.bob), /Invalid Git context flag/u)
   assert.equal((await f.read()).session.lastEventSeq, before.session.lastEventSeq)
   assert.deepEqual(await f.service.journal.history(f.sessionId, before.session.lastEventSeq), [])
 })

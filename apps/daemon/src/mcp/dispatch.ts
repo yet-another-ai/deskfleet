@@ -80,6 +80,8 @@ const gitDiffSchema = z.strictObject({
   path: nonEmpty,
   kind: z.enum(["branch", "staged", "unstaged", "untracked"]),
   mode: z.enum(["uncommitted", "base"]).optional(),
+  ignoreWhitespace: z.boolean().optional(),
+  includeContext: z.boolean().optional(),
 })
 const sessionSendSchema = z.strictObject({
   requestId: requestIdSchema, supersedesRequestId: requestIdSchema.optional(),

@@ -67,10 +67,20 @@ export interface GitDiffRequest {
   path: string
   kind: GitChangeKind
   mode?: GitChangesMode
+  /** Ignore whitespace-only changes, matching `git diff -w`. */
+  ignoreWhitespace?: boolean
+  /** Include before/after text for hunk context expansion. */
+  includeContext?: boolean
 }
 
 export interface GitFileDiff extends GitDiffRequest {
   patch: string
   binary: boolean
   truncated: boolean
+  /** Before-side file text when `includeContext` is true and the file is text. */
+  oldContent?: string
+  /** After-side file text when `includeContext` is true and the file is text. */
+  newContent?: string
+  /** True when file context was requested but exceeded the context read limit. */
+  contextTruncated?: boolean
 }

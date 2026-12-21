@@ -296,12 +296,84 @@ test("binary and oversized patches are explicit, and configured external diff co
   await writeFile(join(root, "new.txt"), "x".repeat(2 * 1024 * 1024))
   const snapshot = await inspection.status("1", [root])
   assert.equal(snapshot.repositories[0]!.error, undefined)
-  assert.equal((await inspection.diff(request(snapshot, "binary.bin", "unstaged"), [root])).binary, true)
+  const binary = await inspection.diff({ ...request(snapshot, "binary.bin", "unstaged"), includeContext: true }, [root])
+  assert.equal(binary.binary, true)
+  assert.equal(binary.oldContent, undefined)
+  assert.equal(binary.newContent, undefined)
   for (const [path, kind] of [["source.txt", "unstaged"], ["new.txt", "untracked"]] as const) {
-    const diff = await inspection.diff(request(snapshot, path, kind), [root])
+    const diff = await inspection.diff({ ...request(snapshot, path, kind), includeContext: true }, [root])
     assert.equal(diff.truncated, true)
+    assert.equal(diff.contextTruncated, true)
+    assert.equal(diff.oldContent, undefined)
+    assert.equal(diff.newContent, undefined)
     assert.ok(Buffer.byteLength(diff.patch) <= 1024 * 1024)
   }
+})
+
+test("ignoreWhitespace hides whitespace-only changes while preserving content changes", async context => {
+  const root = await fixture(context)
+  await repository(root)
+  await writeFile(join(root, "source.txt"), "first\n  second  \n")
+  const snapshot = await inspection.status("1", [root])
+  const normal = await inspection.diff(request(snapshot, "source.txt", "unstaged"), [root])
+  assert.match(normal.patch, /\+  second  /u)
+  const ignored = await inspection.diff({ ...request(snapshot, "source.txt", "unstaged"), ignoreWhitespace: true }, [root])
+  assert.equal(ignored.ignoreWhitespace, true)
+  assert.equal(ignored.patch, "")
+
+  await writeFile(join(root, "source.txt"), "first\n  changed\n")
+  const changed = await inspection.diff({ ...request(snapshot, "source.txt", "unstaged"), ignoreWhitespace: true }, [root])
+  assert.match(changed.patch, /\+  changed/u)
+})
+
+test("includeContext returns before and after file text for index, worktree, branch, and untracked diffs", async context => {
+  const root = await fixture(context)
+  await repository(root)
+  await writeFile(join(root, "source.txt"), "first\nindex\n")
+  await git(root, "add", "source.txt")
+  await writeFile(join(root, "source.txt"), "first\nworking\n")
+  await writeFile(join(root, "new.txt"), "brand\nnew\n")
+  const snapshot = await inspection.status("1", [root])
+
+  const withoutContext = await inspection.diff({ ...request(snapshot, "source.txt", "staged"), includeContext: false }, [root])
+  assert.equal(withoutContext.oldContent, undefined)
+  assert.equal(withoutContext.newContent, undefined)
+
+  const staged = await inspection.diff({ ...request(snapshot, "source.txt", "staged"), includeContext: true }, [root])
+  assert.equal(staged.oldContent, "first\nsecond\n")
+  assert.equal(staged.newContent, "first\nindex\n")
+  assert.equal(staged.contextTruncated, undefined)
+
+  const unstaged = await inspection.diff({ ...request(snapshot, "source.txt", "unstaged"), includeContext: true }, [root])
+  assert.equal(unstaged.oldContent, "first\nindex\n")
+  assert.equal(unstaged.newContent, "first\nworking\n")
+
+  const untracked = await inspection.diff({ ...request(snapshot, "new.txt", "untracked"), includeContext: true }, [root])
+  assert.equal(untracked.oldContent, "")
+  assert.equal(untracked.newContent, "brand\nnew\n")
+
+  const base = await inspection.status("1", [root], false, "base")
+  const branch = await inspection.diff({ ...request(base, "source.txt", "branch", 0, "base"), includeContext: true }, [root])
+  assert.equal(branch.oldContent, "first\nsecond\n")
+  assert.equal(branch.newContent, "first\nworking\n")
+
+  await rm(join(root, "source.txt"))
+  const deletedSnapshot = await inspection.status("1", [root])
+  const deleted = await inspection.diff({ ...request(deletedSnapshot, "source.txt", "unstaged"), includeContext: true }, [root])
+  assert.equal(deleted.oldContent, "first\nindex\n")
+  assert.equal(deleted.newContent, "")
+})
+
+test("includeContext follows renamed paths on the before side", async context => {
+  const root = await fixture(context)
+  await repository(root)
+  await rename(join(root, "source.txt"), join(root, "renamed.txt"))
+  await writeFile(join(root, "renamed.txt"), "first\nsecond\nrenamed\n")
+  await git(root, "add", "-A")
+  const snapshot = await inspection.status("1", [root])
+  const renamed = await inspection.diff({ ...request(snapshot, "renamed.txt", "staged"), includeContext: true }, [root])
+  assert.equal(renamed.oldContent, "first\nsecond\n")
+  assert.equal(renamed.newContent, "first\nsecond\nrenamed\n")
 })
 
 test("untracked symlinks show the target name without exposing target contents", { skip: process.platform === "win32" }, async context => {
