@@ -3,8 +3,9 @@ import { Check, Minus } from "@lucide/vue"
 import { computed } from "vue"
 import { useI18n } from "vue-i18n"
 import { intlLocale, type AppLocale } from "@deskfleet/client/i18n"
-import { formatBillingPrice, type BillingInterval, type PlanCatalogEntry, type TeamBilling } from "@deskfleet/client/billing"
+import { formatBillingPrice, type BillingInterval, type CheckoutSelection, type PlanCatalogEntry, type TeamBilling } from "@deskfleet/client/billing"
 import { fileSize } from "../../services/file-format.ts"
+import alipay from "../../assets/alipay.svg?url"
 import UiButton from "../common/UiButton.vue"
 
 const props = defineProps<{
@@ -12,9 +13,10 @@ const props = defineProps<{
   interval: BillingInterval
   offers: boolean
   showSuperAgent: boolean
-  pending?: "go" | "pro" | "portal"
+  pending?: CheckoutSelection | "portal"
 }>()
-const emit = defineEmits<{ select: [plan: "go" | "pro"] }>()
+const emit = defineEmits<{ select: [selection: CheckoutSelection] }>()
+const checkout = computed(() => props.pending === "portal" ? undefined : props.pending)
 const { t, locale } = useI18n()
 // Enterprise is offered separately through the sales contact.
 const plans = computed(() => props.billing.planCatalog.filter(
@@ -79,8 +81,30 @@ function relay(bytes: number | null) {
           <dd class="m-0 flex items-center gap-1.5 text-sm"><Check :size="15" class="text-ui-accent" aria-hidden="true" />{{ t("billing.comparison.included") }}</dd>
         </div>
       </dl>
-      <div v-if="offers && entry.plan !== 'free'" class="p-5 pt-2">
-        <UiButton :variant="entry.plan === 'go' ? 'primary' : 'default'" class="w-full" :loading="pending === entry.plan" :disabled="!!pending" @click="emit('select', entry.plan)">{{ trialDays > 0 ? t("billing.startTrial", { days: trialDays }) : t("billing.upgradeTo", { plan: t(`billing.plan.${entry.plan}`) }) }}</UiButton>
+      <div v-if="offers && entry.plan !== 'free'" class="flex flex-col gap-2 p-5 pt-2">
+        <UiButton
+          v-if="trialDays > 0"
+          :variant="entry.plan === 'go' ? 'primary' : 'default'"
+          :loading="checkout?.plan === entry.plan && checkout.start === 'trial'"
+          :disabled="!!pending"
+          :aria-label="t('billing.startTrial', { days: trialDays }) + ' · ' + t(`billing.plan.${entry.plan}`)"
+          @click="emit('select', { plan: entry.plan, start: 'trial' })"
+        >
+          {{ t("billing.startTrial", { days: trialDays }) }}
+        </UiButton>
+        <UiButton
+          :variant="trialDays > 0 ? 'ghost' : entry.plan === 'go' ? 'primary' : 'default'"
+          :loading="checkout?.plan === entry.plan && checkout.start === 'immediate'"
+          :disabled="!!pending"
+          :label="trialDays > 0 ? t('billing.payNowHint', { plan: t(`billing.plan.${entry.plan}`) }) : undefined"
+          @click="emit('select', { plan: entry.plan, start: 'immediate' })"
+        >
+          <template v-if="trialDays > 0">
+            <img :src="alipay" width="18" height="18" class="shrink-0" alt="" />
+            {{ t("billing.payNow") }}
+          </template>
+          <template v-else>{{ t("billing.upgradeTo", { plan: t(`billing.plan.${entry.plan}`) }) }}</template>
+        </UiButton>
       </div>
     </article>
   </div>

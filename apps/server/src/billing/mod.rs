@@ -16,9 +16,14 @@ pub use handlers::configure;
 
 use crate::error::{ApiError, Result};
 use actix_web::http::StatusCode;
-use deskfleet_control_store::{ControlStore, billing::CheckoutAttempt, policies::TeamAction};
+use deskfleet_control_store::{
+    ControlStore,
+    billing::{BillingProfile, CheckoutAttempt},
+    policies::TeamAction,
+};
 use gateway::{hosted_url, stripe_id};
 use reqwest::Method;
+use serde::Deserialize;
 use serde_json::Value;
 use std::time::Duration;
 
@@ -31,10 +36,29 @@ pub struct BillingService {
     price_cache: std::sync::Arc<tokio::sync::Mutex<prices::PriceCache>>,
 }
 pub struct BillingWorker([tokio::task::JoinHandle<()>; 3]);
-struct BillingActor<'a> {
-    team: &'a str,
-    user: &'a str,
+
+#[derive(Clone, Copy, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum CheckoutStart {
+    Trial,
+    Immediate,
 }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Checkout {
+    pub plan: String,
+    pub request_id: String,
+    #[serde(default = "default_interval")]
+    pub interval: String,
+    /// When omitted, automatically apply a trial if eligible.
+    pub start: Option<CheckoutStart>,
+}
+
+fn default_interval() -> String {
+    "month".into()
+}
+
 impl Drop for BillingWorker {
     fn drop(&mut self) {
         for task in &self.0 {
@@ -101,19 +125,18 @@ impl BillingService {
         store: &ControlStore,
         team: &str,
         actor: &str,
-        plan: &str,
-        interval: &str,
-        request_id: &str,
+        request: &Checkout,
     ) -> Result<String> {
         store
             .authorize_team(actor, team, TeamAction::ManageBilling)
             .await?;
         self.require_enabled()?;
-        deskfleet_control_store::billing::Plan::paid(plan)?;
-        if !matches!(interval, "month" | "year") {
+        deskfleet_control_store::billing::Plan::paid(&request.plan)?;
+        if !matches!(request.interval.as_str(), "month" | "year") {
             return Err(ApiError::bad("interval must be month or year"));
         }
-        uuid::Uuid::parse_str(request_id).map_err(|_| ApiError::bad("requestId must be a UUID"))?;
+        uuid::Uuid::parse_str(&request.request_id)
+            .map_err(|_| ApiError::bad("requestId must be a UUID"))?;
         let lease = store.claim_billing_operation(team).await?.ok_or_else(|| {
             ApiError::new(
                 StatusCode::CONFLICT,
@@ -122,14 +145,7 @@ impl BillingService {
             )
         })?;
         let result = self
-            .checkout_locked(
-                store,
-                BillingActor { team, user: actor },
-                plan,
-                interval,
-                request_id,
-                &lease,
-            )
+            .checkout_locked(store, team, actor, request, &lease)
             .await;
         store.release_billing_operation(team, &lease).await?;
         result
@@ -137,13 +153,11 @@ impl BillingService {
     async fn checkout_locked(
         &self,
         store: &ControlStore,
-        actor: BillingActor<'_>,
-        plan: &str,
-        interval: &str,
-        request_id: &str,
+        team: &str,
+        actor: &str,
+        request: &Checkout,
         lease: &str,
     ) -> Result<String> {
-        let BillingActor { team, user: actor } = actor;
         let profile = store.billing_profile(team).await?;
         if profile
             .paid_through
@@ -160,11 +174,19 @@ impl BillingService {
                 "Manage the existing subscription in billing",
             ));
         }
-        let price = self.approved_price(plan, interval).await?;
-        if let Some(attempt) = store.checkout_attempt(request_id).await? {
+        let price = self
+            .approved_price(&request.plan, &request.interval)
+            .await?;
+        if let Some(attempt) = store.checkout_attempt(&request.request_id).await? {
+            let start = if attempt.trial_days > 0 {
+                CheckoutStart::Trial
+            } else {
+                CheckoutStart::Immediate
+            };
             if attempt.team_id != team
-                || attempt.plan != plan
-                || attempt.billing_interval != interval
+                || attempt.plan != request.plan
+                || attempt.billing_interval != request.interval
+                || request.start.is_some_and(|choice| choice != start)
             {
                 return Err(ApiError::bad("requestId belongs to a different checkout"));
             }
@@ -179,7 +201,7 @@ impl BillingService {
                 .complete_checkout(store, team, lease, &profile, &attempt, &price)
                 .await;
         }
-        if let Some(mut old) = store.open_checkout(team).await? {
+        let previous = if let Some(mut old) = store.open_checkout(team).await? {
             if old.session_id.is_none() {
                 let old_price = self
                     .approved_price(&old.plan, &old.billing_interval)
@@ -191,7 +213,7 @@ impl BillingService {
                     .await?
                     .ok_or_else(ApiError::internal)?;
             }
-            let session_id = old.session_id.as_deref().ok_or_else(ApiError::internal)?;
+            let session_id = old.session_id.ok_or_else(ApiError::internal)?;
             let session = self
                 .stripe(
                     Method::GET,
@@ -200,14 +222,29 @@ impl BillingService {
                     None,
                 )
                 .await?;
-            if session["status"] == "complete" {
-                return Err(ApiError::new(
-                    StatusCode::CONFLICT,
-                    "checkout_pending",
-                    "Payment is being synchronized",
-                ));
-            }
-            if session["status"] == "open" {
+            let open = match session["status"].as_str() {
+                Some("complete") => {
+                    return Err(ApiError::new(
+                        StatusCode::CONFLICT,
+                        "checkout_pending",
+                        "Payment is being synchronized",
+                    ));
+                }
+                Some("open") => true,
+                Some("expired") => false,
+                _ => return Err(ApiError::internal()),
+            };
+            Some((old.request_id, session_id, open))
+        } else {
+            None
+        };
+        // A completed checkout takes precedence over trial eligibility, but
+        // an unavailable trial must not invalidate a still-open checkout.
+        let trial_days = self
+            .checkout_trial_days(store, &profile, request.start)
+            .await?;
+        if let Some((request_id, session_id, open)) = previous {
+            if open {
                 self.stripe(
                     Method::POST,
                     &format!("checkout/sessions/{session_id}/expire"),
@@ -215,29 +252,51 @@ impl BillingService {
                     Some(&format!("expire-{session_id}")),
                 )
                 .await?;
-            } else if session["status"] != "expired" {
-                return Err(ApiError::internal());
             }
             store
-                .update_checkout_attempt(team, lease, &old.request_id, session_id, "expired", &[])
+                .update_checkout_attempt(team, lease, &request_id, &session_id, "expired", &[])
                 .await?;
         }
-        let configured_trial_days = store.subscription_trial_days().await?;
-        let trial_days = if configured_trial_days > 0
+        let attempt = store
+            .create_checkout_attempt(
+                team,
+                lease,
+                &request.request_id,
+                &request.plan,
+                &request.interval,
+                actor,
+                trial_days,
+            )
+            .await?;
+        self.complete_checkout(store, team, lease, &profile, &attempt, &price)
+            .await
+    }
+    async fn checkout_trial_days(
+        &self,
+        store: &ControlStore,
+        profile: &BillingProfile,
+        start: Option<CheckoutStart>,
+    ) -> Result<i32> {
+        if start == Some(CheckoutStart::Immediate) {
+            return Ok(0);
+        }
+        let days = store.subscription_trial_days().await?;
+        if days > 0
             && profile.is_trial_eligible()
             && !self
                 .customer_has_any_subscription(profile.customer_id.as_deref())
                 .await?
         {
-            configured_trial_days
-        } else {
-            0
-        };
-        let attempt = store
-            .create_checkout_attempt(team, lease, request_id, plan, interval, actor, trial_days)
-            .await?;
-        self.complete_checkout(store, team, lease, &profile, &attempt, &price)
-            .await
+            return Ok(days);
+        }
+        if start == Some(CheckoutStart::Trial) {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "trial_unavailable",
+                "A free trial is no longer available for this Team",
+            ));
+        }
+        Ok(0)
     }
     async fn customer_has_any_subscription(&self, customer: Option<&str>) -> Result<bool> {
         let Some(customer) = customer else {
@@ -264,7 +323,7 @@ impl BillingService {
         store: &ControlStore,
         team: &str,
         lease: &str,
-        profile: &deskfleet_control_store::billing::BillingProfile,
+        profile: &BillingProfile,
         attempt: &CheckoutAttempt,
         price: &Value,
     ) -> Result<String> {

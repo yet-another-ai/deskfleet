@@ -2,7 +2,7 @@ import type { ManagementMethod, ManagementMethods } from "@deskfleet/protocol/ma
 import type { RelayDeniedReason } from "./relay.ts"
 import type { PeerTelemetryEvent } from "./peer-telemetry.ts"
 import type { ProviderDisplaySnapshot } from "./providers.ts"
-import type { BillingInterval, BillingPlan, CreditRates, HostedPlan, PlanQuota, TeamBilling, TrialSettings, AdminTeamBillingPage, AdminTeamBillingQuery } from "./billing.ts"
+import type { BillingPlan, CheckoutRequest, CreditRates, HostedPlan, PlanQuota, TeamBilling, TrialSettings, AdminTeamBillingPage, AdminTeamBillingQuery } from "./billing.ts"
 import type { AccountDeletionRequestPage, AccountDeletionRequestQuery } from "./account-deletion.ts"
 import type { AiUsageQuery, TeamAiUsage, TeamAiUsageSessions } from "./ai-usage.ts"
 import type { RegisterSuperAgentMachineSessionInput, SuperAgentConclusion, SuperAgentConfig, SuperAgentConfigUpdate, SuperAgentHistory, SuperAgentMessageContent, SuperAgentSession, SuperAgentUsage } from "./super-agent.ts"
@@ -144,7 +144,7 @@ export interface CentralApi {
   promptSnippets(): Promise<PromptSnippetsSnapshot>
   updatePromptSnippets(snippets: PromptSnippet[]): Promise<PromptSnippetsSnapshot>
   billing(teamId: string): Promise<TeamBilling>
-  checkout(teamId: string, plan: "go" | "pro", requestId: string, interval?: BillingInterval): Promise<void>
+  checkout(teamId: string, request: CheckoutRequest): Promise<void>
   billingPortal(teamId: string): Promise<void>
   site(): Promise<SiteSettings>
   updateTelemetryConsent(update: TelemetryConsentUpdate): Promise<void>

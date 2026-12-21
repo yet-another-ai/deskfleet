@@ -221,13 +221,13 @@ URL, or viewing an active subscription never emits a client-side paid event.
 | --- | --- |
 | `billing_entry_clicked` | Navigation intent; `source=sidebar`/`team_menu`; sidebar also supplies effective plan (when loaded) and action. Join by Team with Plans views, checkout attempts, and verified initial invoice payments; clicks are not purchases. |
 | `billing_plans_viewed` | Once per mounted Plans view after loading; effective plan, billing permission, payment/subscription/contact availability |
-| `billing_checkout` | Checkout attempt; `outcome`: `started` or `failed`; `target_plan`, `interval`, `request_id`; allowlisted `reason` on failure, never exception text |
+| `billing_checkout` | Checkout attempt; `outcome`: `started` or `failed`; `target_plan`, `interval`, `start` (`trial` or `immediate`), `request_id`; allowlisted `reason` on failure, never exception text |
 | `billing_portal` | Billing management or payment recovery; `outcome`: `started` or `failed`; `source=manage`/`payment_recovery`; allowlisted `reason` on failure |
 | `billing_payment_recovery_viewed` | Once per payment-problem status per view for the Team owner; `past_due`, `unpaid`, or `incomplete` |
 | `billing_returned` | Allowlisted `checkout_success`, `checkout_cancel`, or `portal` return marker for an accessible Team; navigation only |
 | `billing_enterprise_contact_clicked` | Contact-link intent; no mailbox/address is sent |
 
-`billing_checkout` `started` joins `request_id` to server `billing_checkout_created`. The client does not emit an opened event. Server `billing_checkout_created` and `billing_portal_opened` are the API-success facts. Month/year and Go/Pro attempts retain separate request IDs. A retry of an uncertain attempt reuses its ID; count distinct `request_id` for unique Checkout intents. A failure is omitted when the account or selected Team changed before the attempt returned. Leaving the Plans view does not add a client completion event.
+`billing_checkout` `started` joins `request_id` to server `billing_checkout_created`. The client does not emit an opened event. Server `billing_checkout_created` and `billing_portal_opened` are the API-success facts. Each plan, billing interval, and trial or immediate start has a separate request ID. A retry of an uncertain attempt reuses its ID; count distinct `request_id` for unique Checkout intents. A failure is omitted when the account or selected Team changed before the attempt returned. Leaving the Plans view does not add a client completion event.
 
 The billing server accepts these optional **runtime** settings:
 

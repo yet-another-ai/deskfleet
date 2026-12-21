@@ -374,10 +374,12 @@ test("R6 due-trigger control: SA turned off keeps native schedule running with 0
   const subMessagesBefore = (await snapshotOf(h, wsId)).messages.length
 
   clockMs += 31 * 60_000
-  h.schedules.start()
+  await h.schedules.tick()
   await eventually(
     () => Promise.resolve([offTask, classicTask, subTask].map(task => h.schedules.inspectTask(task.id)!.task.runs)),
     all => all.every(runs => runs.some(r => r.state === "completed")),
+    undefined,
+    runs => `Scheduled runs did not complete: ${JSON.stringify(runs)}`,
   )
   const snapA = await eventually(async () => {
     await h.followUp.drainScheduleEvents()

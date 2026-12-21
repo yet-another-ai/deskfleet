@@ -110,10 +110,10 @@ for display. Checkout sells monthly and yearly recurring Prices for Go and Pro.
 TURN usage periods remain calendar months anchored to the subscription even when
 the Stripe billing interval is yearly. Prices and currency come from the four
 configured Stripe Prices. Eligible Teams (those with no prior subscription or trial)
-receive a uniform site-wide free trial (configurable in **Site administration → Plan
-quotas**, default 7 days, `0` disables trials) with upfront payment-method collection
-and a full monthly allowance during the trial, re-anchoring to Stripe's billing cycle
-when the first paid invoice settles. No DeskFleet-managed wallet is offered.
+can pay immediately or start a free trial (configurable in **Site administration →
+Plan quotas**, default 7 days, `0` disables trials). The trial requires a payment
+method upfront and includes a full monthly allowance. Usage re-anchors to Stripe's
+billing cycle when the first paid invoice settles. No DeskFleet-managed wallet is offered.
 
 Direct connectivity is available on Free. Plans never confer Team
 membership, resource access, or Site Admin authority.

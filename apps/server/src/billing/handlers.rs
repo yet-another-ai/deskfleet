@@ -109,27 +109,19 @@ async fn summary(
     summary["prices"] = json!(s.billing.catalog_prices().await);
     Ok(web::Json(summary))
 }
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Checkout {
-    plan: String,
-    request_id: String,
-    #[serde(default = "default_interval")]
-    interval: String,
-}
-fn default_interval() -> String {
-    "month".into()
-}
+
 async fn checkout(
     req: HttpRequest,
     s: web::Data<AppState>,
     team: web::Path<String>,
-    body: web::Json<Checkout>,
+    body: web::Json<super::Checkout>,
 ) -> Result<web::Json<Value>> {
     let user = auth::user(&req, &s).await?;
-    Ok(web::Json(
-        json!({"url":s.billing.checkout(&s.store,&team,&user.user.id,&body.plan,&body.interval,&body.request_id).await?}),
-    ))
+    let url = s
+        .billing
+        .checkout(&s.store, &team, &user.user.id, &body)
+        .await?;
+    Ok(web::Json(json!({"url": url})))
 }
 async fn portal(
     req: HttpRequest,

@@ -5,7 +5,7 @@ import type { AccountState, AccountUser, AdminAccount, CreateAccountInput, Githu
 import type { CatalogSnapshot } from "./catalog.ts"
 import type { AgentEvent, AgentSnapshot } from "@deskfleet/protocol/agent"
 import type { IceCandidate } from "./desktop-media.ts"
-import type { BillingInterval, CreditRates, HostedPlan, PlanQuota, TeamBilling, TrialSettings, AdminTeamBillingPage, AdminTeamBillingQuery } from "./billing.ts"
+import type { CheckoutRequest, CreditRates, HostedPlan, PlanQuota, TeamBilling, TrialSettings, AdminTeamBillingPage, AdminTeamBillingQuery } from "./billing.ts"
 import type { AccountDeletionRequestPage, AccountDeletionRequestQuery } from "./account-deletion.ts"
 import type { AiUsageQuery, TeamAiUsage, TeamAiUsageSessions } from "./ai-usage.ts"
 import { readSuperAgentHistory, superAgentPath, type RegisterSuperAgentMachineSessionInput, type SuperAgentConclusion, type SuperAgentConfig, type SuperAgentConfigUpdate, type SuperAgentSession, type SuperAgentHistory, type SuperAgentMessageContent, type SuperAgentUsage } from "./super-agent.ts"
@@ -380,8 +380,8 @@ export class HttpCentralClient implements CentralApi, SiteAdministrationApi {
   promptSnippets() { return this.request<PromptSnippetsSnapshot>("GET", "/api/me/prompt-snippets") }
   updatePromptSnippets(snippets: PromptSnippet[]) { return this.request<PromptSnippetsSnapshot>("PUT", "/api/me/prompt-snippets", { snippets }) }
   billing(teamId: string) { return this.request<TeamBilling>("GET", `/api/teams/${encodeURIComponent(teamId)}/billing`) }
-  async checkout(teamId: string, plan: "go" | "pro", requestId: string, interval: BillingInterval = "month") {
-    const { url } = await this.request<{ url: string }>("POST", `/api/teams/${encodeURIComponent(teamId)}/billing/checkout`, { plan, requestId, interval })
+  async checkout(teamId: string, request: CheckoutRequest) {
+    const { url } = await this.request<{ url: string }>("POST", `/api/teams/${encodeURIComponent(teamId)}/billing/checkout`, request)
     await this.#open(url)
   }
   async billingPortal(teamId: string) {

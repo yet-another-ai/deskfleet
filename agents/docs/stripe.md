@@ -28,10 +28,20 @@ than Pro for each interval. The site's [plan quotas](identity-billing.md#plan-ma
 monthly allowances for both billing intervals. Checkout accepts `interval` of `month` or `year` and selects
 the matching Price. When the site-wide free-trial duration (`trialDays`, configurable in
 **Site administration → Plan quotas**, default `7`, `0` disables trials, maximum `730`) is
-positive and a Team has never previously subscribed or used a trial, Checkout passes
-`subscription_data[trial_period_days]` with upfront payment-method collection required.
-Each checkout attempt snapshots its `trialDays` so retries preserve exact Stripe
-idempotency parameters. No quantity-based seat charges or metered overage are exposed.
+positive, a Team with no prior subscription or trial can choose between two starts.
+
+- `start: "trial"` sets `subscription_data[trial_period_days]` and collects a payment
+  method upfront. If eligibility has changed, the server returns `409 trial_unavailable`
+  so the owner can review the refreshed offers.
+- `start: "immediate"` omits the trial and starts the paid monthly or yearly
+  subscription at checkout. Stripe determines the available payment methods.
+  The Alipay logo identifies this route. [Alipay recurring payments](https://docs.stripe.com/payments/alipay#recurring-payments)
+  require approval and availability can vary by customer and merchant.
+
+Omitting `start` automatically applies a trial when eligible. Each attempt snapshots
+its `trialDays` so retries preserve exact Stripe idempotency parameters. Switching
+between trial and immediate payment requires a new request ID and replaces the
+previous open checkout. No quantity-based seat charges or metered overage are exposed.
 Create and validate these objects separately in test mode before providing live configuration.
 
 Checkout explicitly sets `subscription_data[billing_mode][type]=flexible`.
