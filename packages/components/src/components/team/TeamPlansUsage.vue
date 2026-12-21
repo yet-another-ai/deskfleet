@@ -30,11 +30,14 @@ const actionError = ref<string>()
 const interval = ref<BillingInterval>("month")
 // A retried checkout reuses its request id so the server can return the same attempt.
 const checkoutIds = new Map<string, string>()
+// Checkout also checks Stripe history. Keep a rejected trial hidden for this Team view
+// even when the local billing summary still reports eligibility.
+let trialRejected = false
 const { state, isLoading, error, executeImmediate: load } = useAsyncState(async () => {
   const updatePlan = beginAnalyticsPlanRefresh(props.team.id)
   const billing = await central.billing(props.team.id)
   updatePlan(billing.plan)
-  return billing
+  return trialRejected ? { ...billing, trialEligible: false } : billing
 }, undefined, { onError: () => {} })
 watch(() => account.account.value.user?.id, () => { checkoutIds.clear(); checkoutOpened.value = false })
 // Checkout and the billing portal finish in another tab or the system browser.
@@ -129,6 +132,7 @@ async function open(target: CheckoutSelection | "portal", source: "manage" | "pa
         if (sameActor()) trackEvent("billing_checkout", { outcome: "failed", ...metadata, reason: billingFailure(reason) })
         if (reason instanceof HttpError && reason.code === "trial_unavailable" && sameActor()) {
           checkoutIds.delete(key)
+          trialRejected = true
           actionError.value = t("billing.trialUnavailable")
           await load()
           return

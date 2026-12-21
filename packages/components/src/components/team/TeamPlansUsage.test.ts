@@ -450,16 +450,17 @@ test("trial and immediate checkout use separate request IDs and retry the select
   expect(trackEvent).toHaveBeenCalledWith("billing_checkout", expect.objectContaining({ outcome: "started", start: "immediate" }))
 })
 
-test("a stale trial offer refreshes without starting a paid subscription", async () => {
+test.each([false, true])("a rejected trial stays hidden after refresh without starting a paid subscription (summary still eligible: %s)", async trialEligible => {
   const fake = await setup(fake => {
     const billing = { ...free(), canManageBilling: true, trialDays: 7 }
-    fake.central.billing.mockResolvedValueOnce({ ...billing, trialEligible: true }).mockResolvedValue({ ...billing, trialEligible: false })
+    fake.central.billing.mockResolvedValueOnce({ ...billing, trialEligible: true }).mockResolvedValue({ ...billing, trialEligible })
     fake.central.checkout.mockRejectedValueOnce(new HttpError(409, "stale", undefined, "trial_unavailable"))
   })
   await usage().get("[data-billing-interval-option='year']").trigger("click")
   await usage().get('[data-plan-comparison="pro"] button').trigger("click")
   await flushPromises()
   expect(fake.central.checkout).toHaveBeenCalledExactlyOnceWith("team-1", { plan: "pro", start: "trial", interval: "year", requestId: expect.any(String) })
+  expect(fake.central.billing).toHaveBeenCalledTimes(2)
   expect(usage().get('[role="alert"]').text()).toContain("can no longer start a free trial")
   expect(button("Upgrade to Pro")).toBeDefined()
   expect(button("Pay now (Alipay accepted)")).toBeUndefined()
