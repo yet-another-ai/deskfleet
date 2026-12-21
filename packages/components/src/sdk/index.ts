@@ -4,6 +4,7 @@ import { createUiPluginViewHelper, type UiPluginSetup } from "./vue.ts"
 export type { PluginDefinition }
 export {
   assertValidPluginId,
+  incomingShareApiKey,
   pluginClientEventaKey,
   pluginEventPrefix,
   pluginStorageKey,

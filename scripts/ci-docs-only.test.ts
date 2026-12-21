@@ -404,6 +404,7 @@ test("native mobile sources retain their platform checks without desktop fan-out
   for (const path of [
     "apps/web/ios/App/App/RootViewController.swift",
     "apps/web/ios/App/BroadcastUpload/Info.plist",
+    "apps/web/ios/App/ShareExtension/ShareViewController.swift",
     "apps/web/android/app/src/main/java/io/deskfleet/MainActivity.kt",
     "apps/web/android/app/src/main/res/values/strings.xml",
     "apps/web/ohos/entry/src/main/ets/entryability/EntryAbility.ets",

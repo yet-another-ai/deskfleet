@@ -14,8 +14,10 @@ const signingType = env.ANDROID_SIGNING_TYPE === "apksigner"
       ? "apksigner"
       : undefined
 
+const appId = env.DESKFLEET_IOS_APP_ID ?? "ai.yetanother.deskfleet"
+
 const config: CapacitorConfig = {
-  appId: env.DESKFLEET_IOS_APP_ID ?? "ai.yetanother.deskfleet",
+  appId,
   appName: env.DESKFLEET_IOS_DISPLAY_NAME ?? "DeskFleet",
   webDir: "dist",
   server: serverURL
@@ -42,6 +44,9 @@ const config: CapacitorConfig = {
   plugins: {
     CapacitorHttp: {
       enabled: true,
+    },
+    CapacitorShareTarget: {
+      appGroupId: `group.${appId}`,
     },
     Keyboard: {
       resize: KeyboardResize.None,

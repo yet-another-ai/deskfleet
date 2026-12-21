@@ -530,3 +530,31 @@ test("folder transfers overlap sibling directory scans and small-file copies wit
   expect(await readFile(join(destination, "bundle", "dir-5", "file-2.txt"), "utf8")).toBe("content-5-2")
 })
 
+test("uploadAttachment streams a local file location in chunks without buffering the entire file in JS", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "deskfleet-stream-attachment-"))
+  cleanups.push(() => rm(directory, { recursive: true, force: true }))
+  const sourceDir = join(directory, "source")
+  const attachmentsRoot = join(directory, "attachments")
+  await mkdir(sourceDir)
+  const payload = new Uint8Array(FILE_CHUNK_BYTES * 2 + 17).map((_, index) => index % 251)
+  const sourcePath = join(sourceDir, "clip.bin")
+  await writeFile(sourcePath, payload)
+  const local = new FilesService()
+  const receiver = new FilesService(undefined, async sessionId => join(attachmentsRoot, sessionId))
+  const manager = new FileTransferManager({
+    endpoint: async target => target.kind === "local" ? local : receiver,
+    chooseLocalDirectory: async () => null,
+  })
+  cleanups.push(() => manager.close())
+  const progress: Array<{ transferredBytes: number; totalBytes: number }> = []
+  const uploaded = await manager.uploadAttachment(
+    { target: remote, sessionId: "42", name: "clip.bin", source: { target: { kind: "local" }, path: sourcePath } },
+    { onProgress: update => progress.push(update) },
+  )
+  expect(uploaded.size).toBe(payload.byteLength)
+  expect(await readFile(uploaded.path)).toEqual(Buffer.from(payload))
+  expect(progress[0]).toEqual({ transferredBytes: 0, totalBytes: payload.byteLength })
+  expect(progress.at(-1)).toEqual({ transferredBytes: payload.byteLength, totalBytes: payload.byteLength })
+  expect(progress.length).toBeGreaterThan(2)
+})
+

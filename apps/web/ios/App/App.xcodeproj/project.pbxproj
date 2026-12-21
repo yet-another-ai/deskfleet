@@ -24,6 +24,9 @@
 		DF4770072F00000100477001 /* CoreMedia.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = DF4770082F00000100477001 /* CoreMedia.framework */; };
 		DF4770092F00000100477001 /* Accelerate.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = DF47700A2F00000100477001 /* Accelerate.framework */; };
 		DF47700B2F00000100477001 /* BroadcastUpload.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = DF47700C2F00000100477001 /* BroadcastUpload.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		DF4771012F00000100477001 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF4771052F00000100477001 /* ShareViewController.swift */; };
+		DF4771022F00000100477001 /* ShareInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF4771082F00000100477001 /* ShareInbox.swift */; };
+		DF4771032F00000100477001 /* ShareExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = DF4771042F00000100477001 /* ShareExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -33,6 +36,13 @@
 			proxyType = 1;
 			remoteGlobalIDString = DF47700E2F00000100477001;
 			remoteInfo = BroadcastUpload;
+		};
+		DF4771092F00000100477001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 504EC2FC1FED79650016851F /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = DF47710C2F00000100477001;
+			remoteInfo = ShareExtension;
 		};
 /* End PBXContainerItemProxy section */
 
@@ -44,6 +54,7 @@
 			dstSubfolderSpec = 13;
 			files = (
 				DF47700B2F00000100477001 /* BroadcastUpload.appex in Embed Foundation Extensions */,
+				DF4771032F00000100477001 /* ShareExtension.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -72,6 +83,11 @@
 		DF4770102F00000100477001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		DF4770112F00000100477001 /* BroadcastUpload.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = BroadcastUpload.entitlements; sourceTree = "<group>"; };
 		DF4770122F00000100477001 /* App.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = App.entitlements; sourceTree = "<group>"; };
+		DF4771042F00000100477001 /* ShareExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		DF4771052F00000100477001 /* ShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareViewController.swift; sourceTree = "<group>"; };
+		DF4771062F00000100477001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		DF4771072F00000100477001 /* ShareExtension.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = ShareExtension.entitlements; sourceTree = "<group>"; };
+		DF4771082F00000100477001 /* ShareInbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ShareInbox.swift; path = "../../../../packages/capacitor-bridge/ios/Sources/DeskFleetBridge/ShareInbox.swift"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -93,6 +109,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		DF47710A2F00000100477001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -101,6 +124,7 @@
 			children = (
 				504EC3061FED79650016851F /* App */,
 				DF4770142F00000100477001 /* BroadcastUpload */,
+				DF47710B2F00000100477001 /* ShareExtension */,
 				DF4770152F00000100477001 /* Frameworks */,
 				504EC3051FED79650016851F /* Products */,
 			);
@@ -111,6 +135,7 @@
 			children = (
 				504EC3041FED79650016851F /* App.app */,
 				DF47700C2F00000100477001 /* BroadcastUpload.appex */,
+				DF4771042F00000100477001 /* ShareExtension.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -145,6 +170,17 @@
 			path = BroadcastUpload;
 			sourceTree = "<group>";
 		};
+		DF47710B2F00000100477001 /* ShareExtension */ = {
+			isa = PBXGroup;
+			children = (
+				DF4771052F00000100477001 /* ShareViewController.swift */,
+				DF4771082F00000100477001 /* ShareInbox.swift */,
+				DF4771062F00000100477001 /* Info.plist */,
+				DF4771072F00000100477001 /* ShareExtension.entitlements */,
+			);
+			path = ShareExtension;
+			sourceTree = "<group>";
+		};
 		DF4770152F00000100477001 /* Frameworks */ = {
 			isa = PBXGroup;
 			children = (
@@ -166,12 +202,14 @@
 				504EC3011FED79650016851F /* Frameworks */,
 				504EC3021FED79650016851F /* Resources */,
 				DF4770202F00000100477001 /* Stage Optional Firebase Configuration */,
+				DF4771132F00000100477001 /* Configure Share Target App Group */,
 				DF47700F2F00000100477001 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
 				DF4770162F00000100477001 /* PBXTargetDependency */,
+				DF47710F2F00000100477001 /* PBXTargetDependency */,
 			);
 			name = App;
 			packageProductDependencies = (
@@ -198,6 +236,23 @@
 			productReference = DF47700C2F00000100477001 /* BroadcastUpload.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		DF47710C2F00000100477001 /* ShareExtension */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = DF4771122F00000100477001 /* Build configuration list for PBXNativeTarget "ShareExtension" */;
+			buildPhases = (
+				DF47710E2F00000100477001 /* Sources */,
+				DF47710A2F00000100477001 /* Frameworks */,
+				DF47710D2F00000100477001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = ShareExtension;
+			productName = ShareExtension;
+			productReference = DF4771042F00000100477001 /* ShareExtension.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -213,6 +268,10 @@
 						ProvisioningStyle = Automatic;
 					};
 					DF47700E2F00000100477001 = {
+						CreatedOnToolsVersion = 16.0;
+						ProvisioningStyle = Automatic;
+					};
+					DF47710C2F00000100477001 = {
 						CreatedOnToolsVersion = 16.0;
 						ProvisioningStyle = Automatic;
 					};
@@ -236,6 +295,7 @@
 			targets = (
 				504EC3031FED79650016851F /* App */,
 				DF47700E2F00000100477001 /* BroadcastUpload */,
+				DF47710C2F00000100477001 /* ShareExtension */,
 			);
 		};
 /* End PBXProject section */
@@ -254,6 +314,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		DF4770192F00000100477001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		DF47710D2F00000100477001 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -282,6 +349,25 @@
 			shellPath = /bin/sh;
 			shellScript = "if [ -f \"$SRCROOT/App/GoogleService-Info.plist\" ]; then\n  cp \"$SRCROOT/App/GoogleService-Info.plist\" \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/GoogleService-Info.plist\"\nfi\n";
 		};
+		DF4771132F00000100477001 /* Configure Share Target App Group */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Configure Share Target App Group";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "CAP_CONFIG=\"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/capacitor.config.json\"\nif [ -f \"$CAP_CONFIG\" ] && [ -n \"$DESKFLEET_OUTLINE_AUDIO_GROUP\" ]; then\n  /usr/bin/plutil -replace plugins.CapacitorShareTarget.appGroupId -string \"$DESKFLEET_OUTLINE_AUDIO_GROUP\" \"$CAP_CONFIG\"\nfi\n";
+		};
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -306,6 +392,15 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		DF47710E2F00000100477001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				DF4771012F00000100477001 /* ShareViewController.swift in Sources */,
+				DF4771022F00000100477001 /* ShareInbox.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -313,6 +408,11 @@
 			isa = PBXTargetDependency;
 			target = DF47700E2F00000100477001 /* BroadcastUpload */;
 			targetProxy = DF47700D2F00000100477001 /* PBXContainerItemProxy */;
+		};
+		DF47710F2F00000100477001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = DF47710C2F00000100477001 /* ShareExtension */;
+			targetProxy = DF4771092F00000100477001 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -514,6 +614,31 @@
 			};
 			name = Debug;
 		};
+		DF4771102F00000100477001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = ShareExtension/ShareExtension.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = ShareExtension/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(DESKFLEET_IOS_APP_ID).ShareExtension";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
 		DF47701B2F00000100477001 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -534,6 +659,33 @@
 				PRODUCT_BUNDLE_IDENTIFIER = "$(DESKFLEET_IOS_APP_ID).BroadcastUpload";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "$(DESKFLEET_IOS_BROADCAST_PROFILE_UUID)";
+				SKIP_INSTALL = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "";
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		DF4771112F00000100477001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = ShareExtension/ShareExtension.entitlements;
+				CODE_SIGN_IDENTITY = "$(DESKFLEET_IOS_SIGNING_IDENTITY)";
+				CODE_SIGN_STYLE = Manual;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = ShareExtension/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(DESKFLEET_IOS_APP_ID).ShareExtension";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				PROVISIONING_PROFILE_SPECIFIER = "$(DESKFLEET_IOS_SHARE_PROFILE_UUID)";
 				SKIP_INSTALL = YES;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "";
 				SWIFT_VERSION = 6.0;
@@ -567,6 +719,15 @@
 			buildConfigurations = (
 				DF47701A2F00000100477001 /* Debug */,
 				DF47701B2F00000100477001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		DF4771122F00000100477001 /* Build configuration list for PBXNativeTarget "ShareExtension" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				DF4771102F00000100477001 /* Debug */,
+				DF4771112F00000100477001 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

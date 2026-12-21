@@ -1105,7 +1105,7 @@ export function createStorybookDesktopApi(): DeskfleetDesktopApi {
         path: `/workspace/.deskfleet/uploads/${name}`,
         uri: `file:///workspace/.deskfleet/uploads/${encodeURIComponent(name)}`,
         name,
-        size: data.byteLength,
+        size: data?.byteLength ?? 0,
       }),
     },
     providers: {

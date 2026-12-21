@@ -41,11 +41,14 @@ function resource(value: unknown): FileResourceRequest {
 }
 function attachmentUpload(value: unknown): FileAttachmentUploadRequest {
   const input = object(value)
-  if (!(input.data instanceof Uint8Array)) throw new Error("Invalid attachment data")
+  const hasData = input.data instanceof Uint8Array
+  const hasSource = input.source !== undefined
+  if (hasData === hasSource) throw new Error("Invalid attachment data")
   const sessionId = input.sessionId === undefined ? undefined : text(input.sessionId)
   const draftId = input.draftId === undefined ? undefined : text(input.draftId)
   if (Boolean(sessionId) === Boolean(draftId)) throw new Error("Choose either a Session or draft attachment target")
-  return { target: target(input.target), ...(sessionId ? { sessionId } : { draftId }), name: text(input.name), data: input.data }
+  const base = { target: target(input.target), ...(sessionId ? { sessionId } : { draftId }), name: text(input.name) }
+  return hasData ? { ...base, data: input.data as Uint8Array } : { ...base, source: location(input.source) }
 }
 
 /** Session IDs are local to a Team registration; bare local targets have no such authority. */

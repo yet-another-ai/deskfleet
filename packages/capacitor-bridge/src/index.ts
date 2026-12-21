@@ -18,12 +18,19 @@ import type { OutlineAudioApi, OutlineAudioStatus } from "@deskfleet/client/outl
 import type { SessionWindowTarget } from "@deskfleet/client/session-window"
 import { createBrowserFiles } from "@deskfleet/client/browser-files"
 import { CapacitorFilesEndpoint, type FilesBridgePlugin } from "./files.ts"
+import type { IncomingShareBridgePlugin } from "./incoming-share.ts"
 import { createCapacitorPortsApi as portsApi, type PortsBridgePlugin } from "./ports.ts"
 import {
   createCapacitorSelectionMenuApi as selectionMenuApi,
   type SelectionMenuBridgePlugin,
 } from "./selection-menu.ts"
 import { createCapacitorSpeechApi as speechApi, type SpeechBridgePlugin } from "./speech.ts"
+export {
+  createCapacitorIncomingShareApi,
+  type CapacitorIncomingShare,
+  type IncomingShareBridgePlugin,
+  type ShareTargetPlugin,
+} from "./incoming-share.ts"
 export {
   ANDROID_TASK_NOTIFICATION_CHANNEL_ID,
   createCapacitorPushNotifications,
@@ -48,7 +55,7 @@ export interface WindowBootstrapResult {
   initialSession?: SessionWindowTarget
 }
 
-export interface DeskFleetBridgeCapacitorPlugin extends SpeechBridgePlugin, FilesBridgePlugin, PortsBridgePlugin, TelemetryBridgePlugin, SelectionMenuBridgePlugin {
+export interface DeskFleetBridgeCapacitorPlugin extends SpeechBridgePlugin, FilesBridgePlugin, IncomingShareBridgePlugin, PortsBridgePlugin, TelemetryBridgePlugin, SelectionMenuBridgePlugin {
   authenticate(options: { url: string; callbackScheme: string }): Promise<{ url: string }>
   windowBootstrap(): Promise<WindowBootstrapResult>
   openSessionWindow(options: SessionWindowTarget): Promise<void>

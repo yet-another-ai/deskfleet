@@ -15,7 +15,9 @@ export interface FileTransfer {
 export interface FileResourceRequest { target: FileTarget; sessionId: string; uri: string; basePath?: string }
 /** Native hosts may open a resolved resource on this physical machine. */
 export interface FileResource extends FileEntry { canOpen?: boolean }
-export interface FileAttachmentUploadRequest { target: FileTarget; sessionId?: string; draftId?: string; name: string; data: Uint8Array }
+export type FileAttachmentUploadRequest =
+  | { target: FileTarget; sessionId?: string; draftId?: string; name: string; data: Uint8Array; source?: never }
+  | { target: FileTarget; sessionId?: string; draftId?: string; name: string; source: FileLocation; data?: never }
 export interface FileAttachmentUploadResult { path: string; uri: string; name: string; size: number; attachmentGrant?: string }
 /** Narrow surface exposed to the separate transfer mini window; it has no filesystem authority of its own. */
 export interface TransferMiniApi {

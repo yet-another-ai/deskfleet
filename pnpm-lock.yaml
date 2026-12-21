@@ -250,6 +250,9 @@ importers:
       '@capawesome/capacitor-app-update':
         specifier: 8.1.1
         version: 8.1.1(@capacitor/core@9.1.1)
+      '@capgo/capacitor-share-target':
+        specifier: 9.0.0
+        version: 9.0.0(@capacitor/core@9.1.1)
       '@deskfleet/capacitor-bridge':
         specifier: workspace:*
         version: link:../../packages/capacitor-bridge
@@ -495,6 +498,9 @@ importers:
       '@capawesome/capacitor-app-update':
         specifier: 8.1.1
         version: 8.1.1(@capacitor/core@9.1.1)
+      '@capgo/capacitor-share-target':
+        specifier: 9.0.0
+        version: 9.0.0(@capacitor/core@9.1.1)
       '@deskfleet/client':
         specifier: workspace:*
         version: link:../client
@@ -1132,6 +1138,11 @@ packages:
     resolution: {integrity: sha512-1TzM4hMN4wgCDu3O0UhaIIoVspUFNfNJ+q+K/EKSQRKkfCbG79S1Fn/sXwMdtMO1Me55LQxdjw1I9rctFtKBOQ==}
     peerDependencies:
       '@capacitor/core': '>=8.0.0'
+
+  '@capgo/capacitor-share-target@9.0.0':
+    resolution: {integrity: sha512-7m4Gyc1KkOMBiTPxumXnOvFtTtg0R8zwhUIgTEtAJfnTCu9BzRKCx9cYoJdTcFedIDr1J16php88sWPax3bLBA==}
+    peerDependencies:
+      '@capacitor/core': ^9.0.0
 
   '@catppuccin/palette@1.8.0':
     resolution: {integrity: sha512-qXhwKiLzQomUygUJYB36YAFgs+dET5bIocfkiaFIatQF5Pwc7L112TlF9P8J5Oqs3x3XTjYSucG0ncHXSCuk7Q==}
@@ -11640,6 +11651,10 @@ snapshots:
       '@capacitor/core': 9.1.1
 
   '@capawesome/capacitor-app-update@8.1.1(@capacitor/core@9.1.1)':
+    dependencies:
+      '@capacitor/core': 9.1.1
+
+  '@capgo/capacitor-share-target@9.0.0(@capacitor/core@9.1.1)':
     dependencies:
       '@capacitor/core': 9.1.1
 

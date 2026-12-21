@@ -15,6 +15,7 @@ export {
   type PluginApiMethods,
   type PluginClientEventa,
 }
+export { incomingShareApiKey } from "./incoming-share.ts"
 export { portsApiKey } from "./ports.ts"
 export {
   pluginStorageKey,

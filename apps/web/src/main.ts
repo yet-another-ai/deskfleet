@@ -1,9 +1,11 @@
 import { App as CapApp } from "@capacitor/app"
 import { Capacitor, SystemBars, SystemBarsStyle } from "@capacitor/core"
 import { Keyboard, KeyboardStyle } from "@capacitor/keyboard"
+import { CapacitorShareTarget } from "@capgo/capacitor-share-target"
 import {
   DeskFleetBridge,
   createCapacitorFilesApi,
+  createCapacitorIncomingShareApi,
   createCapacitorNativeDesktopApi,
   createCapacitorNetworkDiagnosticsApi,
   createCapacitorOutlineAudioApi,
@@ -20,7 +22,7 @@ import type { HttpCentralClient } from "@deskfleet/client/http-central"
 import { browserClient } from "@deskfleet/client/browser"
 import { createClientContainer } from "@deskfleet/client/core/container"
 import { configureClient } from "@deskfleet/client/platform"
-import { createStaticPortsClientPlugin } from "@deskfleet/client/plugins/index"
+import { createStaticIncomingShareClientPlugin, createStaticPortsClientPlugin } from "@deskfleet/client/plugins/index"
 import type { PluginDefinition } from "@deskfleet/client/sdk/index"
 import { sessionWindowHash } from "@deskfleet/client/session-window"
 import { useFeatureGate } from "@deskfleet/components/services/analytics.ts"
@@ -68,6 +70,11 @@ if (Capacitor.getPlatform() === "ios") {
   adapter.outlineAudio = createCapacitorOutlineAudioApi()
 }
 const clientPlugins: PluginDefinition[] = []
+if (Capacitor.getPlatform() === "ios") {
+  clientPlugins.push(
+    createStaticIncomingShareClientPlugin(createCapacitorIncomingShareApi(CapacitorShareTarget, DeskFleetBridge)),
+  )
+}
 if (Capacitor.isNativePlatform() && adapter.central) {
   clientPlugins.push(createStaticPortsClientPlugin(createCapacitorPortsApi(adapter.central)))
   adapter.nativeDesktop = createCapacitorNativeDesktopApi(adapter.central)

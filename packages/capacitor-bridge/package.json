@@ -25,6 +25,7 @@
     "@capacitor/core": "9.1.1",
     "@capacitor/push-notifications": "9.0.2",
     "@capawesome/capacitor-app-update": "8.1.1",
+    "@capgo/capacitor-share-target": "9.0.0",
     "@deskfleet/client": "workspace:*",
     "@deskfleet/protocol": "workspace:*"
   },
