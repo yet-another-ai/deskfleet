@@ -23,6 +23,17 @@ export interface ChangeTreeRow {
   change?: GitFileChange
 }
 
+export interface BuildChangeTreeOptions {
+  /** Collapse chains of directories that contain only one child directory and no files. */
+  compress?: boolean
+}
+
+export interface ChangeTreeFilterOptions {
+  caseSensitive?: boolean
+  wholeWord?: boolean
+  regex?: boolean
+}
+
 function compareName(left: string, right: string): number {
   return left.localeCompare(right, undefined, { numeric: true, sensitivity: "base" })
 }
@@ -38,8 +49,25 @@ function sortDirectory(directory: ChangeDirectory): void {
   for (const child of directory.directories) sortDirectory(child)
 }
 
-/** Group repository-relative Git paths into directories, with folders before files. */
-export function buildChangeTree(changes: readonly GitFileChange[]): ChangeTree {
+function compressDirectory(directory: ChangeDirectory): ChangeDirectory {
+  const directories = directory.directories.map(compressDirectory)
+  if (directories.length === 1 && directory.files.length === 0) {
+    const only = directories[0]!
+    return {
+      name: `${directory.name}/${only.name}`,
+      path: only.path,
+      directories: only.directories,
+      files: only.files,
+    }
+  }
+  return { name: directory.name, path: directory.path, directories, files: directory.files }
+}
+
+/**
+ * Group repository-relative Git paths into directories, with folders before files.
+ * Single-child directory chains are shown as one row by default (`apps/daemon/src`).
+ */
+export function buildChangeTree(changes: readonly GitFileChange[], options: BuildChangeTreeOptions = {}): ChangeTree {
   const root: ChangeDirectory = { name: "", path: "", directories: [], files: [] }
   for (const change of changes) {
     const parts = change.path.split("/").filter(part => part.length > 0)
@@ -59,7 +87,45 @@ export function buildChangeTree(changes: readonly GitFileChange[]): ChangeTree {
     node.files.push(change)
   }
   sortDirectory(root)
-  return { directories: root.directories, files: root.files }
+  const compress = options.compress ?? true
+  return {
+    directories: (compress ? root.directories.map(compressDirectory) : root.directories),
+    files: root.files,
+  }
+}
+
+function collectChanges(tree: ChangeTree): GitFileChange[] {
+  const changes: GitFileChange[] = [...tree.files]
+  const visit = (node: ChangeTree): void => {
+    for (const directory of node.directories) {
+      changes.push(...directory.files)
+      visit(directory)
+    }
+  }
+  visit(tree)
+  return changes
+}
+
+/** Build a path matcher for file filtering. Returns null for an empty query and throws on invalid regex. */
+export function changePathMatcher(query: string, options: ChangeTreeFilterOptions = {}): RegExp | null {
+  const term = query.trim()
+  if (!term) return null
+  const flags = options.caseSensitive ? "" : "i"
+  if (options.regex) return new RegExp(term, flags)
+  const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  return new RegExp(options.wholeWord ? `\\b${escaped}\\b` : escaped, flags)
+}
+
+/** Filter a change tree by file path, keeping the matching files and their compressed directories. */
+export function filterChangeTree(tree: ChangeTree, query: string, options: ChangeTreeFilterOptions = {}): ChangeTree {
+  let matcher: RegExp | null
+  try {
+    matcher = changePathMatcher(query, options)
+  } catch {
+    return tree
+  }
+  if (!matcher) return tree
+  return buildChangeTree(collectChanges(tree).filter(change => matcher.test(change.path)))
 }
 
 /** Visible rows for a tree, skipping children of collapsed directories. */

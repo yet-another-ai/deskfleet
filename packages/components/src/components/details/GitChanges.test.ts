@@ -1,9 +1,12 @@
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils"
-import { computed, ref, shallowRef, toValue, type MaybeRefOrGetter } from "vue"
+import { createPinia } from "pinia"
+import { computed, nextTick, ref, shallowRef, toValue, type MaybeRefOrGetter } from "vue"
 import { afterEach, beforeEach, expect, test, vi } from "vitest"
 import type { GitChangesMode, GitFileChange, GitFileDiff, GitStatusSnapshot } from "@deskfleet/protocol/git"
+import type { ComposerAttachment } from "../../services/composer-attachments.ts"
 import { gitDiffCardKey, type GitDiffCard } from "./git-diff-card.ts"
 import { i18n } from "../../i18n/index.ts"
+import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
 import GitChanges from "./GitChanges.vue"
 
 const connected = ref(true)
@@ -218,6 +221,126 @@ test("keeps the file tree collapsed until toggled, then jumps to that file's dif
   expect(state.collapse).toHaveBeenCalledWith("repo", "src/lib/util.ts", "unstaged")
   expect(cards.get('article[data-git-path="src/lib/util.ts"] button').attributes("aria-expanded")).toBe("false")
   expect(cards.get('[data-kind="staged"] button').attributes("aria-expanded")).toBe("true")
+})
+
+test("opens the file tree by default on wide panels with a resizable splitter and search filtering", async () => {
+  state.snapshot.value = {
+    sessionId: "11",
+    repositories: [{
+      id: "repo",
+      root: "/code/repo",
+      branch: "main",
+      head: "abcdef123456",
+      changes: [change({ path: "apps/daemon/src/main.ts" }), change({ path: "apps/daemon/src/util.ts" })],
+    }],
+    directories: [],
+  }
+  const resizes: ResizeObserverCallback[] = []
+  const original = globalThis.ResizeObserver
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(callback: ResizeObserverCallback) { resizes.push(callback) }
+    observe(): void {}
+    unobserve(): void {}
+    disconnect(): void {}
+  })
+  try {
+    const view = panel()
+    await nextTick()
+    await flushPromises()
+    expect(resizes.length).toBeGreaterThan(0)
+    for (const callback of resizes) callback([{ contentRect: { width: 900, height: 500 } } as ResizeObserverEntry], {} as ResizeObserver)
+    await nextTick()
+    expect(view.find("[data-git-split]").exists()).toBe(true)
+    expect(view.find('[role="separator"][aria-label="Resize file tree"]').exists()).toBe(true)
+    const tree = view.get('[aria-label="Changed files"]')
+    expect(tree.get('[data-git-directory="apps/daemon/src"]').text()).toBe("apps/daemon/src")
+    const input = tree.get('input[aria-label="Filter files"]')
+    await input.setValue("util")
+    expect(tree.find('[data-git-path="apps/daemon/src/util.ts"]').exists()).toBe(true)
+    expect(tree.find('[data-git-path="apps/daemon/src/main.ts"]').exists()).toBe(false)
+    expect(view.findAll("[data-git-cards] article")).toHaveLength(2)
+    await view.get('button[aria-label="Hide file tree"]').trigger("click")
+    expect(view.find("[data-git-split]").exists()).toBe(false)
+    expect(view.findAll("[data-git-cards] article")).toHaveLength(2)
+  } finally {
+    vi.stubGlobal("ResizeObserver", original)
+  }
+})
+
+test("shows comment counts from draft attachments in the file tree", async () => {
+  state.snapshot.value = {
+    sessionId: "11",
+    repositories: [{ id: "repo", root: "/code/repo", branch: "main", head: "abcdef123456", changes: [change()] }],
+    directories: [],
+  }
+  const pinia = createPinia()
+  const agents = useAgentSessionsStore(pinia)
+  const attachment: ComposerAttachment = {
+    id: "att-1",
+    kind: "pasted_text",
+    label: "src/app.ts · L2",
+    uri: "deskfleet://git-diff/src/app.ts",
+    text: "@@ src/app.ts (unstaged, L2) @@\n same",
+    lines: 2,
+    comment: {
+      kind: "lines",
+      targetKey: "git-diff:unstaged:src/app.ts",
+      origin: { kind: "git-diff", repositoryId: "repo", path: "src/app.ts", changeKind: "unstaged" },
+      startIndex: 0,
+      endIndex: 0,
+    },
+  }
+  agents.draftAttachments["11"] = [attachment]
+  const view = mount(GitChanges, { props: { sessionId: "11", enabled: true }, global: { ...global, plugins: [pinia, i18n] } })
+  wrappers.push(view)
+  await view.get('button[aria-label="Show file tree"]').trigger("click")
+  expect(view.get('[aria-label="Changed files"] [data-git-comment-count]').text()).toBe("1")
+})
+
+test("scroll spy highlights only the file currently in view instead of every expanded card", async () => {
+  let callback: IntersectionObserverCallback | undefined
+  const original = globalThis.IntersectionObserver
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(observerCallback: IntersectionObserverCallback) { callback = observerCallback }
+    observe(): void {}
+    unobserve(): void {}
+    disconnect(): void {}
+    takeRecords(): IntersectionObserverEntry[] { return [] }
+  })
+  const entry = (target: Element, isIntersecting: boolean, top: number) => ({ target, isIntersecting, boundingClientRect: { top } }) as unknown as IntersectionObserverEntry
+  try {
+    state.snapshot.value = {
+      sessionId: "11",
+      repositories: [{
+        id: "repo",
+        root: "/code/repo",
+        branch: "main",
+        head: "abcdef123456",
+        changes: [change({ path: "src/a.ts" }), change({ path: "src/b.ts" })],
+      }],
+      directories: [],
+    }
+    const view = panel()
+    await view.get('button[aria-label="Show file tree"]').trigger("click")
+    const cards = view.get("[data-git-cards]")
+    await cards.get('article[data-git-path="src/a.ts"] button').trigger("click")
+    await cards.get('article[data-git-path="src/b.ts"] button').trigger("click")
+    await flushPromises()
+    await nextTick()
+    const tree = view.get('[aria-label="Changed files"]')
+    expect(tree.findAll('[aria-current="true"]')).toHaveLength(0)
+    expect(callback).toBeTypeOf("function")
+    const first = cards.get('article[data-git-path="src/a.ts"]').element
+    const second = cards.get('article[data-git-path="src/b.ts"]').element
+    callback!([entry(first, true, 50), entry(second, true, 300)], {} as IntersectionObserver)
+    await nextTick()
+    expect(tree.findAll('[aria-current="true"]').map(row => row.attributes("data-git-path"))).toEqual(["src/a.ts"])
+    callback!([entry(first, false, 50), entry(second, true, 10)], {} as IntersectionObserver)
+    await nextTick()
+    expect(tree.findAll('[aria-current="true"]').map(row => row.attributes("data-git-path"))).toEqual(["src/b.ts"])
+  } finally {
+    vi.stubGlobal("IntersectionObserver", original)
+  }
 })
 
 test("defaults to base branch mode without live-updating copy and toggles to uncommitted changes", async () => {

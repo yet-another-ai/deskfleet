@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ChevronRight, Copy } from "@lucide/vue"
+import { Check, ChevronRight, Copy, MessageSquare } from "@lucide/vue"
 import { computed } from "vue"
 import { useI18n } from "vue-i18n"
 import type { GitFileChange, GitFileStatus } from "@deskfleet/protocol/git"
@@ -16,8 +16,11 @@ const props = defineProps<{
   /** Card header: the button expands and collapses that file's diff. */
   disclosure?: boolean
   expanded?: boolean
+  /** Tree row: review completion indicator. Undefined hides the viewed action. */
+  viewed?: boolean
+  commentCount?: number
 }>()
-const emit = defineEmits<{ select: [] }>()
+const emit = defineEmits<{ select: []; toggleViewed: [] }>()
 const { t } = useI18n()
 const depth = computed(() => props.depth ?? 0)
 const fileName = computed(() => {
@@ -59,6 +62,10 @@ const statusColor: Record<GitFileStatus, string> = {
         <span :class="change.status === 'deleted' && 'line-through op-70'">{{ fileName }}</span>
         <span v-if="showParent && parent" class="ml-1.5 text-xs text-ui-text-faint">{{ parent }}</span>
       </span>
+      <span v-if="viewed" class="shrink-0 text-ui-success" :title="t('panel.viewed')" :aria-label="t('panel.viewed')" data-git-viewed><Check :size="13" :stroke-width="2" aria-hidden="true" /></span>
+      <span v-if="commentCount" class="inline-flex shrink-0 items-center gap-0.5 text-ui-text-muted" :title="t('panel.comments', { count: commentCount })" data-git-comment-count>
+        <MessageSquare :size="12" :stroke-width="1.75" aria-hidden="true" /><span class="font-mono text-[11px]">{{ commentCount }}</span>
+      </span>
       <span class="shrink-0 font-mono text-[11px]">
         <span v-if="change.additions" class="text-ui-success">+{{ change.additions }}</span>
         <span v-if="change.deletions" class="ml-1 text-ui-danger">−{{ change.deletions }}</span>
@@ -66,6 +73,7 @@ const statusColor: Record<GitFileStatus, string> = {
       <span class="w-3 shrink-0 text-center font-mono text-xs font-semibold" :class="statusColor[change.status]" :title="t(`panel.changeStatus.${change.status}`)">{{ statusLetter[change.status] }}</span>
     </button>
     <template #menu>
+      <UiMenuItem v-if="viewed !== undefined" :icon="Check" data-git-file-action="toggle-viewed" @select="emit('toggleViewed')">{{ t(viewed ? "panel.markUnviewed" : "panel.markViewed") }}</UiMenuItem>
       <UiMenuItem :icon="Copy" data-git-file-action="copy-path" @select="copyClipboardText(change.path)">{{ t("contextMenu.copyPath") }}</UiMenuItem>
       <UiMenuItem v-if="change.previousPath" :icon="Copy" data-git-file-action="copy-previous-path" @select="copyClipboardText(change.previousPath)">{{ t("contextMenu.copyPreviousPath") }}</UiMenuItem>
     </template>
