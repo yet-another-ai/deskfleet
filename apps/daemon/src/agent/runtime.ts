@@ -798,7 +798,7 @@ export class AgentRuntime {
       if (session.context === "worktree") {
         const snapshot = await this.journal.read(this.sessionId)
         const worktree = await this.#catalog.sessionWorktree(this.sessionId)
-        const preferences = await this.#catalog.getWorktreePreferences()
+        const preferences = await this.#catalog.getWorktreePreferences(worktree?.directories[0]?.path)
         prompt = await prepareWorktreeBranchPrompt(snapshot, turn.id, worktree?.directories ?? [],
           preferences.branchNaming, this.journal.identity.originId, prompt)
       }

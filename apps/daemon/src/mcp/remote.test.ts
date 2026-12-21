@@ -107,7 +107,7 @@ test("remote access defaults off, persists across readers, and disabling immedia
   assert.doesNotMatch(JSON.stringify(await f.call("machine")), /never-disclose|PRIVATE_SECRET/)
   await writeRemoteAgentSettings(f.directory, { allowRead: false, allowOperate: false })
   await assert.rejects(f.call("sessions"), /does not allow/)
-  await writeFile(join(f.directory, "remote-agent-settings.json"), '{"allowRead":"true","allowOperate":false}')
+  await writeFile(join(f.directory, "config.json"), '{"remoteAgents":{"allowRead":"true","allowOperate":false}}')
   await assert.rejects(f.call("sessions"), /boolean/)
 })
 
@@ -251,6 +251,7 @@ test("a hosted Super Agent dispatches Sessions under the initiating user and liv
     f.service.handle("remoteMcp", { source: hosted, operation, arguments: args }, user, target)
   const create = () => call("sessionCreate", { requestId: randomUUID(), provider: "agent", prompt: "Run the checks" })
   const settingsPath = join(f.directory, "remote-agent-settings.json")
+  await rm(join(f.directory, "config.json"), { force: true })
   await writeFile(settingsPath, JSON.stringify(fullAccess))
   assert.deepEqual(await readRemoteAgentSettings(f.directory), { ...fullAccess, allowSuperAgent: false, allowLocalCrossWorkspace: false })
   assert.deepEqual(await f.service.handle("remoteMcpDiscover", hosted, user, target), noAccess)

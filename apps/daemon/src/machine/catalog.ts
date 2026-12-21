@@ -8,7 +8,7 @@ import { checkoutGithubBranches, GitHubBranches } from "../git/github-branches.t
 import type { GitPreparedRevision } from "@deskfleet/protocol/git"
 import { SessionAttachments } from "../agent/attachments.ts"
 import { ManagedSessionWorktrees } from "../worktrees/session-worktrees.ts"
-import { readWorktreePreferences, readWorktreeRoot } from "./host-settings.ts"
+import { readEffectiveWorktreePreferences, readWorktreeRoot } from "./host-settings.ts"
 import type { LocalChangesProtection } from "@deskfleet/protocol/worktree-preferences"
 
 /** The daemon owns this machine's persistent catalog, independently of its clients. */
@@ -123,7 +123,14 @@ export class DaemonCatalog {
 
   checkoutGithubBranches = checkoutGithubBranches
 
-  getWorktreePreferences() { return readWorktreePreferences(this.#hostDirectory) }
+  getWorktreePreferences(projectDirectory?: string) {
+    return readEffectiveWorktreePreferences(this.#hostDirectory, projectDirectory)
+  }
+
+  async sessionWorktreePreferences(sessionId: string) {
+    const worktree = await this.sessionWorktree(sessionId)
+    return this.getWorktreePreferences(worktree?.directories[0]?.path)
+  }
 
   async inspectSessionWorktreeCleanup(sessionId: string, protection: LocalChangesProtection) {
     if (!this.#sessions) throw new Error("Local catalog is not available")
@@ -143,7 +150,7 @@ export class DaemonCatalog {
   /** Release generated files while retaining the Session's catalog and history. */
   async archiveSessionWorktree(sessionId: string): Promise<void> {
     if (!this.#sessions) throw new Error("Local catalog is not available")
-    const { cleanup } = await this.getWorktreePreferences()
+    const { cleanup } = await this.sessionWorktreePreferences(sessionId)
     if (cleanup.archived) {
       await this.#sessions.prepareArchive(sessionId)
       if (await this.#sessions.cleanup(sessionId, cleanup.keepLocalChanges)) return
