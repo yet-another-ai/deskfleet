@@ -9,10 +9,10 @@ import ErrorNotice from "../components/common/ErrorNotice.vue"
 import { Archive, ArchiveRestore, ArrowLeft, Bot, Ellipsis, ExternalLink, GitFork, Laptop, LoaderCircle, Monitor, Pencil, Search, Square, SquareTerminal, Unplug } from "@lucide/vue"
 import { storeToRefs } from "pinia"
 import { watchImmediate } from "@vueuse/core"
-import { computed, inject, onScopeDispose, ref, shallowRef, useTemplateRef } from "vue"
+import { computed, inject, onScopeDispose, ref, shallowRef, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { useRoute, useRouter } from "vue-router"
-import type { AgentSessionContext, AgentSnapshot } from "@deskfleet/protocol/agent"
+import type { AgentInput, AgentSessionContext, AgentSnapshot } from "@deskfleet/protocol/agent"
 import type { GitPreparationSnapshot } from "@deskfleet/protocol/git"
 import SessionHeader from "../components/session/SessionHeader.vue"
 import McpActorBadge from "../components/session/McpActorBadge.vue"
@@ -54,6 +54,8 @@ import { createAgentUsageSelector } from "../services/agent-usage.ts"
 import { hasPendingSentMessageOrigin } from "../services/message-sent-transition.ts"
 import { useWorkspaceAgentMode, isPrivateAgentWorkspace, workspaceAgentRoute, workspaceSessionRoute } from "../services/workspace-agent-navigation.ts"
 import { useWorkspaceAgentSummary } from "../composables/useWorkspaceAgentSummary.ts"
+import { incomingShareApiKey, useOptionalPluginService } from "../sdk/index.ts"
+import { pendingSessionShare, takePendingSessionShare } from "../services/pending-session-share.ts"
 
 const client = usePlatformClient()
 const props = defineProps<{ sessionId?: string }>()
@@ -317,6 +319,48 @@ function openInNewWindow(): void {
     ...(machineId ? { machineId } : {}),
   }, client)
 }
+const incomingShare = useOptionalPluginService(incomingShareApiKey)
+let consumingIncomingShare = false
+async function consumeIncomingShare(): Promise<void> {
+  if (consumingIncomingShare || busy.value || !props.sessionId) return
+  const target = takePendingSessionShare(account?.teamId.value, fleet.targetId, props.sessionId)
+  if (!target) return
+  consumingIncomingShare = true
+  busy.value = true
+  actionError.value = null
+  try {
+    const files = client.files
+    if (!incomingShare || !files?.uploadAttachment) throw new Error(t("share.unavailable"))
+    const machineTarget = { kind: "machine" as const, machineId: target.machineId, teamId: target.teamId }
+    const blocks: AgentInput["content"] = []
+    for (const file of target.files) {
+      const uploaded = await files.uploadAttachment({
+        target: machineTarget,
+        sessionId: target.sessionId,
+        name: file.name,
+        source: { target: { kind: "local" }, path: file.path },
+      })
+      blocks.push({
+        type: "resource_link",
+        uri: uploaded.uri,
+        name: uploaded.name,
+        ...(file.mimeType ? { mimeType: file.mimeType } : {}),
+        size: uploaded.size,
+      })
+    }
+    if (target.message.trim()) blocks.push({ type: "text", text: target.message.trim() })
+    await agents.submit(target.sessionId, blocks, "backlog", undefined, null)
+  } catch (reason) {
+    if (!disposed && props.sessionId === target.sessionId) actionError.value = reason
+  } finally {
+    await incomingShare?.discard(target.shareId).catch(() => {})
+    if (!disposed && props.sessionId === target.sessionId) busy.value = false
+    consumingIncomingShare = false
+  }
+}
+watch([pendingSessionShare, () => props.sessionId, () => fleet.targetId, () => account?.teamId.value, busy], () => {
+  if (pendingSessionShare.value && !consumingIncomingShare && !busy.value) void consumeIncomingShare()
+}, { immediate: true })
 const sessionActionsDisabled = computed(() => !location.value?.machine.online || busy.value || !!pendingFork.value)
 function confirmSessionAction(): void {
   const kind = confirmingAction.value
