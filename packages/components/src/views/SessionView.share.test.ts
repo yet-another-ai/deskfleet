@@ -4,18 +4,18 @@ import { createPinia, disposePinia } from "pinia"
 import { afterEach, expect, test, vi } from "vitest"
 import { ref } from "vue"
 import { createMemoryHistory, createRouter } from "vue-router"
-import type { AccountSession } from "../composables/useAccountSession.ts"
-import { accountSessionKey } from "../composables/account-session-context.ts"
-import { platformClientKey } from "../composables/usePlatformClient.ts"
-import { windowHeaderActionsTargetKey } from "../components/chrome/windowHeaderActions.ts"
-import { i18n } from "../i18n/index.ts"
-import { incomingShareApiKey, pluginContainerInjectionKey } from "../sdk/index.ts"
-import { useAgentSessionsStore } from "../stores/agent-sessions.ts"
-import { agentSnapshot } from "../test/agent.ts"
-import { getClient } from "@deskfleet/client/platform"
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
 import type { IncomingShareApi } from "@deskfleet/client/incoming-share"
-import { setPendingSessionShare } from "../services/pending-session-share.ts"
+import { getClient } from "@deskfleet/client/platform"
+import { windowHeaderActionsTargetKey } from "../components/chrome/windowHeaderActions.ts"
+import { accountSessionKey } from "../composables/account-session-context.ts"
+import type { AccountSession } from "../composables/useAccountSession.ts"
+import { platformClientKey } from "../composables/usePlatformClient.ts"
+import { i18n } from "../i18n/index.ts"
+import { incomingShareApiKey, pluginContainerInjectionKey } from "../sdk/index.ts"
+import { setPendingSessionShare } from "../services/incoming-share.ts"
+import { useAgentSessionsStore } from "../stores/agent-sessions.ts"
+import { agentSnapshot } from "../test/agent.ts"
 import SessionView from "./SessionView.vue"
 
 const cleanup: (() => void)[] = []
@@ -24,12 +24,16 @@ afterEach(() => {
   setPendingSessionShare(undefined)
 })
 
-test("streams shared files via uploadAttachment, submits without clearing existing draft, and discards staging", async () => {
+async function mountSessionView(options: {
+  shareId: string
+  uploadAttachment: ReturnType<typeof vi.fn>
+  draft?: string
+}) {
   const pinia = createPinia()
   cleanup.push(() => disposePinia(pinia))
   const agents = useAgentSessionsStore(pinia)
   vi.spyOn(agents, "open").mockResolvedValue()
-  agents.drafts["30"] = "Unsent draft in progress"
+  if (options.draft) agents.drafts["30"] = options.draft
   const submit = vi.spyOn(agents, "submit").mockResolvedValue({ operationId: "operation" } as never)
   agents.views["30"] = {
     snapshot: { ...agentSnapshot(), session: { ...agentSnapshot().session, id: "30" } },
@@ -38,32 +42,18 @@ test("streams shared files via uploadAttachment, submits without clearing existi
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: "/sessions/:sessionId", name: "session", component: SessionView }] })
   await router.push("/sessions/30")
   const discard = vi.fn(async () => {})
-  const incomingShare: IncomingShareApi = {
-    takePending: vi.fn(async () => undefined),
-    discard,
-    onPending: vi.fn(() => () => {}),
-  }
+  const incomingShare: IncomingShareApi = { takePending: vi.fn(async () => undefined), discard, onPending: vi.fn(() => () => {}) }
   const container = createContainer()
   provide(container, incomingShareApiKey, () => incomingShare)
   await start(container)
-  const uploadAttachment = vi.fn(async () => ({ path: "/attachments/notes.txt", uri: "file:///attachments/notes.txt", name: "notes.txt", size: 5 }))
-  const files = { ...getClient().files, uploadAttachment }
-  const client = {
-    ...getClient(),
-    target: { id: "m1", teamId: "team-1", local: true },
-    files,
-  } as unknown as DeskfleetDesktopApi
-  const account = {
-    teamId: ref("team-1"),
-    machines: ref([]),
-    localMachineId: ref(undefined),
-  } as unknown as AccountSession
+  const client = { ...getClient(), target: { id: "m1", teamId: "team-1", local: true }, files: { ...getClient().files, uploadAttachment: options.uploadAttachment } } as unknown as DeskfleetDesktopApi
+  const account = { teamId: ref("team-1"), machines: ref([]), localMachineId: ref(undefined) } as unknown as AccountSession
   setPendingSessionShare({
-    shareId: "share-1",
+    shareId: options.shareId,
     teamId: "team-1",
     machineId: "m1",
     sessionId: "30",
-    files: [{ id: "file-1", name: "notes.txt", size: 5, mimeType: "text/plain", path: "/@shared/share-1/notes.txt" }],
+    files: [{ id: "file-1", name: "notes.txt", size: 5, mimeType: "text/plain", path: `/@shared/${options.shareId}/notes.txt` }],
     message: "Please review",
   })
   const view = mount(SessionView, {
@@ -77,13 +67,17 @@ test("streams shared files via uploadAttachment, submits without clearing existi
         [windowHeaderActionsTargetKey as symbol]: null,
         [pluginContainerInjectionKey as symbol]: container,
       },
-      stubs: {
-        SessionConversationPane: { template: '<main><slot :focused-entry="undefined" /><slot name="notices" /></main>' },
-      },
+      stubs: { SessionConversationPane: { template: '<main><slot :focused-entry="undefined" /><slot name="notices" /></main>' } },
     },
   })
   cleanup.push(() => view.unmount())
   await flushPromises()
+  return { agents, submit, discard }
+}
+
+test("streams shared files via uploadAttachment, preserves existing draft, and discards staging", async () => {
+  const uploadAttachment = vi.fn(async () => ({ path: "/attachments/notes.txt", uri: "file:///attachments/notes.txt", name: "notes.txt", size: 5 }))
+  const { agents, submit, discard } = await mountSessionView({ shareId: "share-1", uploadAttachment, draft: "Unsent draft in progress" })
   await vi.waitFor(() => expect(submit).toHaveBeenCalledOnce())
   expect(uploadAttachment).toHaveBeenCalledExactlyOnceWith({
     target: { kind: "machine", machineId: "m1", teamId: "team-1" },
@@ -100,61 +94,7 @@ test("streams shared files via uploadAttachment, submits without clearing existi
 })
 
 test("discards staged share even when attachment upload fails", async () => {
-  const pinia = createPinia()
-  cleanup.push(() => disposePinia(pinia))
-  const agents = useAgentSessionsStore(pinia)
-  vi.spyOn(agents, "open").mockResolvedValue()
-  agents.views["30"] = {
-    snapshot: { ...agentSnapshot(), session: { ...agentSnapshot().session, id: "30" } },
-    events: [], loading: false, error: null, historySeq: "0", snapshotSeq: "0",
-  }
-  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: "/sessions/:sessionId", name: "session", component: SessionView }] })
-  await router.push("/sessions/30")
-  const discard = vi.fn(async () => {})
-  const incomingShare: IncomingShareApi = {
-    takePending: vi.fn(async () => undefined),
-    discard,
-    onPending: vi.fn(() => () => {}),
-  }
-  const container = createContainer()
-  provide(container, incomingShareApiKey, () => incomingShare)
-  await start(container)
   const uploadAttachment = vi.fn(async () => { throw new Error("Upload interrupted") })
-  const client = {
-    ...getClient(),
-    target: { id: "m1", teamId: "team-1", local: true },
-    files: { ...getClient().files, uploadAttachment },
-  } as unknown as DeskfleetDesktopApi
-  const account = {
-    teamId: ref("team-1"),
-    machines: ref([]),
-    localMachineId: ref(undefined),
-  } as unknown as AccountSession
-  setPendingSessionShare({
-    shareId: "share-2",
-    teamId: "team-1",
-    machineId: "m1",
-    sessionId: "30",
-    files: [{ id: "file-1", name: "notes.txt", size: 5, mimeType: "text/plain", path: "/@shared/share-2/notes.txt" }],
-    message: "Please review",
-  })
-  const view = mount(SessionView, {
-    props: { sessionId: "30" },
-    attachTo: document.body,
-    global: {
-      plugins: [pinia, router, i18n],
-      provide: {
-        [platformClientKey as symbol]: client,
-        [accountSessionKey as symbol]: account,
-        [windowHeaderActionsTargetKey as symbol]: null,
-        [pluginContainerInjectionKey as symbol]: container,
-      },
-      stubs: {
-        SessionConversationPane: { template: '<main><slot :focused-entry="undefined" /><slot name="notices" /></main>' },
-      },
-    },
-  })
-  cleanup.push(() => view.unmount())
-  await flushPromises()
+  const { discard } = await mountSessionView({ shareId: "share-2", uploadAttachment })
   await vi.waitFor(() => expect(discard).toHaveBeenCalledExactlyOnceWith("share-2"))
 })

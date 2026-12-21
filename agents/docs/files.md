@@ -280,17 +280,17 @@ metadata access (`C617.1`) and metadata access for user-selected folders (`3B52.
 
 ## System share menu
 
-The iOS/iPadOS Share Extension copies attachments into the `DeskFleetShareInbox`
-App Group directory and appends file entries to the shared App Group
-`UserDefaults` payload consumed by `@capgo/capacitor-share-target`. When the
-host app opens or returns to the foreground, the Capacitor adapter imports those
-files into the private `Caches/DeskFleetShares/<shareId>/` directory exposed as
-a read-only `/@shared` virtual root on `LocalFilesEndpoint` (keeping internal
-staging out of `Documents` and the iOS Files app). Both machine folder transfers
-and session attachment uploads stream through `FilesApi` in bounded chunks
-without buffering entire files in JS memory. Discarding a share removes its
-staged directory, and startup sweeps remove stale directories older than 24
-hours.
+The iOS/iPadOS Share Extension copies attachments into `<AppGroup>/DeskFleetShareInbox/<shareId>/`
+and appends file entries to the shared App Group `UserDefaults` payload consumed
+by `@capgo/capacitor-share-target`. `LocalFilesEndpoint` mounts that inbox
+directory directly as a read-only `/@shared` virtual root (keeping internal
+staging out of `Documents` and the iOS Files app without a second copy). When
+the host app opens or returns to the foreground, the Capacitor adapter validates
+each shared entry in place and surfaces it as `/@shared/<shareId>/<name>`. Both
+machine folder transfers and session attachment uploads stream through `FilesApi`
+in bounded chunks without buffering entire files in JS memory. Discarding a
+share removes its directory, and startup sweeps remove stale directories older
+than 24 hours.
 
 The share picker is account-scoped and wired through the `incomingShareApiKey`
 `injeca` SDK capability so it works before a machine surface is selected. It

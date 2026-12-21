@@ -3129,7 +3129,6 @@
   "share": {
     "title": "分享到 DeskFleet",
     "description": "选择如何处理这些文件。",
-    "files": "分享的文件",
     "fileCountOne": "{count} 个文件",
     "fileCountMany": "{count} 个文件",
     "sendToMachine": "发送到机器",
@@ -3137,13 +3136,9 @@
     "attachToSession": "附加到会话…",
     "attachToSessionDescription": "上传这些文件并向现有会话发送消息。",
     "back": "返回",
-    "viewAll": "查看全部",
-    "showLess": "收起",
-    "moreFiles": "另外 {count} 个",
     "team": "团队",
     "changeTeam": "更改团队",
     "machine": "机器",
-    "chooseMachine": "选择机器",
     "loadingMachines": "正在加载机器…",
     "noMachines": "此团队没有机器。",
     "machineOffline": "此机器离线。请选择在线机器或稍后重试。",
@@ -3163,10 +3158,7 @@
     "send": "发送",
     "sendCount": "发送 ({count})",
     "sendingTo": "正在发送到 {machine}",
-    "uploading": "上传中…",
     "sent": "文件已发送到目标文件夹。",
-    "sentShort": "已发送",
-    "failedShort": "传输未完成",
     "backgroundHint": "可以关闭此对话框，传输会在后台继续。",
     "unavailable": "此设备不支持文件分享。"
   }

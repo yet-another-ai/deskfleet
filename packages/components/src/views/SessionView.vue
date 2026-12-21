@@ -55,7 +55,7 @@ import { hasPendingSentMessageOrigin } from "../services/message-sent-transition
 import { useWorkspaceAgentMode, isPrivateAgentWorkspace, workspaceAgentRoute, workspaceSessionRoute } from "../services/workspace-agent-navigation.ts"
 import { useWorkspaceAgentSummary } from "../composables/useWorkspaceAgentSummary.ts"
 import { incomingShareApiKey, useOptionalPluginService } from "../sdk/index.ts"
-import { pendingSessionShare, takePendingSessionShare } from "../services/pending-session-share.ts"
+import { pendingSessionShare, takePendingSessionShare } from "../services/incoming-share.ts"
 
 const client = usePlatformClient()
 const props = defineProps<{ sessionId?: string }>()

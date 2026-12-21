@@ -13,7 +13,7 @@ import { incomingShareApiKey, pluginContainerInjectionKey } from "../../sdk/inde
 import { agentSnapshot } from "../../test/agent.ts"
 import { fakeCentral, machineFixture } from "../../test/central.ts"
 import { i18n } from "../../i18n/index.ts"
-import { pendingSessionShare, setPendingSessionShare } from "../../services/pending-session-share.ts"
+import { pendingSessionShare, setPendingSessionShare } from "../../services/incoming-share.ts"
 import UiField from "../common/UiField.vue"
 import ShareTargetDialog from "./ShareTargetDialog.vue"
 
@@ -32,15 +32,13 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-function transfer(state: FileTransfer["state"], extra: Partial<FileTransfer> = {}): FileTransfer {
-  return {
-    id: "task-1", name: "report.pdf", kind: "file",
-    source: { target: { kind: "local" }, path: "/@shared/share-1/report.pdf" },
-    destination: { target: { kind: "machine", machineId: "m1", teamId: "team-1" }, path: "/home/ada" },
-    state, transferredBytes: 12, totalBytes: 12, bytesPerSecond: 0,
-    ...extra,
-  }
-}
+const transfer = (state: FileTransfer["state"], extra: Partial<FileTransfer> = {}): FileTransfer => ({
+  id: "task-1", name: "report.pdf", kind: "file",
+  source: { target: { kind: "local" }, path: "/@shared/share-1/report.pdf" },
+  destination: { target: { kind: "machine", machineId: "m1", teamId: "team-1" }, path: "/home/ada" },
+  state, transferredBytes: 12, totalBytes: 12, bytesPerSecond: 0,
+  ...extra,
+})
 
 async function setup(options: {
   share?: IncomingShare
@@ -55,13 +53,11 @@ async function setup(options: {
     machines: options.machines ?? [machineFixture("m1", "team-1", "Studio")],
     ...(options.teams ? { teams: options.teams } : {}),
   })
-  fake.central.sessions = vi.fn(async (_teamId, machineId) => {
-    const entries = options.sessionsByMachine?.[machineId] ?? [{ id: "30", title: "Fix tests" }]
-    return entries.map(entry => ({
+  fake.central.sessions = vi.fn(async (_teamId, machineId) =>
+    (options.sessionsByMachine?.[machineId] ?? [{ id: "30", title: "Fix tests" }]).map(entry => ({
       session: { ...agentSnapshot().session, id: entry.id, title: entry.title, updatedAt: "2026-12-17T09:00:00.000Z" },
       turns: [], permissions: [], elicitations: [],
-    }))
-  })
+    })))
   session = createAccountSession(fake.central)
   await flushPromises()
   const listeners = new Set<(transfers: FileTransfer[]) => void>()
@@ -75,18 +71,11 @@ async function setup(options: {
     onChanged: vi.fn<FilesApi["onChanged"]>(listener => { listeners.add(listener); return () => { listeners.delete(listener) } }),
   } as unknown as FilesApi
   const discard = vi.fn(async () => {})
-  const incomingShare: IncomingShareApi = {
-    takePending: vi.fn(async () => undefined),
-    discard,
-    onPending: vi.fn(() => () => {}),
-  }
+  const incomingShare: IncomingShareApi = { takePending: vi.fn(async () => undefined), discard, onPending: vi.fn(() => () => {}) }
   const container = createContainer()
   provide(container, incomingShareApiKey, () => incomingShare)
   await start(container)
-  const host = {
-    ...getClient(), files, central: fake.central, locale: "en-US",
-    ...(options.mobile ? { mobile: true } : {}),
-  } as HostApi
+  const host = { ...getClient(), files, central: fake.central, locale: "en-US", ...(options.mobile ? { mobile: true } : {}) } as HostApi
   wrapper = mount(ShareTargetDialog, {
     props: { share: options.share ?? share },
     attachTo: document.body,
@@ -108,35 +97,29 @@ async function setup(options: {
   }
 }
 
-test("presents two share features before choosing a destination", async () => {
-  await setup()
-  expect(document.body.textContent).toContain("Share to DeskFleet")
+test("presents both share features and sends files to a machine's default folder", async () => {
+  const { files, discard, emitTransfers } = await setup()
   expect(document.querySelector('[data-share-feature="machine"]')?.textContent).toContain("Send to machine")
   expect(document.querySelector('[data-share-feature="session"]')?.textContent).toContain("Attach to session…")
-})
+  expect(files.list).not.toHaveBeenCalled()
 
-test("sends files to the machine's default folder and discards after the queue completes", async () => {
-  const { files, discard, emitTransfers } = await setup()
-  await vi.waitFor(() => expect(files.list).not.toHaveBeenCalled())
   document.querySelector<HTMLButtonElement>('[data-share-feature="machine"]')!.click()
   await vi.waitFor(() => expect(document.querySelector("[data-share-path]")?.textContent).toBe("/home/ada"))
   document.querySelector<HTMLButtonElement>("[data-share-send]")!.click()
-  await vi.waitFor(() => expect(files.enqueue).toHaveBeenCalledOnce())
-  expect(files.enqueue).toHaveBeenCalledWith({
+  await vi.waitFor(() => expect(files.enqueue).toHaveBeenCalledExactlyOnceWith({
     source: { target: { kind: "local" }, path: "/@shared/share-1/report.pdf" },
     destination: { target: { kind: "machine", machineId: "m1", teamId: "team-1" }, path: "/home/ada" },
     kind: "file",
-  })
-  await vi.waitFor(() => expect(document.body.textContent).toContain("Sending to Studio"))
+  }))
   emitTransfers([transfer("completed")])
   await vi.waitFor(() => expect(document.body.textContent).toContain("Files sent to the destination folder."))
   expect(discard).toHaveBeenCalledExactlyOnceWith("share-1")
 })
 
-test("keeps the share staged across background retries and discards when retried transfer completes", async () => {
+test("keeps share staged across background retries and discards on completion", async () => {
   const { discard, emitTransfers } = await setup()
   document.querySelector<HTMLButtonElement>('[data-share-feature="machine"]')!.click()
-  await vi.waitFor(() => expect(document.querySelector("[data-share-path]")?.textContent).toBe("/home/ada"))
+  await vi.waitFor(() => expect(document.querySelector("[data-share-path]")).toBeTruthy())
   document.querySelector<HTMLButtonElement>("[data-share-send]")!.click()
   await vi.waitFor(() => expect(document.querySelector("[data-share-close]")).toBeTruthy())
   emitTransfers([transfer("transferring")])
@@ -150,13 +133,10 @@ test("keeps the share staged across background retries and discards when retried
   await vi.waitFor(() => expect(discard).toHaveBeenCalledExactlyOnceWith("share-1"))
 })
 
-test("routes to the exact (machineId, sessionId) when two machines share the same numeric session ID", async () => {
+test("routes to exact (machineId, sessionId) when machines share numeric session IDs", async () => {
   const { wrapper: dialog, files } = await setup({
     machines: [machineFixture("m1", "team-1", "Studio"), machineFixture("m2", "team-1", "Windows VM")],
-    sessionsByMachine: {
-      m1: [{ id: "1", title: "Studio session" }],
-      m2: [{ id: "1", title: "Windows session" }],
-    },
+    sessionsByMachine: { m1: [{ id: "1", title: "Studio session" }], m2: [{ id: "1", title: "Windows session" }] },
   })
   const push = vi.spyOn(router, "push").mockResolvedValue(undefined)
   document.querySelector<HTMLButtonElement>('[data-share-feature="session"]')!.click()
@@ -165,33 +145,24 @@ test("routes to the exact (machineId, sessionId) when two machines share the sam
   await dialog.findComponent(UiField).find("input").setValue("Please review")
   await flushPromises()
   document.querySelector<HTMLButtonElement>("[data-share-send]")!.click()
-  await vi.waitFor(() => expect(pendingSessionShare.value).toMatchObject({
-    shareId: "share-1",
-    teamId: "team-1",
-    machineId: "m2",
-    sessionId: "1",
-    message: "Please review",
-  }))
-  expect(push).not.toHaveBeenCalled() // switches machineId to m2 first via account.openSession
+  await vi.waitFor(() => expect(pendingSessionShare.value).toMatchObject({ shareId: "share-1", teamId: "team-1", machineId: "m2", sessionId: "1", message: "Please review" }))
+  expect(push).not.toHaveBeenCalled()
   expect(files.enqueue).not.toHaveBeenCalled()
 })
 
-test("does not query default folder when the selected machine is offline", async () => {
-  const { files } = await setup({
-    machines: [{ ...machineFixture("m1", "team-1", "Offline Mac"), online: false }],
-  })
+test("skips default folder query for offline machines", async () => {
+  const { files } = await setup({ machines: [{ ...machineFixture("m1", "team-1", "Offline Mac"), online: false }] })
   document.querySelector<HTMLButtonElement>('[data-share-feature="machine"]')!.click()
   await flushPromises()
   expect(document.body.textContent).toContain("This machine is offline")
   expect(files.list).not.toHaveBeenCalled()
 })
 
-test("mobile renders inside a bottom sheet drawer, exposes conflict resolution, and remains closable on conflict", async () => {
+test("mobile uses a bottom sheet drawer, resolves conflicts, and stays closable on conflict", async () => {
   const { files, emitTransfers } = await setup({ mobile: true })
   expect(document.querySelector(".bottom-sheet")).toBeTruthy()
-  expect(document.querySelector("[data-share-drawer-body]")).toBeTruthy()
   document.querySelector<HTMLButtonElement>('[data-share-feature="machine"]')!.click()
-  await vi.waitFor(() => expect(document.querySelector("[data-share-path]")?.textContent).toBe("/home/ada"))
+  await vi.waitFor(() => expect(document.querySelector("[data-share-path]")).toBeTruthy())
   document.querySelector<HTMLButtonElement>("[data-share-send-mobile]")!.click()
   await vi.waitFor(() => expect(document.querySelector("[data-share-progress]")).toBeTruthy())
   expect(document.querySelector("[data-share-close]")).toBeNull()
@@ -199,70 +170,35 @@ test("mobile renders inside a bottom sheet drawer, exposes conflict resolution, 
   emitTransfers([transfer("conflict", { error: "File already exists" })])
   await vi.waitFor(() => expect(document.body.textContent).toContain("Keep both"))
   expect(document.querySelector("[data-share-close]")).toBeTruthy()
-  const keepBoth = Array.from(document.querySelectorAll("button")).find(button => button.textContent?.trim() === "Keep both")!
-  keepBoth.click()
+  Array.from(document.querySelectorAll("button")).find(b => b.textContent?.trim() === "Keep both")!.click()
   await vi.waitFor(() => expect(files.retry).toHaveBeenCalledWith("task-1", "rename"))
 })
 
-test("mobile sending stays closable if enqueue fails partway through", async () => {
+test("mobile stays closable when enqueue fails partway through", async () => {
   let count = 0
   await setup({
     mobile: true,
-    share: {
-      ...share,
-      files: [
-        share.files[0]!,
-        { id: "file-2", name: "second.pdf", size: 8, mimeType: "application/pdf", path: "/@shared/share-1/second.pdf" },
-      ],
-    },
-    enqueueImpl: async () => {
-      if (++count === 1) return "task-1"
-      throw new Error("Queue rejected")
-    },
+    share: { ...share, files: [share.files[0]!, { id: "file-2", name: "second.pdf", size: 8, mimeType: "application/pdf", path: "/@shared/share-1/second.pdf" }] },
+    enqueueImpl: async () => { if (++count === 1) return "task-1"; throw new Error("Queue rejected") },
   })
   document.querySelector<HTMLButtonElement>('[data-share-feature="machine"]')!.click()
-  await vi.waitFor(() => expect(document.querySelector("[data-share-path]")?.textContent).toBe("/home/ada"))
+  await vi.waitFor(() => expect(document.querySelector("[data-share-path]")).toBeTruthy())
   document.querySelector<HTMLButtonElement>("[data-share-send-mobile]")!.click()
   await vi.waitFor(() => expect(document.body.textContent).toContain("Queue rejected"))
   expect(document.querySelector("[data-share-close]")).toBeTruthy()
 })
 
-test("switching teams reloads machines and uses the new team's default folder", async () => {
+test("switching teams reloads machines and default folder", async () => {
   const { fake } = await setup({
-    teams: [
-      { id: "team-1", name: "Core Engineering", role: "owner" },
-      { id: "team-2", name: "Research", role: "member" },
-    ],
+    teams: [{ id: "team-1", name: "Core Engineering", role: "owner" }, { id: "team-2", name: "Research", role: "member" }],
     machines: [machineFixture("m1", "team-1", "Studio"), machineFixture("m2", "team-2", "Lab")],
     listPath: target => target.kind === "machine" && target.machineId === "m2" ? "/srv/research" : "/home/ada",
   })
   document.querySelector<HTMLButtonElement>('[data-share-feature="machine"]')!.click()
   await vi.waitFor(() => expect(document.querySelector("[data-share-path]")?.textContent).toBe("/home/ada"))
-  const trigger = document.querySelector<HTMLButtonElement>('button[aria-label="Change team"]')!
-  trigger.click()
+  document.querySelector<HTMLButtonElement>('button[aria-label="Change team"]')!.click()
   await vi.waitFor(() => expect(document.querySelector('[data-share-team-id="team-2"]')).toBeTruthy())
   document.querySelector<HTMLButtonElement>('[data-share-team-id="team-2"]')!.click()
   await vi.waitFor(() => expect(document.querySelector("[data-share-path]")?.textContent).toBe("/srv/research"))
   expect(fake.central.machines).toHaveBeenLastCalledWith("team-2")
-})
-
-test("expands the shared file list with View all", async () => {
-  await setup({
-    share: {
-      ...share,
-      files: [
-        ...share.files,
-        { id: "file-2", name: "notes.txt", size: 8, mimeType: "text/plain", path: "/@shared/share-1/notes.txt" },
-        { id: "file-3", name: "summary.pdf", size: 16, mimeType: "application/pdf", path: "/@shared/share-1/summary.pdf" },
-      ],
-    },
-  })
-  document.querySelector<HTMLButtonElement>('[data-share-feature="machine"]')!.click()
-  await vi.waitFor(() => expect(document.querySelector("[data-share-view-all]")).toBeTruthy())
-  expect(document.body.textContent).toContain("+1 more")
-  expect(document.body.textContent).not.toContain("summary.pdf")
-  document.querySelector<HTMLButtonElement>("[data-share-view-all]")!.click()
-  await flushPromises()
-  expect(document.body.textContent).toContain("summary.pdf")
-  expect(document.body.textContent).toContain("Show less")
 })

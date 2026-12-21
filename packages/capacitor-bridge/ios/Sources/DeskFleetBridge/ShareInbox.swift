@@ -22,39 +22,30 @@ struct ImportedSharePayload: Sendable, Equatable {
 
 enum ShareInboxError: LocalizedError {
     case unavailable(String)
-
     var errorDescription: String? {
-        switch self {
-        case let .unavailable(message): return message
-        }
+        switch self { case let .unavailable(message): return message }
     }
 }
 
-/// App Group staging helpers shared by the iOS Share Extension (writer) and
-/// DeskFleetBridge (importer). `@capgo/capacitor-share-target` owns event
-/// delivery; `LocalFilesEndpoint` owns chunked reads from `/@shared`.
+/// App Group staging helpers shared by the iOS Share Extension and DeskFleetBridge.
+/// `LocalFilesEndpoint` mounts `<AppGroup>/DeskFleetShareInbox` directly as `/@shared`
+/// so shared files stream without a second copy.
 enum ShareInboxStore {
-    static let appGroupInfoKey = "DeskFleetAppGroupIdentifier"
     static let inboxFolderName = "DeskFleetShareInbox"
-    static let stagedFolderName = "DeskFleetShares"
     static let sharedVirtualRoot = "/@shared"
     static let userDefaultsKey = "share-target-data"
 
     static func appGroupIdentifier(bundle: Bundle = .main) -> String {
-        let configured = (bundle.object(forInfoDictionaryKey: appGroupInfoKey) as? String)?
+        let configured = (bundle.object(forInfoDictionaryKey: "DeskFleetAppGroupIdentifier") as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return configured?.isEmpty == false ? configured! : "group.ai.yetanother.deskfleet"
     }
 
-    static func containerURL(bundle: Bundle = .main, fileManager: FileManager = .default) throws -> URL {
-        guard let url = fileManager.containerURL(forSecurityApplicationGroupIdentifier: appGroupIdentifier(bundle: bundle)) else {
+    static func inboxRoot(bundle: Bundle = .main, fileManager: FileManager = .default) throws -> URL {
+        guard let container = fileManager.containerURL(forSecurityApplicationGroupIdentifier: appGroupIdentifier(bundle: bundle)) else {
             throw ShareInboxError.unavailable("DeskFleet App Group is unavailable")
         }
-        return url
-    }
-
-    static func inboxRoot(bundle: Bundle = .main, fileManager: FileManager = .default) throws -> URL {
-        let root = try containerURL(bundle: bundle, fileManager: fileManager).appendingPathComponent(inboxFolderName, isDirectory: true)
+        let root = container.appendingPathComponent(inboxFolderName, isDirectory: true)
         try fileManager.createDirectory(at: root, withIntermediateDirectories: true)
         return root
     }
@@ -65,157 +56,114 @@ enum ShareInboxStore {
     }
 
     static func sanitizeFileName(_ value: String) -> String {
-        var result = ""
-        for scalar in value.unicodeScalars {
-            if scalar == "/" || scalar == "\\" || scalar == ":" || scalar.value < 0x20 || scalar.value == 0x7f {
-                result.append("_")
-            } else {
-                result.unicodeScalars.append(scalar)
-            }
-        }
-        result = result.trimmingCharacters(in: .whitespacesAndNewlines)
-        if result.isEmpty || result == "." || result == ".." {
-            result = "File"
-        }
-        while result.utf8.count > 180 {
-            result.removeLast()
-        }
-        if result.isEmpty || result == "." || result == ".." {
-            result = "File"
-        }
-        return result
+        var result = String(value.unicodeScalars.map {
+            ($0 == "/" || $0 == "\\" || $0 == ":" || $0.value < 0x20 || $0.value == 0x7f) ? "_" : Character($0)
+        }).trimmingCharacters(in: .whitespacesAndNewlines)
+        while result.utf8.count > 180 { result.removeLast() }
+        return (result.isEmpty || result == "." || result == "..") ? "File" : result
     }
 
     static func unusedFileName(_ requested: String, used: inout Set<String>) -> String {
         var candidate = requested
-        if !used.contains(candidate) {
-            used.insert(candidate)
-            return candidate
-        }
         let ns = requested as NSString
         let ext = ns.pathExtension
         let stem = ext.isEmpty ? requested : ns.deletingPathExtension
         var index = 1
-        repeat {
+        while !used.insert(candidate).inserted {
             candidate = ext.isEmpty ? "\(stem) (\(index))" : "\(stem) (\(index)).\(ext)"
             index += 1
-        } while used.contains(candidate)
-        used.insert(candidate)
+        }
         return candidate
     }
 
-    /// Appends shared file entries into the `@capgo/capacitor-share-target`
-    /// App Group UserDefaults payload so back-to-back shares before opening the
-    /// host app do not overwrite each other.
+    /// Appends shared file entries into `@capgo/capacitor-share-target`'s App Group
+    /// UserDefaults payload so back-to-back shares before opening the app do not overwrite each other.
     static func appendShareTargetFiles(_ files: [[String: String]], to userDefaults: UserDefaults) {
-        var existingFiles: [[String: Any]] = []
-        if let existing = userDefaults.dictionary(forKey: userDefaultsKey),
-           let previous = existing["files"] as? [[String: Any]] {
-            existingFiles = previous
-        }
-        let merged: [[String: Any]] = existingFiles + files.map { $0 as [String: Any] }
-        let payload: [String: Any] = [
+        let previous = (userDefaults.dictionary(forKey: userDefaultsKey)?["files"] as? [[String: Any]]) ?? []
+        userDefaults.set([
             "title": "",
             "texts": [String](),
-            "files": merged,
-        ]
-        userDefaults.set(payload, forKey: userDefaultsKey)
+            "files": previous + files.map { $0 as [String: Any] },
+        ] as [String: Any], forKey: userDefaultsKey)
     }
 
-    /// Moves validated regular files from the App Group inbox into the host's
-    /// private cache root mounted as `/@shared` on `LocalFilesEndpoint`.
-    static func importSharedFiles(
+    /// Validates files staged in the App Group inbox and exposes them under `/@shared/<shareId>/`.
+    /// Single-batch shares are referenced in place with zero extra copies; merged multi-batch
+    /// shares consolidate into one batch directory so `discard(shareId)` cleans up atomically.
+    static func resolveSharedFiles(
         _ inputs: [SharedFileInput],
         inboxRoot: URL,
-        stagedRoot: URL,
         fileManager: FileManager = .default
     ) throws -> ImportedSharePayload {
-        guard !inputs.isEmpty else {
-            throw ShareInboxError.unavailable("No shared files were provided")
-        }
+        guard !inputs.isEmpty else { throw ShareInboxError.unavailable("No shared files were provided") }
         let canonicalInbox = inboxRoot.standardizedFileURL.resolvingSymlinksInPath()
-        let shareId = UUID().uuidString.lowercased()
-        let destination = stagedRoot.appendingPathComponent(shareId, isDirectory: true)
-        try fileManager.createDirectory(at: destination, withIntermediateDirectories: true)
-
-        var imported: [ImportedShareFile] = []
+        var shareId: String?
+        var targetDir: URL?
         var usedNames = Set<String>()
-        var sourceBatchDirs = Set<URL>()
+        var files: [ImportedShareFile] = []
+        var mergedDirs = Set<URL>()
 
         for input in inputs {
-            guard let source = resolveInboxFileURL(input.uri, canonicalInbox: canonicalInbox) else { continue }
-            guard let attrs = try? fileManager.attributesOfItem(atPath: source.path),
+            guard let source = resolveInboxFileURL(input.uri, canonicalInbox: canonicalInbox),
+                  let attrs = try? fileManager.attributesOfItem(atPath: source.path),
                   (attrs[.type] as? FileAttributeType) == .typeRegular else { continue }
+            let parent = source.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath()
+            let batchId = parent.lastPathComponent
+            guard parent.deletingLastPathComponent().path == canonicalInbox.path,
+                  validIdentifier(batchId) != nil else { continue }
 
-            let name = unusedFileName(sanitizeFileName(input.name), used: &usedNames)
-            let target = destination.appendingPathComponent(name)
-            do {
-                try fileManager.copyItem(at: source, to: target)
-                let targetAttrs = try fileManager.attributesOfItem(atPath: target.path)
-                let size = (targetAttrs[.size] as? NSNumber)?.intValue ?? 0
-                let mimeType = input.mimeType?.trimmingCharacters(in: .whitespacesAndNewlines)
-                imported.append(ImportedShareFile(
-                    id: UUID().uuidString.lowercased(),
-                    name: name,
-                    size: size,
-                    mimeType: mimeType?.isEmpty == false ? mimeType : nil,
-                    path: "\(sharedVirtualRoot)/\(shareId)/\(name)"
-                ))
-                try? fileManager.removeItem(at: source)
-                let parent = source.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath()
-                if parent.path != canonicalInbox.path && parent.path.hasPrefix(canonicalInbox.path + "/") {
-                    sourceBatchDirs.insert(parent)
-                }
-            } catch {
-                try? fileManager.removeItem(at: target)
-                continue
+            let activeId = shareId ?? batchId
+            let activeDir = targetDir ?? parent
+            if shareId == nil { shareId = activeId; targetDir = activeDir }
+
+            var finalName = source.lastPathComponent
+            if parent.path != activeDir.path {
+                finalName = unusedFileName(sanitizeFileName(input.name), used: &usedNames)
+                let moved = activeDir.appendingPathComponent(finalName)
+                do {
+                    try fileManager.moveItem(at: source, to: moved)
+                    mergedDirs.insert(parent)
+                } catch { continue }
+            } else {
+                usedNames.insert(finalName)
             }
+
+            let size = (attrs[.size] as? NSNumber)?.intValue ?? 0
+            let mimeType = input.mimeType?.trimmingCharacters(in: .whitespacesAndNewlines)
+            files.append(ImportedShareFile(
+                id: UUID().uuidString.lowercased(),
+                name: finalName,
+                size: size,
+                mimeType: mimeType?.isEmpty == false ? mimeType : nil,
+                path: "\(sharedVirtualRoot)/\(activeId)/\(finalName)"
+            ))
         }
 
-        for dir in sourceBatchDirs {
-            if let remaining = try? fileManager.contentsOfDirectory(atPath: dir.path), remaining.isEmpty {
-                try? fileManager.removeItem(at: dir)
-            }
+        for dir in mergedDirs where ((try? fileManager.contentsOfDirectory(atPath: dir.path))?.isEmpty ?? false) {
+            try? fileManager.removeItem(at: dir)
         }
-
-        guard !imported.isEmpty else {
-            try? fileManager.removeItem(at: destination)
+        guard let resolvedId = shareId, !files.isEmpty else {
             throw ShareInboxError.unavailable("Shared files are no longer available")
         }
-
-        return ImportedSharePayload(
-            id: shareId,
-            createdAt: ISO8601DateFormatter().string(from: Date()),
-            files: imported
-        )
+        return ImportedSharePayload(id: resolvedId, createdAt: ISO8601DateFormatter().string(from: Date()), files: files)
     }
 
-    static func discardShare(id: String, stagedRoot: URL, fileManager: FileManager = .default) throws {
+    static func discardShare(id: String, inboxRoot: URL, fileManager: FileManager = .default) throws {
         guard let validId = validIdentifier(id) else {
             throw ShareInboxError.unavailable("Invalid shared file identifier")
         }
-        let directory = stagedRoot.appendingPathComponent(validId, isDirectory: true)
+        let directory = inboxRoot.appendingPathComponent(validId, isDirectory: true)
         if fileManager.fileExists(atPath: directory.path) {
             try fileManager.removeItem(at: directory)
         }
     }
 
-    static func sweepStaleDirectories(
-        in root: URL,
-        maxAge: TimeInterval = 24 * 60 * 60,
-        now: Date = Date(),
-        fileManager: FileManager = .default
-    ) {
-        guard let entries = try? fileManager.contentsOfDirectory(
-            at: root,
-            includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey, .creationDateKey],
-            options: [.skipsHiddenFiles]
-        ) else { return }
+    static func sweepStaleDirectories(in root: URL, maxAge: TimeInterval = 24 * 60 * 60, now: Date = Date(), fileManager: FileManager = .default) {
+        let keys: [URLResourceKey] = [.isDirectoryKey, .contentModificationDateKey, .creationDateKey]
+        guard let entries = try? fileManager.contentsOfDirectory(at: root, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]) else { return }
         for entry in entries {
-            guard let values = try? entry.resourceValues(forKeys: [.isDirectoryKey, .contentModificationDateKey, .creationDateKey]),
-                  values.isDirectory == true else { continue }
-            let timestamp = values.contentModificationDate ?? values.creationDate ?? .distantPast
-            if now.timeIntervalSince(timestamp) > maxAge {
+            guard let values = try? entry.resourceValues(forKeys: Set(keys)), values.isDirectory == true else { continue }
+            if now.timeIntervalSince(values.contentModificationDate ?? values.creationDate ?? .distantPast) > maxAge {
                 try? fileManager.removeItem(at: entry)
             }
         }
@@ -224,16 +172,9 @@ enum ShareInboxStore {
     private static func resolveInboxFileURL(_ rawURI: String, canonicalInbox: URL) -> URL? {
         let trimmed = rawURI.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !trimmed.contains("\0") else { return nil }
-        let candidate: URL
-        if let parsed = URL(string: trimmed), parsed.isFileURL {
-            candidate = parsed
-        } else if trimmed.hasPrefix("/") {
-            candidate = URL(fileURLWithPath: trimmed)
-        } else {
-            candidate = canonicalInbox.appendingPathComponent(trimmed)
-        }
+        let candidate = (URL(string: trimmed).flatMap { $0.isFileURL ? $0 : nil })
+            ?? (trimmed.hasPrefix("/") ? URL(fileURLWithPath: trimmed) : canonicalInbox.appendingPathComponent(trimmed))
         let canonical = candidate.standardizedFileURL.resolvingSymlinksInPath()
-        guard canonical.path.hasPrefix(canonicalInbox.path + "/") else { return nil }
-        return canonical
+        return canonical.path.hasPrefix(canonicalInbox.path + "/") ? canonical : nil
     }
 }

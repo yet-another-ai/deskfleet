@@ -3129,7 +3129,6 @@
   "share": {
     "title": "Share to DeskFleet",
     "description": "Choose what to do with these files.",
-    "files": "Shared files",
     "fileCountOne": "{count} file",
     "fileCountMany": "{count} files",
     "sendToMachine": "Send to machine",
@@ -3137,13 +3136,9 @@
     "attachToSession": "Attach to session…",
     "attachToSessionDescription": "Upload these files and send a message to an existing session.",
     "back": "Back",
-    "viewAll": "View all",
-    "showLess": "Show less",
-    "moreFiles": "+{count} more",
     "team": "Team",
     "changeTeam": "Change team",
     "machine": "Machine",
-    "chooseMachine": "Choose a machine",
     "loadingMachines": "Loading machines…",
     "noMachines": "This team has no machines.",
     "machineOffline": "This machine is offline. Choose an online machine or try again later.",
@@ -3163,10 +3158,7 @@
     "send": "Send",
     "sendCount": "Send ({count})",
     "sendingTo": "Sending to {machine}",
-    "uploading": "Uploading…",
     "sent": "Files sent to the destination folder.",
-    "sentShort": "Sent",
-    "failedShort": "Transfer did not finish",
     "backgroundHint": "You can close this dialog; transfers continue in the background.",
     "unavailable": "File sharing is unavailable on this device."
   }

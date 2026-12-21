@@ -2,7 +2,7 @@
 import { Check, ChevronRight, LoaderCircle, MessageSquare, Search, Unplug } from "@lucide/vue"
 import { computed, ref, useId } from "vue"
 import { useI18n } from "vue-i18n"
-import type { ShareSessionGroup, ShareSessionTarget } from "../../services/share-targets.ts"
+import type { ShareSessionGroup, ShareSessionTarget } from "../../services/incoming-share.ts"
 import ErrorNotice from "../common/ErrorNotice.vue"
 import UiButton from "../common/UiButton.vue"
 import UiScrollArea from "../common/UiScrollArea.vue"

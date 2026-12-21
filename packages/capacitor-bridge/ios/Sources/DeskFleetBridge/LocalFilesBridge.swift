@@ -36,7 +36,7 @@ final class LocalFilesBridge: NSObject, UIDocumentPickerDelegate, @unchecked Sen
             let fm = FileManager.default
             let documents = try fm.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
             let cache = try fm.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-            let sharedRoot = cache.appendingPathComponent(ShareInboxStore.stagedFolderName, isDirectory: true)
+            let sharedRoot = try? ShareInboxStore.inboxRoot(fileManager: fm)
             sessions[id] = Session(try LocalFilesEndpoint(documents: documents, cache: cache, sharedRoot: sharedRoot))
             call.resolve()
         } catch { reject(call, error) }
