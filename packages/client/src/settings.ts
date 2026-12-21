@@ -8,6 +8,7 @@ import type {
 } from "@deskfleet/protocol/host-settings"
 import type { BrowserNotificationPermission } from "./browser-notifications.ts"
 import type { LocalAgentSettingsApi, PrivacyScreenState } from "./local-agent.ts"
+import { notificationSettingsSchema, type NotificationSettings } from "@deskfleet/protocol/settings-catalog"
 import type { RemoteAgentSettings } from "@deskfleet/protocol/remote-agent-settings"
 import type { WorktreePreferences } from "@deskfleet/protocol/worktree-preferences"
 
@@ -18,6 +19,7 @@ export type {
   HostSettingsPatch,
   HostSettingsSnapshot,
   HostShellOption,
+  NotificationSettings,
   PrivacyScreenState,
   RemoteAgentSettings,
   WorktreePreferences,
@@ -56,20 +58,14 @@ export interface AutoDownloadUpdatesState {
   installSource: UpdateInstallSource
 }
 
-export interface NotificationSettings {
-  enabled: boolean
-  taskCompleted: boolean
-  taskNeedsInput: boolean
-}
-
 export function validateNotificationSettings(value: unknown): NotificationSettings {
-  if (!value || typeof value !== "object"
-    || !("enabled" in value) || typeof value.enabled !== "boolean"
-    || !("taskCompleted" in value) || typeof value.taskCompleted !== "boolean"
-    || !("taskNeedsInput" in value) || typeof value.taskNeedsInput !== "boolean") {
+  if (!value || typeof value !== "object" || Array.isArray(value)
+    || !("enabled" in value) || !("taskCompleted" in value) || !("taskNeedsInput" in value)) {
     throw new Error("Notification settings must contain boolean preferences")
   }
-  return { enabled: value.enabled, taskCompleted: value.taskCompleted, taskNeedsInput: value.taskNeedsInput }
+  const result = notificationSettingsSchema.safeParse(value)
+  if (!result.success) throw new Error("Notification settings must contain boolean preferences")
+  return result.data
 }
 
 export type SettingsResult<T> = { ok: true; value: T } | { ok: false; error: string }

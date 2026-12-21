@@ -14,33 +14,33 @@ const boundedDays = (min: number, max: number) =>
 /** Single source of truth for daemon host settings across types, defaults, validation, CLI, IPC, and UI. */
 export const hostSettingsSchema = z.strictObject({
   remoteAgents: z.strictObject({
-    allowRead: z.boolean().default(false).meta({ localOnly: true }),
-    allowOperate: z.boolean().default(false).meta({ localOnly: true }),
-    allowSessions: z.boolean().default(false).meta({ localOnly: true }),
-    allowWorkspaces: z.boolean().default(false).meta({ localOnly: true }),
-    allowPortForwarding: z.boolean().default(false).meta({ localOnly: true }),
-    allowSuperAgent: z.boolean().default(false).meta({ localOnly: true }),
-    allowLocalCrossWorkspace: z.boolean().default(false).meta({ localOnly: true }),
+    allowRead: z.boolean().default(false).describe("Allow remote agents to read machine information.").meta({ localOnly: true }),
+    allowOperate: z.boolean().default(false).describe("Allow remote agents to operate this machine.").meta({ localOnly: true }),
+    allowSessions: z.boolean().default(false).describe("Allow remote agents to manage sessions.").meta({ localOnly: true }),
+    allowWorkspaces: z.boolean().default(false).describe("Allow remote agents to manage workspaces.").meta({ localOnly: true }),
+    allowPortForwarding: z.boolean().default(false).describe("Allow remote agents to forward ports.").meta({ localOnly: true }),
+    allowSuperAgent: z.boolean().default(false).describe("Allow remote agents to use Super Agent.").meta({ localOnly: true }),
+    allowLocalCrossWorkspace: z.boolean().default(false).describe("Allow local agents to delegate across workspaces.").meta({ localOnly: true }),
   }).prefault({}),
   worktrees: z.strictObject({
-    branchNaming: z.enum(["semantic", "session"]).default("semantic").meta({ resettable: true }),
+    branchNaming: z.enum(["semantic", "session"]).default("semantic").describe("Choose how generated worktree branches are named.").meta({ resettable: true, projectOverride: true }),
     cleanup: z.strictObject({
-      archived: z.boolean().default(true),
-      merged: z.boolean().default(true),
-      inactive: z.boolean().default(true),
-      inactiveDays: boundedDays(1, 3650).default(5).meta({ attachedTo: "worktrees.cleanup.inactive" }),
-      settled: z.boolean().default(true).meta({ advanced: true }),
-      settledDays: boundedDays(0, 3650).default(6).meta({ advanced: true, attachedTo: "worktrees.cleanup.settled" }),
-      unchanged: z.boolean().default(true).meta({ advanced: true }),
-      keepLocalChanges: z.enum(["uncommitted", "all", "none"]).default("uncommitted").meta({ advanced: true }),
+      archived: z.boolean().default(true).describe("Clean up generated worktrees on archive.").meta({ projectOverride: true }),
+      merged: z.boolean().default(true).describe("Clean up merged worktrees.").meta({ projectOverride: true }),
+      inactive: z.boolean().default(true).describe("Clean up inactive worktrees.").meta({ projectOverride: true }),
+      inactiveDays: boundedDays(1, 3650).default(5).describe("Days without activity before cleanup.").meta({ attachedTo: "worktrees.cleanup.inactive", projectOverride: true }),
+      settled: z.boolean().default(true).describe("Clean up worktrees after a completed turn.").meta({ advanced: true, projectOverride: true }),
+      settledDays: boundedDays(0, 3650).default(6).describe("Days after completion before cleanup.").meta({ advanced: true, attachedTo: "worktrees.cleanup.settled", projectOverride: true }),
+      unchanged: z.boolean().default(true).describe("Clean up unchanged worktrees.").meta({ advanced: true, projectOverride: true }),
+      keepLocalChanges: z.enum(["uncommitted", "all", "none"]).default("uncommitted").describe("Choose which local changes prevent cleanup.").meta({ advanced: true }),
     }).prefault({}),
     root: nullableAbsolutePath("Worktree root must be an absolute directory path or null")
-      .default(null)
+      .default(null).describe("Absolute directory for generated worktrees, or null for the host default.")
       .meta({ format: "directory", resettable: true }),
   }).prefault({}),
   terminal: z.strictObject({
     defaultShell: nullableAbsolutePath("Default shell must be an absolute executable path or null")
-      .default(null)
+      .default(null).describe("Absolute path to the terminal shell, or null for the system default.")
       .meta({ format: "shell", resettable: true }),
   }).prefault({}),
 })
@@ -77,15 +77,19 @@ export type HostSettingsSnapshot = z.infer<typeof hostSettingsSnapshotSchema>
 export type HostSettingSection = keyof HostSettings
 
 type LeafEntries<T, Prefix extends string = ""> = {
-  [K in keyof T & string]: NonNullable<T[K]> extends Record<string, unknown>
-    ? LeafEntries<NonNullable<T[K]>, `${Prefix}${K}.`>
-    : [key: `${Prefix}${K}`, value: T[K]]
+  [K in keyof T & string]: NonNullable<T[K]> extends readonly unknown[]
+    ? [key: `${Prefix}${K}`, value: T[K]]
+    : NonNullable<T[K]> extends Record<string, unknown>
+      ? LeafEntries<NonNullable<T[K]>, `${Prefix}${K}.`>
+      : [key: `${Prefix}${K}`, value: T[K]]
 }[keyof T & string]
 
 type SectionPaths<T, Prefix extends string = ""> = {
-  [K in keyof T & string]: NonNullable<T[K]> extends Record<string, unknown>
-    ? `${Prefix}${K}` | SectionPaths<NonNullable<T[K]>, `${Prefix}${K}.`>
-    : never
+  [K in keyof T & string]: NonNullable<T[K]> extends readonly unknown[]
+    ? never
+    : NonNullable<T[K]> extends Record<string, unknown>
+      ? `${Prefix}${K}` | SectionPaths<NonNullable<T[K]>, `${Prefix}${K}.`>
+      : never
 }[keyof T & string]
 
 export type HostSettingKey = LeafEntries<HostSettings>[0]
@@ -94,6 +98,9 @@ export type HostSettingsPatch = { [K in HostSettingKey]?: HostSettingValueMap[K]
 export type HostSettingsSectionKey = SectionPaths<HostSettings>
 
 type JsonField = {
+  description?: string
+  cliWritable?: boolean
+  projectOverride?: boolean
   type?: string | string[]
   enum?: string[]
   minimum?: number
@@ -112,6 +119,11 @@ function walkSchema() {
   const sections: HostSettingsSectionKey[] = []
   const fields: Array<{
     key: HostSettingKey
+    scope: "host"
+    description: string
+    cliWritable: boolean
+    remoteWritable: false
+    projectOverride: boolean
     section: HostSettingSection
     kind: "boolean" | "enum" | "integer" | "directory" | "shell"
     defaultValue: unknown
@@ -133,7 +145,13 @@ function walkSchema() {
     const key = prefix.join(".") as HostSettingKey
     const kind = node.format
       ?? (node.enum ? "enum" : node.type === "boolean" ? "boolean" : "integer")
+    if (!node.description) throw new Error(`Missing setting description: ${key}`)
     fields.push({
+      scope: "host",
+      description: node.description,
+      cliWritable: node.cliWritable !== false,
+      remoteWritable: false,
+      projectOverride: node.projectOverride === true,
       key,
       section: prefix[0] as HostSettingSection,
       kind,
@@ -171,6 +189,9 @@ export type HostSettingDefinition = (typeof HOST_SETTING_DEFINITIONS)[number]
 export const HOST_SETTING_BY_KEY = Object.fromEntries(
   HOST_SETTING_DEFINITIONS.map(field => [field.key, field]),
 ) as Record<HostSettingKey, HostSettingDefinition>
+export const PROJECT_OVERRIDE_SETTING_KEYS = HOST_SETTING_DEFINITIONS
+  .filter(field => field.projectOverride)
+  .map(field => field.key) as readonly HostSettingKey[]
 export const hostSettingsPatchSchema = z.strictObject(walked.leafSchemas).partial()
 
 export function defaultHostSettings(): HostSettings {
@@ -248,4 +269,50 @@ export function parseHostSettingCliValue<K extends HostSettingKey>(key: K, raw: 
     throw new Error(`Use 'deskfleet-daemon settings reset ${key}' to restore the default`)
   }
   return validateHostSettingValue(key, raw)
+}
+
+const FORBIDDEN_OBJECT_KEYS = new Set(["__proto__", "constructor", "prototype"])
+
+function parseConfigObject(value: unknown, projectOnly: boolean): HostSettingsPatch {
+  const label = projectOnly ? "project config" : "host config"
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`Invalid ${label}: expected a JSON object`)
+  const flat: Record<string, unknown> = {}
+  const visit = (node: Record<string, unknown>, prefix: string): void => {
+    for (const [segment, child] of Object.entries(node)) {
+      if (FORBIDDEN_OBJECT_KEYS.has(segment)) throw new Error(`Forbidden key "${segment}" in ${label}`)
+      const path = prefix ? `${prefix}.${segment}` : segment
+      if (isHostSettingKey(path)) {
+        if (projectOnly && !HOST_SETTING_BY_KEY[path].projectOverride) {
+          throw new Error(`Setting "${path}" cannot be overridden by project config`)
+        }
+        flat[path] = child
+      } else if (isHostSettingsSectionKey(path)) {
+        if (!child || typeof child !== "object" || Array.isArray(child)) throw new Error(`Invalid section "${path}" in ${label}: expected an object`)
+        visit(child as Record<string, unknown>, path)
+      } else {
+        throw new Error(`Unknown setting key in ${label}: ${path}`)
+      }
+    }
+  }
+  visit(value as Record<string, unknown>, "")
+  return validateHostSettingsPatch(flat)
+}
+
+export const parseHostSettingsConfigFile = (value: unknown): HostSettingsPatch => parseConfigObject(value, false)
+export const validateProjectConfig = (value: unknown): HostSettingsPatch => parseConfigObject(value, true)
+
+export function buildNestedSettingsObject(patch: HostSettingsPatch): Record<string, unknown> {
+  const nested: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(patch)) {
+    if (value !== undefined) assignPath(nested, key.split("."), structuredClone(value))
+  }
+  return nested
+}
+
+export function mergeHostAndProjectSettings(hostSettings: HostSettings, projectOverrides: HostSettingsPatch): HostSettings {
+  const validated = validateHostSettingsPatch(projectOverrides)
+  for (const key of Object.keys(validated) as HostSettingKey[]) {
+    if (!HOST_SETTING_BY_KEY[key].projectOverride) throw new Error(`Setting "${key}" cannot be overridden by project config`)
+  }
+  return applyHostSettingsPatch(hostSettings, validated)
 }

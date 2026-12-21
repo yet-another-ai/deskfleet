@@ -1,3 +1,4 @@
+import { appearanceSettingsSchema } from "@deskfleet/protocol/settings-catalog"
 import { isAppLocale, type AppLocale } from "./i18n.ts"
 import { isTerminalThemeId, resolveTerminalTheme, validateTerminalColors, type TerminalColors, type TerminalThemeId } from "./terminal-theme.ts"
 
@@ -44,25 +45,13 @@ export interface AppearanceSettings {
   readingSpotlightStyle: ReadingSpotlightStyle
 }
 
+const { interfaceTextScale: _defaultInterfaceTextScale, ...parsedAppearanceDefaults } = appearanceSettingsSchema.parse({})
+
 export const DEFAULT_APPEARANCE_SETTINGS: AppearanceSettings = {
-  language: "system",
-  theme: "system",
-  themeHue: null,
-  themeHueDynamic: false,
-  interfaceFont: "",
-  terminalFont: "",
-  terminalLigatures: false,
-  terminalSeparateThemes: false,
-  terminalTheme: "deskfleet",
-  terminalColors: {},
-  terminalLightTheme: "catppuccin-latte",
-  terminalLightColors: {},
-  outlineAudio: false,
-  outlineAudioRgb: false,
-  outlineAudioMaxWidth: 48,
-  outlineAudioDecayMs: 140,
-  readingSpotlight: false,
-  readingSpotlightStyle: "aside",
+  ...parsedAppearanceDefaults,
+  language: parsedAppearanceDefaults.language as AppearanceSettings["language"],
+  terminalTheme: parsedAppearanceDefaults.terminalTheme as TerminalThemeId,
+  terminalLightTheme: parsedAppearanceDefaults.terminalLightTheme as TerminalThemeId,
 }
 
 export const DEFAULT_INTERFACE_FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif'
