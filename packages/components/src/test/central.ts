@@ -2,7 +2,7 @@ import { adminPlanQuotasFixture, creditRatesFixture, planCatalogFixture, quotaFi
 import { vi } from "vitest"
 import type { CreditRates, HostedPlan, PlanQuota, TrialSettings } from "@deskfleet/client/billing"
 import type { AdminPlanQuota } from "@deskfleet/client/central"
-import type { AdminTeamBillingPage, AdminTeamBillingQuery, TeamBilling } from "@deskfleet/client/billing"
+import type { AdminTeamBillingPage, AdminTeamBillingQuery, CheckoutRequest, TeamBilling } from "@deskfleet/client/billing"
 import type { AccountDeletionRequestPage } from "@deskfleet/client/account-deletion"
 import type { AiUsageQuery, TeamAiUsage, TeamAiUsageSessions } from "@deskfleet/client/ai-usage"
 import type { RegisterSuperAgentMachineSessionInput, SuperAgentConfig, SuperAgentConfigUpdate, SuperAgentSession, SuperAgentUsage } from "@deskfleet/client/super-agent"
@@ -123,7 +123,7 @@ export function fakeCentral(options: FakeCentralOptions = {}) {
     authorizeGithubApp: vi.fn(async () => {}),
     setGithubActAsYou: vi.fn(async (actAsYou: boolean) => ({ configured: true, manageUrl: "https://github.com/apps/deskfleet/installations/new", authorized: true, login: "ada", actAsYou })),
     billing: vi.fn(async (_teamId: string) => billingFixture({ relayedBytes: "0", activeSessionCount: 0, memberCount: state.members.length })),
-    checkout: vi.fn(async (_teamId: string, _plan: "go" | "pro", _requestId: string, _interval?: "month" | "year") => {}),
+    checkout: vi.fn(async (_teamId: string, _request: CheckoutRequest) => {}),
     billingPortal: vi.fn(async (_teamId: string) => {}),
     billingTeams: vi.fn(async (_query?: AdminTeamBillingQuery): Promise<AdminTeamBillingPage> => ({ teams: [], nextCursor: null })),
     setManualGrant: vi.fn(async (_teamId: string, _plan: "free" | "go" | "pro" | "enterprise" | null, _expiresAt: number | null, _reason: string) => {}),

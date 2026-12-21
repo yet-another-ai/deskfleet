@@ -18,6 +18,14 @@ export interface PlanQuota {
 }
 export type PlanCatalogEntry = PlanQuota & { plan: HostedPlan }
 export type BillingInterval = "month" | "year"
+export interface CheckoutSelection {
+  plan: "go" | "pro"
+  start: "trial" | "immediate"
+}
+export interface CheckoutRequest extends CheckoutSelection {
+  interval: BillingInterval
+  requestId: string
+}
 export interface BillingPrice {
   plan: "go" | "pro"
   interval: BillingInterval

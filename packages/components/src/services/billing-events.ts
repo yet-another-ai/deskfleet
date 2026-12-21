@@ -1,7 +1,7 @@
-import type { BillingInterval, BillingPlan } from "@deskfleet/client/billing"
+import type { BillingInterval, BillingPlan, CheckoutSelection } from "@deskfleet/client/billing"
 import { HttpError } from "@deskfleet/client/http-central"
 
-type CheckoutMetadata = { target_plan: "go" | "pro"; interval: BillingInterval; request_id: string }
+type CheckoutMetadata = { target_plan: "go" | "pro"; interval: BillingInterval; start: CheckoutSelection["start"]; request_id: string }
 type PortalMetadata = { source: "manage" | "payment_recovery" }
 export type BillingReturn = "checkout_success" | "checkout_cancel" | "portal"
 
@@ -22,7 +22,7 @@ export function billingReturn(value: string | null): BillingReturn | undefined {
 
 /** Do not send exception messages, Stripe URLs, or arbitrary provider codes. */
 export function billingFailure(reason: unknown): string {
-  const codes = ["payments_unavailable", "subscription_exists", "checkout_finished", "checkout_pending", "payment_required", "payment_provider_unavailable", "invalid_portal_configuration"]
+  const codes = ["payments_unavailable", "subscription_exists", "checkout_finished", "checkout_pending", "trial_unavailable", "payment_required", "payment_provider_unavailable", "invalid_portal_configuration"]
   if (!(reason instanceof HttpError)) return "network_or_open_failed"
   if (reason.code && codes.includes(reason.code)) return reason.code
   if (reason.status === 401 || reason.status === 403) return "access_denied"

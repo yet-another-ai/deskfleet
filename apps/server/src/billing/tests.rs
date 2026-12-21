@@ -188,15 +188,18 @@ async fn checkout_recovery_and_verified_payment_projection() {
     let config = fixture_config();
     let mut service = BillingService::new(config, "https://web.example.test".into()).unwrap();
     service.api_base = format!("http://{address}/v1");
-    let first = uuid::Uuid::new_v4().to_string();
+    let mut request: Checkout = serde_json::from_value(json!({
+        "plan": "go", "requestId": uuid::Uuid::new_v4().to_string()
+    }))
+    .unwrap();
     let second = uuid::Uuid::new_v4().to_string();
     let url = service
-        .checkout(&store, &team.id, &user.id, "go", "month", &first)
+        .checkout(&store, &team.id, &user.id, &request)
         .await
         .unwrap();
     assert_eq!(
         service
-            .checkout(&store, &team.id, &user.id, "go", "month", &first)
+            .checkout(&store, &team.id, &user.id, &request)
             .await
             .unwrap(),
         url
@@ -209,12 +212,14 @@ async fn checkout_recovery_and_verified_payment_projection() {
         .execute_raw(Statement::from_sql_and_values(
             DbBackend::Postgres,
             "UPDATE cp_checkout_attempts SET session_id=NULL,status='pending' WHERE request_id=$1",
-            vec![first.into()],
+            vec![request.request_id.into()],
         ))
         .await
         .unwrap();
+    request.request_id = second.clone();
+    request.start = Some(CheckoutStart::Immediate);
     service
-        .checkout(&store, &team.id, &user.id, "go", "month", &second)
+        .checkout(&store, &team.id, &user.id, &request)
         .await
         .unwrap();
     assert_eq!(provider_state.lock().unwrap().created, 2);
@@ -247,16 +252,10 @@ async fn checkout_recovery_and_verified_payment_projection() {
             }
         }));
     }
+    request.request_id = uuid::Uuid::new_v4().to_string();
     assert!(
         service
-            .checkout(
-                &store,
-                &team.id,
-                &user.id,
-                "go",
-                "month",
-                &uuid::Uuid::new_v4().to_string()
-            )
+            .checkout(&store, &team.id, &user.id, &request)
             .await
             .is_err(),
         "completed-but-unsynchronized payment cannot create a second subscription"
@@ -863,8 +862,7 @@ async fn free_trial_lifecycle_usage_conversion_and_single_trial_eligibility() {
         BillingService::new(fixture_config(), "https://web.example.test".into()).unwrap();
     service.api_base = format!("http://{address}/v1");
 
-    // Configure a 7-day trial, start checkout, then change the site setting to 14 days
-    // and verify retrying the same requestId keeps the original 7-day trial parameters.
+    // Immediate checkout skips the configured trial even for a new Team.
     store
         .update_trial_settings(
             &admin.id,
@@ -872,11 +870,35 @@ async fn free_trial_lifecycle_usage_conversion_and_single_trial_eligibility() {
         )
         .await
         .unwrap();
-    let req_id = uuid::Uuid::new_v4().to_string();
-    let url = service
-        .checkout(&store, &team.id, &user.id, "go", "month", &req_id)
+    let mut request: Checkout = serde_json::from_value(json!({
+        "plan": "go", "interval": "month", "requestId": uuid::Uuid::new_v4().to_string(),
+        "start": "immediate"
+    }))
+    .unwrap();
+    let paid_url = service
+        .checkout(&store, &team.id, &user.id, &request)
         .await
         .unwrap();
+    assert_eq!(provider_state.lock().unwrap().checkout_trials, vec![None]);
+
+    // Reusing the paid request ID must never redirect a trial user to a charge.
+    request.start = Some(CheckoutStart::Trial);
+    let conflict = service
+        .checkout(&store, &team.id, &user.id, &request)
+        .await
+        .unwrap_err();
+    assert_eq!(conflict.code, "invalid_request");
+
+    let req_id = uuid::Uuid::new_v4().to_string();
+    request.request_id = req_id.clone();
+    let url = service
+        .checkout(&store, &team.id, &user.id, &request)
+        .await
+        .unwrap();
+    assert_ne!(url, paid_url);
+    assert_eq!(provider_state.lock().unwrap().expired, 1);
+
+    // The trial request retains its original length when the site setting changes.
     store
         .update_trial_settings(
             &admin.id,
@@ -896,14 +918,14 @@ async fn free_trial_lifecycle_usage_conversion_and_single_trial_eligibility() {
         .unwrap();
     assert_eq!(
         service
-            .checkout(&store, &team.id, &user.id, "go", "month", &req_id)
+            .checkout(&store, &team.id, &user.id, &request)
             .await
             .unwrap(),
         url
     );
     assert_eq!(
         provider_state.lock().unwrap().checkout_trials,
-        vec![Some("7".to_owned())]
+        vec![None, Some("7".to_owned())]
     );
     // Restore default 7-day trial setting for other tests sharing the database.
     store
@@ -924,11 +946,11 @@ async fn free_trial_lifecycle_usage_conversion_and_single_trial_eligibility() {
         let customer = state.customer.clone();
         state
             .sessions
-            .get_mut(&format!("cs_{}_1", team.id))
+            .get_mut(&format!("cs_{}_2", team.id))
             .unwrap()["status"] = json!("complete");
         state
             .sessions
-            .get_mut(&format!("cs_{}_1", team.id))
+            .get_mut(&format!("cs_{}_2", team.id))
             .unwrap()["subscription"] = json!(sub);
         state.subscription = Some(json!({
             "id": sub,
@@ -1141,14 +1163,26 @@ async fn free_trial_lifecycle_usage_conversion_and_single_trial_eligibility() {
         ))
         .await
         .unwrap();
-    let second_req = uuid::Uuid::new_v4().to_string();
+    let mut next: Checkout = serde_json::from_value(json!({
+        "plan": "pro", "interval": "year", "requestId": uuid::Uuid::new_v4().to_string(),
+        "start": "trial"
+    }))
+    .unwrap();
+    let unavailable = service
+        .checkout(&store, &team.id, &user.id, &next)
+        .await
+        .unwrap_err();
+    assert_eq!(unavailable.status, StatusCode::CONFLICT);
+    assert_eq!(unavailable.code, "trial_unavailable");
+
+    next.start = None;
     service
-        .checkout(&store, &team.id, &user.id, "pro", "year", &second_req)
+        .checkout(&store, &team.id, &user.id, &next)
         .await
         .unwrap();
     assert_eq!(
         provider_state.lock().unwrap().checkout_trials,
-        vec![Some("7".to_owned()), None]
+        vec![None, Some("7".to_owned()), None]
     );
     handle.stop(true).await;
     task.await.unwrap().unwrap();

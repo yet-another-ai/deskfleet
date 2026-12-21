@@ -145,7 +145,7 @@ test("Team admins choose an offer and reuse its checkout request id when retryin
   await button("Upgrade to Go")!.trigger("click"); await flushPromises()
   expect(fake.central.checkout).toHaveBeenCalledTimes(2)
   expect(fake.central.checkout.mock.calls[1]).toEqual(fake.central.checkout.mock.calls[0])
-  expect(fake.central.checkout.mock.calls[0]).toEqual(["team-1", "go", expect.any(String), "month"])
+  expect(fake.central.checkout.mock.calls[0]).toEqual(["team-1", { plan: "go", requestId: expect.any(String), interval: "month", start: "immediate" }])
 })
 
 test.each([false, true])("returning to an earlier offer creates a new checkout after its replacement (first result uncertain: %s)", async uncertain => {
@@ -157,8 +157,8 @@ test.each([false, true])("returning to an earlier offer creates a new checkout a
     await button(label)!.trigger("click"); await flushPromises()
   }
   const calls = fake.central.checkout.mock.calls
-  expect(calls.map(call => call.slice(0, 2))).toEqual([["team-1", "go"], ["team-1", "pro"], ["team-1", "go"]])
-  expect(calls[2]![2]).not.toBe(calls[0]![2])
+  expect(calls.map(([team, request]) => [team, request.plan])).toEqual([["team-1", "go"], ["team-1", "pro"], ["team-1", "go"]])
+  expect(calls[2]![1].requestId).not.toBe(calls[0]![1].requestId)
 })
 
 test("an explicitly finished checkout gets a new request id on the next attempt", async () => {
@@ -173,7 +173,7 @@ test("an explicitly finished checkout gets a new request id on the next attempt"
   }
   const calls = fake.central.checkout.mock.calls
   expect(calls[1]).toEqual(calls[0])
-  expect(calls[2]![2]).not.toBe(calls[1]![2])
+  expect(calls[2]![1].requestId).not.toBe(calls[1]![1].requestId)
 })
 
 test("annual billing creates a yearly checkout and keeps monthly request ids separate", async () => {
@@ -189,12 +189,12 @@ test("annual billing creates a yearly checkout and keeps monthly request ids sep
   expect(usage().get('[data-plan-comparison="free"]').text()).toContain("Current plan")
   expect(usage().findAll("[data-plan-team-turn]").map(row => [row.attributes("data-plan-team-turn"), row.get("dd").text()])).toEqual([["false", "Not included"], ["false", "Not included"], ["true", "Included"]])
   await button("Upgrade to Go")!.trigger("click"); await flushPromises()
-  expect(fake.central.checkout.mock.calls[0]).toEqual(["team-1", "go", expect.any(String), "year"])
-  const yearlyId = fake.central.checkout.mock.calls[0]![2]
+  expect(fake.central.checkout.mock.calls[0]).toEqual(["team-1", { plan: "go", requestId: expect.any(String), interval: "year", start: "immediate" }])
+  const yearlyId = fake.central.checkout.mock.calls[0]![1].requestId
   await usage().get("[data-billing-interval-option='month']").trigger("click")
   await button("Upgrade to Go")!.trigger("click"); await flushPromises()
-  expect(fake.central.checkout.mock.calls[1]).toEqual(["team-1", "go", expect.any(String), "month"])
-  expect(fake.central.checkout.mock.calls[1]![2]).not.toBe(yearlyId)
+  expect(fake.central.checkout.mock.calls[1]).toEqual(["team-1", { plan: "go", requestId: expect.any(String), interval: "month", start: "immediate" }])
+  expect(fake.central.checkout.mock.calls[1]![1].requestId).not.toBe(yearlyId)
 })
 
 test("configured Enterprise contact is offered without checkout", async () => {
@@ -262,7 +262,7 @@ test("checkout funnel captures the selected interval and request identity, never
   await usage().get("[data-billing-interval-option='year']").trigger("click")
   expect(vi.mocked(trackEvent).mock.calls.map(([name]) => name)).not.toContain("billing_interval_selected")
   await button("Upgrade to Go")!.trigger("click")
-  const metadata = { outcome: "started" as const, target_plan: "go" as const, interval: "year" as const, request_id: fake.central.checkout.mock.calls[0]![2] }
+  const metadata = { outcome: "started" as const, target_plan: "go" as const, interval: "year" as const, start: "immediate" as const, request_id: fake.central.checkout.mock.calls[0]![1].requestId }
   expect(trackEvent).toHaveBeenCalledWith("billing_checkout", metadata)
   await usage().get("[data-billing-interval-option='month']").trigger("click")
   opened.resolve()
@@ -277,7 +277,7 @@ test("checkout retries report bounded failure categories without exception text"
     fake.central.checkout.mockRejectedValueOnce(new HttpError(409, "private Stripe URL and customer info", undefined, "checkout_pending"))
   })
   await button("Upgrade to Pro")!.trigger("click"); await flushPromises()
-  const metadata = { target_plan: "pro" as const, interval: "month" as const, request_id: fake.central.checkout.mock.calls[0]![2] }
+  const metadata = { target_plan: "pro" as const, interval: "month" as const, start: "immediate" as const, request_id: fake.central.checkout.mock.calls[0]![1].requestId }
   expect(trackEvent).toHaveBeenCalledWith("billing_checkout", { outcome: "failed", ...metadata, reason: "checkout_pending" })
   await button("Upgrade to Pro")!.trigger("click"); await flushPromises()
   expect(trackEvent).toHaveBeenCalledWith("billing_checkout", { outcome: "started", ...metadata })
@@ -417,7 +417,7 @@ test("mobile hides plans, billing actions, and prices while keeping Team usage m
   expect(trackEvent).not.toHaveBeenCalled()
 })
 
-test("trial-eligible Teams see free-trial offers and trigger normal checkout", async () => {
+test("trial and immediate checkout use separate request IDs and retry the selected offer", async () => {
   const fake = await setup(fake => fake.central.billing.mockResolvedValue({
     ...free(),
     canManageBilling: true,
@@ -430,10 +430,39 @@ test("trial-eligible Teams see free-trial offers and trigger normal checkout", a
   }))
   const goCard = usage().get('[data-plan-comparison="go"]')
   expect(goCard.text()).toContain("7-day free trial · Payment method required")
-  expect(goCard.get("button").text()).toBe("Start 7-day free trial")
-  await goCard.get("button").trigger("click")
+  const [trial, pay] = goCard.findAll("button")
+  expect(trial!.text()).toBe("Start 7-day free trial")
+  expect(pay!.text()).toBe("Pay now")
+  expect(pay!.attributes("aria-label")).toContain("Alipay")
+  expect(pay!.find("img").exists()).toBe(true)
+  expect(usage().get('[data-plan-comparison="pro"]').findAll("button")).toHaveLength(2)
+  fake.central.checkout.mockRejectedValueOnce(new Error("Response lost")).mockRejectedValueOnce(new Error("Response lost"))
+  for (const choice of [trial!, pay!, pay!]) {
+    await choice.trigger("click")
+    await flushPromises()
+  }
+  const [first, second, retry] = fake.central.checkout.mock.calls
+  expect(first).toEqual(["team-1", { plan: "go", start: "trial", interval: "month", requestId: expect.any(String) }])
+  expect(second).toEqual(["team-1", { plan: "go", start: "immediate", interval: "month", requestId: expect.any(String) }])
+  expect(second![1].requestId).not.toBe(first![1].requestId)
+  expect(retry).toEqual(second)
+  expect(trackEvent).toHaveBeenCalledWith("billing_checkout", expect.objectContaining({ outcome: "started", start: "trial" }))
+  expect(trackEvent).toHaveBeenCalledWith("billing_checkout", expect.objectContaining({ outcome: "started", start: "immediate" }))
+})
+
+test("a stale trial offer refreshes without starting a paid subscription", async () => {
+  const fake = await setup(fake => {
+    const billing = { ...free(), canManageBilling: true, trialDays: 7 }
+    fake.central.billing.mockResolvedValueOnce({ ...billing, trialEligible: true }).mockResolvedValue({ ...billing, trialEligible: false })
+    fake.central.checkout.mockRejectedValueOnce(new HttpError(409, "stale", undefined, "trial_unavailable"))
+  })
+  await usage().get("[data-billing-interval-option='year']").trigger("click")
+  await usage().get('[data-plan-comparison="pro"] button').trigger("click")
   await flushPromises()
-  expect(fake.central.checkout).toHaveBeenCalledExactlyOnceWith("team-1", "go", expect.any(String), "month")
+  expect(fake.central.checkout).toHaveBeenCalledExactlyOnceWith("team-1", { plan: "pro", start: "trial", interval: "year", requestId: expect.any(String) })
+  expect(usage().get('[role="alert"]').text()).toContain("can no longer start a free trial")
+  expect(button("Upgrade to Pro")).toBeDefined()
+  expect(button("Pay now")).toBeUndefined()
 })
 
 test("trialing subscriptions distinguish scheduled billing from trial cancellation", async () => {

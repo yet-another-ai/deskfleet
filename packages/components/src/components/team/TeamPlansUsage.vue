@@ -4,7 +4,7 @@ import { useAsyncState, useEventListener } from "@vueuse/core"
 import { computed, ref, useId, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { intlLocale, type AppLocale } from "@deskfleet/client/i18n"
-import type { BillingInterval } from "@deskfleet/client/billing"
+import type { BillingInterval, CheckoutSelection } from "@deskfleet/client/billing"
 import type { Team } from "@deskfleet/client/central"
 import { HttpError } from "@deskfleet/client/http-central"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
@@ -24,7 +24,7 @@ const account = useAccountSession()!
 const client = usePlatformClient()
 const mobile = computed(() => !!client.mobile)
 const central = account.central
-const pending = ref<"go" | "pro" | "portal">()
+const pending = ref<CheckoutSelection | "portal">()
 const checkoutOpened = ref(false)
 const actionError = ref<string>()
 const interval = ref<BillingInterval>("month")
@@ -98,7 +98,7 @@ function selectInterval(value: BillingInterval): void {
   interval.value = value
 }
 
-async function open(target: "go" | "pro" | "portal", source: "manage" | "payment_recovery" = "manage"): Promise<void> {
+async function open(target: CheckoutSelection | "portal", source: "manage" | "payment_recovery" = "manage"): Promise<void> {
   if (pending.value) return
   pending.value = target
   actionError.value = undefined
@@ -116,16 +116,23 @@ async function open(target: "go" | "pro" | "portal", source: "manage" | "payment
       }
     }
     else {
-      const key = `${props.team.id}:${target}:${interval.value}`
+      const { plan, start } = target
+      const key = `${teamId}:${plan}:${interval.value}:${start}`
       const requestId = checkoutIds.get(key) ?? crypto.randomUUID()
       checkoutIds.set(key, requestId)
-      const metadata = { target_plan: target, interval: interval.value, request_id: requestId }
+      const metadata = { target_plan: plan, start, interval: interval.value, request_id: requestId }
       trackEvent("billing_checkout", { outcome: "started", ...metadata })
       try {
-        await central.checkout(props.team.id, target, requestId, metadata.interval)
+        await central.checkout(teamId, { plan, start, requestId, interval: metadata.interval })
       }
       catch (reason) {
         if (sameActor()) trackEvent("billing_checkout", { outcome: "failed", ...metadata, reason: billingFailure(reason) })
+        if (reason instanceof HttpError && reason.code === "trial_unavailable" && sameActor()) {
+          checkoutIds.delete(key)
+          actionError.value = t("billing.trialUnavailable")
+          await load()
+          return
+        }
         if (reason instanceof HttpError && reason.code === "checkout_finished") checkoutIds.delete(key)
         throw reason
       }
