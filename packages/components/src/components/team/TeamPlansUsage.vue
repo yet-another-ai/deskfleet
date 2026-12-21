@@ -6,7 +6,6 @@ import { useI18n } from "vue-i18n"
 import { intlLocale, type AppLocale } from "@deskfleet/client/i18n"
 import type { BillingInterval, CheckoutSelection } from "@deskfleet/client/billing"
 import type { Team } from "@deskfleet/client/central"
-import { HttpError } from "@deskfleet/client/http-central"
 import { useAccountSession } from "../../composables/useAccountSession.ts"
 import { usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { fileSize } from "../../services/file-format.ts"
@@ -129,15 +128,17 @@ async function open(target: CheckoutSelection | "portal", source: "manage" | "pa
         await central.checkout(teamId, { plan, start, requestId, interval: metadata.interval })
       }
       catch (reason) {
-        if (sameActor()) trackEvent("billing_checkout", { outcome: "failed", ...metadata, reason: billingFailure(reason) })
-        if (reason instanceof HttpError && reason.code === "trial_unavailable" && sameActor()) {
+        if (!sameActor()) return
+        const failure = billingFailure(reason)
+        trackEvent("billing_checkout", { outcome: "failed", ...metadata, reason: failure })
+        if (failure === "trial_unavailable") {
           checkoutIds.delete(key)
           trialRejected = true
           actionError.value = t("billing.trialUnavailable")
           await load()
           return
         }
-        if (reason instanceof HttpError && reason.code === "checkout_finished") checkoutIds.delete(key)
+        if (failure === "checkout_finished") checkoutIds.delete(key)
         throw reason
       }
       // Opening succeeded; it replaces any previous unpaid attempt for this Team.

@@ -18,6 +18,11 @@ export interface PlanQuota {
 }
 export type PlanCatalogEntry = PlanQuota & { plan: HostedPlan }
 export type BillingInterval = "month" | "year"
+/** Fixed provider-independent failures shared by IPC diagnostics and billing recovery. */
+export const BILLING_ERROR_CODES: ReadonlySet<string> = new Set([
+  "payments_unavailable", "subscription_exists", "checkout_finished", "checkout_pending",
+  "trial_unavailable", "payment_required", "payment_provider_unavailable", "invalid_portal_configuration",
+])
 export interface CheckoutSelection {
   plan: "go" | "pro"
   start: "trial" | "immediate"

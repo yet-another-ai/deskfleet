@@ -2,7 +2,7 @@ import { planCatalogFixture, quotaFixture } from "../../test/plan-quotas.ts"
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils"
 import { afterEach, expect, test, vi } from "vitest"
 import type { TeamBilling } from "@deskfleet/client/billing"
-import { HttpError } from "@deskfleet/client/http-central"
+import { deserializeCentralRequestError, HttpError, serializeCentralRequestError } from "@deskfleet/client/request-diagnostics"
 import { accountSessionKey, createAccountSession, type AccountSession } from "../../composables/useAccountSession.ts"
 import { platformClientKey, usePlatformClient } from "../../composables/usePlatformClient.ts"
 import { i18n } from "../../i18n/index.ts"
@@ -38,6 +38,7 @@ async function setup(configure?: (fake: ReturnType<typeof fakeCentral>) => void,
 const free = (usage = { relayedBytes: "0", activeSessionCount: 3, memberCount: 3 }): TeamBilling => ({
   ...billingFixture(usage), plan: "free", limits: quotaFixture.free, paymentsAvailable: true,
 })
+const viaDesktop = (error: HttpError) => deserializeCentralRequestError(serializeCentralRequestError(error)!)
 const button = (label: string) => usage().findAll("button").find(value => value.text() === label)
 
 test.each([["0", "0 B"], ["1610612736", "1.5 GiB"]])("unlimited relay shows %s used without a bar that reads as a limit", async (bytes, formatted) => {
@@ -161,12 +162,13 @@ test.each([false, true])("returning to an earlier offer creates a new checkout a
   expect(calls[2]![1].requestId).not.toBe(calls[0]![1].requestId)
 })
 
-test("an explicitly finished checkout gets a new request id on the next attempt", async () => {
+test.each(["web", "desktop"])("an explicitly finished checkout on %s gets a new request id on the next attempt", async platform => {
   const fake = await setup(fake => {
     fake.central.billing.mockResolvedValue({ ...free(), canManageBilling: true })
+    const finished = new HttpError(409, "Start a new checkout request", undefined, "checkout_finished")
     fake.central.checkout
       .mockRejectedValueOnce(new Error("Response lost"))
-      .mockRejectedValueOnce(new HttpError(409, "Start a new checkout request", undefined, "checkout_finished"))
+      .mockRejectedValueOnce(platform === "desktop" ? viaDesktop(finished) : finished)
   })
   for (let attempt = 0; attempt < 3; attempt++) {
     await button("Upgrade to Go")!.trigger("click"); await flushPromises()
@@ -450,11 +452,14 @@ test("trial and immediate checkout use separate request IDs and retry the select
   expect(trackEvent).toHaveBeenCalledWith("billing_checkout", expect.objectContaining({ outcome: "started", start: "immediate" }))
 })
 
-test.each([false, true])("a rejected trial stays hidden after refresh without starting a paid subscription (summary still eligible: %s)", async trialEligible => {
+test.each([
+  ["web", false], ["web", true], ["desktop", true],
+] as const)("a rejected trial stays hidden on %s without starting a paid subscription (summary still eligible: %s)", async (platform, trialEligible) => {
   const fake = await setup(fake => {
     const billing = { ...free(), canManageBilling: true, trialDays: 7 }
     fake.central.billing.mockResolvedValueOnce({ ...billing, trialEligible: true }).mockResolvedValue({ ...billing, trialEligible })
-    fake.central.checkout.mockRejectedValueOnce(new HttpError(409, "stale", undefined, "trial_unavailable"))
+    const rejection = new HttpError(409, "stale", undefined, "trial_unavailable")
+    fake.central.checkout.mockRejectedValueOnce(platform === "desktop" ? viaDesktop(rejection) : rejection)
   })
   await usage().get("[data-billing-interval-option='year']").trigger("click")
   await usage().get('[data-plan-comparison="pro"] button').trigger("click")
@@ -462,6 +467,7 @@ test.each([false, true])("a rejected trial stays hidden after refresh without st
   expect(fake.central.checkout).toHaveBeenCalledExactlyOnceWith("team-1", { plan: "pro", start: "trial", interval: "year", requestId: expect.any(String) })
   expect(fake.central.billing).toHaveBeenCalledTimes(2)
   expect(usage().get('[role="alert"]').text()).toContain("can no longer start a free trial")
+  expect(trackEvent).toHaveBeenCalledWith("billing_checkout", expect.objectContaining({ outcome: "failed", reason: "trial_unavailable" }))
   expect(button("Upgrade to Pro")).toBeDefined()
   expect(button("Pay now (Alipay accepted)")).toBeUndefined()
 })

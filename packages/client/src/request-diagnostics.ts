@@ -1,4 +1,5 @@
 import { MANAGEMENT_METHODS } from "@deskfleet/protocol/generated/central-control"
+import { BILLING_ERROR_CODES } from "./billing.ts"
 import type { DesktopErrorReason } from "./desktop-media.ts"
 
 export type RequestFailureKind = "network" | "timeout" | "cancelled" | "http" | "decode"
@@ -93,6 +94,7 @@ const apiErrorCodes = new Set([
   "invalid_request", "unauthorized", "invalid_credentials", "forbidden", "internal", "not_found", "conflict", "rate_limited",
   "machine_offline", "machine_busy", "daemon_timeout", "daemon_error", "turn_service_unavailable",
   "github_unavailable", "github_repository_inaccessible",
+  ...BILLING_ERROR_CODES,
   "super_agent_disabled", "super_agent_unavailable", "super_agent_conflict",
 ])
 const syscalls = new Set(["connect", "read", "write", "getaddrinfo", "getnameinfo", "shutdown"])
