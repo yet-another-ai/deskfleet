@@ -87,7 +87,11 @@ Repository-local and enabled worktree config allow unrelated tool metadata,
 unknown keys, filter drivers (including Git LFS), `core.fsmonitor`, and
 `core.hooksPath`. Settings already overridden for automatic commands do not
 reject the repository or prevent watching its changes. Filter overrides cover
-initialized submodules as well as the root checkout. The wrapper rejects other
+initialized submodules as well as the root checkout. Dynamic filter overrides use
+Git's separate environment key/value pairs, preserving names containing `=`.
+Names requiring an override must be valid UTF-8 without NUL bytes so the
+JavaScript/process boundary preserves the exact driver name; metadata-only
+filter sections do not need overrides. The wrapper rejects other
 known executable helpers, includes, and transport settings that could override
 its policy; automatic Git maintenance is disabled. This targeted list must be
 reviewed when Git operations or supported Git configuration features change.

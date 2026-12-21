@@ -49,6 +49,68 @@ test("Git status accepts unrelated repository and branch configuration", async t
 })
 
 for (const scope of ["local", "worktree"] as const) {
+  test(`Git preserves equals signs and Unicode in ${scope} filter override keys`, async t => {
+    const { root, directory } = await fixture(t)
+    let checkout = root
+    if (scope === "worktree") {
+      checkout = join(directory, "linked")
+      await git(root, "worktree", "add", "--detach", checkout, "HEAD")
+      await git(root, "config", "extensions.worktreeConfig", "true")
+    }
+    const names = ["copy=identity", "文本转换"]
+    for (const name of names) await git(checkout, "config", `--${scope}`, `filter.${name}.required`, "true")
+    const configPath = await git(checkout, "rev-parse", "--path-format=absolute", "--git-path", scope === "worktree" ? "config.worktree" : "config")
+    const configBefore = await readFile(configPath)
+    const preflight = await gitInspectPolicy(checkout)
+    for (const name of names) {
+      assert.ok(preflight.disabledFilters.includes(name))
+      for (const field of ["clean", "smudge", "process", "required"]) {
+        const result = await executeGit(["-C", checkout, "config", "--get", `filter.${name}.${field}`])
+        assert.equal(result.stdout.trimEnd(), field === "required" ? "false" : "")
+      }
+    }
+    assert.deepEqual(await readFile(configPath), configBefore)
+  })
+}
+
+test("Git preflight checks filter name encoding only for driver settings", async t => {
+  const { root } = await fixture(t)
+  const configPath = join(root, ".git", "config")
+  const configBefore = await readFile(configPath)
+  const filtersBefore = (await gitInspectPolicy(root)).disabledFilters
+  const section = Buffer.concat([configBefore, Buffer.from('\n[filter "'), Buffer.from([0xff]), Buffer.from('"]\n')])
+  await writeFile(configPath, Buffer.concat([section, Buffer.from("description = metadata\n")]))
+  assert.deepEqual((await gitInspectPolicy(root)).disabledFilters, filtersBefore)
+
+  const driverConfig = Buffer.concat([section, Buffer.from("required = true\n")])
+  await writeFile(configPath, driverConfig)
+  await assert.rejects(gitInspectPolicy(root), /filter names must be valid UTF-8/u)
+  assert.ok((await gitWatchState(root))?.tracked.includes("file.txt"))
+  assert.deepEqual(await readFile(configPath), driverConfig)
+})
+
+test("Git preserves submodule filter override keys in parent commands", async t => {
+  const { root, directory } = await fixture(t)
+  const source = join(directory, "module-source")
+  await git(directory, "clone", root, source)
+  await git(root, "-c", "protocol.file.allow=always", "submodule", "add", source, "module")
+  const module = join(root, "module")
+  const names = ["module=copy", "模块"]
+  for (const name of names) await git(module, "config", `filter.${name}.required`, "true")
+  const configPath = await git(module, "rev-parse", "--path-format=absolute", "--git-path", "config")
+  const configBefore = await readFile(configPath)
+  const parentConfig = await readFile(join(root, ".git", "config"))
+  const preflight = await gitInspectPolicy(root)
+  for (const name of names) {
+    assert.ok(preflight.disabledFilters.includes(name))
+    const result = await executeGit(["-C", root, "config", "--get", `filter.${name}.required`])
+    assert.equal(result.stdout.trimEnd(), "false")
+  }
+  assert.deepEqual(await readFile(configPath), configBefore)
+  assert.deepEqual(await readFile(join(root, ".git", "config")), parentConfig)
+})
+
+for (const scope of ["local", "worktree"] as const) {
   test(`Git accepts ${scope} filters and overrides them during inspection and checkout`, async t => {
     const { root, directory } = await fixture(t)
     await writeFile(join(root, "custom.txt"), "custom source\n")

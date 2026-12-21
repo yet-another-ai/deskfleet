@@ -393,7 +393,7 @@ fn validate_submodules(
             Ok(_) => {
                 let sub_layout = resolve_checkout_layout(&sub_root)?;
                 let validated = validate_single_repo(sub_layout)?;
-                collect_filter_names(&validated.effective_config, disabled_filters);
+                collect_filter_names(&validated.effective_config, disabled_filters)?;
                 if let Some(sub_workdir) = validated.layout.workdir.as_deref() {
                     validate_submodules(
                         sub_workdir,
@@ -428,20 +428,39 @@ struct ConfigMetadata {
     branch_configs: Vec<GitBranchConfig>,
 }
 
-fn collect_filter_names(effective: &File, filters: &mut BTreeSet<String>) {
+fn collect_filter_names(effective: &File, filters: &mut BTreeSet<String>) -> Result<(), Error> {
     for section in effective.sections() {
         let header = section.header();
         if header.name().eq_ignore_ascii_case(b"filter")
             && let Some(subsection) = header.subsection_name()
         {
-            filters.insert(String::from_utf8_lossy(subsection.as_ref()).into_owned());
+            if !section.body().value_names().any(|key| {
+                matches!(
+                    key.to_ascii_lowercase().as_str(),
+                    "clean" | "smudge" | "process" | "required"
+                )
+            }) {
+                continue;
+            }
+            // Names must survive the JS string and process-environment boundary
+            // exactly; replacement characters would configure a different driver.
+            let name = std::str::from_utf8(subsection.as_ref()).map_err(|_| {
+                Error::Policy("Git filter names must be valid UTF-8 for automation".to_owned())
+            })?;
+            if name.contains('\0') {
+                return Err(Error::Policy(
+                    "Git filter names cannot contain NUL bytes for automation".to_owned(),
+                ));
+            }
+            filters.insert(name.to_owned());
         }
     }
+    Ok(())
 }
 
-fn extract_config_metadata(effective: &File) -> ConfigMetadata {
+fn extract_config_metadata(effective: &File) -> Result<ConfigMetadata, Error> {
     let mut disabled_filters = BTreeSet::new();
-    collect_filter_names(effective, &mut disabled_filters);
+    collect_filter_names(effective, &mut disabled_filters)?;
     let mut remotes: BTreeMap<String, GitRemote> = BTreeMap::new();
     let mut branches: BTreeMap<String, GitBranchConfig> = BTreeMap::new();
 
@@ -511,13 +530,13 @@ fn extract_config_metadata(effective: &File) -> ConfigMetadata {
         .string("push.default")
         .map(|val| String::from_utf8_lossy(val.as_ref()).into_owned());
 
-    ConfigMetadata {
+    Ok(ConfigMetadata {
         disabled_filters,
         remotes: remotes.into_values().collect(),
         remote_push_default,
         push_default,
         branch_configs: branches.into_values().collect(),
-    }
+    })
 }
 
 /// Validate repository policy and return metadata needed for safe CLI execution and branch projection.
@@ -528,7 +547,7 @@ pub fn inspect_policy(path: &Path, git_dir_only: bool) -> Result<PolicyPreflight
         resolve_checkout_layout(path)?
     };
     let validated = validate_single_repo(layout)?;
-    let metadata = extract_config_metadata(&validated.effective_config);
+    let metadata = extract_config_metadata(&validated.effective_config)?;
     let mut disabled_filters = metadata.disabled_filters;
     if !git_dir_only && let Some(workdir) = validated.layout.workdir.as_deref() {
         let mut seen = HashSet::new();
@@ -590,6 +609,46 @@ pub fn watch_state(root: &Path) -> Result<Option<WatchState>, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn config_from_bytes(bytes: &[u8]) -> File {
+        File::from_bytes_owned(
+            &mut bytes.to_vec(),
+            Metadata::from(Source::Local),
+            init::Options::default(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn filter_names_preserve_unicode_and_equals_signs() {
+        let config = config_from_bytes(
+            "[filter \"asset=日本語\"]\nrequired = true\n[filter \"asset=日本語\"]\nclean =\n"
+                .as_bytes(),
+        );
+        let mut filters = BTreeSet::new();
+        collect_filter_names(&config, &mut filters).unwrap();
+        assert_eq!(filters, BTreeSet::from(["asset=日本語".to_owned()]));
+    }
+
+    #[test]
+    fn filter_names_reject_lossy_or_unrepresentable_environment_keys() {
+        for bytes in [
+            b"[filter \"legacy-\xff\"]\nrequired = true\n".as_slice(),
+            b"[filter \"legacy-\0\"]\nrequired = true\n".as_slice(),
+        ] {
+            let config = config_from_bytes(bytes);
+            let result = collect_filter_names(&config, &mut BTreeSet::new());
+            assert!(matches!(result, Err(Error::Policy(_))));
+        }
+    }
+
+    #[test]
+    fn filter_metadata_does_not_require_an_override() {
+        let config = config_from_bytes(b"[filter \"legacy-\xff\"]\ndescription = metadata\n");
+        let mut filters = BTreeSet::new();
+        collect_filter_names(&config, &mut filters).unwrap();
+        assert!(filters.is_empty());
+    }
 
     #[test]
     fn prohibited_key_matches_security_policy() {
