@@ -432,8 +432,8 @@ test("trial and immediate checkout use separate request IDs and retry the select
   expect(goCard.text()).toContain("7-day free trial · Payment method required")
   const [trial, pay] = goCard.findAll("button")
   expect(trial!.text()).toBe("Start 7-day free trial")
-  expect(pay!.text()).toBe("Pay now")
-  expect(pay!.attributes("aria-label")).toContain("Alipay")
+  expect(pay!.text()).toBe("Pay now (Alipay accepted)")
+  expect(pay!.attributes("aria-label")).toContain(pay!.text())
   expect(pay!.find("img").exists()).toBe(true)
   expect(usage().get('[data-plan-comparison="pro"]').findAll("button")).toHaveLength(2)
   fake.central.checkout.mockRejectedValueOnce(new Error("Response lost")).mockRejectedValueOnce(new Error("Response lost"))
@@ -462,7 +462,7 @@ test("a stale trial offer refreshes without starting a paid subscription", async
   expect(fake.central.checkout).toHaveBeenCalledExactlyOnceWith("team-1", { plan: "pro", start: "trial", interval: "year", requestId: expect.any(String) })
   expect(usage().get('[role="alert"]').text()).toContain("can no longer start a free trial")
   expect(button("Upgrade to Pro")).toBeDefined()
-  expect(button("Pay now")).toBeUndefined()
+  expect(button("Pay now (Alipay accepted)")).toBeUndefined()
 })
 
 test("trialing subscriptions distinguish scheduled billing from trial cancellation", async () => {
