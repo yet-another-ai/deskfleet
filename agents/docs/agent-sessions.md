@@ -83,12 +83,23 @@ and unlinks that entry only. Even a literal `git clean` pathspec can recurse
 if another Session replaces a file with a directory. The daemon never follows
 a symlink to delete its target. Reset, switch, and fast-forward still use Git.
 
-Repository-local and enabled worktree config allow unrelated tool metadata and
-other unknown keys. The wrapper rejects known executable helpers, includes,
-filters, and transport settings that could override its policy; automatic Git
-maintenance is disabled. This targeted list must be reviewed when Git operations
-or supported Git configuration features change. Git still reads permitted
-settings, so unknown future Git settings are not guaranteed to be harmless.
+Repository-local and enabled worktree config allow unrelated tool metadata,
+unknown keys, filter drivers (including Git LFS), `core.fsmonitor`, and
+`core.hooksPath`. Settings already overridden for automatic commands do not
+reject the repository or prevent watching its changes. Filter overrides cover
+initialized submodules as well as the root checkout. Dynamic filter overrides use
+a temporary config file included at command scope, preserving names containing
+`=` and empty values without requiring Git's newer environment-pair interface.
+The file remains available to all child commands and is removed when the
+operation completes or fails.
+Names requiring an override must be valid UTF-8 without NUL or newline bytes so the
+JavaScript boundary preserves the exact driver name; metadata-only
+filter sections do not need overrides. The wrapper rejects other
+known executable helpers, includes, and transport settings that could override
+its policy; automatic Git maintenance is disabled. This targeted list must be
+reviewed when Git operations or supported Git configuration features change.
+Git still reads permitted settings, so unknown future Git settings are not
+guaranteed to be harmless.
 Initialized submodules and local fetch targets are checked too. `core.worktree`
 is accepted only when its target points back to the same Git directory and, for checkout operations,
 matches the checkout discovered independently from its `.git` metadata. Common

@@ -6,6 +6,7 @@ import { homedir, tmpdir, userInfo } from "node:os"
 import { isAbsolute, join, relative, sep } from "node:path"
 import { promisify } from "node:util"
 import test, { type TestContext } from "node:test"
+import { gitIgnoredPaths, gitInspectPolicy, gitWatchState } from "@deskfleet/native"
 import { executeGit } from "./execution.ts"
 
 const exec = promisify(execFile)
@@ -45,6 +46,131 @@ test("Git status accepts unrelated repository and branch configuration", async t
   await git(root, "config", "extensions.worktreeConfig", "true")
   await git(root, "config", "--worktree", "some-tool.worktree-setting", "value")
   assert.match((await executeGit(["-C", root, "status", "--porcelain"])).stdout, / M file\.txt/)
+})
+
+for (const scope of ["local", "worktree"] as const) {
+  test(`Git preserves equals signs and Unicode in ${scope} filter override keys`, async t => {
+    const { root, directory } = await fixture(t)
+    let checkout = root
+    if (scope === "worktree") {
+      checkout = join(directory, "linked")
+      await git(root, "worktree", "add", "--detach", checkout, "HEAD")
+      await git(root, "config", "extensions.worktreeConfig", "true")
+    }
+    const names = ["copy=identity", "文本转换"]
+    for (const name of names) await git(checkout, "config", `--${scope}`, `filter.${name}.required`, "true")
+    const configPath = await git(checkout, "rev-parse", "--path-format=absolute", "--git-path", scope === "worktree" ? "config.worktree" : "config")
+    const configBefore = await readFile(configPath)
+    const preflight = await gitInspectPolicy(checkout)
+    for (const name of names) {
+      assert.ok(preflight.disabledFilters.includes(name))
+      for (const field of ["clean", "smudge", "process", "required"]) {
+        const result = await executeGit(["-C", checkout, "config", "--get", `filter.${name}.${field}`])
+        assert.equal(result.stdout.trimEnd(), field === "required" ? "false" : "")
+      }
+    }
+    assert.deepEqual(await readFile(configPath), configBefore)
+  })
+}
+
+test("Git preflight checks filter name encoding only for driver settings", async t => {
+  const { root } = await fixture(t)
+  const configPath = join(root, ".git", "config")
+  const configBefore = await readFile(configPath)
+  const filtersBefore = (await gitInspectPolicy(root)).disabledFilters
+  const section = Buffer.concat([configBefore, Buffer.from('\n[filter "'), Buffer.from([0xff]), Buffer.from('"]\n')])
+  await writeFile(configPath, Buffer.concat([section, Buffer.from("description = metadata\n")]))
+  assert.deepEqual((await gitInspectPolicy(root)).disabledFilters, filtersBefore)
+
+  const driverConfig = Buffer.concat([section, Buffer.from("required = true\n")])
+  await writeFile(configPath, driverConfig)
+  await assert.rejects(gitInspectPolicy(root), /filter names must be valid UTF-8/u)
+  assert.ok((await gitWatchState(root))?.tracked.includes("file.txt"))
+  assert.deepEqual(await readFile(configPath), driverConfig)
+})
+
+test("Git preserves submodule filter override keys in parent commands", async t => {
+  const { root, directory } = await fixture(t)
+  const source = join(directory, "module-source")
+  await git(directory, "clone", root, source)
+  await git(root, "-c", "protocol.file.allow=always", "submodule", "add", source, "module")
+  const module = join(root, "module")
+  const names = ["module=copy", "模块"]
+  for (const name of names) await git(module, "config", `filter.${name}.required`, "true")
+  const configPath = await git(module, "rev-parse", "--path-format=absolute", "--git-path", "config")
+  const configBefore = await readFile(configPath)
+  const parentConfig = await readFile(join(root, ".git", "config"))
+  const preflight = await gitInspectPolicy(root)
+  for (const name of names) {
+    assert.ok(preflight.disabledFilters.includes(name))
+    const result = await executeGit(["-C", root, "config", "--get", `filter.${name}.required`])
+    assert.equal(result.stdout.trimEnd(), "false")
+  }
+  assert.deepEqual(await readFile(configPath), configBefore)
+  assert.deepEqual(await readFile(join(root, ".git", "config")), parentConfig)
+})
+
+for (const scope of ["local", "worktree"] as const) {
+  test(`Git accepts ${scope} filters and overrides them during inspection and checkout`, async t => {
+    const { root, directory } = await fixture(t)
+    await writeFile(join(root, "custom.txt"), "custom source\n")
+    await writeFile(join(root, ".gitignore"), "ignored/\n")
+    await git(root, "add", ".")
+    await git(root, "-c", "user.name=Test", "-c", "user.email=test@fixture.invalid", "commit", "--no-gpg-sign", "-m", "attributes")
+    let checkout = root
+    if (scope === "worktree") {
+      checkout = join(directory, "linked")
+      await git(root, "worktree", "add", "--detach", checkout, "HEAD")
+      await git(root, "config", "extensions.worktreeConfig", "true")
+    }
+    // Select filters after creating raw fixtures so host Git LFS configuration
+    // cannot turn the committed source into an LFS pointer during setup.
+    await writeFile(join(root, ".git", "info", "attributes"), "file.txt filter=lfs\ncustom.txt filter=custom\n")
+    for (const [key, value] of [
+      ["filter.lfs.clean", "git-lfs clean -- %f"],
+      ["filter.lfs.smudge", "git-lfs smudge -- %f"],
+      ["filter.lfs.process", "git-lfs filter-process"],
+      ["filter.lfs.required", "true"],
+      ["filter.custom.clean", "deskfleet-unavailable-test-filter"],
+      ["filter.custom.smudge", "deskfleet-unavailable-test-filter"],
+      ["filter.custom.process", "deskfleet-unavailable-test-filter"],
+      ["filter.custom.required", "true"],
+      ["core.fsmonitor", "true"],
+      ["core.hooksPath", join(directory, "hooks")],
+    ] as const) await git(checkout, "config", `--${scope}`, key, value)
+
+    const configPath = scope === "local" ? join(root, ".git", "config")
+      : await git(checkout, "rev-parse", "--path-format=absolute", "--git-path", "config.worktree")
+    const configBefore = await readFile(configPath, "utf8")
+    assert.ok((await gitWatchState(checkout))?.tracked.includes("file.txt"))
+    assert.deepEqual(await gitIgnoredPaths(checkout, ["ignored/file.txt", "file.txt"]), ["ignored/file.txt"])
+    assert.equal((await executeGit(["-C", checkout, "status", "--porcelain"])).stdout, "")
+    await writeFile(join(checkout, "file.txt"), "changed\n")
+    await writeFile(join(checkout, "custom.txt"), "custom changed\n")
+    assert.match((await executeGit(["-C", checkout, "status", "--porcelain"])).stdout, / M file\.txt/)
+    assert.match((await executeGit(["-C", checkout, "diff", "--", "file.txt"])).stdout, /changed/)
+    await executeGit(["-C", checkout, "reset", "--hard", "HEAD"])
+    assert.equal(await readFile(join(checkout, "file.txt"), "utf8"), "source\n")
+    assert.equal(await readFile(join(checkout, "custom.txt"), "utf8"), "custom source\n")
+    assert.equal(await readFile(configPath, "utf8"), configBefore)
+  })
+}
+
+test("Git collects submodule filters when inspecting a parent checkout", async t => {
+  const { root, directory } = await fixture(t)
+  const source = join(directory, "module-source")
+  await git(directory, "clone", root, source)
+  await git(root, "-c", "protocol.file.allow=always", "submodule", "add", source, "module")
+  const module = join(root, "module")
+  await git(root, "add", "module")
+  await git(root, "-c", "user.name=Test", "-c", "user.email=test@fixture.invalid", "commit", "--no-gpg-sign", "-m", "submodule")
+  const attributes = await git(module, "rev-parse", "--path-format=absolute", "--git-path", "info/attributes")
+  await writeFile(attributes, "file.txt filter=module-only\n")
+  await git(module, "config", "filter.module-only.process", "deskfleet-unavailable-test-filter")
+  await git(module, "config", "filter.module-only.required", "true")
+  await writeFile(join(module, "file.txt"), "changed\n")
+  assert.ok((await gitInspectPolicy(root)).disabledFilters.includes("module-only"))
+  assert.match((await executeGit(["-C", root, "status", "--porcelain"])).stdout, / M module/)
 })
 
 test("Git rejects common-config worktree redirection before touching a victim directory", async t => {
@@ -90,7 +216,7 @@ test("Git validates worktree-local redirection while retaining valid layout meta
   assert.equal(await readFile(join(root, "file.txt"), "utf8"), "source\n")
 })
 
-for (const key of ["core.fsmonitor", "core.sshCommand", "credential.helper", "credential.https://example.com.helper", "filter.attack.smudge", "filter.attack.process", "remote.origin.uploadpack", "hook.attack.command", "hook.attack.event", "merge.attack.driver", "gc.recentObjectsHook", "branch.main.mergeOptions", "url.file:///tmp.insteadOf", "http.sslVerify"]) {
+for (const key of ["core.sshCommand", "credential.helper", "credential.https://example.com.helper", "remote.origin.uploadpack", "hook.attack.command", "hook.attack.event", "merge.attack.driver", "gc.recentObjectsHook", "branch.main.mergeOptions", "url.file:///tmp.insteadOf", "http.sslVerify"]) {
   test(`Git rejects restricted repository configuration: ${key}`, async t => {
     const { root, marker } = await fixture(t)
     await git(root, "config", key, `!echo executed > '${marker.replaceAll("\\", "/")}'`)
@@ -156,13 +282,13 @@ test("Git never runs ordinary repository hooks during generated worktree checkou
   await assert.rejects(readFile(marker), { code: "ENOENT" })
 })
 
-test("Git rejects executable worktree-local policy", async t => {
+test("Git accepts worktree-local fsmonitor overridden by automation", async t => {
   const { root, directory, marker } = await fixture(t)
   const linked = join(directory, "linked")
   await git(root, "worktree", "add", "--detach", linked, "HEAD")
   await git(root, "config", "extensions.worktreeConfig", "true")
   await git(linked, "config", "--worktree", "core.fsmonitor", `echo executed > '${marker.replaceAll("\\", "/")}'`)
-  await assert.rejects(executeGit(["-C", linked, "status", "--porcelain"]), /core.fsmonitor/)
+  assert.equal((await executeGit(["-C", linked, "status", "--porcelain"])).stdout, "")
   await assert.rejects(readFile(marker), { code: "ENOENT" })
 })
 
@@ -226,8 +352,8 @@ test("Git checks submodule policy even when the Workspace binding is a sibling s
   await git(directory, "clone", root, source)
   await git(root, "-c", "protocol.file.allow=always", "submodule", "add", source, "module")
   await mkdir(join(root, "binding"))
-  await git(join(root, "module"), "config", "core.fsmonitor", `echo executed > '${marker.replaceAll("\\", "/")}'`)
-  await assert.rejects(executeGit(["-C", join(root, "binding"), "status", "--porcelain"]), /core.fsmonitor/)
+  await git(join(root, "module"), "config", "core.sshCommand", `echo executed > '${marker.replaceAll("\\", "/")}'`)
+  await assert.rejects(executeGit(["-C", join(root, "binding"), "status", "--porcelain"]), /core.sshcommand/)
   await assert.rejects(readFile(marker), { code: "ENOENT" })
 })
 
@@ -296,8 +422,8 @@ test("safe Git supports reftable and SHA-256 repositories without falling back",
     await git(root, "add", ".")
     await git(root, "-c", "user.name=Test", "-c", "user.email=test@fixture.invalid", "commit", "--no-gpg-sign", "-m", "initial")
     assert.equal((await executeGit(["-C", root, "status", "--porcelain"])).stdout, "")
-    await git(root, "config", "core.fsmonitor", "echo blocked")
-    await assert.rejects(executeGit(["-C", root, "status", "--porcelain"]), /core\.fsmonitor/)
+    await git(root, "config", "core.fsmonitor", "true")
+    assert.equal((await executeGit(["-C", root, "status", "--porcelain"])).stdout, "")
   }
 })
 

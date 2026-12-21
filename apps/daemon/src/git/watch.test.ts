@@ -149,6 +149,41 @@ test("OS events refresh tracked edits, atomic saves, new directories, staging an
 })
 
 for (const recursive of [false, true]) {
+  test(`Git watches accept local LFS and tool configuration and refresh edits (recursive=${recursive})`, async context => {
+    const callbacks = controlledWatches(context)
+    const f = await fixture(context, true, { recursive })
+    f.stop()
+    await writeFile(join(f.root, ".git", "info", "attributes"), "source.txt filter=lfs\n")
+    for (const [key, value] of [
+      ["filter.lfs.clean", "git-lfs clean -- %f"],
+      ["filter.lfs.smudge", "git-lfs smudge -- %f"],
+      ["filter.lfs.process", "git-lfs filter-process"],
+      ["filter.lfs.required", "true"],
+      ["some-tool.custom-setting", "value"],
+      ["core.fsmonitor", "true"],
+      ["core.hooksPath", ".git/custom-hooks"],
+    ] as const) await git(f.root, "config", key, value)
+
+    let events = 0
+    const errors: string[] = []
+    await f.watch([f.root], error => { events++; if (error) errors.push(error) })
+    assert.deepEqual(errors, [])
+    const notify = callbacks.get(f.root)
+    assert.ok(notify, "repository with local configuration was not watched")
+    const initial = (await f.inspection.status("1", [f.root])).repositories[0]!
+    assert.equal(initial.error, undefined)
+    assert.deepEqual(initial.changes, [])
+
+    await writeFile(join(f.root, "source.txt"), "changed with local LFS configuration\n")
+    notify("change", "source.txt")
+    assert.equal(events, 1)
+    const edited = (await f.inspection.status("1", [f.root])).repositories[0]!
+    assert.equal(edited.error, undefined)
+    assert.notEqual(edited, initial)
+    assert.ok(edited.changes.some(change => change.path === "source.txt" && change.kind === "unstaged"))
+    assert.deepEqual(errors, [])
+  })
+
   test(`watched checkouts share cached and concurrent reads until invalidated, forced, or released (recursive=${recursive})`, async context => {
     const callbacks = controlledWatches(context)
     const f = await fixture(context, true, { recursive })
