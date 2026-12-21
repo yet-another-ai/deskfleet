@@ -1,8 +1,11 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import type { AgentSnapshot } from "@deskfleet/protocol/agent"
 import { MemoryFollowUpStore } from "./follow-up-store.ts"
 import { emptyState, note, roomFor } from "./state.ts"
 import { commitFollowUp, planFollowUp } from "./follow-up-delivery.ts"
+import { resolveSessionWorkspace } from "./follow-up-workspace.ts"
+import { triageFollowUpEvent } from "./triage.ts"
 
 const run = {
   userId: "user", workspaceId: "workspace", sourceId: "source", runKey: "run",
@@ -91,4 +94,66 @@ test("distinct turns keep separate results when an input is reused, and replay o
   assert.equal(previous.provenance, undefined)
   const receipt = await store.getRun(run.userId, run.workspaceId, "schedule", run.sourceId, run.runKey)
   assert.equal(receipt?.deliveredMessageId, room.messages[1]?.id)
+})
+
+test("resolveSessionWorkspace propagates workspaces and historyCatalog failures instead of returning undefined", async () => {
+  const snapshot = {
+    session: {
+      id: "s1", provider: "codex", title: "Loose", context: "directory",
+      lifecycle: "ready", archiveState: "active", lastEventSeq: "1",
+      createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z",
+    },
+    runs: [], inputs: [], turns: [], permissions: [], elicitations: [],
+  } as AgentSnapshot
+
+  await assert.rejects(
+    resolveSessionWorkspace({
+      workspaces: async () => { throw new Error("workspace query failed") },
+      superStore: { get: () => undefined } as never,
+    }, "user", snapshot),
+    /workspace query failed/,
+  )
+
+  await assert.rejects(
+    resolveSessionWorkspace({
+      workspaces: async () => [{ id: "ws-1", name: "Repo", roots: ["/repo"] }],
+      historyCatalog: async () => { throw new Error("catalog read failed") },
+      superStore: { get: () => undefined } as never,
+    }, "user", snapshot),
+    /catalog read failed/,
+  )
+})
+
+test("triageFollowUpEvent rethrows AbortError instead of falling back when signal is aborted", async () => {
+  const base = {
+    userId: "user", workspaceId: "ws-1", sourceKind: "schedule" as const,
+    sourceId: "sched-1", sourceTitle: "Daily", runKey: "run:1",
+    ruleMode: "active" as const, outputText: "Error: 3 failures found",
+  }
+  const abortingModel = async (_packet: unknown, signal?: AbortSignal) => {
+    throw signal?.reason ?? new DOMException("aborted", "AbortError")
+  }
+
+  for (const input of [
+    { ...base, status: "failed" as const, deliveryPolicy: "exceptions_only" as const, error: "boom" },
+    {
+      ...base, status: "attention" as const, deliveryPolicy: "exceptions_only" as const,
+      pendingQuestionText: "Which branch?",
+      crossWorkerMatches: [{
+        sessionId: "s-other", title: "PR worker",
+        prRef: { owner: "org", repo: "app", number: 42 },
+        summary: "Use release/v2",
+        compatibleObjective: true,
+      }],
+    },
+    { ...base, status: "completed" as const, deliveryPolicy: "every_run" as const },
+    { ...base, status: "completed" as const, deliveryPolicy: "exceptions_only" as const },
+  ]) {
+    const controller = new AbortController()
+    controller.abort(new Error("triage aborted"))
+    await assert.rejects(
+      triageFollowUpEvent(input, { model: abortingModel, signal: controller.signal }),
+      /triage aborted/,
+    )
+  }
 })

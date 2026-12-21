@@ -967,7 +967,12 @@ function locateButton(panel: DOMWrapper<Element>, job: SuperTicket) {
 
 test.each([false, true])("locates each ticket's latest displayed message without changing the project draft (mobile=%s)", async mobile => {
   const first = ticket("First"), second = ticket("Second"), third = ticket("Third"), empty = ticket("Empty")
-  const { api, router } = await setup(room({ tickets: [first, second, third, empty], messages: [
+  const { api, router } = await setup(room({ tickets: [first, second, third, empty], messageTicketLinks: {
+    split: [first.id, second.id],
+    "first-result": [first.id],
+    "third-request": [third.id],
+    "third-answer": [third.id],
+  }, messages: [
     message("split", { state: "assigned" }),
     ...[first, second].map(job => message("dispatch-" + job.id, { role: "assistant", kind: "dispatch", ticketId: job.id, sourceMessageId: "split" })),
     message("first-result", { role: "worker", workerEvent: "result", ticketId: first.id, sourceMessageId: "split" }),

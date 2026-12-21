@@ -86,3 +86,51 @@ test("unopened machines listen only for hints in their own Team", async () => {
   await flushPromises()
   expect(central.sessions).toHaveBeenCalledTimes(2)
 })
+
+test("drops malformed persisted archive states and non-decimal delegated seqs instead of persisting them", async () => {
+  localStorage.clear()
+  const { scope, store } = await fixture()
+  const scopeIdentity = ["https://fleet.example", "user-1", "team-1"]
+  const archiveKey = JSON.stringify([...scopeIdentity, machine.id])
+  const unreadKey = JSON.stringify([...scopeIdentity, machine.id, "ws-1"])
+
+  localStorage.setItem("deskfleet.workspace-agent.archive-states", JSON.stringify({
+    [archiveKey]: {
+      "s-valid": { archiveState: "archived", lastEventSeq: "10" },
+      "s-bad": { archiveState: "archived", lastEventSeq: "not-a-number" },
+    },
+  }))
+  localStorage.setItem("deskfleet.workspace-agent.unread", JSON.stringify({
+    [unreadKey]: {
+      delegatedCompletedSeqs: { "w-good": "5", "w-corrupt": "bogus" },
+    },
+  }))
+
+  const api = mockSuperAgentApi({
+    summary: vi.fn(async (): Promise<SuperMachineSummary> => ({
+      workspaces: [{
+        workspaceId: "ws-1",
+        working: false,
+        saActive: false,
+        activeDelegatedSessionIds: [],
+        delegatedCompletedSeqs: { "w-good": "3", "w-incoming-bad": "NaN" },
+      }],
+      sessionArchiveStates: {
+        "s-valid": { archiveState: "active", lastEventSeq: "5" },
+        "s-bad": { archiveState: "active", lastEventSeq: "2" },
+      },
+      generatedAt: "now",
+    })),
+  })
+
+  await scope.run(() => store.refreshMachine(machine.id, { online: true, unopened: false, api }))
+  const state = store.machineState(machine.id)
+  expect(state?.sessionArchiveStates).toEqual({
+    "s-valid": { archiveState: "archived", lastEventSeq: "10" },
+    "s-bad": { archiveState: "active", lastEventSeq: "2" },
+  })
+  expect(state?.workspaces["ws-1"]?.delegatedCompletedSeqs).toEqual({ "w-good": "5" })
+  const savedUnread = JSON.parse(localStorage.getItem("deskfleet.workspace-agent.unread") ?? "{}") as Record<string, { delegatedCompletedSeqs?: Record<string, string> }>
+  expect(savedUnread[unreadKey]?.delegatedCompletedSeqs).toEqual({ "w-good": "5" })
+  localStorage.clear()
+})

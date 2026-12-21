@@ -11,7 +11,6 @@ import {
   type FollowUpSourceRecord,
 } from "@deskfleet/protocol/super-agent-follow-up"
 import type { SuperWorkspaceId } from "@deskfleet/protocol/super-agent"
-import { inspectTurnOwnership } from "./follow-up-evidence.ts"
 import type { FollowUpProcessorContext, FollowUpServiceDeps } from "./follow-up-context.ts"
 import { appendInactiveWindow, settleScheduleRunsFinishedWhileDisabled } from "./follow-up-schedules.ts"
 import { refreshSessionPendingRequests } from "./follow-up-sessions.ts"
@@ -308,8 +307,9 @@ export async function cleanupOnLastRevocation(
               : snapshot.turns.findLast(t => t.initialInputId === action.inputId)
             if (turn && activeTurn(turn)) {
               const shared = turnSteering(snapshot.inputs, turn.id)
-              const ownership = inspectTurnOwnership(snapshot, turn.id, userId)
-              if (shared || !ownership.isSaOrigin || snapshot.inputs.filter(i => i.turnId === turn.id || i.id === turn.initialInputId).length > 1) {
+              const exclusiveToAction = turn.initialInputId === action.inputId
+                && snapshot.inputs.filter(i => i.turnId === turn.id || i.id === turn.initialInputId).length === 1
+              if (shared || !exclusiveToAction) {
                 preservedSharedTurns += 1
                 await deps.followUpStore.upsertAction({ ...action, status: "superseded", authVersion: newAuthVersion, reason: "Preserved shared turn containing human work", updatedAt: now })
               } else {

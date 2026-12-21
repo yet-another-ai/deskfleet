@@ -115,7 +115,7 @@ Stage Manager on iPadOS; split-screen, multi-instance, and desktop windowing on 
 and **Open in new window** on a Session launches a peer native window navigated directly
 to that Session.
 
-On iOS, the audio-reactive outline uses the `BroadcastUpload` ReplayKit extension (`$(DESKFLEET_IOS_APP_ID).BroadcastUpload`). Both `App` and `BroadcastUpload` use the `group.$(DESKFLEET_IOS_APP_ID)` App Group entitlement. Before you sign for a physical iOS device in Xcode, enable this App Group on both bundle identifiers. If the App Group is missing, the app reports the audio-reactive outline as unsupported.
+On iOS, the audio-reactive outline uses the `BroadcastUpload` ReplayKit extension (`$(DESKFLEET_IOS_APP_ID).BroadcastUpload`). The system Share menu uses the `ShareExtension` target (`$(DESKFLEET_IOS_APP_ID).ShareExtension`) together with `@capgo/capacitor-share-target`; shared files are staged in the App Group inbox, imported into private cache storage (`/@shared`) when the host app opens or resumes, and streamed to a machine's default folder or attached to a session. `App`, `BroadcastUpload`, and `ShareExtension` use the `group.$(DESKFLEET_IOS_APP_ID)` App Group entitlement. Before you sign for a physical iOS device in Xcode, enable this App Group on all three bundle identifiers. If the App Group is missing, the audio-reactive outline reports as unsupported and incoming shares cannot be handed off.
 
 ### Mobile push notifications
 

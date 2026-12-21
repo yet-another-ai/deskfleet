@@ -563,6 +563,7 @@ export async function triageFollowUpEvent(
           }
         }
       } catch {
+        options.signal?.throwIfAborted()
         // Model unavailable: fall back to deterministic failure summary below.
       }
     }
@@ -595,6 +596,7 @@ export async function triageFollowUpEvent(
           const parsed = parseModelDecision(raw, input.pendingQuestionText, input)
           if (parsed) return { ...parsed, ...(detail ? { detail } : {}) }
         } catch {
+          options.signal?.throwIfAborted()
           // Graceful degradation: fall back to deterministic cross-worker handling below.
         }
       }
@@ -777,6 +779,7 @@ export async function triageFollowUpEvent(
           }
         }
       } catch {
+        options.signal?.throwIfAborted()
         // Model unavailable: deliver deterministic SA summary so every_run never silently drops.
       }
     }
@@ -813,6 +816,7 @@ export async function triageFollowUpEvent(
       const parsed = parseModelDecision(raw, distilledSummary, input)
       if (parsed) return { ...parsed, ...(detail ? { detail } : {}) }
     } catch {
+      options.signal?.throwIfAborted()
       // Model unavailable: surface the anomaly deterministically so real issues are never missed.
     }
   }

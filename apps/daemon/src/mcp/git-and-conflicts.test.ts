@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
 import type { AgentCommand, AgentSessionRecord, AgentSnapshot } from "@deskfleet/protocol/agent"
-import type { MachineOperations } from "../machine/operations.ts"
+import { makeTestOperations, makeTestSessionRecord, makeTestSnapshot } from "./test-fixtures.ts"
 import { writeRemoteAgentSettings } from "../machine/host-settings.ts"
 import { dispatchMcp } from "./dispatch.ts"
 import { RemoteMcp } from "./remote.ts"
@@ -55,7 +55,7 @@ function makeFixture() {
       inputs: [], permissions: [], elicitations: [], commands: [],
     } as unknown as AgentSnapshot],
   ])
-  const operations = {
+  const operations = makeTestOperations({
     catalog: {
       native: {
         snapshot: async () => ({
@@ -82,12 +82,15 @@ function makeFixture() {
       handle: async (method: string, params: Record<string, unknown>, ...rest: unknown[]) => {
         calls.push([method, params, ...rest])
         if (method === "_deskfleet/session/create") {
-          const snap = { session: { id: "s-new", workspaceId: params.workspaceId, context: params.context, lifecycle: "ready" } }
-          snapshots.set("s-new", snap as unknown as AgentSnapshot)
+          const snap = makeTestSnapshot(makeTestSessionRecord("s-new", {
+            workspaceId: params.workspaceId as string | undefined,
+            context: (params.context as "directory" | "worktree" | undefined) ?? "directory",
+          }))
+          snapshots.set("s-new", snap)
           return snap
         }
         if (method === "_deskfleet/session/subscribe") {
-          return snapshots.get(String(params.sessionId)) ?? { session: { id: params.sessionId, lifecycle: "ready" } }
+          return snapshots.get(String(params.sessionId)) ?? makeTestSnapshot(String(params.sessionId))
         }
         if (method === "_deskfleet/git/branches") return { workspaceId: params.workspaceId, defaultBranch: "main", branches: ["main", "feat/x"] }
         if (method === "_deskfleet/git/status") return { sessionId: params.sessionId, repositories: [{ id: "r1", branch: "main", dirty: true }] }
@@ -95,7 +98,7 @@ function makeFixture() {
         return {}
       },
     },
-  } as unknown as MachineOperations
+  })
   return { operations, calls, commands }
 }
 
@@ -119,6 +122,12 @@ test("local and remote Git MCP tools enforce scope, validation, and read permiss
     await dispatchMcp(operations, "_deskfleet/git/diff", { sessionId: "s-wt-1", repositoryId: "r1", path: "a.ts", kind: "branch", mode: "base" }, actor, wsScope),
     { path: "a.ts", diff: "@@ -1 +1 @@" },
   )
+  await dispatchMcp(operations, "_deskfleet/git/diff", {
+    sessionId: "s-wt-1", repositoryId: "r1", path: "a.ts", kind: "unstaged", ignoreWhitespace: true, includeContext: true,
+  }, actor, wsScope)
+  assert.deepEqual((calls.at(-1) as [string, Record<string, unknown>])[1], {
+    sessionId: "s-wt-1", repositoryId: "r1", path: "a.ts", kind: "unstaged", ignoreWhitespace: true, includeContext: true,
+  })
 
   const dir = await mkdtemp(join(tmpdir(), "df-git-mcp-"))
   const remote = new RemoteMcp(dir, operations)
@@ -208,4 +217,26 @@ test("concurrent directory conflict guard blocks colliding directory dispatches 
     source: hosted, operation: "sessionSend",
     arguments: { requestId: randomUUID(), sessionId: "s-dir-idle", prompt: "Edit files", allowConcurrentDirectory: true },
   }, actor, target)
+
+  // Non-missing journal read errors fail closed instead of bypassing conflict checks,
+  // including storage/schema errors whose text happens to mention "not found", "deleted", or "does not exist".
+  for (const error of [
+    new Error("SQLITE_BUSY: database is locked"),
+    new Error("linked command does not exist"),
+    new Error("SQLite table not found: agent_sessions"),
+    new Error("WAL file was deleted"),
+    Object.assign(new Error("ENOENT: no such file"), { code: "ENOENT" }),
+  ]) {
+    operations.agents.journal.read = async (id: string) => {
+      if (id === "s-dir-busy") throw error
+      return origRead(id)
+    }
+    await assert.rejects(
+      remote.handle("remoteMcp", {
+        source: hosted, operation: "sessionCreate",
+        arguments: { requestId: randomUUID(), workspaceId: "ws-1", provider: "codex", context: "directory", prompt: "Should fail closed" },
+      }, actor, target),
+      error,
+    )
+  }
 })

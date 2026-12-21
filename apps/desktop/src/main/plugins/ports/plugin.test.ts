@@ -15,9 +15,9 @@ import type { BackgroundLifecycle } from "../../core/lifecycle.ts"
 
 vi.mock("electron", () => ({
   app: { isPackaged: false, getVersion: () => "0.33.0", getPreferredSystemLanguages: () => ["en-US"] },
-  BrowserWindow: {}, desktopCapturer: {}, dialog: {}, ipcMain: {}, Menu: {}, MenuItem: {},
+  BrowserWindow: {}, desktopCapturer: {}, dialog: {}, globalShortcut: { register: vi.fn(), unregister: vi.fn() }, ipcMain: {}, Menu: {}, MenuItem: {},
   nativeImage: {}, nativeTheme: { themeSource: "system" }, net: {}, Notification: { isSupported: () => false },
-  powerMonitor: {}, powerSaveBlocker: { start: () => 1, stop: () => {} },
+  powerMonitor: { on: vi.fn(), removeListener: vi.fn() }, powerSaveBlocker: { start: () => 1, stop: () => {} },
   protocol: {}, safeStorage: {}, session: {}, shell: {}, Tray: {}, WebContentsView: {},
 }))
 vi.mock("@deskfleet/daemon/ports-peer", () => ({ openNativePortForward: vi.fn() }))

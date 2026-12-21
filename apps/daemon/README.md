@@ -79,10 +79,61 @@ credential reconnects the same Team's retained Workspaces and Sessions. Adding a
 different Team creates a separate catalog and runs it alongside existing Teams.
 An active credential cannot be replaced by another token through enrollment.
 
-`deskfleet-daemon settings [get [key] | set <key> <value> | reset <key>]`
-manages host-level settings in `<daemon directory>` (`remoteAgents.*` and
-`worktrees.*`); changes take effect immediately without restarting. Run
-`deskfleet-daemon settings --help` for the full key list.
+### Settings CLI
+
+Use `settings list [key-or-section]` to inspect setting keys, scope, type, default value, description,
+and write/override permissions without loading any values. Entries marked `catalogOnly` belong to
+another settings surface. The catalog documents capabilities and does not grant permissions.
+
+```sh
+deskfleet-daemon settings list worktrees.cleanup
+deskfleet-daemon settings list agentProviders
+deskfleet-daemon settings get terminal.defaultShell --global
+deskfleet-daemon settings set worktrees.cleanup.inactiveDays 14 --global
+deskfleet-daemon settings reset worktrees.cleanup.inactiveDays --global
+```
+
+Host settings are stored in `<daemon directory>/config.json` (default `~/.deskfleet/config.json`, or
+overridden via `DESKFLEET_DAEMON_DIRECTORY`). Existing legacy split files (`remote-agent-settings.json`,
+`worktree-preferences.json`, `worktree-settings.json`, `terminal-settings.json`) are read transparently
+as a fallback and safely merged into `config.json` on the next write without deleting the original files.
+The host owns `remoteAgents`, `worktrees`, and `terminal`. Host settings reject `--team-id` / `--machine-id`.
+Use `settings --help` for supported host keys.
+
+Project-level overrides live in `<repo>/.deskfleet/config.json` and are read automatically by both the
+CLI and daemon worktree runtime (branch naming and worktree cleanup). Without `--global`, `settings get`
+returns effective settings (host + enclosing project overrides), while `settings set` and `settings reset`
+edit `<repo>/.deskfleet/config.json`. Use `--global` (`-g`) to read or modify host-wide settings directly.
+Only keys explicitly marked `projectOverride: true` (such as `worktrees.branchNaming` and worktree cleanup
+schedules) are accepted in a project config; host security and privilege boundaries (`remoteAgents.*`,
+`worktrees.root`, `terminal.defaultShell`, `worktrees.cleanup.keepLocalChanges`, and all registration
+credentials) are strictly rejected to prevent privilege escalation.
+
+```sh
+deskfleet-daemon settings get worktrees
+deskfleet-daemon settings set worktrees.branchNaming session
+deskfleet-daemon settings reset worktrees.branchNaming
+```
+
+For `agentProviders` and `mcpServers`, set `DESKFLEET_SERVER_URL` to the backend
+origin and supply a user bearer token via `DESKFLEET_API_TOKEN` in the invoking
+process environment. Both `--team-id` and `--machine-id` are required. The server
+checks management access for the specified team and machine. Neither a daemon
+discovery token nor an enrollment token grants this access.
+
+```sh
+deskfleet-daemon settings get agentProviders --team-id "$TEAM" --machine-id "$MACHINE"
+deskfleet-daemon settings create agentProviders --team-id "$TEAM" --machine-id "$MACHINE" < provider.json
+deskfleet-daemon settings set agentProviders "$ID" --team-id "$TEAM" --machine-id "$MACHINE" < changes.json
+deskfleet-daemon settings remove mcpServers "$ID" --team-id "$TEAM" --machine-id "$MACHINE"
+```
+
+`get` lists ID/name summaries. Writes accept a complete JSON object on stdin
+(up to 1 MiB). For example, create with `{"name":"Coding","template":"codex","env":{}}`.
+For provider updates, omit the fixed template and include all settings to keep,
+including environment variables. An empty `env` clears them. For MCP create
+and update, use the [McpServerInput](../../packages/protocol/src/mcp-servers.ts)
+shape. Summary output cannot be reused as a complete update.
 
 The daemon publishes a private Unix socket or Windows named pipe through
 `<daemon directory>/daemon.json`.

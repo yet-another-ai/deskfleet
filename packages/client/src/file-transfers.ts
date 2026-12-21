@@ -353,7 +353,13 @@ export class FileTransferManager implements FilesApi {
       options?.signal?.throwIfAborted()
     }
     check()
-    options?.onProgress?.({ transferredBytes: 0, totalBytes: request.data.byteLength })
+    const sourceLocation = "source" in request ? request.source : undefined
+    const source = sourceLocation ? await this.#endpoint(sourceLocation.target) : undefined
+    const sourceFile = source && sourceLocation ? (await source.call("stat", { path: sourceLocation.path })).value : undefined
+    if (sourceFile && sourceFile.kind !== "file") throw new Error("Select a file to attach")
+    const totalBytes = sourceFile ? sourceFile.size : request.data!.byteLength
+    check()
+    options?.onProgress?.({ transferredBytes: 0, totalBytes })
     const endpoint = await this.#endpoint(request.target)
     check()
     const started = (await endpoint.call("begin", {
@@ -366,23 +372,35 @@ export class FileTransferManager implements FilesApi {
     if (!transferId) throw new Error("Receiver did not open the attachment transfer")
     try {
       let transferredBytes = 0
-      await writeBufferChunks({
-        destination: endpoint,
-        data: request.data,
-        transferId,
-        signal: options?.signal,
-        check,
-        progress: bytes => {
-          transferredBytes += bytes
-          options?.onProgress?.({ transferredBytes, totalBytes: request.data.byteLength })
-        },
-      })
+      const progress = (bytes: number) => {
+        transferredBytes += bytes
+        options?.onProgress?.({ transferredBytes, totalBytes })
+      }
+      if (source && sourceFile) {
+        const limiter = createChunkLimiter()
+        const onAbort = () => limiter.abort(options?.signal?.reason)
+        options?.signal?.addEventListener("abort", onAbort, { once: true })
+        try {
+          await copyFileChunks({ source, destination: endpoint, file: sourceFile, transferId, path: "", limiter, check, progress })
+        } finally {
+          options?.signal?.removeEventListener("abort", onAbort)
+        }
+      } else {
+        await writeBufferChunks({
+          destination: endpoint,
+          data: request.data!,
+          transferId,
+          signal: options?.signal,
+          check,
+          progress,
+        })
+      }
       check()
-      await endpoint.call("finish", { transferId, path: "", size: request.data.byteLength })
+      await endpoint.call("finish", { transferId, path: "", size: totalBytes })
       check()
       const committed = (await endpoint.call("commit", { transferId })).value
       const name = committed.path.split(/[\\/]/u).filter(Boolean).at(-1) ?? request.name
-      return { path: committed.path, uri: filePathToUri(committed.path), name, size: request.data.byteLength, ...(committed.attachmentGrant && { attachmentGrant: committed.attachmentGrant }) }
+      return { path: committed.path, uri: filePathToUri(committed.path), name, size: totalBytes, ...(committed.attachmentGrant && { attachmentGrant: committed.attachmentGrant }) }
     } catch (error) {
       await endpoint.call("abort", { transferId }).catch(() => {})
       throw error

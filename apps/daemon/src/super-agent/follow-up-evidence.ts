@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import type { AgentEvent, AgentInput, AgentSnapshot, AgentTurn } from "@deskfleet/protocol/agent"
+import type { AgentEvent, AgentSnapshot, AgentTurn } from "@deskfleet/protocol/agent"
 import { CentralRequestError, HttpError } from "@deskfleet/client/request-diagnostics"
 import type { FollowUpPrRef, FollowUpSourceState } from "@deskfleet/protocol/super-agent-follow-up"
 import { isSubagentNotification } from "@deskfleet/protocol/agent-session-scope"
@@ -55,6 +55,7 @@ export function classifyAuthorizeError(error: unknown): "transient" | "revoked" 
 export function classifyJournalReadError(error: unknown): "not_found" | "transient" {
   const obj = error && typeof error === "object" ? error as { code?: unknown } : undefined
   const code = typeof obj?.code === "string" ? obj.code : ""
+  if (code === "ENOENT") return "not_found"
   if (/^(?:SQLITE_BUSY|SQLITE_LOCKED|EBUSY|EAGAIN|EIO)$/u.test(code)) return "transient"
   const msg = error instanceof Error ? error.message : String(error ?? "")
   if (/(?:SQLITE_BUSY|SQLITE_LOCKED|database is locked|database table is locked|temporar|timeout|timed out)/iu.test(msg)) {
@@ -300,7 +301,7 @@ export async function readTurnAssistantOutput(
               hadProcessBoundary = true
               untaggedTail = ""
               untaggedTailTruncated = false
-            } else if (tag.purpose === "milestone" || tag.phase === "partial_answer") {
+            } else if (tag.purpose === "milestone") {
               appendSegment(milestoneSegments, tag.messageId, chunk)
               hadProcessBoundary = true
               untaggedTail = ""
@@ -412,19 +413,6 @@ export interface TurnOwnership {
   kind: TurnOwnershipKind
   readable: boolean
   inputIds: string[]
-  isSaOrigin: boolean
-  parentActionId?: string
-}
-
-function inputFollowUpMeta(input: AgentInput): { origin?: string; parentActionId?: string } {
-  for (const block of input.content) {
-    const meta = (block as { _meta?: Record<string, unknown> })._meta
-    if (!meta || typeof meta !== "object") continue
-    const origin = typeof meta["deskfleet/followUpOrigin"] === "string" ? meta["deskfleet/followUpOrigin"] : undefined
-    const parentActionId = typeof meta["deskfleet/followUpActionId"] === "string" ? meta["deskfleet/followUpActionId"] : undefined
-    if (origin || parentActionId) return { origin, parentActionId }
-  }
-  return {}
 }
 
 /**
@@ -432,36 +420,29 @@ function inputFollowUpMeta(input: AgentInput): { origin?: string; parentActionId
  * Shared turns with multiple authors or legacy turns without verified authors stay restricted.
  */
 export function inspectTurnOwnership(snapshot: AgentSnapshot, turnId: string | undefined, userId: string): TurnOwnership {
-  if (!turnId) return { kind: "missing_author", readable: false, inputIds: [], isSaOrigin: false }
+  if (!turnId) return { kind: "missing_author", readable: false, inputIds: [] }
   const turn = snapshot.turns.find(item => item.id === turnId)
   const related = snapshot.inputs.filter(input =>
     input.id === turn?.initialInputId
     || input.turnId === turnId
     || (input.state === "dispatching" && input.requestedDelivery === "steer" && input.requestedTurnId === turnId))
-  if (!related.length) return { kind: "missing_author", readable: false, inputIds: [], isSaOrigin: false }
+  if (!related.length) return { kind: "missing_author", readable: false, inputIds: [] }
   const inputIds = related.map(input => input.id)
   const authors = new Set<string>()
   let missingAuthor = false
-  let isSaOrigin = false
-  let parentActionId: string | undefined
   for (const input of related) {
     if (input.author.kind !== "user" || !input.author.userId) {
       missingAuthor = true
       continue
     }
     authors.add(input.author.userId)
-    const meta = inputFollowUpMeta(input)
-    if (meta.origin === "sa_follow_up") {
-      isSaOrigin = true
-      parentActionId ??= meta.parentActionId
-    }
   }
-  if (missingAuthor) return { kind: "missing_author", readable: false, inputIds, isSaOrigin, parentActionId }
+  if (missingAuthor) return { kind: "missing_author", readable: false, inputIds }
   if (authors.size === 1 && authors.has(userId)) {
-    return { kind: "owned_by_user", readable: true, inputIds, isSaOrigin, parentActionId }
+    return { kind: "owned_by_user", readable: true, inputIds }
   }
-  if (authors.has(userId)) return { kind: "mixed_shared", readable: false, inputIds, isSaOrigin, parentActionId }
-  return { kind: "other_user", readable: false, inputIds, isSaOrigin, parentActionId }
+  if (authors.has(userId)) return { kind: "mixed_shared", readable: false, inputIds }
+  return { kind: "other_user", readable: false, inputIds }
 }
 
 /** Extract user-visible assistant text for a specific turn, ignoring subagent streams and private reasoning. */

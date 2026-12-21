@@ -34,11 +34,11 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
-async function render(withAccount = false) {
+async function render(withAccount = false, options: { remoteOnline?: boolean } = {}) {
   const remoteSnapshot = agentSnapshot()
   remoteSnapshot.session = { ...remoteSnapshot.session, title: "Remote investigation", archiveState: "active" }
   if (withAccount) {
-    const fake = fakeCentral({ machines: [machineFixture("first", "team-1", "Laptop"), machineFixture("second", "team-1", "Build server", false)] })
+    const fake = fakeCentral({ machines: [machineFixture("first", "team-1", "Laptop"), machineFixture("second", "team-1", "Build server", options.remoteOnline ?? false)] })
     fake.central.session = vi.fn(async () => {
       return { snapshot: structuredClone(remoteSnapshot), lastEventSeq: "0", lastObservedAt: "2026-10-28T00:00:00Z" }
     })
@@ -248,7 +248,7 @@ test("pinned unread results follow each machine's metadata and yield to the work
 
 
 test("another machine's pinned session follows its own running, pending, and completed snapshots", async () => {
-  const { pins, remoteSnapshot } = await render(true)
+  const { pins, remoteSnapshot } = await render(true, { remoteOnline: true })
   remoteSnapshot.turns = [{ id: "70", sessionId: "30", initialInputId: "40", dispatchCommandId: "50", runGeneration: 1, state: "running", startedAt: "now" }]
   pins.pin("second", "30", "Remote title")
   await flushPromises()

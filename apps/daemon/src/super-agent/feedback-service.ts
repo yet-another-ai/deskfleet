@@ -175,7 +175,7 @@ function applyBoundWorkerAcpEvent(params: {
 
   if (update.sessionUpdate === "agent_message_chunk" && update.content.type === "text") {
     const meta = extractAcpChunkMeta(update)
-    if (meta.purpose === "milestone" || meta.phase === "partial_answer" || meta.purpose === "ack") {
+    if (meta.purpose === "milestone" || meta.purpose === "ack") {
       attribution.closeAnonActivitySegment(event.sessionId, turnId, eventSeq)
       return true
     }

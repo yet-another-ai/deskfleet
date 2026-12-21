@@ -52,6 +52,7 @@ export interface FollowUpProcessorContext {
   bump: (map: Record<string, number>, key: string) => void
   isAuthorized: (userId: string) => boolean
   isTakeoverActive: (userId: string) => boolean
+  isStopped?: () => boolean
   resolveSessionWorkspace: (userId: string, snapshot: AgentSnapshot) => Promise<string | undefined>
   syncScheduleSessionRequests?: (sessionId: string) => Promise<void>
   waitForTakeoverSync?: () => Promise<void>

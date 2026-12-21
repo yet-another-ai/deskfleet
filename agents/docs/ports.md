@@ -39,7 +39,7 @@ association. A Worktree does not provide a separate network namespace.
 An Agent running on another enrolled Machine can start a forward when the
 target host explicitly enables **Allow Agents on other machines to forward
 ports on this computer**. Headless hosts use
-`deskfleet-daemon settings set remoteAgents.allowPortForwarding true`.
+`deskfleet-daemon settings set remoteAgents.allowPortForwarding true --global`.
 The switch defaults to off across all registrations and is independent of
 read, operate and Super Agent access. Enabling it permits access to any
 loopback TCP service, including those that rely on local-only access.

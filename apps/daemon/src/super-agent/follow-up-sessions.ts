@@ -74,16 +74,14 @@ async function isScheduleRunTurn(
     }
   }
   if (ctx.deps.schedules?.isScheduleRunInput) {
-    try {
-      const commands = await ctx.deps.agents.journal.commands(sessionId)
-      for (const cmd of commands) {
-        if (cmd.method !== "_deskfleet/input/submit") continue
-        const receipt = cmd.result as AgentReceipt | undefined
-        if (receipt?.inputId && inputIds.has(receipt.inputId) && ctx.deps.schedules.isScheduleRunInput(sessionId, receipt.inputId, cmd.operationId)) {
-          return true
-        }
+    const commands = await ctx.deps.agents.journal.commands(sessionId)
+    for (const cmd of commands) {
+      if (cmd.method !== "_deskfleet/input/submit") continue
+      const receipt = cmd.result as AgentReceipt | undefined
+      if (receipt?.inputId && inputIds.has(receipt.inputId) && ctx.deps.schedules.isScheduleRunInput(sessionId, receipt.inputId, cmd.operationId)) {
+        return true
       }
-    } catch { /* ignore command read error */ }
+    }
   }
   return false
 }
@@ -228,12 +226,15 @@ export async function syncScheduleSessionRequests(
   let snapshot = preloadedSnapshot
   if (!snapshot) {
     try { snapshot = await ctx.deps.agents.journal.read(sessionId) }
-    catch {
-      for (const { task, run, inspected } of matches) {
-        const uid = inspected.runMeta[run.id]?.ownerUserId ?? inspected.ownerUserId
-        if (uid) clearSchedulePendingRequests(ctx, uid, task.workspaceId, sessionId, task.id)
+    catch (error) {
+      if (classifyJournalReadError(error) === "not_found") {
+        for (const { task, run, inspected } of matches) {
+          const uid = inspected.runMeta[run.id]?.ownerUserId ?? inspected.ownerUserId
+          if (uid) clearSchedulePendingRequests(ctx, uid, task.workspaceId, sessionId, task.id)
+        }
+        return
       }
-      return
+      throw error
     }
   }
 
@@ -468,7 +469,10 @@ export async function handleOrdinarySessionEvent(ctx: FollowUpProcessorContext, 
   await ctx.waitForTakeoverSync?.()
   let snapshot: AgentSnapshot
   try { snapshot = await ctx.deps.agents.journal.read(event.sessionId) }
-  catch { return }
+  catch (error) {
+    if (classifyJournalReadError(error) === "not_found") return
+    throw error
+  }
 
   // 1. Check auto-enrollment for brand-new ordinary sessions created directly by an authorized user
   //    (both workspace-scoped sessions and "New Conversation" sessions matching a project directory).
@@ -643,8 +647,6 @@ export async function processSubscribedSession(
       // Never duplicate reporting for turns triggered by an existing-session scheduled task run.
       if (await isScheduleRunTurn(ctx, sessionId, snapshot, turn.id)) continue
       const ownership = inspectTurnOwnership(snapshot, turn.id, userId)
-      // Self-loop guard: never let an SA-originated supplement turn recursively trigger the same follow-up loop.
-      if (ownership.isSaOrigin) continue
 
       const runKey = `turn:${turn.id}`
       if (!ownership.readable) {
@@ -794,7 +796,7 @@ export async function checkStalledSession(
   if (runningTurn && await isScheduleRunTurn(ctx, sessionId, snapshot, runningTurn.id)) return
   if (runningTurn) {
     const ownership = inspectTurnOwnership(snapshot, runningTurn.id, userId)
-    if (!ownership.readable || ownership.isSaOrigin) return
+    if (!ownership.readable) return
   } else if (pendingInput && (pendingInput.author.kind !== "user" || pendingInput.author.userId !== userId)) {
     return
   }

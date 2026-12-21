@@ -6,6 +6,7 @@ members = [
     "crates/control-store",
     "crates/desktop-viewer",
     "crates/viewer-controls",
+    "crates/viewer-storybook-web",
     "crates/capture",
     "crates/encoder",
     "crates/input",
@@ -32,6 +33,13 @@ resolver = "3"
 # Full-frame pixel conversion needs vectorization to keep up with capture.
 [profile.dev.package.pyrowave]
 opt-level = 3
+
+# Keep the Storybook WebAssembly NSH runtime compact for fast browser and mobile preview loads.
+[profile.wasm-storybook]
+inherits = "release"
+opt-level = "s"
+lto = "thin"
+strip = true
 
 [patch.crates-io]
 # Keep PTY child FD cleanup compatible with Chromium's close() ownership checks.

@@ -138,21 +138,19 @@ impl BillingService {
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|line| line["amount"].as_i64().is_some_and(|amount| amount >= 0))
-            .filter(|line| line["pricing"]["type"] == "price_details")
             .filter_map(|line| {
+                let amount = line["amount"].as_i64().filter(|&amount| amount >= 0)?;
+                if line["pricing"]["type"] != "price_details" {
+                    return None;
+                }
                 let id = stripe_id(&line["pricing"]["price_details"]["price"])?;
-                self.config.plan_for_price(id)?;
-                Some((id, line["amount"].as_i64().unwrap_or(0), line))
+                let plan = self.config.plan_for_price(id)?;
+                Some((id, plan, amount, line))
             })
-            .max_by_key(|(_, amount, _)| *amount);
-        let Some((price_id, _, matched_line)) = price_line else {
+            .max_by_key(|(_, _, amount, _)| *amount);
+        let Some((price_id, plan, _, matched_line)) = price_line else {
             return Ok(None);
         };
-        let plan = self
-            .config
-            .plan_for_price(price_id)
-            .ok_or_else(ApiError::internal)?;
         let interval = self
             .config
             .interval_for_price(price_id)

@@ -3457,6 +3457,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "deskfleet-viewer-storybook-web"
+version = "0.34.1"
+dependencies = [
+ "deskfleet-viewer-controls",
+ "nsh-base",
+ "nsh-bundler",
+ "nsh-core",
+ "nsh-platform-web",
+]
+
+[[package]]
 name = "deskfleet-wayland"
 version = "0.34.1"
 dependencies = [
@@ -7986,6 +7997,23 @@ dependencies = [
  "rustc-hash 2.1.4",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "nsh-platform-web"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c6a552bd8c94ace431a73aa05b1914af0fe3b1012c8bad76aae225f5e95b117d"
+dependencies = [
+ "log",
+ "nsh-base",
+ "nsh-core",
+ "nsh-engine",
+ "rustc-hash 2.1.4",
+ "serde_json",
+ "skrifa 0.44.0",
+ "unicode-bidi",
+ "url",
 ]
 
 [[package]]

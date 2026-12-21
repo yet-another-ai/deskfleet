@@ -322,6 +322,18 @@ test("toggles Electron DevTools on desktop and hides button when unavailable", a
   expect(mobile.wrapper.find("[data-web-preview-devtools]").exists()).toBe(false)
 })
 
+test("logs an error instead of silently swallowing DevTools toggle failures", async () => {
+  const error = new Error("devtools failed")
+  const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+  const desktop = await setup({ local: true, initialUrl: "http://localhost:5173", withDevTools: true })
+  desktop.devToolsToggleMock.mockRejectedValueOnce(error)
+
+  await desktop.wrapper.get("[data-web-preview-devtools]").trigger("click")
+  await flushPromises()
+
+  expect(errorSpy).toHaveBeenCalledWith("Could not toggle web preview DevTools", error)
+})
+
 test("reused panel navigates same-origin paths without restarting tunnel and reloads on explicit repeat navigation", async () => {
   const remote = await setup({ local: false, initialUrl: "http://localhost:5173/old" })
   expect(remote.startMock).toHaveBeenCalledTimes(1)

@@ -17,7 +17,7 @@ use futures_util::StreamExt;
 use tokio::{sync::mpsc, task::JoinHandle};
 use zbus::{Connection, OwnedObjectPath, OwnedVariant, Proxy, Variant};
 
-use crate::Result;
+use crate::{Error, Result};
 
 const DESTINATION: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
@@ -62,15 +62,24 @@ impl Drop for SessionClipboard {
 }
 
 pub async fn request_clipboard(connection: &Connection, session: &OwnedObjectPath) {
-    let Ok(proxy) = Proxy::new_owned(connection.clone(), DESTINATION, PATH, CLIPBOARD).await else {
-        return;
+    let proxy = match Proxy::new_owned(connection.clone(), DESTINATION, PATH, CLIPBOARD).await {
+        Ok(proxy) => proxy,
+        Err(error) => {
+            tracing::debug!(%error, "Wayland clipboard portal proxy unavailable");
+            return;
+        }
     };
     let options = HashMap::<&str, Variant<'_>>::new();
-    let _ = tokio::time::timeout(
+    match tokio::time::timeout(
         Duration::from_millis(500),
         proxy.call::<_, _, ()>("RequestClipboard", &(session, options)),
     )
-    .await;
+    .await
+    {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::debug!(%error, "Wayland RequestClipboard failed"),
+        Err(_) => tracing::warn!("Wayland RequestClipboard timed out"),
+    }
 }
 
 pub async fn bind_session(
@@ -81,14 +90,26 @@ pub async fn bind_session(
     if !enabled {
         return SessionClipboard { task: None };
     }
-    let Ok(proxy) = Proxy::new_owned(connection.clone(), DESTINATION, PATH, CLIPBOARD).await else {
-        return SessionClipboard { task: None };
+    let proxy = match Proxy::new_owned(connection.clone(), DESTINATION, PATH, CLIPBOARD).await {
+        Ok(proxy) => proxy,
+        Err(error) => {
+            tracing::warn!(%error, "failed to create Wayland clipboard portal proxy");
+            return SessionClipboard { task: None };
+        }
     };
-    let Ok(transfer_stream) = proxy.receive_signal("SelectionTransfer").await else {
-        return SessionClipboard { task: None };
+    let transfer_stream = match proxy.receive_signal("SelectionTransfer").await {
+        Ok(stream) => stream,
+        Err(error) => {
+            tracing::warn!(%error, "failed to subscribe to Wayland SelectionTransfer signal");
+            return SessionClipboard { task: None };
+        }
     };
-    let Ok(owner_stream) = proxy.receive_signal("SelectionOwnerChanged").await else {
-        return SessionClipboard { task: None };
+    let owner_stream = match proxy.receive_signal("SelectionOwnerChanged").await {
+        Ok(stream) => stream,
+        Err(error) => {
+            tracing::warn!(%error, "failed to subscribe to Wayland SelectionOwnerChanged signal");
+            return SessionClipboard { task: None };
+        }
     };
 
     let (sender, receiver) = mpsc::unbounded_channel();
@@ -116,10 +137,14 @@ pub fn set_clipboard(text: &str) -> Result<()> {
         let guard = shared().lock();
         guard.sender.clone()
     };
-    if let Some(sender) = sender {
-        let _ = sender.send(text.to_owned());
-    }
-    Ok(())
+    let Some(sender) = sender else {
+        return Err(Error::Unavailable(
+            "Wayland clipboard portal session is not active".to_owned(),
+        ));
+    };
+    sender
+        .send(text.to_owned())
+        .map_err(|_| Error::Unavailable("Wayland clipboard portal worker is closed".to_owned()))
 }
 
 pub fn poll_clipboard() -> Result<Option<String>> {
@@ -151,44 +176,73 @@ async fn run_portal_clipboard(
                         "text/plain",
                     ]),
                 )]);
-                let _ = proxy
+                if let Err(error) = proxy
                     .call::<_, _, ()>("SetSelection", &(&session, options))
-                    .await;
+                    .await
+                {
+                    tracing::warn!(%error, "Wayland SetSelection failed");
+                }
             }
             Some(signal) = transfer_stream.next() => {
-                let Ok((signal_session, _mime_type, serial)) =
-                    signal.body().deserialize::<(OwnedObjectPath, String, u32)>()
-                else {
-                    continue;
+                let (signal_session, _mime_type, serial) = match signal
+                    .body()
+                    .deserialize::<(OwnedObjectPath, String, u32)>()
+                {
+                    Ok(body) => body,
+                    Err(error) => {
+                        tracing::debug!(%error, "ignoring malformed Wayland SelectionTransfer signal");
+                        continue;
+                    }
                 };
                 if signal_session != session {
                     continue;
                 }
                 let Some(text) = owned_text.clone() else {
-                    let _ = proxy
+                    if let Err(error) = proxy
                         .call::<_, _, ()>("SelectionWriteDone", &(&session, serial, false))
-                        .await;
+                        .await
+                    {
+                        tracing::debug!(%error, "Wayland SelectionWriteDone failed");
+                    }
                     continue;
                 };
-                let Ok(fd) = proxy
+                let fd = match proxy
                     .call::<_, _, zbus::OwnedFd>("SelectionWrite", &(&session, serial))
                     .await
-                else {
-                    continue;
+                {
+                    Ok(fd) => fd,
+                    Err(error) => {
+                        tracing::warn!(%error, "Wayland SelectionWrite failed");
+                        continue;
+                    }
                 };
                 let std_fd: OwnedFd = fd.into();
-                let wrote = tokio::task::spawn_blocking(move || write_fd_text(std_fd, &text))
+                let wrote = match tokio::task::spawn_blocking(move || write_fd_text(std_fd, &text))
                     .await
-                    .unwrap_or(false);
-                let _ = proxy
+                {
+                    Ok(wrote) => wrote,
+                    Err(error) => {
+                        tracing::debug!(%error, "Wayland clipboard write task failed");
+                        false
+                    }
+                };
+                if let Err(error) = proxy
                     .call::<_, _, ()>("SelectionWriteDone", &(&session, serial, wrote))
-                    .await;
+                    .await
+                {
+                    tracing::warn!(%error, "Wayland SelectionWriteDone failed");
+                }
             }
             Some(signal) = owner_stream.next() => {
-                let Ok((signal_session, mut options)) =
-                    signal.body().deserialize::<(OwnedObjectPath, Properties)>()
-                else {
-                    continue;
+                let (signal_session, mut options) = match signal
+                    .body()
+                    .deserialize::<(OwnedObjectPath, Properties)>()
+                {
+                    Ok(body) => body,
+                    Err(error) => {
+                        tracing::debug!(%error, "ignoring malformed Wayland SelectionOwnerChanged signal");
+                        continue;
+                    }
                 };
                 if signal_session != session {
                     continue;
@@ -206,18 +260,26 @@ async fn run_portal_clipboard(
                 else {
                     continue;
                 };
-                let Ok(fd) = proxy
+                let fd = match proxy
                     .call::<_, _, zbus::OwnedFd>("SelectionRead", &(&session, mime_type.as_str()))
                     .await
-                else {
-                    continue;
+                {
+                    Ok(fd) => fd,
+                    Err(error) => {
+                        tracing::warn!(%error, "Wayland SelectionRead failed");
+                        continue;
+                    }
                 };
                 let std_fd: OwnedFd = fd.into();
-                if let Ok(Some(text)) =
-                    tokio::task::spawn_blocking(move || read_fd_text(std_fd)).await
-                {
-                    let mut guard = state.lock();
-                    guard.incoming = Some(text);
+                match tokio::task::spawn_blocking(move || read_fd_text(std_fd)).await {
+                    Ok(Some(text)) => {
+                        let mut guard = state.lock();
+                        guard.incoming = Some(text);
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        tracing::debug!(%error, "Wayland clipboard read task failed");
+                    }
                 }
             }
             else => break,
@@ -276,5 +338,25 @@ mod tests {
             Some("text/plain;charset=utf-8")
         );
         assert_eq!(choose_text_mime(&["image/png".to_owned()]), None);
+    }
+
+    #[test]
+    fn set_clipboard_errors_when_session_missing_or_closed() {
+        {
+            let mut guard = shared().lock();
+            guard.sender = None;
+        }
+        assert!(matches!(set_clipboard("hello"), Err(Error::Unavailable(_))));
+
+        let (sender, receiver) = mpsc::unbounded_channel();
+        drop(receiver);
+        {
+            let mut guard = shared().lock();
+            guard.sender = Some(sender);
+        }
+        assert!(matches!(set_clipboard("hello"), Err(Error::Unavailable(_))));
+
+        let mut guard = shared().lock();
+        guard.sender = None;
     }
 }

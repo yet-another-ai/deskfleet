@@ -138,7 +138,13 @@ fn execute(request: Request, activity: &mut Activity, pipe: &mut Pipe) -> Result
                 return Err(MediaError::InvalidConfig("desktop input has not started").into());
             };
             input.refresh_desktop().map_err(input_error)?;
-            let clipboard = input.poll_clipboard().unwrap_or(None);
+            let clipboard = match input.poll_clipboard() {
+                Ok(clipboard) => clipboard,
+                Err(error) => {
+                    tracing::debug!(%error, "desktop clipboard poll failed");
+                    None
+                }
+            };
             let text_input_focus = input.poll_text_input_focus();
             Reply::Ready {
                 clipboard,

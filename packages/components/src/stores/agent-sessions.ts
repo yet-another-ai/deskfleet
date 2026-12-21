@@ -693,10 +693,10 @@ export const useAgentSessionsStore = defineStore("agent-sessions", () => {
     snapshotReceived(snapshot, "_deskfleet/session/fork")
     return snapshot
   }
-  const submit = async (sessionId: string, content: string | AgentInput["content"], delivery: "backlog" | "steer", turnId?: string, draftText?: string, submittedDraft?: SubmittedAgentDraft) => {
+  const submit = async (sessionId: string, content: string | AgentInput["content"], delivery: "backlog" | "steer", turnId?: string, draftText?: string | null, submittedDraft?: SubmittedAgentDraft) => {
     const track = captureAnalyticsContext()
     const blocks = typeof content === "string" ? [{ type: "text" as const, text: content }] : content
-    const trackedText = draftText ?? (typeof content === "string" ? content : (drafts.value[sessionId] ?? ""))
+    const trackedText = draftText === null ? undefined : (draftText ?? (typeof content === "string" ? content : (drafts.value[sessionId] ?? "")))
     track("input_submitted", { outcome: "attempt", delivery })
     try {
       const result = await mutation("_deskfleet/input/submit", {

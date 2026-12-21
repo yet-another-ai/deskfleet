@@ -123,13 +123,37 @@ pub(super) fn assignment_id(team: &str, user: &str, owner_key: &str, request: &s
     cloud_agent::hash(&["session-exchange", team, user, owner_key, request])
 }
 
-pub(super) fn answer_text(row: &SessionExchange) -> Option<String> {
-    let answer = row.answer.as_ref()?;
+pub(super) fn answer_text(row: &SessionExchange) -> Result<Option<String>> {
+    let Some(answer) = row.answer.as_ref() else {
+        return Ok(None);
+    };
     if row.binding["kind"] == "assignment" {
-        let envelope = serde_json::from_str::<Value>(answer).ok()?;
-        return envelope["result"].as_str().map(str::to_owned);
+        let envelope = serde_json::from_str::<Value>(answer).map_err(|_| ApiError::internal())?;
+        return Ok(Some(
+            envelope["result"]
+                .as_str()
+                .ok_or_else(ApiError::internal)?
+                .to_owned(),
+        ));
     }
-    Some(answer.clone())
+    Ok(Some(answer.clone()))
+}
+
+pub(super) fn is_transient_worker_error(err: &ApiError) -> bool {
+    matches!(
+        err.code.as_ref(),
+        "machine_offline" | "machine_busy" | "daemon_timeout"
+    )
+}
+
+pub(super) fn is_consent_or_auth_denial(err: &ApiError) -> bool {
+    matches!(
+        err.status,
+        actix_web::http::StatusCode::UNAUTHORIZED
+            | actix_web::http::StatusCode::FORBIDDEN
+            | actix_web::http::StatusCode::NOT_FOUND
+            | actix_web::http::StatusCode::CONFLICT
+    ) || err.code == "daemon_error"
 }
 
 async fn bind(
@@ -291,7 +315,7 @@ pub(super) async fn stop_objective_assignment(
     // A BYOA return may already be in flight. Fence its origin journal as well,
     // so a stale result cannot submit a new conversation turn after confirmation.
     let origin = if let Some(reg) = owner_registration.filter(|reg| reg.id != target.id) {
-        state
+        match state
             .hub
             .request(
                 &reg.id,
@@ -300,16 +324,41 @@ pub(super) async fn stop_objective_assignment(
                 Some(principal.clone()),
             )
             .await
-            .is_ok()
+        {
+            Ok(_) => true,
+            Err(error) if is_transient_worker_error(&error) || error.code == "daemon_error" => {
+                tracing::warn!(
+                    registration_id = %reg.id,
+                    request_id = request,
+                    code = %error.code,
+                    "origin journal fence RPC failed during objective stop"
+                );
+                false
+            }
+            Err(error) => return Err(error),
+        }
     } else {
         true
     };
-    let receipt = state
+    let receipt = match state
         .hub
         .request(&target.id, "remoteMcp", payload, Some(principal))
-        .await;
+        .await
+    {
+        Ok(receipt) => Some(receipt),
+        Err(error) if is_transient_worker_error(&error) || error.code == "daemon_error" => {
+            tracing::warn!(
+                registration_id = %target.id,
+                request_id = request,
+                code = %error.code,
+                "target stop RPC failed during objective stop"
+            );
+            None
+        }
+        Err(error) => return Err(error),
+    };
     Ok(if origin {
-        receipt.unwrap_or_else(|_| json!({"status":"unconfirmed"}))
+        receipt.unwrap_or_else(|| json!({"status":"unconfirmed"}))
     } else {
         json!({"status":"unconfirmed"})
     })
@@ -516,18 +565,17 @@ pub(super) async fn available_answer(
     team: &str,
     actor: &PeerActor,
     row: &SessionExchange,
-) -> bool {
+) -> Result<bool> {
     if !row.returned {
-        return false;
+        return Ok(false);
     }
-    let Ok(binding) = serde_json::from_value::<Binding>(row.binding.clone()) else {
-        return false;
-    };
+    let binding: Binding =
+        serde_json::from_value(row.binding.clone()).map_err(|_| ApiError::internal())?;
     if binding.recipient.machine_id.is_none() {
         let Some(login) = binding.login_id.as_deref() else {
-            return false;
+            return Ok(false);
         };
-        return cloud_agent::authorize_worker_conversation(
+        return match cloud_agent::authorize_worker_conversation(
             state,
             team,
             &binding.recipient.session_id,
@@ -537,33 +585,35 @@ pub(super) async fn available_answer(
             },
         )
         .await
-        .is_ok();
+        {
+            Ok(_) => Ok(true),
+            Err(err) if is_consent_or_auth_denial(&err) => Ok(false),
+            Err(err) => Err(err),
+        };
     }
     let mut recipient = binding.recipient.clone();
     if recipient.session_id.is_empty() {
-        let Some(result) = row
-            .answer
-            .as_deref()
-            .and_then(|v| serde_json::from_str::<Value>(v).ok())
-        else {
-            return false;
-        };
-        let Some(id) = result["worker"]["sessionId"].as_str() else {
-            return false;
-        };
+        let answer = row.answer.as_deref().ok_or_else(ApiError::internal)?;
+        let result: Value = serde_json::from_str(answer).map_err(|_| ApiError::internal())?;
+        let id = result["worker"]["sessionId"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(ApiError::internal)?;
         recipient.session_id = id.into();
     }
-    Delivery {
+    let delivery = Delivery {
         team,
         user: &actor.user_id,
         binding: &binding,
         from: &binding.owner,
         to: &recipient,
         proof: None,
+    };
+    match delivery.machine(state, &row.id, None).await {
+        Ok(_) => Ok(true),
+        Err(err) if is_consent_or_auth_denial(&err) => Ok(false),
+        Err(err) => Err(err),
     }
-    .machine(state, &row.id, None)
-    .await
-    .is_ok()
 }
 
 pub(super) async fn handle(
@@ -587,7 +637,11 @@ pub(super) async fn handle(
                 if row.binding["kind"] != "assignment" && row.binding["kind"] != "question" {
                     continue;
                 }
-                let readable = available_answer(state, team, actor, &row).await;
+                let readable = match available_answer(state, team, actor, &row).await {
+                    Ok(readable) => readable,
+                    Err(err) if is_transient_worker_error(&err) => false,
+                    Err(err) => return Err(err),
+                };
                 let status = if row.superseded_by.as_deref() == Some(row.id.as_str()) {
                     "stopped"
                 } else if row.superseded_by.is_some() {
@@ -603,9 +657,10 @@ pub(super) async fn handle(
                 } else {
                     "pending"
                 };
+                let answer = if readable { answer_text(&row)? } else { None };
                 waits.push(json!({"exchangeId":row.id,"requestId":row.binding["requestId"],"kind":row.binding["kind"],
                     "recipient":row.binding["recipient"],"question":row.binding["input"]["question"],"status":status,
-                    "answer":if readable{answer_text(&row)}else{None},"error": row.failure}));
+                    "answer":answer,"error": row.failure}));
             }
             Ok(json!(waits))
         }

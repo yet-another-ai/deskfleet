@@ -78,12 +78,14 @@ function machineArchiveStorageKey(identity: UnreadScopeIdentity, machineId: stri
   return JSON.stringify([identity.serverUrl ?? "", identity.userId ?? "", identity.teamId ?? "", machineId])
 }
 
+const DECIMAL_SEQ = /^\d+$/u
+
 function isValidArchiveState(value: unknown): value is SuperSessionArchiveState {
   if (!value || typeof value !== "object") return false
   const record = value as Record<string, unknown>
   return (record.archiveState === "active" || record.archiveState === "archiving" || record.archiveState === "archived")
     && typeof record.lastEventSeq === "string"
-    && /^\d+$/u.test(record.lastEventSeq)
+    && DECIMAL_SEQ.test(record.lastEventSeq)
 }
 
 function readPersistedArchiveStore(): Record<string, Record<string, SuperSessionArchiveState>> {
@@ -91,9 +93,19 @@ function readPersistedArchiveStore(): Record<string, Record<string, SuperSession
     const raw = window.localStorage.getItem(ARCHIVE_STATES_STORAGE_KEY)
     if (!raw) return {}
     const parsed = JSON.parse(raw) as unknown
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? parsed as Record<string, Record<string, SuperSessionArchiveState>>
-      : {}
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {}
+    const validated: Record<string, Record<string, SuperSessionArchiveState>> = {}
+    for (const [scopeKey, machineEntries] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!machineEntries || typeof machineEntries !== "object" || Array.isArray(machineEntries)) continue
+      const sessions: Record<string, SuperSessionArchiveState> = {}
+      for (const [sessionId, state] of Object.entries(machineEntries as Record<string, unknown>)) {
+        if (isValidArchiveState(state)) {
+          sessions[sessionId] = { archiveState: state.archiveState, lastEventSeq: state.lastEventSeq }
+        }
+      }
+      if (Object.keys(sessions).length) validated[scopeKey] = sessions
+    }
+    return validated
   } catch {
     return {}
   }
@@ -114,7 +126,7 @@ function mergePersistedArchiveStates(
   const merged: Record<string, SuperSessionArchiveState> = {}
   for (const [sessionId, next] of Object.entries(incoming)) {
     const prior = previous?.[sessionId]
-    if (prior && isValidArchiveState(prior) && BigInt(prior.lastEventSeq) > BigInt(next.lastEventSeq)) {
+    if (prior && BigInt(prior.lastEventSeq) > BigInt(next.lastEventSeq)) {
       merged[sessionId] = prior
     } else {
       merged[sessionId] = { archiveState: next.archiveState, lastEventSeq: next.lastEventSeq }
@@ -132,14 +144,14 @@ function mergeDelegatedSeqs(
   a?: Readonly<Record<string, string>>,
   b?: Readonly<Record<string, string>>,
 ): Record<string, string> {
-  const merged: Record<string, string> = { ...(a ?? {}) }
+  const merged: Record<string, string> = {}
+  for (const [sessionId, seq] of Object.entries(a ?? {})) {
+    if (typeof seq === "string" && DECIMAL_SEQ.test(seq)) merged[sessionId] = seq
+  }
   for (const [sessionId, seq] of Object.entries(b ?? {})) {
+    if (typeof seq !== "string" || !DECIMAL_SEQ.test(seq)) continue
     const existing = merged[sessionId]
-    try {
-      if (!existing || BigInt(seq) > BigInt(existing)) merged[sessionId] = seq
-    } catch {
-      merged[sessionId] = seq
-    }
+    if (!existing || BigInt(seq) > BigInt(existing)) merged[sessionId] = seq
   }
   return merged
 }
@@ -245,7 +257,7 @@ export function createWorkspaceAgentSummary(options: {
           working: false,
           saActive: false,
           activeDelegatedSessionIds: [],
-          delegatedCompletedSeqs: entry.delegatedCompletedSeqs ? { ...entry.delegatedCompletedSeqs } : {},
+          delegatedCompletedSeqs: mergeDelegatedSeqs(entry.delegatedCompletedSeqs),
         }
       } catch { /* ignore malformed entry */ }
     }
@@ -256,13 +268,7 @@ export function createWorkspaceAgentSummary(options: {
     machineId: string,
     identity = currentIdentity(),
   ): Record<string, SuperSessionArchiveState> | undefined {
-    const entry = readPersistedArchiveStore()[machineArchiveStorageKey(identity, machineId)]
-    if (!entry || typeof entry !== "object") return undefined
-    const hydrated: Record<string, SuperSessionArchiveState> = {}
-    for (const [sessionId, state] of Object.entries(entry)) {
-      if (isValidArchiveState(state)) hydrated[sessionId] = { archiveState: state.archiveState, lastEventSeq: state.lastEventSeq }
-    }
-    return Object.keys(hydrated).length ? hydrated : undefined
+    return readPersistedArchiveStore()[machineArchiveStorageKey(identity, machineId)]
   }
 
   function ensureRecord(machineId: string): MachineSaSummaryRecord {
@@ -320,7 +326,7 @@ export function createWorkspaceAgentSummary(options: {
     if (summary.sessionArchiveStates !== undefined) {
       const archiveStore = readPersistedArchiveStore()
       const archiveKey = machineArchiveStorageKey(identity, machineId)
-      const merged = mergePersistedArchiveStates(summary.sessionArchiveStates, nextArchiveStates ?? archiveStore[archiveKey])
+      const merged = mergePersistedArchiveStates(summary.sessionArchiveStates, nextArchiveStates)
       if (Object.keys(merged).length) archiveStore[archiveKey] = merged
       else delete archiveStore[archiveKey]
       writePersistedArchiveStore(archiveStore)
@@ -333,6 +339,7 @@ export function createWorkspaceAgentSummary(options: {
       ...(nextArchiveStates !== undefined ? { sessionArchiveStates: nextArchiveStates } : {}),
       ...(unopenedSessions !== undefined ? { unopenedSessions } : previous?.unopenedSessions ? { unopenedSessions: previous.unopenedSessions } : {}),
       loadedAt: Date.now(),
+      saLoaded: true,
     })
   }
 
@@ -416,12 +423,14 @@ export function createWorkspaceAgentSummary(options: {
   }
 
   async function refreshMachine(machineId: string, opts: ObserveMachineOptions): Promise<void> {
-    if (disposed || !workspaceMode.value) return
+    const wantSa = workspaceMode.value
+    if (disposed || (!wantSa && !opts.unopened)) return
     const identity = currentIdentity()
     const scopeKey = identityKey(identity)
     if (!opts.online) {
       refreshes.cancel(machineId)
-      const existing = ensureRecord(machineId)
+      const existing = wantSa ? ensureRecord(machineId) : machines.get(machineId)
+      if (!existing) return
       // Explicit offline: never poll; clear active working states while preserving persisted unread!
       const offlineWorkspaces: Record<string, WorkspaceSaViewState> = {}
       for (const [k, ws] of Object.entries(existing.workspaces)) {
@@ -435,17 +444,17 @@ export function createWorkspaceAgentSummary(options: {
     }
 
     return refreshes.request(machineId, async current => {
-      const isCurrent = () => current() && workspaceMode.value && identityKey() === scopeKey
-      if (isCurrent()) await readSummary(machineId, opts, identity, isCurrent)
+      const isCurrent = () => current() && workspaceMode.value === wantSa && identityKey() === scopeKey
+      if (isCurrent()) await readSummary(machineId, opts, wantSa, identity, isCurrent)
     })
   }
 
-  async function readSummary(machineId: string, opts: ObserveMachineOptions, identity: UnreadScopeIdentity, isCurrent: () => boolean) {
-    const existing = ensureRecord(machineId)
+  async function readSummary(machineId: string, opts: ObserveMachineOptions, wantSa: boolean, identity: UnreadScopeIdentity, isCurrent: () => boolean) {
+    const existing = wantSa ? ensureRecord(machineId) : machines.get(machineId)
     if (!opts.unopened) {
       if (!opts.api) {
-        if (isCurrent() && existing.status === "unknown") {
-          machines.set(machineId, { ...existing, status: "ready", loadedAt: Date.now() })
+        if (isCurrent() && existing && (existing.status === "unknown" || existing.saLoaded === false)) {
+          machines.set(machineId, { ...existing, status: "ready", loadedAt: Date.now(), saLoaded: true })
         }
         return
       }
@@ -463,7 +472,7 @@ export function createWorkspaceAgentSummary(options: {
       return
     }
 
-    // Unopened machine: fetch ONLY lightweight session metadata + lightweight SA summary (never full conversations).
+    // Unopened machine: fetch ONLY lightweight session metadata (+ lightweight SA summary in SA mode; never full conversations).
     const session = options.session
     const host = options.host
     const machine = opts.machine ?? session?.machines.value.find(item => item.id === machineId)
@@ -485,7 +494,7 @@ export function createWorkspaceAgentSummary(options: {
     const isLocal = !!host && host.platform !== "web"
       && session.localMachineId.value === machine.id
       && enrollment?.teamId === machine.teamId
-    const canQuerySa = !!host && (
+    const canQuerySa = wantSa && !!host && (
       isLocal ? !!host.localChannels : (machine.capabilities.superAgent === true && (host.platform !== "web" || host.remoteWorkspaceAgent === true))
     )
 
@@ -511,15 +520,15 @@ export function createWorkspaceAgentSummary(options: {
     if (saSummary) {
       applyMachineSummary(machineId, saSummary, unopenedSessions, identity)
     } else if (sessionsOk) {
-      const current = ensureRecord(machineId)
+      const current = wantSa ? ensureRecord(machineId) : (machines.get(machineId) ?? { status: "unknown" as const, workspaces: {} })
       machines.set(machineId, {
         ...current,
         status: saOk ? "ready" : current.status === "unknown" ? "error" : current.status,
         ...(unopenedSessions !== undefined ? { unopenedSessions } : {}),
-        ...(saOk ? { loadedAt: Date.now() } : {}),
+        ...(saOk ? { loadedAt: Date.now(), saLoaded: wantSa } : {}),
       })
-    } else if (existing.status === "unknown") {
-      machines.set(machineId, { ...existing, status: "error" })
+    } else if (!existing || existing.status === "unknown") {
+      machines.set(machineId, { ...(existing ?? { workspaces: {} }), status: "error" })
     }
   }
 
@@ -533,7 +542,7 @@ export function createWorkspaceAgentSummary(options: {
     const stopWatch = watch(
       [workspaceMode, machineId, () => getOpts().online, () => getOpts().unopened, visible, () => identityKey(), () => getOpts().api] as const,
       ([enabled, id, online, unopened, visibility], _, onCleanup) => {
-        if (!enabled || !id) return
+        if ((!enabled && !unopened) || !id) return
         refresh()
         let unsubscribe: (() => void) | undefined
         if (online && visibility !== "hidden") {
@@ -563,9 +572,27 @@ export function createWorkspaceAgentSummary(options: {
   }
 
   function machineState(machineId: string): MachineSaSummaryRecord | undefined {
-    if (!workspaceMode.value) return undefined
     const existing = machines.get(machineId)
-    if (existing) return existing
+    if (!workspaceMode.value) {
+      if (!existing) return undefined
+      return {
+        status: existing.status,
+        workspaces: {},
+        ...(existing.unopenedSessions !== undefined ? { unopenedSessions: existing.unopenedSessions } : {}),
+        ...(existing.loadedAt !== undefined ? { loadedAt: existing.loadedAt } : {}),
+      }
+    }
+    if (existing) {
+      if (existing.saLoaded !== false) return existing
+      const hydrated = hydratePersistedWorkspaces(machineId)
+      const persistedArchiveStates = hydratePersistedArchiveStates(machineId)
+      return {
+        ...existing,
+        status: "unknown",
+        workspaces: Object.keys(existing.workspaces).length ? existing.workspaces : hydrated,
+        ...(existing.sessionArchiveStates ?? persistedArchiveStates ? { sessionArchiveStates: existing.sessionArchiveStates ?? persistedArchiveStates } : {}),
+      }
+    }
     const hydrated = hydratePersistedWorkspaces(machineId)
     const persistedArchiveStates = hydratePersistedArchiveStates(machineId)
     if (Object.keys(hydrated).length || persistedArchiveStates) {

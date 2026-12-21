@@ -158,9 +158,6 @@ fn bound_command(command: &Value, binding: &Value) -> bool {
         }
         binding["input"].clone()
     };
-    if create && actual.get("yolo").is_none() && expected["yolo"] == false {
-        expected.as_object_mut().unwrap().remove("yolo");
-    }
     expected.as_object_mut().unwrap().remove("machineId");
     actual == expected
 }
@@ -196,9 +193,8 @@ async fn reconcile(
             if row.owner_key != owner {
                 return Err(ApiError::forbidden());
             }
-            let attempt_machine = a.machine_id(&b.plan.machine_id);
             if row.binding["kind"] != "assignment"
-                || row.binding["recipient"]["machineId"] != attempt_machine
+                || row.binding["recipient"]["machineId"] != a.session_spec.machine_id
             {
                 if a.active {
                     obj.blocker = Some(format!(
@@ -237,19 +233,23 @@ async fn reconcile(
             if !row.returned || row.retained {
                 continue;
             }
-            if !exchanges::available_answer(state, src.team_id, actor, &row).await {
-                if lookup.is_some() {
+            let conversation_search = lookup.is_some_and(|args| {
+                args["objectiveId"].as_str().is_none() && args["reportId"].as_str().is_none()
+            });
+            match exchanges::available_answer(state, src.team_id, actor, &row).await {
+                Ok(true) => {}
+                Ok(false) if lookup.is_some() => continue,
+                Ok(false) => return Err(ApiError::forbidden()),
+                Err(error)
+                    if conversation_search && exchanges::is_transient_worker_error(&error) =>
+                {
                     continue;
                 }
-                return Err(ApiError::forbidden());
+                Err(error) => return Err(error),
             }
-            let Some(envelope) = row
-                .answer
-                .as_deref()
-                .and_then(|s| serde_json::from_str::<Value>(s).ok())
-            else {
-                continue;
-            };
+            let envelope: Value =
+                serde_json::from_str(row.answer.as_deref().ok_or_else(ApiError::internal)?)
+                    .map_err(|_| ApiError::internal())?;
             if envelope["worker"]["inputId"]
                 .as_str()
                 .is_none_or(str::is_empty)
@@ -513,47 +513,50 @@ pub(super) async fn handle(
         sources::attach(state, src, actor, &owner, &mut obj).await?;
     }
     let next = serde_json::to_string(&obj).map_err(|_| ApiError::internal())?;
+    let has_pending_stops = obj.branches.iter().any(|b| {
+        b.attempts
+            .iter()
+            .any(|a| matches!(a.stop_status.as_deref(), Some("pending" | "unconfirmed")))
+    });
+    let prior = has_pending_stops.then(|| next.clone());
     if row.answer.as_ref() != Some(&next) && !state.store.update_team_objective(&row, next).await? {
         return Err(changed());
     }
-    let prior = serde_json::to_string(&obj).map_err(|_| ApiError::internal())?;
-    let mut changed_stop = false;
-    for b in &mut obj.branches {
-        for a in &mut b.attempts {
-            if !matches!(a.stop_status.as_deref(), Some("pending" | "unconfirmed")) {
-                continue;
-            }
-            let stop = exchanges::stop_objective_assignment(
-                state,
-                src,
-                actor,
-                a.machine_id(&b.plan.machine_id),
-                &a.request_id,
-            )
-            .await;
-            let status = stop
-                .as_ref()
-                .ok()
-                .and_then(|result| result["status"].as_str())
-                .unwrap_or("unconfirmed");
-            if a.stop_status.as_deref() != Some(status) {
-                a.stop_status = Some(status.into());
-                changed_stop = true;
+    if let Some(prior) = prior {
+        let mut changed_stop = false;
+        for b in &mut obj.branches {
+            for a in &mut b.attempts {
+                if !matches!(a.stop_status.as_deref(), Some("pending" | "unconfirmed")) {
+                    continue;
+                }
+                let stop = exchanges::stop_objective_assignment(
+                    state,
+                    src,
+                    actor,
+                    &a.session_spec.machine_id,
+                    &a.request_id,
+                )
+                .await?;
+                let status = stop["status"].as_str().unwrap_or("unconfirmed");
+                if a.stop_status.as_deref() != Some(status) {
+                    a.stop_status = Some(status.into());
+                    changed_stop = true;
+                }
             }
         }
-    }
-    if changed_stop {
-        let mut saved = row.clone();
-        saved.answer = Some(prior);
-        if !state
-            .store
-            .update_team_objective(
-                &saved,
-                serde_json::to_string(&obj).map_err(|_| ApiError::internal())?,
-            )
-            .await?
-        {
-            return Err(changed());
+        if changed_stop {
+            let mut saved = row.clone();
+            saved.answer = Some(prior);
+            if !state
+                .store
+                .update_team_objective(
+                    &saved,
+                    serde_json::to_string(&obj).map_err(|_| ApiError::internal())?,
+                )
+                .await?
+            {
+                return Err(changed());
+            }
         }
     }
     if action == "stop" {

@@ -1052,7 +1052,7 @@ test("P1-6: multi-chunk milestone updates in place before final reply, confirms 
   // Chunk 1 -> persisted as streaming ("定位到")
   f.emit(s1, "acp", {
     sessionId: prov1,
-    update: { sessionUpdate: "agent_message_chunk", messageId: "m-b1", content: { type: "text", text: "定位到" }, _meta: { codex: { phase: "partial_answer" } } } as never,
+    update: { sessionUpdate: "agent_message_chunk", messageId: "m-b1", content: { type: "text", text: "定位到" }, _meta: { deskfleet: { purpose: "milestone" } } } as never,
   }, { turnId: t1.id, inputId: i1.inputId })
   await until(async () => {
     const snap = await service.handle("_deskfleet/super-agent/snapshot", { workspaceId }, actor)
@@ -1062,11 +1062,11 @@ test("P1-6: multi-chunk milestone updates in place before final reply, confirms 
   // Chunks 2 & 3 -> BEFORE any tool boundary or final reply, persisted & pushed text is COMPLETE ("定位到问题在投递环节。")!
   f.emit(s1, "acp", {
     sessionId: prov1,
-    update: { sessionUpdate: "agent_message_chunk", messageId: "m-b1", content: { type: "text", text: "问题在投递" }, _meta: { codex: { phase: "partial_answer" } } } as never,
+    update: { sessionUpdate: "agent_message_chunk", messageId: "m-b1", content: { type: "text", text: "问题在投递" }, _meta: { deskfleet: { purpose: "milestone" } } } as never,
   }, { turnId: t1.id, inputId: i1.inputId })
   f.emit(s1, "acp", {
     sessionId: prov1,
-    update: { sessionUpdate: "agent_message_chunk", messageId: "m-b1", content: { type: "text", text: "环节。" }, _meta: { codex: { phase: "partial_answer" } } } as never,
+    update: { sessionUpdate: "agent_message_chunk", messageId: "m-b1", content: { type: "text", text: "环节。" }, _meta: { deskfleet: { purpose: "milestone" } } } as never,
   }, { turnId: t1.id, inputId: i1.inputId })
 
   await until(async () => {
@@ -1123,11 +1123,11 @@ test("P1-6: multi-chunk milestone updates in place before final reply, confirms 
   f.emit(s2, "turn", t2, { turnId: t2.id, inputId: i2.inputId })
   f.emit(s2, "acp", {
     sessionId: prov2,
-    update: { sessionUpdate: "agent_message_chunk", messageId: "m-crash", content: { type: "text", text: "已定位到第一处" }, _meta: { codex: { phase: "partial_answer" } } } as never,
+    update: { sessionUpdate: "agent_message_chunk", messageId: "m-crash", content: { type: "text", text: "已定位到第一处" }, _meta: { deskfleet: { purpose: "milestone" } } } as never,
   }, { turnId: t2.id, inputId: i2.inputId })
   f.emit(s2, "acp", {
     sessionId: prov2,
-    update: { sessionUpdate: "agent_message_chunk", messageId: "m-crash", content: { type: "text", text: "异常节点" }, _meta: { codex: { phase: "partial_answer" } } } as never,
+    update: { sessionUpdate: "agent_message_chunk", messageId: "m-crash", content: { type: "text", text: "异常节点" }, _meta: { deskfleet: { purpose: "milestone" } } } as never,
   }, { turnId: t2.id, inputId: i2.inputId })
   await until(async () => {
     const snap = await service.handle("_deskfleet/super-agent/snapshot", { workspaceId }, actor)

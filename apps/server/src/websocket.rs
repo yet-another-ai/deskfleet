@@ -136,7 +136,13 @@ async fn connect(
                 let _ = session.close(Some(close_reason(1012))).await;
                 return;
             }
-            let _ = state.store.machine_seen(&id).await;
+            if let Err(error) = state.store.machine_seen(&id).await {
+                tracing::warn!(
+                    registration_id = %id,
+                    %error,
+                    "failed to record daemon connection heartbeat"
+                );
+            }
         }
         let ready = ControlMessage::Ready {
             server_id: state.config.public_url.clone(),
@@ -245,7 +251,13 @@ async fn connect(
                     }
                     if is_daemon{
                         if state.hub.reconcile_daemon(&id,&connection_id).await.is_err(){close_code=1012;close_cause="reconciliation_failed";break;}
-                        let _=state.store.machine_seen(&id).await;
+                        if let Err(error) = state.store.machine_seen(&id).await {
+                            tracing::warn!(
+                                registration_id = %id,
+                                %error,
+                                "failed to update daemon last_seen timestamp"
+                            );
+                        }
                     }
                     if session.ping(b"deskfleet").await.is_err(){close_cause="write_failed";break}
                 }
@@ -262,8 +274,7 @@ async fn connect(
         if is_daemon {
             if state.hub.remove_daemon(&id, &connection_id).await
                 && let Some(team) = team
-            {
-                let _ = state
+                && let Err(error) = state
                     .notify_team(
                         &team,
                         ControlMessage::Presence {
@@ -272,7 +283,14 @@ async fn connect(
                             online: false,
                         },
                     )
-                    .await;
+                    .await
+            {
+                tracing::warn!(
+                    registration_id = %id,
+                    team_id = %team,
+                    %error,
+                    "daemon disconnected but offline presence notification failed"
+                );
             }
         } else {
             state.hub.remove_client(&id, &connection_id).await;

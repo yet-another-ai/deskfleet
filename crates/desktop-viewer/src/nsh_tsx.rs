@@ -5,9 +5,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use deskfleet_viewer_controls::Action;
+use deskfleet_viewer_controls::icons::ViewerIcon;
 use nsh_core::JsonValue;
 use nsh_core::element::{Instance, Registry, class};
-use nsh_core::prelude::*;
 use serde::{Deserialize, Deserializer};
 use tokio::sync::{Mutex as AsyncMutex, watch};
 
@@ -353,35 +353,6 @@ impl ViewerBridge {
             Err(error) => tracing::warn!(%error, "invalid TSX viewer action"),
         }
     }
-}
-
-fn parse_rgb(css: &str) -> u32 {
-    let hex = css.strip_prefix('#').unwrap_or(css);
-    hex.get(..6)
-        .and_then(|rgb| u32::from_str_radix(rgb, 16).ok())
-        .unwrap_or(0x7c8393)
-}
-
-#[derive(Debug, Clone, PartialEq, Props)]
-pub(crate) struct ViewerIconProps {
-    #[prop(default)]
-    pub name: Prop<SharedString>,
-    #[prop(default)]
-    pub color: Prop<SharedString>,
-    #[prop(default)]
-    pub size: Prop<f32>,
-}
-
-#[component]
-pub(crate) fn ViewerIcon(props: ViewerIconProps, _cx: Scope<NoEvent>) -> impl IntoElement {
-    dynamic(move || {
-        let size = props.size.get();
-        crate::nsh_ui::icon(
-            &props.name.get(),
-            parse_rgb(&props.color.get()),
-            if size > 0.0 { size } else { 16.0 },
-        )
-    })
 }
 
 pub(crate) fn viewer_registry() -> Registry {

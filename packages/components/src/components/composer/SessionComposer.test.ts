@@ -600,7 +600,7 @@ test("removing an uploading attachment aborts the upload and retrying a failed u
       path: `/tmp/.drafts/${request.draftId}/${request.name}`,
       uri: `file:///tmp/.drafts/${request.draftId}/${request.name}`,
       name: request.name,
-      size: request.data.byteLength,
+      size: request.data?.byteLength ?? 0,
     })
   })
 

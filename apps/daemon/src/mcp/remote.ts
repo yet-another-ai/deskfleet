@@ -80,7 +80,7 @@ export class RemoteMcp {
       const includeStatus = discovered.allowRead || discovered.allowOperate || discovered.allowSessions || discovered.allowWorkspaces
       if (!includeStatus) return discovered
       const status = await collectMachineRuntimeStatus(this.#operations, { includeTerminals: false })
-      return status ? { ...discovered, status } : discovered
+      return { ...discovered, status }
     }
     if (stopping || exchange) {
       const sameMachine = "machineId" in source && source.machineId === target.machineId

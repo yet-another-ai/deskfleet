@@ -10,6 +10,7 @@ const signing = {
   DESKFLEET_IOS_SIGNING_IDENTITY: "A".repeat(40),
   DESKFLEET_IOS_APP_PROFILE_UUID: "11111111-1111-1111-1111-111111111111",
   DESKFLEET_IOS_BROADCAST_PROFILE_UUID: "22222222-2222-2222-2222-222222222222",
+  DESKFLEET_IOS_SHARE_PROFILE_UUID: "33333333-3333-3333-3333-333333333333",
 }
 
 function fixture(context: TestContext) {
@@ -37,7 +38,7 @@ test("iOS versions retain the marketing version and allocate a build once per wo
   assert.throws(() => iosRelease("v0.16.0", {}), /marketing version/)
 })
 
-test("manual archive and export reuse the prepared identity and both profiles without contacting Apple", async context => {
+test("manual archive and export reuse the prepared identity and all three profiles without contacting Apple", async context => {
   const { root, app, env } = fixture(context)
   const calls: string[][] = []
   let options = ""
@@ -61,12 +62,14 @@ test("manual archive and export reuse the prepared identity and both profiles wi
   assert.ok(archive.includes(`DESKFLEET_IOS_SIGNING_IDENTITY=${signing.DESKFLEET_IOS_SIGNING_IDENTITY}`))
   assert.ok(archive.includes(`DESKFLEET_IOS_APP_PROFILE_UUID=${signing.DESKFLEET_IOS_APP_PROFILE_UUID}`))
   assert.ok(archive.includes(`DESKFLEET_IOS_BROADCAST_PROFILE_UUID=${signing.DESKFLEET_IOS_BROADCAST_PROFILE_UUID}`))
+  assert.ok(archive.includes(`DESKFLEET_IOS_SHARE_PROFILE_UUID=${signing.DESKFLEET_IOS_SHARE_PROFILE_UUID}`))
   assert.equal(archive[archive.indexOf("-resultBundlePath") + 1], join(app, "diagnostics/archive.xcresult"))
   assert.ok(calls.flat().every(arg => !/^(?:-allowProvisioning|-authentication|PROVISIONING_PROFILE|CODE_SIGN_IDENTITY=)/u.test(arg)))
   assert.match(options, /<key>signingStyle<\/key><string>manual<\/string>/u)
   assert.ok(options.includes(`<key>signingCertificate</key><string>${signing.DESKFLEET_IOS_SIGNING_IDENTITY}</string>`))
   assert.ok(options.includes(`<key>ai.yetanother.deskfleet</key><string>${signing.DESKFLEET_IOS_APP_PROFILE_UUID}</string>`))
   assert.ok(options.includes(`<key>ai.yetanother.deskfleet.BroadcastUpload</key><string>${signing.DESKFLEET_IOS_BROADCAST_PROFILE_UUID}</string>`))
+  assert.ok(options.includes(`<key>ai.yetanother.deskfleet.ShareExtension</key><string>${signing.DESKFLEET_IOS_SHARE_PROFILE_UUID}</string>`))
   assert.match(options, /<key>manageAppVersionAndBuildNumber<\/key><false\/>/u)
   assert.deepEqual(JSON.parse(readFileSync(join(app, "output/release.json"), "utf8")), {
     bundleId: "ai.yetanother.deskfleet", version: "0.16.0", buildNumber: "1234.2", ipa: "App.ipa",
@@ -145,16 +148,17 @@ test("only application Release targets bind manual profiles; Debug remains autom
   for (const [id, profile] of [
     ["504EC3181FED79650016851F", "DESKFLEET_IOS_APP_PROFILE_UUID"],
     ["DF47701B2F00000100477001", "DESKFLEET_IOS_BROADCAST_PROFILE_UUID"],
+    ["DF4771112F00000100477001", "DESKFLEET_IOS_SHARE_PROFILE_UUID"],
   ]) {
     const release = config(id!, "Release")
     assert.match(release, /CODE_SIGN_STYLE = Manual;/u)
     assert.ok(release.includes('CODE_SIGN_IDENTITY = "$(DESKFLEET_IOS_SIGNING_IDENTITY)";'))
     assert.ok(release.includes(`PROVISIONING_PROFILE_SPECIFIER = "$(${profile})";`))
   }
-  for (const id of ["504EC3171FED79650016851F", "DF47701A2F00000100477001"]) {
+  for (const id of ["504EC3171FED79650016851F", "DF47701A2F00000100477001", "DF4771102F00000100477001"]) {
     const debug = config(id, "Debug")
     assert.match(debug, /CODE_SIGN_STYLE = Automatic;/u)
     assert.doesNotMatch(debug, /PROVISIONING_PROFILE_SPECIFIER|DESKFLEET_IOS_SIGNING_IDENTITY/u)
   }
-  assert.equal(project.match(/PROVISIONING_PROFILE_SPECIFIER/gu)?.length, 2)
+  assert.equal(project.match(/PROVISIONING_PROFILE_SPECIFIER/gu)?.length, 3)
 })

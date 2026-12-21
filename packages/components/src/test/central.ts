@@ -253,6 +253,7 @@ export function fakeCentral(options: FakeCentralOptions = {}) {
       }),
     } : {}),
     onEvent: (listener: (event: CentralEvent) => void) => { listeners.add(listener); return () => { listeners.delete(listener) } },
+    rpc: vi.fn(async () => ({}) as never) as CentralApi["rpc"],
   }
   return {
     central: central as typeof central & CentralApi,

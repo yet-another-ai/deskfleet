@@ -6,15 +6,17 @@ import test, { type TestContext } from "node:test"
 import { FILE_CHUNK_BYTES } from "@deskfleet/protocol/files"
 import type { RemoteMcpRequest } from "@deskfleet/protocol/generated/central-control"
 import { writeRemoteAgentSettings } from "../machine/host-settings.ts"
-import type { MachineOperations } from "../machine/operations.ts"
+import { makeTestOperations, makeTestSessionRecord, makeTestSnapshot } from "./test-fixtures.ts"
 import { dispatchMcp } from "./dispatch.ts"
 import { RemoteMcp } from "./remote.ts"
 
 const scope = { sessionId: "coordinator", workspaceId: "workspace" }
 const actor = { kind: "user" as const, userId: "user", deviceId: "login" }
-const operations = {
-  agents: { requireActive: async () => ({ session: { id: scope.sessionId, workspaceId: scope.workspaceId } }) },
-} as unknown as MachineOperations
+const operations = makeTestOperations({
+  agents: {
+    requireActive: async () => makeTestSnapshot(makeTestSessionRecord(scope.sessionId, { workspaceId: scope.workspaceId })),
+  },
+})
 const readOnly = { allowRead: true, allowOperate: false }
 const operate = { allowRead: false, allowOperate: true }
 

@@ -19,12 +19,19 @@ import type { SessionWindowTarget } from "@deskfleet/client/session-window"
 import { createBrowserFiles } from "@deskfleet/client/browser-files"
 import { createCapacitorAppIconApi as appIconApi, type AppIconBridgePlugin } from "./app-icon.ts"
 import { CapacitorFilesEndpoint, type FilesBridgePlugin } from "./files.ts"
+import type { IncomingShareBridgePlugin } from "./incoming-share.ts"
 import { createCapacitorPortsApi as portsApi, type PortsBridgePlugin } from "./ports.ts"
 import {
   createCapacitorSelectionMenuApi as selectionMenuApi,
   type SelectionMenuBridgePlugin,
 } from "./selection-menu.ts"
 import { createCapacitorSpeechApi as speechApi, type SpeechBridgePlugin } from "./speech.ts"
+export {
+  createCapacitorIncomingShareApi,
+  type CapacitorIncomingShare,
+  type IncomingShareBridgePlugin,
+  type ShareTargetPlugin,
+} from "./incoming-share.ts"
 export {
   ANDROID_TASK_NOTIFICATION_CHANNEL_ID,
   createCapacitorPushNotifications,
@@ -49,7 +56,7 @@ export interface WindowBootstrapResult {
   initialSession?: SessionWindowTarget
 }
 
-export interface DeskFleetBridgeCapacitorPlugin extends SpeechBridgePlugin, FilesBridgePlugin, PortsBridgePlugin, TelemetryBridgePlugin, SelectionMenuBridgePlugin, AppIconBridgePlugin {
+export interface DeskFleetBridgeCapacitorPlugin extends SpeechBridgePlugin, FilesBridgePlugin, IncomingShareBridgePlugin, PortsBridgePlugin, TelemetryBridgePlugin, SelectionMenuBridgePlugin, AppIconBridgePlugin {
   authenticate(options: { url: string; callbackScheme: string }): Promise<{ url: string }>
   windowBootstrap(): Promise<WindowBootstrapResult>
   openSessionWindow(options: SessionWindowTarget): Promise<void>

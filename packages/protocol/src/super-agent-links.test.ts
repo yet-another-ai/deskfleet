@@ -33,36 +33,26 @@ test("resolveCanonicalMessageTicketIds gives snapshotLinks authoritative precede
   assert.equal(messageMatchesTicketFocus(multi, undefined), true)
 })
 
-test("resolveCanonicalMessageTicketIds falls back cleanly for legacy snapshots without messageTicketLinks", () => {
+test("resolveCanonicalMessageTicketIds treats snapshotLinks as authoritative and ignores legacy fallbacks", () => {
   const known = new Set(["ticket-a", "ticket-b"])
 
-  // Legacy split dispatch user message
+  // Omitted key in a provided snapshotLinks map means unlinked, never falling back to legacy fields.
   assert.deepEqual(
     resolveCanonicalMessageTicketIds({
-      message: { id: "split-u", role: "user" },
-      dispatchTicketIds: ["ticket-a", "ticket-b"],
+      message: { id: "m-unlinked", role: "user", ticketId: "ticket-a", ticketIds: ["ticket-a"] },
+      snapshotLinks: {},
       knownTicketIds: known,
     }),
-    ["ticket-a", "ticket-b"],
+    [],
   )
 
-  // Legacy assistant reply inherits from sourceMessage
+  // Minimal fallback when snapshotLinks is omitted reads only message.ticketId.
   assert.deepEqual(
     resolveCanonicalMessageTicketIds({
-      message: { id: "reply-1", role: "assistant", sourceMessageId: "ask-1" },
-      sourceMessage: { id: "ask-1", role: "user", ticketId: "ticket-a" },
+      message: { id: "m-direct", role: "user", ticketId: "ticket-a" },
       knownTicketIds: known,
     }),
     ["ticket-a"],
-  )
-
-  // Message-level ticketIds used when snapshotLinks absent
-  assert.deepEqual(
-    resolveCanonicalMessageTicketIds({
-      message: { id: "disc-1", role: "user", ticketIds: ["ticket-a", "ticket-b"] },
-      knownTicketIds: known,
-    }),
-    ["ticket-a", "ticket-b"],
   )
 })
 

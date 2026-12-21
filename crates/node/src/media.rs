@@ -80,7 +80,6 @@ impl From<DesktopConfig> for media::DesktopConfig {
     fn from(config: DesktopConfig) -> Self {
         Self {
             display_id: config.display_id,
-            force_codec: config.force_codec.unwrap_or(false),
             fps: config.fps.unwrap_or(60.0),
             bitrate_bps: config.bitrate_bps.unwrap_or(8_000_000),
             max_bitrate_bps: config.max_bitrate_bps.unwrap_or(0),

@@ -104,7 +104,7 @@ async fn an_expired_request_is_not_queued_when_its_gate_and_timer_are_both_ready
     assert!(delivery.await.is_err());
     assert!(hub.inner.lock().await.forwarded.is_empty());
     assert!(messages.try_recv().is_err());
-    assert!(hub.online("machine").await);
+    assert!(hub.online("machine").await.unwrap());
     assert!(stopped.borrow().is_none());
 }
 
@@ -327,7 +327,7 @@ async fn postgres_request_expiry_cancels_gated_enqueue_without_taking_machine_of
     assert_eq!(id, "expiring-request");
     assert_eq!(result.into_result().unwrap_err().code, "daemon_timeout");
     assert!(f.hub.inner.lock().await.forwarded.is_empty());
-    assert!(f.hub.online(&machine.id).await);
+    assert!(f.hub.online(&machine.id).await.unwrap());
     assert!(stopped.borrow().is_none());
     assert!(messages.try_recv().is_err());
     drop(gate);
@@ -346,7 +346,7 @@ async fn postgres_request_expiry_cancels_gated_enqueue_without_taking_machine_of
         Some(4401)
     );
     assert!(messages.try_recv().is_err());
-    assert!(f.hub.online(&machine.id).await);
+    assert!(f.hub.online(&machine.id).await.unwrap());
     assert!(stopped.borrow().is_none());
     assert!(
         f.store

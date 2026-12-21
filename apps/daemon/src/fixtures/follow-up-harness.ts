@@ -39,7 +39,7 @@ export async function eventually<T>(
 }
 
 export type ScriptedEvent =
-  | { kind: "text"; text: string; phase?: "commentary" | "partial_answer" | "final_answer"; purpose?: "ack" | "activity" | "milestone" | "final_answer"; messageId?: string }
+  | { kind: "text"; text: string; phase?: "commentary" | "final_answer"; purpose?: "ack" | "activity" | "milestone" | "final_answer"; messageId?: string }
   | { kind: "tool"; title: string }
 
 export interface ScriptedPlan {
@@ -90,11 +90,11 @@ export function makeAcpToolBackend(planFor: (prompt: string) => ScriptedPlan) {
               const deskfleetMeta: Record<string, unknown> = {}
               if (step.phase) deskfleetMeta.phase = step.phase
               if (step.purpose) deskfleetMeta.purpose = step.purpose
-              if (step.messageId) deskfleetMeta.messageId = step.messageId
               await client.onUpdate({
                 sessionId: params.sessionId,
                 update: {
                   sessionUpdate: "agent_message_chunk",
+                  ...(step.messageId ? { messageId: step.messageId } : {}),
                   content: { type: "text", text: step.text },
                   ...(Object.keys(deskfleetMeta).length ? { _meta: { deskfleet: deskfleetMeta } } : {}),
                 },

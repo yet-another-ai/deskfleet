@@ -336,6 +336,16 @@ test("multi-ticket and unattributed degrade cleanly while legacy tickets without
     supportsReplyFeedback: true,
     focusTicketId: ticketB.id,
     tickets: [ticketA, ticketB, ticketLegacy1, ticketLegacy2],
+    messageTicketLinks: {
+      "multi-user": [ticketA.id, ticketB.id],
+      "multi-sa": [ticketA.id, ticketB.id],
+      "quote-multi": [ticketA.id],
+      "legacy1-user": [ticketLegacy1.id],
+      "legacy1-sa": [ticketLegacy1.id],
+      "legacy2-user": [ticketLegacy2.id],
+      "legacy2-sa": [ticketLegacy2.id],
+      "quote-legacy-ms": [ticketA.id],
+    },
     messages: [
       // Multi-ticket request + SA reply + active parallel progress
       makeMessage("multi-user", { role: "user", text: "同时做A和B", state: "assigned", ticketIds: [ticketA.id, ticketB.id] }),
@@ -913,6 +923,10 @@ test("long ticket titles on both user messages and Frank feedback replies (ack, 
   const { wrapper } = await mountView(makeRoom({
     supportsReplyFeedback: true,
     tickets: [ticketA, ticketB],
+    messageTicketLinks: {
+      "u-switch": [ticketA.id],
+      "u-split": [ticketA.id, ticketB.id],
+    },
     messages: [
       makeMessage("u-switch", { role: "user", text: "已切换", ticketId: ticketA.id, state: "assigned" }),
       makeMessage("d-switch", { role: "assistant", kind: "dispatch", text: ticketA.title, ticketId: ticketA.id, sourceMessageId: "u-switch", canStop: true }),

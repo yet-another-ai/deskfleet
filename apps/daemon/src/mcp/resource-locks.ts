@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { AgentSessionNotFoundError } from "../agent/store.ts"
 import type { MachineOperations } from "../machine/operations.ts"
 import { summarizeSessionSnapshot } from "./telemetry.ts"
 
@@ -33,12 +34,12 @@ function tableFor(agents: MachineOperations["agents"]): Map<string, SessionLockE
   return table
 }
 
-function isMissingSessionError(error: unknown): boolean {
+export function isMissingSessionError(error: unknown): boolean {
   if (!error || typeof error !== "object") return false
-  const code = (error as { code?: unknown }).code
-  if (code === "ENOENT") return true
+  if (error instanceof AgentSessionNotFoundError) return true
+  if ((error as { code?: unknown }).code === "AGENT_SESSION_NOT_FOUND") return true
   const message = error instanceof Error ? error.message : String(error)
-  return /\bnot found\b|\bunknown session\b|\bdeleted\b|\bdoes not exist\b/iu.test(message)
+  return /\b(?:agent\s+)?session(?:\s+\S+)?\s+(?:was\s+not\s+found|does\s+not\s+exist)\b|\bunknown\s+(?:agent\s+)?session\b/iu.test(message)
 }
 
 export async function activeResourceLocks(agents: MachineOperations["agents"]): Promise<ActiveResourceLock[]> {
@@ -48,18 +49,14 @@ export async function activeResourceLocks(agents: MachineOperations["agents"]): 
   for (const [sessionId, entry] of [...table.entries()]) {
     if (entry.committed.size > 0) {
       let busy = false
-      if (typeof agents.journal?.read === "function") {
-        try {
-          const snapshot = await agents.journal.read(sessionId)
-          if (snapshot?.session?.archiveState !== "archived" && snapshot?.session?.lifecycle !== "deleting") {
-            // Treat sessions with explicit runtime turns/inputs via summarizeSessionSnapshot;
-            // for minimal stubs without turns arrays, keep the claim until overwritten/cleared.
-            busy = Array.isArray(snapshot.turns) ? summarizeSessionSnapshot(snapshot).busy : true
-          }
-        } catch (error) {
-          // Only prune on definitive missing/deleted session errors; preserve claims across transient read failures.
-          busy = !isMissingSessionError(error)
+      try {
+        const snapshot = await agents.journal.read(sessionId)
+        if (snapshot.session.archiveState !== "archived" && snapshot.session.lifecycle !== "deleting") {
+          busy = summarizeSessionSnapshot(snapshot).busy
         }
+      } catch (error) {
+        // Only prune on definitive missing/deleted session errors; preserve claims across transient read failures.
+        busy = !isMissingSessionError(error)
       }
       if (!busy) entry.committed.clear()
     }

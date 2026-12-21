@@ -38,9 +38,7 @@ export const useMachineBatteriesStore = defineStore("machine-batteries", () => {
   /** The account shell provides its session after setup, so it attaches explicitly. */
   function attachAccount(next: AccountSession): void {
     account.value = next
-    automatic.value = next.central && typeof next.central.rpc === "function"
-      ? withCentralRequestTrigger(next.central, "background")
-      : undefined
+    automatic.value = withCentralRequestTrigger(next.central, "background")
   }
   const initialAccount = hasInjectionContext() ? useAccountSession() : undefined
   if (initialAccount) attachAccount(initialAccount)

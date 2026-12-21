@@ -1,3 +1,4 @@
+import { createClientContainer, type ClientContainerHandle } from "@deskfleet/client/core/container"
 import { configureClient } from "@deskfleet/client/platform"
 import { DEFAULT_APPEARANCE_SETTINGS } from "@deskfleet/client/appearance"
 import type { DeskfleetDesktopApi } from "@deskfleet/client/desktop-api"
@@ -114,7 +115,16 @@ const host: DeskfleetDesktopApi = {
   desktop: desktopPreview,
 }
 
-export function configureProductDemoHost(locale: AppLocale): void {
+let demoClientContainer: Promise<ClientContainerHandle> | undefined
+
+export async function configureProductDemoHost(locale: AppLocale): Promise<void> {
   host.locale = locale
-  configureClient(host)
+  if (!demoClientContainer) {
+    demoClientContainer = (async () => {
+      const handle = createClientContainer({ api: host })
+      await handle.start()
+      return handle
+    })()
+  }
+  configureClient(host, await demoClientContainer)
 }

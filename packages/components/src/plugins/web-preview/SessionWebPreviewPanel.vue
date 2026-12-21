@@ -264,7 +264,11 @@ async function toggleDevTools(): Promise<void> {
   if (!devTools) return
   const rect = iframeRef.value?.getBoundingClientRect()
   const point = rect && rect.width > 0 && rect.height > 0 ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 } : undefined
-  try { devToolsOpen.value = await devTools.toggle(point) } catch {}
+  try {
+    devToolsOpen.value = await devTools.toggle(point)
+  } catch (error) {
+    console.error("Could not toggle web preview DevTools", error)
+  }
 }
 
 function startCornerResize(event: PointerEvent): void {

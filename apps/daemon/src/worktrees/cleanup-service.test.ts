@@ -91,14 +91,14 @@ test("preferences round trip, validate day ranges, and reject corrupt saved sett
   settings.cleanup.archived = false; settings.cleanup.settledDays = 0
   await writeWorktreePreferences(directory, settings)
   assert.deepEqual(await readWorktreePreferences(directory), settings)
-  const saved = await readFile(join(directory, "worktree-preferences.json"), "utf8")
+  const saved = await readFile(join(directory, "config.json"), "utf8")
   for (const days of [-1, 0.5, 3651, NaN, "5"]) {
     await assert.rejects(writeWorktreePreferences(directory, { ...settings, cleanup: { ...settings.cleanup, settledDays: days as number } }))
   }
-  assert.equal(await readFile(join(directory, "worktree-preferences.json"), "utf8"), saved)
+  assert.equal(await readFile(join(directory, "config.json"), "utf8"), saved)
   assert.throws(() => validateWorktreePreferences({ ...settings, cleanup: { ...settings.cleanup, inactiveDays: 0 } }))
   assert.throws(() => validateWorktreePreferences({ ...settings, cleanup: { ...settings.cleanup, archived: "true" } }))
-  await writeFile(join(directory, "worktree-preferences.json"), "{")
+  await writeFile(join(directory, "config.json"), "{")
   await assert.rejects(readWorktreePreferences(directory))
 })
 
@@ -166,4 +166,28 @@ test("cleanup reads worktree snapshots in bounded batches before inspecting cand
   const service = new WorktreeCleanup({ agents, catalog, pullRequest: () => assert.fail("Unexpected PR lookup") })
   await service.run()
   assert.deepEqual(reads, [100, 100, 1])
+})
+
+test("cleanup applies per-session project worktree preferences", async () => {
+  const state = snapshot()
+  state.session.archiveState = "archived"
+  const hostDefaults = defaultWorktreePreferences()
+  const hostDisabled = { ...hostDefaults, cleanup: { ...hostDefaults.cleanup, archived: false, merged: false, inactive: false, settled: false, unchanged: false } }
+  const projectEnabled = { ...hostDisabled, cleanup: { ...hostDisabled.cleanup, archived: true } }
+  const removed: string[] = []
+  const agents = {
+    resumeArchiving: async () => {},
+    journal: { list: async () => [state.session], readMany: async () => [state] },
+    presence: () => [],
+    cleanupWorktree: async (id: string) => { removed.push(id) },
+  } as unknown as AgentSessions
+  const catalog = {
+    getWorktreePreferences: async () => hostDisabled,
+    sessionWorktreePreferences: async (id: string) => (id === "1" ? projectEnabled : hostDisabled),
+    inspectSessionWorktreeCleanup: async () => ({ hasCheckouts: true, protected: false, repositories: [{ path: "/wt/1", includedInDefault: false }] }),
+  } as unknown as DaemonCatalog
+  const service = new WorktreeCleanup({ agents, catalog, pullRequest: () => assert.fail("Unexpected PR lookup") })
+  await service.run()
+  assert.deepEqual(removed, ["1"])
+  await service.close()
 })

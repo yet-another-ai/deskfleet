@@ -9,11 +9,13 @@ struct LocalFilesError: LocalizedError {
 /// The bridge serializes operations; only cancellation is accessed across queues.
 final class LocalFilesEndpoint: @unchecked Sendable {
     static let chunkBytes = 127 * 1024
+    static let sharedVirtualRoot = "/@shared"
     private let fm = FileManager.default
     private let cancellationLock = NSLock()
     private var cancelled = Set<String>()
     private var closed = false
     private var roots: [String: URL]
+    private let sharedRoot: URL?
     private var scopedRoots: [URL] = []
     private let startAccess: (URL) -> Bool
     private let stopAccess: (URL) -> Void
@@ -44,11 +46,17 @@ final class LocalFilesEndpoint: @unchecked Sendable {
         }
     }
 
-    init(documents: URL, cache: URL,
+    init(documents: URL, cache: URL, sharedRoot: URL? = nil,
          startAccess: @escaping (URL) -> Bool = { $0.startAccessingSecurityScopedResource() },
          stopAccess: @escaping (URL) -> Void = { $0.stopAccessingSecurityScopedResource() }) throws {
         self.startAccess = startAccess; self.stopAccess = stopAccess
         roots = ["/Documents": documents.standardizedFileURL.resolvingSymlinksInPath()]
+        if let sharedRoot {
+            try fm.createDirectory(at: sharedRoot, withIntermediateDirectories: true)
+            self.sharedRoot = sharedRoot.standardizedFileURL.resolvingSymlinksInPath()
+        } else {
+            self.sharedRoot = nil
+        }
         staging = cache.appendingPathComponent("deskfleet-files-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: documents, withIntermediateDirectories: true)
         try fm.createDirectory(at: staging, withIntermediateDirectories: true)
@@ -114,7 +122,19 @@ final class LocalFilesEndpoint: @unchecked Sendable {
         return parts
     }
 
-    private func url(_ path: String) throws -> URL {
+    private func url(_ path: String, allowShared: Bool = false) throws -> URL {
+        if allowShared, let sharedRoot, path.hasPrefix(Self.sharedVirtualRoot + "/") {
+            var result = sharedRoot
+            let relative = String(path.dropFirst(Self.sharedVirtualRoot.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            let parts = try segments(relative)
+            guard !parts.isEmpty else { throw LocalFilesError(message: "Invalid transfer path") }
+            for segment in parts { result.appendPathComponent(segment) }
+            let canonical = result.standardizedFileURL.resolvingSymlinksInPath()
+            guard canonical.path.hasPrefix(sharedRoot.path + "/") else {
+                throw LocalFilesError(message: "File is outside the selected folder")
+            }
+            return result
+        }
         guard let root = roots.keys.filter({ path == $0 || path.hasPrefix($0 + "/") }).max(by: { $0.count < $1.count }), let base = roots[root] else {
             throw LocalFilesError(message: "Folder access has not been granted")
         }
@@ -190,7 +210,7 @@ final class LocalFilesEndpoint: @unchecked Sendable {
 
     private func openRead(_ params: [String: Any]) throws -> Read {
         let path = try string(params, "path")
-        return try coordinated(url(path)) { file in
+        return try coordinated(url(path, allowShared: true)) { file in
             guard try kind(file) == "file" else { throw LocalFilesError(message: "A file is required") }
             let attributes = try fm.attributesOfItem(atPath: file.path)
             let modified = ((attributes[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0) * 1000
@@ -266,7 +286,7 @@ final class LocalFilesEndpoint: @unchecked Sendable {
         case "list": return ["value": try list(params["path"] as? String ?? selected, strict: params["strict"] as? Bool ?? false)]
         case "stat":
             let path = try string(params, "path")
-            return ["value": try coordinated(url(path)) { try entry($0, path: path) }]
+            return ["value": try coordinated(url(path, allowShared: true)) { try entry($0, path: path) }]
         case "resolve": throw LocalFilesError(message: "Agent resources belong to the executing machine")
         case "openRead":
             guard reads.count < 32 else { throw LocalFilesError(message: "Too many open file reads") }
@@ -275,7 +295,7 @@ final class LocalFilesEndpoint: @unchecked Sendable {
         case "closeRead":
             if let read = reads.removeValue(forKey: try string(params, "readId")) {
                 defer { try? read.handle.close() }
-                try coordinated(url(read.path)) { try validate(read, at: $0) }
+                try coordinated(url(read.path, allowShared: true)) { try validate(read, at: $0) }
             }
             return ["value": NSNull()]
         case "read":
@@ -288,7 +308,7 @@ final class LocalFilesEndpoint: @unchecked Sendable {
             defer { if params["readId"] == nil { try? read.handle.close() } }
             guard try string(params, "path") == read.path else { throw LocalFilesError(message: "File read path does not match its session") }
             if let modified = params["modifiedAt"] as? NSNumber, modified.doubleValue != read.modified { throw LocalFilesError(message: "File changed during transfer") }
-            let bytes = try coordinated(url(read.path)) { file in
+            let bytes = try coordinated(url(read.path, allowShared: true)) { file in
                 try validate(read, at: file)
                 try read.handle.seek(toOffset: offset)
                 return try read.handle.read(upToCount: Int(length)) ?? Data()

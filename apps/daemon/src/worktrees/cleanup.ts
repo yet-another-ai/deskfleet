@@ -51,10 +51,9 @@ export class WorktreeCleanup {
   async #run(): Promise<void> {
     const { agents, catalog } = this.#options
     await agents.resumeArchiving()
-    const { cleanup } = await catalog.getWorktreePreferences()
-    if (![cleanup.archived, cleanup.inactive, cleanup.settled, cleanup.merged, cleanup.unchanged].some(Boolean)) return
     const ids = (await agents.journal.list()).filter(session => session.context === "worktree"
       && ["ready", "provision_failed"].includes(session.lifecycle) && session.archiveState !== "archiving").map(session => session.id)
+    if (ids.length === 0) return
     for (const page of sessionIdPages(ids)) {
       if (this.#closed) return
       let snapshots: AgentSnapshot[]
@@ -72,6 +71,8 @@ export class WorktreeCleanup {
         const { session } = snapshot
         try {
           if (!cleanupSessionIdle(snapshot) || agents.presence().some(presence => presence.sessionId === session.id && presence.userIds.length)) continue
+          const { cleanup } = await (catalog.sessionWorktreePreferences ? catalog.sessionWorktreePreferences(session.id) : catalog.getWorktreePreferences())
+          if (![cleanup.archived, cleanup.inactive, cleanup.settled, cleanup.merged, cleanup.unchanged].some(Boolean)) continue
           const now = (this.#options.now ?? Date.now)()
           const timed = cleanupTimeReason(snapshot, cleanup, now)
           const gitEligible = cleanupGitEligible(snapshot, now) && (cleanup.unchanged || cleanup.merged)

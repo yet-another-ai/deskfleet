@@ -62,7 +62,7 @@ async function main(runtime: DaemonCliRuntime, args: string[]) {
     console.log("       deskfleet-daemon status")
     console.log("       deskfleet-daemon prepare-enrollment --server-url URL --team-id ID")
     console.log("       deskfleet-daemon enroll --server-url <https://backend> < machine-credentials.json")
-    console.log("       deskfleet-daemon settings [get [key] | set <key> <value> | reset <key>]")
+    console.log("       deskfleet-daemon settings [list | get | set | reset | create | remove] --help")
     return
   }
   if (values.info) {

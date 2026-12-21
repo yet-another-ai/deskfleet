@@ -143,6 +143,11 @@ export class WindowFiles implements FilesApi {
   uploadAttachment(request: FileAttachmentUploadRequest, options?: FileAttachmentUploadOptions): Promise<FileAttachmentUploadResult> {
     return this.#live(async () => {
       const target = await this.#target(request.target)
+      if ("source" in request && request.source) {
+        const sourceTarget = await this.#target(request.source.target)
+        if (sourceTarget.kind === "local") await this.#grants.assert(sourceTarget, "read", request.source.path)
+        return this.#manager.uploadAttachment({ ...request, target, source: { ...request.source, target: sourceTarget } }, options)
+      }
       return this.#manager.uploadAttachment({ ...request, target }, options)
     })
   }

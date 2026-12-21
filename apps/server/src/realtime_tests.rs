@@ -178,7 +178,14 @@ impl Socket {
 async fn postgres_remote_rpc_preserves_actor_success_and_structured_failure() {
     let fixture = Fixture::new().await;
     let mut daemon = Socket::daemon(&fixture.target, &fixture.machine.id, "remote").await;
-    assert!(fixture.source.hub.online(&fixture.machine.id).await);
+    assert!(
+        fixture
+            .source
+            .hub
+            .online(&fixture.machine.id)
+            .await
+            .unwrap()
+    );
 
     for failing in [false, true] {
         let request = fixture.source.hub.request(
@@ -351,7 +358,14 @@ async fn postgres_replaced_daemon_cannot_reply_to_or_remove_current_connection()
             .remove_daemon(&fixture.machine.id, "old")
             .await
     );
-    assert!(fixture.source.hub.online(&fixture.machine.id).await);
+    assert!(
+        fixture
+            .source
+            .hub
+            .online(&fixture.machine.id)
+            .await
+            .unwrap()
+    );
 
     {
         let request =
@@ -400,7 +414,14 @@ async fn postgres_replaced_daemon_cannot_reply_to_or_remove_current_connection()
             .remove_daemon(&fixture.machine.id, "replacement")
             .await
     );
-    assert!(!fixture.source.hub.online(&fixture.machine.id).await);
+    assert!(
+        !fixture
+            .source
+            .hub
+            .online(&fixture.machine.id)
+            .await
+            .unwrap()
+    );
     fixture.close().await;
 }
 
@@ -455,7 +476,14 @@ async fn postgres_same_node_replacement_retires_forwarded_rpc_before_socket_clea
             .is_current(&fixture.machine.id, "replacement")
             .await
     );
-    assert!(fixture.source.hub.online(&fixture.machine.id).await);
+    assert!(
+        fixture
+            .source
+            .hub
+            .online(&fixture.machine.id)
+            .await
+            .unwrap()
+    );
     fixture.close().await;
 }
 
@@ -466,7 +494,14 @@ async fn postgres_database_failure_does_not_fall_back_to_local_daemon_authority(
     let mut daemon = Socket::daemon(&fixture.source, &fixture.machine.id, "local").await;
     fixture.source.store.close().await.unwrap();
 
-    assert!(!fixture.source.hub.online(&fixture.machine.id).await);
+    assert!(
+        fixture
+            .source
+            .hub
+            .online(&fixture.machine.id)
+            .await
+            .is_err()
+    );
     assert!(
         !fixture
             .source

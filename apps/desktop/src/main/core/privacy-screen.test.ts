@@ -4,7 +4,12 @@ import { join } from "node:path"
 import type { Rectangle } from "electron"
 import { afterEach, expect, test, vi } from "vitest"
 
-vi.mock("electron", () => ({ BrowserWindow: class {}, globalShortcut: {}, powerMonitor: {}, screen: {} }))
+vi.mock("electron", () => ({
+  BrowserWindow: class {},
+  globalShortcut: { register: vi.fn(), unregister: vi.fn() },
+  powerMonitor: { on: vi.fn(), removeListener: vi.fn() },
+  screen: {},
+}))
 
 import {
   PRIVACY_SCREEN_WINDOW_TITLE,

@@ -103,7 +103,10 @@ export class SessionTransitions {
 
   async #archive(sessionId: string, automatic?: AutomaticCleanup): Promise<void> {
     const { journal, catalog, presence, terminals } = this.#host
-    const settingsUnchanged = async (settings: CleanupSettings) => JSON.stringify((await catalog.getWorktreePreferences()).cleanup) === JSON.stringify(settings)
+    const settingsUnchanged = async (settings: CleanupSettings) => {
+      const preferences = await (catalog.sessionWorktreePreferences ? catalog.sessionWorktreePreferences(sessionId) : catalog.getWorktreePreferences())
+      return JSON.stringify(preferences.cleanup) === JSON.stringify(settings)
+    }
     const alreadyArchived = await journal.serial(sessionId, async () => {
       const snapshot = await journal.read(sessionId)
       if (automatic) {

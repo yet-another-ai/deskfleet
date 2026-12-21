@@ -335,3 +335,124 @@ async fn postgres_remote_mcp_uses_source_team_and_live_consent() {
         worker.abort();
     }
 }
+
+mod unit_tests {
+    use crate::error::ApiError;
+    use crate::remote_mcp::{
+        classify_discovery_error,
+        exchanges::{answer_text, is_consent_or_auth_denial, is_transient_worker_error},
+    };
+    use actix_web::http::StatusCode;
+    use deskfleet_control_store::session_exchanges::SessionExchange;
+    use serde_json::json;
+
+    #[test]
+    fn discovery_error_classification_distinguishes_timeout_offline_busy_and_unexpected() {
+        assert_eq!(
+            classify_discovery_error(&ApiError::new(
+                StatusCode::GATEWAY_TIMEOUT,
+                "daemon_timeout",
+                "timed out",
+            )),
+            (true, "discovery_timeout")
+        );
+        assert_eq!(
+            classify_discovery_error(&ApiError::unavailable()),
+            (false, "offline")
+        );
+        assert_eq!(
+            classify_discovery_error(&ApiError::busy()),
+            (true, "machine_busy")
+        );
+        assert_eq!(
+            classify_discovery_error(&ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "daemon_error",
+                "daemon failed",
+            )),
+            (true, "discovery_failed")
+        );
+        assert_eq!(
+            classify_discovery_error(&ApiError::internal()),
+            (true, "discovery_failed")
+        );
+    }
+
+    #[test]
+    fn exchange_answer_text_rejects_malformed_assignment_json() {
+        let base = |kind: &str, answer: Option<&str>| SessionExchange {
+            id: "ex-1".into(),
+            team_id: 1,
+            user_id: "u-1".into(),
+            owner_key: "owner".into(),
+            recipient_key: "recipient".into(),
+            binding: json!({"kind": kind}),
+            superseded_by: None,
+            delivered: true,
+            returned: answer.is_some(),
+            retained: false,
+            waiting_turn_id: None,
+            waiting_input_id: None,
+            answer: answer.map(str::to_owned),
+            failure: None,
+            updated_at: 0,
+        };
+
+        assert_eq!(answer_text(&base("assignment", None)).unwrap(), None);
+        assert_eq!(
+            answer_text(&base("question", Some("plain answer"))).unwrap(),
+            Some("plain answer".into())
+        );
+        assert_eq!(
+            answer_text(&base("assignment", Some(r#"{"result":"done"}"#))).unwrap(),
+            Some("done".into())
+        );
+        let err = answer_text(&base("assignment", Some("{not json"))).unwrap_err();
+        assert_eq!(err.status, StatusCode::INTERNAL_SERVER_ERROR);
+        let err = answer_text(&base("assignment", Some(r#"{"result":123}"#))).unwrap_err();
+        assert_eq!(err.status, StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    #[test]
+    fn exchange_error_classification_separates_denials_from_transient_and_internal_errors() {
+        for denial in [
+            ApiError::unauthorized(),
+            ApiError::forbidden(),
+            ApiError::new(StatusCode::NOT_FOUND, "not_found", "revoked"),
+            ApiError::new(StatusCode::CONFLICT, "conflict", "archived"),
+            ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "daemon_error",
+                "withdrawn",
+            ),
+        ] {
+            assert!(
+                is_consent_or_auth_denial(&denial),
+                "expected denial: {denial:?}"
+            );
+            assert!(
+                !is_transient_worker_error(&denial),
+                "not transient: {denial:?}"
+            );
+        }
+
+        for transient in [
+            ApiError::unavailable(),
+            ApiError::busy(),
+            ApiError::new(StatusCode::GATEWAY_TIMEOUT, "daemon_timeout", "timed out"),
+        ] {
+            assert!(
+                is_transient_worker_error(&transient),
+                "expected transient: {transient:?}"
+            );
+            assert!(
+                !is_consent_or_auth_denial(&transient),
+                "not denial: {transient:?}"
+            );
+        }
+
+        let internal = ApiError::internal();
+        assert!(!is_consent_or_auth_denial(&internal));
+        assert!(!is_transient_worker_error(&internal));
+    }
+}

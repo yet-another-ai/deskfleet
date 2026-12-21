@@ -7,7 +7,7 @@ import type { NativePeer } from "@deskfleet/native"
 import type { PeerAuthorization } from "@deskfleet/protocol/central"
 import type { RemoteMcpRequest } from "@deskfleet/protocol/generated/central-control"
 import { AgentMcp } from "../agent/mcp.ts"
-import type { MachineOperations } from "../machine/operations.ts"
+import { makeTestOperations, makeTestSnapshot } from "./test-fixtures.ts"
 import { dispatchMcp } from "./dispatch.ts"
 import { McpPortForwards } from "./ports.ts"
 
@@ -169,7 +169,9 @@ test("revoking the MCP lease cancels pending setup and releases the late grant",
     }
     if (request.arguments.action === "close") closed.resolve()
   }
-  const operations = { agents: { requireActive: async () => ({ session: { id: delegation.sessionId } }) } } as unknown as MachineOperations
+  const operations = makeTestOperations({
+    agents: { requireActive: async () => makeTestSnapshot(delegation.sessionId) },
+  })
   let subscriptions = 0
   const gateway = new AgentMcp({
     async authorize() {},

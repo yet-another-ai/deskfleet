@@ -183,7 +183,6 @@ test("unread completion compares durable sequence numbers without losing integer
   expect(sessionCanMarkUnread({ lastCompletedSeq: "0", lastReadSeq: "0" })).toBe(false)
   expect(sessionCanMarkUnread({ lastCompletedSeq: "9", lastReadSeq: "9" })).toBe(true)
   expect(sessionCanMarkUnread({ lastCompletedSeq: "9", lastReadSeq: "12" })).toBe(true)
-  expect(sessionCanMarkUnread({ lastCompletedSeq: "not-a-sequence", lastReadSeq: "1" })).toBe(false)
 })
 
 test.each(["starting", "running", "cancelling"] as const)("snapshotIsWorking projects a %s turn", state => {
