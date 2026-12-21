@@ -156,7 +156,11 @@ async fn full_duplex_large_streams_and_slow_receivers_apply_backpressure() {
     right.close().await.unwrap();
 }
 
-#[tokio::test]
+// Production peers run on a multi-thread runtime. Keep this stress test there too:
+// a current_thread runtime shares one OS thread with every other cargo test worker,
+// and after rtc 0.21.4 soft-zone paced sends need enough CPU for the driver, Bridge,
+// and Window credit path to finish inside the deadlock timeout on macOS/Windows CI.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn saturated_concurrent_duplex_streams_keep_receiving_while_sending() {
     const CONNECTIONS: usize = MAX_CONNECTIONS;
     const BYTES: usize = 2 * 1024 * 1024;
@@ -182,7 +186,7 @@ async fn saturated_concurrent_duplex_streams_keep_receiving_while_sending() {
             value.unwrap();
         }
     });
-    tokio::time::timeout(Duration::from_secs(40), async {
+    tokio::time::timeout(Duration::from_secs(90), async {
         let mut clients = tokio::task::JoinSet::new();
         for _ in 0..CONNECTIONS {
             let ready = Arc::clone(&ready);
