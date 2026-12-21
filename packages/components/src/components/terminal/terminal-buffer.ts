@@ -12,6 +12,8 @@ export interface TerminalBufferSnapshot {
   lines: string[]
   styledLines: TerminalStyledRun[][]
   anchorLine: number
+  anchorRowOffset: number
+  viewportY: number
   atBottom: boolean
 }
 
@@ -107,19 +109,20 @@ function appendRow(
 export function extractTerminalBufferText(terminal: Terminal, theme: TerminalColors = DEFAULT_THEME): TerminalBufferSnapshot {
   const buffer = terminal.buffer.active
   if (buffer.length <= 0) {
-    return { text: "", lines: [], styledLines: [], anchorLine: 0, atBottom: true }
+    return { text: "", lines: [], styledLines: [], anchorLine: 0, anchorRowOffset: 0, viewportY: 0, atBottom: true }
   }
 
   const scratch = typeof buffer.getNullCell === "function" ? buffer.getNullCell() : undefined
   const boldAsBright = terminal.options?.drawBoldTextInBrightColors !== false
-  const entries: { text: string; runs: TerminalStyledRun[]; endRow: number }[] = []
+  const entries: { text: string; runs: TerminalStyledRun[]; startRow: number; endRow: number }[] = []
   let current: Run[] = []
   let active = false
+  let startRow = 0
 
   const flush = (endRow: number): void => {
     if (!active) return
     const runs = current.map(({ text, style }) => (style ? { text, style } : { text }))
-    entries.push({ text: runs.map(r => r.text).join(""), runs, endRow })
+    entries.push({ text: runs.map(r => r.text).join(""), runs, startRow, endRow })
     current = []
     active = false
   }
@@ -128,7 +131,12 @@ export function extractTerminalBufferText(terminal: Terminal, theme: TerminalCol
     const line = buffer.getLine(row)
     if (!line) continue
     const nextWrapped = row + 1 < buffer.length && Boolean(buffer.getLine(row + 1)?.isWrapped)
-    if (!line.isWrapped && active) flush(row - 1)
+    if (!line.isWrapped) {
+      if (active) flush(row - 1)
+      startRow = row
+    } else if (!active) {
+      startRow = row
+    }
     active = true
     appendRow(current, line, !nextWrapped, scratch, theme, boldAsBright)
   }
@@ -140,12 +148,16 @@ export function extractTerminalBufferText(terminal: Terminal, theme: TerminalCol
   const lines = trimmed.map(e => e.text)
   const viewportY = Math.max(0, buffer.viewportY)
   const match = trimmed.findIndex(e => e.endRow >= viewportY)
+  const anchorLine = trimmed.length === 0 ? 0 : match === -1 ? trimmed.length - 1 : match
+  const anchorEntry = trimmed[anchorLine]
 
   return {
     text: lines.join("\n"),
     lines,
     styledLines: trimmed.map(e => e.runs),
-    anchorLine: trimmed.length === 0 ? 0 : match === -1 ? trimmed.length - 1 : match,
+    anchorLine,
+    anchorRowOffset: anchorEntry ? Math.max(0, viewportY - anchorEntry.startRow) : 0,
+    viewportY,
     atBottom: viewportY >= buffer.baseY,
   }
 }

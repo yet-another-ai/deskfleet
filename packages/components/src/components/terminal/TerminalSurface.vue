@@ -96,12 +96,27 @@ const xtermTheme = computed(() => ({
 const coarsePointer = useMediaQuery("(any-pointer: coarse)")
 const canWrite = computed(() => props.writable ?? props.interactive ?? false)
 const textSelectOpen = ref(false)
+const awaitingEntryRelease = ref(false)
 const activeTouchPointers = new Set<number>()
+let entryTouchPointerId: number | null = null
 let touchGesture: { id: number; x: number; y: number; refocusIme: boolean } | null = null
 let tapRefocusIme: boolean | null = null
+
+function clearEntryTouchWait(event?: PointerEvent): void {
+  if (event && entryTouchPointerId !== null && event.pointerId !== entryTouchPointerId) return
+  entryTouchPointerId = null
+  awaitingEntryRelease.value = false
+  window.removeEventListener("pointerup", clearEntryTouchWait, true)
+  window.removeEventListener("pointercancel", clearEntryTouchWait, true)
+}
+
 const { start: startLongPress, stop: stopLongPress } = useTimeoutFn(() => {
+  const pointerId = touchGesture?.id ?? null
   touchGesture = null
-  if (props.tools && !textSelectOpen.value) openTextSelect()
+  if (props.tools && !textSelectOpen.value) {
+    client.haptic?.("activate")
+    openTextSelect(pointerId)
+  }
 }, 450, { immediate: false })
 
 function isSoftKeyboardOpen(): boolean {
@@ -114,6 +129,7 @@ function cancelTouchGesture(event?: PointerEvent): void {
   if (!event) activeTouchPointers.clear()
   else if (event.pointerType === "touch") activeTouchPointers.delete(event.pointerId)
   if (!event || touchGesture?.id === event.pointerId) { touchGesture = null; stopLongPress() }
+  if (!event || entryTouchPointerId === event.pointerId) clearEntryTouchWait(event)
 }
 function onSurfacePointerDown(event: PointerEvent): void {
   tapRefocusIme = null
@@ -144,12 +160,19 @@ function onSurfaceClick(): void {
   if (refocus && document.activeElement === terminal.textarea && !isSoftKeyboardOpen()) terminal.textarea.blur()
   if (document.activeElement !== terminal.textarea) terminal.focus()
 }
-function openTextSelect(): void {
+function openTextSelect(touchPointerId: number | null = null): void {
   cancelTouchGesture()
   if (document.activeElement instanceof HTMLElement && container.value?.contains(document.activeElement)) document.activeElement.blur()
+  if (touchPointerId !== null) {
+    entryTouchPointerId = touchPointerId
+    awaitingEntryRelease.value = true
+    window.addEventListener("pointerup", clearEntryTouchWait, true)
+    window.addEventListener("pointercancel", clearEntryTouchWait, true)
+  }
   textSelectOpen.value = true
 }
 function closeTextSelect(): void {
+  clearEntryTouchWait()
   window.getSelection()?.removeAllRanges()
   textSelectOpen.value = false
   if (canWrite.value && !coarsePointer.value) focus()
@@ -350,6 +373,7 @@ onMounted(() => {
 useResizeObserver(container, () => fit.fit())
 onBeforeUnmount(() => {
   stopLongPress()
+  clearEntryTouchWait()
   activeTouchPointers.clear()
   // TerminalWorkspace remounts this surface on tab switches; release GPU and image caches before GC.
   releaseImageAddon()
@@ -403,6 +427,7 @@ defineExpose({
           :terminal="terminal"
           :font-family="fontFamily"
           :theme="theme"
+          :awaiting-entry-release="awaitingEntryRelease"
           @close="closeTextSelect"
         />
       </div>

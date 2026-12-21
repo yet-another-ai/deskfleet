@@ -54,9 +54,9 @@ test("preserves ANSI palette, 256-color, RGB, inverse, and wide chars across sof
   })
   await flushPromises()
 
-  const pre = wrapper.get("[data-terminal-overlay-text]")
-  expect(pre.text()).toBe("ER中文!\nIN")
-  expect(pre.findAll("span").map(s => s.text())).toEqual(["ER", "中文", "!", "IN"])
+  const textEl = wrapper.get("[data-terminal-overlay-text]")
+  expect(textEl.findAll("[data-terminal-overlay-line]").map(el => el.text())).toEqual(["ER中文!", "IN"])
+  expect(textEl.findAll("span").map(s => s.text())).toEqual(["ER", "中文", "!", "IN"])
   wrapper.unmount()
 })
 
@@ -80,7 +80,7 @@ test("renders selectable terminal text, isolates touch gestures, copies text, an
   })
   await flushPromises()
 
-  expect(wrapper.get("[data-terminal-overlay-text]").text()).toBe("line one\nline two")
+  expect(wrapper.findAll("[data-terminal-overlay-line]").map(el => el.text())).toEqual(["line one", "line two"])
   await wrapper.get("[data-terminal-text-overlay]").trigger("touchstart")
   expect(parentTouch).not.toHaveBeenCalled()
 
@@ -98,4 +98,77 @@ test("renders selectable terminal text, isolates touch gestures, copies text, an
 
   wrapper.unmount()
   host.remove()
+})
+
+test("tracks viewportY and wrapped anchorRowOffset when scrolled mid-line", async () => {
+  // 10 columns: first logical line wraps across 3 buffer rows (0..2), followed by 6 short lines (3..8).
+  const terminal = await createTerminal(
+    "0123456789abcdefghij12345\r\nline-1\r\nline-2\r\nline-3\r\nline-4\r\nline-5\r\nline-6",
+    10,
+    4,
+  )
+  terminal.scrollToLine(1)
+
+  const snapshot = extractTerminalBufferText(terminal)
+  expect(snapshot.viewportY).toBe(1)
+  expect(snapshot.anchorLine).toBe(0)
+  expect(snapshot.anchorRowOffset).toBe(1)
+  expect(snapshot.atBottom).toBe(false)
+})
+
+test("aligns row height and scrolled anchor synchronously on mount, and defers text selection until entry touch releases", async () => {
+  const terminal = await createTerminal(
+    Array.from({ length: 20 }, (_, i) => `line-${i + 1}`).join("\r\n"),
+    40,
+    5,
+  )
+  terminal.scrollToLine(4)
+  const host = document.createElement("div")
+  document.body.appendChild(host)
+  try {
+    // Stub an xterm screen element (5 rows * 18px = 90px tall).
+    const xtermHost = document.createElement("div")
+    const xtermScreen = document.createElement("div")
+    xtermScreen.className = "xterm-screen"
+    xtermHost.appendChild(xtermScreen)
+    Object.defineProperty(terminal, "element", { value: xtermHost, configurable: true })
+
+    const rectSpy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.className === "xterm-screen") return new DOMRect(12, 60, 320, 90)
+      if (this.hasAttribute("data-terminal-overlay-scroller")) return new DOMRect(0, 60, 344, 200)
+      if (this.getAttribute("data-terminal-overlay-line") === "4") return new DOMRect(12, 144, 80, 18)
+      return new DOMRect(0, 0, 0, 0)
+    })
+
+    try {
+      const mounted = mount(TerminalTextOverlay, {
+        attachTo: host,
+        props: {
+          terminal,
+          fontFamily: "monospace",
+          theme: resolveTerminalTheme("deskfleet"),
+          awaitingEntryRelease: true,
+        },
+        global: { plugins: [i18n] },
+      })
+      const overlay = mounted.get("[data-terminal-text-overlay]")
+      const pre = mounted.get("[data-terminal-overlay-text]")
+      const sc = mounted.get("[data-terminal-overlay-scroller]").element as HTMLElement
+
+      expect((pre.element as HTMLElement).style.lineHeight).toBe("18px")
+      // contentY = 144 - 60 = 84; paddingTop = 0 under jsdom => scrollTop = 84 synchronously on mount.
+      expect(sc.scrollTop).toBe(84)
+      expect(overlay.classes()).toContain("select-none")
+      expect(pre.classes()).toContain("select-none")
+
+      await mounted.setProps({ awaitingEntryRelease: false })
+      expect(overlay.classes()).not.toContain("select-none")
+      expect(pre.classes()).toContain("select-text")
+      mounted.unmount()
+    } finally {
+      rectSpy.mockRestore()
+    }
+  } finally {
+    host.remove()
+  }
 })

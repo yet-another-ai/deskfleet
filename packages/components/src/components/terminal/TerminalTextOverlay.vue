@@ -2,7 +2,7 @@
 import { Check, Copy, X } from "@lucide/vue"
 import { useTimeoutFn } from "@vueuse/core"
 import type { Terminal } from "@xterm/xterm"
-import { computed, nextTick, onMounted, ref, useTemplateRef, watch } from "vue"
+import { computed, onMounted, ref, useTemplateRef, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import type { TerminalColors } from "@deskfleet/client/terminal-theme"
 import { extractTerminalBufferText } from "./terminal-buffer.ts"
@@ -11,13 +11,25 @@ const props = defineProps<{
   terminal: Terminal
   fontFamily: string
   theme: TerminalColors
+  /** Ignore native selection while the touch gesture that entered selection mode is still held down. */
+  awaitingEntryRelease?: boolean
 }>()
 const emit = defineEmits<{ close: [] }>()
 const { t } = useI18n()
 
+function measureXtermRowHeight(): number | undefined {
+  const host = props.terminal.element
+  if (!host || props.terminal.rows <= 0) return undefined
+  const screen = host.querySelector<HTMLElement>(".xterm-screen") ?? host
+  const height = screen.getBoundingClientRect().height
+  return height > 0 ? height / props.terminal.rows : undefined
+}
+
 const root = useTemplateRef<HTMLDivElement>("root")
 const scroller = useTemplateRef<HTMLDivElement>("scroller")
-const textContent = useTemplateRef<HTMLPreElement>("textContent")
+const textContent = useTemplateRef<HTMLDivElement>("textContent")
+const lineEls = useTemplateRef<HTMLElement[]>("lineEls")
+const rowHeight = measureXtermRowHeight()
 const snapshot = ref(extractTerminalBufferText(props.terminal, props.theme))
 const hasText = computed(() => snapshot.value.text.length > 0)
 const copyState = ref<"idle" | "copied" | "failed">("idle")
@@ -55,14 +67,25 @@ async function copy(): Promise<void> {
   scheduleStatusReset()
 }
 
-onMounted(async () => {
-  snapshot.value = extractTerminalBufferText(props.terminal, props.theme)
-  await nextTick()
+onMounted(() => {
   const el = scroller.value
-  if (el && snapshot.value.lines.length > 0) {
-    el.scrollTop = snapshot.value.atBottom
-      ? el.scrollHeight
-      : Math.round(el.scrollHeight * (snapshot.value.anchorLine / snapshot.value.lines.length))
+  const snap = snapshot.value
+  if (el && snap.lines.length > 0) {
+    if (snap.viewportY <= 0 && snap.anchorLine === 0 && snap.anchorRowOffset === 0) {
+      el.scrollTop = 0
+    } else {
+      const scrollerRect = el.getBoundingClientRect()
+      const anchorRect = lineEls.value?.[snap.anchorLine]?.getBoundingClientRect()
+      if (anchorRect && (anchorRect.height > 0 || anchorRect.top !== 0) && scrollerRect.height > 0) {
+        const lineStep = rowHeight ?? (parseFloat(getComputedStyle(textContent.value!).lineHeight) || 15.6)
+        const contentY = anchorRect.top - scrollerRect.top + el.scrollTop + snap.anchorRowOffset * lineStep
+        el.scrollTop = Math.max(0, Math.round(contentY))
+      } else {
+        el.scrollTop = snap.atBottom
+          ? el.scrollHeight
+          : Math.round(el.scrollHeight * (snap.anchorLine / snap.lines.length))
+      }
+    }
   }
   root.value?.focus({ preventScroll: true })
 })
@@ -76,6 +99,7 @@ onMounted(async () => {
     :aria-label="t('terminal.textSelectMode')"
     data-terminal-text-overlay
     class="absolute inset-0 z-20 flex min-h-0 flex-col outline-none"
+    :class="awaitingEntryRelease && 'select-none'"
     :style="{ backgroundColor: theme.background, color: theme.foreground }"
     @keydown.esc.prevent.stop="emit('close')"
     @pointerdown.stop
@@ -83,7 +107,36 @@ onMounted(async () => {
     @touchmove.stop
     @touchend.stop
   >
-    <div class="flex shrink-0 items-center gap-2 border-b border-ui-border bg-ui-surface px-2.5 py-1.5 text-xs text-ui-text">
+    <div class="flex min-h-0 flex-1 flex-col pt-3">
+      <div ref="scroller" data-terminal-overlay-scroller class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-3">
+        <!-- Render each logical line as its own block <div> rather than a single <pre>:
+             iOS WebKit's UITextInteraction fails to resolve word selection handles inside a
+             scrolled multi-viewport <pre>, showing only the loupe without selecting text. -->
+        <div
+          v-if="hasText"
+          ref="textContent"
+          data-terminal-overlay-text
+          class="m-0 pb-[55vh] text-[13px] leading-[1.2]"
+          :class="awaitingEntryRelease ? 'select-none' : 'select-text [-webkit-touch-callout:default] selection:bg-[var(--terminal-selection-bg)]'"
+          :style="{
+            fontFamily,
+            lineHeight: rowHeight ? `${rowHeight}px` : undefined,
+            '--terminal-selection-bg': theme.selectionBackground,
+          }"
+        >
+          <div
+            v-for="(line, lineIndex) in snapshot.styledLines"
+            :key="lineIndex"
+            ref="lineEls"
+            :data-terminal-overlay-line="lineIndex"
+            class="whitespace-pre-wrap break-all"
+          ><template v-if="line.length > 0"><template v-for="(run, runIndex) in line" :key="runIndex"><span v-if="run.style" :style="run.style">{{ run.text }}</span><template v-else>{{ run.text }}</template></template></template><br v-else /></div>
+        </div>
+        <p v-else class="m-0 text-xs opacity-60">{{ t('terminal.textSelectEmpty') }}</p>
+      </div>
+    </div>
+
+    <div class="flex shrink-0 items-center gap-2 border-t border-ui-border bg-ui-surface px-2.5 py-1.5 text-xs text-ui-text">
       <span class="min-w-0 flex-1 truncate text-ui-text-muted">{{ t('terminal.textSelectHint') }}</span>
       <span
         role="status"
@@ -115,17 +168,6 @@ onMounted(async () => {
       >
         <X :size="14" aria-hidden="true" />
       </button>
-    </div>
-
-    <div ref="scroller" data-terminal-overlay-scroller class="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3">
-      <pre
-        v-if="hasText"
-        ref="textContent"
-        data-terminal-overlay-text
-        class="m-0 break-words text-[13px] leading-[1.2] whitespace-pre-wrap select-text [-webkit-touch-callout:default] selection:bg-[var(--terminal-selection-bg)]"
-        :style="{ fontFamily, '--terminal-selection-bg': theme.selectionBackground }"
-      ><template v-for="(line, lineIndex) in snapshot.styledLines" :key="lineIndex"><template v-for="(run, runIndex) in line" :key="runIndex"><span v-if="run.style" :style="run.style">{{ run.text }}</span><template v-else>{{ run.text }}</template></template><template v-if="lineIndex < snapshot.styledLines.length - 1">{{ "\n" }}</template></template></pre>
-      <p v-else class="m-0 text-xs opacity-60">{{ t('terminal.textSelectEmpty') }}</p>
     </div>
   </div>
 </template>
