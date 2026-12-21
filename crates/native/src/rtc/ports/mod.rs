@@ -799,9 +799,14 @@ async fn wait_for_data_capacity(
     deadline: Deadline,
     outgoing_ctrl: &mut mpsc::Receiver<Frame>,
 ) -> Result<()> {
-    // Yield first so Windows' ~15.6 ms sleep quantum does not throttle every
-    // CHUNK_BYTES retry near the soft send cap.
+    // `writable` resolves once outstanding is strictly below the soft send cap,
+    // which can still leave too little room for `need`. Staying in that band and
+    // re-awaiting `writable` returns immediately and falls into paced sleeps —
+    // on Windows those are ~15.6 ms — which starves saturated duplex peers after
+    // rtc 0.21.4 kept outstanding near the cap longer. Treat the soft zone
+    // separately, and reset the sleep budget whenever outstanding drops.
     let mut short_spins = 0u32;
+    let mut last_outstanding = usize::MAX;
     loop {
         deadline.check()?;
         while let Ok(ctrl) = outgoing_ctrl.try_recv() {
@@ -812,30 +817,56 @@ async fn wait_for_data_capacity(
         if outstanding == 0 || outstanding.saturating_add(need) <= MAX_BUFFERED_AMOUNT {
             return Ok(());
         }
+        if outstanding < last_outstanding {
+            short_spins = 0;
+        }
+        last_outstanding = outstanding;
+
+        if outstanding >= MAX_BUFFERED_AMOUNT {
+            // At or above the soft cap: `writable` parks until a byte frees up.
+            tokio::select! {
+                biased;
+                ctrl = outgoing_ctrl.recv() => {
+                    let Some(ctrl) = ctrl else {
+                        channel.writable().await?;
+                        pace_send_retry(&mut short_spins).await;
+                        continue;
+                    };
+                    short_spins = 0;
+                    enqueue_frame(channel, ctrl, deadline).await?;
+                }
+                result = channel.writable() => {
+                    result?;
+                    while let Ok(ctrl) = outgoing_ctrl.try_recv() {
+                        short_spins = 0;
+                        enqueue_frame(channel, ctrl, deadline).await?;
+                    }
+                }
+            }
+            continue;
+        }
+
+        // Soft zone: below the cap but not enough room for this chunk.
+        // Do not await `writable` — it is already satisfied and would busy-spin.
+        let yield_only = short_spins < 512;
         tokio::select! {
             biased;
             ctrl = outgoing_ctrl.recv() => {
                 let Some(ctrl) = ctrl else {
-                    channel.writable().await?;
                     pace_send_retry(&mut short_spins).await;
                     continue;
                 };
                 short_spins = 0;
                 enqueue_frame(channel, ctrl, deadline).await?;
             }
-            result = channel.writable() => {
-                result?;
-                // writable can succeed with less free space than `need`. Keep
-                // preferring control frames, then yield before sleeping.
-                while let Ok(ctrl) = outgoing_ctrl.try_recv() {
-                    short_spins = 0;
-                    enqueue_frame(channel, ctrl, deadline).await?;
+            () = async {
+                if yield_only {
+                    tokio::task::yield_now().await;
+                } else {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
                 }
-                let outstanding = channel.outstanding_bytes().await?;
-                if outstanding == 0 || outstanding.saturating_add(need) <= MAX_BUFFERED_AMOUNT {
-                    return Ok(());
-                }
-                pace_send_retry(&mut short_spins).await;
+            } => {
+                short_spins = short_spins.saturating_add(1);
             }
         }
     }
@@ -843,7 +874,9 @@ async fn wait_for_data_capacity(
 
 async fn pace_send_retry(short_spins: &mut u32) {
     *short_spins = short_spins.saturating_add(1);
-    if *short_spins <= 64 {
+    // Prefer yielding while the driver drains outstanding bytes. Sleep only when
+    // outstanding is stuck so Windows' timer quantum does not throttle progress.
+    if *short_spins <= 512 {
         tokio::task::yield_now().await;
     } else {
         tokio::time::sleep(Duration::from_millis(1)).await;
