@@ -182,7 +182,9 @@ async fn saturated_concurrent_duplex_streams_keep_receiving_while_sending() {
             value.unwrap();
         }
     });
-    tokio::time::timeout(Duration::from_secs(40), async {
+    // Full saturation moves 256 MiB through one DataChannel. macOS CI runners
+    // sometimes need more than 40s even when credits keep flowing.
+    tokio::time::timeout(Duration::from_secs(90), async {
         let mut clients = tokio::task::JoinSet::new();
         for _ in 0..CONNECTIONS {
             let ready = Arc::clone(&ready);
