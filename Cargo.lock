@@ -3120,7 +3120,7 @@ dependencies = [
 
 [[package]]
 name = "deskfleet-capture"
-version = "0.34.1"
+version = "0.35.0"
 dependencies = [
  "block2 0.6.2",
  "deskfleet-gstreamer-media",
@@ -3147,7 +3147,7 @@ dependencies = [
 
 [[package]]
 name = "deskfleet-control-store"
-version = "0.34.1"
+version = "0.35.0"
 dependencies = [
  "chrono",
  "deskfleet-protocol",
@@ -3163,7 +3163,7 @@ dependencies = [
 
 [[package]]
 name = "deskfleet-desktop-service"
-version = "0.34.1"
+version = "0.35.0"
 dependencies = [
  "deskfleet-native",
  "deskfleet-windows-desktop",
@@ -3171,7 +3171,7 @@ dependencies = [
 
 [[package]]
 name = "deskfleet-desktop-viewer"
-version = "0.34.1"
+version = "0.35.0"
 dependencies = [
  "async-channel",
  "block2 0.6.2",
@@ -3233,7 +3233,7 @@ dependencies = [
 
 [[package]]
 name = "deskfleet-encoder"
-version = "0.34.1"
+version = "0.35.0"
 dependencies = [
  "deskfleet-capture",
  "deskfleet-gstreamer-media",
@@ -3253,7 +3253,7 @@ dependencies = [
 
 [[package]]
 name = "deskfleet-gstreamer-media"
-version = "0.34.1"
+version = "0.35.0"
 dependencies = [
  "libloading 0.9.1",
  "thiserror 2.0.21",
@@ -3262,7 +3262,7 @@ dependencies = [
 
 [[package]]
 name = "deskfleet-input"
-version = "0.34.1"
+version = "0.35.0"
 dependencies = [
  "deskfleet-linux-desktop",
  "deskfleet-wayland",
@@ -3283,18 +3283,18 @@ dependencies = [
 
 [[package]]
 name = "deskfleet-linux-desktop"
-version = "0.34.1"
+version = "0.35.0"
 
 [[package]]
 name = "deskfleet-maintenance-service"
-version = "0.34.1"
+version = "0.35.0"
 dependencies = [
  "deskfleet-windows-desktop",
 ]
 
 [[package]]
 name = "deskfleet-migration"
-version = "0.34.1"
+version = "0.35.0"
 dependencies = [
  "sea-orm-migration",
  "tokio",
@@ -3302,7 +3302,7 @@ dependencies = [
 
 [[package]]
 name = "deskfleet-model"
-version = "0.34.1"
+version = "0.35.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3311,7 +3311,7 @@ dependencies = [
 
 [[package]]
 name = "deskfleet-native"
-version = "0.34.1"
+version = "0.35.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3353,7 +3353,7 @@ dependencies = [
 
 [[package]]
 name = "deskfleet-node"
-version = "0.34.1"
+version = "0.35.0"
 dependencies = [
  "deskfleet-model",
  "deskfleet-native",
@@ -3369,7 +3369,7 @@ dependencies = [
 
 [[package]]
 name = "deskfleet-nvenc"
-version = "0.34.1"
+version = "0.35.0"
 dependencies = [
  "deskfleet-nvenc-sys",
  "tracing",
@@ -3377,7 +3377,7 @@ dependencies = [
 
 [[package]]
 name = "deskfleet-nvenc-sys"
-version = "0.34.1"
+version = "0.35.0"
 dependencies = [
  "bindgen 0.73.2",
  "libloading 0.9.1",
@@ -3385,7 +3385,7 @@ dependencies = [
 
 [[package]]
 name = "deskfleet-protocol"
-version = "0.34.1"
+version = "0.35.0"
 dependencies = [
  "deskfleet-model",
  "prost-build",
@@ -3396,7 +3396,7 @@ dependencies = [
 
 [[package]]
 name = "deskfleet-server"
-version = "0.34.1"
+version = "0.35.0"
 dependencies = [
  "actix-cors",
  "actix-files",
@@ -3438,7 +3438,7 @@ dependencies = [
 
 [[package]]
 name = "deskfleet-store"
-version = "0.34.1"
+version = "0.35.0"
 dependencies = [
  "deskfleet-migration",
  "deskfleet-model",
@@ -3452,7 +3452,7 @@ dependencies = [
 
 [[package]]
 name = "deskfleet-viewer-controls"
-version = "0.34.1"
+version = "0.35.0"
 dependencies = [
  "nsh-core",
  "serde",
@@ -3461,7 +3461,7 @@ dependencies = [
 
 [[package]]
 name = "deskfleet-viewer-storybook-web"
-version = "0.34.1"
+version = "0.35.0"
 dependencies = [
  "deskfleet-viewer-controls",
  "nsh-base",
@@ -3472,7 +3472,7 @@ dependencies = [
 
 [[package]]
 name = "deskfleet-wayland"
-version = "0.34.1"
+version = "0.35.0"
 dependencies = [
  "futures-util",
  "parking_lot 0.13.0",
@@ -3487,7 +3487,7 @@ dependencies = [
 
 [[package]]
 name = "deskfleet-windows-desktop"
-version = "0.34.1"
+version = "0.35.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -3504,7 +3504,7 @@ dependencies = [
 
 [[package]]
 name = "deskfleet-x11"
-version = "0.34.1"
+version = "0.35.0"
 dependencies = [
  "memmap2",
  "parking_lot 0.13.0",
@@ -10796,7 +10796,7 @@ checksum = "9d5207175643fe365c695fd1305b42d6092df342c55a9e9468fed7f65b6ad54f"
 
 [[package]]
 name = "pyrowave"
-version = "0.34.1"
+version = "0.35.0"
 dependencies = [
  "ash",
  "objc2 0.6.5",
@@ -10811,7 +10811,7 @@ dependencies = [
 
 [[package]]
 name = "pyrowave-sys"
-version = "0.34.1"
+version = "0.35.0"
 dependencies = [
  "cc",
 ]
