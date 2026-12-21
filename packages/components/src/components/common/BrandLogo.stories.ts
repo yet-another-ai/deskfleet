@@ -14,6 +14,10 @@ const meta = {
       control: "boolean",
       description: "When true, hides the logo from assistive technologies",
     },
+    christmas: {
+      control: "boolean",
+      description: "Overrides the automatic Christmas season detection",
+    },
   },
   args: {
     size: 32,
@@ -25,6 +29,13 @@ export default meta
 type Story = StoryObj<typeof meta>
 
 export const Default: Story = {}
+
+export const Christmas: Story = {
+  args: {
+    size: 64,
+    christmas: true,
+  },
+}
 
 export const SizesShowcase: Story = {
   render: () => ({

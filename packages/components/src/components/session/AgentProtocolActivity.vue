@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { ArrowRight, Bot, ChevronRight, CircleAlert, CircleCheck, Layers, LoaderCircle, MessageSquare } from "@lucide/vue"
+import { ArrowRight, Bot, ChevronRight, CircleAlert, CircleCheck, Layers, MessageSquare } from "@lucide/vue"
 import { computed } from "vue"
 import { watchImmediate } from "@vueuse/core"
 import { CollapsibleContent, CollapsibleRoot, CollapsibleTrigger } from "reka-ui"
 import { useI18n } from "vue-i18n"
 import { containsConversationEntry, type ConversationStep } from "../../services/agent-conversation.ts"
 import { useConversationDisclosure, useConversationDisclosures } from "../../stores/conversation-reading.ts"
+import WorkingSpinner from "../common/WorkingSpinner.vue"
 import AgentContent from "./AgentContent.vue"
 import AgentPlan from "./AgentPlan.vue"
 import AgentToolCall from "./AgentToolCall.vue"
@@ -46,7 +47,7 @@ watchImmediate([() => props.locateEntry, () => props.step], ([id, step]) => {
   </div>
   <CollapsibleRoot v-else-if="step.kind === 'compaction'" :open="open" data-compaction :data-compaction-id="step.compaction.compactionId" class="rounded-lg border border-ui-border bg-ui-surface/50 text-sm" @update:open="toggled = $event">
     <CollapsibleTrigger type="button" class="flex w-full cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-left text-ui-text-muted ui-motion hover:bg-ui-hover">
-      <LoaderCircle v-if="step.compaction.status === 'in_progress' && live" :size="15" class="shrink-0 animate-spin" aria-hidden="true" />
+      <WorkingSpinner v-if="step.compaction.status === 'in_progress' && live" :size="15" />
       <CircleAlert v-else-if="step.compaction.status === 'failed'" :size="15" class="shrink-0 text-ui-danger" aria-hidden="true" />
       <Layers v-else :size="15" class="shrink-0" aria-hidden="true" />
       <span class="min-w-0 flex-1">{{ t('agent.protocol.compaction') }}</span>
@@ -68,7 +69,7 @@ watchImmediate([() => props.locateEntry, () => props.step], ([id, step]) => {
         <span v-if="step.session.description" class="mt-0.5 block text-xs text-ui-text-muted">{{ step.session.description }}</span>
       </span>
       <span class="inline-flex shrink-0 items-center gap-1 text-xs text-ui-text-muted" :class="childState === 'requires_action' && 'text-ui-warning'">
-        <LoaderCircle v-if="childLive && live" :size="13" class="animate-spin" aria-hidden="true" />
+        <WorkingSpinner v-if="childLive && live" :size="13" />
         <CircleCheck v-else-if="childState === 'idle'" :size="13" aria-hidden="true" />
         <CircleAlert v-else-if="childState === 'requires_action'" :size="13" aria-hidden="true" />
         {{ t(`agent.protocol.subagentStates.${childStateKey}`) }}

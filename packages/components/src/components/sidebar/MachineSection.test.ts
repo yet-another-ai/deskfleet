@@ -9,6 +9,7 @@ import { afterEach, expect, test, vi } from "vitest"
 import { reactive, ref } from "vue"
 import { createMemoryHistory, createRouter } from "vue-router"
 import { i18n } from "../../i18n/index.ts"
+import { isChristmasSeason } from "../../services/seasonal.ts"
 import { agentElicitation, agentPermission, agentSnapshot } from "../../test/agent.ts"
 import type { AgentSessionSummary, MachineSummary } from "../../stores/fleet-types.ts"
 import { useAgentSessionsStore } from "../../stores/agent-sessions.ts"
@@ -261,7 +262,9 @@ test("session rows distinguish working, permission, and question indicators", as
   expect(working).toHaveLength(1)
   expect(working[0]!.attributes("role")).toBe("status")
   expect(working[0]!.attributes("data-session-working")).toBe("working")
-  expect(working[0]!.get("svg").classes()).toContain("animate-spin")
+  const workingSvg = working[0]!.get("svg")
+  if (isChristmasSeason()) expect(workingSvg.attributes("data-working-snowflake")).toBe("")
+  else expect(workingSvg.classes()).toContain("animate-spin")
   expect(working[0]!.text()).toContain("Working")
   expect(wrapper.get('a[href="/sessions/workspace-session"]').find("[data-session-working]").exists()).toBe(true)
   expect(wrapper.find('a[href="/sessions/machine-session"] [data-session-working]').exists()).toBe(false)

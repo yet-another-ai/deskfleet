@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { AgentPermission } from "@deskfleet/protocol/agent"
-import { Check, ChevronRight, CircleX, ExternalLink, LoaderCircle, MessageSquarePlus, Send } from "@lucide/vue"
+import { Check, ChevronRight, CircleX, ExternalLink, MessageSquarePlus, Send } from "@lucide/vue"
 import { CollapsibleRoot, CollapsibleTrigger } from "reka-ui"
 import { computed } from "vue"
 import { useI18n } from "vue-i18n"
@@ -10,6 +10,7 @@ import type { SessionMcpToolCall } from "../../services/session-mcp-tool.ts"
 import { useConversationDisclosure } from "../../stores/conversation-reading.ts"
 import ProviderIcon from "../common/ProviderIcon.vue"
 import SpringCollapse from "../common/SpringCollapse.vue"
+import WorkingSpinner from "../common/WorkingSpinner.vue"
 import SessionWorkingIndicator from "../sidebar/SessionWorkingIndicator.vue"
 import AgentActor from "./AgentActor.vue"
 import AgentToolDetails from "./AgentToolDetails.vue"
@@ -51,7 +52,7 @@ const detailsOpen = useConversationDisclosure(() => `session-mcp:${props.disclos
           <span v-if="permission?.state === 'pending'" class="ui-badge text-ui-warning">{{ t('agent.awaitingApproval') }}</span>
           <span v-else-if="decision" class="text-ui-text-muted">{{ decision }}<template v-if="permission?.actor?.userId"> · <AgentActor :actor="permission.actor" /></template></span>
           <span v-if="failed" class="inline-flex items-center gap-1 text-ui-danger"><CircleX :size="14" aria-hidden="true" />{{ t('agent.toolStatus.failed') }}</span>
-          <span v-else-if="running" class="inline-flex items-center gap-1 text-ui-text-muted" role="status"><LoaderCircle :size="14" class="animate-spin" aria-hidden="true" />{{ t(`agent.toolStatus.${tool.status}`) }}</span>
+          <span v-else-if="running" class="inline-flex items-center gap-1 text-ui-text-muted" role="status"><WorkingSpinner :size="14" />{{ t(`agent.toolStatus.${tool.status}`) }}</span>
           <span v-else-if="tool.status === 'completed'" class="inline-flex items-center gap-1 text-ui-success"><Check :size="14" aria-hidden="true" />{{ t('agent.toolStatus.completed') }}</span>
         </div>
         <button v-if="call.target && state.canOpenInNewWindow" type="button" data-session-mcp-new-window class="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-ui-text-muted ui-motion hover:bg-ui-hover hover:text-ui-accent" :aria-label="t('agent.openInNewWindow')" :title="t('agent.openInNewWindow')" @click="open(undefined, true)"><ExternalLink :size="14" :stroke-width="1.9" aria-hidden="true" /></button>

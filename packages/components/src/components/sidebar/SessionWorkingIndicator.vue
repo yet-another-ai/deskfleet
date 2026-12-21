@@ -1,17 +1,21 @@
 <script setup lang="ts">
-import { Archive, Hand, LoaderCircle, ShieldCheck } from "@lucide/vue"
+import { Archive, Hand, ShieldCheck } from "@lucide/vue"
 import { computed } from "vue"
 import { useI18n } from "vue-i18n"
 import type { SessionActivity } from "../../services/agent-conversation.ts"
+import WorkingSpinner from "../common/WorkingSpinner.vue"
 
-const { state = "working" } = defineProps<{ state?: SessionActivity | "archiving" | false }>()
+const props = withDefaults(defineProps<{ state?: SessionActivity | "archiving" | false; christmas?: boolean }>(), {
+  state: "working",
+  christmas: undefined,
+})
 const { t } = useI18n()
 const label = computed(() => t(
-  state === "archiving"
+  props.state === "archiving"
     ? "agent.archiving"
-    : state === "permission"
+    : props.state === "permission"
       ? "agent.permissionRequired"
-      : state === "question"
+      : props.state === "question"
         ? "agent.questions.title"
         : "agent.working",
 ))
@@ -28,7 +32,7 @@ const label = computed(() => t(
     <Archive v-if="state === 'archiving'" :size="14" :stroke-width="2" class="animate-pulse" aria-hidden="true" />
     <ShieldCheck v-else-if="state === 'permission'" :size="14" :stroke-width="2" class="animate-bounce" aria-hidden="true" />
     <Hand v-else-if="state === 'question'" :size="14" :stroke-width="2" class="animate-bounce" aria-hidden="true" />
-    <LoaderCircle v-else :size="14" :stroke-width="2" class="animate-spin" aria-hidden="true" />
+    <WorkingSpinner v-else :size="14" :stroke-width="2" :christmas="christmas" />
     <span class="sr-only">{{ label }}</span>
   </span>
 </template>

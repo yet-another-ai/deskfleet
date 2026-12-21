@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import SpringCollapse from "../common/SpringCollapse.vue"
-import { Check, ChevronRight, CircleX, LoaderCircle, Monitor } from "@lucide/vue"
+import WorkingSpinner from "../common/WorkingSpinner.vue"
+import { Check, ChevronRight, CircleX, Monitor } from "@lucide/vue"
 import { computed, inject } from "vue"
 import { CollapsibleRoot, CollapsibleTrigger } from "reka-ui"
 import { useI18n } from "vue-i18n"
@@ -43,7 +44,7 @@ const detailsOpen = useConversationDisclosure(() => `remote:${props.disclosureId
         <span v-if="permission?.state === 'pending'" class="ui-badge text-ui-warning">{{ t('agent.awaitingApproval') }}</span>
         <span v-else-if="decision" class="text-ui-text-muted">{{ decision }}<template v-if="permission?.actor?.userId"> · <AgentActor :actor="permission.actor" /></template></span>
         <span v-if="failed" class="inline-flex items-center gap-1 text-ui-danger"><CircleX :size="14" aria-hidden="true" />{{ t('agent.toolStatus.failed') }}</span>
-        <span v-else-if="running" class="inline-flex items-center gap-1 text-ui-text-muted" role="status"><LoaderCircle :size="14" class="animate-spin" aria-hidden="true" />{{ t(`agent.toolStatus.${tool.status}`) }}</span>
+        <span v-else-if="running" class="inline-flex items-center gap-1 text-ui-text-muted" role="status"><WorkingSpinner :size="14" />{{ t(`agent.toolStatus.${tool.status}`) }}</span>
         <span v-else-if="tool.status === 'completed'" class="inline-flex items-center gap-1 text-ui-success"><Check :size="14" aria-hidden="true" />{{ t('agent.toolStatus.completed') }}</span>
       </div>
     </header>
