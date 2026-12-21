@@ -12,14 +12,14 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [build-dependencies]
-nsh-base = { version = "=0.9.0", default-features = false }
-nsh-bundler = "=0.9.0"
+nsh-base = { version = "=0.10.1", default-features = false }
+nsh-bundler = "=0.10.1"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 deskfleet-viewer-controls.workspace = true
-nsh-base = { version = "=0.9.0", default-features = false }
-nsh-core = "=0.9.0"
-nsh-platform-web = { version = "=0.9.0", default-features = false, features = ["browser-core"] }
+nsh-base = { version = "=0.10.1", default-features = false }
+nsh-core = "=0.10.1"
+nsh-platform-web = { version = "=0.10.1", default-features = false, features = ["browser-core"] }
 
 [lints]
 workspace = true

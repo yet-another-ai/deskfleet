@@ -4,7 +4,7 @@ name: deskfleet-dev
 
 services:
   postgres:
-    image: postgres:19.0@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e
+    image: postgres:19.0@sha256:f8f9045d6c44914ba11f543c384de341695e210d2af440c6b82a409de20a80c6
     environment:
       POSTGRES_USER: deskfleet
       POSTGRES_PASSWORD: deskfleet-dev
@@ -23,7 +23,7 @@ services:
   # Test fixtures never share the development database. Stopping this service
   # discards its data; no development volume is involved in a test reset.
   postgres-test:
-    image: postgres:19.0@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e
+    image: postgres:19.0@sha256:f8f9045d6c44914ba11f543c384de341695e210d2af440c6b82a409de20a80c6
     environment:
       POSTGRES_USER: deskfleet_test
       POSTGRES_PASSWORD: deskfleet-test

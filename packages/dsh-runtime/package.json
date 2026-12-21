@@ -14,7 +14,7 @@
     "@deepseek-ai/dsh": "0.2.2-rc.5"
   },
   "devDependencies": {
-    "@agentclientprotocol/sdk": "2.13.2"
+    "@agentclientprotocol/sdk": "2.15.0"
   },
   "files": [
     "package.json",

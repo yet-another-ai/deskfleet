@@ -10,7 +10,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-nsh-core = "=0.9.0"
+nsh-core = "=0.10.1"
 serde.workspace = true
 serde_json.workspace = true
 

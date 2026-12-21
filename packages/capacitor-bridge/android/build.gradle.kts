@@ -41,9 +41,9 @@ tasks.named("preBuild") { dependsOn(prepareNshSources) }
 dependencies {
     implementation(project(":capacitor-android"))
     implementation("androidx.appcompat:appcompat:1.8.0")
-    implementation("androidx.activity:activity-ktx:1.13.0")
-    implementation("androidx.core:core-ktx:1.19.1")
+    implementation("androidx.activity:activity-ktx:1.13.1")
+    implementation("androidx.core:core-ktx:1.20.0")
     implementation("com.google.firebase:firebase-analytics:24.0.0")
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.json:json:20260814")
+    testImplementation("org.json:json:20261213")
 }

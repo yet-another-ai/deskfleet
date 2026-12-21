@@ -15,6 +15,6 @@
     "@deskfleet/protocol": "workspace:*",
     "@moeru/eventa": "1.0.4",
     "injeca": "0.5.2",
-    "ky": "2.2.0"
+    "ky": "2.3.0"
   }
 }
