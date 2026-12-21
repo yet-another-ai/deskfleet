@@ -240,6 +240,10 @@ run = "node scripts/build-ios-viewer.ts"
 description = "Build and stage the OHOS (HarmonyOS NEXT) native remote desktop viewer library"
 run = "node scripts/build-ohos-viewer.ts"
 
+[tasks."viewer:storybook:prepare"]
+description = "Build and stage the NSH WebAssembly viewer runtime for Storybook"
+run = "node scripts/prepare-viewer-storybook.ts"
+
 [tasks."desktop:smoke-native-viewer"]
 description = "Verify native WebRTC decoding and shallow FIFO window presentation"
 depends = ["viewer:build"]

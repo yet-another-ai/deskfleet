@@ -4,7 +4,10 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "prepare-nsh-storybook": "node ../../scripts/prepare-viewer-storybook.ts",
+    "prestorybook": "pnpm run prepare-nsh-storybook",
     "storybook": "storybook dev -p 6006 --no-open",
+    "prebuild-storybook": "pnpm run prepare-nsh-storybook",
     "build-storybook": "storybook build"
   },
   "exports": {

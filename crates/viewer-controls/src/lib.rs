@@ -2,6 +2,7 @@
 //! order on its UI thread, against the same window that supplied the snapshot.
 
 mod action;
+pub mod icons;
 mod policy;
 
 pub use action::{Action, CodecPreference, Status, ToolbarAction, VideoRotation};

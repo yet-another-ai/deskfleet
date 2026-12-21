@@ -1,4 +1,4 @@
-import { batch, cleanup, effect, keyboardFrame, keymap, safeArea, setColorScheme, signal, windowSize } from "nsh";
+import { batch, cleanup, effect, host, keyboardFrame, keymap, safeArea, setColorScheme, signal, windowSize } from "nsh";
 import { addTranslations, setLocale, t } from "nsh/i18n";
 import { BackHandler } from "nsh/mobile";
 import {
@@ -9,6 +9,7 @@ import {
   codecLabel,
   type Bounds,
   type Bridge,
+  type BridgePatch,
   type Panel,
   type StreamStats,
   type ToolbarAction,
@@ -152,8 +153,35 @@ export const store = {
   },
 };
 
+function createHostBridge(): Bridge {
+  const queue: BridgePatch[] = [];
+  let wake: ((patch: BridgePatch | null) => void) | null = null;
+  let closed = false;
+  const off = host.on("patch", (patch: unknown) => {
+    if (closed || !patch || typeof patch !== "object") return;
+    const next = patch as BridgePatch;
+    if (wake) { const resolve = wake; wake = null; resolve(next); }
+    else queue.push(next);
+  });
+  return {
+    initialSnapshot: () => (host.params as { snapshot: ReturnType<Bridge["initialSnapshot"]> }).snapshot,
+    nextPatch: () => {
+      if (queue.length > 0) return Promise.resolve(queue.shift()!);
+      if (closed) return Promise.resolve(null);
+      return new Promise((resolve) => { wake = resolve; });
+    },
+    setUiRegion: (capturing, rects) => { host.post("uiRegion", { capturing, rects }); },
+    dispatch: (action) => { host.post("action", action); },
+    dispose: () => {
+      closed = true;
+      off();
+      if (wake) { const resolve = wake; wake = null; resolve(null); }
+    },
+  };
+}
+
 export function initStore(slotId: string): void {
-  const b = new ViewerBridge(slotId);
+  const b = typeof ViewerBridge === "function" ? new ViewerBridge(slotId) : createHostBridge();
   bridge = b;
   const init = b.initialSnapshot();
   addTranslations(init.locales);
@@ -197,15 +225,17 @@ export function initStore(slotId: string): void {
     keymap.bind("escape", () => { state.gripFocused = false; });
   });
 
-  const backSub = BackHandler.on("press", () => {
-    if (!state.hackerOpen) return false;
-    state.hackerOpen = false;
-    b.dispatch({ type: "releaseInput" });
-    return true;
-  });
+  const backSub = typeof BackHandler?.on === "function"
+    ? BackHandler.on("press", () => {
+        if (!state.hackerOpen) return false;
+        state.hackerOpen = false;
+        b.dispatch({ type: "releaseInput" });
+        return true;
+      })
+    : null;
 
   let alive = true;
-  cleanup(() => { alive = false; bridge = null; backSub.remove(); b.dispose(); });
+  cleanup(() => { alive = false; bridge = null; backSub?.remove(); b.dispose(); });
   void (async () => {
     while (alive) {
       const patch = await b.nextPatch();
