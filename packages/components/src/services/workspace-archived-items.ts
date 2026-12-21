@@ -19,40 +19,18 @@ function parseTimestampMs(iso?: string): number {
   return Number.isFinite(ms) ? ms : Number.NEGATIVE_INFINITY
 }
 
-function firstValidTimestampMs(...candidates: (string | undefined)[]): number {
-  for (const candidate of candidates) {
-    const ms = parseTimestampMs(candidate)
-    if (ms !== Number.NEGATIVE_INFINITY) return ms
-  }
-  return Number.NEGATIVE_INFINITY
-}
-
 /**
  * Resolve the effective sort key for an archived ticket or follow-up run record.
  *
  * Ordering (descending, newest first):
  * 1. Explicit `archivedAt` when present and valid.
- * 2. Legacy compatibility fallback when `archivedAt` is absent or invalid:
- *    - Ticket: `updatedAt`
- *    - Run record: `updatedAt` -> `finishedAt` -> `startedAt` -> `createdAt`
+ * 2. Fallback to `updatedAt` when `archivedAt` is absent or invalid.
  * 3. Entries with no valid timestamp sort after timestamped entries, preserving relative order.
  */
 export function archivedItemSortKey(item: ArchivedWorkspaceItem): ArchivedItemSortKey {
-  if (item.kind === "ticket") {
-    const explicitMs = parseTimestampMs(item.ticket.archivedAt)
-    const fallbackMs = parseTimestampMs(item.ticket.updatedAt)
-    if (explicitMs !== Number.NEGATIVE_INFINITY) {
-      return { primaryMs: explicitMs, hasExplicitArchivedAt: true, secondaryMs: fallbackMs }
-    }
-    return { primaryMs: fallbackMs, hasExplicitArchivedAt: false, secondaryMs: fallbackMs }
-  }
-  const explicitMs = parseTimestampMs(item.run.archivedAt)
-  const fallbackMs = firstValidTimestampMs(
-    item.run.updatedAt,
-    item.run.finishedAt,
-    item.run.startedAt,
-    item.run.createdAt,
-  )
+  const record = item.kind === "ticket" ? item.ticket : item.run
+  const explicitMs = parseTimestampMs(record.archivedAt)
+  const fallbackMs = parseTimestampMs(record.updatedAt)
   if (explicitMs !== Number.NEGATIVE_INFINITY) {
     return { primaryMs: explicitMs, hasExplicitArchivedAt: true, secondaryMs: fallbackMs }
   }

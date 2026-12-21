@@ -6,7 +6,7 @@ import test from "node:test"
 import type { AgentSessionRecord, AgentSnapshot } from "@deskfleet/protocol/agent"
 import type { SystemStatus } from "@deskfleet/protocol/system"
 import type { TerminalSummary } from "@deskfleet/protocol/terminal"
-import type { MachineOperations } from "../machine/operations.ts"
+import { makeTestOperations, makeTestSnapshot } from "./test-fixtures.ts"
 import { writeRemoteAgentSettings } from "../machine/host-settings.ts"
 import { dispatchMcp } from "./dispatch.ts"
 import { RemoteMcp } from "./remote.ts"
@@ -74,18 +74,11 @@ function makeOperations() {
       elicitations: [],
       commands: [],
     } as unknown as AgentSnapshot],
-    ["s-super", {
-      session: sessions[3]!,
-      turns: [],
-      inputs: [],
-      permissions: [],
-      elicitations: [],
-      commands: [],
-    } as unknown as AgentSnapshot],
+    ["s-super", makeTestSnapshot(sessions[3]!)],
   ])
-  const operations = {
+  const operations = makeTestOperations({
     systemStatus: async () => sampleSystem,
-    terminals: { list: () => sampleTerminals },
+    terminals: sampleTerminals,
     providers: { metadata: () => ({ providers: [{ id: "codex", name: "Codex" }] }) },
     catalog: {
       native: {
@@ -103,13 +96,13 @@ function makeOperations() {
       },
     },
     agents: {
-      requireActive: async (id: string) => snapshots.get(id) ?? { session: sessions.find(s => s.id === id)! },
+      requireActive: async (id: string) => snapshots.get(id) ?? makeTestSnapshot(sessions.find(s => s.id === id)!),
       journal: {
         list: async () => sessions,
         read: async (id: string) => snapshots.get(id)!,
       },
     },
-  } as unknown as MachineOperations
+  })
   return { operations, sessions, snapshots }
 }
 
@@ -173,4 +166,21 @@ test("remoteMcpDiscover hides status when denied and exposes status when authori
 
   const localContext = await dispatchMcp(operations, "catalogList", {}, user, { sessionId: "s-super", workspaceId: "ws-1", superAgent: true }) as { runtimeStatus: { activeTurnCount: number } }
   assert.equal(localContext.runtimeStatus.activeTurnCount, 1)
+})
+
+test("telemetry propagates non-missing journal and catalog read failures instead of fabricating empty counts", async () => {
+  const { operations, sessions } = makeOperations()
+  for (const error of [
+    new Error("SQLITE_BUSY: database is locked"),
+    new Error("linked command does not exist"),
+    new Error("SQLite table not found: agent_sessions"),
+  ]) {
+    operations.agents.journal.read = async () => { throw error }
+    await assert.rejects(enrichSessionRecords(operations, [sessions[0]!]), error)
+    await assert.rejects(collectMachineRuntimeStatus(operations), error)
+  }
+
+  const { operations: ops2 } = makeOperations()
+  ops2.agents.journal.list = async () => { throw new Error("journal list failed") }
+  await assert.rejects(collectMachineRuntimeStatus(ops2), /journal list failed/)
 })

@@ -129,11 +129,16 @@ fn only_the_canonical_assignment_input_can_supply_its_report() {
     let mut obj = objective();
     advance(&mut obj);
     let cmd = &obj.commands()[0];
-    let mut input = cmd["arguments"].clone();
-    input.as_object_mut().unwrap().remove("yolo");
+    let input = cmd["arguments"].clone();
     assert!(bound_command(
         cmd,
         &json!({"operation":"sessionCreate","input":input})
+    ));
+    let mut missing_yolo = input.clone();
+    missing_yolo.as_object_mut().unwrap().remove("yolo");
+    assert!(!bound_command(
+        cmd,
+        &json!({"operation":"sessionCreate","input":missing_yolo})
     ));
     for field in ["workspaceId", "prompt", "provider", "title", "requestId"] {
         let mut other = input.clone();
@@ -277,13 +282,13 @@ fn retry_reroutes_single_branch_to_another_machine_and_preserves_unrelated_work(
     )
     .unwrap();
     advance(&mut obj);
-    // Frontend completes using a standard fenced json fallback block.
-    let json_fallback = json!({
+    // Frontend completes using the canonical deskfleet-result fenced block.
+    let frontend_report = json!({
         "worker": {"machineId": "m1", "sessionId": "s-fe", "inputId": "in-1", "turnId": "t-1"},
         "state": "completed",
-        "result": "Done!\n```json\n{\"verdict\":\"delivered\",\"artifact\":\"fe-commit-1\",\"conclusion\":\"UI built\",\"references\":[\"src/App.vue\"]}\n```"
+        "result": "Done!\n```deskfleet-result\n{\"verdict\":\"delivered\",\"artifact\":\"fe-commit-1\",\"conclusion\":\"UI built\",\"references\":[\"src/App.vue\"]}\n```"
     });
-    obj.observe(0, &json_fallback);
+    obj.observe(0, &frontend_report);
     assert!(obj.branches[0].evidence().is_some());
     // Backend fails with malformed result, blocking the objective.
     obj.observe(
@@ -326,14 +331,12 @@ fn retry_reroutes_single_branch_to_another_machine_and_preserves_unrelated_work(
     );
     assert_eq!(obj.branches[1].attempts[0].request_id, prev_be_req);
 
-    // Structured result payload also works directly without text scraping.
     obj.observe(
         1,
         &json!({
             "worker": {"machineId": "m2", "sessionId": "s-be-2", "inputId": "in-3", "turnId": "t-3"},
             "state": "completed",
-            "result": "Completed on m2",
-            "structuredResult": {"verdict": "delivered", "artifact": "be-commit-2", "conclusion": "API built", "references": ["src/api.rs"]}
+            "result": "Completed on m2\n```deskfleet-result\n{\"verdict\":\"delivered\",\"artifact\":\"be-commit-2\",\"conclusion\":\"API built\",\"references\":[\"src/api.rs\"]}\n```"
         }),
     );
     advance(&mut obj);
@@ -429,10 +432,7 @@ fn retry_preserves_prior_attempt_machine_id_and_blocks_retry_with_stopped_prereq
     )
     .unwrap();
     advance(&mut obj);
-    assert_eq!(
-        obj.branches[0].attempts[0].machine_id(&obj.branches[0].plan.machine_id),
-        "m1"
-    );
+    assert_eq!(obj.branches[0].attempts[0].session_spec.machine_id, "m1");
 
     // Reroute impl from m1 to m3 while attempt 0 is still pending.
     obj.retry(
@@ -446,19 +446,13 @@ fn retry_preserves_prior_attempt_machine_id_and_blocks_retry_with_stopped_prereq
     )
     .unwrap();
     // Attempt 0 must still record m1 so cancellation targets m1, not m3.
-    assert_eq!(
-        obj.branches[0].attempts[0].machine_id(&obj.branches[0].plan.machine_id),
-        "m1"
-    );
+    assert_eq!(obj.branches[0].attempts[0].session_spec.machine_id, "m1");
     assert_eq!(
         obj.branches[0].attempts[0].stop_status.as_deref(),
         Some("pending")
     );
     advance(&mut obj);
-    assert_eq!(
-        obj.branches[0].attempts[1].machine_id(&obj.branches[0].plan.machine_id),
-        "m3"
-    );
+    assert_eq!(obj.branches[0].attempts[1].session_spec.machine_id, "m3");
 
     // Stopping impl prevents retrying dependent verify until impl is retried.
     obj.stop(Some("impl")).unwrap();
@@ -654,58 +648,10 @@ fn session_send_forwards_allow_concurrent_directory_override() {
 }
 
 #[test]
-fn legacy_in_flight_reroute_preserves_original_machine_for_stop() {
+fn unscoped_blocker_survives_partial_retry() {
     let mut obj = Objective::start(
         read(&json!({
-            "userRequest": "Legacy reroute",
-            "criteria": "Done",
-            "sharedConstraints": [],
-            "assignments": [
-                {"key": "impl", "role": "work", "scope": "Build", "machineId": "m1", "workspaceId": "ws1", "provider": "codex", "dependsOn": [], "required": true}
-            ]
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    advance(&mut obj);
-    // Simulate a persisted in-flight attempt from before session_spec existed.
-    obj.branches[0].attempts[0].session_spec = None;
-    obj.retry(
-        read(&json!({
-            "assignmentKey": "impl",
-            "machineId": "m2",
-            "workspaceId": "ws1-m2",
-            "feedback": "Move to m2"
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    // Cancellation must still target m1 even though the plan now points at m2.
-    assert_eq!(
-        obj.branches[0].attempts[0].machine_id(&obj.branches[0].plan.machine_id),
-        "m1"
-    );
-    assert_eq!(obj.branches[0].plan.machine_id, "m2");
-    assert_eq!(
-        obj.branches[0].attempts[0].stop_status.as_deref(),
-        Some("pending")
-    );
-    advance(&mut obj);
-    assert_eq!(
-        obj.branches[0].attempts[1].machine_id(&obj.branches[0].plan.machine_id),
-        "m2"
-    );
-    let cmd = &obj.commands()[0];
-    assert_eq!(cmd["tool"], "deskfleet_remote_session_create");
-    assert_eq!(cmd["arguments"]["machineId"], "m2");
-    assert!(cmd["arguments"].get("supersedesRequestId").is_none());
-}
-
-#[test]
-fn legacy_attempt_without_session_spec_reuses_worker_and_unscoped_blocker_survives_partial_retry() {
-    let mut obj = Objective::start(
-        read(&json!({
-            "userRequest": "Legacy objective",
+            "userRequest": "Run two branches",
             "criteria": "Both branches complete",
             "sharedConstraints": [],
             "assignments": [
@@ -717,41 +663,22 @@ fn legacy_attempt_without_session_spec_reuses_worker_and_unscoped_blocker_surviv
     )
     .unwrap();
     advance(&mut obj);
-    // Simulate a legacy persisted attempt created before session_spec/context existed (with yolo: false persisted).
-    obj.branches[0].attempts[0].session_spec = None;
-    if let Some(cmd) = obj.branches[0].attempts[0].command.as_mut() {
-        cmd["arguments"].as_object_mut().unwrap().remove("context");
-        cmd["arguments"]["yolo"] = json!(false);
-    }
     obj.observe(
         0,
         &json!({
-            "worker": {"machineId": "m1", "sessionId": "s-legacy", "inputId": "in-1", "turnId": "t-1"},
+            "worker": {"machineId": "m1", "sessionId": "s-a", "inputId": "in-1", "turnId": "t-1"},
             "state": "completed",
             "result": "```deskfleet-result\n{\"verdict\":\"delivered\",\"artifact\":\"rev1\",\"conclusion\":\"v1\",\"references\":[\"a.rs\"]}\n```"
         }),
     );
 
-    // An unscoped legacy blocker (blocker_branch = None) rejects partial retry before mutating any attempt.
-    obj.blocker = Some("Legacy unscoped blocker".into());
+    // An unscoped blocker (blocker_branch = None) rejects partial retry before mutating any attempt.
+    obj.blocker = Some("Unscoped blocker".into());
     obj.blocker_branch = None;
     let err = obj
-        .retry(read(&json!({"assignmentKey": "a", "feedback": "Continue legacy session"})).unwrap())
+        .retry(read(&json!({"assignmentKey": "a", "feedback": "Continue session"})).unwrap())
         .unwrap_err();
     assert!(err.message.contains("unscoped blocker"));
-    assert_eq!(obj.blocker.as_deref(), Some("Legacy unscoped blocker"));
+    assert_eq!(obj.blocker.as_deref(), Some("Unscoped blocker"));
     assert!(obj.branches[0].attempts[0].active);
-
-    // Once cleared, retrying branch a reuses the existing legacy worker session via session_send.
-    obj.blocker = None;
-    obj.retry(read(&json!({"assignmentKey": "a", "feedback": "Continue legacy session"})).unwrap())
-        .unwrap();
-    advance(&mut obj);
-    let cmd = obj
-        .commands()
-        .into_iter()
-        .find(|c| c["assignment"] == "a")
-        .unwrap();
-    assert_eq!(cmd["tool"], "deskfleet_remote_session_send");
-    assert_eq!(cmd["arguments"]["sessionId"], "s-legacy");
 }

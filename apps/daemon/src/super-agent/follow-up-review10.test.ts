@@ -928,7 +928,6 @@ test("P2-6: revoking last device authorization paginates beyond 200 newer action
     content: [{
       type: "text",
       text: "Automated supplement queued before 200+ newer actions",
-      _meta: { "deskfleet/followUpOrigin": "sa_follow_up", "deskfleet/followUpActionId": queuedActionId },
     }],
   }, userA) as { inputId: string }
 

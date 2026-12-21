@@ -101,18 +101,14 @@ export async function resolveSessionWorkspace(
   userId: string,
   snapshot: AgentSnapshot,
 ): Promise<string | undefined> {
-  let workspaces
-  try { workspaces = await deps.workspaces(userId) }
-  catch { return undefined }
+  const workspaces = await deps.workspaces(userId)
   if (!workspaces.length) return undefined
   const visibleById = new Map(workspaces.map(ws => [ws.id, ws]))
   if (snapshot.session.workspaceId) {
     return visibleById.has(snapshot.session.workspaceId) ? snapshot.session.workspaceId : undefined
   }
   if (!deps.historyCatalog) return undefined
-  let catalog: CatalogSnapshot | undefined
-  try { catalog = await deps.historyCatalog() }
-  catch { return undefined }
+  const catalog = await deps.historyCatalog()
   const historyProjects = deps.superStore.get(userId)?.historyProjects
   return resolveSessionWorkspaceFromData(snapshot.session.id, snapshot.session.workspaceId, workspaces, visibleById, catalog, historyProjects)
 }

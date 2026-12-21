@@ -141,34 +141,67 @@ fn is_prohibited_key(section: &str, subsection: Option<&str>, key: &str) -> bool
     }
 }
 
+fn canonical_if_exists(path: &Path) -> Result<Option<PathBuf>, Error> {
+    match dunce::canonicalize(path) {
+        Ok(resolved) => Ok(Some(resolved)),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(Error::Io(format!("{}: {err}", path.display()))),
+    }
+}
+
+fn find_io_error<'a>(err: &'a (dyn std::error::Error + 'static)) -> Option<&'a io::Error> {
+    let mut current: Option<&'a (dyn std::error::Error + 'static)> = Some(err);
+    while let Some(source) = current {
+        if let Some(io_err) = source.downcast_ref::<io::Error>() {
+            return Some(io_err);
+        }
+        current = source.source();
+    }
+    None
+}
+
 fn check_worktree_redirect(
     git_dir: &Path,
     value: &str,
     expected_checkout: Option<&Path>,
 ) -> Result<(), Error> {
-    let matches = (|| -> Option<bool> {
-        let target = canonical(&git_dir.join(value)).ok()?;
-        if let Some(checkout) = expected_checkout
-            && target != checkout
-        {
-            return Some(false);
-        }
-        let dot_git = target.join(".git");
-        let meta = fs::metadata(&dot_git).ok()?;
-        if meta.is_dir() {
-            return Some(canonical(&dot_git).ok()? == git_dir);
-        }
-        if meta.is_file() {
-            let linked = gix_discover::path::from_gitdir_file(&dot_git).ok()?;
-            return Some(canonical(&linked).ok()? == git_dir);
-        }
-        Some(false)
-    })()
-    .unwrap_or(false);
-    if !matches {
-        return Err(Error::Policy(
-            "Repository-local core.worktree redirects outside its checkout".to_owned(),
-        ));
+    let policy_err = || {
+        Error::Policy("Repository-local core.worktree redirects outside its checkout".to_owned())
+    };
+    let Some(target) = canonical_if_exists(&git_dir.join(value))? else {
+        return Err(policy_err());
+    };
+    if let Some(checkout) = expected_checkout
+        && target != checkout
+    {
+        return Err(policy_err());
+    }
+    let dot_git = target.join(".git");
+    let meta = match fs::metadata(&dot_git) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Err(policy_err()),
+        Err(err) => return Err(Error::Io(format!("{}: {err}", dot_git.display()))),
+    };
+    let resolved_git_dir = if meta.is_dir() {
+        canonical_if_exists(&dot_git)?
+    } else if meta.is_file() {
+        let linked = match gix_discover::path::from_gitdir_file(&dot_git) {
+            Ok(linked) => linked,
+            Err(err) => {
+                if let Some(io_err) = find_io_error(&err)
+                    && io_err.kind() != io::ErrorKind::NotFound
+                {
+                    return Err(Error::Io(format!("{}: {io_err}", dot_git.display())));
+                }
+                return Err(policy_err());
+            }
+        };
+        canonical_if_exists(&linked)?
+    } else {
+        None
+    };
+    if resolved_git_dir.as_deref() != Some(git_dir) {
+        return Err(policy_err());
     }
     Ok(())
 }
@@ -210,7 +243,7 @@ fn validate_config_policy(
     Ok(())
 }
 
-fn load_host_globals(home: Option<&Path>, git_dir: &Path) -> File {
+fn load_host_globals(home: Option<&Path>, git_dir: &Path) -> Result<File, Error> {
     let mut paths = Vec::new();
     for source in [
         Source::GitInstallation,
@@ -222,6 +255,14 @@ fn load_host_globals(home: Option<&Path>, git_dir: &Path) -> File {
             paths.push(Metadata::from(source).at(path));
         }
     }
+    load_host_config_files(paths, home, git_dir)
+}
+
+fn load_host_config_files(
+    paths: Vec<Metadata>,
+    home: Option<&Path>,
+    git_dir: &Path,
+) -> Result<File, Error> {
     let options = init::Options {
         includes: includes::Options::follow(
             interpolate_context(home),
@@ -231,13 +272,12 @@ fn load_host_globals(home: Option<&Path>, git_dir: &Path) -> File {
             },
         ),
         lossy: true,
-        ignore_io_errors: true,
+        ignore_io_errors: false,
     };
     let mut buf = Vec::with_capacity(512);
     File::from_paths_metadata_buf(&mut paths.into_iter(), &mut buf, false, options)
-        .ok()
-        .flatten()
-        .unwrap_or_default()
+        .map(Option::unwrap_or_default)
+        .map_err(|err| Error::BadConfig(err.to_string()))
 }
 
 pub(crate) fn validate_single_repo(layout: RepoLayout) -> Result<ValidatedRepo, Error> {
@@ -279,7 +319,7 @@ pub(crate) fn validate_single_repo(layout: RepoLayout) -> Result<ValidatedRepo, 
     );
 
     let home = host_home_dir();
-    let mut effective = load_host_globals(home.as_deref(), &layout.git_dir);
+    let mut effective = load_host_globals(home.as_deref(), &layout.git_dir)?;
     effective
         .append(local_config)
         .map_err(|err| Error::Io(err.to_string()))?;
@@ -353,17 +393,22 @@ fn validate_submodules(
     let (_, submodules) = read_index_paths(git_dir, object_hash)?;
     for rel in submodules {
         let sub_root = workdir.join(&rel);
-        if fs::symlink_metadata(sub_root.join(".git")).is_ok() {
-            let sub_layout = resolve_checkout_layout(&sub_root)?;
-            let validated = validate_single_repo(sub_layout)?;
-            if let Some(sub_workdir) = validated.layout.workdir.as_deref() {
-                validate_submodules(
-                    sub_workdir,
-                    &validated.layout.git_dir,
-                    validated.object_hash,
-                    seen,
-                )?;
+        let dot_git = sub_root.join(".git");
+        match fs::symlink_metadata(&dot_git) {
+            Ok(_) => {
+                let sub_layout = resolve_checkout_layout(&sub_root)?;
+                let validated = validate_single_repo(sub_layout)?;
+                if let Some(sub_workdir) = validated.layout.workdir.as_deref() {
+                    validate_submodules(
+                        sub_workdir,
+                        &validated.layout.git_dir,
+                        validated.object_hash,
+                        seen,
+                    )?;
+                }
             }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(Error::Io(format!("{}: {err}", dot_git.display()))),
         }
     }
     Ok(())
@@ -568,5 +613,63 @@ mod tests {
             "vscode-merge-base"
         ));
         assert!(!is_prohibited_key("core", None, "autocrlf"));
+    }
+
+    #[test]
+    fn host_config_loader_skips_missing_files_but_reports_malformed_ones() {
+        let dir =
+            std::env::temp_dir().join(format!("deskfleet-git-host-cfg-{}", rand::random::<u64>()));
+        fs::create_dir(&dir).unwrap();
+        let missing = dir.join("missing.gitconfig");
+        let empty = load_host_config_files(
+            vec![Metadata::from(Source::User).at(missing.clone())],
+            Some(&dir),
+            &dir,
+        )
+        .unwrap();
+        assert!(empty.sections().next().is_none());
+
+        let broken = dir.join("broken.gitconfig");
+        fs::write(&broken, b"[core\n\tbroken = true\n").unwrap();
+        let err = load_host_config_files(
+            vec![
+                Metadata::from(Source::System).at(missing),
+                Metadata::from(Source::User).at(broken),
+            ],
+            Some(&dir),
+            &dir,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, Error::BadConfig(_)),
+            "unexpected error: {err:?}"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn worktree_redirect_allows_matching_checkout_and_rejects_outside_or_missing() {
+        let dir = std::env::temp_dir().join(format!(
+            "deskfleet-git-wt-redirect-{}",
+            rand::random::<u64>()
+        ));
+        let repo = dir.join("repo");
+        let git_dir = repo.join(".git");
+        let outside = dir.join("outside");
+        fs::create_dir_all(&git_dir).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+
+        let canonical_repo = canonical(&repo).unwrap();
+        let canonical_git = canonical(&git_dir).unwrap();
+        assert!(check_worktree_redirect(&canonical_git, "..", Some(&canonical_repo)).is_ok());
+        assert!(matches!(
+            check_worktree_redirect(&canonical_git, "../../outside", Some(&canonical_repo)),
+            Err(Error::Policy(_))
+        ));
+        assert!(matches!(
+            check_worktree_redirect(&canonical_git, "../../nonexistent", Some(&canonical_repo)),
+            Err(Error::Policy(_))
+        ));
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

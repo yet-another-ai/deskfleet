@@ -11,6 +11,22 @@ use std::time::Duration;
 
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(5);
 
+fn classify_discovery_error(err: &ApiError) -> (bool, &'static str) {
+    match err.code.as_ref() {
+        "daemon_timeout" => (true, "discovery_timeout"),
+        "machine_offline" => (false, "offline"),
+        "machine_busy" => (true, "machine_busy"),
+        other => {
+            tracing::warn!(
+                code = other,
+                status = err.status.as_u16(),
+                "remote MCP discovery failed with unexpected error"
+            );
+            (true, "discovery_failed")
+        }
+    }
+}
+
 fn scheduling_summary(status: &Value) -> Value {
     let active_turns = status["activeTurnCount"].as_u64().unwrap_or(0);
     let busy_sessions = status["busySessionCount"].as_u64().unwrap_or(0);
@@ -159,7 +175,7 @@ pub(crate) async fn dispatch(
                     .map(|machine| machine.id.clone())
                     .collect::<Vec<_>>(),
             )
-            .await;
+            .await?;
         // Ask each target for current host consent. Offline machines and denied targets
         // expose no cached catalog or conversation data to an Agent, only their public
         // availability status so coordinators can explain why a machine is unavailable.
@@ -196,12 +212,13 @@ pub(crate) async fn dispatch(
                     .await
                 {
                     Ok(access) => access,
-                    Err(_) => {
+                    Err(err) => {
+                        let (online, reason) = classify_discovery_error(&err);
                         return Err(json!({
                             "id": machine.machine_id,
                             "name": machine.name,
-                            "online": true,
-                            "reason": "discovery_timeout",
+                            "online": online,
+                            "reason": reason,
                         }));
                     }
                 };

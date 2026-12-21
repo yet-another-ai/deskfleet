@@ -289,8 +289,7 @@ export class LocalFollowUpStore implements FollowUpStore {
 
   upsertRun(input: Omit<FollowUpRunRecord, "id"> & { id?: string }): Promise<FollowUpRunRecord> {
     return this.#serial(async () => {
-      const existing = await this.getRun(input.userId, input.workspaceId, input.sourceKind, input.sourceId, input.runKey)
-      const record = mergeRunRecordMonotonic(existing, input)
+      const record: FollowUpRunRecord = { ...input, id: input.id ?? randomUUID() }
       const saved = await this.#catalog.upsertSuperAgentFollowUpRun({
         id: record.id,
         userId: record.userId,

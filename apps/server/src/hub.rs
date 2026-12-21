@@ -89,32 +89,26 @@ impl Hub {
             None => true,
         }
     }
-    pub async fn online(&self, registration_id: &str) -> bool {
-        self.route(registration_id).await.ok().flatten().is_some()
+    pub async fn online(&self, registration_id: &str) -> Result<bool> {
+        Ok(self.route(registration_id).await?.is_some())
     }
     pub(crate) async fn online_machines(
         &self,
         machines: &[String],
-    ) -> std::collections::HashSet<String> {
-        self.machine_routes(machines).await.into_keys().collect()
+    ) -> Result<std::collections::HashSet<String>> {
+        Ok(self.machine_routes(machines).await?.into_keys().collect())
     }
 
     pub(crate) async fn machine_routes(
         &self,
         machines: &[String],
-    ) -> HashMap<String, RealtimeRoute> {
+    ) -> Result<HashMap<String, RealtimeRoute>> {
         if let Some(cluster) = &self.cluster {
-            if cluster.ensure_ready().is_err() {
-                return Default::default();
-            }
-            return cluster
-                .store
-                .machine_routes(machines)
-                .await
-                .unwrap_or_default();
+            cluster.ensure_ready()?;
+            return Ok(cluster.store.machine_routes(machines).await?);
         }
         let routes = self.inner.lock().await;
-        machines
+        Ok(machines
             .iter()
             .filter_map(|id| {
                 let daemon = routes.daemons.get(id)?;
@@ -126,7 +120,7 @@ impl Hub {
                     },
                 ))
             })
-            .collect()
+            .collect())
     }
     async fn route(&self, registration_id: &str) -> Result<Option<RealtimeRoute>> {
         if let Some(cluster) = &self.cluster {
@@ -500,7 +494,7 @@ mod tests {
         let peer: PeerAuthorization = serde_json::from_value(serde_json::json!({"peerId":"peer","serverId":"server","teamId":"team","actor":{"kind":"user","userId":"u","deviceId":"d"},"targetMachine":{"id":"1","originId":"origin","localMachineId":"1"},"transport":"webrtc","purpose":"agent","actions":[],"issuedAt":"now","expiresAt":"later"})).unwrap();
         hub.revoke(vec![peer], "logout").await.unwrap();
         assert_eq!(*stopped.borrow(), None);
-        assert!(hub.online("1").await);
+        assert!(hub.online("1").await.unwrap());
         assert!(matches!(
             receive.recv().await,
             Some(outbox::Outbound::Reconcile)
@@ -516,7 +510,7 @@ mod tests {
             .unwrap();
         assert!(!hub.is_current("1", "old").await);
         assert!(!hub.remove_daemon("1", "old").await);
-        assert!(hub.online("1").await);
+        assert!(hub.online("1").await.unwrap());
         hub.disconnect_machine("1").await.unwrap();
         assert_eq!(*stopped.borrow(), Some(4403));
         assert!(hub.remove_daemon("1", "new").await);
@@ -537,7 +531,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, "machine_busy");
         assert_eq!(*stopped.borrow(), None);
-        assert!(hub.online("1").await);
+        assert!(hub.online("1").await.unwrap());
         assert!(hub.is_current("1", "socket").await);
         assert!(matches!(receive.recv().await, Some(ControlMessage::Ping)));
         assert!(matches!(
@@ -642,7 +636,7 @@ mod tests {
         );
         assert_eq!(*fast_stopped.borrow(), None);
         assert_eq!(*daemon_stopped.borrow(), None);
-        assert!(hub.online("daemon").await);
+        assert!(hub.online("daemon").await.unwrap());
         assert!(hub.is_current("daemon", "daemon-socket").await);
         match daemon_messages.try_recv_outbound() {
             Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {}
@@ -745,7 +739,7 @@ mod tests {
         )
         .await;
         assert_eq!(request.await.unwrap(), serde_json::json!("completed"));
-        assert!(hub.online("daemon").await);
+        assert!(hub.online("daemon").await.unwrap());
     }
 
     #[tokio::test]

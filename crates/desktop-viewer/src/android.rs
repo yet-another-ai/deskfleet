@@ -421,8 +421,10 @@ impl AndroidViewer {
 }
 
 fn send_render(cmd: RenderCommand) {
-    if let Some(active) = active_slot().lock().as_ref() {
-        let _ = active.render_tx.send(cmd);
+    if let Some(active) = active_slot().lock().as_ref()
+        && active.render_tx.send(cmd).is_err()
+    {
+        tracing::warn!("failed to deliver render command: render worker closed");
     }
 }
 
@@ -565,7 +567,7 @@ pub(crate) fn send_command(raw: &str) {
         Ok(command) => {
             #[cfg(target_os = "ios")]
             let mut command = command;
-            let tx = active_slot().lock().as_ref().map(|s| {
+            let target = active_slot().lock().as_ref().map(|s| {
                 #[cfg(target_os = "ios")]
                 match &mut command {
                     Command::Start { clipboard, .. } => {
@@ -575,10 +577,20 @@ pub(crate) fn send_command(raw: &str) {
                     Command::Close => s.clipboard.close(),
                     _ => {}
                 }
-                s.commands_tx.clone()
+                (s.commands_tx.clone(), *s.shutdown.borrow())
             });
-            if let Some(tx) = tx {
-                let _ = tx.blocking_send(command);
+            if let Some((tx, shutting_down)) = target {
+                let is_teardown =
+                    shutting_down || matches!(command, Command::Stop | Command::Close);
+                if tx.blocking_send(command).is_err() {
+                    tracing::warn!("failed to deliver viewer command: session worker closed");
+                    if !is_teardown {
+                        let _ = protocol::emit(json!({
+                            "type": "error",
+                            "error": "viewer session worker closed",
+                        }));
+                    }
+                }
             }
         }
         Err(error) => {
@@ -677,6 +689,12 @@ pub extern "system" fn Java_io_github_yet_1another_1ai_deskfleet_nativedesktop_D
                         width: u32::try_from(width.max(1)).unwrap_or(1),
                         height: u32::try_from(height.max(1)).unwrap_or(1),
                     });
+                } else {
+                    tracing::warn!("NativeWindow::from_surface returned null for Android surface");
+                    let _ = protocol::emit(json!({
+                        "type": "error",
+                        "error": "failed to acquire Android native window from surface",
+                    }));
                 }
             }
             Ok(())

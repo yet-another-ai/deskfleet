@@ -8,7 +8,13 @@ import { locateCommentOrigin, pendingCommentLocate } from "../composables/useInl
 import { commentsSdkKey, defineSystemUiPlugin, defineUiPlugin, windowsSdkKey } from "../sdk/index.ts"
 import { systemWindowsKey } from "../sdk/system/index.ts"
 import { workspacePromptAttachments, type ComposerAttachment } from "../services/composer-attachments.ts"
-import { createUiShellContainer, pushScopedUiShell } from "./container.ts"
+import {
+  configureDefaultUiShell,
+  createUiShellContainer,
+  getActiveUiShell,
+  pushScopedUiShell,
+  useUiShell,
+} from "./container.ts"
 import { uiShellStateCoreKey } from "./keys.ts"
 
 const stubApi = {
@@ -162,5 +168,15 @@ test("user-level plugins register comment origins for locate and ACP normalizati
     popScoped()
     await uiShell.dispose()
     await clientHandle.dispose()
+  }
+})
+
+test("useUiShell throws when no UI shell container is configured or provided", () => {
+  const previousDefault = getActiveUiShell()
+  configureDefaultUiShell(undefined)
+  try {
+    expect(() => useUiShell()).toThrow("The DeskFleet UI shell container has not been configured")
+  } finally {
+    configureDefaultUiShell(previousDefault)
   }
 })

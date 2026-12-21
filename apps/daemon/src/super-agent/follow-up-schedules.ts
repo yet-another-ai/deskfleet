@@ -85,6 +85,7 @@ async function preserveIfStoppedMidFlight(
   event: SchedulePrivateEvent,
   preservedForUsers: Set<string>,
 ): Promise<boolean> {
+  if (ctx.isStopped?.()) return true
   const freshSub = ctx.deps.followUpStore.getSource(uid, event.workspaceId, "schedule", event.scheduleId) ?? fallbackSub
   if (ctx.isTakeoverActive(uid) && freshSub.state.enabled && !freshSub.state.pausedReason) {
     return false
@@ -145,13 +146,8 @@ export async function processSchedulePrivateEvent(
       if (!existingOwnerSource) {
         const inspected = ctx.deps.schedules?.inspectTask(event.scheduleId)
         if (!inspected || inspected.ownerUserId === event.ownerUserId) {
-          let allowedWorkspace = false
-          try {
-            const workspaces = await ctx.deps.workspaces(event.ownerUserId)
-            allowedWorkspace = workspaces.some(ws => ws.id === event.workspaceId)
-          } catch {
-            allowedWorkspace = false
-          }
+          const workspaces = await ctx.deps.workspaces(event.ownerUserId)
+          const allowedWorkspace = workspaces.some(ws => ws.id === event.workspaceId)
           if (allowedWorkspace) {
             const deliveryPolicy = inferDefaultDeliveryPolicy(event.scheduleTitle, inspected?.task.prompt ?? "")
             const active = ctx.isTakeoverActive(event.ownerUserId)
@@ -197,6 +193,7 @@ export async function processSchedulePrivateEvent(
   let deferredTransient = false
   const preservedForUsers = new Set<string>()
   for (const sub of subscribers) {
+    if (ctx.isStopped?.()) return { ack: false }
     const uid = sub.userId
     if (!ctx.isTakeoverActive(uid)) {
       // Unauthorized or unified takeover is off (including upgraded users whose legacy subscriptions
@@ -523,7 +520,7 @@ export async function processSchedulePrivateEvent(
       await ctx.syncScheduleSessionRequests?.(event.sessionId)
     }
   }
-  return { ack: !deferredTransient, ...(preservedForUsers.size ? { preservedForUsers } : {}) }
+  return { ack: !deferredTransient && !ctx.isStopped?.(), ...(preservedForUsers.size ? { preservedForUsers } : {}) }
 }
 
 /**
@@ -680,7 +677,7 @@ export async function reconcileSubscribedScheduleStates(
       }
       try {
         const outcome = await processSchedulePrivateEvent(ctx, synthetic)
-        if (!outcome.ack) deferred = true
+        if (!outcome.ack || shouldStop()) deferred = true
         else if (run.deferred && outcome.preservedForUsers?.has(sub.userId)) break
         else if (run.deferred) settledDeferredIds.add(run.runId)
       } catch {

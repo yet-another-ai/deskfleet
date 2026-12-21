@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
 import type { AgentSessionRecord, AgentSnapshot } from "@deskfleet/protocol/agent"
-import type { MachineOperations } from "../machine/operations.ts"
+import { makeTestOperations } from "./test-fixtures.ts"
 import { writeRemoteAgentSettings } from "../machine/host-settings.ts"
 import { dispatchMcp } from "./dispatch.ts"
 import { RemoteMcp } from "./remote.ts"
@@ -40,8 +40,8 @@ function makeFixture() {
     } as unknown as AgentSnapshot],
     ["s-idle", { session: sessions[2]!, runs: [], turns: [], inputs: [], permissions: [], elicitations: [], commands: [] } as unknown as AgentSnapshot],
   ])
-  const operations = {
-    catalog: { native: { snapshot: async () => ({ teamId: "team-1", machineId: "m-1", machineName: "host", workspaces: [{ id: "ws-1" }, { id: "ws-2" }], sessions: [] }) } },
+  const operations = makeTestOperations({
+    catalog: { native: { snapshot: async () => ({ teamId: "team-1", machineId: "m-1", machineName: "host", workspaces: [{ id: "ws-1", worktrees: [] }, { id: "ws-2", worktrees: [] }], sessions: [] }) } },
     providers: { metadata: () => ({ providers: [{ id: "codex", name: "Codex" }] }) },
     agents: {
       requireActive: async (id: string) => snapshots.get(id)!,
@@ -51,7 +51,7 @@ function makeFixture() {
         return { method, sessionId: params.sessionId, ...(params.turnId ? { turnId: params.turnId } : {}), ...(params.context ? { context: params.context } : {}) }
       },
     },
-  } as unknown as MachineOperations
+  })
   return { operations, calls }
 }
 

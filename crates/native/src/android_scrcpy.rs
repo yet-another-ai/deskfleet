@@ -381,7 +381,17 @@ pub(crate) async fn check_access() -> Result<DesktopAccess, String> {
 #[cfg(target_os = "linux")]
 pub(crate) async fn supported() -> Result<bool, String> {
     tokio::task::spawn_blocking(|| {
-        Ok(displays_sync().is_ok() && supported_video_codecs_sync(0).is_ok_and(|c| !c.is_empty()))
+        if let Err(error) = displays_sync() {
+            tracing::warn!(%error, "Android scrcpy display probe failed");
+            return Ok(false);
+        }
+        match supported_video_codecs_sync(0) {
+            Ok(codecs) => Ok(!codecs.is_empty()),
+            Err(error) => {
+                tracing::warn!(%error, "Android scrcpy codec probe failed");
+                Ok(false)
+            }
+        }
     })
     .await
     .map_err(|e| e.to_string())?
@@ -538,7 +548,9 @@ impl ScrcpyCapture {
             }
             Err(e) => return Err(self.fail(&e.to_string())),
         }
-        let _ = self.socket.set_timeout(Some(Duration::from_secs(2)));
+        self.socket
+            .set_timeout(Some(Duration::from_secs(2)))
+            .map_err(|e| self.fail(&e.to_string()))?;
         let res = (|| -> io::Result<(u64, Vec<u8>)> {
             self.socket.read_all(&mut hdr[1..])?;
             let pts_flags = u64::from_be_bytes(hdr[..8].try_into().unwrap());
@@ -553,8 +565,10 @@ impl ScrcpyCapture {
             self.socket.read_all(&mut buf)?;
             Ok((pts_flags, buf))
         })();
-        let _ = self.socket.set_timeout(Some(POLL_TIMEOUT));
-        res.map(Some).map_err(|e| self.fail(&e.to_string()))
+        let restore = self.socket.set_timeout(Some(POLL_TIMEOUT));
+        let frame = res.map_err(|e| self.fail(&e.to_string()))?;
+        restore.map_err(|e| self.fail(&e.to_string()))?;
+        Ok(Some(frame))
     }
 
     fn fail(&self, msg: &str) -> MediaError {
@@ -594,12 +608,12 @@ impl ScrcpyInput {
             "video=false audio=false control=true cleanup=true clipboard_autosync=true",
         )
         .map_err(InputError::Platform)?;
-        Ok(Self::from_socket(
+        Self::from_socket(
             Some(session),
             socket,
             disp.width.min(u32::from(u16::MAX)) as u16,
             disp.height.min(u32::from(u16::MAX)) as u16,
-        ))
+        )
     }
 
     fn from_socket(
@@ -607,9 +621,11 @@ impl ScrcpyInput {
         socket: Socket,
         width: u16,
         height: u16,
-    ) -> Self {
-        let _ = socket.set_timeout(Some(POLL_TIMEOUT));
-        Self {
+    ) -> Result<Self, InputError> {
+        socket
+            .set_timeout(Some(POLL_TIMEOUT))
+            .map_err(|e| InputError::Platform(e.to_string()))?;
+        Ok(Self {
             _session: session,
             socket,
             width: width.max(2),
@@ -618,7 +634,7 @@ impl ScrcpyInput {
             y: 0.5,
             touch_down: false,
             mods: 0,
-        }
+        })
     }
 
     fn coords(&self) -> (i32, i32) {
@@ -754,7 +770,9 @@ impl Backend for ScrcpyInput {
                 }
                 Err(e) => return Err(InputError::Platform(e.to_string())),
             }
-            let _ = self.socket.set_timeout(Some(Duration::from_secs(1)));
+            self.socket
+                .set_timeout(Some(Duration::from_secs(1)))
+                .map_err(|e| InputError::Platform(e.to_string()))?;
             let res = (|| -> io::Result<Option<String>> {
                 match kind[0] {
                     0 => {
@@ -804,12 +822,13 @@ impl Backend for ScrcpyInput {
                     )),
                 }
             })();
-            let _ = self.socket.set_timeout(Some(POLL_TIMEOUT));
+            let restore = self.socket.set_timeout(Some(POLL_TIMEOUT));
             match res {
                 Ok(Some(text)) => latest = Some(text),
                 Ok(None) => {}
                 Err(e) => return Err(InputError::Platform(e.to_string())),
             }
+            restore.map_err(|e| InputError::Platform(e.to_string()))?;
         }
     }
 }
@@ -955,12 +974,7 @@ mod tests {
         let (mut server, _) = listener.accept().unwrap();
         {
             let mut s = InputSession::with_backend(|| {
-                Ok(ScrcpyInput::from_socket(
-                    None,
-                    Socket::Tcp(client),
-                    1001,
-                    2001,
-                ))
+                ScrcpyInput::from_socket(None, Socket::Tcp(client), 1001, 2001)
             })
             .unwrap();
             s.handle(InputEvent::PointerButton {
@@ -998,7 +1012,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let client = TcpStream::connect(addr).unwrap();
         let (mut server, _) = listener.accept().unwrap();
-        let mut input = ScrcpyInput::from_socket(None, Socket::Tcp(client), 1080, 2400);
+        let mut input = ScrcpyInput::from_socket(None, Socket::Tcp(client), 1080, 2400).unwrap();
 
         deskfleet_input::Backend::set_clipboard(&mut input, "hello").unwrap();
         let mut sent = [0u8; 19];

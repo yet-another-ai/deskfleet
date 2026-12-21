@@ -116,7 +116,6 @@ pub(crate) async fn run_peer(
                     }
                 }))
             } else { None };
-            let (video_ready_tx, _video_ready_rx) = watch::channel(false);
             let receive_peer = Arc::clone(&peer);
             let decode = tokio::spawn(async move {
                 let result = receive(
@@ -125,7 +124,6 @@ pub(crate) async fn run_peer(
                     frames,
                     decode_proxy.clone(),
                     &mut decode_shutdown,
-                    video_ready_tx,
                     (width, height),
                 )
                 .await;

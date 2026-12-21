@@ -107,18 +107,9 @@ function readStoredObject(
   try {
     const raw = storage?.getItem(key)
     if (!raw) return undefined
-    const parsed = JSON.parse(raw) as Record<string, unknown>
-    return mergeMarketingAttribution(undefined, {
-      gclid: typeof parsed.gclid === "string" ? parsed.gclid : undefined,
-      gbraid: typeof parsed.gbraid === "string" ? parsed.gbraid : undefined,
-      wbraid: typeof parsed.wbraid === "string" ? parsed.wbraid : undefined,
-      utmSource: typeof parsed.utmSource === "string" ? parsed.utmSource : undefined,
-      utmMedium: typeof parsed.utmMedium === "string" ? parsed.utmMedium : undefined,
-      utmCampaign: typeof parsed.utmCampaign === "string" ? parsed.utmCampaign : undefined,
-      utmTerm: typeof parsed.utmTerm === "string" ? parsed.utmTerm : undefined,
-      utmContent: typeof parsed.utmContent === "string" ? parsed.utmContent : undefined,
-      gaClientId: typeof parsed.gaClientId === "string" ? parsed.gaClientId : undefined,
-    })
+    const parsed: unknown = JSON.parse(raw)
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined
+    return mergeMarketingAttribution(undefined, parsed as MarketingAttribution)
   } catch {
     return undefined
   }
@@ -215,22 +206,24 @@ export function readOrCreateGaClientId(
   storage: WritableStorage | undefined = defaultStorage(),
 ): string | undefined {
   if (!consented) return undefined
+  let storedGaClientId: string | undefined
   try {
-    const sessionPending = readStoredObject(defaultSessionStorage(), PENDING_MARKETING_ATTRIBUTION_SESSION_KEY)
-    const existing = cleanParam(storage?.getItem(GA_CLIENT_ID_STORAGE_KEY))
-      ?? readStoredObject(storage)?.gaClientId
-      ?? pendingMemoryAttribution?.gaClientId
-      ?? sessionPending?.gaClientId
-    if (existing) {
-      storage?.setItem(GA_CLIENT_ID_STORAGE_KEY, existing)
-      return existing
-    }
-    const generated = crypto.randomUUID()
-    storage?.setItem(GA_CLIENT_ID_STORAGE_KEY, generated)
-    return generated
+    storedGaClientId = cleanParam(storage?.getItem(GA_CLIENT_ID_STORAGE_KEY))
   } catch {
-    return undefined
+    storedGaClientId = undefined
   }
+  const sessionPending = readStoredObject(defaultSessionStorage(), PENDING_MARKETING_ATTRIBUTION_SESSION_KEY)
+  const existing = storedGaClientId
+    ?? readStoredObject(storage)?.gaClientId
+    ?? pendingMemoryAttribution?.gaClientId
+    ?? sessionPending?.gaClientId
+  const clientId = existing ?? crypto.randomUUID()
+  try {
+    storage?.setItem(GA_CLIENT_ID_STORAGE_KEY, clientId)
+  } catch {
+    // Storage may be unavailable or full in private browsing; still return the resolved ID.
+  }
+  return clientId
 }
 
 export function readMarketingAttribution(

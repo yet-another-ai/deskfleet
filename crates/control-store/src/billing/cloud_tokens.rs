@@ -171,7 +171,7 @@ impl ControlStore {
     pub async fn cloud_token_period(&self, team_id: &str) -> Result<CloudTokenPeriod> {
         let profile = self.billing_profile(team_id).await?;
         let now = now_ms();
-        let plan = profile.effective_plan(self.hosted, now);
+        let plan = profile.effective_plan(self.hosted, now)?;
         let (start, end) = period_at(profile.period_anchor, now);
         let total = Expr::col(ledger::Column::InputTokens)
             .sum()

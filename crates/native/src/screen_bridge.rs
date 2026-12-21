@@ -335,7 +335,10 @@ pub(crate) async fn check_access() -> Result<Option<DesktopAccess>, String> {
             screen_capture: !info.displays().is_empty() && !info.supported_codecs().is_empty(),
             control: info.available && info.control,
         })),
-        SelfBridgeResolution::Unavailable(_) => Ok(Some(DesktopAccess::default())),
+        SelfBridgeResolution::Unavailable(error) => {
+            tracing::warn!(%error, "screen bridge access probe failed");
+            Ok(Some(DesktopAccess::default()))
+        }
     })
     .await
     .map_err(|e| e.to_string())?
@@ -351,7 +354,10 @@ pub(crate) async fn supported() -> Result<Option<bool>, String> {
         SelfBridgeResolution::Ready(_, info) => Ok(Some(
             !info.displays().is_empty() && !info.supported_codecs().is_empty(),
         )),
-        SelfBridgeResolution::Unavailable(_) => Ok(Some(false)),
+        SelfBridgeResolution::Unavailable(error) => {
+            tracing::warn!(%error, "screen bridge support probe failed");
+            Ok(Some(false))
+        }
     })
     .await
     .map_err(|e| e.to_string())?
@@ -539,7 +545,9 @@ impl ScreenBridgeCapture {
             }
             Err(e) => return Err(self.fail(&e.to_string())),
         }
-        let _ = self.stream.set_read_timeout(Some(Duration::from_secs(2)));
+        self.stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .map_err(|e| self.fail(&e.to_string()))?;
         let res = (|| -> io::Result<(FrameHeader, Vec<u8>)> {
             self.stream.read_exact(&mut hdr[1..])?;
             let header = parse_frame_header(&hdr)?;
@@ -549,8 +557,10 @@ impl ScreenBridgeCapture {
             }
             Ok((header, buf))
         })();
-        let _ = self.stream.set_read_timeout(Some(POLL_TIMEOUT));
-        res.map(Some).map_err(|e| self.fail(&e.to_string()))
+        let restore = self.stream.set_read_timeout(Some(POLL_TIMEOUT));
+        let frame = res.map_err(|e| self.fail(&e.to_string()))?;
+        restore.map_err(|e| self.fail(&e.to_string()))?;
+        Ok(Some(frame))
     }
 
     fn fail(&self, msg: &str) -> MediaError {
@@ -615,7 +625,9 @@ impl ScreenBridgeInput {
         let reader_stream = stream
             .try_clone()
             .map_err(|e| InputError::Platform(e.to_string()))?;
-        let _ = reader_stream.set_read_timeout(Some(POLL_TIMEOUT));
+        reader_stream
+            .set_read_timeout(Some(POLL_TIMEOUT))
+            .map_err(|e| InputError::Platform(e.to_string()))?;
         Ok(Self {
             writer: stream,
             reader: BufReader::new(reader_stream),
@@ -828,7 +840,6 @@ mod tests {
 
         let config = DesktopConfig {
             display_id: 0,
-            force_codec: false,
             fps: 60.0,
             bitrate_bps: 4_000_000,
             max_bitrate_bps: 0,

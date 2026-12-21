@@ -264,7 +264,9 @@ fn merge_run_record_json_monotonic(
         ));
     };
     let Ok(serde_json::Value::Object(mut existing)) = serde_json::from_str(existing_json) else {
-        return Ok((incoming_json.to_string(), None));
+        return Err(StoreError::InvalidAgent(
+            "stored follow-up run record is not a JSON object",
+        ));
     };
     // Only the archive command owns these fields. A queued progress update
     // may contain a snapshot taken before either archive or restore.
@@ -285,6 +287,10 @@ fn merge_run_record_json_monotonic(
         .and_then(|v| v.as_str())
         .and_then(run_status_rank)
     else {
+        incoming.insert(
+            "id".to_string(),
+            serde_json::Value::String(existing_id.to_string()),
+        );
         let updated = incoming
             .get("updatedAt")
             .and_then(|v| v.as_str())
@@ -312,7 +318,7 @@ fn merge_run_record_json_monotonic(
         copy_missing_json_fields(
             &mut existing,
             &incoming,
-            &["sessionId", "inputId", "turnId"],
+            &["sessionId", "inputId", "turnId", "provider", "detail"],
         );
         let existing_updated = existing
             .get("updatedAt")
@@ -356,6 +362,8 @@ fn merge_run_record_json_monotonic(
             "sessionId",
             "inputId",
             "turnId",
+            "provider",
+            "detail",
             "deliveredMessageId",
             "ticketId",
             "evidenceRefs",
@@ -996,6 +1004,63 @@ mod tests {
         assert!(late_json.get("archivedAt").is_none());
         assert_eq!(late_json["updatedAt"], restored_one_json["updatedAt"]);
         assert_eq!(late.updated_at, restored_one.updated_at);
+
+        // Provider and detail survive monotonic upgrades and downgrades.
+        catalog
+            .upsert_super_agent_follow_up_run(FollowUpRunWrite {
+                id: "meta-run".into(),
+                user_id: "u1".into(),
+                workspace_id: "ws-1".into(),
+                source_kind: "schedule".into(),
+                source_id: "sched-meta".into(),
+                run_key: "run:meta".into(),
+                created_at: "2026-11-28T11:00:00.000Z".into(),
+                updated_at: "2026-11-28T11:00:00.000Z".into(),
+                record_json: serde_json::json!({
+                    "id": "meta-run",
+                    "status": "running",
+                    "delivered": false,
+                    "provider": "codex",
+                    "detail": "Full captured detail",
+                    "createdAt": "2026-11-28T11:00:00.000Z",
+                    "updatedAt": "2026-11-28T11:00:00.000Z"
+                })
+                .to_string(),
+            })
+            .await
+            .unwrap();
+        let upgraded = catalog
+            .upsert_super_agent_follow_up_run(FollowUpRunWrite {
+                id: "meta-run".into(),
+                user_id: "u1".into(),
+                workspace_id: "ws-1".into(),
+                source_kind: "schedule".into(),
+                source_id: "sched-meta".into(),
+                run_key: "run:meta".into(),
+                created_at: "2026-11-28T11:00:00.000Z".into(),
+                updated_at: "2026-11-28T11:01:00.000Z".into(),
+                record_json: serde_json::json!({
+                    "id": "meta-run",
+                    "status": "completed",
+                    "delivered": true,
+                    "summary": "Done",
+                    "updatedAt": "2026-11-28T11:01:00.000Z"
+                })
+                .to_string(),
+            })
+            .await
+            .unwrap();
+        let upgraded_json: serde_json::Value = serde_json::from_str(&upgraded.record_json).unwrap();
+        assert_eq!(upgraded_json["provider"], "codex");
+        assert_eq!(upgraded_json["detail"], "Full captured detail");
+
+        // Corrupt existing JSON must fail explicitly instead of silently overwriting.
+        let corrupt = merge_run_record_json_monotonic(
+            "not-valid-json",
+            r#"{"status":"completed"}"#,
+            "meta-run",
+        );
+        assert!(matches!(corrupt, Err(StoreError::InvalidAgent(_))));
 
         catalog.close().await.unwrap();
     }

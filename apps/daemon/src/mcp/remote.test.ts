@@ -6,7 +6,8 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import test, { type TestContext } from "node:test"
 import type { AgentActor } from "@deskfleet/protocol/agent"
-import type { MachineOperations } from "../machine/operations.ts"
+import { AgentSessionNotFoundError } from "../agent/store.ts"
+import { makeTestOperations, makeTestSessionRecord, makeTestSnapshot } from "./test-fixtures.ts"
 import { McpServers } from "./servers.ts"
 import { RemoteMcp } from "./remote.ts"
 import { readRemoteAgentSettings, writeRemoteAgentSettings } from "../machine/host-settings.ts"
@@ -25,10 +26,15 @@ async function fixture(t: TestContext) {
   const config = await servers.create({ name: "fixture", enabled: true, transport: "stdio", command: process.execPath,
     args: [fileURLToPath(new URL("../../../../packages/mcp/src/fixtures/remote-server.ts", import.meta.url))], env: { DESKFLEET_TEST_OUTPUT: output, PRIVATE_SECRET: "never-disclose" } })
   const calls: unknown[] = []
-  const operations = {
+  const sessions = [
+    makeTestSessionRecord("session", { workspaceId: "workspace" }),
+    makeTestSessionRecord("standalone"),
+  ]
+  const snapshots = new Map(sessions.map(s => [s.id, makeTestSnapshot(s)]))
+  const operations = makeTestOperations({
     mcpServers: servers,
     catalog: {
-      native: { snapshot: async () => ({ machineId: "local-target", workspaces: [{ id: "workspace" }] }) },
+      native: { snapshot: async () => ({ machineId: "local-target", workspaces: [{ id: "workspace", worktrees: [] }], sessions: [] }) },
       handle: async (request: unknown) => {
         calls.push(["catalog", request])
         return { id: "created-workspace", ...(request as { params: Record<string, unknown> }).params }
@@ -36,7 +42,15 @@ async function fixture(t: TestContext) {
     },
     providers: { metadata: () => ({ providers: [{ id: "agent", name: "Agent" }] }) },
     agents: {
-      journal: { command: async () => null, list: async () => [{ id: "session", workspaceId: "workspace" }, { id: "standalone" }] },
+      journal: {
+        command: async () => null,
+        list: async () => sessions,
+        read: async (id: string) => {
+          const snap = snapshots.get(id)
+          if (!snap) throw new AgentSessionNotFoundError(`Agent Session was not found: ${id}`)
+          return snap
+        },
+      },
       handle: async (method: string, params: Record<string, unknown>, ...args: unknown[]) => {
         calls.push([method, params, ...args])
         if (method === "_deskfleet/agent/configuration") {
@@ -49,14 +63,19 @@ async function fixture(t: TestContext) {
             matrix: { configurations: [], transitions: [], complete: true },
           }
         }
-        if (method === "_deskfleet/session/create") return { session: { id: "created-session", workspaceId: params.workspaceId, lifecycle: "ready" } }
-        if (method === "_deskfleet/session/switch-agent") return { session: { id: params.sessionId, provider: params.provider, lifecycle: "ready" } }
+        if (method === "_deskfleet/session/create") {
+          const rec = makeTestSessionRecord("created-session", { workspaceId: params.workspaceId as string | undefined })
+          const snap = makeTestSnapshot(rec)
+          snapshots.set(rec.id, snap)
+          return snap
+        }
+        if (method === "_deskfleet/session/switch-agent") return makeTestSnapshot(makeTestSessionRecord(String(params.sessionId), { provider: String(params.provider) }))
         if (method === "_deskfleet/session/configure") return { provider: { id: "agent", name: "Agent" }, models: null, reasoningEfforts: null, modes: null }
         if (method === "_deskfleet/input/submit") return { operationId: params.operationId, commandId: "cmd-1", sessionId: params.sessionId, inputId: "in-1" }
         return { conversation: "hello" }
       },
     },
-  } as unknown as MachineOperations
+  })
   const service = new RemoteMcp(directory, operations)
   t.after(async () => { service.close(); await rm(directory, { recursive: true, force: true }) })
   const call = (operation: string, args: Record<string, unknown> = {}) => service.handle("remoteMcp", { source, operation, arguments: args }, actor, target)
@@ -78,7 +97,9 @@ test("remote access defaults off, persists across readers, and disabling immedia
     reasoningEfforts: null,
     modes: null,
   })
-  assert.deepEqual(await f.call("sessions", { workspaceId: "workspace" }), [{ id: "session", workspaceId: "workspace" }])
+  assert.partialDeepStrictEqual(await f.call("sessions", { workspaceId: "workspace" }), [
+    { id: "session", workspaceId: "workspace", runtime: { runState: "idle", busy: false } },
+  ])
   assert.deepEqual(await f.call("session", { sessionId: "session" }), { conversation: "hello" })
   await f.call("history", { sessionId: "session", afterSeq: "17", limit: 10 })
   assert.deepEqual(f.calls[2], ["_deskfleet/session/history", { sessionId: "session", afterSeq: "17", limit: 10 }, actor])
@@ -176,7 +197,7 @@ test("real MCP discovery paginates; even a read-only tool needs operate permissi
   await writeRemoteAgentSettings(f.directory, { allowRead: false, allowOperate: false, allowSessions: false, allowWorkspaces: true })
   await assert.rejects(f.call("providerConfiguration", { provider: "agent" }), /does not allow/)
   assert.deepEqual(await f.call("machine"), {
-    catalog: { machineId: "local-target", workspaces: [{ id: "workspace" }] },
+    catalog: { machineId: "local-target", workspaces: [{ id: "workspace", worktrees: [] }], sessions: [] },
     providers: { providers: [{ id: "agent", name: "Agent" }] },
     access: { ...noAccess, allowWorkspaces: true },
   })
@@ -240,11 +261,13 @@ test("a hosted Super Agent dispatches Sessions under the initiating user and liv
   assert.deepEqual(await readRemoteAgentSettings(f.directory), { ...noAccess, allowSuperAgent: false, allowLocalCrossWorkspace: true })
   assert.deepEqual(await f.service.handle("remoteMcpDiscover", source, actor, target), noAccess)
   await writeFile(settingsPath, '{"allowSuperAgent":true}')
-  assert.deepEqual(await f.service.handle("remoteMcpDiscover", hosted, user, target), fullAccess)
+  assert.partialDeepStrictEqual(await f.service.handle("remoteMcpDiscover", hosted, user, target), fullAccess)
   assert.deepEqual(await f.service.handle("remoteMcpDiscover", source, actor, target), noAccess)
   await assert.rejects(f.call("sessionCreate", { requestId: randomUUID(), provider: "agent" }), /start or message Sessions/)
   assert.deepEqual((await call("machine") as { access: unknown }).access, fullAccess)
-  assert.deepEqual(await call("sessions", { workspaceId: "workspace" }), [{ id: "session", workspaceId: "workspace" }])
+  assert.partialDeepStrictEqual(await call("sessions", { workspaceId: "workspace" }), [
+    { id: "session", workspaceId: "workspace", runtime: { runState: "idle", busy: false } },
+  ])
   await create()
   const [method, params, author] = f.calls[1] as [string, Record<string, unknown>, unknown]
   assert.equal(method, "_deskfleet/input/submit")
@@ -269,12 +292,12 @@ test("a hosted Super Agent dispatches Sessions under the initiating user and liv
 
   const byoa = { ...source, kind: "superAgent" as const }
   await writeRemoteAgentSettings(f.directory, { ...noAccess, allowSuperAgent: true })
-  assert.deepEqual(await f.service.handle("remoteMcpDiscover", byoa, actor, target), fullAccess)
+  assert.partialDeepStrictEqual(await f.service.handle("remoteMcpDiscover", byoa, actor, target), fullAccess)
   await f.service.handle("remoteMcp", { source: byoa, operation: "sessionSend", arguments: { requestId: randomUUID(), sessionId: "session", prompt: "Run checks" } }, actor, target)
   assert.deepEqual((f.calls.at(-1) as unknown[])[2], { ...actor, via: "super_agent_mcp" })
   assert.deepEqual(await f.service.handle("remoteMcpDiscover", source, actor, target), noAccess)
   await writeRemoteAgentSettings(f.directory, { ...noAccess, allowRead: true, allowSuperAgent: false })
-  assert.deepEqual(await f.service.handle("remoteMcpDiscover", byoa, actor, target), { ...noAccess, allowRead: true })
+  assert.partialDeepStrictEqual(await f.service.handle("remoteMcpDiscover", byoa, actor, target), { ...noAccess, allowRead: true })
   await assert.rejects(f.service.handle("remoteMcpDiscover", byoa, user, target), /delegated user/)
 })
 

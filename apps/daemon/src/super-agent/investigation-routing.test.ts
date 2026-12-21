@@ -299,7 +299,7 @@ test("division of labor: historical conclusion answers directly; unknown root ca
 test("dual evidence budget: 5 rounds x 1 item = 5 delivers last batch for final judgment (answer, read-only handoff, or clarify)", async () => {
   for (const finalKind of ["answer", "create", "clarify"] as const) {
     const readPaths: string[] = []
-    const observedBudgets: Array<{ roundsUsed: number; remainingRounds: number; itemsUsed: number; remainingItems: number; exhausted: boolean; remainingReads: number }> = []
+    const observedBudgets: Array<{ roundsUsed: number; remainingRounds: number; itemsUsed: number; remainingItems: number; exhausted: boolean }> = []
     let calls = 0
     const result = await routeSuperMessage(baseContext("排查归档后转圈原因"), {
       evidence: async req => {
@@ -310,7 +310,7 @@ test("dual evidence budget: 5 rounds x 1 item = 5 delivers last batch for final 
       model: async packet => {
         calls++
         const b = packet.evidenceBudget as typeof observedBudgets[number]
-        observedBudgets.push({ ...b, remainingReads: packet.remainingReads as number })
+        observedBudgets.push({ ...b })
         if (calls <= 5) {
           return {
             reason: `round ${calls}`,
@@ -325,7 +325,7 @@ test("dual evidence budget: 5 rounds x 1 item = 5 delivers last batch for final 
         assert.equal(b.itemsUsed, 5)
         assert.equal(b.remainingItems, 0)
         assert.equal(b.exhausted, true)
-        assert.equal(packet.remainingReads, 0)
+        assert.equal("remainingReads" in packet, false)
         if (finalKind === "answer") return { reason: "enough evidence after 5 rounds", actions: [{ kind: "answer", text: "根据 file-5.ts 已查清原因。" }] }
         if (finalKind === "clarify") return { reason: "missing user-only choice", actions: [{ kind: "clarify", text: "请问要排查桌面端还是 Web 端？" }] }
         return {
@@ -344,13 +344,13 @@ test("dual evidence budget: 5 rounds x 1 item = 5 delivers last batch for final 
     assert.equal(calls, 6)
     assert.equal(result.actions[0]?.kind, finalKind)
     assert.ok(result.evidenceSummary?.includes("CLUE_src/file-5.ts"))
-    assert.deepEqual(observedBudgets.map(b => [b.roundsUsed, b.remainingRounds, b.itemsUsed, b.remainingItems, b.exhausted, b.remainingReads]), [
-      [0, 5, 0, 12, false, 12],
-      [1, 4, 1, 11, false, 11],
-      [2, 3, 2, 10, false, 10],
-      [3, 2, 3, 9, false, 9],
-      [4, 1, 4, 8, false, 8],
-      [5, 0, 5, 0, true, 0],
+    assert.deepEqual(observedBudgets.map(b => [b.roundsUsed, b.remainingRounds, b.itemsUsed, b.remainingItems, b.exhausted]), [
+      [0, 5, 0, 12, false],
+      [1, 4, 1, 11, false],
+      [2, 3, 2, 10, false],
+      [3, 2, 3, 9, false],
+      [4, 1, 4, 8, false],
+      [5, 0, 5, 0, true],
     ])
   }
 })
@@ -387,9 +387,8 @@ test("dual evidence budget: 2 rounds x 6 items = 12 delivers last batch for fina
           })),
         }
       }
-      // After 2 rounds reading 12 items, budget MUST be exhausted with remainingRounds=0, remainingItems=0, remainingReads=0!
+      // After 2 rounds reading 12 items, budget MUST be exhausted with remainingRounds=0, remainingItems=0!
       assert.deepEqual(b, { roundsUsed: 2, maxRounds: 5, remainingRounds: 0, itemsUsed: 12, maxItems: 12, remainingItems: 0, exhausted: true })
-      assert.equal(packet.remainingReads, 0)
       assert.equal((packet.evidence as unknown[]).length, 12)
       assert.match(JSON.stringify(packet.evidence), /EVIDENCE_src\/b6\.ts/u)
       return {
@@ -460,7 +459,6 @@ test("partial remaining quota: at 10/12 read, requesting 3 reads rejects the ent
           assert.equal(b.remainingItems, 2)
           assert.equal(b.roundsUsed, 2)
           assert.equal(b.remainingRounds, 3)
-          assert.equal(packet.remainingReads, 2)
           assert.match(String(packet.validationError), /only 2 reads remain/iu)
           assert.match(String(packet.validationError), /0 items were read/iu)
           if (recoveryMode === "answer_directly") {

@@ -191,17 +191,14 @@ export async function syncAndFlushPendingRevocation(
     })
     return receipt
   }
-  const hasDevices = !!latest.summary?.devices.length
-  const deviceAuthorized = hasDevices
-    ? installationEnabledInReceipt(latest, installationId)
-    : (latest.authorized && hasActiveGrantForInstallation(scope))
+  const deviceAuthorized = installationEnabledInReceipt(latest, installationId)
   if (deviceAuthorized) {
     saveGrant(scope, {
       installationId,
       knownAuthVersion: latest.authVersion,
       grantedAt: readRecord<StoredFollowUpGrant>(FOLLOW_UP_GRANTS_KEY)[scopeKey(scope)]?.grantedAt ?? new Date().toISOString(),
     })
-  } else if (hasDevices || !latest.authorized) {
+  } else {
     removeGrant(scope)
   }
   saveMachineState(scope, {

@@ -107,8 +107,7 @@ impl AttemptSessionSpec {
 pub struct Attempt {
     pub request_id: String,
     pub revision: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_spec: Option<AttemptSessionSpec>,
+    pub session_spec: AttemptSessionSpec,
     pub prerequisites: Vec<String>,
     pub feedback: Option<String>,
     pub evidence: Option<Evidence>,
@@ -120,12 +119,6 @@ pub struct Attempt {
     pub stop_status: Option<String>,
 }
 impl Attempt {
-    pub fn machine_id<'a>(&'a self, fallback: &'a str) -> &'a str {
-        self.session_spec
-            .as_ref()
-            .map(|spec| spec.machine_id.as_str())
-            .unwrap_or(fallback)
-    }
     pub fn invalidate(&mut self) {
         self.active = false;
         if self.evidence.is_none() && self.outcome.is_none() && self.stop_status.is_none() {
@@ -305,27 +298,10 @@ fn validate_assignments(assignments: &[Assignment]) -> Result<()> {
 }
 
 fn extract_result_payload(envelope: &Value) -> Option<Value> {
-    if envelope["structuredResult"].is_object() {
-        return Some(envelope["structuredResult"].clone());
-    }
-    let body = envelope["result"].as_str().unwrap_or_default();
-    if let Some(parsed) = body
-        .rsplit_once("```deskfleet-result")
+    let body = envelope["result"].as_str()?;
+    body.rsplit_once("```deskfleet-result")
         .and_then(|(_, tail)| tail.split_once("```"))
         .and_then(|(v, _)| serde_json::from_str::<Value>(v.trim()).ok())
-    {
-        return Some(parsed);
-    }
-    // Fallback: accept a trailing fenced JSON block carrying all required structured fields.
-    body.rsplit_once("```json")
-        .and_then(|(_, tail)| tail.split_once("```"))
-        .and_then(|(v, _)| serde_json::from_str::<Value>(v.trim()).ok())
-        .filter(|v| {
-            v["verdict"].is_string()
-                && v["artifact"].is_string()
-                && v["conclusion"].is_string()
-                && v["references"].is_array()
-        })
 }
 
 impl Objective {
@@ -415,7 +391,7 @@ impl Objective {
                         .last()
                         .and_then(|a| a.feedback.clone())
                 });
-                let session_spec = Some(AttemptSessionSpec::from_plan(&self.branches[i].plan));
+                let session_spec = AttemptSessionSpec::from_plan(&self.branches[i].plan);
                 self.branches[i].attempts.push(Attempt {
                     request_id: Uuid::new_v4().to_string(),
                     revision: self.revision,
@@ -595,14 +571,6 @@ impl Objective {
                 "This objective has an unscoped blocker; run a full revise (without affectedAssignments) to clear it before partial retry",
             ));
         }
-        // Freeze historical attempt targeting before mutating the plan so legacy
-        // attempts without session_spec still cancel on the original machine.
-        let prior_plan = self.branches[index].plan.clone();
-        for attempt in &mut self.branches[index].attempts {
-            if attempt.session_spec.is_none() {
-                attempt.session_spec = Some(AttemptSessionSpec::from_plan(&prior_plan));
-            }
-        }
         self.branches[index].plan = updated_plans.swap_remove(index);
         for branch in &mut self.branches {
             if !invalidated.contains(&branch.plan.key) {
@@ -688,56 +656,10 @@ impl Objective {
             );
             let mut args = json!({"requestId":a.request_id,"prompt":prompt});
             let desired_spec = AttemptSessionSpec::from_plan(&b.plan);
-            let desired_context_str = match desired_spec.context {
-                AssignmentContext::Directory => "directory",
-                AssignmentContext::Worktree => "worktree",
-            };
             let prior_reusable = b.attempts.iter().rev().skip(1).find_map(|p| {
                 let e = p.evidence.as_ref()?;
-                if e.worker["machineId"] != b.plan.machine_id {
-                    return None;
-                }
-                let matches_spec = if let Some(spec) = &p.session_spec {
-                    spec == &desired_spec
-                } else {
-                    // Legacy persisted attempt before session_spec existed: locate the
-                    // create command for this worker session and compare normalized fields.
-                    let create_cmd = p
-                        .command
-                        .as_ref()
-                        .filter(|c| c["tool"].as_str().is_some_and(|t| t.ends_with("_create")))
-                        .or_else(|| {
-                            b.attempts.iter().find_map(|older| {
-                                let same_session = older.evidence.as_ref().is_some_and(|oe| {
-                                    oe.worker["sessionId"] == e.worker["sessionId"]
-                                });
-                                if !same_session {
-                                    return None;
-                                }
-                                older.command.as_ref().filter(|c| {
-                                    c["tool"].as_str().is_some_and(|t| t.ends_with("_create"))
-                                })
-                            })
-                        });
-                    create_cmd.is_some_and(|c| {
-                        let c_ctx = c["arguments"]
-                            .get("context")
-                            .and_then(Value::as_str)
-                            .unwrap_or("directory");
-                        let c_yolo = c["arguments"]
-                            .get("yolo")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
-                        c["arguments"]["workspaceId"] == b.plan.workspace_id
-                            && c["arguments"]["provider"] == b.plan.provider
-                            && c_ctx == desired_context_str
-                            && c["arguments"].get("baseBranch").and_then(Value::as_str)
-                                == b.plan.base_branch.as_deref()
-                            && c["arguments"].get("configuration") == b.plan.configuration.as_ref()
-                            && c_yolo == desired_spec.yolo
-                    })
-                };
-                matches_spec.then_some((p, e))
+                (e.worker["machineId"] == b.plan.machine_id && p.session_spec == desired_spec)
+                    .then_some((p, e))
             });
             let op = if let Some((p, e)) = prior_reusable {
                 args["sessionId"] = e.worker["sessionId"].clone();

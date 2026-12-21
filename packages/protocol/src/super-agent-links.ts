@@ -47,30 +47,13 @@ export type CanonicalLinkMessage = Pick<SuperMessage, "id" | "role" | "ticketId"
 export function resolveCanonicalMessageTicketIds(params: {
   message: CanonicalLinkMessage
   snapshotLinks?: Readonly<Record<string, readonly string[]>>
-  sourceMessage?: CanonicalLinkMessage
-  dispatchTicketIds?: readonly string[]
   knownTicketIds?: ReadonlySet<string>
 }): string[] {
-  const { message, snapshotLinks, sourceMessage, dispatchTicketIds, knownTicketIds } = params
-  if (snapshotLinks && Object.prototype.hasOwnProperty.call(snapshotLinks, message.id)) {
+  const { message, snapshotLinks, knownTicketIds } = params
+  if (snapshotLinks !== undefined) {
     return dedupeTicketIds(snapshotLinks[message.id], knownTicketIds)
   }
-  if (message.ticketIds !== undefined) {
-    return dedupeTicketIds(message.ticketIds, knownTicketIds)
-  }
-  const fallback: (string | undefined)[] = []
-  if (dispatchTicketIds?.length) fallback.push(...dispatchTicketIds)
-  if (message.ticketId) fallback.push(message.ticketId)
-  if (!fallback.length && message.role === "assistant" && sourceMessage) {
-    fallback.push(
-      ...resolveCanonicalMessageTicketIds({
-        message: sourceMessage,
-        snapshotLinks,
-        knownTicketIds,
-      }),
-    )
-  }
-  return dedupeTicketIds(fallback, knownTicketIds)
+  return dedupeTicketIds(message.ticketId ? [message.ticketId] : undefined, knownTicketIds)
 }
 
 /** Determine whether a message's canonical ticket association list matches a focused ticket view. */

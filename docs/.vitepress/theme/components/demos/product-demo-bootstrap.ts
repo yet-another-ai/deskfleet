@@ -6,7 +6,7 @@ import type { ProductDemoOptions } from "./product-demo-runtime.ts"
 export async function mountProductDemo(target: HTMLElement, options: ProductDemoOptions) {
   const locale = options.locale ?? DEFAULT_LOCALE
   // Shared modules read the platform adapter as soon as they are evaluated.
-  configureProductDemoHost(locale)
+  await configureProductDemoHost(locale)
   const { mountProductDemoApp } = await import("./product-demo-runtime.ts")
   return mountProductDemoApp(target, { ...options, locale })
 }

@@ -2,13 +2,6 @@ import { superRequestObject, superResourceId, type SuperAttachmentRequest, type 
 
 export type StoppedTurnTicketLike = Pick<SuperTicket, "id" | "title" | "status" | "summary" | "archiveState">
 
-function toTicketMap(
-  tickets: ReadonlyMap<string, StoppedTurnTicketLike> | readonly StoppedTurnTicketLike[],
-): ReadonlyMap<string, StoppedTurnTicketLike> {
-  if (!Array.isArray(tickets)) return tickets as ReadonlyMap<string, StoppedTurnTicketLike>
-  return new Map(tickets.map(ticket => [ticket.id, ticket]))
-}
-
 function isFoldedDispatchRow(message: SuperMessage): boolean {
   return message.role === "assistant" && !!message.sourceMessageId && !!message.ticketId && message.kind === "dispatch"
 }
@@ -16,20 +9,10 @@ function isFoldedDispatchRow(message: SuperMessage): boolean {
 function isFoldedDeliveryRow(
   message: SuperMessage,
   source: SuperMessage,
-  ticket?: StoppedTurnTicketLike,
 ): boolean {
   if (message.kind === "delivery") return true
-  const repeatedWorkerError = message.workerEvent === "error" && message.text === source.reason
+  return message.workerEvent === "error" && message.text === source.reason
     && (source.state === "failed" || source.state === "uncertain")
-  if (repeatedWorkerError) return true
-  if (message.role === "worker" && !message.workerEvent) {
-    if (
-      message.failureCode === "worker_unconfigured"
-      || message.text === source.reason
-      || (ticket?.status === "blocked" && message.text === ticket.summary)
-    ) return true
-  }
-  return false
 }
 
 /**
@@ -38,7 +21,7 @@ function isFoldedDeliveryRow(
  */
 export function isConfirmedStoppedTurn(
   messages: readonly SuperMessage[],
-  tickets: ReadonlyMap<string, StoppedTurnTicketLike> | readonly StoppedTurnTicketLike[],
+  _tickets: ReadonlyMap<string, StoppedTurnTicketLike> | readonly StoppedTurnTicketLike[],
   sourceMessageId: string,
   options?: { hasPendingLocalStop?: boolean },
 ): boolean {
@@ -53,19 +36,16 @@ export function isConfirmedStoppedTurn(
     || source.state === "transferred"
   ) return false
 
-  const ticketMap = toTicketMap(tickets)
-
   const dispatches = new Map<string, SuperMessage>()
   const stoppedResults: SuperMessage[] = []
 
   for (const message of messages) {
     if (message.sourceMessageId !== source.id) continue
-    const ticket = message.ticketId ? ticketMap.get(message.ticketId) : undefined
     if (isFoldedDispatchRow(message) && message.ticketId) {
       dispatches.set(message.ticketId, message)
       continue
     }
-    if (isFoldedDeliveryRow(message, source, ticket)) continue
+    if (isFoldedDeliveryRow(message, source)) continue
     if (message.role === "assistant") return false
     if (message.role === "worker") {
       if (message.workerEvent === "result") {

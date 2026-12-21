@@ -21,16 +21,6 @@ pub enum VideoCodec {
     PyroWave,
 }
 
-/// Classification of the active WebRTC ICE transport path for LAN eligibility.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct LanPathStatus {
-    /// The selected pair connects verified host endpoints over a qualifying LAN path.
-    pub is_direct_lan: bool,
-    pub local_address: Option<String>,
-    pub remote_address: Option<String>,
-    pub rtt_ms: Option<f64>,
-}
-
 /// Transport configuration. Media tracks are created only when requested.
 #[derive(Clone, Default)]
 pub struct PeerConfig {

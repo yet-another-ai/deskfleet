@@ -260,7 +260,7 @@ export class SuperFollowUpService {
   }
 
   isTakeoverActive(userId: string): boolean {
-    if (!this.#consumerEnabled) return false
+    if (this.#stop.signal.aborted || !this.#consumerEnabled) return false
     return isTakeoverActiveState(this.#deps.followUpStore.getAuth(userId))
   }
 
@@ -426,7 +426,11 @@ export class SuperFollowUpService {
       result = await work(signal)
     })()
     this.#workspaceTriage.set(key, { controller, promise })
-    try { await promise } finally {
+    try { await promise }
+    catch (error) {
+      if (signal.aborted) return undefined
+      throw error
+    } finally {
       if (this.#workspaceTriage.get(key)?.controller === controller) this.#workspaceTriage.delete(key)
     }
     return result

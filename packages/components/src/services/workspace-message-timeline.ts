@@ -61,12 +61,9 @@ export function workspaceMessageRows(
   return messages.filter(message => !operations.has(message.id)).map(message => {
     const jobs = [...(dispatches.get(message.id)?.values() ?? [])]
     const onlyJob = jobs.length === 1 ? jobs[0] : undefined
-    const source = message.sourceMessageId ? byId.get(message.sourceMessageId) : undefined
     const ticketIds = resolveCanonicalMessageTicketIds({
       message,
       snapshotLinks: messageTicketLinks,
-      sourceMessage: source,
-      dispatchTicketIds: jobs.map(job => job.ticket.id),
       knownTicketIds,
     })
     const linkedTickets = ticketIds

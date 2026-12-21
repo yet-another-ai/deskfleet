@@ -95,7 +95,7 @@ async fn create_grant(
             MachineAction::Connect,
         )
         .await?;
-    if !s.hub.online(&machine.id).await {
+    if !s.hub.online(&machine.id).await? {
         return Err(ApiError::unavailable());
     }
     let actions = match b.purpose.as_str() {

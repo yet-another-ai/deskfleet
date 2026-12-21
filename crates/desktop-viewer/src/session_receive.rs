@@ -173,7 +173,6 @@ pub(super) async fn receive(
     frames: Frames,
     proxy: WindowNotifier,
     shutdown: &mut watch::Receiver<bool>,
-    video_ready: watch::Sender<bool>,
     (width, height): (u32, u32),
 ) -> Result<(), Error> {
     let codec = receiver.codec();
@@ -244,7 +243,6 @@ pub(super) async fn receive(
             };
             if let Some(frame) = decoder.next_frame(timeout, &decoded_frames, &decoded_count)? {
                 if !announced {
-                    video_ready.send_replace(true);
                     protocol::emit(json!({"type":"videoReady"}))?;
                     announced = true;
                 }
@@ -394,7 +392,6 @@ pub(super) async fn receive(
     _frames: Frames,
     _proxy: WindowNotifier,
     _shutdown: &mut watch::Receiver<bool>,
-    _video_ready: watch::Sender<bool>,
     _size: (u32, u32),
 ) -> Result<(), Error> {
     Err("native desktop decoding is supported on Linux, Windows, macOS, Android, and iOS".into())

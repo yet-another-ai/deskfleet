@@ -5,10 +5,11 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
 import type { AgentSessionRecord, AgentSnapshot } from "@deskfleet/protocol/agent"
-import type { MachineOperations } from "../machine/operations.ts"
+import { makeTestOperations } from "./test-fixtures.ts"
+import { AgentSessionNotFoundError } from "../agent/store.ts"
 import { writeRemoteAgentSettings } from "../machine/host-settings.ts"
 import { RemoteMcp } from "./remote.ts"
-import { activeResourceLocks, beginResourceLockClaim } from "./resource-locks.ts"
+import { activeResourceLocks, beginResourceLockClaim, isMissingSessionError } from "./resource-locks.ts"
 
 const actor = { kind: "user" as const, userId: "alice", deviceId: "dev-1" }
 
@@ -30,10 +31,10 @@ test("resource locks prevent conflicting non-filesystem claims, surface in telem
   }
 
   let nextId = 1
-  const operations = {
-    terminals: { list: () => [] },
+  const operations = makeTestOperations({
+    terminals: [],
     providers: { metadata: () => ({ providers: [{ id: "codex", name: "Codex" }] }) },
-    catalog: { native: { snapshot: async () => ({ teamId: "team-1", machineId: "m-1", machineName: "host", workspaces: [{ id: "ws-1" }], sessions: [] }) } },
+    catalog: { native: { snapshot: async () => ({ teamId: "team-1", machineId: "m-1", machineName: "host", workspaces: [{ id: "ws-1", worktrees: [] }], sessions: [] }) } },
     agents: {
       journal: {
         list: async () => sessions,
@@ -61,7 +62,7 @@ test("resource locks prevent conflicting non-filesystem claims, surface in telem
         return { sessionId: params.sessionId }
       },
     },
-  } as unknown as MachineOperations
+  })
 
   const dir = await mkdtemp(join(tmpdir(), "df-locks-mcp-"))
   const remote = new RemoteMcp(dir, operations)
@@ -135,10 +136,10 @@ test("resource locks survive discovery polls during in-flight submission and tra
       inputs: [], permissions: [], elicitations: [], commands: [],
     } as unknown as AgentSnapshot
   }
-  const operations = {
-    terminals: { list: () => [] },
+  const operations = makeTestOperations({
+    terminals: [],
     providers: { metadata: () => ({ providers: [{ id: "codex", name: "Codex" }] }) },
-    catalog: { native: { snapshot: async () => ({ teamId: "team-1", machineId: "m-1", machineName: "host", workspaces: [{ id: "ws-1" }], sessions: [] }) } },
+    catalog: { native: { snapshot: async () => ({ teamId: "team-1", machineId: "m-1", machineName: "host", workspaces: [{ id: "ws-1", worktrees: [] }], sessions: [] }) } },
     agents: {
       journal: {
         list: async () => sessions,
@@ -168,7 +169,7 @@ test("resource locks survive discovery polls during in-flight submission and tra
         return { sessionId: params.sessionId }
       },
     },
-  } as unknown as MachineOperations
+  })
 
   const dir = await mkdtemp(join(tmpdir(), "df-locks-race-"))
   const remote = new RemoteMcp(dir, operations)
@@ -209,4 +210,17 @@ test("resource locks survive discovery polls during in-flight submission and tra
   assert.deepEqual(await activeResourceLocks(operations.agents), [{ lock: "desktop", sessionId: "s-inflight" }])
   turnStateBySession.set("s-inflight", "completed")
   assert.deepEqual(await activeResourceLocks(operations.agents), [])
+})
+
+test("isMissingSessionError matches only session-not-found errors and rejects generic storage/schema errors", () => {
+  assert.equal(isMissingSessionError(new AgentSessionNotFoundError()), true)
+  assert.equal(isMissingSessionError(new Error("Agent Session was not found")), true)
+  assert.equal(isMissingSessionError(new Error("Session 42 was not found on this machine")), true)
+  assert.equal(isMissingSessionError(new Error("Session does not exist")), true)
+  assert.equal(isMissingSessionError(new Error("Unknown session: s-1")), true)
+
+  assert.equal(isMissingSessionError(new Error("linked command does not exist")), false)
+  assert.equal(isMissingSessionError(new Error("SQLite table not found: agent_sessions")), false)
+  assert.equal(isMissingSessionError(new Error("WAL file was deleted")), false)
+  assert.equal(isMissingSessionError(Object.assign(new Error("ENOENT: no such file or directory"), { code: "ENOENT" })), false)
 })

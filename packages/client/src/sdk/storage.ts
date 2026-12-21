@@ -43,7 +43,8 @@ export function createScopedPluginStorage(backend: KeyValueStorageLike, pluginId
     pluginId,
     namespace,
     get(key) {
-      try { return backend.getItem(qualify(key)) }
+      const qualified = qualify(key)
+      try { return backend.getItem(qualified) }
       catch { return null }
     },
     set(key, value) {
