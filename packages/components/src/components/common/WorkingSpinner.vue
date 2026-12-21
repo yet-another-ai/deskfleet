@@ -22,8 +22,8 @@ const festive = computed(() => props.christmas ?? isChristmasSeason())
 <template>
   <WorkingSnowflake
     v-if="festive"
-    :size="size"
-    :stroke-width="Math.min(strokeWidth, 1.75)"
+    :size="size + 2"
+    :stroke-width="Math.max(strokeWidth, 2)"
     :aria-label="ariaLabel"
   />
   <LoaderCircle

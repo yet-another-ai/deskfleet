@@ -1,7 +1,7 @@
 <script setup lang="ts">
 const props = withDefaults(defineProps<{ size?: number; strokeWidth?: number; ariaLabel?: string }>(), {
-  size: 14,
-  strokeWidth: 1.75,
+  size: 16,
+  strokeWidth: 2,
   ariaLabel: undefined,
 })
 
@@ -27,13 +27,13 @@ const arms = [0, 60, 120, 180, 240, 300] as const
     <g class="working-snowflake-crystal">
       <polygon
         class="working-snowflake-core"
-        points="12,9.4 14.25,10.7 14.25,13.3 12,14.6 9.75,13.3 9.75,10.7"
-        :stroke-width="Math.max(1.35, props.strokeWidth - 0.35)"
+        points="12,8.6 14.94,10.3 14.94,13.7 12,15.4 9.06,13.7 9.06,10.3"
+        :stroke-width="Math.max(1.75, props.strokeWidth - 0.15)"
       />
       <g v-for="angle in arms" :key="angle" :transform="`rotate(${angle} 12 12)`">
-        <path class="working-snowflake-axis" d="M12 9.4 L12 2.2" pathLength="1" />
-        <path class="working-snowflake-branch" d="M12 6.2 L14.25 4.9" pathLength="1" />
-        <path class="working-snowflake-branch" d="M12 6.2 L9.75 4.9" pathLength="1" />
+        <path class="working-snowflake-axis" d="M12 8.6 L12 1.4" pathLength="1" />
+        <path class="working-snowflake-branch" d="M12 5.4 L14.77 3.8" pathLength="1" />
+        <path class="working-snowflake-branch" d="M12 5.4 L9.23 3.8" pathLength="1" />
       </g>
     </g>
   </svg>
@@ -41,7 +41,7 @@ const arms = [0, 60, 120, 180, 240, 300] as const
 
 <style scoped>
 .working-snowflake {
-  --snowflake-cycle: 2.3s;
+  --snowflake-cycle: 2.5s;
   overflow: visible;
 }
 
@@ -74,7 +74,7 @@ const arms = [0, 60, 120, 180, 240, 300] as const
     opacity: 0;
     transform: scale(0.15);
   }
-  18%, 94% {
+  16%, 94% {
     opacity: 1;
     transform: scale(1);
   }
@@ -92,7 +92,7 @@ const arms = [0, 60, 120, 180, 240, 300] as const
   14% {
     opacity: 1;
   }
-  48%, 94% {
+  44%, 94% {
     opacity: 1;
     stroke-dashoffset: 0;
   }
@@ -103,14 +103,14 @@ const arms = [0, 60, 120, 180, 240, 300] as const
 }
 
 @keyframes working-snowflake-branch {
-  0%, 30% {
+  0%, 28% {
     opacity: 0;
     stroke-dashoffset: 1.05;
   }
-  34% {
+  32% {
     opacity: 1;
   }
-  66%, 94% {
+  62%, 94% {
     opacity: 1;
     stroke-dashoffset: 0;
   }
@@ -121,11 +121,11 @@ const arms = [0, 60, 120, 180, 240, 300] as const
 }
 
 @keyframes working-snowflake-fade {
-  0%, 72% {
+  0%, 78% {
     opacity: 1;
     transform: scale(1);
   }
-  94%, 100% {
+  95%, 100% {
     opacity: 0;
     transform: scale(1.04);
   }
