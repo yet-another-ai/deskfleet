@@ -75,8 +75,9 @@ DEB/RPM validation also runs after packaging builds in `ci.yml`.
   tests run in parallel. Linux uses `mise run test`, including the renderer Vitest
   project. macOS and Windows use `mise run ci:test:platform`: the same Rust, daemon,
   script, and desktop main/shared/client checks, without repeating the happy-dom renderer
-  project. Windows tests have a 45-minute job deadline to accommodate cold Rust
-  builds and cache upload. Linux and macOS tests have a 30-minute deadline.
+  project.   Windows tests have a 75-minute job deadline to accommodate cold Rust
+  builds after large dependency updates, the remaining desktop suites, smoke
+  steps, and cache upload. Linux and macOS tests have a 30-minute deadline.
   The Windows job exercises the release key generator and signer with a
   temporary ML-DSA-65 key. Rust verifies the resulting desktop service manifest
   and checks that tampering is rejected. Run it locally with
