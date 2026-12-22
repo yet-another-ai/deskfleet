@@ -1,4 +1,4 @@
-import type { ApplicationCaptureRect, ApplicationEditAction, ApplicationExitDecision, ApplicationExitPrompt } from "@deskfleet/client/application"
+import type { ApplicationCaptureRect, ApplicationEditAction } from "@deskfleet/client/application"
 import { provide, type Container } from "injeca"
 import { applicationEvents } from "../../shared/ipc-events.ts"
 import { desktopLifecycleSystemKey } from "../sdk/system/index.ts"
@@ -28,11 +28,6 @@ function normalizeCaptureRect(rect: unknown): ApplicationCaptureRect | undefined
   return normalized
 }
 
-export interface ApplicationExitHost {
-  getPrompt(): ApplicationExitPrompt | null
-  respond(decision: ApplicationExitDecision): Promise<void>
-}
-
 function inspectAt(point: unknown, sender: ReturnType<typeof senderOf>): void {
   if (!point || typeof point !== "object" || Array.isArray(point)) return
   const { x, y } = point as { x?: unknown; y?: unknown }
@@ -43,7 +38,7 @@ function inspectAt(point: unknown, sender: ReturnType<typeof senderOf>): void {
 
 export function provideApplication(
   container: Container,
-  options?: { requestRestart?: () => void | Promise<void>; exit?: ApplicationExitHost },
+  options?: { requestRestart?: () => void | Promise<void> },
 ) {
   return provide(container, "deskfleet:desktop-main:core:application", {
     dependsOn: { lifecycle: desktopLifecycleSystemKey, ctx: mainIpcCoreKey },
@@ -73,13 +68,6 @@ export function provideApplication(
           const sender = senderOf()
           if (!sender.isDevToolsOpened()) sender.openDevTools({ mode: "detach", activate: true })
           inspectAt(point, sender)
-        },
-        exitGetPrompt: () => options?.exit?.getPrompt() ?? null,
-        exitRespond: async decision => {
-          if (!decision || typeof decision !== "object" || typeof decision.confirmed !== "boolean") {
-            throw new Error("Invalid exit prompt response")
-          }
-          await options?.exit?.respond({ confirmed: decision.confirmed, autoContinue: decision.autoContinue })
         },
       }))
     },

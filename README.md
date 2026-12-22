@@ -225,6 +225,7 @@ flowchart LR
 | `deskfleet-native` | [`crates/native`](crates/native) | Platform capabilities (WebRTC peers, PTY terminals, desktop capture/media, local app launchers) independent of Node.js |
 | `deskfleet-node` | [`crates/node`](crates/node) | Thin `napi-rs` bindings exposing `deskfleet-native` and local catalog persistence as `@deskfleet/native` |
 | `deskfleet-desktop-viewer` | [`crates/desktop-viewer`](crates/desktop-viewer) | Native remote desktop viewer (`GPUI` + `NSH` on desktop; native Metal/Vulkan/OHOS surfaces + `NSH` on mobile) with hardware H.264/HEVC/AV1 and PyroWave decoding |
+| `deskfleet-native-ui` | [`crates/native-ui`](crates/native-ui) | Unified desktop native GPUI/NSH window host (`viewer` and `exit-prompt`) |
 | `deskfleet-viewer-controls` | [`crates/viewer-controls`](crates/viewer-controls) | Shared pure-Rust NSH control surface, actions, and host effects across desktop and mobile viewers |
 | `deskfleet-viewer-storybook-web` | [`crates/viewer-storybook-web`](crates/viewer-storybook-web) | WebAssembly NSH runtime host for previewing viewer controls in Storybook |
 | `deskfleet-capture` / `encoder` / `input` | [`crates/capture`](crates/capture), [`crates/encoder`](crates/encoder), [`crates/input`](crates/input) | Cross-platform screen capture, video encoding, and input injection |

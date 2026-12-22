@@ -1,0 +1,7 @@
+{
+  "entry": "entry.tsx",
+  "theme": "theme.json",
+  "capabilities": {
+    "host": ["ready", "confirm", "cancel", "openSession"]
+  }
+}

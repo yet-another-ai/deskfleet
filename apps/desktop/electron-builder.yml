@@ -70,13 +70,13 @@ mac:
   extraResources:
     - from: out/auv/auv
       to: ../MacOS/auv
-    - from: out/native/deskfleet-viewer
-      to: native/deskfleet-viewer
+    - from: out/native/deskfleet-native-ui
+      to: native/deskfleet-native-ui
     - from: out/mac-share/DeskFleetShare.appex
       to: ../PlugIns/DeskFleetShare.appex
   binaries:
     - Contents/MacOS/auv
-    - Contents/Resources/native/deskfleet-viewer
+    - Contents/Resources/native/deskfleet-native-ui
   category: public.app-category.developer-tools
   hardenedRuntime: true
   extendInfo:
@@ -93,8 +93,8 @@ win:
   extraResources:
     - from: out/auv/auv.exe
       to: bin/auv.exe
-    - from: out/native/deskfleet-viewer.exe
-      to: native/deskfleet-viewer.exe
+    - from: out/native/deskfleet-native-ui.exe
+      to: native/deskfleet-native-ui.exe
     - from: out/windows
       to: windows
   target:
@@ -113,8 +113,8 @@ linux:
   extraResources:
     - from: out/auv
       to: bin
-    - from: out/native/deskfleet-viewer
-      to: native/deskfleet-viewer
+    - from: out/native/deskfleet-native-ui
+      to: native/deskfleet-native-ui
   category: Development
   # Match the stable Portal identity used by Electron and standalone daemons.
   syncDesktopName: true

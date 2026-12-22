@@ -18,7 +18,10 @@ process. It owns ACP providers, the shared backlog, steering, permissions,
 Session archive/restore, and native media. Electron retains a sandboxed renderer
 and stays in the tray after its windows close. Explicit client exits and update
 restarts inspect running Sessions on the in-process daemon within the signed-in
-account's Teams, interrupt confirmed runs and turns, and optionally queue a
+account's Teams, prompt through the independent NSH/GPUI `deskfleet-native-ui`
+process (falling back to an Electron main-process system dialog if the native
+host cannot start so a hung or crashed renderer can never block quitting),
+interrupt confirmed runs and turns, and optionally queue a
 system-authored backlog continuation that resumes once each registration
 reconnects on the next launch. The local discovery socket serves
 host setup, enrollment, and shutdown; it does not authorize team resource access.
@@ -2017,7 +2020,8 @@ The Rust workspace contains:
 | `deskfleet-server` | Actix Web application in `apps/server` |
 | `deskfleet-desktop-service` | Thin Windows service executable in `apps/desktop-service`, hosting native desktop workers |
 | `deskfleet-viewer-controls` | Rust nshm defining viewer actions, input gates, and ordered host effects |
-| `deskfleet-desktop-viewer` | Native H.264/HEVC/AV1 receive/decode, Opus audio playback, bounded decoded-frame queue, NSH/GPUI desktop presentation, and remote input; thin viewer executable |
+| `deskfleet-desktop-viewer` | Reusable native H.264/HEVC/AV1 receive/decode, Opus audio playback, bounded decoded-frame queue, NSH/GPUI desktop presentation, and remote input library |
+| `deskfleet-native-ui` | Unified desktop GPUI/NSH window host (`viewer` and `exit-prompt` subcommands) |
 
 Dependencies flow `server -> protocol -> model`, `server -> control-store -> protocol`,
 `node -> store -> model/migration` for local catalog persistence,

@@ -5,6 +5,7 @@ members = [
     "apps/maintenance-service",
     "crates/control-store",
     "crates/desktop-viewer",
+    "crates/native-ui",
     "crates/viewer-controls",
     "crates/viewer-storybook-web",
     "crates/capture",
@@ -61,6 +62,7 @@ publish = false
 
 [workspace.dependencies]
 deskfleet-capture = { path = "crates/capture" }
+deskfleet-desktop-viewer = { path = "crates/desktop-viewer" }
 deskfleet-encoder = { path = "crates/encoder" }
 deskfleet-viewer-controls = { path = "crates/viewer-controls" }
 deskfleet-input = { path = "crates/input" }

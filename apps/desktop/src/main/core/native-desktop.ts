@@ -1,5 +1,3 @@
-import { app } from "electron"
-import { join, resolve } from "node:path"
 import type { NativeDesktopRequest } from "@deskfleet/client/native-desktop"
 import { provide, type Container } from "injeca"
 import { nativeDesktopEvents } from "../../shared/ipc-events.ts"
@@ -8,6 +6,7 @@ import { handleApi } from "./ipc.ts"
 import { mainIpcCoreKey } from "./keys.ts"
 import { spawnDesktopViewer } from "./native-desktop-process.ts"
 import { openNativeDesktopSession } from "./native-desktop-session.ts"
+import { resolveNativeUiExecutable } from "./native-ui-executable.ts"
 
 export function nativeDesktopRequest(value: unknown): NativeDesktopRequest {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid native desktop request")
@@ -43,8 +42,7 @@ export function provideNativeDesktop(container: Container) {
             throw new Error("Native desktop windows are not available on this platform")
           }
           const request = nativeDesktopRequest(value)
-          const name = process.platform === "win32" ? "deskfleet-viewer.exe" : "deskfleet-viewer"
-          const executable = app.isPackaged ? join(process.resourcesPath, "native", name) : resolve(app.getAppPath(), "../../target/debug", name)
+          const executable = resolveNativeUiExecutable()
           const session = openNativeDesktopSession(
             central,
             request,
