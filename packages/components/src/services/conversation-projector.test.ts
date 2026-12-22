@@ -70,6 +70,75 @@ test("replacing, inserting late history, clearing and switching Sessions rebuild
   expect(project(events, other)).toEqual(projectConversation(events, other))
 })
 
+test("prepending an independent page retains the streamed suffix, including arrivals during the read", async () => {
+  const snapshot = agentSnapshot()
+  const project = createConversationProjector()
+  const old = agentEvent(1, "input", agentInput({ id: "old", state: "delivered" }))
+  const answer = text(2, "Answer")
+  const payload = answer.payload
+  Object.defineProperty(answer, "payload", { configurable: true, get: () => payload })
+  const read = vi.spyOn(answer, "payload", "get")
+  const tail = [answer]
+  const [entry] = project(tail, snapshot)
+  const page = [old, ...tail]
+  tail.push(update(3, { sessionUpdate: "tool_call", toolCallId: "t", title: "Build" }))
+  const tool = project(tail, snapshot)[1]
+  read.mockClear()
+  await project.prepare(page, snapshot, () => true, true)
+  const displayed = [old, ...tail]
+  const result = project(displayed, snapshot)
+  expect(result[1]).toBe(entry)
+  expect(result[2]).toBe(tool)
+  displayed.push(update(4, { sessionUpdate: "tool_call_update", toolCallId: "t", status: "completed" }))
+  const after = project(displayed, snapshot)
+  expect(read).not.toHaveBeenCalled()
+  expect(after).toEqual(projectConversation(displayed, snapshot))
+  expect(tool).toMatchObject({ tool: { title: "Build" } })
+})
+
+test("page-spanning tools and message fragments keep their original order and scope", async () => {
+  const snapshot = agentSnapshot()
+  const project = createConversationProjector()
+  const tail = [text(3, "B", { messageId: "m" }), update(4, { sessionUpdate: "tool_call_update", toolCallId: "t", status: "completed" })]
+  project(tail, snapshot)
+  const page = [text(1, "A", { messageId: "m" }), update(2, { sessionUpdate: "tool_call", toolCallId: "t", title: "Build" }), ...tail]
+  await project.prepare(page, snapshot, () => true)
+  page.push(text(5, "C", { messageId: "m" }))
+  expect(project(page, snapshot)).toEqual(projectConversation(page, snapshot))
+  expect(project(page, snapshot)).toMatchObject([
+    { content: [{ text: "ABC" }] }, { tool: { title: "Build", status: "completed" } },
+  ])
+})
+
+test("prepared pages recheck interior records and snapshot decisions before publication", async () => {
+  const project = createConversationProjector()
+  const snapshot = agentSnapshot()
+  snapshot.inputs = [agentInput({ state: "delivered" })]
+  const page = [agentEvent(1, "input", snapshot.inputs[0]!), text(2, "old"), text(3, " tail")]
+  await project.prepare(page, snapshot, () => true)
+  const repaired = [page[0]!, text(2, "repaired"), page[2]!]
+  expect(project(repaired, snapshot)).toEqual(projectConversation(repaired, snapshot))
+  await project.prepare(page, snapshot, () => true)
+  snapshot.inputs[0]!.state = "failed"
+  expect(project(page, snapshot)).toEqual(projectConversation(page, snapshot))
+})
+
+test("earlier history can change pending input promotion or reveal the owner of a child message", async () => {
+  const snapshot = agentSnapshot()
+  const input = agentInput({ id: "pending" })
+  snapshot.inputs = [input]
+  const cases = [
+    [agentEvent(1, "input", agentInput({ state: "delivered" })), agentEvent(2, "input", input)],
+    [update(1, { sessionUpdate: "subagent_update", sessionId: "provider" }), text(2, "child")],
+  ]
+  for (const events of cases) {
+    const project = createConversationProjector()
+    project(events.slice(1), snapshot)
+    await project.prepare(events, snapshot, () => true)
+    expect(project(events, snapshot)).toEqual(projectConversation(events, snapshot))
+  }
+})
+
 test("snapshot decisions and restored questions reconcile even without another journal event", () => {
   const input = agentInput({ state: "delivered" })
   const permission = agentPermission()

@@ -1499,6 +1499,11 @@ requires the displayed live suffix to cover the completion. Paging uses groups
 of six turns, with up to two parallel reads targeting 512 KiB each. A window
 aims for 24 turns or 8 MiB of serialized events. A single turn, overlapping
 backlog turns and a reader's current anchor can exceed these soft budgets.
+The reader assembles pages, measures cold events and prepares the conversation
+in batches with a 4 ms target. Ordinary scheduled tasks allow animation callbacks
+and display timers to run between batches. The reader rechecks the request,
+connection and scroll anchor before publishing the complete page. Commits and
+previews that arrive during preparation remain visible on an attached reader.
 Two inactive Sessions can share another 8 MiB of events. Eviction retains
 pending actions, invalidates in-flight reads, and calls
 `_deskfleet/session/unsubscribe`: idle evicted Sessions detach completely, while
@@ -1542,8 +1547,13 @@ The renderer publishes text and preview arrivals together on a 33 ms display
 timer; control events flush preceding arrivals immediately. Immutable journal
 payloads stay outside deep Vue reactivity. The conversation projection retains
 its event cursor and updates only affected entries, preserving completed entry
-and response identities. History replacement and snapshot overrides rebuild the
-projection. Committed previews are promoted in place, so a persistence batch
+and response identities. Prepending an independent page can reuse the projected
+suffix when its event identities and snapshot overrides still match. Cross-page
+updates to the same provider entities, changes in pending input promotion and
+large index merges take the ordered, time-sliced replay path. A changed snapshot
+or a repair invalidates stale prepared work. The journal keeps a stable reactive
+tail for usage and pending inputs as events arrive, even when the display also
+contains older pages. Committed previews are promoted in place, so a persistence batch
 split across several transport frames does not repeatedly replay history.
 
 The renderer groups the output after each user message into a response. When no

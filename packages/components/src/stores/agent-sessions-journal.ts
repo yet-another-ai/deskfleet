@@ -2,9 +2,10 @@ import type { AgentCommand, AgentElicitation, AgentEvent, AgentInput, AgentPermi
 import { isSubagentNotification } from "@deskfleet/protocol/agent-session-scope"
 import { compactConversationSnapshot } from "@deskfleet/protocol/agent"
 import { inactiveSnapshot } from "./agent-history-retention.ts"
+import { createLiveEvents, followsTail } from "./agent-live-events.ts"
 import { beforeEvent, eventBytes, fitHistory, residentBytes, residentTurns } from "./agent-history-turns.ts"
 import { useTimeoutFn } from "@vueuse/core"
-import { markRaw, type Ref } from "vue"
+import { markRaw, toRaw, type Ref } from "vue"
 import { AgentPreviews } from "../services/agent-preview.ts"
 import { contiguousThrough, readerPrefixLength, replace, sequenceCompare, type AgentSessionView } from "./agent-sessions-shared.ts"
 
@@ -38,6 +39,7 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
   const sizes = new Map<string, number>()
   const nextTrim = new Map<string, number>()
   const previews = new AgentPreviews()
+  const tails = createLiveEvents()
   const visiblePreviews = new Map<string, Set<string>>()
   const pendingPreviews = new Set<string>()
   let pendingEvents: AgentEvent[] = []
@@ -54,11 +56,15 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
   function ordered(id: string): AgentEvent[] {
     return [...journal(id).values()].sort((a, b) => sequenceCompare(a.seq, b.seq))
   }
+  function liveEvents(id: string): AgentEvent[] {
+    const current = views.value[id]
+    return current ? tails.read(current, () => ordered(id)) : []
+  }
   function readerTail(id: string, current: AgentSessionView): AgentEvent[] {
     const live = ordered(id)
     if (current.hasLater || current.printing || retainedDisplays.has(id)) return live
     const older = readerPrefixLength(current)
-    return older ? current.events.slice(0, older).concat(live) : live
+    return older ? toRaw(current.events).slice(0, older).concat(live) : live
   }
   function showTail(id: string, displayed = readerTail(id, view(id))): void {
     const current = view(id)
@@ -167,33 +173,24 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
       if (current && (retainedDisplays.has(history.id) || current.historyAfter === current.historySeq)) changed.set(history.id, [])
     }
     for (const [id, additions] of changed) {
-      if (history?.id === id && (history.complete || !retainedDisplays.has(id))) {
-        advance(id)
-        const current = view(id)
-        previews.committed(id, current.historySeq)
-        const trimmed = trim(id, current, additions)
-        if (!current.hasLater && !current.printing) showTail(id, trimmed)
-        retainedDisplays.delete(id)
-        continue
-      }
       const current = view(id)
       advance(id)
       previews.committed(id, current.historySeq)
       const trimmed = trim(id, current, additions)
+      tails.commit(current, trimmed || history?.id === id ? undefined : additions, () => ordered(id))
+      if (history?.id === id && (history.complete || !retainedDisplays.has(id))) {
+        if (!current.hasLater && !current.printing) showTail(id, trimmed)
+        retainedDisplays.delete(id)
+        continue
+      }
       if (current.hasLater || current.printing) continue
       if (trimmed) { showTail(id, trimmed); continue }
       // A committed preview has exactly the same draft and sequence. Promote it
       // without replacing display history, even when a commit spans many frames.
       const visible = visiblePreviews.get(id)
       const appended = additions.filter(event => !visible?.delete(event.seq))
-      let previous = current.events.at(-1)?.seq
-      const ordered = appended.every(event => {
-        const follows = previous === undefined || sequenceCompare(event.seq, previous) > 0
-        previous = event.seq
-        return follows
-      })
       // Live notifications normally extend the journal; only late history needs a full merge.
-      if (ordered && !retainedDisplays.has(id)) current.events.push(...appended)
+      if (followsTail(current.events, appended) && !retainedDisplays.has(id)) tails.append(current.events, appended)
       else if (retainedDisplays.has(id)) {
         const merged = new Map(current.events.map(event => [event.seq, event]))
         for (const event of journal(id).values()) merged.set(event.seq, event)
@@ -222,7 +219,7 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
     if (deletedSessions.has(id) || views.value[id]?.hasLater || views.value[id]?.printing || options.cold.has(id)) return
     const current = view(id)
     const events = takePreview(id, current.events.at(-1)?.seq ?? "0")
-    if (events.length) current.events.push(...events)
+    if (events.length) tails.append(current.events, events)
   }
   function flushDisplay(recoverHistory = true): void {
     displayTimer.stop()
@@ -273,5 +270,5 @@ export function useAgentSessionJournal(options: AgentSessionJournalOptions) {
     previews.delete(sessionId)
     visiblePreviews.delete(sessionId)
   }
-  return { journal, journalTail, ordered, showTail, previewAfter, sizes, advance, remember, flushDisplay, clearPreviews, eventReceived, previewReceived, discardPendingDisplay, forgetJournal }
+  return { journal, journalTail, ordered, liveEvents, showTail, previewAfter, sizes, advance, remember, flushDisplay, clearPreviews, eventReceived, previewReceived, discardPendingDisplay, forgetJournal }
 }
