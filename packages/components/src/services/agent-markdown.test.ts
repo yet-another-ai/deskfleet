@@ -92,12 +92,19 @@ test("growing messages use the streaming tokenizer and retain eligible completed
   const created = vi.mocked(markstream.getMarkdown).mockClear()
   const parse = createAgentMarkdownParser("stream")
   const markdown = created.mock.results[0]!.value as ReturnType<typeof markstream.getMarkdown>
+  // Runtime exposes stream.append; markstream's published stream type still omits it.
+  const streamApi = markdown.stream as NonNullable<typeof markdown.stream> & {
+    append: (segment: string, env?: Record<string, unknown>) => unknown
+  }
   const sync = vi.spyOn(markdown, "parse")
-  const stream = vi.spyOn(markdown.stream!, "parse")
+  const stream = vi.spyOn(streamApi, "parse")
+  const append = vi.spyOn(streamApi, "append")
   const first = parse("Completed **paragraph**.\n\nAnother paragraph.\n\n", false)
   const next = parse("Completed **paragraph**.\n\nAnother paragraph.\n\nNext paragraph.", false)
   expect(next[0]).toBe(first[0])
-  expect(stream).toHaveBeenCalledTimes(2)
+  // Growing source reuses the stream cache via append instead of a full reparse.
+  expect(stream).toHaveBeenCalledTimes(1)
+  expect(append).toHaveBeenCalledTimes(1)
   expect(sync).not.toHaveBeenCalled()
 })
 

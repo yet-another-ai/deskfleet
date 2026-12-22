@@ -59,6 +59,24 @@ function requestFailure(rpcMethod = "_deskfleet/agent/configuration", code = "EN
   }, "Error\n    at loadConfiguration (app:///client.js:10:20)")
 }
 
+/** Sentry 11.28+ listens via addEventListener, not window.onerror assignment. */
+function dispatchGlobalError(message: string, filename = "", lineno = 0, colno = 0, error?: Error): void {
+  const event = new ErrorEvent("error", { message, filename, lineno, colno, error })
+  // happy-dom ErrorEvent reports as [object Object]; Sentry's isErrorEvent needs the real tag.
+  Object.defineProperty(event, Symbol.toStringTag, { value: "ErrorEvent" })
+  window.dispatchEvent(event)
+}
+
+/** happy-dom lacks PromiseRejectionEvent; Sentry only reads `.reason` from the event. */
+function dispatchUnhandledRejection(reason: unknown): void {
+  const event = new Event("unhandledrejection") as Event & { reason: unknown; promise: Promise<unknown> }
+  Object.defineProperties(event, {
+    reason: { value: reason },
+    promise: { value: Promise.resolve() },
+  })
+  window.dispatchEvent(event)
+}
+
 test.each([undefined, "", "  ", "invalid", "https://sentry.example.com/42"])("does not initialize or change Vue handlers with DSN %s", dsn => {
   vi.stubEnv("VITE_SENTRY_DSN", dsn)
   const app = createApp({ render: () => null })
@@ -180,7 +198,7 @@ test("reports handled central transport failures with bounded diagnostics and de
   expect(events()[0]?.exception?.values?.[0]?.stacktrace?.frames?.length).toBeGreaterThan(0)
   expect(error.message).toBe("fetch failed")
   expect(JSON.stringify(events())).not.toContain("private")
-  globalThis.onunhandledrejection?.call(window, { reason: error } as PromiseRejectionEvent)
+  dispatchUnhandledRejection(error)
   await flushSdk()
   expect(events()).toHaveLength(1)
 })
@@ -227,7 +245,7 @@ test("groups the same operation across generated platform stacks while retaining
 
 test("enriches an unhandled central rejection with the same operation identity", async () => {
   initializeErrorReporting("web")
-  globalThis.onunhandledrejection?.call(window, { reason: requestFailure(undefined, undefined, "browser_fetch") } as PromiseRejectionEvent)
+  dispatchUnhandledRejection(requestFailure(undefined, undefined, "browser_fetch"))
   await flushSdk()
   expect(events()[0]?.fingerprint).toEqual([
     "central-request", "browser_fetch", "POST", "/api/teams/:teamId/machines/:machineId/rpc", "_deskfleet/agent/configuration", "network", "fetch", "ENOTFOUND",
@@ -297,7 +315,7 @@ test("background terminal lists suppress only the structured offline response in
     fetch.mockResolvedValueOnce(failure(503, "machine_offline"))
     const offline = await remote.api.terminal.list().catch(error => error)
     expect(offline).toMatchObject({ message: "Machine request failed", diagnostics: { status: 503, apiErrorCode: "machine_offline", trigger: "background" } })
-    globalThis.onunhandledrejection?.call(window, { reason: offline } as PromiseRejectionEvent)
+    dispatchUnhandledRejection(offline)
     await flushSdk()
     expect(events()).toHaveLength(0)
 
@@ -334,7 +352,7 @@ test("background systemStatus polling suppresses only structured machine_offline
     fetch.mockResolvedValueOnce(failure(503, "machine_offline"))
     const offline = await automatic.rpc("team", "machine", "systemStatus", {}).catch(error => error)
     expect(offline).toMatchObject({ message: "Machine request failed", diagnostics: { status: 503, apiErrorCode: "machine_offline", trigger: "background" } })
-    globalThis.onunhandledrejection?.call(window, { reason: offline } as PromiseRejectionEvent)
+    dispatchUnhandledRejection(offline)
     await flushSdk()
     expect(events()).toHaveLength(0)
 
@@ -364,7 +382,7 @@ test("caller cancellation is ignored while deadlines still report a timeout", as
     controller.abort(new DOMException("stopped", name))
     const error = centralRequestFailure(controller.signal.reason, { method: "GET", path: "/api/me", elapsedMs: 10, signal: controller.signal })
     captureCentralRequestError(error)
-    globalThis.onunhandledrejection?.call(window, { reason: error } as PromiseRejectionEvent)
+    dispatchUnhandledRejection(error)
   }
   await flushSdk()
   expect(events()).toHaveLength(1)
@@ -384,7 +402,7 @@ test("background providerList suppresses only structured machine_offline 503 res
     fetch.mockResolvedValueOnce(failure(503, "machine_offline"))
     const offline = await remote.api.providers.list({ background: true }).catch(error => error)
     expect(offline).toMatchObject({ diagnostics: { status: 503, apiErrorCode: "machine_offline", trigger: "background" } })
-    globalThis.onunhandledrejection?.call(window, { reason: offline } as PromiseRejectionEvent)
+    dispatchUnhandledRejection(offline)
     await flushSdk()
     expect(events()).toHaveLength(0)
 
@@ -629,8 +647,8 @@ test("captures real Vue errors from multiple apps through one client without pro
 
 test("captures uncaught errors and unhandled rejections with the SDK global handlers", async () => {
   initializeErrorReporting("web")
-  globalThis.onerror?.call(window, "uncaught fixture", "https://app.example.com/assets/index.js?token=private#fragment", 10, 20, new Error("uncaught fixture"))
-  globalThis.onunhandledrejection?.call(window, { reason: new Error("rejection fixture") } as PromiseRejectionEvent)
+  dispatchGlobalError("uncaught fixture", "https://app.example.com/assets/index.js?token=private#fragment", 10, 20, new Error("uncaught fixture"))
+  dispatchUnhandledRejection(new Error("rejection fixture"))
   await vi.waitFor(() => expect(events()).toHaveLength(2))
   expect(events().map(event => event.exception?.values?.[0]?.value)).toEqual(["uncaught fixture", "rejection fixture"])
   expect(events().every(event => event.exception?.values?.[0]?.mechanism?.handled === false)).toBe(true)
@@ -639,7 +657,7 @@ test("captures uncaught errors and unhandled rejections with the SDK global hand
 test.each(["web", "desktop"] as const)("filters browser noise while retaining application failures on %s", async platform => {
   initializeErrorReporting(platform)
   for (const message of ["Script error.", "ResizeObserver loop completed with undelivered notifications."]) {
-    globalThis.onerror?.call(window, message, "", 0, 0)
+    dispatchGlobalError(message)
   }
   await flushSdk()
   expect(events()).toHaveLength(0)
@@ -650,7 +668,7 @@ test.each(["web", "desktop"] as const)("filters browser noise while retaining ap
     "ResizeObserver callback failed while updating the terminal",
   ]
   for (const message of messages) {
-    globalThis.onerror?.call(window, message, "https://app.example.com/assets/index.js", 10, 20, new Error(message))
+    dispatchGlobalError(message, "https://app.example.com/assets/index.js", 10, 20, new Error(message))
   }
   await flushSdk()
   expect(events().map(event => event.exception?.values?.[0]?.value)).toEqual(messages)

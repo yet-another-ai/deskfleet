@@ -17,8 +17,9 @@ jobs:
   tests:
     name: Runtime
     runs-on: ${{ inputs.os }}
-    # Leave room for cold Windows Rust builds and the cache upload.
-    timeout-minutes: ${{ startsWith(inputs.os, 'windows-') && 45 || 30 }}
+    # Leave room for cold Windows Rust builds (Renovate-scale dependency
+    # churn) plus the remaining desktop suites, smoke steps, and cache upload.
+    timeout-minutes: ${{ startsWith(inputs.os, 'windows-') && 75 || 30 }}
     outputs:
       cache_write_pending: ${{ steps.setup_build.outputs.cache-write-pending }}
     steps:

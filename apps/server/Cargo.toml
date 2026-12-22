@@ -17,7 +17,7 @@ serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 thiserror.workspace = true
-actix-ws = "0.4.0"
+actix-ws = "0.5.0"
 actix-cors = "0.7"
 actix-files = "0.7.2"
 futures-util = "0.3"
@@ -43,7 +43,7 @@ url = "2"
 sdp = { package = "rtc-sdp", version = "0.21.1" }
 tracing.workspace = true
 tracing-subscriber.workspace = true
-statsig-rust = "0.24.2"
+statsig-rust = "0.26.0"
 
 [dev-dependencies]
 flate2 = "1"
